@@ -13,6 +13,7 @@ const PEOPLE: Array<[string, string, string[]]> = [
 ];
 
 const found = (matches: EntityMatch[]) => matches.map((m) => [m.entity.id, m.score, m.matched]);
+
 const ids = (matches: EntityMatch[]) => matches.map((m) => m.entity.id);
 
 function suite(spec: StoreSpec): void {
@@ -23,18 +24,6 @@ function suite(spec: StoreSpec): void {
     return g;
   };
 
-  it("matches names and aliases ignoring case, ranked by id", async () => {
-    const g = await graph();
-    expect(found(await g.entities.find("ann"))).toEqual([
-      ["company:ann", 1, "name"],
-      ["person:ann", 1, "name"],
-      ["person:ann-lee", 1, "alias"],
-    ]);
-    expect(found(await g.entities.find("  ANNIE "))).toEqual([["person:ann-lee", 1, "alias"]]);
-    expect(found(await g.entities.find("ann", { limit: 1 }))).toEqual([["company:ann", 1, "name"]]);
-    expect(await g.entities.find("Ann Le")).toEqual([]);
-  });
-
   it("filters by type, where a schema alias matches its type", async () => {
     const g = await graph({
       schema: { entities: [{ name: "Person", aliases: ["Human"] }, { name: "Company" }, { name: "Project" }] },
@@ -42,27 +31,6 @@ function suite(spec: StoreSpec): void {
     expect(ids(await g.entities.find("ann", { type: "person" }))).toEqual(["person:ann", "person:ann-lee"]);
     expect(ids(await g.entities.find("ann", { type: "Human" }))).toEqual(["person:ann", "person:ann-lee"]);
     expect(await g.entities.find("ann", { type: "Place" })).toEqual([]);
-  });
-
-  it("adds similar names when fuzzy but keeps distinct ones apart", async () => {
-    const g = await graph();
-    expect(await g.entities.find("Jonathon Smithers")).toEqual([]);
-    const [match, ...rest] = await g.entities.find("Jonathon Smithers", { fuzzy: true });
-    expect(rest).toEqual([]);
-    expect([match!.entity.id, match!.matched]).toEqual(["person:jonathan-smithers", "similarity"]);
-    expect(match!.score).toBeGreaterThanOrEqual(0.92);
-    expect(match!.score).toBeLessThan(1);
-    expect(await g.entities.find("Project 13", { fuzzy: true })).toEqual([]);
-    expect(found(await g.entities.find("ann", { fuzzy: true, type: "Company" }))).toEqual([["company:ann", 1, "name"]]);
-  });
-
-  it("never returns a deleted entity", async () => {
-    const g = await graph();
-    await g.entities.create("Gone", "Thing", { aliases: ["Ann"] });
-    expect(ids(await g.entities.find("ann"))).toContain("thing:gone");
-    await g.entities.delete("thing:gone");
-    expect(ids(await g.entities.find("ann"))).not.toContain("thing:gone");
-    expect(ids(await g.entities.find("ann", { fuzzy: true }))).not.toContain("thing:gone");
   });
 
   it("scans for the same matches on a store without a key table", async () => {

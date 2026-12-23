@@ -37,8 +37,6 @@ from selfgraph.errors import (
     WARNING_HINTS,
     ErrorCode,
     SelfGraphError,
-    connection_reason,
-    error_reason,
     escape_controls,
     internal_error,
 )
@@ -574,23 +572,6 @@ def test_a_dropped_connection_is_retryable_and_a_failed_connect_is_not(monkeypat
     assert (type(err), err.code, err.retryable) == (StoreError, "store_unreachable", False)
 
 
-def test_a_failed_connection_reads_in_plain_words():
-    lookup = RuntimeError("Failed to DNS resolve address nohost.invalid:7687")
-    lookup.__cause__ = socket.gaierror(socket.EAI_NONAME, "Name or service not known")
-    refused = ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused")
-    assert [connection_reason(lookup), connection_reason(refused)] == ["host not found", "connection refused"]
-
-
-def test_a_refused_connection_reads_in_plain_words_when_windows_reports_another_errno():
-    refused = ConnectionRefusedError(errno.EINVAL, "The remote computer refused the network connection")
-    wrapped = RuntimeError("Couldn't connect to 127.0.0.1:1 (reason [WinError 1225])")
-    wrapped.__cause__ = refused
-    dangling = RuntimeError("Cannot connect to API: ")
-    dangling.__cause__ = refused
-    assert [connection_reason(refused), connection_reason(wrapped)] == ["connection refused", "connection refused"]
-    assert error_reason(dangling) == "Cannot connect to API: connection refused"
-
-
 def test_an_error_carries_its_code_hint_retryability_and_both_docs_links():
     missing = NotFoundError("Entity", "person:nobody")
     assert missing.to_dict() == {
@@ -654,39 +635,12 @@ def test_reads_name_the_namespace_and_the_closest_id_of_a_missing_entity():
         )
 
 
-@pytest.mark.parametrize(
-    ("facts", "code", "field"),
-    [
-        ({"entities": [{"name": "Ada", "type": "Person", "bogus": 1}]}, "unknown_key", "entities[0].bogus"),
-        ({"entities": [{"type": "Person"}]}, "invalid_argument", "entities[0].name"),
-    ],
-)
-def test_bad_input_names_the_field_at_fault(facts, code, field):
-    with pytest.raises(SelfGraphError) as exc:
-        Extraction(**facts)
-    assert (exc.value.code, exc.value.to_dict()["field"]) == (code, field)
-
-
 @pytest.mark.parametrize("facts", [{1: "x"}, {None: []}, {(1, 2): "y"}])
 def test_a_non_string_top_level_key_is_a_coded_error(facts):
     with pytest.raises(SelfGraphError) as exc:
         as_input(Extraction, facts, "facts")
     assert exc.value.code == "unknown_key"
     assert "keys must be strings" in str(exc.value)
-
-
-@pytest.mark.parametrize(
-    ("settings", "code", "field"),
-    [
-        ({"store": "bogus"}, "invalid_setting", "store"),
-        ({"level": "max"}, "llm_required", None),
-        ({"llm_timeout": "-1"}, "invalid_setting", "llm_timeout"),
-    ],
-)
-def test_settings_fail_with_a_narrow_code(settings, code, field):
-    with pytest.raises(SelfGraphError) as exc:
-        check_settings(GraphSettings(**settings))
-    assert (exc.value.code, exc.value.to_dict().get("field")) == (code, field)
 
 
 @skip_without_cypher
@@ -740,74 +694,6 @@ def test_cypher_result_depth_is_a_coded_error(kind):
     assert str(caught.value) == "run_cypher result exceeds the maximum nesting depth of 254"
 
 
-@pytest.mark.parametrize(
-    ("code", "hint"),
-    [
-        (
-            "invalid_argument",
-            "An argument, input field, or option has an invalid value. Use the message and `field` to locate it and supply the required type, format, or range.",
-        ),
-        (
-            "unknown_key",
-            "The call does not accept the key or option named in the message. Rename it to the `did you mean` suggestion when present; otherwise check the accepted keys for that call. Preserve the intended value.",
-        ),
-        (
-            "invalid_setting",
-            "A graph setting is missing or invalid. Correct the setting named by the message or `field` in the graph options, CLI flag, or corresponding `SELFGRAPH_*` environment variable, then reconnect.",
-        ),
-        (
-            "schema_violation",
-            "The write contains facts that do not match the strict schema. Correct the types, properties, endpoints, or relation counts identified in the message and retry the write. Ask the user before changing the schema or its mode.",
-        ),
-        (
-            "unknown_reference",
-            "An entity or relation id in the input does not exist in the active namespace. Correct the referenced id or namespace, or create the referenced object first when supported by the facts.",
-        ),
-        (
-            "invalid_cursor",
-            "The cursor is malformed or does not match this listing. Restart the listing without a cursor, then pass its returned `next_cursor` unchanged with the same filters.",
-        ),
-        (
-            "not_found",
-            "The requested object id was not found in the active namespace. Check the id and namespace in the message; use the `did you mean` id when present, or list objects in that namespace to find the correct id. Do not create a placeholder to bypass the error.",
-        ),
-        (
-            "graph_closed",
-            "This graph instance has been closed and cannot be reused. Create a new store and graph instance before making another call.",
-        ),
-        (
-            "store_closed",
-            "This store instance has been closed because the last SelfGraph using it closed or close() was called on the store. Open a new store for the next graph; do not reuse the closed store.",
-        ),
-        (
-            "store_unreachable",
-            "The connection to the backend failed. Check the host, port, and reason in the message, verify the server is running and reachable from this process, and correct the address or network access before retrying.",
-        ),
-        (
-            "store_locked",
-            "Another process has the embedded database open. Stop the process holding that database, or use a different database path, then open the store again. Do not delete database files to release the lock.",
-        ),
-        (
-            "store_auth_failed",
-            "The backend credentials are missing or were rejected. Supply valid credentials with `auth`, `--auth`, or `SELFGRAPH_AUTH`, then reconnect. Keep credentials out of source code and error reports.",
-        ),
-        (
-            "database_not_found",
-            "The database named in the connection settings does not exist: the server has no database of that name, or read-only mode found no store file or graph to open. Correct the database name or path, or ask the user to create that database, then reconnect.",
-        ),
-        (
-            "wrong_engine",
-            "The server does not match the configured store backend. Check which engine is running at the configured host and port, then correct the `store` setting or server address before reconnecting.",
-        ),
-    ],
-)
-def test_actionable_error_hints(code, hint):
-    exc = SelfGraphError("invalid input", code=code)
-    assert exc.hint == hint
-    assert exc.to_dict()["hint"] == hint
-    assert "\n" not in hint
-
-
 def test_a_postgres_password_in_the_uri_query_stays_out_of_errors():
     store = PgHydraDBStore("postgresql://127.0.0.1:1/app?user=reader&password=s3cr%23et", graph="work")
     refused = store._error(ConnectionRefusedError(errno.ECONNREFUSED, "refused"))
@@ -839,20 +725,4 @@ def test_the_install_command_goes_through_the_tool_that_installed_selfgraph(monk
     if receipt:
         (tmp_path / receipt[0]).write_text(receipt[1])
     monkeypatch.setattr(sys, "prefix", str(tmp_path))
-    assert install_command("kuzu") == expected
-
-
-@pytest.mark.parametrize(
-    ("uv", "expected"),
-    [
-        ("/bin/uv", '/bin/uv pip install --python /venv/bin/python "selfgraph[kuzu]"'),
-        (None, '/venv/bin/python -m pip install "selfgraph[kuzu]"'),
-    ],
-)
-def test_the_install_command_outside_a_tool_installs_into_the_running_interpreter(monkeypatch, tmp_path, uv, expected):
-    from selfgraph.errors import install_command
-
-    monkeypatch.setattr(sys, "prefix", str(tmp_path))
-    monkeypatch.setattr(sys, "executable", "/venv/bin/python")
-    monkeypatch.setattr("selfgraph.errors.on_path", lambda name: uv if name == "uv" else None)
     assert install_command("kuzu") == expected

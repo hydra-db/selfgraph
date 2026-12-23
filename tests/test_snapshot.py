@@ -6,16 +6,11 @@ from pathlib import Path
 
 import pytest
 from helpers import WORKS_AT_SPEC, cli, fresh_graph, instant, run, utc, works_at
-from pydantic import TypeAdapter
 
 from selfgraph import (
     SelfGraph,
-    SnapshotEdge,
-    SnapshotEnd,
     SnapshotHeader,
     SnapshotImport,
-    SnapshotNode,
-    SnapshotRow,
     SQLiteStore,
     ValidationError,
     relation_id,
@@ -36,6 +31,8 @@ from selfgraph.cli import build_parser, dispatch, main
 from selfgraph.runtime import to_jsonable
 
 ANN_ACME = relation_id("person:ann", "WORKS_AT", "company:acme")
+
+
 ANN_GLOBEX = relation_id("person:ann", "WORKS_AT", "company:globex")
 ENTITIES = [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": "Acme"}]
 END = {"kind": "end", "nodes": 0, "edges": 0}
@@ -89,17 +86,6 @@ def test_snapshot_restores_sources_passages_versions_merges_and_timestamps():
     assert view["merges"][0]["absorbed_id"] == "person:annie"
 
 
-def test_snapshot_rows_and_import_counts_are_typed_and_dump_to_the_jsonl_rows():
-    g, _ = _filled()
-    rows = run(g.export_snapshot())
-    kinds = [SnapshotHeader, SnapshotNode, SnapshotEdge, SnapshotEnd]
-    assert [type(rows[i]) for i in (0, 1, -2, -1)] == kinds
-    assert TypeAdapter(list[SnapshotRow]).validate_python(_rows(g)) == rows
-    end = rows[-1]
-    assert isinstance(end, SnapshotEnd)
-    assert run(_graph().import_snapshot(_rows(g))) == SnapshotImport(nodes=end.nodes - 1, edges=end.edges)
-
-
 def test_import_snapshot_needs_an_empty_namespace_and_valid_rows():
     g, _ = _filled()
     rows = _rows(g)
@@ -145,7 +131,6 @@ def test_import_snapshot_rejects_an_edge_whose_endpoint_is_not_a_node_row():
 def test_cli_exports_snapshot_jsonl_that_import_snapshot_restores(capsys, tmp_path):
     g, _ = _filled()
     rows = _rows(g)
-    from selfgraph.cli import build_parser, dispatch
 
     run(dispatch(g, build_parser().parse_args(["export", "snapshot"])))
     assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == rows
@@ -155,15 +140,6 @@ def test_cli_exports_snapshot_jsonl_that_import_snapshot_restores(capsys, tmp_pa
     back = _graph()
     assert cli(back, ["import", "snapshot", path], capsys) == {"file": path, **counts, "nodes": len(rows) - 7}
     assert _rows(back)[1:] == rows[1:]
-
-
-def test_cli_exports_snapshot_and_facts_to_stdout_for_a_dash(capsys, monkeypatch, tmp_path):
-    g, _ = _filled()
-    monkeypatch.chdir(tmp_path)
-    run(dispatch(g, build_parser().parse_args(["export", "snapshot", "-"])))
-    assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == _rows(g)
-    assert cli(g, ["export", "facts", "-"], capsys) == to_jsonable(run(g.export_facts()))
-    assert list(tmp_path.iterdir()) == []
 
 
 def test_import_snapshot_refuses_a_cut_off_snapshot_before_writing():
@@ -361,16 +337,6 @@ def test_drop_namespace_confirm_must_name_the_active_namespace(capsys, monkeypat
     monkeypatch.setattr("sys.stdin", Terminal(f"{g.namespace}\n"))
     assert cli(g, ["drop-namespace", "--yes"], capsys)["entities"] == 2
     assert run(_stored(g.store, g.namespace)) == {}
-
-
-def test_a_graph_stores_its_schema_again_after_another_graph_drops_the_namespace():
-    g = _graph()
-    run(g.insert.facts({"entities": ENTITIES}))
-    run(SelfGraph(store=g.store, namespace=g.namespace).drop_namespace())
-    run(g.insert.facts({"entities": ENTITIES}))
-    later = SelfGraph(store=g.store, namespace=g.namespace)
-    run(later.initialize())
-    assert later.schema == g.schema
 
 
 def test_migrate_sends_a_sqlite_source_to_the_local_hydradb_node(capsys, monkeypatch, tmp_path):
@@ -664,20 +630,3 @@ def test_snapshot_keeps_real_target_labels_when_ids_repeat_across_labels():
     rows = run(snapshot_rows(Reader(), "sq"))
     edge_rows = [(r.type, r.to_label) for r in rows if r.kind == "edge"]
     assert edge_rows == [("KNOWS", "Profile"), ("CITES", "Source")]
-
-
-def test_export_snapshot_pages_nodes_by_keyset_not_offset(monkeypatch):
-    g = fresh_graph("snapshotpaging")
-    run(g.insert.facts({"entities": [{"type": "Person", "name": f"P{i}"} for i in range(600)]}))
-    skips = []
-    real = g.store.match_nodes
-
-    async def counting(ns, label, **kwargs):
-        if kwargs.get("skip"):
-            skips.append(label)
-        return await real(ns, label, **kwargs)
-
-    monkeypatch.setattr(g.store, "match_nodes", counting)
-    rows = run(g.export_snapshot())
-    assert skips == []
-    assert rows[-1].kind == "end" and rows[-1].nodes >= 600

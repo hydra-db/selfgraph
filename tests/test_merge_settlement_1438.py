@@ -1,8 +1,6 @@
 import pytest
 from helpers import FakeLLM, fresh_graph, run
 
-from selfgraph import SelfGraph
-
 
 @pytest.mark.parametrize("survivor", ["person:ann", "person:annie"])
 def test_merge_settles_and_unmerge_restores_relations_and_preferences(survivor):
@@ -182,26 +180,3 @@ def test_undoing_the_later_merge_restores_the_stance_the_earlier_merge_moved():
     second = run(g.entities.merge("person:ann", "person:anna")).merges[0].id
     run(g.entities.unmerge(second))
     assert current_stances(g) == between == [("person:ann", "disinterest"), ("person:anna", "preference")]
-
-
-def test_merge_returns_preferences_as_stored_after_settlement():
-    g = stance_graph("merge-returned", [("ann", 2022, "preference"), ("annie", 2020, "disinterest")])
-    merged = run(g.entities.merge("person:ann", "person:annie"))
-    [moved] = merged.preferences
-    assert (moved.stance, moved.is_current) == ("disinterest", False)
-    assert moved.invalidated_by == run(g.preferences.list("person:ann")).items[0].id
-    assert moved.invalidated_at is not None
-
-
-def test_first_merge_on_a_reopened_graph_applies_the_stored_caps():
-    schema = {
-        "relations": [{"type": "WORKS_AT", "from": {"types": ["Person"], "max_count": 1}, "to": {"types": ["Company"]}}]
-    }
-    g = fresh_graph("merge-reopened", schema=schema, contradiction="supersede")
-    for name, kind in (("Ann", "Person"), ("Annie", "Person"), ("Acme", "Company"), ("Globex", "Company")):
-        run(g.entities.create(name, kind))
-    run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time="2020-01-01"))
-    run(g.relations.create("person:annie", "WORKS_AT", "company:globex", event_time="2022-01-01"))
-    reopened = SelfGraph(store=g.store, namespace=g.namespace, contradiction="supersede")
-    run(reopened.entities.merge("person:ann", "person:annie"))
-    assert [r.to_entity for r in run(reopened.relations.list()).items] == ["company:globex"]

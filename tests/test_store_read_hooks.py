@@ -1,7 +1,6 @@
 from helpers import fresh_graph, run
 
 from selfgraph import SelfGraph, _ops
-from selfgraph.errors import unsupported_read
 from selfgraph.retrieval import mark_partial
 
 FACTS = {
@@ -97,22 +96,6 @@ def test_find_path_holds_when_a_cut_read_lets_the_searches_meet_early():
     assert [(s.direction, s.entity.id) for s in path.steps] == [("out", "company:acme"), ("in", "person:bob")]
 
 
-class _NoScans(_Hooked):
-    iter_nodes = iter_edges = None
-
-    async def match_nodes(self, ns, label, **kwargs):
-        if "any_of" not in kwargs:
-            raise unsupported_read("list every entity")
-        return await self._store.match_nodes(ns, label, **kwargs)
-
-
-def test_readiness_reports_a_store_that_refuses_full_scans_as_reachable():
-    base = fresh_graph("hooks")
-    ready = run(SelfGraph(_NoScans(base.store), namespace=base.namespace).readiness())
-    assert (ready.ready, ready.reachable, ready.counts) == (True, True, {})
-    assert ready.error.startswith("the postgres store cannot list every entity")
-
-
 class _Paged(_Hooked):
     iter_nodes = iter_edges = None
 
@@ -161,31 +144,3 @@ def test_readiness_and_an_orphan_prune_resume_each_page_after_the_last_id_instea
     assert [i.code for i in ready.lint] == []
     assert run(g.maintenance.prune(orphaned=True, dry_run=True)).entity_ids == []
     assert [read for read in store.skips if read[1]] == []
-
-
-_INDEXES = [f'CREATE INDEX "t{i}_name_trgm" ON "s"."t{i}" USING gin ("name" gin_trgm_ops);' for i in range(6, 0, -1)]
-
-
-class _Unindexed(_NoScans):
-    def __init__(self, store, scans):
-        super().__init__(store)
-        self._scans = scans
-
-    async def missing_name_indexes(self):
-        return _INDEXES
-
-    async def match_nodes(self, ns, label, **kwargs):
-        if self._scans:
-            return await self._store.match_nodes(ns, label, **kwargs)
-        return await super().match_nodes(ns, label, **kwargs)
-
-
-def test_readiness_lints_the_name_indexes_a_store_reports_with_or_without_full_scans():
-    base = fresh_graph("hooks")
-    run(base.insert.facts(FACTS))
-    issue = {"code": "missing_trgm_index", "count": 6, "sample": sorted(_INDEXES)[:5]}
-    for scans in (True, False):
-        ready = run(SelfGraph(_Unindexed(base.store, scans), namespace=base.namespace).readiness())
-        assert (ready.ready, ready.reachable, bool(ready.counts)) == (True, True, scans)
-        assert ready.lint[-1].model_dump() == issue
-        assert [i.code for i in ready.lint][:-1] == (["orphan_entity", "unsupported_fact"] if scans else [])

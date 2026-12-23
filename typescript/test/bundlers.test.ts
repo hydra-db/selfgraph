@@ -1,10 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { build, type Format } from "esbuild";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { buildCli } from "./helpers.js";
+import { beforeAll, describe, expect, it } from "vitest";
+import { buildCli, tempDir } from "./helpers.js";
 
 const DIST = join(import.meta.dirname, "../dist");
 const RUN_TIME =
@@ -26,15 +25,12 @@ const APPS = {
 };
 const EXPECTED = SQLITE ? "person:ada-lovelace\nAda Lovelace" : "person:ada-lovelace";
 
-let dir: string;
+const dir = tempDir("sg-bundle-");
 
 beforeAll(() => {
   buildCli();
-  dir = mkdtempSync(join(tmpdir(), "sg-bundle-"));
   for (const [name, source] of Object.entries(APPS)) writeFileSync(join(dir, name), source);
 });
-
-afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 describe("an app bundled with esbuild", () => {
   it.each<[string, Format]>([

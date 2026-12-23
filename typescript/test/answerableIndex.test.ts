@@ -1,5 +1,4 @@
 import { expect, it } from "vitest";
-
 import { answerReports, fillGraph, random } from "./answerableGraphs.js";
 import { forEachStore, freshGraphs } from "./helpers.js";
 

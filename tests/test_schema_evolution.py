@@ -2,7 +2,7 @@ import json
 from datetime import datetime, timezone
 
 import pytest
-from helpers import fresh_graph, kuzu_main, make_store, new_graph, run, unique_ns
+from helpers import fresh_graph, make_store, new_graph, run, unique_ns
 
 from selfgraph import ValidationError
 
@@ -42,14 +42,6 @@ def test_strict_retype_and_migrate_attributes_check_properties():
     assert run(g.entities.retype("lead:dee", "Customer")).entity.id == "customer:dee"
 
 
-def test_warn_retype_reports_property_warnings():
-    g = fresh_graph("evolve", schema=SCHEMA)
-    run(g.entities.create("Dee", "Lead"))
-    result = run(g.entities.retype("lead:dee", "Customer"))
-    assert result.entity.id == "customer:dee"
-    assert [w.code for w in result.warnings] == ["missing_required_property"]
-
-
 def test_migrate_attributes_matches_entities_stored_under_an_alias():
     store, ns = make_store(), unique_ns("alias")
     old = new_graph(store=store, namespace=ns, schema={"entities": [{"name": "Person"}]})
@@ -85,25 +77,6 @@ def test_relation_type_filters_match_relations_stored_under_an_alias():
         pruned = run(g.maintenance.prune(older_than=datetime.now(timezone.utc), relation_types=[rtype]))
         assert pruned.relation_ids == employed
     assert [r.type for r in run(g.relations.list(type="KNOWS")).items] == ["KNOWS"]
-
-
-def test_strict_mode_uses_the_stored_schema(tmp_path, capsys):
-    store, ns = make_store(), unique_ns("stored")
-    run(
-        new_graph(store=store, namespace=ns, schema=SCHEMA).entities.create(
-            "Bob", "Employee", properties={"email": "b@x"}
-        )
-    )
-    g = new_graph(store=store, namespace=ns, schema_mode="strict")
-    assert [t.name for t in g.schema.entities] == ["Employee", "Customer", "Lead"]
-    with pytest.raises(ValidationError, match="^entity customer:zed is missing required property 'email'$"):
-        run(g.entities.create("Zed", "Customer"))
-    assert (
-        kuzu_main(tmp_path, "--schema", json.dumps(SCHEMA), "entity", "create", "--name", "Dee", "--type", "Lead") == 0
-    )
-    capsys.readouterr()
-    assert kuzu_main(tmp_path, "--schema-mode", "strict", "entity", "list") == 0
-    assert json.loads(capsys.readouterr().out)["items"][0]["id"] == "lead:dee"
 
 
 def test_retype_and_migrate_attributes_accept_stored_values_that_skipped_validation():

@@ -1,16 +1,14 @@
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { KuzuStore, SelfGraph, StoreError } from "../src/index.js";
 import { buildStore, DEFAULT_SETTINGS } from "../src/runtime.js";
 import { kuzuError } from "../src/stores/kuzu.js";
-import { buildCli, holdKuzuLock, runCli } from "./helpers.js";
+import { buildCli, holdKuzuLock, runCli, tempDir } from "./helpers.js";
 
-const root = mkdtempSync(join(tmpdir(), "selfgraph-ts-open-"));
+const root = tempDir("selfgraph-ts-open-");
 beforeAll(buildCli);
-afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 async function failure(call: () => Promise<unknown>): Promise<StoreError> {
   try {

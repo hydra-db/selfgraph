@@ -23,22 +23,6 @@ from typing import Any
 _GREP_CACHE_MAX = 10_000_000
 
 
-class TypeKeep:
-    """A keep filter that accepts an entity by its type alone, so a scan can decide it once per type.
-
-    @param key (Callable[[str], str]): maps an entity type to its comparison key.
-    @param wanted (set[str]): the accepted keys.
-    """
-
-    __slots__ = ("key", "wanted")
-
-    def __init__(self, key: Callable[[str], str], wanted: set[str]) -> None:
-        self.key, self.wanted = key, wanted
-
-    def __call__(self, entity: Any) -> bool:
-        return self.key(entity.type) in self.wanted
-
-
 class SeedTables:
     """The lookups for one seed index (a list of (Entity, folded, length, counts, name, history) entries).
 
@@ -81,24 +65,20 @@ class SeedTables:
         """NUL separates documents in the blob, so a document holding one would let a match span two entries."""
         return not any("\x00" in e[1] for e in entries)
 
-    def kept(self, keep: Callable[[Any], bool] | None, entries: list) -> tuple[list[bool] | None, int, int]:
+    def kept(self, keep: Callable[[Any], bool] | None) -> tuple[list[bool] | None, int, int]:
         """Which entries keep accepts, and the corpus size and total length over them.
 
-        @param keep (Callable | None): the filter, or None for all.
-        @param entries (list): the seed index these tables were built from.
+        @param keep (Callable | None): the filter, which reads only an entity's type, or None for all.
 
         @return (tuple): (a flag per entry or None for all, document count, total length).
         """
         if keep is None:
             return None, len(self.lengths), sum(self.lengths)
-        if isinstance(keep, TypeKeep):
-            ok = [keep(r) for r in self.type_reps]
-            flags = [ok[ti] for ti in self.type_idx]
-            n = sum(c for c, y in zip(self.type_n, ok, strict=True) if y)
-            total = sum(c for c, y in zip(self.type_total, ok, strict=True) if y)
-            return flags, n, total
-        flags = [bool(keep(e[0])) for e in entries]
-        return flags, sum(flags), sum(ln for ln, f in zip(self.lengths, flags, strict=True) if f)
+        ok = [keep(r) for r in self.type_reps]
+        flags = [ok[ti] for ti in self.type_idx]
+        n = sum(c for c, y in zip(self.type_n, ok, strict=True) if y)
+        total = sum(c for c, y in zip(self.type_total, ok, strict=True) if y)
+        return flags, n, total
 
     def grep_hits(self, term: str) -> array:
         """The sorted indices of the entries whose folded text contains term."""

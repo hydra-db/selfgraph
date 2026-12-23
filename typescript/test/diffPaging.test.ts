@@ -14,18 +14,12 @@ import {
   ANN_AT_ACME,
   forEachStore,
   freshGraphs,
+  instant,
   SINGLE_EMPLOYER,
   type StoreSpec,
   tempKuzu,
   uniqueNs,
 } from "./helpers.js";
-
-async function instant(): Promise<Date> {
-  await new Promise((r) => setTimeout(r, 10));
-  const stamp = new Date();
-  await new Promise((r) => setTimeout(r, 10));
-  return stamp;
-}
 
 /**
  * Write a window holding every kind of change, some sharing a known time.

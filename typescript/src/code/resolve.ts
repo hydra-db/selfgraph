@@ -9,7 +9,7 @@ const TYPE_KINDS = new Set(["class", "struct", "interface", "enum", "type"]);
 const FUNC_KINDS = new Set(["function", "method"]);
 const DEPTH = 6;
 export const PLACES: Record<string, string> = { root: "", lib: "lib", src: "src" };
-const WS = "[ \\t\\n\\r\\f\\v]";
+export const WS = "[ \\t\\n\\r\\f\\v]";
 const IDENT = /^[$@#]?[A-Za-z_][A-Za-z0-9_$]*$/;
 const TYPE = /^\\?[A-Za-z_$][A-Za-z0-9_$]*(?:(?:\.|::|\\)[A-Za-z_$][A-Za-z0-9_$]*)*$/;
 const WRAPPERS = new RegExp(
@@ -20,7 +20,7 @@ const ELEMS = new RegExp(
     `ArrayList|IEnumerable|IList|MutableList|Collection)${WS}*[[<]([\\s\\S]*)[\\]>]$`,
 );
 const SPACES = new RegExp(`${WS}+`, "g");
-const TRAILING = new RegExp(`[${PY_WS_CLASS}]+$`, "u");
+export const TRAILING = new RegExp(`[${PY_WS_CLASS}]+$`, "u");
 const NULLS = new Set(["None", "null", "undefined", "nil"]);
 const SLOT = /^\{\w+\}$/;
 const NEW = new RegExp(`^new${WS}`);
@@ -235,7 +235,7 @@ export function shapeType(text: string): [string, string][] {
  * @param path (string): the path.
  * @return (string): the normalized path, "" for the root itself.
  */
-function norm(path: string): string {
+export function norm(path: string): string {
   const parts: string[] = [];
   for (const part of path.split("/")) {
     if (part === "" || part === ".") continue;
@@ -2053,6 +2053,24 @@ class Resolver {
   }
 
   /**
+   * A type, then its bases breadth first, each once and 64 at most.
+   *
+   * @param cls (Sym): the type.
+   * @return (Generator<Sym>): the types, nearest first, each type's bases resolved only when the walk goes on.
+   */
+  *lineage(cls: Sym): Generator<Sym> {
+    const seen: Sym[] = [];
+    const pending = [cls];
+    while (pending.length && seen.length < 64) {
+      const current = pending.shift()!;
+      if (seen.includes(current)) continue;
+      seen.push(current);
+      yield current;
+      pending.push(...this.basesOf(current).map((base) => base[0]));
+    }
+  }
+
+  /**
    * Whether a type or one of its bases defines a member name in more than one file, so a call is ambiguous.
    *
    * @param cls (Sym): the type.
@@ -2060,15 +2078,7 @@ class Resolver {
    * @return (boolean): true when the name is ambiguous on the type.
    */
   clashed(cls: Sym, name: string): boolean {
-    const seen: Sym[] = [];
-    const pending = [cls];
-    while (pending.length && seen.length < 64) {
-      const current = pending.shift()!;
-      if (seen.includes(current)) continue;
-      seen.push(current);
-      if (current.clashes.has(name)) return true;
-      pending.push(...this.basesOf(current).map((base) => base[0]));
-    }
+    for (const current of this.lineage(cls)) if (current.clashes.has(name)) return true;
     return false;
   }
 
@@ -2080,15 +2090,7 @@ class Resolver {
    * @return (boolean): whether the attribute is assigned on the type or a base.
    */
   assigned(cls: Sym, name: string): boolean {
-    const seen: Sym[] = [];
-    const pending = [cls];
-    while (pending.length && seen.length < 64) {
-      const current = pending.shift()!;
-      if (seen.includes(current)) continue;
-      seen.push(current);
-      if (current.fields.has(name)) return true;
-      pending.push(...this.basesOf(current).map((base) => base[0]));
-    }
+    for (const current of this.lineage(cls)) if (current.fields.has(name)) return true;
     return false;
   }
 
@@ -2101,12 +2103,7 @@ class Resolver {
    * @return (Value | null): ["obj", class] or ["elems", class], or null.
    */
   field(cls: Sym, name: string, depth: number): Value | null {
-    const seen: Sym[] = [];
-    const pending = [cls];
-    while (pending.length && seen.length < 64) {
-      const current = pending.shift()!;
-      if (seen.includes(current)) continue;
-      seen.push(current);
+    for (const current of this.lineage(cls)) {
       const held = current.fields.get(name) ?? [];
       const getter = current.members.get(name);
       const outcomes = held.map(([f, b]) =>
@@ -2120,7 +2117,6 @@ class Resolver {
           outcomes,
         ) ?? this.agree(outcomes);
       if (held.length) return found !== null && (found[0] === "obj" || found[0] === "elems") ? found : null;
-      pending.push(...this.basesOf(current).map((base) => base[0]));
     }
     return null;
   }
@@ -2300,19 +2296,14 @@ class Resolver {
     const segs = this.segments(f, callee);
     const receiver = segs.length > 1 ? this.receiver(f, offset, segs.slice(0, -1), depth) : null;
     const name = segs[segs.length - 1]!;
-    const seen: Sym[] = [];
-    const pending = receiver !== null && (receiver[0] === "obj" || receiver[0] === "type") ? [receiver[1]] : [];
-    while (pending.length && seen.length < 64) {
-      const current = pending.shift()!;
-      if (seen.includes(current)) continue;
-      seen.push(current);
+    if (receiver === null || (receiver[0] !== "obj" && receiver[0] !== "type")) return null;
+    for (const current of this.lineage(receiver[1])) {
       const clashed = current.clashes.get(name);
       if (clashed !== undefined) {
         const outcomes = clashed.map((sym) => this.returnsOf(sym, depth));
         return outcomes.includes(null) ? null : this.agree(outcomes);
       }
       if (current.members.has(name)) return null;
-      pending.push(...this.basesOf(current).map((base) => base[0]));
     }
     return null;
   }
@@ -2625,15 +2616,7 @@ class Resolver {
     const found = [...new Set(spaces)].flatMap((space) => this.extensions.get(`${lang}\0${space}`)?.get(name) ?? []);
     const held = this.lookup(f, offset, name);
     if (held !== null && held[0] === "sym" && held[1].decl.owner_type) found.push(held[1]);
-    const chain: Sym[] = [];
-    const pending = receiver !== null ? [receiver[1] as Sym] : [];
-    while (pending.length && chain.length < 64) {
-      const current = pending.shift()!;
-      if (!chain.includes(current)) {
-        chain.push(current);
-        pending.push(...this.basesOf(current).map((base) => base[0]));
-      }
-    }
+    const chain = receiver !== null ? [...this.lineage(receiver[1] as Sym)] : [];
     const out: Sym[] = [];
     for (const sym of new Set(found)) {
       const [low, high] = sym.sigs.length ? counts(sym.sigs[0]!.value) : [0, UNBOUNDED];

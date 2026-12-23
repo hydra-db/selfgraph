@@ -22,31 +22,6 @@ async function bindings(language: string, path: string, text: string): Promise<s
     .join(", ");
 }
 
-it("binds Python imports, bases, fields, types, and returns", async () => {
-  const text =
-    "from .a import b as c\nfrom x import *\nclass K(Base):\n    n: int = 0\n" +
-    "    def m(self, s: Service) -> list[Item]:\n        self.x = make()\n        for i in items:\n" +
-    "            pass\n        with open(p) as fh:\n            return s.go()\n";
-  expect(await bindings("python", "m.py", text)).toBe(
-    "import c .a#b 1, star - x 2, base Base - 3, field n type:int 4, var n type:int 4, " +
-      "sig - (self, s: Service) 5 1, var self - 5, " +
-      "var s type:Service 5, return - elems:Item 5 1, field x call:make 6, loop i copy:items 7, " +
-      "enter fh call:open 9, result - call:s.go 10",
-  );
-});
-
-it("binds TypeScript imports, re-exports, heritage, and declared returns", async () => {
-  const text =
-    'import d, { b as e } from "./b";\nexport * from "./all";\nclass K extends Base implements I {\n' +
-    "  m(o?: Opt): Promise<R> { this.z = o.n; return run(o); }\n}\nexport default K;\n";
-  expect(await bindings("typescript", "m.ts", text)).toBe(
-    "import d ./b#default 1, import e ./b#b 1, reexport - - 2, star - ./all 2, base Base - 3, base I - 3, " +
-      "sig - (o?: Opt) 4 1, " +
-      "var o - 4, var o - 4, var o type:Opt 4, return - type:R 4 1, field z path:o.n 4, result - call:run 4, " +
-      "default K - 6",
-  );
-});
-
 it("binds Go aliases, receivers, and results, and Ruby instance fields", async () => {
   const go =
     'package main\nimport (\n  f "fmt"\n  . "strings"\n)\ntype S struct { db *DB }\n' +

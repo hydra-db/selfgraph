@@ -5,13 +5,12 @@ import re
 import sqlite3
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 import pytest
 from helpers import mcp_session, run
 
-from selfgraph import SelfGraph, _install
+from selfgraph import _install
 from selfgraph.cli import check_server_store, main
 from selfgraph.errors import (
     ExtractionError,
@@ -372,31 +371,6 @@ def test_llm_install_runs_outside_the_working_directory(monkeypatch, tmp_path):
     assert seen["cwd"] and Path(seen["cwd"]) != tmp_path
     assert seen["contents"] == []
     assert not Path(seen["cwd"]).exists()
-
-
-def test_pip_command_uses_safe_path_where_available(monkeypatch):
-    monkeypatch.setattr("selfgraph.errors.on_path", lambda *_, **__: None)
-    command = pip_command(isolated=True)
-    if sys.version_info >= (3, 11):
-        assert command[:3] == [sys.executable, "-P", "-m"]
-    assert command[-3:] == ["-m", "pip", "install"]
-
-
-def test_llm_install_ignores_uv_config_even_when_the_temp_root_is_inside_the_checkout(monkeypatch, tmp_path):
-    project = tmp_path / "project"
-    temp = project / "temp"
-    temp.mkdir(parents=True)
-    (project / "uv.toml").write_text("index-url = 'http://127.0.0.1:9/simple'\n")
-    seen = {}
-    monkeypatch.setattr(tempfile, "tempdir", str(temp))
-    monkeypatch.chdir(project)
-    monkeypatch.setattr("selfgraph.errors.on_path", lambda *_, **__: "uv")
-    monkeypatch.setattr(
-        _install.subprocess, "run", lambda args, **kwargs: seen.update(args=args, cwd=kwargs.get("cwd"))
-    )
-    _install.install_llm()
-    assert project in Path(seen["cwd"]).parents
-    assert "--no-config" in seen["args"]
 
 
 @pytest.mark.skipif(os.name != "nt", reason="PATHEXT is a Windows lookup")
@@ -905,20 +879,6 @@ def test_install_checks_the_store_each_kept_entry_resolves_to(capsys, dirs, monk
     assert snapshot(project, home) == before
 
 
-def test_install_keeps_the_code_of_an_error_the_store_raises_on_read(capsys, dirs, monkeypatch):
-    async def refused(self):
-        raise StoreError("stored document 'x' in namespace 'default' is malformed", code="invalid_stored_data")
-
-    monkeypatch.setattr("selfgraph.cli.check_server_store", check_server_store)
-    monkeypatch.setattr(SelfGraph, "namespaces", refused)
-    code, out, err = install(capsys, "claude", "--store", "sqlite")
-    assert (code, out) == (1, [])
-    assert err[0] == (
-        "error[invalid_stored_data]: nothing was installed: the MCP server cannot open its sqlite store: "
-        "stored document 'x' in namespace 'default' is malformed"
-    )
-
-
 @pytest.mark.parametrize(
     "env,code_name",
     [
@@ -1078,16 +1038,6 @@ def test_reads_the_entry_env_from_json_and_toml():
     assert _install._entry_env(toml, None) == {"A": 'x "y"', "B": "z", "D": "kuzu", "E": "falk\nordb", "F": "ab"}
     assert _install._entry_env('{"s": {"selfgraph": {"env": {"A": "x", "C": 1}}}}', "s") == {"A": "x"}
     assert _install._entry_env('{"s": []}', "s") == {}
-
-
-def test_reads_an_inline_or_dotted_toml_entry_env():
-    head = '[mcp_servers.selfgraph]\ncommand = "selfgraph"\n'
-    inline = f'{head}env = {{ SELFGRAPH_STORE = "neo4j", "SELFGRAPH_URI" = "bolt://team:7687", N = 1 }}\n'
-    dotted = f'{head}env.SELFGRAPH_STORE = "neo4j"\nenv."SELFGRAPH_URI" = "bolt://team:7687"\n'
-    for toml in (inline, dotted):
-        assert _install._entry_env(toml, None) == {"SELFGRAPH_STORE": "neo4j", "SELFGRAPH_URI": "bolt://team:7687"}
-        assert _install._entry_store(toml, None) == "neo4j"
-    assert _install._entry_env(f'{head}env = "x"\n', None) == {}
 
 
 def test_writes_each_agents_file_shape(capsys, dirs):

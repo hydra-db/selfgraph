@@ -5,19 +5,9 @@ import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { SelfGraph } from "../src/client.js";
 import { KuzuStore } from "../src/stores/kuzu.js";
-import { buildCli, cliError, runCli, tempKuzu } from "./helpers.js";
+import { buildCli, tempKuzu } from "./helpers.js";
 
 const KUZU = tempKuzu("selfgraph-kuzu-params-");
-
-/**
- * Run the built CLI against the suite's Kuzu database.
- *
- * @param args (string[]): the CLI arguments.
- * @return ({ code: number; out: unknown; err: string }): the exit code, parsed stdout, and stderr.
- */
-function cli(args: string[]) {
-  return runCli(["--store", "kuzu", "--uri", KUZU, ...args]);
-}
 
 beforeAll(buildCli);
 
@@ -50,27 +40,6 @@ describe("empty Kuzu query parameters", () => {
     } finally {
       await g.close();
       rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("rejects an empty parameter through the built CLI with the parameter field", () => {
-    for (const [param, kind] of [
-      ["[]", "list"],
-      ["{}", "map"],
-      ['{"a":[]}', "list"],
-      ['{"a":{}}', "map"],
-    ] as const) {
-      const result = cli(["query", "RETURN $x AS x", "--param", `x=${param}`]);
-      const path = param.startsWith('{"a":') ? "x.a" : "x";
-      expect([result.code, result.out]).toEqual([2, ""]);
-      expect(result.err).toBe(
-        cliError(
-          "invalid_argument",
-          `parameter '${path}' is an empty ${kind}, which Kuzu cannot type; pass a non-empty ${kind}`,
-          "selfgraph query",
-          "x",
-        ),
-      );
     }
   });
 

@@ -1,6 +1,5 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-
 import { beforeAll, expect, it } from "vitest";
 
 import { decisionId, type Extraction, relationId, type SelfGraph, ValidationError } from "../src/index.js";
@@ -153,6 +152,7 @@ function suite(spec: StoreSpec) {
 await forEachStore("export facts", suite);
 
 const dir = tempDir("sg-export-cli-");
+
 const cli = (ns: string, args: string[]) =>
   runCli(["--store", "kuzu", "--uri", join(dir, "cli.kuzu"), "--namespace", ns, ...args], {
     env: { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined },

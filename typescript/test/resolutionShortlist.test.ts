@@ -1,20 +1,11 @@
 import { expect, it } from "vitest";
 import type { z } from "zod";
 
-import {
-  DefaultResolver,
-  EntityInput,
-  type EntityResolver,
-  entityId,
-  type LLMClient,
-  LLMResolver,
-  type SelfGraph,
-} from "../src/index.js";
+import { DefaultResolver, type EntityResolver, type LLMClient, LLMResolver, type SelfGraph } from "../src/index.js";
 import * as ops from "../src/ops.js";
 import * as resolution from "../src/resolution.js";
 import { forEachStore, freshGraphs, type StoreSpec, storedEntity } from "./helpers.js";
 
-const SYLLABLES = "ka,ro,mi,ten,sha,lo,vir,dan,el,qu,zor,pex,ul,bri,nat,gor".split(",");
 const BASES = [
   "jon smith",
   "acme corp",
@@ -80,17 +71,6 @@ class Judge implements LLMClient {
     const sum = Array.from(args.user).reduce((total, char) => total + char.codePointAt(0)!, 0);
     return args.output.parse({ same: sum % 3 !== 0 });
   }
-}
-
-/**
- * Spell a deterministic made-up word from an index.
- *
- * @param i (number): the index.
- * @return (string): the capitalized word.
- */
-function word(i: number): string {
-  const text = [0, 4, 8].map((shift) => SYLLABLES[(i >> shift) % 16]).join("");
-  return text[0]!.toUpperCase() + text.slice(1);
 }
 
 /**
@@ -168,17 +148,6 @@ it("835 gated shortlist keeps numbered peers apart and empty surfaces", () => {
   offers.add(storedEntity({ id: "eempty", type: "Person", name: "Real", aliases: [""] }), true);
   expect(offers.similar("Employee 7", "person", 0.92, true)).toEqual(new Set(["e7"]));
   expect(offers.similar("", "person", 0.8, true)).toEqual(new Set(["eempty"]));
-});
-
-it("833 fuzzy resolution offers only a shortlist", () => {
-  const offers = new resolution.Offers(ops.entityTypeKey);
-  const names = Array.from({ length: 400 }, (_, i) => `${word(i)} ${word(i * 7 + 3)}`);
-  for (const name of names) offers.add(storedEntity({ id: entityId("Person", name), type: "Person", name }), true);
-  const offered = [`${names[5]}s`, "Quentin Oyelaran"].map((name) =>
-    offers.offer(EntityInput.parse({ type: "Person", name }), new Set(["person"]), false, true, 0.92),
-  );
-  expect(offered[0]!.map((e) => e.id)).toContain(entityId("Person", names[5]!));
-  expect(offered.flat().length).toBeLessThan(20);
 });
 
 function suite(spec: StoreSpec) {

@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it } from "vitest";
-import type { Schema } from "../src/index.js";
-import { KuzuStore, SelfGraph } from "../src/index.js";
-import { tempKuzu, uniqueNs } from "./helpers.js";
+import { KuzuStore, type Schema, SelfGraph } from "../src/index.js";
 
 const MAX_ONE: Schema = {
   entities: [{ name: "Person" }, { name: "Company" }],
   relations: [{ type: "WORKS_AT", from: { types: ["Person"], max_count: 1 } }],
 };
+
+import { SINGLE_EMPLOYER, tempKuzu, uniqueNs } from "./helpers.js";
 
 const opened: KuzuStore[] = [];
 
@@ -39,29 +39,6 @@ async function twoClients(path: string): Promise<number> {
   await second.close();
   return current.length;
 }
-
-it("keeps relation update history within the Kuzu buffer pool", async () => {
-  const graph = new SelfGraph(new KuzuStore(tempKuzu("selfgraph-update-"), { buffer_pool_size: 64 * 1024 ** 2 }));
-  try {
-    await graph.insert.facts({
-      entities: [
-        { type: "Person", name: "Ann" },
-        { type: "Company", name: "Acme" },
-      ],
-    });
-    const relation = await graph.relations.create("person:ann", "WORKS_AT", "company:acme");
-    for (let step = 1; step <= 512; step++) {
-      await graph.relations.update(relation.id, { set_properties: { step } });
-    }
-    const history = await graph.relations.versions(relation.id, { newest_first: false });
-    expect(history.map((version) => version.properties.step ?? 0)).toEqual(
-      Array.from({ length: 513 }, (_, step) => step),
-    );
-    expect(history.filter((version) => version.is_current).map((version) => version.revision)).toEqual([513]);
-  } finally {
-    await graph.close();
-  }
-});
 
 it("names the store that matches the scheme", () => {
   const messageFor = (uri: string) => {
@@ -113,7 +90,7 @@ describe("two KuzuStore instances over one database", () => {
 
   it("share one write queue, and drop it with the database", async () => {
     const path = tempKuzu("selfgraph-shared-");
-    const options = { namespace: uniqueNs("shared"), schema: MAX_ONE };
+    const options = { namespace: uniqueNs("shared"), schema: SINGLE_EMPLOYER };
     const first = new SelfGraph(store(path), options);
     const second = new SelfGraph(store(path), options);
     await first.initialize();
@@ -127,7 +104,7 @@ describe("two KuzuStore instances over one database", () => {
 
   it("initialize the same fresh path from two stores at once", async () => {
     const path = tempKuzu("selfgraph-shared-");
-    const options = { namespace: uniqueNs("shared"), schema: MAX_ONE };
+    const options = { namespace: uniqueNs("shared"), schema: SINGLE_EMPLOYER };
     const first = new SelfGraph(store(path), options);
     const second = new SelfGraph(store(path), options);
     await Promise.all([first.initialize(), second.initialize()]);

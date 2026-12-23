@@ -2,13 +2,11 @@
 import argparse
 import asyncio
 import io
-import os
 import sys
 import traceback
 from contextlib import redirect_stderr, redirect_stdout
 
-REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(REPO, "src"))
+import _harness  # noqa: F401
 
 DEAD_URI = "bolt://127.0.0.1:1"
 
@@ -41,11 +39,10 @@ def _chain_text(exc):
     return "\n".join(parts)
 
 
-async def _api_direct(store_kind, uri, password):
+async def _api_direct(store_kind, password):
     """Open a store with a marker password through the SDK and capture the failure text.
 
     @param store_kind (str): the bolt store kind.
-    @param uri (str): the dead bolt uri.
     @param password (str): the marker password.
     @return (str): the captured text.
     """
@@ -55,18 +52,17 @@ async def _api_direct(store_kind, uri, password):
     out = io.StringIO()
     try:
         with redirect_stdout(out), redirect_stderr(out):
-            graph = selfgraph.SelfGraph(store=stores[store_kind](uri, auth=("neo4j", password)))
+            graph = selfgraph.SelfGraph(store=stores[store_kind](DEAD_URI, auth=("neo4j", password)))
             await graph.entities.list()
     except Exception as exc:  # noqa: BLE001
         return out.getvalue() + _chain_text(exc)
     return out.getvalue()
 
 
-async def _api_settings(store_kind, uri, password, embed):
+async def _api_settings(store_kind, password, embed):
     """Build a graph from settings, with the password embedded in the uri when asked, and capture the failure.
 
     @param store_kind (str): the bolt store kind.
-    @param uri (str): the dead bolt uri.
     @param password (str): the marker password.
     @param embed (bool): embed the credential in the uri instead of the auth field.
     @return (str): the captured text.
@@ -77,7 +73,7 @@ async def _api_settings(store_kind, uri, password, embed):
     if embed:
         settings = GraphSettings(store=store_kind, uri=f"bolt://neo4j:{password}@127.0.0.1:1")
     else:
-        settings = GraphSettings(store=store_kind, uri=uri, auth=f"neo4j:{password}")
+        settings = GraphSettings(store=store_kind, uri=DEAD_URI, auth=f"neo4j:{password}")
     try:
         with redirect_stdout(out), redirect_stderr(out):
             check_settings(settings)
@@ -97,18 +93,17 @@ def _text(stream):
     return stream.buffer.getvalue().decode("utf-8")
 
 
-def _cli(store_kind, uri, password):
+def _cli(store_kind, password):
     """Run the CLI against the dead store with a marker password and capture both streams.
 
     @param store_kind (str): the bolt store kind.
-    @param uri (str): the dead bolt uri.
     @param password (str): the marker password.
     @return (str): stdout and stderr.
     """
     from selfgraph.cli import main
 
     out, err = (io.TextIOWrapper(io.BytesIO(), encoding="utf-8", write_through=True) for _ in range(2))
-    argv = ["--store", store_kind, "--uri", uri, "--auth", f"neo4j:{password}", "entity", "list"]
+    argv = ["--store", store_kind, "--uri", DEAD_URI, "--auth", f"neo4j:{password}", "entity", "list"]
     try:
         with redirect_stdout(out), redirect_stderr(err):
             main(argv)
@@ -117,11 +112,10 @@ def _cli(store_kind, uri, password):
     return _text(out) + _text(err)
 
 
-async def _mcp(store_kind, uri, password):
+async def _mcp(store_kind, password):
     """Configure the MCP server with a marker password, call a tool, and capture the failure.
 
     @param store_kind (str): the bolt store kind.
-    @param uri (str): the dead bolt uri.
     @param password (str): the marker password.
     @return (str): the captured text.
     """
@@ -131,7 +125,7 @@ async def _mcp(store_kind, uri, password):
     out = io.StringIO()
     try:
         with redirect_stdout(out), redirect_stderr(out):
-            await server.configure(GraphSettings(store=store_kind, uri=uri, auth=f"neo4j:{password}"))
+            await server.configure(GraphSettings(store=store_kind, uri=DEAD_URI, auth=f"neo4j:{password}"))
             await server.list_entities()
     except Exception as exc:  # noqa: BLE001
         text = out.getvalue() + _chain_text(exc)
@@ -228,11 +222,11 @@ async def run(store_kind):
             leaks += [(path, password, token) for path, text in await _postgres(password) if token in text]
             continue
         checks = [
-            ("api.direct", await _api_direct(store_kind, DEAD_URI, password)),
-            ("api.settings", await _api_settings(store_kind, DEAD_URI, password, embed=False)),
-            ("api.uri_embedded", await _api_settings(store_kind, DEAD_URI, password, embed=True)),
-            ("cli", await asyncio.to_thread(_cli, store_kind, DEAD_URI, password)),
-            ("mcp", await _mcp(store_kind, DEAD_URI, password)),
+            ("api.direct", await _api_direct(store_kind, password)),
+            ("api.settings", await _api_settings(store_kind, password, embed=False)),
+            ("api.uri_embedded", await _api_settings(store_kind, password, embed=True)),
+            ("cli", await asyncio.to_thread(_cli, store_kind, password)),
+            ("mcp", await _mcp(store_kind, password)),
         ]
         for path, text in checks:
             if token in text or password in text:

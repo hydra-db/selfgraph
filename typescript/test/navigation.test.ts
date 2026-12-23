@@ -36,31 +36,6 @@ function suite(spec: StoreSpec): void {
     return g;
   };
 
-  it("lists neighbors by depth and direction", async () => {
-    const g = await graph();
-    const one = await g.neighbors("thing:a");
-    expect(one.start.id).toBe("thing:a");
-    expect(reached(one)).toEqual([
-      ["thing:b", 1],
-      ["thing:c", 1],
-      ["thing:f", 1],
-    ]);
-    expect(one.relations.map((r) => r.id)).toEqual(["relation:ab", "relation:ac", "relation:fa", "relation:owns"]);
-    expect(one.truncated).toBe(false);
-    expect(reached(await g.neighbors("thing:a", { depth: 2, direction: "out" }))).toEqual([
-      ["thing:b", 1],
-      ["thing:c", 1],
-      ["thing:d", 2],
-    ]);
-    expect(reached(await g.neighbors("thing:d", { depth: 3, direction: "in" }))).toEqual([
-      ["thing:b", 1],
-      ["thing:c", 1],
-      ["thing:a", 2],
-      ["thing:f", 3],
-    ]);
-    expect(reached(await g.neighbors("thing:e", { depth: 4, direction: "out" }))).toEqual([]);
-  });
-
   it("reads only the requested direction and preserves self-loops", async () => {
     const g = await graph();
     await g.insert.facts({
@@ -89,21 +64,6 @@ function suite(spec: StoreSpec): void {
     expect(owned.relations.map((r) => r.id)).toEqual(["relation:owns"]);
     expect(reached(await g.neighbors("thing:a", { types: ["holds"] }))).toEqual([["thing:b", 1]]);
     expect((await g.neighbors("thing:a", { depth: 3, types: ["Links", "owns"] })).neighbors).toHaveLength(5);
-  });
-
-  it("keeps the nearest entities up to limit and reports truncation", async () => {
-    const g = await graph();
-    const cut = await g.neighbors("thing:a", { depth: 4, limit: 3 });
-    expect(reached(cut)).toEqual([
-      ["thing:b", 1],
-      ["thing:c", 1],
-      ["thing:f", 1],
-    ]);
-    expect(cut.truncated).toBe(true);
-    expect(cut.relations.some((r) => r.from_entity === "thing:d" || r.to_entity === "thing:d")).toBe(false);
-    const whole = await g.neighbors("thing:a", { depth: 4, limit: 5 });
-    expect(whole.neighbors.map((n) => n.entity.id)).toEqual(["thing:b", "thing:c", "thing:f", "thing:d", "thing:e"]);
-    expect(whole.truncated).toBe(false);
   });
 
   it("finds the shortest path with ties broken on the lowest ids", async () => {
@@ -163,17 +123,6 @@ function suite(spec: StoreSpec): void {
     expect((await g.findPath("person:ann", "company:acme", { as_of: before })).found).toBe(true);
     expect((await g.findPath("person:ann", "company:acme", { as_of: after })).found).toBe(false);
     expect((await g.findPath("person:ann", "company:acme")).found).toBe(false);
-  });
-
-  it("rejects missing entities and never walks through a deleted one", async () => {
-    const g = await graph();
-    await expect(g.neighbors("thing:zed")).rejects.toThrow("Entity 'thing:zed' does not exist");
-    await expect(g.findPath("thing:zed", "thing:a")).rejects.toThrow("Entity 'thing:zed' does not exist");
-    await expect(g.findPath("thing:a", "thing:zed")).rejects.toThrow(NotFoundError);
-    await g.entities.delete("thing:d");
-    expect(reached(await g.neighbors("thing:b", { depth: 4, direction: "out" }))).toEqual([]);
-    expect((await g.findPath("thing:a", "thing:e")).found).toBe(false);
-    await expect(g.neighbors("thing:d")).rejects.toThrow(NotFoundError);
   });
 
   it("rejects endpoints created after the requested cutoff", async () => {

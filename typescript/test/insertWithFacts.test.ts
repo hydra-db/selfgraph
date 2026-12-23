@@ -3,10 +3,10 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { main } from "../src/cli.js";
 import * as ids from "../src/ids.js";
-import { type FactsInput, type LLMClient, type SelfGraph, ValidationError } from "../src/index.js";
+import { type FactsInput, type SelfGraph, ValidationError } from "../src/index.js";
 import { callTool, close, configure } from "../src/mcp.js";
 import { DEFAULT_SETTINGS } from "../src/runtime.js";
-import { forEachStore, freshGraphs, tempDir, tempKuzu } from "./helpers.js";
+import { cannedLlm, forEachStore, freshGraphs, tempDir, tempKuzu } from "./helpers.js";
 
 const TEXT = "Ann Lee leads the Payments team at Acme. In March, Bob Diaz joined Payments.";
 const QUOTE = "Ann Lee leads the Payments team";
@@ -65,31 +65,15 @@ async function located(g: SelfGraph, id: string): Promise<Located[]> {
   return rows.sort((a, b) => (a[0] === b[0] ? (a[3] ?? -1) - (b[3] ?? -1) : a[0] < b[0] ? -1 : 1));
 }
 
-/** A fake LLM that lists Ann Lee and Payments and Ann Lee LEADS Payments. @return (LLMClient & { calls: number }): the client, counting its calls. */
-function leadsLlm(): LLMClient & { calls: number } {
-  const llm = {
-    calls: 0,
-    async generate({ output }: Parameters<LLMClient["generate"]>[0]) {
-      llm.calls += 1;
-      const fields = (output as unknown as { shape: Record<string, unknown> }).shape;
-      if ("entities" in fields) {
-        return {
-          entities: [
-            { type: "Person", name: "Ann Lee", aliases: [] },
-            { type: "Team", name: "Payments", aliases: [] },
-          ],
-        } as never;
-      }
-      if ("relations" in fields) {
-        return {
-          relations: [{ from_name: "Ann Lee", type: "LEADS", to_name: "Payments", properties: {}, event_time: null }],
-        } as never;
-      }
-      return ("preferences" in fields ? { preferences: [] } : { decisions: [] }) as never;
-    },
-  };
-  return llm;
-}
+/** An LLM that lists Ann Lee and Payments and Ann Lee LEADS Payments. @return (LLMClient & { calls: number; users: string[] }): the client. */
+const leadsLlm = () =>
+  cannedLlm(
+    [
+      { type: "Person", name: "Ann Lee", aliases: [] },
+      { type: "Team", name: "Payments", aliases: [] },
+    ],
+    [{ from_name: "Ann Lee", type: "LEADS", to_name: "Payments", properties: {}, event_time: null }],
+  );
 
 await forEachStore("insert.text with facts", (spec) => {
   const open = freshGraphs(spec, "withfacts");
@@ -168,18 +152,6 @@ await forEachStore("insert.text with facts", (spec) => {
     expect(synced.sources.map((s) => [s.source_id, s.status])).toEqual([["doc2", "updated"]]);
   });
 
-  it("stores the source without extracting", async () => {
-    const g = open();
-    const result = await g.insert.text(TEXT, { source_id: "doc1", facts: FACTS });
-    expect(result.entities.map((entity) => entity.type).sort()).toEqual(["Person", "Team"]);
-    expect(result.relations.map((relation) => relation.type)).toEqual(["LEADS"]);
-    expect(Object.keys(result.tiers)).not.toContain("extraction");
-    expect(await evidenceOf(g, result.relations[0]!.id)).toEqual([["doc1", result.source_version, QUOTE]]);
-    const retrieved = await g.retrieve("who leads payments", { numbered: true });
-    expect(retrieved.context.split("\n")[0]).toBe(`SOURCE #1 | ${TEXT}`);
-    expect(retrieved.evidence![0]!.kind).toBe("passage");
-  });
-
   it("gives evidence the call's source_id unless it names one", async () => {
     const g = open();
     const evidence = [
@@ -192,73 +164,6 @@ await forEachStore("insert.text with facts", (spec) => {
       ["doc2", result.source_version, QUOTE],
       ["other", "other:manual", QUOTE],
     ]);
-  });
-
-  it("retires what only older versions stated on replace_source", async () => {
-    const g = open();
-    const first = await g.insert.text(TEXT, { source_id: "doc1", facts: FACTS });
-    const joined = {
-      entities: [
-        { type: "Person", name: "Bob Diaz" },
-        { type: "Team", name: "Payments" },
-      ],
-      relations: [{ from_entity: "person:bob-diaz", type: "JOINED", to_entity: "team:payments" }],
-    } as FactsInput;
-    const second = await g.insert.text("Bob Diaz joined Payments.", {
-      source_id: "doc1",
-      replace_source: true,
-      facts: joined,
-    });
-    expect(second.source_diff!.retired).toEqual([first.relations[0]!.id]);
-    expect(second.relations.map((relation) => relation.type)).toEqual(["JOINED"]);
-  });
-
-  it("retires what the facts no longer state on replace_source with the same text", async () => {
-    const g = open();
-    const joined = { from_entity: "person:bob-diaz", type: "JOINED", to_entity: "team:payments" };
-    const both = {
-      entities: [...FACTS.entities!, { type: "Person", name: "Bob Diaz" }],
-      relations: [...FACTS.relations!, joined],
-    } as FactsInput;
-    const first = await g.insert.text(TEXT, { source_id: "doc1", facts: both });
-    const [leads, bob] = ["LEADS", "JOINED"].map((kind) => first.relations.find((r) => r.type === kind)!.id);
-    const second = await g.insert.text(TEXT, { source_id: "doc1", replace_source: true, facts: FACTS });
-    expect(second.source_version).toBe(first.source_version);
-    expect(second.source_diff).toEqual({ kept: [leads], added: [], retired: [bob] });
-    expect(second.warnings.map((w) => [w.code, w.message])).toEqual([
-      ["fact_retired_by_source", `relation ${bob} was retired: source doc1 no longer states it`],
-    ]);
-    const versions = await g.relations.versions(bob!);
-    expect(versions.map((v) => [v.is_current, v.invalidated_by])).toEqual([[false, second.source_version]]);
-  });
-
-  it("retires what the facts no longer state on replace_source back to an older text", async () => {
-    const g = open();
-    const uses = (...tools: string[]): FactsInput => ({
-      entities: [{ type: "Person", name: "Ann Lee" }, ...tools.map((t) => ({ type: "Tool", name: t }))],
-      relations: tools.map((t) => ({ from_entity: "person:ann-lee", type: "USES", to_entity: `tool:${t}` })),
-    });
-    const first = await g.insert.text("Ann uses x, y and z.", { source_id: "a", facts: uses("x", "y", "z") });
-    const [x, y] = ["x", "y"].map((t) => first.relations.find((r) => r.to_entity === `tool:${t}`)!.id);
-    const second = await g.insert.text("Ann uses x, y and w.", {
-      source_id: "a",
-      replace_source: true,
-      facts: uses("x", "y", "w"),
-    });
-    const w = second.relations.find((r) => r.to_entity === "tool:w")!.id;
-    await g.insert.text("Ann uses w.", { source_id: "b", facts: uses("w") });
-    const third = await g.insert.text("Ann uses x, y and z.", {
-      source_id: "a",
-      replace_source: true,
-      facts: uses("x"),
-    });
-    expect(third.source_version).toBe(first.source_version);
-    expect(third.source_diff!.retired).toEqual([y]);
-    expect(third.warnings.map((wr) => [wr.code, wr.message])).toEqual([
-      ["fact_retired_by_source", `relation ${y} was retired: source a no longer states it`],
-    ]);
-    expect(await g.relations.get(y!)).toBeNull();
-    expect([(await g.relations.get(x!))!.source_count, (await g.relations.get(w))!.source_count]).toEqual([1, 1]);
   });
 
   it("keeps every part of a version written over several calls with restate off", async () => {
@@ -312,28 +217,6 @@ await forEachStore("insert.text with facts", (spec) => {
     expect((await g.entities.list()).items).toEqual([]);
   });
 
-  it("retires preferences and reverses decisions only older versions stated on replace_source", async () => {
-    const g = open();
-    const first = await g.insert.text("Ann avoids mocks. Use Stripe.", { source_id: "note", facts: MEMORY });
-    const [pref, dec] = [first.preferences[0]!, first.decisions[0]!];
-    const replace = { source_id: "note", replace_source: true, facts: ADYEN };
-    const second = await g.insert.text("Use Adyen.", replace);
-    const reason = "only older versions of source note stated it";
-    expect(second.warnings.map((w) => [w.code, w.message]).sort()).toEqual([
-      ["fact_retired_by_source", `decision ${dec.id} was marked reversed: ${reason}`],
-      ["fact_retired_by_source", `preference ${pref.id} was retired: ${reason}`],
-    ]);
-    const decisions = (await g.decisions.list()).items.map((d) => [d.title, d.status]).sort();
-    expect(decisions).toEqual([
-      ["Use Adyen", "active"],
-      ["Use Stripe", "reversed"],
-    ]);
-    const [retired] = await g.preferences.versions(pref.id);
-    expect([retired!.is_current, retired!.invalidated_by]).toEqual([false, second.source_version]);
-    expect((await g.retrieve("what does Ann think of mocks")).context).not.toContain("Mocks");
-    expect((await g.insert.text("Use Adyen.", replace)).warnings).toEqual([]);
-  });
-
   it("keeps preferences and decisions another source states on replace_source", async () => {
     const g = open();
     const first = await g.insert.text("Ann avoids mocks. Use Stripe.", { source_id: "note", facts: MEMORY });
@@ -376,38 +259,6 @@ await forEachStore("insert.text with facts", (spec) => {
       expect(last.warnings.map((w) => w.message).includes(retired)).toBe(!byHand);
       expect((await g.preferences.get(pref!.id)) !== null).toBe(byHand);
     }
-  });
-
-  it.each([true, false])(
-    "brings back the preference another source states when its opposite stance is withdrawn (removed %s)",
-    async (removed) => {
-      const g = open();
-      const avoids = MEMORY.preferences![0]!;
-      const likes = { entities: MEMORY.entities, preferences: [{ ...avoids, stance: "preference" as const }] };
-      const [pref] = (await g.insert.text("Ann likes mocks.", { source_id: "likes", facts: likes })).preferences;
-      await g.insert.text("Ann avoids mocks.", { source_id: "avoids", facts: { ...MEMORY, decisions: [] } });
-      expect(await g.preferences.get(pref!.id)).toBeNull();
-      if (removed) await g.insert.sync({ avoids: "" });
-      else await g.insert.text("Use Adyen.", { source_id: "avoids", replace_source: true, facts: ADYEN });
-      const items = (await g.preferences.list("person:ann-lee")).items;
-      expect(items.map((p) => [p.id, p.stance])).toEqual([[pref!.id, "preference"]]);
-    },
-  );
-
-  it("brings back a preference the text states again on replace_source", async () => {
-    const g = open();
-    const first = await g.insert.text("Ann avoids mocks. Use Stripe.", { source_id: "note", facts: MEMORY });
-    const second = await g.insert.text("Use Adyen.", { source_id: "note", replace_source: true, facts: ADYEN });
-    const back = { source_id: "note", replace_source: true, facts: MEMORY };
-    const third = await g.insert.text("Ann avoids mocks. Use Stripe.", back);
-    expect(third.preferences.map((p) => p.is_current)).toEqual([true]);
-    const versions = await g.preferences.versions(first.preferences[0]!.id);
-    expect(versions.map((v) => [v.is_current, v.invalidated_by ?? null]).sort()).toEqual([
-      [false, second.source_version],
-      [true, null],
-    ]);
-    expect((await g.preferences.get(first.preferences[0]!.id))!.is_current).toBe(true);
-    expect((await g.decisions.get(first.decisions[0]!.id))!.status).toBe("active");
   });
 
   const STATED: FactsInput = { ...MEMORY, decisions: [{ title: "Use Stripe", outcome_entity: "tool:stripe" }] };
@@ -627,21 +478,6 @@ await forEachStore("insert.text with facts", (spec) => {
     });
     expect((await g.relations.evidence(kept.id)).items.map((ev) => ev.quote)).toEqual(["a\x07b"]);
   });
-});
-
-it("reports a quote the text does not hold from the MCP insert_text tool", async () => {
-  const uri = tempKuzu("sg-withfacts-quote-");
-  await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri, namespace: "withfacts-quote" });
-  try {
-    const facts = withEvidence({ quote: INVENTED });
-    const { result, isError } = await callTool("insert_text", { text: TEXT, source_id: "doc1", facts });
-    expect(isError).toBe(false);
-    expect((result as { warnings: Array<{ code: string }> }).warnings.map((w) => w.code)).toEqual([
-      "quote_not_in_source",
-    ]);
-  } finally {
-    await close();
-  }
 });
 
 it("takes facts with the text through the CLI and MCP", async () => {

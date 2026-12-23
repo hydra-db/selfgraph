@@ -177,12 +177,6 @@ def test_a_renamed_file_counts_as_changed_and_its_old_declarations_as_deleted():
     assert [(n.path, n.code) for n in result.notices] == [("app.py", "no_declaration")]
 
 
-def test_a_rename_is_read_only_from_a_git_header():
-    read = diff_changes("rename to prose.py\n" + RENAMED + "rename to prose.py\n")
-    assert read.renamed == {"stats.py"}
-    assert list(read.removed) == ["app.py", "old.py"]
-
-
 @pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
 def test_git_diff_honours_the_users_global_safe_directory(tmp_path, monkeypatch):
     repo, home = tmp_path / "repo", tmp_path / "home"

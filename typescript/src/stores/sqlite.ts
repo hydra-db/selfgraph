@@ -100,7 +100,6 @@ const SCHEMA_NAMES = Array.from(
 );
 const READONLY = "attempt to write a readonly database";
 const BATCH = 500;
-const BUSY_MS = 5000;
 const MAX_BACKOFF_MS = 100;
 const NO_CYPHER = "the sqlite store cannot run Cypher; it has no Cypher engine, so read through the typed calls";
 const NO_SQLITE = `SQLiteStore needs node:sqlite, built into Node 22.13 and later; upgrade Node to use it, or ${STORE_KUZU_HINT}`;
@@ -196,7 +195,7 @@ function secondsText(seconds: number): string {
  * @param timeoutMs (number): how long to keep retrying, in milliseconds.
  * @return (T): its result.
  */
-function whileLocked<T>(call: () => T, timeoutMs: number = BUSY_MS): T {
+function whileLocked<T>(call: () => T, timeoutMs: number): T {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     try {
@@ -576,12 +575,16 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
   }
 
   async nodesExist(ns: string, label: string, ids: readonly string[]): Promise<Set<string>> {
+    return this.retry(() => this.existing(ns, label, ids));
+  }
+
+  private existing(ns: string, label: string, ids: readonly string[]): Set<string> {
     const unique = [...new Set(ids)];
     const found = new Set<string>();
     for (let i = 0; i < unique.length; i += BATCH) {
       const batch = unique.slice(i, i + BATCH);
       const sql = `SELECT id FROM nodes WHERE ns = ? AND label = ? AND id IN (${marks(batch)})`;
-      for (const row of await this.read(sql, [ns, label, ...batch])) found.add(row.id as string);
+      for (const row of this.rows(sql, [ns, label, ...batch])) found.add(row.id as string);
     }
     return found;
   }
@@ -596,7 +599,7 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
     await this.upsertNodes(ns, label, [[id, props]], options);
   }
 
-  override async upsertNodes(
+  async upsertNodes(
     ns: string,
     label: string,
     rows: readonly NodeRow[],
@@ -625,32 +628,16 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
    * @param toLabel (string): destination node label.
    * @param rows (readonly EdgeWrite[]): (edge type, source id, destination id, properties) rows.
    */
-  override async createEdges(
-    ns: string,
-    fromLabel: string,
-    toLabel: string,
-    rows: readonly EdgeWrite[],
-  ): Promise<void> {
+  async createEdges(ns: string, fromLabel: string, toLabel: string, rows: readonly EdgeWrite[]): Promise<void> {
     for (const [, , , props] of rows) requireKeys(props);
     await this.atomic(() => {
-      const existing = (label: string, ids: readonly string[]): Set<string> => {
-        const found = new Set<string>();
-        for (let i = 0; i < ids.length; i += BATCH) {
-          const batch = [...new Set(ids.slice(i, i + BATCH))];
-          for (const row of this.rows(`SELECT id FROM nodes WHERE ns = ? AND label = ? AND id IN (${marks(batch)})`, [
-            ns,
-            label,
-            ...batch,
-          ]))
-            found.add(row.id as string);
-        }
-        return found;
-      };
-      const fromOk = existing(
+      const fromOk = this.existing(
+        ns,
         fromLabel,
         rows.map(([, fromId]) => fromId),
       );
-      const toOk = existing(
+      const toOk = this.existing(
+        ns,
         toLabel,
         rows.map(([, , toId]) => toId),
       );
@@ -994,9 +981,8 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
   async deleteEdges(ns: string, id: string, revisions?: readonly number[]): Promise<number> {
     if (revisions === undefined)
       return this.atomic(() => this.write("DELETE FROM edges WHERE ns = ? AND sid = ?", [ns, id]));
-    const marks = revisions.map(() => "?").join(", ");
     return this.atomic(() =>
-      this.write(`DELETE FROM edges WHERE ns = ? AND sid = ? AND revision IN (${marks})`, [
+      this.write(`DELETE FROM edges WHERE ns = ? AND sid = ? AND revision IN (${marks(revisions)})`, [
         ns,
         id,
         ...revisions.map(Number),

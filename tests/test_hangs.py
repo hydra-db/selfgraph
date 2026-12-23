@@ -20,6 +20,8 @@ needs_fork = pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
 needs_mcp = pytest.mark.skipif(importlib.util.find_spec("mcp") is None, reason="mcp is not installed")
 needs_kuzu = pytest.mark.skipif(importlib.util.find_spec("kuzu") is None, reason="kuzu is not installed")
 ANN = {"entities": [{"name": "Ann", "type": "Person"}]}
+
+
 BOB = {"entities": [{"name": "Bob", "type": "Person"}]}
 
 

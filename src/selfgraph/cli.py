@@ -320,7 +320,6 @@ def _unquote_choices(choices: str) -> str:
 _REQUIRED = "the following arguments are required: "
 _NEGATIVE_NUMBER = re.compile(r"^-\d+$|^-\d*\.\d+$")
 _ARGUMENT_ERROR = re.compile(r"argument (--[\w-]+):")
-_ARGUMENT_VALUE = re.compile(r"^(?:argument --[\w-]+: )?(?:invalid \w+ value|invalid choice):? ?")
 _SHORT_FLAGS = {"--quiet": "-q", "--verbose": "-v"}
 _SETTING_FLAGS = frozenset({"--store", "--schema-mode", "--resolver", "--contradiction", "--level", "--max-tier"})
 
@@ -877,11 +876,7 @@ async def _export_snapshot(graph, args):
     text = "\n".join(json.dumps(row.model_dump(), sort_keys=True, ensure_ascii=False) for row in rows)
     if args.file in (None, "-"):
         return _Text(text)
-    try:
-        Path(args.file).write_text(f"{text}\n", encoding="utf-8")
-    except OSError as exc:
-        kind = _WRITE_ERRORS.get(exc.errno) or exc.strerror or exc
-        raise ValidationError(f"cannot write the snapshot to {args.file!r}: {kind}", field="file") from exc
+    _write_cli_file(args.file, f"{text}\n", "snapshot", "file")
     kinds = [row.kind for row in rows]
     return {"file": args.file, "nodes": kinds.count("node"), "edges": kinds.count("edge")}
 
@@ -1618,7 +1613,6 @@ def build_parser() -> argparse.ArgumentParser:
     mcp.add_argument("--maintenance-every", metavar="INTERVAL", help=_MAINTENANCE_EVERY_HELP)
     mcp.add_argument("--maintenance-prune", metavar="JSON", help=_MAINTENANCE_PRUNE_HELP)
     _add_globals(mcp, nested=True, listed=True)
-    mcp.set_defaults(func=None)
     studio_help = "open SelfGraph Studio, a local web app to browse and repair the graph"
     studio = sub.add_parser("studio", help=studio_help, description=f"{studio_help}; it serves 127.0.0.1 only")
     studio.add_argument("--port", default="4747", help="port on 127.0.0.1 (default 4747)")
@@ -1645,7 +1639,6 @@ def build_parser() -> argparse.ArgumentParser:
     ins.add_argument("--tools", help=_INSTALL_TOOLS_HELP)
     ins.add_argument("--read-only", action="store_true", default=None, help=_INSTALL_READ_ONLY_HELP)
     _add_globals(ins, nested=True, listed=True)
-    ins.set_defaults(func=None)
     llm = sub.add_parser("llm", help="configure LLM extraction").add_subparsers(dest="llm_action", required=True)
     enable = llm.add_parser("enable", help="install the LLM extra and merge settings into existing agent entries")
     enable.add_argument("model", help="provider/model")
@@ -1656,7 +1649,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     enable.add_argument("--global", dest="user", action="store_true")
     enable.add_argument("--dry-run", action="store_true")
-    enable.set_defaults(func=None)
     sc = sub.add_parser(
         "schema",
         help="print the active schema, or import or export a Neo4j graph schema",
@@ -2195,7 +2187,6 @@ def build_parser() -> argparse.ArgumentParser:
     hi.add_argument("--remove", action="store_true", help="remove the selfgraph lines, and each hook left empty")
     hi.add_argument("--commits", action="store_true", help="also record the roots' commits with code commits")
     _add_globals(hi, nested=True, listed=True)
-    hi.set_defaults(func=None)
 
     ent = sub.add_parser(
         "entity", help="create/get/list/find/evidence/merges/merge/unmerge/retype/update/delete entities"
@@ -3022,25 +3013,13 @@ def main(argv: list[str] | None = None) -> int:
         command = _command_path(parser, args)
         if isinstance(exc, SelfGraphError):
             print(error_text(exc, command, colored), file=sys.stderr)
-            return 2 if _is_usage_error(exc) else 1
+            return 2 if exc.code in _USAGE_CODES else 1
         if isinstance(exc, FileNotFoundError):
             masked = redact_uris(str(exc), settings.uri, settings.llm_base_url)
             print(f"error: {surface_hint(masked).rstrip()}", file=sys.stderr)
             return 2
         print(error_text(internal_error(exc, settings.uri, settings.llm_base_url), command, colored), file=sys.stderr)
         return 1
-
-
-def _is_usage_error(exc: BaseException) -> bool:
-    """Whether a failed command was given invalid input or settings, which exits with code 2.
-
-    The code decides, not the class: `invalid_setting` is raised as both ValidationError and StoreError, and both must
-    exit 2 so a script telling "fix your settings" from "the server failed" branches on the code.
-
-    @param exc (BaseException): the error that ended the command.
-    @return (bool): True when the command exits 2.
-    """
-    return isinstance(exc, SelfGraphError) and exc.code in _USAGE_CODES
 
 
 if __name__ == "__main__":

@@ -60,7 +60,7 @@ import type {
 import * as ops from "./ops.js";
 import type { AnswerVocabulary, EdgeRow, Embedder, GraphPrimitives, Props } from "./protocols.js";
 import { canonicalEntityType, type ParsedSchema, relationTypeForms } from "./schema.js";
-import { lookupSeeds, typeKeep } from "./seedScan.js";
+import { lookupSeeds } from "./seedScan.js";
 import { decodeEntity } from "./serde.js";
 import { definitionIndex, expandTokens, groundedTerms, relationPhrases, schemaForms, spells, stem } from "./terms.js";
 import type { RerankTier, SeedTier } from "./tiers.js";
@@ -651,21 +651,6 @@ function bm25Counts(terms: Set<string>, idf: Map<string, number>, doc: CountedDo
 }
 
 /**
- * List the distinct pairs of different stems that stand next to each other, in first-occurrence order.
- *
- * @param stems (string[]): the stems in text order.
- * @return (Array<[string, string]>): each adjacent pair, first stem first.
- */
-function stemPairs(stems: string[]): Array<[string, string]> {
-  const seen = new Map<string, [string, string]>();
-  for (let i = 1; i < stems.length; i++) {
-    const [a, b] = [stems[i - 1]!, stems[i]!];
-    if (a !== b && !seen.has(`${a} ${b}`)) seen.set(`${a} ${b}`, [a, b]);
-  }
-  return [...seen.values()];
-}
-
-/**
  * List the adjacent stem pairs of a text within each sentence or line, camelCase words split where they stand.
  *
  * @param text (string): the text to read.
@@ -674,8 +659,10 @@ function stemPairs(stems: string[]): Array<[string, string]> {
 function textPairs(text: string): Array<[string, string]> {
   const pairs = new Map<string, [string, string]>();
   for (const span of text.split(PHRASE_BREAK)) {
-    for (const pair of stemPairs(tokenList(span.replace(CASE_BREAK, " ")).map(stem))) {
-      if (!pairs.has(`${pair[0]} ${pair[1]}`)) pairs.set(`${pair[0]} ${pair[1]}`, pair);
+    const stems = tokenList(span.replace(CASE_BREAK, " ")).map(stem);
+    for (let i = 1; i < stems.length; i++) {
+      const [a, b] = [stems[i - 1]!, stems[i]!];
+      if (a !== b && !pairs.has(`${a} ${b}`)) pairs.set(`${a} ${b}`, [a, b]);
     }
   }
   return [...pairs.values()];
@@ -898,7 +885,7 @@ async function scanSeeds(
   let entries = index === null ? null : await seedIndex(store, ns, index);
   if (entries !== null && (asOf === null || entries[0]?.[5] !== null)) {
     if (asOf !== null) {
-      entries = await indexAt(store, ns, entries, asOf, valid, keep, queryTokens, exact);
+      entries = await indexAt(store, ns, entries, asOf, valid ?? [], keep, queryTokens, exact);
       keep = null;
     }
     const found = await live(store, ns, indexScores(entries, queryTokens, exact, keep), asOf, k);
@@ -1012,7 +999,7 @@ export function seedDocument(entity: Entity, history: ops.PropertyVersion[] | nu
  * @param ns (string): the namespace.
  * @param entries (SeedDoc[]): the namespace's seeding documents, from seedIndex.
  * @param asOf (AsOf): the valid time, and the time the graph knew it by.
- * @param valid (Preference[] | null): the preference versions valid at asOf.
+ * @param valid (Preference[]): the preference versions valid at asOf.
  * @param keep (((e: Entity) => boolean) | null): keep only the entities it accepts, or null for all.
  * @param queryTokens (Set<string>): the content tokens from the query.
  * @param exact (Set<string>): short query tokens that seed an entity whose whole name equals one.
@@ -1023,13 +1010,12 @@ async function indexAt(
   ns: string,
   entries: SeedDoc[],
   asOf: ops.AsOf,
-  valid: Preference[] | null,
+  valid: Preference[],
   keep: ((e: Entity) => boolean) | null,
   queryTokens: Set<string>,
   exact: Set<string>,
 ): Promise<SeedDoc[]> {
   const kept = keep === null ? entries : entries.filter(([entity]) => keep(entity));
-  if (valid === null) return kept;
   const visible = await visibleAt(
     store,
     ns,
@@ -1705,26 +1691,11 @@ async function traverse(
   if (missing.length) {
     for (const rel of await inducedEdges(store, ns, missing, asOf)) relations.set(rel.id, rel);
   }
-  const hubs = new Set(
-    [...dist.keys()].filter((n) => adjacency.has(n) && (adjacency.get(n)?.length ?? 0) >= HUB_DEGREE),
-  );
+  const hubs = new Set([...dist.keys()].filter((n) => (adjacency.get(n)?.length ?? 0) >= HUB_DEGREE));
   if (detectHubs && missing.length) {
     for (const n of await probeHubs(store, ns, missing, relations, asOf)) hubs.add(n);
   }
   return [dist, within(relations.values(), dist), hubs];
-}
-
-/**
- * Yield consecutive slices of a list, each at most size items long.
- *
- * @param items (readonly T[]): the items to slice.
- * @param size (number): the most items per slice.
- * @return (T[][]): the slices, in order.
- */
-function waves<T>(items: readonly T[], size = NEIGHBOR_PARTS): T[][] {
-  const out: T[][] = [];
-  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
-  return out;
 }
 
 /**
@@ -1743,8 +1714,8 @@ async function inducedEdges(
   asOf: ops.AsOf | null = null,
 ): Promise<Relation[]> {
   const found = new Map<string, Relation>();
-  for (const src of waves(nodes, PAGE)) {
-    for (const dst of waves(nodes, PAGE)) {
+  for (const src of ops.batches(nodes, PAGE)) {
+    for (const dst of ops.batches(nodes, PAGE)) {
       const rows =
         asOf === null
           ? await ops.scan((skip, limit) => ops.listRelations(store, ns, { skip, limit, from_in: src, to_in: dst }))
@@ -1804,7 +1775,7 @@ async function probeHubs(
 async function probeHubsCurrent(store: GraphPrimitives, ns: string, nodes: string[]): Promise<Set<string>> {
   const found = new Set<string>();
   const out = new Map<string, Relation[]>(nodes.map((n) => [n, []]));
-  for (const chunk of waves(nodes, HUB_DEGREE)) {
+  for (const chunk of ops.batches(nodes, HUB_DEGREE)) {
     if (chunk.length === 1) {
       out.set(chunk[0]!, await ops.listRelations(store, ns, { from_entity: chunk[0], skip: 0, limit: HUB_DEGREE }));
       continue;
@@ -1827,7 +1798,7 @@ async function probeHubsCurrent(store: GraphPrimitives, ns: string, nodes: strin
         uncertain.push(n);
       }
     }
-    for (const wave of waves(uncertain)) {
+    for (const wave of ops.batches(uncertain, NEIGHBOR_PARTS)) {
       const probed = await Promise.all(
         wave.map((n) => ops.listRelations(store, ns, { from_entity: n, skip: 0, limit: HUB_DEGREE })),
       );
@@ -1887,7 +1858,7 @@ async function probeIncomingCurrent(
 ): Promise<Set<string>> {
   const found = new Set<string>();
   const degree = (n: string, inc: readonly Relation[]) => (out.get(n)?.length ?? 0) + incomingExtra(n, inc);
-  for (const chunk of waves(nodes, HUB_DEGREE)) {
+  for (const chunk of ops.batches(nodes, HUB_DEGREE)) {
     if (chunk.length === 1) {
       const n = chunk[0]!;
       const inc = await ops.listRelations(store, ns, {
@@ -1907,7 +1878,7 @@ async function probeIncomingCurrent(
       if (degree(n, grouped.get(n) ?? []) >= HUB_DEGREE) found.add(n);
       else if (rows.length === page) uncertain.push(n);
     }
-    for (const wave of waves(uncertain)) {
+    for (const wave of ops.batches(uncertain, NEIGHBOR_PARTS)) {
       const probed = await Promise.all(
         wave.map((n) =>
           ops.listRelations(store, ns, { to_entity: n, skip: 0, limit: incomingLimit(out.get(n) ?? [], n) }),
@@ -1937,7 +1908,7 @@ async function probeHubsAsOf(
   asOf: ops.AsOf,
 ): Promise<Set<string>> {
   const found = new Set<string>();
-  for (const wave of waves(nodes)) {
+  for (const wave of ops.batches(nodes, NEIGHBOR_PARTS)) {
     const flags = await Promise.all(wave.map((n) => degreeAsOf(store, ns, n, asOf)));
     wave.forEach((n, i) => {
       if (flags[i]) found.add(n);
@@ -2106,7 +2077,7 @@ async function load(
  * @param d (DecisionTrace): the decision trace.
  * @return (string[]): the named entity ids.
  */
-const decisionRefs = (d: DecisionTrace): string[] =>
+export const decisionRefs = (d: DecisionTrace): string[] =>
   [
     d.actor_entity,
     d.outcome_entity,
@@ -3427,7 +3398,7 @@ export async function search(graph: GraphAccess, query: string, options: SearchO
       const valid = asked === null ? null : await ops.preferencesAsOf(store, ns, asked);
       const key = (etype: string): string => ops.entityTypeKey(etype, (t) => canonicalEntityType(t, graph.schema));
       const keys = types === null ? null : new Set(types.map(key));
-      const keep = keys === null ? null : typeKeep(key, keys);
+      const keep = keys === null ? null : (e: Entity) => keys.has(key(e.type));
       const [scored, ran, found] = await seed(graph, store, ns, query, k, seeds, asked, valid, keep, true);
       tier = ran;
       for (const [entity, score] of scored) {
@@ -3551,24 +3522,24 @@ function followed(
 }
 
 /**
- * Yield the relations a walk may follow from one entity, with the entity each leads to and the way it is walked.
+ * Yield the relations a walk may follow from one entity, with the entity each leads to.
  *
  * @param relations (Relation[]): the entity's adjacent relations.
  * @param node (string): the entity id.
  * @param direction (Direction): "out" follows relations from the entity, "in" relations to it, "both" either.
  * @param types (Set<string> | null): the relation types to follow, or null for every type.
- * @return (Generator<[Relation, string, "out" | "in"]>): each relation, the other entity id, and "out" or "in".
+ * @return (Generator<[Relation, string]>): each relation and the other entity id.
  */
 function* steps(
   relations: Relation[],
   node: string,
   direction: Direction,
   types: Set<string> | null,
-): Generator<[Relation, string, "out" | "in"]> {
+): Generator<[Relation, string]> {
   for (const rel of relations) {
     if (types !== null && !types.has(rel.type)) continue;
-    if (rel.from_entity === node && direction !== "in") yield [rel, rel.to_entity, "out"];
-    else if (rel.to_entity === node && direction !== "out") yield [rel, rel.from_entity, "in"];
+    if (rel.from_entity === node && direction !== "in") yield [rel, rel.to_entity];
+    else if (rel.to_entity === node && direction !== "out") yield [rel, rel.from_entity];
   }
 }
 
@@ -4081,12 +4052,6 @@ export async function findPath(
 }
 
 /**
- * Split text into accent-free content runs, dropping possessive and contraction endings but "won't"/"can't".
- *
- * @param text (string): the question, name, or synonym.
- * @return (string[]): the content tokens, repeats kept.
- */
-/**
  * Split text into content runs like termWords, but keep a number with . or , between digits whole, and a number with a sign, currency mark, or percent mark whole with the rest of the word it starts.
  *
  * @param text (string): the question, name, or synonym.
@@ -4123,6 +4088,12 @@ function unsignedWords(text: string): string[] {
   return words.concat(termWords(text.slice(last)));
 }
 
+/**
+ * Split text into accent-free content runs, dropping possessive and contraction endings but "won't"/"can't".
+ *
+ * @param text (string): the question, name, or synonym.
+ * @return (string[]): the content tokens, repeats kept.
+ */
 function termWords(text: string): string[] {
   const folded = fold(text);
   const words: string[] = [];
@@ -4602,71 +4573,6 @@ function says(form: string, phrases: ReadonlyMap<string, string[]>, said: readon
 }
 
 /**
- * Collect the entities at most hops away from a set of entities.
- *
- * @param start (Set<string>): the entities to walk from.
- * @param adjacency (Map<string, Set<string>>): the undirected neighbours of each entity.
- * @param hops (number): the most hops.
- * @return (Set<string>): the start entities and every entity reached.
- */
-function near(start: Set<string>, adjacency: Map<string, Set<string>>, hops: number): Set<string> {
-  const seen = new Set(start);
-  let level = [...start];
-  for (let hop = 0; hop < hops; hop++) {
-    if (!level.length) break;
-    const following: string[] = [];
-    for (const node of level) {
-      for (const other of adjacency.get(node) ?? []) {
-        if (!seen.has(other)) {
-          seen.add(other);
-          following.push(other);
-        }
-      }
-    }
-    level = following;
-  }
-  return seen;
-}
-
-/**
- * Report whether a path of at most depth hops joins two entity sets without passing through a hub.
- *
- * @param start (Set<string>): the entities to walk from.
- * @param goal (Set<string>): the entities to reach.
- * @param adjacency (Map<string, Set<string>>): the undirected neighbours of each entity.
- * @param depth (number): the most hops.
- * @param hubs (ReadonlySet<string>): entities the path may end at but not pass through.
- * @return (boolean): true when goal is reachable.
- */
-function reaches(
-  start: Set<string>,
-  goal: Set<string>,
-  adjacency: Map<string, Set<string>>,
-  depth: number,
-  hubs: ReadonlySet<string>,
-): boolean {
-  for (const node of start) if (goal.has(node)) return true;
-  const seen = new Set(start);
-  let level = [...start];
-  for (let hop = 0; hop < depth; hop++) {
-    if (!level.length) break;
-    const following: string[] = [];
-    for (const node of level) {
-      if (hubs.has(node) && !start.has(node)) continue;
-      for (const other of adjacency.get(node) ?? []) {
-        if (goal.has(other)) return true;
-        if (!seen.has(other)) {
-          seen.add(other);
-          following.push(other);
-        }
-      }
-    }
-    level = following;
-  }
-  return false;
-}
-
-/**
  * Collect the entities at most depth hops from a set of entities, without passing through a hub.
  *
  * @param start (Set<string>): the entities to walk from.
@@ -4820,7 +4726,7 @@ export function answerability(
   const hubs = new Set([...degree].filter(([, n]) => n >= HUB_DEGREE).map(([eid]) => eid));
   const stored = held.relation;
   if (linked.size) {
-    const around = near(new Set([...linked.values()].flatMap((ids) => [...ids])), adjacency, depth - 1);
+    const around = reachSet(new Set([...linked.values()].flatMap((ids) => [...ids])), adjacency, depth - 1, new Set());
     const close = relations.filter((r) => around.has(r.from_entity) || around.has(r.to_entity)).map((r) => r.type);
     held.relation = groundedTerms(schema, [], close).relation;
   }

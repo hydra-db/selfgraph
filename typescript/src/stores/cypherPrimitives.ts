@@ -315,32 +315,6 @@ abstract class CypherRunner {
   ): Promise<CypherResult> {
     return this._run(query, params);
   }
-
-  abstract upsertNode(ns: string, label: string, id: string, props: Props, options?: UpsertNodeOptions): Promise<void>;
-
-  abstract createEdge(
-    ns: string,
-    type: string,
-    fromLabel: string,
-    fromId: string,
-    toLabel: string,
-    toId: string,
-    props: Props,
-  ): Promise<boolean>;
-
-  async upsertNodes(
-    ns: string,
-    label: string,
-    rows: readonly NodeRow[],
-    options: UpsertNodeOptions = {},
-  ): Promise<void> {
-    for (const [id, props] of rows) await this.upsertNode(ns, label, id, props, options);
-  }
-
-  async createEdges(ns: string, fromLabel: string, toLabel: string, rows: readonly EdgeWrite[]): Promise<void> {
-    for (const [type, fromId, toId, props] of rows)
-      await this.createEdge(ns, type, fromLabel, fromId, toLabel, toId, props);
-  }
 }
 
 // biome-ignore lint/suspicious/noExplicitAny: TypeScript requires an any[] rest parameter on mixin bases.
@@ -482,7 +456,7 @@ export abstract class CypherPrimitives extends CypherRunner implements GraphPrim
    * @param rows (readonly NodeRow[]): [node id, properties] pairs.
    * @param options (UpsertNodeOptions): an additional label to add to every node.
    */
-  override async upsertNodes(
+  async upsertNodes(
     ns: string,
     label: string,
     rows: readonly NodeRow[],
@@ -531,12 +505,7 @@ export abstract class CypherPrimitives extends CypherRunner implements GraphPrim
    * @param toLabel (string): destination node label.
    * @param rows (readonly EdgeWrite[]): [edge type, source id, destination id, properties] rows.
    */
-  override async createEdges(
-    ns: string,
-    fromLabel: string,
-    toLabel: string,
-    rows: readonly EdgeWrite[],
-  ): Promise<void> {
+  async createEdges(ns: string, fromLabel: string, toLabel: string, rows: readonly EdgeWrite[]): Promise<void> {
     for (const [, , , props] of rows) requireKeys(props);
     await this.writeEdgeKeys(
       ns,

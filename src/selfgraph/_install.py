@@ -284,10 +284,7 @@ def _entry_args(text: str, key: str | None, shown: str = "") -> list[str]:
     """
     args: Any = None
     if key is not None:
-        data = parse_json(text)
-        servers = data.get(key) if isinstance(data, dict) else None
-        entry = servers.get(_SERVER) if isinstance(servers, dict) else None
-        args = entry.get("args") if isinstance(entry, dict) else None
+        args = entry_value(text, key, "args")
     else:
         lines = re.findall(r"[^\n]*\n|[^\n]+$", text)
         headers, _ = _toml_layout(lines, "")
@@ -312,21 +309,13 @@ def _entry_args(text: str, key: str | None, shown: str = "") -> list[str]:
 
 
 def _entry_store(text: str, key: str | None) -> str:
-    """Name the store an entry resolves to: --store and --uri in its args override its env.
+    """Name the store an entry resolves to: --store in its args overrides its env.
 
     @param text (str): the config text.
     @param key (str | None): the object that holds the servers, or None for a TOML file.
     @return (str): the lowercase store name.
     """
-    settings = {k: v for k, v in _entry_env(text, key).items() if k in ("SELFGRAPH_STORE", "SELFGRAPH_URI")}
-    args = _entry_args(text, key)
-    for i, arg in enumerate(args):
-        name, sep, value = arg.partition("=")
-        if name in ("--store", "--uri"):
-            settings[f"SELFGRAPH_{name[2:].upper()}"] = value if sep else (args[i + 1] if i + 1 < len(args) else "")
-    return store_kind(
-        GraphSettings(store=settings.get("SELFGRAPH_STORE") or None, uri=settings.get("SELFGRAPH_URI") or None)
-    )
+    return store_kind(GraphSettings(store=entry_settings(text, key).get("store") or None))
 
 
 _ARG_SETTINGS = ("store", "uri", "database", "tenant", "sub_tenant", "namespace")
@@ -467,10 +456,7 @@ def _entry_env(text: str, key: str | None) -> dict[str, str]:
     @return (dict[str, str]): each variable name and its value.
     """
     if key is not None:
-        data = parse_json(text)
-        servers = data.get(key) if isinstance(data, dict) else None
-        entry = servers.get(_SERVER) if isinstance(servers, dict) else None
-        env = entry.get("env") if isinstance(entry, dict) else None
+        env = entry_value(text, key, "env")
         return {k: v for k, v in env.items() if isinstance(v, str)} if isinstance(env, dict) else {}
     out: dict[str, str] = {}
     lines = re.findall(r"[^\n]*\n|[^\n]+$", text)
@@ -1085,17 +1071,6 @@ def _toml_layout(lines: list[str], shown: str) -> tuple[list[tuple[int, list[str
     return headers, quiet
 
 
-def _gap(text: str, i: int) -> int:
-    """Skip TOML whitespace and comments.
-
-    @param text (str): the TOML text.
-    @param i (int): where to start.
-    @return (int): the position after the gap.
-    """
-    gap = _TOML_GAP.match(text, i)
-    return gap.end() if gap else i
-
-
 def _inline_env(text: str, at: int, shown: str, given: Mapping[str, Any], project: bool | None) -> list[str]:
     """Split an inline env table into one `KEY = value` line per variable the new env does not set.
 
@@ -1111,11 +1086,11 @@ def _inline_env(text: str, at: int, shown: str, given: Mapping[str, Any], projec
         code="invalid_setting",
         field="env",
     )
-    i = _gap(text, at)
+    i = _TOML_GAP.match(text, at).end()
     if not text.startswith("{", i):
         raise bad
     out: list[str] = []
-    i = _gap(text, i + 1)
+    i = _TOML_GAP.match(text, i + 1).end()
     while not text.startswith("}", i):
         key = _toml_key(text, i)
         if key is None or not text.startswith("=", key[1]):
@@ -1129,7 +1104,7 @@ def _inline_env(text: str, at: int, shown: str, given: Mapping[str, Any], projec
             raise bad
         if key[0][0] not in given and _kept_env(key[0][0], project):
             out.append(f"{text[i : key[1]].strip()} = {text[key[1] + 1 : end].strip()}\n")
-        i = _gap(text, end + (text[end] == ","))
+        i = _TOML_GAP.match(text, end + (text[end] == ",")).end()
     return out
 
 

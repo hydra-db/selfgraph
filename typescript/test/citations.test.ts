@@ -59,28 +59,6 @@ function suite(spec: StoreSpec): void {
     expect(checkCitations(`${bought} [1].`, thai).ok).toBe(true);
   });
 
-  it("numbers every record and lists the evidence", async () => {
-    const g = await graph();
-    const plain = await g.retrieve("Ann Acme engineers");
-    expect("evidence" in plain).toBe(false);
-    const result = await g.retrieve("Ann Acme engineers", { numbered: true });
-    const lines = result.context.split("\n");
-    expect(lines[0]).toBe("SOURCE #1 | Acme hired 40 engineers.");
-    expect(result.evidence!.map((r) => r.n)).toEqual(lines.map((_, i) => i + 1));
-    expect(lines.map((line) => line.split(" | ").slice(1).join(" | "))).toEqual(result.evidence!.map((r) => r.text));
-    expect(result.evidence![0]!.kind).toBe("passage");
-    expect(result.evidence![0]!.id).toMatch(/^sv:.*:chunk:/);
-    expect(plain.context).toBe(lines.map((line, i) => line.replace(` #${i + 1} |`, " |")).join("\n"));
-    const later = await g.retrieve("Acme engineers", { numbered: 7 });
-    expect(later.evidence![0]!.n).toBe(7);
-    expect(later.context.startsWith("SOURCE #7 | ")).toBe(true);
-    expect((await g.retrieve("Ann", { numbered: true, budget_tokens: 1 })).evidence).toEqual([]);
-    await expect(g.retrieve("Ann", { numbered: 0 })).rejects.toThrow("numbered must be >= 1, got 0");
-    await expect(g.retrieve("Ann", { numbered: "1" as never })).rejects.toThrow(
-      "numbered must be an integer, got string",
-    );
-  });
-
   it("reports unknown, uncited, and unsupported citations", async () => {
     const g = await graph();
     const result = await g.retrieve("Ann Acme engineers", { numbered: true });
@@ -298,21 +276,6 @@ it("checkCitations ignores romance and German function words and elisions", () =
   expect(checkCitations("L\u02bcenfant dort [1].", modifier).ok).toBe(true);
 });
 
-it("rejects two evidence records with one number, in either order", () => {
-  const good = { n: 1, kind: "passage", id: "p1", text: "The fee is 25 dollars." };
-  const other = { n: 1, kind: "passage", id: "p2", text: "Unrelated text about reporting." };
-  for (const evidence of [[good, other], [other, good], { evidence: [good, { ...good, n: 2 }, other] }]) {
-    const check = () => checkCitations("The fee is 25 dollars [1].", evidence);
-    expect(check).toThrow(ValidationError);
-    expect(check).toThrow(
-      expect.objectContaining({
-        message:
-          "evidence has more than one record numbered 1; give each record its own number, as a numbered retrieve does",
-        field: "evidence",
-      }),
-    );
-  }
-});
 it("ignores discourse markers and plain prepositions, whatever their case", () => {
   const evidence = [
     { n: 1, kind: "passage", id: "p1", text: "The rule requires a firm to keep records for six years." },

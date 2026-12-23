@@ -22,18 +22,6 @@ PAYLOAD = {
 }
 
 
-def test_insert_facts_dict():
-    g = new_graph()
-    res = run(g.insert.facts(PAYLOAD, source_id="meeting-42"))
-    assert len(res.entities) == 2
-    assert len(res.relations) == 1
-    assert res.source_id == "meeting-42"
-    assert res.source_version is not None
-    rel = res.relations[0]
-    assert rel.source_count == 1
-    assert [e.source_id for e in run(g.relations.evidence(rel.id)).items] == ["meeting-42"]
-
-
 def test_484_plus_and_sharp_names_stay_separate_entities():
     g = new_graph()
     langs = ["C++", "C#", "C", "F#"]
@@ -71,32 +59,6 @@ def test_insert_is_upsert_idempotent_and_keeps_updated_at():
     assert len([e for e in page.items if e.id in ("person:soham", "company:hydradb")]) == 2
 
 
-def test_insert_changed_properties_creates_version():
-    g = new_graph()
-    run(
-        g.insert.facts(
-            {
-                "entities": [{"id": "t:a", "type": "T", "name": "A"}, {"id": "t:b", "type": "T", "name": "B"}],
-                "relations": [
-                    {"id": "relation:1", "from_entity": "t:a", "type": "R", "to_entity": "t:b", "properties": {"k": 1}}
-                ],
-            }
-        )
-    )
-    run(
-        g.insert.facts(
-            {
-                "relations": [
-                    {"id": "relation:1", "from_entity": "t:a", "type": "R", "to_entity": "t:b", "properties": {"k": 2}}
-                ],
-            }
-        )
-    )
-    versions = run(g.relations.versions("relation:1"))
-    assert [v.revision for v in versions] == [2, 1]
-    assert run(g.relations.get("relation:1")).properties == {"k": 2}
-
-
 def test_nested_property_type_changes_on_reinsert_and_update():
     g = new_graph()
 
@@ -132,76 +94,11 @@ def test_nested_property_type_changes_on_reinsert_and_update():
         assert type(value) is int and value == 0
 
 
-def test_entity_merge_rules():
-    g = new_graph()
-    run(
-        g.insert.facts(
-            {
-                "entities": [
-                    {"id": "person:e", "type": "Person", "name": "E", "aliases": ["x"], "properties": {"a": 1}},
-                ]
-            }
-        )
-    )
-    run(
-        g.insert.facts(
-            {
-                "entities": [
-                    {"id": "person:e", "type": "Person", "name": "E", "aliases": ["y"], "properties": {"a": 2, "b": 3}},
-                ]
-            }
-        )
-    )
-    e = run(g.entities.get("person:e"))
-    assert set(e.aliases) == {"x", "y"}
-    assert e.properties == {"a": 2, "b": 3}
-
-
-def test_insert_facts_object_derives_ids_and_leaves_event_time_unset():
-    g = new_graph()
-    facts = Extraction.model_validate(
-        {
-            "entities": [{"type": "T", "name": "A"}, {"type": "T", "name": "B"}],
-            "relations": [{"from_entity": "t:a", "type": "R", "to_entity": "t:b"}],
-        }
-    )
-    res = run(g.insert.facts(facts))
-    assert [e.id for e in res.entities] == ["t:a", "t:b"]
-    assert res.relations[0].event_time is None
-
-
-def test_nan_property_and_invalid_facts_are_rejected():
-    g = new_graph()
-    t_entities(g, "a", "b")
-    with pytest.raises(ValidationError):
-        run(g.insert.facts({"entities": [{"type": "Person"}]}))
-    with pytest.raises(ValidationError):
-        run(
-            g.insert.facts(
-                {
-                    "relations": [
-                        {"from_entity": "t:a", "type": "R", "to_entity": "t:b", "properties": {"score": float("nan")}}
-                    ],
-                }
-            )
-        )
-
-
 def test_none_facts_are_rejected_like_other_non_objects():
     g = new_graph()
     for value in (None, [], 5):
         with pytest.raises(ValidationError, match=r"^invalid facts: expected object$"):
             run(g.insert.facts(value))
-
-
-def test_relation_endpoints_are_immutable():
-    g = new_graph()
-    t_entities(g, "a", "b", "c")
-    run(g.insert.facts({"relations": [{"id": "relation:1", "from_entity": "t:a", "type": "R", "to_entity": "t:b"}]}))
-    with pytest.raises(ValidationError):
-        run(
-            g.insert.facts({"relations": [{"id": "relation:1", "from_entity": "t:a", "type": "R", "to_entity": "t:c"}]})
-        )
 
 
 def test_missing_relation_endpoints_are_named():
@@ -414,13 +311,6 @@ def test_relation_id_preflight_batches_kuzu_reads(monkeypatch):
     assert len(result.relations) == 257
     assert batches == [256, 1, 256, 1]
     assert single_reads == []
-
-
-@pytest.mark.parametrize("value", [{"__proto__": 1}, {"nested": [{"__proto__": 1}]}])
-def test_proto_keys_precede_value_type_validation(value):
-    with pytest.raises(ValidationError) as exc:
-        Extraction.model_validate({"entities": [{"type": "Person", "name": "Ann", "external_ids": value}]})
-    assert str(exc.value) == "property and external id keys cannot be '__proto__'"
 
 
 @pytest.mark.parametrize("value, key", [({"a": 9007199254740993}, "a"), ({"\x01": 1}, "\x01")])

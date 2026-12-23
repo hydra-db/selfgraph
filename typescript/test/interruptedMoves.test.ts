@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
-
-import { ConflictError, preferenceId, type SelfGraph } from "../src/index.js";
+import type { SelfGraph } from "../src/index.js";
+import { ConflictError, preferenceId } from "../src/index.js";
 import { L_WRITE_GENERATION } from "../src/labels.js";
 import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
 

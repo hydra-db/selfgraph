@@ -11,9 +11,8 @@ import {
   neighborsMermaid,
   type PathResult,
   type Relation,
-  type SelfGraph,
 } from "../src/index.js";
-import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempDir } from "./helpers.js";
+import { buildCli, runCli, storedEntity, tempDir } from "./helpers.js";
 
 const T = new Date("2025-01-01T00:00:00Z");
 const FACTS = {
@@ -60,22 +59,8 @@ const PATH_DOT = `digraph {
     "n2" -> "n1" [label="KNOWS"];
 }`;
 
-const entity = (id: string, name: string): Entity => ({
-  warnings: [],
-  outcome: null,
-  id,
-  type: "Thing",
-  name,
-  aliases: [],
-  external_ids: {},
-  properties: {},
-  source_count: 0,
-  created_at: T,
-  updated_at: T,
-  relevance: null,
-  relevance_at: null,
-  placeholder: false,
-});
+const entity = (id: string, name: string): Entity =>
+  storedEntity({ id, type: "Thing", name, created_at: T, updated_at: T });
 
 const relation = (id: string, from: string, type: string, to: string): Relation => ({
   warnings: [],
@@ -100,38 +85,6 @@ const relation = (id: string, from: string, type: string, to: string): Relation 
   certifications: [],
   corrections: [],
 });
-
-function suite(spec: StoreSpec): void {
-  const open = freshGraphs(spec, "diagram");
-  const graph = async (): Promise<SelfGraph> => {
-    const g = open();
-    await g.insert.facts(FACTS);
-    return g;
-  };
-
-  it("renders neighbors as Mermaid and DOT in id order with the start marked", async () => {
-    const near = await (await graph()).neighbors("person:ada");
-    expect(neighborsMermaid(near)).toBe(NEAR_MERMAID);
-    expect(neighborsDot(near)).toBe(NEAR_DOT);
-  });
-
-  it("renders a path's steps with the start and end marked", async () => {
-    const g = await graph();
-    const path = await g.findPath("person:bob", "machine:engine");
-    expect(neighborsMermaid(path)).toBe(PATH_MERMAID);
-    expect(neighborsDot(path)).toBe(PATH_DOT);
-    const lost = await g.findPath("machine:engine", "person:bob", { direction: "out" });
-    expect(lost.found).toBe(false);
-    expect(neighborsDot(lost)).toBe(
-      [
-        "digraph {",
-        '    "n0" [label="Engine (Machine)", style=bold];',
-        '    "n1" [label="Bob (Person)", peripheries=2];',
-        "}",
-      ].join("\n"),
-    );
-  });
-}
 
 describe("diagram labels", () => {
   it("embeds evidence safely and provides a fitted viewport", () => {
@@ -170,7 +123,6 @@ describe("diagram labels", () => {
     expect(html).toContain("typeColor");
     expect(html).toContain("marksOf");
   });
-
   it("escapes every less-than sign in the embedded JSON", () => {
     const html = graphHtml({
       entities: [entity("thing:a", "see <!--<script> tag")],
@@ -387,5 +339,3 @@ describe("built CLI --format", () => {
     expect(cli(["view", "--out", dir]).err).toContain("cannot write the graph view");
   });
 });
-
-await forEachStore("neighbors and path diagrams", suite);

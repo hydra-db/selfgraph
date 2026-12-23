@@ -93,16 +93,11 @@ export function requireLevel(field: string, level: unknown): asserts level is Le
  *
  * @param capability (Capability): the ladder name.
  * @param tier (unknown): the tier.
- * @param field (string | null): the option name for the error, or null for the capability name.
  */
-export function requireTier(
-  capability: Capability,
-  tier: unknown,
-  field: string | null = null,
-): asserts tier is string {
+export function requireTier(capability: Capability, tier: unknown): asserts tier is string {
   const ladder = LADDERS[capability];
   if (!(ladder as readonly unknown[]).includes(tier)) {
-    throw new ValidationError(`${field || capability} must be one of ${ladder.join(", ")}, got ${pyRepr(tier)}`);
+    throw new ValidationError(`${capability} must be one of ${ladder.join(", ")}, got ${pyRepr(tier)}`);
   }
 }
 

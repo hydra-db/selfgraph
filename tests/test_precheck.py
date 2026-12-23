@@ -8,15 +8,10 @@ import sys
 from pathlib import Path
 
 import pytest
+from helpers import git
 
 ROOT = Path(__file__).resolve().parents[1]
 ONLY = ["--skip", "tests,text,docstrings,conformance,size,merge"]
-
-
-def git(repo: Path, *args: str) -> None:
-    subprocess.run(
-        ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=repo, check=True, capture_output=True
-    )
 
 
 @pytest.fixture

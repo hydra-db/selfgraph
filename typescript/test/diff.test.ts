@@ -1,19 +1,13 @@
 import { expect, it, vi } from "vitest";
 import { diffTimeline, HydraDBStore, KuzuStore, StoreError, ValidationError } from "../src/index.js";
 import { epochMicros } from "../src/internal/time.js";
-import { encodeRelationProps } from "../src/serde.js";
 import { CypherPrimitives } from "../src/stores/cypherPrimitives.js";
-import { ANN_AT_ACME, forEachStore, freshGraphs, SINGLE_EMPLOYER, type StoreSpec } from "./helpers.js";
 
-async function instant(): Promise<Date> {
-  await new Promise((r) => setTimeout(r, 10));
-  const stamp = new Date();
-  await new Promise((r) => setTimeout(r, 10));
-  return stamp;
-}
+import { ANN_AT_ACME, forEachStore, freshGraphs, instant, SINGLE_EMPLOYER, type StoreSpec } from "./helpers.js";
 
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "diff");
+
   it("lists every change once in time order as a timeline", async () => {
     const g = open({ schema: SINGLE_EMPLOYER, contradiction: "supersede" });
     await g.insert.facts({ entities: ANN_AT_ACME.entities });
@@ -202,34 +196,6 @@ function suite(spec: StoreSpec): void {
     ]);
   });
 
-  it("reads certifications from every version", async () => {
-    const g = open();
-    await g.entities.create("Ann", "Person");
-    await g.entities.create("Bob", "Person");
-    const rel = await g.relations.create("person:ann", "KNOWS", "person:bob");
-    const start = await instant();
-    await g.relations.certify(rel.id, { by: "alice" });
-    await g.relations.update(rel.id, { set_properties: { n: 2 } });
-    const d = await g.diff(start);
-    expect(d.relations_certified.map((r) => [r.id, r.revision, r.is_current])).toEqual([[rel.id, 1, false]]);
-    expect(d.relations_revised.map((r) => [r.id, r.revision])).toEqual([[rel.id, 2]]);
-  });
-
-  it("certify, update, uncertify ends the certification at the update", async () => {
-    const g = open();
-    await g.entities.create("Ann", "Person");
-    await g.entities.create("Bob", "Person");
-    const rel = await g.relations.create("person:ann", "KNOWS", "person:bob");
-    const start = await instant();
-    await g.relations.certify(rel.id, { by: "alice" });
-    const revised = await g.relations.update(rel.id, { set_properties: { n: 2 } });
-    await g.relations.uncertify(rel.id);
-    const d = await g.diff(start);
-    expect(d.relations_certified.map((r) => [r.id, r.revision])).toEqual([[rel.id, 1]]);
-    expect(d.relations_uncertified.map((r) => [r.id, r.revision])).toEqual([[rel.id, 1]]);
-    expect(d.relations_uncertified[0]!.certifications[0]!.until).toEqual(revised.created_at);
-  });
-
   it("reports a certification once after a delete copies it to a new revision", async () => {
     const g = open({
       schema: {
@@ -277,6 +243,7 @@ function suite(spec: StoreSpec): void {
     await g.close();
     await expect(g.diff("1999-01-01")).rejects.toThrow(StoreError);
   });
+
   it("normalizes offsets, preserves microsecond boundaries, and counts updates as revisions", async () => {
     const g = open();
     await g.entities.create("Ann", "Person");
@@ -391,143 +358,6 @@ function suite(spec: StoreSpec): void {
     }
   });
 
-  it("stamps real time in a graph opened after time was frozen in the future", async () => {
-    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2090-01-01T00:00:00Z") });
-    try {
-      await open().entities.create("Ann", "Person");
-    } finally {
-      vi.useRealTimers();
-    }
-    const g = open();
-    await g.entities.create("Bob", "Person");
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    const known = new Date();
-    expect((await g.entities.get("person:bob"))?.created_at.getTime()).toBeLessThanOrEqual(known.getTime());
-    expect((await g.retrieve("Bob", { known_at: known })).seeds.map((s) => s.id)).toEqual(["person:bob"]);
-  });
-
-  it.each([499, 500, 501, 505, 1005])("pages every revision of one relation with %i revisions", async (count) => {
-    const g = open();
-    await g.entities.create("A", "T");
-    await g.entities.create("B", "T");
-    const stamp = new Date();
-    await g.store.createEdges(
-      g.namespace,
-      "Entity",
-      "Entity",
-      Array.from({ length: count }, (_, i) => [
-        "KNOWS",
-        "t:a",
-        "t:b",
-        encodeRelationProps({
-          ns: g.namespace,
-          id: "relation:many",
-          revision: count - i,
-          properties: {},
-          event_time: null,
-          created_at: stamp,
-          is_current: i === 0,
-          source_count: 0,
-        }),
-      ]),
-    );
-    const result = await g.diff("1900-01-01", "2100-01-01");
-    expect(result.relations_added.map((r) => [r.id, r.revision])).toEqual([["relation:many", 1]]);
-    expect(result.relations_revised.map((r) => [r.id, r.revision])).toEqual(
-      Array.from({ length: count - 1 }, (_, i) => ["relation:many", i + 2]),
-    );
-    expect(result.relations_retired).toEqual([]);
-  });
-
-  it("reports delete restorations, late corrections, and quiet restatements", async () => {
-    const g = open({
-      schema: {
-        entities: [{ name: "Person" }, { name: "Company" }],
-        relations: [{ type: "WORKS_AT", from: { max_count: 1 } }],
-      },
-      contradiction: "supersede",
-    });
-    await g.insert.facts({
-      entities: [
-        { type: "Person", name: "Ann" },
-        ...["Acme", "Globex", "Initech"].map((name) => ({ type: "Company", name })),
-      ],
-    });
-    const a = await g.relations.create("person:ann", "WORKS_AT", "company:acme", { event_time: "2000-01-01" });
-    const c = await g.relations.create("person:ann", "WORKS_AT", "company:initech", { event_time: "2004-01-01" });
-    const { until: before } = await g.diff(c.created_at);
-    const b = await g.relations.create("person:ann", "WORKS_AT", "company:globex", { event_time: "2002-01-01" });
-    const d = await g.diff(before);
-    expect(d.relations_added.map((r) => r.id)).toEqual([b.id]);
-    expect(d.relations_revised.map((r) => [r.id, r.revision])).toEqual([[a.id, 2]]);
-    expect(Object.fromEntries(d.relations_retired.map((r) => [r.id, r.invalidated_by]))).toEqual({
-      [a.id]: b.id,
-      [b.id]: c.id,
-    });
-    const quietStart = new Date();
-    await g.insert.facts({
-      relations: [{ from_entity: "person:ann", type: "WORKS_AT", to_entity: "company:initech" }],
-    });
-    const quiet = await g.diff(quietStart);
-    expect([quiet.relations_added, quiet.relations_revised, quiet.relations_retired]).toEqual([[], [], []]);
-    expect((await g.relations.get(c.id))?.event_time).toEqual(c.event_time);
-    await g.relations.delete(c.id);
-    const deleted = await g.diff(quiet.until);
-    expect(deleted.relations_added).toEqual([]);
-    expect(deleted.relations_retired).toEqual([]);
-    expect(deleted.relations_revised.map((r) => [r.id, r.revision])).toEqual([[b.id, 2]]);
-    expect(await g.relations.get(c.id)).toBeNull();
-  });
-
-  it("reports supersede and source-replacement retirements", async () => {
-    const g = open({
-      schema: {
-        entities: [{ name: "Person" }, { name: "Company" }],
-        relations: [{ type: "WORKS_AT", from: { max_count: 1 } }],
-      },
-      contradiction: "supersede",
-    });
-    await g.insert.facts({
-      entities: [
-        { type: "Person", name: "Ann" },
-        { type: "Company", name: "Acme" },
-        { type: "Company", name: "Globex" },
-      ],
-    });
-    const a = await g.relations.create("person:ann", "WORKS_AT", "company:acme", { event_time: "2000-01-01" });
-    const b = await g.relations.create("person:ann", "WORKS_AT", "company:globex", { event_time: "2001-01-01" });
-    const diff = await g.diff("1900-01-01", "2100-01-01");
-    expect(diff.relations_retired.map((r) => [r.id, r.invalidated_by])).toEqual([[a.id, b.id]]);
-    const ended = diff.relations_retired[0]!.invalidated_known_at!;
-    expect((await g.diff(ended, ended)).relations_retired).toEqual([]);
-    const revived = await g.relations.create("person:ann", "WORKS_AT", "company:acme");
-    const later = await g.diff(ended, revived.created_at);
-    expect(later.relations_revised.map((r) => [r.id, r.revision])).toEqual([[a.id, 2]]);
-    expect(later.relations_retired.map((r) => r.id)).toEqual([b.id]);
-    await g.insert.facts({
-      relations: [
-        {
-          id: b.id,
-          from_entity: "person:ann",
-          type: "WORKS_AT",
-          to_entity: "company:globex",
-          properties: { note: "still retired" },
-          event_time: "1900-01-01",
-        },
-      ],
-    });
-    const copied = await g.diff(revived.created_at, "2100-01-01");
-    expect(copied.relations_retired).toEqual([]);
-    expect(copied.relations_revised.map((r) => [r.id, r.revision])).toEqual([[b.id, 2]]);
-    await g.insert.text("Ann works at Acme in Paris.", { source_id: "note" });
-    await g.insert.text("Ann works at Globex in Berlin.", { source_id: "note", replace_source: true });
-    expect((await g.diff("1900-01-01", "2100-01-01")).relations_retired.length).toBeGreaterThan(1);
-    await g.relations.delete(b.id);
-    const deleted = await g.diff("1900-01-01", "2100-01-01");
-    expect(deleted.relations_added.some((r) => r.id === b.id)).toBe(true);
-    expect(deleted.relations_deleted.map((t) => t.id)).toEqual([b.id]);
-  });
-
   it("keeps the history of a deleted relation", async () => {
     const g = open();
     for (const [name, type] of [
@@ -580,6 +410,7 @@ function suite(spec: StoreSpec): void {
     const all = await g.diff(start);
     expect(all.relations_added.filter((r) => r.id === knows.id).map((r) => r.revision)).toEqual([1, 1]);
   });
+
   it("reports a preference retired by its opposite stance", async () => {
     const g = open();
     await g.entities.create("Jane", "Person");

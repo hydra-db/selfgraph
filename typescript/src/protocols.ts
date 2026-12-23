@@ -134,7 +134,6 @@ export interface GraphPrimitives {
    * @param id (string): the node id.
    */
   lockNode(ns: string, label: string, id: string): Promise<void>;
-  lockAndGetNode?(ns: string, label: string, id: string): Promise<Props | null>;
   lockNodes?(ns: string, label: string, ids: readonly string[]): Promise<void>;
   lockKeys?(ns: string, keys: readonly string[]): Promise<void>;
   readonly lockRefreshesReads?: boolean;

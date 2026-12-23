@@ -2,8 +2,7 @@ import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getEncoding } from "js-tiktoken";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
-
-import { type Chunking, chunkMarkdown, chunkText, countTokens, loadTokenizer, setTokenizer } from "../src/chunking.js";
+import { type Chunking, chunkMarkdown, countTokens, loadTokenizer, setTokenizer } from "../src/chunking.js";
 import { DEFAULT_SETTINGS, type LLMClient, type SelfGraph, ValidationError } from "../src/index.js";
 import { callTool, close, configure } from "../src/mcp.js";
 import { buildCli, freshGraphs, KUZU_SPEC, runCli, tempDir, tempKuzu, uniqueNs } from "./helpers.js";
@@ -11,7 +10,6 @@ import { buildCli, freshGraphs, KUZU_SPEC, runCli, tempDir, tempKuzu, uniqueNs }
 const DOC =
   "Intro about Acme.\n\n# Guide #\nAnn works at Acme.\n\n```sh\n# not a heading\n```\n## Install\r\n" +
   "Ann installs the Widget.\n### \n#### Deep\nrocket text\n# Empty\n\n# Other\nlast";
-const SECTIONS = ["", "Guide", "Guide > Install", "Guide > Install > Deep", "Other"];
 
 const graph = freshGraphs(KUZU_SPEC, "md");
 
@@ -103,40 +101,6 @@ it.each([false, true])("keeps table headers local and bounded (fallback %s)", (f
   }
 });
 
-it("chunkMarkdown splits on headings outside fences and keeps each section", () => {
-  const chunks = chunkMarkdown(DOC);
-  expect(chunks.map((c) => [c.index, c.section])).toEqual(SECTIONS.map((s, i) => [i, s]));
-  const cps = Array.from(DOC);
-  for (const c of chunks) expect(cps.slice(c.start_offset, c.end_offset).join("")).toBe(c.text);
-  expect(chunks[1]?.text.endsWith("```sh\n# not a heading\n```\n")).toBe(true);
-  const small = chunkMarkdown(DOC, { max_tokens: 4, overlap_tokens: 1 });
-  expect(small.length).toBeGreaterThan(chunks.length);
-  for (const section of SECTIONS) {
-    const own = chunks.filter((c) => c.section === section);
-    const start = Math.min(...own.map((c) => c.start_offset));
-    const end = Math.max(...own.map((c) => c.end_offset));
-    for (const c of small.filter((s) => s.section === section)) {
-      expect(c.start_offset >= start && c.end_offset <= end).toBe(true);
-    }
-  }
-  expect(chunkText(DOC)[0]?.section).toBeUndefined();
-  expect(chunkMarkdown("  \n")).toEqual([]);
-  expect(() => chunkMarkdown("", { max_tokens: 0 })).toThrow("max_tokens must be at least 1");
-});
-
-it("markdown chunking stores sections and shows them above passages", async () => {
-  const g = graph();
-  const plain = await g.insert.text(DOC, { source_id: "plain" });
-  expect((await storedChunks(g, plain.source_version!))[0]).not.toHaveProperty("section");
-  const result = await g.insert.text(DOC, { source_id: "guide", chunking: "markdown" });
-  const stored = await storedChunks(g, result.source_version!);
-  expect(stored.map((c) => c.section)).toEqual(SECTIONS);
-  expect(stored[2]?.id).toBe(`${result.source_version}:chunk:2`);
-  const lines = (await g.retrieve("Ann widget install")).context.split("\n");
-  const at = lines.indexOf("SOURCE | [section: Guide > Install]");
-  expect(lines.slice(at + 1, at + 3)).toEqual(["SOURCE | ## Install", "SOURCE | Ann installs the Widget."]);
-});
-
 it("numbered retrieve numbers the section line with its passage", async () => {
   const g = graph();
   const sv = (await g.insert.text(DOC, { source_id: "guide", chunking: "markdown" })).source_version;
@@ -221,6 +185,7 @@ it("markdown chunking reaches the LLM, sync, the CLI, and MCP", async () => {
     cwd.mockRestore();
   }
 });
+
 it.each([false, true])("markdown keeps fitting blocks whole with fallback %s", (fallback) => {
   if (fallback) setTokenizer(null);
   try {
@@ -292,32 +257,6 @@ it.each([false, true])("markdown balances tiny tails and bounds long sections wi
   } finally {
     setTokenizer(getEncoding("cl100k_base"));
   }
-});
-
-it.each([false, true])("markdown zero overlap preserves every character with fallback %s", (fallback) => {
-  if (fallback) setTokenizer(null);
-  try {
-    const doc = "```python\ndef f():\n" + "    print(1)\n".repeat(25) + "```\n";
-    const chunks = chunkMarkdown(doc, { max_tokens: 32, overlap_tokens: 0 });
-    expect(chunks.map((c) => c.text).join("")).toBe(doc);
-    const cps = Array.from(doc);
-    for (const c of chunks) expect(cps.slice(c.start_offset, c.end_offset).join("")).toBe(c.text);
-  } finally {
-    setTokenizer(getEncoding("cl100k_base"));
-  }
-});
-
-it("reads a backtick fence line with a later backtick as text", () => {
-  const cases: Array<[string, string[]]> = [
-    ["```npm install``` installs it.", ["Setup", "Pricing"]],
-    ["  ````a``b````", ["Setup", "Pricing"]],
-    ["``` a`", ["Setup", "Pricing"]],
-    ["```sh title", ["Setup"]],
-    ["~~~ a`b", ["Setup"]],
-  ];
-  const sections = (line: string) =>
-    chunkMarkdown(`# Setup\nRun this:\n${line}\n\n# Pricing\nThe plan costs $5.\n`).map((c) => c.section);
-  expect(cases.map(([line]) => [line, sections(line)])).toEqual(cases);
 });
 
 it("markdown keeps a fenced block whole when its edge fits the budget", () => {

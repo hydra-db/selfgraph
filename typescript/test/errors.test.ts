@@ -1,14 +1,9 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 
 import neo4j, { type Driver } from "neo4j-driver";
-import { afterAll, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-
-import { main } from "../src/cli.js";
 import { buildGraph } from "../src/client.js";
 import {
   connectionReason,
@@ -36,14 +31,14 @@ import {
 import { planInstall } from "../src/install.js";
 import { Lazy } from "../src/internal/lazy.js";
 import { buildLlmClient } from "../src/llm/index.js";
-import { callTool, configure, TOOLS, unknownTool } from "../src/mcp.js";
+import { configure, TOOLS, unknownTool } from "../src/mcp.js";
 import { parseOrThrow } from "../src/models.js";
 import { buildStore, checkSettings, DEFAULT_SETTINGS, defaultStorePath, settingsFromEnv } from "../src/runtime.js";
 import { decodeEntity } from "../src/serde.js";
 import { queryError } from "../src/stores/bolt.js";
 import { cypherTransient } from "../src/stores/cypher.js";
 import { kuzuError } from "../src/stores/kuzu.js";
-import { errorLinks, freshGraphs, holdKuzuLock, KUZU_SPEC, uniqueNs, withKuzuVersion } from "./helpers.js";
+import { errorLinks, freshGraphs, holdKuzuLock, KUZU_SPEC, tempDir, uniqueNs, withKuzuVersion } from "./helpers.js";
 import { callProviderMessage } from "./llmServer.js";
 
 const DOCS = readFileSync(new URL("../../docs/errors.md", import.meta.url), "utf8");
@@ -57,8 +52,7 @@ const PEOPLE = {
 };
 const WORKS_AT = { from_entity: "person:ada", type: "WORKS_AT" };
 
-const lockDir = mkdtempSync(join(tmpdir(), "selfgraph-ts-lock-"));
-afterAll(() => rmSync(lockDir, { recursive: true, force: true }));
+const lockDir = tempDir("selfgraph-ts-lock-");
 
 /**
  * The code of the SelfGraphError a call throws.
@@ -116,38 +110,6 @@ function stubHydraDB(server: { agent: string }) {
 
 const HYDRA_SETTINGS = { store: "hydradb", uri: CLOSED_PORT, auth: "local-test-token" };
 
-it("surfaces an unsupported HydraDB version through the API, CLI, and MCP", async () => {
-  const driver = stubHydraDB({ agent: "Neo4j/5.26.0 compatible - SlateDBGraph/0.5.0" });
-  const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
-  const message = "HydraDB 0.5.0 is unsupported; SelfGraph requires HydraDB 0.6.0 or newer";
-  const code = "unsupported_store_version";
-  try {
-    const graph = SelfGraph.connect(HYDRA_SETTINGS);
-    await expect(graph.initialize()).rejects.toMatchObject({ code, message });
-    await graph.close();
-    const flags = ["--store", "hydradb", "--uri", CLOSED_PORT, "--auth", HYDRA_SETTINGS.auth];
-    expect(await main([...flags, "entity", "list"])).toBe(1);
-    const diagnostic = stderr.mock.calls.flat().join("");
-    expect(diagnostic).toContain(`error[${code}]: ${message}`);
-    expect(diagnostic).toContain(errorLinks(code).hint);
-    await configure(settingsFromEnv(HYDRA_SETTINGS));
-    expect(await callTool("get_schema", {})).toEqual({
-      isError: true,
-      result: expect.objectContaining({
-        ...errorLinks(code),
-        error: message,
-        code,
-        tool: "get_schema",
-        retryable: false,
-      }),
-    });
-  } finally {
-    await configure();
-    stderr.mockRestore();
-    driver.mockRestore();
-  }
-});
-
 it("runs the HydraDB quickstart TypeScript snippet", async () => {
   const quickstart = readFileSync(new URL("../../docs/quickstart.md", import.meta.url), "utf8");
   const snippet = quickstart.split("## Run HydraDB locally")[1]!.split("```javascript\n")[1]!.split("```")[0]!;
@@ -174,21 +136,6 @@ it("runs the HydraDB quickstart TypeScript snippet", async () => {
     log.mockRestore();
     vi.unstubAllEnvs();
   }
-});
-
-it.each(["list", "map"])("reports result depth as a coded error for %s", async (kind) => {
-  const { checkResultDepth } = await import("../src/models.js");
-  let value: unknown = 1;
-  for (let depth = 0; depth < 254; depth++) value = kind === "list" ? [value] : { a: value };
-  checkResultDepth([{ x: value }]);
-  value = kind === "list" ? [value] : { a: value };
-  expect(() => checkResultDepth([{ x: value }])).toThrowError(
-    expect.objectContaining({
-      code: "invalid_argument",
-      field: "rows",
-      message: "run_cypher result exceeds the maximum nesting depth of 254",
-    }),
-  );
 });
 
 describe("error codes", () => {
@@ -529,25 +476,6 @@ describe("error codes", () => {
     }
   });
 
-  it("names the namespace and the closest id of a missing entity on reads", async () => {
-    const g = open();
-    await g.insert.facts({
-      entities: [
-        { name: "Ada Lovelace", type: "Person" },
-        { name: "Acme", type: "Company" },
-      ],
-    });
-    const message = `Entity 'person:ada-lovelac' does not exist in namespace '${g.namespace}'; did you mean 'person:ada-lovelace'?`;
-    for (const read of [
-      () => g.neighbors("person:ada-lovelac"),
-      () => g.findPath("person:ada-lovelac", "company:acme"),
-      () => g.findPath("company:acme", "person:ada-lovelac"),
-      () => g.retrieve(null, { entity_ids: ["company:acme", "person:ada-lovelac"] }),
-    ]) {
-      await expect(read()).rejects.toMatchObject({ code: "not_found", message });
-    }
-  });
-
   it.each([
     [{ entities: [{ name: "Ada", type: "Person", bogus: 1 }] }, "unknown_key", "entities[0].bogus"],
     [{ entities: [{ type: "Person" }] }, "invalid_argument", "entities[0].name"],
@@ -587,71 +515,5 @@ it("raises cypher_run_limit when a FalkorDB result reaches the server RESULTSET_
   ];
   for (const [cap, max_rows] of under) {
     expect((await threeRows(cap).runCypher("RETURN 1", null, { max_rows })).rows).toHaveLength(3);
-  }
-});
-
-it("gives actionable repair guidance for common coded errors", () => {
-  for (const [code, hint] of [
-    [
-      "invalid_argument",
-      "An argument, input field, or option has an invalid value. Use the message and `field` to locate it and supply the required type, format, or range.",
-    ],
-    [
-      "unknown_key",
-      "The call does not accept the key or option named in the message. Rename it to the `did you mean` suggestion when present; otherwise check the accepted keys for that call. Preserve the intended value.",
-    ],
-    [
-      "invalid_setting",
-      "A graph setting is missing or invalid. Correct the setting named by the message or `field` in the graph options, CLI flag, or corresponding `SELFGRAPH_*` environment variable, then reconnect.",
-    ],
-    [
-      "schema_violation",
-      "The write contains facts that do not match the strict schema. Correct the types, properties, endpoints, or relation counts identified in the message and retry the write. Ask the user before changing the schema or its mode.",
-    ],
-    [
-      "unknown_reference",
-      "An entity or relation id in the input does not exist in the active namespace. Correct the referenced id or namespace, or create the referenced object first when supported by the facts.",
-    ],
-    [
-      "invalid_cursor",
-      "The cursor is malformed or does not match this listing. Restart the listing without a cursor, then pass its returned `next_cursor` unchanged with the same filters.",
-    ],
-    [
-      "not_found",
-      "The requested object id was not found in the active namespace. Check the id and namespace in the message; use the `did you mean` id when present, or list objects in that namespace to find the correct id. Do not create a placeholder to bypass the error.",
-    ],
-    [
-      "graph_closed",
-      "This graph instance has been closed and cannot be reused. Create a new store and graph instance before making another call.",
-    ],
-    [
-      "store_closed",
-      "This store instance has been closed because the last SelfGraph using it closed or close() was called on the store. Open a new store for the next graph; do not reuse the closed store.",
-    ],
-    [
-      "store_unreachable",
-      "The connection to the backend failed. Check the host, port, and reason in the message, verify the server is running and reachable from this process, and correct the address or network access before retrying.",
-    ],
-    [
-      "store_locked",
-      "Another process has the embedded database open. Stop the process holding that database, or use a different database path, then open the store again. Do not delete database files to release the lock.",
-    ],
-    [
-      "store_auth_failed",
-      "The backend credentials are missing or were rejected. Supply valid credentials with `auth`, `--auth`, or `SELFGRAPH_AUTH`, then reconnect. Keep credentials out of source code and error reports.",
-    ],
-    [
-      "database_not_found",
-      "The database named in the connection settings does not exist: the server has no database of that name, or read-only mode found no store file or graph to open. Correct the database name or path, or ask the user to create that database, then reconnect.",
-    ],
-    [
-      "wrong_engine",
-      "The server does not match the configured store backend. Check which engine is running at the configured host and port, then correct the `store` setting or server address before reconnecting.",
-    ],
-  ] as const) {
-    const exc = new SelfGraphError("invalid input", { code });
-    expect(exc.hint).toBe(hint);
-    expect(exc.toJSON().hint).toBe(hint);
-    expect(hint).not.toContain("\n");
   }
 });

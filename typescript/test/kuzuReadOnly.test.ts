@@ -63,7 +63,6 @@ describe("kuzu read-only open", () => {
     expect(ids).toEqual(["company:acme", "person:ann"]);
     expect(context).toContain("Ann -[WORKS_AT]-> Acme");
   });
-
   it("reads relation history from a graph stored before the edge key table", async () => {
     const path = await built("selfgraph-ts-ro-edge-");
     await dropKeyTable(path, "E");

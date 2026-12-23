@@ -103,7 +103,6 @@ nav,
 .tabs,
 .triple,
 .wordlist label,
-form,
 .delta,
 .callout {
   display: flex;
@@ -113,11 +112,9 @@ form,
 header {
   position: fixed;
   left: 36px;
-  top: 32px;
   right: calc(var(--w) + 60px);
   color: var(--ink);
   z-index: 5;
-  gap: 16px;
 }
 .brand {
   font-size: 16px;
@@ -133,22 +130,8 @@ header {
   color: var(--muted);
   font-weight: 400;
 }
-#project {
-  font-size: 14px;
-  color: var(--muted);
-  padding-left: 16px;
-  border-left: 1px solid #cacac8;
-}
-#project:hover {
-  color: var(--ink);
-}
 #atlas {
   position: fixed;
-  left: 0;
-  top: 94px;
-  bottom: 100px;
-  width: var(--open);
-  isolation: isolate;
 }
 #paper {
   position: fixed;
@@ -271,9 +254,7 @@ pre {
   white-space: pre-wrap;
 }
 code {
-  background: #f0f0ee;
   color: var(--muted);
-  padding: 2px 4px;
   border-radius: 4px;
 }
 #view a:not(.btn),
@@ -305,7 +286,6 @@ dialog a:hover {
 }
 /* Each value is a row on a rule, not a card: the picked one is told by its filled dot and its green fate line. */
 .choice {
-  padding: 16px 0 6px;
   border-top: 1px solid var(--rule);
   cursor: pointer;
 }
@@ -328,11 +308,6 @@ dialog a:hover {
   font-weight: 500;
   letter-spacing: -0.3px;
 }
-.reading span {
-  font-size: 20px;
-  font-weight: 600;
-  letter-spacing: -0.65px;
-}
 .choice input {
   flex: none;
   margin: 0;
@@ -351,7 +326,6 @@ dialog a:hover {
   font-size: 14px;
   line-height: 1.55;
   color: #323230;
-  margin: 8px 0 12px;
 }
 .read-note {
   font-size: 12px;
@@ -368,9 +342,6 @@ dialog a:hover {
   color: var(--muted);
   font-size: 13px;
   margin: 8px 0 12px;
-}
-.reason svg {
-  margin-top: 2px;
 }
 .more {
   margin-top: 22px;
@@ -421,12 +392,6 @@ dialog a:hover {
 .btn:hover {
   text-decoration-color: var(--ink);
 }
-/* The words in a source that hold the value. */
-mark {
-  background: color-mix(in srgb, #ff5719 13%, transparent);
-  color: inherit;
-  border-radius: 2px;
-}
 .callout,
 #notice {
   padding: 12px 15px;
@@ -436,16 +401,6 @@ mark {
   border-radius: 8px;
   margin: 15px 0;
 }
-.callout p {
-  margin: 5px 0;
-}
-#notice {
-  margin: 12px 24px 0;
-  font-size: 13px;
-}
-.callout .btn {
-  margin-left: auto;
-}
 .row {
   padding: 14px 0;
   border-bottom: 1px solid var(--rule);
@@ -454,9 +409,6 @@ mark {
 .row:last-child {
   border: none;
 }
-.row p {
-  margin: 4px 0;
-}
 .sources {
   display: flex;
   gap: 5px;
@@ -464,17 +416,12 @@ mark {
   align-items: center;
 }
 .sources .text,
-.note .text,
-.fact > .text,
 .past .text {
   font-size: 13px;
 }
 .fact .sources,
 .past .text {
   margin: 8px 0;
-}
-.fact .sources {
-  justify-content: space-between;
 }
 .triple {
   flex-wrap: wrap;
@@ -484,23 +431,16 @@ mark {
 .triple a {
   font-weight: 500;
 }
-.warn,
 .drop {
   color: #a13921 !important;
 }
 .keep {
   color: var(--leaf);
 }
-.event > .sub,
 .past > .sub {
   margin-bottom: 6px;
   font-size: 12px;
 }
-.event .sources {
-  gap: 16px;
-  margin-top: 8px;
-}
-.event .sources a,
 .merge .btn {
   font-size: 13px;
 }
@@ -514,7 +454,6 @@ mark {
   justify-self: end;
 }
 .actions {
-  justify-content: flex-end;
   flex-wrap: wrap;
   margin-top: 14px;
   gap: 14px;
@@ -547,10 +486,6 @@ mark {
   padding: 8px 9px;
   gap: 9px;
 }
-.wordlist label:hover,
-.wordlist label.selected {
-  background: var(--stone);
-}
 .wordlist input {
   accent-color: var(--leaf);
 }
@@ -580,9 +515,6 @@ mark {
 .actions {
   justify-content: space-between;
 }
-.inspect p {
-  white-space: pre-wrap;
-}
 .delta {
   align-items: flex-start;
   margin-top: 12px;
@@ -590,22 +522,7 @@ mark {
 .delta svg {
   margin-top: 3px;
 }
-.compare .drop,
-.compare .keep {
-  font:
-    12px / 1.6 ui-monospace,
-    Menlo,
-    monospace;
-  overflow-wrap: anywhere;
-  margin: 6px 0;
-}
-.raw,
 .source {
-  background: var(--stone);
-  font-size: 13px;
-  padding: 15px;
-  border-radius: 8px;
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
   max-height: 43vh;
   overflow: auto;
@@ -623,18 +540,6 @@ details {
   margin-top: 12px;
   padding: 9px 0;
 }
-form input {
-  background: white;
-  min-width: 0;
-  flex: 1;
-  border: 1px solid var(--edge);
-  border-radius: 8px;
-  padding: 10px;
-  font-size: 13px;
-}
-form {
-  margin-top: 20px;
-}
 .file {
   padding: 4px 0;
 }
@@ -642,21 +547,14 @@ dialog {
   max-height: 82vh;
   width: min(540px, 66vw);
   background: var(--stock);
-  border-radius: 16px;
-  padding: 26px;
   color: var(--ink);
   border: none;
   box-shadow:
     0 20px 72px #19191725,
     0 2px 6px #19191709;
 }
-dialog::backdrop {
-  background: #1b1b1a44;
-  backdrop-filter: blur(4px);
-}
 dialog .title > button {
   color: var(--muted);
-  padding: 5px;
 }
 .title > button:hover {
   color: var(--ink);
@@ -693,12 +591,6 @@ dialog .source {
   }
   #trail {
     padding: 13px 22px;
-  }
-  .choices {
-    margin-top: 14px;
-  }
-  .choice {
-    padding: 12px 0 4px;
   }
   .choice p,
   .reason {
@@ -740,17 +632,6 @@ dialog .source {
 .files .text {
   font-size: 13px;
 }
-.files .text:before {
-  content: "";
-  display: inline-block;
-  width: 10px;
-  height: 12px;
-  margin-right: 6px;
-  vertical-align: -1.5px;
-  background: var(--faint);
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 12'%3E%3Cpath d='M1.5.5h4.6l2.4 2.4v8.6h-7z M6 .5v2.6h2.5' fill='none' stroke='black' stroke-width='1' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 12'%3E%3Cpath d='M1.5.5h4.6l2.4 2.4v8.6h-7z M6 .5v2.6h2.5' fill='none' stroke='black' stroke-width='1' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
-}
 .callout > div {
   min-width: 0;
 }
@@ -767,23 +648,9 @@ dialog .source {
   justify-content: start;
   margin-bottom: 0;
 }
-.fact .act {
-  position: absolute;
-  right: 0;
-  bottom: 14px;
-  font-weight: 500;
-  font-size: 13px;
-  text-decoration: none !important;
-  display: flex;
-  align-items: center;
-  gap: 3px;
-}
 .callout {
   justify-content: space-between;
   gap: 10px;
-}
-.callout .btn {
-  margin-left: 0;
 }
 .files .text,
 .fact .text {
@@ -839,12 +706,6 @@ dialog .source {
 #view .more a {
   font-size: 14px;
 }
-.event .sources a {
-  font-weight: 500;
-}
-.event .sources .warn {
-  color: var(--hot);
-}
 .fact .triple {
   margin-top: 0;
 }
@@ -862,12 +723,6 @@ dialog .source {
     margin-top: 16px;
   }
 }
-.event .triple {
-  display: block;
-}
-.event .triple div {
-  margin: 6px 0 9px;
-}
 .mergefocus {
   font-weight: 500;
   overflow-wrap: anywhere;
@@ -881,17 +736,10 @@ dialog .source {
 .inspect p {
   white-space: normal;
 }
-.row.event .triple code {
-  display: inline-block;
-  margin: 2px 4px 2px 0;
-}
 .row.rewrite {
   display: flex;
   gap: 5px;
   flex-wrap: wrap;
-}
-.wordlist label.selected {
-  background: #e8e8e6;
 }
 .choices .choice {
   transition:
@@ -906,7 +754,6 @@ dialog .source {
   display: flex;
   align-items: center;
   gap: 14px;
-  padding: 0 21px 0 28px;
   min-height: 60px;
   flex: none;
   border-bottom: 1px solid var(--rule);
@@ -914,7 +761,6 @@ dialog .source {
 #nav {
   display: flex;
   align-items: stretch;
-  gap: clamp(17px, 2vw, 32px);
   align-self: stretch;
   flex: 1;
 }
@@ -923,8 +769,6 @@ dialog .source {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
-  font-size: 14px;
   color: var(--muted);
   font-weight: 500;
   line-height: 20px;
@@ -971,25 +815,14 @@ dialog .source {
   color: var(--ink);
 }
 #view .row[data-fact],
-#view .row[data-fact] a:not(.act),
-#view .row.note button {
+#view .row[data-fact] a:not(.act) {
   position: relative;
 }
-#view .event.in-graph,
-#view .fact.in-graph,
-#view .note.in-graph {
+#view .fact.in-graph {
   background: #f6f6f4;
   box-shadow:
     12px 0 #f6f6f4,
     -12px 0 #f6f6f4;
-}
-#view .map-links {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-  margin-top: 10px;
-  color: var(--muted);
-  font-size: 13px;
 }
 @media (max-height: 820px) {
   #panel-head {
@@ -1029,15 +862,11 @@ dialog .source {
   white-space: nowrap;
 }
 #graph-tools button {
-  color: inherit;
-  padding: 6px 0;
   overflow: hidden;
   text-overflow: ellipsis;
   max-width: 190px;
 }
 #graph-tools button:hover {
-  color: #151615;
-  text-decoration: underline;
   text-underline-offset: 4px;
 }
 #blank {
@@ -1110,10 +939,6 @@ dialog .source {
   text-underline-offset: 3px;
 }
 #legend {
-  margin-left: auto;
-}
-#legend:empty + #graph-tools,
-#graph-tools:nth-child(2) {
   margin-left: auto;
 }
 #time {
@@ -1222,32 +1047,11 @@ dialog .source {
 #view .chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  margin: 18px 0 14px;
 }
 #view a.chip {
   display: inline-flex;
-  gap: 7px;
-  padding: 5px 11px;
-  border: 1px solid var(--edge);
-  border-radius: 8px;
   font-size: 13px;
   text-decoration: none;
-}
-#view a.chip span {
-  color: var(--muted);
-}
-#view a.chip:hover {
-  border-color: #a5a5a2;
-  color: var(--ink);
-}
-#view a.chip.active {
-  background: var(--ink);
-  border-color: var(--ink);
-  color: #fff;
-}
-#view a.chip.active span {
-  color: #bdbdb9;
 }
 .filter,
 dialog textarea,
@@ -1261,14 +1065,12 @@ dialog textarea,
   color: var(--ink);
 }
 .filter::placeholder,
-dialog textarea::placeholder,
-form input::placeholder {
+dialog textarea::placeholder {
   color: #70706d;
 }
 .filter:focus-visible,
 dialog textarea:focus-visible,
-.field input:focus-visible,
-form input:focus-visible {
+.field input:focus-visible {
   outline: none;
   border-color: #777775;
   box-shadow: 0 0 0 3px #24242314;
@@ -1410,25 +1212,14 @@ form input:focus-visible {
   font-size: 13px;
 }
 .tag {
-  padding: 1px 7px;
-  border-radius: 8px;
-  background: #ececea;
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 500;
   line-height: 18px;
 }
 .tag.hot {
   margin-left: 8px;
-  background: #fae9d5;
-  color: #8a3a15;
 }
 .kindred .bar,
 .tasks .bar {
   margin: 22px 0 4px;
-}
-#view .kindred .bar a {
-  font-size: 13px;
 }
 .kindred h2,
 .tasks h2,
@@ -1466,7 +1257,6 @@ form input:focus-visible {
   font: inherit;
   font-size: 13px;
   color: var(--ink);
-  background: #fff;
   border: 1px solid var(--edge);
   border-radius: 8px;
   padding: 0 30px 0 11px;
@@ -1479,10 +1269,6 @@ form input:focus-visible {
   font-weight: 400;
   font-size: 28px;
   color: var(--muted);
-}
-.question b {
-  font-weight: 600;
-  color: var(--ink);
 }
 .gap {
   display: inline-block;
@@ -1542,16 +1328,7 @@ form input:focus-visible {
 .value a {
   font-weight: 500;
 }
-#view .more .text {
-  font-size: 13px;
-}
 #nav .count:not(:empty) {
-  min-width: 19px;
-  padding: 0 5px;
-  border-radius: 8px;
-  background: #fae9d5;
-  color: #8a3a15;
-  font-size: 12px;
   line-height: 18px;
   text-align: center;
 }
@@ -1561,7 +1338,6 @@ form input:focus-visible {
 dialog textarea {
   display: block;
   margin: 14px 0;
-  resize: vertical;
   line-height: 1.55;
 }
 .field {
@@ -1572,23 +1348,12 @@ dialog [role="alert"] {
   color: #a13921;
   margin-top: 10px;
 }
-.row.info {
-  display: grid;
-  grid-template-columns: 110px 1fr;
-  padding: 10px 0;
-}
 .delta > svg {
   margin-top: 3px;
 }
 button:disabled {
   opacity: 0.6;
   cursor: default;
-}
-#panel-head .ib + .ib {
-  margin-left: -8px;
-}
-#nav {
-  gap: clamp(14px, 1.6vw, 26px);
 }
 @media (max-width: 860px) {
   body {
@@ -1627,9 +1392,6 @@ button:disabled {
   #panel-head {
     padding: 0 12px 0 18px;
   }
-  #nav a svg {
-    display: none;
-  }
   #view {
     padding-inline: 20px;
   }
@@ -1641,12 +1403,6 @@ button:disabled {
   * {
     transition: none !important;
   }
-}
-
-.callout.done,
-#notice:not(.failed) {
-  background: #eaf1ed;
-  color: #194c3c;
 }
 
 #log {
@@ -1735,17 +1491,11 @@ button:disabled {
 .commit:hover {
   background: #ebebe9;
 }
-.commit[aria-pressed="true"] {
-  background: var(--stock);
-  box-shadow: 0 0 0 1px var(--edge);
-}
 .commit > b {
   flex: 0 1 auto;
   min-width: 90px;
   max-width: 62%;
   overflow: hidden;
-  color: var(--ink);
-  font-weight: 500;
   text-overflow: ellipsis;
 }
 .commit .gist {
@@ -1761,7 +1511,6 @@ button:disabled {
   margin: 0;
 }
 .commit .act {
-  color: var(--hot);
   font-weight: 500;
 }
 .commit .stat {
@@ -1821,11 +1570,6 @@ button:disabled {
 .change .btn {
   margin-top: 12px;
 }
-#paper[data-page="writes"] #view > .sub + p {
-  margin: 2px 0 0;
-  font-size: 13px;
-  color: var(--muted);
-}
 .diff {
   display: flex;
   align-items: baseline;
@@ -1833,9 +1577,6 @@ button:disabled {
   padding: 8px 0;
   border-bottom: 1px solid var(--rule);
   overflow-wrap: anywhere;
-}
-.diff .triple {
-  margin: 0;
 }
 .diff > div {
   flex: 1;
@@ -1889,25 +1630,8 @@ button:disabled {
   }
 }
 
-#agents {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 14px;
-  color: var(--muted);
-}
 #agents::before {
   content: "";
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: #c4c4c0;
-}
-#agents.on::before {
-  background: #3f8f6b;
-}
-#agents:hover {
-  color: var(--ink);
 }
 #agents:empty {
   display: none;
@@ -1933,10 +1657,6 @@ button:disabled {
   align-items: flex-start;
   gap: 16px;
 }
-.title > .btn {
-  flex: none;
-  margin-top: -1px;
-}
 .handoff {
   margin-top: 16px;
   display: flex;
@@ -1945,22 +1665,10 @@ button:disabled {
   gap: 14px;
 }
 .row.agent {
-  display: grid;
-  grid-template-columns: 1fr auto;
   align-items: center;
-  padding: 9px 0;
-  /* Same height whether the slot holds a button or the Connected tag. */
-  min-height: 52px;
 }
 .row.agent .btn {
   padding: 6px 11px;
-}
-.row.agent .sub {
-  grid-row: 2;
-}
-.tag.on {
-  background: #eaf1ed;
-  color: #194c3c;
 }
 @media (max-width: 860px) {
   #refresh.fresh svg {
@@ -1973,16 +1681,7 @@ button:disabled {
 }
 .why {
   margin: 14px 0 18px;
-  padding: 2px 0 2px 16px;
-  border-left: 2px solid var(--ink);
-  font-size: 16px;
   line-height: 1.5;
-}
-.row.part {
-  display: grid;
-  grid-template-columns: 110px 1fr;
-  gap: 4px 16px;
-  align-items: baseline;
 }
 .step-fact + .step-fact {
   margin-top: 8px;
@@ -2000,15 +1699,11 @@ button:disabled {
 .impact {
   margin-top: 18px;
 }
-.impact .bar .btn {
-  margin-left: auto;
-}
 summary .sub {
   display: inline;
   margin-left: 8px;
 }
-.claim .tag,
-.what .tag {
+.claim .tag {
   margin-left: 8px;
 }
 #map {
@@ -2035,8 +1730,6 @@ body:not([data-scope="code"]) #code-tools {
   display: none;
 }
 #code-tools {
-  display: flex;
-  gap: 16px;
   color: var(--muted);
   font-size: 12px;
 }
@@ -2044,8 +1737,7 @@ body:not([data-scope="code"]) #code-tools {
   padding: 6px 0;
   color: inherit;
 }
-#code-tools button:hover,
-#code-tools [aria-pressed="true"] {
+#code-tools button:hover {
   color: var(--ink);
   text-decoration: underline;
   text-underline-offset: 4px;
@@ -2084,9 +1776,6 @@ body:not([data-scope="code"]) #code-tools {
 #map #arrow path {
   fill: #96968f;
 }
-#map #arrow-hot path {
-  fill: var(--hot);
-}
 #map text {
   fill: var(--ink);
   font-size: 12px;
@@ -2108,13 +1797,6 @@ body:not([data-scope="code"]) #code-tools {
 #map .box .port.out {
   fill: #9a9a94;
 }
-#map .box.focus .port {
-  fill: var(--stock);
-  stroke: var(--ink);
-}
-#map .box.focus .port.out {
-  fill: var(--ink);
-}
 #map .box.hot .port,
 #map .box.near .port.out {
   stroke: var(--hot);
@@ -2129,14 +1811,6 @@ body:not([data-scope="code"]) #code-tools {
   fill: var(--faint);
   font-size: 11px;
   font-weight: 400;
-}
-#map .box.focus rect {
-  fill: var(--ink);
-  stroke: var(--ink);
-}
-#map .box.focus text,
-#map .box.focus .where {
-  fill: #fff;
 }
 #map .more rect {
   fill: transparent;
@@ -2549,34 +2223,10 @@ dialog .title > button {
 dialog .title > button:hover {
   background: #0000000a;
 }
-.info-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  column-gap: 24px;
-  border-top: 1px solid var(--rule);
-  margin-top: 14px;
-}
-.info-grid .row.info {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 3px;
-  padding: 12px 0;
-  border-bottom: 1px solid var(--rule);
-}
-.info-grid .row.info.wide {
-  grid-column: 1 / -1;
-}
-.info-grid .row.info .sub {
-  font-size: 12px;
-}
 dialog textarea {
   resize: none;
   field-sizing: content;
   min-height: 120px;
-}
-.info-grid .row.info:last-child {
-  border-bottom: 1px solid var(--rule);
 }
 
 /* Tags: words with an LED, not pills. Green = live / connected, orange = needs you, plain = a note. */
@@ -2602,21 +2252,6 @@ dialog textarea {
 .tag.hot {
   color: var(--hot);
 }
-.tag.on::before,
-.tag.hot::before {
-  content: "";
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 1px;
-  background: #1f9a63;
-}
-.tag.hot::before {
-  background: #ff5719;
-}
-.tag.on::before {
-  box-shadow: 0 0 0 3px #1f9a6322;
-}
 
 /* Code words in running text: mono, no grey chip. */
 code {
@@ -2626,11 +2261,6 @@ code {
   letter-spacing: 0;
 }
 
-/* The change log: the picked write is a quiet fill, not a card. */
-.commit[aria-pressed="true"] {
-  background: #e7e7e4;
-  box-shadow: none;
-}
 .commit[aria-pressed="true"] > b,
 .commit[aria-pressed="true"] .gist {
   color: var(--ink);
@@ -2668,8 +2298,7 @@ header {
   top: calc(var(--pad) + 15px);
 }
 /* Text actions end on the column edge like everything else. */
-.row.agent .btn,
-.commit .stat .btn {
+.row.agent .btn {
   padding-left: 0;
   padding-right: 0;
 }
@@ -2694,21 +2323,6 @@ header {
 }
 .row.agent .sub {
   grid-row: auto;
-}
-.agent-head {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-}
-.agent-head .sub {
-  font-size: 12px;
-}
-.row.agent > .sub:empty {
-  display: none;
-}
-.row.agent > .sub {
-  font-size: 13px;
-  color: var(--leaf);
 }
 .cmd {
   display: flex;
@@ -2831,7 +2445,6 @@ header {
 
 /* The conflict's subject links to its page from inside the question. */
 #view .question a.subject {
-  color: inherit;
   text-decoration: underline;
   text-decoration-color: transparent;
   text-underline-offset: 5px;
@@ -2839,10 +2452,6 @@ header {
 }
 #view .question a.subject:hover {
   text-decoration-color: var(--edge);
-}
-/* The third answer reads as an answer, set apart by a dashed rule. */
-.choice.both {
-  border-top-style: dashed;
 }
 .choice.both p {
   color: var(--muted);
@@ -2912,14 +2521,6 @@ header {
   font-size: 13px;
   font-weight: 500;
   color: var(--muted);
-}
-.agent-pick button:hover {
-  color: var(--ink);
-  background: #0000000a;
-}
-.agent-pick button[aria-pressed="true"] {
-  color: var(--ink);
-  background: #ececea;
 }
 .agent-cmd {
   display: grid;
@@ -3120,9 +2721,6 @@ i.px {
 }
 /* The source reader: the passage on the page, a link with an arrow to open it in full. */
 dialog .source {
-  background: none;
-  padding: 0;
-  border-radius: 0;
   margin: 10px 0 14px;
   color: #3d3d3a;
 }
@@ -3134,12 +2732,6 @@ a.go {
   font-weight: 500;
   color: var(--ink);
   text-decoration: none;
-}
-a.go svg {
-  transition: transform 0.15s ease;
-}
-a.go:hover svg {
-  transform: translateX(2px);
 }
 /* Notices: one line with an LED, green when done, orange when it failed. */
 #notice,
@@ -3211,24 +2803,8 @@ a.go:hover svg {
   border-bottom: 1px solid var(--rule);
   font-size: 14px;
 }
-.pick .led {
-  width: 6px;
-  height: 6px;
-  border-radius: 1px;
-  flex: none;
-  align-self: center;
-  background: #c9c9c5;
-}
-.pick.chosen .led {
-  background: #1f9a63;
-  box-shadow: 0 0 0 3px #1f9a6322;
-}
-.pick.chosen a {
-  font-weight: 600;
-}
 .pick.passed a {
   color: var(--muted);
-  text-decoration-line: line-through;
   text-decoration-color: #b9b9b4;
 }
 .pick .sub {
@@ -3331,9 +2907,6 @@ a.verdict-link {
   background: none;
   box-shadow: none;
 }
-.commit[aria-pressed="true"] > b {
-  font-weight: 600;
-}
 .commit[aria-pressed="true"]:hover {
   background: #0000000a;
 }
@@ -3357,12 +2930,6 @@ a.verdict-link {
   align-items: center;
   gap: 5px;
   color: var(--ink);
-}
-.commit.head:hover .act svg {
-  transform: translateX(2px);
-}
-.commit .act svg {
-  transition: transform 0.15s ease;
 }
 .commit > b {
   font-weight: 400;
@@ -3460,16 +3027,11 @@ a.verdict-link {
 /* Evidence inside a quote is marked by ink and weight against a muted sentence, not a highlighter wash. */
 mark { background: none; border-radius: 0; color: var(--ink); font-weight: 600; }
 #view .choice p { color: var(--muted); }
-/* A tag is a coloured word; the square beside it said the same thing twice. Queue marks keep their squares. */
-.tag.on::before, .tag.hot::before { content: none; }
-.pick .led { display: none; }
-.pick.chosen .reading, .pick.chosen a { font-weight: 600; }
+.pick.chosen a { font-weight: 600; }
 /* Source text sits on the page under a rule, not in a grey well. */
 .source, dialog .source { background: none; padding: 12px 0 0; border-radius: 0; border-top: 1px solid var(--rule); }
 /* The reason for a decision is a sentence, not a pull quote with a bar. */
 .why { border-left: 0; padding: 0; font-size: 16px; color: var(--ink); }
-/* The third answer is set apart by space, not a dashed rule. */
-.choice.both { border-top-style: solid; }
 /* A picked agent reads by weight and an underline, never by a grey fill. */
 .agent-pick button[aria-pressed="true"] { background: none; color: var(--ink); font-weight: 600; text-decoration: underline; text-decoration-thickness: 1.5px; text-underline-offset: 6px; }
 .agent-pick button:hover { background: none; color: var(--ink); }
@@ -3482,8 +3044,6 @@ mark { background: none; border-radius: 0; color: var(--ink); font-weight: 600; 
 .info-lines p { margin: 0 0 8px; font-size: 14px; line-height: 1.5; }
 /* Long names step down one size. */
 #view .title h1.long, .title h1.long { font-size: 22px; line-height: 1.2; letter-spacing: -0.01em; }
-/* A source is named by its id; the generic page glyph before it said nothing the id doesn't. */
-.files .text:before { content: none; display: none; }
 /* Without the square, the word carries the state: orange for what needs you, green for live. */
 #view a.tag.hot, #view .tag.hot { color: var(--hot); }
 #view a.tag.on, #view .tag.on { color: var(--leaf); }

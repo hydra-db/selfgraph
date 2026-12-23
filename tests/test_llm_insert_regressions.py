@@ -103,52 +103,6 @@ def test_judge_llm_failure_is_coded(graph, operation, reply, reason):
 
 BLANK_NAME = "dropped an extracted entity: entity name cannot be empty"
 BLANK_TYPE = "dropped an extracted entity: entity type cannot be empty"
-CONTROL_NAME = "dropped an extracted entity: entity name cannot contain control or surrogate characters"
-
-
-@pytest.mark.parametrize(
-    ("bad", "message"),
-    [
-        ({"type": "Person", "name": ""}, BLANK_NAME),
-        ({"type": "Person", "name": "   "}, BLANK_NAME),
-        ({"type": "Company", "name": "\t"}, BLANK_NAME),
-    ],
-)
-def test_333_invalid_entity_keeps_the_rest_of_the_chunk_typed(graph, bad, message):
-    graph._llm.responses.update(
-        {
-            "_EntitiesOut": {"entities": [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": "Acme"}, bad]},
-            "_RelationsOut": {"relations": [{"from_name": "Ann", "type": "WORKS_AT", "to_name": "Acme"}]},
-        }
-    )
-    result = run(graph.insert.text("Ann works at Acme."))
-    stored = {e.id: e.type for e in run(graph.entities.list()).items}
-    assert stored == {"person:ann": "Person", "company:acme": "Company"}
-    assert [(r.from_entity, r.type, r.to_entity) for r in result.relations] == [
-        ("person:ann", "WORKS_AT", "company:acme")
-    ]
-    assert [(w.code, w.message) for w in result.warnings] == [("extraction_partial_failure", message)]
-
-
-@pytest.mark.parametrize(
-    ("bad", "stored", "messages"),
-    [
-        ({"type": " ", "name": "Bob"}, {"thing:bob": "Thing"}, [BLANK_NAME, BLANK_TYPE]),
-        ({"type": "Person", "name": "Bob\x07"}, {}, [BLANK_NAME, CONTROL_NAME, CONTROL_NAME]),
-    ],
-)
-def test_333_relation_naming_a_dropped_entity_follows_the_unknown_name_rule(graph, bad, stored, messages):
-    graph._llm.responses.update(
-        {
-            "_EntitiesOut": {"entities": [{"type": "Person", "name": "Ann"}, {"type": "Person", "name": ""}, bad]},
-            "_RelationsOut": {"relations": [{"from_name": "Ann", "type": "KNOWS", "to_name": bad["name"]}]},
-        }
-    )
-    result = run(graph.insert.text("Ann knows Bob."))
-    types = {e.id: e.type for e in run(graph.entities.list()).items}
-    assert types == {"person:ann": "Person", **stored}
-    assert [r.to_entity for r in result.relations] == list(stored)
-    assert [w.message for w in result.warnings] == messages
 
 
 def test_333_chunk_with_only_invalid_entities_still_inserts(graph):

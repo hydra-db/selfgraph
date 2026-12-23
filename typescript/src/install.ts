@@ -22,7 +22,7 @@ import {
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { peerDependencies } from "../package.json";
-import { maskUri, redactUris, ValidationError } from "./errors.js";
+import { maskUri, ValidationError } from "./errors.js";
 import { log } from "./internal/log.js";
 import { moduleUrl } from "./internal/optional.js";
 import { isPlainObject, pyRepr, shellQuote } from "./internal/py.js";
@@ -2098,13 +2098,11 @@ function entryConnection(env: Record<string, string>, args: string[] = []): Reco
  * Name the store an entry resolves to, from its env and the flags in its args.
  *
  * @param env (Record<string, string>): the entry's env.
- * @param args (string[]): selfgraph's own arguments in the entry; --store and --uri override the env.
+ * @param args (string[]): selfgraph's own arguments in the entry; --store overrides the env.
  * @return (string): the lowercase store name.
  */
 function entryStore(env: Record<string, string>, args: string[] = []): string {
-  const merged = entryConnection(env, args);
-  const settings = { ...DEFAULT_SETTINGS, store: merged.SELFGRAPH_STORE || null, uri: merged.SELFGRAPH_URI || null };
-  return storeKind(settings as GraphSettings);
+  return storeKind({ ...DEFAULT_SETTINGS, store: entryConnection(env, args).SELFGRAPH_STORE || null });
 }
 
 /**

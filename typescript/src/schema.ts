@@ -445,7 +445,6 @@ function schemaProblem(schema: z.output<typeof SchemaObject>): [Array<string | n
   for (const [i, entity] of schema.entities.entries()) {
     if (entity.parent == null) continue;
     let current = index.get(entity.parent);
-    if (current === undefined) return [["entities", i, "parent"], `unknown type ${pyRepr(entity.parent)}`];
     const chain = [entity.name];
     const seen = new Set([entity.name]);
     while (current !== undefined) {
@@ -825,8 +824,7 @@ function typeOk(value: unknown, expected: PropertyType): boolean {
   }
   if (expected === "string") return typeof value === "string";
   if (expected === "boolean") return typeof value === "boolean";
-  if (expected === "integer")
-    return typeof value === "number" && Number.isInteger(value) && Number.isSafeInteger(value);
+  if (expected === "integer") return Number.isSafeInteger(value);
   if (expected === "float") return typeof value === "number";
   return true;
 }

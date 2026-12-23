@@ -169,9 +169,8 @@ function nextMicros(): number {
  * @return (Date): the time, keeping its microseconds for exact re-encoding.
  */
 export function now(): Date {
-  lastNow = nextMicros();
-  const out = new Date(Math.floor(lastNow / 1000));
-  MICROS.set(out, { time: out.getTime(), micro: out.getUTCMilliseconds() * 1000 + (lastNow % 1000) });
+  const out = upcoming();
+  lastNow = epochMicros(out);
   return out;
 }
 

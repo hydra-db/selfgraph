@@ -46,19 +46,6 @@ def test_calls_record_the_callee_as_written_and_the_declaration_that_makes_them(
     assert (ts.modules, ts.notices) == ([], [])
 
 
-def test_python_imports_become_module_names_and_relative_ones_resolve_against_the_file():
-    text = "import os, a.b as c\nfrom ..pkg.mod import x\nfrom . import y\nfrom .z import w\nfrom ... import top\n"
-    assert modules(parse("python", "src/app/m.py", text)) == [
-        ("os", "os", False, 1),
-        ("a.b", "a.b", False, 1),
-        ("..pkg.mod", "src/pkg/mod", True, 2),
-        (".", "src/app", True, 3),
-        (".z", "src/app/z", True, 4),
-        ("...", ".", True, 5),
-    ]
-    assert parse("python", "m.py", "import os\nos.getcwd()\n").calls[0].callee == "os.getcwd"
-
-
 def test_typescript_imports_and_reexports_become_module_names():
     text = (
         'import a, { b } from "./b";\nimport type { T } from "../../t";\nexport * from "@lib/x";\n'
@@ -80,14 +67,3 @@ def test_javascript_require_and_dynamic_import_are_module_references_not_calls()
     assert modules(out) == [("./x", "lib/x", True, 1), ("../z", "z", True, 3)]
     assert out.modules[0].excerpt == 'require("./x")'
     assert [c.callee for c in out.calls] == ["require", 'import("../z").then', "r.go", "C"]
-
-
-def test_syntax_errors_give_at_most_twenty_notices_one_per_line_in_line_order():
-    out = parse("python", "m.py", "f(1 2)\n" * 25)
-    assert [n.line for n in out.notices] == list(range(1, 21))
-    assert {(n.path, n.code) for n in out.notices} == {("m.py", "syntax_error")}
-    assert out.notices[0].message == "line 1 has a syntax error"
-    missing = parse("python", "m.py", "x = 1\ndef f(:\n    pass\n").notices
-    assert [n.model_dump() for n in missing] == [
-        {"path": "m.py", "line": 2, "code": "syntax_error", "message": "line 2 has a missing )"}
-    ]

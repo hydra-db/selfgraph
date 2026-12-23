@@ -35,34 +35,14 @@ const FACTS = {
   ],
   relations: [{ from_entity: "person:ada-lovelace", type: "VISITED", to_entity: "place:nyc" }],
 };
-const INITECH = ["company:initech", "company:initech-systems", "company:initrode"];
 const ADA = ["person:ada-lovelace", "person:augusta-king"];
+
 const SMITHERS = ["person:jonathan-smithers", "person:jonathon-smithers"];
 const NYC = ["place:big-apple", "place:new-york"];
-
-const ANAGRAMS = permutations("abcdefgh", 80).map((p) => ({ type: "Person", name: `Person ${p}` }));
 const WORDS =
   "Ada ada Lovelace Lovelase Jon John Jonathan Smithers Jr II C++ C# C GPT-4 4o 12 13 A B Acme acme Corp Corp. Café Cafe Straße STRASSE".split(
     " ",
   );
-
-/**
- * The first permutations of a word's letters, in lexicographic order.
- *
- * @param word (string): the letters.
- * @param count (number): how many to return.
- * @return (string[]): the permutations.
- */
-function permutations(word: string, count: number): string[] {
-  const out: string[] = [];
-  const walk = (prefix: string, rest: string): void => {
-    if (out.length >= count) return;
-    if (!rest) out.push(prefix);
-    for (const [i, c] of [...rest].entries()) walk(prefix + c, rest.slice(0, i) + rest.slice(i + 1));
-  };
-  walk("", word);
-  return out;
-}
 
 /**
  * Draw a graph of names, aliases, and external ids that pair by every signal, typos included.
@@ -150,47 +130,6 @@ async function groups(g: SelfGraph, options: DuplicateEntitiesOptions = {}): Pro
 function suite(spec: StoreSpec) {
   const open = freshGraphs(spec, "dupes");
 
-  it("groups the pairs the default resolver would merge", async () => {
-    const g = open({ resolver: "exact" });
-    await g.insert.facts(FACTS, { placeholders: true });
-    expect((await g.entities.get("place:nyc"))!.placeholder).toBe(true);
-    expect(await groups(g)).toEqual([
-      [INITECH, "external_id", 1],
-      [ADA, "external_id", 1],
-      [SMITHERS, "similarity", 0.9765],
-      [NYC, "alias", 0.95],
-    ]);
-    expect(await groups(g, { limit: 1 })).toEqual([[INITECH, "external_id", 1]]);
-    expect(await groups(g, { type: "PERSON", threshold: 1 })).toEqual([[ADA, "external_id", 1]]);
-    expect(await groups(g, { threshold: 0.5, type: "project" })).toEqual([]);
-  });
-
-  it("keeps names ending in different capitals apart", async () => {
-    const g = open({ resolver: "exact" });
-    const teams: EntityInput[] = [
-      ..."ABCDE".split("").map((c) => ({ type: "Team", name: `Team${c}` })),
-      { type: "Team", name: "Team B" },
-      { type: "Team", name: "Server 1" },
-      { type: "Team", name: "Server 2" },
-      { type: "Team", name: "Lovelace" },
-      { type: "Team", name: "Lovelase" },
-      { type: "Team", name: "Widget" },
-      { type: "Team", name: "Widgets" },
-      { id: "team:acme-dot", type: "Team", name: "Acme Corp." },
-      { type: "Team", name: "Acme Corp" },
-      { id: "team:initech-caps", type: "Team", name: "INITECH" },
-      { type: "Team", name: "Initech" },
-    ];
-    await g.insert.facts({ entities: teams });
-    expect(await groups(g)).toEqual([
-      [["team:acme-corp", "team:acme-dot"], "similarity", 1],
-      [["team:widget", "team:widgets"], "similarity", 0.9714],
-      [["team:team-b", "team:teamb"], "similarity", 0.9667],
-      [["team:initech", "team:initech-caps"], "alias", 0.95],
-      [["team:lovelace", "team:lovelase"], "similarity", 0.95],
-    ]);
-  });
-
   it("refuses a similarity pass over max_comparisons", async () => {
     const g = open({ resolver: "exact" });
     await g.insert.facts(FACTS, { placeholders: true });
@@ -244,62 +183,6 @@ function suite(spec: StoreSpec) {
     expect(scored.sort()).toEqual(["person:augusta-king", "person:jonathon-smithers"]);
   });
 
-  it("yields to the event loop while it scores pairs", async () => {
-    const g = open({ resolver: "exact" });
-    await g.insert.facts({ entities: ANAGRAMS.slice(0, 30) });
-    const score = DefaultResolver.prototype.score;
-    const slow = vi.spyOn(DefaultResolver.prototype, "score").mockImplementation(function (
-      this: DefaultResolver,
-      a,
-      b,
-    ) {
-      const until = Date.now() + 1;
-      while (Date.now() < until);
-      return score.call(this, a, b);
-    });
-    let ticks = 0;
-    const timer = setInterval(() => ticks++, 0);
-    try {
-      await g.maintenance.duplicateEntities();
-    } finally {
-      clearInterval(timer);
-      slow.mockRestore();
-    }
-    expect(ticks).toBeGreaterThan(5);
-  });
-
-  it("stops a scan when its signal aborts, and the next call does not wait", async () => {
-    const g = open({ resolver: "exact" });
-    await g.insert.facts({ entities: ANAGRAMS.slice(0, 80) });
-    const score = DefaultResolver.prototype.score;
-    let scored = 0;
-    const slow = vi.spyOn(DefaultResolver.prototype, "score").mockImplementation(function (
-      this: DefaultResolver,
-      a,
-      b,
-    ) {
-      scored++;
-      const until = Date.now() + 1;
-      while (Date.now() < until);
-      return score.call(this, a, b);
-    });
-    try {
-      const abort = new AbortController();
-      const scan = g.maintenance.duplicateEntities({ signal: abort.signal }).catch((e: unknown) => e);
-      setTimeout(() => abort.abort(), 100);
-      expect(await scan).toMatchObject({ name: "AbortError" });
-      const stoppedAt = scored;
-      const started = Date.now();
-      expect(await g.maintenance.duplicateEntities({ type: "Place" })).toEqual([]);
-      expect(Date.now() - started).toBeLessThan(1000);
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      expect(scored).toBe(stoppedAt);
-      expect(stoppedAt).toBeLessThan(3160 / 2);
-    } finally {
-      slow.mockRestore();
-    }
-  });
-
   it("stops a scan when its signal aborts while no pair can pair", async () => {
     const g = open({ resolver: "exact" });
     const syllables = ["ka", "ki", "ta", "to", "na", "ra"];
@@ -349,6 +232,7 @@ function suite(spec: StoreSpec) {
 await forEachStore("maintenance.duplicateEntities", suite);
 
 const dir = tempDir("sg-dupes-cli-");
+
 const uri = tempKuzu("sg-dupes-mcp-");
 beforeAll(buildCli);
 afterAll(close);

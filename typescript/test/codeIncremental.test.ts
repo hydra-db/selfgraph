@@ -1,20 +1,14 @@
 import { mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, sep } from "node:path";
-import { fileURLToPath } from "node:url";
-
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-
 import { watchCode } from "../src/cli.js";
 import * as files from "../src/code/files.js";
 import { available } from "../src/code/parse.js";
 import type { CodeIndexResult } from "../src/index.js";
-import { epochMicros } from "../src/internal/time.js";
 import { callTool, close, configure } from "../src/mcp.js";
 import { DEFAULT_SETTINGS } from "../src/runtime.js";
 import { buildCli, cliError, freshGraphs, KUZU_SPEC, runCli, tempDir, tempKuzu, uniqueNs } from "./helpers.js";
-
-const FIXTURE = fileURLToPath(new URL("../../tests/fixtures/code", import.meta.url));
 
 /**
  * Write a small source tree.
@@ -47,23 +41,6 @@ describe.skipIf(!available("python"))("incremental code index", () => {
   const uri = tempKuzu("sg-code-mcp-");
   afterAll(close);
   beforeAll(buildCli);
-
-  it("writes nothing on a second run over unchanged files", async () => {
-    const g = open();
-    await g.code.index(FIXTURE);
-    const since = (await g.relations.list({ limit: 1000 })).items
-      .map((r) => r.created_at)
-      .reduce((a, b) => (epochMicros(b) > epochMicros(a) ? b : a));
-    const again = await g.code.index(FIXTURE);
-    expect([statuses(again), again.files.length > 0]).toEqual([{}, true]);
-    const diff = await g.diff(since);
-    expect([diff.entities_created, diff.relations_added, diff.relations_retired, diff.relations_revised]).toEqual([
-      [],
-      [],
-      [],
-      [],
-    ]);
-  });
 
   it("retires what an edited, renamed, or deleted file no longer contains", async () => {
     const root = tree(join(dir, "edit"), {

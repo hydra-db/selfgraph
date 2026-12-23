@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import subprocess
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Iterator
@@ -13,7 +14,7 @@ from typing import Any
 import pytest
 
 import selfgraph
-from selfgraph import KuzuStore, LadybugStore, Neo4jStore, SelfGraph
+from selfgraph import EntityInput, Extraction, KuzuStore, LadybugStore, Neo4jStore, RelationInput, SelfGraph
 from selfgraph.client import _UNISOLATED_WARNED
 from selfgraph.errors import HINTS, _agent_guide
 
@@ -486,6 +487,16 @@ class FakeLLM:
         return spec
 
 
+class Judge:
+    def __init__(self, retire=(1,)):
+        self.retire = list(retire)
+        self.prompts = []
+
+    async def generate(self, *, system, user, output):
+        self.prompts.append(user)
+        return output(retired=self.retire)
+
+
 def extracting_llm(entities: list[tuple[str, str]], relations: list[tuple[str, str, str]] = ()) -> FakeLLM:
     from selfgraph.extraction.extractor import _EntitiesOut, _EntityOut, _RelationsOut, _RelOut
 
@@ -497,6 +508,66 @@ def extracting_llm(entities: list[tuple[str, str]], relations: list[tuple[str, s
             ),
         }
     )
+
+
+def stored_chunks(g, sv):
+    """Read a source version's stored chunk nodes in order.
+
+    @param g (SelfGraph): the graph.
+    @param sv (str): the source version id.
+    @return (list[dict]): the chunk nodes.
+    """
+    return run(g.store.child_nodes(g.namespace, "SourceVersion", sv, "HAS_CHUNK", "Chunk", order_by="index"))
+
+
+def relations(g, **filters) -> list:
+    """List a graph's current relations.
+
+    @param g (SelfGraph): the graph.
+    @param filters (Any): the relations.iterate filters.
+    @return (list[Relation]): the relations.
+    """
+
+    async def collect():
+        return [r async for r in g.relations.iterate(**filters)]
+
+    return run(collect())
+
+
+class CountingExtractor:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def extract(self, document):
+        """Count the call and read one "from TYPE to" relation per line, between Thing entities.
+
+        @param document (ParsedDocument): the text.
+        @return (Extraction): the entities and relations.
+        """
+        self.calls += 1
+        entities, relations = {}, []
+        for line in document.text.splitlines():
+            a, rtype, b = line.split()
+            for name in (a, b):
+                entities[name] = EntityInput(type="Thing", name=name)
+            relations.append(RelationInput(from_entity=f"thing:{a}", type=rtype, to_entity=f"thing:{b}"))
+        return Extraction(entities=list(entities.values()), relations=relations)
+
+
+def git(repo, *args):
+    """Run git in a repository as a fixed author.
+
+    @param repo (Path): the work tree.
+    @param args (str): the git arguments.
+    @return (str): what git printed, stripped.
+    """
+    done = subprocess.run(
+        ["git", "-c", "user.email=dev@example.com", "-c", "user.name=dev", "-C", str(repo), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return done.stdout.strip()
 
 
 def instant():

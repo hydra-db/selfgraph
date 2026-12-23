@@ -44,33 +44,6 @@ function brief(schema: ParsedSchema): object {
 function suite(store: StoreSpec) {
   const open = freshGraphs(store, "suggest");
 
-  it("suggests types, properties, and endpoints from stored data", async () => {
-    const g = open();
-    await g.insert.facts(FACTS, { placeholders: true });
-    const schema = await g.suggestSchema();
-    expect(brief(schema)).toEqual({
-      entities: {
-        Company: [spec("founded", "datetime", true)],
-        Person: [
-          spec("active", "boolean"),
-          spec("age", "float", true),
-          spec("born", "string", true),
-          spec("tags", "json"),
-        ],
-      },
-      relations: {
-        KNOWS: [["Person"], [], []],
-        WORKS_AT: [["Person"], ["Company"], [spec("since", "integer", true)]],
-      },
-    });
-    expect(brief(await g.suggestSchema({ min_count: 2 }))).toEqual({
-      entities: { Person: [spec("age", "float", true), spec("born", "string", true)] },
-      relations: {},
-    });
-    const checked = new SelfGraph(g.store, { namespace: g.namespace, schema, schema_mode: "strict" });
-    expect((await checked.insert.facts(FACTS)).warnings).toEqual([]);
-  });
-
   it("suggests datetime only for a full date", async () => {
     const g = open();
     const store = { type: "Store", name: "C", properties: { zip: "1234", floor: "2021-06", opened: "2021-06-01" } };

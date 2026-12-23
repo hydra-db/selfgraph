@@ -10,11 +10,13 @@ import { type ErrorCode, HINTS, SelfGraphError } from "../src/errors.js";
 import {
   CypherStore,
   type Entity,
+  type Extractor,
   FalkorDBStore,
   HydraDBStore,
   type JsonObject,
   KuzuStore,
   LadybugStore,
+  type LLMClient,
   Neo4jStore,
   SelfGraph,
   type SelfGraphOptions,
@@ -315,6 +317,18 @@ export async function rowsCypher(
  */
 export const storeTimeout = (store: string, ms = 120_000): number => (store === "hydradb" ? 1_200_000 : ms);
 
+/**
+ * Take the current time with a gap on both sides, so writes before and after it have other timestamps.
+ *
+ * @return (Promise<Date>): the time.
+ */
+export async function instant(): Promise<Date> {
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const stamp = new Date();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  return stamp;
+}
+
 export function uniqueNs(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -352,6 +366,83 @@ export function storedEntity(fields: Pick<Entity, "id" | "type" | "name"> & Part
     placeholder: false,
     ...fields,
   };
+}
+
+/**
+ * An extractor that counts its calls and reads one "from TYPE to" relation per line, between Thing entities.
+ *
+ * @return (Extractor & { calls: number }): the extractor.
+ */
+export function countingExtractor(): Extractor & { calls: number } {
+  const extractor = {
+    calls: 0,
+    extract: async (document: { text: string }) => {
+      extractor.calls += 1;
+      const entities = new Map<string, { type: string; name: string }>();
+      const relations: Array<{ from_entity: string; type: string; to_entity: string }> = [];
+      for (const line of document.text.split("\n")) {
+        const [a, rtype, b] = line.split(" ") as [string, string, string];
+        for (const name of [a, b]) entities.set(name, { type: "Thing", name });
+        relations.push({ from_entity: `thing:${a}`, type: rtype, to_entity: `thing:${b}` });
+      }
+      return { entities: [...entities.values()], relations };
+    },
+  };
+  return extractor;
+}
+
+/**
+ * An LLM that reads the same entities and relations from any text, and no preferences or decisions.
+ *
+ * @param entities (object[]): the entities pass's reply.
+ * @param relations (object[]): the relations pass's reply.
+ * @return (LLMClient & { calls: number; users: string[] }): the client, counting its calls and recording each prompt.
+ */
+export function cannedLlm(
+  entities: object[],
+  relations: object[] = [],
+): LLMClient & { calls: number; users: string[] } {
+  const llm = {
+    calls: 0,
+    users: [] as string[],
+    async generate({ system, user, output }: { system: string; user: string; output: unknown }) {
+      llm.calls += 1;
+      llm.users.push(system + user);
+      const fields = (output as { shape: Record<string, unknown> }).shape;
+      if ("entities" in fields) return { entities: structuredClone(entities) } as never;
+      if ("relations" in fields) return { relations: structuredClone(relations) } as never;
+      return ("preferences" in fields ? { preferences: [] } : { decisions: [] }) as never;
+    },
+  };
+  return llm;
+}
+
+/**
+ * Read a file path, then one "name line end_line callee..." declaration per line, as code.index states them.
+ *
+ * @param text (string): the file description.
+ * @return (object): the File, its declarations, CONTAINS from their owners, and CALLS to the callees.
+ */
+export function codeFacts(text: string) {
+  const [path, ...rows] = text.split("\n").filter(Boolean) as [string, ...string[]];
+  const fileId = `file:${path}`;
+  const entities: Array<{ id: string; type: string; name: string; properties: Record<string, unknown> }> = [
+    { id: fileId, type: "File", name: path, properties: { path } },
+  ];
+  const relations: Array<{ from_entity: string; type: string; to_entity: string }> = [];
+  for (const row of rows) {
+    const [name, line, end, ...callees] = row.split(" ") as [string, string, string, ...string[]];
+    const eid = `function:${path}:${name}`;
+    const properties = { path, line: Number(line), end_line: Number(end) };
+    entities.push({ id: eid, type: "Function", name, properties });
+    const owner = name.includes(".") ? `function:${path}:${name.slice(0, name.lastIndexOf("."))}` : fileId;
+    relations.push({ from_entity: owner, type: "CONTAINS", to_entity: eid });
+    for (const callee of callees) {
+      const target = callee.includes(":") ? callee : `function:${path}:${callee}`;
+      relations.push({ from_entity: eid, type: "CALLS", to_entity: target });
+    }
+  }
+  return { entities, relations };
 }
 
 export const SINGLE_EMPLOYER: Schema = {
@@ -526,6 +617,31 @@ export async function captureLog<T>(fn: () => T | Promise<T>): Promise<{ result:
     return { result: await fn(), logged };
   } finally {
     setLogger(previous);
+  }
+}
+
+/**
+ * Run a function with stdout and stderr captured and return what it wrote.
+ *
+ * @param fn (() => T | Promise<T>): the function to run.
+ * @return (Promise<{ result: T; out: string; err: string }>): its result, stdout, and stderr.
+ */
+export async function captureOutput<T>(fn: () => T | Promise<T>): Promise<{ result: T; out: string; err: string }> {
+  const chunks = { out: "", err: "" };
+  const capture =
+    (key: "out" | "err") =>
+    (chunk: unknown, ...rest: unknown[]) => {
+      chunks[key] += String(chunk);
+      (rest.find((arg) => typeof arg === "function") as (() => void) | undefined)?.();
+      return true;
+    };
+  const out = vi.spyOn(process.stdout, "write").mockImplementation(capture("out"));
+  const err = vi.spyOn(process.stderr, "write").mockImplementation(capture("err"));
+  try {
+    return { result: await fn(), ...chunks };
+  } finally {
+    out.mockRestore();
+    err.mockRestore();
   }
 }
 

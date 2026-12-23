@@ -1,9 +1,8 @@
 import { join } from "node:path";
-
 import { beforeAll, expect, it } from "vitest";
-
 import { SelfGraph, ValidationError } from "../src/index.js";
-import { asSchema, type Schema } from "../src/schema.js";
+import type { Schema } from "../src/schema.js";
+import { asSchema } from "../src/schema.js";
 import { buildCli, captureLog, KUZU_SPEC, runCli, tempDir, uniqueNs } from "./helpers.js";
 
 const SCHEMA: Schema = {

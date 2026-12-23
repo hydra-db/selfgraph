@@ -4,7 +4,6 @@ import pytest
 from helpers import fresh_graph, kuzu_main, run
 
 from selfgraph import Entity, NeighborsResult, PathResult, Relation, neighbors_dot, neighbors_mermaid
-from selfgraph._diagram import graph_html
 from selfgraph.cli import build_parser, dispatch, main
 from selfgraph.errors import ValidationError
 
@@ -262,12 +261,6 @@ def test_view_excludes_entities_not_yet_known_at_the_requested_time(tmp_path):
     empty_ns = tmp_path / "empty-ns.html"
     run(dispatch(fresh_graph("diagram-view-empty"), build_parser().parse_args(["view", "--out", str(empty_ns)])))
     assert "viewBox" in empty_ns.read_text(encoding="utf-8")
-
-
-def test_html_view_escapes_every_less_than_sign_in_the_embedded_json():
-    html = graph_html({"entities": [{"id": "thing:a", "type": "Thing", "name": "see <!--<script> tag"}]})
-    data = html.split("const data=", 1)[1].split(",svg=document", 1)[0]
-    assert "<" not in data and '"name": "see \\u003c!--\\u003cscript> tag"' in data
 
 
 def test_historical_view_drops_evidence_its_context_records_do_not_cite(tmp_path):

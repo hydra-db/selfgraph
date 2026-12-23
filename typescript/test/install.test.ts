@@ -16,7 +16,6 @@ import {
 } from "node:fs";
 import { delimiter, dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { buildGraph } from "../src/client.js";
 import { settingHint } from "../src/errors.js";

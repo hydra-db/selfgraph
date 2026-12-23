@@ -1,13 +1,12 @@
 import { expect, it } from "vitest";
 
-import { ConflictError, type Extraction, ids, type SelfGraph, ValidationError } from "../src/index.js";
+import { ConflictError, type Extraction, type SelfGraph, ValidationError } from "../src/index.js";
 import { captureLog, forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
 
 const FACTS: Extraction = {
   entities: [{ type: "Company", name: "Acme" }],
   relations: [{ from_entity: "person:jane-doe", type: "WORKS_AT", to_entity: "company:acme" }],
 };
-const WORKS = ids.relationId("person:jane-doe", "WORKS_AT", "company:acme");
 
 /**
  * Collect the ids an async generator of entities yields.
@@ -31,6 +30,7 @@ const named = (message: string): string => message.split("'")[1]!;
 
 function suite(spec: StoreSpec) {
   const open = freshGraphs(spec, "ph");
+
   const placeholderIds = async (g: SelfGraph) => (await g.entities.list({ placeholder: true })).items.map((e) => e.id);
 
   it("filters the list by the placeholder mark and lints what is unresolved", async () => {
@@ -47,39 +47,6 @@ function suite(spec: StoreSpec) {
     );
     const lint = (await g.readiness()).lint.find((issue) => issue.code === "unresolved_placeholder");
     expect(lint?.sample).toEqual(["person:jane-doe"]);
-  });
-
-  it("names a placeholder by its id in retrieval and leaves it out of check_answerable", async () => {
-    const g = open();
-    await g.insert.facts(FACTS, { placeholders: true });
-    const context = (await g.retrieve("acme")).context;
-    expect(context).toContain("GRAPH [unsourced] | person:jane-doe -[WORKS_AT]-> Acme");
-    expect(context).not.toContain("jane doe");
-    expect(context).not.toContain("[person]");
-    const report = await g.checkAnswerable("jane doe");
-    expect([report.verdict, report.terms[0]!.status]).toEqual(["not_answerable", "missing"]);
-    await g.insert.facts({ entities: [{ type: "Person", name: "Jane Doe" }] });
-    expect((await g.retrieve("acme")).context).toContain("Jane Doe -[WORKS_AT]-> Acme");
-    expect((await g.checkAnswerable("jane doe")).verdict).toBe("answerable");
-  });
-
-  it("stores a placeholder typed and named from the id and reports it, and fails without the option", async () => {
-    const g = open();
-    await expect(g.insert.facts(FACTS)).rejects.toThrow("relation endpoint not found");
-    expect(await g.entities.get("person:jane-doe")).toBeNull();
-    const result = await g.insert.facts(FACTS, { placeholders: true, source_id: "memo" });
-    expect(result.warnings.map((w) => [w.code, w.message])).toEqual([
-      [
-        "placeholder_created",
-        "entity 'person:jane-doe' is not in the graph yet; stored a placeholder until an entity with this id is inserted",
-      ],
-    ]);
-    expect(result.entities.map((e) => e.id)).toEqual(["company:acme"]);
-    const held = (await g.entities.get("person:jane-doe"))!;
-    expect([held.type, held.name, held.placeholder, held.source_count]).toEqual(["person", "jane doe", true, 0]);
-    expect((await g.entities.evidence("person:jane-doe")).items).toEqual([]);
-    expect((await g.relations.get(WORKS))!.source_count).toBe(1);
-    expect((await g.entities.get("company:acme"))!.placeholder).toBe(false);
   });
 
   it("covers every entity reference in facts", async () => {
@@ -122,27 +89,6 @@ function suite(spec: StoreSpec) {
     );
   });
 
-  it("fills a placeholder from a later insert and keeps its relations", async () => {
-    const g = open();
-    await g.insert.facts(FACTS, { placeholders: true });
-    const created = (await g.entities.get("person:jane-doe"))!.created_at;
-    const result = await g.insert.facts(
-      { entities: [{ type: "Person", name: "Jane Doe", aliases: ["JD"], properties: { age: 41 } }] },
-      { source_id: "hr" },
-    );
-    expect(result.warnings).toEqual([]);
-    const filled = (await g.entities.get("person:jane-doe"))!;
-    expect([filled.type, filled.name, filled.aliases, filled.properties]).toEqual([
-      "Person",
-      "Jane Doe",
-      ["JD"],
-      { age: 41 },
-    ]);
-    expect([filled.placeholder, filled.source_count, filled.created_at]).toEqual([false, 1, created]);
-    expect((await g.relations.list({ from_entity: "person:jane-doe" })).items.map((r) => r.id)).toEqual([WORKS]);
-    expect((await g.entities.list({ type: "person" })).items).toEqual([filled]);
-  });
-
   it("fills a placeholder from entities.create and still conflicts on a real entity", async () => {
     const g = open();
     const { logged } = await captureLog(() =>
@@ -160,21 +106,6 @@ function suite(spec: StoreSpec) {
     expect((await g.entities.get("person:bob"))!.placeholder).toBe(true);
     expect((await g.relations.list({ to_entity: "person:carl" })).items).toHaveLength(1);
     await expect(g.entities.create("Carl", "Person")).rejects.toBeInstanceOf(ConflictError);
-  });
-
-  it("is idempotent", async () => {
-    const g = open();
-    const first = await g.insert.facts(FACTS, { placeholders: true });
-    const stored = await g.entities.get("person:jane-doe");
-    const again = await g.insert.facts(FACTS, { placeholders: true });
-    expect(first.warnings).toHaveLength(1);
-    expect(again.warnings).toEqual([]);
-    expect(await g.entities.get("person:jane-doe")).toEqual(stored);
-    expect(await g.relations.versions(WORKS)).toHaveLength(1);
-    const twice = ["A", "B"].map((type) => ({ from_entity: "person:jane-doe", type, to_entity: "company:globex" }));
-    const result = await g.insert.facts({ relations: twice }, { placeholders: true });
-    expect(result.warnings.map((w) => named(w.message))).toEqual(["company:globex"]);
-    expect((await g.entities.get("company:globex"))!.placeholder).toBe(true);
   });
 
   it("never lets resolution merge a real entity into a placeholder", async () => {

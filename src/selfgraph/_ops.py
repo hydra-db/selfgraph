@@ -141,6 +141,7 @@ _TYPE_PREFIXES = 64
 _RELATION_ID_BATCH = 256
 _EXISTS_BATCH = 256
 _WRITE_GENERATION_SLOTS = 16
+_MAX_RIVALS = 20
 
 SchemaCheck = Callable[..., Awaitable[None]]
 
@@ -736,21 +737,19 @@ def _alias_list(name: str, items: Iterable[str]) -> list[str]:
     return [a for a in aliases if not isinstance(a, str) or (a and casefold(a) != own)]
 
 
-async def _paged(fetch: Callable[..., Any], cap: int | None = None, page: int = _PAGE) -> list:
-    """Call a skip/limit list function page by page until it runs dry or reaches the cap.
+async def _paged(fetch: Callable[..., Any], page: int = _PAGE) -> list:
+    """Call a skip/limit list function page by page until it runs dry.
 
     @param fetch (Callable[..., Awaitable[list]]): the list call, given skip and limit as keywords.
-    @param cap (int | None): the most rows to read, or None for all.
     @param page (int): the rows to read per call.
     @return (list): every row read, in store order.
     """
     out: list = []
-    while cap is None or len(out) < cap:
+    while True:
         batch = await fetch(skip=len(out), limit=page)
         out.extend(batch)
         if len(batch) < page:
-            break
-    return out
+            return out
 
 
 async def _keyset(fetch: Callable[[str | None, int], Awaitable[list]], page: int = _PAGE) -> AsyncIterator[list]:
@@ -3567,24 +3566,18 @@ class Contradictions:
         return (effective_time(version), when if written else _NEVER)
 
     def _fact_windows(
-        self,
-        rid: str,
-        retired: Mapping[str, tuple[str, datetime]] | None = None,
+        self, rid: str, retired: Mapping[str, tuple[str, datetime]]
     ) -> list[tuple[datetime, datetime | None]]:
         """Validity intervals of a relation by its recorded revisions and retirements.
 
         @param rid (str): the relation id.
-        @param retired (Mapping[str, tuple[str, datetime]] | None): pending retirements from the current settle run.
+        @param retired (Mapping[str, tuple[str, datetime]]): pending retirements from the current settle run.
         @return (list[tuple[datetime, datetime | None]]): list of (start, end) intervals where the relation was valid.
         """
         versions = self._versions.get(rid)
         if not versions:
-            start = self._starts.get(rid)
-            if start is None:
-                return []
-            item = (retired.get(rid) if retired else None) or self._ended.get(rid)
-            return [(start, aware(item[1]) if item is not None else None)]
-        item = (retired.get(rid) if retired else None) or self._ended.get(rid)
+            return []
+        item = retired.get(rid) or self._ended.get(rid)
         check_versions = versions
         if item is not None:
             last = versions[-1]
@@ -4005,11 +3998,7 @@ async def _contradiction_check(
 
 
 async def rival_relations(
-    runner: Any,
-    ns: str,
-    written: Iterable[Relation],
-    caps: Mapping[str, RelationCap] | None,
-    limit: int,
+    runner: Any, ns: str, written: Iterable[Relation], caps: Mapping[str, RelationCap] | None
 ) -> dict[str, list[dict]]:
     """Find the older current relations each written relation may make untrue, for a judge to rule on.
 
@@ -4022,8 +4011,8 @@ async def rival_relations(
     @param ns (str): namespace.
     @param written (Iterable[Relation]): the relations a write just stored.
     @param caps (Mapping[str, RelationCap] | None): the schema's max_count limits by relation type.
-    @param limit (int): the most rivals to list per relation, lowest id first.
-    @return (dict[str, list[dict]]): each written relation id with a rival, mapped to the rivals' edge rows.
+    @return (dict[str, list[dict]]): each written relation id with a rival, mapped to its first _MAX_RIVALS rivals'
+        edge rows, lowest id first.
     """
     fresh = [r for r in written if r.is_current and r.type not in (caps or {})]
     batch = {r.id for r in written}
@@ -4044,7 +4033,7 @@ async def rival_relations(
             and effective_time(_relation_of(e)) <= effective_time(rel)
         ]
         if rivals:
-            out[rel.id] = rivals[:limit]
+            out[rel.id] = rivals[:_MAX_RIVALS]
     return out
 
 
@@ -4064,10 +4053,7 @@ async def retire_relations(
     for edge, by, at in retirements:
         gone.setdefault(edge["props"]["id"], _retired(edge, by, at, known))
     rows = [(e["type"], e["from_id"], e["to_id"], e["props"]) for e in gone.values()]
-    await _precheck_edges(runner, ns, L_ENTITY, L_ENTITY, rows)
-    if rows:
-        await schedule(runner, ns, [props for *_, props in rows])
-        await runner.create_edges(ns, L_ENTITY, L_ENTITY, rows)
+    await _write_versions(runner, ns, L_ENTITY, rows)
     return [_relation_of(e) for e in gone.values()]
 
 
@@ -4162,7 +4148,7 @@ async def resettle_endpoints(
         allowed = await only([e["props"]["id"] for e in stale])
         drop = {e["props"]["id"] for e in stale if e["props"]["id"] not in allowed} - set(keep)
         stale = [e for e in stale if e["props"]["id"] in allowed]
-    older = _clear_older_pointers(every, found, {e["props"]["id"] for e in moved}) if in_place else []
+    older = _clear_older_pointers(every, found, moved_ids) if in_place else []
     if not stale:
         if older:
             await runner.create_edges(ns, L_ENTITY, L_ENTITY, older)
@@ -4216,10 +4202,7 @@ async def resettle_endpoints(
         if (by, to_iso(when)) != (edge["props"].get("invalidated_by"), edge["props"].get("invalidated_at")):
             gone = _retired(edge, by, when, at, in_place=in_place)
             rows.append((gone["type"], gone["from_id"], gone["to_id"], gone["props"]))
-    await _precheck_edges(runner, ns, L_ENTITY, L_ENTITY, rows)
-    if rows:
-        await schedule(runner, ns, [props for *_, props in rows])
-        await runner.create_edges(ns, L_ENTITY, L_ENTITY, rows)
+    await _write_versions(runner, ns, L_ENTITY, rows)
     return restored
 
 
@@ -5372,6 +5355,21 @@ async def schedule(runner: Any, ns: str, versions: Iterable[Mapping[str, Any]]) 
         )
 
 
+async def _write_versions(runner: Any, ns: str, label: str, rows: list[tuple[str, str, str, dict]]) -> None:
+    """Check, schedule, and write relation or preference versions, or write nothing without any.
+
+    @param runner (Any): graph runner, inside the write's transaction.
+    @param ns (str): namespace.
+    @param label (str): the source node label, L_ENTITY or L_PROFILE.
+    @param rows (list[tuple[str, str, str, dict]]): the versions, as create_edges takes them.
+    @return (None): nothing; raises when the store would reject a write.
+    """
+    await _precheck_edges(runner, ns, label, L_ENTITY, rows)
+    if rows:
+        await schedule(runner, ns, [props for *_, props in rows])
+        await runner.create_edges(ns, label, L_ENTITY, rows)
+
+
 async def scheduled_versions(runner: Any, ns: str, at: datetime) -> dict[str, list[Any]] | None:
     """Read every version of each relation and preference recorded on the namespace's schedule for a day not over.
 
@@ -6204,9 +6202,7 @@ async def correct_preference(
         rows = [{**rival_edge, "props": back}, _retired(newest, rival_id, effective_time(rival), at)]
         changed = sorted([pid, rival_id])
     written = [(e["type"], e["from_id"], e["to_id"], e["props"]) for e in rows]
-    await _precheck_edges(runner, ns, L_PROFILE, L_ENTITY, written)
-    await schedule(runner, ns, [props for *_, props in written])
-    await runner.create_edges(ns, L_PROFILE, L_ENTITY, written)
+    await _write_versions(runner, ns, L_PROFILE, written)
     shown = next((e for e in rows if e["props"]["id"] == pid and _revision(e) == was.revision), edge)
     return CorrectedPreference(preference=_preference_of(shown), changed=changed)
 
@@ -7025,10 +7021,7 @@ async def _restore_stances(
         for edge in stale
         if edge["props"]["id"] in hand or any(map(active, rows.get(edge["props"]["id"], [])))
     ]
-    await _precheck_edges(runner, ns, L_PROFILE, L_ENTITY, restored)
-    if restored:
-        await schedule(runner, ns, [props for *_, props in restored])
-        await runner.create_edges(ns, L_PROFILE, L_ENTITY, restored)
+    await _write_versions(runner, ns, L_PROFILE, restored)
 
 
 def _source_version_start(row: dict, history: list[dict[str, Any]]) -> datetime:

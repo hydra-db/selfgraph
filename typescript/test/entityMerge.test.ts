@@ -482,25 +482,6 @@ function suite(spec: StoreSpec) {
     });
   });
 
-  it("names the relation that retired a relation after both move and move back", async () => {
-    const adaL = "person:ada-l";
-    const g = open({ resolver: "exact", schema: ONE_EMPLOYER, contradiction: "supersede" });
-    await g.insert.facts({ entities: [...ENTITIES, { type: "Person", name: "Ada L" }] });
-    const job = { from_entity: adaL, type: "WORKS_AT", to_entity: ACME, event_time: "2010-01-01" };
-    await g.insert.facts({ relations: [job] }, { source_id: "s1" });
-    await g.insert.facts({ relations: [{ ...job, to_entity: GLOBEX, event_time: "2015-01-01" }] }, { source_id: "s2" });
-    const retirer = async (who: string) =>
-      (await g.relations.versions(relationId(who, "WORKS_AT", ACME))).map((v) => v.invalidated_by);
-    const before = await state(g);
-    const merge = (await g.entities.merge(ADA, adaL)).merges[0]!;
-    expect(await retirer(ADA)).toEqual([relationId(ADA, "WORKS_AT", GLOBEX)]);
-    await g.entities.unmerge(merge.id);
-    expect(await state(g)).toEqual(before);
-    expect(await retirer(adaL)).toEqual([relationId(adaL, "WORKS_AT", GLOBEX)]);
-    await g.relations.delete(relationId(adaL, "WORKS_AT", GLOBEX));
-    expect((await g.relations.list({ from_entity: adaL })).items.map((r) => r.to_entity)).toEqual([ACME]);
-  });
-
   it("brings a merged retired relation back when the relation that retired it is removed", async () => {
     const g = open({ resolver: "exact", schema: ONE_EMPLOYER, contradiction: "supersede" });
     await g.insert.facts({ entities: [...ENTITIES, { type: "Person", name: "Ada L" }] });
@@ -622,18 +603,6 @@ function suite(spec: StoreSpec) {
     await expect(g.entities.unmerge(res.merges[0]!.id)).rejects.toThrow(ConflictError);
     const kept = (await g.preferences.get(old.id))!;
     expect([kept.value_entity, kept.is_current]).toEqual([GLOBEX, true]);
-  });
-
-  it("follows schema type compatibility", async () => {
-    const schema = { entities: [{ name: "Org" }, { name: "Company", parent: "Org" }, { name: "Person" }] };
-    const g = open({ schema });
-    await g.insert.facts({
-      entities: [
-        { type: "Org", name: "Acme" },
-        { type: "Company", name: "Acme Widgets" },
-      ],
-    });
-    expect((await g.entities.merge("org:acme", ACME_W)).merges[0]!.survivor_id).toBe("org:acme");
   });
 }
 

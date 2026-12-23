@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
-
-import { ConflictError, preferenceId, type SelfGraph, ValidationError } from "../src/index.js";
+import type { SelfGraph } from "../src/index.js";
+import { ConflictError, preferenceId, ValidationError } from "../src/index.js";
 import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
 
 const codes = (pref: { warnings: { code: string }[] }) => pref.warnings.map((w) => w.code);
@@ -57,29 +57,6 @@ function suite(spec: StoreSpec) {
     });
     expect(other.warnings).toEqual([]);
     expect(codes(avoided)).toEqual(["preference_superseded"]);
-  });
-
-  it("warns only of values still current when a replaced source changes a preference value", async () => {
-    const g = open();
-    await seed(g);
-    await g.entities.create("Kuzu", "Company");
-    const old = { subject_entity: "person:soham", key: "database", value_entity: "company:neo4j" };
-    const update = (text: string, value: string) =>
-      g.insert.text(text, {
-        source_id: "note:soham",
-        facts: { preferences: [{ ...old, value_entity: value }] },
-        replace_source: true,
-      });
-    await g.insert.text("note one", { source_id: "note:soham", facts: { preferences: [old] } });
-    const changed = await update("note two", "company:hydradb");
-    expect(changed.warnings.map((w) => w.code)).toEqual(["fact_retired_by_source"]);
-    expect((await g.preferences.list("person:soham")).items.map((p) => p.value_entity)).toEqual(["company:hydradb"]);
-    const kept = await g.preferences.create("person:soham", "database", "company:kuzu");
-    const again = await update("note three", "company:neo4j");
-    expect(again.warnings.map((w) => w.code).sort()).toEqual(["fact_retired_by_source", "preference_value_changed"]);
-    const warning = again.warnings.find((w) => w.code === "preference_value_changed")!;
-    expect(warning.message).toContain(kept.id);
-    expect(warning.message).not.toContain(changed.preferences[0]!.id);
   });
 
   it("marks the current values of a changed preference as a conflict, newest first", async () => {

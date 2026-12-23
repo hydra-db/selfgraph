@@ -20,23 +20,6 @@ if (PY) {
   paired = JSON.parse(python.stdout);
 }
 
-for (const fixture of cases) {
-  it.skipIf(!PY)(fixture.name, async () => {
-    const files = await Promise.all(
-      Object.entries(fixture.files).map(([path, text]) =>
-        parseFile({ root: 0, path, source_id: path, language: path.endsWith(".ts") ? "typescript" : "python", text }),
-      ),
-    );
-    const project = { roots: ["/quality"], names: [""], files };
-    assignIds(project);
-    const edges = resolve(project);
-    expect(edges).toEqual(paired[fixture.name]);
-    const actual = edges.map((edge) => [edge.type, edge.from_id, edge.to_id]);
-    for (const edge of fixture.required) expect(actual).toContainEqual(edge);
-    for (const edge of fixture.forbidden) expect(actual).not.toContainEqual(edge);
-  });
-}
-
 it("batches current versions without writes or evidence churn", async () => {
   const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
   const { join } = await import("node:path");
@@ -69,3 +52,20 @@ it("batches current versions without writes or evidence churn", async () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+for (const fixture of cases) {
+  it.skipIf(!PY)(fixture.name, async () => {
+    const files = await Promise.all(
+      Object.entries(fixture.files).map(([path, text]) =>
+        parseFile({ root: 0, path, source_id: path, language: path.endsWith(".ts") ? "typescript" : "python", text }),
+      ),
+    );
+    const project = { roots: ["/quality"], files };
+    assignIds(project);
+    const edges = resolve(project);
+    expect(edges).toEqual(paired[fixture.name]);
+    const actual = edges.map((edge) => [edge.type, edge.from_id, edge.to_id]);
+    for (const edge of fixture.required) expect(actual).toContainEqual(edge);
+    for (const edge of fixture.forbidden) expect(actual).not.toContainEqual(edge);
+  });
+}

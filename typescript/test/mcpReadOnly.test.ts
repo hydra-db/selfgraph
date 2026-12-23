@@ -1,9 +1,7 @@
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-
 import { DEFAULT_SETTINGS, ValidationError } from "../src/index.js";
 import {
   buildServer,
@@ -15,7 +13,8 @@ import {
   servedTools,
   TOOLS,
 } from "../src/mcp.js";
-import { checkSettings, type GraphSettings, settingsFromEnv } from "../src/runtime.js";
+import type { GraphSettings } from "../src/runtime.js";
+import { checkSettings, settingsFromEnv } from "../src/runtime.js";
 import { buildCli, CLI, cliError, runCli, tempKuzu } from "./helpers.js";
 
 const uri = tempKuzu("selfgraph-mcp-ro-");
@@ -66,8 +65,6 @@ async function connect(
 }
 
 describe("read-only MCP server", () => {
-  beforeAll(buildCli);
-
   it("takes booleans and truthy words and rejects anything else", () => {
     const parsed = (value: boolean | string | null) =>
       checkSettings({ ...DEFAULT_SETTINGS, read_only: value }).read_only;

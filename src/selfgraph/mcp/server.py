@@ -2070,7 +2070,7 @@ def _unknown_tool(name: str, read_only: bool, tools: str, pinned: bool) -> Valid
 
 
 def _server_class():
-    """The MCP server class across SDK versions: MCPServer (mcp >= 2) or FastMCP (mcp 1.x).
+    """The MCP SDK's server class, imported on first use because the package is optional.
 
     @return (type): the server class.
     """
@@ -2078,12 +2078,6 @@ def _server_class():
         from mcp.server.mcpserver import MCPServer
 
         return MCPServer
-    except ImportError:
-        pass
-    try:
-        from mcp.server.fastmcp import FastMCP
-
-        return FastMCP
     except ImportError as exc:  # pragma: no cover - optional dep
         raise SelfGraphError(
             f"the 'mcp' package is required to run the MCP server; {install_command('mcp')}",
@@ -2160,7 +2154,7 @@ def build_server(name: str = "selfgraph"):
     """Create an MCP server with the configured profile's tools, only its reads when read-only. Requires selfgraph[mcp].
 
     @param name (str): the server name.
-    @return (MCPServer | FastMCP): the server.
+    @return (MCPServer): the server.
     """
     from .. import __version__
 
@@ -2168,27 +2162,20 @@ def build_server(name: str = "selfgraph"):
     read_only = _switch(settings.read_only)
     instructions = READ_ONLY_INSTRUCTIONS if read_only else INSTRUCTIONS
     server_class = _server_class()
+    from mcp.types import ToolAnnotations
+
     root = logging.getLogger()
     handlers, level = list(root.handlers), root.level
-    if "version" in inspect.signature(server_class).parameters:
-        server = server_class(name, version=__version__, instructions=instructions, log_level="WARNING")
-    else:
-        server = server_class(name, instructions=instructions, log_level="WARNING")
-        server._mcp_server.version = __version__
+    server = server_class(name, version=__version__, instructions=instructions, log_level="WARNING")
     root.handlers[:] = handlers
     root.setLevel(level)
     logging.getLogger("mcp").setLevel(logging.WARNING)
-    options = inspect.signature(server.tool).parameters
     hinted: set[str] = set()
     profile, pinned = _tool_profile(settings.tools), _pinned_namespace(settings)
     remote = _switch(settings.allow_remote_code, "allow_remote_code")
     for fn in _served_tools(read_only, profile, pinned):
-        kwargs: dict[str, Any] = {"structured_output": True} if "structured_output" in options else {}
-        if "annotations" in options:
-            from mcp.types import ToolAnnotations
-
-            kwargs["annotations"] = ToolAnnotations(**_annotations(fn.__name__, profile, remote))
-        server.tool(**kwargs)(_tool(fn, hinted, profile))
+        annotations = ToolAnnotations(**_annotations(fn.__name__, profile, remote))
+        server.tool(structured_output=True, annotations=annotations)(_tool(fn, hinted, profile))
         _check_arguments(server, fn.__name__, hinted)
     _check_tool_name(server, hinted, lambda name: _unknown_tool(name, read_only, profile, pinned))
     return server
@@ -2345,12 +2332,12 @@ class _AnsweringReader:
 async def _serve_stdio(server: Any) -> None:
     """Serve over stdio until stdin closes, answering request lines the transport cannot parse instead of dropping them.
 
-    @param server (MCPServer | FastMCP): the server.
+    @param server (MCPServer): the server.
     @return (None): nothing.
     """
     from mcp.server.stdio import stdio_server
 
-    lowlevel = getattr(server, "_lowlevel_server", None) or server._mcp_server
+    lowlevel = server._lowlevel_server
     async with stdio_server() as (read, write):
         await lowlevel.run(_AnsweringReader(read, write), write, lowlevel.create_initialization_options())
 

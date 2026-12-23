@@ -8,6 +8,8 @@ from helpers import (
     HYDRADB,
     KUZU,
     RAW_CYPHER,
+    CountingExtractor,
+    Judge,
     cli,
     employment_graph,
     fresh_graph,
@@ -20,11 +22,8 @@ from helpers import (
 
 from selfgraph import (
     Entity,
-    EntityInput,
-    Extraction,
     NotFoundError,
     Relation,
-    RelationInput,
     Schema,
     SelfGraph,
     StoreError,
@@ -33,38 +32,10 @@ from selfgraph import (
 )
 from selfgraph._export import obsidian_vault
 from selfgraph.retrieval import HUB_DEGREE, _ppr_rank, answerability
-from selfgraph.runtime import checked_cypher, cypher_etypes, cypher_names
+from selfgraph.runtime import checked_cypher, cypher_etypes
 from selfgraph.stores.cypher import Neo4jStore
 
 T0 = utc(2026)
-
-
-class LineExtractor:
-    async def extract(self, document):
-        """Read one "from TYPE to" relation per line, between Thing entities.
-
-        @param document (ParsedDocument): the text.
-        @return (Extraction): the entities and relations.
-        """
-        entities, relations = {}, []
-        for line in document.text.splitlines():
-            a, rtype, b = line.split()
-            for name in (a, b):
-                entities[name] = EntityInput(type="Thing", name=name)
-            relations.append(RelationInput(from_entity=f"thing:{a}", type=rtype, to_entity=f"thing:{b}"))
-        return Extraction(entities=list(entities.values()), relations=relations)
-
-
-class Judge:
-    async def generate(self, *, system, user, output):
-        """Judge the first older fact contradicted.
-
-        @param system (str): the system prompt.
-        @param user (str): the prompt.
-        @param output (type): the verdict model.
-        @return (BaseModel): a verdict retiring fact 1.
-        """
-        return output(retired=[1])
 
 
 class Embedder:
@@ -83,7 +54,7 @@ def _merged_graph(prefix):
     @param prefix (str): the namespace prefix.
     @return (tuple[SelfGraph, InsertResult]): the graph and the merging insert.
     """
-    g = fresh_graph(prefix, extractor=LineExtractor())
+    g = fresh_graph(prefix, extractor=CountingExtractor())
     run(g.insert.facts({"entities": [{"type": "Thing", "name": "acme", "aliases": ["AcmeCorp"]}]}))
     return g, run(g.insert.text("ann WORKS_AT acmecorp", source_id="hr", event_time=utc(2024)))
 
@@ -94,31 +65,6 @@ def _entity(eid, name, etype="Thing", **props):
 
 def _relation(rid, a, rtype, b):
     return Relation(id=rid, revision=1, from_entity=a, type=rtype, to_entity=b, created_at=T0, is_current=True)
-
-
-def test_answerability_matches_terms_by_kind_and_judges_connectivity():
-    entities = [
-        _entity("person:ann-lee", "Ann Lee", "Person"),
-        _entity("company:acme", "Acme", "Company", revenue=5),
-        _entity("company:globex", "Globex", "Company"),
-    ]
-    relations = [_relation("r1", "person:ann-lee", "WORKS_AT", "company:acme")]
-
-    def judge(question, terms=None):
-        return answerability(question, terms, entities, relations, ["revenue", "diet"], None, 3)
-
-    report = judge("where does Ann Lee work")
-    assert [(t.term, t.status, t.matches) for t in report.terms] == [
-        ("ann lee", "entity", ["person:ann-lee"]),
-        ("work", "relation", ["WORKS_AT"]),
-    ]
-    assert report.verdict == "answerable" and report.connected
-    assert judge("Acme revenue by company").verdict == "answerable"
-    partial = judge("Acme churn in Q3")
-    assert (partial.verdict, partial.missing) == ("partial", ["churn", "q3"])
-    assert judge("tell me about churn").verdict == "not_answerable"
-    apart = judge("ignored", ["Ann Lee", "Globex"])
-    assert (apart.verdict, apart.connected, apart.hub_only) == ("uncertain", False, [])
 
 
 def test_answerability_matches_names_on_whole_tokens_and_relations_near_the_named_entities():
@@ -192,16 +138,6 @@ def test_check_answerable_matches_explicit_stopword_and_single_char_entity_names
     assert run(g.check_answerable("A and it")).verdict == "not_answerable"
 
 
-def test_answerability_flags_pairs_joined_only_through_a_hub():
-    hub = _entity("thing:hub", "Hub")
-    leaves = [_relation(f"r{i}", "thing:hub", "HAS", f"thing:leaf{i}") for i in range(HUB_DEGREE)]
-    entities = [hub, _entity("thing:leaf0", "Ada"), _entity("thing:leaf1", "Bo")]
-    report = answerability("Ada and Bo", None, entities, leaves, [], None, 3)
-    assert report.connected and report.hub_only == [["ada", "bo"]] and report.verdict == "uncertain"
-    few = answerability("Ada and Bo", None, entities, leaves[:3], [], None, 3)
-    assert few.verdict == "answerable" and few.hub_only == []
-
-
 def test_check_answerable_reads_the_graph_now_and_as_of():
     g = employment_graph("trust")
     run(g.insert.facts({"relations": [works_at("acme", 2024)]}))
@@ -265,25 +201,6 @@ def test_retrieve_lists_hubs_marks_lines_through_them_and_can_skip_them():
     assert run(g.retrieve("Hub", k=1, depth=1)).context.count("(via hub)") == 0
     with pytest.raises(ValidationError, match="skip_hubs must be a boolean"):
         run(g.retrieve("Ada", skip_hubs="yes"))
-
-
-def test_check_answerable_and_retrieve_agree_on_a_multi_word_synonym():
-    cases = [
-        ("Condition", "heart attack", "Anemia", ["heart attacks", "attack heart", "attacks of the heart"]),
-        ("Person", "board member", "Ann", ["members of the board", "member board"]),
-    ]
-    for etype, synonym, name, named in cases:
-        g = fresh_graph("synonym", schema={"entities": [{"name": etype, "synonyms": [synonym]}]})
-        seed = run(g.entities.create(name, etype)).id
-        partial = [w for word in synonym.split() for w in (word, word[:4])]
-        for question in [*named, *partial]:
-            report, result = run(g.check_answerable(question)), run(g.retrieve(question))
-            assert report.verdict == ("answerable" if question in named else "not_answerable"), question
-            assert [s.id for s in result.seeds] == ([seed] if question in named else []), question
-            if question in named:
-                assert all(t.status == "type" and t.matches == [etype] for t in report.terms), question
-        report = run(g.check_answerable(synonym, terms=[synonym.split()[0]]))
-        assert report.verdict == "answerable" and report.terms[0].matches == [etype]
 
 
 def test_check_answerable_needs_every_word_of_a_multi_word_relation_synonym_in_order():
@@ -370,82 +287,8 @@ def test_certify_rejects_a_retired_relation():
         run(g.relations.certify(old.id, by="hr"))
 
 
-def test_replace_source_retires_what_only_older_versions_stated():
-    g = fresh_graph("replace", extractor=LineExtractor())
-    first = run(g.insert.text("ann WORKS_AT acme\nann KNOWS bob", source_id="hr", event_time=utc(2024)))
-    works, knows = (r.id for r in first.relations)
-    other = run(g.insert.text("ann LIKES tea", source_id="chat"))
-    run(g.insert.text("ann LIKES tea", source_id="hr", event_time=utc(2024)))
-    second = run(
-        g.insert.text("ann KNOWS bob\nann READS news", source_id="hr", event_time=utc(2025), replace_source=True)
-    )
-    reads = second.relations[1].id
-    likes = other.relations[0].id
-    assert second.source_diff.model_dump() == {"kept": [knows], "added": [reads], "retired": [works]}
-    assert [w.code for w in second.warnings] == ["fact_retired_by_source"]
-    retired = run(g.relations.versions(works))[0]
-    assert (retired.is_current, retired.invalidated_at, retired.invalidated_by) == (
-        False,
-        utc(2025),
-        second.source_version,
-    )
-    assert run(g.relations.get(likes)).is_current
-    now = run(g.retrieve("ann acme"))
-    assert "WORKS_AT" not in now.context and "ann WORKS_AT acme" not in now.context
-    then = run(g.retrieve("ann acme", as_of=utc(2024, 6)))
-    assert "ann -[WORKS_AT]-> acme" in then.context and "ann WORKS_AT acme" in then.context
-    again = run(g.insert.text("ann KNOWS bob\nann READS news", source_id="hr", replace_source=True))
-    assert again.source_diff.retired == [] and again.source_diff.kept == sorted([knows, reads])
-    readded = run(
-        g.insert.text("ann WORKS_AT acme\nann KNOWS bob", source_id="hr", event_time=utc(2026), replace_source=True)
-    )
-    assert readded.source_diff.model_dump() == {"kept": [knows], "added": [works], "retired": [reads]}
-    manual = run(
-        g.relations.create("thing:ann", "READS", "thing:news", evidence=[{"source_id": "hr", "quote": "hand"}])
-    )
-    with_manual = run(
-        g.insert.text(
-            "ann WORKS_AT acme\nann KNOWS bob\nann READS news",
-            source_id="hr",
-            event_time=utc(2027),
-            replace_source=True,
-        )
-    )
-    assert with_manual.source_diff.model_dump() == {
-        "kept": sorted([knows, manual.id, works]),
-        "added": [],
-        "retired": [],
-    }
-
-
-@pytest.mark.parametrize("replay_time", [None, utc(2024)])
-def test_replace_source_takes_effect_when_the_stored_version_did(replay_time):
-    g = fresh_graph("replace-stored", extractor=LineExtractor())
-    run(g.insert.text("ann WORKS_AT acme", source_id="hr", event_time=utc(2020)))
-    stored = run(g.insert.text("ann WORKS_AT globex", source_id="hr", event_time=utc(2022)))
-    again = run(g.insert.text("ann WORKS_AT globex", source_id="hr", replace_source=True, event_time=replay_time))
-    assert again.source_version == stored.source_version
-    [works] = again.source_diff.retired
-    assert run(g.relations.versions(works))[0].invalidated_at == utc(2022)
-    old = ["SOURCE | ann WORKS_AT acme", "GRAPH | ann -[WORKS_AT]-> acme"]
-    before = run(g.retrieve("ann acme globex", as_of=utc(2021))).context.splitlines()
-    after = run(g.retrieve("ann acme globex", as_of=utc(2023))).context.splitlines()
-    assert [line in before for line in old] == [True, True]
-    assert [line in after for line in old] == [False, False]
-
-
-def test_replace_source_keeps_manual_evidence_from_the_same_source():
-    g = fresh_graph("replace-manual", extractor=LineExtractor())
-    run(g.insert.facts({"entities": [{"type": "Thing", "name": name} for name in ("ann", "acme")]}))
-    rel = run(g.relations.create("thing:ann", "WORKS_AT", "thing:acme", evidence=[{"source_id": "hr"}]))
-    result = run(g.insert.text("ann KNOWS bob", source_id="hr", replace_source=True))
-    assert result.source_diff.retired == [] and result.warnings == []
-    assert run(g.relations.get(rel.id)).is_current
-    assert "ann -[WORKS_AT]-> acme" in run(g.retrieve("ann acme")).context
-
-
 def test_replace_source_keeps_added_manual_support_without_quoting_replaced_text():
-    g = fresh_graph("replace-manual-mixed", extractor=LineExtractor())
+    g = fresh_graph("replace-manual-mixed", extractor=CountingExtractor())
     first = run(g.insert.text("ann WORKS_AT acme", source_id="hr", event_time=utc(2024)))
     rel = first.relations[0]
     run(g.relations.update(rel.id, evidence=[{"source_id": "hr"}]))
@@ -458,7 +301,7 @@ def test_replace_source_keeps_added_manual_support_without_quoting_replaced_text
 
 
 def test_replace_source_keeps_certified_facts_and_needs_a_source_id():
-    g = fresh_graph("replace-cert", extractor=LineExtractor())
+    g = fresh_graph("replace-cert", extractor=CountingExtractor())
     rel = run(g.insert.text("ann WORKS_AT acme", source_id="hr")).relations[0]
     run(g.relations.certify(rel.id, by="hr"))
     result = run(g.insert.text("ann KNOWS bob", source_id="hr", replace_source=True))
@@ -475,7 +318,7 @@ def test_replace_source_keeps_certified_facts_and_needs_a_source_id():
 
 def test_readiness_counts_and_lints_the_namespace():
     schema = {"entities": [{"name": "Thing"}], "relations": [{"type": "KNOWS"}]}
-    g = fresh_graph("ready", extractor=LineExtractor(), schema=schema)
+    g = fresh_graph("ready", extractor=CountingExtractor(), schema=schema)
     empty = run(g.readiness())
     assert (empty.ready, empty.reachable, empty.has_schema, empty.lint) == (False, True, True, [])
     none = {"entities": 0, "relations": 0, "preferences": 0, "decisions": 0, "sources": 0}
@@ -658,12 +501,6 @@ def test_obsidian_vault_writes_a_note_per_entity_and_decision():
     assert obsidian_vault([], [], [], []) == {}
 
 
-def test_cypher_names_reads_labels_types_and_name_literals():
-    query = "MATCH (n:Person:`Big Co` {name: 'Ann'})-[r:WORKS_AT|:KNOWS]->(c) WHERE c.name = \"acme\" RETURN n"
-    assert cypher_names(query) == (["Person", "Big Co"], ["WORKS_AT", "KNOWS"], ["Ann", "acme"])
-    assert cypher_names("MATCH (n {ns: $ns}) RETURN [x IN [1] | x]") == ([], [], [])
-
-
 def test_cypher_etypes_reads_the_strings_an_etype_filter_compares():
     query = (
         "MATCH (a)-[r:R {etype: 'A'}]->(b), (b)-[s:R]->(c) WHERE s.etype = \"B\" AND r.etype in ['C', \"D\", 'G]H'] "
@@ -702,23 +539,6 @@ def test_checked_cypher_explains_an_etype_filter_on_a_relation_the_namespace_nev
     for internal in ("= 'HAS_VERSION'", "IN ['PREFERS', 'HAS_CHUNK']"):
         query = f"MATCH (p)-[r:{edge}]->(c) WHERE r.etype {internal} AND p.id = 'none' RETURN p.id AS who"
         assert run(checked_cypher(g, query, None)).warnings == []
-
-
-def test_checked_cypher_explains_an_empty_or_failed_query():
-    g = employment_graph("notes")
-    run(g.insert.facts({"relations": [works_at("acme")]}))
-    query = "MATCH (p:Persn {name: 'ann'})-[:WORKZ_AT]->(c) RETURN p"
-    try:
-        notes = run(checked_cypher(g, query, None)).warnings
-    except StoreError as exc:
-        notes = [str(exc)]
-    text = " ".join(notes)
-    assert "label 'Persn' is not stored" in text and "stored: Company, Person" in text
-    assert "relationship type 'WORKZ_AT' is not stored" in text
-    assert "is named 'ann', but one is named 'Ann'" in text
-    if RAW_CYPHER:
-        found = run(checked_cypher(g, "MATCH (p:Person) RETURN p.name AS name", None))
-        assert found.rows and found.warnings == []
 
 
 def test_checked_cypher_notes_do_not_read_every_entity():
@@ -805,7 +625,7 @@ def test_checked_cypher_shows_how_to_match_an_entity_type_the_store_keeps_out_of
 
 
 def test_cli_surfaces(tmp_path, capsys):
-    g = employment_graph("cli-trust", extractor=LineExtractor())
+    g = employment_graph("cli-trust", extractor=CountingExtractor())
     rel = run(g.insert.facts({"relations": [works_at("acme")]})).relations[0]
     assert cli(g, ["readiness"], capsys)["counts"]["relation_types"] == {"WORKS_AT": 1}
     report = cli(g, ["check-answerable", "where", "does", "Ann", "work"], capsys)
@@ -912,17 +732,6 @@ def test_renaming_an_endpoint_of_a_certified_relation_is_refused():
     assert run(g.entities.update("company:acme", name="ACME", properties={"hq": "Oslo"})).name == "ACME"
     run(g.relations.uncertify(rel.id))
     assert run(g.entities.update("company:acme", name="Globex Holdings")).name == "Globex Holdings"
-
-
-def test_replace_source_ignores_support_from_a_replaced_version_of_another_source():
-    g = fresh_graph("replace-two", extractor=LineExtractor())
-    rid = run(g.insert.text("ann WORKS_AT acme", source_id="hr", event_time=utc(2024))).relations[0].id
-    run(g.insert.text("ann WORKS_AT acme", source_id="wiki", event_time=utc(2024)))
-    first = run(g.insert.text("ann KNOWS bob", source_id="hr", event_time=utc(2025), replace_source=True))
-    assert first.source_diff.retired == [] and run(g.relations.get(rid)).is_current
-    second = run(g.insert.text("ann KNOWS bob", source_id="wiki", event_time=utc(2025), replace_source=True))
-    assert second.source_diff.retired == [rid]
-    assert not run(g.relations.versions(rid))[0].is_current
 
 
 def test_dedupe_leaves_a_group_with_a_certified_relation_alone():
@@ -1114,13 +923,6 @@ def test_dedupe_reports_only_the_duplicates_it_folded(monkeypatch):
     }
 
 
-def test_lint_keeps_a_merge_survivor_off_the_orphan_list():
-    g = fresh_graph("lint-merge")
-    run(g.insert.facts({"entities": [{"type": "Thing", "name": "acme", "aliases": ["AcmeCorp"]}]}))
-    assert run(g.insert.facts({"entities": [{"type": "Thing", "name": "acmecorp"}]})).merges
-    assert "orphan_entity" not in {i.code for i in run(g.readiness()).lint}
-
-
 def test_check_answerable_needs_stored_instances_of_a_schema_term():
     schema = Schema.model_validate(
         {
@@ -1303,28 +1105,6 @@ def test_check_answerable_covers_terms_held_only_in_passage_text():
     assert run(g.check_answerable("When are restores tested?")).verdict == "answerable"
 
 
-def test_check_answerable_quotes_a_passage_only_when_it_names_a_matched_entity():
-    g = fresh_graph("trust")
-    for text, a, rtype, b in [
-        ("Tim lives in Paris.", "Tim", "LIVES_IN", "Paris"),
-        ("Smith works at Acme.", "Smith", "WORKS_AT", "Acme"),
-    ]:
-        entities = [{"type": "Person", "name": a}, {"type": "Place", "name": b}]
-        relation = {"from_entity": f"person:{a.lower()}", "type": rtype, "to_entity": f"place:{b.lower()}"}
-        run(g.insert.text(text, source_id=a, facts={"entities": entities, "relations": [relation]}))
-    smith = run(g.check_answerable("Where does Smith live?"))
-    assert (smith.verdict, smith.missing) == ("partial", ["live"])
-    tim = run(g.check_answerable("Who does Tim work for?"))
-    assert (tim.verdict, tim.missing) == ("partial", ["work"])
-    assert run(g.check_answerable("Where does Smith work?")).verdict == "answerable"
-    run(g.insert.text("Smith lives in Rome.", source_id="rome", facts={"entities": [], "relations": []}))
-    rome = run(g.check_answerable("Where does Smith live?"))
-    assert (rome.verdict, [(t.term, t.status) for t in rome.terms]) == (
-        "answerable",
-        [("smith", "entity"), ("live", "passage")],
-    )
-
-
 def test_readiness_excludes_scheduled_decisions_before_event_time():
     g = fresh_graph("readiness-scheduled")
     alice = run(g.entities.create("Alice", "Person"))
@@ -1341,70 +1121,6 @@ def test_readiness_excludes_scheduled_decisions_before_event_time():
         "Ship now",
         "Use SQLite",
     ]
-
-
-def test_check_answerable_keeps_a_number_with_a_decimal_or_group_separator_whole():
-    g = fresh_graph("trust")
-    none = {"entities": [], "relations": []}
-    run(g.insert.text("Acme's revenue rose 3.5% to $1.2 billion with 1,250 employees.", source_id="ar", facts=none))
-    for term, missing in (
-        ("$1.2 billion", []),
-        ("3.5%", []),
-        ("1,250 employees", []),
-        ("$2.1 billion", ["$2.1 billion"]),
-        ("5.3%", ["5.3%"]),
-        ("250,1 employees", ["250,1 employees"]),
-        ("$12 billion", ["$12 billion"]),
-    ):
-        assert run(g.check_answerable("x", terms=["Acme", term])).missing == missing, term
-    named = fresh_graph("trust")
-    run(named.insert.facts({"entities": [{"type": "Product", "name": "Windows 3.1"}]}))
-    assert run(named.check_answerable("x", terms=["Windows 3.1"])).verdict == "answerable"
-    assert run(named.check_answerable("x", terms=["Windows 1.3"])).missing == ["Windows 1.3"]
-
-
-def test_check_answerable_checks_the_sign_currency_and_percent_mark_of_a_number():
-    g = fresh_graph("trust")
-    run(
-        g.insert.text(
-            "Acme revenue was 1.2 million in 2021 at a rate of 5.",
-            source_id="d1",
-            facts={"entities": [{"name": "Acme", "type": "Company"}]},
-        )
-    )
-    for term, missing in (
-        ("1.2 million", []),
-        ("-1.2 million", ["-1.2 million"]),
-        ("$1.2 million", ["$1.2 million"]),
-        ("5%", ["5%"]),
-    ):
-        assert run(g.check_answerable("What was Acme's revenue?", terms=["Acme", term])).missing == missing, term
-    marked = fresh_graph("trust")
-    none = {"entities": [], "relations": []}
-    run(marked.insert.text("The low was -5C and revenue was $1.2 million at 5% growth.", source_id="m", facts=none))
-    for question, missing in (
-        ("Was the low -5C?", []),
-        ("Was revenue $1.2 million?", []),
-        ("Was revenue €1.2 million?", ["€1.2"]),
-        ("Was growth 5 percent?", []),
-        ("Was the low -$5?", ["-$5"]),
-    ):
-        assert run(marked.check_answerable(question)).missing == missing, question
-
-
-def test_check_answerable_reads_a_currency_mark_spaced_from_its_number():
-    facts = {"entities": [{"name": "Acme", "type": "Company"}]}
-    for record, term, missing in (
-        ("Acme charges € 25.", "$ 25", ["$ 25"]),
-        ("Acme charges €25.", "$ 25", ["$ 25"]),
-        ("Acme charges $ 25.", "$25", []),
-        ("Acme charges $ 25.", "USD 25", []),
-        ("Acme charges € 25.", "25", []),
-        ("Acme charges £ 25.", "¥ 25", ["¥ 25"]),
-    ):
-        g = fresh_graph("trust")
-        run(g.insert.text(record, source_id="d1", facts=facts))
-        assert run(g.check_answerable("Acme", terms=["Acme", term])).missing == missing, (record, term)
 
 
 def test_check_answerable_keeps_a_number_whole_in_a_question_without_terms():

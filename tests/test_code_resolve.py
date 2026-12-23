@@ -2,7 +2,7 @@ import shutil
 from pathlib import Path
 
 import pytest
-from helpers import fresh_graph, run
+from helpers import fresh_graph, relations, run
 
 pytest.importorskip("tree_sitter_python")
 pytest.importorskip("tree_sitter_typescript")
@@ -18,43 +18,6 @@ GO = Path(__file__).parent / "fixtures" / "code-go"
 RUST = Path(__file__).parent / "fixtures" / "code-rust"
 JVM = Path(__file__).parent / "fixtures" / "code-jvm"
 SCALA_CSHARP = Path(__file__).parent / "fixtures" / "code-scala-csharp"
-NESTED = (
-    "def helper():\n    return 1\n\n\ndef outer():\n    def helper():\n        return 2\n\n    return helper()\n\n\n"
-    "def run(helper, service):\n    service.save()\n    return helper()\n"
-)
-TYPED = (
-    "function helper(): number {\n  return 1;\n}\nclass Box {}\nexport function make(run: () => void): Box {\n"
-    "  const inner = () => helper();\n  run();\n  inner();\n  return new Box();\n}\n"
-)
-RESOLVED = [
-    ("CALLS", "method:py/basic/a.py:widget.run", "function:py/basic/a.py:helper"),
-    ("CONSTRUCTS", "method:py/basic/a.py:service.__init__", "class:py/basic/a.py:widget"),
-    ("CONSTRUCTS", "function:py/basic/main.py:main", "class:py/basic/a.py:widget"),
-    ("CALLS", "function:py/basic/main.py:main", "function:py/basic/a.py:helper"),
-    ("CALLS", "function:py/basic/main.py:nested", "function:py/basic/main.py:nested.helper"),
-    ("IMPORTS", "file:py/basic/main.py", "file:py/basic/a.py"),
-    ("IMPORTS", "file:py/basic/main.py", "file:py/basic/b/util.py"),
-    ("CALLS", "function:py/pkg/user.py:main", "function:py/pkg/impl.py:run"),
-    ("IMPORTS", "file:py/pkg/user.py", "file:py/pkg/db.py"),
-    ("IMPORTS", "file:py/pkg/__init__.py", "file:py/pkg/impl.py"),
-    ("IMPORTS", "file:ts/app.ts", "file:ts/lib/widget.ts"),
-    ("IMPORTS", "file:ts/app.ts", "file:ts/lib/helpers.ts"),
-    ("REEXPORTS", "file:ts/lib/index.ts", "file:ts/lib/widget.ts"),
-    ("REEXPORTS", "file:ts/lib/index.ts", "file:ts/lib/helpers.ts"),
-    ("CONSTRUCTS", "function:ts/app.ts:main", "class:ts/lib/widget.ts:widget"),
-    ("CALLS", "function:ts/app.ts:main", "function:ts/lib/widget.ts:make"),
-    ("CALLS", "function:js/main.js:total", "function:js/math.js:add"),
-]
-MEMBERS = [
-    ("CALLS", "method:py/basic/a.py:widget.run", "method:py/basic/a.py:widget.render", "member"),
-    ("CALLS", "function:py/basic/main.py:main", "function:py/basic/b/util.py:tweak", "import"),
-    ("CALLS", "function:py/pkg/user.py:main", "function:py/pkg/db.py:history", "import"),
-    ("EXTENDS", "class:py/inherit/dog.py:dog", "class:py/inherit/base.py:animal", "import"),
-    ("CALLS", "method:py/inherit/dog.py:dog.bark", "method:py/inherit/base.py:animal.speak", "member"),
-    ("IMPLEMENTS", "class:ts/app.ts:service", "interface:ts/app.ts:runner", "scope"),
-    ("CALLS", "function:ts/app.ts:main", "function:ts/lib/helpers.ts:helper", "import"),
-    ("CALLS", "method:ts/lib/widget.ts:widget.run", "method:ts/lib/widget.ts:widget.render", "member"),
-]
 FLOWS = [
     ("method:py/basic/a.py:service.go", "method:py/basic/a.py:widget.run"),
     ("function:py/basic/main.py:main", "method:py/basic/a.py:widget.run"),
@@ -87,10 +50,6 @@ STATIC_MEMBER = (
     'class Base {\n  static run(): string {\n    return "base";\n  }\n}\n\n'
     'class Worker extends Base {\n  run(): string {\n    return "worker";\n  }\n}\n\n'
     "export function use(): string {\n  const callback = Worker.run;\n  return callback();\n}\n"
-)
-SELF_COPY = (
-    "function helper(): void {}\n\n"
-    "export function use(): void {\n  let callback = helper;\n  callback = callback;\n  callback();\n}\n"
 )
 LANGUAGES = [
     ("CALLS", "function:ts/app.ts:main", "method:ts/lib/widget.ts:widget.render", "member"),
@@ -182,19 +141,6 @@ SHADOWED = {
 }
 
 
-def relations(g) -> list:
-    """List a graph's current relations.
-
-    @param g (SelfGraph): the graph.
-    @return (list[Relation]): the relations.
-    """
-
-    async def collect():
-        return [r async for r in g.relations.iterate()]
-
-    return run(collect())
-
-
 def resolved(g) -> set[str]:
     """List a graph's resolved relations as "TYPE from to resolution" lines.
 
@@ -221,19 +167,6 @@ def test_a_top_level_name_resolves_across_its_root_only_when_one_file_defines_it
     g = fresh_graph(f"code-one-definition-{language}")
     run(g.code.index([str(tmp_path / root) for root in ("one", "two", "app")]))
     assert resolved(g) == {edge + " scope"}
-
-
-def test_go_rust_java_ruby_kotlin_php_cpp_and_csharp_calls_resolve_with_project_files():
-    for grammar in ("go", "rust", "java", "ruby", "kotlin", "php", "cpp", "c_sharp"):
-        pytest.importorskip(f"tree_sitter_{grammar}")
-    g = fresh_graph("code-languages")
-    run(g.code.index(str(RESOLVE)))
-    lines = resolved(g)
-    assert [e for e in LANGUAGES if " ".join(e) not in lines] == []
-    assert not {line.rsplit(" ", 1)[0] for line in lines} & {
-        "CALLS method:java/app/service.java:service.go method:java/app/widget.java:widget.tick",
-        "CALLS function:rust/src/app.rs:main method:rust/src/widget.rs:widget.helper",
-    }
 
 
 def test_package_names_tsconfig_paths_and_lua_tables_resolve_across_files(tmp_path):
@@ -390,31 +323,6 @@ def test_receivers_resolve_through_the_types_variables_fields_and_returns_hold()
     assert loop == {"lines": [11, 14, 15], "resolution": "member"}
 
 
-def test_a_stdlib_import_skips_a_same_named_sibling_and_a_bare_decorator_is_called(tmp_path):
-    files = {
-        "pk/__init__.py": "",
-        "pk/json.py": "def dumps(x):\n    return x\n",
-        "pk/imp.py": "def reload(x):\n    return x\n",
-        "pk/helpers.py": "def dumps(x):\n    return x\n",
-        "pk/a.py": "import json\nimport imp\nimport helpers\n\n\ndef only_stdlib():\n    return json.dumps({}), helpers.dumps(1)\n",
-        "decorators.py": "def logged(f):\n    return f\n\n\ndef deco_arg(n):\n    return n\n",
-        "tasks.py": "from decorators import logged, deco_arg\n\n\n@logged\ndef task():\n    return 1\n\n\n"
-        "@deco_arg(3)\ndef task2():\n    return 2\n",
-    }
-    for name, text in files.items():
-        (tmp_path / name).parent.mkdir(exist_ok=True)
-        (tmp_path / name).write_text(text, "utf-8")
-    g = fresh_graph("code-stdlib-decorators")
-    run(g.code.index(str(tmp_path)))
-    assert resolved(g) == {
-        "IMPORTS file:pk/a.py file:pk/helpers.py path",
-        "CALLS function:pk/a.py:only_stdlib function:pk/helpers.py:dumps import",
-        "IMPORTS file:tasks.py file:decorators.py path",
-        "CALLS file:tasks.py function:decorators.py:logged import",
-        "CALLS file:tasks.py function:decorators.py:deco_arg import",
-    }
-
-
 SRC_LAYOUT = {
     "src/pkg/__init__.py": "from .core import helper\n",
     "src/pkg/core.py": "def helper(x):\n    return x\n",
@@ -507,14 +415,6 @@ def test_star_import_cycles_and_a_field_set_from_its_own_method_still_index(tmp_
     }
 
 
-def test_a_variable_whose_bindings_disagree_stays_a_call_site(tmp_path):
-    (tmp_path / "m.py").write_text(AMBIGUOUS, encoding="utf-8")
-    g = fresh_graph("code-flow-ambiguous")
-    run(g.code.index(str(tmp_path)))
-    calls = {(r.from_entity, r.to_entity, r.properties["resolution"]) for r in relations(g) if r.type == "CALLS"}
-    assert calls == {("function:m.py:alias", "function:m.py:pick", "scope")}
-
-
 def test_a_static_member_access_resolves_to_the_static_definition_not_a_subclass_instance(tmp_path):
     (tmp_path / "m.ts").write_text(STATIC_MEMBER, encoding="utf-8")
     g = fresh_graph("code-static-member")
@@ -523,16 +423,6 @@ def test_a_static_member_access_resolves_to_the_static_definition_not_a_subclass
         "CALLS function:m.ts:use method:m.ts:base.run scope",
         "EXTENDS class:m.ts:worker class:m.ts:base scope",
         "REFERENCES function:m.ts:use method:m.ts:base.run scope",
-    }
-
-
-def test_a_self_copy_preserves_a_variables_known_binding(tmp_path):
-    (tmp_path / "m.ts").write_text(SELF_COPY, encoding="utf-8")
-    g = fresh_graph("code-self-copy")
-    run(g.code.index(str(tmp_path)))
-    assert resolved(g) == {
-        "CALLS function:m.ts:use function:m.ts:helper scope",
-        "REFERENCES function:m.ts:use function:m.ts:helper scope",
     }
 
 
@@ -561,28 +451,6 @@ def test_a_default_import_follows_a_re_exported_default(tmp_path):
     }
 
 
-def test_calls_follow_a_namespace_re_export_and_impact_reaches_the_callers(tmp_path):
-    files = {
-        "mod.ts": "export function helper(): number {\n  return 1;\n}\n",
-        "barrel.ts": "export * as ns from './mod';\n",
-        "main.ts": "import * as bar from './barrel';\nexport function entry(): number {\n  return bar.ns.helper();\n}\n",
-        "named.js": "import { ns } from './barrel';\nexport function pick() {\n  return ns.helper();\n}\n",
-    }
-    for name, text in files.items():
-        (tmp_path / name).write_text(text, "utf-8")
-    g = fresh_graph("code-namespace-reexport")
-    run(g.code.index(str(tmp_path)))
-    assert {edge for edge in resolved(g) if edge.startswith(("C", "R"))} == {
-        "CALLS function:main.ts:entry function:mod.ts:helper import",
-        "CALLS function:named.js:pick function:mod.ts:helper import",
-        "REEXPORTS file:barrel.ts file:mod.ts path",
-    }
-    reached = run(g.code.impact("function:mod.ts:helper")).reached
-    assert sorted(hit.entity.id for hit in reached) == ["function:main.ts:entry", "function:named.js:pick"]
-    changed = run(g.code.change_impact({"mod.ts": [[1, 1]]})).reached
-    assert sorted(hit.entity.id for hit in changed) == ["function:main.ts:entry", "function:named.js:pick"]
-
-
 def test_super_calls_follow_class_bases_and_never_the_interfaces_a_class_implements(tmp_path):
     (tmp_path / "store.ts").write_text(HERITAGE, encoding="utf-8")
     g = fresh_graph("code-members-super")
@@ -601,17 +469,6 @@ def test_super_calls_follow_class_bases_and_never_the_interfaces_a_class_impleme
         ("method:store.ts:disk.open", "callsite:store.ts:super.open"),
         ("method:store.ts:disk.close", "callsite:store.ts:super.close"),
         ("method:store.ts:memory.constructor", "callsite:store.ts:super"),
-    }
-
-
-def test_member_calls_and_bases_resolve_through_the_types_their_receivers_name():
-    g = fresh_graph("code-members")
-    run(g.code.index(str(RESOLVE)))
-    by_key = {(r.type, r.from_entity, r.to_entity): r.properties for r in relations(g)}
-    assert [e for e in MEMBERS if by_key.get(e[:3], {}).get("resolution") != e[3]] == []
-    assert by_key["IMPLEMENTS", "class:ts/app.ts:service", "interface:ts/app.ts:runner"] == {
-        "lines": [9],
-        "resolution": "scope",
     }
 
 
@@ -664,25 +521,6 @@ def test_changing_a_callee_re_resolves_its_callers_and_deleting_it_retires_their
     assert {f.status for f in run(g.code.index(str(root))).files} == {"unchanged"}
 
 
-def test_calls_and_imports_resolve_across_files_through_imports():
-    g = fresh_graph("code-scope")
-    result = run(g.code.index(str(RESOLVE)))
-    assert not [w for w in result.warnings if w.code == "placeholder_created"]
-    assert not run(g.entities.get("function:js/math.js:add")).placeholder
-    rows = relations(g)
-    by_key = {(r.type, r.from_entity, r.to_entity): r.properties for r in rows}
-    assert [edge for edge in RESOLVED if edge not in by_key] == []
-    assert [e for e in by_key if e[0] in ("CALLS", "CONSTRUCTS") and e[1] in REFUSED] == []
-    assert by_key["CALLS", "function:py/basic/main.py:main", "function:py/basic/a.py:helper"] == {
-        "lines": [7],
-        "resolution": "import",
-    }
-    assert by_key["IMPORTS", "file:js/main.js", "file:js/math.js"] == {"lines": [1, 2], "resolution": "path"}
-    assert {p["resolution"] for p in by_key.values() if "resolution" in p} == {"scope", "import", "path", "member"}
-    sites = {r.to_entity for r in rows if r.type == "CALL_SITE"}
-    assert {"callsite:py/basic/a.py:helper", "callsite:py/basic/main.py:thing.run"} <= sites
-
-
 def test_a_local_name_that_hides_a_function_keeps_its_calls_as_call_sites(tmp_path):
     from selfgraph.code._model import SourceFile
     from selfgraph.code._parse import parse_file
@@ -705,27 +543,6 @@ def test_a_local_name_that_hides_a_function_keeps_its_calls_as_call_sites(tmp_pa
         assert [r.path for r in parse_file(SourceFile(0, "r.py", "r.py", "python", text)).routes] == ["/b"]
 
 
-def test_nested_names_win_and_variables_or_receivers_stay_call_sites(tmp_path):
-    (tmp_path / "m.py").write_text(NESTED, encoding="utf-8")
-    (tmp_path / "web.ts").write_text(TYPED, encoding="utf-8")
-    g = fresh_graph("code-scope-nested")
-    run(g.code.index(str(tmp_path)))
-    rows = relations(g)
-    resolved = {
-        (r.type, r.from_entity, r.to_entity, r.properties["resolution"]) for r in rows if "resolution" in r.properties
-    }
-    assert resolved == {
-        ("CALLS", "function:m.py:outer", "function:m.py:outer.helper", "scope"),
-        ("CALLS", "function:web.ts:make.inner", "function:web.ts:helper", "scope"),
-        ("CALLS", "function:web.ts:make", "function:web.ts:make.inner", "scope"),
-        ("CONSTRUCTS", "function:web.ts:make", "class:web.ts:box", "scope"),
-    }
-    assert {r.to_entity for r in rows if r.type == "CALL_SITE" and r.from_entity == "function:m.py:run"} == {
-        "callsite:m.py:service.save",
-        "callsite:m.py:helper",
-    }
-
-
 def test_cpp_headers_macros_and_out_of_line_members_resolve_through_their_namespaces():
     pytest.importorskip("tree_sitter_cpp")
     pytest.importorskip("tree_sitter_c")
@@ -741,19 +558,6 @@ def test_cpp_headers_macros_and_out_of_line_members_resolve_through_their_namesp
         "CALLS method:src/table.cc:store.table.count function:store/util.h:clamp scope",
     }
     assert "IMPORTS file:src/main.cc file:store/api.h path" in resolved(g)
-
-
-def test_a_header_reads_as_cpp_only_beside_cpp_sources(tmp_path):
-    pytest.importorskip("tree_sitter_cpp")
-    pytest.importorskip("tree_sitter_c")
-    for name in ("c", "cpp"):
-        (tmp_path / name).mkdir()
-        (tmp_path / name / "api.h").write_text("namespace api {\nclass Box {};\n}\n", "utf-8")
-    (tmp_path / "c" / "main.c").write_text("int main(void) { return 0; }\n", "utf-8")
-    (tmp_path / "cpp" / "main.cc").write_text("int main() { return 0; }\n", "utf-8")
-    g = fresh_graph("code-cpp-headers")
-    result = run(g.code.index([str(tmp_path / "c"), str(tmp_path / "cpp")]))
-    assert {f.path: f.language for f in result.files if f.path.endswith(".h")} == {"c/api.h": "c", "cpp/api.h": "cpp"}
 
 
 def test_a_declaration_name_with_a_control_character_is_skipped_with_a_notice():

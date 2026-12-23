@@ -448,7 +448,7 @@ export class Code {
       }
       models.push(model);
     }
-    const project = { roots: real, names: prefixes, files: models, configs: await configsOf(real) };
+    const project = { roots: real, files: models, configs: await configsOf(real) };
     assignIds(project);
     const edges = new Map<string, ResolvedEdge[]>();
     for (const edge of resolve(project)) edges.set(edge.source_id, [...(edges.get(edge.source_id) ?? []), edge]);

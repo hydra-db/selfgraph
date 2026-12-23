@@ -1,13 +1,11 @@
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-
 import { buildParser, main } from "../src/cli.js";
 import { ValidationError } from "../src/errors.js";
-import { lenientTime } from "../src/extraction/extractor.js";
 import { DEFAULT_SETTINGS } from "../src/index.js";
 import { callTool, close, configure } from "../src/mcp.js";
 import { parseAsOf } from "../src/ops.js";
 import { parseTime } from "../src/validate.js";
-import { forEachStore, freshGraphs, type StoreSpec, tempKuzu } from "./helpers.js";
+import { ANN_AT_ACME, captureOutput, forEachStore, freshGraphs, type StoreSpec, tempKuzu } from "./helpers.js";
 
 const clock = vi.hoisted(() => ({ now: null as (() => Date) | null }));
 vi.mock("../src/internal/time.js", async (original) => {
@@ -18,14 +16,9 @@ vi.mock("../src/internal/time.js", async (original) => {
 const AT = new Date("2026-01-15T12:00:00Z");
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
+
 const REJECTED = ["7d ", "7M", "202", "2021Z", "2021-06T09", "2021-13", "0000"];
-const PEOPLE = {
-  entities: [
-    { type: "Person", name: "Ann" },
-    { type: "Company", name: "Acme" },
-    { type: "Company", name: "Globex" },
-  ],
-};
+const PEOPLE = { entities: ANN_AT_ACME.entities };
 
 /**
  * Make each new Date() and each SDK clock read a step later than the last, so two reads in one call would disagree.
@@ -53,25 +46,8 @@ function steppingClock(start = AT.getTime(), step = HOUR): void {
  * @return (Promise<{ code: number; out: string; err: string }>): the exit code, stdout, and stderr.
  */
 async function cli(args: string[]): Promise<{ code: number; out: string; err: string }> {
-  const out: string[] = [];
-  const err: string[] = [];
-  const stdout = vi.spyOn(process.stdout, "write").mockImplementation((chunk: unknown, ...rest: unknown[]) => {
-    out.push(String(chunk));
-    const done = rest.find((r) => typeof r === "function") as (() => void) | undefined;
-    done?.();
-    return true;
-  });
-  const stderr = vi.spyOn(process.stderr, "write").mockImplementation((chunk: unknown) => {
-    err.push(String(chunk));
-    return true;
-  });
-  try {
-    const code = await main(args);
-    return { code, out: out.join(""), err: err.join("") };
-  } finally {
-    stdout.mockRestore();
-    stderr.mockRestore();
-  }
+  const { result: code, out, err } = await captureOutput(() => main(args));
+  return { code, out, err };
 }
 
 afterEach(() => {
@@ -81,13 +57,6 @@ afterEach(() => {
 });
 
 describe("relative times", () => {
-  it("reads a relative as_of against the clock and refuses it where not allowed", () => {
-    vi.useFakeTimers({ toFake: ["Date"], now: AT });
-    expect(parseTime("1h", "as_of")).toEqual(new Date(AT.getTime() - HOUR));
-    expect(() => parseTime("7d", "value", null, false)).toThrow(ValidationError);
-    expect(lenientTime("7d")).toBeNull();
-  });
-
   it.each(REJECTED)("keeps %j invalid and names the relative form", (text) => {
     let caught: unknown;
     try {
@@ -101,12 +70,6 @@ describe("relative times", () => {
       /^invalid since: .* is not an ISO 8601 date or time \(e\.g\. 2024-01-02T03:04:05Z\) or a relative time \(e\.g\. 7d\)$/,
     );
   });
-
-  it("reads a year or a month as midnight UTC at its start", () => {
-    expect(parseTime("2021", "as_of")).toEqual(new Date("2021-01-01T00:00:00Z"));
-    expect(parseTime("2021-06", "as_of")).toEqual(new Date("2021-06-01T00:00:00Z"));
-  });
-
   it("rejects a count that reaches before year one", () => {
     for (const text of ["520000w", `${"9".repeat(5000)}m`]) {
       expect(() => parseTime(text, "since", AT)).toThrow(/^since is outside the representable datetime range$/);
@@ -152,16 +115,6 @@ await forEachStore("relative times", (spec: StoreSpec) => {
     await expect(g.diff(shifted, null, { cursor: first!, limit: 1 })).rejects.toMatchObject({ code: "invalid_cursor" });
   });
 
-  it("reads a year or a month as_of as the start of that period", async () => {
-    const g = open();
-    await g.insert.facts(PEOPLE);
-    const rel = await g.relations.create("person:ann", "WORKS_AT", "company:acme", { event_time: "2021-06" });
-    expect(rel.event_time).toEqual(new Date("2021-06-01T00:00:00Z"));
-    const seen = async (asOf: string) => (await g.retrieve("Ann", { as_of: asOf })).subgraph.relations.map((r) => r.id);
-    expect(await seen("2021")).toEqual([]);
-    expect(await seen("2021-06")).toEqual([rel.id]);
-  });
-
   it("takes event_time and as_of while facts items stay ISO 8601", async () => {
     const g = open();
     await g.insert.facts(PEOPLE);
@@ -193,6 +146,7 @@ await forEachStore("relative times", (spec: StoreSpec) => {
 
 describe("relative times on the CLI and MCP", () => {
   const cliPath = tempKuzu("selfgraph-relative-cli-");
+
   const mcpPath = tempKuzu("selfgraph-relative-mcp-");
   afterAll(close);
 

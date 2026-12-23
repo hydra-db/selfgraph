@@ -1488,10 +1488,6 @@ class HydraDBStore(AutoCommitStore):
             params,
         )
 
-    async def count_edges(self, ns: str, id: str) -> int:
-        res = await self._run(f"{_BY_SID} RETURN count(*) AS n", {"ns": ns, "sid": id})
-        return count_of(res.rows)
-
     async def delete_edges(self, ns: str, id: str, revisions: list[int] | None = None) -> int:
         """Delete every version of an edge by id, or only some revisions.
 

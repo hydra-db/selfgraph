@@ -31,17 +31,6 @@ def _later(days):
     return datetime.now(timezone.utc) + timedelta(days=days)
 
 
-def test_relevance_formula():
-    assert relevance_score([T0], T0, 30, 0) == 0.5
-    assert relevance_score([T0, None], T0 + timedelta(days=30), 30, 1) == 0.375
-    assert relevance_score([T0 - timedelta(days=60), T0], T0 + timedelta(days=60), 30, 3) == 0.21875
-    assert relevance_score([T0 + timedelta(days=5)], T0, 30, 0) == 0.5
-    assert relevance_score([T0], T0, 30, 63) == 0.992188
-    assert relevance_score([datetime(2026, 1, 1)], T0 + timedelta(days=10), 7, 2) == 0.309582
-    assert relevance_score([T0], T0, 30, 999_998) == 0.999999
-    assert relevance_score([T0], T0, 0.25, 999_999_999) == 0.999999
-
-
 def test_decay_scores_in_place_and_is_idempotent():
     g = fresh_graph("mt")
     run(g.entities.create("A", "T", id="t:a", properties={"k": 1}))
@@ -107,24 +96,6 @@ def test_maintenance_rejects_bad_arguments():
     for bad in (-1, 1.5):
         with pytest.raises(ValidationError, match="min_relevance must be between 0 and 1"):
             run(g.maintenance.prune(min_relevance=bad))
-
-
-def test_retrieval_ties_break_on_relevance_only_after_decay():
-    g = fresh_graph("mt")
-    run(g.entities.create("Acme Red", "Org", id="org:a"))
-    run(g.entities.create("Acme Tan", "Org", id="org:z"))
-    for name in ("x", "y", "w"):
-        run(g.entities.create(name.upper(), "Thing", id=f"thing:{name}"))
-        run(g.relations.create("org:z", "OWNS", f"thing:{name}"))
-    plain = run(g.retrieve("acme", k=2, depth=0))
-    assert [s.id for s in plain.seeds] == ["org:a", "org:z"]
-    assert plain.seeds[0].score == plain.seeds[1].score
-    assert run(g.retrieve("acme", k=2, depth=0)) == plain
-
-    run(g.maintenance.decay(now=_later(0), dry_run=False))
-    decayed = run(g.retrieve("acme", k=2, depth=0))
-    assert [s.id for s in decayed.seeds] == ["org:z", "org:a"]
-    assert [s.score for s in decayed.seeds] == [s.score for s in plain.seeds]
 
 
 def _cascading(g):

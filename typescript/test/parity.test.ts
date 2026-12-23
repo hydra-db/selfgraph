@@ -1,4 +1,6 @@
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 import UPPERCASE from "@unicode/unicode-15.0.0/Binary_Property/Uppercase/code-points.mjs";
 import { describe, expect, it } from "vitest";
@@ -47,6 +49,13 @@ import { requireStr } from "../src/validate.js";
 import { captureLog, captureWarnings, storedEntity } from "./helpers.js";
 
 const fx = JSON.parse(readFileSync(new URL("./fixtures/parity.json", import.meta.url), "utf8"));
+const PY = process.env.SELFGRAPH_PY;
+
+it.skipIf(!PY)("Python still generates the pinned values", () => {
+  const generator = fileURLToPath(new URL("./fixtures/generate_parity.py", import.meta.url));
+  const options = { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 } as const;
+  expect(JSON.parse(execFileSync(PY!, [generator], options))).toEqual(fx);
+});
 
 /**
  * Run a function the way the fixture's Python attempt() did: the value, or {error: <class name>}.
@@ -430,10 +439,11 @@ describe("contradiction and as-of rules match Python", () => {
       fx.as_of as Record<string, { versions: Array<Record<string, unknown>>; picked: Record<string, number | null> }>,
     )) {
       const versions = c.versions.map(dates) as unknown as Array<Relation | Preference>;
+      const uncorrected = versions.map(({ corrections: _, ...rest }) => rest as Relation);
       for (const [at, revision] of Object.entries(c.picked)) {
-        expect(versionAsOf(versions, { valid: parseIso(at), known: null })?.revision ?? null, `${name} at ${at}`).toBe(
-          revision,
-        );
+        const time = { valid: parseIso(at), known: null };
+        expect(versionAsOf(versions, time)?.revision ?? null, `${name} at ${at}`).toBe(revision);
+        expect(versionAsOf(uncorrected, time)?.revision ?? null, `${name} at ${at}, no corrections`).toBe(revision);
       }
     }
     for (const [name, c] of Object.entries(

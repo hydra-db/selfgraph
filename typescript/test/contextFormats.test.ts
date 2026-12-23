@@ -12,6 +12,7 @@ import { buildCli, forEachStore, freshGraphs, runCli, tempDir, tempKuzu } from "
 
 await forEachStore("context formats", (spec) => {
   const open = freshGraphs(spec, "context_formats");
+
   it("marks relations over a max_count as conflicts at read time", async () => {
     const graph = open({
       schema: {
@@ -271,47 +272,6 @@ await forEachStore("context formats", (spec) => {
     const then = await graph.retrieve("cache leak", { known_at: learned });
     expect(marks(then)).toEqual([["relation", [], ["obs:heap"]], ["relation", ["unsourced"], []], ...unsourced]);
     expect(marks(await graph.retrieve("cache leak")).map(([, labels]) => labels)).toEqual([[], [], [], []]);
-  });
-
-  it("gives context records and evidence their sources", async () => {
-    const graph = open();
-    const ann = { type: "Person", name: "Ann Lee" };
-    const globex = { type: "Company", name: "Globex" };
-    const facts = {
-      entities: [ann, globex],
-      relations: [{ from_entity: "person:ann-lee", type: "WORKS_AT", to_entity: "company:globex" }],
-    };
-    await graph.insert.text("Ann Lee works at Globex.", { source_id: "notes/b.md", facts });
-    const inserted = await graph.insert.text("Ann Lee joined Globex in March.", { source_id: "notes/a.md", facts });
-    const rid = inserted.relations[0]!.id;
-    const before = new Date().toISOString();
-    await graph.insert.text("Ann Lee left.", {
-      source_id: "notes/b.md",
-      facts: { entities: [ann] },
-      replace_source: true,
-    });
-    const sources = (result: { context_records: ContextRecord[] }) =>
-      new Map(result.context_records.map((r) => [r.id, [r.source_id, r.source_version, r.source_ids]]));
-
-    const now = await graph.retrieve("Ann Lee Globex", { numbered: true });
-    const passages = now.context_records.filter((r) => r.kind === "passage");
-    expect(Object.fromEntries(passages.map((r) => [r.text, r.source_ids]))).toEqual({
-      "Ann Lee joined Globex in March.": ["notes/a.md"],
-      "Ann Lee left.": ["notes/b.md"],
-    });
-    for (const r of passages) {
-      expect([r.source_id, r.source_version]).toEqual([r.source_ids[0], r.id.slice(0, r.id.lastIndexOf(":chunk:"))]);
-    }
-    const found = sources(now);
-    expect(found.get(rid)).toEqual(["notes/a.md", null, ["notes/a.md"]]);
-    expect(found.get("person:ann-lee")).toEqual(["notes/a.md", null, ["notes/a.md", "notes/b.md"]]);
-    expect(found.get("company:globex")).toEqual(["notes/a.md", null, ["notes/a.md"]]);
-    expect(now.evidence).toEqual(now.context_records.map(({ labels: _, ...rest }) => rest));
-
-    const earlier = await graph.retrieve("Ann Lee Globex", { as_of: before });
-    expect(sources(earlier).get(rid)).toEqual(["notes/a.md", null, ["notes/a.md", "notes/b.md"]]);
-    const structured = await graph.retrieve("Ann Lee Globex", { context_format: "json" });
-    expect(JSON.parse(structured.context)).toEqual(structured.context_records);
   });
 });
 

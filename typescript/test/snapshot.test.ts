@@ -29,9 +29,11 @@ import {
 } from "../src/snapshot.js";
 import {
   buildCli,
+  captureOutput,
   cliError,
   forEachStore,
   freshGraphs,
+  instant,
   runCli,
   SINGLE_EMPLOYER,
   type StoreSpec,
@@ -70,13 +72,6 @@ const ANN_ACME = relationId("person:ann", "WORKS_AT", "company:acme");
 const ANN_GLOBEX = relationId("person:ann", "WORKS_AT", "company:globex");
 const ANN = { type: "Person", name: "Ann" };
 const ACME = { type: "Company", name: "Acme" };
-
-async function instant(): Promise<Date> {
-  await new Promise((r) => setTimeout(r, 10));
-  const stamp = new Date();
-  await new Promise((r) => setTimeout(r, 10));
-  return stamp;
-}
 
 /**
  * Fill a graph with a source passage, a retired relation version, and a merge, then take a time after all of it.
@@ -529,34 +524,24 @@ async function inSqliteNode(
   const home = mkdtempSync(join(dir, "node-"));
   mkdirSync(join(home, "app", ".git"), { recursive: true });
   const [cwd, env] = [process.cwd(), { ...process.env }];
-  const chunks = { out: "", err: "" };
-  const capture =
-    (key: "out" | "err") =>
-    (chunk: unknown, ...rest: unknown[]) => {
-      chunks[key] += String(chunk);
-      (rest.find((arg) => typeof arg === "function") as (() => void) | undefined)?.();
-      return true;
-    };
-  const out = vi.spyOn(process.stdout, "write").mockImplementation(capture("out"));
-  const err = vi.spyOn(process.stderr, "write").mockImplementation(capture("err"));
   try {
-    Object.assign(process.env, { HOME: home, SELFGRAPH_STORE: "" });
-    delete process.env.SELFGRAPH_URI;
-    process.chdir(join(home, "app"));
-    const folder = defaultStorePath("hydradb");
-    mkdirSync(folder, { recursive: true });
-    await body({
-      source: defaultStorePath("sqlite"),
-      node: join(folder, "node.sqlite"),
-      marker: join(folder, "migrated"),
+    const { out, err } = await captureOutput(async () => {
+      Object.assign(process.env, { HOME: home, SELFGRAPH_STORE: "" });
+      delete process.env.SELFGRAPH_URI;
+      process.chdir(join(home, "app"));
+      const folder = defaultStorePath("hydradb");
+      mkdirSync(folder, { recursive: true });
+      await body({
+        source: defaultStorePath("sqlite"),
+        node: join(folder, "node.sqlite"),
+        marker: join(folder, "migrated"),
+      });
     });
+    return { out, err };
   } finally {
-    out.mockRestore();
-    err.mockRestore();
     process.chdir(cwd);
     process.env = env;
   }
-  return chunks;
 }
 
 async function seed(path: string, namespace: string, remove = false): Promise<void> {

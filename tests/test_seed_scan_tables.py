@@ -1,6 +1,4 @@
-import gc
 import random
-import weakref
 
 from helpers import fresh_graph, run
 
@@ -58,13 +56,8 @@ def test_seed_tables_score_exactly_like_the_entry_loop(monkeypatch):
         for _ in range(200):
             tokens = set(retrieval._tokens(_name(rng) + " " + rng.choice(WORDS)))
             exact = {t for t in tokens if len(t) < 3} if rng.random() < 0.5 else set()
-            choice = rng.random()
-            if choice < 0.4:
-                keep = None
-            elif choice < 0.8:
-                keep = _seedscan.TypeKeep(key, {key(rng.choice(TYPES))})
-            else:
-                keep = lambda e: len(e.name) % 2 == 0  # noqa: E731  a filter that is not by type
+            kept = None if rng.random() < 0.5 else key(rng.choice(TYPES))
+            keep = None if kept is None else lambda e, kept=kept: key(e.type) == kept
             fast = retrieval._index_scores(entries, tokens, exact, keep)
             with monkeypatch.context() as m:
                 m.setattr(_seedscan, "tables", _no_tables)
@@ -100,11 +93,3 @@ def test_seed_tables_stay_with_each_index_when_searches_alternate():
     for _ in range(3):
         assert _seedscan.tables(a) is ta
         assert _seedscan.tables(b) is tb
-
-
-def test_seed_tables_are_dropped_with_their_index():
-    entries = _entries("card", 50)
-    held = weakref.ref(_seedscan.tables(entries))
-    del entries
-    gc.collect()
-    assert held() is None

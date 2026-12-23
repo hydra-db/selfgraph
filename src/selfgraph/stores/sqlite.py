@@ -94,7 +94,6 @@ _PROPERTY_INDEXES = tuple(
 _SCHEMA_NAMES = frozenset(re.findall(r"EXISTS (\w+)", " ".join((*_SCHEMA, *_PROPERTY_INDEXES, *_KEY_SCHEMA))))
 _READONLY = "attempt to write a readonly database"
 _BATCH = 500
-_BUSY_MS = 5000
 _NO_CYPHER = "the sqlite store cannot run Cypher; it has no Cypher engine, so read through the typed calls"
 
 
@@ -158,7 +157,7 @@ def _nodes_from(indexed: frozenset[str], equals: dict | None, any_of: dict | Non
     return "nodes n INDEXED BY nodes_label"
 
 
-def _while_locked(call: Callable[[], Any], timeout_ms: int = _BUSY_MS) -> Any:
+def _while_locked(call: Callable[[], Any], timeout_ms: int) -> Any:
     """Run a call, retrying it after a short random pause while the file is locked, until the busy timeout runs out.
 
     @param call (Callable[[], Any]): the work, which may raise a locked error at once instead of waiting.
@@ -597,14 +596,7 @@ class SQLiteStore(AutoCommitStore):
         @param ids (list[str]): candidate node ids.
         @return (set[str]): the ids that exist.
         """
-        ids = list(dict.fromkeys(ids))
-        found: set[str] = set()
-        for i in range(0, len(ids), _BATCH):
-            batch = ids[i : i + _BATCH]
-            sql = f"SELECT id FROM nodes WHERE ns = ? AND label = ? AND id IN ({_marks(batch)})"
-            rows = await self._rows(sql, [ns, label, *batch])
-            found.update(r["id"] for r in rows)
-        return found
+        return await self._off(self._existing_nodes, ns, label, ids) if ids else set()
 
     async def upsert_node(self, ns: str, label: str, id: str, props: dict, *, extra_label: str | None = None) -> None:
         await self.upsert_nodes(ns, label, [(id, props)], extra_label=extra_label)
@@ -1074,9 +1066,8 @@ class SQLiteStore(AutoCommitStore):
         if revisions is None:
             return await self._write("DELETE FROM edges WHERE ns = ? AND sid = ?", (ns, id))
         revs = [int(r) for r in revisions]
-        marks = ", ".join("?" * len(revs))
         return await self._write(
-            f"DELETE FROM edges WHERE ns = ? AND sid = ? AND revision IN ({marks})", (ns, id, *revs)
+            f"DELETE FROM edges WHERE ns = ? AND sid = ? AND revision IN ({_marks(revs)})", (ns, id, *revs)
         )
 
     async def match_edges(

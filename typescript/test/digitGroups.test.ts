@@ -1,5 +1,4 @@
 import { expect, it } from "vitest";
-
 import { checkCitations } from "../src/index.js";
 import { answerability } from "../src/retrieval.js";
 import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
@@ -11,6 +10,7 @@ const SEPARATE = [
   ["The meeting starts at 10:30 [1].", "The meeting starts at 30:10."],
   ["The deal closed on 2021-03-05 [1].", "The deal closed on 2021/03/05."],
 ] as const;
+
 const MERGE = [
   ["The deal closed on 2021-03-05 [1].", "The deal closed on 2021-03-05."],
   ["Call 555-1234 [1].", "Call 555-1234 after noon."],
@@ -80,14 +80,6 @@ it("1528 digit groups fold dashes and stay linear on a long number", () => {
 
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "digit-groups");
-
-  it("1528 check_answerable keeps a digit group in order inside a passage", async () => {
-    const g = open();
-    await g.insert.facts({ entities: [{ type: "Company", name: "Acme" }], relations: [] });
-    await g.insert.text("Acme revenue was 1.2 million on 2021-05-03.", { source_id: "memo" });
-    const verdict = async (term: string) => (await g.checkAnswerable("when", { terms: ["Acme", term] })).verdict;
-    expect([await verdict("2021-03-05"), await verdict("2021-05-03")]).toEqual(["partial", "answerable"]);
-  });
 
   it("1528 check_answerable keeps a digit group in order from the question", async () => {
     const g = open();

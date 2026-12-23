@@ -1,5 +1,4 @@
 import { join } from "node:path";
-
 import { describe, expect, it } from "vitest";
 import { ValidationError } from "../src/errors.js";
 import { colorOn, outputMode, summary } from "../src/output.js";

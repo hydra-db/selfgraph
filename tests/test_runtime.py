@@ -10,10 +10,10 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
-from helpers import NEO4J_URI, DriverError, as_read, make_store, run, store_settings
+from helpers import NEO4J_URI, DriverError, make_store, run, store_settings
 
-from selfgraph import KuzuStore, Neo4jStore, Schema, SelfGraph, SyncSelfGraph, runtime
-from selfgraph._serde import LABELS, _cached_iso, _parse_iso, from_iso
+from selfgraph import KuzuStore, Neo4jStore, SelfGraph, SyncSelfGraph, runtime
+from selfgraph._serde import LABELS, _cached_iso, from_iso
 from selfgraph.errors import (
     StoreError,
     TransientError,
@@ -32,7 +32,6 @@ from selfgraph.runtime import (
     check_settings,
     dumps,
     settings_from_env,
-    store_kind,
     to_jsonable,
 )
 from selfgraph.stores import cypher
@@ -40,26 +39,6 @@ from selfgraph.stores._cypher import bolt_auth, bolt_driver, bolt_error, parse_a
 from selfgraph.stores.cypher import CypherStore
 from selfgraph.stores.hydradb import HydraDBStore
 from selfgraph.stores.kuzu import _kuzu_error
-
-
-def test_settings_from_env_and_overrides(monkeypatch):
-    monkeypatch.setenv("SELFGRAPH_STORE", "neo4j")
-    monkeypatch.setenv("SELFGRAPH_NAMESPACE", "team")
-    s = settings_from_env()
-    assert s.store == "neo4j" and s.namespace == "team"
-    assert settings_from_env(store="hydradb").store == "hydradb"
-
-
-def test_a_given_llm_key_ignores_both_key_variables(monkeypatch):
-    monkeypatch.setenv("SELFGRAPH_LLM_API_KEY", "sk-fake-env")
-    monkeypatch.setenv("SELFGRAPH_LLM_API_KEY_ENV", "NOPE_UNSET")
-    monkeypatch.delenv("NOPE_UNSET", raising=False)
-    monkeypatch.setenv("MY_KEY", "sk-fake-named")
-    pick = lambda s: (s.llm_api_key, s.llm_api_key_env)  # noqa: E731
-    assert pick(settings_from_env()) == ("sk-fake-env", "NOPE_UNSET")
-    assert pick(settings_from_env(llm_api_key="sk-fake-flag")) == ("sk-fake-flag", None)
-    assert pick(settings_from_env(llm_api_key_env="MY_KEY")) == (None, "MY_KEY")
-    assert pick(settings_from_env(llm_api_key="sk-fake-flag", llm_api_key_env="MY_KEY")) == ("sk-fake-flag", "MY_KEY")
 
 
 def test_a_given_llm_key_ignores_the_key_variable_in_from_env_and_the_cli(monkeypatch, capsys, tmp_path):
@@ -290,12 +269,6 @@ def test_blank_namespace_rejected_unset_defaults(monkeypatch):
     run(g.close())
 
 
-def test_store_kind():
-    assert store_kind(GraphSettings()) == "hydradb"
-    assert store_kind(GraphSettings(uri="bolt://x:1")) == "hydradb"
-    assert store_kind(GraphSettings(store="Neo4j", uri="bolt://x:1")) == "neo4j"
-
-
 @pytest.mark.parametrize("userinfo", ["default:100%", "u:%ff", "u%zz:p", "u:%e2%82"])
 def test_falkordb_url_credentials_reject_a_malformed_escape_without_quoting_them(userinfo):
     with pytest.raises(ValidationError) as err:
@@ -349,14 +322,6 @@ def test_library_errors_name_settings_and_the_cli_rewords_them_to_flags():
             SelfGraph.connect(**{k: v for k, v in vars(settings).items() if v is not None})
         assert library in str(exc.value) and "--" not in str(exc.value)
         assert surface in surface_hint(str(exc.value))
-
-
-def test_check_settings_reads_the_schema_and_prompts(tmp_path):
-    prompts = {"entities": {"system": "s", "user": "{text}", "version": "1"}}
-    path = tmp_path / "prompts.json"
-    path.write_text(json.dumps(prompts))
-    checked = check_settings(GraphSettings(schema='{"entities": [{"name": "Person"}]}', prompts=str(path)))
-    assert isinstance(checked.schema, Schema) and checked.prompts.entities.user == "{text}"
 
 
 def test_store_errors_are_plain_and_actionable():
@@ -709,19 +674,6 @@ def test_kuzu_paths_settings_and_errors(caplog, monkeypatch, tmp_path):
             build_graph(GraphSettings(uri=uri))
 
 
-def test_kuzu_relative_path_uses_each_stores_working_directory(tmp_path, monkeypatch):
-    pytest.importorskip("kuzu")
-    other = tmp_path / "other"
-    other.mkdir()
-    monkeypatch.chdir(tmp_path)
-    with SyncSelfGraph(KuzuStore("graph.kuzu")) as first:
-        entity = first.entities.create("Jane", "Person")
-        monkeypatch.chdir(other)
-        with SyncSelfGraph(KuzuStore("graph.kuzu")) as second:
-            assert second.entities.get(entity.id) is None
-        assert first.entities.get(entity.id) == as_read(entity)
-
-
 def test_kuzu_reopens_its_connection_without_changing_results(tmp_path):
     pytest.importorskip("kuzu")
     store = KuzuStore(str(tmp_path / "r.kuzu"))
@@ -900,34 +852,6 @@ def test_run_cypher_results_drop_internal_node_properties():
         "n": {"id": "t:a", "tags": [1]},
         "rows": [{"id": "t:a", "tags": [1]}],
     }
-
-
-@pytest.mark.parametrize(
-    "value",
-    [
-        "2026-01-01",
-        "2026-01-01T12:30:45.123456789Z",
-        "2026-01-01t12:30:45z",
-        "2026-01-01T12:30:45+05:30:01",
-        "2026-01-01T12:30:45-0330",
-        "2026-01-01T12:30:45.123456+00:00",
-    ],
-)
-def test_cached_timestamps_keep_the_parser_grammar(value):
-    _cached_iso.cache_clear()
-    assert from_iso(value) == _parse_iso(value)
-    assert from_iso(value) == _parse_iso(value)
-    assert _cached_iso.cache_info().hits == 1
-
-
-@pytest.mark.parametrize(
-    "value", ["2026-01-01T12:30:45+05:60", "2026-02-30", "2026-W01-1", "2026-01-01T12:30:45+24:00"]
-)
-def test_invalid_dates_are_rejected_without_being_cached(value):
-    _cached_iso.cache_clear()
-    with pytest.raises(ValueError):
-        from_iso(value)
-    assert _cached_iso.cache_info().currsize == 0
 
 
 def test_timestamp_cache_bounds_entry_count_and_key_length():

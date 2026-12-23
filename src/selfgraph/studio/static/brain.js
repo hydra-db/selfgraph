@@ -5,7 +5,6 @@ const brain = {
   grain: null,
   nodes: [],
   links: [],
-  byId: new Map(),
   near: new Map(),
   groups: [],
   cross: new Map(),
@@ -182,7 +181,7 @@ function brainBuild() {
     const k = p.i + "|" + q.i;
     (cross.get(k) || cross.set(k, { p, q, links: [] }).get(k)).links.push(l);
   }
-  Object.assign(brain, { nodes, links, byId, near, dir, calls, groups, cross, level: null, picked: null, hover: null, found: new Set() });
+  Object.assign(brain, { nodes, links, near, dir, calls, groups, cross, level: null, picked: null, hover: null, found: new Set() });
   brainTopicLayout();
   const picked = byId.get(was.picked) || null;
   const level = picked?.g || groups.find((g) => g.name === was.level) || null;

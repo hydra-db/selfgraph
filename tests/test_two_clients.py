@@ -7,15 +7,10 @@ import threading
 from pathlib import Path
 
 import pytest
-from helpers import KUZU, EmbeddedStore, run
+from helpers import KUZU, WORKS_AT_SPEC, EmbeddedStore, run
 
 from selfgraph import SelfGraph, SyncSelfGraph, ValidationError
 from selfgraph.stores.kuzu import _DATABASE_OPTIONS, _DATABASES, _LOCKS, _OPEN_STORES, _WRITE_LOCKS
-
-MAX_ONE = {
-    "entities": [{"name": "Person"}, {"name": "Company"}],
-    "relations": [{"type": "WORKS_AT", "from": {"types": ["Person"], "max_count": 1}}],
-}
 
 
 def a_path() -> str:
@@ -25,8 +20,8 @@ def a_path() -> str:
 @pytest.mark.skipif(not KUZU, reason="two stores over one embedded database")
 def test_two_clients_on_one_database_serialize_their_writes():
     path = a_path()
-    first = SelfGraph(store=EmbeddedStore(path), namespace="two", schema=MAX_ONE, contradiction="supersede")
-    second = SelfGraph(store=EmbeddedStore(path), namespace="two", schema=MAX_ONE, contradiction="supersede")
+    first = SelfGraph(store=EmbeddedStore(path), namespace="two", schema=WORKS_AT_SPEC, contradiction="supersede")
+    second = SelfGraph(store=EmbeddedStore(path), namespace="two", schema=WORKS_AT_SPEC, contradiction="supersede")
     run(
         first.insert.facts(
             {

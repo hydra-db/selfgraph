@@ -364,12 +364,10 @@ def test_relation_point_reads_keep_parallel_versions_and_namespace_isolation():
                 current = await store.get_current_edge(ns, sid)
                 assert current["props"]["revision"] == 3 and current["props"]["ns"] == ns
                 assert (current["from_id"], current["to_id"]) == ("x:c", "x:d")
-                assert await store.count_edges(ns, sid) == 3
                 assert await store.get_current_edge(ns, "relation:retired") is None
                 assert len(await store.list_edge_versions(ns, "relation:retired")) == 1
                 assert await store.get_current_edge(ns, "relation:missing") is None
                 assert await store.list_edge_versions(ns, "relation:missing") == []
-                assert await store.count_edges(ns, "relation:missing") == 0
                 assert await store.delete_edges(ns, sid) == 3
                 assert await store.list_edge_versions(ns, sid) == []
                 assert await store.delete_edges(ns, sid) == 0

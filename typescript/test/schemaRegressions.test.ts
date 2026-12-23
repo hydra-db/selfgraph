@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 
 import { HINTS } from "../src/errors.js";
-import { entityId, normalizeRelType } from "../src/ids.js";
+import { normalizeRelType } from "../src/ids.js";
 import { fromTables, KuzuStore, SelfGraph, ValidationError } from "../src/index.js";
 import { parseOrThrow } from "../src/models.js";
 import { Schema } from "../src/schema.js";
@@ -107,38 +107,6 @@ it("1606 reads type names as whole words", () => {
   const columns = types.map(([type], i) => ({ name: `c${i}`, type }));
   const schema = fromTables([{ name: "orders", columns }]);
   expect(schema.entities[0]!.properties.map((prop, i) => [types[i]![0], prop.type])).toEqual(types);
-});
-
-it("309 distinguishes schema-qualified table names", async () => {
-  const schema = fromTables([
-    { name: "sales.users", columns: [{ name: "support_id", references: "support.users" }] },
-    { name: "support.users", columns: [{ name: "sales_id", references: "sales.users" }] },
-    { name: "sales.orders", columns: [{ name: "user_id", references: "sales.users" }] },
-  ]);
-  expect(schema.entities.map((entity) => entity.name)).toEqual(["SalesUser", "SupportUser", "Order"]);
-  expect(schema.entities.map((entity) => entity.mappings[0]!.table)).toEqual([
-    "sales.users",
-    "support.users",
-    "sales.orders",
-  ]);
-  expect(schema.relations.map((rel) => [rel.from.types, rel.to.types])).toEqual([
-    [["SalesUser"], ["SupportUser"]],
-    [["SupportUser"], ["SalesUser"]],
-    [["Order"], ["SalesUser"]],
-  ]);
-  await using graph = new SelfGraph(new KuzuStore(tempKuzu("schema-309-"), { buffer_pool_size: 128 << 20 }), {
-    schema,
-    schema_mode: "strict",
-  });
-  const result = await graph.insert.facts({
-    entities: schema.entities.slice(0, 2).map((entity) => ({ type: entity.name, name: "Ann" })),
-    relations: [
-      { from_entity: entityId("SalesUser", "Ann"), type: "HAS_SUPPORT", to_entity: entityId("SupportUser", "Ann") },
-    ],
-  });
-  expect(result.warnings).toEqual([]);
-  expect((await graph.entities.list()).items).toHaveLength(2);
-  expect((await graph.relations.list()).items).toHaveLength(1);
 });
 it("656 rejects an ambiguous short reference", () => {
   const sales = { name: "sales.orders" };

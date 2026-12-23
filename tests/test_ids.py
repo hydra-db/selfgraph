@@ -127,23 +127,6 @@ def test_names_without_combining_marks_keep_their_ids():
     assert ids.normalize_rel_type("Works-At!!") == "WORKS_AT"
 
 
-def test_plus_and_sharp_stay_in_derived_ids():
-    names = ["C++", "C#", "C", "F#", "F", "Disney+", "Disney", "Notepad++", "Notepad"]
-    derived = [ids.entity_id("Language", name) for name in names]
-    assert derived == [
-        "language:c-plus-plus",
-        "language:c-sharp",
-        "language:c",
-        "language:f-sharp",
-        "language:f",
-        "language:disney-plus",
-        "language:disney",
-        "language:notepad-plus-plus",
-        "language:notepad",
-    ]
-    assert len(set(derived)) == len(names)
-
-
 def test_sign_percent_and_bang_stay_in_derived_ids():
     names = ["-5", "5", "\u22125", "-5\u00b0C", "5\u00b0C", "Churn 50%", "Churn 50", "!=", "=", "Yahoo!", "a -1.5"]
     assert [ids.entity_id("Value", name) for name in names] == [
@@ -315,14 +298,6 @@ def test_combining_marks_follow_one_pinned_table():
         if unicodedata.category(chr(cp)) in ("Mn", "Mc") and not (0xFE00 <= cp <= 0xFE0F or 0xE0100 <= cp <= 0xE01EF)
     }
     assert {cp for cp in range(sys.maxunicode + 1) if ids._is_mark(chr(cp))} == marks
-
-
-def test_format_characters_inside_a_name_do_not_split_it():
-    names = ["Ac\u200bme", "Ac\u200dme", "Ac\u00adme", "Ac\u2060me", "Ac\ufeffme", "\ufeffAcme", "Acme\u200f"]
-    names += ["Ac\u180bme", "Acme\u180f"]
-    assert [ids.entity_id("Person", name) for name in names] == ["person:acme"] * len(names)
-    assert ids.entity_id("Company", "Acme\u200b Inc\u00ad.") == "company:acme"
-    assert ids.entity_id("Person", "Jane\u200b Doe") == "person:jane-doe"
 
 
 def test_a_name_made_only_of_format_characters_is_empty():

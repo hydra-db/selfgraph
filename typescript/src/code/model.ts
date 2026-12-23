@@ -99,7 +99,6 @@ export interface FileModel {
 
 export interface ProjectModel {
   roots: string[];
-  names: string[];
   files: FileModel[];
   configs?: Record<string, string>[];
 }

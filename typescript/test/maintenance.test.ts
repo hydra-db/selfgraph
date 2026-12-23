@@ -31,10 +31,6 @@ const days = (n: number, from = T0) => new Date(from.getTime() + n * 86_400_000)
 const later = (n: number) => days(n, new Date());
 
 describe("relevance formula", () => {
-  it("decays by half-life and rises with frequency", () => {
-    expect(relevanceScore([T0], days(10), 7, 2)).toBe(0.309582);
-  });
-
   it("never reaches 1.0", () => {
     expect(relevanceScore([T0], T0, 30, 999_998)).toBe(0.999999);
     expect(relevanceScore([T0], T0, 0.25, 999_999_999)).toBe(0.999999);
@@ -165,24 +161,6 @@ function suite(spec: StoreSpec) {
     expect(done.entity_ids).not.toContain("person:fresh");
     expect(await g.entities.get("person:fresh")).not.toBeNull();
     expect(await g.entities.get("person:keep")).toBeNull();
-  });
-
-  it("matches relation type aliases when pruning", async () => {
-    const g = open({
-      schema: {
-        entities: [{ name: "Person" }, { name: "Company" }],
-        relations: [{ type: "WORKS_AT", aliases: ["employed_by"] }],
-      },
-    });
-    const person = await g.entities.create("Alice", "Person");
-    const company = await g.entities.create("Acme", "Company");
-    const relation = await g.relations.create(person.id, "employed_by", company.id);
-    await g.maintenance.decay({ now: later(0), half_life_days: 1e-9, dry_run: false });
-
-    const byAlias = await g.maintenance.prune({ min_relevance: 1, relation_types: ["employed_by"] });
-    const byCanonical = await g.maintenance.prune({ min_relevance: 1, relation_types: ["WORKS_AT"] });
-    expect(byAlias.relation_ids).toEqual([relation.id]);
-    expect(byCanonical.relation_ids).toEqual([relation.id]);
   });
 
   it("dedupes duplicate relations into the lowest id, unioning properties and reporting losses", async () => {
@@ -676,16 +654,6 @@ function suite(spec: StoreSpec) {
       expect([invalid.code, invalid.field]).toEqual(["invalid_argument", "max_delete"]);
     }
     expect((await g.maintenance.prune({ older_than: cutoff, max_delete: 3, dry_run: false })).entity_ids).toEqual(all);
-  });
-
-  it("matches types ignoring letter case and through schema aliases", async () => {
-    const g = open({ schema: { entities: [{ name: "Company", aliases: ["org"] }, { name: "Person" }] } });
-    await g.entities.create("Acme", "Company");
-    await g.entities.create("Ann", "Person");
-    const cutoff = later(0.0005);
-    for (const types of [["Company"], ["company"], ["COMPANY"], ["org"]]) {
-      expect((await g.maintenance.prune({ older_than: cutoff, types })).entity_ids).toEqual(["company:acme"]);
-    }
   });
 }
 

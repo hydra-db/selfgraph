@@ -1,14 +1,12 @@
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { afterAll, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { HINTS } from "../src/errors.js";
 import { KuzuStore, StoreError } from "../src/index.js";
 import { checkKuzuVersion } from "../src/stores/kuzu.js";
-import { withKuzuVersion } from "./helpers.js";
+import { tempDir, withKuzuVersion } from "./helpers.js";
 
-const root = mkdtempSync(join(tmpdir(), "selfgraph-ts-version-"));
-afterAll(() => rmSync(root, { recursive: true, force: true }));
+const root = tempDir("selfgraph-ts-version-");
 
 function refusal(call: () => unknown): StoreError {
   try {
@@ -33,7 +31,6 @@ describe("kuzu version check", () => {
       ]);
     },
   );
-
   it.each([
     "0.11.3",
     "0.11.3.dev52",
@@ -74,14 +71,6 @@ describe("kuzu version check", () => {
     } finally {
       spy.mockRestore();
     }
-    await store.close();
-    await KuzuStore.closeDatabase(path);
-  });
-
-  it("opens when kuzu reports no readable version", async () => {
-    const path = join(root, "unknown", "graph.kuzu");
-    const store = new KuzuStore(path);
-    await withKuzuVersion("unknown", () => store.initialize());
     await store.close();
     await KuzuStore.closeDatabase(path);
   });

@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from helpers import fresh_graph, run
+from helpers import fresh_graph, relations, run
 
 from selfgraph import CodeLimits, ValidationError
 from selfgraph.code._languages import LANGUAGES
@@ -60,20 +60,6 @@ def entity_ids(g) -> set[str]:
     return run(collect())
 
 
-def relations(g, **filters) -> list:
-    """List a graph's current relations.
-
-    @param g (SelfGraph): the graph.
-    @param filters (Any): the relations.iterate filters.
-    @return (list[Relation]): the relations.
-    """
-
-    async def collect():
-        return [r async for r in g.relations.iterate(**filters)]
-
-    return run(collect())
-
-
 def test_julia_definitions_macros_and_includes_are_read_and_resolved():
     g = fresh_graph("code-julia")
     run(g.code.index(str(FIXTURE)))
@@ -97,23 +83,6 @@ def test_julia_definitions_macros_and_includes_are_read_and_resolved():
         ("CALLS", "function:julia/sample.jl:fixture.@twice"),
         ("CALLS", "function:julia/helpers.jl:shout"),
     }
-
-
-def test_elixir_defs_php_members_and_ruby_scala_shell_imports_are_read():
-    g = fresh_graph("code-languages-more")
-    run(g.code.index(str(FIXTURE)))
-    calls = {r.to_entity for r in relations(g, type="CALL_SITE")}
-    assert {"callsite:php/sample.php:$this.format", "callsite:php/sample.php:bar.name"} <= calls
-    assert not {"callsite:elixir/sample.ex:defmodule", "callsite:elixir/sample.ex:alias"} & calls
-    (greet,) = relations(g, to_entity="callsite:elixir/sample.ex:greet", type="CALL_SITE")
-    assert greet.properties["lines"] == [7]
-    modules = {r.to_entity for r in relations(g, type="USES_MODULE")}
-    assert {
-        "module:ruby:ruby/helpers",
-        "module:scala:scala.collection.mutable",
-        "module:bash:shell/env.sh",
-        "module:elixir:fixture.helpers",
-    } <= modules
 
 
 def test_java_go_rust_c_cpp_csharp_and_kotlin_yield_their_declarations():

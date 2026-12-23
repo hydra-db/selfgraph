@@ -14,11 +14,11 @@ import {
   checkSettings,
   DEFAULT_SETTINGS,
   type GraphSettings,
-  parseTime,
   settingsFromEnv,
   storeKind,
   version,
 } from "../src/runtime.js";
+import { parseTime } from "../src/validate.js";
 import {
   A_KNOWS_B,
   ANN_AT_ACME,
@@ -1097,7 +1097,6 @@ describe("CLI settings", () => {
     expect(() => buildGraph(fromEnv)).toThrow(/namespace cannot be empty/);
     expect(buildGraph({ ...neo4j, namespace: undefined as never }).namespace).toBe("default");
   });
-
   it("lets a given LLM key ignore both key variables", async () => {
     const env = {
       SELFGRAPH_LLM_API_KEY: "sk-fake-env",
@@ -1131,7 +1130,6 @@ describe("CLI settings", () => {
     expect(storeKind({ ...DEFAULT_SETTINGS, uri: "bolt://x:1" })).toBe("hydradb");
     expect(storeKind({ ...DEFAULT_SETTINGS, store: "Neo4j", uri: "bolt://x:1" })).toBe("neo4j");
   });
-
   it("rejects a malformed escape in FalkorDB URL credentials without quoting them", () => {
     for (const userinfo of ["default:100%", "u:%ff", "u%zz:p", "u:%e2%82"]) {
       let caught: unknown;

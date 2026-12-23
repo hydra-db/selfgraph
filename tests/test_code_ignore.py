@@ -4,16 +4,15 @@ from selfgraph.code._ignore import ignored, parse_rules
 from selfgraph.code._languages import LANGUAGES, language_for, tables
 
 
-def verdict(text, path, is_dir=False, base=""):
+def verdict(text, path, is_dir=False):
     """Parse one ignore file and decide a single path against it.
 
     @param text (str): the ignore file content.
     @param path (str): the path relative to the root.
     @param is_dir (bool): whether the path is a directory.
-    @param base (str): the directory the ignore file sits in.
     @return (bool): whether the path is ignored.
     """
-    return ignored(parse_rules(text, base), path, is_dir)
+    return ignored(parse_rules(text, ""), path, is_dir)
 
 
 @pytest.mark.parametrize(

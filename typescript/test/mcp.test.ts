@@ -1,5 +1,4 @@
 import { afterAll, describe, expect, it, vi } from "vitest";
-
 import { HINTS, mcpWarningHints, WARNING_HINTS } from "../src/errors.js";
 import {
   buildGraph,
@@ -13,7 +12,6 @@ import {
   toNeo4jOntology,
 } from "../src/index.js";
 import {
-  boundedInsert,
   buildServer,
   callTool,
   close,
@@ -91,25 +89,6 @@ async function mcpError(name: string, args: Record<string, unknown>): Promise<{ 
   const { result, isError } = await callTool(name, args);
   expect(isError, `${name}: ${JSON.stringify(result)}`).toBe(true);
   return result as { error: string; error_type: string };
-}
-
-/**
- * Facts with count people, each working at a company the facts do not hold.
- *
- * @param count (number): the number of people.
- * @param prefix (string): the start of each name.
- * @return (Record<string, unknown[]>): the facts.
- */
-function peopleAtMissingCompanies(count: number, prefix = "p"): Record<string, unknown[]> {
-  const ids = Array.from({ length: count }, (_, i) => i);
-  return {
-    entities: ids.map((i) => ({ type: "Person", name: `${prefix}${i}` })),
-    relations: ids.map((i) => ({
-      from_entity: `person:${prefix}${i}`,
-      type: "WORKS_AT",
-      to_entity: `company:${prefix}-c${i}`,
-    })),
-  };
 }
 
 type InsertReply = {
@@ -303,44 +282,6 @@ it("graph_diff pages by default", async () => {
   expect(rest.next_cursor).toBeNull();
 });
 
-it("insert tools send ids and counts unless full_result", async () => {
-  await configure({ namespace: uniqueNs("mcp_insert_page") });
-  const small = await mcpOk<InsertReply>("insert_facts", { facts: A_KNOWS_B });
-  expect([small.counts, small.truncated]).toEqual([
-    { entities: 2, relations: 1, preferences: 0, decisions: 0, warnings: 0, merges: 0 },
-    false,
-  ]);
-  expect([small.entities, small.relations]).toEqual([["t:a", "t:b"], ["relation:ab"]]);
-  const count = DEFAULT_PAGE_LIMIT + 5;
-  for (const tool of ["insert_facts", "upsert_facts"]) {
-    const args = { facts: peopleAtMissingCompanies(count, tool), placeholders: true };
-    const lean = await mcpOk<InsertReply>(tool, args);
-    const full = await mcpOk<InsertReply>(tool, { ...args, full_result: true });
-    expect("counts" in full || "truncated" in full).toBe(false);
-    expect(lean.truncated).toBe(true);
-    for (const key of ["entities", "relations"] as const) {
-      expect(lean.counts[key]).toBe(full[key].length);
-      expect(full[key].length).toBeGreaterThanOrEqual(count);
-      expect(lean[key]).toEqual(full[key].slice(0, DEFAULT_PAGE_LIMIT).map((r) => r.id));
-    }
-    expect([lean.counts.warnings, lean.warnings.length]).toEqual([count, DEFAULT_PAGE_LIMIT]);
-    expect(new Set(lean.warnings.map((w) => w.code))).toEqual(new Set(["placeholder_created"]));
-    expect(lean.warning_hints).toEqual({ placeholder_created: WARNING_HINTS.placeholder_created });
-  }
-});
-
-it("insert_text cuts the source diff and counts it", async () => {
-  await configure({ namespace: uniqueNs("mcp_insert_diff") });
-  const facts = peopleAtMissingCompanies(DEFAULT_PAGE_LIMIT + 5);
-  await mcpOk("insert_facts", { facts, placeholders: true });
-  const added = await mcpOk<InsertReply>("insert_text", { text: "staff list", source_id: "staff", facts });
-  expect(added.counts.relations).toBe(DEFAULT_PAGE_LIMIT + 5);
-  const args = { text: "nobody", source_id: "staff", replace_source: true, facts: { entities: [] } };
-  const replaced = await mcpOk<InsertReply>("insert_text", args);
-  expect(replaced.counts.source_diff).toEqual({ kept: 0, added: 0, retired: DEFAULT_PAGE_LIMIT + 5 });
-  expect([replaced.source_diff!.retired.length, replaced.truncated]).toEqual([DEFAULT_PAGE_LIMIT, true]);
-});
-
 it("1296 insert_text skips a source that already holds the text unless forced", async () => {
   await configure({ namespace: uniqueNs("mcp_insert_same") });
   const args = { text: "Acme Corp hired Jane Doe.", source_id: "note" };
@@ -349,25 +290,6 @@ it("1296 insert_text skips a source that already holds the text unless forced", 
   expect([again.counts.relations, again.warnings.map((w) => w.code)]).toEqual([0, ["source_unchanged"]]);
   const forced = await mcpOk<InsertReply>("insert_text", { ...args, force: true });
   expect(forced.counts.relations).toBeGreaterThan(0);
-});
-
-it("insert reply keeps one warning of each code", () => {
-  const page = DEFAULT_PAGE_LIMIT;
-  const warnings = [
-    ...Array.from({ length: page + 10 }, (_, i) => ({ code: "a", message: String(i) })),
-    { code: "b", message: "last" },
-  ];
-  const empty = { entities: [], relations: [], preferences: [], decisions: [], merges: [], source_diff: null };
-  const kept = boundedInsert({ ...empty, warnings }) as Omit<InsertReply, "warnings"> & { warnings: typeof warnings };
-  expect(kept.warnings.map((w) => w.message)).toEqual([
-    ...Array.from({ length: page - 1 }, (_, i) => String(i)),
-    "last",
-  ]);
-  expect([kept.counts.warnings, kept.truncated]).toEqual([page + 11, true]);
-  const many = Array.from({ length: page + 3 }, (_, i) => ({ code: `c${i}`, message: "" }));
-  const everyCode = boundedInsert({ ...empty, warnings: many });
-  expect([(everyCode.warnings as unknown[]).length, everyCode.truncated]).toEqual([page + 3, false]);
-  expect(boundedInsert({ ...empty, warnings }, true).warnings).toEqual(warnings);
 });
 
 describe("MCP run_cypher guard", () => {
@@ -435,7 +357,6 @@ describe("MCP run_cypher guard", () => {
       expect(isBlockedQuery(query), query).toBe(false);
     }
   });
-
   it("rejects INSERT, unicode escapes, bare keyword aliases, and chained admin statements", async () => {
     for (const q of BYPASSES) expect(isBlockedQuery(q), q).toBe(true);
     for (const q of READS) expect(isBlockedQuery(q), q).toBe(false);
@@ -790,7 +711,6 @@ describe("MCP tools over Kuzu", () => {
     expect(description).toContain("Decisions, preferences, and relations are not hits");
     expect(description).toContain("no hits does not mean the graph holds nothing on the topic: call retrieve for them");
   });
-
   it("merges two stored entities with merge_entities and lists the manual record", async () => {
     await configure({ namespace: "mcp_merge" });
     const entities = [

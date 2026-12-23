@@ -9,6 +9,8 @@ from selfgraph import resolution as _resolution
 from selfgraph.resolution import SameEntity, distinct_names, match_keys, name_similarity
 
 SYLLABLES = ["ka", "ro", "mi", "ten", "sha", "lo", "vir", "dan", "el", "qu", "zor", "pex", "ul", "bri", "nat", "gor"]
+
+
 BASES = ["jon smith", "acme corp", "international business machines", "gpt-4", "c++", "bank of america", "ßtraße"]
 
 

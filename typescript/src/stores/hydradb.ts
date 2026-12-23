@@ -298,23 +298,6 @@ const edgeSeek = (
 };
 
 /**
- * The distinct values of a property list, in order.
- *
- * @param values (Iterable<unknown>): the values to deduplicate.
- * @return (unknown[]): the first occurrence of each value, in order.
- */
-function uniqueValues(values: Iterable<unknown>): unknown[] {
-  const seen = new Set<unknown>();
-  const out: unknown[] = [];
-  for (const value of values) {
-    if (seen.has(value)) continue;
-    seen.add(value);
-    out.push(value);
-  }
-  return out;
-}
-
-/**
  * The encoded index keys an IN list costs: 1 for strings and booleans, 3 per number, 4 for zero.
  *
  * @param values (readonly unknown[]): the IN list values.
@@ -1210,7 +1193,7 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
     await this.upsertNodes(ns, label, [[id, props]], options);
   }
 
-  override async upsertNodes(
+  async upsertNodes(
     ns: string,
     label: string,
     rows: readonly NodeRow[],
@@ -1455,7 +1438,7 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
     let split: string | null = null;
     anyOfEntries.forEach(([key, values], i) => {
       if (key === "id") return;
-      const unique = uniqueValues(values as Iterable<unknown>);
+      const unique = [...new Set(values as Iterable<unknown>)];
       const pred = `n.\`${requireIdentifier(key)}\` IN $in${i}`;
       const seeks = propInCost(unique) <= PROP_IN_KEYS;
       where.push(seeks ? pred : `NOT (NOT ${pred})`);
@@ -1703,12 +1686,7 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
     return true;
   }
 
-  override async createEdges(
-    ns: string,
-    fromLabel: string,
-    toLabel: string,
-    rows: readonly EdgeWrite[],
-  ): Promise<void> {
+  async createEdges(ns: string, fromLabel: string, toLabel: string, rows: readonly EdgeWrite[]): Promise<void> {
     for (const [, , , props] of rows) requireKeys(props);
     const out = rows.map(([type, fromId, toId, props]) => {
       const row = edgeWriteRow(ns, type, fromLabel, fromId, toLabel, toId, props);

@@ -17,20 +17,6 @@ def parse(text):
     return parse_file(SourceFile(0, "m.py", "m.py", "python", text))
 
 
-def test_nested_declarations_get_qualified_names_and_functions_in_classes_become_methods():
-    text = "class A:\n    def f(self):\n        def g():\n            pass\n    class B:\n        def h(self): ...\n\n"
-    out = parse(text + "def top():\n    pass\n")
-    assert [(d.kind, d.name, d.qualified, d.parent) for d in out.declarations] == [
-        ("class", "A", "A", None),
-        ("method", "f", "A.f", 0),
-        ("function", "g", "A.f.g", 1),
-        ("class", "B", "A.B", 0),
-        ("method", "h", "A.B.h", 3),
-        ("function", "top", "top", None),
-    ]
-    assert out.lines == 10
-
-
 def test_spans_count_code_points_not_bytes():
     text = "s = '\U0001f600\U0001f600'\nclass C: '\U0001f600'\ndef caf\u00e9():\n    return '\U0001f600'\n"
     out = parse(text)

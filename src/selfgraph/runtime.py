@@ -1283,7 +1283,6 @@ async def migrate_graph(
 
 
 _LLM_TIMEOUT_NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
-_SQLITE_BUSY_TIMEOUT_NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 _LLM_CONCURRENCY_NUMBER = re.compile(r"\+?([0-9]+)")
 
 
@@ -1339,7 +1338,7 @@ def _sqlite_busy_timeout(value: float | str | None) -> float:
     if value is None or value == "":
         return 5.0
     text = value.strip() if isinstance(value, str) else value
-    if isinstance(text, bool) or (isinstance(text, str) and not _SQLITE_BUSY_TIMEOUT_NUMBER.fullmatch(text)):
+    if isinstance(text, bool) or (isinstance(text, str) and not _LLM_TIMEOUT_NUMBER.fullmatch(text)):
         text = math.nan
     try:
         seconds = float(text)

@@ -49,12 +49,8 @@ it("matches the entry loop's seed ids and exact scores for random queries and fi
     for (let i = 0; i < 200; i++) {
       const query = tokens(`${name(rng)} ${pick(rng, WORDS)}`);
       const exact = new Set([...query].filter((t) => t.length < 3 && rng() < 0.5));
-      const filters = [
-        null,
-        seedScan.typeKeep((type) => type, new Set([pick(rng, TYPES)])),
-        (e: Entity) => e.name.length % 2 === 0,
-      ];
-      const keep = pick(rng, filters);
+      const type = pick(rng, [null, ...TYPES]);
+      const keep = type === null ? null : (e: Entity) => e.type === type;
       const scores = () => indexScores(entries, query, exact, keep).map(([e, score]) => [e.id, score]);
       const fast = scores();
       expect(lookup.mock.results.at(-1)?.value).toBeTruthy();
@@ -159,6 +155,7 @@ await forEachStore("seed index", (spec) => {
     expect((await g.search("ann")).hits.map((h) => h.id)).toEqual(["person:ann", "person:annie-ann"]);
     expect(scans).toHaveLength(2);
   });
+
   it("serves as_of and known_at reads from the index", async () => {
     const g = open({ resolver: "exact" });
     await g.insert.facts(

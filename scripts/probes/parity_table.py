@@ -155,16 +155,12 @@ def _compare(py_val, ts_val):
     return _canon(py_val) == _canon(ts_val), None
 
 
-def main(argv=None):
+def main():
     """Diff the parity table between the Python and TypeScript SDKs.
 
-    @param argv (list[str] | None): command line arguments.
     @return (int): 0 when both sides agree, 1 otherwise.
     """
     py = asyncio.run(run_python())
-    if argv and "--emit" in argv:
-        print(json.dumps(py, ensure_ascii=True, indent=2))
-        return 0
     ts = run_typescript()
     mismatches = []
     for case_id in [c[0] for c in CASES]:
@@ -184,4 +180,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(main())

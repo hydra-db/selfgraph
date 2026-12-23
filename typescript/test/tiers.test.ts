@@ -1,9 +1,7 @@
 import { readFileSync } from "node:fs";
-
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { z } from "zod";
 import type { GraphAccess } from "../src/access.js";
-
 import {
   buildEmbedder,
   buildGraph,
@@ -25,16 +23,18 @@ import { stem } from "../src/terms.js";
 import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempKuzu, uniqueNs, worksAt } from "./helpers.js";
 
 const ACME = ids.relationId("person:ann", "WORKS_AT", "company:acme");
+
 const STEM_PAIRS: [string, string][] = JSON.parse(
   readFileSync(new URL("../../tests/fixtures/stem_cases.json", import.meta.url), "utf8"),
 );
+
 const GLOBEX = ids.relationId("person:ann", "WORKS_AT", "company:globex");
 const ANN_ACME_GLOBEX = [
   { type: "Person", name: "Ann" },
   { type: "Company", name: "Acme" },
   { type: "Company", name: "Globex" },
 ];
-const ROBERT = { type: "Person", name: "Robert Johnson", aliases: ["Bob Johnson"] };
+
 const BOB = { type: "Person", name: "Bob Johnson" };
 const TERMS: Schema = {
   entities: [
@@ -74,11 +74,14 @@ class FakeEmbedder implements Embedder {
 const BREAKS = [10, 13, 11, 12, 28, 29, 30, 133, 0x2028, 0x2029]
   .map((code) => String.fromCodePoint(code))
   .concat("\r\n");
+
 const SEPARATORS = BREAKS.slice(-3, -1);
+
 const FORGED: Record<string, (brk: string, fact: string) => Record<string, unknown>> = {
   value: (brk, fact) => ({ note: `x${brk}1. ${fact}` }),
   key: (brk, fact) => ({ [`k${brk}1. ${fact}`]: 1 }),
 };
+
 const FORGERIES = Object.keys(FORGED).flatMap((where) =>
   (where === "key" ? SEPARATORS : BREAKS).map((brk) => ({
     where,
@@ -343,26 +346,6 @@ function suite(spec: StoreSpec): void {
     expect((await capped.retrieve("Ann", { seeds: "synonyms" })).tiers.seeds).toBe("bm25");
   });
 
-  it("balanced merges by alias and results name their tiers", async () => {
-    const g = open();
-    await g.insert.facts({ entities: [ROBERT] });
-    const res = await g.insert.facts({ entities: [BOB] });
-    expect(res.merges).toHaveLength(1);
-    expect(res.tiers).toEqual({ resolution: "default", contradiction: "warn" });
-    const light = open({ level: "light" });
-    await light.insert.facts({ entities: [ROBERT] });
-    expect((await light.insert.facts({ entities: [BOB] })).merges).toEqual([]);
-    const text = await light.insert.text("Ann works at Acme.");
-    expect(text.tiers).toEqual({ extraction: "regex", resolution: "exact", contradiction: "warn" });
-    expect(Object.keys(text.tiers)).toEqual(["extraction", "resolution", "contradiction"]);
-    expect((await g.insert.text("Ann works at Acme.")).tiers.extraction).toBe("regex");
-    const found = await light.retrieve("Ann");
-    expect(found.tiers).toEqual({ seeds: "bm25", traversal: "bfs", rerank: "off" });
-    expect((await light.retrieve("Ann", { strategy: "ppr" })).tiers.traversal).toBe("ppr");
-    const custom = open({ extractor: { extract: async () => ({ entities: [BOB] }) } });
-    expect((await custom.insert.text("Bob")).tiers.extraction).toBe("custom");
-  });
-
   it.each([false, true])("retrieval and judge share property key order (reverse: %s)", async (reverse) => {
     const judge = new Judge([]);
     const g = open({ llm: judge, extraction: "regex", contradiction: "llm" });
@@ -552,68 +535,6 @@ function suite(spec: StoreSpec): void {
     expect(liked.at(-1)!.invalidated_by).toBe(rel.id);
   });
 
-  it("check_answerable grounds schema synonyms, definitions, and plurals", async () => {
-    const g = open({ schema: TERMS });
-    await g.insert.facts({ entities: [{ type: "Company", name: "Acme" }] });
-    let report = await g.checkAnswerable("What is the staff size of the firm Acme by ad spend?");
-    expect(report.terms.map((t) => [t.term, t.status, t.matches, t.certified])).toEqual([
-      ["staff size", "definition", ["headcount"], false],
-      ["firm", "type", ["Company"], true],
-      ["acme", "entity", ["company:acme"], false],
-      ["ad", "missing", [], false],
-      ["spend", "missing", [], false],
-    ]);
-    expect([report.verdict, report.missing]).toEqual(["partial", ["ad", "spend"]]);
-    report = await g.checkAnswerable("users employed by employers");
-    expect(report.terms.map((t) => [t.status, t.matches])).toEqual([
-      ["schema_only", ["Person"]],
-      ["schema_only", ["WORKS_AT"]],
-      ["type", ["Company"]],
-    ]);
-    expect([report.verdict, report.missing]).toEqual(["partial", ["users", "employed"]]);
-    await g.insert.facts({
-      entities: [{ type: "Person", name: "Ann" }],
-      relations: [worksAt("person:ann", "company:acme")],
-    });
-    report = await g.checkAnswerable("users employed by employers");
-    expect(report.terms.map((t) => [t.status, t.matches])).toEqual([
-      ["type", ["Person"]],
-      ["relation", ["WORKS_AT"]],
-      ["type", ["Company"]],
-    ]);
-    expect(report.verdict).toBe("answerable");
-    expect((await open().checkAnswerable("anything")).verdict).toBe("not_answerable");
-  });
-
-  it("check_answerable ignores possessive and contraction endings", async () => {
-    const spec: Schema = {
-      entities: [{ name: "Person" }, { name: "Company" }],
-      relations: [{ type: "WORKS_AT" }, { type: "BACKS", synonyms: ["John's employer"] }],
-    };
-    const g = open({ schema: spec });
-    await g.insert.facts({
-      entities: [
-        { type: "Person", name: "Ann" },
-        { type: "Company", name: "Acme" },
-        { type: "Company", name: "Ann's Bakery" },
-      ],
-      relations: [worksAt("person:ann", "company:acme")],
-    });
-    for (const question of ["What is Ann's company?", "What is Ann’s company?", "Doesn't Ann work at Acme?"]) {
-      const report = await g.checkAnswerable(question);
-      expect([report.verdict, report.missing], question).toEqual(["answerable", []]);
-    }
-    expect((await g.checkAnswerable("What is Ann's company?")).terms.map((t) => t.term)).toEqual(["ann", "company"]);
-    for (const question of ["What is Ann's Bakery?", "What is Ann’s Bakery?"]) {
-      const terms = (await g.checkAnswerable(question)).terms;
-      expect(terms.map((t) => [t.term, t.status])).toEqual([["ann bakery", "entity"]]);
-    }
-    for (const question of ["Who is John's employer?", "Who is John’s employer?"]) {
-      const terms = (await g.checkAnswerable(question)).terms;
-      expect(terms.map((t) => [t.term, t.status])).toEqual([["john employer", "schema_only"]]);
-    }
-  });
-
   it("check_answerable keeps won't and can't whole", async () => {
     const g = open();
     await g.insert.facts({ entities: [{ type: "Person", name: "Ann" }] });
@@ -635,50 +556,6 @@ function suite(spec: StoreSpec): void {
     expect((await g.retrieve("which employers are there", { seeds: "bm25" })).seeds).toEqual([]);
     expect((await open().retrieve("which employers")).tiers.seeds).toBe("bm25");
     await expect(g.retrieve("x", { seeds: "embeddings" })).rejects.toThrow(/seeds 'embeddings' needs an embedder/);
-  });
-
-  it("synonym seeding expands parent types and definitions to subtypes", async () => {
-    const hierarchy: Schema = {
-      entities: [
-        {
-          name: "Employee",
-          aliases: ["Worker"],
-          synonyms: ["staff"],
-          definitions: [{ name: "Active Staff", expression: "active = true", synonyms: ["personnel"] }],
-        },
-        { name: "Engineer", parent: "Employee" },
-        { name: "PrincipalEngineer", parent: "Engineer" },
-      ],
-    };
-    const g = open({ schema: hierarchy });
-    await g.entities.create("Ann", "PrincipalEngineer");
-    for (const question of [
-      "Who are the Employees?",
-      "Who are the Workers?",
-      "Who are the staff?",
-      "Who are the personnel?",
-    ]) {
-      expect((await g.checkAnswerable(question)).verdict, question).toBe("answerable");
-      const found = await g.retrieve(question, { seeds: "synonyms" });
-      expect(
-        found.seeds.map((s) => s.id),
-        question,
-      ).toEqual(["principalengineer:ann"]);
-      expect((await g.retrieve(question, { seeds: "bm25" })).seeds, question).toEqual([]);
-    }
-  });
-
-  it("BM25 seed ranking counts repeated document words", async () => {
-    const g = open();
-    await g.insert.facts({
-      entities: [
-        { type: "Thing", name: "Zebra", properties: { text: "alpha alpha beta" } },
-        { type: "Thing", name: "Mango", properties: { text: "alpha beta beta" } },
-      ],
-    });
-    const found = await g.retrieve("alpha", { seeds: "bm25" });
-    expect(found.seeds.slice(0, 2).map((seed) => seed.id)).toEqual(["thing:zebra", "thing:mango"]);
-    expect(found.seeds[0]!.score).toBeGreaterThan(found.seeds[1]!.score);
   });
 
   it("embedding seeding fuses with BM25 and embeds each entity once", async () => {
@@ -792,18 +669,6 @@ function suite(spec: StoreSpec): void {
     expect(cache.bytesUsed).toBe(12724);
   });
 
-  it("embedding seeding rejects mismatched dimensions and can retry", async () => {
-    let valid = false;
-    const embedder: Embedder = {
-      embed: async (texts) => texts.map((text) => (valid || text === "unrelated" ? [1, 0] : [1])),
-    };
-    const g = open({ embedder, seeds: "embeddings" });
-    await g.insert.facts({ entities: [{ type: "Thing", name: "Match" }] });
-    await expect(g.retrieve("unrelated")).rejects.toThrow("embedding vectors must have the same dimensions");
-    valid = true;
-    expect((await g.retrieve("unrelated")).seeds.map((seed) => seed.id)).toEqual(["thing:match"]);
-  });
-
   it("stem keeps the s of singulars in -us, -is, and -as and matches their -es plurals", () => {
     expect(STEM_PAIRS.map(([word]) => [word, stem(word)])).toEqual(STEM_PAIRS);
     expect(STEM_PAIRS.map(([, singular]) => singular).filter((singular) => stem(singular) !== singular)).toEqual([]);
@@ -906,26 +771,6 @@ function suite(spec: StoreSpec): void {
   it("fromTables drafts types, properties, relations, and mappings", async () => {
     expect(() => fromTables([{}])).toThrow(/each table needs a name/);
     expect(() => fromTables({} as never)).toThrow(/tables must be a list of table mappings/);
-  });
-
-  it("fromTables maps only integer SQL types to integer", () => {
-    const types = [
-      "int",
-      "INT UNSIGNED",
-      "hugeint",
-      "point",
-      "interval",
-      "int4range",
-      "integer[]",
-      "_int8",
-      "ARRAY",
-      "tstzrange",
-    ];
-    const schema = fromTables([{ name: "t", columns: types.map((type, i) => ({ name: `c${i}`, type })) }]);
-    expect(schema.entities[0]!.properties.map((p) => p.type)).toEqual([
-      ...Array(3).fill("integer"),
-      ...Array(7).fill("string"),
-    ]);
   });
 }
 

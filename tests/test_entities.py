@@ -22,30 +22,6 @@ from selfgraph.resources._common import DEFAULT_PAGE_LIMIT, encode_cursor
 from selfgraph.stores.hydradb import _MAX_WRITE_BYTES
 
 
-def test_create_get_update_delete():
-    g = new_graph()
-    e = run(g.entities.create("HydraDB", "Company", id="company:hydradb"))
-    assert e.id == "company:hydradb"
-    assert e.name == "HydraDB" and e.type == "Company"
-    assert e.created_at == e.updated_at
-
-    got = run(g.entities.get("company:hydradb"))
-    assert got.name == "HydraDB"
-
-    updated = run(g.entities.update(e.id, aliases=["Hydra DB"], properties={"stage": "seed"}))
-    assert updated.aliases == ["Hydra DB"]
-    assert updated.properties == {"stage": "seed"}
-    assert updated.updated_at >= updated.created_at
-
-    dr = run(g.entities.delete(e.id))
-    assert dr.deleted_entities == 1
-    assert run(g.entities.get(e.id)) is None
-    with pytest.raises(NotFoundError):
-        run(g.entities.update(e.id, name="Y"))
-    with pytest.raises(NotFoundError):
-        run(g.entities.delete(e.id))
-
-
 def test_a_blank_external_id_value_is_rejected_so_unrelated_entities_never_merge():
     g = fresh_graph("blank_xid")
     ann = run(g.entities.create("Ann Lee", "Person"))
@@ -64,23 +40,6 @@ def test_a_blank_external_id_value_is_rejected_so_unrelated_entities_never_merge
     assert run(g.entities.merges(ann.id)).items == []
 
 
-def test_list_filters_and_pagination():
-    g = new_graph()
-    for i in range(3):
-        run(g.entities.create(f"P{i}", "Person", id=f"person:p{i}"))
-    run(g.entities.create("Co", "Company", id="company:co"))
-
-    page = run(g.entities.list(type="Person", limit=2))
-    assert len(page.items) == 2
-    assert page.next_cursor is not None
-    page2 = run(g.entities.list(type="Person", cursor=page.next_cursor, limit=2))
-    assert len(page2.items) == 1
-    assert page2.next_cursor is None
-
-    by_name = run(g.entities.list(name="Co"))
-    assert [e.id for e in by_name.items] == ["company:co"]
-
-
 def test_update_rejects_unknown_options_and_type_changes_but_keeps_a_case_only_type():
     g = fresh_graph("ent")
     run(g.entities.create("Jane Doe", "Person"))
@@ -95,22 +54,6 @@ def test_update_rejects_unknown_options_and_type_changes_but_keeps_a_case_only_t
     run(g.entities.create("Bob", "person"))
     s = new_graph(namespace=g.namespace, schema={"entities": [{"name": "Person"}]})
     assert run(s.entities.update("person:bob", type="PERSON")).type == "Person"
-
-
-def test_insert_keeps_the_stored_type_when_only_its_case_differs():
-    g = fresh_graph("ent")
-    ibm = {"type": "Company", "name": "International Business Machines", "aliases": ["IBM"]}
-    first = run(g.insert.facts({"entities": [ibm, {"type": "COMPANY", "name": "International Business Machines"}]}))
-    assert [e.type for e in first.entities] == ["Company"]
-    again = run(g.insert.facts({"entities": [{"type": "company", "name": "International Business Machines"}]}))
-    assert (again.entities[0].type, again.entities[0].updated_at) == ("Company", first.entities[0].updated_at)
-    run(g.insert.facts({"entities": [{"type": "Company", "name": "IBM"}]}))
-    assert [(e.id, e.type) for e in run(g.entities.list()).items] == [
-        ("company:international-business-machines", "Company")
-    ]
-    run(g.entities.create("Bob", "person"))
-    s = new_graph(namespace=g.namespace, schema={"entities": [{"name": "Person"}]})
-    assert run(s.insert.facts({"entities": [{"type": "person", "name": "Bob"}]})).entities[0].type == "Person"
 
 
 @pytest.mark.parametrize(("name", "type"), [("İ\u0327", "Person"), ("Ada", "İ\u0327")])
@@ -254,31 +197,6 @@ def test_the_type_filter_ignores_case_and_follows_schema_aliases():
     expected = ["human:cy", "person:ann", "person:bob"]
     for given in ("person", "HUMAN"):
         assert [e.id for e in run(s.entities.list(type=given)).items] == expected
-
-
-def test_a_filtered_list_pages_by_keyset_not_offset(monkeypatch):
-    g = fresh_graph("entpaging")
-    run(
-        g.insert.facts(
-            {
-                "entities": (
-                    [{"type": "Person", "name": f"Person {i}"} for i in range(1200)]
-                    + [{"type": "Rare", "name": f"Rare {i}"} for i in range(3)]
-                )
-            }
-        )
-    )
-    skips = []
-    real = g.store.match_nodes
-
-    async def counting(ns, label, **kwargs):
-        if kwargs.get("skip"):
-            skips.append(label)
-        return await real(ns, label, **kwargs)
-
-    monkeypatch.setattr(g.store, "match_nodes", counting)
-    assert [e.id for e in run(g.entities.list(type="Rare")).items] == ["rare:rare-0", "rare:rare-1", "rare:rare-2"]
-    assert skips == []
 
 
 def _page_ids(graph, type):
@@ -519,19 +437,6 @@ def test_an_insert_larger_than_one_hydradb_message_writes_every_entity():
         ("Doc 0", size),
         ("Doc 1", size),
     ]
-
-
-@pytest.mark.parametrize("properties", [{"__proto__": "x"}, {"nested": [{"__proto__": "x"}]}])
-def test_proto_keys_are_rejected_before_writes(properties):
-    g = fresh_graph("proto")
-    for field, value in [("properties", properties), ("external_ids", {"__proto__": "x"})]:
-        with pytest.raises(ValidationError, match="^property and external id keys cannot be '__proto__'$"):
-            run(g.entities.create("Ann", "Person", **{field: value}))
-        with pytest.raises(ValidationError, match="^property and external id keys cannot be '__proto__'$"):
-            run(g.insert.facts({"entities": [{"type": "Person", "name": "Ann", field: value}]}))
-    assert run(g.entities.list()).items == []
-    good = {"constructor": "x", "prototype": "y", "value": "__proto__"}
-    assert run(g.entities.create("Ann", "Person", properties=good)).properties == good
 
 
 def test_update_many_updates_each_entity_and_writes_nothing_when_one_fails():

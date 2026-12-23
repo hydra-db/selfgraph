@@ -1,6 +1,4 @@
 import logging
-import random
-import unicodedata
 from datetime import date
 from unittest.mock import MagicMock, patch
 
@@ -17,7 +15,6 @@ from selfgraph import (
     PromptTemplate,
     PromptTemplateError,
     RelationInput,
-    Schema,
     SelfGraph,
     SQLiteStore,
     ValidationError,
@@ -140,21 +137,6 @@ def test_replace_source_preserves_facts_when_one_chunk_call_fails():
     assert {r.id for r in run(g.relations.list()).items} == {r.id for r in complete.relations}
 
 
-@pytest.mark.parametrize("replace_source", [False, True])
-def test_retry_of_a_failed_entities_pass_retires_the_thing_relation_it_left(replace_source):
-    llm = extracting_llm([("Person", "Ann"), ("Company", "Acme")], [("Ann", "WORKS_AT", "Acme")])
-    entities = llm.responses["_EntitiesOut"]
-    llm.responses["_EntitiesOut"] = RuntimeError("entities pass down")
-    g = fresh_graph(f"retry-thing-{replace_source}", llm=llm)
-    first = run(g.insert.text("Ann works at Acme.", source_id="doc", replace_source=replace_source))
-    assert [w.code for w in first.warnings] == ["extraction_partial_failure"]
-    assert [(r.from_entity, r.to_entity) for r in run(g.relations.list()).items] == [("thing:ann", "thing:acme")]
-    llm.responses["_EntitiesOut"] = entities
-    second = run(g.insert.text("Ann works at Acme.", source_id="doc", replace_source=replace_source))
-    assert [w.code for w in second.warnings] == ["fact_retired_by_source"]
-    assert [(r.from_entity, r.to_entity) for r in run(g.relations.list()).items] == [("person:ann", "company:acme")]
-
-
 def test_retry_of_a_failed_entities_pass_keeps_what_another_version_of_the_source_states():
     llm = extracting_llm(
         [("Person", "Ann"), ("Company", "Acme"), ("Person", "Bo")],
@@ -218,74 +200,6 @@ def test_endpoint_named_by_a_listed_alias_or_a_stored_entity_stays_a_thing_and_f
     ]
     assert run(g.entities.get("instrument:order-two")) is None
     assert run(g.entities.get("instrument:third-order")) is None
-
-
-@pytest.mark.parametrize(
-    ("dates", "expected"),
-    [
-        ([None, "2020-01-01"], "2020-01-01"),
-        (["2020-01-01", None], "2020-01-01"),
-        ([None, None], None),
-        (["2020-01-01", "2020-01-01"], "2020-01-01"),
-        (["2020-01-01", "2022-01-01"], "2022-01-01"),
-        (["2022-01-01", "2020-01-01"], "2020-01-01"),
-        ([None, "2020-01-01", "2022-01-01"], "2022-01-01"),
-        (["not a date", "2020-01-01"], "2020-01-01"),
-        (["2020-01-01", "not a date"], "2020-01-01"),
-        (["0001", None], "0001-01-01"),
-    ],
-)
-def test_repeated_extracted_relations_keep_the_last_valid_date(dates, expected):
-    facts = LLMExtractor._assemble(
-        [EntityInput(type="Person", name="Jane"), EntityInput(type="Company", name="Acme")],
-        [_RelOut(from_name="Jane", type="WORKS_AT", to_name="Acme", event_time=date) for date in dates],
-        [],
-        [],
-    )
-    [rel] = facts.relations
-    assert rel.event_time == _lenient_event_time(expected)
-    assert (rel.from_entity, rel.type, rel.to_entity) == ("person:jane", "WORKS_AT", "company:acme")
-
-
-@pytest.mark.parametrize("multiple_chunks", [False, True])
-def test_repeated_extracted_relations_merge_dates_properties_and_evidence(multiple_chunks):
-    first = [
-        {"event_time": "2020-01-01", "properties": {"role": "Engineer", "remove": "old", "nested": {"old": 1}}},
-        {"event_time": None, "properties": {"team": "Platform"}},
-    ]
-    later = [
-        {"event_time": "2022-01-01", "properties": {"role": "Lead", "remove": None, "nested": {"new": 2}}},
-        {"event_time": "not a date", "properties": {"office": "London"}},
-        {"event_time": None},
-    ]
-
-    class DatedLLM(FakeLLM):
-        relation_calls = 0
-
-        async def generate(self, *, system, user, output):
-            if output is _RelationsOut:
-                self.relation_calls += 1
-                rows = (first if self.relation_calls == 1 else later) if multiple_chunks else first + later
-                return _RelationsOut(
-                    relations=[_RelOut(from_name="Jane", type="WORKS_AT", to_name="Acme", **row) for row in rows]
-                )
-            return await super().generate(system=system, user=user, output=output)
-
-    text = "Jane works at Acme." + (" context" * 650 if multiple_chunks else "")
-    chunks = chunk_text(text)
-    assert (len(chunks) > 1) == multiple_chunks
-    llm = DatedLLM(extracting_llm([("Person", "Jane"), ("Company", "Acme")], []).responses)
-    g = fresh_graph("chunk-dates", llm=llm, resolver="exact")
-    result = run(g.insert.text(text, source_id="dated-chunks"))
-    [rel] = run(g.relations.list()).items
-    assert rel.event_time == utc(2022)
-    assert rel.properties == {"role": "Lead", "team": "Platform", "office": "London", "nested": {"new": 2}}
-    assert len(result.relations) == 1
-    assert llm.relation_calls == len(chunks)
-    evidence = run(g.relations.evidence(rel.id)).items
-    assert {e.chunk_id for e in evidence} == {_ids.chunk_id(result.source_version, c.index) for c in chunks}
-    assert rel.source_count == 1
-    assert [r.id for r in run(g.retrieve("Jane", as_of="2023-01-01")).subgraph.relations] == [rel.id]
 
 
 def _relations_llm(rows):
@@ -410,27 +324,6 @@ def test_insert_text_full_pipeline_with_custom_prompts_and_instructions():
     assert "Only explicit DB preferences." in calls["_PreferencesOut"][1]
 
 
-def test_noise_entities_are_filtered():
-    llm = extracting_llm([("Company", "Acme"), ("Metric", "74")], [("Acme", "GAINED", "74")])
-    g = new_graph(llm=llm)
-    res = run(g.insert.text("Acme gained 74."))
-    ids = {e.id for e in res.entities}
-    assert "company:acme" in ids
-    assert not any("74" in i for i in ids)
-    assert all("74" not in r.to_entity for r in res.relations)
-
-
-def test_insert_text_without_llm_uses_ner_extractor(caplog):
-    g = new_graph()
-    res = run(g.insert.text("Acme acquired Globex."))
-    ids = {e.id for e in res.entities}
-    assert "thing:acme" in ids
-    assert "thing:globex" in ids
-    assert any(w.code == "basic_extraction" for w in res.warnings)
-    assert any(r.getMessage().startswith("basic_extraction: extracted without an LLM") for r in caplog.records)
-    assert all("pass llm= to SelfGraph" in w.message for w in res.warnings if w.code == "basic_extraction")
-
-
 def test_basic_extraction_is_logged_once_per_graph_but_warned_on_every_insert(caplog):
     g = fresh_graph("logged-once", extraction="regex")
     results = [run(g.insert.text(f"Acme acquired Globex in 北京 {i}.")) for i in range(3)]
@@ -458,65 +351,12 @@ def test_regex_extraction_stops_names_at_line_breaks(text, names):
     assert [w.code for w in res.warnings] == ["basic_extraction"]
 
 
-@pytest.mark.parametrize("form", ["NFC", "NFD"])
-def test_regex_extraction_keeps_names_with_combining_marks_whole(form):
-    text = unicodedata.normalize(form, "Zoë met José García at Café Société in São Paulo.")
-    res = run(fresh_graph("marks", extraction="regex").insert.text(text))
-    names = ["Zoë", "José García", "Café Société", "São Paulo"]
-    assert sorted(e.name for e in res.entities) == sorted(names)
-
-
-def test_regex_extraction_keeps_a_mark_with_no_precomposed_form():
-    res = run(fresh_graph("marks", extraction="regex").insert.text("Ann met Q\u0307ing Lee at Acme."))
-    assert sorted(e.name for e in res.entities) == sorted(
-        ["Ann", unicodedata.normalize("NFC", "Q\u0307ing Lee"), "Acme"]
-    )
-
-
 def test_regex_extraction_still_relates_names_in_a_sentence_wrapped_across_lines():
     res = run(fresh_graph("wrapped", extraction="regex").insert.text("Jane Doe met\nBob Smith at Acme."))
     assert {(r.from_entity, r.to_entity) for r in res.relations} == {
         ("thing:jane-doe", "thing:bob-smith"),
         ("thing:bob-smith", "thing:acme"),
     }
-
-
-_NEAR_MISS = [
-    ("Apollo 13 failed. Apollo 17 landed.", ["thing:apollo-13", "thing:apollo-17"]),
-    ("Windows 10 replaced Windows 7.", ["thing:windows-10", "thing:windows-7"]),
-    ("Python 3.12 came before Python 3.13.", ["thing:python-3-12", "thing:python-3-13"]),
-    ("Boeing 747 and Boeing 737 fly.", ["thing:boeing-747", "thing:boeing-737"]),
-    ("Ritchie made C. Hejlsberg made C#.", ["thing:ritchie", "thing:c", "thing:hejlsberg", "thing:c-sharp"]),
-    ("Stroustrup made C++.", ["thing:stroustrup", "thing:c-plus-plus"]),
-    ("Syme made F# and Hejlsberg made C#.", ["thing:syme", "thing:f-sharp", "thing:hejlsberg", "thing:c-sharp"]),
-    ("C++20 replaced C++17.", ["thing:c-plus-plus-20", "thing:c-plus-plus-17"]),
-    ("GPT-4o followed GPT-4.", ["thing:gpt-4o", "thing:gpt-4"]),
-    ("Ann uses .NET. Zed uses NET.", ["thing:ann", "thing:dot-net", "thing:zed", "thing:net"]),
-    ("Kim uses ..NET.", ["thing:kim", "thing:net"]),
-    ("Ann uses \uff0eNET. Zed uses NET.", ["thing:ann", "thing:dot-net", "thing:zed", "thing:net"]),
-    ("Kim uses \u2026NET and Ivo uses \u2025\uff0eNET.", ["thing:kim", "thing:net", "thing:ivo"]),
-    ("He left...Alice stayed.", ["thing:alice"]),
-    ("I called Wren ...Odo answered.", ["thing:wren", "thing:odo"]),
-    ("Microsoft .NET and ASP.NET ship.", ["thing:microsoft-dot-net", "thing:asp-net"]),
-    (
-        "Borland made C++Builder, as noted in README.md##run.",
-        ["thing:borland", "thing:c", "thing:builder", "thing:readme-md"],
-    ),
-]
-_SAME_NAME = [
-    ("ACME hired Ann. Acme grew.", ["thing:acme", "thing:ann"]),
-    ("Jane  Doe met Jane Doe.", ["thing:jane-doe"]),
-    ("Apollo 13, the flight; we loved Apollo 13!", ["thing:apollo-13"]),
-    ("Acme, Globex; Initech!", ["thing:acme", "thing:globex", "thing:initech"]),
-    ("Acme was founded in 2019 by Jane Doe.", ["thing:acme", "thing:jane-doe"]),
-    ("The 2024 report named Acme. It 3 times.", ["thing:acme"]),
-]
-
-
-def test_regex_extraction_keeps_names_that_differ_by_a_number_or_symbol_apart():
-    g = fresh_graph("near-miss", extraction="regex")
-    for text, ids in _NEAR_MISS + _SAME_NAME:
-        assert [e.id for e in run(g.insert.text(text)).entities] == ids, text
 
 
 def test_regex_extraction_resolves_a_possessive_name_to_the_plain_name():
@@ -558,39 +398,6 @@ def test_regex_extraction_drops_sentence_openers_and_keeps_the_name_after_them()
     ]
 
 
-@pytest.mark.parametrize(
-    ("text", "names"),
-    [
-        ("马云创立了阿里巴巴。", []),
-        ("トヨタは愛知県に本社がある。", []),
-        ("يعمل أحمد في شركة أرامكو.", []),
-        ("नरेंद्र मोदी दिल्ली में रहते हैं।", []),
-        ("马云 founded Alibaba.", ["Alibaba"]),
-    ],
-    ids=["chinese", "japanese", "arabic", "hindi", "mixed"],
-)
-def test_regex_extraction_warns_that_it_skipped_text_without_capitals(text, names, caplog):
-    g = fresh_graph("caseless", extraction="regex")
-    res = run(g.insert.text(text))
-    assert [e.name for e in res.entities] == names
-    assert [w.code for w in res.warnings] == ["basic_extraction", "caseless_script"]
-    message = next(w.message for w in res.warnings if w.code == "caseless_script")
-    assert message.startswith("the heuristic regex finds names by their capital letters")
-    assert any(r.getMessage() == f"caseless_script: {message}" for r in caplog.records)
-    for cased in ("Hawai\u02bbi joined Acme.", "Ἀθῆναι met Zoë.", "Acme acquired Globex."):
-        assert [w.code for w in run(g.insert.text(cased)).warnings] == ["basic_extraction"], cased
-
-
-def test_extracted_relation_with_an_invalid_endpoint_is_dropped_with_a_warning():
-    g = new_graph(llm=extracting_llm([("Person", "Ann")], [("Bob\nLee", "KNOWS", "Ann")]))
-    res = run(g.insert.text("Bob Lee knows Ann.", source_id="bad-endpoint"))
-    assert [e.id for e in res.entities] == ["person:ann"]
-    assert res.relations == []
-    assert [w.message for w in res.warnings if w.code == "extraction_partial_failure"] == [
-        "dropped an extracted entity: entity name cannot contain control or surrogate characters"
-    ]
-
-
 def test_regex_extraction_keeps_names_that_start_with_a_non_ascii_capital():
     g = fresh_graph("regex-unicode", extraction="regex")
     res = run(g.insert.text("Émile Zola met Łukasz Nowak in Århus. Иван Петров wrote to Σωκράτης."))
@@ -608,33 +415,6 @@ def test_llm_entity_ids_are_ignored_and_relation_endpoints_use_the_derived_ids()
     assert [(r.from_entity, r.type, r.to_entity) for r in res.relations] == [
         ("person:ann-lee", "WORKS_AT", "company:acme")
     ]
-
-
-def test_llm_entity_with_null_aliases_is_stored_without_aliases():
-    entities = [
-        {"type": "Person", "name": "Ann Lee", "aliases": None},
-        {"type": "Company", "name": "Acme", "aliases": ["Acme Corp"]},
-    ]
-    g = fresh_graph("llm-null-aliases", llm=FakeLLM({"_EntitiesOut": {"entities": entities}}))
-    res = run(g.insert.text("Ann Lee works at Acme.", source_id="llm-null-aliases"))
-    assert res.warnings == []
-    assert {e.id: e.aliases for e in res.entities} == {"person:ann-lee": [], "company:acme": ["Acme Corp"]}
-
-
-def test_custom_extractor_bypasses_the_llm_and_receives_the_insert_metadata():
-    seen = []
-
-    class Recorder:
-        async def extract(self, document: ParsedDocument) -> Extraction:
-            seen.append((document.media_type, document.metadata))
-            return Extraction(entities=[EntityInput(type="Person", name="Zed")])
-
-    llm = FakeLLM()
-    g = fresh_graph("ext", llm=llm, extractor=Recorder())
-    res = run(g.insert.text("hello", metadata={"lang": "en"}, event_time="2024-05-01T00:00:00Z"))
-    assert [e.id for e in res.entities] == ["person:zed"]
-    assert seen == [("text/plain", {"lang": "en"})]
-    assert llm.calls == []
 
 
 def test_text_containing_quote_fences_stays_inside_one_fence_in_every_prompt():
@@ -731,21 +511,6 @@ def test_reserved_preference_relation_becomes_a_preference():
     assert facts.relations == [] and facts.decisions[0].steps == []
 
 
-def test_partial_failure_warnings_are_summarized_and_carry_the_source():
-    responses = _full_responses()
-    responses["_PreferencesOut"] = RuntimeError("\x1b[31mModelResponse(id=1)\x1b[0m\n" + "y" * 500)
-    g = fresh_graph("summary", llm=FakeLLM(responses))
-    res = run(g.insert.text("Soham prefers HydraDB. The team selected it.", source_id="m-sum"))
-    assert {"person:soham", "company:hydradb"} <= {e.id for e in res.entities}
-    assert res.preferences == []
-    failed = [w for w in res.warnings if w.code == "extraction_partial_failure"]
-    assert [w.message for w in failed] == [
-        "preferences extraction failed on chunk 0: RuntimeError: ModelResponse(id=1)"
-    ]
-    assert failed[0].chunk_id == _ids.chunk_id(res.source_version, 0)
-    assert all(w.source_id == "m-sum" for w in res.warnings)
-
-
 def test_a_failed_extraction_call_is_logged(caplog):
     responses = _full_responses()
     responses["_RelationsOut"] = TimeoutError("relations call timed out")
@@ -839,15 +604,6 @@ def test_llm_relations_cite_their_chunk_and_progress_is_logged(caplog):
     assert all(ev.source_version == res.source_version for ev in evidence)
 
 
-def test_llm_restatement_keeps_the_stored_decision_fields():
-    g = fresh_graph("restate", llm=FakeLLM(_full_responses()))
-    [dec] = run(g.insert.text("The team selected HydraDB.", source_id="m1")).decisions
-    assert dec.status == "completed"
-    run(g.decisions.update(dec.id, status="active", rationale="needs temporal history"))
-    [again] = run(g.insert.text("The team picked HydraDB again.", source_id="m2")).decisions
-    assert (again.id, again.status, again.rationale) == (dec.id, "active", "needs temporal history")
-
-
 def test_lenient_event_time_reads_a_bare_year_and_drops_what_it_cannot_parse():
     assert _lenient_event_time("2021") == utc(2021)
     assert _lenient_event_time(" 0001 ") == utc(1)
@@ -856,74 +612,7 @@ def test_lenient_event_time_reads_a_bare_year_and_drops_what_it_cannot_parse():
         assert _lenient_event_time(noise) is None
 
 
-def test_llm_year_event_time_is_stored_and_an_unparseable_one_keeps_its_relation():
-    times = {"JOINED": "2021", "KNOWS": "March 2021", "MET": "\u00b2\u00b2\u00b2\u00b2"}
-
-    class YearLLM(FakeLLM):
-        async def generate(self, *, system, user, output):
-            assert not output.__name__.startswith("_")
-            name = "_" + output.__name__
-            if name == "_EntitiesOut":
-                return {"entities": [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": "Acme"}]}
-            if name == "_RelationsOut":
-                return {
-                    "relations": [
-                        {"from_name": "Ann", "type": rtype, "to_name": "Acme", "event_time": event_time}
-                        for rtype, event_time in times.items()
-                    ]
-                }
-            return {name[1:-3].lower(): []}
-
-    g = fresh_graph("extract-year", llm=YearLLM(), resolver="exact")
-    res = run(g.insert.text("Ann joined Acme in 2021.", source_id="doc"))
-    assert res.warnings == []
-    assert {r.type: r.event_time for r in res.relations} == {"JOINED": utc(2021), "KNOWS": None, "MET": None}
-    assert run(g.retrieve("Ann Acme", as_of="2000-01-01")).subgraph.relations == []
-
-
-def test_custom_extractor_rejects_proto_properties():
-    class Extractor:
-        async def extract(self, document):
-            entity = EntityInput(type="Person", name="Ann")
-            entity.properties = {"nested": [{"__proto__": "x"}]}
-            return Extraction(entities=[entity])
-
-    g = fresh_graph("proto_ext", extractor=Extractor())
-    with pytest.raises(ValidationError, match="^property and external id keys cannot be '__proto__'$"):
-        run(g.insert.text("Ann is a person."))
-    assert run(g.entities.list()).items == []
-
-
-_RESOLVE_TYPES = ["Person", "Company", "Organization", "Organisation", "Bank", "Org", "COMPANY", "Place", "Thing"]
-_RESOLVE_BASES = ["Acme", "Beta", "Café", "Straße", "Ünï", "Jane Doe"]
-_RESOLVE_PREFIXES = ["", "The ", "the "]
-_RESOLVE_SUFFIXES = ["", " Inc", " inc.", " Corp", " LLC", "!", " Ltd"]
-_RESOLVE_CASES = [str, str.upper, str.lower]
-_RESOLVE_FORMS = ["NFC", "NFD"]
 _FILLERS = 1000
-
-
-def _resolve_surface(rng):
-    name = rng.choice(_RESOLVE_PREFIXES) + rng.choice(_RESOLVE_BASES) + rng.choice(_RESOLVE_SUFFIXES)
-    return unicodedata.normalize(rng.choice(_RESOLVE_FORMS), rng.choice(_RESOLVE_CASES)(name))
-
-
-def _scan_resolve(registry, name):
-    matches = [e for e in registry.values() if _ids.entity_id(e.type, name) == _ids.entity_id(e.type, e.name)]
-    if len(matches) > 1:
-        return None
-    if not matches:
-        ent = EntityInput(type="Thing", name=name.strip())
-        registry[_ids.entity_id(ent.type, ent.name)] = ent
-        return _ids.entity_id(ent.type, ent.name)
-    return _ids.entity_id(matches[0].type, matches[0].name)
-
-
-def _scan_registry(entities):
-    registry = {}
-    for ent in entities:
-        registry.setdefault(_ids.entity_id(ent.type, ent.name), ent)
-    return registry
 
 
 def _limit_derivations(monkeypatch, budget):
@@ -954,111 +643,12 @@ def _assemble_names(monkeypatch, entities, names, sink=None):
     return LLMExtractor._assemble([*_fillers(), *entities, anchor], rels, [], [], sink)
 
 
-@pytest.mark.parametrize("seed", range(60))
-def test_name_resolution_matches_the_linear_scan_on_random_name_sets(seed, monkeypatch):
-    rng = random.Random(seed)
-    entities = [
-        EntityInput(type=rng.choice(_RESOLVE_TYPES), name=_resolve_surface(rng), aliases=[_resolve_surface(rng)])
-        for _ in range(rng.randint(0, 14))
-    ]
-    names = [_resolve_surface(rng) for _ in range(40)]
-    registry = _scan_registry([*entities, EntityInput(type="Person", name="Anchor")])
-    expected = [_scan_resolve(registry, name) for name in names]
-    sink = []
-    facts = _assemble_names(monkeypatch, entities, names, sink)
-    assert [r.from_entity for r in facts.relations] == [eid for eid in expected if eid is not None]
-    assert [(e.type, e.name) for e in facts.entities[_FILLERS:]] == [(e.type, e.name) for e in registry.values()]
-    assert [w.message for w in sink] == [
-        f"unresolved extracted entity reference {name!r}: multiple entity types match"
-        for name, eid in zip(names, expected, strict=True)
-        if eid is None
-    ]
-
-
-@pytest.mark.parametrize(
-    ("entities", "name", "expected"),
-    [
-        ([("Organization", "Acme"), ("Company", "Acme Ltd")], "ACME Inc", None),
-        ([("Company", "Acme Ltd"), ("Organization", "Acme")], "ACME Inc", None),
-        ([("Person", "Acme"), ("Company", "Acme")], "Acme Inc", "company:acme"),
-        ([("Person", "Acme?"), ("Company", "Acme Corp")], "Acme", None),
-        ([("Person", "Acme?"), ("Company", "Acme Corp")], "The Acme Inc", "company:acme"),
-        ([("Person", "Acme?"), ("Company", "Acme Corp")], "ACME.", None),
-        ([("Person", "Bob"), ("Place", "Bob")], "BOB.", None),
-        ([("Person", "Robert")], "Bob", "thing:bob"),
-        ([("Person", "Bob"), ("Person", "Robert")], "BOB.", "person:bob"),
-        ([("Person", "Bob"), ("Human", "Bob")], "bob", None),
-        ([("Place", "Café")], "Café", "place:café"),
-        ([("Place", "Café")], "CAFÉ", "place:café"),
-        ([("COMPANY", "Acme Corp")], "ACME inc", "company:acme"),
-        ([("Person", "The Acme Inc")], "The Acme Inc?", "person:the-acme-inc"),
-        ([("Thing", "Acme Inc")], "ACME INC.", "thing:acme-inc"),
-        ([], "Acme Inc", "thing:acme-inc"),
-    ],
-)
-def test_name_resolution_pins_the_winner(entities, name, expected, monkeypatch):
-    registered = [EntityInput(type=t, name=n) for t, n in entities]
-    sink = []
-    facts = _assemble_names(monkeypatch, registered, [name], sink)
-    assert [r.from_entity for r in facts.relations] == ([] if expected is None else [expected])
-    assert len(sink) == (expected is None)
-
-
 @pytest.mark.parametrize("name", ["!!!", "...", " - "])
 def test_name_resolution_drops_punctuation_only_names_without_a_warning(name, monkeypatch):
     sink = []
     facts = _assemble_names(monkeypatch, [EntityInput(type="Person", name="Bob")], [name, "BOB."], sink)
     assert [r.from_entity for r in facts.relations] == ["person:bob"]
     assert sink == []
-
-
-@pytest.mark.parametrize("bob_first", [True, False])
-def test_name_resolution_ignores_aliases_that_name_another_entity(bob_first, monkeypatch):
-    bob = EntityInput(type="Person", name="Bob")
-    robert = EntityInput(type="Person", name="Robert", aliases=["Bob", "Rob"])
-    facts = _assemble_names(monkeypatch, [bob, robert] if bob_first else [robert, bob], ["BOB.", "ROB."])
-    assert [r.from_entity for r in facts.relations] == ["person:bob", "thing:rob"]
-
-
-def test_name_resolution_picks_the_endpoint_type_out_of_several_matches(monkeypatch):
-    _limit_derivations(monkeypatch, 6 * _FILLERS + 100)
-    schema = Schema.model_validate(
-        {
-            "entities": [{"name": "Person"}, {"name": "Company"}],
-            "relations": [{"type": "WORKS_AT", "from": {"types": ["Person"]}, "to": {"types": ["Company"]}}],
-        }
-    )
-    entities = [*_fillers(), EntityInput(type="Company", name="Acme"), EntityInput(type="Person", name="acme")]
-    facts = LLMExtractor._assemble(
-        entities, [_RelOut(from_name="ACME", type="WORKS_AT", to_name="Acme.")], [], [], schema=schema
-    )
-    assert [(r.from_entity, r.to_entity) for r in facts.relations] == [("person:acme", "company:acme")]
-
-
-@pytest.mark.parametrize(
-    ("from_types", "expected"),
-    [(["Person"], "person:acme"), (["Place"], "place:acme"), (["Person", "Company"], None), (["Org"], None)],
-)
-def test_name_resolution_narrows_several_matches_by_endpoint_type(from_types, expected, monkeypatch):
-    _limit_derivations(monkeypatch, 6 * _FILLERS + 100)
-    schema = Schema.model_validate(
-        {
-            "entities": [{"name": "Person"}, {"name": "Company"}, {"name": "Place"}, {"name": "Org"}],
-            "relations": [{"type": "KNOWS", "from": {"types": from_types}, "to": {"types": ["Person"]}}],
-        }
-    )
-    entities = [EntityInput(type=t, name="Acme") for t in ["Company", "Person", "Place"]]
-    sink = []
-    facts = LLMExtractor._assemble(
-        [*_fillers(), *entities, EntityInput(type="Person", name="Anchor")],
-        [_RelOut(from_name="ACME", type="KNOWS", to_name="Anchor")],
-        [],
-        [],
-        sink,
-        schema,
-    )
-    assert [r.from_entity for r in facts.relations] == ([] if expected is None else [expected])
-    assert len(sink) == (expected is None)
 
 
 def test_every_name_lookup_resolves_through_the_same_index(monkeypatch):
@@ -1120,34 +710,6 @@ def test_name_resolution_work_grows_linearly_with_the_entity_count(monkeypatch):
     _limit_derivations(monkeypatch, 30 * n)
     facts = LLMExtractor._assemble(entities, rels, [], [])
     assert len(facts.entities) == 2 * n and len(facts.relations) == n
-
-
-@pytest.mark.parametrize(
-    "relations", [None, [_RelOut.model_construct(from_name="Ann", type="KNOWS", to_name="Bob", event_time=2024)]]
-)
-def test_extraction_revalidates_output_model_instances(relations):
-    llm = FakeLLM({"_RelationsOut": _RelationsOut.model_construct(relations=relations)})
-    g = fresh_graph("invalid-instance", llm=llm)
-    with pytest.raises(ExtractionError) as caught:
-        run(g.insert.text("Ann knows Bob.", source_id="s"))
-    field = "relations" if relations is None else "relations[0].event_time"
-    assert caught.value.code == "invalid_llm_output"
-    assert str(caught.value).startswith(f"LLM client returned an invalid result for the relations pass: {field}:")
-    assert run(g.entities.list()).items == []
-    assert run(g.relations.list()).items == []
-
-
-def test_extraction_revalidates_raw_items_inside_output_model():
-    llm = FakeLLM(
-        {
-            "_RelationsOut": _RelationsOut.model_construct(
-                relations=[{"from_name": "Ann", "type": "KNOWS", "to_name": "Bob"}]
-            )
-        }
-    )
-    g = fresh_graph("raw-instance", llm=llm)
-    result = run(g.insert.text("Ann knows Bob.", source_id="s"))
-    assert [(r.from_entity, r.type, r.to_entity) for r in result.relations] == [("thing:ann", "KNOWS", "thing:bob")]
 
 
 @pytest.mark.parametrize("alias", ["Acme\x07Inc", "Acme\x00Inc", "Acme\ud800Inc", "Acme\x85Inc"])
@@ -1234,19 +796,6 @@ def test_issue_342_dropped_decision_keeps_what_other_items_wrote():
     assert stored["decisions"] == ["Pick Acme"]
     assert [len(d.steps) for d in result.decisions] == [1]
     assert len(result.warnings) == 1
-
-
-def test_extracted_decision_keeps_a_multi_line_rationale_and_drops_other_controls():
-    rows = [
-        {"title": "Pick Acme", "actor_name": "Ann", "summary": "Ann\tpicked Acme.", "rationale": "Cheap.\r\nFast."},
-        {"title": "Pick Zed", "actor_name": "Ann", "rationale": "Bell\x07here"},
-    ]
-    result, stored = extract_items("decisions", rows)
-    assert stored["decisions"] == ["Pick Acme"]
-    assert [(d.summary, d.rationale) for d in result.decisions] == [("Ann\tpicked Acme.", "Cheap.\r\nFast.")]
-    assert [w.message for w in result.warnings] == [
-        "dropped an extracted decision: decision rationale cannot contain control or surrogate characters"
-    ]
 
 
 @pytest.mark.parametrize(

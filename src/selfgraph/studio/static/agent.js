@@ -8,24 +8,6 @@ const AGENTS = {
 };
 const POLL = 5000;
 
-/** A button that copies what `text` returns, which may take a call to build. */
-function copier(label, text, cl = "btn") {
-  const button = B(label, copy, cl);
-  async function copy() {
-    button.disabled = true;
-    try {
-      await navigator.clipboard.writeText(await text());
-      button.replaceChildren("Copied");
-    } catch (e) {
-      button.replaceChildren("Copy failed");
-      button.title = e.message;
-    }
-    button.disabled = false;
-    setTimeout(() => button.replaceChildren(...[label].flat()), 1600);
-  }
-  return button;
-}
-
 const installFor = (name) => `${S.meta.install} ${name}`;
 const connected = () => Object.keys(AGENTS).filter((name) => S.meta.agents[name] === "same");
 

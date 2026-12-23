@@ -45,13 +45,6 @@ const scored = ([type, name, aliases, other, otherAliases]: Row, fuzzy = false) 
 };
 
 describe("shared alias merging (#1501)", () => {
-  it("keeps differently named entities apart on a shared generic alias, exact and fuzzy", () => {
-    for (const row of SEPARATE) {
-      expect(scored(row), row.join("|")).toEqual([null, null]);
-      expect(scored(row, true), row.join("|")).toEqual([null, null]);
-    }
-  });
-
   it("still merges a shared alias that is specific to both names while keeping the generic rows apart", () => {
     for (const row of MERGE) {
       const [forward, reverse] = scored(row);

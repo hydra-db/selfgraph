@@ -3,23 +3,12 @@ import { upperBound } from "./chunking.js";
 import type { Entity } from "./models.js";
 import type { SeedDoc } from "./retrieval.js";
 
-type Keep = ((entity: Entity) => boolean) & { byType?: boolean };
+type Keep = (entity: Entity) => boolean;
 type Corpus = { n: number; total: number };
 type Lists = Map<string, number[]>;
 
 const GREP_CACHE_MAX = 10_000_000;
 const indexes = new WeakMap<SeedDoc[], SeedTables | null>();
-
-/**
- * Mark a type filter so the index can evaluate it once per distinct entity type.
- *
- * @param key (function): canonical type key.
- * @param wanted (Set<string>): accepted type keys.
- * @return (Keep): the entity predicate.
- */
-export function typeKeep(key: (type: string) => string, wanted: Set<string>): Keep {
-  return Object.assign((e: Entity) => wanted.has(key(e.type)), { byType: true });
-}
 
 /**
  * Append a document position to a posting list.
@@ -118,30 +107,21 @@ function tables(entries: SeedDoc[]): SeedTables | null {
  *
  * @param tab (SeedTables): cached lookups.
  * @param entries (SeedDoc[]): the namespace's seed index.
- * @param keep (Keep | null): optional entity predicate.
+ * @param keep (Keep | null): optional predicate that reads only an entity's type.
  * @return (object): filtered corpus size, length and membership check.
  */
 function corpus(tab: SeedTables, entries: SeedDoc[], keep: Keep | null) {
   if (!keep) return { n: entries.length, total: tab.total, accepts: () => true };
   let n = 0;
   let total = 0;
-  if (keep.byType) {
-    const types = new Set<string>();
-    for (const [type, group] of tab.types) {
-      if (!keep(group.entity)) continue;
-      types.add(type);
-      n += group.n;
-      total += group.total;
-    }
-    return { n, total, accepts: (i: number) => types.has(entries[i][0].type) };
+  const types = new Set<string>();
+  for (const [type, group] of tab.types) {
+    if (!keep(group.entity)) continue;
+    types.add(type);
+    n += group.n;
+    total += group.total;
   }
-  const flags = entries.map(([entity, , length]) => {
-    if (!keep(entity)) return false;
-    n++;
-    total += length;
-    return true;
-  });
-  return { n, total, accepts: (i: number) => flags[i] };
+  return { n, total, accepts: (i: number) => types.has(entries[i][0].type) };
 }
 
 /**
@@ -151,7 +131,7 @@ function corpus(tab: SeedTables, entries: SeedDoc[], keep: Keep | null) {
  * @param terms (Set<string>): query stems.
  * @param exact (Set<string>): tokens matching whole names.
  * @param substrings (string[]): tokens eligible for substring scoring.
- * @param keep (Keep | null): optional entity predicate.
+ * @param keep (Keep | null): optional predicate that reads only an entity's type.
  * @return (object | null): corpus statistics and candidates, or null to scan the entries.
  */
 export function lookupSeeds(

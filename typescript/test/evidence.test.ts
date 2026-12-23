@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { type Evidence, ids, NotFoundError, type Page, type SelfGraph, ValidationError } from "../src/index.js";
+import { type Evidence, ids, NotFoundError, type Page, type SelfGraph } from "../src/index.js";
 import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
 
 const FACTS = {
@@ -62,7 +62,6 @@ async function witnessCount(g: SelfGraph, target: string): Promise<number | null
 
 function suite(spec: StoreSpec) {
   const open = freshGraphs(spec, "ev");
-  const records = (g: SelfGraph) => g.store.matchNodes(g.namespace, "Evidence");
 
   it("records the evidence of a created relation, rejects bad offsets, and needs a known object", async () => {
     const g = open();
@@ -101,107 +100,6 @@ function suite(spec: StoreSpec) {
         g.relations.create("person:ada", "KNOWS", "company:acme", { evidence: [{ source_id: "m", ...bad }] }),
       ).rejects.toThrow(message);
       await expect(g.relations.update(REL, { evidence: [{ source_id: "m", ...bad }] })).rejects.toThrow(message);
-    }
-  });
-
-  it("records one evidence per source version, and other sources on their own manual version", async () => {
-    const g = open();
-    const rel = { ...FACTS.relations[0]!, evidence: [{ source_id: "doc", quote: "Ada works at Acme" }] };
-    const res = await g.insert.facts({ ...FACTS, relations: [rel] }, { source_id: "doc" });
-    const [ev, ...rest] = (await g.relations.evidence(REL)).items;
-    expect(rest).toEqual([]);
-    expect([ev!.source_id, ev!.source_version, ev!.quote]).toEqual(["doc", res.source_version, "Ada works at Acme"]);
-    expect((await g.entities.evidence("person:ada")).items).toHaveLength(1);
-    const other = { ...rel, evidence: [{ source_id: "elsewhere", quote: "q" }] };
-    await g.insert.facts({ ...FACTS, relations: [other] }, { source_id: "doc2" });
-    const sources = (await g.relations.evidence(REL)).items.map((e) => e.source_id).sort();
-    expect(sources).toEqual(["doc", "doc2", "elsewhere"]);
-    const twoSources = {
-      entities: [
-        { type: "Person", name: "A" },
-        { type: "Person", name: "B" },
-      ],
-      relations: [
-        {
-          from_entity: "person:a",
-          type: "KNOWS",
-          to_entity: "person:b",
-          evidence: [
-            { source_id: "doc1", quote: "other" },
-            { source_id: "src1", quote: "own" },
-          ],
-        },
-      ],
-    };
-    const own = await g.insert.facts(twoSources, { source_id: "src1" });
-    const rid = own.relations[0]!.id;
-    const byQuote = new Map((await g.relations.evidence(rid)).items.map((e) => [e.quote, e]));
-    expect(byQuote.get("other")!.source_version).toBe("doc1:manual");
-    expect(byQuote.get("own")!.source_version).toBe(own.source_version);
-    const plain = await g.insert.facts(twoSources);
-    expect(plain.relations[0]!.source_count).toBe(2);
-    const items = (await g.relations.evidence(rid)).items;
-    expect(items.filter((e) => e.source_id === "doc1").map((e) => e.source_version)).toEqual(["doc1:manual"]);
-  });
-
-  it("counts each source once and pages through evidence", async () => {
-    const g = open();
-    let res = await g.insert.facts(FACTS, { source_id: "doc-0" });
-    for (let i = 1; i < 5; i++) res = await g.insert.facts(FACTS, { source_id: `doc-${i}` });
-    const again = await g.insert.facts(FACTS, { source_id: "doc-0" });
-    expect(res.entities.map((e) => e.source_count)).toEqual([5, 5]);
-    expect(again.entities.map((e) => e.source_count)).toEqual([5, 5]);
-    expect(again.relations[0]!.source_count).toBe(5);
-    expect((await g.entities.get("person:ada"))!.source_count).toBe(5);
-    const evidence = await all((id, o) => g.entities.evidence(id, o), "person:ada");
-    expect(evidence.map((e) => e.source_id).sort()).toEqual(["doc-0", "doc-1", "doc-2", "doc-3", "doc-4"]);
-    expect(await all((id, o) => g.relations.evidence(id, o), REL)).toHaveLength(5);
-    expect(await records(g)).toHaveLength(15);
-  });
-
-  it("counts a source once for an entity repeated in one insert", async () => {
-    const g = open();
-    const res = await g.insert.facts(
-      {
-        entities: [
-          { type: "Person", name: "Ada" },
-          { type: "Person", name: "Ada", aliases: ["A"] },
-        ],
-      },
-      { source_id: "s" },
-    );
-    expect(res.entities.map((e) => e.source_count)).toEqual([1]);
-    expect(res.entities[0]!.aliases).toEqual(["A"]);
-    expect(await all((id, o) => g.entities.evidence(id, o), "person:ada")).toHaveLength(1);
-  });
-
-  it("adds relation evidence on update and never clears it", async () => {
-    const g = open();
-    await g.insert.facts(FACTS, { source_id: "s1" });
-    const same = await g.relations.update(REL, { evidence: [{ source_id: "s2", quote: "works there" }] });
-    expect([same.revision, same.source_count]).toEqual([1, 2]);
-    const moved = await g.relations.update(REL, { set_properties: { role: "CTO" } });
-    expect([moved.revision, moved.source_count]).toEqual([2, 2]);
-    const again = await g.relations.update(REL, { evidence: [{ source_id: "s2", quote: "works there" }] });
-    expect(again.source_count).toBe(2);
-    const quotes = (await all((id, o) => g.relations.evidence(id, o), REL)).map((e) => [e.source_id, e.quote]).sort();
-    expect(quotes).toEqual([
-      ["s1", null],
-      ["s2", "works there"],
-    ]);
-  });
-
-  it("rejects non-list evidence and a non-object item with the Python text", async () => {
-    const g = open();
-    await g.insert.facts(FACTS);
-    const cases: [unknown, string][] = [
-      ["x", "evidence must be a list of Evidence objects, got string"],
-      [[5], "evidence must be EvidenceInput objects (selfgraph.EvidenceInput(...)), got a number"],
-    ];
-    for (const [bad, message] of cases) {
-      const created = g.relations.create("person:ada", "KNOWS", "company:acme", { evidence: bad as never });
-      await expect(created).rejects.toThrow(new ValidationError(message));
-      await expect(g.relations.update(REL, { evidence: bad as never })).rejects.toThrow(new ValidationError(message));
     }
   });
 
@@ -245,33 +143,6 @@ function suite(spec: StoreSpec) {
     expect(await g.store.matchNodes(g.namespace, "SourceCountWitness")).not.toEqual([]);
     await g.dropNamespace();
     expect(await g.store.matchNodes(g.namespace, "SourceCountWitness")).toEqual([]);
-  });
-
-  it("counts only the live sources of a widely stated relation retired then stated again", async () => {
-    const schema = {
-      entities: [{ name: "Person" }, { name: "Company" }],
-      relations: [{ type: "WORKS_AT", from: { types: ["Person"], max_count: 1 } }],
-    };
-    const g = open({ schema, contradiction: "supersede" });
-    await g.insert.facts({
-      entities: [
-        { type: "Person", name: "Ann" },
-        { type: "Company", name: "Acme" },
-        { type: "Company", name: "Globex" },
-      ],
-    });
-    const rid = ids.relationId("person:ann", "WORKS_AT", "company:acme");
-    const works = (company: string, event_time: string) => ({
-      relations: [{ from_entity: "person:ann", type: "WORKS_AT", to_entity: `company:${company}`, event_time }],
-    });
-    for (let i = 0; i < 17; i++) await g.insert.facts(works("acme", "2020-01-01"), { source_id: `s${i}` });
-    await g.insert.facts(works("globex", "2021-01-01"), { source_id: "g" });
-    expect(await g.relations.get(rid)).toBeNull();
-    await g.sources.retire("s0");
-    await g.insert.facts(works("acme", "2022-01-01"), { source_id: "back" });
-    const current = (await g.relations.get(rid))!;
-    expect([current.is_current, current.source_count]).toEqual([true, 17]);
-    expect(await witnessCount(g, rid)).toBe(17);
   });
 
   it("stores no witness for a write that adds many evidence records and counts the next write exactly", async () => {

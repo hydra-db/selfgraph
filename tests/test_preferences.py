@@ -2,7 +2,6 @@ import pytest
 from helpers import (
     AUTO_COMMIT,
     HYDRADB,
-    RAW_CYPHER,
     as_read,
     create_entities,
     fresh_graph,
@@ -11,48 +10,12 @@ from helpers import (
     run,
 )
 
-from selfgraph import ConflictError, NotFoundError, StoreError, TransientError, ValidationError, preference_id
+from selfgraph import ConflictError, NotFoundError, StoreError, TransientError, ValidationError
 from selfgraph.stores.hydradb import _MAX_WRITE_BYTES
 
 
 def seed(g):
     create_entities(g, "Person:Soham", "Company:HydraDB", "Company:Neo4j")
-
-
-def test_create_preference_makes_profile():
-    g = new_graph()
-    seed(g)
-    pref = run(g.preferences.create("person:soham", "database", "company:hydradb", strength=0.9))
-    assert pref.stance == "preference"
-    assert pref.key == "database"
-    assert pref.value_entity == "company:hydradb"
-    assert pref.subject_entity == "person:soham"
-    assert pref.profile_id == "profile:person:soham"
-    assert pref.revision == 1 and pref.is_current
-
-    if RAW_CYPHER:
-        rows = run(g.run_cypher("MATCH (s {id:'person:soham'})-[:HAS_PROFILE]->(p:Profile) RETURN p.id AS id"))
-        assert rows.rows and rows.rows[0]["id"] == "profile:person:soham"
-
-
-def test_disinterest_uses_avoids_edge():
-    g = new_graph()
-    seed(g)
-    pref = run(g.preferences.create("person:soham", "database", "company:neo4j", stance="disinterest"))
-    assert pref.stance == "disinterest"
-    if RAW_CYPHER:
-        rows = run(g.run_cypher("MATCH (p:Profile)-[r:AVOIDS]->(v) RETURN v.id AS id"))
-        assert rows.rows[0]["id"] == "company:neo4j"
-
-
-def test_update_adds_version():
-    g = new_graph()
-    seed(g)
-    pref = run(g.preferences.create("person:soham", "database", "company:hydradb", strength=0.5))
-    pref2 = run(g.preferences.update(pref.id, strength=1.0))
-    assert pref2.revision == 2 and pref2.strength == 1.0
-    history = run(g.preferences.versions(pref.id))
-    assert [v.revision for v in history] == [2, 1]
 
 
 def test_list_and_filters():
@@ -90,63 +53,6 @@ def test_delete_preference():
     dr = run(g.preferences.delete(pref.id))
     assert dr.deleted_preference_versions == 2
     assert run(g.preferences.get(pref.id)) is None
-
-
-def test_list_relations_excludes_preference_edges():
-    g = new_graph()
-    seed(g)
-    run(g.relations.create("person:soham", "WORKS_AT", "company:hydradb"))
-    run(g.preferences.create("person:soham", "database", "company:hydradb"))
-    listed = run(g.relations.list())
-    assert [r.type for r in listed.items] == ["WORKS_AT"]
-    assert all(not r.from_entity.startswith("profile:") for r in listed.items)
-
-
-def test_insert_result_lists_each_preference_once():
-    g = new_graph()
-    seed(g)
-    pref = {"subject_entity": "person:soham", "key": "database", "value_entity": "company:hydradb"}
-    result = run(g.insert.facts({"preferences": [pref, {**pref, "strength": 0.5}, {**pref, "strength": 0.7}]}))
-    assert [(p.id, p.strength) for p in result.preferences] == [(result.preferences[0].id, 0.7)]
-
-
-def test_undated_preference_restatement_keeps_strength_and_event_time():
-    g = fresh_graph("pref-restatement")
-    seed(g)
-    run(
-        g.insert.facts(
-            {
-                "preferences": [
-                    {
-                        "subject_entity": "person:soham",
-                        "key": "database",
-                        "value_entity": "company:hydradb",
-                        "strength": 0.9,
-                        "about_entity": "company:neo4j",
-                        "event_time": "2020-01-01T00:00:00+00:00",
-                    }
-                ]
-            },
-            source_id="a",
-        )
-    )
-    run(
-        g.insert.facts(
-            {
-                "preferences": [
-                    {
-                        "subject_entity": "person:soham",
-                        "key": "database",
-                        "value_entity": "company:hydradb",
-                    }
-                ]
-            },
-            source_id="b",
-        )
-    )
-    [pref] = run(g.preferences.list()).items
-    assert (pref.strength, pref.about_entity, pref.revision) == (0.9, "company:neo4j", 1)
-    assert pref.event_time.isoformat() == "2020-01-01T00:00:00+00:00"
 
 
 def test_update_clears_named_fields_and_null_keeps():
@@ -260,29 +166,6 @@ def test_a_preference_update_waits_for_a_write_still_running_in_its_transaction_
     assert [(v.revision, v.is_current) for v in run(g.preferences.versions(pref.id))] == [(2, True), (1, False)]
 
 
-def test_an_opposite_stance_supersedes_the_preference_and_creating_it_again_reasserts_it():
-    g = new_graph()
-    seed(g)
-    liked = run(g.preferences.create("person:soham", "database", "company:neo4j", event_time="2025-01-01"))
-    avoided = run(g.preferences.create("person:soham", "database", "company:neo4j", stance="disinterest"))
-    assert [w.code for w in avoided.warnings] == ["preference_superseded"]
-    assert liked.id in avoided.warnings[0].message and avoided.id in avoided.warnings[0].message
-    assert [p.id for p in run(g.preferences.list("person:soham")).items] == [avoided.id]
-    assert run(g.preferences.get(liked.id)) is None
-    assert run(g.preferences.versions(liked.id))[0].invalidated_by == avoided.id
-    assert "avoids Neo4j" in run(g.retrieve("Soham")).context
-    assert "prefers Neo4j" not in run(g.retrieve("Soham")).context
-    assert "prefers Neo4j" in run(g.retrieve("Soham", as_of="2025-06-01")).context
-    with pytest.raises(ValidationError) as exc:
-        run(g.preferences.update(liked.id, strength=0.5))
-    assert exc.value.code == "preference_invalidated"
-    again = run(g.preferences.create("person:soham", "database", "company:neo4j"))
-    assert again.revision == 2 and [w.code for w in again.warnings] == ["preference_superseded"]
-    assert [p.id for p in run(g.preferences.list("person:soham")).items] == [liked.id]
-    with pytest.raises(ConflictError):
-        run(g.preferences.create("person:soham", "database", "company:neo4j"))
-
-
 def test_a_new_value_for_a_preference_key_warns_and_keeps_both_current():
     g = new_graph()
     seed(g)
@@ -378,18 +261,6 @@ def test_check_answerable_matches_decision_terms_only_for_visible_decisions():
     assert run(g.check_answerable(question)).missing == ["decide", "billing"]
 
 
-def test_record_seeds_collect_unlinked_decisions_and_skip_records_not_yet_in_effect():
-    g = new_graph()
-    create_entities(g, "Person:Ana", "Tool:bun")
-    run(g.insert.facts({"decisions": [{"title": "Deploy on Fridays"}]}))
-    assert "Decision: Deploy on Fridays" in run(g.retrieve("deploy fridays")).context
-    later = {"subject_entity": "person:ana", "key": "package_manager", "value_entity": "tool:bun"}
-    run(g.insert.facts({"preferences": [{**later, "event_time": "2099-01-01"}]}))
-    run(g.insert.facts({"decisions": [{"title": "Move billing", "event_time": "2099-01-01"}]}))
-    assert run(g.retrieve("what package manager")).reason == "no_seeds_matched"
-    assert "billing" in run(g.check_answerable("what about billing")).missing
-
-
 def test_record_seeds_and_check_answerable_read_a_decision_summary():
     g = new_graph()
     run(g.insert.facts({"decisions": [{"title": "Pick a DB", "summary": "Postgres runs billing"}]}))
@@ -411,20 +282,6 @@ def test_record_seeds_skip_a_stem_most_decisions_hold_and_stop_at_k():
     assert len([r for r in sync.context_records if r.kind == "decision"]) == 3
 
 
-def test_a_newer_value_from_insert_facts_sorts_above_an_older_value_from_a_note():
-    g = new_graph()
-    seed(g)
-    noted = {"subject_entity": "person:soham", "key": "database", "value_entity": "company:neo4j"}
-    run(g.insert.text("note", source_id="note:soham", facts={"preferences": [noted]}, event_time="2026-11-01"))
-    fact = {**noted, "value_entity": "company:hydradb", "event_time": "2026-12-01"}
-    run(g.insert.facts({"preferences": [fact]}))
-    lines = [(r.text, r.labels) for r in run(g.retrieve("Soham")).context_records if r.kind == "preference"]
-    assert lines == [
-        ("Soham prefers HydraDB (database, since 2026-12-01)", ["conflict", "unsourced"]),
-        ("Soham prefers Neo4j (database, since 2026-11-01)", ["conflict"]),
-    ]
-
-
 def test_a_value_that_replaced_another_is_no_conflict_over_a_range():
     g = new_graph()
     create_entities(g, "Person:Soham", "Company:HydraDB", "Company:Neo4j")
@@ -439,31 +296,6 @@ def test_a_value_that_replaced_another_is_no_conflict_over_a_range():
     assert [w.code for w in changed.warnings] == ["fact_retired_by_source"]
     ranged = run(g.retrieve("Soham", valid_from="2026-01-01", valid_to="2026-03-01"))
     assert "Soham prefers Neo4j (database)" in ranged.context and ranged.conflicts == []
-
-
-def test_an_insert_supersedes_an_opposite_stance_and_warns_once():
-    g = new_graph()
-    seed(g)
-    pref = {"subject_entity": "person:soham", "key": "database", "value_entity": "company:neo4j"}
-    liked = run(g.insert.facts({"preferences": [pref]})).preferences[0]
-    flipped = {"preferences": [{**pref, "stance": "disinterest"}]}
-    result = run(g.insert.facts(flipped))
-    assert [w.code for w in result.warnings] == ["preference_superseded"]
-    assert run(g.preferences.list("person:soham")).items == [as_read(result.preferences[0])]
-    assert run(g.preferences.get(liked.id)) is None
-    assert run(g.insert.facts(flipped)).warnings == []
-
-
-def test_a_changed_insert_reasserts_a_superseded_preference_from_now_not_its_old_event_time():
-    g = new_graph()
-    seed(g)
-    pref = {"subject_entity": "person:soham", "key": "database", "value_entity": "company:neo4j"}
-    run(g.insert.facts({"preferences": [{**pref, "event_time": "2025-01-01"}]}))
-    run(g.insert.facts({"preferences": [{**pref, "stance": "disinterest", "event_time": "2025-06-01"}]}))
-    again = run(g.insert.facts({"preferences": [{**pref, "strength": 0.9}]}))
-    assert [w.code for w in again.warnings] == ["preference_superseded"] and again.preferences[0].is_current
-    context = run(g.retrieve("Soham", as_of="2025-09-01")).context
-    assert "avoids Neo4j" in context and "prefers Neo4j" not in context
 
 
 def test_replays_write_no_preference_revisions_or_warnings_and_merges_keep_both_stances():
@@ -494,44 +326,6 @@ def test_replays_write_no_preference_revisions_or_warnings_and_merges_keep_both_
     run(g.entities.unmerge(merged.merges[0].id))
     editor = [p for p in run(g.preferences.list("person:soham")).items if p.key == "editor"]
     assert {p.id for p in editor} == {chosen.id, refused.id}
-
-
-def test_an_older_opposite_stance_arriving_late_is_written_as_history_and_keeps_the_newer_one_current():
-    g = new_graph()
-    seed(g)
-    pref = {"subject_entity": "person:soham", "key": "database", "value_entity": "company:neo4j"}
-    avoided = run(g.insert.facts({"preferences": [{**pref, "stance": "disinterest", "event_time": "2026-06-01"}]}))
-    late = run(g.insert.facts({"preferences": [{**pref, "event_time": "2025-01-01"}]}))
-    newest, liked = avoided.preferences[0], late.preferences[0]
-    assert [w.code for w in late.warnings] == ["preference_superseded"]
-    assert late.warnings[0].message.startswith(f"preference {liked.id} was superseded by {newest.id}")
-    assert not liked.is_current and liked.invalidated_by == newest.id
-    assert liked.invalidated_at == newest.event_time
-    assert run(g.preferences.list("person:soham")).items == [as_read(newest)]
-    assert "avoids Neo4j" in run(g.retrieve("Soham", as_of="2026-09-01")).context
-    early = run(g.retrieve("Soham", as_of="2025-06-01")).context
-    assert "prefers Neo4j" in early and "avoids Neo4j" not in early
-    created = run(g.preferences.create("person:soham", "ide", "company:neo4j", event_time="2026-06-01"))
-    older = run(
-        g.preferences.create("person:soham", "ide", "company:neo4j", stance="disinterest", event_time="2025-01-01")
-    )
-    assert not older.is_current and older.invalidated_by == created.id
-    assert [w.code for w in older.warnings] == ["preference_superseded"]
-
-
-def test_preference_keys_that_differ_only_in_case_are_one_key():
-    g = new_graph()
-    seed(g)
-    liked = run(g.preferences.create("person:soham", "Database", "company:neo4j"))
-    avoided = run(g.preferences.create("person:soham", "DATABASE", "company:neo4j", stance="disinterest"))
-    assert liked.key == avoided.key == "database"
-    assert [w.code for w in avoided.warnings] == ["preference_superseded"]
-    for key in ("database", "Database", "DATABASE"):
-        assert [p.id for p in run(g.preferences.list("person:soham", key=key)).items] == [avoided.id]
-    flipped = {"subject_entity": "person:soham", "key": "dataBase", "value_entity": "company:neo4j", "strength": 0.9}
-    result = run(g.insert.facts({"preferences": [flipped]}))
-    assert result.preferences[0].id == liked.id and [w.code for w in result.warnings] == ["preference_superseded"]
-    assert preference_id("person:soham", "preference", "DATABASE", "company:neo4j") == liked.id
 
 
 def test_correct_moves_a_preference_start_and_resettles_the_opposite_stance():

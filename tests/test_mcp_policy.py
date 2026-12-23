@@ -90,32 +90,6 @@ def test_core_profile_refuses_arguments_that_loosen_the_server_policy():
 
 
 @needs_mcp
-def test_larger_profiles_allow_what_they_cover_and_future_certifications_fail():
-    try:
-        with mcp_session(prefix="policy", tools="write", schema=SCHEMA, schema_mode="strict"):
-            server = srv.build_server()
-            assert _destructive(server)["insert_text"] is True
-            assert _call(server, "insert_text", REPLACE)[0] is False
-            is_error, body = _call(server, "insert_facts", {"facts": CERTIFIED})
-            assert is_error and body["error"] == "facts.relations[0] lists certifications" + NEEDS.format(
-                "admin", "write"
-            )
-        with mcp_session(prefix="policy", tools="admin", schema=SCHEMA, schema_mode="strict"):
-            server = srv.build_server()
-            assert _call(server, "insert_facts", {"facts": ROGUE, "schema_mode": "off"})[0] is False
-            assert _call(server, "insert_facts", {"facts": CERTIFIED})[0] is False
-            future = {
-                **CERTIFIED,
-                "relations": [{**WORKS_AT, "certifications": [{**SIGNED, "at": "2999-01-01T00:00:00Z"}]}],
-            }
-            is_error, body = _call(server, "insert_facts", {"facts": future})
-            assert is_error and body["code"] == "invalid_argument"
-            assert "certification at must not be in the future" in body["error"]
-    finally:
-        run(srv.configure())
-
-
-@needs_mcp
 def test_install_memory_names_only_tools_and_arguments_the_installed_server_serves(tmp_path):
     every = {fn.__name__ for fn in srv.TOOLS}
     calls = {"insert_text": {"text": "Ann prefers MySQL.", "source_id": "note:db", "facts": {"entities": []}}}

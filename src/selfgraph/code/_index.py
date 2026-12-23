@@ -290,7 +290,7 @@ class Code:
             else:
                 models.append(model)
         configs = await asyncio.to_thread(_configs, real)
-        project = ProjectModel(roots=real, names=prefixes, files=models, configs=configs)
+        project = ProjectModel(roots=real, files=models, configs=configs)
         assign_ids(project)
         edges: dict[str, list[ResolvedEdge]] = {}
         for edge in await asyncio.to_thread(resolve, project):

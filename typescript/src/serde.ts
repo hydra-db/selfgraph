@@ -44,8 +44,7 @@ export function encodeEvidenceProps(args: { ns: string; id: string; target_id: s
 export function decodeEvidence(props: Props): Evidence {
   try {
     return EvidenceSchema.parse(evidenceOf(props as unknown as Evidence));
-  } catch (exc) {
-    if (exc instanceof StoreError) throw exc;
+  } catch {
     throw storedDataError(props);
   }
 }
@@ -57,31 +56,22 @@ const str = (v: unknown): string => {
 const optStr = (v: unknown): string | null => (v === undefined || v === null ? null : (v as string));
 const INT_TEXT = /^[+-]?\d(?:_?\d)*$/;
 const FLOAT_TEXT = /^[+-]?(?:\d(?:_?\d)*(?:\.\d(?:_?\d)*|\.)?|\.\d(?:_?\d)*)(?:[eE][+-]?\d(?:_?\d)*)?$/;
-const pyInt = (v: unknown): number => {
-  if (typeof v === "boolean") return v ? 1 : 0;
-  if (typeof v === "bigint") {
-    const n = Number(v);
-    if (!Number.isFinite(n)) throw new Error();
-    return n;
-  }
-  if (typeof v === "number") {
-    if (!Number.isFinite(v)) throw new Error();
-    return Math.trunc(v);
-  }
-  if (typeof v !== "string") throw new Error();
-  const text = v.trim();
-  if (!INT_TEXT.test(text)) throw new Error();
-  const n = Number(text.replace(/_/g, ""));
+const finite = (n: number): number => {
   if (!Number.isFinite(n)) throw new Error();
   return n;
 };
+const pyInt = (v: unknown): number => {
+  if (typeof v === "boolean") return v ? 1 : 0;
+  if (typeof v === "bigint") return finite(Number(v));
+  if (typeof v === "number") return Math.trunc(finite(v));
+  if (typeof v !== "string") throw new Error();
+  const text = v.trim();
+  if (!INT_TEXT.test(text)) throw new Error();
+  return finite(Number(text.replace(/_/g, "")));
+};
 const pyFloat = (v: unknown): number => {
   if (typeof v === "boolean") return v ? 1 : 0;
-  if (typeof v === "bigint") {
-    const n = Number(v);
-    if (!Number.isFinite(n)) throw new Error();
-    return n;
-  }
+  if (typeof v === "bigint") return finite(Number(v));
   if (typeof v === "number") return v;
   if (typeof v !== "string") throw new Error();
   const text = v.trim().toLowerCase();
@@ -400,8 +390,7 @@ export function decodeTombstone(props: Props): Tombstone {
       from_entity: optStr(props.from_entity),
       to_entity: optStr(props.to_entity),
     };
-  } catch (exc) {
-    if (exc instanceof StoreError) throw exc;
+  } catch {
     throw storedDataError(props);
   }
 }

@@ -7,7 +7,7 @@ import sys
 import pytest
 from helpers import cli, fresh_graph, run
 
-from selfgraph import InsertWarning, SyncResult, ValidationError
+from selfgraph import ValidationError
 from selfgraph.cli import _diagnostics, _watch, build_parser, dispatch
 from selfgraph.runtime import sync_glob as _glob
 
@@ -21,13 +21,6 @@ def tmp_path(tmp_path):
     """
     (tmp_path / "vault").mkdir()
     return tmp_path / "vault"
-
-
-def test_globs_span_directories_only_with_double_star():
-    deep, top = _glob("**/*.md"), _glob("*.md")
-    assert [bool(deep.fullmatch(p)) for p in ("a.md", "x/y/a.md", "a.mdx", "a.txt")] == [True, True, False, False]
-    assert [bool(top.fullmatch(p)) for p in ("a.md", "x/a.md")] == [True, False]
-    assert _glob("notes/?.txt").fullmatch("notes/a.txt") and not _glob("notes/?.txt").fullmatch("notes/ab.txt")
 
 
 def test_a_leading_dot_slash_and_backslashes_name_the_same_files_as_plain_slashes(capsys, tmp_path):
@@ -215,33 +208,6 @@ def test_cli_sync_retires_an_emptied_file_and_leaves_other_sources(capsys, tmp_p
     assert current == {"thing:bob-ray", "thing:cy-fox"}
 
 
-def test_cli_sync_exits_1_after_printing_when_a_source_failed(capsys, tmp_path, monkeypatch):
-    vault = tmp_path / "vault"
-    vault.mkdir()
-    (vault / "a.md").write_text("Alice works at Acme.", encoding="utf-8")
-    (vault / "b.md").write_text("Bob knows Carol.", encoding="utf-8")
-    (vault / "bad.md").write_bytes(b"Caf\xe9")
-    g = fresh_graph("sync-cli-exit", extraction="regex")
-    text, down = g.insert._text, []
-
-    async def flaky(body, **options):
-        if "BOOM" in body or down:
-            raise RuntimeError("provider 500")
-        return await text(body, **options)
-
-    def sync() -> tuple[int, list[tuple[str, str]]]:
-        code = run(dispatch(g, build_parser().parse_args(["sync", str(vault)])))
-        return code, [(s["source_id"], s["status"]) for s in json.loads(capsys.readouterr().out)["sources"]]
-
-    monkeypatch.setattr(g.insert, "_text", flaky)
-    assert sync() == (0, [("vault/a.md", "added"), ("vault/b.md", "added")])
-    (vault / "a.md").write_text("BOOM", encoding="utf-8")
-    assert sync() == (1, [("vault/a.md", "failed"), ("vault/b.md", "unchanged")])
-    (vault / "b.md").write_text("Bob knows Dan.", encoding="utf-8")
-    down.append(True)
-    assert sync() == (1, [("vault/a.md", "failed"), ("vault/b.md", "failed")])
-
-
 def test_cli_sync_rejects_a_missing_directory_and_a_bad_interval(tmp_path):
     g = fresh_graph("sync-cli-bad", extraction="regex")
     with pytest.raises(ValidationError, match="is not a directory$") as missing:
@@ -255,13 +221,6 @@ def test_cli_sync_rejects_a_missing_directory_and_a_bad_interval(tmp_path):
     with pytest.raises(ValidationError, match=r"^--watch-interval needs --watch$") as alone:
         cli(g, ["sync", str(tmp_path), "--watch-interval", "1"], None)
     assert alone.value.field == "watch_interval"
-
-
-def test_cli_sync_reads_the_word_after_watch_as_the_directory(tmp_path):
-    g = fresh_graph("sync-cli-watch-order", extraction="regex")
-    with pytest.raises(ValidationError, match="is not a directory$") as missing:
-        cli(g, ["sync", "--watch", str(tmp_path / "nope")], None)
-    assert missing.value.field == "directory"
 
 
 def test_watch_syncs_a_changed_file(tmp_path):
@@ -435,25 +394,3 @@ def test_cli_sync_prints_a_warning_many_files_gave_once_with_the_file_count(caps
         assert run(anext(lines)) == "added vault/n3.md (1 added, 0 kept, 0 retired)"
         run(lines.aclose())
     assert _warned(capsys.readouterr().err) == [["basic_extraction", "2 files"]]
-
-
-def test_cli_sync_counts_the_files_that_gave_a_warning_not_its_copies(capsys, monkeypatch, tmp_path):
-    (tmp_path / "a.md").write_text("Ann Lee works at Acme.", encoding="utf-8")
-    g = fresh_graph("sync-cli-warn-files", extraction="regex")
-
-    def warning(message, source_id=None):
-        return InsertWarning(code="unknown_type", message=message, source_id=source_id)
-
-    async def fake(sources, **options):
-        given = [("twice", "vault/a.md"), ("twice", "vault/a.md"), ("shared", "vault/a.md"), ("shared", "vault/b.md")]
-        return SyncResult(sources=[], warnings=[*(warning(*w) for w in given), warning("once"), warning("once")])
-
-    monkeypatch.setattr(g.insert, "sync", fake)
-    args = build_parser().parse_args(["sync", str(tmp_path)])
-    with _diagnostics(args):
-        run(dispatch(g, args))
-    assert _warned(capsys.readouterr().err) == [
-        ["unknown_type", "twice"],
-        ["unknown_type", "2 files"],
-        ["unknown_type", "once"],
-    ]

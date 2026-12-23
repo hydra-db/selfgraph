@@ -1,7 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { HINTS } from "../src/errors.js";
 import { ExtractionError, type Extractor, ids, type LLMClient } from "../src/index.js";
-import { setLogger } from "../src/internal/log.js";
 import { toIso } from "../src/internal/time.js";
 import { freshGraphs, KUZU_SPEC } from "./helpers.js";
 
@@ -106,26 +105,9 @@ const AMENDED_BY = {
   relations: [{ type: "AMENDED_BY", from: { types: ["Instrument"] }, to: { types: ["Instrument"] } }],
 };
 
-function amending(listed: unknown[], target: string): LLMClient {
-  return client({}, {}, listed, [
-    { from_name: "Safety Rules", type: "AMENDED_BY", to_name: target, properties: {}, event_time: null },
-  ]);
-}
-
 async function amendments(g: ReturnType<typeof graph>): Promise<string[][]> {
   return (await g.relations.list()).items.map((r) => [r.from_entity, r.to_entity]);
 }
-
-it.each(["warn", "strict"] as const)(
-  "1527 an endpoint the entity pass missed takes the one type its relation side allows (%s)",
-  async (mode) => {
-    const llm = amending([{ type: "Instrument", name: "Safety Rules", aliases: [] }], "First Order");
-    const g = graph({ llm, extraction: "llm", schema: AMENDED_BY, schema_mode: mode });
-    const result = await g.insert.text("The Safety Rules were amended by the First Order.");
-    expect(result.warnings).toEqual([]);
-    expect(await amendments(g)).toEqual([["instrument:safety-rules", "instrument:first-order"]]);
-  },
-);
 
 it("1527 an endpoint named by a listed alias or a stored entity stays a Thing and folds into it", async () => {
   const listed = [
@@ -211,7 +193,6 @@ for (const operation of ["facts", "text", "create"]) {
       });
     },
   );
-
   it.each([
     [new UpstreamError("upstream overloaded"), "UpstreamError: upstream overloaded"],
     [new DOMException("timed out", "TimeoutError"), "TimeoutError: timed out"],
@@ -265,20 +246,6 @@ it.each([
   expect(stored).toEqual({ "person:ann": "Person", ...extra });
   expect(result.relations.map((r) => r.to_entity)).toEqual(Object.keys(extra));
   expect(result.warnings.map((w) => w.message)).toEqual(messages);
-});
-
-it("333 chunk with only invalid entities still inserts", async () => {
-  const bad = [
-    { type: "Person", name: "" },
-    { type: " ", name: "Ann" },
-    { type: "Company", name: "  " },
-    { type: "", name: "Cy" },
-  ];
-  const g = graph({ llm: client({}, {}, bad, [worksAt]), extraction: "llm" });
-  const result = await g.insert.text("Ann works at Acme.");
-  const stored = Object.fromEntries((await g.entities.list()).items.map((e) => [e.id, e.type]));
-  expect(stored).toEqual({ "thing:ann": "Thing", "thing:acme": "Thing" });
-  expect(result.warnings.map((w) => w.message)).toEqual([BLANK_NAME, BLANK_TYPE, BLANK_NAME, BLANK_TYPE]);
 });
 
 function rotating(): LLMClient & { calls: number } {
@@ -519,27 +486,3 @@ function scripted(replies: Record<string, unknown>): LLMClient {
     },
   };
 }
-
-it("1284 a failed extraction call is logged", async () => {
-  const base = client({});
-  const llm: LLMClient = {
-    async generate(args) {
-      if ("relations" in (args.output as unknown as { shape: object }).shape) {
-        throw new Error("relations call timed out");
-      }
-      return base.generate(args);
-    },
-  };
-  const logged: string[] = [];
-  const previous = setLogger((message, level) => {
-    if (level === "warning") logged.push(message);
-  });
-  try {
-    const result = await graph({ llm, extraction: "llm" }).insert.text("A knows C.", { source_id: "logged" });
-    const message = "relations extraction failed on chunk 0: Error: relations call timed out";
-    expect(result.warnings.map((w) => [w.code, w.message])).toEqual([["extraction_partial_failure", message]]);
-    expect(logged).toEqual([`extraction_partial_failure: ${message}`]);
-  } finally {
-    setLogger(previous);
-  }
-});

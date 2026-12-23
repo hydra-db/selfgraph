@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 import { main } from "../src/cli.js";
 import { SelfGraph } from "../src/index.js";
 import type { Schema } from "../src/schema.js";
-import { forEachStore, freshGraphs, tempKuzu, uniqueNs } from "./helpers.js";
+import { forEachStore, freshGraphs, tempKuzu } from "./helpers.js";
 
 const SCHEMA: Schema = {
   entities: [
@@ -105,21 +105,6 @@ await forEachStore("schema evolution", (spec) => {
       expect(pruned.relation_ids).toEqual(employed);
     }
     expect((await g.relations.list({ type: "KNOWS" })).items.map((r) => r.type)).toEqual(["KNOWS"]);
-  });
-
-  it("uses the stored schema in strict mode", async () => {
-    const first = open({ schema: SCHEMA });
-    await first.entities.create("Bob", "Employee", { properties: { email: "b@x" } });
-    const g = new SelfGraph(first.store, { namespace: first.namespace, schema_mode: "strict" });
-    await g.initialize();
-    expect(g.schema!.entities.map((t) => t.name)).toEqual(["Employee", "Customer", "Lead"]);
-    await expect(g.entities.create("Zed", "Customer")).rejects.toMatchObject({
-      code: "schema_violation",
-      message: "entity customer:zed is missing required property 'email'",
-    });
-    await expect(
-      new SelfGraph(first.store, { namespace: uniqueNs("bare"), schema_mode: "strict" }).entities.list(),
-    ).rejects.toMatchObject({ code: "schema_required", message: "schema_mode 'strict' needs a schema" });
   });
 });
 

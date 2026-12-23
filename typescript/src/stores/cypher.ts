@@ -7,7 +7,7 @@ import { utf8 } from "../internal/py.js";
 import { sleep } from "../internal/time.js";
 import { L_EDGE_KEY, LABELS } from "../labels.js";
 import { type CypherResult, type JsonValue, SecretStr } from "../models.js";
-import type { GraphPrimitives, GraphStore, Props } from "../protocols.js";
+import type { GraphPrimitives, GraphStore } from "../protocols.js";
 import { requireArgStr } from "../validate.js";
 import {
   type BoltDriverConfig,
@@ -126,15 +126,6 @@ class CypherWriter extends CypherPrimitives {
   ) {
     super();
     this.readTimeout = readTimeout;
-  }
-
-  async lockAndGetNode(ns: string, label: string, id: string): Promise<Props | null> {
-    const res = await this._run(`MATCH (n:${label} {id:$id, ns:$ns}) SET n._lock = coalesce(n._lock, 0) + 1 RETURN n`, {
-      id,
-      ns,
-    });
-    const row = res.rows[0];
-    return row ? (row.n as Props) : null;
   }
 
   async lockNodes(ns: string, label: string, ids: readonly string[]): Promise<void> {

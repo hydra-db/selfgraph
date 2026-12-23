@@ -6,21 +6,12 @@ import time
 from pathlib import Path
 
 import pytest
-from helpers import fresh_graph, run
+from helpers import fresh_graph, git, run
 
 from selfgraph import ValidationError
 from selfgraph.code import _remote
 from selfgraph.code._remote import prepared_roots
 from selfgraph.runtime import code_roots
-
-
-def git(root, *args):
-    return subprocess.run(
-        ["git", "-C", str(root), "-c", "user.name=Test", "-c", "user.email=test@example.test", *args],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
 
 
 @pytest.fixture

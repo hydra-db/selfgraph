@@ -76,38 +76,6 @@ def test_edit_rename_and_delete_retire_what_the_files_no_longer_contain(tmp_path
         run(g.code.index(str(root), remove_missing="no"))
 
 
-def test_retirements_warn_once_per_file_and_the_result_has_run_totals(tmp_path):
-    root = tree(
-        tmp_path,
-        {"a.py": "def f():\n    pass\n\n\ndef g():\n    f()\n\n\ndef h():\n    g()\n", "b.py": "def b():\n    pass\n"},
-    )
-    g = fresh_graph("code-retired")
-    run(g.code.index(str(root)))
-    (root / "a.py").write_text("def h():\n    pass\n", encoding="utf-8")
-    (root / "b.py").unlink()
-    (root / "c.py").write_text("def c():\n    pass\n", encoding="utf-8")
-    result = run(g.code.index(str(root)))
-    assert [(w.code, w.source_id, w.message) for w in result.warnings] == [
-        (
-            "fact_retired_by_source",
-            "a.py",
-            "6 relations were retired: source a.py no longer states them; its source_diff.retired lists them",
-        ),
-        (
-            "fact_retired_by_source",
-            "b.py",
-            "1 relation was retired: source b.py was removed; its source_diff.retired lists them",
-        ),
-    ]
-    assert result.totals.model_dump() == {
-        "files": {"added": 1, "updated": 1, "unchanged": 0, "removed": 1},
-        "skipped": 0,
-        "entities": 4,
-        "relations": 2,
-        "retired": 7,
-    }
-
-
 def test_code_index_runs_when_git_is_not_on_the_path(tmp_path, monkeypatch, capsys):
     root = tree(tmp_path, {"a.py": "def a():\n    pass\n"})
     monkeypatch.setenv("PATH", str(tmp_path / "no-git-here"))

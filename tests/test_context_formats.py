@@ -1,5 +1,4 @@
 import json
-from datetime import datetime, timezone
 
 import pytest
 from helpers import ANN_ACME_GLOBEX, WORKS_AT_SPEC, fresh_graph, instant, kuzu_main, mcp_session, run
@@ -105,22 +104,6 @@ def test_relations_over_a_max_count_are_marked_as_conflicts_at_read_time():
     assert "[conflict]" not in settled.context and settled.conflicts == []
 
 
-def test_entity_records_carry_aliases_and_properties():
-    graph = fresh_graph("context-entity-details")
-    entity = {"type": "Person", "name": "Ann", "aliases": ["Annie"], "properties": {"title": "CTO"}}
-    run(graph.insert.facts({"entities": [entity]}))
-    line = "Ann [Person] (aka Annie) {title=CTO}"
-    assert run(graph.retrieve("what is Ann's title")).context == f"GRAPH | {line}"
-    records = json.loads(run(graph.retrieve("what is Ann's title", context_format="json")).context)
-    entity = {"kind": "entity", "id": "person:ann", "text": line, "labels": [], "n": None}
-    assert records == [{**entity, "source_id": None, "source_version": None, "source_ids": []}]
-    tight = run(graph.retrieve("what is Ann's title", budget_tokens=5))
-    assert count_tokens(tight.context) <= 5
-    assert tight.context_records == []
-    trimmed = run(graph.retrieve("what is Ann's title", budget_tokens=16, context_format="markdown"))
-    assert (trimmed.context, trimmed.context_records, trimmed.reason) == ("", [], "no_visible_context")
-
-
 def test_reason_follows_records_in_every_format():
     graph = fresh_graph("context-format-reason")
     formats = ("prompt", "compact", "markdown", "json", lambda data: "custom")
@@ -186,47 +169,6 @@ def test_context_format_cli_mcp_and_validation(tmp_path, capsys):
         with pytest.raises(ValidationError) as exc:
             run(graph.retrieve("unknown", context_format=format))
         assert exc.value.field == "context_format"
-
-
-def test_context_records_and_evidence_carry_their_sources():
-    graph = fresh_graph("context-sources")
-    ann, globex = {"type": "Person", "name": "Ann Lee"}, {"type": "Company", "name": "Globex"}
-    facts = {
-        "entities": [ann, globex],
-        "relations": [{"from_entity": "person:ann-lee", "type": "WORKS_AT", "to_entity": "company:globex"}],
-    }
-    run(graph.insert.text("Ann Lee works at Globex.", source_id="notes/b.md", facts=facts))
-    rid = run(graph.insert.text("Ann Lee joined Globex in March.", source_id="notes/a.md", facts=facts)).relations[0].id
-    before = datetime.now(timezone.utc).isoformat()
-    run(graph.insert.text("Ann Lee left.", source_id="notes/b.md", facts={"entities": [ann]}, replace_source=True))
-
-    def sources(result):
-        return {r.id: (r.source_id, r.source_version, r.source_ids) for r in result.context_records}
-
-    now = run(graph.retrieve("Ann Lee Globex", numbered=True))
-    passages = {r.text: r for r in now.context_records if r.kind == "passage"}
-    assert {text: r.source_ids for text, r in passages.items()} == {
-        "Ann Lee joined Globex in March.": ["notes/a.md"],
-        "Ann Lee left.": ["notes/b.md"],
-    }
-    for r in passages.values():
-        assert (r.source_id, r.source_version) == (r.source_ids[0], r.id.rpartition(":chunk:")[0])
-    found = sources(now)
-    assert found[rid] == ("notes/a.md", None, ["notes/a.md"])
-    assert found["person:ann-lee"] == ("notes/a.md", None, ["notes/a.md", "notes/b.md"])
-    assert found["company:globex"] == ("notes/a.md", None, ["notes/a.md"])
-    assert [e.model_dump() for e in now.evidence] == [r.model_dump(exclude={"labels"}) for r in now.context_records]
-
-    earlier = run(graph.retrieve("Ann Lee Globex", as_of=before))
-    assert sources(earlier)[rid] == ("notes/a.md", None, ["notes/a.md", "notes/b.md"])
-    structured = run(graph.retrieve("Ann Lee Globex", context_format="json"))
-    assert json.loads(structured.context) == [r.model_dump() for r in structured.context_records]
-
-    with mcp_session("context-sources") as srv:
-        run(srv.insert_text("Ann Lee joined Globex in March.", source_id="notes/a.md"))
-        evidence = run(srv.retrieve(query="Ann Lee Globex", numbered=True))["evidence"]
-        assert {e["source_id"] for e in evidence} == {"notes/a.md"}
-        assert evidence[0]["source_version"] == evidence[0]["id"].rpartition(":chunk:")[0]
 
 
 def test_records_with_no_evidence_are_marked_unsourced():

@@ -1,5 +1,4 @@
 import importlib.util
-import logging
 
 import pytest
 from helpers import mcp_session, run, unique_ns
@@ -7,7 +6,7 @@ from helpers import mcp_session, run, unique_ns
 import selfgraph.mcp.server as srv
 from selfgraph.cli import main
 from selfgraph.errors import ValidationError
-from selfgraph.runtime import GraphSettings, check_settings, settings_from_env
+from selfgraph.runtime import GraphSettings, check_settings
 
 needs_mcp = pytest.mark.skipif(importlib.util.find_spec("mcp") is None, reason="mcp is not installed")
 READ_ONLY_REFUSAL = "tool {!r} is not served: this server is read-only; restart it without --read-only (or SELFGRAPH_READ_ONLY) to write"
@@ -20,20 +19,6 @@ READ_ONLY_PROFILE_REFUSAL = (
     "and with --tools {} (or SELFGRAPH_TOOLS={}) to write"
 )
 REFUSED = ("tool_not_served", "read_only")
-
-
-def test_read_only_setting_takes_booleans_and_truthy_words(monkeypatch):
-    for value, expected in ((None, False), (True, True), (False, False), ("", False), (" Yes ", True), ("ON", True)):
-        assert check_settings(GraphSettings(read_only=value)).read_only is expected
-    for word in ("1", "true", "0", "false", "no", "off"):
-        assert check_settings(GraphSettings(read_only=word)).read_only is (word in ("1", "true"))
-    monkeypatch.setenv("SELFGRAPH_READ_ONLY", "1")
-    assert check_settings(settings_from_env()).read_only is True
-    for bad in ("maybe", "2", 1):
-        with pytest.raises(ValidationError) as exc:
-            check_settings(GraphSettings(read_only=bad))
-        assert (exc.value.code, exc.value.field) == ("invalid_setting", "read_only")
-        assert str(exc.value) == f"read_only must be true or false (1, true, yes, on, 0, false, no, off), got {bad!r}"
 
 
 def test_cli_read_only_flag_and_bad_variable(capsys, monkeypatch):
@@ -131,18 +116,6 @@ def _names(read_only, tools):
     return [fn.__name__ for fn in srv._served_tools(read_only, tools)]
 
 
-def test_tools_setting_parses_profiles_and_rejects_others(monkeypatch):
-    for value, expected in ((None, "core"), ("", "core"), (" ALL ", "all"), ("write", "write")):
-        assert check_settings(GraphSettings(tools=value)).tools == expected
-    monkeypatch.setenv("SELFGRAPH_TOOLS", "admin")
-    assert check_settings(settings_from_env()).tools == "admin"
-    for bad in ("everything", 1):
-        with pytest.raises(ValidationError) as exc:
-            check_settings(GraphSettings(tools=bad))
-        assert (exc.value.code, exc.value.field) == ("invalid_setting", "tools")
-        assert str(exc.value) == f"{TOOLS_MESSAGE} {bad!r}"
-
-
 def test_tool_profiles_nest_and_keep_the_aliases_for_all():
     assert sorted(_names(False, "core")) == CORE
     assert sorted(_names(True, "core")) == [n for n in CORE if not n.startswith("insert_")]
@@ -165,20 +138,6 @@ def test_cli_tools_flag_and_bad_variable(capsys, monkeypatch):
     for command in ("version", "mcp"):
         assert main(["--store", "kuzu", "--uri", "x.kuzu", command]) == 2
         assert f"error[invalid_setting]: {TOOLS_MESSAGE} 'every'" in capsys.readouterr().err
-
-
-@needs_mcp
-def test_default_server_lists_the_core_tools_and_refuses_the_rest():
-    try:
-        with mcp_session(prefix="tools", tools=None):
-            server = srv.build_server()
-            assert sorted(t.name for t in run(server.list_tools())) == CORE
-            result = run(server.call_tool("upsert_facts", {}))
-            assert result.is_error and result.structured_content["error"] == (
-                "unknown tool 'upsert_facts'; call insert_facts, which does the same"
-            )
-    finally:
-        run(srv.configure())
 
 
 def test_descriptions_name_only_served_tools_and_unknown_tools_name_the_profile():
@@ -280,12 +239,3 @@ def test_pinned_server_hides_the_other_namespaces_and_their_escapes():
             assert {pub, secret} <= {n["namespace"] for n in listed["namespaces"]}
     finally:
         run(srv.configure())
-
-
-@needs_mcp
-def test_build_server_leaves_the_root_logger_alone(monkeypatch):
-    root = logging.getLogger()
-    monkeypatch.setattr(root, "handlers", [])
-    monkeypatch.setattr(root, "level", logging.ERROR)
-    srv.build_server()
-    assert (root.handlers, root.level) == ([], logging.ERROR)

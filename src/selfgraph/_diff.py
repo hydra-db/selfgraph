@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from bisect import bisect_right
-from collections.abc import AsyncIterator, Callable
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -23,22 +23,12 @@ from ._serde import (
     from_iso,
     to_iso,
 )
-from .models import TIMELINE_CHANGES, Certification, DecisionTrace, GraphDiff, Preference, Relation, TimelineEvent
+from .models import TIMELINE_CHANGES, Certification, GraphDiff, Preference, Relation, TimelineEvent
 from .resolution import decode_merges
 from .resources._common import cursor_json, cursor_text, encode_cursor
+from .retrieval import _decision_refs
 
 _RANK = {change: i for i, change in enumerate(TIMELINE_CHANGES)}
-
-
-def _nodes(runner: Any, ns: str, label: str) -> AsyncIterator[list[dict[str, Any]]]:
-    """Page through every node of one label in id order.
-
-    @param runner (Any): the graph runner.
-    @param ns (str): the namespace.
-    @param label (str): the node label.
-    @return (AsyncIterator[list[dict[str, Any]]]): each non-empty page of node properties.
-    """
-    return _ops.scan_nodes(runner, ns, label)
 
 
 def _own(relation: Relation) -> list[Certification]:
@@ -116,7 +106,7 @@ async def _relations(runner: Any, ns: str, within: Callable[[datetime | None], b
     """
     retired: dict[tuple[str, datetime], Relation] = {}
     written: dict[str, datetime] = {}
-    async for page in _nodes(runner, ns, L_ENTITY):
+    async for page in _ops.scan_nodes(runner, ns, L_ENTITY):
         for row in page:
             entity = decode_entity(row)
             written[entity.id] = aware(entity.created_at)
@@ -126,7 +116,7 @@ async def _relations(runner: Any, ns: str, within: Callable[[datetime | None], b
             relation = _ops._relation_of(row)
             written[relation.id] = min(written.get(relation.id, aware(relation.created_at)), aware(relation.created_at))
             _relation(relation, within, result, retired)
-    async for page in _nodes(runner, ns, L_TOMBSTONE):
+    async for page in _ops.scan_nodes(runner, ns, L_TOMBSTONE):
         for row in page:
             tombstone = decode_tombstone(row)
             if tombstone.id in written and aware(tombstone.deleted_at) >= written[tombstone.id]:
@@ -156,7 +146,7 @@ async def graph_diff(runner: Any, ns: str, since: datetime, until: datetime) -> 
 
     await _relations(runner, ns, within, result)
     retired: dict[tuple[str, datetime], Any] = {}
-    async for page in _nodes(runner, ns, L_PROFILE):
+    async for page in _ops.scan_nodes(runner, ns, L_PROFILE):
         for row in await _ops._edges_into(runner, ns, L_PROFILE, L_ENTITY, "from_in", [row["id"] for row in page]):
             preference = _ops._preference_of(row)
             if within(preference.created_at):
@@ -164,21 +154,21 @@ async def graph_diff(runner: Any, ns: str, since: datetime, until: datetime) -> 
                 target.append(preference)
             _retire(retired, preference, within)
     result.preferences_retired = _by_retirement(retired)
-    async for page in _nodes(runner, ns, L_TRACE):
+    async for page in _ops.scan_nodes(runner, ns, L_TRACE):
         rows = [row for row in page if within(from_iso(row["created_at"])) or within(from_iso(row["updated_at"]))]
         for trace in await _ops.decode_traces(runner, ns, rows):
             if within(trace.created_at):
                 result.decisions_created.append(trace)
             if trace.updated_at > trace.created_at and within(trace.updated_at):
                 result.decisions_updated.append(trace)
-    async for page in _nodes(runner, ns, L_MERGE):
+    async for page in _ops.scan_nodes(runner, ns, L_MERGE):
         rows = [row for row in page if within(from_iso(row["created_at"])) or within(from_iso(row.get("reverted_at")))]
         for record in await decode_merges(runner, ns, rows):
             if within(record.created_at):
                 result.entities_merged.append(record)
             if within(record.reverted_at):
                 result.entities_unmerged.append(record)
-    async for page in _nodes(runner, ns, L_SOURCE_VERSION):
+    async for page in _ops.scan_nodes(runner, ns, L_SOURCE_VERSION):
         result.source_versions_added += [v for v in map(decode_source_version, page) if within(v.created_at)]
     for versions in (
         result.relations_added,
@@ -215,22 +205,12 @@ def about_entity(result: GraphDiff, entity_id: str) -> GraphDiff:
         setattr(result, key, named)
     for name in ("created", "updated"):
         key = f"decisions_{name}"
-        setattr(result, key, [d for d in getattr(result, key) if entity_id in _decision_entities(d)])
+        setattr(result, key, [d for d in getattr(result, key) if entity_id in _decision_refs(d)])
     for name in ("merged", "unmerged"):
         key = f"entities_{name}"
         setattr(result, key, [m for m in getattr(result, key) if entity_id in (m.survivor_id, m.absorbed_id)])
     result.source_versions_added = []
     return result
-
-
-def _decision_entities(trace: DecisionTrace) -> set[str | None]:
-    """The entities a decision trace names: its actor, outcome, alternatives, and the endpoints of its steps.
-
-    @param trace (DecisionTrace): the decision trace.
-    @return (set[str | None]): the entity ids, with None for an unset actor or outcome.
-    """
-    steps = {eid for step in trace.steps for eid in (step.from_entity, step.to_entity)}
-    return {trace.actor_entity, trace.outcome_entity, *trace.alternative_entities, *steps}
 
 
 def timeline(diff: GraphDiff) -> list[TimelineEvent]:

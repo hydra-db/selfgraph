@@ -1410,13 +1410,6 @@ class KuzuStore(AutoCommitStore):
                 params[field] = merged.get(field)
         await self._run(f"{_BY_SID} AND r.is_current = true SET {', '.join(assignments)}", params)
 
-    async def count_edges(self, ns: str, id: str) -> int:
-        params = await self._by_sid(ns, id)
-        if params is None:
-            return 0
-        res = await self._run(f"{_BY_SID} RETURN count(*) AS n", params)
-        return count_of(res.rows)
-
     async def delete_edges(self, ns: str, id: str, revisions: list[int] | None = None) -> int:
         """Delete every version of an edge by id, or only some revisions, which keeps its key.
 

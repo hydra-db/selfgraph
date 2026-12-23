@@ -1,6 +1,5 @@
 import json
 import re
-import sys
 import unicodedata
 from datetime import datetime, timedelta, timezone
 
@@ -1031,21 +1030,26 @@ CYPHER_NAME_QUERIES = [
 ]
 
 
+def chunk_fields(chunk):
+    """Dump a chunk without its unset fields, which the TypeScript chunker leaves off."""
+    return {k: v for k, v in chunk.__dict__.items() if v is not None}
+
+
 def chunk_cases():
     long_text = (
         "Alpha beta gamma delta. " * 40
         + "Emoji 🚀 rockets and café au lait. " * 30
         + "\n\nNew paragraph with Ünïcödé text and more words to split on whitespace. " * 25
     )
-    by_chars = [c.__dict__ for c in chunking._chunk_by_chars(long_text, size=200, overlap=40)]
-    by_tokens = [c.__dict__ for c in chunking.chunk_text(long_text, max_tokens=64, overlap_tokens=8)]
+    by_chars = [chunk_fields(c) for c in chunking._chunk_by_chars(long_text, size=200, overlap=40)]
+    by_tokens = [chunk_fields(c) for c in chunking.chunk_text(long_text, max_tokens=64, overlap_tokens=8)]
     split_text = "भारत एक विशाल देश है। 東京は日本の首都です。 👩‍💻 <|endoftext|> �� café. " * 6 + " �" * 8
     return {
         "text": long_text,
         "by_chars": by_chars,
         "by_tokens": by_tokens,
         "split_text": split_text,
-        "split_by_tokens": [c.__dict__ for c in chunking.chunk_text(split_text, max_tokens=7, overlap_tokens=2)],
+        "split_by_tokens": [chunk_fields(c) for c in chunking.chunk_text(split_text, max_tokens=7, overlap_tokens=2)],
         "count_tokens": [chunking.count_tokens(t) for t in TEXTS + EXTRACT_TEXTS],
     }
 
@@ -1407,7 +1411,7 @@ def main():
         "obsidian": obsidian_case(),
         "cypher_names": [[q, list(cypher_names(q))] for q in CYPHER_NAME_QUERIES],
     }
-    json.dump(out, sys.stdout, ensure_ascii=True, indent=1)
+    print("{\n" + ",\n".join(f"{json.dumps(k)}: {json.dumps(v)}" for k, v in out.items()) + "\n}")
 
 
 if __name__ == "__main__":

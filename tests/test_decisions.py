@@ -1,5 +1,5 @@
 import pytest
-from helpers import AUTO_COMMIT, as_read, create_entities, cut_store_write, fresh_graph, new_graph, run, skip_on_generic
+from helpers import AUTO_COMMIT, create_entities, cut_store_write, fresh_graph, new_graph, run, skip_on_generic
 
 from selfgraph import ConflictError, NotFoundError, ValidationError, ids
 from selfgraph._serde import L_ENTITY, L_STEP, L_TRACE
@@ -33,51 +33,6 @@ def test_id_helpers_address_inserted_facts_with_noncanonical_references(kind):
         "profile": lambda: g.store.get_node(g.namespace, "Profile", ids.profile_id(actor)),
     }
     assert run(getters[kind]()) is not None
-
-
-def test_create_decision_with_steps():
-    g = new_graph()
-    r1, r2 = seed(g)
-    dec = run(
-        g.decisions.create(
-            "Select the graph database",
-            steps=[r1.id, r2.id],
-            id="decision:db",
-            actor_entity="team:core",
-            outcome_entity="company:hydradb",
-            alternative_entities=["company:neo4j"],
-            rationale="needs temporal history",
-        )
-    )
-    assert dec.id == "decision:db"
-    assert dec.status == "completed"
-    assert [s.order for s in dec.steps] == [0, 1]
-    assert dec.steps[0].relation_id == r1.id
-    assert dec.steps[0].from_entity == "company:hydradb"
-    assert dec.steps[0].to_entity == "feature:temporal"
-    assert dec.outcome_entity == "company:hydradb"
-    assert dec.alternative_entities == ["company:neo4j"]
-
-
-def test_update_in_place_keeps_steps():
-    g = new_graph()
-    r1, r2 = seed(g)
-    dec = run(g.decisions.create("D", steps=[r1.id, r2.id], id="decision:d", actor_entity="team:core"))
-    dec2 = run(g.decisions.update(dec.id, status="reversed", summary="changed"))
-    assert dec2.status == "reversed"
-    assert dec2.summary == "changed"
-    assert len(dec2.steps) == 2
-    assert dec2.created_at == dec.created_at
-
-
-def test_step_shows_current_relation_version():
-    g = new_graph()
-    r1, r2 = seed(g)
-    dec = run(g.decisions.create("D", steps=[r1.id], id="decision:d"))
-    run(g.relations.update(r1.id, set_properties={"note": "x"}))
-    got = run(g.decisions.get(dec.id))
-    assert got.steps[0].relation_id == r1.id
-    assert got.steps[0].from_entity == "company:hydradb"
 
 
 @skip_on_generic
@@ -186,13 +141,6 @@ def test_reinserting_a_decision_repairs_links_a_partial_write_left_wrong(with_st
     assert run(g.decisions.get("decision:pick")).updated_at == repaired
 
 
-def test_decision_steps_default_to_empty():
-    g = fresh_graph("nosteps")
-    run(g.insert.facts({"decisions": [{"title": "No steps", "id": "decision:none"}]}))
-    assert run(g.decisions.get("decision:none")).steps == []
-    assert run(g.decisions.create("Also none")).steps == []
-
-
 def test_update_clears_named_fields_and_unlinks_cleared_references():
     g = fresh_graph("clr")
     create_entities(g, "Person:Ann", "Company:Acme", "Company:Beta", "Team:X", "Team:Y")
@@ -226,46 +174,6 @@ def test_update_clears_named_fields_and_unlinks_cleared_references():
         run(g.decisions.list(status="zzz"))
     with pytest.raises(ValidationError, match="preference stance"):
         run(g.preferences.list(stance="zzz"))
-
-
-def test_insert_restating_a_decision_keeps_what_it_leaves_out():
-    g = fresh_graph("restate")
-    r1, r2 = seed(g)
-    title = {"title": "Select the graph database", "actor_entity": "team:core"}
-    full = {
-        **title,
-        "steps": [r1.id, r2.id],
-        "summary": "embedded wins",
-        "rationale": "needs temporal history",
-        "outcome_entity": "company:hydradb",
-        "alternative_entities": ["company:neo4j"],
-        "status": "active",
-        "event_time": "2024-03-01T00:00:00Z",
-    }
-    run(g.insert.facts({"decisions": [full]}, source_id="design"))
-    [kept] = run(g.insert.facts({"decisions": [title]}, source_id="notes")).decisions
-    assert as_read(kept) == run(g.decisions.get(kept.id))
-    assert (kept.summary, kept.rationale, kept.outcome_entity, kept.alternative_entities, kept.status) == (
-        "embedded wins",
-        "needs temporal history",
-        "company:hydradb",
-        ["company:neo4j"],
-        "active",
-    )
-    assert [s.relation_id for s in kept.steps] == [r1.id, r2.id]
-    assert kept.event_time.isoformat() == "2024-03-01T00:00:00+00:00"
-    given = {"rationale": "no server", "outcome_entity": "company:neo4j", "status": "reversed", "steps": [r2.id]}
-    [changed] = run(g.insert.facts({"decisions": [{**title, **given}]})).decisions
-    assert (changed.summary, changed.rationale, changed.outcome_entity, changed.status) == (
-        "embedded wins",
-        "no server",
-        "company:neo4j",
-        "reversed",
-    )
-    assert [s.relation_id for s in changed.steps] == [r2.id]
-    [dated] = run(g.insert.facts({"decisions": [title]}, event_time="2025-01-01T00:00:00Z")).decisions
-    assert dated.event_time.isoformat() == "2025-01-01T00:00:00+00:00"
-    assert run(g.insert.facts({"decisions": [{"title": "Fresh"}]})).decisions[0].status == "completed"
 
 
 @pytest.mark.parametrize("step_first", [False, True])

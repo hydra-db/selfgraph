@@ -11,8 +11,7 @@ import {
   ValidationError,
 } from "../src/index.js";
 import type { CypherResult } from "../src/models.js";
-import type { GraphStore } from "../src/protocols.js";
-import { STORE_METHODS } from "../src/protocols.js";
+import { type GraphStore, STORE_METHODS } from "../src/protocols.js";
 import { LocalHydraDBStore } from "../src/stores/localHydradb.js";
 
 class CypherOnly {

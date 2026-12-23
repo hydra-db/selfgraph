@@ -146,7 +146,6 @@ import {
   startLocalSetting,
   storeKind,
   surfaced,
-  switchSetting,
   syncFiles,
   version,
 } from "./runtime.js";
@@ -2542,11 +2541,7 @@ export function buildParser(): Command<[], GlobalOptions> {
       emit(cmd, async (g) => {
         const facts = await g.exportFacts();
         if (file === undefined || file === "-") return facts;
-        try {
-          writeFileSync(file, `${dumps(facts)}\n`, "utf8");
-        } catch (exc) {
-          throw new ValidationError(`cannot write the facts to ${pyRepr(file)}: ${writeError(exc)}`, { field: "file" });
-        }
+        writeCliFile(file, `${dumps(facts)}\n`, "facts", "file");
         return { file, ...Object.fromEntries(Object.entries(facts).map(([key, items]) => [key, items.length])) };
       }),
     );
@@ -2606,13 +2601,7 @@ export function buildParser(): Command<[], GlobalOptions> {
         const rows = await g.exportSnapshot();
         const text = rows.map((row) => pyJsonDumps(row, { sortKeys: true, ensureAscii: false })).join("\n");
         if (file === undefined || file === "-") return new Text(text);
-        try {
-          writeFileSync(file, `${text}\n`, "utf8");
-        } catch (exc) {
-          throw new ValidationError(`cannot write the snapshot to ${pyRepr(file)}: ${writeError(exc)}`, {
-            field: "file",
-          });
-        }
+        writeCliFile(file, `${text}\n`, "snapshot", "file");
         const count = (kind: string) => rows.filter((row) => row.kind === kind).length;
         return { file, nodes: count("node"), edges: count("edge") };
       }),

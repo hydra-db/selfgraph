@@ -8,15 +8,13 @@ from .errors import ValidationError
 
 OUTPUTS = ("auto", "json", "text")
 COLORS = ("auto", "always", "never")
-_STYLES = {"bold": "1", "dim": "2", "red": "31", "green": "32", "yellow": "33", "cyan": "36", "error": "1;31"}
+_STYLES = {"dim": "2", "red": "31", "green": "32", "yellow": "33", "cyan": "36", "error": "1;31"}
 _STATUS_STYLES = {
     "added": "green",
     "created": "green",
-    "ready": "green",
     "updated": "yellow",
     "removed": "red",
     "failed": "red",
-    "not ready": "red",
 }
 _STATUSES = ("added", "updated", "removed", "failed", "unchanged")
 _CHANGES = ("created", "updated", "unchanged")

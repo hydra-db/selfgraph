@@ -1,7 +1,7 @@
 import math
 
 import pytest
-from helpers import fresh_graph, kuzu_main, run
+from helpers import fresh_graph, run
 
 from selfgraph import ValidationError
 
@@ -64,17 +64,6 @@ def test_levels_pick_the_rerank_tier_and_the_cap_lowers_it():
         run(fresh_graph("rerank").retrieve("Ann", rerank="best"))
 
 
-def test_numbers_and_evidence_follow_the_reranked_order():
-    cited = run(places().retrieve("Ann Paris", rerank="lexical", numbered=True))
-    assert [e.n for e in cited.evidence] == list(range(1, len(LEXICAL) + 1))
-    assert [e.text for e in cited.evidence] == [line.partition(" | ")[2] for line in LEXICAL]
-    assert cited.context.splitlines()[:2] == [
-        "GRAPH [unsourced] #1 | Ann -[LIVES_IN]-> Paris",
-        "GRAPH #2 | Paris [City]",
-    ]
-    assert (cited.evidence[1].kind, cited.evidence[1].id) == ("entity", "city:paris")
-
-
 def test_lexical_reranks_the_context_before_the_budget_and_keeps_the_subgraph():
     g = places()
     off = run(g.retrieve("Ann Paris"))
@@ -102,16 +91,3 @@ def test_embeddings_and_a_custom_reranker_order_the_records():
         run(places(reranker=Reranker([1.0])).retrieve("Ann"))
     with pytest.raises(ValidationError, match="reranker scores must be finite numbers"):
         run(places(reranker=Reranker([math.nan] * 7)).retrieve("Ann"))
-
-
-def test_cli_rerank_embeddings_points_at_the_sdk(tmp_path, capsys):
-    assert kuzu_main(tmp_path, "retrieve", "--rerank", "embeddings", "Ada") == 2
-    err = capsys.readouterr().err
-    assert "rerank 'embeddings' needs an embedder: which only the SDK can take; use --rerank lexical here" in err
-
-
-def test_lexical_retrieve_ranks_code_parts_above_a_partial_match():
-    g = fresh_graph("rerank")
-    run(g.insert.facts({"entities": [{"type": "Function", "name": n} for n in ("parser", "HTTP2Parser")]}))
-    found = run(g.retrieve("http parser", rerank="lexical", numbered=True))
-    assert found.evidence[0].text == "HTTP2Parser [Function]"

@@ -4,7 +4,6 @@ import { epochMicros, fromIso, parseIso, toIso } from "./internal/time.js";
 import { L_ENTITY, L_MERGE, L_PROFILE, L_SOURCE_VERSION, L_TOMBSTONE, L_TRACE } from "./labels.js";
 import {
   type Certification,
-  type DecisionTrace,
   type GraphDiff,
   type Preference,
   type Relation,
@@ -16,6 +15,7 @@ import { decodeTraces, edgesAt, preferenceOf, relationOf, scanNodes } from "./op
 import type { GraphPrimitives, Props } from "./protocols.js";
 import { decodeMerges } from "./resolution.js";
 import { cursorText, encodeCursor } from "./resources/common.js";
+import { decisionRefs } from "./retrieval.js";
 import { decodeEntity, decodeRelation, decodeSourceVersion, decodeTombstone } from "./serde.js";
 
 const order = (a: { id: string; revision: number }, b: { id: string; revision: number }): number =>
@@ -29,18 +29,6 @@ const order = (a: { id: string; revision: number }, b: { id: string; revision: n
  */
 const ownCertifications = (relation: Relation): Certification[] =>
   relation.certifications.filter((c) => epochMicros(relation.created_at) <= epochMicros(c.at));
-
-/**
- * Page through every node of one label in id order.
- *
- * @param runner (GraphPrimitives): the graph reader.
- * @param ns (string): the namespace.
- * @param label (string): the node label.
- * @return (AsyncGenerator<Props[]>): each non-empty page of node properties.
- */
-function nodes(runner: GraphPrimitives, ns: string, label: string): AsyncGenerator<Props[]> {
-  return scanNodes(runner, ns, label);
-}
 
 /**
  * Keep a version retired in the window, one per id and retirement time, the newest revision winning.
@@ -119,7 +107,7 @@ async function relations(
 ): Promise<void> {
   const retired = new Map<string, Relation>();
   const written = new Map<string, number>();
-  for await (const page of nodes(runner, ns, L_ENTITY)) {
+  for await (const page of scanNodes(runner, ns, L_ENTITY)) {
     for (const row of page) {
       const entity = decodeEntity(row);
       written.set(entity.id, epochMicros(entity.created_at));
@@ -132,7 +120,7 @@ async function relations(
       addRelation(relation, within, result, retired);
     }
   }
-  for await (const page of nodes(runner, ns, L_TOMBSTONE)) {
+  for await (const page of scanNodes(runner, ns, L_TOMBSTONE)) {
     for (const row of page) {
       const tombstone = decodeTombstone(row);
       const last = written.get(tombstone.id);
@@ -189,7 +177,7 @@ export async function graphDiff(runner: GraphPrimitives, ns: string, since: Date
     stamp !== null && epochMicros(since) < epochMicros(stamp) && epochMicros(stamp) <= epochMicros(until);
   await relations(runner, ns, within, result);
   const retired = new Map<string, Preference>();
-  for await (const page of nodes(runner, ns, L_PROFILE)) {
+  for await (const page of scanNodes(runner, ns, L_PROFILE)) {
     const from = page.map((row) => row.id as string);
     for (const row of await edgesAt(runner, ns, { from_label: L_PROFILE, to_label: L_ENTITY }, "from_in", from)) {
       const preference = preferenceOf(row);
@@ -200,7 +188,7 @@ export async function graphDiff(runner: GraphPrimitives, ns: string, since: Date
     }
   }
   result.preferences_retired = byRetirement(retired);
-  for await (const page of nodes(runner, ns, L_TRACE)) {
+  for await (const page of scanNodes(runner, ns, L_TRACE)) {
     const rows = page.filter((row) => within(fromIso(row.created_at)) || within(fromIso(row.updated_at)));
     for (const trace of await decodeTraces(runner, ns, rows)) {
       if (within(trace.created_at)) result.decisions_created.push(trace);
@@ -209,14 +197,14 @@ export async function graphDiff(runner: GraphPrimitives, ns: string, since: Date
       }
     }
   }
-  for await (const page of nodes(runner, ns, L_MERGE)) {
+  for await (const page of scanNodes(runner, ns, L_MERGE)) {
     const rows = page.filter((row) => within(fromIso(row.created_at)) || within(fromIso(row.reverted_at)));
     for (const record of await decodeMerges(runner, ns, rows)) {
       if (within(record.created_at)) result.entities_merged.push(record);
       if (within(record.reverted_at)) result.entities_unmerged.push(record);
     }
   }
-  for await (const page of nodes(runner, ns, L_SOURCE_VERSION)) {
+  for await (const page of scanNodes(runner, ns, L_SOURCE_VERSION)) {
     result.source_versions_added.push(...page.map(decodeSourceVersion).filter((v) => within(v.created_at)));
   }
   for (const versions of [
@@ -234,17 +222,6 @@ export async function graphDiff(runner: GraphPrimitives, ns: string, since: Date
     tombstones.sort((a, b) => comparePy(a.id, b.id) || epochMicros(a.deleted_at) - epochMicros(b.deleted_at));
   }
   return result;
-}
-
-/**
- * The entities a decision trace names: its actor, outcome, alternatives, and the endpoints of its steps.
- *
- * @param trace (DecisionTrace): the decision trace.
- * @return (Set<string | null>): the entity ids, with null for an unset actor or outcome.
- */
-function decisionEntities(trace: DecisionTrace): Set<string | null> {
-  const steps = trace.steps.flatMap((step) => [step.from_entity, step.to_entity]);
-  return new Set([trace.actor_entity, trace.outcome_entity, ...trace.alternative_entities, ...steps]);
 }
 
 /**
@@ -272,8 +249,8 @@ export function aboutEntity(result: GraphDiff, entityId: string): GraphDiff {
   result.preferences_added = result.preferences_added.filter(preference);
   result.preferences_revised = result.preferences_revised.filter(preference);
   result.preferences_retired = result.preferences_retired.filter(preference);
-  result.decisions_created = result.decisions_created.filter((d) => decisionEntities(d).has(entityId));
-  result.decisions_updated = result.decisions_updated.filter((d) => decisionEntities(d).has(entityId));
+  result.decisions_created = result.decisions_created.filter((d) => decisionRefs(d).includes(entityId));
+  result.decisions_updated = result.decisions_updated.filter((d) => decisionRefs(d).includes(entityId));
   result.entities_merged = result.entities_merged.filter(merge);
   result.entities_unmerged = result.entities_unmerged.filter(merge);
   result.source_versions_added = [];

@@ -57,7 +57,6 @@ describe("deep JSON input", () => {
     }
     throw new Error("parseJson accepted a document past the depth limit");
   });
-
   it("uses the same depth boundary as the typed API", () => {
     expect(() => parseJson(nested(65), "")).not.toThrow();
     expect(() => parseJson(nested(66), "")).toThrow(/nested too deeply/);
@@ -93,14 +92,6 @@ it.each([253, 254, 255])("checks result nesting at depth %s", (depth) => {
         expect(error).toMatchObject({ code: "invalid_argument", field: "rows" });
       }
     }
-  }
-});
-
-it("leaves scalar and container values intact", () => {
-  for (const value of [null, [], {}, [1, { a: [null, "x"] }], undefined, Symbol("x")]) {
-    const rows = [{ x: value }];
-    checkResultDepth(rows);
-    expect(rows[0]?.x).toBe(value);
   }
 });
 

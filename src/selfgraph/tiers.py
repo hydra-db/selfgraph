@@ -93,17 +93,16 @@ def require_level(field: str, level: object) -> None:
         raise ValidationError(f"{field} must be one of {', '.join(LEVELS)}, got {level!r}")
 
 
-def require_tier(capability: str, tier: object, field: str | None = None) -> None:
+def require_tier(capability: str, tier: object) -> None:
     """Reject a tier name that is not on a capability's ladder.
 
     @param capability (str): the ladder name.
     @param tier (object): the tier.
-    @param field (str | None): the option name for the error, or None for the capability name.
     @return (None): nothing; raises ValidationError on anything else.
     """
     ladder = LADDERS[capability]
     if tier not in ladder:
-        raise ValidationError(f"{field or capability} must be one of {', '.join(ladder)}, got {tier!r}")
+        raise ValidationError(f"{capability} must be one of {', '.join(ladder)}, got {tier!r}")
 
 
 def clamp(capability: str, tier: str, max_tier: str) -> str:

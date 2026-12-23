@@ -537,27 +537,22 @@ const LIVE_PAGE = 256;
 const RELATION_ID_BATCH = 256;
 const EXISTS_BATCH = 256;
 const WRITE_GENERATION_SLOTS = 16;
+const MAX_RIVALS = 20;
 
 /**
- * Call a skip/limit list function page by page until it runs dry or reaches the cap.
+ * Call a skip/limit list function page by page until it runs dry.
  *
  * @param fetch ((skip: number, limit: number) => Promise<T[]>): the list call.
- * @param cap (number): the most rows to read.
  * @param page (number): the rows to read per call.
  * @return (T[]): every row read, in store order.
  */
-export async function scan<T>(
-  fetch: (skip: number, limit: number) => Promise<T[]>,
-  cap = Number.POSITIVE_INFINITY,
-  page = PAGE,
-): Promise<T[]> {
+export async function scan<T>(fetch: (skip: number, limit: number) => Promise<T[]>, page = PAGE): Promise<T[]> {
   const out: T[] = [];
-  while (out.length < cap) {
+  for (;;) {
     const batch = await fetch(out.length, page);
     out.push(...batch);
-    if (batch.length < page) break;
+    if (batch.length < page) return out;
   }
-  return out;
 }
 
 /**
@@ -679,7 +674,7 @@ export async function nodesWhere(
 ): Promise<Props[]> {
   const rows: Props[] = [];
   for (const batch of batches(values)) {
-    rows.push(...(await scan(nodeListing(runner, ns, label, { equals, any_of: { [key]: batch } }), Infinity, BATCH)));
+    rows.push(...(await scan(nodeListing(runner, ns, label, { equals, any_of: { [key]: batch } }), BATCH)));
   }
   return rows;
 }
@@ -992,7 +987,7 @@ async function heldSources(
   for (const batch of batches([...whole])) {
     for (const of of batches(sources)) {
       const listing = nodeListing(runner, ns, L_EVIDENCE, { any_of: { target_id: batch, source_id: of } });
-      rows.push(...(await scan(listing, Infinity, BATCH)));
+      rows.push(...(await scan(listing, BATCH)));
     }
   }
   const live = await liveSources(runner, ns, rows);
@@ -2588,7 +2583,7 @@ export function allEdges(
   filter: Omit<MatchEdgesOptions, "skip" | "limit">,
   page = BATCH,
 ): Promise<EdgeRow[]> {
-  return scan((skip, limit) => runner.matchEdges(ns, { ...filter, skip, limit }), Infinity, page);
+  return scan((skip, limit) => runner.matchEdges(ns, { ...filter, skip, limit }), page);
 }
 
 /**
@@ -2609,7 +2604,7 @@ export async function preferencesAbout(runner: Runner, ns: string, eids: Readonl
       equals: { about_entity: [...eids][0]! },
     });
   }
-  const profiles = (await scan(nodeListing(runner, ns, L_PROFILE, {}), Infinity, BATCH)).map(idOf);
+  const profiles = (await scan(nodeListing(runner, ns, L_PROFILE, {}), BATCH)).map(idOf);
   const current = await edgesAt(runner, ns, { from_label: L_PROFILE, current_only: true }, "from_in", profiles);
   current.sort((a, b) => comparePy(idOf(a.props), idOf(b.props)));
   return current.filter((e) => eids.has(e.props.about_entity as string));
@@ -3631,18 +3626,13 @@ export class Contradictions {
    * Validity intervals of a relation by its recorded revisions and retirements.
    *
    * @param rid (string): the relation id.
-   * @param retired (ReadonlyMap<string, [string, Date]> | undefined): pending retirements from the current settle run.
+   * @param retired (ReadonlyMap<string, [string, Date]>): pending retirements from the current settle run.
    * @return (Array<[Date, Date | null]>): list of [start, end] intervals where the relation was valid.
    */
-  private factWindows(rid: string, retired?: ReadonlyMap<string, [string, Date]>): Array<[Date, Date | null]> {
+  private factWindows(rid: string, retired: ReadonlyMap<string, [string, Date]>): Array<[Date, Date | null]> {
     const versions = this.versions.get(rid);
-    if (!versions || versions.length === 0) {
-      const start = this.starts.get(rid);
-      if (start === undefined) return [];
-      const item = retired?.get(rid) ?? this.ended.get(rid);
-      return [[start, item !== undefined ? item[1] : null]];
-    }
-    const item = retired?.get(rid) ?? this.ended.get(rid);
+    if (!versions || versions.length === 0) return [];
+    const item = retired.get(rid) ?? this.ended.get(rid);
     let checkVersions = versions;
     if (item !== undefined) {
       const last = versions.at(-1)!;
@@ -4211,15 +4201,13 @@ async function contradictionCheck(
  * @param ns (string): the namespace.
  * @param written (readonly Relation[]): the relations a write just stored.
  * @param caps (ReadonlyMap<string, RelationCap> | null): the schema's max_count limits by relation type.
- * @param limit (number): the most rivals to list per relation, lowest id first.
- * @return (Map<string, EdgeRow[]>): each written relation id with a rival, mapped to the rivals' edge rows.
+ * @return (Map<string, EdgeRow[]>): each written relation id with a rival, mapped to its first MAX_RIVALS rivals' edge rows, lowest id first.
  */
 export async function rivalRelations(
   runner: Runner,
   ns: string,
   written: readonly Relation[],
   caps: ReadonlyMap<string, RelationCap> | null,
-  limit: number,
 ): Promise<Map<string, EdgeRow[]>> {
   const fresh = written.filter((r) => r.is_current && !caps?.has(r.type));
   const batch = new Set(written.map((r) => r.id));
@@ -4244,7 +4232,7 @@ export async function rivalRelations(
           (e.type === rel.type) !== (e.to_id === rel.to_entity) &&
           epochMicros(effectiveTime(relationOf(e))) <= epochMicros(effectiveTime(rel)),
       );
-    if (rivals.length) out.set(rel.id, rivals.slice(0, limit));
+    if (rivals.length) out.set(rel.id, rivals.slice(0, MAX_RIVALS));
   }
   return out;
 }
@@ -4270,15 +4258,7 @@ export async function retireRelations(
     if (!gone.has(idOf(edge.props))) gone.set(idOf(edge.props), retiredEdge(edge, by, at, known));
   }
   const rows: EdgeWrite[] = [...gone.values()].map((e) => [e.type, e.from_id, e.to_id, e.props]);
-  precheckEdges(runner, ns, L_ENTITY, L_ENTITY, rows);
-  if (rows.length) {
-    await schedule(
-      runner,
-      ns,
-      rows.map(([, , , props]) => props),
-    );
-    await runner.createEdges(ns, L_ENTITY, L_ENTITY, rows);
-  }
+  await writeVersions(runner, ns, L_ENTITY, rows);
   return [...gone.values()].map(relationOf);
 }
 
@@ -4349,11 +4329,10 @@ export async function resettleEndpoints(
       if (!allowed.has(idOf(edge.props)) && !keep.has(idOf(edge.props))) drop.add(idOf(edge.props));
     stale = stale.filter((edge) => allowed.has(idOf(edge.props)));
   }
-  const gone = new Set(moved.map((edge) => idOf(edge.props)));
   const older = new Map<string, EdgeWrite>();
   for (const [rid, edges] of inPlace ? every : []) {
     for (const edge of edges) {
-      if (edge === found.get(rid) || !gone.has(edge.props.invalidated_by as string)) continue;
+      if (edge === found.get(rid) || !movedIds.has(edge.props.invalidated_by as string)) continue;
       const props = { ...edge.props, invalidated_at: null, invalidated_by: null, invalidated_known_at: null };
       older.set(`${rid}:${revisionOf(edge)}`, [edge.type, edge.from_id, edge.to_id, props]);
     }
@@ -4423,15 +4402,7 @@ export async function resettleEndpoints(
     const gone = retiredEdge(edge, by, when, at, inPlace);
     rows.push([gone.type, gone.from_id, gone.to_id, gone.props]);
   }
-  precheckEdges(runner, ns, L_ENTITY, L_ENTITY, rows);
-  if (rows.length) {
-    await schedule(
-      runner,
-      ns,
-      rows.map(([, , , props]) => props),
-    );
-    await runner.createEdges(ns, L_ENTITY, L_ENTITY, rows);
-  }
+  await writeVersions(runner, ns, L_ENTITY, rows);
   return restored;
 }
 
@@ -5914,6 +5885,26 @@ export async function schedule(runner: Runner, ns: string, versions: Iterable<Pr
 }
 
 /**
+ * Check, schedule, and write relation or preference versions, or write nothing without any.
+ *
+ * @param runner (Runner): the graph runner, inside the write's transaction.
+ * @param ns (string): the namespace.
+ * @param label (string): the source node label, L_ENTITY or L_PROFILE.
+ * @param rows (EdgeWrite[]): the versions, as createEdges takes them.
+ * @return (Promise<void>): nothing; throws when the store would reject a write.
+ */
+export async function writeVersions(runner: Runner, ns: string, label: string, rows: EdgeWrite[]): Promise<void> {
+  precheckEdges(runner, ns, label, L_ENTITY, rows);
+  if (!rows.length) return;
+  await schedule(
+    runner,
+    ns,
+    rows.map(([, , , props]) => props),
+  );
+  await runner.createEdges(ns, label, L_ENTITY, rows);
+}
+
+/**
  * Read every version of each relation and preference recorded on the namespace's schedule for a day not over.
  *
  * @param runner (Runner): the graph runner.
@@ -6025,15 +6016,14 @@ export async function readAtHeld(
 }
 
 /**
- * The time a read goes by, as readAtHeld gives it with no kept schedule.
+ * The time a default read goes by, as readAtHeld gives it with no kept schedule.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
- * @param asOf (AsOf | null): the time the caller asked for, or null for the current graph.
  * @return (Promise<AsOf | null>): the time to read at, or null to read the current versions.
  */
-export async function readAt(runner: Runner, ns: string, asOf: AsOf | null = null): Promise<AsOf | null> {
-  return readAtHeld(runner, ns, asOf, null);
+export async function readAt(runner: Runner, ns: string): Promise<AsOf | null> {
+  return readAtHeld(runner, ns, null, null);
 }
 
 /**
@@ -6116,7 +6106,7 @@ export async function relationsAsOf(
   countSources = false,
 ): Promise<Relation[]> {
   if (asOf.scheduled) {
-    const rows = await scan((skip, limit) => listRelations(runner, ns, { ...anchor, skip, limit }), Infinity, BATCH);
+    const rows = await scan((skip, limit) => listRelations(runner, ns, { ...anchor, skip, limit }), BATCH);
     return withScheduled(
       rows,
       asOf,
@@ -6259,7 +6249,7 @@ export function entityAt(entity: Entity, history: PropertyVersion[], asOf: AsOf)
 export async function preferencesAsOf(runner: Runner, ns: string, asOf: AsOf | null): Promise<Preference[]> {
   const asked = explicit(asOf);
   if (asked === null) {
-    const rows = await scan((skip, limit) => listPreferences(runner, ns, { skip, limit }), Infinity, BATCH);
+    const rows = await scan((skip, limit) => listPreferences(runner, ns, { skip, limit }), BATCH);
     return withScheduled(rows, asOf, "preference");
   }
   const edges = (await allEdges(runner, ns, { from_label: L_PROFILE, to_label: null }, PAGE)).filter((e) =>
@@ -6330,18 +6320,6 @@ function insertedCertifications(rel: ParsedRelationInput): Props {
 }
 
 /**
- * Mark the current version of a relation as verified by someone, in place, or clear the mark when by is null.
- *
- * @param runner (Runner): the graph runner.
- * @param ns (string): the namespace.
- * @param rid (string): the relation id.
- * @param by (string | null): who verified it, or null to remove the certification.
- * @param at (Date): when it was certified.
- * @param mode (string): the endpoint contradiction mode.
- * @param caps (ReadonlyMap<string, RelationCap> | null | undefined): schema endpoint limits.
- * @return (Relation): the stored version after certification and settlement.
- */
-/**
  * Read the version a certification marks: the current one, else the newest while its retirement is ahead.
  *
  * @param runner (Runner): the graph runner.
@@ -6376,6 +6354,18 @@ async function validNow(runner: Runner, ns: string, current: Relation | Preferen
   return edges.find((e) => revisionOf(e) === shown.revision)!;
 }
 
+/**
+ * Mark the current version of a relation as verified by someone, in place, or clear the mark when by is null.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param rid (string): the relation id.
+ * @param by (string | null): who verified it, or null to remove the certification.
+ * @param at (Date): when it was certified.
+ * @param mode (string): the endpoint contradiction mode.
+ * @param caps (ReadonlyMap<string, RelationCap> | null | undefined): schema endpoint limits.
+ * @return (Relation): the stored version after certification and settlement.
+ */
 export async function certifyRelation(
   runner: Runner,
   ns: string,
@@ -6690,13 +6680,7 @@ export async function correctPreference(
     changed = [pid, rivalId].sort(comparePy);
   }
   const written = rows.map((e): EdgeWrite => [e.type, e.from_id, e.to_id, e.props]);
-  precheckEdges(runner, ns, L_PROFILE, L_ENTITY, written);
-  await schedule(
-    runner,
-    ns,
-    written.map(([, , , props]) => props),
-  );
-  await runner.createEdges(ns, L_PROFILE, L_ENTITY, written);
+  await writeVersions(runner, ns, L_PROFILE, written);
   const shown = rows.find((e) => e.props.id === pid && revisionOf(e) === was.revision) ?? edge;
   return { preference: preferenceOf(shown), changed };
 }
@@ -6721,7 +6705,7 @@ export async function sourceTargets(
 ): Promise<Set<string>> {
   const versions = await versionsOf(runner, ns, sourceId);
   const replaced = new Set(versions.filter((row) => (row.replaced_by ?? null) !== null).map((row) => row.id as string));
-  const listed = await scan(nodeListing(runner, ns, L_EVIDENCE, { equals: { source_id: sourceId } }), Infinity, BATCH);
+  const listed = await scan(nodeListing(runner, ns, L_EVIDENCE, { equals: { source_id: sourceId } }), BATCH);
   const rows = listed.filter((row) => !replaced.has(row.source_version as string));
   if (only === null) return new Set(rows.map((row) => row.target_id as string));
   const others = new Set(rows.filter((row) => row.source_version !== only).map((row) => row.target_id as string));
@@ -6792,7 +6776,7 @@ function inheritedStart(
 
 /** List every version node of a source, linked or left unlinked by a failed insert. */
 const versionNodes = (runner: Runner, ns: string, sourceId: string): Promise<Props[]> =>
-  scan(nodeListing(runner, ns, L_SOURCE_VERSION, { equals: { source_id: sourceId } }), Infinity, BATCH);
+  scan(nodeListing(runner, ns, L_SOURCE_VERSION, { equals: { source_id: sourceId } }), BATCH);
 
 /** Keep the version ids no other version replaced, oldest first, by creation time and then id. */
 const unreplaced = (rows: Props[]): string[] =>
@@ -6849,8 +6833,8 @@ export async function retiredEntities(runner: Runner, ns: string, entityIds: rea
   const page = (filter: { from_in?: string[]; to_in?: string[] }) => (skip: number, limit: number) =>
     listRelations(runner, ns, { skip, limit, ...filter });
   for (const batch of batches(stale)) {
-    for (const rel of await scan(page({ from_in: batch }), Infinity, BATCH)) linked.add(rel.from_entity);
-    for (const rel of await scan(page({ to_in: batch }), Infinity, BATCH)) linked.add(rel.to_entity);
+    for (const rel of await scan(page({ from_in: batch }), BATCH)) linked.add(rel.from_entity);
+    for (const rel of await scan(page({ to_in: batch }), BATCH)) linked.add(rel.to_entity);
   }
   return new Set(stale.filter((eid) => !linked.has(eid)));
 }
@@ -7382,7 +7366,7 @@ export async function eraseSource(
   if ((await runner.getNode(ns, L_SOURCE, nodeId)) === null) {
     throw new NotFoundError("Source", sourceId, undefined, { namespace: ns });
   }
-  const rows = await scan(nodeListing(runner, ns, L_EVIDENCE, { equals: { source_id: sourceId } }), Infinity, BATCH);
+  const rows = await scan(nodeListing(runner, ns, L_EVIDENCE, { equals: { source_id: sourceId } }), BATCH);
   const evidence = rows.map(idOf);
   const targets = dedupList(rows.map((row) => row.target_id as string));
   const others = (await nodesWhere(runner, ns, L_EVIDENCE, "target_id", targets)).filter(
@@ -7603,9 +7587,7 @@ async function writtenByHand(
       continue;
     }
     if (!tid.startsWith("preference:")) continue;
-    const edges = (await typedEdgeVersions(runner, ns, tid, isPreferenceType)).sort(
-      (a, b) => revisionOf(a) - revisionOf(b),
-    );
+    const edges = await preferenceEdges(runner, ns, tid);
     const ended = dedupList(
       edges.map((e) => (e.props.invalidated_by as string | null | undefined) ?? "").filter((v) => v),
     );
@@ -7723,15 +7705,7 @@ async function restoreStances(
     };
     restored.push([edge.type, edge.from_id, edge.to_id, props]);
   }
-  precheckEdges(runner, ns, L_PROFILE, L_ENTITY, restored);
-  if (restored.length) {
-    await schedule(
-      runner,
-      ns,
-      restored.map(([, , , props]) => props),
-    );
-    await runner.createEdges(ns, L_PROFILE, L_ENTITY, restored);
-  }
+  await writeVersions(runner, ns, L_PROFILE, restored);
 }
 
 /**
@@ -7789,7 +7763,7 @@ function nextVersion(
  */
 async function versionTargets(runner: Runner, ns: string, sourceId: string, version: string): Promise<string[]> {
   const equals = { source_id: sourceId, source_version: version };
-  const rows = await scan(nodeListing(runner, ns, L_EVIDENCE, { equals }), Infinity, BATCH);
+  const rows = await scan(nodeListing(runner, ns, L_EVIDENCE, { equals }), BATCH);
   return [...new Set(rows.map((row) => row.target_id as string))].sort(comparePy);
 }
 

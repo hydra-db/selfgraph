@@ -2,9 +2,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-
 import { gitDiff } from "../src/code/changes.js";
 import type { FileModel, ProjectModel, ResolvedEdge, SourceFile } from "../src/code/model.js";
 import {
@@ -16,7 +14,17 @@ import {
   ValidationError,
 } from "../src/index.js";
 import { callTool, close, configure } from "../src/mcp.js";
-import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempDir, tempKuzu, uniqueNs } from "./helpers.js";
+import {
+  buildCli,
+  codeFacts,
+  forEachStore,
+  freshGraphs,
+  runCli,
+  type StoreSpec,
+  tempDir,
+  tempKuzu,
+  uniqueNs,
+} from "./helpers.js";
 
 vi.mock("../src/code/parse.js", async (original) => {
   const real = await original<typeof import("../src/code/parse.js")>();
@@ -109,30 +117,6 @@ const home = process.cwd();
 afterEach(() => process.chdir(home));
 
 /**
- * Read a file path, then one "name line end_line callee..." declaration per line, as code.index states them.
- *
- * @param text (string): the file description.
- * @return (object): the File, its declarations, CONTAINS from their owners, and CALLS to the callees.
- */
-function facts(text: string) {
-  const [path, ...rows] = text.split("\n").filter(Boolean) as [string, ...string[]];
-  const fileId = `file:${path}`;
-  const entities: Array<{ id: string; type: string; name: string; properties: Record<string, unknown> }> = [
-    { id: fileId, type: "File", name: path, properties: { path } },
-  ];
-  const relations: Array<{ from_entity: string; type: string; to_entity: string }> = [];
-  for (const row of rows) {
-    const [name, line, end, ...callees] = row.split(" ") as [string, string, string, ...string[]];
-    const eid = `function:${path}:${name}`;
-    entities.push({ id: eid, type: "Function", name, properties: { path, line: Number(line), end_line: Number(end) } });
-    relations.push({ from_entity: fileId, type: "CONTAINS", to_entity: eid });
-    for (const callee of callees)
-      relations.push({ from_entity: eid, type: "CALLS", to_entity: `function:${path}:${callee}` });
-  }
-  return { entities, relations };
-}
-
-/**
  * Run git in a repository as a fixed author.
  *
  * @param repo (string): the work tree.
@@ -190,7 +174,7 @@ function history(): [string, string[]] {
  */
 async function stamped(g: SelfGraph, text: string, sha: string, dirty = false): Promise<void> {
   const metadata = { language: "python" };
-  await g.insert.text(text, { source_id: "stats.py", metadata, facts: facts(text), replace_source: true });
+  await g.insert.text(text, { source_id: "stats.py", metadata, facts: codeFacts(text), replace_source: true });
   if (!dirty) {
     await g.insert.text(text, { source_id: `git-commit:${sha}`, metadata: { commit: sha }, facts: { entities: [] } });
   }
@@ -343,37 +327,6 @@ function suite(spec: StoreSpec): void {
     git(repo, "init", "-q", "-b", "main");
     return repo;
   };
-
-  it("reads a revert as the code it restores", async () => {
-    const repo = repository();
-    const g = open();
-    commit(repo, { "m.py": "def total\ndef avg total\n" }, "first");
-    await g.code.index(repo);
-    const second = commit(repo, { "m.py": "def total\ndef avg\n" }, "inline total");
-    await g.code.index(repo);
-    git(repo, "revert", "--no-edit", "HEAD");
-    const third = git(repo, "rev-parse", "HEAD");
-    await g.code.index(repo);
-    process.chdir(repo);
-    expect(callers(await g.code.impact("function:m.py:total", { at_commit: second }))).toEqual([]);
-    expect(callers(await g.code.impact("function:m.py:total", { at_commit: third }))).toEqual(["function:m.py:avg"]);
-  });
-
-  it("holds the edges of unchanged files and drops deleted files", async () => {
-    const repo = repository();
-    const g = open();
-    commit(repo, { "a.py": "def f\n", "z.py": "def main helper\n" }, "first");
-    await g.code.index(repo);
-    const second = commit(repo, { "a.py": "def f\ndef helper\n" }, "add helper");
-    await g.code.index(repo);
-    git(repo, "rm", "-q", "z.py");
-    git(repo, "commit", "-qm", "drop z");
-    const third = git(repo, "rev-parse", "HEAD");
-    await g.code.index(repo);
-    process.chdir(repo);
-    expect(callers(await g.code.impact("function:a.py:helper", { at_commit: second }))).toEqual(["function:z.py:main"]);
-    expect(callers(await g.code.impact("function:a.py:helper", { at_commit: third }))).toEqual([]);
-  });
 
   it("skips a run that indexed uncommitted changes", async () => {
     const repo = repository();

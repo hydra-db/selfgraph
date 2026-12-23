@@ -13,7 +13,7 @@ from ..ids import _has_control
 from ..models import CodeNotice
 from ._languages import DATA, LANGUAGES, tables
 from ._model import Binding, CallSite, Declaration, FileModel, ModuleRef, Reference, Request, Route, SourceFile, Span
-from ._resolve import clean_type, shape_type
+from ._resolve import _norm, clean_type, shape_type
 
 __all__ = ["available", "parse_file"]
 
@@ -311,8 +311,6 @@ def _declaration(t: dict[str, Any], node: Any, text: _Text) -> tuple[str, str, A
     """
     elixir = t.get("elixir")
     if elixir is not None:
-        if node.type != elixir["call"]:
-            return None
         target = node.child_by_field_name("target")
         args = _first_of(node, ("arguments",))
         head = args.named_children[0] if args is not None and args.named_children else None
@@ -349,8 +347,6 @@ def _declaration(t: dict[str, Any], node: Any, text: _Text) -> tuple[str, str, A
         name, call = found
     elif "name" in spec:
         name = node.child_by_field_name(spec["name"])
-    elif "name_types" in spec:
-        name = _first_of(node, spec["name_types"])
     else:
         name = _identifier(node)
     return kind, spec.get("prefix", "") + text.node(name) if name is not None else "", call
@@ -468,23 +464,6 @@ def _specifier(raw: str) -> str:
     return spec
 
 
-def _normpath(path: str) -> str:
-    """Collapse "." and ".." segments of a relative slash-separated path.
-
-    @param path (str): the path.
-    @return (str): the normalized path, "." when nothing is left.
-    """
-    parts: list[str] = []
-    for part in path.split("/"):
-        if part in ("", "."):
-            continue
-        if part == ".." and parts and parts[-1] != "..":
-            parts.pop()
-        else:
-            parts.append(part)
-    return "/".join(parts) or "."
-
-
 def _module_name(directory: str, spec: str, relative: bool) -> str:
     """Name the module an import refers to: the specifier, or for a relative one the path it leads to from the file.
 
@@ -496,12 +475,12 @@ def _module_name(directory: str, spec: str, relative: bool) -> str:
     if not relative:
         return spec
     if spec.startswith(("./", "../")):
-        return _normpath(directory + "/" + spec)
+        return _norm(directory + "/" + spec) or "."
     if spec.startswith("."):
         dots = len(spec) - len(spec.lstrip("."))
         rest = spec[dots:].replace(".", "/")
-        return _normpath(directory + "/" + "../" * (dots - 1) + rest)
-    return _normpath(directory + "/" + spec)
+        return _norm(directory + "/" + "../" * (dots - 1) + rest) or "."
+    return _norm(directory + "/" + spec) or "."
 
 
 def _import_nodes(rule: dict[str, Any], node: Any) -> list[Any]:
@@ -1294,7 +1273,6 @@ def _table(node: Any, text: _Text, model: FileModel) -> Binding | None:
         elif language == "ruby" and child.type == "assignment":
             candidates.append((child, r"self\.table_name\s*=\s*" + literal, "record"))
     annotations = [c for c in node.named_children if c.type in ("modifiers", "attribute_list")]
-    default = False
     entity = None
     for group in annotations:
         for child in group.named_children:
@@ -1302,7 +1280,7 @@ def _table(node: Any, text: _Text, model: FileModel) -> Binding | None:
             if language == "java":
                 candidates.append((child, r"@Table\s*\(\s*name\s*=\s*" + literal + r"\s*\)", "mapped"))
                 if raw in ("@Entity", "@Entity()"):
-                    default, entity = True, child
+                    entity = child
             elif language == "c_sharp":
                 candidates.append((child, r"Table\s*\(\s*" + literal + r"\s*\)", "mapped"))
     found = [
@@ -1320,8 +1298,8 @@ def _table(node: Any, text: _Text, model: FileModel) -> Binding | None:
     if len(found) == 1 and declared == 1:
         table, mode, child = found[0]
         return Binding("mapping", table, mode, text.span(child), owner)
-    if default and not found and not any(re.match(r"@(?:\w+\.)*Table\b", text.node(c)) for c, _, _ in candidates):
-        return Binding("mapping", name, "mapped", text.span(entity) if entity is not None else text.span(node), owner)
+    if entity and not found and not any(re.match(r"@(?:\w+\.)*Table\b", text.node(c)) for c, _, _ in candidates):
+        return Binding("mapping", name, "mapped", text.span(entity), owner)
     return None
 
 

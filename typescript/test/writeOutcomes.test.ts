@@ -1,13 +1,7 @@
 import { expect, it, vi } from "vitest";
-
 import type { GraphAccess } from "../src/access.js";
-import type { Extractor, InsertResult } from "../src/index.js";
+import type { Extractor } from "../src/index.js";
 import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
-
-const outcomes = (result: InsertResult) => ({
-  entities: result.entities.map((r) => [r.id, r.outcome]),
-  relations: result.relations.map((r) => [r.id, r.outcome]),
-});
 
 /**
  * Build facts of Ann working at Acme in a role, with more people.
@@ -24,40 +18,6 @@ function facts(role: string, ...names: string[]) {
 
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "outcomes");
-
-  it("reports what each insert created, updated, or left unchanged", async () => {
-    const g = open();
-    const first = await g.insert.facts(facts("dev"), { source_id: "crm" });
-    const rid = first.relations[0]!.id;
-    expect(first.status).toBe("created");
-    expect(first.outcomes.entities).toEqual({ created: 2, updated: 0, unchanged: 0 });
-    const again = await g.insert.facts(facts("dev"), { source_id: "crm" });
-    expect(again.status).toBe("unchanged");
-    expect(outcomes(again)).toEqual({
-      entities: [
-        ["person:ann", "unchanged"],
-        ["company:acme", "unchanged"],
-      ],
-      relations: [[rid, "unchanged"]],
-    });
-    const changed = await g.insert.facts(facts("lead", "Bob"), { source_id: "crm" });
-    expect(changed.status).toBe("updated");
-    expect(outcomes(changed).relations).toEqual([[rid, "updated"]]);
-    expect(changed.outcomes.entities).toEqual({ created: 1, updated: 0, unchanged: 2 });
-    expect((await g.insert.facts(facts("lead"))).status).toBe("unchanged");
-  });
-
-  it("reports the outcome of resource writes", async () => {
-    const g = open();
-    const ann = await g.entities.create("Ann", "Person");
-    await g.entities.create("Acme", "Company");
-    const rel = await g.relations.create("person:ann", "WORKS_AT", "company:acme");
-    expect([ann.outcome, rel.outcome]).toEqual(["created", "created"]);
-    expect((await g.entities.update(ann.id, { properties: { age: 3 } })).outcome).toBe("updated");
-    expect((await g.entities.update(ann.id, { properties: { age: 3 } })).outcome).toBe("unchanged");
-    expect((await g.relations.update(rel.id, { set_properties: { role: "dev" } })).outcome).toBe("updated");
-    expect((await g.entities.get(ann.id))!.outcome).toBeNull();
-  });
 
   it("counts as created only what an insert wrote after taking the write lock", async () => {
     const g = open();

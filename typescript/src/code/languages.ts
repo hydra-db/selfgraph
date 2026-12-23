@@ -3,8 +3,6 @@ import type { Entity } from "../models.js";
 
 interface GrammarSpec {
   pypi: string;
-  module: string;
-  function: string;
   npm: string;
   wasm: string;
   version: string;
@@ -25,7 +23,6 @@ export type DeclarationSpec =
       requires?: string;
       tokens?: Record<string, string>;
       name?: string;
-      name_types?: string[];
       head?: HeadRule;
       prefix?: string;
       rest?: boolean;
@@ -121,7 +118,7 @@ export interface LanguageSpec {
   tables?: string;
   modules?: string;
   declarations?: Record<string, DeclarationSpec>;
-  elixir?: { call: string; modules: string[]; functions: string[] };
+  elixir?: { modules: string[]; functions: string[] };
   calls?: Record<string, CallSpec | null>;
   stubs?: { decorator: string; names: string[] };
   imports?: Record<string, ImportRule>;
@@ -132,8 +129,7 @@ export interface LanguageSpec {
 }
 
 export interface LanguageData {
-  version: number;
-  runtime: { pypi: string; npm: string; pypi_version: string; npm_version: string };
+  runtime: { npm: string };
   types: Record<string, string>;
   method_owners: string[];
   excerpts: { declaration: number; call: number; import: number; signature: number; callee: number };

@@ -374,7 +374,6 @@ function writes(key) {
 /* The graph as it stood at the selected write, drawn above the log. It is rebuilt from the times the store keeps:
    a fact holds from its created_at until it is retired (invalidated_known_at) or deleted (deleted_at), and a merge
    undone in thought puts a fact back on the entity it was first saved against. Nothing here reads today's graph as the past. */
-const MOMENT_FADE = 140;
 const MOMENT_RAIL = 36;
 
 /** Scrolls only the log so the selected row stays visible, never the page. */
@@ -390,20 +389,18 @@ function momentCanvas() {
   if (!el) {
     el = svg("svg", { id: "moment", "aria-hidden": "true" });
     const defs = svg("defs");
-    for (const [id, cls] of [["moment-tip", ""], ["moment-tip-add", "add"], ["moment-tip-hot", "hot"]]) {
-      const marker = svg("marker", {
-        id,
-        viewBox: "0 0 8 8",
-        refX: 7,
-        refY: 4,
-        markerWidth: 7,
-        markerHeight: 7,
-        markerUnits: "userSpaceOnUse",
-        orient: "auto",
-      });
-      marker.append(svg("path", { d: "M0 0.5L8 4L0 7.5z", class: cls }));
-      defs.append(marker);
-    }
+    const marker = svg("marker", {
+      id: "moment-tip",
+      viewBox: "0 0 8 8",
+      refX: 7,
+      refY: 4,
+      markerWidth: 7,
+      markerHeight: 7,
+      markerUnits: "userSpaceOnUse",
+      orient: "auto",
+    });
+    marker.append(svg("path", { d: "M0 0.5L8 4L0 7.5z" }));
+    defs.append(marker);
     el.append(defs);
     $("#log").before(el);
   }
@@ -614,8 +611,7 @@ function showMoment(list, i) {
     }
     canvas.classList.toggle("marked", lit.size > 0 && view.lines.length > lit.size);
   };
-  const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  if (calm) {
+  if (still) {
     picture.classList.remove("still");
     mark();
     return;

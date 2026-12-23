@@ -65,7 +65,6 @@ describe.skipIf(!sqlite)("migration rollback", () => {
       await store.close();
     }
   });
-
   for (const names of [["b"], ["a", "b"]]) {
     const dir = tempDir("selfgraph-rollback-");
     it(`preserves concurrent writes across ${names.length} namespace(s)`, async () => {

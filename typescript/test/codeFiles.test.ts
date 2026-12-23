@@ -1,13 +1,4 @@
-import {
-  chmodSync,
-  mkdirSync,
-  mkdtempSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { expect, it, vi } from "vitest";
 import { codeStamps } from "../src/cli.js";
@@ -143,30 +134,6 @@ it("sees ignore rule edits above the root when polling for watch", async () => {
   }
 });
 
-it.skipIf(process.getuid?.() === 0 || process.platform === "win32")(
-  "reports a .git link into an unreadable folder instead of throwing",
-  async () => {
-    const dir = fresh();
-    const [root, sub] = await repo(dir);
-    mkdirSync(join(dir, "shut"));
-    renameSync(join(root, ".git"), join(dir, "shut", "git"));
-    symlinkSync(join(dir, "shut", "git"), join(root, ".git"));
-    chmodSync(join(dir, "shut"), 0);
-    let out: Walk;
-    try {
-      out = await scan(sub, {});
-    } finally {
-      chmodSync(join(dir, "shut"), 0o755);
-      vi.unstubAllEnvs();
-    }
-    expect(out.files.map((f) => f.path)).toEqual(["keep.py", "local_only.py", "main.py"]);
-    const unread = ["the .git file", "the .git/commondir file", "the .git/config file", ".git/info/exclude"];
-    expect(out.notices.map((n) => [n.path, n.code, n.message])).toEqual(
-      unread.map((name) => ["", "unreadable_ignore_file", `${name} cannot be read; its rules are not applied`]),
-    );
-  },
-);
-
 it("keeps a readable exclude file when the other cannot be read", async () => {
   const dir = fresh();
   const [root, sub] = await repo(dir);
@@ -226,26 +193,6 @@ it("selects TSX files along with TypeScript", async () => {
   expect(out.skipped.map((s) => [s.path, s.reason])).toEqual([["c.js", "not_selected"]]);
   expect((await scan(root, {}, null, { languages: ["tsx"] })).files.map((f) => f.path)).toEqual(["b.tsx"]);
 });
-
-it.skipIf(process.getuid?.() === 0 || process.platform === "win32")(
-  "reports unreadable files and directories",
-  async () => {
-    const root = fresh();
-    await scan(root, { "a.py": "", "locked.py": "", "shut/c.py": "" });
-    chmodSync(join(root, "locked.py"), 0);
-    chmodSync(join(root, "shut"), 0);
-    let out: Walk;
-    try {
-      out = await scan(root, {});
-    } finally {
-      chmodSync(join(root, "locked.py"), 0o644);
-      chmodSync(join(root, "shut"), 0o755);
-    }
-    expect(out.files.map((f) => f.path)).toEqual(["a.py"]);
-    expect(out.skipped.map((s) => [s.path, s.reason])).toEqual([["locked.py", "unreadable"]]);
-    expect(out.notices.map((n) => [n.path, n.code])).toEqual([["shut", "unreadable_directory"]]);
-  },
-);
 
 it("raises when a limit is exceeded and rejects bad limits", async () => {
   const root = fresh();

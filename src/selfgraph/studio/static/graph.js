@@ -115,20 +115,18 @@ const label = (x, y, text, cls = "") => svg("text", { x, y, class: cls }, text);
 
 function arrowHead() {
   const defs = svg("defs");
-  for (const id of ["arrow", "arrow-hot"]) {
-    const marker = svg("marker", {
-      id,
-      viewBox: "0 0 8 8",
-      refX: 7,
-      refY: 4,
-      markerWidth: 7,
-      markerHeight: 7,
-      markerUnits: "userSpaceOnUse",
-      orient: "auto",
-    });
-    marker.append(svg("path", { d: "M0 0.5L8 4L0 7.5z" }));
-    defs.append(marker);
-  }
+  const marker = svg("marker", {
+    id: "arrow",
+    viewBox: "0 0 8 8",
+    refX: 7,
+    refY: 4,
+    markerWidth: 7,
+    markerHeight: 7,
+    markerUnits: "userSpaceOnUse",
+    orient: "auto",
+  });
+  marker.append(svg("path", { d: "M0 0.5L8 4L0 7.5z" }));
+  defs.append(marker);
   return defs;
 }
 
@@ -211,14 +209,6 @@ function tied(arrows) {
     joined.add(a.from).add(a.to);
   }
   return strong;
-}
-
-/** A curve between the sides of two boxes that face each other, so a link back to the left stays short. */
-function between(p, q, wide) {
-  if (q.x >= p.x) return curve(p, q, wide);
-  const [start, end] = [p.x - wide / 2 - 3, q.x + wide / 2 + 3];
-  const bend = Math.max(26, (start - end) / 2);
-  return `M${start} ${p.y}C${start - bend} ${p.y} ${end + bend} ${q.y} ${end} ${q.y}`;
 }
 
 /** A path through points with square turns rounded to BEND, skipping points that don't turn. */
@@ -347,20 +337,7 @@ const FAMILY = [
 const familyInk = (type) => FAMILY.find(([, types]) => types.includes(type))?.[0];
 
 /** Draws a memory graph as boxes and arrows: one node with its neighbours, or the most linked ones. */
-/* A narrow screen draws narrower boxes so the names stay readable (about 11px or more on a 390px phone) instead of
-   shrinking the whole picture. The size is swapped for this one drawing; the view keeps the size it was drawn at. */
-function drawMemory(data, opts) {
-  const base = { ...CELL };
-  Object.assign(CELL, opts.cell || {});
-  try {
-    const view = drawSized(data, opts);
-    const cell = { ...CELL };
-    return { ...view, cell, route: (p, q) => route(p, q, cell.w, view.spot, cell.h) };
-  } finally {
-    Object.assign(CELL, base);
-  }
-}
-function drawSized(data, { focus, limit, width, height, box, grip, rank }) {
+function drawMemory(data, { focus, limit, width, height, box, grip, rank }) {
   const names = new Map(data.nodes.map((n) => [n.id, n]));
   const found = focus ? aroundOne(focus, pairs(data.links), limit || ROWS, rank) : mostLinked(data, limit || FLAT, width, height);
   const { spot, notes, rest } = found;
@@ -429,17 +406,6 @@ function holdMemory(view, shown) {
 
 /* The selected box stays a white box like the rest; what marks it sits around it, not in it. */
 const SEL_INK = "#20201f";
-/** The 8x8 ordered-dither table, the same one the Logs bars use. */
-const SEL_BAYER = [
-  [0, 48, 12, 60, 3, 51, 15, 63],
-  [32, 16, 44, 28, 35, 19, 47, 31],
-  [8, 56, 4, 52, 11, 59, 7, 55],
-  [40, 24, 36, 20, 43, 27, 39, 23],
-  [2, 50, 14, 62, 1, 49, 13, 61],
-  [34, 18, 46, 30, 33, 17, 45, 29],
-  [10, 58, 6, 54, 9, 57, 5, 53],
-  [42, 26, 38, 22, 41, 25, 37, 21],
-];
 /** How far the selection mark reaches past its box. */
 const SEL_REACH = 6.5;
 
@@ -475,7 +441,7 @@ function selDither(w, h, fill = 1) {
       const along = Math.max(ax, ay);
       if (along > arm) continue;
       const level = 1 - (along / arm) ** 1.4;
-      if (SEL_BAYER[r & 7][q & 7] < level * fill * 64) g.fillRect(x * scale, y * scale, 2 * scale, 2 * scale);
+      if (DITHER_BAYER[r & 7][q & 7] < level * fill * 64) g.fillRect(x * scale, y * scale, 2 * scale, 2 * scale);
     }
   const href = c.toDataURL();
   selCache.set(key, href);

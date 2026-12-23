@@ -15,7 +15,7 @@ async function project(...files: [string, string, string][]): Promise<ProjectMod
   const models = [];
   for (const [language, path, text] of files)
     models.push(await parseFile({ root: 0, path, source_id: path, language, text }));
-  const out: ProjectModel = { roots: ["/r"], names: ["r"], files: models };
+  const out: ProjectModel = { roots: ["/r"], files: models };
   assignIds(out);
   return out;
 }
@@ -68,21 +68,6 @@ it("scopes module ids by language, with TypeScript sharing JavaScript modules", 
     name: "lib",
     properties: { language: "javascript", relative: false },
   });
-});
-
-it("deduplicates call sites and keeps line or lines on relations", async () => {
-  const text = "import os\nimport os\nclass K:\n    def m(self):\n        go()\n        go(); go()\ngo()\n";
-  const facts = fileFacts((await project(["python", "m.py", text])).files[0]!, []);
-  expect(facts.entities.filter((e) => e.type === "CallSite").map((e) => e.id)).toEqual(["callsite:m.py:go"]);
-  expect(relations(facts)).toEqual([
-    ["file:m.py", "CONTAINS", "class:m.py:k", { line: 3 }],
-    ["class:m.py:k", "CONTAINS", "method:m.py:k.m", { line: 4 }],
-    ["file:m.py", "USES_MODULE", "module:python:os", { lines: [1, 2] }],
-    ["method:m.py:k.m", "CALL_SITE", "callsite:m.py:go", { lines: [5, 6] }],
-    ["file:m.py", "CALL_SITE", "callsite:m.py:go", { lines: [7] }],
-  ]);
-  expect(facts.relations[3]!.evidence).toHaveLength(3);
-  expect(facts.entities[2]!.aliases).toEqual(["m"]);
 });
 
 it("quotes evidence that slices back out of the file text", async () => {

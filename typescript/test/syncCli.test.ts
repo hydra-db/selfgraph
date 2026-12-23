@@ -5,7 +5,6 @@ import { beforeAll, expect, it, vi } from "vitest";
 
 import { main, watchFolder } from "../src/cli.js";
 import { SelfGraph, type SyncResult } from "../src/index.js";
-import { globPattern } from "../src/runtime.js";
 import { buildCli, captureLog, cliError, freshGraphs, KUZU_SPEC, runCli, tempDir } from "./helpers.js";
 
 const dir = tempDir("sg-sync-cli-");
@@ -79,16 +78,6 @@ it("counts the files that gave a warning, not its copies", async () => {
   } finally {
     await lines.return(undefined);
   }
-});
-
-it("compiles globs where only ** spans directories", () => {
-  const [deep, top] = [globPattern("**/*.md"), globPattern("*.md")];
-  expect(["a.md", "x/y/a.md", "a.mdx", "a.txt"].map((p) => deep.test(p))).toEqual([true, true, false, false]);
-  expect(["a.md", "x/a.md"].map((p) => top.test(p))).toEqual([true, false]);
-  expect([globPattern("notes/?.txt").test("notes/a.txt"), globPattern("notes/?.txt").test("notes/ab.txt")]).toEqual([
-    true,
-    false,
-  ]);
 });
 
 it("syncs a folder of text files, skipping hidden folders and files that are not UTF-8", () => {

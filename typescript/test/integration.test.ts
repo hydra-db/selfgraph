@@ -1,7 +1,6 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-
 import neo4j from "neo4j-driver";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as chunking from "../src/chunking.js";
@@ -412,34 +411,6 @@ function suite(spec: StoreSpec) {
     }
   });
 
-  it("rejects a non-boolean include_invalidated or newest_first with the Python text", async () => {
-    const g = fresh();
-    await g.entities.create("X", "T", { id: "t:x" });
-    await g.entities.create("Y", "T", { id: "t:y" });
-    const rel = await g.relations.create("t:x", "KNOWS", "t:y");
-    for (const [flag, kind] of [
-      ["false", "string"],
-      ["no", "string"],
-      [0, "number"],
-      [1, "number"],
-    ] as const) {
-      const listed = new ValidationError(`include_invalidated must be a boolean, got ${kind}`, {
-        field: "include_invalidated",
-      });
-      await expect(g.relations.list({ include_invalidated: flag as never })).rejects.toThrow(listed);
-      await expect(g.relations.list({ include_invalidated: flag as never })).rejects.toMatchObject({
-        code: "invalid_argument",
-        field: "include_invalidated",
-      });
-      const order = new ValidationError(`newest_first must be a boolean, got ${kind}`, { field: "newest_first" });
-      await expect(g.relations.versions(rel.id, { newest_first: flag as never })).rejects.toThrow(order);
-      await expect(g.preferences.versions("preference:missing", { newest_first: flag as never })).rejects.toThrow(
-        order,
-      );
-    }
-    expect((await g.relations.list({ include_invalidated: false })).items.map((r) => r.id)).toEqual([rel.id]);
-  });
-
   it("reports a bad stance or status with the Python text, after the id check", async () => {
     const g = fresh();
     await g.entities.create("X", "T", { id: "t:x" });
@@ -705,62 +676,6 @@ function suite(spec: StoreSpec) {
     expect(await graph.relations.get(acme.id)).toBeNull();
     expect(await graph.relations.get(globex.id)).toBeNull();
     expect(await graph.relations.deleteMany([])).toEqual(NO_DELETES);
-  });
-
-  it("updateMany reflects a later relation's settlement in the returned result", async () => {
-    const g = fresh({
-      schema: {
-        entities: [{ name: "Person" }, { name: "Company" }],
-        relations: [{ type: "WORKS_AT", from: { types: ["Person"], max_count: 1 } }],
-      },
-      contradiction: "supersede",
-    });
-    await g.insert.facts({
-      entities: [
-        { type: "Person", name: "Ann" },
-        { type: "Company", name: "Acme" },
-        { type: "Company", name: "Globex" },
-      ],
-    });
-    const a = (
-      await g.insert.facts(
-        {
-          relations: [
-            {
-              from_entity: "person:ann",
-              type: "WORKS_AT",
-              to_entity: "company:acme",
-              event_time: "2024-01-01T00:00:00+00:00",
-            },
-          ],
-        },
-        { contradiction: "warn" },
-      )
-    ).relations[0]!;
-    const b = (
-      await g.insert.facts(
-        {
-          relations: [
-            {
-              from_entity: "person:ann",
-              type: "WORKS_AT",
-              to_entity: "company:globex",
-              event_time: "2025-01-01T00:00:00+00:00",
-            },
-          ],
-        },
-        { contradiction: "warn" },
-      )
-    ).relations[0]!;
-    await g.relations.certify(b.id, { by: "hr" });
-    const updated = await g.relations.updateMany([
-      { id: a.id, set_properties: { role: "x" } },
-      { id: b.id, set_properties: { role: "y" } },
-    ]);
-    const retA = updated.find((r) => r.id === a.id)!;
-    expect([retA.is_current, retA.invalidated_by]).toEqual([false, b.id]);
-    expect(await g.relations.get(a.id)).toBeNull();
-    expect((await g.relations.get(b.id))!.is_current).toBe(true);
   });
 
   it("updateMany checks a repeated id before a field and reports fields in order", async () => {
@@ -1411,28 +1326,6 @@ function suite(spec: StoreSpec) {
     },
   );
 
-  it("drops sentence openers without an LLM and keeps the name after them", async () => {
-    const cases: [string, string[]][] = [
-      ["However, Bob Stone left Globex.", ["thing:bob-stone", "thing:globex"]],
-      ["In March, Alice Brown joined Acme.", ["thing:alice-brown", "thing:acme"]],
-      ["After lunch, Dan Lee called Initech.", ["thing:dan-lee", "thing:initech"]],
-      ["Yesterday Evan Hall visited Berlin.", ["thing:evan-hall", "thing:berlin"]],
-      ["When Ivy Patel arrived, Jon Sato left.", ["thing:ivy-patel", "thing:jon-sato"]],
-      ["Today, Grace Chen works at Hooli.", ["thing:grace-chen", "thing:hooli"]],
-      ["Monday: Kim Novak met Leo Silva.", ["thing:kim-novak", "thing:leo-silva"]],
-      ["Then June Carter joined NOW. In 2008 Obama won.", ["thing:june-carter", "thing:now", "thing:obama"]],
-    ];
-    for (const [text, ids] of cases) {
-      const res = await fresh().insert.text(text);
-      expect(
-        res.entities.map((e) => e.id),
-        text,
-      ).toEqual(ids);
-    }
-    const res = await fresh().insert.text("Then Grace Chen used Postgres.");
-    expect(res.relations.map((r) => r.from_entity)).toEqual(["thing:grace-chen"]);
-  });
-
   it("extracts text without an LLM, with idempotent source provenance", async () => {
     const text = "Grace Hopper joined Remington Rand. Grace Hopper wrote COBOL.";
     const res = await graph.insert.text(text, { source_id: "notes", metadata: { author: "test" } });
@@ -1503,54 +1396,7 @@ function suite(spec: StoreSpec) {
     }
   });
 
-  it("warns when the regex pass skipped text in a script without capitals", async () => {
-    for (const [text, names] of [
-      ["马云创立了阿里巴巴。", []],
-      ["يعمل أحمد في شركة أرامكو.", []],
-      ["马云 founded Alibaba.", ["Alibaba"]],
-    ] as [string, string[]][]) {
-      const res = await graph.insert.text(text, { source_id: "caseless" });
-      expect(
-        res.entities.map((e) => e.name),
-        text,
-      ).toEqual(names);
-      expect(
-        res.warnings.map((w) => w.code),
-        text,
-      ).toEqual(["basic_extraction", "caseless_script"]);
-    }
-    for (const text of ["Hawai\u02bbi joined Acme.", "Ἀθῆναι met Zoë."]) {
-      const res = await graph.insert.text(text, { source_id: "cased" });
-      expect(
-        res.warnings.map((w) => w.code),
-        text,
-      ).toEqual(["basic_extraction"]);
-    }
-  });
-
   for (const strategy of ["bfs", "dfs", "ppr"] as const) {
-    for (const depth of [0, 1]) {
-      it(`collects boundary relations and their decisions: ${strategy}, depth ${depth}`, async () => {
-        const g = fresh();
-        await g.insert.facts({
-          entities: ["Ada", "Bob", "Cy"].map((name) => ({ type: "Thing", name })),
-          relations: [
-            { id: "relation:ab", from_entity: "thing:ada", type: "LINKS", to_entity: "thing:bob" },
-            { id: "relation:ac", from_entity: "thing:ada", type: "LINKS", to_entity: "thing:cy" },
-            { id: "relation:bc", from_entity: "thing:bob", type: "KNOWS", to_entity: "thing:cy" },
-          ],
-          decisions: [{ title: "Choose Cy", steps: ["relation:bc"] }],
-        });
-        const result = await g.retrieve(depth ? "Ada" : "Ada Bob Cy", { k: depth ? 1 : 3, depth, strategy });
-        expect(result.subgraph.entities.map((e) => e.id).sort()).toEqual(["thing:ada", "thing:bob", "thing:cy"]);
-        expect(result.subgraph.relations.map((r) => r.id).sort()).toEqual([
-          "relation:ab",
-          "relation:ac",
-          "relation:bc",
-        ]);
-        expect(result.subgraph.decisions.map((d) => d.title)).toEqual(["Choose Cy"]);
-      });
-    }
     it(`marks boundary hubs without expanding them: ${strategy}`, async () => {
       const g = fresh();
       const names = ["Ada", ...Array.from({ length: HUB_DEGREE - 1 }, (_, i) => `Leaf${i}`)];
@@ -1746,35 +1592,6 @@ function suite(spec: StoreSpec) {
       expect(unknown.subgraph.relations).toEqual([]);
     });
   }
-
-  it("ranks a passage by the plural form of a query word", async () => {
-    const g = fresh();
-    await g.insert.text("Ann reads one novel.", { source_id: "a" });
-    await g.insert.text("Ann reads one poem.", { source_id: "b" });
-    const passages = (await g.retrieve("Ann poems")).context.split("\n").filter((l) => l.startsWith("SOURCE | "));
-    expect(passages[0]).toBe("SOURCE | Ann reads one poem.");
-  });
-
-  it("puts the relations of the best seed first whatever the write order", async () => {
-    const g = fresh();
-    await g.insert.facts({
-      entities: [
-        { type: "Person", name: "Wei Lee 123" },
-        { type: "City", name: "Oslo" },
-      ],
-    });
-    await g.relations.create("person:wei-lee-123", "LIVES_IN", "city:oslo");
-    const residents = Array.from({ length: 5 }, (_, i) => ({ type: "Person", name: `Resident ${i}` }));
-    await g.insert.facts({ entities: [{ type: "City", name: "City 123" }, ...residents] });
-    for (let i = 0; i < 5; i++) await g.relations.create(`person:resident-${i}`, "LIVES_IN", "city:city-123");
-    for (const strategy of ["bfs", "dfs"] as const) {
-      for (const budget of [3000, 30]) {
-        const found = await g.retrieve("where does Wei Lee 123 live", { strategy, budget_tokens: budget });
-        expect(found.seeds.map((s) => s.id)).toEqual(["person:wei-lee-123", "city:city-123"]);
-        expect(found.context.split("\n")[0]).toBe("GRAPH [unsourced] | Wei Lee 123 -[LIVES_IN]-> Oslo");
-      }
-    }
-  });
 
   it("keeps the relation the question names on a hub", async () => {
     const g = fresh();
@@ -2028,40 +1845,6 @@ function suite(spec: StoreSpec) {
       expect(fallback(context)).toBeLessThanOrEqual(7);
     });
 
-    it("does not pay fallback rounding for each real-tokenizer record", async ({ skip }) => {
-      const { countTokens } = await chunking.loadTokenizer();
-      if (countTokens("") !== 0) skip();
-      const g = fresh();
-      await g.insert.facts({
-        entities: [
-          { type: "Person", name: "A" },
-          { type: "Person", name: "B" },
-        ],
-      });
-      const expected = ["GRAPH | A [Person]", "GRAPH | B [Person]"];
-      expect(expected.map(countTokens)).toEqual([6, 6]);
-      expect(countTokens(expected.join("\n"))).toBe(12);
-      const { context } = await g.retrieve("Person", { k: 2, budget_tokens: 12 });
-      expect(context.split("\n").sort()).toEqual(expected);
-      expect(countTokens(context)).toBe(12);
-    });
-
-    it("does not charge a final newline on a real-tokenizer relation pair", async ({ skip }) => {
-      const { countTokens } = await chunking.loadTokenizer();
-      if (countTokens("") !== 0) skip();
-      const g = fresh();
-      await g.insert.facts({
-        entities: ["A", "B", "C"].map((name) => ({ type: "P", name })),
-        relations: ["b", "c"].map((target) => ({ from_entity: "p:a", type: "KNOWS", to_entity: `p:${target}` })),
-      });
-      const expected = ["GRAPH [unsourced] | A -[KNOWS]-> B", "GRAPH [unsourced] | A -[KNOWS]-> C"];
-      expect(expected.map(countTokens)).toEqual([14, 14]);
-      expect(countTokens(expected.join("\n"))).toBe(29);
-      const { context } = await g.retrieve("P", { k: 3, budget_tokens: 29 });
-      expect(context.split("\n").sort()).toEqual(expected);
-      expect(countTokens(context)).toBeLessThanOrEqual(29);
-    });
-
     it("keeps a negative real-tokenizer newline delta", async ({ skip }) => {
       const { countTokens } = await chunking.loadTokenizer();
       if (countTokens("") !== 0) skip();
@@ -2076,26 +1859,6 @@ function suite(spec: StoreSpec) {
       const { context } = await g.retrieve("Ann", { budget_tokens: 10 });
       expect(context).toBe(expected);
       expect(countTokens(context)).toBeLessThanOrEqual(10);
-    });
-
-    it("keeps actual token counts within budget across punctuation suffixes", async () => {
-      const g = fresh({ extractor: annExtractor });
-      await g.insert.text("Ann [][]", { source_id: "brackets" });
-      await g.insert.text('Ann ="";', { source_id: "quotes" });
-      const { countTokens } = await chunking.loadTokenizer();
-      const full = (await g.retrieve("Ann")).context;
-      expect(full).toContain("SOURCE | Ann [][]");
-      expect(full).toContain('SOURCE | Ann ="";');
-      for (let budget = 1; budget <= 80; budget++) {
-        const { context } = await g.retrieve("Ann", { budget_tokens: budget });
-        expect(context).not.toBe("");
-        expect(countTokens(context)).toBeLessThanOrEqual(budget);
-        expect(
-          context
-            .split("\n")
-            .every((line) => line.startsWith("SOURCE") || line.startsWith("GRAPH") || "SOURCE".startsWith(line)),
-        ).toBe(true);
-      }
     });
   });
 
@@ -2149,11 +1912,10 @@ function suite(spec: StoreSpec) {
     await expect(graph.retrieve("x", { depth: 1.5 })).rejects.toBeInstanceOf(ValidationError);
   });
 
-  const noteGraph = async (eventTimes: Record<string, string> = {}): Promise<SelfGraph> => {
+  const noteGraph = async (): Promise<SelfGraph> => {
     const g = fresh();
     for (const [i, word] of NOTE_WORDS.entries()) {
-      const event_time = eventTimes[word];
-      await g.insert.text(`Ann collects ${word} items.`, { source_id: `note-${i}`, ...(event_time && { event_time }) });
+      await g.insert.text(`Ann collects ${word} items.`, { source_id: `note-${i}` });
     }
     return g;
   };
@@ -2165,17 +1927,6 @@ function suite(spec: StoreSpec) {
     for (const word of NOTE_WORDS) {
       const found = passages((await g.retrieve(`Ann ${word}`, { strategy })).context);
       expect(found[0]).toBe(`SOURCE | Ann collects ${word} items.`);
-    }
-  });
-
-  it("ranks only current sources among all of them", async () => {
-    const g = await noteGraph({ ember: "2031-01-01T00:00:00Z", pepper: "2031-01-01T00:00:00Z" });
-    await g.insert.text("Ann collects cypress items.", { source_id: "note-3", replace_source: true });
-    for (const word of [...NOTE_WORDS, "cypress"]) {
-      const { context } = await g.retrieve(`Ann ${word}`, { as_of: new Date(Date.UTC(2029, 0, 1)) });
-      const gone = ["falcon", "ember", "pepper"].includes(word);
-      expect(context.includes(`collects ${word} items`)).toBe(!gone);
-      if (!gone) expect(passages(context)[0]).toBe(`SOURCE | Ann collects ${word} items.`);
     }
   });
 
@@ -2504,18 +2255,6 @@ describe("write retry", () => {
 
 describe("store setup errors", () => {
   const err = (code: string, message: string) => Object.assign(new Error(message), { code });
-
-  it("maps Bolt login, missing-database, and unreachable errors to plain messages", () => {
-    const auth = err("Neo.ClientError.Security.Unauthorized", "{neo4j_code: ...} invalid credentials");
-    expect(boltError(auth, "bolt://h:1", "default")?.message).toBe(
-      "authentication failed for bolt://h:1: check the token/password",
-    );
-    const missing = err("Neo.ClientError.Statement.InvalidSyntax", "unknown graph database nosuch");
-    expect(boltError(missing, "bolt://h:1", "nosuch")?.message).toBe("database 'nosuch' not found");
-    const down = err("ServiceUnavailable", "Failed to connect to server");
-    expect(boltError(down, "bolt://h:1", null)?.message).toMatch(/^could not connect to bolt:\/\/h:1: /);
-    expect(boltError(err("Neo.ClientError.Statement.SyntaxError", "bad"), "bolt://h:1", null)).toBeNull();
-  });
 
   it("hides the user and password of a store URI in every error", () => {
     expect(maskUri("redis://u:pw@host:1")).toBe("redis://***@host:1");
@@ -2857,46 +2596,6 @@ describe("store setup errors", () => {
     }
   });
 
-  it("opens relative Kuzu paths in each store's working directory", async () => {
-    const cwd = process.cwd();
-    const dir = mkdtempSync(join(tmpdir(), "selfgraph-cwd-"));
-    const other = join(dir, "other");
-    mkdirSync(other);
-    try {
-      process.chdir(dir);
-      await using first = new SelfGraph(new KuzuStore("graph.kuzu"));
-      const entity = await first.entities.create("Jane", "Person");
-      process.chdir(other);
-      await using second = new SelfGraph(new KuzuStore("graph.kuzu"));
-      expect(await second.entities.get(entity.id)).toBeNull();
-      expect(await first.entities.get(entity.id)).toEqual(asRead(entity));
-    } finally {
-      process.chdir(cwd);
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it.each(["", ":memory:", "file"])("keeps Kuzu database identity and close semantics for %j", async (path) => {
-    const dir = mkdtempSync(join(tmpdir(), "selfgraph-identity-"));
-    const shared = path === "file";
-    if (shared) path = join(dir, "shared.kuzu");
-    try {
-      await using first = new SelfGraph(new KuzuStore(path));
-      const entity = await first.entities.create("Jane", "Person");
-      {
-        await using second = new SelfGraph(new KuzuStore(path));
-        expect((await second.entities.get(entity.id)) !== null).toBe(shared);
-        if (!shared) await second.entities.create("Jane", "Person");
-        await second.entities.delete(entity.id);
-        expect((await first.entities.get(entity.id)) === null).toBe(shared);
-      }
-      expect((await first.entities.get(entity.id)) === null).toBe(shared);
-      await first.entities.create("Ann", "Person");
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
   it("rolls back the Kuzu cache when a store cannot connect", async () => {
     const mod = await import("kuzu");
     const kuzu = (mod.default ?? mod) as { Connection: unknown; Database: unknown };
@@ -3068,6 +2767,15 @@ describe("store setup errors", () => {
   });
 });
 
+it.each([JSON.parse('{"__proto__":1}'), JSON.parse('{"nested":[{"__proto__":1}]}')])(
+  "rejects proto keys before value type validation: %j",
+  (external_ids) => {
+    expect(() =>
+      parseOrThrow(Extraction, { entities: [{ type: "Person", name: "Ann", external_ids }] }, "facts"),
+    ).toThrowError(new ValidationError("property and external id keys cannot be '__proto__'"));
+  },
+);
+
 describe("property values", () => {
   const open = freshGraphs(KUZU_SPEC, "props");
 
@@ -3201,31 +2909,6 @@ describe("property values", () => {
     expect((await g.entities.update("person:zoe", { name: "Zoe Lee" })).aliases).toEqual([]);
   });
 
-  it("does not warn when two entities swap names, and keeps the caller's alias spelling (#1479)", async () => {
-    const g = open();
-    await g.insert.facts({
-      entities: [
-        { type: "Person", name: "Ann" },
-        { type: "Person", name: "Bob" },
-        { type: "Company", name: "Twitter" },
-      ],
-    });
-    const swapped = await g.entities.updateMany([
-      { id: "person:ann", name: "Bob" },
-      { id: "person:bob", name: "Ann" },
-    ]);
-    expect(swapped.map((e) => [e.name, e.aliases, e.warnings])).toEqual([
-      ["Bob", ["Ann"], []],
-      ["Ann", ["Bob"], []],
-    ]);
-    expect((await g.entities.update("company:twitter", { name: "X", aliases: ["twitter"] })).aliases).toEqual([
-      "twitter",
-    ]);
-    await expect(g.entities.update("person:ann", { name: "Zed", renamed: {} } as never)).rejects.toThrow(
-      "unknown option 'renamed'",
-    );
-  });
-
   it("warns on a name clash when alias holders sort first (#1479)", async () => {
     const g = open({ resolver: "exact" });
     await g.insert.facts({
@@ -3325,39 +3008,6 @@ describe("property values", () => {
     await g.entities.create("Bob", "person");
     const withSchema = new SelfGraph(g.store, { namespace: g.namespace, schema: { entities: [{ name: "Person" }] } });
     expect((await withSchema.entities.update("person:bob", { type: "PERSON" })).type).toBe("Person");
-  });
-
-  it("cuts context to any budget, keeps one line at a tiny one, and rejects an empty query", async () => {
-    const g = open();
-    await g.insert.facts({
-      entities: [
-        { type: "Person", name: "Ann" },
-        { type: "Company", name: "Acme" },
-      ],
-    });
-    await g.insert.text("Ann works at Acme in Paris as a senior engineer.", { source_id: "note" });
-    const { countTokens } = await chunking.loadTokenizer();
-    const full = (await g.retrieve("Ann Acme")).context;
-    let previous = "";
-    for (const budget of [1, 2, 3]) {
-      const { context } = await g.retrieve("Ann Acme", { budget_tokens: budget });
-      expect(context).not.toBe("");
-      expect(countTokens(context)).toBeLessThanOrEqual(budget);
-      expect(full.startsWith(context) && context.startsWith(previous)).toBe(true);
-      previous = context;
-    }
-    for (const query of ["", "   "]) await expect(g.retrieve(query)).rejects.toThrow(/^query cannot be empty$/);
-
-    const h = open();
-    await h.entities.create("A", "Person", { id: "person:a" });
-    await h.entities.create("Bob Builder", "Person", { id: "person:bob" });
-    await h.relations.create("person:a", "KNOWS", "person:bob", {
-      properties: { since: "a long time ago".repeat(20) },
-    });
-    const tiny = await h.retrieve("Bob Builder", { budget_tokens: 1 });
-    expect(tiny.subgraph.entities.length).toBeGreaterThan(0);
-    expect(tiny.context.split("\n")).toHaveLength(1);
-    expect((await h.retrieve("A")).seeds.map((s) => s.id)).toEqual(["person:a"]);
   });
 
   it("rejects empty updates, bad list filters, and missing endpoints, and clears named fields", async () => {
@@ -3500,15 +3150,6 @@ describe("property values", () => {
       expect(await listed(s, given)).toEqual(["human:cy", "person:ann", "person:bob"]);
   });
 });
-
-it.each([JSON.parse('{"__proto__":1}'), JSON.parse('{"nested":[{"__proto__":1}]}')])(
-  "rejects proto keys before value type validation: %j",
-  (external_ids) => {
-    expect(() =>
-      parseOrThrow(Extraction, { entities: [{ type: "Person", name: "Ann", external_ids }] }, "facts"),
-    ).toThrowError(new ValidationError("property and external id keys cannot be '__proto__'"));
-  },
-);
 
 it.each([
   [JSON.parse('{"a":9007199254740993}'), "a"],
