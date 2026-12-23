@@ -7047,6 +7047,8 @@ async def text_summaries(graph):
         await g.search("Zoë"),
         await g.entities.list(),
         await g.preferences.create("person:zoë", "home", "city:århus"),
+        await g.sources.get("s"),
+        await g.drop_namespace(dry_run=True),
     ]
     return [[summary(to_jsonable(r), verbose=1), summary(to_jsonable(r), quiet=True)] for r in results]
 
