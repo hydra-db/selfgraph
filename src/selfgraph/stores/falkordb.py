@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import logging
 import math
 import secrets
+import time
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager, suppress
+from contextvars import ContextVar
 from typing import Any
 
 from .._cypher_guard import cypher_timeout_error, timeout_ms
@@ -28,6 +31,7 @@ from ._cypher import (
     WRITE_COUNTERS,
     AutoCommitStore,
     CypherPrimitives,
+    check_lease,
     check_read_timeout,
     graph_properties,
     within,
@@ -48,6 +52,9 @@ _WRITE_LEASE_MS = 10_000
 _WRITE_WAIT = 5.0
 _RELEASE = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0"
 _RENEW = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('pexpire', KEYS[1], ARGV[2]) end return 0"
+_HELD: ContextVar[tuple[FalkorDBStore, dict[str, float]] | None] = ContextVar("falkordb_lease", default=None)
+
+_log = logging.getLogger("selfgraph")
 
 
 def _to_json(value: Any) -> Any:
@@ -130,6 +137,7 @@ class FalkorDBStore(AutoCommitStore, CypherPrimitives):
         self._read_only = read_only
         self._db: Any = None
         self._graph: Any = None
+        self._cap_unknown = False
 
     def _ensure_connected(self) -> None:
         """Connect to FalkorDB on first use so construction stays lazy like the other stores.
@@ -156,6 +164,7 @@ class FalkorDBStore(AutoCommitStore, CypherPrimitives):
         @param timeout (float | None): seconds it may run, or None for the server default.
         @return (CypherResult): the rows.
         """
+        check_lease(_HELD.get(), self, f"FalkorDB graph {self._graph_name}")
         self._require_open()
         self._ensure_connected()
         run = self._graph.ro_query if self._read_only else self._graph.query
@@ -195,32 +204,43 @@ class FalkorDBStore(AutoCommitStore, CypherPrimitives):
         @return (AsyncIterator[None]): held, and renewed, until the write finishes.
         """
         key, token = f"selfgraph:write-lock:{self._graph_name}", secrets.token_hex(16)
-        deadline = asyncio.get_running_loop().time() + _WRITE_WAIT
-        while not await self._redis("SET", key, token, "NX", "PX", _WRITE_LEASE_MS):
-            if asyncio.get_running_loop().time() >= deadline:
+        deadline = time.monotonic() + _WRITE_WAIT
+        while True:
+            sent = time.monotonic()
+            if await self._redis("SET", key, token, "NX", "PX", _WRITE_LEASE_MS):
+                break
+            if time.monotonic() >= deadline:
                 raise TransientError(
                     f"FalkorDB graph {self._graph_name} is locked by another writer", code="write_conflict"
                 )
             await asyncio.sleep(0.02)
-        renew = asyncio.create_task(self._renew_lease(key, token))
+        state = {"until": sent + _WRITE_LEASE_MS / 1000}
+        held = _HELD.set((self, state))
+        renew = asyncio.create_task(self._renew_lease(key, token, state))
         try:
             yield
         finally:
             renew.cancel()
+            _HELD.reset(held)
             with suppress(Exception):
                 await self._redis("EVAL", _RELEASE, 1, key, token)
 
-    async def _renew_lease(self, key: str, token: str) -> None:
-        """Extend the write lease while this store still holds it.
+    async def _renew_lease(self, key: str, token: str, state: dict[str, float]) -> None:
+        """Extend the write lease while this store still holds it, moving its expiry only when the server renewed it.
 
         @param key (str): the lease key.
         @param token (str): this write's token.
-        @return (None): nothing; runs until cancelled.
+        @param state (dict[str, float]): the confirmed expiry, on the monotonic clock; 0 once the lease is lost.
+        @return (None): nothing; runs until cancelled or the lease is lost.
         """
-        while True:
+        while state["until"]:
             await asyncio.sleep(_WRITE_LEASE_MS / 3000)
-            with suppress(Exception):
-                await self._redis("EVAL", _RENEW, 1, key, token, _WRITE_LEASE_MS)
+            sent = time.monotonic()
+            try:
+                renewed = await self._redis("EVAL", _RENEW, 1, key, token, _WRITE_LEASE_MS)
+            except StoreError:
+                continue
+            state["until"] = sent + _WRITE_LEASE_MS / 1000 if renewed else 0
 
     async def run_cypher(
         self,
@@ -255,13 +275,22 @@ class FalkorDBStore(AutoCommitStore, CypherPrimitives):
         return result
 
     async def _resultset_size(self) -> int | None:
-        """Read the server's RESULTSET_SIZE, the most rows FalkorDB returns for one query.
+        """Read the server's RESULTSET_SIZE, the most rows FalkorDB returns for one query, warning once when it cannot.
 
         @return (int | None): the cap, negative when unlimited, or None when the server does not say.
         """
         try:
             return int(await self._db.config_get("RESULTSET_SIZE"))
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            if not self._cap_unknown:
+                self._cap_unknown = True
+                _log.warning(
+                    "could not read RESULTSET_SIZE from FalkorDB at %s:%s, so run_cypher cannot tell when the server "
+                    "cuts a result short: %s",
+                    self._host,
+                    self._port,
+                    escape_controls(connection_reason(exc)),
+                )
             return None
 
     async def initialize(self) -> None:

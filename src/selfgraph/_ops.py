@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import re
 import secrets
@@ -67,7 +68,15 @@ from ._serde import (
     to_iso,
 )
 from ._unicode import ALNUM_CLASS, LazyPattern, casefold, lower, unfold
-from .errors import RETYPE_HINT, ConflictError, NotFoundError, StoreError, TransientError, ValidationError
+from .errors import (
+    RETYPE_HINT,
+    ConflictError,
+    NotFoundError,
+    StoreError,
+    TransientError,
+    ValidationError,
+    error_reason,
+)
 from .ids import _has_control, _unstorable, type_name
 from .models import (
     CorrectedPreference,
@@ -140,6 +149,7 @@ _BATCH = 1000
 _TYPE_PREFIXES = 64
 _RELATION_ID_BATCH = 256
 _EXISTS_BATCH = 256
+_log = logging.getLogger("selfgraph")
 _WRITE_GENERATION_SLOTS = 16
 
 SchemaCheck = Callable[..., Awaitable[None]]
@@ -1347,7 +1357,8 @@ async def _prefetch_endpoints(
         return end, probe
     try:
         present = await probe(ns, L_ENTITY, list(batch))
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        _log.debug("batch endpoint lookup failed, so endpoints are checked one at a time: %s", error_reason(exc))
         return end, None
     known.update(eid for eid in batch if eid in present)
     return end, probe

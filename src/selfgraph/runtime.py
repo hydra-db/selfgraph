@@ -1072,7 +1072,8 @@ async def _read_apart(path: str, options: dict[str, Any]) -> AsyncIterator[_Read
         sys.executable, "-c", _DUMP, path, json.dumps(options), stdout=asyncio.subprocess.PIPE, limit=sys.maxsize
     )
     out = child.stdout
-    assert out is not None
+    if out is None:
+        raise StoreError(f"could not read the Kuzu graph at {path!r}; the reader has no output pipe")
 
     async def line() -> Any:
         text = await out.readline()

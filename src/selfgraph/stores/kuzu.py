@@ -5,6 +5,7 @@ import errno
 import importlib.util
 import inspect
 import json
+import logging
 import os
 import re
 import sys
@@ -28,6 +29,7 @@ from ..errors import (
     SelfGraphError,
     StoreError,
     ValidationError,
+    error_reason,
     escape_controls,
     install_command,
     mask_uri,
@@ -49,6 +51,8 @@ from ._docrows import docs, edge_row, first_doc, merged_current_edge, parse_doc
 from ._kuzu_values import UNREADABLE_DECIMAL, normalize
 
 __all__ = ["KuzuStore"]
+
+_log = logging.getLogger("selfgraph")
 
 
 _SCHEMA = (
@@ -625,8 +629,8 @@ class KuzuStore(AutoCommitStore):
         except asyncio.CancelledError:
             try:
                 conn.interrupt()
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                _log.debug("could not interrupt a cancelled statement: %s", error_reason(exc))
             state["deferred"] = True
 
             def _release(done: Any, _t: Future[None] = token) -> None:

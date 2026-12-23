@@ -694,8 +694,9 @@ async def find_entities(
 
         def score(ent: Entity) -> tuple[float, str] | None:
             return (1.0, "external_id") if ent.external_ids.get(system) == value else None
+    elif name is None:
+        raise ValidationError("pass a name or external_id", field="name")
     else:
-        assert name is not None
         form, plain = _fold(name), _plain(name)
         index = _lookup_index(name, None if type is None else (canonical or str)(type))
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from concurrent.futures import Future
 from contextlib import asynccontextmanager
@@ -510,6 +511,20 @@ class QueueLock:
         token = pending[-1]
         _PENDING.set(pending[:-1])
         token.set_result(None)
+
+
+def check_lease(held: tuple[object, dict[str, float]] | None, store: object, target: str) -> None:
+    """Refuse the next statement of a write whose lease has expired or passed to another writer.
+
+    @param held (tuple[object, dict[str, float]] | None): the store and lease state of the write in progress, or None.
+    @param store (object): the store about to run a statement.
+    @param target (str): the leased graph, as the message names it.
+    @return (None): nothing.
+    """
+    if held is not None and held[0] is store and time.monotonic() >= held[1]["until"]:
+        raise TransientError(
+            f"lost the write lease on {target}, so another writer may hold it; retry the write", code="write_conflict"
+        )
 
 
 class AutoCommitStore(CypherRunner):
