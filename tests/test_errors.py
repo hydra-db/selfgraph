@@ -220,6 +220,13 @@ def test_a_failed_batch_endpoint_lookup_is_logged_at_debug(caplog):
     ]
 
 
+def test_a_bug_in_a_batch_endpoint_lookup_is_raised_and_not_hidden():
+    probe = AsyncMock(side_effect=AttributeError("a bug"))
+    relation = RelationInput(from_entity="t:a", type="R", to_entity="t:b")
+    with pytest.raises(AttributeError, match="a bug"):
+        run(_ops._prefetch_endpoints(probe, "ns", [relation], 0, set()))
+
+
 def test_a_failed_kuzu_interrupt_is_logged_at_debug_and_still_cancels(caplog):
     conn = MagicMock()
     conn.interrupt.side_effect = RuntimeError("no interrupt")
@@ -304,7 +311,7 @@ def _core_profile(monkeypatch, call):
     @return (Any): the call's result.
     """
     with monkeypatch.context() as patch:
-        patch.setattr(mcp_server, "_settings", settings_from_env(tools="core"))
+        patch.setattr(mcp_server._state, "settings", settings_from_env(tools="core"))
         return run(call())
 
 

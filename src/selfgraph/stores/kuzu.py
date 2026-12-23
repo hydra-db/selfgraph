@@ -13,13 +13,16 @@ import threading
 import time
 import weakref
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Iterable, Mapping
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping
 from concurrent.futures import Future
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from decimal import InvalidOperation
 from functools import partial
-from typing import Any
+from types import ModuleType
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 from .._cypher_guard import cypher_rows_error, cypher_timeout_error, timeout_ms
 from .._execution import _ACTIVE
@@ -50,9 +53,16 @@ from ._cypher import (
 from ._docrows import docs, edge_row, first_doc, merged_current_edge, parse_doc
 from ._kuzu_values import UNREADABLE_DECIMAL, normalize
 
+if TYPE_CHECKING:
+    import kuzu
+
+    from .ladybug import _ReadOnlyFile
+
+
 __all__ = ["KuzuStore"]
 
 _log = logging.getLogger("selfgraph")
+_T = TypeVar("_T")
 
 
 _SCHEMA = (
@@ -73,7 +83,12 @@ _DATABASE_OPTIONS: dict[object, dict[str, Any]] = {}
 _HOLDS: dict[object, Any] = {}
 
 
-_CACHE_LOCK = threading.Lock()
+@dataclass
+class _Cache:
+    lock: threading.Lock = dataclass_field(default_factory=threading.Lock)
+
+
+_CACHE = _Cache()
 _LIVE: weakref.WeakSet[KuzuStore] = weakref.WeakSet()
 _LOCKS: dict[object, QueueLock] = {}
 _WRITE_LOCKS: dict[object, QueueLock] = {}
@@ -119,14 +134,14 @@ def _require_typed_params(params: Mapping[str, Any] | None, engine: str = "Kuzu"
             )
 
 
-def _empty_container(value: Any, path: str) -> tuple[str, str] | None:
+def _empty_container(value: object, path: str) -> tuple[str, str] | None:
     """Find the first empty list or map in a parameter value, depth first.
 
     Map keys are sorted before the walk so both SDKs report the same first empty
     container: Python keeps insertion order while a JS object puts integer-like
     keys first.
 
-    @param value (Any): the parameter value or a nested value.
+    @param value (object): the parameter value or a nested value.
     @param path (str): where the value sits in the parameter.
     @return (tuple[str, str] | None): the kind, "list" or "map", and its path, or None when every container has a value.
     """
@@ -208,15 +223,17 @@ def _kuzu_error(
     return StoreError(message)
 
 
-def _open_database(kuzu: Any, path: str, options: dict[str, Any], *, fallback: bool, engine: str = "Kuzu") -> Any:
+def _open_database(
+    kuzu: ModuleType, path: str, options: dict[str, Any], *, fallback: bool, engine: str = "Kuzu"
+) -> kuzu.Database:
     """Open a Kuzu database, read-only when another process holds it and the caller left read_only unset.
 
-    @param kuzu (Any): the loaded kuzu module.
+    @param kuzu (ModuleType): the loaded kuzu module.
     @param path (str): the database path.
     @param options (dict[str, Any]): the kuzu.Database options; read_only is set to True on a fallback.
     @param fallback (bool): whether a locked database may be opened read-only.
     @param engine (str): the engine name for the message, Kuzu or LadybugDB.
-    @return (Any): the database; raises StoreError with code store_locked when no open succeeds.
+    @return (kuzu.Database): the database; raises StoreError with code store_locked when no open succeeds.
     """
     try:
         return kuzu.Database(path, **options)
@@ -258,7 +275,7 @@ def _open_here(path: str) -> bool:
     @param path (str): the database path.
     @return (bool): True when a store in this process has it open.
     """
-    with _CACHE_LOCK:
+    with _CACHE.lock:
         return os.path.abspath(os.path.expanduser(path)) in _DATABASES
 
 
@@ -283,15 +300,15 @@ def _check_kuzu_version(
     )
 
 
-def _kuzu_version(kuzu: Any) -> object:
+def _kuzu_version(kuzu: ModuleType) -> object:
     """Read the version of a loaded kuzu module, which kuzu computes in native code.
 
-    @param kuzu (Any): the loaded kuzu module.
+    @param kuzu (ModuleType): the loaded kuzu module.
     @return (object): the version string, or None when the module cannot report one.
     """
     try:
         return kuzu.__version__
-    except Exception:  # noqa: BLE001
+    except (AttributeError, ImportError, RuntimeError, ValueError):
         return None
 
 
@@ -301,7 +318,7 @@ def _release_store(key: object) -> None:
     @param key (object): the cache key the store was opened under.
     @return (None): nothing.
     """
-    with _CACHE_LOCK:
+    with _CACHE.lock:
         _OPEN_STORES[key] -= 1
         if _OPEN_STORES[key] == 0:
             del _OPEN_STORES[key]
@@ -321,7 +338,7 @@ def _schema_gen(key: object) -> int:
     @param key (object): the cache key the store was opened under.
     @return (int): the current generation, zero before any raw statement has run.
     """
-    with _CACHE_LOCK:
+    with _CACHE.lock:
         return _SCHEMA_GEN.get(key, 0)
 
 
@@ -331,14 +348,14 @@ def _bump_schema_gen(key: object) -> None:
     @param key (object): the cache key the store was opened under.
     @return (None): nothing.
     """
-    with _CACHE_LOCK:
+    with _CACHE.lock:
         _SCHEMA_GEN[key] = _SCHEMA_GEN.get(key, 0) + 1
 
 
-def _db_options(kuzu: Any, db_kwargs: dict[str, Any]) -> dict[str, Any]:
+def _db_options(kuzu: ModuleType, db_kwargs: dict[str, Any]) -> dict[str, Any]:
     """Resolve database kwargs against the Database defaults, reading a None default as the engine's own value.
 
-    @param kuzu (Any): the lazily imported kuzu module.
+    @param kuzu (ModuleType): the lazily imported kuzu module.
     @param db_kwargs (dict[str, Any]): options a store was constructed with.
     @return (dict[str, Any]): every kuzu.Database option resolved to its effective value.
     """
@@ -369,7 +386,7 @@ def _readable(rows: Iterable[dict]) -> list[tuple[str, dict]]:
     return out
 
 
-def _jv(value: Any) -> str:
+def _jv(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, default=str)
 
 
@@ -472,11 +489,11 @@ class KuzuStore(AutoCommitStore):
     minimum = _MIN_KUZU
     python = (3, 10)
 
-    def __init__(self, path: str = "selfgraph_kuzu", **db_kwargs: Any) -> None:
+    def __init__(self, path: str = "selfgraph_kuzu", **db_kwargs: object) -> None:
         """Open a Kuzu store on a path, sharing one cached database per path in this process.
 
         @param path (str): the database directory or file.
-        @param db_kwargs (Any): kuzu.Database options, applied when this process first opens the path;
+        @param db_kwargs (object): kuzu.Database options, applied when this process first opens the path;
             a second store on the path must not pass different values.
         @return (None): nothing.
         """
@@ -524,7 +541,7 @@ class KuzuStore(AutoCommitStore):
             key: object = object()
         else:
             path = key = os.path.abspath(path)
-        with _CACHE_LOCK:
+        with _CACHE.lock:
             db = _DATABASES.get(key)
             if db is None:
                 _make_parent(path, self.engine)
@@ -592,23 +609,25 @@ class KuzuStore(AutoCommitStore):
             )
         super()._require_open()
 
-    def _load_extensions(self, kuzu: Any, db: Any) -> None:
+    def _load_extensions(self, kuzu: ModuleType, db: kuzu.Database) -> None:
         """Load the extensions the store's queries need into a newly opened database; Kuzu builds its JSON functions in.
 
-        @param kuzu (Any): the loaded package.
-        @param db (Any): the database.
+        @param kuzu (ModuleType): the loaded package.
+        @param db (kuzu.Database): the database.
         @return (None): nothing.
         """
 
-    def _hold(self, path: str) -> Any:
+    def _hold(self, path: str) -> _ReadOnlyFile | None:
         """Start guarding a database about to open against writes from other processes; Kuzu's file lock does that.
 
         @param path (str): the database path, or "" or ":memory:" in memory.
-        @return (Any): an object whose lock() returns one with check() and close() once it opened read-only, or None.
+        @return (_ReadOnlyFile | None): the guard, whose lock() returns one with check() and close(), or None.
         """
         return None
 
-    async def _in_thread(self, fn: Any, conn: Any, token: Future[None], state: dict[str, bool]) -> Any:
+    async def _in_thread(
+        self, fn: Callable[[], _T], conn: kuzu.Connection, token: Future[None], state: dict[str, bool]
+    ) -> _T:
         """Run a Kuzu call in a worker thread, holding the path lock until the thread leaves the native call.
 
         Cancelling the await returns at once, but releasing the path lock while the worker is still inside the
@@ -617,11 +636,11 @@ class KuzuStore(AutoCommitStore):
         immediately; close() and a reconnect wait on the token and never free a live connection. interrupt() is a
         best effort, since on some platforms it does not stop an in-flight statement; there the worker runs on.
 
-        @param fn (Any): the no-argument callable to run on conn.
-        @param conn (Any): the connection fn runs on, interrupted on cancellation.
+        @param fn (Callable[[], _T]): the no-argument callable to run on conn.
+        @param conn (kuzu.Connection): the connection fn runs on, interrupted on cancellation.
         @param token (Future[None]): the path-lock token, released by the worker when the caller is cancelled.
         @param state (dict[str, bool]): set state["deferred"] so the caller leaves the token to the worker.
-        @return (Any): the callable's result.
+        @return (_T): the callable's result.
         """
         work = asyncio.get_running_loop().run_in_executor(None, fn)
         try:
@@ -629,14 +648,14 @@ class KuzuStore(AutoCommitStore):
         except asyncio.CancelledError:
             try:
                 conn.interrupt()
-            except Exception as exc:  # noqa: BLE001
+            except (AttributeError, RuntimeError) as exc:
                 _log.debug("could not interrupt a cancelled statement: %s", error_reason(exc))
             state["deferred"] = True
 
-            def _release(done: Any, _t: Future[None] = token) -> None:
+            def _release(done: asyncio.Future[_T], _t: Future[None] = token) -> None:
                 """Consume the finished worker's result, then release the path lock to the next waiter.
 
-                @param done (Any): the finished worker future.
+                @param done (asyncio.Future[_T]): the finished worker future.
                 @param _t (Future[None]): the path-lock token to release.
                 @return (None): nothing.
                 """
@@ -647,12 +666,12 @@ class KuzuStore(AutoCommitStore):
             work.add_done_callback(_release)
             raise
 
-    def _plan(self, conn: Any, query: str) -> Any:
+    def _plan(self, conn: kuzu.Connection, query: str) -> object:
         """Return a prepared statement to reuse for a parameterized SDK query, or the query string on failure.
 
-        @param conn (Any): the connection the plan is prepared on and executed with.
+        @param conn (kuzu.Connection): the connection the plan is prepared on and executed with.
         @param query (str): the SDK-generated parameterized query.
-        @return (Any): a Kuzu PreparedStatement bound to conn, or the query string if preparing did not succeed.
+        @return (object): a Kuzu PreparedStatement bound to conn, or the query string if preparing did not succeed.
         """
         gen = _schema_gen(self._cache_key)
         if self._plans_conn is not conn or self._plans_gen != gen:
@@ -700,7 +719,7 @@ class KuzuStore(AutoCommitStore):
         @return (CypherResult): the rows.
         """
 
-        def _exec(conn: Any) -> tuple[list[str], list[dict]]:
+        def _exec(conn: kuzu.Connection) -> tuple[list[str], list[dict]]:
             if raw:
                 _bump_schema_gen(self._cache_key)
                 self._plans.clear()
@@ -826,15 +845,15 @@ class KuzuStore(AutoCommitStore):
         await self._flush_writes()
         return await self._execute(query, params, raw=raw)
 
-    def _in_transaction(self, conn: Any) -> bool:
+    def _in_transaction(self, conn: kuzu.Connection) -> bool:
         """Report whether a raw statement left a transaction open, as two current_timestamp() reads a tick apart match.
 
-        @param conn (Any): the connection to probe.
+        @param conn (kuzu.Connection): the connection to probe.
         @return (bool): True when a transaction is open.
         """
-        first = conn.execute(_NOW).get_next()
+        first = cast("kuzu.QueryResult", conn.execute(_NOW)).get_next()
         time.sleep(_CLOCK_TICK)
-        return conn.execute(_NOW).get_next() == first
+        return cast("kuzu.QueryResult", conn.execute(_NOW)).get_next() == first
 
     async def run_cypher(
         self,
@@ -1553,8 +1572,7 @@ def _reset_after_fork() -> None:
 
     @return (None): nothing.
     """
-    global _CACHE_LOCK
-    _CACHE_LOCK = threading.Lock()
+    _CACHE.lock = threading.Lock()
     stores = list(_LIVE)
     inherited = [*_DATABASES.values(), *(store._conn for store in stores)]
     for table in (_DATABASES, _DATABASE_OPTIONS, _HOLDS, _LOCKS, _WRITE_LOCKS, _OPEN_STORES, _SCHEMA_GEN):

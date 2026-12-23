@@ -12,13 +12,13 @@ import shutil
 import socket
 import ssl
 import subprocess
-import sys
 import tempfile
 import threading
 import time
 from collections.abc import Callable
 from functools import partial
 
+from .._human import write_stderr
 from ..errors import STORE_SQLITE_HINT, StoreError, TransientError, ValidationError, on_path, setting_hint
 from .hydradb import HydraDBStore
 
@@ -659,10 +659,8 @@ def _launch(folder: str, port: int, log: str) -> Callable[[], str | None] | None
         node = None
     if node is None and docker is None:
         return None
-    print(
-        f"selfgraph: starting this project's HydraDB node with {'graph-node' if node else 'docker'} at bolt://{address}",
-        file=sys.stderr,
-        flush=True,
+    write_stderr(
+        f"selfgraph: starting this project's HydraDB node with {'graph-node' if node else 'docker'} at bolt://{address}"
     )
     gone: Callable[[], str | None] | None = None
     with open(log, "ab") as out:
@@ -681,7 +679,7 @@ def _launch(folder: str, port: int, log: str) -> Callable[[], str | None] | None
             gone = partial(_process_exit, started, port, log)
         elif docker is not None:
             if _docker([docker, "image", "inspect", IMAGE], subprocess.DEVNULL, _DOCKER_SECONDS, address, False):
-                print("selfgraph: pulling HydraDB image (~180 MB), first run only", file=sys.stderr, flush=True)
+                write_stderr("selfgraph: pulling HydraDB image (~180 MB), first run only")
                 _docker([docker, "pull", IMAGE], out, _PULL_SECONDS, address)
             if volume:
                 owner = f"{os.getuid()}:{os.getgid()}" if hasattr(os, "getuid") else _IMAGE_USER

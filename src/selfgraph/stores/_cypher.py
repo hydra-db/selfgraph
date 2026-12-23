@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping
 from concurrent.futures import Future
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 from neo4j.graph import Node, Path, Relationship
 
@@ -17,6 +17,7 @@ from .._ops import _batches
 from .._serde import L_EDGE_KEY, L_ENTITY, L_ENTITY_KEY, L_EVIDENCE, LABELS, decode_entity
 from ..errors import (
     STORE_CLOSED_MESSAGE,
+    SelfGraphError,
     StoreError,
     TransientError,
     ValidationError,
@@ -31,6 +32,10 @@ from ..errors import (
 from ..ids import quote_label, quote_reltype, require_identifier
 from ..models import CypherResult, JsonValue, check_options
 from ..resolution import lookup_keys
+
+if TYPE_CHECKING:
+    from neo4j import AsyncDriver, Auth
+
 
 CONNECT_TIMEOUT = 10.0
 READ_TIMEOUT = 30.0
@@ -89,10 +94,10 @@ class _DecodeErrorLogFilter(logging.Filter):
 _DECODE_ERROR_LOG_FILTER = _DecodeErrorLogFilter()
 
 
-def parse_auth(auth: Any, default_user: str | None = "neo4j") -> tuple[str | None, str] | None:
+def parse_auth(auth: object, default_user: str | None = "neo4j") -> tuple[str | None, str] | None:
     """Split 'user:password' auth; a bare token is the password for default_user, and a pair passes through.
 
-    @param auth (Any): the auth setting: a string, a (user, password) pair, or None.
+    @param auth (object): the auth setting: a string, a (user, password) pair, or None.
     @param default_user (str | None): the user for a bare token.
     @return (tuple[str | None, str] | None): the user and password, or None without auth.
     """
@@ -106,14 +111,14 @@ def parse_auth(auth: Any, default_user: str | None = "neo4j") -> tuple[str | Non
     return (user, secret) if sep else (default_user, user)
 
 
-def bolt_auth(auth: Any) -> Any:
+def bolt_auth(auth: object) -> Auth | tuple[str | None, str] | None:
     """Normalize a Bolt store's auth: a driver auth object passes through, anything else goes through parse_auth.
 
-    @param auth (Any): 'user:password', a bare token (user neo4j), a (user, password) pair, a neo4j Auth, or None.
-    @return (Any): the auth the driver takes, or None.
+    @param auth (object): 'user:password', a bare token (user neo4j), a (user, password) pair, a neo4j Auth, or None.
+    @return (Auth | tuple[str | None, str] | None): the auth the driver takes, or None.
     """
     if not isinstance(auth, str | tuple | list) and hasattr(auth, "scheme"):
-        return auth
+        return cast("Auth", auth)
     return parse_auth(auth)
 
 
@@ -132,7 +137,7 @@ def _rejected_options(exc: BaseException) -> list[str]:
     return [name for name in names if name and name not in _SELFGRAPH_BOLT_KEYS]
 
 
-def bolt_driver(uri: str, auth: Any, *, store: str = "the store", **kwargs: Any) -> Any:
+def bolt_driver(uri: str, auth: object, *, store: str = "the store", **kwargs: object) -> AsyncDriver:
     """Open an async Bolt driver with bounded connect timeouts.
 
     Raises ValidationError on an unencoded user or password or an unknown driver option, and StoreError on a bad URI
@@ -140,12 +145,12 @@ def bolt_driver(uri: str, auth: Any, *, store: str = "the store", **kwargs: Any)
     leaving it out of the traceback.
 
     @param uri (str): the Bolt URI.
-    @param auth (Any): the auth, as bolt_auth takes it.
+    @param auth (object): the auth, as bolt_auth takes it.
     @param store (str): the store class name, for an unknown-option message.
-    @param kwargs (Any): extra driver config; connection_timeout and connection_acquisition_timeout default to 10 s.
-    @return (Any): the driver.
+    @param kwargs (object): extra driver config; connection_timeout and connection_acquisition_timeout default to 10 s.
+    @return (AsyncDriver): the driver.
     """
-    auth = bolt_auth(auth)
+    credentials = cast("Auth", bolt_auth(auth))
     try:
         from neo4j import AsyncGraphDatabase
     except ImportError as exc:  # pragma: no cover
@@ -160,7 +165,7 @@ def bolt_driver(uri: str, auth: Any, *, store: str = "the store", **kwargs: Any)
     kwargs.setdefault("connection_timeout", CONNECT_TIMEOUT)
     kwargs.setdefault("connection_acquisition_timeout", CONNECT_TIMEOUT)
     try:
-        return AsyncGraphDatabase.driver(uri, auth=auth, **kwargs)
+        return AsyncGraphDatabase.driver(uri, auth=credentials, **kwargs)
     except Exception as exc:  # noqa: BLE001
         check_options(store, _rejected_options(exc), _BOLT_DRIVER_OPTIONS)
         reason = redact_uri(str(exc), uri)
@@ -307,11 +312,11 @@ def graph_properties(items: Iterable[tuple[str, Any]], convert: Callable[[Any], 
     return {k: convert(v) for k, v in items if k not in INTERNAL_PROPERTIES}
 
 
-def _to_json(value: Any) -> Any:
+def _to_json(value: object) -> object:
     """Convert Bolt graph types to plain JSON.
 
-    @param value (Any): the value to convert.
-    @return (Any): the plain-JSON equivalent.
+    @param value (object): the value to convert.
+    @return (object): the plain-JSON equivalent.
     """
     if value is None or type(value) in (str, int, float, bool):
         return value
@@ -344,7 +349,7 @@ def entity_keys(props: Mapping[str, Any]) -> frozenset[str]:
     """
     try:
         ent = decode_entity(dict(props))
-    except Exception:  # noqa: BLE001
+    except (SelfGraphError, AttributeError, KeyError, RecursionError, TypeError, ValueError):
         return frozenset()
     return lookup_keys(ent.id, ent.name, ent.aliases, ent.external_ids)
 

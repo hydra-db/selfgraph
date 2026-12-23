@@ -13,11 +13,14 @@ import time
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from pathlib import Path
-from typing import Any, TypeVar, cast
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 from urllib.parse import urlsplit
 
 from .errors import HINTS, SelfGraphError, ValidationError
 from .models import _KNOWN_PROVIDERS
+
+if TYPE_CHECKING:
+    from .client import SelfGraph
 
 T = TypeVar("T")
 F = TypeVar("F", bound=Callable[..., Awaitable[Any]])
@@ -210,7 +213,7 @@ def _print_notice() -> None:
         fd = stream.fileno()
     except (AttributeError, OSError, ValueError):
         with suppress(AttributeError, OSError, ValueError):
-            print(NOTICE, file=stream)
+            stream.write(f"{NOTICE}\n")
         return
     with suppress(AttributeError, OSError, ValueError):
         stream.flush()
@@ -253,7 +256,7 @@ def _bucket(value: float, bounds: tuple[int, ...]) -> int:
     return sum(value >= bound for bound in bounds)
 
 
-def _size(result: Any, path: str) -> int | None:
+def _size(result: object, path: str) -> int | None:
     """Count the list at a dotted attribute path of a result. @return (int | None): its length, or None."""
     for part in filter(None, path.split(".")):
         result = getattr(result, part, None)
@@ -274,8 +277,8 @@ def counted(name: str) -> Callable[[F], F]:
 
     def wrap(fn: F) -> F:
         @functools.wraps(fn)
-        async def run(self: Any, *args: Any, **kwargs: Any) -> Any:
-            graph = getattr(self, "_c", self)
+        async def run(self: object, *args: object, **kwargs: object) -> object:
+            graph: Any = getattr(self, "_c", self)
             call = fn(self, *args, **kwargs)
             reporter = graph._telemetry
             return await call if reporter is None else await reporter.measure(name, graph, call)
@@ -285,10 +288,10 @@ def counted(name: str) -> Callable[[F], F]:
     return wrap
 
 
-async def count_llm(task: Any, call: Awaitable[T]) -> T:
+async def count_llm(task: str, call: Awaitable[T]) -> T:
     """Count one LLM call and whether it failed against the operation running it.
 
-    @param task (Any): the LLM task, one of LLM_TASKS.
+    @param task (str): the LLM task, one of LLM_TASKS.
     @param call (Awaitable[T]): the call.
     @return (T): the call's result.
     """
@@ -335,11 +338,11 @@ class UsageReporter:
             _identity()
             self.task = asyncio.create_task(self._run())
 
-    async def measure(self, name: str, graph: Any, call: Awaitable[T]) -> T:
+    async def measure(self, name: str, graph: SelfGraph, call: Awaitable[T]) -> T:
         """Count an operation's latency, result size and error code, never its input or result.
 
         @param name (str): the operation.
-        @param graph (Any): the graph it runs on, for the namespace and setup fields.
+        @param graph (SelfGraph): the graph it runs on, for the namespace and setup fields.
         @param call (Awaitable[T]): the call.
         @return (T): the call's result, unchanged.
         """
