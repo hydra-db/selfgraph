@@ -127,16 +127,16 @@ def pytest_addoption(parser):
 
 
 def _seconds(items):
-    """Estimate each test's duration from the store's own recorded times when it has them, else the default ones.
+    """Estimate each test's duration from the store's own recorded times, falling back to the default ones.
 
     @param items (list): the collected tests.
     @return (dict): nodeid to its estimated seconds.
     """
-    durations = DURATIONS
+    durations = dict(DURATIONS)
     path = os.path.join(_ROOT, "tests", f"durations.{TEST_STORE}.json")
     if os.path.exists(path):
         with open(path, encoding="utf-8") as file:
-            durations = json.load(file)
+            durations.update(json.load(file))
     return {item.nodeid: durations.get(item.nodeid, _UNTIMED) for item in items}
 
 

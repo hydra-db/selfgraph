@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 STAMP = re.compile(r"^\S+Z ")
-PYTEST_TIME = re.compile(r"^([0-9.]+)s (?:setup|call|teardown) +(tests/\S+)$")
+PYTEST_TIME = re.compile(r"^([0-9.]+)s (?:setup|call|teardown) +(tests/\S.*?)\s*$")
 VITEST_FILE = re.compile(r"^ *[✓❯×↓] (test/\S+\.test\.ts) \([^)]*\) ([0-9.]+)(m?s)")
 PYTHON_DEFAULT_JOB = re.compile(r"^pytest-tests \(3\.12, \d+\)$")
 TYPESCRIPT_DEFAULT_JOB = re.compile(r"^(typescript-tests \(22, \d+\)|conformance-tests)$")
@@ -46,7 +46,7 @@ def pytest_times(lines):
     """
     out = defaultdict(float)
     for line in lines:
-        if match := PYTEST_TIME.match(line.strip()):
+        if match := PYTEST_TIME.match(line.lstrip()):
             out[match.group(2)] += float(match.group(1))
     return out
 
@@ -111,7 +111,7 @@ def main(argv=None):
     parser.add_argument("run", help="the CI workflow run id")
     parser.add_argument("--repo", default="hydra-db/selfgraph", help="owner/name (default hydra-db/selfgraph)")
     args = parser.parse_args(argv)
-    url = f"repos/{args.repo}/actions/runs/{args.run}/jobs?per_page=100"
+    url = f"repos/{args.repo}/actions/runs/{args.run}/jobs?per_page=50"
     listing = gh("api", "--paginate", url, "-q", '.jobs[] | "\\(.id)\\t\\(.name)"')
     named = []
     for line in listing.splitlines():

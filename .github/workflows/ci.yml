@@ -299,10 +299,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { store: neo4j, shard: 1, shards: 4 }
-          - { store: neo4j, shard: 2, shards: 4 }
-          - { store: neo4j, shard: 3, shards: 4 }
-          - { store: neo4j, shard: 4, shards: 4 }
+          - { store: neo4j, shard: 1, shards: 5 }
+          - { store: neo4j, shard: 2, shards: 5 }
+          - { store: neo4j, shard: 3, shards: 5 }
+          - { store: neo4j, shard: 4, shards: 5 }
+          - { store: neo4j, shard: 5, shards: 5 }
           - { store: falkordb, shard: 1, shards: 3 }
           - { store: falkordb, shard: 2, shards: 3 }
           - { store: falkordb, shard: 3, shards: 3 }
