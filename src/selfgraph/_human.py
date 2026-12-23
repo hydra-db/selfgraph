@@ -193,13 +193,13 @@ def summary(data: Any, *, verbose: int = 0, quiet: bool = False, color: bool = F
     lines: list[str] | None = None
     if isinstance(data, dict) and "hits" in data and "query" in data:
         lines = _search(data, quiet, color)
-    elif isinstance(data, dict) and "sources" in data:
+    elif isinstance(data, dict) and isinstance(data.get("sources"), list):
         lines = _sync(data, quiet, color)
     elif isinstance(data, dict) and "files" in data and "totals" in data:
         lines = _code(data, quiet, color)
     elif isinstance(data, dict) and "ready" in data and "reachable" in data:
         lines = _readiness(data, quiet, color)
-    elif isinstance(data, dict) and "source_version" in data and "entities" in data and "created_at" in data:
+    elif isinstance(data, dict) and "source_version" in data and isinstance(data.get("entities"), list):
         lines = _insert(data, quiet, color)
     else:
         lines = _records(data, quiet, color)

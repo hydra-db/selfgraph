@@ -27,7 +27,7 @@ from pydantic import ValidationError as PydanticValidationError
 from pydantic_core import PydanticCustomError, core_schema
 
 from .._context import ContextFormat
-from .._cypher_guard import _BLANK, blank_lexical_tokens, check_cypher_limits
+from .._cypher_guard import _BLANK, blank_lexical_tokens, check_cypher_limits, lexical_problem
 from .._diagram import neighbors_mermaid, subgraph_mermaid
 from .._diff import timeline_view
 from .._ops import parse_interval, similar_namespaces
@@ -43,7 +43,6 @@ from ..resolution import ResolverMode
 from ..resources._common import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT
 from ..retrieval import MAX_DEPTH, MAX_TERM_CHARS, MAX_TERMS
 from ..runtime import (
-    _PARAM_REF,
     DECISION_CLEARABLE,
     PREFERENCE_CLEARABLE,
     SYNC_GLOBS,
@@ -103,11 +102,12 @@ _WRITE_CLAUSE = re.compile(
     r"TERMINATE|SHOW)\b",
     re.IGNORECASE,
 )
+_PARAM = re.compile(r"\$(?:[0-9]+|\w+)")
 _UNICODE_ESCAPE = re.compile(r"(?<!\\)(?:\\\\)*\\[uU]")
 _MAP_KEY = re.compile(r"([{,]\s*)[A-Za-z_]\w*(\s*:)")
 _PROP_OR_LABEL = re.compile(r"[.:]\s*\w+")
 _WORD_OR_NUMBER = re.compile(
-    r"(0[xX][0-9a-fA-F]+|0[oO][0-7]+|0[bB][01]+|(?:[0-9]+(?:\.(?!\.)[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)|\w+"
+    r"(0[xX][0-9a-fA-F]+|0[oO][0-7]+|0[bB][01]+|(?:\d[\d_]*(?:\.(?!\.)[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?[\d_]+)?)|\w+"
 )
 _READ_OPENERS = re.compile(r"(MATCH|OPTIONAL|WITH|UNWIND|RETURN|EXPLAIN|PROFILE)\b", re.IGNORECASE)
 _LEADING_BLANK = re.compile(r"^[\s\x00]+")
@@ -125,14 +125,14 @@ def _mask_cypher_names(query: str) -> str:
 
 
 def _is_blocked_query(query: str) -> bool:
-    """Reject Unicode escapes, non-read openers, and executable write keywords in raw MCP Cypher.
+    """Reject ambiguous tokens, Unicode escapes, non-read openers, and executable write keywords in raw MCP Cypher.
 
     @param query (str): the raw Cypher statement.
     @return (bool): True when the query must be rejected as not read-only.
     """
-    if _UNICODE_ESCAPE.search(query):
+    if _UNICODE_ESCAPE.search(query) or lexical_problem(query):
         return True
-    stripped = _PARAM_REF.sub(_BLANK, blank_lexical_tokens(query))
+    stripped = _PARAM.sub(_BLANK, blank_lexical_tokens(query))
     words = _WORD_OR_NUMBER.sub(lambda token: _BLANK if token[1] else token[0], stripped)
     if "\\" in stripped or _WRITE_CLAUSE.search(_mask_cypher_names(words)):
         return True
@@ -1447,7 +1447,8 @@ async def run_cypher(query: str, params: dict | None = None) -> dict[str, Any]:
     check_cypher_limits(query)
     if _is_blocked_query(query):
         raise ValidationError(
-            "run_cypher is read-only: it runs a single read that begins with MATCH, OPTIONAL MATCH, WITH, "
+            lexical_problem(query)
+            or "run_cypher is read-only: it runs a single read that begins with MATCH, OPTIONAL MATCH, WITH, "
             "UNWIND, RETURN, EXPLAIN, or PROFILE and contains no write, schema, transaction, or I/O "
             "clause (CREATE, INSERT, MERGE, SET, DELETE, DETACH, REMOVE, DROP, ALTER, RENAME, TRUNCATE, FOREACH, "
             "CALL, LOAD, COPY, IMPORT, EXPORT, INSTALL, UNINSTALL, ATTACH, USE, COMMENT, GRANT, REVOKE, DENY, and "

@@ -13,7 +13,7 @@ import { neighborsMermaid, subgraphMermaid } from "./diagram.js";
 import { diffTimelineView } from "./diff.js";
 import { internalError, mcpWarningHints, SelfGraphError, surfaceHint, ValidationError } from "./errors.js";
 import { toOssie } from "./export.js";
-import { BLANK, blankLexicalTokens, checkCypherLimits } from "./internal/cypherGuard.js";
+import { BLANK, blankLexicalTokens, checkCypherLimits, lexicalProblem } from "./internal/cypherGuard.js";
 import { realPath } from "./internal/filePath.js";
 import { Lazy } from "./internal/lazy.js";
 import { loadOptional } from "./internal/optional.js";
@@ -99,10 +99,10 @@ const UNICODE_ESCAPE = /(?<!\\)(?:\\\\)*\\[uU]/u;
 const MAP_KEY = new RegExp(`([{,][${PY_WS_CLASS}]*)[A-Za-z_][${PY_WORD_CLASS}]*([${PY_WS_CLASS}]*:)`, "gu");
 const PROP_OR_LABEL = new RegExp(`[.:][${PY_WS_CLASS}]*[${PY_WORD_CLASS}]+`, "gu");
 const WORD_OR_NUMBER = new RegExp(
-  `(0[xX][0-9a-fA-F]+|0[oO][0-7]+|0[bB][01]+|(?:[0-9]+(?:\\.(?!\\.)[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?)|[${PY_WORD_CLASS}]+`,
+  `(0[xX][0-9a-fA-F]+|0[oO][0-7]+|0[bB][01]+|(?:\\p{Nd}[\\p{Nd}_]*(?:\\.(?!\\.)[\\p{Nd}_]*)?|\\.\\p{Nd}[\\p{Nd}_]*)(?:[eE][+-]?[\\p{Nd}_]+)?)|[${PY_WORD_CLASS}]+`,
   "gu",
 );
-const PARAM = new RegExp(`\\$[${PY_WORD_CLASS}]+`, "gu");
+const PARAM = new RegExp(`\\$(?:[0-9]+|[${PY_WORD_CLASS}]+)`, "gu");
 const READ_OPENERS = new RegExp(`^(MATCH|OPTIONAL|WITH|UNWIND|RETURN|EXPLAIN|PROFILE)${WB_END}`, "iu");
 const LEADING_BLANK = new RegExp(`^[${PY_WS_CLASS}\\x00]+`, "u");
 
@@ -117,13 +117,13 @@ function maskCypherNames(query: string): string {
 }
 
 /**
- * Reject Unicode escapes, non-read openers, and executable write keywords in raw MCP Cypher.
+ * Reject ambiguous tokens, Unicode escapes, non-read openers, and executable write keywords in raw MCP Cypher.
  *
  * @param query (string): the raw Cypher statement.
  * @return (boolean): true when the query must be rejected.
  */
 export function isBlockedQuery(query: string): boolean {
-  if (UNICODE_ESCAPE.test(query)) return true;
+  if (UNICODE_ESCAPE.test(query) || lexicalProblem(query) !== null) return true;
   const stripped = blankLexicalTokens(query).replace(PARAM, BLANK);
   const words = stripped.replace(WORD_OR_NUMBER, (token: string, number?: string) => (number ? BLANK : token));
   if (stripped.includes("\\") || WRITE_CLAUSE.test(maskCypherNames(words))) return true;
@@ -1318,7 +1318,9 @@ export const TOOLS: Tool[] = [
     input: { query: str, params: optObj },
     run: async (g, a) => {
       checkCypherLimits(a.query);
-      if (isBlockedQuery(a.query)) throw new ValidationError(READ_ONLY_MESSAGE, { code: "read_only_query" });
+      if (isBlockedQuery(a.query)) {
+        throw new ValidationError(lexicalProblem(a.query) ?? READ_ONLY_MESSAGE, { code: "read_only_query" });
+      }
       return checkedCypher(g, a.query, bindParams(a.query, a.params));
     },
   }),

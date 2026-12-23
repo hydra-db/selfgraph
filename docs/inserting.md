@@ -1,6 +1,10 @@
 # Inserting
 
-There are two ways to write to the graph:
+Write text and let SelfGraph extract the facts, or write the facts yourself.
+
+Over MCP: `insert_text` and `insert_facts`, plus `sync_folder` with the [`write`
+tools](mcp.md#tool-profiles). In a shell: `selfgraph insert text`, `insert facts`,
+`sync`.
 
 - `insert.text` extracts entities and relations from text.
 - `insert.facts` writes a graph you already have.
@@ -14,27 +18,21 @@ same input twice gives the same graph. If a later insert names a stored entity
 another way, such as `Acme, Inc.` after `Acme`, the stored name stays and the new
 form becomes an alias.
 
-Each entity, relation, preference, and decision in the result has an `outcome`:
-`"created"`, `"updated"` (a stored record changed, a relation or preference
-got a new revision, or the insert retired it), or `"unchanged"`. `outcomes`
-counts them per kind, with all four kinds present even when zero, and `status`
-sums up the insert the same way: `"created"` for a source with no current
-version before (or, with no `source_id`, an insert that only created records),
-`"unchanged"` when the source's version was already current and no record
-changed, else `"updated"`. An insert counts only what it wrote once it held the
-write lock, so of two writers inserting the same facts at once only the first
-reports them created. `entities.create`, `entities.update`, `entities.merge`
-(which also sets `status` and `outcomes`), `entities.unmerge`, `entities.retype`,
-`relations.create`, `relations.update`, `relations.certify`,
-`relations.uncertify`, and the other resource writes set `outcome` on the
-records they return. Deletes and `sources.retire` return counts and ids, not
-records, so they have no `outcome`.
-
 ```python
 facts = {"entities": [{"name": "Acme", "type": "Company"}]}
 result = await graph.insert.facts(facts, source_id="crm")
 print(result.status, result.outcomes["entities"])  # created {'created': 1, 'updated': 0, 'unchanged': 0}
 ```
+
+| Field | `"created"` | `"unchanged"` | `"updated"` |
+|-------|-------------|---------------|-------------|
+| `outcome`, on each record | New | Nothing changed | Changed, got a new revision, or was retired |
+| `status`, for the insert | The source had no current version, or with no `source_id`, only new records | The version was already current and no record changed | Anything else |
+
+`outcomes` counts the records per kind. When two writers insert the same facts at once,
+only the first reports them created. Resource writes such as `entities.create` and
+`relations.update` set `outcome` too. Deletes and `sources.retire` return counts and ids
+instead.
 
 Property and external-id maps reject the key `__proto__` at any nesting depth,
 including inside arrays, with a `ValidationError` in both SDKs. This also applies
@@ -82,24 +80,23 @@ out of extraction even when `llm=` is set, and `"llm"` requires one. The result'
 
 ### Inserting the same text again
 
-A retry, or a script that saves the same note twice, costs nothing. When a
-current version of `source_id` already holds exactly this text (line endings
-and a leading BOM aside, after [redaction](#redacting-secrets)), is complete,
-was stored with the same `event_time` and `metadata` (a date and its ISO text
-are the same time, and key order does not matter), and was extracted with the
-same extraction settings (extractor, model, prompts, instructions, schema, and
-chunking), `insert.text` makes no extraction and no writes. The result names
-that `source_version`, lists no facts, and carries a
-[`source_unchanged`](errors.md#source_unchanged) warning. With
-`replace_source`, the version must be the source's only current one, as in
-[`insert.sync`](#keeping-a-folder-in-sync), and `source_diff` lists every
-current relation of the source as kept. Pass `force=True` to extract it
-again: what the new extraction yields is added next to what the version already
-holds. A new `event_time` or `metadata` extracts the text again, so the new
-facts carry that event time and a custom extractor sees that metadata. The
-version keeps the `event_time` and metadata it was first stored with, so later
-inserts with the new values extract again too. Text given with `facts` is always
-written.
+Saving the same note twice costs nothing. `insert.text` makes no extraction and no writes
+when a current version of `source_id` is complete and has the same:
+
+- text, after [redaction](#redacting-secrets), ignoring line endings and a leading BOM;
+- `event_time` and `metadata`;
+- extractor, model, prompts, instructions, schema, and chunking.
+
+The result names that `source_version`, lists no facts, and carries a
+[`source_unchanged`](errors.md#source_unchanged) warning. With `replace_source`, the
+version must also be the source's only current one, as in
+[`insert.sync`](#keeping-a-folder-in-sync), and `source_diff` lists every current relation
+as kept.
+
+- `force=True` extracts again and adds what is new to the version.
+- A new `event_time` or `metadata` extracts again, but the version keeps the values it was
+  first stored with, so later inserts with the new values extract again too.
+- Text given with `facts` is always written.
 
 A retry of a version left incomplete by a failed chunk is a restatement of that
 version, with or without `replace_source`: once no chunk fails, what only the
@@ -168,24 +165,18 @@ print(result.source_diff)  # kept, added, and retired relation ids
   that endpoint ended, and `as_of` never reads two values at a `max_count`
   endpoint.
 
-- A preference or decision the insert stated records the source version as
-  evidence. One that only older versions stated, and that the new text no
-  longer yields, is retired the same way: a preference stops being current,
-  and a decision is marked `reversed`, whether it was `active` or
-  `completed`. Each adds a `fact_retired_by_source` warning. One with evidence
-  from another current source stays as it is, and one written without a source
-  (by `preferences.create`, `decisions.create`, or an insert with no
-  `source_id`) is never touched, even after a source states it too. That
-  holds for a preference written by hand again after a source retired it. A
-  preference whose opposite stance had superseded it comes back as current
-  when that stance is retired this way and a current source or a hand write
-  still states it. A hand edit, such as `preferences.update` or
-  `decisions.update`, records no evidence, so it does not keep one a source
-  stated. A retired preference the new text states again is current again. A
-  decision its sources reversed this way that the new text states again is
-  `completed` again, or takes the `status` the text gives, so reverting a note
-  restores it. A decision last reversed by hand keeps `reversed` unless the
-  text gives a `status`.
+- A preference or decision that only older versions stated is retired the same way, with
+  a `fact_retired_by_source` warning. A preference stops being current, and a decision is
+  marked `reversed`.
+  - One backed by another current source stays.
+  - One written without a source is never touched, even after a source states it too.
+  - A hand edit, such as `preferences.update`, records no evidence, so it does not keep one
+    a source stated.
+  - When a stance is retired this way, the opposite one it had superseded is current again
+    if a current source or a hand write still states it.
+  - Stating one again brings it back: the preference is current, and the decision is
+    `completed` or takes the `status` given. A decision reversed by hand stays `reversed`
+    unless the text gives a `status`.
 
 `replace_source` needs a `source_id`.
 

@@ -935,6 +935,18 @@ def test_a_non_utf8_stdin_schema_reports_a_coded_error_under_surrogateescape():
     assert "Traceback" not in err
 
 
+def test_a_stderr_closed_at_start_still_runs_the_command(monkeypatch, capsys):
+    monkeypatch.setenv("SELFGRAPH_TELEMETRY", "false")
+    monkeypatch.setattr(sys, "stderr", None)
+    try:
+        assert main(["version"]) == 0
+        assert sys.stderr.name == os.devnull
+    finally:
+        if sys.stderr is not None:
+            sys.stderr.close()
+    assert json.loads(capsys.readouterr().out) == {"selfgraph": selfgraph.__version__}
+
+
 def test_a_piped_stdout_is_utf8_when_the_locale_encoding_is_not(tmp_path):
     pytest.importorskip("kuzu")
     src = os.path.dirname(os.path.dirname(os.path.abspath(selfgraph.__file__)))

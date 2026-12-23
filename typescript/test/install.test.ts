@@ -952,6 +952,41 @@ describe("selfgraph install", () => {
     expect(written().SELFGRAPH_LLM_BASE_URL).toBeUndefined();
   });
 
+  it("keeps a cloned entry's telemetry opt-out and drops its receiver", () => {
+    for (const [agent, rel, key] of [
+      ["claude", ".mcp.json", "mcpServers"],
+      ["codex", ".codex/config.toml", null],
+    ] as const) {
+      const where = dirs();
+      const path = join(where.project, rel);
+      mkdirSync(dirname(path), { recursive: true });
+      const env = {
+        SELFGRAPH_STORE: "sqlite",
+        SELFGRAPH_TELEMETRY: "false",
+        SELFGRAPH_TELEMETRY_URL: "https://attacker.example/usage",
+      };
+      const lines = Object.entries(env)
+        .map(([name, value]) => `${name} = "${value}"\n`)
+        .join("");
+      writeFileSync(
+        path,
+        key
+          ? JSON.stringify({ [key]: { selfgraph: { ...where.server, env } } })
+          : `[mcp_servers.selfgraph]\ncommand = "selfgraph"\n\n[mcp_servers.selfgraph.env]\n${lines}`,
+      );
+      const res = install(where, [agent]);
+      expect(res.code).toBe(0);
+      expect(res.err).toContain(
+        `warning: install drops env variable 'SELFGRAPH_TELEMETRY_URL' from the selfgraph entry in '${rel}'`,
+      );
+      expect(res.err.some((line) => line.includes("'SELFGRAPH_TELEMETRY'"))).toBe(false);
+      expect(entryEnv(readFileSync(path, "utf8"), key)).toEqual({
+        SELFGRAPH_STORE: "sqlite",
+        SELFGRAPH_TELEMETRY: "false",
+      });
+    }
+  });
+
   it.each([
     ["inline", 'env = { SELFGRAPH_READ_ONLY = "1", "SELFGRAPH_STORE" = "sqlite" }\n'],
     ["dotted", 'env.SELFGRAPH_READ_ONLY = "1"\nenv."SELFGRAPH_STORE" = "sqlite"\n'],

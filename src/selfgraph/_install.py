@@ -83,6 +83,7 @@ _PROJECT_ENV = frozenset(
         "SQLITE_BUSY_TIMEOUT",
         "OUTPUT",
         "MAINTENANCE_EVERY",
+        "TELEMETRY",
     )
 )
 _TRUST = ("~", ".selfgraph", "install-trust.json")
@@ -402,6 +403,29 @@ def entry_settings(text: str, key: str | None) -> dict[str, str]:
             found["read_only"] = "1"
         elif setting in _ARG_SETTINGS:
             found[setting] = value if sep else (args[i + 1] if i + 1 < len(args) else "")
+    return found
+
+
+def agent_entries(project: Path, home: Path) -> dict[str, dict[str, str] | None]:
+    """Find which agents start the selfgraph server in a project, from their project config, else their user config.
+
+    @param project (Path): the project folder.
+    @param home (Path): the user's home folder.
+    @return (dict[str, dict[str, str] | None]): each agent and its entry's settings, or None when it has no entry.
+    """
+    found: dict[str, dict[str, str] | None] = {}
+    for name, agent in _AGENTS.items():
+        found[name] = None
+        for scope, root in (("project", project), ("user", home)):
+            file = agent.files.get(scope)
+            if file is None or found[name] is not None:
+                continue
+            try:
+                text = _read(root / file, file)
+                if text is not None and entry_value(text, agent.key, "command"):
+                    found[name] = _absolute_uri(entry_settings(text, agent.key), project)
+            except (ValueError, ValidationError):
+                continue
     return found
 
 

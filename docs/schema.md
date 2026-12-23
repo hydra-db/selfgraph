@@ -1,7 +1,12 @@
 # Schema
 
-A schema describes the entity and relation types you expect. It is optional. It
-does two things:
+A schema describes the entity and relation types you expect. It is
+optional.
+
+Over MCP: `get_schema` with the [`write` tools](mcp.md#tool-profiles), `suggest_schema`
+and `draft_schema_from_tables` with `admin`. In a shell: `selfgraph schema`.
+
+It does two things:
 
 - Its catalogs go into the LLM prompt, so `insert.text` prefers your types.
 - Every write is checked against it: `insert.text`, `insert.facts`, entity and

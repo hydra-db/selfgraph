@@ -201,6 +201,22 @@ def telemetry_url(enabled: bool, url: str | None) -> str | None:
     return url
 
 
+def _print_notice() -> None:
+    """Print the notice on stderr, skipping a stream that cannot be written and keeping none of it buffered for exit."""
+    stream = sys.stderr
+    if stream is None:
+        return
+    try:
+        fd = stream.fileno()
+    except (AttributeError, OSError, ValueError):
+        with suppress(AttributeError, OSError, ValueError):
+            print(NOTICE, file=stream)
+        return
+    with suppress(AttributeError, OSError, ValueError):
+        stream.flush()
+        os.write(fd, f"{NOTICE}{os.linesep}".encode())
+
+
 def _identity() -> str:
     """Read or create the install id in ~/.selfgraph/telemetry.json, printing the notice on first use.
 
@@ -221,7 +237,7 @@ def _identity() -> str:
         install_id = secrets.token_hex(16)
     noticed = stored.get("notice_shown") is True
     if not noticed:
-        print(NOTICE, file=sys.stderr)
+        _print_notice()
     if path is not None and path.is_absolute() and (not noticed or stored.get("install_id") != install_id):
         with suppress(OSError):
             path.parent.mkdir(parents=True, exist_ok=True)
