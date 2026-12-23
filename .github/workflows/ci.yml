@@ -63,7 +63,7 @@ jobs:
         with:
           enable-cache: true
           prune-cache: false
-          cache-suffix: lint-ruff-0.17.3
+          cache-suffix: lint
           cache-dependency-glob: pyproject.toml
           python-version: "3.12"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -71,12 +71,15 @@ jobs:
           path: .ruff_cache
           key: ruff-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}-${{ github.sha }}
           restore-keys: ruff-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}-
-      - run: uvx ruff@0.17.3 check .
-      - run: uvx ruff@0.17.3 format --check .
-      - run: uvx zizmor@1.33.1 --offline --min-severity medium --config .github/zizmor.yml .github/
-      - run: uv pip install --system -e ".[dev,tokenizer,kuzu,code,llm]"
-      - name: Pyright errors match the baseline
-        run: uvx pyright@1.1.414 --pythonpath "$(which python)" --outputjson | python scripts/pyright_baseline.py
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/pre-commit
+          key: pre-commit-${{ runner.os }}-${{ hashFiles('.pre-commit-config.yaml') }}
+      - uses: ./.github/actions/node-deps
+      - run: uv pip install --system -e ".[dev,tokenizer,kuzu,code,llm]" pyright==1.1.414
+      - run: pre-commit run --all-files --show-diff-on-failure
+        env:
+          SELFGRAPH_PY: python
 
   python-build:
     runs-on: ubuntu-latest
@@ -194,23 +197,6 @@ jobs:
           path: typescript/dist/
           retention-days: 7
 
-  docs-site:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: site
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: site/package-lock.json
-      - run: npm ci
-      - run: npm run build
-
   typescript-tests:
     needs: typescript-build
     runs-on: ubuntu-latest
@@ -234,12 +220,6 @@ jobs:
         with:
           name: typescript-dist
           path: typescript/dist
-      - if: matrix.shard == 1
-        run: node --test ../.github/scripts/pr-gate.test.cjs
-      - if: matrix.shard == 1
-        run: npm run lint
-      - if: matrix.shard == 1
-        run: npm run typecheck
       - run: |
           SELFGRAPH_TEST_PARTS="$(node scripts/testShard.mjs --shard "$SHARD/3" --parts)"
           export SELFGRAPH_TEST_PARTS
