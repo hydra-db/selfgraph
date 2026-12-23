@@ -67,7 +67,7 @@ _BACKFILL_EDGE_KEYS = (
 )
 _MOVE_TOKENS = (
     "MATCH (n:N) WHERE n.label = $label MERGE (w:WriteGeneration {pk: n.pk}) "
-    "ON CREATE SET w.id = n.id, w.ns = n.ns, w.label = n.label, w.token = gen_random_uuid() DELETE n"
+    "ON CREATE SET w.id = n.id, w.ns = n.ns, w.label = n.label SET w.token = gen_random_uuid() DELETE n"
 )
 _TOKEN_DOC = (
     """concat('{"id": "', n.id, '", "token": "', regexp_replace(CAST(n.token AS STRING), '-', '', 'g'), '"}')"""

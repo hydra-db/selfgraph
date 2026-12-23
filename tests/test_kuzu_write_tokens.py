@@ -29,6 +29,24 @@ async def _count(g: SelfGraph, table: str) -> int:
     return rows[0]["n"]
 
 
+async def _old_write(g: SelfGraph) -> None:
+    """Store a write token in the node table, as a write by a build before the token table does.
+
+    @param g (SelfGraph): the open graph.
+    @return (None): nothing.
+    """
+    await g.store.run_cypher(
+        "CREATE (n:N {pk: $pk, id: $id, ns: $ns, label: $label, doc: $doc})",
+        {
+            "pk": f"{g.namespace}\x00{OLD}",
+            "id": OLD,
+            "ns": g.namespace,
+            "label": LABEL,
+            "doc": f'{{"id": "{OLD}", "token": "{"0" * 32}"}}',
+        },
+    )
+
+
 async def _stored_as_nodes(path) -> None:
     """Rebuild a file as builds before the token table left it, its tokens in the node table.
 
@@ -38,16 +56,7 @@ async def _stored_as_nodes(path) -> None:
     await _add(path, "Ann")
     async with _graph(path) as g:
         await g.store.run_cypher("DROP TABLE WriteGeneration")
-        await g.store.run_cypher(
-            "CREATE (n:N {pk: $pk, id: $id, ns: $ns, label: $label, doc: $doc})",
-            {
-                "pk": f"{g.namespace}\x00{OLD}",
-                "id": OLD,
-                "ns": g.namespace,
-                "label": LABEL,
-                "doc": f'{{"id": "{OLD}", "token": "{"0" * 32}"}}',
-            },
-        )
+        await _old_write(g)
 
 
 def test_small_writes_do_not_rewrite_the_document_column(tmp_path):
@@ -125,6 +134,22 @@ def test_a_file_with_tokens_in_the_node_table_moves_them_and_changes_them_on_a_w
             assert {h.entity.name for h in (await g.search("bob ann")).hits} == {"Ann", "Bob"}
             await g.drop_namespace()
             assert (await _count(g, "N"), await _count(g, LABEL)) == (0, 0)
+
+    run(check())
+
+
+def test_a_write_by_an_older_build_to_an_upgraded_file_changes_its_token(tmp_path):
+    path = tmp_path / "g.db"
+
+    async def check():
+        await _stored_as_nodes(path)
+        async with _graph(path) as g:
+            held = await _ops.write_generation(g.store, g.namespace)
+            await _old_write(g)
+        async with _graph(path) as g:
+            moved = await _ops.write_generation(g.store, g.namespace)
+            assert moved != held and moved.startswith(f"{OLD}=")
+            assert (await _count(g, "N"), await _count(g, LABEL)) == (0, 1)
 
     run(check())
 

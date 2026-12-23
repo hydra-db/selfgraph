@@ -30,18 +30,23 @@ async function pages<T>(of: AsyncIterable<T>): Promise<T[]> {
   return out;
 }
 
+/** Store a write token in the node table, as a write by a build before the token table does. */
+async function oldWrite(g: SelfGraph): Promise<void> {
+  await (g.store as KuzuStore).runCypher("CREATE (n:N {pk: $pk, id: $id, ns: $ns, label: $label, doc: $doc})", {
+    pk: `${g.namespace}\x00${OLD}`,
+    id: OLD,
+    ns: g.namespace,
+    label: LABEL,
+    doc: JSON.stringify({ id: OLD, token: "0".repeat(32) }),
+  });
+}
+
 /** Rebuild a file as builds before the token table left it, its tokens in the node table. */
 async function storedAsNodes(path: string): Promise<void> {
   await add(path, "Ann");
   await on(path, async (g) => {
     await (g.store as KuzuStore).runCypher("DROP TABLE WriteGeneration");
-    await (g.store as KuzuStore).runCypher("CREATE (n:N {pk: $pk, id: $id, ns: $ns, label: $label, doc: $doc})", {
-      pk: `${g.namespace}\x00${OLD}`,
-      id: OLD,
-      ns: g.namespace,
-      label: LABEL,
-      doc: JSON.stringify({ id: OLD, token: "0".repeat(32) }),
-    });
+    await oldWrite(g);
   });
 }
 
@@ -104,6 +109,22 @@ describe("kuzu write token table", () => {
       expect(await store.countNodesByNs(LABEL)).toEqual(new Map([[ns, 2]]));
       await store.deleteNodes(ns, LABEL, [first]);
       expect(await store.matchNodes(ns, LABEL)).toEqual(rows.slice(1));
+    });
+  });
+
+  it("changes the token of an upgraded file that an older build wrote to", async () => {
+    const path = tempKuzu("selfgraph-ts-tokens-");
+    await storedAsNodes(path);
+    const held = await on(path, async (g) => {
+      const token = await writeGeneration(g.store, g.namespace);
+      await oldWrite(g);
+      return token;
+    });
+    await on(path, async (g) => {
+      const moved = await writeGeneration(g.store, g.namespace);
+      expect(moved).not.toBe(held);
+      expect(moved?.startsWith(`${OLD}=`)).toBe(true);
+      expect([await count(g, "N"), await count(g, LABEL)]).toEqual([0, 1]);
     });
   });
 

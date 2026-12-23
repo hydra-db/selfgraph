@@ -69,7 +69,7 @@ const BACKFILL_EDGE_KEYS =
   "WITH DISTINCT concat(r.ns, $sep, r.sid) AS k, a.pk AS src MERGE (e:E {pk: k}) ON CREATE SET e.src = src";
 const MOVE_TOKENS =
   "MATCH (n:N) WHERE n.label = $label MERGE (w:WriteGeneration {pk: n.pk}) " +
-  "ON CREATE SET w.id = n.id, w.ns = n.ns, w.label = n.label, w.token = gen_random_uuid() DELETE n";
+  "ON CREATE SET w.id = n.id, w.ns = n.ns, w.label = n.label SET w.token = gen_random_uuid() DELETE n";
 const TOKEN_DOC = `concat('{"id": "', n.id, '", "token": "', regexp_replace(CAST(n.token AS STRING), '-', '', 'g'), '"}')`;
 const SEEK_BATCH = 256;
 
