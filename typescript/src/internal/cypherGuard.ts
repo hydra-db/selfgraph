@@ -1,7 +1,14 @@
 import { StoreError, ValidationError } from "../errors.js";
 import { PY_WORD_CLASS, PY_WS_CLASS, pyFloatRepr, pyRepr } from "./py.js";
 
-const LINE_TERMINATORS = new Set(["\n", "\r", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"]);
+// biome-ignore lint/suspicious/noControlCharactersInRegex: engines disagree on whether these end a line comment
+const ODD_LINE_END = /[\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]/u;
+const STRING_PREFIX = /(?:@|(?<![A-Za-z0-9_])[sS])$/u;
+const REFUSED = "run_cypher is read-only and refuses a query that engines can read in different ways: ";
+const UNCLOSED = `${REFUSED}close the string, backtick name, or block comment that has no end`;
+const STARRED = `${REFUSED}end the block comment with a single '*' before the '/', not with '**/'`;
+const LINE_COMMENT = `${REFUSED}end the // comment with \\n or \\r\\n and take other line break characters out of it`;
+const PREFIXED = `${REFUSED}remove the s or @ before the quote and join text with + or pass it as a parameter`;
 export const BLANK = "\x00";
 const KEYWORD = `(?:CREATE|INSERT|MERGE|DELETE|SET|REMOVE|DROP|COPY|IMPORT)(?![${PY_WORD_CLASS}])`;
 const EXPECTS_VALUE =
@@ -33,12 +40,34 @@ const OPENERS = new Map([
  * @return (string): the query with lexical tokens replaced.
  */
 export function blankLexicalTokens(query: string): string {
+  return lex(query)[0];
+}
+
+/**
+ * Find a string, quoted identifier, or comment that the supported engines do not all end at the same place.
+ *
+ * @param query (string): the raw Cypher statement.
+ * @return (string | null): the error message for the last one, or null when every engine reads the same tokens.
+ */
+export function lexicalProblem(query: string): string | null {
+  return lex(query)[1];
+}
+
+/**
+ * Blank the lexical tokens and note one that engines read differently.
+ *
+ * @param query (string): the raw Cypher statement.
+ * @return ([string, string | null]): the blanked query, and the error message for a token whose end is ambiguous.
+ */
+function lex(query: string): [string, string | null] {
   const out: string[] = [];
+  let problem: string | null = null;
   const n = query.length;
   let i = 0;
   while (i < n) {
     const ch = query[i]!;
     if (ch === "'" || ch === '"') {
+      if (STRING_PREFIX.test(query.slice(Math.max(0, i - 2), i))) problem = PREFIXED;
       let j = i + 1;
       let closed = false;
       while (j < n) {
@@ -77,11 +106,13 @@ export function blankLexicalTokens(query: string): string {
     } else if (ch === "/" && i + 1 < n && query[i + 1] === "*") {
       const end = query.indexOf("*/", i + 2);
       if (end === -1) break;
+      if (query.slice(i + 2, end).endsWith("*")) problem = STARRED;
       out.push(BLANK);
       i = end + 2;
     } else if (ch === "/" && i + 1 < n && query[i + 1] === "/") {
       let j = i + 2;
-      while (j < n && !LINE_TERMINATORS.has(query[j]!)) j += 1;
+      while (j < n && query[j] !== "\r" && query[j] !== "\n") j += 1;
+      if (ODD_LINE_END.test(query.slice(i, j)) || (query[j] === "\r" && query[j + 1] !== "\n")) problem = LINE_COMMENT;
       out.push(BLANK);
       i = j;
     } else {
@@ -89,8 +120,11 @@ export function blankLexicalTokens(query: string): string {
       i += 1;
     }
   }
-  if (i < n) out.push(query.slice(i));
-  return out.join("");
+  if (i < n) {
+    out.push(query.slice(i));
+    problem = UNCLOSED;
+  }
+  return [out.join(""), problem];
 }
 
 /**

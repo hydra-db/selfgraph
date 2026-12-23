@@ -68,7 +68,6 @@ that process. See [Run HydraDB locally](quickstart.md#run-hydradb-locally).
 For TypeScript, run `npm install @hydradb/selfgraph`. See
 [TypeScript](typescript.md#install) for its optional packages.
 
-
 ## Enable extraction after setup
 
 `selfgraph install` merges new settings into the existing server environment.

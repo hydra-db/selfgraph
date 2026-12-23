@@ -691,7 +691,7 @@ export async function nodesWhere(
  * @param page (number): the rows to read per call.
  * @return (AsyncGenerator<T[]>): each non-empty page, in id order.
  */
-async function* keyset<T extends { id?: unknown }>(
+export async function* keyset<T extends { id?: unknown }>(
   fetch: (after: string | null, limit: number) => Promise<T[]>,
   page = PAGE,
 ): AsyncGenerator<T[]> {
@@ -6896,6 +6896,30 @@ export async function syncedSources(runner: Runner, ns: string, folder: string):
     for (const row of page) out.set(row.source_id as string, (row.sync_path as string | undefined) ?? null);
   }
   return new Map([...out].sort(([a], [b]) => comparePy(a, b)));
+}
+
+/**
+ * Keep the sources that do not hold the folder key and directory of a sync, so only those need markSynced.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param sourceIds (readonly string[]): the source ids.
+ * @param folder (string): the folder key.
+ * @param path (string | null): the directory the sync read the sources from, or null to accept any stored one.
+ * @return (string[]): the ids to mark, in the given order; a source that is not stored is one of them.
+ */
+export async function unsyncedSources(
+  runner: Runner,
+  ns: string,
+  sourceIds: readonly string[],
+  folder: string,
+  path: string | null,
+): Promise<string[]> {
+  const nodes = await nodesById(runner, ns, L_SOURCE, sourceIds.map(ids.sourceNodeId));
+  return sourceIds.filter((sourceId) => {
+    const node = nodes.get(ids.sourceNodeId(sourceId));
+    return node?.sync_folder !== folder || (path !== null && node.sync_path !== path);
+  });
 }
 
 /**

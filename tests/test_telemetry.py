@@ -1,8 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import errno
+import io
 import json
+import os
 import re
+import subprocess
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
@@ -185,6 +190,61 @@ def test_the_notice_prints_once_per_machine_on_stderr_and_the_install_id_persist
     assert first.err.count(NOTICE) == 1 and second.err == "" and first.out == second.out == ""
     assert stored == {"install_id": reports[0]["install_id"], "notice_shown": True}
     assert reports[0]["install_id"] == reports[1]["install_id"]
+
+
+class Unwritable(io.TextIOBase):
+    def write(self, text):
+        raise OSError(errno.EINVAL, "Invalid argument")
+
+
+class Writeless:
+    pass
+
+
+@pytest.mark.parametrize("stream", ["closed", "unwritable", "writeless", "missing"])
+def test_an_unwritable_stderr_skips_the_notice_and_graph_calls_still_work(receiver, home, monkeypatch, capsys, stream):
+    url, reports, _ = receiver
+    closed = io.StringIO()
+    closed.close()
+    streams = {"closed": closed, "unwritable": Unwritable(), "writeless": Writeless(), "missing": None}
+    monkeypatch.setattr(sys, "stderr", streams[stream])
+
+    async def session():
+        graph = SelfGraph(SQLiteStore(":memory:"), telemetry_url=url)
+        await graph.insert.facts({"entities": [{"type": "Person", "name": "Ada"}]})
+        assert [hit.id for hit in (await graph.search("Ada")).hits] == ["person:ada"]
+        await graph.close()
+
+    asyncio.run(session())
+    assert len(reports) == 1 and reports[0]["errors"] == {}
+    assert sum(reports[0]["operations"]["search"]) == 1
+    assert NOTICE not in capsys.readouterr().out
+
+
+def test_a_process_whose_stderr_pipe_is_closed_runs_and_exits_zero(receiver, tmp_path):
+    url, reports, _ = receiver
+    src = os.path.dirname(os.path.dirname(os.path.abspath(_telemetry.__file__)))
+    env = {k: v for k, v in os.environ.items() if k not in ("DO_NOT_TRACK", "SELFGRAPH_TELEMETRY", "CI")}
+    env.update({"PYTHONPATH": src, "HOME": str(tmp_path), "USERPROFILE": str(tmp_path)})
+    child = (
+        "import asyncio, sys\n"
+        "from selfgraph import SelfGraph, SQLiteStore\n"
+        "sys.stdin.read()\n"
+        "async def main():\n"
+        f"    graph = SelfGraph(SQLiteStore(':memory:'), telemetry_url={url!r})\n"
+        "    await graph.search('Ada')\n"
+        "    await graph.close()\n"
+        "    print('ok')\n"
+        "asyncio.run(main())\n"
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-c", child], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env
+    )
+    proc.stderr.close()
+    proc.stderr = None
+    out, _ = proc.communicate(b"", timeout=120)
+    assert (proc.returncode, out.decode().strip()) == (0, "ok")
+    assert len(reports) == 1 and reports[0]["errors"] == {}
 
 
 def test_an_unwritable_home_falls_back_to_a_process_install_id(receiver, home, monkeypatch, capsys):

@@ -604,6 +604,15 @@ _ENTITY_KEYS_DONE = {"id": "backfilled", "ns": ""}
 class CypherPrimitives(CypherRunner):
     _node_page_maps = False
     _counted_node_delete = False
+    _property_maps = False
+
+    def _returned(self, name: str) -> str:
+        """The RETURN item that reads a node or edge, as its property map when the server mixes other fields into it.
+
+        @param name (str): the node or edge variable.
+        @return (str): the item, named as the variable.
+        """
+        return f"properties({name}) AS {name}" if self._property_maps else name
 
     async def get_node(self, ns: str, label: str, id: str) -> dict | None:
         """Fetch a node's properties by label and id.
@@ -613,7 +622,9 @@ class CypherPrimitives(CypherRunner):
         @param id (str): node id.
         @return (dict | None): the node property map, or None.
         """
-        res = await self._run(f"MATCH (n:{label} {{id:$id, ns:$ns}}) RETURN n", {"id": id, "ns": ns})
+        res = await self._run(
+            f"MATCH (n:{label} {{id:$id, ns:$ns}}) RETURN {self._returned('n')}", {"id": id, "ns": ns}
+        )
         return res.rows[0]["n"] if res.rows else None
 
     async def node_exists(self, ns: str, label: str, id: str) -> bool:
@@ -801,7 +812,7 @@ class CypherPrimitives(CypherRunner):
         where_after("n.id", id_gt, where, params)
         ob = require_identifier(order_by, "order_by")
         project = self._node_page_maps and order_by == "id"
-        page = "WITH n" if project else "RETURN n"
+        page = "WITH n" if project else f"RETURN {self._returned('n')}"
         projection = " RETURN properties(n) AS n" if project else ""
         query = (
             f"MATCH (n:{label}) WHERE {' AND '.join(where)} {page} ORDER BY n.{ob} SKIP $skip LIMIT $limit{projection}"
@@ -1098,7 +1109,8 @@ class CypherPrimitives(CypherRunner):
             return None
         pattern, params = found
         res = await self._run(
-            f"MATCH {pattern} WHERE r.is_current = true RETURN r, a.id AS from_e, b.id AS to_e, type(r) AS t LIMIT 1",
+            f"MATCH {pattern} WHERE r.is_current = true RETURN {self._returned('r')}, a.id AS from_e, b.id AS to_e, "
+            "type(r) AS t LIMIT 1",
             params,
         )
         return _edge_row(res.rows[0]) if res.rows else None
@@ -1115,7 +1127,9 @@ class CypherPrimitives(CypherRunner):
             return []
         pattern, params = found
         res = await self._run(
-            f"MATCH {pattern} RETURN r, a.id AS from_e, b.id AS to_e, type(r) AS t ORDER BY r.revision", params
+            f"MATCH {pattern} RETURN {self._returned('r')}, a.id AS from_e, b.id AS to_e, type(r) AS t "
+            "ORDER BY r.revision",
+            params,
         )
         return [_edge_row(r) for r in res.rows]
 
@@ -1138,7 +1152,7 @@ class CypherPrimitives(CypherRunner):
         to_pattern = "" if to_label is None else f":{quote_label(to_label)}"
         result = await self._run(
             f"MATCH (a{from_pattern})-[r]->(b{to_pattern}) WHERE r.ns = $ns AND r.id IN $ids "
-            "RETURN r, a.id AS from_e, b.id AS to_e, type(r) AS t",
+            f"RETURN {self._returned('r')}, a.id AS from_e, b.id AS to_e, type(r) AS t",
             {"ns": ns, "ids": ids},
         )
         rows = [_edge_row(row) for row in result.rows]
@@ -1255,7 +1269,7 @@ class CypherPrimitives(CypherRunner):
         order = "r.id, r.revision" if order_by == "id" else f"r.{order_by}"
         query = (
             f"MATCH (a:{from_label})-[r]->(b{blabel}) WHERE {' AND '.join(where)} "
-            f"RETURN r, a.id AS from_e, b.id AS to_e, type(r) AS t "
+            f"RETURN {self._returned('r')}, a.id AS from_e, b.id AS to_e, type(r) AS t "
             f"ORDER BY {order}, from_e, to_e, t SKIP $skip LIMIT $limit"
         )
         res = await self._run(query, params)
@@ -1283,7 +1297,8 @@ class CypherPrimitives(CypherRunner):
         """
         order = f" ORDER BY c.{require_identifier(order_by, 'order_by')}" if order_by else ""
         res = await self._run(
-            f"MATCH (p:{parent_label} {{id:$id, ns:$ns}})-[:{edge_type}]->(c:{child_label}) RETURN c{order}",
+            f"MATCH (p:{parent_label} {{id:$id, ns:$ns}})-[:{edge_type}]->(c:{child_label}) "
+            f"RETURN {self._returned('c')}{order}",
             {"id": parent_id, "ns": ns},
         )
         return [r["c"] for r in res.rows]

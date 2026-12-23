@@ -135,13 +135,14 @@ __all__ = [
 
 _log = logging.getLogger("selfgraph")
 
-STORES = ("neo4j", "cypher", "memgraph", "hydradb", "falkordb", "postgres", "kuzu", "ladybug", "sqlite")
 _FILE_STORES = ("kuzu", "ladybug", "sqlite")
+STORES = ("neo4j", "cypher", "memgraph", "hydradb", "hydradb-cloud", "falkordb", "postgres", *_FILE_STORES)
 _TENANT_SETTINGS = ("tenant", "sub_tenant")
 _IGNORED_BY_STORE = {
     "neo4j": _TENANT_SETTINGS,
     "cypher": _TENANT_SETTINGS,
     "memgraph": _TENANT_SETTINGS,
+    "hydradb-cloud": _TENANT_SETTINGS,
     "falkordb": _TENANT_SETTINGS,
     "kuzu": ("auth", "database", "sqlite_busy_timeout", *_TENANT_SETTINGS),
     "ladybug": ("auth", "database", "sqlite_busy_timeout", *_TENANT_SETTINGS),
@@ -776,6 +777,18 @@ def _falkor_store(uri: str, settings: GraphSettings) -> GraphStore:
     )
 
 
+def _cloud_store(settings: GraphSettings) -> GraphStore:
+    """A hosted HydraDB store, which takes the API key as auth and its default address when no uri is set.
+
+    @param settings (GraphSettings): the resolved uri, auth and database settings.
+    @return (GraphStore): the store, not yet connected.
+    """
+    from .stores.hydradb_cloud import CLOUD_URI, HydraDBCloudStore
+
+    key = settings.auth if isinstance(settings.auth, str) else ""
+    return HydraDBCloudStore(settings.database or "", api_key=key, uri=settings.uri or CLOUD_URI)
+
+
 def _default_store_path(kind: str = "kuzu") -> str:
     """The default store path: one per project, the nearest folder below home holding .git, else this folder.
 
@@ -880,6 +893,8 @@ def _build_store(settings: GraphSettings) -> GraphStore:
         return store_cls(settings.uri, auth=settings.auth, database=settings.database, read_only=read_only)
     if kind == "falkordb":
         return _falkor_store(settings.uri, settings)
+    if kind == "hydradb-cloud":
+        return _cloud_store(settings)
     if kind == "postgres":
         from .stores.pg_hydradb import PgHydraDBStore
 
@@ -1210,7 +1225,8 @@ async def migrate_graph(
             )
         reader: GraphStore | str = SQLiteStore(source) if sqlite else source if kind == "ladybug" else KuzuStore(source)
         store = _build_store(into)
-        to = to or (mask_uri(into.uri) if into.uri else f"bolt://127.0.0.1:{getattr(store, 'port', '')}")
+        uri = into.uri or getattr(store, "uri", None)
+        to = to or (mask_uri(uri) if uri else f"bolt://127.0.0.1:{getattr(store, 'port', '')}")
         hint = (
             "drop each there with selfgraph drop-namespace --yes and the same --store and --namespace, or copy into "
             "another store"
@@ -1541,7 +1557,9 @@ def check_settings(settings: GraphSettings) -> GraphSettings:
             code="invalid_setting",
             field="store",
         )
-    if kind not in _FILE_STORES and (settings.uri or kind != "hydradb"):
+    if kind == "hydradb-cloud":
+        _cloud_store(settings)
+    elif kind not in _FILE_STORES and (settings.uri or kind != "hydradb"):
         if not settings.uri:
             address = {"falkordb": _FALKOR_ADDRESS, "postgres": "a postgresql:// URI"}.get(kind, "a Bolt URI")
             raise ValidationError(

@@ -131,6 +131,7 @@ _READ_ONLY_HELP = (
     "serve only the read tools and list_namespaces, plus use_namespace with --no-pin-namespace (default "
     "$SELFGRAPH_READ_ONLY)"
 )
+_STUDIO_READ_ONLY_HELP = "browse only, with no writes (default $SELFGRAPH_READ_ONLY)"
 _PIN_HELP = (
     "keep every session in --namespace: list only it and drop use_namespace and run_cypher (default "
     "$SELFGRAPH_PIN_NAMESPACE, else on with --read-only)"
@@ -1458,7 +1459,7 @@ def _add_globals(p: argparse.ArgumentParser, *, nested: bool = False, listed: bo
             "--store",
             {
                 "choices": STORES,
-                "help": "backend: hydradb, neo4j, cypher, memgraph, falkordb, kuzu, ladybug, or sqlite "
+                "help": "backend: hydradb, hydradb-cloud, neo4j, cypher, memgraph, falkordb, kuzu, ladybug, or sqlite "
                 "(default $SELFGRAPH_STORE, else hydradb: this project's local node, or the server at --uri)",
             },
         ),
@@ -1466,21 +1467,21 @@ def _add_globals(p: argparse.ArgumentParser, *, nested: bool = False, listed: bo
             "--uri",
             {
                 "help": "Bolt URI for neo4j/cypher/hydradb, host:port for falkordb, file path for kuzu, ladybug, or "
-                "sqlite (default: one per project under ~/.selfgraph/projects)"
+                "sqlite, API address for hydradb-cloud (default: one per project under ~/.selfgraph/projects)"
             },
         ),
         (
             "--auth",
             {
                 "help": "'user:password', or a bare token (user neo4j); falkordb takes 'user:password' or a bare "
-                "password for the default user; ignored by kuzu, ladybug, and sqlite"
+                "password for the default user; hydradb-cloud takes the API key; ignored by kuzu, ladybug, and sqlite"
             },
         ),
         (
             "--database",
             {
                 "help": "Bolt: database name (default: server default); FalkorDB: graph name (default selfgraph); "
-                "ignored by kuzu, ladybug, and sqlite"
+                "hydradb-cloud: database name, required; ignored by kuzu, ladybug, and sqlite"
             },
         ),
         ("--tenant", {"help": "HydraDB tenant that scopes the database; ignored by every other store"}),
@@ -1618,6 +1619,13 @@ def build_parser() -> argparse.ArgumentParser:
     mcp.add_argument("--maintenance-prune", metavar="JSON", help=_MAINTENANCE_PRUNE_HELP)
     _add_globals(mcp, nested=True, listed=True)
     mcp.set_defaults(func=None)
+    studio_help = "open SelfGraph Studio, a local web app to browse and repair the graph"
+    studio = sub.add_parser("studio", help=studio_help, description=f"{studio_help}; it serves 127.0.0.1 only")
+    studio.add_argument("--port", default="4747", help="port on 127.0.0.1 (default 4747)")
+    studio.add_argument("--no-open", action="store_true", help="print the link without opening a browser")
+    studio.add_argument("--read-only", action="store_true", default=None, help=_STUDIO_READ_ONLY_HELP)
+    _add_globals(studio, nested=True, listed=True)
+    studio.set_defaults(func=None)
     install_help = (
         "add the MCP server and memory instructions to an agent's config; the global options given here go into "
         "its env as SELFGRAPH_* variables"
@@ -2911,10 +2919,17 @@ def _utf8_stdio() -> None:
 
     Windows opens a piped stream with the ANSI code page, so a name outside it made `print` raise after the command had
     already committed, and one inside it came out as bytes that are not UTF-8. Each stream keeps its error handler, so
-    stderr still escapes a message it cannot encode with `backslashreplace` rather than losing it.
+    stderr still escapes a message it cannot encode with `backslashreplace` rather than losing it. A stream that is
+    closed at start (`2>&-`) is None, so it writes to the null device instead.
     """
-    sys.stdout.reconfigure(encoding="utf-8", errors=sys.stdout.errors)
-    sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
+    else:
+        sys.stdout.reconfigure(encoding="utf-8", errors=sys.stdout.errors)
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8", errors="backslashreplace")  # noqa: SIM115
+    else:
+        sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
 
 
 def _color_flag(argv: list[str]) -> str | None:
@@ -2981,6 +2996,11 @@ def main(argv: list[str] | None = None) -> int:
                 )
             else:
                 run_stdio(settings, **schedule)
+            return 0
+        if args.command == "studio":
+            from .studio.server import run_studio
+
+            run_studio(settings, port=args.port, open_browser=not args.no_open)
             return 0
         given: dict[str, str] = {
             key: ("1" if v else "0") if isinstance(v, bool) else v
