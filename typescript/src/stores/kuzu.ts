@@ -155,6 +155,8 @@ const CHECKPOINT_POOL_DIVISOR = 512;
 const REOPEN_WAIT_MS = 5000;
 const MAX_DB_SIZE_DEFAULT = 8_796_093_022_208;
 const NOW = "RETURN current_timestamp() AS now";
+const CHECKPOINT = /(?<!\w)CHECKPOINT(?!\w)/i;
+const KEEP_LOG_ON_CLOSE = "CALL force_checkpoint_on_close=false";
 const CLOCK_TICK_MS = 20;
 const KUZU_VERSION = /^([0-9]+)\.([0-9]+)(?:\.([0-9]+))?/;
 const MULTI_STATEMENT = (engine: string) =>
@@ -174,7 +176,6 @@ export interface EnginePackage {
 /** The queued writes of one write group, and whether the group ended while a promise it started still runs. */
 type Writes = Array<readonly [string, Record<string, unknown>]> & { ended?: boolean };
 
-/** Tracks the write-ahead log of one open Kuzu file, which SelfGraph saves by closing and reopening the database, since a Kuzu checkpoint inside an open session can leave a stale relation index that crashes the next read. */
 class Saver {
   readonly writing = new Set<object>();
   closed = false;
@@ -185,6 +186,8 @@ class Saver {
   private readonly log: string;
 
   /**
+   * Track the write-ahead log of one open Kuzu file, which SelfGraph saves by closing and reopening the database, since a Kuzu checkpoint inside an open session can leave a stale relation index that crashes the next read.
+   *
    * @param path (string): the database path.
    * @param limit (number): the log size in bytes above which the database is saved.
    * @param reopen ((pool?: number) => Promise<void>): opens the database again, with another buffer pool size when given.
@@ -219,6 +222,17 @@ class Saver {
     this.dueAt = this.seen + this.limit;
     this.checkpointed = false;
     this.skipped = -1;
+  }
+
+  /**
+   * Keep the log when the database closes, and save on a new database before the next statement. A second checkpoint on a database whose last one failed empties documents, and a close makes one by default.
+   *
+   * @param conn (KuzuConnection): a connection to the database.
+   * @return (Promise<void>): resolves once the setting is on.
+   */
+  async checkpointFailed(conn: KuzuConnection): Promise<void> {
+    ((await conn.query(KEEP_LOG_ON_CLOSE)) as KuzuQueryResult).close?.();
+    this.checkpointed = true;
   }
 
   /**
@@ -873,6 +887,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
           ? await conn.execute(await conn.prepare(query), params)
           : await conn.query(query);
     } catch (exc) {
+      if (raw && CHECKPOINT.test(blankLexicalTokens(query))) await SAVERS.get(this.cacheKey)?.checkpointFailed(conn);
       if (timeout != null && errorMessage(exc) === "Interrupted.") throw cypherTimeoutError(timeout, exc);
       throw exc;
     } finally {

@@ -148,6 +148,38 @@ await small.close();`,
   expect(done.stdout).toBe("true true\n");
 });
 
+it.each([true, false])(
+  "keeps every document after a raw checkpoint runs out of memory, closed at once: %s",
+  (closes) => {
+    const done = child(
+      tempKuzu("save-raw-pool-"),
+      `await graph.close();
+const text = "z".repeat(10000);
+const edit = (i) => "edit " + i + "y".repeat(500);
+const big = new SelfGraph(new KuzuStore(path, { max_db_size: 2 ** 32 }));
+for (let a = 0; a < 1000; a += 250) {
+  await big.insert.facts({ entities: Array.from({ length: 250 }, (_, i) => ({ type: "Note", name: "n" + (a + i), properties: { text } })) });
+}
+await big.close();
+const small = new SelfGraph(new KuzuStore(path, { max_db_size: 2 ** 32, buffer_pool_size: 40 << 20 }));
+for (let i = 0; i < 4; i++) await small.entities.update("note:n" + i, { properties: { text: edit(i) } });
+console.log(await small.runCypher("CHECKPOINT").catch((exc) => exc.message.includes("buffer pool is full")));
+if (!${closes}) {
+  await small.entities.get("note:n0");
+  console.log(size());
+}
+await small.close();
+const after = new SelfGraph(new KuzuStore(path, { max_db_size: 2 ** 32 }));
+let kept = true;
+for (let i = 0; i < 1000; i++) kept &&= (await after.entities.get("note:n" + i)).properties.text === (i < 4 ? edit(i) : text);
+console.log(kept);
+await after.close();`,
+    );
+    expect(done).toMatchObject({ status: 0, signal: null, stderr: "" });
+    expect(done.stdout).toBe(closes ? "true\ntrue\n" : "true\n0\ntrue\n");
+  },
+);
+
 it.skipIf(process.platform === "win32")(
   "keeps every committed write when the process is killed after a save",
   async () => {

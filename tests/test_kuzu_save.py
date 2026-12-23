@@ -165,6 +165,38 @@ asyncio.run(main())
     assert done.returncode == 0, done.stderr
 
 
+@pytest.mark.parametrize("closes", [True, False])
+def test_a_raw_checkpoint_that_runs_out_of_memory_keeps_every_document(tmp_path, closes):
+    done = child(
+        tmp_path,
+        f"closes = {closes}"
+        + """
+async def main():
+    await store.close()
+    async with SelfGraph(KuzuStore(path, max_db_size=1 << 32)) as big:
+        for a in range(0, 1000, 250):
+            notes = [{"type": "Note", "name": f"n{i}", "properties": {"text": "z" * 10000}} for i in range(a, a + 250)]
+            await big.insert.facts({"entities": notes})
+    async with SelfGraph(KuzuStore(path, max_db_size=1 << 32, buffer_pool_size=40 << 20)) as small:
+        for i in range(4):
+            await small.entities.update(f"note:n{i}", properties={"text": f"edit {i}" + "y" * 500})
+        try:
+            await small.run_cypher("CHECKPOINT")
+        except Exception as exc:
+            print("buffer pool is full" in str(exc))
+        if not closes:
+            await small.entities.get("note:n0")
+            print(os.path.exists(path + ".wal") and os.path.getsize(path + ".wal") > 0)
+    async with SelfGraph(KuzuStore(path, max_db_size=1 << 32)) as after:
+        texts = [(await after.entities.get(f"note:n{i}")).properties["text"] for i in range(1000)]
+        print(texts == [f"edit {i}" + "y" * 500 for i in range(4)] + ["z" * 10000] * 996)
+asyncio.run(main())
+""",
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == ("True\nTrue\n" if closes else "True\nFalse\nTrue\n")
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="SIGKILL is POSIX's")
 def test_a_kill_after_a_save_keeps_every_committed_write(tmp_path):
     done = child(

@@ -518,8 +518,9 @@ the whole connect, including the client's own retries.
   - The Python store honors an explicit `checkpoint_threshold`. An explicit
     `auto_checkpoint=True` is the default and saves in the same way.
     `auto_checkpoint=False` saves only when the last store on the path closes.
-  - A `CHECKPOINT` through `run_cypher` is followed by the same save. Do not run
-    one while another call is reading the graph.
+  - A `CHECKPOINT` through `run_cypher` is followed by the same save, also when it
+    fails because the pool is full. Do not run one while another call is reading
+    the graph.
   - A save ends state that a raw statement set on the open database, such as
     `ATTACH`.
 - An in-memory database has no log and makes no checkpoint, so it cannot free

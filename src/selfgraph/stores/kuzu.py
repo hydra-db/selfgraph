@@ -82,6 +82,8 @@ _DEFAULT_CHECKPOINT_THRESHOLD = 16 * 1024**2
 _CHECKPOINT_POOL_DIVISOR = 512
 _REOPEN_WAIT = 5.0
 _NOW = "RETURN current_timestamp()"
+_CHECKPOINT = re.compile(r"(?i)(?<!\w)CHECKPOINT(?!\w)")
+_KEEP_LOG_ON_CLOSE = "CALL force_checkpoint_on_close=false"
 _CLOCK_TICK = 0.02
 _MULTI_STATEMENT = "{} runs one statement per query; pass one statement, not several joined by ';'"
 _NATIVE = {"kuzu": "kuzu._kuzu", "ladybug": "ladybug._lbug"}
@@ -104,6 +106,17 @@ def _non_empty_statements(query: str) -> int:
     from .._cypher_guard import blank_lexical_tokens
 
     return sum(1 for part in blank_lexical_tokens(query).split(";") if part.replace("\x00", "").split())
+
+
+def _is_checkpoint(query: str) -> bool:
+    """Tell whether a raw query runs a checkpoint.
+
+    @param query (str): the raw Cypher query.
+    @return (bool): True when CHECKPOINT stands outside literals and comments.
+    """
+    from .._cypher_guard import blank_lexical_tokens
+
+    return _CHECKPOINT.search(blank_lexical_tokens(query)) is not None
 
 
 def _require_typed_params(params: Mapping[str, Any] | None, engine: str = "Kuzu") -> None:
@@ -238,8 +251,6 @@ def _open_database(kuzu: Any, path: str, options: dict[str, Any], *, fallback: b
 
 
 class _Writes(list[tuple[str, dict]]):
-    """The queued writes of one write group, and whether the group ended while a task it started still runs."""
-
     ended = False
 
 
@@ -277,6 +288,17 @@ class _Saver:
         self._due_at = self.seen + self._limit
         self._checkpointed = False
         self.skipped = -1
+
+    def checkpoint_failed(self, conn: Any) -> None:
+        """Keep the log when the database closes, and save on a new database before the next statement.
+
+        A second checkpoint on a database whose last one failed empties documents, and a close makes one by default.
+
+        @param conn (Any): a connection to the database.
+        @return (None): nothing.
+        """
+        conn.execute(_KEEP_LOG_ON_CLOSE).close()
+        self._checkpointed = True
 
     def due(self) -> bool:
         """Tell whether the log is over its limit, or shrank because a raw statement made Kuzu checkpoint.
@@ -866,6 +888,9 @@ class KuzuStore(AutoCommitStore):
                 try:
                     qr = conn.execute(target, parameters=dict(params or {}))
                 except RuntimeError as exc:
+                    saver = _SAVERS.get(self._cache_key)
+                    if raw and saver is not None and _is_checkpoint(query):
+                        saver.checkpoint_failed(conn)
                     if timeout is not None and str(exc) == "Interrupted.":
                         raise cypher_timeout_error(timeout) from exc
                     raise
