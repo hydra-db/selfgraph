@@ -1056,7 +1056,7 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
-   * Hold the database's write lease for one write, so writers in other processes or store objects wait their turn. The release gives up after a lease term, when the lease is dead anyway, and what is left of it never touches the lease of a later write.
+   * Hold the database's write lease for one write, so writers in other processes or store objects wait their turn.
    *
    * @param fn (() => Promise<T>): the write.
    * @return (Promise<T>): its result, once the lease is released.
@@ -1117,7 +1117,7 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
-   * Run one write at a time on this store, running its queued writes before it ends, even when it fails. A write that ran out of time waiting for the server drops them instead, so no later refusal of one hides the timeout behind an error that is retried.
+   * Run one write at a time on this store, running its queued writes before it ends, even when it fails.
    *
    * @param fn ((tx: GraphPrimitives) => Promise<T>): the writes to run.
    * @return (T): the result of fn.

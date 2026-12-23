@@ -900,9 +900,6 @@ class HydraDBStore(AutoCommitStore):
     async def transaction(self) -> AsyncIterator[HydraDBStore]:
         """Run one write at a time on this store, running its queued writes before it ends, even when it fails.
 
-        A write that ran out of time waiting for the server drops them instead, so no later refusal of one hides the
-        timeout behind an error that is retried.
-
         @return (AsyncIterator[HydraDBStore]): this store, held until the write and its queued writes finish.
         """
         if _QUEUING.get() is self:

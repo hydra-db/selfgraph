@@ -20,7 +20,7 @@ from collections.abc import Callable
 from functools import partial
 
 from ..errors import STORE_SQLITE_HINT, StoreError, TransientError, ValidationError, on_path, setting_hint
-from ._cypher import NO_REPLY, READ_TIMEOUT
+from ._cypher import NO_REPLY
 from .hydradb import HydraDBStore
 
 __all__ = ["LocalHydraDBStore", "node_cert", "node_port", "node_token", "node_volume", "on_path"]
@@ -822,7 +822,6 @@ class LocalHydraDBStore(HydraDBStore):
         tenant: str | None = None,
         sub_tenant: str | None = None,
         start: bool | str = False,
-        read_timeout: float | None = READ_TIMEOUT,
     ) -> None:
         """A HydraDB store on this project's local node, which initialize finds, or starts when allowed.
 
@@ -832,15 +831,9 @@ class LocalHydraDBStore(HydraDBStore):
         @param sub_tenant (str | None): the sub-tenant within the tenant, or None for none.
         @param start (bool | str): start a missing node with graph-node or Docker, or "volume" to start it with
             Docker and keep a new store in a Docker volume.
-        @param read_timeout (float | None): seconds a call waits for a reply, as HydraDBStore takes it.
         """
         self.folder, self.start = folder, bool(start)
-        self._options = {
-            "database": database,
-            "tenant": tenant,
-            "sub_tenant": sub_tenant,
-            "read_timeout": read_timeout,
-        }
+        self._scope = {"database": database, "tenant": tenant, "sub_tenant": sub_tenant}
         node_token(folder)
         if start == "volume":
             _choose_volume(folder)
@@ -858,7 +851,7 @@ class LocalHydraDBStore(HydraDBStore):
         super().__init__(
             f"bolt://127.0.0.1:{port}",
             auth=node_token(self.folder),
-            **self._options,
+            **self._scope,
             encrypted=True,
             trusted_certificates=TrustCustomCAs(node_cert(self.folder)),
         )

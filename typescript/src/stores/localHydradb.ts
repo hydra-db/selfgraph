@@ -28,7 +28,7 @@ import { STORE_SQLITE_HINT, StoreError, settingHint, TransientError, ValidationE
 import { pyRepr, pySplit, pyStrip, shellQuote } from "../internal/py.js";
 import { SecretStr } from "../models.js";
 import { hiddenDriver } from "./bolt.js";
-import { noReply, READ_TIMEOUT } from "./cypherPrimitives.js";
+import { noReply } from "./cypherPrimitives.js";
 import { HydraDBStore } from "./hydradb.js";
 
 export const IMAGE = "ghcr.io/hydra-db/hydradb:0.6.0";
@@ -1030,7 +1030,6 @@ export class LocalHydraDBStore extends HydraDBStore {
    *   Docker and keep a new store in a Docker volume.
    * @param tenant (string | null): the HydraDB tenant that scopes the database, or null for none.
    * @param sub_tenant (string | null): the sub-tenant within the tenant, or null for none.
-   * @param read_timeout (number | null): seconds a call waits for a reply, as HydraDBStore takes it.
    */
   constructor(
     folder: string,
@@ -1038,7 +1037,6 @@ export class LocalHydraDBStore extends HydraDBStore {
     start: boolean | "volume" = false,
     tenant: string | null = null,
     sub_tenant: string | null = null,
-    read_timeout: number | null = READ_TIMEOUT,
   ) {
     const port = nodePort(folder);
     const auth = nodeToken(folder);
@@ -1048,7 +1046,6 @@ export class LocalHydraDBStore extends HydraDBStore {
       database,
       tenant,
       sub_tenant,
-      read_timeout,
       encrypted: "ENCRYPTION_ON",
       trust: "TRUST_CUSTOM_CA_SIGNED_CERTIFICATES",
       trustedCertificates: [nodeCert(folder)],

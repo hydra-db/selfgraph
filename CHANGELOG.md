@@ -38,7 +38,7 @@ under Unreleased here.
 - The HydraDB store requires HydraDB 0.6.0 and the local node runs 0.6.0. A 0.5.0 node is refused with `unsupported_store_version`; move a 0.5.0 graph with `export_snapshot` and `import_snapshot` (#1679).
 - Anonymous usage telemetry is on by default. Turn it off with `telemetry=False`, `SELFGRAPH_TELEMETRY=false` or `DO_NOT_TRACK=1`; [Usage telemetry](docs/telemetry.md) lists what is sent (#824).
 - The default store is a local HydraDB node per project. A project with a Kuzu graph from 0.3.0 refuses to start an empty graph beside it until you run `selfgraph migrate` or set the store (#1189, #1209).
-- `HydraDBStore` and the local node take `read_timeout`, 30 seconds by default as on the other server stores: a call whose reply does not come in time fails with `store_unreachable` instead of waiting for ever. Raise it if your server allows statements longer than 30 seconds (#1807).
+- `HydraDBStore` takes `read_timeout`, 30 seconds by default as on the other server stores, and the local node uses that default: a call whose reply does not come in time fails with `store_unreachable` instead of waiting for ever. Raise it if your server allows statements longer than 30 seconds (#1807).
 - Kuzu graphs are kept per project, and a locked graph opens read-only (#900).
 - The MCP server serves the `core` tool profile by default (#882) and stays pinned to its namespace (#947).
 - The MCP HTTP server always requires a bearer token and refuses weak ones (#868, #947, #1072).
