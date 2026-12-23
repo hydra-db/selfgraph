@@ -23,7 +23,7 @@ import { activeStores } from "../internal/execution.js";
 import { Lazy } from "../internal/lazy.js";
 import { isMissing, loadOptional, packageRequire } from "../internal/optional.js";
 import { comparePy, pyJsonDumps, pyRepr, pyStr } from "../internal/py.js";
-import { L_ENTITY } from "../labels.js";
+import { L_ENTITY, L_WRITE_GENERATION } from "../labels.js";
 import { type CypherResult, type CypherRow, checkResultDepth, type JsonValue } from "../models.js";
 import { batches, PAGE } from "../ops.js";
 import {
@@ -61,11 +61,16 @@ const SCHEMA = [
     "is_current BOOLEAN, revision INT64, doc STRING)",
   "CREATE NODE TABLE IF NOT EXISTS K(pk STRING, ns STRING, key STRING, eid STRING, PRIMARY KEY(pk))",
   "CREATE NODE TABLE IF NOT EXISTS E(pk STRING, src STRING, PRIMARY KEY(pk))",
+  "CREATE NODE TABLE IF NOT EXISTS WriteGeneration(pk STRING, id STRING, ns STRING, label STRING, token UUID, PRIMARY KEY(pk))",
 ];
 const EDGE_KEYS_DONE = "";
 const BACKFILL_EDGE_KEYS =
   "MATCH (a:N)-[r:R]->(:N) WHERE r.sid IS NOT NULL AND r.ns IS NOT NULL " +
   "WITH DISTINCT concat(r.ns, $sep, r.sid) AS k, a.pk AS src MERGE (e:E {pk: k}) ON CREATE SET e.src = src";
+const MOVE_TOKENS =
+  "MATCH (n:N) WHERE n.label = $label MERGE (w:WriteGeneration {pk: n.pk}) " +
+  "ON CREATE SET w.id = n.id, w.ns = n.ns, w.label = n.label SET w.token = gen_random_uuid() DELETE n";
+const TOKEN_DOC = `concat('{"id": "', n.id, '", "token": "', regexp_replace(CAST(n.token AS STRING), '-', '', 'g'), '"}')`;
 const SEEK_BATCH = 256;
 
 interface KuzuQueryResult {
@@ -509,6 +514,9 @@ const UPSERT_NODES =
   "SET n.id = row.id, n.ns = $ns, n.label = $label, n.doc = row.doc";
 const MERGE_KEYS =
   "UNWIND $rows AS row WITH row, row.pk AS k MERGE (n:K {pk: k}) SET n.ns = $ns, n.key = row.key, n.eid = row.eid";
+const MERGE_TOKENS =
+  "UNWIND $rows AS row WITH row, row.pk AS k MERGE (n:WriteGeneration {pk: k}) " +
+  "ON CREATE SET n.id = row.id, n.ns = $ns, n.label = $label SET n.token = CAST(row.token AS UUID)";
 const UPSERT_NEW_NODES =
   "UNWIND $keys AS key WITH key, key.pk AS kp MERGE (k:K {pk: kp}) " +
   "SET k.ns = $ns, k.key = key.key, k.eid = key.eid " +
@@ -527,6 +535,7 @@ const WRITES = new Set([
   UPSERT_NODES,
   UPSERT_NEW_NODES,
   MERGE_KEYS,
+  MERGE_TOKENS,
   EDGE_ROWS + MERGE_EDGES + MERGE_EDGE_KEY,
   EDGE_ROWS + CREATE_EDGES + MERGE_EDGE_KEY,
   EDGE_ROWS + CREATE_EDGES,
@@ -732,6 +741,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
   private leases = 0;
   private raw = false;
   private edgeKeys = true;
+  private tokenTable = true;
 
   /**
    * Release the connection lease a read scope took when its first statement pinned the connection.
@@ -1043,14 +1053,18 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     return this.executeQuery(query, params, raw);
   }
 
-  /** Create the node, relationship, and entity key tables if they do not exist, and index entities stored before the key table; a read-only store writes nothing, so it only checks whether its edge keys are there. */
+  /** Create the node, relationship, key, and write token tables if they do not exist, index entities stored before the key table, and move write tokens stored as nodes; a read-only store writes nothing, so it only checks whether its edge keys and token table are there. */
   async initialize(): Promise<void> {
     await this.onPath(() => this.ready());
     if (DATABASE_OPTIONS.get(this.cacheKey)?.read_only) {
       this.edgeKeys = await this.edgeKeysDone();
+      this.tokenTable = await this.hasTable(L_WRITE_GENERATION);
       return;
     }
     for (const stmt of SCHEMA) await this._run(stmt);
+    const label = L_WRITE_GENERATION;
+    const held = await this._run("MATCH (n:N) WHERE n.label = $label RETURN count(*) AS n", { label });
+    if (toCount(held.rows)) await this._run(MOVE_TOKENS, { label });
     await this.backfillEdgeKeys();
     if (toCount((await this._run("MATCH (k:K) RETURN count(*) AS n")).rows)) return;
     let after = "";
@@ -1068,9 +1082,33 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     }
   }
 
+  /**
+   * Tell whether the database holds a table.
+   *
+   * @param name (string): the table name.
+   * @return (Promise<boolean>): true when it exists.
+   */
+  private async hasTable(name: string): Promise<boolean> {
+    return (await this._run("CALL show_tables() RETURN name")).rows.some((r) => r.name === name);
+  }
+
+  /**
+   * Point a query over nodes n of one label at the table that stores them, the token table for write tokens.
+   *
+   * Tokens sit apart because Kuzu rewrites every document of the node table after an update of one row, and as UUIDs because it never frees a replaced string.
+   *
+   * @param label (string): the node label.
+   * @param query (string): the query, matching (n:N) and reading n.doc.
+   * @return (string): the query for that table.
+   */
+  private on(label: string, query: string): string {
+    if (label !== L_WRITE_GENERATION || !this.tokenTable) return query;
+    return query.replaceAll("(n:N", "(n:WriteGeneration").replaceAll("n.doc", () => TOKEN_DOC);
+  }
+
   /** Tell whether the edge key table exists and holds the marker that every stored edge has its key. */
   private async edgeKeysDone(): Promise<boolean> {
-    if (!(await this._run("CALL show_tables() RETURN name")).rows.some((r) => r.name === "E")) return false;
+    if (!(await this.hasTable("E"))) return false;
     return (await this._run("MATCH (e:E {pk:$pk}) RETURN e.pk AS pk", { pk: EDGE_KEYS_DONE })).rows.length > 0;
   }
 
@@ -1119,7 +1157,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
    */
   async entitiesMatching(ns: string, keys: Iterable<string>): Promise<Props[]> {
     const readOnly = DATABASE_OPTIONS.get(this.cacheKey)?.read_only ?? false;
-    if (readOnly && !(await this._run("CALL show_tables() RETURN name")).rows.some((r) => r.name === "K")) {
+    if (readOnly && !(await this.hasTable("K"))) {
       const res = await this._run(
         "MATCH (n:N) WHERE n.ns = $ns AND n.label = $label RETURN n.doc AS doc, n.id AS stored_id, n.ns AS stored_ns",
         { ns, label: L_ENTITY },
@@ -1193,7 +1231,10 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
 
   async getNode(ns: string, label: string, id: string): Promise<Props | null> {
     const res = await this._run(
-      "MATCH (n:N {pk:$pk}) WHERE n.label = $label RETURN n.doc AS doc, n.id AS stored_id, n.ns AS stored_ns",
+      this.on(
+        label,
+        "MATCH (n:N {pk:$pk}) WHERE n.label = $label RETURN n.doc AS doc, n.id AS stored_id, n.ns AS stored_ns",
+      ),
       {
         pk: pk(ns, id),
         label,
@@ -1203,7 +1244,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
   }
 
   async nodeExists(ns: string, label: string, id: string): Promise<boolean> {
-    const res = await this._run("MATCH (n:N {pk:$pk}) WHERE n.label = $label RETURN n.pk AS pk", {
+    const res = await this._run(this.on(label, "MATCH (n:N {pk:$pk}) WHERE n.label = $label RETURN n.pk AS pk"), {
       pk: pk(ns, id),
       label,
     });
@@ -1221,10 +1262,13 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
   async nodesExist(ns: string, label: string, ids: readonly string[]): Promise<Set<string>> {
     const found = new Set<string>();
     for (const batch of batches([...new Set(ids)], SEEK_BATCH)) {
-      const res = await this._run("MATCH (n:N) WHERE n.pk IN $pks AND n.label = $label RETURN n.pk AS pk", {
-        pks: batch.map((id) => pk(ns, id)),
-        label,
-      });
+      const res = await this._run(
+        this.on(label, "MATCH (n:N) WHERE n.pk IN $pks AND n.label = $label RETURN n.pk AS pk"),
+        {
+          pks: batch.map((id) => pk(ns, id)),
+          label,
+        },
+      );
       const hits = new Set(res.rows.map((row) => row.pk as string));
       for (const id of batch) if (hits.has(pk(ns, id))) found.add(id);
     }
@@ -1257,6 +1301,11 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
   ): Promise<void> {
     if (options.extra_label != null) quoteLabel(options.extra_label);
     for (const [, props] of rows) requireKeys(props);
+    if (label === L_WRITE_GENERATION) {
+      const tokens = rows.map(([id, props]) => ({ pk: pk(ns, id), id, token: props.token }));
+      await this._run(MERGE_TOKENS, { rows: tokens, ns, label });
+      return;
+    }
     if (await this.upsertBoundedEntities(ns, label, rows)) return;
     if (label === L_ENTITY) await this.mergeKeys(ns, rows);
     for (const [, batch] of writeBatches(
@@ -1342,8 +1391,11 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
       match = "MATCH (n:N {pk:$seek})";
     }
     const res = await this._run(
-      `${match} WHERE ${where.join(" AND ")} ` +
-        `RETURN n.doc AS doc, n.id AS stored_id, n.ns AS stored_ns ORDER BY n.id SKIP ${intLiteral(skip)} LIMIT ${intLiteral(limit)}`,
+      this.on(
+        label,
+        `${match} WHERE ${where.join(" AND ")} ` +
+          `RETURN n.doc AS doc, n.id AS stored_id, n.ns AS stored_ns ORDER BY n.id SKIP ${intLiteral(skip)} LIMIT ${intLiteral(limit)}`,
+      ),
       params,
     );
     return docs(res.rows);
@@ -1359,8 +1411,11 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
    */
   async *iterNodes(ns: string, label: string, page = PAGE): AsyncGenerator<Props[]> {
     const res = await this._run(
-      "MATCH (n:N) WHERE n.ns = $ns AND n.label = $label " +
-        "RETURN n.doc AS doc, n.id AS stored_id, n.ns AS stored_ns ORDER BY n.id",
+      this.on(
+        label,
+        "MATCH (n:N) WHERE n.ns = $ns AND n.label = $label " +
+          "RETURN n.doc AS doc, n.id AS stored_id, n.ns AS stored_ns ORDER BY n.id",
+      ),
       { ns, label },
     );
     yield* batches(docs(res.rows), page);
@@ -1396,10 +1451,13 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
   }
 
   async countNodesInNs(ns: string, label: string): Promise<number> {
-    const res = await this._run("MATCH (n:N) WHERE n.ns = $ns AND n.label = $label RETURN count(*) AS n", {
-      ns,
-      label,
-    });
+    const res = await this._run(
+      this.on(label, "MATCH (n:N) WHERE n.ns = $ns AND n.label = $label RETURN count(*) AS n"),
+      {
+        ns,
+        label,
+      },
+    );
     return Number(res.rows[0]?.n ?? 0);
   }
 
@@ -1440,7 +1498,9 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
   }
 
   async countNodesByNs(label: string): Promise<Map<string, number>> {
-    const res = await this._run("MATCH (n:N) WHERE n.label = $label RETURN n.ns AS ns, count(*) AS n", { label });
+    const res = await this._run(this.on(label, "MATCH (n:N) WHERE n.label = $label RETURN n.ns AS ns, count(*) AS n"), {
+      label,
+    });
     return countsByNs(res.rows);
   }
 
@@ -1465,10 +1525,10 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     if (!ids.length) return;
     const pks = ids.map((id) => pk(ns, id));
     const edges = await this._run(
-      "MATCH (n:N)-[r:R]-(:N) WHERE n.pk IN $pks AND r.sid IS NOT NULL RETURN DISTINCT r.sid AS sid",
+      this.on(label, "MATCH (n:N)-[r:R]-(:N) WHERE n.pk IN $pks AND r.sid IS NOT NULL RETURN DISTINCT r.sid AS sid"),
       { pks },
     );
-    await this._run("MATCH (n:N) WHERE n.pk IN $pks DETACH DELETE n", { pks });
+    await this._run(this.on(label, "MATCH (n:N) WHERE n.pk IN $pks DETACH DELETE n"), { pks });
     await this.dropEdgeKeys(
       ns,
       edges.rows.map((r) => r.sid as string),
@@ -1480,7 +1540,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     const where = ["n.ns = $ns", "n.label = $label"];
     const params: Props = { ns, label };
     whereDocEquals("n", equals, where, params);
-    const res = await this._run(`MATCH (n:N) WHERE ${where.join(" AND ")} RETURN n.id AS id`, params);
+    const res = await this._run(this.on(label, `MATCH (n:N) WHERE ${where.join(" AND ")} RETURN n.id AS id`), params);
     await this.deleteNodes(
       ns,
       label,
