@@ -71,6 +71,7 @@ None.
 
 ### Fixed
 
+- A long-lived process on a Kuzu file no longer crashes after relations are added and deleted: SelfGraph saves the log by closing and reopening the database in place of Kuzu's automatic checkpoint. A `CHECKPOINT` that runs out of memory no longer empties documents (#1857).
 - The `mcp` extra asks for `mcp>=2.2,<2.4`: `mcp` 2.4.0 changed a tool schema and the error for a request with a lone surrogate (#1833).
 - Supersede, `replace_source`, and source withdrawal keep exactly one current relation, preference, or decision (#887, #1020, #1024, #1082, #1219).
 - Merge and unmerge keep the facts another merge or statement still backs, including chained merges (#1022, #1139, #1169, #1179, #1221).

@@ -20,7 +20,6 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from decimal import InvalidOperation
-from functools import partial
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
@@ -81,6 +80,7 @@ _SEEK_BATCH = 256
 _DATABASES: dict[object, Any] = {}
 _DATABASE_OPTIONS: dict[object, dict[str, Any]] = {}
 _HOLDS: dict[object, Any] = {}
+_SAVERS: dict[object, _Saver] = {}
 
 
 @dataclass
@@ -99,11 +99,21 @@ _RECONNECT_EVERY = 500
 _PLAN_CACHE_MAX = 64
 _DEFAULT_CHECKPOINT_THRESHOLD = 16 * 1024**2
 _CHECKPOINT_POOL_DIVISOR = 512
+_REOPEN_WAIT = 5.0
 _NOW = "RETURN current_timestamp()"
+_CHECKPOINT = re.compile(r"(?i)(?<!\w)CHECKPOINT(?!\w)")
+_KEEP_LOG_ON_CLOSE = "CALL force_checkpoint_on_close=false"
 _CLOCK_TICK = 0.02
 _MULTI_STATEMENT = "{} runs one statement per query; pass one statement, not several joined by ';'"
 _NATIVE = {"kuzu": "kuzu._kuzu", "ladybug": "ladybug._lbug"}
-_ENGINE_DEFAULTS = {"buffer_pool_size": 0, "compression": True, "read_only": False, "max_db_size": 1 << 43}
+_ENGINE_DEFAULTS = {
+    "buffer_pool_size": 0,
+    "compression": True,
+    "read_only": False,
+    "max_db_size": 1 << 43,
+    "auto_checkpoint": True,
+    "checkpoint_threshold": -1,
+}
 
 
 def _non_empty_statements(query: str) -> int:
@@ -115,6 +125,17 @@ def _non_empty_statements(query: str) -> int:
     from .._cypher_guard import blank_lexical_tokens
 
     return sum(1 for part in blank_lexical_tokens(query).split(";") if part.replace("\x00", "").split())
+
+
+def _is_checkpoint(query: str) -> bool:
+    """Tell whether a raw query runs a checkpoint.
+
+    @param query (str): the raw Cypher query.
+    @return (bool): True when CHECKPOINT stands outside literals and comments.
+    """
+    from .._cypher_guard import blank_lexical_tokens
+
+    return _CHECKPOINT.search(blank_lexical_tokens(query)) is not None
 
 
 def _require_typed_params(params: Mapping[str, Any] | None, engine: str = "Kuzu") -> None:
@@ -250,6 +271,67 @@ def _open_database(
         raise _kuzu_error(exc, f"could not open {engine} database {path!r}", path, True, engine) from exc
 
 
+class _Writes(list[tuple[str, dict]]):
+    ended = False
+
+
+class _Saver:
+    def __init__(self, path: str, limit: float, reopen: Callable[..., Any]) -> None:
+        """Track the write-ahead log of one open Kuzu file, which SelfGraph saves by closing and reopening the database.
+
+        A Kuzu checkpoint inside an open session can leave a stale relation index that crashes the next read.
+
+        @param path (str): the database path.
+        @param limit (float): the log size in bytes above which the database is saved.
+        @param reopen (Callable[..., Any]): opens the database again, with other options when given.
+        @return (None): nothing.
+        """
+        self.reopen = reopen
+        self.writing: set[int] = set()
+        self._log = f"{path}.wal"
+        self._limit = limit
+        self.reset()
+        self._due_at = limit
+
+    def size(self) -> int:
+        try:
+            return os.path.getsize(self._log)
+        except OSError:
+            return 0
+
+    def reset(self) -> None:
+        """Start from a database that was just saved and opened, whose log is empty unless Kuzu could not write it.
+
+        @return (None): nothing.
+        """
+        self.closed = False
+        self.seen = self.size()
+        self._due_at = self.seen + self._limit
+        self._checkpointed = False
+        self.skipped = -1
+
+    def checkpoint_failed(self, conn: kuzu.Connection) -> None:
+        """Keep the log when the database closes, and save on a new database before the next statement.
+
+        A second checkpoint on a database whose last one failed empties documents, and a close makes one by default.
+
+        @param conn (kuzu.Connection): a connection to the database.
+        @return (None): nothing.
+        """
+        cast("kuzu.QueryResult", conn.execute(_KEEP_LOG_ON_CLOSE)).close()
+        self._checkpointed = True
+
+    def due(self) -> bool:
+        """Tell whether the log is over its limit, or shrank because a raw statement made Kuzu checkpoint.
+
+        @return (bool): True when the database should be saved before the next statement.
+        """
+        size = self.size()
+        self._checkpointed = self._checkpointed or size < self.seen
+        self.seen = size
+        return (self._checkpointed or size > self._due_at) and size != self.skipped
+
+
 def _make_parent(path: str, engine: str = "Kuzu") -> None:
     """Create the directory a Kuzu database path sits in.
 
@@ -326,6 +408,7 @@ def _release_store(key: object) -> None:
             hold = _HOLDS.pop(key, None)
             if hold is not None:
                 hold.close()
+            _SAVERS.pop(key, None)
             _DATABASE_OPTIONS.pop(key, None)
             _LOCKS.pop(key, None)
             _WRITE_LOCKS.pop(key, None)
@@ -482,6 +565,7 @@ class KuzuStore(AutoCommitStore):
     relation_edge = "R"
     type_match = "match (n:N) and filter on json_extract(n.doc, 'type') = '\"{}\"'"
     isolates_processes = True
+    checkpoints_safely = False
     _forked = False
     engine = "Kuzu"
     package = "kuzu"
@@ -553,18 +637,32 @@ class KuzuStore(AutoCommitStore):
                         min(_DEFAULT_CHECKPOINT_THRESHOLD, max(1, pool_size // _CHECKPOINT_POOL_DIVISOR)),
                     )
                 hold = self._hold(path)
-                db = _open_database(kuzu, path, options, fallback="read_only" not in db_kwargs, engine=self.engine)
+                native = dict(options)
+                if not self.checkpoints_safely:
+                    native["auto_checkpoint"] = False
+                db = _open_database(kuzu, path, native, fallback="read_only" not in db_kwargs, engine=self.engine)
                 try:
                     self._load_extensions(kuzu, db)
                     if hold is not None:
-                        hold = hold.lock() if options.get("read_only", False) else None
+                        hold = hold.lock() if native.get("read_only", False) else None
                 except BaseException:
                     db.close()
                     raise
                 if hold is not None:
                     _HOLDS[key] = hold
                 _DATABASES[key] = db
-                _DATABASE_OPTIONS[key] = _db_options(kuzu, options)
+                shown = _db_options(kuzu, {**options, "read_only": native.get("read_only", False)})
+                _DATABASE_OPTIONS[key] = shown
+                if not (self.checkpoints_safely or shown["read_only"] or path in ("", ":memory:")):
+                    limit = shown["checkpoint_threshold"]
+                    limit = limit if limit >= 0 else _DEFAULT_CHECKPOINT_THRESHOLD
+                    _SAVERS[key] = _Saver(
+                        path,
+                        limit if shown["auto_checkpoint"] else float("inf"),
+                        lambda **other: _open_database(
+                            kuzu, path, {**native, **other}, fallback=False, engine=self.engine
+                        ),
+                    )
             else:
                 open_options = _DATABASE_OPTIONS[key]
                 diffs = ", ".join(
@@ -582,19 +680,22 @@ class KuzuStore(AutoCommitStore):
         self._read_only = _DATABASE_OPTIONS[key]["read_only"]
         self._edge_keys = True
         self._db = db
-        self._connect = partial(kuzu.Connection, db)
-        try:
-            self._conn = self._connect()
-        except Exception:
-            _release_store(key)
-            raise
+        self._connect = lambda: kuzu.Connection(self._db)
         self._statements = 0
         self._leases = 0
         self._raw = False
         self._plans: OrderedDict[str, Any] = OrderedDict()
-        self._plans_conn = self._conn
         self._plans_gen = _schema_gen(key)
-        _LIVE.add(self)
+        try:
+            with _CACHE.lock:
+                self._db = _DATABASES[key]
+                saver = _SAVERS.get(key)
+                self._conn: Any = None if saver is not None and saver.closed else self._connect()
+                _LIVE.add(self)
+        except Exception:
+            _release_store(key)
+            raise
+        self._plans_conn = self._conn
 
     def _require_open(self) -> None:
         """Fail with store_locked in a forked child, whose copy of the parent's database cannot run queries.
@@ -626,7 +727,7 @@ class KuzuStore(AutoCommitStore):
         return None
 
     async def _in_thread(
-        self, fn: Callable[[], _T], conn: kuzu.Connection, token: Future[None], state: dict[str, bool]
+        self, fn: Callable[[], _T], conn: kuzu.Connection | None, token: Future[None], state: dict[str, bool]
     ) -> _T:
         """Run a Kuzu call in a worker thread, holding the path lock until the thread leaves the native call.
 
@@ -637,7 +738,7 @@ class KuzuStore(AutoCommitStore):
         best effort, since on some platforms it does not stop an in-flight statement; there the worker runs on.
 
         @param fn (Callable[[], _T]): the no-argument callable to run on conn.
-        @param conn (kuzu.Connection): the connection fn runs on, interrupted on cancellation.
+        @param conn (kuzu.Connection | None): the connection fn runs on, interrupted on cancellation, or None.
         @param token (Future[None]): the path-lock token, released by the worker when the caller is cancelled.
         @param state (dict[str, bool]): set state["deferred"] so the caller leaves the token to the worker.
         @return (_T): the callable's result.
@@ -647,7 +748,8 @@ class KuzuStore(AutoCommitStore):
             return await asyncio.shield(work)
         except asyncio.CancelledError:
             try:
-                conn.interrupt()
+                if conn is not None:
+                    conn.interrupt()
             except (AttributeError, RuntimeError) as exc:
                 _log.debug("could not interrupt a cancelled statement: %s", error_reason(exc))
             state["deferred"] = True
@@ -693,6 +795,81 @@ class KuzuStore(AutoCommitStore):
             self._plans.popitem(last=False)
         return prepared
 
+    async def _ready(self, token: Future[None], state: dict[str, bool]) -> None:
+        """Save the database when its log is due, and give this store a live connection for its next statement.
+
+        A write saves only before its first statement, so a database that fails to open again never splits it.
+
+        @param token (Future[None]): the path-lock token this statement holds.
+        @param state (dict[str, bool]): the deferral state _in_thread sets on cancellation.
+        @return (None): nothing.
+        """
+        self._statements += 1
+        saver = _SAVERS.get(self._cache_key)
+        if saver is not None:
+            if (saver.due() and not saver.writing) or saver.closed:
+                await self._in_thread(lambda: self._save(saver), None, token, state)
+            writes = self._writes()
+            if writes is not None and not writes.ended:
+                saver.writing.add(id(writes))
+        old = self._conn
+        if old is not None:
+            if self._statements <= _RECONNECT_EVERY or self._leases > 0:
+                return
+            self._statements = 1
+            if self._raw and await self._in_thread(lambda: self._in_transaction(old), old, token, state):
+                return
+        self._statements = 1
+        self._conn = self._connect()
+        self._raw = False
+        self._plans.clear()
+        self._plans_conn = self._conn
+
+    def _save(self, saver: _Saver) -> None:
+        """Write the log to the database file by closing the database, then open it again for every store on the path.
+
+        Runs under the path lock, so no statement is running. A pinned read scope or an open raw transaction on any
+        store leaves the save to a later statement. A close that lacks buffer memory keeps the log without an error, so
+        the save is made again with Kuzu's default pool: a second checkpoint on the same database empties documents.
+        When another process takes the file between the close and the open, the database stays closed and the next
+        statement tries to open it again.
+
+        @param saver (_Saver): the log tracker of the path.
+        @return (None): nothing; raises StoreError when the database cannot be opened again.
+        """
+        key = self._cache_key
+        with _CACHE.lock:
+            stores = [s for s in _LIVE if s._cache_key == key and s._conn is not None and not s._closed]
+            if any(s._leases > 0 for s in stores):
+                return
+            if any(s._raw and s._in_transaction(s._conn) for s in stores):
+                saver.skipped = saver.seen
+                return
+            for store in stores:
+                store._plans.clear()
+                store._plans_conn = None
+                store._raw = False
+                store._conn.close()
+                store._conn = None
+            saver.closed = True
+            _DATABASES[key].close()
+        deadline = time.monotonic() + _REOPEN_WAIT
+        while True:
+            try:
+                with _CACHE.lock:
+                    if saver.size():
+                        saver.reopen(buffer_pool_size=0).close()
+                    db = _DATABASES[key] = saver.reopen()
+                    for store in _LIVE:
+                        if store._cache_key == key:
+                            store._db = db
+                    saver.reset()
+                return
+            except StoreError as exc:
+                if exc.code != "store_locked" or time.monotonic() > deadline:
+                    raise
+            time.sleep(_CLOCK_TICK)
+
     def _release_read(self) -> None:
         """Release the connection lease a read scope took when its first statement pinned the connection.
 
@@ -728,12 +905,16 @@ class KuzuStore(AutoCommitStore):
                 target = self._plan(conn, query)
             else:
                 target = query
+            qr: Any = None
             try:
                 if timeout is not None:
                     conn.set_query_timeout(timeout_ms(timeout))
                 try:
                     qr = conn.execute(target, parameters=dict(params or {}))
                 except RuntimeError as exc:
+                    saver = _SAVERS.get(self._cache_key)
+                    if raw and saver is not None and _is_checkpoint(query):
+                        saver.checkpoint_failed(conn)
                     if timeout is not None and str(exc) == "Interrupted.":
                         raise cypher_timeout_error(timeout) from exc
                     raise
@@ -754,6 +935,9 @@ class KuzuStore(AutoCommitStore):
                     rows.append({k: normalize(v) for k, v in zip(columns, values, strict=False)})
                 return columns, rows
             finally:
+                for result in qr if isinstance(qr, list) else [qr]:
+                    if result is not None:
+                        result.close()
                 if raw:
                     _bump_schema_gen(self._cache_key)
                     self._plans.clear()
@@ -768,17 +952,8 @@ class KuzuStore(AutoCommitStore):
         state = {"deferred": False}
         try:
             self._require_open()
-            self._statements += 1
+            await self._ready(token, state)
             scope = (_ACTIVE.get() or {}).get(id(self))
-            pinned = self._leases > 0
-            if self._statements > _RECONNECT_EVERY and not pinned:
-                self._statements = 1
-                old = self._conn
-                if not (self._raw and await self._in_thread(lambda: self._in_transaction(old), old, token, state)):
-                    self._conn = self._connect()
-                    self._raw = False
-                    self._plans.clear()
-                    self._plans_conn = self._conn
             if scope is not None and not scope[0]:
                 scope[0] = True
                 self._leases += 1
@@ -810,18 +985,30 @@ class KuzuStore(AutoCommitStore):
             if self._pending_writes.get() is not None:
                 yield self
                 return
-            token = self._pending_writes.set([])
+            writes = _Writes()
+            token = self._pending_writes.set(writes)
             try:
                 yield self
             finally:
                 try:
                     await self._flush_writes()
                 finally:
+                    writes.ended = True
+                    saver = _SAVERS.get(self._cache_key)
+                    if saver is not None:
+                        saver.writing.discard(id(writes))
                     self._pending_writes.reset(token)
+
+    def _writes(self) -> _Writes | None:
+        """The writes the current write group still has to run.
+
+        @return (_Writes | None): the queued writes, or None outside a write.
+        """
+        return self._pending_writes.get() if hasattr(self, "_pending_writes") else None
 
     async def _flush_writes(self) -> None:
         """Drain the current write group as ordered clauses separated by aggregate barriers."""
-        pending = self._pending_writes.get() if hasattr(self, "_pending_writes") else None
+        pending = self._writes()
         if not pending:
             return
         writes = pending[:]
@@ -835,7 +1022,7 @@ class KuzuStore(AutoCommitStore):
 
     async def _run(self, query: str, params: Mapping[str, Any] | None = None, *, raw: bool = False) -> CypherResult:
         """Queue bounded internal writes and flush them before any result-bearing statement."""
-        pending = self._pending_writes.get() if hasattr(self, "_pending_writes") else None
+        pending = self._writes()
         if pending is not None and not raw and query in _WRITES:
             self._require_open()
             pending.append((query, dict(params or {})))
@@ -994,7 +1181,8 @@ class KuzuStore(AutoCommitStore):
         if self._closed:
             return
         self._closed = True
-        self._conn.close()
+        if self._conn is not None:
+            self._conn.close()
         _release_store(self._cache_key)
 
     async def close(self) -> None:
@@ -1008,7 +1196,8 @@ class KuzuStore(AutoCommitStore):
             self._closed = True
             self._plans.clear()
             self._plans_conn = None
-            self._conn.close()
+            if self._conn is not None:
+                self._conn.close()
             _release_store(self._cache_key)
 
     async def get_node(self, ns: str, label: str, id: str) -> dict | None:
@@ -1575,7 +1764,7 @@ def _reset_after_fork() -> None:
     _CACHE.lock = threading.Lock()
     stores = list(_LIVE)
     inherited = [*_DATABASES.values(), *(store._conn for store in stores)]
-    for table in (_DATABASES, _DATABASE_OPTIONS, _HOLDS, _LOCKS, _WRITE_LOCKS, _OPEN_STORES, _SCHEMA_GEN):
+    for table in (_DATABASES, _DATABASE_OPTIONS, _HOLDS, _SAVERS, _LOCKS, _WRITE_LOCKS, _OPEN_STORES, _SCHEMA_GEN):
         table.clear()
     for store in stores:
         store._forked = store._closed = True

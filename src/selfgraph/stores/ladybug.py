@@ -95,6 +95,7 @@ class LadybugStore(KuzuStore):
     extra = "ladybug"
     minimum = (0, 23, 1)
     python = (3, 11)
+    checkpoints_safely = True
 
     def __init__(self, path: str = "selfgraph_ladybug", **db_kwargs: object) -> None:
         """Open a LadybugDB store on a path, sharing one cached database per path in this process.
