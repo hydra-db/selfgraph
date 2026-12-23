@@ -107,7 +107,7 @@ describe("HydraDB read timeout", () => {
       [() => store.runCypher("RETURN 1"), "0.25"],
       [() => store.runCypher("RETURN 1", null, { timeout: 1 }), "1.25"],
       [() => store.getNode("ns", "Entity", "x"), "0.25"],
-      [() => store.transaction(async () => expect.unreachable("the write must not run without a lease")), "0.25"],
+      [() => store.transaction(async () => expect.fail("the write must not run without a lease")), "0.25"],
       [() => new SelfGraph(store).insert.facts(ann), "0.25"],
     ];
     try {

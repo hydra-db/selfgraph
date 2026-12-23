@@ -870,7 +870,7 @@ describe.skipIf(!openssl)("a started node accepting writes", () => {
     const calls = [
       () => store.initialize(),
       () => store.runCypher("RETURN 1"),
-      () => store.holdWriters(async () => expect.unreachable("the write must not run without a lease")),
+      () => store.holdWriters(async () => expect.fail("the write must not run without a lease")),
     ];
     for (const call of calls) {
       const started = performance.now();
