@@ -1,4 +1,3 @@
-import json
 import re
 from pathlib import Path
 
@@ -20,8 +19,3 @@ def test_a_file_backend_jobs_skip_never_names_the_test_store(path):
 
 def test_the_no_store_list_is_sorted_and_unique():
     assert sorted(set(LISTED)) == LISTED
-
-
-def test_recorded_durations_name_collected_files():
-    names = {nodeid.split("::")[0] for path in TESTS.glob("durations*.json") for nodeid in json.loads(path.read_text())}
-    assert sorted(name for name in names if not (TESTS.parent / name).exists()) == []

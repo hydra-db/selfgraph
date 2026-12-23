@@ -1,9 +1,7 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const ROOT = new URL("..", import.meta.url).pathname;
-const UNTIMED = 5;
-const WORKERS = 3;
 const SHARED_STATE = /beforeAll\(|^ {2}let /m;
 
 /**
@@ -23,38 +21,20 @@ function testFiles(dir = "test") {
 }
 
 /**
- * Spread files over shards by recorded duration on the store under test, longest first, onto the lightest shard.
- * A file longer than a shard's fair share per worker is cut into parts that run its tests round robin on different shards,
- * unless its tests share state set up once (a beforeAll or a suite level let).
+ * The files one shard runs. Each file's tests are dealt round robin over the shards, starting one shard later for each file;
+ * a file whose tests share state set up once (a beforeAll or a suite level let) runs whole on one shard.
  *
  * @param files (string[]): the files to spread.
+ * @param index (number): the shard, from 0.
  * @param total (number): the number of shards.
- * @return (Array<Array<{ file: string; part: string | null }>>): each shard's files, with the part of each cut file.
+ * @return (Array<{ file: string; part: string | null }>): the shard's files, with the part of each dealt file it runs.
  */
-function shards(files, total) {
-  const read = (name) => JSON.parse(readFileSync(join(ROOT, `test/${name}`), "utf8"));
-  const own = `durations.${process.env.SELFGRAPH_TEST_STORES}.json`;
-  const durations = { ...read("durations.json"), ...(existsSync(join(ROOT, `test/${own}`)) ? read(own) : {}) };
-  const seconds = (file) => durations[file] ?? UNTIMED;
-  const share = files.reduce((sum, file) => sum + seconds(file), 0) / (total * WORKERS);
-  const pieces = files.flatMap((file) => {
-    const whole = SHARED_STATE.test(readFileSync(join(ROOT, file), "utf8"));
-    const count = whole ? 1 : Math.min(total, Math.max(1, Math.ceil(seconds(file) / share)));
-    return Array.from({ length: count }, (_, i) => ({
-      file,
-      part: count > 1 ? `${i + 1}/${count}` : null,
-      seconds: seconds(file) / count,
-    }));
+function shardFiles(files, index, total) {
+  const whole = files.filter((file) => SHARED_STATE.test(readFileSync(join(ROOT, file), "utf8")));
+  return files.flatMap((file, i) => {
+    if (total > 1 && !whole.includes(file)) return [{ file, part: `${((index + i) % total) + 1}/${total}` }];
+    return total === 1 || whole.indexOf(file) % total === index ? [{ file, part: null }] : [];
   });
-  const loads = Array(total).fill(0);
-  const out = Array.from({ length: total }, () => []);
-  for (const piece of pieces.sort((a, b) => b.seconds - a.seconds || a.file.localeCompare(b.file))) {
-    const open = loads.map((load, i) => [load, i]).filter(([, i]) => !out[i].some((p) => p.file === piece.file));
-    const [, lightest] = open.reduce((best, next) => (next[0] < best[0] ? next : best));
-    loads[lightest] += piece.seconds;
-    out[lightest].push({ file: piece.file, part: piece.part });
-  }
-  return out;
 }
 
 const args = process.argv.slice(2);
@@ -68,7 +48,7 @@ if (args.includes("--store-only")) files = files.filter((file) => !noStore.has(f
 if (args.includes("--python-pairs")) {
   files = files.filter((file) => readFileSync(join(ROOT, file), "utf8").includes("conformance/helpers"));
 }
-const mine = shards(files, total)[index - 1];
+const mine = shardFiles(files, index - 1, total);
 if (args.includes("--parts")) {
   process.stdout.write(`${JSON.stringify(Object.fromEntries(mine.filter((p) => p.part).map((p) => [p.file, p.part])))}\n`);
 } else {

@@ -1,6 +1,7 @@
-import json
 import os
+import re
 import sys
+import zlib
 
 import pytest
 
@@ -12,6 +13,16 @@ for _path in (os.path.join(_ROOT, "src"), os.path.join(_ROOT, "tests")):
 if worker := os.environ.get("PYTEST_XDIST_WORKER"):
     os.environ["KUZU_PATH"] = f"{os.environ.get('KUZU_PATH') or '/tmp/selfgraph_kuzu_test'}-{worker}"
     os.environ["SQLITE_PATH"] = f"{os.environ.get('SQLITE_PATH') or '/tmp/selfgraph_sqlite_test.db'}-{worker}"
+    if os.environ.get("SELFGRAPH_TEST_DATABASES"):
+        for _name, _default in (
+            ("SG_NEO4J_URI", "bolt://127.0.0.1:7687"),
+            ("SG_MEMGRAPH_URI", "bolt://127.0.0.1:7688"),
+            ("SG_FALKOR_PORT", "6380"),
+            ("SG_HYDRADB_URI", "bolt://127.0.0.1:17687"),
+        ):
+            os.environ[_name] = re.sub(
+                r"\d+$", lambda port: str(int(port[0]) + int(worker[2:])), os.environ.get(_name) or _default
+            )
 
 from helpers import (  # noqa: E402
     CYPHER_URI,
@@ -42,9 +53,6 @@ _LABELS = (
     "_SgEntityKey",
 )
 _HYDRADB_DELETE_BATCH = 1024
-_UNTIMED = 0.05
-with open(os.path.join(_ROOT, "tests", "durations.json"), encoding="utf-8") as _file:
-    DURATIONS = json.load(_file)
 with open(os.path.join(_ROOT, "tests", "no_store_files.txt"), encoding="utf-8") as _file:
     NO_STORE_FILES = frozenset(_file.read().split())
 
@@ -126,39 +134,8 @@ def pytest_addoption(parser):
     parser.addoption("--store-tests-only", action="store_true", help="deselect the files no backend changes")
 
 
-def _seconds(items):
-    """Estimate each test's duration from the store's own recorded times, falling back to the default ones.
-
-    @param items (list): the collected tests.
-    @return (dict): nodeid to its estimated seconds.
-    """
-    durations = dict(DURATIONS)
-    path = os.path.join(_ROOT, "tests", f"durations.{TEST_STORE}.json")
-    if os.path.exists(path):
-        with open(path, encoding="utf-8") as file:
-            durations.update(json.load(file))
-    return {item.nodeid: durations.get(item.nodeid, _UNTIMED) for item in items}
-
-
-def _shard_of(items, total):
-    """Spread tests over shards by their estimated duration, longest first, onto the lightest shard.
-
-    @param items (list): the collected tests.
-    @param total (int): the number of shards.
-    @return (dict): nodeid to its shard, from 0.
-    """
-    seconds = _seconds(items)
-    loads = [0.0] * total
-    shards = {}
-    for item in sorted(items, key=lambda item: (-seconds[item.nodeid], item.nodeid)):
-        shard = min(range(total), key=lambda index: (loads[index], index))
-        loads[shard] += seconds[item.nodeid]
-        shards[item.nodeid] = shard
-    return shards
-
-
 def pytest_collection_modifyitems(config, items):
-    """Drop the files no backend changes when asked, then keep one deterministic shard of the rest."""
+    """Drop the files no backend changes when asked, then keep the shard of the rest their names hash to."""
     deselected = []
     if config.getoption("--store-tests-only"):
         deselected = [item for item in items if item.nodeid.split("::")[0] in NO_STORE_FILES]
@@ -170,8 +147,8 @@ def pytest_collection_modifyitems(config, items):
                 raise ValueError
         except ValueError as error:
             raise pytest.UsageError("--test-shard must be INDEX/TOTAL with 1 <= INDEX <= TOTAL") from error
-        shards = _shard_of(items, total)
-        deselected += [item for item in items if shards[item.nodeid] != index - 1]
-        items[:] = [item for item in items if shards[item.nodeid] == index - 1]
+        mine = {item.nodeid for item in items if zlib.crc32(item.nodeid.encode()) % total == index - 1}
+        deselected += [item for item in items if item.nodeid not in mine]
+        items[:] = [item for item in items if item.nodeid in mine]
     if deselected:
         config.hook.pytest_deselected(items=deselected)

@@ -39,8 +39,7 @@
         "src/stores/hydradb.ts",
         "src/validate.ts",
         "test/glob.test.ts",
-        "test/integration.test.ts",
-        "test/integrationFresh.test.ts"
+        "test/integration.test.ts"
       ],
       "linter": {
         "rules": {

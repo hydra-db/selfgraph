@@ -5,7 +5,6 @@ test/citationsCjk.test.ts
 test/citationsFigures.test.ts
 test/citationsRuns.test.ts
 test/cli.test.ts
-test/cliMore.test.ts
 test/cliOutput.test.ts
 test/closeWrites.test.ts
 test/codeBindings.test.ts

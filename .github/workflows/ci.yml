@@ -166,7 +166,7 @@ jobs:
           if [ "${{ matrix.python-version }}" = "3.12" ]; then
             cov=(--cov=selfgraph --cov-report=term)
           fi
-          pytest -n auto --dist worksteal --durations=0 --durations-min=0.1 --test-shard "$SHARD/2" "${cov[@]}"
+          pytest -n auto --dist worksteal --durations=10 --test-shard "$SHARD/2" "${cov[@]}"
         env:
           COVERAGE_CORE: sysmon
           KUZU_PATH: ${{ runner.temp }}/selfgraph-kuzu
@@ -279,32 +279,23 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { store: neo4j, shard: 1, shards: 5 }
-          - { store: neo4j, shard: 2, shards: 5 }
-          - { store: neo4j, shard: 3, shards: 5 }
-          - { store: neo4j, shard: 4, shards: 5 }
-          - { store: neo4j, shard: 5, shards: 5 }
-          - { store: falkordb, shard: 1, shards: 3 }
-          - { store: falkordb, shard: 2, shards: 3 }
-          - { store: falkordb, shard: 3, shards: 3 }
-          - { store: memgraph, shard: 1, shards: 3 }
-          - { store: memgraph, shard: 2, shards: 3 }
-          - { store: memgraph, shard: 3, shards: 3 }
-          - { store: hydradb, shard: 1, shards: 9 }
-          - { store: hydradb, shard: 2, shards: 9 }
-          - { store: hydradb, shard: 3, shards: 9 }
-          - { store: hydradb, shard: 4, shards: 9 }
-          - { store: hydradb, shard: 5, shards: 9 }
-          - { store: hydradb, shard: 6, shards: 9 }
-          - { store: hydradb, shard: 7, shards: 9 }
-          - { store: hydradb, shard: 8, shards: 9 }
-          - { store: hydradb, shard: 9, shards: 9 }
-          - { store: sqlite, shard: 1, shards: 2, workers: "-n auto --dist worksteal" }
-          - { store: sqlite, shard: 2, shards: 2, workers: "-n auto --dist worksteal" }
-          - { store: ladybug, shard: 1, shards: 2, workers: "-n auto --dist worksteal" }
-          - { store: ladybug, shard: 2, shards: 2, workers: "-n auto --dist worksteal" }
+          - { store: neo4j, shard: 1, shards: 2, workers: 3, databases: 3 }
+          - { store: neo4j, shard: 2, shards: 2, workers: 3, databases: 3 }
+          - { store: falkordb, shard: 1, shards: 2, workers: 3, databases: 3 }
+          - { store: falkordb, shard: 2, shards: 2, workers: 3, databases: 3 }
+          - { store: memgraph, shard: 1, shards: 1, workers: 3, databases: 3 }
+          - { store: hydradb, shard: 1, shards: 6, workers: 3, databases: 3 }
+          - { store: hydradb, shard: 2, shards: 6, workers: 3, databases: 3 }
+          - { store: hydradb, shard: 3, shards: 6, workers: 3, databases: 3 }
+          - { store: hydradb, shard: 4, shards: 6, workers: 3, databases: 3 }
+          - { store: hydradb, shard: 5, shards: 6, workers: 3, databases: 3 }
+          - { store: hydradb, shard: 6, shards: 6, workers: 3, databases: 3 }
+          - { store: sqlite, shard: 1, shards: 1, workers: auto }
+          - { store: ladybug, shard: 1, shards: 2, workers: auto }
+          - { store: ladybug, shard: 2, shards: 2, workers: auto }
     env:
       HYDRADB_PORT: "17687"
+      SELFGRAPH_TEST_DATABASES: ${{ matrix.databases }}
       SELFGRAPH_TEST_STORES: ${{ matrix.store }}
       SG_NEO4J_PASSWORD: testpassword123
       STORE: ${{ matrix.store }}
@@ -329,17 +320,19 @@ jobs:
           path: dist
       - run: uv pip install --system "$(ls dist/*.whl)[dev,tokenizer,falkordb,code,ladybug]"
       - run: .github/scripts/db.sh wait "$STORE"
-      - run: pytest $WORKERS --durations=0 --durations-min=0.1 --store-tests-only --test-shard "$SHARD/$SHARDS"
+      - run: pytest -n "$WORKERS" --dist worksteal --durations=10 --store-tests-only --test-shard "$SHARD/$SHARDS"
         env:
           KUZU_PATH: ${{ runner.temp }}/selfgraph-kuzu
           SQLITE_PATH: ${{ runner.temp }}/selfgraph.db
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ matrix.shards }}
           WORKERS: ${{ matrix.workers }}
-      - if: failure() && matrix.store == 'hydradb'
+      - if: failure() && matrix.databases
         run: |
-          docker inspect --format 'OOMKilled={{.State.OOMKilled}} ExitCode={{.State.ExitCode}} Status={{.State.Status}}' sg-db
-          docker logs --tail 200 sg-db
+          for name in $(docker ps -a --filter name=sg-db --format '{{.Names}}'); do
+            docker inspect --format '{{.Name}} OOMKilled={{.State.OOMKilled}} ExitCode={{.State.ExitCode}} Status={{.State.Status}}' "$name"
+            docker logs --tail 100 "$name"
+          done
 
   backends-typescript:
     needs: [python-build, typescript-build]
@@ -350,17 +343,17 @@ jobs:
         store: [neo4j, memgraph, falkordb, sqlite, ladybug]
         shard: [1, 2]
         shards: [2]
+        databases: [4]
         include:
-          - { store: hydradb, shard: 1, shards: 8 }
-          - { store: hydradb, shard: 2, shards: 8 }
-          - { store: hydradb, shard: 3, shards: 8 }
-          - { store: hydradb, shard: 4, shards: 8 }
-          - { store: hydradb, shard: 5, shards: 8 }
-          - { store: hydradb, shard: 6, shards: 8 }
-          - { store: hydradb, shard: 7, shards: 8 }
-          - { store: hydradb, shard: 8, shards: 8 }
+          - { store: hydradb, shard: 1, shards: 6, databases: 4 }
+          - { store: hydradb, shard: 2, shards: 6, databases: 4 }
+          - { store: hydradb, shard: 3, shards: 6, databases: 4 }
+          - { store: hydradb, shard: 4, shards: 6, databases: 4 }
+          - { store: hydradb, shard: 5, shards: 6, databases: 4 }
+          - { store: hydradb, shard: 6, shards: 6, databases: 4 }
     env:
       HYDRADB_PORT: "17688"
+      SELFGRAPH_TEST_DATABASES: ${{ matrix.databases }}
       SELFGRAPH_TEST_STORES: ${{ matrix.store }}
       SG_NEO4J_PASSWORD: testpassword123
       STORE: ${{ matrix.store }}
@@ -402,10 +395,12 @@ jobs:
           SELFGRAPH_PY: python
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ matrix.shards }}
-      - if: failure() && matrix.store == 'hydradb'
+      - if: failure() && matrix.databases
         run: |
-          docker inspect --format 'OOMKilled={{.State.OOMKilled}} ExitCode={{.State.ExitCode}} Status={{.State.Status}}' sg-db
-          docker logs --tail 200 sg-db
+          for name in $(docker ps -a --filter name=sg-db --format '{{.Names}}'); do
+            docker inspect --format '{{.Name}} OOMKilled={{.State.OOMKilled}} ExitCode={{.State.ExitCode}} Status={{.State.Status}}' "$name"
+            docker logs --tail 100 "$name"
+          done
 
   postgres:
     needs: [python-build]
