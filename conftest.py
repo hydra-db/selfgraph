@@ -1,7 +1,6 @@
 import json
 import os
 import sys
-from collections import Counter
 
 import pytest
 
@@ -128,22 +127,17 @@ def pytest_addoption(parser):
 
 
 def _seconds(items):
-    """Estimate each test's duration: a store's own per-file times split evenly over the file's tests, else the recorded per-test times.
+    """Estimate each test's duration from the store's own recorded times when it has them, else the default ones.
 
     @param items (list): the collected tests.
     @return (dict): nodeid to its estimated seconds.
     """
+    durations = DURATIONS
     path = os.path.join(_ROOT, "tests", f"durations.{TEST_STORE}.json")
-    if not os.path.exists(path):
-        return {item.nodeid: DURATIONS.get(item.nodeid, _UNTIMED) for item in items}
-    with open(path, encoding="utf-8") as file:
-        per_file = json.load(file)
-    counts = Counter(item.nodeid.split("::")[0] for item in items)
-    return {
-        item.nodeid: per_file.get(name, _UNTIMED * counts[name]) / counts[name]
-        for item in items
-        for name in [item.nodeid.split("::")[0]]
-    }
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as file:
+            durations = json.load(file)
+    return {item.nodeid: durations.get(item.nodeid, _UNTIMED) for item in items}
 
 
 def _shard_of(items, total):
