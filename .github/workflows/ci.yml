@@ -279,11 +279,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { store: neo4j, shard: 1, shards: 2, workers: 3, databases: 3 }
-          - { store: neo4j, shard: 2, shards: 2, workers: 3, databases: 3 }
+          - { store: neo4j, shard: 1, shards: 3, workers: 2, databases: 2 }
+          - { store: neo4j, shard: 2, shards: 3, workers: 2, databases: 2 }
+          - { store: neo4j, shard: 3, shards: 3, workers: 2, databases: 2 }
           - { store: falkordb, shard: 1, shards: 2, workers: 3, databases: 3 }
           - { store: falkordb, shard: 2, shards: 2, workers: 3, databases: 3 }
-          - { store: memgraph, shard: 1, shards: 1, workers: 3, databases: 3 }
+          - { store: memgraph, shard: 1, shards: 2, workers: 3, databases: 3 }
+          - { store: memgraph, shard: 2, shards: 2, workers: 3, databases: 3 }
           - { store: hydradb, shard: 1, shards: 6, workers: 3, databases: 3 }
           - { store: hydradb, shard: 2, shards: 6, workers: 3, databases: 3 }
           - { store: hydradb, shard: 3, shards: 6, workers: 3, databases: 3 }
@@ -327,7 +329,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ matrix.shards }}
           WORKERS: ${{ matrix.workers }}
-      - if: failure() && matrix.databases
+      - if: failure()
         run: |
           for name in $(docker ps -a --filter name=sg-db --format '{{.Names}}'); do
             docker inspect --format '{{.Name}} OOMKilled={{.State.OOMKilled}} ExitCode={{.State.ExitCode}} Status={{.State.Status}}' "$name"
@@ -340,17 +342,24 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        store: [neo4j, memgraph, falkordb, sqlite, ladybug]
-        shard: [1, 2]
-        shards: [2]
-        databases: [4]
         include:
+          - { store: neo4j, shard: 1, shards: 3 }
+          - { store: neo4j, shard: 2, shards: 3 }
+          - { store: neo4j, shard: 3, shards: 3 }
+          - { store: falkordb, shard: 1, shards: 2, databases: 4 }
+          - { store: falkordb, shard: 2, shards: 2, databases: 4 }
+          - { store: memgraph, shard: 1, shards: 2, databases: 4 }
+          - { store: memgraph, shard: 2, shards: 2, databases: 4 }
           - { store: hydradb, shard: 1, shards: 6, databases: 4 }
           - { store: hydradb, shard: 2, shards: 6, databases: 4 }
           - { store: hydradb, shard: 3, shards: 6, databases: 4 }
           - { store: hydradb, shard: 4, shards: 6, databases: 4 }
           - { store: hydradb, shard: 5, shards: 6, databases: 4 }
           - { store: hydradb, shard: 6, shards: 6, databases: 4 }
+          - { store: sqlite, shard: 1, shards: 1 }
+          - { store: ladybug, shard: 1, shards: 3 }
+          - { store: ladybug, shard: 2, shards: 3 }
+          - { store: ladybug, shard: 3, shards: 3 }
     env:
       HYDRADB_PORT: "17688"
       SELFGRAPH_TEST_DATABASES: ${{ matrix.databases }}
@@ -395,7 +404,7 @@ jobs:
           SELFGRAPH_PY: python
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ matrix.shards }}
-      - if: failure() && matrix.databases
+      - if: failure()
         run: |
           for name in $(docker ps -a --filter name=sg-db --format '{{.Names}}'); do
             docker inspect --format '{{.Name}} OOMKilled={{.State.OOMKilled}} ExitCode={{.State.ExitCode}} Status={{.State.Status}}' "$name"

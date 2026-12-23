@@ -1,7 +1,6 @@
 import os
 import re
 import sys
-import zlib
 
 import pytest
 
@@ -135,7 +134,7 @@ def pytest_addoption(parser):
 
 
 def pytest_collection_modifyitems(config, items):
-    """Drop the files no backend changes when asked, then keep the shard of the rest their names hash to."""
+    """Drop the files no backend changes when asked, then deal the rest round robin over the shards."""
     deselected = []
     if config.getoption("--store-tests-only"):
         deselected = [item for item in items if item.nodeid.split("::")[0] in NO_STORE_FILES]
@@ -147,8 +146,7 @@ def pytest_collection_modifyitems(config, items):
                 raise ValueError
         except ValueError as error:
             raise pytest.UsageError("--test-shard must be INDEX/TOTAL with 1 <= INDEX <= TOTAL") from error
-        mine = {item.nodeid for item in items if zlib.crc32(item.nodeid.encode()) % total == index - 1}
-        deselected += [item for item in items if item.nodeid not in mine]
-        items[:] = [item for item in items if item.nodeid in mine]
+        deselected += [item for position, item in enumerate(items) if position % total != index - 1]
+        items[:] = items[index - 1 :: total]
     if deselected:
         config.hook.pytest_deselected(items=deselected)
