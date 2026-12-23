@@ -373,6 +373,37 @@ def test_a_hydradb_write_that_gets_no_reply_fails_once_and_is_not_retried(monkey
     assert (store._queued, store._lease_until) == ([], None)
 
 
+class _ResetsThenStalls(_StallsAfterLease):
+    async def run(self, query, params=None):
+        from neo4j.exceptions import SessionExpired
+
+        if "_SgWriteLock" not in query and not self.sent:
+            self.sent.append(query)
+            raise SessionExpired("connection reset by peer")
+        return await super().run(query, params)
+
+
+def test_a_hydradb_write_with_one_reset_and_one_unanswered_statement_is_not_retried():
+    store = HydraDBStore("bolt://127.0.0.1:1", read_timeout=0.3)
+    run(store._driver.close())
+    session = _ResetsThenStalls(True)
+    store._driver = types.SimpleNamespace(session=lambda **kwargs: session, close=_never)
+    graph = SelfGraph(store)
+    graph._ready = True
+    attempts = []
+
+    async def write(tx):
+        attempts.append(1)
+        for name in ("a", "b"):
+            await tx.upsert_node("ns", "Source", name, {"id": name, "ns": "ns"})
+
+    with pytest.raises(StoreError) as raised:
+        run(asyncio.wait_for(graph._run_tx(write, False), 10))
+    assert (raised.value.code, raised.value.retryable) == ("store_unreachable", False)
+    assert "sent no reply within" in str(raised.value)
+    assert (len(attempts), len(session.sent)) == (1, 2)
+
+
 class _StallsOneRenewal(_StalledSession):
     def __init__(self) -> None:
         """A HydraDB session that keeps the write lease and, once stall is set, holds back one reply until settle is."""

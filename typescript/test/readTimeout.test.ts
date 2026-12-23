@@ -190,6 +190,38 @@ describe("HydraDB read timeout", () => {
     }, 10_000);
   }
 
+  it("reports the read timeout of a write in which another statement lost its connection, so it is not retried", async () => {
+    const store = new HydraDBStore("bolt://127.0.0.1:1", { read_timeout: 0.3 });
+    await (store as unknown as { driver: { close: () => Promise<void> } }).driver.close();
+    let lease = { fence: 0, holder: "" };
+    let sent = 0;
+    const session = {
+      close: async () => undefined,
+      run: (query: string, params: { rows: { fence: number; holder: string }[] }) => {
+        if (!query.includes("_SgWriteLock")) {
+          if (sent++) return { keys: never };
+          throw Object.assign(new Error("read ECONNRESET"), { code: "SessionExpired" });
+        }
+        if (query.includes("MERGE")) lease = { fence: Number(params.rows[0]!.fence), holder: params.rows[0]!.holder };
+        const row = lease;
+        const keys = ["fence", "holder"];
+        const records = [{ keys, get: (key: "fence" | "holder") => row[key] }];
+        const summary = { counters: { updates: () => ({}) } };
+        return Object.assign(Promise.resolve({ records, summary }), { keys: async () => keys });
+      },
+    };
+    const driver = { session: () => session, close: async () => undefined, getServerInfo: async () => ({}) };
+    Object.assign(store, { driver });
+    const exc = await store
+      .transaction(async (tx) => {
+        for (const id of ["a", "b"]) await tx.upsertNode("ns", "Source", id, { id, ns: "ns" });
+      })
+      .catch((e: unknown) => e);
+    expect([(exc as StoreError).code, (exc as StoreError).retryable, sent]).toEqual(["store_unreachable", false, 2]);
+    expect((exc as StoreError).message).toContain("sent no reply within");
+    await store.close();
+  }, 10_000);
+
   it("leaves a later write's lease alone when the renewal of an earlier write settles after its release gave up", async () => {
     const store = new HydraDBStore("bolt://127.0.0.1:1", { read_timeout: 5 });
     await (store as unknown as { driver: { close: () => Promise<void> } }).driver.close();

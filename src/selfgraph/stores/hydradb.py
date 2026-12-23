@@ -729,7 +729,8 @@ class HydraDBStore(AutoCommitStore):
 
         A failure is also kept for the transaction to raise, so it is never lost to a caller that drops it.
 
-        @return (None): nothing; raises the first error of the first wave that fails, skipping later waves.
+        @return (None): nothing; raises the first error of the first wave that fails, skipping later waves, or its read
+            timeout when it has one, since that write may have landed and must not be retried.
         """
         async with self._draining:
             queued = self._take_queued()
@@ -747,10 +748,11 @@ class HydraDBStore(AutoCommitStore):
             for statements, _, _ in waves:
                 for batch in _batches(statements, _PARALLEL):
                     results = await asyncio.gather(*(self._exec(q, p) for q, p in batch), return_exceptions=True)
-                    for res in results:
-                        if isinstance(res, BaseException):
-                            self._failure = self._failure or res
-                            raise res
+                    failures = [res for res in results if isinstance(res, BaseException)]
+                    if failures:
+                        failure = next((exc for exc in failures if NO_REPLY in str(exc)), failures[0])
+                        self._failure = self._failure or failure
+                        raise failure
 
     async def _lease(self) -> dict | None:
         """Read the database's write lease.

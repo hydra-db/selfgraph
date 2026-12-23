@@ -926,7 +926,7 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
    *
    * A failure is also kept for the transaction to throw, so it is never lost to a caller that drops it.
    *
-   * @return (void): nothing; throws the first error of the first wave that fails, skipping later waves.
+   * @return (void): nothing; throws the first error of the first wave that fails, skipping later waves, or its read timeout when it has one, since that write may have landed and must not be retried.
    */
   private async drain(): Promise<void> {
     while (this.draining) await this.draining;
@@ -963,11 +963,11 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
     for (const { statements } of waves) {
       for (const batch of batches(statements, PARALLEL)) {
         const results = await Promise.allSettled(batch.map((s) => this.exec(s.query, s.params)));
-        for (const res of results) {
-          if (res.status !== "rejected") continue;
-          this.failure ??= res.reason;
-          throw res.reason;
-        }
+        const failures = results.flatMap((res) => (res.status === "rejected" ? [res.reason] : []));
+        if (!failures.length) continue;
+        const failure = failures.find(noReply) ?? failures[0];
+        this.failure ??= failure;
+        throw failure;
       }
     }
   }
