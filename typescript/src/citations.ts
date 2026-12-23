@@ -283,7 +283,7 @@ function missingTerms(
 ): Term[] {
   const words = new Set(pool.flatMap((r) => [...r.words]));
   const texts = pool.map((r) => r.text);
-  return keyed.filter(({ term, key }) =>
+  return keyed.filter(({ key }) =>
     typeof key !== "string"
       ? !pool.some((r) => holdsNumbers(r.numbers, [key]))
       : digitGroups(key)[0] === key
