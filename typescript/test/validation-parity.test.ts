@@ -106,4 +106,34 @@ describe("validation parity", () => {
       await graph.close();
     }
   });
+
+  for (const offset of ["start_offset", "end_offset"]) {
+    for (const value of ["2", true, false]) {
+      it(`#376 rejects ${offset}=${value}`, async () => {
+        const graph = new SelfGraph(new KuzuStore(":memory:", { buffer_pool_size: 128 << 20 }));
+        try {
+          await graph.initialize();
+          const field = `relations[0].evidence[0].${offset}`;
+          await expect(
+            graph.insert.facts({
+              entities: [
+                { type: "T", name: "a" },
+                { type: "T", name: "b" },
+              ],
+              relations: [
+                { from_entity: "t:a", type: "R", to_entity: "t:b", evidence: [{ source_id: "s", [offset]: value }] },
+              ],
+            } as never),
+          ).rejects.toMatchObject({
+            code: "invalid_argument",
+            field,
+            hint: HINTS.invalid_argument,
+            message: `invalid facts: ${field}: expected number`,
+          });
+        } finally {
+          await graph.close();
+        }
+      });
+    }
+  }
 });

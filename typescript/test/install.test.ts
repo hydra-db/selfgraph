@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  rmdirSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -26,6 +27,7 @@ import {
   llmServerPackages,
   mergeToml,
   NO_NODE_LAUNCHER,
+  npmCli,
   planInstall,
   SERVER_PACKAGES,
   serverCommand,
@@ -90,6 +92,22 @@ it("writes an absolute embedded store path into a global config", () => {
   const env = (json(join(where.home, ".claude.json")) as { mcpServers: { selfgraph: { env: Record<string, string> } } })
     .mcpServers.selfgraph.env;
   expect(env.SELFGRAPH_URI).toBe("bolt://127.0.0.1:7687");
+});
+
+it("writes the store set in the environment into the entry", () => {
+  const where = dirs();
+  const env = {
+    SELFGRAPH_STORE: "sqlite",
+    SELFGRAPH_URI: join(where.project, "work.sqlite"),
+    SELFGRAPH_NAMESPACE: "work",
+  };
+  const res = runCli(["install", "claude", "--namespace", "team"], {
+    cwd: where.project,
+    env: { ...NO_SETTINGS, ...env, SELFGRAPH_DATABASE: "ignored", HOME: where.home, USERPROFILE: where.home },
+  });
+  expect(res.code).toBe(0);
+  const entry = json(join(where.project, ".mcp.json")) as { mcpServers: { selfgraph: { env: unknown } } };
+  expect(entry.mcpServers.selfgraph.env).toEqual({ ...env, SELFGRAPH_NAMESPACE: "team" });
 });
 
 it("never writes a credential into the skill or from the environment", () => {
@@ -319,6 +337,16 @@ it("enables the LLM with a key reference and preserves it on rerun", () => {
   expect([saved.command, saved.args]).toEqual([where.server.command, where.server.args]);
   expect(install(where, ["cursor"]).code).toBe(0);
   expect(JSON.parse(readFileSync(join(where.project, ".cursor/mcp.json"), "utf8")).mcpServers.selfgraph).toEqual(saved);
+});
+
+it("enables the LLM without a key variable so the provider's own one works", () => {
+  const where = dirs();
+  install(where, ["cursor", "--store", "kuzu", "--uri", "graph.kuzu"]);
+  const env = { ...NO_SETTINGS, HOME: where.home };
+  const preview = runCli(["llm", "enable", "openai/gpt-4o-mini", "cursor", "--dry-run"], { cwd: where.project, env });
+  expect(preview.code).toBe(0);
+  expect(preview.out).toContain('+        "SELFGRAPH_LLM_MODEL": "gpt-4o-mini"\n');
+  expect(preview.out).not.toContain("SELFGRAPH_LLM_API_KEY_ENV");
 });
 
 it("masks credentials in a dry-run diff", () => {
@@ -691,6 +719,18 @@ describe("selfgraph install", () => {
       ).mcpServers.selfgraph;
     expect(plan(true)).toMatchObject({ command, args: [args[0], ...own, "mcp", "--read-only"] });
     expect(plan(false)).toMatchObject({ command, args });
+  });
+
+  it("finds npm beside Node or in a PATH folder, in the Windows and the Unix layout", () => {
+    const root = mkdtempSync(join(base, "npm-"));
+    const cli = (...parts: string[]) => join(root, ...parts, "npm", "bin", "npm-cli.js");
+    for (const path of [cli("win", "node_modules"), cli("usr", "lib", "node_modules")]) {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, "");
+    }
+    expect(npmCli([join(root, "none"), join(root, "win")])).toBe(cli("win", "node_modules"));
+    expect(npmCli([join(root, "usr", "bin")])).toBe(cli("usr", "bin", "..", "lib", "node_modules"));
+    expect(npmCli([join(root, "none")])).toBeUndefined();
   });
 
   it("runs npm without the npm config a project exports, and with the NPM_TOKEN the user .npmrc reads", () => {
@@ -1256,6 +1296,18 @@ describe("selfgraph install", () => {
     expect(env()).toEqual(startLocal);
   });
 
+  it("writes --start-local into the entry as SELFGRAPH_START_LOCAL=1", () => {
+    const where = dirs();
+    expect(install(where, ["claude", "codex", "--start-local"]).code).toBe(0);
+    const env = (path: string) =>
+      (json(path) as { mcpServers: { selfgraph: { env: unknown } } }).mcpServers.selfgraph.env;
+    expect(env(join(where.project, ".mcp.json"))).toEqual({ SELFGRAPH_START_LOCAL: "1" });
+    const toml = readFileSync(join(where.project, ".codex/config.toml"), "utf8");
+    expect(toml).toContain('[mcp_servers.selfgraph.env]\nSELFGRAPH_START_LOCAL = "1"\n');
+    expect(install(where, ["claude", "--global", "--start-local"]).code).toBe(0);
+    expect(env(join(where.home, ".claude.json"))).toEqual({ SELFGRAPH_START_LOCAL: "1" });
+  });
+
   it("merges with other servers, is idempotent, and removes only its own entry", () => {
     const where = dirs();
     mkdirSync(join(where.project, ".cursor"));
@@ -1545,6 +1597,52 @@ describe("selfgraph install", () => {
       "Dry run: nothing was written.",
     ]);
     expect(snapshot(where.project, where.home)).toEqual({});
+  });
+
+  it("detects agents by their config folder", () => {
+    const where = dirs();
+    const res = install(where, []);
+    expect([res.code, res.err[0]]).toEqual([
+      2,
+      "error[invalid_argument]: found no agent config folder in this folder or your home folder; name one or more of: claude, cursor, vscode, gemini, windsurf, codex",
+    ]);
+    for (const folder of [
+      join(where.project, ".vscode"),
+      join(where.project, ".claude"),
+      join(where.home, ".codeium/windsurf"),
+      join(where.home, ".gemini"),
+    ])
+      mkdirSync(folder, { recursive: true });
+    const preview = install(where, ["--dry-run"]).out;
+    expect(preview).toContain("+++ b/.vscode/mcp.json");
+    expect(preview.filter((line) => line.includes(": would ")).map((line) => line.split(":")[0])).toEqual([
+      "claude",
+      ...SKILL_FILES.map(() => "claude"),
+      "claude",
+      "vscode",
+      "vscode",
+    ]);
+    expect(install(where, ["--dry-run", "--global"]).out.filter((line) => line.includes(": would "))).toEqual([
+      "gemini: would write ~/.gemini/settings.json",
+      "gemini: would write ~/.gemini/GEMINI.md",
+      "windsurf: would write ~/.codeium/windsurf/mcp_config.json",
+      "windsurf: would write ~/.codeium/windsurf/memories/global_rules.md",
+    ]);
+  });
+
+  it("uses the one agent in the home folder for a bare install in a fresh project", () => {
+    const where = dirs();
+    mkdirSync(join(where.home, ".claude"));
+    mkdirSync(join(where.home, ".cursor"));
+    const res = install(where, []);
+    expect([res.code, res.err[0]]).toEqual([
+      2,
+      "error[invalid_argument]: found several agents in your home folder: claude, cursor; run: selfgraph install <agent>",
+    ]);
+    expect(snapshot(where.project)).toEqual({});
+    rmdirSync(join(where.home, ".cursor"));
+    const done = install(where, []);
+    expect([done.code, done.out[0]]).toEqual([0, "claude: wrote .mcp.json"]);
   });
 
   it("fails on an unsupported scope or an unknown agent", () => {

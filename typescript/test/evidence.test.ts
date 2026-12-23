@@ -48,6 +48,18 @@ function failNextEvidenceWrite(g: SelfGraph): void {
   });
 }
 
+/**
+ * The count a target's source count witness holds.
+ *
+ * @param g (SelfGraph): the graph.
+ * @param target (string): the entity or relation id.
+ * @return (Promise<number | null>): the witness count, or null without a witness.
+ */
+async function witnessCount(g: SelfGraph, target: string): Promise<number | null> {
+  const rows = await g.store.matchNodes(g.namespace, "SourceCountWitness", { equals: { target_id: target } });
+  return rows.length ? (rows[0]!.count as number) : null;
+}
+
 function suite(spec: StoreSpec) {
   const open = freshGraphs(spec, "ev");
 
@@ -133,6 +145,19 @@ function suite(spec: StoreSpec) {
     expect(await g.store.matchNodes(g.namespace, "SourceCountWitness")).toEqual([]);
   });
 
+  it("stores no witness for a write that adds many evidence records and counts the next write exactly", async () => {
+    const g = open();
+    await g.entities.create("Ada", "Person");
+    await g.entities.create("Acme", "Company");
+    const evidence = Array.from({ length: 300 }, (_, i) => ({ source_id: `s${i % 20}`, quote: `line ${i}` }));
+    const rel = await g.relations.create("person:ada", "WORKS_AT", "company:acme", { evidence });
+    expect(rel.source_count).toBe(20);
+    expect(await g.store.matchNodes(g.namespace, "SourceCountWitness")).toEqual([]);
+    await g.insert.facts(FACTS, { source_id: "later" });
+    expect((await g.relations.get(REL))!.source_count).toBe(21);
+    expect(await witnessCount(g, REL)).toBe(21);
+  });
+
   describe.skipIf(spec.transactional)("a write retried after its evidence write failed", () => {
     it.each([0, 1, 2, 17])("counts an insert once, with %i earlier sources", async (earlier) => {
       const g = open();
@@ -186,6 +211,19 @@ function suite(spec: StoreSpec) {
     await g.entities.unmerge((await g.entities.merges("company:acme")).items[0]!.id);
     await g.insert.facts(company("Globex"), { source_id: "g100" });
     expect((await g.entities.get("company:globex"))!.source_count).toBe(17);
+  });
+
+  it("counts only live sources on the next insert naming a widely stated survivor after an unmerge", async () => {
+    const g = open();
+    const company = (name: string) => ({ entities: [{ type: "Company", name }] });
+    for (let i = 0; i < 17; i++) await g.insert.facts(company("Acme"), { source_id: `a${i}` });
+    await g.insert.facts(company("Globex"), { source_id: "g" });
+    await g.entities.merge("company:acme", "company:globex");
+    await g.sources.retire("a3");
+    await g.insert.facts(company("Acme"), { source_id: "a100" });
+    await g.entities.unmerge((await g.entities.merges("company:acme")).items[0]!.id);
+    await g.insert.facts(company("Acme"), { source_id: "a101" });
+    expect((await g.entities.get("company:acme"))!.source_count).toBe(18);
   });
 
   it.runIf(spec.name === "hydradb")(

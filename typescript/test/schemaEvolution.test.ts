@@ -45,6 +45,14 @@ await forEachStore("schema evolution", (spec) => {
     expect((await g.entities.retype("lead:dee", "Customer")).entity.id).toBe("customer:dee");
   });
 
+  it("reports property warnings on a warn retype", async () => {
+    const g = open({ schema: SCHEMA });
+    await g.entities.create("Dee", "Lead");
+    const result = await g.entities.retype("lead:dee", "Customer");
+    expect(result.entity.id).toBe("customer:dee");
+    expect(result.warnings.map((w) => w.code)).toEqual(["missing_required_property"]);
+  });
+
   it("migrates entities stored under a type that became an alias", async () => {
     const old = open({ schema: { entities: [{ name: "Person" }] } });
     await old.entities.create("Ann", "Person");

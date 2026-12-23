@@ -214,6 +214,12 @@ describe("change impact from the CLI and MCP", () => {
   beforeAll(buildCli);
   afterAll(close);
 
+  it("reads a rename only from a git header", () => {
+    const read = diffChanges(`rename to prose.py\n${RENAMED}rename to prose.py\n`);
+    expect([...read.renamed!]).toEqual(["stats.py"]);
+    expect([...read.removed.keys()]).toEqual(["app.py", "old.py"]);
+  });
+
   it("runs git diff for --diff and --since", () => {
     const repo = tempDir("sg-change-impact-");
     const kuzu = ["--store", "kuzu", "--uri", join(tempDir("sg-change-impact-db-"), "cli.kuzu")];

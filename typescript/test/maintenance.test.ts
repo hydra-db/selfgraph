@@ -132,6 +132,22 @@ function suite(spec: StoreSpec) {
     expect(result.entities["t:a"]).toBe(relevanceScore([a.created_at, a.updated_at], at, 30, 2));
   });
 
+  it("breaks seed ties on relevance only after decay", async () => {
+    const g = open();
+    await g.entities.create("Acme Red", "Org", { id: "org:a" });
+    await g.entities.create("Acme Tan", "Org", { id: "org:z" });
+    for (const name of ["x", "y", "w"]) {
+      await g.entities.create(name.toUpperCase(), "Thing", { id: `thing:${name}` });
+      await g.relations.create("org:z", "OWNS", `thing:${name}`);
+    }
+    const plain = await g.retrieve("acme", { k: 2, depth: 0 });
+    expect(plain.seeds.map((s) => s.id)).toEqual(["org:a", "org:z"]);
+    expect(plain.seeds[0]!.score).toBe(plain.seeds[1]!.score);
+    await g.maintenance.decay({ now: later(0), dry_run: false });
+    const decayed = await g.retrieve("acme", { k: 2, depth: 0 });
+    expect(decayed.seeds.map((s) => s.id)).toEqual(["org:z", "org:a"]);
+  });
+
   it("prunes by relevance and never matches unscored items", async () => {
     const g = open();
     const { other } = await prunable(g);

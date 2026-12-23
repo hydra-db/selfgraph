@@ -23,6 +23,29 @@ it("holds a Japanese answer that quotes the end of the record", () => {
   expect([report.ok, report.unsupported, report.uncited]).toEqual([true, [], []]);
 });
 
+it("takes the pieces of one run from different cited records", () => {
+  const evidence = [
+    { n: 1, text: "阿克米公司在2021年" },
+    { n: 2, text: "公司收购了环球公司" },
+  ];
+  expect(checkCitations("阿克米公司收购了环球公司[1][2]。", evidence).ok).toBe(true);
+});
+
+it("ends a sentence at fullwidth stops so an uncited one is reported", () => {
+  const report = checkCitations("阿克米公司在2021年收购了环球公司[1]。环球公司的总部在东京。", EVIDENCE);
+  expect([report.ok, report.uncited, report.unsupported]).toEqual([false, ["环球公司的总部在东京。"], []]);
+  for (const stop of ["！", "？"]) {
+    const answer = `阿克米公司收购了环球公司[1]${stop}环球公司的总部在东京${stop}`;
+    expect(checkCitations(answer, EVIDENCE).uncited).toEqual([`环球公司的总部在东京${stop}`]);
+  }
+});
+
+it("keeps a marker after the stop with its sentence", () => {
+  const report = checkCitations("阿克米公司收购了环球公司。[1]环球公司的总部在东京。[1]", EVIDENCE);
+  expect(report.unsupported.map((u) => u.sentence)).toEqual(["环球公司的总部在东京。[1]"]);
+  expect(report.uncited).toEqual([]);
+});
+
 it("fails a particle the record lacks even when the rest is held", () => {
   const report = checkCitations("阿克米公司收购了环球公司[1]。阿克米公司的环球公司[1]。", EVIDENCE);
   expect(report.unsupported.map((u) => u.missing)).toEqual([["阿克米公司的环球公司"]]);

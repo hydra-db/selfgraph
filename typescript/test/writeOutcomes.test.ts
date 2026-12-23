@@ -1,12 +1,7 @@
 import { expect, it, vi } from "vitest";
 import type { GraphAccess } from "../src/access.js";
-import type { Extractor, InsertResult } from "../src/index.js";
+import type { Extractor } from "../src/index.js";
 import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
-
-const outcomes = (result: InsertResult) => ({
-  entities: result.entities.map((r) => [r.id, r.outcome]),
-  relations: result.relations.map((r) => [r.id, r.outcome]),
-});
 
 /**
  * Build facts of Ann working at Acme in a role, with more people.

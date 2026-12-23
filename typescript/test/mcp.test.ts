@@ -91,6 +91,16 @@ async function mcpError(name: string, args: Record<string, unknown>): Promise<{ 
   return result as { error: string; error_type: string };
 }
 
+type InsertReply = {
+  entities: { id: string }[];
+  relations: { id: string }[];
+  warnings: { code: string }[];
+  source_diff: { retired: string[] } | null;
+  counts: Record<string, unknown>;
+  truncated: boolean;
+  warning_hints?: Record<string, string>;
+};
+
 it("list_namespaces and use_namespace switch every tool to another graph on the same store", async () => {
   const first = uniqueNs("mcp_ns_first");
   const second = uniqueNs("mcp_ns_second");
@@ -195,6 +205,31 @@ it("graph_diff keeps proto and nested source metadata keys", async () => {
   expect(result.source_versions_added.map((v) => JSON.stringify(v.metadata))).toEqual([text]);
 });
 
+it("graph_diff returns stored changes and validates the window", async () => {
+  await configure({ namespace: "mcp_diff" });
+  await mcpOk("create_entity", { name: "Ann", type: "Person" });
+  const result = await mcpOk<{ entities_created: { id: string }[]; limitations: string[] }>("graph_diff", {
+    since: "1900-01-01",
+    until: "2100-01-01",
+  });
+  expect(result.entities_created.map((e) => e.id)).toEqual(["person:ann"]);
+  expect(result.limitations).toEqual(["Entity edits are not visible.", "Event time corrections are not visible."]);
+  expect((await callTool("graph_diff", { since: "2100-01-01", until: "1900-01-01" })).isError).toBe(true);
+  await mcpOk("create_entity", { name: "Anvil", type: "Tool" });
+  const anvil = await mcpOk<{ entities_created: { id: string }[] }>("graph_diff", {
+    since: "1900-01-01",
+    entity: "Tool:Anvil",
+  });
+  expect(anvil.entities_created.map((e) => e.id)).toEqual(["tool:anvil"]);
+  expect(await invalid("graph_diff", { since: "1900-01-01", entity: "anvil" })).toContain("entity id must be");
+  const timeline = await mcpOk<{ events: Array<{ change: string; record: { id: string } }>; limitations: string[] }>(
+    "graph_diff",
+    { since: "1900-01-01", entity: "tool:anvil", timeline: true },
+  );
+  expect(timeline.events.map((e) => [e.change, e.record.id])).toEqual([["entity_created", "tool:anvil"]]);
+  expect(Object.keys(timeline).sort()).toEqual(["events", "limitations", "next_cursor", "since", "until"]);
+});
+
 it("retrieve sends context and seed ids, and the subgraph only on request", async () => {
   await configure({ namespace: "mcp_retrieve_size" });
   await mcpOk("insert_facts", { facts: A_KNOWS_B });
@@ -245,6 +280,16 @@ it("graph_diff pages by default", async () => {
   const rest = await mcpOk<Page>("graph_diff", { since: "2000-01-01", cursor: first!.next_cursor });
   expect(rest.entities_created).toHaveLength(5);
   expect(rest.next_cursor).toBeNull();
+});
+
+it("1296 insert_text skips a source that already holds the text unless forced", async () => {
+  await configure({ namespace: uniqueNs("mcp_insert_same") });
+  const args = { text: "Acme Corp hired Jane Doe.", source_id: "note" };
+  expect((await mcpOk<InsertReply>("insert_text", args)).counts.relations).toBeGreaterThan(0);
+  const again = await mcpOk<InsertReply>("insert_text", args);
+  expect([again.counts.relations, again.warnings.map((w) => w.code)]).toEqual([0, ["source_unchanged"]]);
+  const forced = await mcpOk<InsertReply>("insert_text", { ...args, force: true });
+  expect(forced.counts.relations).toBeGreaterThan(0);
 });
 
 describe("MCP run_cypher guard", () => {
@@ -513,6 +558,49 @@ describe("MCP hints per session", () => {
     );
   });
 
+  it("sends core-profile warning hints from a built server", async () => {
+    await configure({ namespace: uniqueNs("hints-core"), tools: "core" });
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    const server = await buildServer();
+    const client = new Client({ name: "hints", version: "0" });
+    await server.connect(serverSide);
+    await client.connect(clientSide);
+    try {
+      const core = mcpWarningHints("core");
+      const schema = {
+        entities: [{ name: "Person" }, { name: "Company" }],
+        relations: [{ type: "LIVES_IN", from: { types: ["Person"], max_count: 1 } }],
+      };
+      const lives = (city: string) => ({
+        entities: [
+          { type: "Person", name: "Ana" },
+          { type: "Company", name: city },
+        ],
+        relations: [{ from_entity: "person:ana", type: "LIVES_IN", to_entity: `company:${city.toLowerCase()}` }],
+      });
+      await client.callTool({ name: "insert_facts", arguments: { facts: lives("Berlin"), schema } });
+      const moved = await client.callTool({
+        name: "insert_facts",
+        arguments: { facts: lives("Lisbon"), schema },
+      });
+      expect((moved.structuredContent as { warning_hints?: Record<string, string> }).warning_hints).toEqual({
+        contradiction: core.contradiction,
+      });
+      const text = await client.callTool({
+        name: "insert_text",
+        arguments: { text: "Bea moved to Porto.", source_id: "note:move" },
+      });
+      expect((text.structuredContent as { warning_hints?: Record<string, string> }).warning_hints).toEqual({
+        basic_extraction: core.basic_extraction,
+      });
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it("keeps a separate session for each built server", async () => {
     await configure({ namespace: "hints" });
     const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
@@ -598,6 +686,30 @@ describe("MCP tools over Kuzu", () => {
     } finally {
       await client.close();
     }
+  });
+
+  it("ranks entities with search", async () => {
+    await configure({ namespace: "mcp_search" });
+    const entities = [
+      { id: "function:billing.chargecard", type: "Function", name: "chargeCard" },
+      { id: "function:billing.charge_card", type: "Function", name: "charge_card" },
+    ];
+    await mcpOk("insert_facts", { facts: { entities } });
+    const found = await mcpOk<{ hits: Array<{ id: string }> }>("search", {
+      query: "chargeCard",
+      kinds: ["entity"],
+      k: 1,
+    });
+    expect(found.hits.map((h) => h.id)).toEqual(["function:billing.chargecard"]);
+  });
+
+  it("skips a decision in search, and the search description points to retrieve", async () => {
+    await configure({ namespace: "mcp_search_decision" });
+    await mcpOk("insert_facts", { facts: { decisions: [{ title: "Use Postgres for billing" }] } });
+    expect((await mcpOk<{ hits: unknown[] }>("search", { query: "billing" })).hits).toEqual([]);
+    const description = mcpTool("search").description;
+    expect(description).toContain("Decisions, preferences, and relations are not hits");
+    expect(description).toContain("no hits does not mean the graph holds nothing on the topic: call retrieve for them");
   });
   it("merges two stored entities with merge_entities and lists the manual record", async () => {
     await configure({ namespace: "mcp_merge" });
@@ -900,6 +1012,38 @@ describe("MCP tools over Kuzu", () => {
     for (const name of ["relation_versions", "preference_versions"]) {
       expect((await mcpError(name, { id: `${name.split("_")[0]}:ghost` })).error_type).toBe("NotFoundError");
     }
+  });
+
+  it("walks neighbors and finds paths with the library's arguments", async () => {
+    await configure({ namespace: "mcp_nav" });
+    const relations = ["ab", "bd", "fa"].map((pair) => ({
+      id: `relation:${pair}`,
+      from_entity: `thing:${pair[0]}`,
+      type: "LINKS",
+      to_entity: `thing:${pair[1]}`,
+    }));
+    const entities = [..."abdf"].map((name) => ({ type: "Thing", name }));
+    await mcpOk("insert_facts", { facts: { entities, relations } });
+    const near = await mcpOk<{ neighbors: Array<{ entity: { id: string } }> }>("neighbors", {
+      entity_id: "thing:a",
+      depth: 2,
+      direction: "in",
+    });
+    expect(near.neighbors.map((n) => n.entity.id)).toEqual(["thing:f"]);
+    const path = await mcpOk<{ steps: Array<{ entity: { id: string } }> }>("find_path", {
+      from_id: "thing:f",
+      to_id: "thing:d",
+      types: ["LINKS"],
+      max_depth: 3,
+    });
+    expect(path.steps.map((s) => s.entity.id)).toEqual(["thing:a", "thing:b", "thing:d"]);
+    expect(await mcpOk("find_path", { from_id: "thing:d", to_id: "thing:f", direction: "out" })).toMatchObject({
+      found: false,
+    });
+    expect((await mcpError("neighbors", { entity_id: "thing:zed" })).error_type).toBe("NotFoundError");
+    expect((await mcpError("find_path", { from_id: "thing:a", to_id: "thing:b", known_at: "later" })).error).toContain(
+      "invalid known_at",
+    );
   });
 
   it("finds entities by name or alias with the library's arguments", async () => {

@@ -8,6 +8,101 @@ import { ANN_AT_ACME, forEachStore, freshGraphs, instant, SINGLE_EMPLOYER, type 
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "diff");
 
+  it("lists every change once in time order as a timeline", async () => {
+    const g = open({ schema: SINGLE_EMPLOYER, contradiction: "supersede" });
+    await g.insert.facts({ entities: ANN_AT_ACME.entities });
+    await g.insert.facts({ entities: [{ type: "Person", name: "Mergia Robert", aliases: ["Mergia Bob"] }] });
+    const start = await instant();
+    await g.insert.facts({ entities: [{ type: "Tool", name: "Anvil" }] }, { source_id: "doc" });
+    const acme = await g.relations.create("person:ann", "WORKS_AT", "company:acme");
+    const certified = await g.relations.certify(acme.id, { by: "alice" });
+    await g.relations.uncertify(acme.id);
+    const globex = await g.relations.create("person:ann", "WORKS_AT", "company:globex");
+    const pref = await g.preferences.create("person:ann", "tool", "tool:anvil");
+    const decision = await g.decisions.create("Pick a tool", { actor_entity: "person:ann" });
+    await g.decisions.update(decision.id, { summary: "the anvil" });
+    const merged = await g.insert.facts(
+      { entities: [{ type: "Person", name: "Mergia Bob" }] },
+      { resolver: "default" },
+    );
+    const record = merged.merges[0]!;
+    await g.entities.unmerge(record.id);
+    const end = await instant();
+    const d = await g.diff(start, end);
+    const events = diffTimeline(d);
+    const { since: _s, until: _u, limitations: _l, next_cursor: more, ...lists } = d;
+    expect(more).toBeNull();
+    expect(events).toHaveLength(Object.values(lists).reduce((n, items) => n + items.length, 0));
+    const times = events.map((e) => epochMicros(e.at));
+    expect(times).toEqual([...times].sort((a, b) => a - b));
+    const changes = events.map((e) => `${e.change} ${e.record.id}`);
+    expect(changes.indexOf(`relation_added ${acme.id}`)).toBeLessThan(changes.indexOf(`relation_certified ${acme.id}`));
+    expect(changes.indexOf(`relation_uncertified ${acme.id}`)).toBeLessThan(
+      changes.indexOf(`relation_added ${globex.id}`),
+    );
+    expect(events.filter((e) => epochMicros(e.at) === times[0]).map((e) => e.change)).toEqual([
+      "entity_created",
+      "source_version_added",
+    ]);
+    const at = (change: string, id: string) => events.find((e) => e.change === change && e.record.id === id)!.at;
+    expect(at("relation_certified", acme.id)).toEqual(certified.certifications[0]!.at);
+    expect(at("relation_retired", acme.id)).toEqual(
+      d.relations_retired.find((r) => r.id === acme.id)!.invalidated_known_at,
+    );
+    expect(at("preference_added", pref.id)).toEqual(pref.created_at);
+    expect(epochMicros(at("decision_updated", decision.id))).toBeGreaterThan(
+      epochMicros(at("decision_created", decision.id)),
+    );
+    expect(epochMicros(at("entity_unmerged", record.id))).toBeGreaterThan(epochMicros(at("entity_merged", record.id)));
+    const ann = diffTimeline(await g.diff(start, end, { entity: "person:ann" }));
+    expect(ann.some((e) => e.change === "relation_retired")).toBe(true);
+    expect(ann.some((e) => e.change === "source_version_added")).toBe(false);
+    expect(diffTimeline(await g.diff(end))).toEqual([]);
+  });
+
+  it("keeps only the changes that name one entity", async () => {
+    const g = open();
+    const start = await instant();
+    for (const [name, type] of [
+      ["Ann", "Person"],
+      ["Bob", "Person"],
+      ["Anvil", "Tool"],
+      ["Hammer", "Tool"],
+    ]) {
+      await g.entities.create(name!, type!);
+    }
+    const uses = await g.relations.create("person:ann", "USES", "tool:anvil");
+    await g.relations.create("person:bob", "USES", "tool:hammer");
+    await g.relations.certify(uses.id, { by: "alice" });
+    const about = await g.preferences.create("person:bob", "tool", "tool:hammer", { about_entity: "person:ann" });
+    const anvil = await g.preferences.create("person:bob", "tool", "tool:anvil");
+    const stepped = await g.decisions.create("Ann's tool", { steps: [uses.id] });
+    const weighed = await g.decisions.create("Bob's pick", {
+      actor_entity: "person:bob",
+      alternative_entities: ["person:ann"],
+    });
+    await g.decisions.create("Bob alone", { actor_entity: "person:bob" });
+    await g.insert.facts({ entities: [{ type: "Tool", name: "Saw" }] }, { source_id: "doc" });
+    const end = await instant();
+    const full = await g.diff(start, end);
+    const ann = await g.diff(start, end, { entity: "Person:Ann" });
+    expect(ann.entities_created.map((e) => e.id)).toEqual(["person:ann"]);
+    expect(ann.relations_added.map((r) => r.id)).toEqual([uses.id]);
+    expect(ann.relations_certified.map((r) => r.id)).toEqual([uses.id]);
+    expect(ann.preferences_added.map((p) => p.id)).toEqual([about.id]);
+    expect(ann.decisions_created.map((t) => t.id)).toEqual(
+      full.decisions_created.map((t) => t.id).filter((id) => [stepped.id, weighed.id].includes(id)),
+    );
+    expect(full.source_versions_added).not.toEqual([]);
+    expect(ann.source_versions_added).toEqual([]);
+    expect(ann.limitations).toEqual(full.limitations);
+    expect((await g.diff(start, end, { entity: "tool:anvil" })).preferences_added.map((p) => p.id)).toEqual([anvil.id]);
+    const nobody = await g.diff(start, end, { entity: "thing:nobody" });
+    expect([nobody.entities_created, nobody.relations_added, nobody.decisions_created]).toEqual([[], [], []]);
+    await expect(g.diff(start, end, { entity: "nobody" })).rejects.toThrow("entity id must be 'type:name'");
+    await expect(g.diff(start, end, { who: "x" } as never)).rejects.toThrow(ValidationError);
+  });
+
   it("lists one entity's retirements and merges", async () => {
     const g = open({ schema: SINGLE_EMPLOYER, contradiction: "supersede" });
     await g.insert.facts({ entities: ANN_AT_ACME.entities });
@@ -75,6 +170,32 @@ function suite(spec: StoreSpec): void {
     expect(Object.values(after).every((list) => list.length === 0)).toBe(true);
   });
 
+  it("lists certify and uncertify by their own times", async () => {
+    const g = open();
+    await g.entities.create("Ann", "Person");
+    await g.entities.create("Bob", "Person");
+    const rel = await g.relations.create("person:ann", "KNOWS", "person:bob");
+    const start = await instant();
+    await g.relations.certify(rel.id, { by: "alice" });
+    const certified = await instant();
+    await g.relations.certify(rel.id, { by: "bob" });
+    const switched = await instant();
+    await g.relations.uncertify(rel.id);
+    const end = await instant();
+    const first = await g.diff(start, certified);
+    expect(first.relations_certified.map((r) => [r.id, r.revision])).toEqual([[rel.id, 1]]);
+    expect([first.relations_uncertified, first.relations_added, first.relations_revised]).toEqual([[], [], []]);
+    const second = await g.diff(certified, switched);
+    expect(second.relations_certified.map((r) => r.id)).toEqual([rel.id]);
+    expect(second.relations_uncertified.map((r) => r.id)).toEqual([rel.id]);
+    const third = await g.diff(switched, end);
+    expect(third.relations_certified).toEqual([]);
+    expect(third.relations_uncertified.flatMap((r) => r.certifications.map((c) => [c.by, c.until !== null]))).toEqual([
+      ["alice", true],
+      ["bob", true],
+    ]);
+  });
+
   it("reports a certification once after a delete copies it to a new revision", async () => {
     const g = open({
       schema: {
@@ -123,6 +244,86 @@ function suite(spec: StoreSpec): void {
     await expect(g.diff("1999-01-01")).rejects.toThrow(StoreError);
   });
 
+  it("normalizes offsets, preserves microsecond boundaries, and counts updates as revisions", async () => {
+    const g = open();
+    await g.entities.create("Ann", "Person");
+    await g.entities.create("Acme", "Company");
+    const first = await g.relations.create("person:ann", "WORKS_AT", "company:acme");
+    const again = await g.relations.update(first.id, { set_properties: { role: "cto" } });
+    const result = await g.diff("1900-01-01T05:30:00+05:30", "2100-01-01");
+    expect(result.since.toISOString()).toBe("1900-01-01T00:00:00.000Z");
+    expect(result.relations_added.map((r) => r.revision)).toEqual([1]);
+    expect(result.relations_revised.map((r) => r.revision)).toEqual([again.revision]);
+    const empty = await g.diff("2100-01-01T00:00:00.000001Z", "2100-01-01T00:00:00.000002Z");
+    expect(empty.relations_added).toEqual([]);
+    await expect(g.diff("2100-01-01T00:00:00.000002Z", "2100-01-01T00:00:00.000001Z")).rejects.toThrow(
+      "until must be at or after since",
+    );
+    expect((await g.diff(first.created_at)).relations_added).toEqual([]);
+  });
+
+  it("pages records and performs no writes after initialization", async () => {
+    const g = open();
+    const entities = Array.from({ length: 505 }, (_, i) => ({ type: "T", name: String(i) }));
+    await g.insert.facts({
+      entities,
+      relations: entities.map((_, i) => ({
+        id: `relation:page-${i}`,
+        from_entity: "t:0",
+        type: "KNOWS",
+        to_entity: "t:1",
+      })),
+    });
+    const edges = vi.spyOn(g.store, "matchEdges");
+    const nodes = vi.spyOn(g.store, "matchNodes");
+    const streamed = g.store instanceof KuzuStore ? vi.spyOn(g.store, "iterNodes") : null;
+    const writes = vi.spyOn(g.store, "upsertNode").mockImplementation(async () => {
+      throw new Error("diff wrote");
+    });
+    try {
+      const result = await g.diff("1900-01-01", "2100-01-01");
+      expect(result.entities_created).toHaveLength(505);
+      expect(new Set(result.relations_added.map((r) => r.id)).size).toBe(505);
+      expect(edges.mock.calls.every(([, o]) => Array.isArray(o?.from_in))).toBe(true);
+      if (streamed) {
+        expect(streamed).toHaveBeenCalled();
+        expect(nodes.mock.calls.some(([, , o]) => typeof o?.id_gt === "string")).toBe(false);
+      } else expect(nodes.mock.calls.some(([, , o]) => typeof o?.id_gt === "string")).toBe(true);
+      expect(writes).not.toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("reads every decision of the diff and the decision list in one batch", async () => {
+    const g = open();
+    await g.entities.create("Ann", "Person");
+    await g.entities.create("Anvil", "Tool");
+    const rel = await g.relations.create("person:ann", "USES", "tool:anvil");
+    const start = await instant();
+    const decisions = [];
+    for (let i = 0; i < 20; i++) decisions.push(await g.decisions.create(`Pick ${i}`, { steps: [rel.id, rel.id] }));
+    const reads = ["getNode", "childNodes", "matchNodes", "matchEdges"].map((name) =>
+      vi.spyOn(g.store, name as "getNode"),
+    );
+    const count = (): number => reads.reduce((total, spy) => total + spy.mock.calls.length, 0);
+    try {
+      const d = await g.diff(start);
+      expect(d.decisions_created.map((t) => t.id).sort()).toEqual(decisions.map((t) => t.id).sort());
+      expect(d.decisions_created.every((t) => t.steps.map((s) => s.relation_id).join() === `${rel.id},${rel.id}`)).toBe(
+        true,
+      );
+      expect([reads[0]!.mock.calls.length, reads[1]!.mock.calls.length]).toEqual([0, 0]);
+      expect(count()).toBeLessThanOrEqual(12);
+      for (const spy of reads) spy.mockClear();
+      const listed = (await g.decisions.list()).items;
+      expect(listed.map((t) => t.steps.length)).toEqual(Array(20).fill(2));
+      expect(count()).toBeLessThanOrEqual(3);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it.each([
     ["company:acme", "company:globex"],
     ["company:globex", "company:acme"],
@@ -138,6 +339,20 @@ function suite(spec: StoreSpec): void {
         [false, newer.id],
       ]);
       expect((await g.diff(until)).relations_added.map((r) => r.id).sort()).toEqual([older.id, newer.id].sort());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stamps a write after a Date taken just before it in the same millisecond", async () => {
+    const g = open();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() + 5);
+      const before = new Date();
+      await g.entities.create("Ann", "Person");
+      expect((await g.diff(before)).entities_created.map((e) => e.id)).toEqual(["person:ann"]);
+      expect((await g.search("Ann", { known_at: before })).hits.map((h) => h.id)).toEqual(["person:ann"]);
     } finally {
       vi.useRealTimers();
     }

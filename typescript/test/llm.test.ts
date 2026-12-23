@@ -215,6 +215,13 @@ describe("extraction name resolution", () => {
     },
   );
 
+  it.each(["!!!", "...", " - "])("drops the punctuation-only name %j without a warning", (name) => {
+    const warnings: InsertWarning[] = [];
+    const facts = assembleNames([{ type: "Person", name: "Bob" }], [name, "BOB."], warnings);
+    expect(facts.relations.map((r) => r.from_entity)).toEqual(["person:bob"]);
+    expect(warnings).toEqual([]);
+  });
+
   it.each([
     [["Person"], "person:acme"],
     [["Person", "Company"], null],
@@ -241,6 +248,47 @@ describe("extraction name resolution", () => {
     );
     expect(facts.relations.map((r) => r.from_entity)).toEqual(expected === null ? [] : [expected]);
     expect(warnings).toHaveLength(expected === null ? 1 : 0);
+  });
+
+  it("resolves every kind of name lookup through the same index", () => {
+    const acme = "ACME inc";
+    const cafe = "Café";
+    limitDerivations(3.5 * FILLERS + 100);
+    const facts = assembleExtraction(
+      [
+        ...fillers(),
+        { type: "Company", name: "Acme Corp" },
+        { type: "Person", name: "Jane" },
+        { type: "Place", name: "Café" },
+      ],
+      [{ from_name: acme, type: "OWNS", to_name: cafe }],
+      [{ subject_name: acme, stance: "preference", key: "venue", value_name: cafe, about_name: acme }],
+      [
+        {
+          title: "Pick a venue",
+          actor_name: acme,
+          outcome_name: cafe,
+          alternative_names: [cafe, acme, "Nowhere Inc"],
+          steps: [{ from_name: acme, type: "USES", to_name: cafe }],
+        },
+      ],
+    );
+    expect(facts.relations.map((r) => [r.from_entity, r.to_entity])).toEqual([
+      ["company:acme", "place:café"],
+      ["company:acme", "place:café"],
+    ]);
+    expect(facts.preferences.map((p) => [p.subject_entity, p.value_entity, p.about_entity])).toEqual([
+      ["company:acme", "place:café", "company:acme"],
+    ]);
+    expect(facts.decisions.map((d) => [d.actor_entity, d.outcome_entity, d.alternative_entities])).toEqual([
+      ["company:acme", "place:café", ["place:café", "company:acme", "thing:nowhere-inc"]],
+    ]);
+    expect(facts.entities.slice(FILLERS).map((e) => [e.type, e.name])).toEqual([
+      ["Company", "Acme Corp"],
+      ["Person", "Jane"],
+      ["Place", "Café"],
+      ["Thing", "Nowhere Inc"],
+    ]);
   });
 
   it("drops invalid and blank names with one warning", () => {
@@ -436,6 +484,79 @@ describe("LLM extraction through the AI SDK", () => {
       expect(result.warnings.map((w) => w.code)).toEqual(Array(4).fill("extraction_partial_failure"));
     }
   });
+
+  it("keeps endpoint-type disambiguation when promoting PREFERS and AVOIDS relations", async () => {
+    const llm: LLMClient = {
+      async generate({ output }) {
+        const kind = Object.keys((output as z.ZodObject<z.ZodRawShape>).shape)[0]!;
+        if (kind === "entities")
+          return {
+            entities: [
+              { type: "Person", name: "Sam", aliases: [] },
+              { type: "Company", name: "Sam", aliases: [] },
+              { type: "Language", name: "Python", aliases: [] },
+              { type: "Animal", name: "Python", aliases: [] },
+              { type: "Language", name: "Java", aliases: [] },
+              { type: "Coffee", name: "Java", aliases: [] },
+            ],
+          } as never;
+        if (kind === "relations")
+          return {
+            relations: [
+              { from_name: "Sam", type: "PREFERS", to_name: "Python", event_time: null },
+              { from_name: "Sam", type: "AVOIDS", to_name: "Java", event_time: null },
+            ],
+          } as never;
+        return { [kind]: [] } as never;
+      },
+    };
+    const schema = {
+      entities: [{ name: "Person" }, { name: "Company" }, { name: "Language" }, { name: "Animal" }, { name: "Coffee" }],
+      relations: [
+        { type: "PREFERS", from: { types: ["Person"] }, to: { types: ["Language"] } },
+        { type: "AVOIDS", from: { types: ["Person"] }, to: { types: ["Language"] } },
+      ],
+    };
+    const typed = open({ llm, resolver: "exact", schema });
+    const typedResult = await typed.insert.text("Sam prefers Python and avoids Java.");
+    expect(typedResult.relations).toEqual([]);
+    expect(typedResult.preferences.map((p) => [p.subject_entity, p.stance, p.key, p.value_entity])).toEqual([
+      ["person:sam", "preference", "language", "language:python"],
+      ["person:sam", "disinterest", "language", "language:java"],
+    ]);
+    expect(typedResult.warnings).toEqual([]);
+
+    const untyped = open({ llm, resolver: "exact" });
+    const untypedResult = await untyped.insert.text("Sam prefers Python and avoids Java.");
+    expect(untypedResult.relations).toEqual([]);
+    expect(untypedResult.preferences).toEqual([]);
+    expect(untypedResult.warnings.map((w) => w.code)).toEqual(Array(4).fill("extraction_partial_failure"));
+  });
+
+  it.each([false, true])(
+    "issue 360 unions aliases from every mention (multiple chunks: %s)",
+    async (multipleChunks) => {
+      let calls = 0;
+      const llm: LLMClient = {
+        async generate({ output }) {
+          const kind = Object.keys((output as z.ZodObject<z.ZodRawShape>).shape)[0]!;
+          if (kind !== "entities") return { [kind]: [] } as never;
+          calls += 1;
+          const first = { type: "Person", name: "Ann", aliases: ["A"] };
+          const later = { type: "Person", name: "ann", aliases: ["A", "Annie"] };
+          return { entities: multipleChunks && calls === 1 ? [first] : [first, later] } as never;
+        },
+      };
+      const g = open({ llm, resolver: "exact" });
+      const text = `Ann is also called Annie.${multipleChunks ? " context".repeat(650) : ""}`;
+      expect((await loadTokenizer()).chunkText(text)).toHaveLength(multipleChunks ? 2 : 1);
+      const result = await g.insert.text(text);
+      expect(result.entities).toHaveLength(1);
+      expect(result.entities[0]!.aliases).toEqual(["A", "Annie"]);
+      expect((await g.entities.get("person:ann"))!.aliases).toEqual(["A", "Annie"]);
+      expect(result.warnings).toEqual([]);
+    },
+  );
 
   it("preserves source facts when one chunk call fails during replacement", async () => {
     let calls = 0;
@@ -671,6 +792,17 @@ describe("LLM extraction through the AI SDK", () => {
     expect(again).toMatchObject({ id: dec!.id, status: "active", rationale: "temporal history" });
   });
 
+  it("re-asks when a reply does not match the schema", async () => {
+    let entityCalls = 0;
+    const model = mockModel((kind) => {
+      if (kind === "entities" && entityCalls++ === 0) return { entities: [{ nope: true }] };
+      return kind === "entities" ? REPLIES.entities : { [kind]: [] };
+    });
+    const res = await open({ llm: model }).insert.text("Soham likes HydraDB.");
+    expect(entityCalls).toBe(2);
+    expect(res.entities.map((e) => e.id)).toContain("person:soham");
+  });
+
   it("drops an invalid item or failed pass with one cleaned warning each and keeps the rest", async () => {
     const extra: Partial<Record<Kind, unknown>> = {
       relations: {
@@ -763,6 +895,27 @@ describe("LLM extraction through the AI SDK", () => {
     );
   });
 
+  it.each([null, 2024])("revalidates a mutated output object: %j", async (value) => {
+    const llm: LLMClient = {
+      async generate<T>({ output }: { output: z.ZodType<T> }): Promise<T> {
+        const kind = kindOf({ responseFormat: { schema: z.toJSONSchema(output) } });
+        const result = output.parse(REPLIES[kind]);
+        if (kind === "relations") {
+          const reply = result as { relations: Array<{ event_time: unknown }> | null };
+          if (value === null) reply.relations = null;
+          else reply.relations![0]!.event_time = value;
+        }
+        return result;
+      },
+    };
+    const g = open({ llm });
+    const result = g.insert.text("Soham chose HydraDB.", { source_id: "s" });
+    await expect(result).rejects.toBeInstanceOf(ExtractionError);
+    await expect(result).rejects.toMatchObject({ code: "invalid_llm_output" });
+    expect((await g.entities.list()).items).toEqual([]);
+    expect((await g.relations.list()).items).toEqual([]);
+  });
+
   it("extracts up to llm concurrency chunks at once and merges them in chunk order", async () => {
     const text = Array.from({ length: 6 }, (_, i) => `Chunk${i} filler words here. `.repeat(300)).join(" ");
     const orders: string[][] = [];
@@ -806,6 +959,25 @@ describe("LLM extraction through the AI SDK", () => {
     ]);
     expect(logged.filter((line) => line.startsWith("warning: basic_extraction:"))).toHaveLength(1);
     expect(logged.filter((line) => line.startsWith("warning: caseless_script:"))).toHaveLength(1);
+  });
+
+  it("logs the no-LLM warning and chunk progress, and cites the chunk on extracted relations", async () => {
+    const basic = await captureLog(() => open().insert.text("Acme acquired Globex."));
+    expect(basic.result.warnings.map((w) => w.code)).toEqual(["basic_extraction"]);
+    expect(basic.logged).toContain(`warning: basic_extraction: ${basic.result.warnings[0]!.message}`);
+    expect(basic.result.warnings[0]!.message).toContain("pass llm in the SelfGraph options");
+    const text = Array(400).fill("Soham on the Platform Team chose HydraDB over Neo4j.").join(" ");
+    const g = open({ llm: mockModel() });
+    const { result: res, logged } = await captureLog(() => g.insert.text(text, { source_id: "long" }));
+    const progress = logged.filter((m) => m.includes("extracting chunk"));
+    const total = progress.length;
+    expect(total).toBeGreaterThan(1);
+    expect(progress[0]).toBe(`info: extracting chunk 1/${total}`);
+    const rel = res.relations.find((r) => r.type === "CHOSE")!;
+    const evidence = (await g.relations.evidence(rel.id, { limit: 100 })).items;
+    expect(new Set(evidence.map((ev) => ev.chunk_id))).toEqual(
+      new Set(Array.from({ length: total }, (_, i) => ids.chunkId(res.source_version!, i))),
+    );
   });
 
   it.each([
@@ -1044,6 +1216,21 @@ describe("LLM extraction through the AI SDK", () => {
         : expected,
     );
   });
+});
+
+it.each([false, true])("does not classify a reply quoting invalid API key as authentication: wrapped=%s", (wrapped) => {
+  const config = { provider: "openai", model: "m" };
+  const error = Object.assign(new Error('Could not parse model reply: "invalid API key"'), {
+    name: "AI_NoObjectGeneratedError",
+  });
+  const exc = wrapped ? Object.assign(new Error("retry failed"), { name: "AI_RetryError", lastError: error }) : error;
+  expect(fatalError(exc, config)).toBeNull();
+  const auth = fatalError(Object.assign(new Error("unauthorized"), { statusCode: 401 }), config);
+  expect(auth?.code).toBe("llm_auth_failed");
+  expect(auth?.message).toBe(
+    "LLM authentication failed for provider openai: check the API key, set by " +
+      "api_key in the llm config (or SELFGRAPH_LLM_API_KEY)",
+  );
 });
 
 it("issue 361 extraction defaults and strength", async () => {
