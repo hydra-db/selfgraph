@@ -21,6 +21,7 @@ export default defineConfig({
     maxWorkers: Math.min(4, availableParallelism()),
     isolate: true,
     globalSetup: ["./test/globalSetup.ts"],
+    setupFiles: ["./test/ownDatabase.ts", "./test/testParts.ts"],
     env: { DO_NOT_TRACK: "1" },
   },
 });

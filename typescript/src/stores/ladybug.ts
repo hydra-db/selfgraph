@@ -17,6 +17,7 @@ const LADYBUG_PACKAGE: EnginePackage = {
   missing:
     "the '@ladybugdb/core' package is required for LadybugStore; npm install @ladybugdb/core, or rerun selfgraph install",
   upgrade: "npm install @ladybugdb/core@^0.23.1",
+  checkpointsSafely: true,
 };
 const NO_JSON =
   "LadybugStore could not install the LadybugDB json extension, which LadybugDB downloads once per release on first use";
