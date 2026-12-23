@@ -20,6 +20,8 @@ both SDKs. See [TypeScript](../typescript.md) for differences in names and setup
 | [Tracing](../tracing.md) | Spans for inserts, retrieval, code indexing, and LLM calls. |
 | [Backends](../backends.md) | The built-in stores and how to add your own. |
 | [CLI](../cli.md) | The `selfgraph` command. |
+| [Studio](../studio.md) | The local web app to browse a graph and its code, and repair it. |
+| [Agent guide](../agents.md) | Set up, recall, and save, written for the agent. |
 | [MCP](../mcp.md) | The Model Context Protocol server. |
 | [Studio](../studio.md) | The local web app to browse a graph and its code, and repair it. |
 | [Errors](../errors.md) | Exceptions, messages, and logging. |

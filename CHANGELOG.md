@@ -15,6 +15,7 @@ under Unreleased here.
 - `insert.text` and `insert.sync` take `chunk_size` and `chunk_overlap`, with `--chunk-size` and `--chunk-overlap` on `insert text` and `sync`; a size other than the default makes the text a version of its own (#1599).
 - `selfgraph migrate` copies a Kuzu or SQLite graph into the project's local HydraDB node, history included; `--to-store ladybug` copies into LadybugDB (#1188, #1197).
 - Stores: `SQLiteStore` (#905, #914, #917), `LadybugStore` (#1197), and a local HydraDB node per project for `store="hydradb"` with no URI (#1187).
+- `HydraDBCloudStore` (`store="hydradb-cloud"`) keeps a graph in a hosted HydraDB database over HTTPS (#1735).
 - `export_snapshot` and `import_snapshot`, with CLI commands (#901); `-` writes snapshots and facts to stdout (#1247).
 - `drop_namespace` deletes a namespace, deletion records included (#946).
 - `entities.retype` (#888), prune of retired history and orphaned entities (#898), and an opt-in maintenance schedule for the CLI and MCP server (#916).
@@ -84,6 +85,8 @@ None.
 
 ### Security
 
+- The MCP `run_cypher` tool refuses a query whose comments or strings engines can end at different places, and says what to change. Before, such a query could get a write past the read-only guard.
+- The FalkorDB backend needs `falkordb` 1.6.1 or later in Python and 6.9.3 or later in TypeScript. Earlier clients put the keys of a map parameter into the query with no quotes, so a key could carry a write past the `run_cypher` guard.
 - `selfgraph install` keeps a project entry's connection, LLM, and guard settings, such as `SELFGRAPH_URI`, `SELFGRAPH_LLM_BASE_URL`, `SELFGRAPH_LLM_API_KEY_ENV`, and `SELFGRAPH_REDACT`, only when install wrote that entry last. Before, a cloned repository's entry could keep them and send the user's API keys and memory text to another server. A project entry written by an earlier release counts as unknown once: pass these settings again as flags, or install drops them with a warning.
 - API keys and store passwords are masked in reprs, logs, errors, and printed settings (#949, #1051, #1155).
 - Extraction input stays inside its prompt fence (#870).

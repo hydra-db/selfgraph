@@ -18,6 +18,7 @@ from helpers import (
     SQLITE,
     EmbeddedStore,
     error_links,
+    fresh_graph,
     mcp_session,
     preference_update_recorder,
     run,
@@ -264,6 +265,47 @@ def test_run_cypher_guard_rejects_bypasses():
             run(srv.run_cypher(query))
     for query in READS:
         assert not srv._is_blocked_query(query), query
+
+
+AMBIGUOUS = {
+    "MATCH (n) /***/ ' /* x */ DETACH DELETE n /* ' */ RETURN count(*) AS c": "single '*'",
+    "MATCH (n) /* note **/ RETURN n": "single '*'",
+    **{
+        f"MATCH (n) //{end}'\nDETACH DELETE n //'\nRETURN count(*) AS c": "line break characters"
+        for end in ("\u2028", "\u2029", "\x85", "\x0b", "\x0c", "\x1c", "\r")
+    },
+    "MATCH (n) WHERE n.x = @'\\' DETACH DELETE n //'": "before the quote",
+    "RETURN s'{1}' AS x": "before the quote",
+    "MATCH (n) RETURN 'open": "has no end",
+    "MATCH (n) /* open": "has no end",
+}
+
+
+def test_run_cypher_refuses_only_tokens_that_engines_end_at_different_places():
+    for query, fix in AMBIGUOUS.items():
+        assert srv._is_blocked_query(query), query
+        with pytest.raises(ValidationError, match=fix) as exc:
+            run(srv.run_cypher(query))
+        assert exc.value.code == "read_only_query", query
+    for query in ("MATCH ()-[r]->() WHERE r.x = $1DELETE r", "MATCH (n) WHERE n.x > 1_000. SET n.x = 1"):
+        assert srv._is_blocked_query(query), query
+    g = fresh_graph("cypher_guard_reads")
+    original, srv._graph = srv._graph, g
+    try:
+        for query in (
+            "// DELETE it\nRETURN 1 AS x",
+            "RETURN 1 AS x // it's DELETE\r\n",
+            "/* CREATE 'a' */ RETURN 1 AS x",
+            "/** doc * 2 */ RETURN /**/ 1 AS x",
+            "WITH 'DELETE // /* **/ é\u2028' AS s RETURN 1 AS x",
+            "WITH \"it's\" AS s, 'a\\'b' AS t RETURN 1 AS x",
+            "WITH 1 AS `DELETE /***/ '` RETURN 1 AS x",
+        ):
+            assert not srv._is_blocked_query(query), query
+            if KUZU:
+                assert run(srv.run_cypher(query))["rows"] == [{"x": 1}], query
+    finally:
+        srv._graph = original
 
 
 def test_run_cypher_guard_rejects_show_statements():

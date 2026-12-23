@@ -534,6 +534,56 @@ def test_remove_missing_retires_only_the_sources_of_the_same_folder():
     assert run(g.relations.get(manual)).is_current
 
 
+def count_transactions(g, monkeypatch):
+    """Count the transactions a graph opens from now on.
+
+    @param g (SelfGraph): the graph.
+    @param monkeypatch (pytest.MonkeyPatch): the patcher that restores the store.
+    @return (list[int]): one entry per transaction.
+    """
+    opened, begin = [], g.store.transaction
+
+    def transaction():
+        opened.append(1)
+        return begin()
+
+    monkeypatch.setattr(g.store, "transaction", transaction)
+    return opened
+
+
+def test_a_sync_opens_a_transaction_only_for_the_sources_whose_folder_or_path_changed(monkeypatch):
+    g = fresh_graph("sync-idle", extractor=CountingExtractor())
+    sources = {"a.md": "ann KNOWS bob", "b.md": "bob LIKES tea"}
+    run(g.insert.sync(sources, folder="/notes", path="/x"))
+    opened = count_transactions(g, monkeypatch)
+
+    def sync(given, **where):
+        opened.clear()
+        assert set(statuses(run(g.insert.sync(given, **where))).values()) == {"unchanged"}
+        return len(opened), run(_ops.synced_sources(g.store, g.namespace, where["folder"]))
+
+    assert sync(sources, folder="/notes", path="/x") == (0, {"a.md": "/x", "b.md": "/x"})
+    assert sync(sources, folder="/notes") == (0, {"a.md": "/x", "b.md": "/x"})
+    assert sync({"a.md": sources["a.md"]}, folder="/notes", path="/y") == (1, {"a.md": "/y", "b.md": "/x"})
+    assert sync(sources, folder="/notes", path="/y") == (1, {"a.md": "/y", "b.md": "/y"})
+    assert sync({"b.md": sources["b.md"]}, folder="/other") == (1, {"b.md": "/y"})
+    assert sync(sources, folder="/other", path="/y") == (1, {"a.md": "/y", "b.md": "/y"})
+
+
+def test_a_sync_that_changes_nothing_still_stores_a_new_schema_once(monkeypatch):
+    sources = {"a.md": "ann KNOWS bob", "b.md": "bob LIKES tea"}
+    g = fresh_graph("sync-schema", extractor=CountingExtractor())
+    run(g.insert.sync(sources))
+    schema = {"entities": [{"name": "Thing"}], "relations": [{"type": "KNOWS"}]}
+    typed = new_graph(namespace=g.namespace, extractor=CountingExtractor(), schema=schema)
+    opened = count_transactions(typed, monkeypatch)
+    assert statuses(run(typed.insert.sync(sources))) == {"a.md": "unchanged", "b.md": "unchanged"}
+    assert len(opened) == 1
+    assert new_graph(namespace=g.namespace).schema == typed.schema
+    run(typed.insert.sync(sources))
+    assert len(opened) == 1
+
+
 LONG_NAME = "University of Texas MD Anderson Cancer Center"
 
 

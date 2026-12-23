@@ -1451,6 +1451,16 @@ class SelfGraph:
             counts = await self._in_tx(lambda tx: drop_rows(tx, self.namespace), bump=False)
         return DropNamespaceResult(namespace=self.namespace, **counts)
 
+    async def _schema_pending(self, runner: Any) -> bool:
+        """Tell whether the next write stores the graph's schema.
+
+        @param runner (Any): graph runner.
+        @return (bool): True when the schema differs from the stored one or none is stored.
+        """
+        if self._schema is None:
+            return False
+        return self._schema_unsaved or await _ops.stored_schema(runner, self.namespace) is None
+
     async def _save_schema(self, tx: Any) -> None:
         """Store the graph's schema when it differs from the stored one, refusing to replace a higher version.
 

@@ -2,6 +2,8 @@ import { expect, it } from "vitest";
 
 import { unsupportedRead } from "../src/errors.js";
 import { type GraphStore, markPartial, SelfGraph } from "../src/index.js";
+import { PAGE } from "../src/ops.js";
+import type { NodeRow } from "../src/protocols.js";
 import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
 
 const FACTS = {
@@ -45,7 +47,12 @@ function hooked(store: GraphStore, hooks: { candidates?: string[]; partial?: boo
 }
 
 function suite(spec: StoreSpec): void {
-  const fresh = freshGraphs(spec, "hooks");
+  const open = freshGraphs(spec, "hooks");
+  const fresh = () => {
+    const g = open();
+    Object.assign(g.store, { iterNodes: undefined, iterEdges: undefined });
+    return g;
+  };
 
   async function graph(hooks: { candidates?: string[]; partial?: boolean }) {
     const base = fresh();
@@ -116,6 +123,56 @@ function suite(spec: StoreSpec): void {
       ["out", "company:acme"],
       ["in", "person:bob"],
     ]);
+  });
+
+  it("readiness and an orphan prune resume each page after the last id instead of skipping rows", async () => {
+    const base = fresh();
+    const names = Array.from({ length: PAGE + 1 }, (_, i) => String(i).padStart(4, "0"));
+    await base.insert.facts(
+      {
+        entities: names.map((i) => ({ type: "Service", name: `s${i}` })),
+        relations: names.map((i, at) => ({
+          from_entity: `service:s${i}`,
+          type: "USES",
+          to_entity: `service:s${names[(at + 1) % names.length]}`,
+        })),
+        decisions: names.map((i) => ({ title: `d${i}` })),
+      },
+      { source_id: "doc" },
+    );
+    const raw: Record<string, NodeRow[]> = {
+      Source: names.map((i) => [`x${i}`, { id: `x${i}`, source_id: i }]),
+      SourceVersion: names.map((i) => [`y${i}`, { id: `y${i}`, source_id: i }]),
+      EntityMerge: names.map((i) => [`z${i}`, { id: `z${i}`, survivor_id: i, absorbed_id: i }]),
+    };
+    for (const [label, rows] of Object.entries(raw)) await base.store.upsertNodes(base.namespace, label, rows);
+    const skips: Array<[string, number]> = [];
+    const inner = base.store;
+    const paged = new Proxy(inner, {
+      get: (target, prop, receiver) => {
+        if (prop === "matchNodes") {
+          return async (...args: Parameters<GraphStore["matchNodes"]>) => {
+            skips.push([args[1], args[2]?.skip ?? 0]);
+            return inner.matchNodes(...args);
+          };
+        }
+        if (prop === "matchEdges") {
+          return async (...args: Parameters<GraphStore["matchEdges"]>) => {
+            skips.push([args[1].from_label, args[1].skip ?? 0]);
+            return inner.matchEdges(...args);
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const g = new SelfGraph(paged, { namespace: base.namespace });
+    const ready = await g.readiness();
+    const n = names.length;
+    expect(ready.counts).toMatchObject({ entities: n, relations: n, decisions: n, sources: n + 1 });
+    expect(ready.lint).toEqual([]);
+    expect((await g.maintenance.prune({ orphaned: true, dry_run: true })).entity_ids).toEqual([]);
+    expect(skips.filter(([, skip]) => skip > 0)).toEqual([]);
   });
 
   it("readiness lints the name indexes a store reports with or without full scans", async () => {
