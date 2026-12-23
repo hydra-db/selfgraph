@@ -509,12 +509,31 @@ the whole connect, including the client's own retries.
   A store that passes different database options (such as `max_db_size` or
   `buffer_pool_size`) than the database already open on that path raises
   `ValidationError`; omitted options join the open database.
-- For a file-backed database with an explicit `buffer_pool_size`, SelfGraph
-  lowers Kuzu's automatic write-ahead log checkpoint threshold to at most
-  one 512th of the pool. This frees committed write buffers sooner during
-  repeated updates without dropping historical versions. In-memory databases
-  cannot reclaim those buffers through disk checkpoints. The Python store
-  honors an explicit `checkpoint_threshold` or `auto_checkpoint` override.
+- Kuzu writes each change to a log (`<path>.wal`). When the log of a
+  file-backed database is larger than 16 MB, SelfGraph saves it to the main
+  file: before the next statement, it closes the database and opens it again
+  for every store on the path. It does not use Kuzu's own automatic checkpoint,
+  which can crash the process after relations are added and deleted.
+  - With an explicit `buffer_pool_size`, the limit is at most one 512th of the
+    pool. This frees committed write buffers sooner during repeated updates
+    without dropping historical versions.
+  - A save waits until the current write, any running graph read, and any raw
+    transaction end, on every store on the path.
+  - If another process opens the file during a save, SelfGraph waits up to 5
+    seconds, then the call raises `store_locked` and writes nothing. The next
+    call tries again. Data that was already written is safe.
+  - A save that needs more memory than `buffer_pool_size` is made with Kuzu's
+    default pool, only for that save.
+  - The Python store honors an explicit `checkpoint_threshold`. An explicit
+    `auto_checkpoint=True` is the default and saves in the same way.
+    `auto_checkpoint=False` saves only when the last store on the path closes.
+  - A `CHECKPOINT` through `run_cypher` is followed by the same save, also when it
+    fails because the pool is full. Do not run one while another call is reading
+    the graph.
+  - A save ends state that a raw statement set on the open database, such as
+    `ATTACH`.
+- An in-memory database has no log and makes no checkpoint, so it cannot free
+  its write buffers this way.
 - Each open Kuzu database reserves 8 TB of virtual memory by default, so a
   process holding many can run out of address space. Pass `max_db_size` (a
   positive integer of bytes), as in `KuzuStore("graph.kuzu", max_db_size=1 << 30)`,
