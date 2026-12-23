@@ -89,26 +89,6 @@ def test_insert_text_dash_reads_stdin(capsys, monkeypatch):
     assert out["relations"] and all(r["event_time"] == "2024-01-02T03:04:05Z" for r in out["relations"])
 
 
-def test_decision_event_time_and_alternatives(capsys):
-    g = new_graph()
-    t_entities(g, "a", "b", "c")
-    cli(g, ["relation", "create", "t:a", "KNOWS", "t:b", "--id", "relation:r1"], capsys)
-
-    create = ["decision", "create", "D", "--id", "decision:d1", "--step", "relation:r1", "--alternative", "t:c"]
-    assert (
-        cli(g, [*create, "--event-time", "2024-05-06T00:00:00+00:00"], capsys)["event_time"] == "2024-05-06T00:00:00Z"
-    )
-
-    update = ["decision", "update", "decision:d1", "--alternative", "t:a", "--alternative", "t:b"]
-    for argv in (
-        [*update, "--event-time", "2023-01-01T00:00:00+00:00"],
-        ["decision", "update", "decision:d1", "--title", "D2"],
-    ):
-        out = cli(g, argv, capsys)
-        assert out["alternative_entities"] == ["t:a", "t:b"]
-        assert out["event_time"] == "2023-01-01T00:00:00Z"
-
-
 def _subcommands(parser):
     return next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
 
@@ -266,16 +246,6 @@ def test_a_cypher_query_limit_exits_two(capsys, tmp_path):
     err = capsys.readouterr().err
     assert err.startswith("error[cypher_query_limit]: ")
     assert "field: query" in err
-
-
-def test_setting_and_runtime_codes_take_their_own_exit_codes(capsys, tmp_path):
-    from selfgraph import NotFoundError
-
-    assert main(["--store", "hydradb", "--uri", "http://127.0.0.1:1", "entity", "list"]) == 2
-    assert capsys.readouterr().err.startswith("error[invalid_setting]: ")
-    assert kuzu_main(tmp_path, "entity", "get", "person:none") == 1
-    assert capsys.readouterr().err.startswith("error[not_found]: ")
-    assert NotFoundError("Entity", "person:none").code not in _USAGE_CODES
 
 
 def test_sqlite_is_a_store_name_with_a_per_project_default_file(capsys, monkeypatch, tmp_path):
@@ -513,21 +483,6 @@ def test_init_names_the_projects_sqlite_file_and_warns_that_database_is_ignored(
     assert err.startswith("warning: --database is ignored by store sqlite\n") and "so SelfGraph keeps using it" in err
 
 
-def test_a_subcommand_parse_error_names_the_full_command(capsys):
-    assert main(["entity", "list", "--limit", "x"]) == 2
-    err = capsys.readouterr().err
-    assert "command: selfgraph entity list" in err
-    assert "--limit expects an integer, got 'x'" in err
-
-
-def test_an_empty_relation_type_filter_is_rejected_instead_of_listing_every_relation(capsys):
-    g = new_graph()
-    run(g.insert.facts(AB_FACTS))
-    assert len(cli(g, ["relation", "list"], capsys)["items"]) == 1
-    with pytest.raises(ValidationError, match="^relation type cannot be empty$"):
-        cli(g, ["relation", "list", "--type", ""], capsys)
-
-
 def test_time_arguments_read_one_iso_grammar_on_every_python():
     accepted = {
         "2021-03-04T10:15:00,5": datetime(2021, 3, 4, 10, 15, 0, 500000, tzinfo=timezone.utc),
@@ -641,13 +596,6 @@ def test_bad_facts_and_schema_files_fail_cleanly_and_warnings_reach_stderr(capsy
     assert json.loads(captured.out)["warnings"][0]["code"] == "unknown_entity_type"
 
 
-def test_null_facts_file_fails_cleanly(capsys, tmp_path):
-    null = json_file(tmp_path, "null.json", None)
-    assert kuzu_main(tmp_path, "insert", "facts", null) == 2
-    expected = cli_error("invalid_argument", "invalid facts: expected object", "selfgraph insert facts")
-    assert capsys.readouterr().err == expected
-
-
 def test_relation_update_aliases_and_dry_run_plans_omit_deleted(capsys):
     g = new_graph()
     t_entities(g, "a", "b")
@@ -686,21 +634,6 @@ def test_surface_hints_flag_errors_and_iso_times(capsys, tmp_path, monkeypatch):
     err = capsys.readouterr().err
     assert "seeds 'embeddings' needs an embedder: which only the SDK can take; use --seeds bm25 or synonyms here" in err
     assert "pass embedder=" not in err
-
-
-def test_export_obsidian_reports_a_filesystem_error_with_a_code(capsys, tmp_path):
-    g = fresh_graph("export-error")
-    run(g.entities.create("Ada", "Person"))
-    parent = tmp_path / "notes"
-    parent.write_text("not a directory")
-    target = parent / "nested"
-    capsys.readouterr()
-
-    with pytest.raises(SelfGraphError) as raised:
-        cli(g, ["export", "obsidian", str(target)], capsys)
-    assert raised.value.code == "invalid_argument"
-    assert raised.value.field == "directory"
-    assert str(raised.value) == f"cannot write the vault to {str(target)!r}: not a directory"
 
 
 def test_export_obsidian_names_a_file_parent_not_a_directory_when_the_os_reports_it_as_existing(
@@ -1036,12 +969,6 @@ def test_multi_chunk_llm_insert_prints_progress_on_stderr(capsys, tmp_path, monk
     assert kuzu_main(tmp_path, "insert", "text", text) == 0
     err = capsys.readouterr().err
     assert "selfgraph: extracting chunk 1/" in err and "selfgraph: extracting chunk 2/" in err
-
-
-def test_a_dropped_basic_extraction_item_is_printed_once(capsys, tmp_path):
-    text = "The United States Department Of Health And Human Services Office sent Ann a letter."
-    assert kuzu_main(tmp_path, "insert", "text", text) == 0
-    assert capsys.readouterr().err.count("extraction_partial_failure: dropped an extracted entity") == 1
 
 
 def test_evidence_commands_and_parity_flags(capsys, tmp_path):

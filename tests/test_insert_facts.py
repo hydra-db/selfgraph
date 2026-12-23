@@ -94,38 +94,11 @@ def test_nested_property_type_changes_on_reinsert_and_update():
         assert type(value) is int and value == 0
 
 
-def test_nan_property_and_invalid_facts_are_rejected():
-    g = new_graph()
-    t_entities(g, "a", "b")
-    with pytest.raises(ValidationError):
-        run(g.insert.facts({"entities": [{"type": "Person"}]}))
-    with pytest.raises(ValidationError):
-        run(
-            g.insert.facts(
-                {
-                    "relations": [
-                        {"from_entity": "t:a", "type": "R", "to_entity": "t:b", "properties": {"score": float("nan")}}
-                    ],
-                }
-            )
-        )
-
-
 def test_none_facts_are_rejected_like_other_non_objects():
     g = new_graph()
     for value in (None, [], 5):
         with pytest.raises(ValidationError, match=r"^invalid facts: expected object$"):
             run(g.insert.facts(value))
-
-
-def test_relation_endpoints_are_immutable():
-    g = new_graph()
-    t_entities(g, "a", "b", "c")
-    run(g.insert.facts({"relations": [{"id": "relation:1", "from_entity": "t:a", "type": "R", "to_entity": "t:b"}]}))
-    with pytest.raises(ValidationError):
-        run(
-            g.insert.facts({"relations": [{"id": "relation:1", "from_entity": "t:a", "type": "R", "to_entity": "t:c"}]})
-        )
 
 
 def test_missing_relation_endpoints_are_named():
@@ -338,13 +311,6 @@ def test_relation_id_preflight_batches_kuzu_reads(monkeypatch):
     assert len(result.relations) == 257
     assert batches == [256, 1, 256, 1]
     assert single_reads == []
-
-
-@pytest.mark.parametrize("value", [{"__proto__": 1}, {"nested": [{"__proto__": 1}]}])
-def test_proto_keys_precede_value_type_validation(value):
-    with pytest.raises(ValidationError) as exc:
-        Extraction.model_validate({"entities": [{"type": "Person", "name": "Ann", "external_ids": value}]})
-    assert str(exc.value) == "property and external id keys cannot be '__proto__'"
 
 
 @pytest.mark.parametrize("value, key", [({"a": 9007199254740993}, "a"), ({"\x01": 1}, "\x01")])

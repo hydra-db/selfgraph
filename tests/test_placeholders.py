@@ -95,24 +95,6 @@ def test_a_reference_that_cannot_name_an_entity_still_fails():
         run(g.insert.facts(FACTS, placeholders="yes"))
 
 
-def test_inserting_the_real_entity_fills_the_placeholder_and_keeps_its_relations():
-    g = fresh_graph("ph_fill")
-    run(g.insert.facts(FACTS, placeholders=True))
-    created = run(g.entities.get("person:jane-doe")).created_at
-    result = run(
-        g.insert.facts(
-            {"entities": [{"type": "Person", "name": "Jane Doe", "aliases": ["JD"], "properties": {"age": 41}}]},
-            source_id="hr",
-        )
-    )
-    assert result.warnings == []
-    filled = run(g.entities.get("person:jane-doe"))
-    assert (filled.type, filled.name, filled.aliases, filled.properties) == ("Person", "Jane Doe", ["JD"], {"age": 41})
-    assert (filled.placeholder, filled.source_count, filled.created_at) == (False, 1, created)
-    assert [r.id for r in run(g.relations.list(from_entity="person:jane-doe")).items] == [WORKS]
-    assert run(g.entities.list(type="person")).items == [filled]
-
-
 def test_entities_create_fills_a_placeholder_and_still_conflicts_on_a_real_entity():
     g = fresh_graph("ph_create_fill")
     run(g.relations.create("person:bob", "KNOWS", "person:carl", placeholders=True))

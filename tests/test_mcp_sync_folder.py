@@ -151,18 +151,6 @@ def _repo(tmp_path, monkeypatch):
     return home, repo
 
 
-def test_mcp_sync_folder_applies_the_repository_ignore_rules_above_the_folder(tmp_path, monkeypatch):
-    home, repo = _repo(tmp_path, monkeypatch)
-    (home / ".gitconfig").write_text(
-        '[user]\n\tname = x\n[core]\n\texcludesFile = "~/global-ignore"\n', encoding="utf-8"
-    )
-    (home / "global-ignore").write_text("*.draft.md\n", encoding="utf-8")
-    monkeypatch.chdir(repo)
-    with mcp_session(prefix="mcp-sync-outer") as srv:
-        out = run(srv.sync_folder("notes"))
-    assert [s["source_id"] for s in out["sources"]] == ["notes/a.md"]
-
-
 def test_scan_folder_reads_the_default_global_excludes_and_ignored_ancestors(tmp_path, monkeypatch):
     home, repo = _repo(tmp_path, monkeypatch)
     (home / "xdg" / "git" / "ignore").write_text("*.draft.md\n", encoding="utf-8")

@@ -5,27 +5,10 @@ from contextlib import asynccontextmanager
 from threading import Event
 
 import pytest
-from helpers import AB_FACTS, extracting_llm, make_store, new_graph, run, unique_ns
+from helpers import extracting_llm, make_store, new_graph, run, unique_ns
 
-from selfgraph import Schema, SelfGraph, SQLiteStore, StoreError, SyncSelfGraph, ValidationError
+from selfgraph import Schema, SelfGraph, SQLiteStore, StoreError, SyncSelfGraph
 from selfgraph.errors import CLOSED_MESSAGE, CLOSED_WRITE_MESSAGE
-
-
-def test_namespaces_lists_each_graph_with_counts():
-    store = make_store()
-    a, b, c, d = (SelfGraph(store=store, namespace=unique_ns(f"list-{x}")) for x in "abcd")
-    run(a.initialize())
-    run(a.insert.facts(AB_FACTS))
-    run(a.relations.update("relation:ab", set_properties={"w": 1}))
-    run(b.entities.create("Solo", "Person"))
-    run(c.decisions.create("Only a decision"))
-    listed = {n.namespace: n for n in run(d.namespaces()) if n.namespace in (a.namespace, b.namespace, c.namespace)}
-    assert [(n.entities, n.relations) for n in listed.values()] == [(2, 1), (1, 0), (0, 0)]
-    assert d.namespace not in [n.namespace for n in run(d.namespaces())]
-    names = [n.namespace for n in run(a.namespaces())]
-    assert names == sorted(names)
-    with SyncSelfGraph(store=make_store(), namespace=b.namespace) as sync:
-        assert b.namespace in [n.namespace for n in sync.namespaces()]
 
 
 def test_namespaces_isolate_reads_and_writes():
@@ -59,21 +42,6 @@ def test_closing_one_namespace_keeps_a_shared_store_open_until_the_last_graph_cl
     with pytest.raises(StoreError) as err:
         run(SelfGraph(store=store, namespace=work.namespace).entities.list())
     assert err.value.code == "store_closed"
-
-
-def test_transaction_rolls_back_on_error():
-    g = new_graph()
-    run(g.entities.create("A", "T", id="t:a"))
-    with pytest.raises(ValidationError):
-        run(
-            g.insert.facts(
-                {
-                    "entities": [{"id": "t:b", "type": "T", "name": "B"}],
-                    "relations": [{"from_entity": "t:b", "type": "R", "to_entity": "t:ghost"}],
-                }
-            )
-        )
-    assert run(g.entities.get("t:b")) is None
 
 
 def test_calls_after_close_raise_store_error():

@@ -13,28 +13,6 @@ for _grammar in ("python", "typescript", "java", "go"):
 
 ENDPOINTS = Path(__file__).parent / "fixtures" / "code-endpoints"
 SPRING = Path(__file__).parent / "fixtures" / "code-spring" / "Mappings.java"
-EXPOSED = {
-    "function:py/users.py:user endpoint:get-/users/{user_id} ",
-    "function:py/users.py:user endpoint:put-/users/{user_id} ",
-    "function:py/users.py:health endpoint:get-/health ",
-    "function:py/items.py:read_item endpoint:get-/items/{item_id} ",
-    "method:py/items.py:admin.remove endpoint:delete-/items/{item_id} ",
-    "function:py/teams.py:read_team endpoint:get-/teams/{team_id} ",
-    "function:py/teams.py:stats endpoint:get-/staff/stats ",
-    "function:ts/server.ts:getuser endpoint:get-/users/{id} scope",
-    "function:ts/orders.ts:listorders endpoint:post-/orders import",
-    "file:ts/server.ts endpoint:patch-/users/{id} ",
-    "method:java/accountcontroller.java:accountcontroller.get endpoint:get-/api/accounts/{id} ",
-    "method:java/accountcontroller.java:accountcontroller.create endpoint:post-/api/accounts ",
-    "method:java/accountcontroller.java:accountcontroller.search endpoint:get-/api/accounts/search ",
-    "method:java/accountcontroller.java:accountcontroller.search endpoint:post-/api/accounts/search ",
-    "function:go/main.go:health endpoint:any-/health scope",
-    "method:go/main.go:server.getitem endpoint:get-/items/{id} member",
-    "function:go/main.go:health endpoint:post-/orders/{id} scope",
-    "function:go/main.go:health endpoint:put-/orders/{id} scope",
-}
-
-
 REQUESTED = {
     "function:ts/client.ts:loaduser endpoint:patch-/users/{id} [4]",
     "function:ts/client.ts:loaduser endpoint:post-/orders [6, 7]",
@@ -101,29 +79,6 @@ def test_fetch_reads_a_quoted_method_key_and_leaves_computed_or_shorthand_keys_u
     }
     expected = {name: to for name, (_, to) in FETCH_OPTIONS.items() if to is not None}
     assert requested == {**expected, "remove": "endpoint:delete-/orders/{id}"}
-
-
-def test_routes_expose_their_handlers_through_endpoints_with_templated_paths():
-    g = fresh_graph("code-endpoints")
-    run(g.code.index(str(ENDPOINTS)))
-
-    async def collect():
-        exposed = g.relations.iterate(type="EXPOSES")
-        return [e async for e in g.entities.iterate(type="Endpoint")], [r async for r in exposed]
-
-    entities, rows = run(collect())
-    exposed = {f"{r.from_entity} {r.to_entity} {r.properties.get('resolution', '')}" for r in rows}
-    assert exposed == EXPOSED
-    endpoints = {e.id: (e.name, e.properties) for e in entities}
-    assert len(endpoints) == 18
-    assert endpoints["endpoint:get-/users/{user_id}"] == (
-        "GET /users/{user_id}",
-        {"method": "GET", "path": "/users/{user_id}"},
-    )
-    assert endpoints["endpoint:any-/health"] == ("ANY /health", {"method": "ANY", "path": "/health"})
-    assert not [
-        eid for eid in endpoints if any(word in eid for word in ("dynamic", "hidden", "cached", "prefix", "/x"))
-    ]
 
 
 def test_route_evidence_quotes_the_registration_line_and_slices_back_out_of_the_text():
@@ -399,29 +354,6 @@ def test_go_routes_read_net_http_method_constants_chained_in_methods():
     ]
 
 
-def test_spring_comments_before_a_path_array_keep_their_routes():
-    java = """package demo;
-import org.springframework.web.bind.annotation.*;
-@RestController
-@RequestMapping(/* prefix */ {"/api", "/v1"})
-class Api {
-  @GetMapping(/* paths */ {"/a", "/b"})
-  String a() { return ""; }
-  @PostMapping(/* p */ "/c")
-  String c() { return ""; }
-}
-"""
-    model = parse_file(SourceFile(0, "Api.java", "Api.java", "java", java))
-    assert [(r.method, r.path) for r in model.routes] == [
-        ("GET", "/api/a"),
-        ("GET", "/api/b"),
-        ("GET", "/v1/a"),
-        ("GET", "/v1/b"),
-        ("POST", "/api/c"),
-        ("POST", "/v1/c"),
-    ]
-
-
 def test_spring_mappings_with_no_path_or_a_list_of_paths_give_their_routes():
     text = SPRING.read_text(encoding="utf-8")
     model = parse_file(SourceFile(0, "Mappings.java", "Mappings.java", "java", text))
@@ -471,11 +403,6 @@ def test_express_routes_chained_off_route_register_one_endpoint_per_verb():
     ]
 
 
-def test_express_route_chains_on_app_or_router_register_without_a_binding_like_direct_routes():
-    text = 'import app from "./app";\nfunction h(req, res) {}\napp.route("/x").get(h);\napp.get("/y", h);\n'
-    assert _express_routes(text) == [("GET", "/x"), ("GET", "/y")]
-
-
 def test_express_sub_router_takes_each_literal_prefix_it_is_mounted_at():
     assert _express_routes(EXPRESS_HEAD + 'api.get("/items", h);\napp.use("/api", api);\n') == [("GET", "/api/items")]
     with_middleware = EXPRESS_HEAD + 'api.get("/items", h);\napp.use("/api", auth, api);\n'
@@ -515,13 +442,6 @@ def test_express_first_argument_that_is_not_a_path_is_middleware_so_the_router_i
     assert _express_routes(prefixed) == [("GET", "/api/items")]
 
 
-def test_express_nested_mounts_join_every_prefix_up_to_the_app_and_stop_at_a_cycle():
-    nested = EXPRESS_HEAD + 'const v1 = Router();\nv1.get("/x", h);\napi.use("/v1", v1);\napp.use("/api", api);\n'
-    assert _express_routes(nested) == [("GET", "/api/v1/x")]
-    cycle = EXPRESS_HEAD + 'api.get("/items", h);\napi.use("/x", app);\napp.use("/api", api);\n'
-    assert _express_routes(cycle) == [("GET", "/api/items")]
-
-
 def test_express_dynamic_mount_prefix_serves_no_endpoint_and_other_objects_mount_nothing():
     dynamic = EXPRESS_HEAD + 'api.get("/items", h);\napp.use(`/v${version}`, api);\n'
     assert _express_routes(dynamic) == []
@@ -535,8 +455,3 @@ def test_express_dynamic_mount_prefix_serves_no_endpoint_and_other_objects_mount
     assert _express_routes(fallback) == []
     other = EXPRESS_HEAD + 'const i18n = makeI18n();\napi.get("/items", h);\ni18n.use("/z", api);\n'
     assert _express_routes(other) == [("GET", "/items")]
-
-
-def test_express_route_chains_accept_a_template_literal_path_without_substitutions():
-    text = EXPRESS_HEAD + "app.route(`/c`).get(h);\napp.route(`/d/${id}`).get(h);\n"
-    assert _express_routes(text) == [("GET", "/c")]

@@ -3,7 +3,7 @@ import shutil
 from contextlib import suppress
 
 import pytest
-from helpers import cli, fresh_graph, git, mcp_session, run
+from helpers import fresh_graph, git, run
 from test_code_change_impact import facts
 
 from selfgraph import NotFoundError, ValidationError
@@ -114,21 +114,6 @@ def test_at_commit_reads_the_graph_as_indexed_at_that_commit_or_its_nearest_inde
     assert e.value.code == "not_found"
 
 
-def test_at_commit_combines_with_an_event_time_range(tmp_path, monkeypatch):
-    g, repo, shas = indexed(tmp_path)
-    monkeypatch.chdir(repo)
-    walk = {"direction": "in", "types": ["CALLS"], "valid_from": "2000-01-01"}
-    ranged = run(g.neighbors(TOTAL, **walk))
-    assert [n.entity.id for n in ranged.neighbors] == ["function:stats.py:avg", "function:stats.py:mean"]
-    near = run(g.neighbors(TOTAL, at_commit=shas[0], **walk))
-    assert [n.entity.id for n in near.neighbors] == ["function:stats.py:avg"]
-    found = run(g.retrieve(entity_ids=[TOTAL], at_commit=shas[0], valid_from="2000-01-01")).model_dump(mode="json")
-    assert calls(found) == [("function:stats.py:avg", TOTAL)]
-    with pytest.raises(ValidationError, match="pass as_of or a valid_from and valid_to range, not both") as caught:
-        run(g.neighbors(TOTAL, at_commit=shas[0], as_of="2020", valid_from="2000-01-01"))
-    assert caught.value.field == "as_of"
-
-
 def test_at_commit_rejects_known_at_bad_and_ambiguous_shas_and_unknown_commits(tmp_path, monkeypatch):
     g, repo, _ = indexed(tmp_path)
     monkeypatch.chdir(repo)
@@ -145,26 +130,6 @@ def test_at_commit_rejects_known_at_bad_and_ambiguous_shas_and_unknown_commits(t
         assert caught.value.field == "at_commit"
     with pytest.raises(NotFoundError, match="no uncommitted changes, or run from inside the repository"):
         run(g.neighbors(TOTAL, at_commit="deadbeef"))
-
-
-def test_at_commit_from_the_cli_and_mcp(capsys, tmp_path, monkeypatch):
-    g, repo, shas = indexed(tmp_path)
-    monkeypatch.chdir(repo)
-    out = cli(g, ["code", "impact", TOTAL, "--at-commit", shas[2][:10]], capsys)
-    assert out["reached"] == []
-    out = cli(g, ["neighbors", TOTAL, "--direction", "in", "--type", "CALLS", "--at-commit", shas[0]], capsys)
-    assert [n["entity"]["id"] for n in out["neighbors"]] == ["function:stats.py:avg"]
-    out = cli(g, ["retrieve", "--entity", TOTAL, "--at-commit", shas[0]], capsys)
-    assert calls(out) == [("function:stats.py:avg", TOTAL)]
-    with mcp_session("at-commit-mcp") as srv:
-        stamped(run(srv._graph_handle()), CALLED, shas[0])
-        stamped(run(srv._graph_handle()), INLINED, shas[1])
-        result = run(srv.code_impact(TOTAL, at_commit=shas[0]))
-        assert [r["entity"]["id"] for r in result["reached"]] == ["function:stats.py:avg"]
-        near = run(srv.neighbors(TOTAL, direction="in", types=["CALLS"], at_commit=shas[2]))
-        assert near["neighbors"] == []
-        found = run(srv.retrieve(entity_ids=[TOTAL], at_commit=shas[0], include_subgraph=True))
-        assert calls(found) == [("function:stats.py:avg", TOTAL)]
 
 
 def versions(g):

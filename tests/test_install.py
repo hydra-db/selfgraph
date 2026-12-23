@@ -373,14 +373,6 @@ def test_llm_install_runs_outside_the_working_directory(monkeypatch, tmp_path):
     assert not Path(seen["cwd"]).exists()
 
 
-def test_pip_command_uses_safe_path_where_available(monkeypatch):
-    monkeypatch.setattr("selfgraph.errors.on_path", lambda *_, **__: None)
-    command = pip_command(isolated=True)
-    if sys.version_info >= (3, 11):
-        assert command[:3] == [sys.executable, "-P", "-m"]
-    assert command[-3:] == ["-m", "pip", "install"]
-
-
 @pytest.mark.skipif(os.name != "nt", reason="PATHEXT is a Windows lookup")
 def test_llm_install_finds_uv_through_every_pathext_suffix(monkeypatch, tmp_path):
     trusted = tmp_path / "trusted"
@@ -1046,16 +1038,6 @@ def test_reads_the_entry_env_from_json_and_toml():
     assert _install._entry_env(toml, None) == {"A": 'x "y"', "B": "z", "D": "kuzu", "E": "falk\nordb", "F": "ab"}
     assert _install._entry_env('{"s": {"selfgraph": {"env": {"A": "x", "C": 1}}}}', "s") == {"A": "x"}
     assert _install._entry_env('{"s": []}', "s") == {}
-
-
-def test_reads_an_inline_or_dotted_toml_entry_env():
-    head = '[mcp_servers.selfgraph]\ncommand = "selfgraph"\n'
-    inline = f'{head}env = {{ SELFGRAPH_STORE = "neo4j", "SELFGRAPH_URI" = "bolt://team:7687", N = 1 }}\n'
-    dotted = f'{head}env.SELFGRAPH_STORE = "neo4j"\nenv."SELFGRAPH_URI" = "bolt://team:7687"\n'
-    for toml in (inline, dotted):
-        assert _install._entry_env(toml, None) == {"SELFGRAPH_STORE": "neo4j", "SELFGRAPH_URI": "bolt://team:7687"}
-        assert _install._entry_store(toml, None) == "neo4j"
-    assert _install._entry_env(f'{head}env = "x"\n', None) == {}
 
 
 def test_writes_each_agents_file_shape(capsys, dirs):

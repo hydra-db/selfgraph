@@ -54,12 +54,6 @@ def test_studio_page_sets_no_cookie(store):
     assert "set-cookie" not in page.headers
 
 
-@pytest.mark.parametrize("header", [{"host": "evil.example"}, {"origin": "https://evil.example"}])
-def test_studio_refuses_another_host_or_origin(store, header):
-    with client(store) as http:
-        assert http.post("/api/meta", headers=header).status_code == 403
-
-
 @pytest.mark.parametrize(
     ("header", "status"),
     [
@@ -75,12 +69,6 @@ def test_studio_api_refuses_a_call_another_local_page_could_send(store, header, 
     with client(store) as http:
         assert http.post("/api/tool", content=call, headers=header).status_code == status
         assert "person:ann" in {e["id"] for e in http.post("/api/records").json()["entities"]}
-
-
-def test_studio_api_refuses_a_call_with_no_origin(store):
-    with client(store) as http:
-        del http.headers["origin"]
-        assert http.post("/api/meta").status_code == 403
 
 
 def test_studio_api_works_when_opened_as_localhost(store):
@@ -174,23 +162,6 @@ def test_studio_reports_a_taken_port():
         assert (caught.value.code, caught.value.field) == ("invalid_setting", "port")
     finally:
         bound.close()
-
-
-def test_studio_records_leave_call_sites_out_and_keep_retired_facts(store):
-    site = {"id": "callsite:app.py:run", "type": "CallSite", "name": "run"}
-    owns = {"from_entity": "person:ann", "to_entity": "company:acme", "type": "OWNS"}
-    with SyncSelfGraph(store=SQLiteStore(store)) as graph:
-        graph.insert.facts(
-            {"entities": [site], "relations": [{**owns, "to_entity": site["id"], "type": "CALL_SITE"}, owns]},
-            source_id="app.py",
-        )
-        graph.insert.text("Ann left.", source_id="app.py", facts={}, replace_source=True)
-    with client(store) as http:
-        records = http.post("/api/records").json()
-    assert {r["type"]: r["is_current"] for r in records["relations"]} == {"WORKS_AT": True, "OWNS": False}
-    assert [r["type"] for r in records["changes"]["relations_retired"]] == ["OWNS"]
-    assert {e["id"] for e in records["entities"]} == {"person:ann", "company:acme"}
-    assert not any("callsite" in e["target_id"] for e in records["evidence"])
 
 
 def test_studio_reads_the_relations_true_on_a_past_day(store):

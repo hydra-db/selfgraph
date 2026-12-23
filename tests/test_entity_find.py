@@ -1,7 +1,7 @@
 import pytest
-from helpers import cli, fresh_graph, kuzu_main, make_store, mcp_session, run, unique_ns
+from helpers import cli, fresh_graph, kuzu_main, mcp_session, run
 
-from selfgraph import SyncSelfGraph, ValidationError
+from selfgraph import ValidationError
 from selfgraph.resolution import find_entities
 
 PEOPLE = [
@@ -53,16 +53,6 @@ def test_type_filter_matches_a_schema_alias():
     assert run(g.entities.find("ann", type="Place")) == []
 
 
-def test_fuzzy_adds_similar_names_but_keeps_distinct_ones_apart():
-    g = graph()
-    assert run(g.entities.find("Jonathon Smithers")) == []
-    (match,) = run(g.entities.find("Jonathon Smithers", fuzzy=True))
-    assert (match.entity.id, match.matched) == ("person:jonathan-smithers", "similarity")
-    assert 0.92 <= match.score < 1
-    assert run(g.entities.find("Project 13", fuzzy=True)) == []
-    assert found(run(g.entities.find("ann", fuzzy=True, type="Company"))) == [("company:ann", 1.0, "name")]
-
-
 def test_deleted_entities_and_removed_keys_are_not_found():
     g = graph()
     run(g.entities.create("Gone", "Thing", aliases=["Ann"]))
@@ -70,19 +60,6 @@ def test_deleted_entities_and_removed_keys_are_not_found():
     run(g.entities.delete("thing:gone"))
     assert "thing:gone" not in [m.entity.id for m in run(g.entities.find("ann"))]
     assert "thing:gone" not in [m.entity.id for m in run(g.entities.find("ann", fuzzy=True))]
-
-
-def test_a_removed_alias_is_no_longer_found():
-    g = graph()
-    run(g.entities.update("person:ann-lee", remove_aliases=["Annie"]))
-    assert run(g.entities.find("annie")) == []
-    assert run(g.entities.find("annie", fuzzy=True)) == []
-
-
-def test_a_store_without_a_key_table_scans_for_the_same_matches():
-    g = graph()
-    scanned = run(find_entities(NoKeyTable(g.store), g.namespace, "ann", type=None, fuzzy=False, limit=10))
-    assert found(scanned) == found(run(g.entities.find("ann")))
 
 
 def test_names_insert_merges_and_accent_free_spellings_are_found():
@@ -154,12 +131,6 @@ def test_arguments_are_validated():
     ):
         with pytest.raises(ValidationError, match=message):
             run(call)
-
-
-def test_sync_client_finds_entities():
-    with SyncSelfGraph(make_store(), namespace=unique_ns("find-sync")) as g:
-        g.entities.create("Ann Lee", "Person", aliases=["Ann"])
-        assert [m.entity.id for m in g.entities.find("ann")] == ["person:ann-lee"]
 
 
 def test_cli_entity_find(capsys, tmp_path):

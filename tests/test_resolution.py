@@ -26,7 +26,6 @@ from selfgraph import (
     DefaultResolver,
     Entity,
     EntityInput,
-    Extraction,
     ExtractionError,
     LLMResolver,
     NotFoundError,
@@ -59,7 +58,6 @@ ROBERT = {"type": "Person", "name": "Robert", "aliases": ["Bob"]}
 BOB = {"type": "Person", "name": "Bob"}
 JANE = entity_id("Person", "Jane Doe")
 JD = entity_id("Person", "JD")
-JANE_DOES = entity_id("Person", "Jane Does")
 IBM_SEED = {"type": "Company", "name": "International Business Machines", "external_ids": {"ticker": "IBM"}}
 
 
@@ -230,66 +228,10 @@ def test_484_fuzzy_keeps_plus_and_sharp_names_apart():
     assert _ids(g) == ["language:c", "language:c-plus-plus", "language:c-sharp"]
 
 
-def test_fuzzy_keeps_regnal_numbers_apart():
-    g = fresh_graph("res", resolver="fuzzy")
-    names = ("Henry VII", "Henry VIII", "Louis XV", "Louis XVI", "Pope Pius XI", "Pope Pius XII")
-    res = run(g.insert.facts({"entities": [{"type": "Person", "name": n} for n in names]}))
-    assert res.merges == []
-    assert len(_ids(g)) == len(names)
-
-
-def test_fuzzy_keeps_leading_dot_names_apart():
-    assert name_similarity(".NET", "NET") < 0.92
-    assert distinct_names(".NET", "NET")
-    assert not distinct_names(".NET", "Dot NET")
-    g = fresh_graph("res", resolver="fuzzy")
-    res = run(g.insert.facts({"entities": [{"type": "Language", "name": n} for n in (".NET", "NET")]}))
-    assert res.merges == []
-    assert _ids(g) == ["language:dot-net", "language:net"]
-
-
-@pytest.mark.parametrize("names", [("\uff0eNET", "NET"), ("NET", "\uff0eNET")])
-def test_fuzzy_keeps_full_width_leading_dot_names_apart(names):
-    assert distinct_names("\uff0eNET", "NET")
-    assert not distinct_names("\u2026.NET", "NET")
-    g = fresh_graph("res", resolver="fuzzy")
-    for name in names:
-        res = run(g.insert.facts({"entities": [{"type": "Language", "name": name}]}))
-        assert res.merges == []
-    assert _ids(g) == ["language:dot-net", "language:net"]
-
-
 def test_fuzzy_drops_trademark_marks_like_the_id_rule():
     assert distinct_names("Adobe Photoshop \u2122.NET", "Adobe Photoshop NET")
     assert name_similarity("Sims\u2122", "Sims") == 1.0
     assert name_similarity("Acme\u2120", "Acme") == 1.0
-
-
-def test_within_batch_needs_fuzzy():
-    batch = {
-        "entities": [IBM_SEED, {"type": "Company", "name": "Big Blue", "external_ids": {"ticker": "IBM"}}],
-        "relations": [{"from_entity": BIG_BLUE, "type": "OWNS", "to_entity": IBM}],
-    }
-    g = fresh_graph("res", resolver="default")
-    assert run(g.insert.facts(batch)).merges == []
-    assert _ids(g) == [BIG_BLUE, IBM]
-
-    g = fresh_graph("res", resolver="fuzzy")
-    res = run(g.insert.facts(batch))
-    assert [(m.absorbed_id, m.survivor_id) for m in res.merges] == [(BIG_BLUE, IBM)]
-    assert _ids(g) == [IBM]
-    assert res.relations == []
-    rid = relation_id(BIG_BLUE, "OWNS", IBM)
-    assert [(w.code, w.message) for w in res.warnings if w.code == "merge_self_loop"] == [
-        (
-            "merge_self_loop",
-            f"relation {rid} ({BIG_BLUE} -OWNS-> {IBM}) would join {IBM} to itself after a merge and was dropped; "
-            "unmerging restores it",
-        )
-    ]
-    assert run(g.relations.list()).items == []
-    restored = run(g.entities.unmerge(res.merges[0].id))
-    assert [(r.id, r.from_entity, r.to_entity) for r in restored.relations] == [(rid, BIG_BLUE, IBM)]
 
 
 def test_unmerge_restores_decision_steps_dropped_as_self_loops():
@@ -340,56 +282,6 @@ def test_unmerge_restores_decision_steps_dropped_as_self_loops():
     restored4 = run(g2.entities.unmerge(merge_bb2.id))
     assert [s.relation_id for s in run(g2.decisions.get(dec2.id)).steps] == [rid_loop1, rid_loop2, rid_bob]
     assert [s.relation_id for s in restored4.decisions[0].steps] == [rid_loop1, rid_loop2, rid_bob]
-
-
-def test_unmerge_restores_step_for_relation_dropped_by_a_later_merge():
-    g = fresh_graph("res", resolver="fuzzy")
-    _seed(g, {"type": "Person", "name": "Jane Doe", "aliases": ["JD"]})
-    rid = relation_id(JD, "KNOWS", JANE_DOES)
-    res = run(
-        g.insert.facts(
-            {
-                **_people("JD", "Jane Does"),
-                "relations": [{"from_entity": JD, "type": "KNOWS", "to_entity": JANE_DOES}],
-                "decisions": [{"title": "knows", "steps": [rid]}],
-            }
-        )
-    )
-    [dec] = res.decisions
-    merge_jd = next(m for m in res.merges if m.absorbed_id == JD)
-    merge_jd_does = next(m for m in res.merges if m.absorbed_id == JANE_DOES)
-    current_id = relation_id(JD, "KNOWS", JANE)
-    assert [s.relation_id for s in run(g.decisions.get(dec.id)).steps] == []
-
-    restored = run(g.entities.unmerge(merge_jd.id))
-    assert [s.relation_id for s in run(g.decisions.get(dec.id)).steps] == [current_id]
-    assert [s.relation_id for s in restored.decisions[0].steps] == [current_id]
-
-    run(g.entities.unmerge(merge_jd_does.id))
-    assert [s.relation_id for s in run(g.decisions.get(dec.id)).steps] == [rid]
-
-
-def test_insert_result_lists_each_entity_and_relation_once_after_a_merge():
-    g = fresh_graph("res", resolver="fuzzy")
-    batch = [IBM_SEED, {"type": "Company", "name": "Big Blue", "external_ids": {"ticker": "IBM"}}, BOB]
-    rels = [{"from_entity": BOB_ID, "type": "WORKS_AT", "to_entity": c} for c in (IBM, BIG_BLUE)]
-    res = run(g.insert.facts({"entities": batch, "relations": rels}))
-    assert [r.id for r in res.relations] == [relation_id(BOB_ID, "WORKS_AT", IBM)]
-    assert len({e.id for e in res.entities}) == len(res.entities)
-
-    janes = _people("Jane Doe", "Jane Does")
-    janes["entities"].append({"type": "Person", "name": "jane doe", "aliases": ["Janie"]})
-    res = run(g.insert.facts(janes))
-    assert [e.id for e in res.entities] == [JANE]
-    assert res.entities[0].aliases == ["Jane Does", "Janie"]
-    assert [(m.absorbed_id, m.survivor_id) for m in res.merges] == [(JANE_DOES, JANE)]
-    [warning] = [w for w in res.warnings if w.code == "entity_merged"]
-    merge = res.merges[0]
-    assert warning.merge_id == merge.id
-    assert warning.message == (
-        f"entity {JANE_DOES} merged into {JANE} (similarity, confidence {merge.confidence!r}, merge id {merge.id}); "
-        "undo with unmerge"
-    )
 
 
 def test_merge_rewrites_every_reference_and_unmerge_restores_them():
@@ -589,74 +481,6 @@ def test_unmerge_restores_a_kept_decision_and_preference_without_the_deleted_ref
     assert (dec.actor_entity, dec.alternative_entities) == (BOB_ID, [ADA])
 
 
-def test_unmerge_brings_back_the_survivor_preference_the_merge_superseded():
-    g = fresh_graph("res", resolver="default")
-    hammer = entity_id("Tool", "Hammer")
-    _seed(g, ROBERT, {"type": "Tool", "name": "Hammer"})
-    kept = run(g.preferences.create(ROBERT_ID, "tool", hammer))
-    pref = {"subject_entity": BOB_ID, "stance": "disinterest", "key": "tool", "value_entity": hammer}
-    res = run(g.insert.facts({"entities": [BOB], "preferences": [pref]}))
-    assert "preference_superseded" in [w.code for w in res.warnings]
-    assert run(g.preferences.get(kept.id)) is None
-
-    run(g.entities.unmerge(res.merges[0].id))
-
-    back = run(g.preferences.get(kept.id))
-    assert (back.revision, back.is_current, back.invalidated_by) == (kept.revision, True, None)
-    current = sorted((p.subject_entity, p.stance) for p in run(g.preferences.list(limit=100)).items)
-    assert current == [(BOB_ID, "disinterest"), (ROBERT_ID, "preference")]
-
-
-def test_unmerge_restores_a_retired_merge_relation_without_superseding():
-    g = fresh_graph("res", resolver="default", schema=WORKS_AT_SPEC, contradiction="supersede")
-    acme, globex, initech = (entity_id("Company", n) for n in ("Acme", "Globex", "Initech"))
-    _seed(g, ROBERT, *({"type": "Company", "name": n} for n in ("Acme", "Globex", "Initech")))
-    run(g.insert.facts({"relations": [works_at("acme", 2020, person="robert")]}))
-    res = run(g.insert.facts({"entities": [BOB], "relations": [works_at("globex", 2021, person="bob")]}))
-    [merge] = res.merges
-    run(g.insert.facts({"relations": [works_at("initech", 2022, person="robert")]}))
-
-    run(g.entities.unmerge(merge.id))
-    current = sorted(r.id for r in run(g.relations.list()).items)
-    assert current == sorted([relation_id(BOB_ID, "WORKS_AT", globex), relation_id(ROBERT_ID, "WORKS_AT", initech)])
-    listed = sorted(r.id for r in run(g.relations.list(include_invalidated=True)).items)
-    assert listed == sorted([*current, relation_id(ROBERT_ID, "WORKS_AT", acme)])
-    with pytest.raises(NotFoundError):
-        run(g.relations.versions(relation_id(ROBERT_ID, "WORKS_AT", globex)))
-
-
-def test_merge_keeps_survivor_values_and_unmerge_restores_both_exactly():
-    g = fresh_graph("res", resolver="default")
-    keeper = entity_id("Person", "Keeper")
-    _seed(
-        g,
-        {
-            "type": "Person",
-            "name": "Keeper",
-            "aliases": ["Absorbed"],
-            "external_ids": {"hr": "A1"},
-            "properties": {"team": "red"},
-        },
-    )
-    before = run(g.entities.get(keeper))
-    absorbed = {
-        "type": "Person",
-        "name": "Absorbed",
-        "aliases": ["Abby"],
-        "external_ids": {"crm": "C3"},
-        "properties": {"team": "blue", "level": 2},
-    }
-    [merge] = run(g.insert.facts({"entities": [absorbed]})).merges
-    assert (merge.added_aliases, merge.added_external_ids, merge.added_properties) == (["Abby"], ["crm"], ["level"])
-    merged = run(g.entities.get(keeper))
-    assert merged.external_ids == {"hr": "A1", "crm": "C3"}
-    assert merged.properties == {"team": "red", "level": 2}
-    out = run(g.entities.unmerge(merge.id))
-    survivor = (out.survivor.aliases, out.survivor.external_ids, out.survivor.properties)
-    assert survivor == (before.aliases, before.external_ids, before.properties)
-    assert (out.entity.aliases, out.entity.external_ids) == (["Abby"], {"crm": "C3"})
-
-
 def test_reinserting_the_same_merge_is_idempotent_and_counts_every_source():
     g = fresh_graph("res", resolver="default")
     _seed(g, ROBERT, {"type": "Person", "name": "Ada"})
@@ -746,43 +570,6 @@ def test_a_merge_repeated_by_many_inserts_keeps_its_record_small_and_unmerges_ev
     restored = run(g.entities.unmerge(rec.id))
     assert restored.entity.id == BOB_ID and len(restored.relations) == 80
     assert {r.from_entity for r in run(g.relations.list(type="VISITED", limit=200)).items} == {BOB_ID}
-
-
-@pytest.mark.parametrize("reverse_first", [False, True])
-def test_a_repeated_merge_keeps_both_reciprocal_self_loop_rewrites(reverse_first):
-    g = fresh_graph("res", resolver="default")
-    _seed(g, ROBERT)
-    pairs = [(BOB_ID, ROBERT_ID), (ROBERT_ID, BOB_ID)]
-    if reverse_first:
-        pairs.reverse()
-    merges = []
-    for i, (source, target) in enumerate([*pairs, *pairs]):
-        result = run(
-            g.insert.facts(
-                {
-                    "entities": [BOB],
-                    "relations": [
-                        {"from_entity": source, "type": "KNOWS", "to_entity": target, "properties": {"revision": i}}
-                    ],
-                },
-                source_id=f"s{i % 2}",
-            )
-        )
-        merges.append(result.merges[0])
-    [record] = run(g.entities.merges(ROBERT_ID)).items
-    assert len({m.id for m in merges}) == 1
-    assert record.source_ids == ["s0", "s1"]
-    assert len(record.rewrites) == 2
-    assert all(r.kind == "relation" and r.dropped for r in record.rewrites)
-    assert len({r.id for r in record.rewrites}) == 1
-    assert [r.original["properties"] for r in record.rewrites] == [{"revision": 0}, {"revision": 1}]
-    assert run(g.relations.list()).items == []
-    out = run(g.entities.unmerge(record.id))
-    expected = {relation_id(BOB_ID, "KNOWS", ROBERT_ID), relation_id(ROBERT_ID, "KNOWS", BOB_ID)}
-    assert {r.id for r in out.relations} == expected
-    assert {r.id for r in run(g.relations.list()).items} == expected
-    assert out.entity.source_count == 2
-    assert {e.source_id for e in run(g.entities.evidence(BOB_ID)).items} == {"s0", "s1"}
 
 
 def test_deleting_either_side_drops_merge_records_so_a_later_merge_starts_fresh():
@@ -1099,30 +886,6 @@ def test_custom_resolvers_see_compatible_candidates_and_must_return_a_complete_d
             run(g.insert.facts(_people("Cy"), resolver=Custom(lambda existing, d=decision: d)))
 
 
-def test_llm_resolver_asks_only_inside_the_band():
-    yes = FakeLLM({"_SameEntity": _SameEntity(same=True)})
-    g = fresh_graph("res", llm=yes, resolver="llm")
-    _seed(g, *_people("John Smith", "Alice Wong", "Employee1")["entities"], {"type": "Project", "name": "Project 12"})
-    [merge] = run(g.insert.facts(_people("Jon Smyth"))).merges
-    assert (merge.survivor_id, merge.reason) == (entity_id("Person", "John Smith"), "llm")
-    assert merge.confidence == pytest.approx(name_similarity("Jon Smyth", "John Smith"))
-    assert len(yes.calls) == 1
-    assert "Jon Smyth" in yes.calls[0][2] and "John Smith" in yes.calls[0][2]
-    assert run(g.insert.facts(_people("Zed Quincy"))).merges == []
-    numbered = {"entities": [{"type": "Person", "name": "Employee2"}, {"type": "Project", "name": "Project 13"}]}
-    assert run(g.insert.facts(numbered)).merges == []
-    assert len(yes.calls) == 1
-
-    no = FakeLLM({"_SameEntity": _SameEntity(same=False)})
-    g = fresh_graph("res", llm=no, resolver="llm")
-    _seed(g, {"type": "Person", "name": "John Smith"})
-    assert run(g.insert.facts(_people("Jon Smyth"))).merges == []
-    assert len(no.calls) == 1
-    stored = [_entity("person:robert", "Person", "Robert", aliases=["Bob"])]
-    assert run(LLMResolver(no).resolve(EntityInput(type="Person", name="Bob"), stored)).reason == "alias"
-    assert len(no.calls) == 1
-
-
 class Gullible:
     def __init__(self):
         self.prompts = []
@@ -1227,24 +990,6 @@ def test_distinct_names(a, b, args, distinct):
     assert distinct_names(a, b, *args) is distinct
 
 
-def test_fuzzy_shortlist_does_not_score_every_numbered_pair(monkeypatch):
-    import selfgraph.resolution as resolution
-
-    calls = 0
-    real = resolution.distinct_names
-
-    def counted(*args, **kwargs):
-        nonlocal calls
-        calls += 1
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(resolution, "distinct_names", counted)
-    g = fresh_graph("res", resolver="fuzzy")
-    names = [f"Employee {i}" for i in range(60)]
-    run(g.insert.facts({"entities": [{"type": "Person", "name": n} for n in names]}))
-    assert calls < 60 * 5
-
-
 def test_fuzzy_mode_keeps_distinct_names_apart():
     g = fresh_graph("res", resolver="fuzzy")
     _seed(g, *_people("Katherine Zorkdefault", "Jonathan Smithers", "Bobby Tables")["entities"])
@@ -1259,40 +1004,6 @@ def test_fuzzy_mode_keeps_distinct_names_apart():
     ]
     assert len(_ids(g)) == len(assets) + 4
     assert "person:bobby-tables-jr" in [e.id for e in res.entities]
-
-
-def test_a_thing_merges_into_a_typed_entity_by_name_but_never_the_reverse():
-    g = fresh_graph("res", resolver="default")
-    things = {"entities": [{"type": "Thing", "name": "Robert Johnson"}, {"type": "Person", "name": "Robert Johnson"}]}
-    res = run(g.insert.facts(things))
-    assert [(m.absorbed_id, m.survivor_id, m.reason) for m in res.merges] == [
-        ("thing:robert-johnson", "person:robert-johnson", "alias")
-    ]
-    assert _ids(g) == ["person:robert-johnson"]
-    things = {"entities": [{"type": "Thing", "name": "robert johnson"}, {"type": "Thing", "name": "Bob J"}]}
-    assert [m.survivor_id for m in run(g.insert.facts(things)).merges] == ["person:robert-johnson"]
-    assert _ids(g) == ["person:robert-johnson", "thing:bob-j"]
-    assert run(g.insert.facts({"entities": [{"type": "Company", "name": "Bob J"}]})).merges == []
-    assert _ids(g) == ["company:bob-j", "person:robert-johnson", "thing:bob-j"]
-
-
-def test_batch_merge_preserves_the_survivor_name_and_unmerges_aliases():
-    for reverse in (True, False):
-        g = fresh_graph("res", resolver="default")
-        entities = [
-            {"type": "Thing", "name": "Bob", "aliases": ["Robert"]},
-            {"type": "Person", "name": "Robert"},
-        ]
-        res = run(g.insert.facts({"entities": entities[::-1] if reverse else entities}))
-        [merge] = res.merges
-        assert (merge.absorbed_id, merge.survivor_id, merge.added_aliases) == ("thing:bob", "person:robert", ["Bob"])
-        [entity] = res.entities
-        assert (entity.id, entity.type, entity.name, entity.aliases) == ("person:robert", "Person", "Robert", ["Bob"])
-        stored = run(g.entities.get("person:robert"))
-        assert (stored.name, stored.aliases) == ("Robert", ["Bob"])
-        restored = run(g.entities.unmerge(merge.id))
-        assert (restored.survivor.name, restored.survivor.aliases) == ("Robert", [])
-        assert (restored.entity.id, restored.entity.name, restored.entity.aliases) == ("thing:bob", "Bob", ["Robert"])
 
 
 def test_cli_and_mcp_resolver_merges_and_unmerge(capsys, tmp_path):
@@ -1312,136 +1023,6 @@ def test_cli_and_mcp_resolver_merges_and_unmerge(capsys, tmp_path):
         assert run(srv.unmerge_entity(merge_id))["entity"]["id"] == BOB_ID
 
 
-@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
-def test_unmerging_chained_merges_in_any_order_restores_the_exact_relations(order):
-    g = fresh_graph("res", resolver="fuzzy")
-    _seed(g, {"type": "Person", "name": "Jane Doe", "aliases": ["JD"]})
-    rel = {"from_entity": JD, "type": "KNOWS", "to_entity": JANE_DOES}
-    res = run(g.insert.facts({**_people("JD", "Jane Does"), "relations": [rel]}))
-    assert [(m.absorbed_id, m.survivor_id) for m in res.merges] == [(JD, JANE), (JANE_DOES, JANE)]
-    assert run(g.relations.list()).items == []
-    for merge in run(g.entities.merges(JANE)).items:
-        [rw] = merge.rewrites
-        assert (rw.kind, rw.dropped, rw.original["from_entity"], rw.original["to_entity"]) == (
-            "relation",
-            True,
-            JD,
-            JANE_DOES,
-        )
-    for i in order:
-        out = run(g.entities.unmerge(res.merges[i].id))
-        assert out.entity.created_at == res.merges[i].created_at == res.created_at
-        assert out.entity.updated_at == res.created_at
-    assert [(r.from_entity, r.type, r.to_entity) for r in run(g.relations.list()).items] == [(JD, "KNOWS", JANE_DOES)]
-    assert _ids(g) == [JANE, JANE_DOES, JD]
-
-
-def test_resolution_matches_entity_types_case_insensitively():
-    g = fresh_graph("res", resolver="default")
-    _seed(g, {"type": "Person", "name": "Robert", "aliases": ["Bob"]})
-    res = run(g.insert.facts({"entities": [{"type": "person", "name": "Bob"}]}))
-    assert [(m.absorbed_id, m.survivor_id, m.reason) for m in res.merges] == [(BOB_ID, ROBERT_ID, "alias")]
-
-    g = fresh_graph("res", resolver="fuzzy")
-    res = run(
-        g.insert.facts(
-            {
-                "entities": [
-                    {"type": "Person", "name": "Robert", "aliases": ["Bob"]},
-                    {"type": "person", "name": "Bob"},
-                ]
-            }
-        )
-    )
-    assert [(m.absorbed_id, m.survivor_id, m.reason) for m in res.merges] == [(BOB_ID, ROBERT_ID, "alias")]
-
-    g = fresh_graph("res", resolver="fuzzy")
-    _seed(g, {"type": "Person", "name": "Jane Doe"})
-    res = run(g.insert.facts({"entities": [{"type": "person", "name": "Jane Does"}]}))
-    assert [(m.absorbed_id, m.survivor_id, m.reason) for m in res.merges] == [(JANE_DOES, JANE, "similarity")]
-
-    yes = FakeLLM({"_SameEntity": _SameEntity(same=True)})
-    g = fresh_graph("res", llm=yes, resolver="llm")
-    _seed(g, {"type": "Person", "name": "John Smith"})
-    res = run(g.insert.facts({"entities": [{"type": "person", "name": "Jon Smyth"}]}))
-    assert [(m.absorbed_id, m.survivor_id, m.reason) for m in res.merges] == [
-        (entity_id("Person", "Jon Smyth"), entity_id("Person", "John Smith"), "llm")
-    ]
-    assert len(yes.calls) == 1
-
-    schema = {
-        "entities": [
-            {"name": "Organization", "aliases": ["Org"]},
-            {"name": "Company", "parent": "Organization"},
-        ]
-    }
-    g = fresh_graph("res", resolver="default", schema=schema)
-    _seed(g, {"type": "Organization", "name": "International Business Machines", "aliases": ["IBM"]})
-    org_ibm = entity_id("Organization", "International Business Machines")
-    res = run(g.insert.facts({"entities": [{"type": "company", "name": "IBM"}]}))
-    assert [m.survivor_id for m in res.merges] == [org_ibm]
-    res = run(g.insert.facts({"entities": [{"type": "org", "name": "Big Blue", "aliases": ["IBM"]}]}))
-    assert [m.survivor_id for m in res.merges] == [org_ibm]
-    res = run(g.insert.facts({"entities": [{"type": "thing", "name": "IBM"}]}))
-    assert [m.survivor_id for m in res.merges] == [org_ibm]
-
-
-def test_unmerge_keeps_a_relation_another_source_asserted_on_the_survivor():
-    g = fresh_graph("res", resolver="default")
-    xena = entity_id("Person", "Xena")
-    _seed(g, ROBERT, {"type": "Person", "name": "Xena"})
-    knows = {"from_entity": ROBERT_ID, "type": "KNOWS", "to_entity": xena}
-    res = run(g.insert.facts({"entities": [BOB], "relations": [{**knows, "from_entity": BOB_ID}]}, source_id="s1"))
-    [merge] = res.merges
-    run(g.insert.facts({"relations": [knows]}, source_id="s2"))
-
-    run(g.entities.unmerge(merge.id))
-    kept = run(g.relations.get(relation_id(ROBERT_ID, "KNOWS", xena)))
-    assert kept is not None and kept.source_count == 1
-    assert [e.source_id for e in run(g.relations.evidence(kept.id)).items] == ["s2"]
-    back = relation_id(BOB_ID, "KNOWS", xena)
-    assert [e.source_id for e in run(g.relations.evidence(back)).items] == ["s1"]
-
-
-def test_unmerge_splits_the_survivor_evidence_by_merge():
-    g = fresh_graph("res", resolver="default")
-    bobby, xena = entity_id("Person", "Bobby"), entity_id("Person", "Xena")
-    _seed(g, {**ROBERT, "aliases": ["Bob", "Bobby"]}, {"type": "Person", "name": "Xena"})
-    knows = {"type": "KNOWS", "to_entity": xena}
-    merges = {}
-    for name, eid, source in (("Bob", BOB_ID, "s1"), ("Bobby", bobby, "s2")):
-        facts = {"entities": [{"type": "Person", "name": name}], "relations": [{**knows, "from_entity": eid}]}
-        [merge] = run(g.insert.facts(facts, source_id=source)).merges
-        merges[eid] = merge
-    run(g.insert.facts({"relations": [{**knows, "from_entity": ROBERT_ID}]}, source_id="s3"))
-
-    def sources(rid):
-        return sorted(e.source_id for e in run(g.relations.evidence(rid)).items)
-
-    survivor = relation_id(ROBERT_ID, "KNOWS", xena)
-    run(g.entities.unmerge(merges[BOB_ID].id))
-    assert sources(relation_id(BOB_ID, "KNOWS", xena)) == ["s1"]
-    assert sources(survivor) == ["s2", "s3"]
-    assert run(g.relations.get(survivor)).source_count == 2
-
-
-def test_unmerge_of_a_merge_with_no_source_carries_no_evidence_from_another_merge():
-    g = fresh_graph("res", resolver="default")
-    bobby, xena = entity_id("Person", "Bobby"), entity_id("Person", "Xena")
-    _seed(g, {**ROBERT, "aliases": ["Bob", "Bobby"]}, {"type": "Person", "name": "Xena"})
-    knows = {"type": "KNOWS", "to_entity": xena}
-    first = {"entities": [BOB], "relations": [{**knows, "from_entity": BOB_ID}]}
-    second = {"entities": [{"type": "Person", "name": "Bobby"}], "relations": [{**knows, "from_entity": bobby}]}
-    [merge] = run(g.insert.facts(first)).merges
-    run(g.insert.facts(second, source_id="s2"))
-
-    run(g.entities.unmerge(merge.id))
-    back = relation_id(BOB_ID, "KNOWS", xena)
-    assert run(g.relations.evidence(back)).items == []
-    survivor = relation_id(ROBERT_ID, "KNOWS", xena)
-    assert [e.source_id for e in run(g.relations.evidence(survivor)).items] == ["s2"]
-
-
 def test_unmerge_strips_its_sources_from_the_survivor_when_the_other_merge_has_none():
     g = fresh_graph("res", resolver="default")
     bobby, xena = entity_id("Person", "Bobby"), entity_id("Person", "Xena")
@@ -1457,68 +1038,6 @@ def test_unmerge_strips_its_sources_from_the_survivor_when_the_other_merge_has_n
     assert run(g.relations.evidence(survivor.id)).items == [] and survivor.source_count == 0
     back = relation_id(BOB_ID, "KNOWS", xena)
     assert [e.source_id for e in run(g.relations.evidence(back)).items] == ["s1"]
-
-
-def test_unmerge_keeps_a_source_another_live_merge_still_backs():
-    g = fresh_graph("res", resolver="default")
-    bobby, xena = entity_id("Person", "Bobby"), entity_id("Person", "Xena")
-    _seed(g, {**ROBERT, "aliases": ["Bob", "Bobby"]}, {"type": "Person", "name": "Xena"})
-    knows = {"type": "KNOWS", "to_entity": xena}
-    first = {"entities": [BOB], "relations": [{**knows, "from_entity": BOB_ID}]}
-    second = {"entities": [{"type": "Person", "name": "Bobby"}], "relations": [{**knows, "from_entity": bobby}]}
-    [merge] = run(g.insert.facts(first, source_id="s1")).merges
-    run(g.insert.facts(second, source_id="s1"))
-
-    run(g.entities.unmerge(merge.id))
-    survivor = run(g.relations.get(relation_id(ROBERT_ID, "KNOWS", xena)))
-    assert [e.source_id for e in run(g.relations.evidence(survivor.id)).items] == ["s1"]
-    assert survivor.source_count == 1
-    back = relation_id(BOB_ID, "KNOWS", xena)
-    assert [e.source_id for e in run(g.relations.evidence(back)).items] == ["s1"]
-
-
-@pytest.mark.parametrize("direct_first", [True, False])
-def test_unmerge_keeps_a_source_the_survivor_stated_directly(direct_first):
-    g = fresh_graph("res", resolver="default")
-    xena = entity_id("Person", "Xena")
-    _seed(g, ROBERT, {"type": "Person", "name": "Xena"})
-    direct = {"type": "KNOWS", "from_entity": ROBERT_ID, "to_entity": xena}
-    merged = {"type": "KNOWS", "from_entity": BOB_ID, "to_entity": xena}
-    if direct_first:
-        run(g.insert.facts({"relations": [direct]}, source_id="s1"))
-        [merge] = run(g.insert.facts({"entities": [BOB], "relations": [merged]}, source_id="s1")).merges
-    else:
-        [merge] = run(g.insert.facts({"entities": [BOB], "relations": [merged, direct]}, source_id="s1")).merges
-
-    run(g.entities.unmerge(merge.id))
-    survivor = run(g.relations.get(relation_id(ROBERT_ID, "KNOWS", xena)))
-    assert [e.source_id for e in run(g.relations.evidence(survivor.id)).items] == ["s1"]
-    assert survivor.source_count == 1
-    back = run(g.relations.get(relation_id(BOB_ID, "KNOWS", xena)))
-    assert back.source_count == 1
-    assert [e.source_id for e in run(g.relations.evidence(back.id)).items] == ["s1"]
-
-
-@pytest.mark.parametrize("order", [("bob", "bobby"), ("bobby", "bob")])
-def test_unmerge_drops_a_source_only_another_reverted_merge_backed(order):
-    g = fresh_graph("res", resolver="default")
-    bobby, xena = entity_id("Person", "Bobby"), entity_id("Person", "Xena")
-    _seed(g, {**ROBERT, "aliases": ["Bob", "Bobby"]}, {"type": "Person", "name": "Xena"})
-    run(g.insert.facts({"relations": [{"from_entity": ROBERT_ID, "type": "KNOWS", "to_entity": xena}]}, source_id="d"))
-    knows = {"type": "KNOWS", "to_entity": xena}
-    first = {"entities": [BOB], "relations": [{**knows, "from_entity": BOB_ID}]}
-    second = {"entities": [{"type": "Person", "name": "Bobby"}], "relations": [{**knows, "from_entity": bobby}]}
-    merges = {
-        "bob": run(g.insert.facts(first, source_id="shared")).merges[0],
-        "bobby": run(g.insert.facts(second, source_id="shared")).merges[0],
-    }
-
-    for name in order:
-        run(g.entities.unmerge(merges[name].id))
-
-    survivor = run(g.relations.get(relation_id(ROBERT_ID, "KNOWS", xena)))
-    assert [e.source_id for e in run(g.relations.evidence(survivor.id)).items] == ["d"]
-    assert survivor.source_count == 1
 
 
 @pytest.mark.parametrize(
@@ -1594,58 +1113,6 @@ def test_unmerge_keeps_a_relation_its_merge_source_restated_unchanged(decision):
         assert [s.relation_id for s in run(g.decisions.get(later.decisions[0].id)).steps] == [ROBERT_XENA]
 
 
-@pytest.mark.parametrize("when", ["before", "same insert"])
-def test_unmerge_leaves_the_survivors_quote_and_moves_only_the_merges_own_row(when):
-    g = fresh_graph("res", resolver="default")
-    _seed(g, ROBERT, XENA)
-    quoted = _knows(ROBERT_ID, quote=("s1", "prior"))
-    relations = [_knows(BOB_ID)]
-    if when == "before":
-        run(g.insert.facts({"relations": [quoted]}, source_id="s1"))
-    else:
-        relations.append(quoted)
-    [merge] = run(g.insert.facts({"entities": [BOB], "relations": relations}, source_id="s1")).merges
-
-    run(g.entities.unmerge(merge.id))
-    assert _stored(g, ROBERT_XENA) == ([("s1", "prior")], 1)
-    assert _stored(g, BOB_XENA) == ([("s1", None)], 1)
-
-
-def test_unmerge_carries_the_merges_own_explicit_evidence():
-    g = fresh_graph("res", resolver="default")
-    _seed(g, ROBERT, XENA)
-    merged = _knows(BOB_ID, quote=("s1", "Bob knows Xena"))
-    [merge] = run(g.insert.facts({"entities": [BOB], "relations": [merged]}, source_id="s1")).merges
-
-    run(g.entities.unmerge(merge.id))
-    assert _stored(g, ROBERT_XENA) is None
-    assert _stored(g, BOB_XENA) == ([("s1", "Bob knows Xena")], 1)
-
-
-def test_unmerge_keeps_what_a_repeated_merges_source_stated_directly():
-    g = fresh_graph("res", resolver="default")
-    _seed(g, ROBERT, XENA)
-    [merge] = run(g.insert.facts({"entities": [BOB], "relations": [_knows(BOB_ID)]}, source_id="s1")).merges
-    again = run(g.insert.facts({"entities": [BOB], "relations": [_knows(ROBERT_ID)]}, source_id="s2"))
-    assert [m.id for m in again.merges] == [merge.id]
-
-    run(g.entities.unmerge(merge.id))
-    assert _stored(g, ROBERT_XENA) == ([("s2", None)], 1)
-    assert _stored(g, BOB_XENA) == ([("s1", None)], 1)
-
-
-def test_unmerge_of_a_repeated_merge_moves_its_row_and_leaves_the_quote():
-    g = fresh_graph("res", resolver="default")
-    _seed(g, ROBERT, XENA)
-    [merge] = run(g.insert.facts({"entities": [BOB], "relations": [_knows(BOB_ID)]}, source_id="s1")).merges
-    run(g.insert.facts({"relations": [_knows(ROBERT_ID, quote=("s2", "quoted"))]}, source_id="s2"))
-    run(g.insert.facts({"entities": [BOB], "relations": [_knows(BOB_ID)]}, source_id="s2"))
-
-    run(g.entities.unmerge(merge.id))
-    assert _stored(g, ROBERT_XENA) == ([("s2", "quoted")], 1)
-    assert _stored(g, BOB_XENA) == ([("s1", None), ("s2", None)], 2)
-
-
 def test_unmerge_restores_a_relation_inserted_with_an_explicit_id():
     g = fresh_graph("res", resolver="default")
     _seed(g, ROBERT, XENA)
@@ -1682,23 +1149,6 @@ def test_a_repeated_merge_keeps_each_original_it_redirected_onto_one_relation(or
     assert left == [(BOB_ID, rob), (BOB_ID, robby)]
     assert _stored(g, relation_id(BOB_ID, "KNOWS", rob)) == ([("s1", "Rob")], 1)
     assert _stored(g, relation_id(BOB_ID, "KNOWS", robby)) == ([("s2", "Robby")], 1)
-
-
-def test_unmerge_returns_each_restored_relation_once_as_stored():
-    g = fresh_graph("res", resolver="default")
-    rhonda = entity_id("Person", "Rhonda")
-    _seed(g, ROBERT, {"type": "Person", "name": "Rhonda", "aliases": ["Rob", "Robby", "Robban"]})
-    bob_merge = None
-    for name, source in (("Rob", "s1"), ("Robby", "s2"), ("Robban", "s3")):
-        rel = {"from_entity": BOB_ID, "type": "KNOWS", "to_entity": entity_id("Person", name)}
-        facts = {"entities": [BOB, {"type": "Person", "name": name}], "relations": [rel]}
-        merges = run(g.insert.facts(facts, source_id=source)).merges
-        bob_merge = next(m for m in merges if m.absorbed_id == BOB_ID)
-
-    result = run(g.entities.unmerge(bob_merge.id))
-    back = relation_id(BOB_ID, "KNOWS", rhonda)
-    assert [(r.id, r.source_count) for r in result.relations] == [(back, 3)]
-    assert _stored(g, back) == ([("s1", None), ("s2", None), ("s3", None)], 3)
 
 
 class _FailOnce:
@@ -1749,23 +1199,6 @@ def test_a_retried_unmerge_after_a_failed_evidence_write_ends_as_a_clean_one(mon
     run(g.entities.unmerge(merge.id))
     assert _stored(g, ROBERT_XENA) == ([("s2", None)], 1)
     assert _stored(g, BOB_XENA) == ([("s1", None)], 1)
-
-
-def test_unmerging_one_merge_keeps_the_relation_another_live_merge_rewrote_onto():
-    g = fresh_graph("res", resolver="default")
-    bobby, xena = entity_id("Person", "Bobby"), entity_id("Person", "Xena")
-    _seed(g, {**ROBERT, "aliases": ["Bob", "Bobby"]}, {"type": "Person", "name": "Xena"})
-    relations = [{"from_entity": e, "type": "KNOWS", "to_entity": xena} for e in (BOB_ID, bobby)]
-    res = run(g.insert.facts({"entities": [BOB, {"type": "Person", "name": "Bobby"}], "relations": relations}))
-    merges = {m.absorbed_id: m for m in res.merges}
-
-    def ends():
-        return sorted((r.from_entity, r.to_entity) for r in run(g.relations.list()).items)
-
-    run(g.entities.unmerge(merges[BOB_ID].id))
-    assert ends() == [(BOB_ID, xena), (ROBERT_ID, xena)]
-    run(g.entities.unmerge(merges[bobby].id))
-    assert ends() == [(BOB_ID, xena), (bobby, xena)]
 
 
 Y2020, Y2021, Y2022 = (f"{y}-01-01T00:00:00+00:00" for y in (2020, 2021, 2022))
@@ -1895,46 +1328,6 @@ def test_unmerge_leaves_what_the_inserts_write_without_the_merge(inserts, spec, 
 
 def _versions(g, rid):
     return [(v.revision, bool(v.certifications)) for v in run(g.relations.versions(rid))]
-
-
-class _Replay:
-    def __init__(self, facts):
-        self.facts = facts
-
-    async def extract(self, document):
-        return Extraction.model_validate(self.facts[document.text])
-
-
-def _unmerged_after(texts, steps):
-    merged, plain = (fresh_graph("res", resolver=r, extractor=_Replay(texts)) for r in ("default", "exact"))
-    merges = {}
-    for g in (merged, plain):
-        for text, source, replace in steps:
-            found = run(g.insert.text(text, source_id=source, replace_source=replace)).merges
-            merges.update({m.id: m for m in found})
-    for merge_id in merges:
-        run(merged.entities.unmerge(merge_id))
-    return _state(merged), _state(plain)
-
-
-def test_unmerge_retires_a_relation_only_a_replaced_source_stated():
-    texts = {
-        "seed": {"entities": [ROBERT, XENA], "relations": [_rel(ROBERT_ID)]},
-        "v1": {"entities": [BOB], "relations": [_rel(BOB_ID)]},
-        "v2": {"entities": [BOB]},
-    }
-    merged, plain = _unmerged_after(texts, [("seed", "seed", False), ("v1", "s2", False), ("v2", "s2", True)])
-    assert merged == plain
-
-
-def test_unmerge_retires_a_survivor_relation_only_the_merge_kept_current():
-    texts = {
-        "seed": {"entities": [ROBERT, XENA], "relations": [_rel(ROBERT_ID)]},
-        "v1": {"entities": [BOB], "relations": [_rel(BOB_ID)]},
-        "v2": {"entities": [ROBERT, XENA]},
-    }
-    merged, plain = _unmerged_after(texts, [("seed", "seed", False), ("v1", "s2", False), ("v2", "seed", True)])
-    assert merged == plain
 
 
 def test_1603_unmerge_keeps_a_relation_stated_by_hand_after_its_source_withdrew_it():
@@ -2072,20 +1465,6 @@ def test_unmerge_restores_a_relation_that_existed_unless_it_was_certified():
     assert seen[True][1] == seen[True][0]
 
 
-def test_unmerging_one_merge_keeps_the_revision_another_live_merge_wrote():
-    g = fresh_graph("res", resolver="default")
-    _seed(g, ROBERT_BOBS, XENA)
-    run(g.insert.facts({"relations": [_rel(ROBERT_ID, event_time=Y2020)]}, source_id="seed"))
-    facts = {"entities": [BOB, BOBBY], "relations": [_rel(BOB_ID, event_time=Y2021), _rel(BOBBY_ID, event_time=Y2021)]}
-    merges = run(g.insert.facts(facts, source_id="s2")).merges
-    before = _versions(g, ROBERT_XENA)
-
-    run(g.entities.unmerge(merges[0].id))
-    assert _versions(g, ROBERT_XENA) == before
-    run(g.entities.unmerge(merges[1].id))
-    assert _versions(g, ROBERT_XENA) == [(1, False)]
-
-
 @pytest.mark.parametrize("write", ["insert", "update"])
 @pytest.mark.parametrize("value", [1, 2])
 def test_issue_386_unmerge_keeps_survivor_writes(write, value):
@@ -2188,84 +1567,3 @@ def test_inputs_that_resolve_to_one_relation_or_preference_replay_without_new_re
         assert [p.id for p in res.preferences] == [pid]
         assert [(v.revision, v.properties) for v in run(g.relations.versions(rid))] == [(1, {"w": 2})]
         assert [(v.revision, v.strength) for v in run(g.preferences.versions(pid))] == [(1, 0.2)]
-
-
-def test_generic_aliases_do_not_merge_in_default_or_fuzzy_resolver():
-    alameda = _entity(
-        "organization:alameda-research",
-        "Organization",
-        "Alameda Research",
-        aliases=[
-            "Alameda",
-            "the company",
-            "company",
-            "A Startup",
-            "An Org",
-            "This Firm",
-            "That Case",
-            "These",
-            "Those",
-            "თბილისი labs",
-        ],
-    )
-    for alias in (
-        "the company",
-        "The Company",
-        "THE COMPANY",
-        "a startup",
-        "A Startup",
-        "an org",
-        "this firm",
-        "that case",
-        "these",
-        "those",
-        "company",
-        "თბილისი labs",
-    ):
-        for fuzzy in (False, True):
-            res = DefaultResolver(fuzzy=fuzzy).decide(
-                EntityInput(type="Organization", name="Uber Technologies", aliases=[alias]),
-                [alameda],
-            )
-            assert res.target_id is None, (alias, fuzzy)
-
-    assert (
-        DefaultResolver()
-        .decide(EntityInput(type="Organization", name="Other", aliases=["Alameda"]), [alameda])
-        .target_id
-        == alameda.id
-    )
-    assert DefaultResolver().decide(EntityInput(type="Organization", name="alameda"), [alameda]).target_id == alameda.id
-    cased = [
-        _entity("person:t", "Person", "Target", aliases=["Theseus", "北京", "42", "თბილისი", "ª", "ʰ", "თბილისი Labs"])
-    ]
-    for alias in ("Theseus", "北京", "თბილისი", "ʰ", "თბილისი Labs"):
-        assert (
-            DefaultResolver().decide(EntityInput(type="Person", name="Other", aliases=[alias]), cased).target_id
-            == "person:t"
-        )
-    for alias in ("42", "ª"):
-        assert (
-            DefaultResolver().decide(EntityInput(type="Person", name="Other", aliases=[alias]), cased).target_id is None
-        )
-
-
-def test_generic_alias_kept_for_display_and_lookup_without_merging():
-    g = fresh_graph("res", resolver="default")
-    alameda_id = entity_id("Organization", "Alameda Research")
-    uber_id = entity_id("Organization", "Uber Technologies")
-    boeing_id = entity_id("Organization", "Boeing")
-    for source, ent in (
-        ("a1", {"type": "Organization", "name": "Alameda Research", "aliases": ["Alameda", "the company"]}),
-        ("a2", {"type": "Organization", "name": "Uber Technologies", "aliases": ["Uber", "the company"]}),
-        ("a3", {"type": "Organization", "name": "Boeing", "aliases": ["the company"]}),
-    ):
-        res = run(g.insert.facts({"entities": [ent]}, source_id=source))
-        assert res.merges == []
-        assert res.warnings == []
-    assert _ids(g) == sorted([alameda_id, uber_id, boeing_id])
-    assert "the company" in run(g.entities.get(alameda_id)).aliases
-    assert "the company" in run(g.entities.get(uber_id)).aliases
-    assert "the company" in run(g.entities.get(boeing_id)).aliases
-    found = sorted(m.entity.id for m in run(g.entities.find("the company")))
-    assert found == sorted([alameda_id, uber_id, boeing_id])

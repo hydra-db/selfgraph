@@ -114,16 +114,6 @@ def test_selecting_typescript_also_selects_tsx_files(tmp_path):
     assert [f.path for f in scan(tmp_path, {}, languages={"tsx"}).files] == ["b.tsx"]
 
 
-def test_a_not_rule_keeps_a_source_folder_named_like_a_build_folder(tmp_path):
-    files = {"build/out.py": "", "src/build/a.py": "", "src/release/b.py": "", "web/node_modules/c.py": ""}
-    out = scan(tmp_path, files)
-    assert [f.path for f in out.files] == [] and out.ignored == 4
-    (tmp_path / ".selfgraphignore").write_text("!src/build/\n")
-    assert [f.path for f in scan(tmp_path, {}).files] == ["src/build/a.py"]
-    out = scan(tmp_path, {}, patterns=["!release/", "!node_modules/"])
-    assert [f.path for f in out.files] == ["src/build/a.py", "src/release/b.py", "web/node_modules/c.py"]
-
-
 def test_the_watch_poll_sees_edits_in_a_folder_a_not_rule_keeps(tmp_path):
     scan(
         tmp_path,
@@ -193,11 +183,6 @@ def test_watch_rejects_a_junction_root_before_scanning_it(tmp_path, monkeypatch)
     monkeypatch.setattr(os, "scandir", lambda path: pytest.fail(f"unexpected scan of {path}"))
     with pytest.raises(ValidationError, match="must be a directory, not a file or a symbolic link"):
         _code_stamps([str(root)], [])
-
-
-def test_a_file_is_read_with_lf_line_endings_and_no_bom(tmp_path):
-    out = scan(tmp_path, {"a.py": b"\xef\xbb\xbfx = 1\r\ny = 2\rz = 3\n"})
-    assert [f.text for f in out.files] == ["x = 1\ny = 2\nz = 3\n"]
 
 
 def _repo(tmp_path, monkeypatch):

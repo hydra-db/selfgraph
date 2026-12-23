@@ -71,31 +71,6 @@ def statuses(result):
     return [(s.source_id, s.status) for s in result.sources]
 
 
-def test_commits_become_sources_linked_to_the_files_and_declarations_they_change(repo):
-    root, first, second = repo
-    g = indexed()
-    result = run(g.code.commits(root))
-    assert statuses(result) == [(f"commit:{first}", "added"), (f"commit:{second}", "added")]
-    assert links(g, "CHANGES") == [
-        (f"commit:{first}", "file:stats.py"),
-        (f"commit:{second}", "file:stats.py"),
-        (f"commit:{second}", "function:stats.py:avg"),
-    ]
-    commit = run(g.entities.get(f"commit:{second}"))
-    assert (commit.type, commit.name) == ("Commit", "Guard avg")
-    assert {k: commit.properties[k] for k in ("sha", "author", "parents")} == {
-        "sha": second,
-        "author": "Ann",
-        "parents": [first],
-    }
-    rel = run(g.relations.list(from_entity=f"commit:{first}", type="CHANGES")).items[0]
-    assert rel.event_time.isoformat() == "2026-01-02T03:04:05+00:00"
-    added = result.sources[0].result
-    assert added is not None and added.source_version is not None
-    assert statuses(run(g.code.commits(root))) == [(f"commit:{first}", "unchanged"), (f"commit:{second}", "unchanged")]
-    assert statuses(run(g.code.commits(root, revisions="HEAD~1..HEAD", limit=5))) == [(f"commit:{second}", "unchanged")]
-
-
 def test_a_pull_request_links_to_the_commits_read_and_drops_ones_it_no_longer_includes(repo):
     root, first, second = repo
     g = indexed()

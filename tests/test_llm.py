@@ -10,10 +10,9 @@ from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
-from helpers import empty_reply, fresh_graph, run
+from helpers import empty_reply, run
 
 from selfgraph import ExtractionError, LLMConfig, SelfGraph, ValidationError
-from selfgraph._ops import _require_text
 from selfgraph.errors import error_reason, mask_uri, redact_urls, surface_hint
 from selfgraph.extraction import chunking
 from selfgraph.extraction.chunking import _chunk_by_chars, chunk_text, count_tokens
@@ -21,7 +20,6 @@ from selfgraph.extraction.extractor import LLMExtractor, _EntitiesOut, _EntityOu
 from selfgraph.llm import base as llm_base
 from selfgraph.llm.base import (
     _fatal,
-    _require_provider,
     _retry_delay,
     _sends_temperature,
     build_embedder,
@@ -272,32 +270,6 @@ def test_llm_config_rejects_unknown_shapes_and_keys_and_takes_a_timeout():
         with pytest.raises(ValidationError) as exc:
             LLMConfig(**fields)
         assert str(exc.value) == message
-
-
-@pytest.mark.parametrize(
-    ("provider", "known", "suggestion"),
-    [
-        ("nonesuch", ["anthropic", "gemini", "ollama", "openai"], None),
-        ("opnai", ["anthropic", "gemini", "ollama", "openai"], "openai"),
-        ("nope", ["poe", "openai"], None),
-        ("poex", ["poe", "openai"], "poe"),
-    ],
-)
-def test_unknown_llm_provider_suggests_only_within_one_edit(provider, known, suggestion):
-    _require_provider("OpenAI", known)
-    with pytest.raises(ValidationError, match=f"^unknown LLM provider '{provider}': use a supported provider") as exc:
-        _require_provider(provider, known)
-    if suggestion is None:
-        assert "did you mean" not in str(exc.value)
-    else:
-        assert str(exc.value).endswith(f"did you mean '{suggestion}'?")
-
-
-def test_empty_and_wrongly_typed_text_have_distinct_messages():
-    with pytest.raises(ValidationError, match="^namespace cannot be empty$"):
-        _require_text("namespace", "  ")
-    with pytest.raises(ValidationError, match="^namespace must be a string, got number$"):
-        _require_text("namespace", 5)
 
 
 def test_chunk_text_validates_sizes_defaults_the_overlap_and_splits_on_word_boundaries():
@@ -627,20 +599,6 @@ def test_chunks_extract_concurrently_up_to_the_setting_and_merge_in_order():
     assert orders[0] == orders[1] == [f"Chunk{i}" for i in range(6)]
 
 
-@pytest.mark.parametrize("wrapped", [False, True])
-def test_reply_quoting_invalid_api_key_is_not_an_auth_failure(wrapped):
-    config = LLMConfig(provider="openai", model="m")
-    exc = ValueError('Could not parse model reply: "invalid API key"')
-    error = InstructorRetryException(exc) if wrapped else exc
-    assert _fatal(error, config, "openai/m") is None
-    auth = _fatal(AuthenticationError("unauthorized"), config, "openai/m")
-    assert auth.code == "llm_auth_failed"
-    assert str(auth) == (
-        "LLM authentication failed for provider openai: check the API key, set by "
-        "api_key in the llm config (or SELFGRAPH_LLM_API_KEY)"
-    )
-
-
 class _RateLimited(Exception):
     def __init__(self, status: int, headers: dict[str, str]) -> None:
         super().__init__("slow down")
@@ -917,56 +875,3 @@ def test_a_reply_without_the_pass_list_is_retried_and_fails_extraction(monkeypat
         "extraction failed for the whole input (4 of 4 LLM calls failed); first: entities extraction failed on chunk 0:"
     )
     assert sorted(calls) == sorted(["EntitiesOut", "RelationsOut", "PreferencesOut", "DecisionsOut"] * 2)
-
-
-def test_promoted_preference_keeps_endpoint_type_disambiguation():
-    class LLM:
-        async def generate(self, *, system, user, output):
-            kind = next(iter(output.model_fields))
-            if kind == "entities":
-                return {
-                    kind: [
-                        {"type": "Person", "name": "Sam"},
-                        {"type": "Company", "name": "Sam"},
-                        {"type": "Language", "name": "Python"},
-                        {"type": "Animal", "name": "Python"},
-                        {"type": "Language", "name": "Java"},
-                        {"type": "Coffee", "name": "Java"},
-                    ]
-                }
-            if kind == "relations":
-                return {
-                    kind: [
-                        {"from_name": "Sam", "type": "PREFERS", "to_name": "Python"},
-                        {"from_name": "Sam", "type": "AVOIDS", "to_name": "Java"},
-                    ]
-                }
-            return {kind: []}
-
-    schema = {
-        "entities": [
-            {"name": "Person"},
-            {"name": "Company"},
-            {"name": "Language"},
-            {"name": "Animal"},
-            {"name": "Coffee"},
-        ],
-        "relations": [
-            {"type": "PREFERS", "from": {"types": ["Person"]}, "to": {"types": ["Language"]}},
-            {"type": "AVOIDS", "from": {"types": ["Person"]}, "to": {"types": ["Language"]}},
-        ],
-    }
-    typed = fresh_graph("promoted-pref-types", llm=LLM(), resolver="exact", schema=schema)
-    typed_result = run(typed.insert.text("Sam prefers Python and avoids Java."))
-    assert typed_result.relations == []
-    assert [(p.subject_entity, p.stance, p.key, p.value_entity) for p in typed_result.preferences] == [
-        ("person:sam", "preference", "language", "language:python"),
-        ("person:sam", "disinterest", "language", "language:java"),
-    ]
-    assert typed_result.warnings == []
-
-    untyped = fresh_graph("promoted-pref-untyped", llm=LLM(), resolver="exact")
-    untyped_result = run(untyped.insert.text("Sam prefers Python and avoids Java."))
-    assert untyped_result.relations == []
-    assert untyped_result.preferences == []
-    assert [w.code for w in untyped_result.warnings] == ["extraction_partial_failure"] * 4

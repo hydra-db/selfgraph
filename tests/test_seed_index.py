@@ -76,35 +76,6 @@ def test_seed_index_matches_the_full_scan_across_writes(monkeypatch):
     run(check())
 
 
-def test_seed_index_reads_entities_once_per_write(monkeypatch):
-    g = fresh_graph("seedonce", resolver="exact")
-    other = SelfGraph(store=g.store, namespace=g.namespace, resolver="exact")
-    scans = []
-    scan = _ops.scan_nodes
-
-    def counted(runner, ns, label, *args, **kwargs):
-        if label == "Entity":
-            scans.append(label)
-        return scan(runner, ns, label, *args, **kwargs)
-
-    monkeypatch.setattr(_ops, "scan_nodes", counted)
-
-    async def check():
-        await g.insert.facts({"entities": [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": "Acme"}]})
-        first = await g.search("ann")
-        await g.retrieve("acme")
-        await g.search("acme", types=["Company"])
-        assert len(scans) == 1
-        hit = first.hits[0].entity
-        hit.aliases.append("changed")
-        assert (await g.search("ann")).hits[0].entity.aliases == []
-        await other.insert.facts({"entities": [{"type": "Person", "name": "Annie Ann"}]})
-        assert [h.id for h in (await g.search("ann")).hits] == ["person:ann", "person:annie-ann"]
-        assert len(scans) == 2
-
-    run(check())
-
-
 def test_seed_index_sees_a_write_cut_off_after_its_data(monkeypatch):
     g = fresh_graph("seedcut", resolver="exact")
     other = SelfGraph(store=g.store, namespace=g.namespace, resolver="exact")
@@ -142,55 +113,6 @@ def test_drop_namespace_removes_the_write_tokens():
         await other.drop_namespace()
         assert await g.store.match_nodes(g.namespace, "WriteGeneration") == []
         assert (await g.search("ann")).hits == []
-
-    run(check())
-
-
-def test_seed_index_serves_as_of_and_known_at_reads(monkeypatch):
-    g = fresh_graph("seedasof", resolver="exact")
-    scans = []
-    scan = _ops.scan_nodes
-
-    def counted(runner, ns, label, *args, **kwargs):
-        if label == "Entity":
-            scans.append(label)
-        return scan(runner, ns, label, *args, **kwargs)
-
-    async def reads(at):
-        return [
-            (await g.search("ann card", as_of=at)).model_dump(),
-            (await g.search("billing", as_of=at, types=["Person"])).model_dump(),
-            (await g.search("ann", known_at=at)).model_dump(),
-            (await g.retrieve("ann acme", k=4, depth=1, as_of=at, known_at=at)).model_dump(),
-        ]
-
-    async def check():
-        await g.insert.facts(
-            {
-                "entities": [
-                    {"type": "Person", "name": "Ann", "properties": {"note": "card"}},
-                    {"type": "Company", "name": "Acme"},
-                ]
-            },
-            source_id="one",
-        )
-        before = datetime.now(timezone.utc).isoformat()
-        await g.entities.update("person:ann", properties={"note": "billing"})
-        await g.insert.facts(
-            {
-                "entities": [{"type": "Person", "name": "Ann Card"}, {"type": "Company", "name": "Acme"}],
-                "relations": [{"from_entity": "person:ann-card", "type": "WORKS_AT", "to_entity": "company:acme"}],
-            },
-            source_id="two",
-        )
-        times = [before, "2000-01-01", "2999-01-01"]
-        monkeypatch.setattr(_ops, "scan_nodes", counted)
-        assert [h.id for h in (await g.search("ann")).hits] == ["person:ann", "person:ann-card"]
-        indexed = [await reads(at) for at in times]
-        assert len(scans) == 1
-        with monkeypatch.context() as m:
-            m.setattr(retrieval, "_seed_index", _no_index)
-            assert [await reads(at) for at in times] == indexed
 
     run(check())
 

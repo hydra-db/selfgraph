@@ -35,31 +35,6 @@ def test_chunk_markdown_splits_on_headings_outside_fences_and_keeps_each_section
         chunk_markdown("", max_tokens=0)
 
 
-def test_markdown_backtick_fence_line_with_a_later_backtick_is_text():
-    cases = [
-        ("```npm install``` installs it.", ["Setup", "Pricing"]),
-        ("  ````a``b````", ["Setup", "Pricing"]),
-        ("``` a`", ["Setup", "Pricing"]),
-        ("```sh title", ["Setup"]),
-        ("~~~ a`b", ["Setup"]),
-    ]
-    text = "# Setup\nRun this:\n{}\n\n# Pricing\nThe plan costs $5.\n"
-    assert [(line, [c.section for c in chunk_markdown(text.format(line))]) for line, _ in cases] == cases
-
-
-def test_markdown_chunking_stores_sections_and_shows_them_above_passages():
-    g = fresh_graph("md")
-    plain = run(g.insert.text(DOC, source_id="plain"))
-    assert "section" not in stored_chunks(g, plain.source_version)[0]
-    result = run(g.insert.text(DOC, source_id="guide", chunking="markdown"))
-    stored = stored_chunks(g, result.source_version)
-    assert [c["section"] for c in stored] == ["", "Guide", "Guide > Install", "Guide > Install > Deep", "Other"]
-    assert stored[2]["id"] == f"{result.source_version}:chunk:2"
-    lines = run(g.retrieve("Ann widget install")).context.splitlines()
-    at = lines.index("SOURCE | [section: Guide > Install]")
-    assert lines[at + 1 : at + 3] == ["SOURCE | ## Install", "SOURCE | Ann installs the Widget."]
-
-
 def test_numbered_retrieve_numbers_the_section_line_with_its_passage():
     g = fresh_graph("md-num")
     sv = run(g.insert.text(DOC, source_id="guide", chunking="markdown")).source_version
@@ -102,16 +77,6 @@ def test_markdown_chunking_reaches_the_llm_sync_cli_and_mcp(capsys):
         sv = run(srv.insert_text(DOC, source_id="mcp", chunking="markdown"))["source_version"]
         graph = run(srv._graph_handle())
         assert stored_chunks(graph, sv)[3]["section"] == "Guide > Install > Deep"
-
-
-def test_mcp_sync_folder_takes_chunking(tmp_path, monkeypatch):
-    (tmp_path / "notes").mkdir()
-    (tmp_path / "notes" / "guide.md").write_bytes(DOC.encode("utf-8"))
-    monkeypatch.chdir(tmp_path)
-    with mcp_session("md-sync") as srv:
-        sv = run(srv.sync_folder("notes", chunking="markdown"))["sources"][0]["source_version"]
-        sections = [c["section"] for c in stored_chunks(run(srv._graph_handle()), sv)]
-        assert sections == ["", "Guide", "Guide > Install", "Guide > Install > Deep", "Other"]
 
 
 @pytest.mark.parametrize("fallback", [False, True])

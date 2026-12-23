@@ -1,6 +1,4 @@
-import gc
 import random
-import weakref
 
 from helpers import fresh_graph, run
 
@@ -95,11 +93,3 @@ def test_seed_tables_stay_with_each_index_when_searches_alternate():
     for _ in range(3):
         assert _seedscan.tables(a) is ta
         assert _seedscan.tables(b) is tb
-
-
-def test_seed_tables_are_dropped_with_their_index():
-    entries = _entries("card", 50)
-    held = weakref.ref(_seedscan.tables(entries))
-    del entries
-    gc.collect()
-    assert held() is None

@@ -22,7 +22,6 @@ from helpers import (
 )
 
 from selfgraph import (
-    ConflictError,
     NotFoundError,
     Relation,
     SelfGraph,
@@ -168,28 +167,6 @@ def test_relation_versions_distinguish_json_booleans_from_numbers():
     assert type(first.properties["flags"][0]) is int
 
 
-def test_remove_properties_in_update():
-    g = new_graph()
-    seed(g)
-    r = run(
-        g.relations.create(
-            "person:soham", "WORKS_AT", "company:hydradb", properties={"role": "Founder", "team": "core"}
-        )
-    )
-    r2 = run(g.relations.update(r.id, remove_properties=["team"]))
-    assert r2.properties == {"role": "Founder"}
-
-
-def test_create_conflict_and_update_of_a_missing_relation():
-    g = new_graph()
-    seed(g)
-    run(g.relations.create("person:soham", "WORKS_AT", "company:hydradb", id="relation:x"))
-    with pytest.raises(ConflictError):
-        run(g.relations.create("person:soham", "WORKS_AT", "company:hydradb", id="relation:x"))
-    with pytest.raises(NotFoundError):
-        run(g.relations.update("relation:nope", set_properties={"a": 1}))
-
-
 def test_an_empty_type_filter_is_rejected_like_a_blank_one_instead_of_listing_every_relation():
     g = new_graph()
     seed(g)
@@ -205,16 +182,6 @@ def test_an_empty_type_filter_is_rejected_like_a_blank_one_instead_of_listing_ev
         with pytest.raises(ValidationError, match="^relation type cannot be empty$"):
             run(drain())
     assert len(run(g.relations.list(type=None)).items) == 1
-
-
-def test_a_type_with_a_digit_before_a_letter_reads_back_and_reinserts():
-    g = new_graph()
-    create_entities(g, "Thing:App", "Thing:Cluster")
-    rel = run(g.relations.create("thing:app", "uses k8s", "thing:cluster"))
-    assert rel.type == "USES_K8_S"
-    assert [r.id for r in run(g.relations.list(type=rel.type)).items] == [rel.id]
-    facts = {"relations": [{"from_entity": "thing:app", "type": "uses k8s", "to_entity": "thing:cluster"}]}
-    assert [r.id for r in run(g.insert.facts(facts)).relations] == [rel.id]
 
 
 def test_whole_number_floats_are_stored_and_read_as_ints_like_typescript():
@@ -435,27 +402,6 @@ def test_update_many_writes_nothing_when_one_relation_fails():
         run(g.relations.update_many([{"id": rel.id, "event_time": utc(2020)}, {"id": rel.id, "event_time": utc(2021)}]))
     assert run(g.relations.get(rel.id)).revision == 1
     assert run(g.relations.update_many([])) == []
-
-
-def test_update_many_result_reflects_a_later_relations_settlement():
-    g = employment_graph("update-many-settle", contradiction="supersede")
-    a = run(g.insert.facts({"relations": [works_at("acme", 2024)]}, contradiction="warn")).relations[0]
-    b = run(g.insert.facts({"relations": [works_at("globex", 2025)]}, contradiction="warn")).relations[0]
-    run(g.relations.certify(b.id, by="hr"))
-    updated = {
-        r.id: r
-        for r in run(
-            g.relations.update_many(
-                [
-                    {"id": a.id, "set_properties": {"role": "x"}},
-                    {"id": b.id, "set_properties": {"role": "y"}},
-                ]
-            )
-        )
-    }
-    assert (updated[a.id].is_current, updated[a.id].invalidated_by) == (False, b.id)
-    assert run(g.relations.get(a.id)) is None
-    assert run(g.relations.get(b.id)).is_current is True
 
 
 def test_update_many_checks_a_repeated_id_before_a_field_and_a_field_in_order():

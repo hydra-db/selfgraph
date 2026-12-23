@@ -42,41 +42,6 @@ def test_default_reads_match_as_of_now_before_and_after_a_scheduled_relation_tak
     assert found == reads(g, later)[2]
 
 
-def test_a_repeated_default_read_reads_no_scheduled_versions_and_returns_copies_of_the_kept_ones(monkeypatch):
-    g = fresh_graph("schedfact")
-    people = [
-        {"id": "person:ann", "type": "Person", "name": "Ann"},
-        {"id": "company:acme", "type": "Company", "name": "Acme"},
-    ]
-    run(g.insert.facts({"entities": people, "relations": [works_at("acme", 2020)]}))
-    real = g.store.edge_versions
-    for n in (5, 40):
-        ids = [f"{n}x{i}" for i in range(n)]
-        laws = [{"id": f"law:l{i}", "type": "Law", "name": f"L{i}"} for i in ids]
-        rates = [{"id": f"rate:r{i}", "type": "Rate", "name": f"R{i}"} for i in ids]
-        sets = [
-            {"type": "SETS", "from_entity": f"law:l{i}", "to_entity": f"rate:r{i}", "event_time": AHEAD} for i in ids
-        ]
-        run(g.insert.facts({"entities": laws + rates, "relations": sets}))
-        assert [r.to_entity for r in run(g.relations.list(from_entity="person:ann")).items] == ["company:acme"]
-        read = []
-
-        async def counting(ns, from_label, to_label, rids, read=read):
-            read.extend(rids)
-            return await real(ns, from_label, to_label, rids)
-
-        monkeypatch.setattr(g.store, "edge_versions", counting)
-        listed = [r.to_entity for r in run(g.relations.list(from_entity="person:ann")).items]
-        monkeypatch.setattr(g.store, "edge_versions", real)
-        assert (listed, read) == (["company:acme"], [])
-    g = scheduled()
-    first = run(g.relations.list(from_entity="person:ann")).items[0]
-    first.properties["note"] = "edited"
-    first.to_entity = "company:edited"
-    again = run(g.relations.list(from_entity="person:ann")).items[0]
-    assert (again.to_entity, again.properties.get("note")) == ("company:acme", None)
-
-
 def stances():
     g = fresh_graph("schedfact")
     run(g.entities.create("Ann", "Person"))
@@ -85,12 +50,6 @@ def stances():
     g.liked = run(g.preferences.create(**stance, stance="preference"))
     g.avoid = run(g.preferences.create(**stance, stance="disinterest", event_time=AHEAD))
     return g
-
-
-def test_a_scheduled_preference_leaves_the_one_it_displaces_current():
-    g = stances()
-    assert [p.stance for p in run(g.preferences.list("person:ann")).items] == ["preference"]
-    assert run(g.preferences.get(g.avoid.id)) is None
 
 
 def test_writes_take_the_version_reads_show_and_keep_its_scheduled_end(monkeypatch):

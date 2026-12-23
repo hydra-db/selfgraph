@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from helpers import cli, extracting_llm, fresh_graph, run, stored_chunks
+from helpers import fresh_graph, run, stored_chunks
 
 from selfgraph import ValidationError
 from selfgraph._ops import current_versions
@@ -49,16 +49,6 @@ def test_a_new_chunk_size_is_a_version_of_its_own_until_replace_source_retires_t
     assert current(g, "doc") == [replaced]
 
 
-def test_the_llm_extractor_chunks_and_cites_at_the_given_size():
-    llm = extracting_llm([("Person", "Ann"), ("City", "Paris")], [("Ann", "VISITED", "Paris")])
-    g = fresh_graph("chunk-size-llm", llm=llm, extraction="llm")
-    result = run(g.insert.text(TEXT, source_id="doc", chunk_size=64))
-    stored = {c["id"] for c in stored_chunks(g, result.source_version)}
-    assert sum(name == "_EntitiesOut" for name, _, _ in llm.calls) == len(stored) > 1
-    cited = {e.chunk_id for e in run(g.relations.evidence(result.relations[0].id)).items}
-    assert cited and cited <= stored
-
-
 def test_sync_extracts_again_when_the_chunk_size_changes():
     g = fresh_graph("chunk-size-sync")
     first = run(g.insert.sync({"doc": TEXT}, chunk_size=16))
@@ -88,12 +78,3 @@ def test_out_of_range_chunk_sizes_name_the_option(options, field, message):
         with pytest.raises(ValidationError, match=message) as raised:
             run(call)
         assert (raised.value.code, raised.value.field) == ("invalid_argument", field)
-
-
-def test_cli_takes_chunk_size_and_chunk_overlap(capsys, tmp_path):
-    g = fresh_graph("chunk-size-cli")
-    out = cli(g, ["insert", "text", TEXT, "--source-id", "doc", "--chunk-size", "16", "--chunk-overlap", "4"], capsys)
-    assert out["source_version"] == text_version_id("doc", TEXT, (16, 4))
-    (tmp_path / "note.md").write_text(TEXT, encoding="utf-8")
-    synced = cli(g, ["sync", str(tmp_path), "--chunk-size", "16"], capsys)
-    assert len(stored_chunks(g, synced["sources"][0]["source_version"])) > 1

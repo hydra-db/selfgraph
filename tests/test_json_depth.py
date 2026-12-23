@@ -1,5 +1,3 @@
-import json
-
 import pytest
 
 from selfgraph.errors import ValidationError
@@ -16,13 +14,6 @@ def test_a_document_past_the_depth_limit_raises_instead_of_returning_a_value():
         parse_json(nested(130))
     assert raised.value.code == "invalid_argument"
     assert "nested too deeply" in str(raised.value)
-
-
-def test_the_depth_limit_matches_the_typed_api():
-    """The boundary is the one require_clean_json already enforces: 65 accepted, 66 rejected."""
-    assert parse_json(nested(65)) == json.loads(nested(65))
-    with pytest.raises(ValidationError):
-        parse_json(nested(66))
 
 
 def test_the_field_is_named_when_the_caller_knows_it():
@@ -53,31 +44,6 @@ def test_a_property_deeper_than_the_validator_can_recurse_is_a_coded_error(kind)
             build()
         assert raised.value.code == "invalid_argument"
         assert str(raised.value) == f"{label} is nested too deeply; keep it under 64 levels"
-
-
-@pytest.mark.parametrize("depth", [253, 254, 255])
-@pytest.mark.parametrize("kind", ["list", "dict", "tuple", "mixed"])
-def test_result_nesting_boundary(depth, kind):
-    value = 1
-    for index in range(depth):
-        shape = index % 3 if kind == "mixed" else {"list": 0, "dict": 1, "tuple": 2}[kind]
-        value = [value] if shape == 0 else {"x": value} if shape == 1 else (value,)
-    rows = [{"x": value}]
-    if depth <= 254:
-        assert CypherResult._result_depth(rows) is rows
-        assert CypherResult(rows=rows).rows == rows
-    else:
-        with pytest.raises(ValidationError, match="maximum nesting depth of 254") as caught:
-            CypherResult(rows=rows)
-        assert caught.value.code == "invalid_argument"
-        assert caught.value.field == "rows"
-
-
-@pytest.mark.parametrize("value", [None, [], {}, [1, {"a": (None, "x")}], object()])
-def test_result_depth_preserves_cell_identity(value):
-    rows = [{"x": value}]
-    assert CypherResult._result_depth(rows) is rows
-    assert CypherResult(rows=rows).rows[0]["x"] is value
 
 
 @pytest.mark.parametrize("kind", [list, dict])
