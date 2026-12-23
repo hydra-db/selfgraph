@@ -4,7 +4,6 @@ import asyncio
 import json
 import os
 import subprocess
-import time
 import uuid
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager, nullcontext, suppress
@@ -15,6 +14,7 @@ import pytest
 
 import selfgraph
 from selfgraph import EntityInput, Extraction, KuzuStore, LadybugStore, Neo4jStore, RelationInput, SelfGraph
+from selfgraph._serde import now
 from selfgraph.client import _UNISOLATED_WARNED
 from selfgraph.errors import HINTS, _agent_guide
 
@@ -571,7 +571,4 @@ def git(repo, *args):
 
 
 def instant():
-    time.sleep(0.01)
-    stamp = datetime.now(timezone.utc)
-    time.sleep(0.01)
-    return stamp
+    return now()

@@ -3,9 +3,25 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ids } from "../src/index.js";
-import { bySource, live, mask, py, roundFloats, specs, ts } from "./conformance/helpers.js";
+import { bySource, live, mask, pyAsync, roundFloats, specs, ts } from "./conformance/helpers.js";
 import { dump, write } from "./conformance/ts_side.js";
 import { storeTimeout, uniqueNs } from "./helpers.js";
+
+const FILE_STORES = new Set(["kuzu", "sqlite", "ladybug"]);
+
+/**
+ * Run the steps together on a server store, and one after another on a file store that only one process may open.
+ *
+ * @param store (string): the store under test.
+ * @param steps (Array<() => Promise<unknown>>): the steps.
+ * @return (Promise<unknown[]>): each step's result, in order.
+ */
+async function overlap(store: string, steps: Array<() => Promise<unknown>>): Promise<unknown[]> {
+  if (!FILE_STORES.has(store)) return Promise.all(steps.map((step) => step()));
+  const out: unknown[] = [];
+  for (const step of steps) out.push(await step());
+  return out;
+}
 
 /**
  * Check the results both SDKs must return for the shared write operations.
@@ -92,8 +108,10 @@ describe.skipIf(!specs.length)("cross-language conformance with the Python SDK",
         const nsPy = uniqueNs("conf_py");
         const nsTs = uniqueNs("conf_ts");
 
-        const pyOps = py("write", store, nsPy);
-        const tsOps = await ts(store, nsTs, write);
+        const [pyOps, tsOps] = (await overlap(store, [
+          () => pyAsync("write", store, nsPy),
+          () => ts(store, nsTs, write),
+        ])) as [unknown, Awaited<ReturnType<typeof write>>];
         expect(tsOps.dedupe_conflicts).toEqual({ "relation:touch-b": ["active", "flags"] });
         expect(tsOps.facts_none).toBe("invalid facts: expected object");
         for (const ops of [pyOps, tsOps]) {
@@ -129,14 +147,15 @@ describe.skipIf(!specs.length)("cross-language conformance with the Python SDK",
           ]);
         }
 
-        const pyReadsPy = py("dump", store, nsPy);
-        const tsReadsPy = await ts(store, nsPy, (g) => dump(g, nsPy));
+        const [pyReadsPy, tsReadsPy, tsReadsTs, pyReadsTs] = await overlap(store, [
+          () => pyAsync("dump", store, nsPy),
+          () => ts(store, nsPy, (g) => dump(g, nsPy)),
+          () => ts(store, nsTs, (g) => dump(g, nsTs)),
+          () => pyAsync("dump", store, nsTs),
+        ]);
         expect(pyReadsPy).toMatchObject({
           known_at_sources: { seeds: ["database:hydradb"], counts: { "database:hydradb": 1, "company:acme": 1 } },
         });
-
-        const tsReadsTs = await ts(store, nsTs, (g) => dump(g, nsTs));
-        const pyReadsTs = py("dump", store, nsTs);
         for (const snapshot of [pyReadsPy, tsReadsPy, tsReadsTs, pyReadsTs]) {
           expect((snapshot as { symbol_entity_ids: { ids: string[] } }).symbol_entity_ids.ids).toEqual([
             "language:c-plus-plus",

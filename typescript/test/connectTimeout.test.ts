@@ -124,6 +124,7 @@ describe("connect timeouts", () => {
   });
 
   it("bounds the whole FalkorDB connect, retries included, by the connect timeout", async () => {
+    await new FalkorDBStore("127.0.0.1", 1).runCypher("RETURN 1").catch(() => undefined);
     vi.useFakeTimers();
     const close = vi.fn(async () => undefined);
     let resolveLate: (client: unknown) => void = () => undefined;
