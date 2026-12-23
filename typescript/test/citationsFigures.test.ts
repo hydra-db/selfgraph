@@ -54,6 +54,9 @@ it("keeps a superscript or a fraction apart from the digits before it", () => {
     ["1½", "11/2", ["1", "½"]],
     ["11/2", "1½", ["11", "11/2"]],
     ["2024", "2024¹", []],
+    ["10₋₃", "10₋₃", []],
+    ["10₋₃", "10-3", ["₋₃"]],
+    ["10-3", "10₋₃", ["10-3"]],
     ["１０²", "10²", []],
   ];
   for (const [claim, source, missing] of cases) {

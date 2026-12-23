@@ -430,6 +430,9 @@ def test_check_citations_keeps_a_superscript_or_a_fraction_apart_from_the_digits
         ("1½", "11/2", ["1", "½"]),
         ("11/2", "1½", ["11", "11/2"]),
         ("2024", "2024¹", []),
+        ("10₋₃", "10₋₃", []),
+        ("10₋₃", "10-3", ["₋₃"]),
+        ("10-3", "10₋₃", ["10-3"]),
         ("１０²", "10²", []),
     ):
         evidence = [{"n": 1, "kind": "passage", "id": "p1", "text": f"Growth was {source}."}]

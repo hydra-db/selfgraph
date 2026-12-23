@@ -399,7 +399,7 @@ def _whole(stretch: str) -> re.Pattern[str]:
     return re.compile(rf"(?<![0-9A-Za-z]){re.escape(stretch)}(?![0-9A-Za-z])")
 
 
-_RAISED = LazyPattern(rf"(?<=[{DECIMAL_CLASS}])(?=[\xb2\xb3\xb9\xbc-\xbe\u2070-\u2089\u2150-\u215f\u2189])")
+_RAISED = LazyPattern(rf"(?<=[{DECIMAL_CLASS}])(?=[\xb2\xb3\xb9\xbc-\xbe\u2070-\u208e\u2150-\u215f\u2189])")
 _CLUSTER = LazyPattern(rf"[\s\S][{MARK_CLASS}\uff9e\uff9f]*")
 _ATOM = LazyPattern(f"{_UNSPACED._source}[{MARK_CLASS}]*|[^{_UNSPACED._source[1:-1]}]+")
 

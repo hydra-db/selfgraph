@@ -233,7 +233,7 @@ function wholeWord(stretch: string): RegExp {
 }
 
 const RAISED = new RegExp(
-  `(?<=[${DECIMAL_CLASS}])(?=[\\xb2\\xb3\\xb9\\xbc-\\xbe\\u2070-\\u2089\\u2150-\\u215f\\u2189])`,
+  `(?<=[${DECIMAL_CLASS}])(?=[\\xb2\\xb3\\xb9\\xbc-\\xbe\\u2070-\\u208e\\u2150-\\u215f\\u2189])`,
   "gu",
 );
 const CLUSTER = new RegExp(`[\\s\\S][${MARK_CLASS}\\uff9e\\uff9f]*`, "gu");
