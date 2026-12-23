@@ -8,6 +8,7 @@ import {
   type SyncResult,
   ValidationError,
 } from "../src/index.js";
+import { storedSchema, syncedSources } from "../src/ops.js";
 import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
 
 const failing = vi.hoisted(() => ({ op: null as string | null }));
@@ -46,6 +47,21 @@ async function crashDuring(run: () => Promise<SyncResult>, op: string): Promise<
   } finally {
     failing.op = null;
   }
+}
+
+/**
+ * Count the transactions a graph opens from now on.
+ *
+ * @param g (SelfGraph): the graph.
+ * @return (() => number): the transactions opened since the last call.
+ */
+function countTransactions(g: SelfGraph): () => number {
+  const spy = vi.spyOn(g.store, "transaction");
+  return () => {
+    const opened = spy.mock.calls.length;
+    spy.mockClear();
+    return opened;
+  };
 }
 
 /**
@@ -588,6 +604,42 @@ function suite(spec: StoreSpec): void {
       "b.md": "removed",
     });
     expect((await g.relations.get(manual))!.is_current).toBe(true);
+  });
+
+  it("opens a transaction only for the sources whose folder or path changed", async () => {
+    const g = open({ extractor: countingExtractor() });
+    const a = { "a.md": "ann KNOWS bob" };
+    const b = { "b.md": "bob LIKES tea" };
+    await g.insert.sync({ ...a, ...b }, { folder: "/notes", path: "/x" });
+    const opened = countTransactions(g);
+    const sync = async (sources: Record<string, string>, folder: string, path?: string) => {
+      const result = await g.insert.sync(sources, { folder, path });
+      expect(new Set(Object.values(statuses(result)))).toEqual(new Set(["unchanged"]));
+      return [opened(), Object.fromEntries(await syncedSources(g.store, g.namespace, folder))];
+    };
+    expect(await sync({ ...a, ...b }, "/notes", "/x")).toEqual([0, { "a.md": "/x", "b.md": "/x" }]);
+    expect(await sync({ ...a, ...b }, "/notes")).toEqual([0, { "a.md": "/x", "b.md": "/x" }]);
+    expect(await sync(a, "/notes", "/y")).toEqual([1, { "a.md": "/y", "b.md": "/x" }]);
+    expect(await sync({ ...a, ...b }, "/notes", "/y")).toEqual([1, { "a.md": "/y", "b.md": "/y" }]);
+    expect(await sync(b, "/other")).toEqual([1, { "b.md": "/y" }]);
+    expect(await sync({ ...a, ...b }, "/other", "/y")).toEqual([1, { "a.md": "/y", "b.md": "/y" }]);
+  });
+
+  it("still stores a new schema once on a sync that changes nothing", async () => {
+    const sources = { "a.md": "ann KNOWS bob", "b.md": "bob LIKES tea" };
+    const g = open({ extractor: countingExtractor() });
+    await g.insert.sync(sources);
+    const typed = new SelfGraph(g.store, {
+      namespace: g.namespace,
+      extractor: countingExtractor(),
+      schema: { entities: [{ name: "Thing" }], relations: [{ type: "KNOWS" }] },
+    });
+    const opened = countTransactions(typed);
+    expect(statuses(await typed.insert.sync(sources))).toEqual({ "a.md": "unchanged", "b.md": "unchanged" });
+    expect(opened()).toBe(1);
+    expect((await storedSchema(g.store, g.namespace))?.entities).toMatchObject([{ name: "Thing" }]);
+    await typed.insert.sync(sources);
+    expect(opened()).toBe(0);
   });
 
   const longName = "University of Texas MD Anderson Cancer Center";

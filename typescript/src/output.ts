@@ -229,10 +229,10 @@ export function summary(
   const has = (...keys: string[]) => isPlainObject(data) && keys.every((k) => k in d);
   let lines: string[] | null;
   if (has("hits", "query")) lines = searchLines(d, quiet, color);
-  else if (has("sources")) lines = syncLines(d, quiet, color);
+  else if (Array.isArray(d.sources)) lines = syncLines(d, quiet, color);
   else if (has("files", "totals")) lines = codeLines(d, quiet, color);
   else if (has("ready", "reachable")) lines = readinessLines(d, quiet, color);
-  else if (has("source_version", "entities", "created_at")) lines = insertLines(d, quiet, color);
+  else if (has("source_version") && Array.isArray(d.entities)) lines = insertLines(d, quiet, color);
   else lines = recordLines(data, quiet, color);
   if (lines === null) return null;
   if (verbose && !quiet && isPlainObject(data)) {

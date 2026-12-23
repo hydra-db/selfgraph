@@ -93,6 +93,8 @@ export const HINTS = {
     "No HydraDB node is running for this project, or another project's node holds its port. Stop the node the message names, if any. Then install Docker or HydraDB's `graph-node` on PATH so SelfGraph starts the node (`start_local` is on unless `--no-start-local` or `SELFGRAPH_START_LOCAL=0` turns it off), or run the start command in the message, then reconnect. Do not switch the store to `sqlite` unless the user asks.",
   store_auth_failed:
     "The backend credentials are missing or were rejected. Supply valid credentials with `auth`, `--auth`, or `SELFGRAPH_AUTH`, then reconnect. Keep credentials out of source code and error reports.",
+  plan_limit:
+    "The HydraDB account reached a plan or daily limit, so a retry fails too. Tell the user: wait for the limit to reset, or change the plan.",
   unsupported_store_version: "Upgrade HydraDB to at least the version named in the error, then reconnect.",
   database_not_found:
     "The database named in the connection settings does not exist: the server has no database of that name, or read-only mode found no store file or graph to open. Correct the database name or path, or ask the user to create that database, then reconnect.",
