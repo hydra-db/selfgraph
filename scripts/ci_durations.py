@@ -15,6 +15,7 @@ VITEST_FILE = re.compile(r"^ *[✓❯×↓] (test/\S+\.test\.ts) \([^)]*\) ([0-9
 PYTHON_DEFAULT_JOB = re.compile(r"^pytest-tests \(3\.12, \d+\)$")
 TYPESCRIPT_DEFAULT_JOB = re.compile(r"^(typescript-tests \(22, \d+\)|conformance-tests)$")
 STORE_JOB = re.compile(r"^backends-(python|typescript) \((\w+), ")
+PYTHON_MIN_SECONDS = 1.0
 SHARD = re.compile(r", \d+(, \d+)*(, [^)]*)?\)$|, \d+\)$")
 
 
@@ -79,13 +80,14 @@ def target(name):
     return None
 
 
-def write(root, path, times, keep_existing):
-    """Write rounded durations sorted by name for files that still exist, keeping untimed old entries when asked.
+def write(root, path, times, keep_existing, minimum=0.0):
+    """Write rounded durations of at least minimum seconds for files that still exist, keeping old ones when asked.
 
     @param root (str): the folder test names are relative to.
     @param path (str): the durations file.
     @param times (dict): name to seconds.
     @param keep_existing (bool): whether to keep old entries the run did not time.
+    @param minimum (float): the fewest seconds an entry needs to be kept.
     """
     merged = {}
     if keep_existing and os.path.exists(path):
@@ -95,7 +97,7 @@ def write(root, path, times, keep_existing):
     kept = {
         name: round(seconds, 1)
         for name, seconds in merged.items()
-        if os.path.exists(os.path.join(root, name.split("::")[0]))
+        if seconds >= minimum and os.path.exists(os.path.join(root, name.split("::")[0]))
     }
     with open(path, "w", encoding="utf-8") as file:
         file.write(json.dumps(dict(sorted(kept.items())), indent=2) + "\n")
@@ -132,7 +134,8 @@ def main(argv=None):
     for (sdk, name), times in sorted(files.items()):
         folder = "tests" if sdk == "python" else "typescript/test"
         root = REPO if sdk == "python" else os.path.join(REPO, "typescript")
-        write(root, os.path.join(REPO, folder, name), times, keep_existing=sdk == "typescript")
+        minimum = PYTHON_MIN_SECONDS if sdk == "python" else 0.0
+        write(root, os.path.join(REPO, folder, name), times, keep_existing=sdk == "typescript", minimum=minimum)
         print(f"{folder}/{name}: {len(times)} entries, {round(sum(times.values()))}s")
     return 0
 
