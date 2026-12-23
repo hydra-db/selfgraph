@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { HINTS } from "../src/errors.js";
-import { ExtractionError, ids, type LLMClient } from "../src/index.js";
+import { ExtractionError, type Extractor, ids, type LLMClient } from "../src/index.js";
 import { toIso } from "../src/internal/time.js";
 import { freshGraphs, KUZU_SPEC } from "./helpers.js";
 
@@ -279,6 +279,26 @@ async function employers(g: ReturnType<typeof graph>): Promise<string[]> {
     .sort();
 }
 
+it("1296 inserting the same text again skips extraction unless forced", async () => {
+  const llm = rotating();
+  const g = graph({ llm, extraction: "llm" });
+  const text = "Ann works\nat a company.";
+  const first = await g.insert.text(text, { source_id: "doc1" });
+  const again = await g.insert.text(text.replaceAll("\n", "\r\n"), { source_id: "doc1", replace_source: true });
+  expect([llm.calls, await employers(g)]).toEqual([1, ["company:acme"]]);
+  expect([again.source_version, again.relations, again.entities]).toEqual([first.source_version, [], []]);
+  expect(again.warnings.map((w) => [w.code, w.source_id])).toEqual([["source_unchanged", "doc1"]]);
+  expect(again.source_diff).toEqual({ kept: [first.relations[0]!.id], added: [], retired: [] });
+  expect(again.warnings[0]!.message).toContain(`'doc1' already holds this text as version ${first.source_version}`);
+  expect((await g.insert.text(text, { source_id: "doc1", chunking: "markdown" })).relations).not.toEqual([]);
+  expect(llm.calls).toBe(2);
+  const forced = await g.insert.text(text, { source_id: "doc1", chunking: "markdown", force: true });
+  expect([llm.calls, forced.relations.length > 0, forced.warnings]).toEqual([3, true, []]);
+  await g.insert.text(text, { facts: { entities: [{ type: "Person", name: "Ann" }] }, source_id: "doc1" });
+  expect(llm.calls).toBe(3);
+  await expect(g.insert.text(text, { source_id: "doc1", force: "yes" as never })).rejects.toThrow("force");
+});
+
 it("unchanged replacement only looks up relation targets", async () => {
   const works = { id: "Relation:works", from_entity: "person:ann", type: "WORKS_AT", to_entity: "company:acme" };
   const g = graph({ extractor: { extract: async () => ({ entities: [ann, acme], relations: [works] }) } });
@@ -306,6 +326,105 @@ it("1296 same text is extracted when its version is not the only current one to 
   expect(await employers(g)).toEqual(["company:acme", "company:initech"]);
   expect((await g.insert.text("Ann works at a company.", { source_id: "doc2" })).relations).not.toEqual([]);
   expect(llm.calls).toBe(4);
+});
+
+it("1296 same text with a new event_time or metadata is extracted again", async () => {
+  const seen: unknown[] = [];
+  const extractor: Extractor = {
+    extract: async (document) => {
+      seen.push(document.metadata);
+      return {
+        entities: [
+          { type: "Person", name: "Ann" },
+          { type: "Company", name: "Acme" },
+        ],
+        relations: [
+          { from_entity: "person:ann", type: "WORKS_AT", to_entity: "company:acme", properties: document.metadata },
+        ],
+      };
+    },
+  };
+  const g = graph({ extractor });
+  const text = "Ann works at Acme.";
+  const works = async () =>
+    (await g.relations.list({ type: "WORKS_AT" })).items
+      .filter((r) => r.is_current)
+      .map((r) => [r.event_time, r.properties]);
+  await g.insert.text(text, { source_id: "doc1", event_time: "2020-01-01", metadata: { a: 1, b: [2] } });
+  const same = await g.insert.text(text, {
+    source_id: "doc1",
+    event_time: new Date(Date.UTC(2020, 0, 1)),
+    metadata: { b: [2], a: 1 },
+  });
+  expect([seen.length, same.warnings.map((w) => w.code)]).toEqual([1, ["source_unchanged"]]);
+  const dated = await g.insert.text(text, { source_id: "doc1", event_time: "2024-06-01", metadata: { a: 1, b: [2] } });
+  expect([seen.length, dated.warnings]).toEqual([2, []]);
+  expect(await works()).toEqual([[new Date("2024-06-01T00:00:00Z"), { a: 1, b: [2] }]]);
+  const tagged = await g.insert.text(text, { source_id: "doc1", event_time: "2020-01-01", metadata: { a: 3 } });
+  expect([seen.at(-1), tagged.warnings]).toEqual([{ a: 3 }, []]);
+  expect((await works()).map(([, properties]) => properties)).toEqual([{ a: 3, b: [2] }]);
+  expect((await g.insert.text(text, { source_id: "doc1" })).relations).not.toEqual([]);
+  expect(seen.length).toBe(4);
+});
+
+it("1556 reports extracted rows that clash on one relation id", async () => {
+  const rows: [string, string, string, Record<string, unknown>, string | null][] = [
+    ["A", "WORKS_AT", "B", {}, "2019"],
+    ["A", "WORKS_AT", "B", {}, "2021-06-01"],
+    ["A", "lives in", "C", { flag: true }, null],
+    ["A", "LIVES_IN", "C", { flag: 1 }, null],
+    ["A", "VISITED", "D", {}, "2020-01-01T00:00:00Z"],
+    ["A", "VISITED", "D", { x: 1 }, "2020-01-01T05:30:00+05:30"],
+    ["A", "VISITED", "D", { y: 2 }, "2020"],
+    ["A", "VISITED", "D", {}, null],
+    ["C", "KNOWS", "E", { since: 2020, constructor: "x" }, "2020"],
+    ["C", "KNOWS", "E", { since: 2020, constructor: "x" }, "2020"],
+    ["B", "PARTNERS_WITH", "E", { tier: "gold" }, null],
+    ["B", "PARTNERS_WITH", "E", { tier: "gold" }, null],
+    ["B", "PARTNERS_WITH", "E", { tier: "silver" }, null],
+  ];
+  const replies: Record<string, unknown> = {
+    entities: { entities: [..."ABCDE"].map((name) => ({ type: "T", name, aliases: [] })) },
+    relations: {
+      relations: rows.map(([from_name, type, to_name, properties, event_time]) => ({
+        from_name,
+        type,
+        to_name,
+        properties,
+        event_time,
+      })),
+    },
+    preferences: { preferences: [] },
+    decisions: {
+      decisions: [{ title: "Visit D", actor_name: "A", steps: [{ from_name: "A", type: "VISITED", to_name: "D" }] }],
+    },
+  };
+  const g = graph({ llm: scripted(replies), extraction: "llm" });
+  const result = await g.insert.text("A worked at B, lives in C, visited D; C knows E; B partners with E.");
+  const advice = "and were stored as one; give each row its own id to keep them apart";
+  const clashes: [number, string, string, string][] = [
+    [2, "t:a", "WORKS_AT", "t:b"],
+    [2, "t:a", "LIVES_IN", "t:c"],
+    [3, "t:b", "PARTNERS_WITH", "t:e"],
+  ];
+  expect(result.warnings.map((w) => [w.code, w.message])).toEqual(
+    clashes.map(([n, a, t, b]) => [
+      "rows_folded",
+      `${n} relation rows share id '${ids.relationId(a, t, b)}' ${advice}`,
+    ]),
+  );
+  const stored = new Map((await g.relations.list()).items.map((r) => [`${r.type} ${r.to_entity}`, r]));
+  expect(Object.fromEntries([...stored].map(([key, r]) => [key, r.properties]))).toEqual({
+    "WORKS_AT t:b": {},
+    "LIVES_IN t:c": { flag: 1 },
+    "VISITED t:d": { x: 1, y: 2 },
+    "KNOWS t:e": { since: 2020, constructor: "x" },
+    "PARTNERS_WITH t:e": { tier: "silver" },
+  });
+  expect(["WORKS_AT t:b", "VISITED t:d"].map((key) => stored.get(key)?.event_time?.toISOString())).toEqual([
+    "2021-06-01T00:00:00.000Z",
+    "2020-01-01T00:00:00.000Z",
+  ]);
 });
 
 it("1556 names the stored id when extracted rows clash through schema aliases", async () => {

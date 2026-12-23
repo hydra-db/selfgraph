@@ -124,6 +124,96 @@ await forEachStore("seed index", (spec) => {
     expect(JSON.stringify(await g.search("charge card"))).not.toBe(before);
   });
 
+  it("reads the entities once per write", async () => {
+    const g = open({ resolver: "exact" });
+    const other = new SelfGraph(g.store, { namespace: g.namespace, resolver: "exact" });
+    await g.insert.facts({
+      entities: [
+        { type: "Person", name: "Ann" },
+        { type: "Company", name: "Acme" },
+      ],
+    });
+    const store = g.store as unknown as Record<string, ((...args: unknown[]) => unknown) | undefined>;
+    const scans: string[] = [];
+    for (const method of ["iterNodes", "matchNodes"]) {
+      const original = store[method]?.bind(g.store);
+      if (original === undefined) continue;
+      store[method] = (...args: unknown[]) => {
+        const options = args[2] as Record<string, unknown> | undefined;
+        if (args[1] === "Entity" && (method === "iterNodes" || (options !== undefined && "id_gt" in options)))
+          scans.push(method);
+        return original(...args);
+      };
+    }
+    const first = await g.search("ann");
+    await g.retrieve("acme");
+    await g.search("acme", { types: ["Company"] });
+    expect(scans).toHaveLength(1);
+    first.hits[0]!.entity!.aliases.push("changed");
+    expect((await g.search("ann")).hits[0]!.entity!.aliases).toEqual([]);
+    await other.insert.facts({ entities: [{ type: "Person", name: "Annie Ann" }] });
+    expect((await g.search("ann")).hits.map((h) => h.id)).toEqual(["person:ann", "person:annie-ann"]);
+    expect(scans).toHaveLength(2);
+  });
+
+  it("serves as_of and known_at reads from the index", async () => {
+    const g = open({ resolver: "exact" });
+    await g.insert.facts(
+      {
+        entities: [
+          { type: "Person", name: "Ann", properties: { note: "card" } },
+          { type: "Company", name: "Acme" },
+        ],
+      },
+      { source_id: "one" },
+    );
+    const before = new Date().toISOString();
+    await g.entities.update("person:ann", { properties: { note: "billing" } });
+    await g.insert.facts(
+      {
+        entities: [
+          { type: "Person", name: "Ann Card" },
+          { type: "Company", name: "Acme" },
+        ],
+        relations: [{ from_entity: "person:ann-card", type: "WORKS_AT", to_entity: "company:acme" }],
+      },
+      { source_id: "two" },
+    );
+    const store = g.store as unknown as Record<string, ((...args: unknown[]) => unknown) | undefined>;
+    const scans: string[] = [];
+    for (const method of ["iterNodes", "matchNodes"]) {
+      const original = store[method]?.bind(g.store);
+      if (original === undefined) continue;
+      store[method] = (...args: unknown[]) => {
+        const options = args[2] as Record<string, unknown> | undefined;
+        if (args[1] === "Entity" && (method === "iterNodes" || (options !== undefined && "id_gt" in options)))
+          scans.push(method);
+        return original(...args);
+      };
+    }
+    const timed = async (): Promise<unknown> => {
+      const out: unknown[] = [];
+      for (const at of [before, "2000-01-01", "2999-01-01"]) {
+        out.push(await g.search("ann card", { as_of: at }));
+        out.push(await g.search("billing", { as_of: at, types: ["Person"] }));
+        out.push(await g.search("ann", { known_at: at }));
+        out.push(await g.retrieve("ann acme", { k: 4, depth: 1, as_of: at, known_at: at }));
+      }
+      return JSON.parse(JSON.stringify(out));
+    };
+    expect((await g.search("ann")).hits.map((h) => h.id)).toEqual(["person:ann", "person:ann-card"]);
+    const indexed = await timed();
+    expect(scans).toHaveLength(1);
+    const access = (g as unknown as { graph: Access }).graph;
+    const index = access.seedIndex;
+    access.seedIndex = null;
+    try {
+      expect(await timed()).toEqual(indexed);
+    } finally {
+      access.seedIndex = index;
+    }
+  });
+
   it("drops histories over their byte budget", async () => {
     const g = open({ resolver: "exact" });
     const people = ["Ann", "Ann Card", "Zed"].map((name) => ({ type: "Person", name, properties: { note: "card" } }));

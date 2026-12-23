@@ -1,4 +1,6 @@
 import { expect, it } from "vitest";
+import { rerankTier } from "../src/access.js";
+import { surfaceHint } from "../src/errors.js";
 import type { Embedder, LLMClient, Reranker, SelfGraph, SelfGraphOptions } from "../src/index.js";
 import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
 
@@ -78,3 +80,12 @@ function suite(spec: StoreSpec): void {
 }
 
 await forEachStore("rerank", suite);
+
+it("rewords the rerank embedder hint for the CLI", () => {
+  expect(() => rerankTier("embeddings", null, "max")).toThrow(
+    "rerank 'embeddings' needs an embedder: pass embedder= to SelfGraph to rerank by embeddings",
+  );
+  expect(
+    surfaceHint("rerank 'embeddings' needs an embedder: pass embedder= to SelfGraph to rerank by embeddings"),
+  ).toBe("rerank 'embeddings' needs an embedder: which only the SDK can take; use --rerank lexical here");
+});

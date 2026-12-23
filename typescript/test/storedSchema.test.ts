@@ -1,8 +1,9 @@
+import { join } from "node:path";
 import { beforeAll, expect, it } from "vitest";
 import { SelfGraph, ValidationError } from "../src/index.js";
 import type { Schema } from "../src/schema.js";
 import { asSchema } from "../src/schema.js";
-import { buildCli, captureLog, KUZU_SPEC, uniqueNs } from "./helpers.js";
+import { buildCli, captureLog, KUZU_SPEC, runCli, tempDir, uniqueNs } from "./helpers.js";
 
 const SCHEMA: Schema = {
   entities: [{ name: "Person" }, { name: "Company", aliases: ["org"] }],
@@ -142,4 +143,17 @@ it("import snapshot restores the stored schema only into a graph without one", a
   expect(await other.importSnapshot(rows)).toEqual({ nodes: nodes - 1, edges: 0 });
   await using kept = await open(other.namespace);
   expect(kept.schema).toEqual(other.schema);
+});
+
+it("cli schema prints and exports the stored schema", () => {
+  const kuzu = ["--store", "kuzu", "--uri", join(tempDir("sg-stored-schema-"), "cli.kuzu")];
+  const env = { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined, SELFGRAPH_NAMESPACE: "default" };
+  const created = runCli(
+    [...kuzu, "--schema", JSON.stringify(SCHEMA), "entity", "create", "--name", "Ann", "--type", "Person"],
+    { env },
+  );
+  expect(created.code).toBe(0);
+  expect(runCli([...kuzu, "schema"], { env }).out).toEqual(asSchema(SCHEMA));
+  const exported = runCli([...kuzu, "schema", "export"], { env }).out as { node_types: Array<{ label: string }> };
+  expect(exported.node_types.map((t) => t.label)).toEqual(["Person", "Company"]);
 });

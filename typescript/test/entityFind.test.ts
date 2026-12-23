@@ -24,6 +24,15 @@ function suite(spec: StoreSpec): void {
     return g;
   };
 
+  it("filters by type, where a schema alias matches its type", async () => {
+    const g = await graph({
+      schema: { entities: [{ name: "Person", aliases: ["Human"] }, { name: "Company" }, { name: "Project" }] },
+    });
+    expect(ids(await g.entities.find("ann", { type: "person" }))).toEqual(["person:ann", "person:ann-lee"]);
+    expect(ids(await g.entities.find("ann", { type: "Human" }))).toEqual(["person:ann", "person:ann-lee"]);
+    expect(await g.entities.find("ann", { type: "Place" })).toEqual([]);
+  });
+
   it("scans for the same matches on a store without a key table", async () => {
     const g = await graph();
     const store = Object.assign(Object.create(g.store), { entitiesMatching: undefined });

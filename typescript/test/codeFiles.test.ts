@@ -157,6 +157,17 @@ it("keeps a readable exclude file when the other cannot be read", async () => {
   }
 });
 
+it("keeps a source folder named like a build folder when a not rule says so", async () => {
+  const root = fresh();
+  const files = { "build/out.py": "", "src/build/a.py": "", "src/release/b.py": "", "web/node_modules/c.py": "" };
+  const out = await scan(root, files);
+  expect([out.files.map((f) => f.path), out.ignored]).toEqual([[], 4]);
+  writeFileSync(join(root, ".selfgraphignore"), "!src/build/\n");
+  expect((await scan(root, {})).files.map((f) => f.path)).toEqual(["src/build/a.py"]);
+  const kept = await scan(root, {}, null, { patterns: ["!release/", "!node_modules/"] });
+  expect(kept.files.map((f) => f.path)).toEqual(["src/build/a.py", "src/release/b.py", "web/node_modules/c.py"]);
+});
+
 it("sees edits in a folder a not rule keeps when polling for watch", async () => {
   const root = fresh();
   await scan(root, {
@@ -173,6 +184,14 @@ it("sees edits in a folder a not rule keeps when polling for watch", async () =>
   ]);
   writeFileSync(join(root, "src", "build", "a.py"), "x = 22\n");
   expect(codeStamps([root], ["!vendor/"])).not.toEqual(before);
+});
+
+it("selects TSX files along with TypeScript", async () => {
+  const root = fresh();
+  const out = await scan(root, { "a.ts": "", "b.tsx": "", "c.js": "" }, null, { languages: ["typescript"] });
+  expect(out.files.map((f) => f.path)).toEqual(["a.ts", "b.tsx"]);
+  expect(out.skipped.map((s) => [s.path, s.reason])).toEqual([["c.js", "not_selected"]]);
+  expect((await scan(root, {}, null, { languages: ["tsx"] })).files.map((f) => f.path)).toEqual(["b.tsx"]);
 });
 
 it("raises when a limit is exceeded and rejects bad limits", async () => {
@@ -238,4 +257,9 @@ it("checks and prefixes roots", async () => {
   ] as Array<[string[], string]>) {
     await expect(checkRoots(roots)).rejects.toThrow(message);
   }
+});
+
+it("reads a file with LF line endings and no BOM", async () => {
+  const out = await scan(fresh(), { "a.py": "\uFEFFx = 1\r\ny = 2\rz = 3\n" });
+  expect(out.files.map((f) => f.text)).toEqual(["x = 1\ny = 2\nz = 3\n"]);
 });

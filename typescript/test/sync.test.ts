@@ -98,6 +98,50 @@ function suite(spec: StoreSpec): void {
     expect((await g.relations.get(likes))!.is_current).toBe(true);
   });
 
+  it("leaves the entities of a removed source out of entities.find", async () => {
+    const g = open({ extractor: countingExtractor() });
+    await g.insert.sync({ "a.md": "ann KNOWS bob", "b.md": "cat LIKES tea\nbob READS tea" });
+    await g.entities.create("cat", "Zoo");
+    await g.insert.sync({ "a.md": "ann KNOWS bob" }, { remove_missing: true });
+    const found = async (name: string, options = {}) => (await g.entities.find(name, options)).map((m) => m.entity.id);
+    expect([await found("cat"), await found("cat", { limit: 1 }), await found("tea", { fuzzy: true })]).toEqual([
+      ["zoo:cat"],
+      ["zoo:cat"],
+      [],
+    ]);
+    expect(await found("bob")).toEqual(["thing:bob"]);
+    await g.insert.sync({ "a.md": "ann KNOWS bob", "b.md": "cat LIKES tea" });
+    expect(await found("cat")).toEqual(["thing:cat", "zoo:cat"]);
+  });
+
+  it("stops counting a removed or replaced source toward source counts", async () => {
+    const g = open({ extractor: countingExtractor() });
+    const first = await g.insert.sync({ "a.md": "ann KNOWS bob", "b.md": "ann KNOWS bob" });
+    const rid = first.sources[0]!.result!.relations[0]!.id;
+    const counts = async (opts = {}) => {
+      const found = (await g.retrieve("ann", opts)).subgraph;
+      return [found.relations.map((r) => r.source_count), found.entities.map((e) => [e.id, e.source_count])];
+    };
+    const current = async () => [
+      (await g.relations.get(rid))!.source_count,
+      (await g.entities.get("thing:ann"))!.source_count,
+    ];
+    const then = first.sources[1]!.result!.created_at;
+    await g.insert.sync({ "a.md": "" });
+    expect(await current()).toEqual([1, 1]);
+    expect((await g.readiness()).counts!.sources).toBe(1);
+    expect((await g.relations.evidence(rid)).items.map((e) => e.source_id)).toEqual(["b.md", "a.md"]);
+    expect(await counts({ known_at: then })).toEqual([[2], expect.arrayContaining([["thing:ann", 2]])]);
+    expect(await counts()).toEqual([[1], expect.arrayContaining([["thing:ann", 1]])]);
+    await g.insert.sync({ "a.md": "ann KNOWS bob" });
+    expect(await current()).toEqual([2, 2]);
+    expect((await g.readiness()).counts!.sources).toBe(2);
+    await g.insert.sync({ "a.md": "ann KNOWS bob", "b.md": "ann LIKES tea" });
+    expect(await current()).toEqual([1, 2]);
+    await g.insert.sync({ "a.md": "ann KNOWS bob", "b.md": "ann LIKES tea", "c.md": "ann KNOWS bob" });
+    expect(await current()).toEqual([2, 3]);
+  });
+
   it.skipIf(spec.transactional)("counts exactly after a restore stopped after its version marks", async () => {
     const g = open({ extractor: countingExtractor() });
     const files = Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`${i}.md`, "ann KNOWS bob"]));
@@ -133,6 +177,22 @@ function suite(spec: StoreSpec): void {
       true,
       false,
     ]);
+  });
+
+  it("keeps the count of a source restated without a fact until it is replaced", async () => {
+    const counter = countingExtractor();
+    const g = open({ extractor: counter });
+    const first = await g.insert.sync({ "a.md": "ann KNOWS bob", "b.md": "ann KNOWS bob" });
+    const rid = first.sources[0]!.result!.relations[0]!.id;
+    const extract = counter.extract.bind(counter);
+    counter.extract = (document) => extract({ ...document, text: document.text.replace("KNOWS", "LIKES") });
+    await g.insert.sync({ "a.md": "ann KNOWS bob" }, { force: true });
+    expect((await g.relations.get(rid))!.source_count).toBe(2);
+    counter.extract = extract;
+    await g.insert.sync({ "c.md": "ann KNOWS bob" });
+    expect((await g.relations.get(rid))!.source_count).toBe(3);
+    await g.insert.sync({ "b.md": "" });
+    expect((await g.relations.get(rid))!.source_count).toBe(2);
   });
 
   it("writes a sync that failed mid-write again", async () => {
@@ -311,6 +371,24 @@ function suite(spec: StoreSpec): void {
     ]);
   });
 
+  it("extracts again with force and retires what the text no longer yields", async () => {
+    const counter = countingExtractor();
+    const g = open({ extractor: counter });
+    const first = await g.insert.sync({ "a.md": "ann KNOWS bob" });
+    const knows = first.sources[0]!.result!.relations[0]!.id;
+    expect(statuses(await g.insert.sync({ "a.md": "ann KNOWS bob" }))).toEqual({ "a.md": "unchanged" });
+    const extract = counter.extract.bind(counter);
+    counter.extract = (document) => extract({ ...document, text: document.text.replace("KNOWS", "LIKES") });
+    const forced = await g.insert.sync({ "a.md": "ann KNOWS bob" }, { force: true });
+    expect(statuses(forced)).toEqual({ "a.md": "updated" });
+    expect(counter.calls).toBe(2);
+    expect(forced.sources[0]!.source_diff!.retired).toEqual([knows]);
+    expect(await g.relations.get(knows)).toBeNull();
+    await expect(g.insert.sync({ "a.md": "ann KNOWS bob" }, { force: "yes" as never })).rejects.toThrow(
+      /^force must be a boolean/,
+    );
+  });
+
   it("extracts again a re-extraction that failed mid-write", async () => {
     const g = open({ extraction: "regex" });
     await g.insert.sync({ "a.md": "ann KNOWS bob" });
@@ -486,6 +564,39 @@ function suite(spec: StoreSpec): void {
     const gone = await g.insert.sync({ "notes.md": "Ann." });
     expect(gone.sources[0]!.source_diff!.retired).toEqual([works]);
     expect((await g.relations.list()).items).toEqual([]);
+  });
+
+  it("matches a dropped extracted relation to a spelling variant of a stored entity", async () => {
+    let reply = {
+      entities: [
+        ["Person", "Dr. Lee"],
+        ["Organization", "MD Anderson"],
+        ["Person", "Bob"],
+        ["Person", "Cy"],
+      ],
+      relations: [
+        ["Dr. Lee", "WORKS_AT", "MD Anderson"],
+        ["Bob", "KNOWS", "Cy"],
+      ],
+    };
+    const llm: LLMClient = {
+      async generate({ output }) {
+        const [field] = Object.keys((output as unknown as { shape: object }).shape);
+        if (field === "entities") return { entities: reply.entities.map(([type, name]) => ({ type, name })) } as never;
+        if (field === "relations")
+          return {
+            relations: reply.relations.map(([from_entity, type, to_entity]) => ({ from_entity, type, to_entity })),
+          } as never;
+        return { [field as string]: [] } as never;
+      },
+    };
+    const g = open({ llm });
+    const first = await g.insert.sync({ "notes.md": "Dr. Lee works at MD Anderson. Bob knows Cy." });
+    const works = first.sources[0]!.result!.relations.find((r) => r.type === "WORKS_AT")!.id;
+    reply = { entities: [["Organization", longName]], relations: [["Dr Lee", "WORKS_AT", longName]] };
+    const edited = await g.insert.sync({ "notes.md": `Dr Lee works at ${longName}.` });
+    expect(edited.sources[0]!.status).toBe("updated");
+    expect((await g.relations.list()).items.map((r) => r.id)).toEqual([works]);
   });
 
   it("keeps the facts of the steps of a dropped extracted decision", async () => {

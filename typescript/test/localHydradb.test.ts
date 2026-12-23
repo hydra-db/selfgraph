@@ -507,6 +507,26 @@ it("leaves the write lease of a node another process is starting", async () => {
   expect(existsSync(join(lease, "v2", "cell-0"))).toBe(false);
 });
 
+it.skipIf(process.platform === "win32" || !openssl)(
+  "takes over a lock that cannot be parsed only once it is old",
+  async () => {
+    const folder = projectCert(defaultStorePath("hydradb"));
+    const port = nodePort(folder);
+    const { tries } = fakeDocker(folder, port);
+    const lock = join(folder, "node.lock");
+    writeFileSync(lock, "");
+    const started = ensureNode(folder, port, true);
+    await new Promise((done) => setTimeout(done, 1000));
+    expect(lines(tries)).toEqual([]);
+    unlinkSync(lock);
+    const serving = serveNode(port, tries, 0);
+    await started;
+    serving.stop();
+    await serving.ready;
+    expect(lines(tries)).toEqual(["tried"]);
+  },
+);
+
 it("takes over a lock past its age limit", async () => {
   const folder = defaultStorePath("hydradb");
   const port = nodePort(folder);

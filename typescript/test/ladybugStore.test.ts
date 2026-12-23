@@ -98,6 +98,21 @@ describe.skipIf(ladybug === undefined)("LadybugStore", () => {
     }
   });
 
+  it("names its package in the version check", async () => {
+    const spy = vi.spyOn(ladybug!.Database, "getVersion").mockReturnValue("0.22.0");
+    try {
+      expect(() => new LadybugStore(join(dir, "old.lbug"))).toThrow(
+        expect.objectContaining({
+          code: "outdated_package",
+          message:
+            "LadybugStore needs @ladybugdb/core 0.23.1 or later, found 0.22.0; npm install @ladybugdb/core@^0.23.1",
+        }),
+      );
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("migrates a Kuzu graph with its history into a new LadybugDB file", async () => {
     const [kuzu, target] = [join(dir, "graph.kuzu"), join(dir, "graph.lbug")];
     const g = new SelfGraph(new KuzuStore(kuzu), { namespace: "team", schema: SPEC, contradiction: "supersede" });

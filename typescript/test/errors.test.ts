@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { buildGraph } from "../src/client.js";
 import {
+  connectionReason,
   escapeControls,
   graphUnavailable,
   HINTS,
@@ -347,6 +348,27 @@ describe("error codes", () => {
     expect(codes).toEqual(Object.fromEntries(Object.keys(HINTS).map((code) => [code, code])));
   }, 60_000);
 
+  it("reports a dropped connection as retryable and a failed connect as unreachable", () => {
+    const uri = "bolt://127.0.0.1:7687";
+    const dropped = [
+      "Failed to read from defunct connection IPv4Address(('127.0.0.1', 7687))",
+      "Failed to connect to server. Caused by: read ECONNRESET",
+      "Connection was closed by server",
+    ];
+    const failed = [
+      "Couldn't connect to 127.0.0.1:7687:\nConnection to 127.0.0.1:7687 closed with incomplete handshake",
+      "Failed to connect to server. Caused by: connect ECONNREFUSED 127.0.0.1:7687",
+    ];
+    const mapped = [...dropped, ...failed].map((message) =>
+      queryError(Object.assign(new Error(message), { code: "ServiceUnavailable" }), uri, null, "Cypher", () => false),
+    );
+    expect(mapped.map((e) => [e.constructor.name, e.code, e.retryable])).toEqual([
+      ...Array(3).fill(["TransientError", "connection_lost", true]),
+      ...Array(2).fill(["StoreError", "store_unreachable", false]),
+    ]);
+    expect(mapped[2]?.message).toBe("lost the connection to bolt://127.0.0.1:7687: Connection was closed by server");
+  });
+
   it("retries a uniqueness violation only on SelfGraph's own key", () => {
     const neo4jConstraint = "Neo.ClientError.Schema.ConstraintValidationFailed";
     const memgraph = "Memgraph.ClientError.MemgraphError.MemgraphError";
@@ -362,6 +384,14 @@ describe("error codes", () => {
     expect(mapped.map((e) => [e.retryable, e.code])).toEqual(
       cases.map(([, , retryable]) => [retryable, retryable ? "write_conflict" : "query_failed"]),
     );
+  });
+
+  it("reads a failed connection in plain words", () => {
+    const bolt = (cause: string) => new Error(`Failed to connect to server. Caused by: ${cause}`);
+    expect([
+      connectionReason(bolt("getaddrinfo ENOTFOUND nohost.invalid")),
+      connectionReason(bolt("connect ECONNREFUSED 127.0.0.1:1")),
+    ]).toEqual(["host not found", "connection refused"]);
   });
 
   it("escapes control characters in a failed query", async () => {

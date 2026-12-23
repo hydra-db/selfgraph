@@ -355,6 +355,31 @@ function suite(spec: StoreSpec) {
     },
   );
 
+  it("still merges matching preference ids", async () => {
+    const g = fresh();
+    await g.entities.create("Ada", "Person");
+    await g.entities.create("Tea", "Drink");
+    const pref = { subject_entity: "person:ada", key: "drink", value_entity: "drink:tea" };
+    await g.preferences.create("person:ada", "drink", "drink:tea", { id: "preference:stored", strength: 0.2 });
+    const batch = [
+      { ...pref, id: "preference:stored", strength: 0.9 },
+      { ...pref, id: "preference:fresh", strength: 0.2 },
+      { ...pref, id: "preference:fresh", strength: 0.9 },
+    ];
+
+    const result = await g.insert.facts({ preferences: batch }, { source_id: "restated" });
+
+    expect(result.preferences.map((p) => p.id)).toEqual(["preference:stored", "preference:fresh"]);
+    for (const [pid, versions] of [
+      ["preference:stored", 2],
+      ["preference:fresh", 1],
+    ] as const) {
+      const preference = await g.preferences.get(pid);
+      expect([preference?.subject_entity, preference?.key, preference?.strength]).toEqual(["person:ada", "drink", 0.9]);
+      expect(await g.preferences.versions(pid)).toHaveLength(versions);
+    }
+  });
+
   it.runIf(spec.name === "kuzu")("batches relation ID preflight reads", async () => {
     const g = fresh();
     await g.entities.create("Ada", "Person");
@@ -470,6 +495,40 @@ function suite(spec: StoreSpec) {
     expect((await g.relations.list({ type: rel.type })).items.map((r) => r.id)).toEqual([rel.id]);
     const facts = { relations: [{ from_entity: "thing:app", type: "uses k8s", to_entity: "thing:cluster" }] };
     expect((await g.insert.facts(facts)).relations.map((r) => r.id)).toEqual([rel.id]);
+  });
+
+  it("binds relation, preference and decision cursors to their normalized filters", async () => {
+    const g = fresh();
+    const names = ["P0", "P1", "P2"].map((name) => ({ type: "Person", name }));
+    const companies = ["Co1", "Co2"].map((name) => ({ type: "Company", name }));
+    await g.insert.facts({ entities: [...names, ...companies, { type: "Team", name: "P0" }] });
+    for (const to of ["person:p1", "person:p2"]) await g.relations.create("person:p0", "KNOWS", to);
+    for (const i of [1, 2]) {
+      await g.preferences.create("person:p0", "employer", `company:co${i}`);
+      await g.decisions.create(`D${i}`, { actor_entity: "person:p0" });
+    }
+    const known = await g.relations.list({ type: "KNOWS", limit: 1 });
+    const fromP0 = await g.relations.list({ from_entity: "person:p0", limit: 1 });
+    const prefs = await g.preferences.list("person:p0", { key: "employer", stance: "preference", limit: 1 });
+    const decided = await g.decisions.list({ actor_entity: "person:p0", limit: 1 });
+    const named = await g.entities.list({ name: "P0", limit: 1 });
+    const equivalent = [
+      () => g.entities.list({ name: " P0 ", limit: 1, cursor: named.next_cursor }),
+      () => g.relations.list({ type: "knows", limit: 1, cursor: known.next_cursor }),
+      () => g.relations.list({ from_entity: " Person:P0", limit: 1, cursor: fromP0.next_cursor }),
+      () => g.preferences.list("Person:P0", { key: "employer", stance: "preference", cursor: prefs.next_cursor }),
+      () => g.decisions.list({ actor_entity: "Person:P0", cursor: decided.next_cursor }),
+    ];
+    for (const call of equivalent) expect((await call()).items).toHaveLength(1);
+    const mismatched = [
+      () => g.relations.list({ type: "KNOWS", include_invalidated: true, cursor: known.next_cursor }),
+      () => g.preferences.list("person:p0", { key: "employer", stance: "disinterest", cursor: prefs.next_cursor }),
+      () => g.decisions.list({ actor_entity: "person:p0", status: "reversed", cursor: decided.next_cursor }),
+    ];
+    for (const call of mismatched) {
+      await expect(call()).rejects.toMatchObject({ code: "invalid_cursor", field: "cursor" });
+      await expect(call()).rejects.toThrow("was returned for other filters; pass the filters of");
+    }
   });
 
   it("creates, conflicts on, reads, pages, merges updates, and deletes entities", async () => {
@@ -1785,6 +1844,22 @@ function suite(spec: StoreSpec) {
       expect(context).not.toContain("GRAPH | B [P]");
       expect(fallback(context)).toBeLessThanOrEqual(7);
     });
+
+    it("keeps a negative real-tokenizer newline delta", async ({ skip }) => {
+      const { countTokens } = await chunking.loadTokenizer();
+      if (countTokens("") !== 0) skip();
+      const g = fresh({ extractor: annExtractor });
+      const passage = 'Ann ="";';
+      await g.insert.text(passage, { source_id: "negative-delta" });
+      const source = `SOURCE | ${passage}`;
+      const expected = `${source}\nGRAPH | Ann [Person]`;
+      expect(countTokens(source)).toBe(6);
+      expect(countTokens(`${source}\n`) - countTokens(source)).toBe(-2);
+      expect(countTokens(expected)).toBe(10);
+      const { context } = await g.retrieve("Ann", { budget_tokens: 10 });
+      expect(context).toBe(expected);
+      expect(countTokens(context)).toBeLessThanOrEqual(10);
+    });
   });
 
   for (const strategy of ["bfs", "dfs", "ppr"] as const) {
@@ -1870,6 +1945,27 @@ function suite(spec: StoreSpec) {
       spy.mockRestore();
     }
   });
+
+  it.each(["depth", "k", "max_nodes", "budget_tokens"] as const)(
+    "uses the retrieval default when %s is explicitly undefined",
+    async (option) => {
+      const g = fresh();
+      const root = await g.entities.create("Ada", "Person");
+      const neighbor = await g.entities.create("Bob", "Person");
+      await g.insert.facts({
+        entities: Array.from({ length: 21 }, (_, i) => ({ type: "Person", name: `Ada Contact ${i}` })),
+      });
+      const notes = "word ".repeat(3500);
+      await g.relations.create(root.id, "KNOWS", neighbor.id, { properties: { notes } });
+
+      const expected = await g.retrieve("Ada");
+      expect(expected.seeds).toHaveLength(20);
+      expect(expected.subgraph.relations).toHaveLength(1);
+      expect(expected.context).not.toContain(notes);
+      expect(await g.retrieve("Ada", { [option]: undefined })).toEqual(expected);
+      await expect(g.retrieve("Ada", { [option]: null })).rejects.toThrow(ValidationError);
+    },
+  );
 
   it("matches queries across case folding, NFC, and CJK", async () => {
     await graph.entities.create("Hauptstraße", "Place", { properties: { city: "Berlin" } });
@@ -2776,6 +2872,43 @@ describe("property values", () => {
     expect((await g.entities.update(jane.id, { name: "JD" })).aliases).toEqual(["Annié", "Janie", "Jane Doe"]);
   });
 
+  it("keeps the old name as an alias on a rename and warns when the new name is taken (#1437)", async () => {
+    const g = open();
+    await g.insert.facts({
+      entities: [
+        { type: "Company", name: "Twitter" },
+        { type: "Person", name: "Jack" },
+        { type: "Person", name: "Ann" },
+        { type: "Person", name: "Bob" },
+      ],
+      relations: [{ from_entity: "person:jack", type: "FOUNDED", to_entity: "company:twitter" }],
+    });
+    const x = await g.entities.update("company:twitter", { name: "X" });
+    expect([x.name, x.aliases, x.warnings]).toEqual(["X", ["Twitter"], []]);
+    expect((await g.retrieve("who founded Twitter")).reason).toBeNull();
+    expect((await g.search("Twitter")).hits.map((h) => h.id)).toEqual(["company:twitter"]);
+    expect((await g.entities.update("company:twitter", { name: "Twitter", remove_aliases: ["X"] })).aliases).toEqual(
+      [],
+    );
+    const ann = await g.entities.update("person:ann", { name: "Bob" });
+    expect(ann.aliases).toEqual(["Ann"]);
+    expect(ann.warnings.map((w) => [w.code, w.message])).toEqual([
+      [
+        "duplicate_name",
+        "entity 'person:ann' was renamed to 'Bob', the name of 'person:bob' of the same type; a lookup by that name finds both",
+      ],
+    ]);
+    expect((await g.entities.update("person:ann", { properties: { age: 30 } })).warnings).toEqual([]);
+    const [jack] = await g.entities.updateMany([{ id: "person:jack", name: "Ann" }]);
+    expect([jack!.aliases, jack!.warnings]).toEqual([["Jack"], []]);
+    const holder = await g.insert.facts(
+      { relations: [{ from_entity: "person:ann", type: "KNOWS", to_entity: "person:zoe" }] },
+      { placeholders: true },
+    );
+    expect(holder.warnings.map((w) => w.code)).toEqual(["placeholder_created"]);
+    expect((await g.entities.update("person:zoe", { name: "Zoe Lee" })).aliases).toEqual([]);
+  });
+
   it("warns on a name clash when alias holders sort first (#1479)", async () => {
     const g = open({ resolver: "exact" });
     await g.insert.facts({
@@ -2793,6 +2926,26 @@ describe("property values", () => {
         "entity 'person:ann' was renamed to 'Bob', the name of 'person:bob' of the same type; a lookup by that name finds both",
       ],
     ]);
+  });
+
+  it("keeps the stored type on insert when only its case differs", async () => {
+    const g = open();
+    const ibm = { type: "Company", name: "International Business Machines", aliases: ["IBM"] };
+    const first = await g.insert.facts({
+      entities: [ibm, { type: "COMPANY", name: "International Business Machines" }],
+    });
+    expect(first.entities.map((e) => e.type)).toEqual(["Company"]);
+    const again = await g.insert.facts({ entities: [{ type: "company", name: "International Business Machines" }] });
+    expect(again.entities[0]?.type).toBe("Company");
+    expect(again.entities[0]?.updated_at).toEqual(first.entities[0]?.updated_at);
+    await g.insert.facts({ entities: [{ type: "Company", name: "IBM" }] });
+    expect((await g.entities.list()).items.map((e) => [e.id, e.type])).toEqual([
+      ["company:international-business-machines", "Company"],
+    ]);
+    await g.entities.create("Bob", "person");
+    const withSchema = { schema: { entities: [{ name: "Person" }] } };
+    const typed = await g.insert.facts({ entities: [{ type: "person", name: "Bob" }] }, withSchema);
+    expect(typed.entities[0]?.type).toBe("Person");
   });
 
   it("checks entity types and ids, and keeps the stored type on a case-only update", async () => {
@@ -2962,6 +3115,20 @@ describe("property values", () => {
     expect((await g.retrieve("zebracorn", { k: 3 })).seeds.map((s) => s.id)).toEqual(["tool:zebracorn-common"]);
     expect((await g.retrieve("filler 05099", { k: 1 })).seeds[0]!.id).toBe("filler:filler-05099-common");
   }, 120_000);
+
+  it("passes the insert metadata to a custom extractor", async () => {
+    const seen: unknown[] = [];
+    const g = open({
+      extractor: {
+        extract: async (document) => {
+          seen.push([document.media_type, document.metadata]);
+          return { entities: [], relations: [] };
+        },
+      },
+    });
+    await g.insert.text("hello", { metadata: { lang: "en" }, event_time: "2024-05-01T00:00:00Z" });
+    expect(seen).toEqual([["text/plain", { lang: "en" }]]);
+  });
 
   it("filters entity types ignoring case and through schema aliases", async () => {
     const g = open();

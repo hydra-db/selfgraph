@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { devNull } from "node:os";
 import { join } from "node:path";
 
@@ -226,6 +226,53 @@ function suite(spec: StoreSpec): void {
       ["Guard avg", "Ann"],
       ["Add notes", "Ann"],
     ]);
+  });
+
+  it("does not extract an unchanged message again when only its links change", async () => {
+    const [root, first, second] = repo();
+    const llm = conceptLlm();
+    const g = await indexed(open({ llm }));
+    await g.code.commits(root);
+    const each = llm.calls / 2;
+    const v3 = V2.replace("sum(xs)", "sum(xs) or 0");
+    writeFileSync(join(root, "stats.py"), v3);
+    git(root, ["commit", "-qam", "Guard total"], "2026-03-04T05:06:07+00:00");
+    await index(g, v3);
+    const result = await g.code.commits(root);
+    const third = git(root, ["rev-parse", "HEAD"]);
+    expect(Object.fromEntries(statuses(result))).toEqual({
+      [`commit:${first}`]: "unchanged",
+      [`commit:${second}`]: "updated",
+      [`commit:${third}`]: "added",
+    });
+    expect(llm.calls).toBe(3 * each);
+  });
+
+  it("runs git a fixed number of times however many commits", async () => {
+    const [root] = repo();
+    const g = await indexed(open());
+    const bin = tempDir("sg-commits-bin-");
+    const log = join(bin, "log");
+    const real = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    writeFileSync(join(bin, "git"), `#!/bin/sh\necho x >> '${log}'\nexec '${real}' "$@"\n`, { mode: 0o755 });
+    const counted = async (): Promise<number> => {
+      const saved = process.env.PATH;
+      writeFileSync(log, "");
+      process.env.PATH = `${bin}:${saved}`;
+      try {
+        await g.code.commits(root);
+      } finally {
+        process.env.PATH = saved;
+      }
+      return readFileSync(log, "utf8").split("\n").filter(Boolean).length;
+    };
+    const few = await counted();
+    for (let n = 0; n < 4; n++) {
+      writeFileSync(join(root, "stats.py"), `${V2}# ${n}\n`);
+      git(root, ["commit", "-qam", `Note ${n}`]);
+    }
+    await index(g, `${V2}# 3\n`);
+    expect([few, await counted()]).toEqual([6, 6]);
   });
 
   it("names paths as code.index does with several roots", async () => {

@@ -1,6 +1,6 @@
 import { join } from "node:path";
 
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import {
   DEFAULT_SETTINGS,
@@ -36,6 +36,8 @@ const FACTS = {
   relations: [{ from_entity: "person:ada-lovelace", type: "VISITED", to_entity: "place:nyc" }],
 };
 const ADA = ["person:ada-lovelace", "person:augusta-king"];
+
+const SMITHERS = ["person:jonathan-smithers", "person:jonathon-smithers"];
 const NYC = ["place:big-apple", "place:new-york"];
 const WORDS =
   "Ada ada Lovelace Lovelase Jon John Jonathan Smithers Jr II C++ C# C GPT-4 4o 12 13 A B Acme acme Corp Corp. Café Cafe Straße STRASSE".split(
@@ -158,6 +160,27 @@ function suite(spec: StoreSpec) {
       const threshold = [0.3, 0.6, 0.8, 0.92, 1][seed % 5]!;
       expect(await groups(g, { threshold, limit: 1000 })).toEqual(await everyPair(g, threshold));
     }
+  });
+
+  it("scores only the pairs that can pair", async () => {
+    const g = open({ resolver: "exact" });
+    const numbered = Array.from({ length: 200 }, (_, i) => ({ type: "Project", name: `Project ${i}` }));
+    await g.insert.facts({ entities: [...numbered, ...PEOPLE] });
+    const scored: string[] = [];
+    const score = DefaultResolver.prototype.score;
+    const spy = vi.spyOn(DefaultResolver.prototype, "score").mockImplementation(function (this: DefaultResolver, a, b) {
+      scored.push(b.id);
+      return score.call(this, a, b);
+    });
+    try {
+      expect(await groups(g)).toEqual([
+        [ADA, "external_id", 1],
+        [SMITHERS, "similarity", 0.9765],
+      ]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(scored.sort()).toEqual(["person:augusta-king", "person:jonathon-smithers"]);
   });
 
   it("stops a scan when its signal aborts while no pair can pair", async () => {

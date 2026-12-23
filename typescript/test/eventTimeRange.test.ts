@@ -10,6 +10,12 @@ import { forEachStore, freshGraphs, SINGLE_EMPLOYER, type StoreSpec, tempKuzu, u
 
 const Q3 = { valid_from: "2024-07-01", valid_to: "2024-10-01" };
 
+const PRE_AS_OF_PLAIN =
+  "W251bGwsbnVsbCxudWxsLGZhbHNlLG51bGwsbnVsbCwib3ZlcmxhcHMiLCJyZWxhdGlvbjo3NDE2NDkwYjA3ZTQ5N2NiMGQ4NDQ5M2EiXQ==";
+
+const PRE_AS_OF_RANGE =
+  "W251bGwsbnVsbCxudWxsLGZhbHNlLCIyMDI0LTA3LTAxIiwiMjAyNC0xMC0wMSIsIm92ZXJsYXBzIiwicmVsYXRpb246YTRiNjk4OTY3ZmNlYjJjNzJjYzgxZjgzIl0=";
+
 const hired = (person: string, company: string, when: string) => ({
   entities: [
     { name: person, type: "Person" },
@@ -56,6 +62,39 @@ function suite(spec: StoreSpec) {
     expect(found.map((r) => r.from_entity)).toEqual(["person:bob"]);
   });
 
+  it("follows supersession and revisions", async () => {
+    const g = open({ schema: SINGLE_EMPLOYER, contradiction: "supersede" });
+    await g.insert.facts(hired("Ann", "Acme", "2024-01-01"));
+    await g.entities.create("Globex", "Company");
+    const acme = (await g.relations.list()).items[0]!;
+    await g.relations.update(acme.id, { set_properties: { role: "cto" }, event_time: "2024-03-01" });
+    await g.relations.create("person:ann", "WORKS_AT", "company:globex", { event_time: "2024-08-01" });
+    const held = async (window: Record<string, string>) =>
+      (await g.relations.list(window)).items.map((r) => [r.to_entity, r.properties.role ?? null]);
+    expect((await held(Q3)).sort()).toEqual([
+      ["company:acme", "cto"],
+      ["company:globex", null],
+    ]);
+    expect(await held({ ...Q3, valid_mode: "starts" })).toEqual([["company:globex", null]]);
+    expect(await held({ valid_from: "2024-01-15", valid_to: "2024-02-01" })).toEqual([["company:acme", null]]);
+    expect(await held({ valid_from: "2024-02-01", valid_to: "2024-04-01" })).toEqual([["company:acme", "cto"]]);
+    const revised = { valid_from: "2024-02-01", valid_to: "2024-04-01", valid_mode: "starts" };
+    expect(await held(revised)).toEqual([["company:acme", "cto"]]);
+    expect(await held({ valid_from: "2024-09-01" })).toEqual([["company:globex", null]]);
+  });
+
+  it("adds nothing outside a range with include_invalidated", async () => {
+    const g = open({ schema: SINGLE_EMPLOYER, contradiction: "supersede" });
+    await g.insert.facts(hired("Ann", "Acme", "2023-01-01"));
+    await g.entities.create("Globex", "Company");
+    await g.relations.create("person:ann", "WORKS_AT", "company:globex", { event_time: "2023-06-01" });
+    const held = async (window: Record<string, string>) =>
+      (await g.relations.list({ ...window, include_invalidated: true })).items.map((r) => r.to_entity).sort();
+    expect(await held({ ...Q3, valid_mode: "starts" })).toEqual([]);
+    expect(await held(Q3)).toEqual(["company:globex"]);
+    expect(await held({ valid_from: "2023-03-01", valid_to: "2023-04-01" })).toEqual(["company:acme"]);
+  });
+
   it("keeps retired relations to what known_at knew with include_invalidated", async () => {
     const g = open({ schema: SINGLE_EMPLOYER, contradiction: "supersede" });
     await g.entities.create("Ann", "Person");
@@ -80,6 +119,48 @@ function suite(spec: StoreSpec) {
       ["company:globex", true],
     ]);
     expect(await g.relations.get(acme.id)).toBeNull();
+  });
+
+  it("carries as_of and known_at in a list cursor", async () => {
+    const g = await staffed(open({ schema: SINGLE_EMPLOYER }));
+    const first = await g.relations.list({ limit: 1, as_of: "2024-09-01" });
+    const rest = await g.relations.list({ limit: 1, cursor: first.next_cursor!, as_of: "2024-09-01" });
+    expect([...first.items, ...rest.items].map((r) => r.from_entity).sort()).toEqual(["person:ann", "person:bob"]);
+    for (const other of [{}, { as_of: "2024-12-01" }, { as_of: "2024-09-01", known_at: "2024-09-01" }]) {
+      await expect(g.relations.list({ limit: 1, cursor: first.next_cursor!, ...other })).rejects.toMatchObject({
+        code: "invalid_cursor",
+      });
+    }
+  });
+
+  it("resumes a list cursor from before as_of", async () => {
+    const g = await staffed(open({ schema: SINGLE_EMPLOYER }));
+    expect((await g.relations.list({ limit: 1 })).next_cursor).toBe(PRE_AS_OF_PLAIN);
+    const rest = await g.relations.list({ limit: 2, cursor: PRE_AS_OF_PLAIN });
+    expect(rest.items.map((r) => r.from_entity).sort()).toEqual(["person:ann", "person:bob"]);
+    const window = { valid_from: "2024-07-01", valid_to: "2024-10-01" };
+    expect((await g.relations.list({ limit: 1, ...window })).next_cursor).toBe(PRE_AS_OF_RANGE);
+    const ranged = await g.relations.list({ cursor: PRE_AS_OF_RANGE, ...window });
+    expect(ranged.items.map((r) => r.from_entity)).toEqual(["person:bob"]);
+    for (const at of [{ as_of: "2024-09-01" }, { known_at: "2024-09-01" }]) {
+      await expect(g.relations.list({ limit: 1, cursor: PRE_AS_OF_PLAIN, ...at })).rejects.toMatchObject({
+        code: "invalid_cursor",
+      });
+    }
+    const timed = (await g.relations.list({ limit: 1, as_of: "2024-12-01" })).next_cursor!;
+    await expect(g.relations.list({ limit: 1, cursor: timed })).rejects.toMatchObject({ code: "invalid_cursor" });
+  });
+
+  it("iterates relations as of a time across pages", async () => {
+    const g = await staffed(open({ schema: SINGLE_EMPLOYER }));
+    const collect = async (at: Record<string, string | Date>) => {
+      const seen: string[] = [];
+      for await (const r of g.relations.iterate({ limit: 1, ...at })) seen.push(r.from_entity);
+      return seen.sort();
+    };
+    expect(await collect({ as_of: "2024-09-01" })).toEqual(["person:ann", "person:bob"]);
+    expect(await collect({ as_of: "2024-03-01" })).toEqual(["person:ann"]);
+    expect(await collect({ as_of: "2024-09-01", known_at: new Date() })).toEqual(["person:ann", "person:bob"]);
   });
 
   it("reads a range as the graph held it with known_at", async () => {

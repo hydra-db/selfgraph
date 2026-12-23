@@ -391,6 +391,40 @@ function suite(spec: StoreSpec) {
     expect(decision?.summary).toBe("later");
   });
 
+  it("gates merges by type, with schema parent closure, and merges a Thing into a typed entity only", async () => {
+    let g = open({ resolver: "default" });
+    await seed(g, { type: "Company", name: "Apple Inc", aliases: ["Apple"] });
+    expect((await g.insert.facts({ entities: [{ type: "Fruit", name: "Apple" }] })).merges).toEqual([]);
+
+    const schema = {
+      entities: [{ name: "Person" }, { name: "Manager", parent: "Person" }, { name: "Engineer", parent: "Person" }],
+    };
+    g = open({ resolver: "default", schema });
+    await seed(g, { type: "Person", name: "Grace Hopper", aliases: ["Amazing Grace"] });
+    await seed(g, { type: "Manager", name: "Linus Torvalds", aliases: ["Linus"] });
+    await seed(g, { type: "Engineer", name: "Ken Thompson", aliases: ["Ken"] });
+    const down = await g.insert.facts({ entities: [{ type: "Manager", name: "Amazing Grace" }] });
+    expect(down.merges.map((m) => m.survivor_id)).toEqual([entityId("Person", "Grace Hopper")]);
+    const up = await g.insert.facts({ entities: [{ type: "Person", name: "Linus" }] });
+    expect(up.merges.map((m) => m.survivor_id)).toEqual([entityId("Manager", "Linus Torvalds")]);
+    expect((await g.insert.facts({ entities: [{ type: "Manager", name: "Ken" }] })).merges).toEqual([]);
+
+    g = open({ resolver: "default" });
+    const res = await g.insert.facts({
+      entities: [
+        { type: "Thing", name: "Robert Johnson" },
+        { type: "Person", name: "Robert Johnson" },
+      ],
+    });
+    expect(res.merges.map((m) => [m.absorbed_id, m.survivor_id, m.reason])).toEqual([
+      ["thing:robert-johnson", "person:robert-johnson", "alias"],
+    ]);
+    expect(await ids(g)).toEqual(["person:robert-johnson"]);
+    await g.insert.facts({ entities: [{ type: "Thing", name: "Bob J" }] });
+    expect((await g.insert.facts({ entities: [{ type: "Company", name: "Bob J" }] })).merges).toEqual([]);
+    expect(await ids(g)).toEqual(["company:bob-j", "person:robert-johnson", "thing:bob-j"]);
+  });
+
   it.each(["add", "replace", "clear"])("preserves post-merge decision step edits: %s", async (edit) => {
     const g = open({ resolver: "default" });
     await seed(g, { type: "Person", name: "Robert", aliases: ["Bob"] }, { type: "Person", name: "Ada" });
@@ -421,6 +455,19 @@ function suite(spec: StoreSpec) {
     expect(out.decisions[0]!.steps.map((s) => s.relation_id)).toEqual(expected);
     expect(restored.summary).toBe("reviewed later");
     expect(await g.decisions.get(traceId)).toBeNull();
+  });
+
+  it("484 keeps + and # names apart when fuzzy", async () => {
+    for (const [a, b] of [
+      ["C++", "C#"],
+      ["C++", "C"],
+      ["C#", "C"],
+    ] as const)
+      expect(nameSimilarity(a, b), `${a} ${b}`).toBeLessThan(0.92);
+    const g = open({ resolver: "fuzzy" });
+    const res = await g.insert.facts({ entities: ["C++", "C#", "C"].map((name) => ({ type: "Language", name })) });
+    expect(res.merges).toEqual([]);
+    expect(await ids(g)).toEqual(["language:c", "language:c-plus-plus", "language:c-sharp"]);
   });
 
   it("keeps names ending in different capitals apart", () => {
@@ -457,6 +504,32 @@ function suite(spec: StoreSpec) {
     expect(distinctNames("Adobe Photoshop \u2122.NET", "Adobe Photoshop NET")).toBe(true);
     expect(nameSimilarity("Sims\u2122", "Sims")).toBe(1);
     expect(nameSimilarity("Acme\u2120", "Acme")).toBe(1);
+  });
+
+  it("merges within one batch only when fuzzy", async () => {
+    const batch: Extraction = {
+      entities: [
+        { type: "Company", name: "International Business Machines", external_ids: { ticker: "IBM" } },
+        { type: "Company", name: "Big Blue", external_ids: { ticker: "IBM" } },
+      ],
+      relations: [{ from_entity: BIG_BLUE, type: "OWNS", to_entity: IBM }],
+    };
+    let g = open({ resolver: "default" });
+    expect((await g.insert.facts(batch)).merges).toEqual([]);
+    expect(await ids(g)).toEqual([BIG_BLUE, IBM]);
+    g = open({ resolver: "fuzzy" });
+    const res = await g.insert.facts(batch);
+    expect(res.merges.map((m) => [m.absorbed_id, m.survivor_id])).toEqual([[BIG_BLUE, IBM]]);
+    expect(await ids(g)).toEqual([IBM]);
+    expect(res.relations).toEqual([]);
+    const rid = relationId(BIG_BLUE, "OWNS", IBM);
+    expect(res.warnings.filter((w) => w.code === "merge_self_loop").map((w) => w.message)).toEqual([
+      `relation ${rid} (${BIG_BLUE} -OWNS-> ${IBM}) would join ${IBM} to itself after a merge and was dropped; ` +
+        "unmerging restores it",
+    ]);
+    expect((await g.relations.list()).items).toEqual([]);
+    const restored = await g.entities.unmerge(res.merges[0]!.id);
+    expect(restored.relations.map((r) => [r.id, r.from_entity, r.to_entity])).toEqual([[rid, BIG_BLUE, IBM]]);
   });
 
   it("restores decision steps dropped as self-loops on unmerge", async () => {
@@ -1288,6 +1361,46 @@ function suite(spec: StoreSpec) {
     expect(await versions(g, ROBERT_XENA)).toEqual([[1, false]]);
   });
 
+  it("lists each inserted entity and relation once and keeps the merge", async () => {
+    const g = open({ resolver: "fuzzy" });
+    const res = await g.insert.facts({
+      entities: [
+        { type: "Person", name: "Jane Doe" },
+        { type: "Person", name: "Jane Does" },
+        { type: "Person", name: "jane doe", aliases: ["Janie"] },
+      ],
+    });
+    expect(res.entities.map((e) => e.id)).toEqual([JANE]);
+    expect(res.entities[0]!.aliases).toEqual(["Jane Does", "Janie"]);
+    expect(res.merges.map((m) => [m.absorbed_id, m.survivor_id])).toEqual([[JANE_DOES, JANE]]);
+    const merge = res.merges[0]!;
+    expect(res.warnings.filter((w) => w.code === "entity_merged")).toEqual([
+      {
+        code: "entity_merged",
+        message:
+          `entity ${JANE_DOES} merged into ${JANE} (similarity, confidence ${merge.confidence}, merge id ${merge.id}); ` +
+          "undo with unmerge",
+        source_id: null,
+        chunk_id: null,
+        merge_id: merge.id,
+      },
+    ]);
+    const both = open({ resolver: "fuzzy" });
+    const batch = await both.insert.facts({
+      entities: [
+        { type: "Company", name: "International Business Machines", external_ids: { ticker: "IBM" } },
+        { type: "Company", name: "Big Blue", external_ids: { ticker: "IBM" } },
+        { type: "Person", name: "Ada" },
+      ],
+      relations: [
+        { from_entity: ADA, type: "WORKS_AT", to_entity: IBM },
+        { from_entity: ADA, type: "WORKS_AT", to_entity: BIG_BLUE },
+      ],
+    });
+    expect(batch.relations.map((r) => r.id)).toEqual([relationId(ADA, "WORKS_AT", IBM)]);
+    expect(new Set(batch.entities.map((e) => e.id)).size).toBe(batch.entities.length);
+  });
+
   it("fuzzy mode keeps numbered, lettered, suffixed, and different-word names apart", async () => {
     const g = open({ resolver: "fuzzy" });
     const names = [...[1, 2, 3, 4, 5].map((i) => `Employee${i}`), ...[0, 1, 2, 3, 4].map((i) => `Server0${i}`)];
@@ -1593,6 +1706,27 @@ function suite(spec: StoreSpec) {
     expect(current).not.toContainEqual(["person:ann", "preference"]);
   });
 
+  it.each(["off", "warn", "llm"] as const)("leaves conflicts on manual merge in %s mode", async (contradiction) => {
+    const llm = contradiction === "llm" ? new FakeLLM(false) : undefined;
+    const g = open({ schema: SINGLE_EMPLOYER, contradiction, llm, extraction: "regex" });
+    await seed(
+      g,
+      ...["Ann", "Annie"].map((name) => ({ type: "Person", name })),
+      ...["Acme", "Globex"].map((name) => ({ type: "Company", name })),
+      { type: "Database", name: "HydraDB" },
+    );
+    for (const [person, company, stance] of [
+      ["ann", "acme", "preference"],
+      ["annie", "globex", "disinterest"],
+    ] as const) {
+      await g.relations.create(`person:${person}`, "WORKS_AT", `company:${company}`);
+      await g.preferences.create(`person:${person}`, "database", "database:hydradb", { stance });
+    }
+    await g.entities.merge("person:ann", "person:annie");
+    expect((await g.relations.list()).items).toHaveLength(2);
+    expect((await g.preferences.list()).items).toHaveLength(2);
+  });
+
   const stanceGraph = async (stated: ReadonlyArray<readonly [string, string, "preference" | "disinterest"]>) => {
     const g = open({ contradiction: "supersede" });
     await seed(g, ...["Ann", "Annie", "Anna"].map((name) => ({ type: "Person", name })), {
@@ -1653,6 +1787,57 @@ function suite(spec: StoreSpec) {
     expect([moved!.stance, moved!.is_current]).toEqual(["disinterest", false]);
     expect(moved!.invalidated_by).toBe((await g.preferences.list("person:ann")).items[0]!.id);
     expect(moved!.invalidated_at).not.toBeNull();
+  });
+
+  it("applies the stored caps on the first manual merge of a reopened graph", async () => {
+    const g = open({ schema: SINGLE_EMPLOYER, contradiction: "supersede" });
+    await seed(
+      g,
+      ...["Ann", "Annie"].map((name) => ({ type: "Person", name })),
+      ...["Acme", "Globex"].map((name) => ({ type: "Company", name })),
+    );
+    await g.relations.create("person:ann", "WORKS_AT", "company:acme", { event_time: "2020-01-01" });
+    await g.relations.create("person:annie", "WORKS_AT", "company:globex", { event_time: "2022-01-01" });
+    const reopened = new SelfGraph(g.store, { namespace: g.namespace, contradiction: "supersede" });
+    try {
+      await reopened.entities.merge("person:ann", "person:annie");
+      expect((await reopened.relations.list()).items.map((r) => r.to_entity)).toEqual(["company:globex"]);
+    } finally {
+      await reopened.close();
+    }
+  });
+
+  it.each(["person:ann", "person:annie"])("settles and reverses a manual merge into %s", async (survivor) => {
+    const g = open({ schema: SINGLE_EMPLOYER, contradiction: "supersede" });
+    await seed(
+      g,
+      ...["Ann", "Annie"].map((name) => ({ type: "Person", name })),
+      ...["Acme", "Globex"].map((name) => ({ type: "Company", name })),
+      { type: "Database", name: "HydraDB" },
+    );
+    await g.relations.create("person:ann", "WORKS_AT", "company:acme", { event_time: "2020-01-01" });
+    await g.relations.create("person:annie", "WORKS_AT", "company:globex", { event_time: "2022-01-01" });
+    await g.preferences.create("person:ann", "database", "database:hydradb", { event_time: "2020-01-01" });
+    await g.preferences.create("person:annie", "database", "database:hydradb", {
+      stance: "disinterest",
+      event_time: "2022-01-01",
+    });
+    const absorbed = survivor === "person:ann" ? "person:annie" : "person:ann";
+    const merged = await g.entities.merge(survivor, absorbed);
+    expect(merged.warnings.map((w) => w.code)).toContain("preference_superseded");
+    expect((await g.relations.list()).items.map((r) => r.to_entity)).toEqual(["company:globex"]);
+    expect((await g.preferences.list()).items.map((p) => p.stance)).toEqual(["disinterest"]);
+    expect((await g.relations.list({ as_of: "2021-01-01" })).items.map((r) => r.to_entity)).toEqual(["company:acme"]);
+    expect((await g.relations.list({ as_of: "2023-01-01" })).items.map((r) => r.to_entity)).toEqual(["company:globex"]);
+    await g.entities.unmerge(merged.merges[0]!.id);
+    expect((await g.relations.list()).items.map((r) => [r.from_entity, r.to_entity]).sort()).toEqual([
+      ["person:ann", "company:acme"],
+      ["person:annie", "company:globex"],
+    ]);
+    expect((await g.preferences.list()).items.map((p) => [p.subject_entity, p.stance]).sort()).toEqual([
+      ["person:ann", "preference"],
+      ["person:annie", "disinterest"],
+    ]);
   });
 
   it("restores a retired merge relation on unmerge without superseding", async () => {
@@ -2150,6 +2335,52 @@ function suite(spec: StoreSpec) {
     });
     expect((await g.entities.list()).items.map((e) => e.id)).toEqual([entityId("Person", "John Smith")]);
     expect((await g.entities.merges(entityId("Person", "John Smith"))).items).toEqual([]);
+  });
+
+  it("asks the LLM only inside the band", async () => {
+    const yes = new FakeLLM(true);
+    let g = open({ llm: yes, resolver: "llm" });
+    await seed(g, { type: "Person", name: "John Smith" }, { type: "Person", name: "Alice Wong" });
+    const res = await g.insert.facts({ entities: [{ type: "Person", name: "Jon Smyth" }] });
+    const [merge] = res.merges;
+    expect([merge!.survivor_id, merge!.reason]).toEqual([entityId("Person", "John Smith"), "llm"]);
+    expect(merge!.confidence).toBe(nameSimilarity("Jon Smyth", "John Smith"));
+    expect(yes.calls).toHaveLength(1);
+    expect(yes.calls[0]!.user).toContain("Jon Smyth");
+    expect(yes.calls[0]!.user).toContain("John Smith");
+    expect((await g.insert.facts({ entities: [{ type: "Person", name: "Zed Quincy" }] })).merges).toEqual([]);
+    expect(yes.calls).toHaveLength(1);
+
+    const no = new FakeLLM(false);
+    g = open({ llm: no, resolver: "llm" });
+    await seed(g, { type: "Person", name: "John Smith" });
+    expect((await g.insert.facts({ entities: [{ type: "Person", name: "Jon Smyth" }] })).merges).toEqual([]);
+    expect(no.calls).toHaveLength(1);
+  });
+
+  it("matches entity types case-insensitively across resolvers and schema hierarchy", async () => {
+    let g = open({ resolver: "default" });
+    await seed(g, { type: "Person", name: "Robert", aliases: ["Bob"] });
+    let res = await g.insert.facts({ entities: [{ type: "person", name: "Bob" }] });
+    expect(res.merges.map((m) => [m.absorbed_id, m.survivor_id, m.reason])).toEqual([[BOB, ROBERT, "alias"]]);
+
+    g = open({ resolver: "fuzzy" });
+    res = await g.insert.facts({
+      entities: [
+        { type: "Person", name: "Robert", aliases: ["Bob"] },
+        { type: "person", name: "Bob" },
+      ],
+    });
+    expect(res.merges.map((m) => [m.absorbed_id, m.survivor_id, m.reason])).toEqual([[BOB, ROBERT, "alias"]]);
+
+    const yes = new FakeLLM(true);
+    g = open({ llm: yes, resolver: "llm" });
+    await seed(g, { type: "Person", name: "John Smith" });
+    res = await g.insert.facts({ entities: [{ type: "person", name: "Jon Smyth" }] });
+    expect(res.merges.map((m) => [m.absorbed_id, m.survivor_id, m.reason])).toEqual([
+      [entityId("Person", "Jon Smyth"), entityId("Person", "John Smith"), "llm"],
+    ]);
+    expect(yes.calls).toHaveLength(1);
   });
 }
 

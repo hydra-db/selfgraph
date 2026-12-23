@@ -76,6 +76,41 @@ const STATIC_MEMBER =
   'class Base {\n  static run(): string {\n    return "base";\n  }\n}\n\n' +
   'class Worker extends Base {\n  run(): string {\n    return "worker";\n  }\n}\n\n' +
   "export function use(): string {\n  const callback = Worker.run;\n  return callback();\n}\n";
+
+const SELF_COPY =
+  "function helper(): void {}\n\n" +
+  "export function use(): void {\n  let callback = helper;\n  callback = callback;\n  callback();\n}\n";
+
+const ONE_DEFINITION = [
+  [
+    "ruby",
+    "rb",
+    "class Helper\nend\n",
+    "def run\n  Helper.new\nend\n",
+    "CONSTRUCTS method:one/b.rb:run class:one/a.rb:helper",
+  ],
+  [
+    "c",
+    "c",
+    "int helper(void) { return 1; }\nstatic int hidden(void) { return 2; }\n",
+    "int run(void) { return helper() + hidden(); }\n",
+    "CALLS function:one/b.c:run function:one/a.c:helper",
+  ],
+  [
+    "cpp",
+    "cpp",
+    "int helper() { return 1; }\nstatic int hidden() { return 2; }\n",
+    "int run() { return helper() + hidden(); }\n",
+    "CALLS function:one/b.cpp:run function:one/a.cpp:helper",
+  ],
+  [
+    "php",
+    "php",
+    "<?php\nfunction helper() { return 1; }\n",
+    "<?php\nfunction run() { return helper(); }\n",
+    "CALLS function:one/b.php:run function:one/a.php:helper",
+  ],
+] as const;
 const LUA =
   "local M = {}\n\nfunction M.helper()\n  return 1\nend\n\nfunction M.twice()\n  return M.helper() * 2\nend\n\n" +
   "function M:size()\n  return 2\nend\n\nreturn M\n";
@@ -287,6 +322,8 @@ describe.skipIf(!available("ruby") || !available("php"))("Ruby and PHP call reso
 describe.skipIf(!available("cpp") || !available("c"))("C++ call resolution", () => {
   const open = freshGraphs(ownKuzu(), "code_cpp");
 
+  const roots = tempDir("sg-code-cpp-headers-");
+
   it("resolves calls through headers, macros, out-of-line members, and split namespaces", async () => {
     const g = open();
     const result = await g.code.index(CPP);
@@ -303,6 +340,19 @@ describe.skipIf(!available("cpp") || !available("c"))("C++ call resolution", () 
     expect(lines).toContain("IMPORTS file:src/main.cc file:store/api.h path");
   });
 
+  it("reads a header as C++ only beside C++ sources", async () => {
+    for (const name of ["c", "cpp"]) {
+      mkdirSync(join(roots, name));
+      writeFileSync(join(roots, name, "api.h"), "namespace api {\nclass Box {};\n}\n");
+    }
+    writeFileSync(join(roots, "c", "main.c"), "int main(void) { return 0; }\n");
+    writeFileSync(join(roots, "cpp", "main.cc"), "int main() { return 0; }\n");
+    const g = open();
+    const result = await g.code.index([join(roots, "c"), join(roots, "cpp")]);
+    const headers = result.files.filter((f) => f.path.endsWith(".h")).map((f) => [f.path, f.language]);
+    expect(Object.fromEntries(headers)).toEqual({ "c/api.h": "c", "cpp/api.h": "cpp" });
+  });
+
   it("skips a declaration whose name holds a control character, with a notice", async () => {
     const text = "void A\x01::f() {}\nvoid g() {}\n";
     const model = await parseFile({ root: 0, path: "a.cpp", source_id: "a.cpp", language: "cpp", text });
@@ -316,8 +366,12 @@ describe.skipIf(!available("python") || !available("typescript"))("code call res
 
   const inline = tempDir("sg-code-members-");
   const heritage = tempDir("sg-code-super-");
+
+  const single = tempDir("sg-code-one-");
   const configs = tempDir("sg-code-configs-");
   const statics = tempDir("sg-code-static-");
+
+  const selfcopy = tempDir("sg-code-self-copy-");
 
   it("resolves receivers through declared types, attributes, aliases, and call results", async () => {
     const g = open();
@@ -424,6 +478,28 @@ describe.skipIf(!available("python") || !available("typescript"))("code call res
     });
   });
 
+  it.skipIf(!ONE_DEFINITION.every(([language]) => available(language)))(
+    "resolves a top-level name across its root only when one file defines it",
+    async () => {
+      for (const [language, ext, definition, caller, edge] of ONE_DEFINITION) {
+        const files = {
+          "one/a": definition,
+          "one/b": caller,
+          "two/a": definition,
+          "two/c": definition,
+          "two/b": caller,
+        };
+        for (const [name, text] of Object.entries({ ...files, "app/b": caller })) {
+          mkdirSync(join(single, language, name, ".."), { recursive: true });
+          writeFileSync(join(single, language, `${name}.${ext}`), text);
+        }
+        const g = open();
+        await g.code.index(["one", "two", "app"].map((root) => join(single, language, root)));
+        expect(await resolved(g)).toEqual([`${edge} scope`]);
+      }
+    },
+  );
+
   it.skipIf(!available("lua"))("resolves package names, tsconfig paths, and Lua tables across files", async () => {
     const [lib, app] = [join(configs, "lib"), join(configs, "app")];
     mkdirSync(join(lib, "src"), { recursive: true });
@@ -472,6 +548,33 @@ describe.skipIf(!available("python") || !available("typescript"))("code call res
       "IMPORTS file:web/sub/use.ts file:web/core.ts path",
       "IMPORTS file:web/sub/use.ts file:web/index.ts path",
       "IMPORTS file:web/sub/use.ts file:web/sub/index.ts path",
+    ]);
+  });
+
+  it("skips a same-named sibling for a stdlib import and calls a bare decorator", async () => {
+    const stdlib = tempDir("sg-code-stdlib-");
+    const files: Record<string, string> = {
+      "pk/__init__.py": "",
+      "pk/json.py": "def dumps(x):\n    return x\n",
+      "pk/imp.py": "def reload(x):\n    return x\n",
+      "pk/helpers.py": "def dumps(x):\n    return x\n",
+      "pk/a.py":
+        "import json\nimport imp\nimport helpers\n\n\ndef only_stdlib():\n    return json.dumps({}), helpers.dumps(1)\n",
+      "decorators.py": "def logged(f):\n    return f\n\n\ndef deco_arg(n):\n    return n\n",
+      "tasks.py":
+        "from decorators import logged, deco_arg\n\n\n@logged\ndef task():\n    return 1\n\n\n" +
+        "@deco_arg(3)\ndef task2():\n    return 2\n",
+    };
+    mkdirSync(join(stdlib, "pk"), { recursive: true });
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(stdlib, name), text);
+    const g = open();
+    await g.code.index(stdlib);
+    expect((await resolved(g)).sort()).toEqual([
+      "CALLS file:tasks.py function:decorators.py:deco_arg import",
+      "CALLS file:tasks.py function:decorators.py:logged import",
+      "CALLS function:pk/a.py:only_stdlib function:pk/helpers.py:dumps import",
+      "IMPORTS file:pk/a.py file:pk/helpers.py path",
+      "IMPORTS file:tasks.py file:decorators.py path",
     ]);
   });
 
@@ -527,6 +630,25 @@ describe.skipIf(!available("python") || !available("typescript"))("code call res
     ]);
   });
 
+  it("keeps the plain id and the calls on an overload implementation", async () => {
+    const root = tempDir("sg-code-overloads-");
+    writeFileSync(
+      join(root, "m.py"),
+      "from typing import overload\n\n\nclass C:\n    @overload\n    def m(self, x: int) -> int: ...\n" +
+        "    @overload\n    def m(self, x: str) -> str: ...\n    def m(self, x):\n        return x\n\n\n" +
+        "def use():\n    return C().m(1)\n\n\n@overload\ndef f(x: int) -> int: ...\n@overload\ndef f(x: str) -> str: ...\n" +
+        "def f(x):\n    return x\n\n\ndef call():\n    return f(1)\n",
+    );
+    writeFileSync(join(root, "b.py"), "from m import f\n\n\ndef far():\n    return f(1)\n");
+    const g = open();
+    await g.code.index(root);
+    expect((await g.entities.get("method:m.py:c.m"))?.properties.signature).toBe("def m(self, x):");
+    const reached = (await g.code.impact("method:m.py:c.m")).reached.map((r) => r.entity.id);
+    expect(reached).toEqual(["function:m.py:use"]);
+    const callers = (await g.code.impact("function:m.py:f")).reached.map((r) => r.entity.id);
+    expect(callers.sort()).toEqual(["function:b.py:far", "function:m.py:call"]);
+  });
+
   it("indexes star import cycles and a field set from its own method", async () => {
     const cycles = tempDir("sg-code-cycles-");
     const files = {
@@ -562,6 +684,16 @@ describe.skipIf(!available("python") || !available("typescript"))("code call res
       "CALLS function:m.ts:use method:m.ts:base.run scope",
       "EXTENDS class:m.ts:worker class:m.ts:base scope",
       "REFERENCES function:m.ts:use method:m.ts:base.run scope",
+    ]);
+  });
+
+  it("preserves a variable's known binding across a self-copy", async () => {
+    writeFileSync(join(selfcopy, "m.ts"), SELF_COPY);
+    const g = open();
+    await g.code.index(selfcopy);
+    expect((await resolved(g)).sort()).toEqual([
+      "CALLS function:m.ts:use function:m.ts:helper scope",
+      "REFERENCES function:m.ts:use function:m.ts:helper scope",
     ]);
   });
 

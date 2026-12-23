@@ -94,6 +94,14 @@ it("a statement timeout that is not a positive number of seconds is refused with
   }
 });
 
+it("a statement timeout past the Postgres cap is clamped to it", () => {
+  const stored = [0.0001, 2.5, 3e6, 1e306].map((statementTimeout) => {
+    const store = new PgHydraDBStore("postgresql://reader:pw@h/db", { graph: "work", statementTimeout });
+    return (store as unknown as { timeoutMs: number }).timeoutMs;
+  });
+  expect(stored).toEqual([1, 2500, 2147483647, 2147483647]);
+});
+
 it("a host that accepts the connection but never answers fails initialize at the connect timeout", async () => {
   const silent = createServer(() => {});
   await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve));

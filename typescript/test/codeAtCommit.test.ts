@@ -245,6 +245,23 @@ function suite(spec: StoreSpec): void {
     await expect(missing).rejects.toThrow(`clean work tree at commit '${shas[2]}' or an ancestor`);
   });
 
+  it("combines at_commit with an event-time range", async () => {
+    const [g, repo, shas] = await indexed();
+    process.chdir(repo);
+    const walk = { direction: "in", types: ["CALLS"], valid_from: "2000-01-01" } as const;
+    expect((await g.neighbors(TOTAL, walk)).neighbors.map((n) => n.entity.id)).toEqual([
+      "function:stats.py:avg",
+      "function:stats.py:mean",
+    ]);
+    const near = await g.neighbors(TOTAL, { ...walk, at_commit: shas[0] });
+    expect(near.neighbors.map((n) => n.entity.id)).toEqual(["function:stats.py:avg"]);
+    const found = await g.retrieve(null, { entity_ids: [TOTAL], at_commit: shas[0], valid_from: "2000-01-01" });
+    expect(calls(found)).toEqual([["function:stats.py:avg", TOTAL]]);
+    const both = g.neighbors(TOTAL, { at_commit: shas[0], as_of: "2020", valid_from: "2000-01-01" });
+    await expect(both).rejects.toThrow("pass as_of or a valid_from and valid_to range, not both");
+    await expect(both).rejects.toMatchObject({ field: "as_of" });
+  });
+
   it("rejects known_at, bad and ambiguous SHAs, and unknown commits", async () => {
     const [g, repo] = await indexed();
     process.chdir(repo);
@@ -267,6 +284,38 @@ function suite(spec: StoreSpec): void {
     );
   });
 
+  it("records the head commit only when the indexed files match it", async () => {
+    const parent = tempDir("sg-code-stamp-");
+    const repo = join(parent, "repo");
+    mkdirSync(repo);
+    git(repo, "init", "-q", "-b", "main");
+    const first = commit(repo, { "pkg/a.py": "a = 1\n", "pkg/b.py": "b = 1\n", "top.py": "t = 1\n" }, "first");
+    git(repo, "tag", "v1");
+    const second = commit(repo, { "pkg/a.py": "a = 2\n" }, "second");
+    writeFileSync(join(repo, "pkg/b.py"), "b = 2\n");
+    const g = open();
+    await g.code.index(join(repo, "pkg"));
+    git(repo, "checkout", "--", "pkg/b.py");
+    writeFileSync(join(repo, "pkg/new.py"), "n = 1\n");
+    await g.code.index(join(repo, "pkg"));
+    const python = [{ language: "python" }];
+    expect(await versions(g)).toEqual({ "a.py": python, "b.py": [...python, ...python], "new.py": python });
+    unlinkSync(join(repo, "pkg/new.py"));
+    writeFileSync(join(repo, "notes.txt"), "not indexed\n");
+    await g.code.index(join(repo, "pkg"));
+    expect((await versions(g))[`git-commit:${second}`]).toEqual([{ commit: second }]);
+    const plain = join(parent, "plain");
+    mkdirSync(plain);
+    writeFileSync(join(plain, "c.py"), "c = 1\n");
+    const other = open();
+    await other.code.index(plain);
+    expect(await versions(other)).toEqual({ "c.py": python });
+    process.chdir(parent);
+    const remote = open();
+    await remote.code.index(pathToFileURL(repo).href, { ref: "v1" });
+    expect((await versions(remote))[`git-commit:${first}`]).toEqual([{ commit: first }]);
+  });
+
   /**
    * Create an empty git repository.
    *
@@ -278,6 +327,22 @@ function suite(spec: StoreSpec): void {
     git(repo, "init", "-q", "-b", "main");
     return repo;
   };
+
+  it("skips a run that indexed uncommitted changes", async () => {
+    const repo = repository();
+    const g = open();
+    const first = commit(repo, { "a.py": "def f\n", "b.py": "def g\n" }, "first");
+    writeFileSync(join(repo, "a.py"), "def f\ndef wip\n");
+    await g.code.index(repo);
+    process.chdir(repo);
+    const dirty = g.neighbors("file:a.py", { direction: "out", at_commit: first });
+    await expect(dirty).rejects.toBeInstanceOf(NotFoundError);
+    await expect(dirty).rejects.toThrow(`no code index run with a clean work tree at commit '${first}'`);
+    git(repo, "checkout", "--", "a.py");
+    await g.code.index(repo);
+    const near = await g.neighbors("file:a.py", { direction: "out", at_commit: first });
+    expect(near.neighbors.map((n) => n.entity.id)).toEqual(["function:a.py:f"]);
+  });
 
   it("skips a run after an uncommitted delete unless the run ignores the file", async () => {
     const repo = repository();

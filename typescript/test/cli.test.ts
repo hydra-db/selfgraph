@@ -19,7 +19,17 @@ import {
   version,
 } from "../src/runtime.js";
 import { parseTime } from "../src/validate.js";
-import { A_KNOWS_B, buildCli, CLI, captureWarnings, cliError, runCli, tempDir } from "./helpers.js";
+import {
+  A_KNOWS_B,
+  ANN_AT_ACME,
+  buildCli,
+  CLI,
+  captureWarnings,
+  cliError,
+  runCli,
+  SINGLE_EMPLOYER,
+  tempDir,
+} from "./helpers.js";
 
 const dir = tempDir("sg-cli-");
 
@@ -138,6 +148,20 @@ describe("built CLI against Kuzu", () => {
       { id: "person:jane-doe", placeholder: true },
     ]);
     expect((cli([...kuzu, ...ns, "entity", "list"]).out as { items: unknown[] }).items).toHaveLength(2);
+  });
+
+  it("reports a non-UTF-8 input file with a coded error", () => {
+    const bad = join(dir, "bad-schema.json");
+    writeFileSync(bad, Buffer.from([0xff, 0xfe, 0x7b]));
+
+    const result = cli(["--schema", bad, ...kuzu, "entity", "list"]);
+
+    expect(result.code).toBe(2);
+    expect(result.err).toContain(
+      `error[invalid_argument]: cannot read ${pyRepr(bad)}: not valid UTF-8; save the file as UTF-8 and try again`,
+    );
+    expect(result.err).toContain("field: path");
+    expect(result.err).not.toContain("stack");
   });
 
   it("rejects proto keys supplied through property and external-id flags", () => {
@@ -265,6 +289,22 @@ describe("built CLI against Kuzu", () => {
     expect(summary.code).toBe(0);
     expect(summary.out).toContain(`- preference ${old.id}: t:jane database -> t:postgres invalidated_by=${now.id}`);
     expect(summary.out).toContain("2 preferences added, 0 revised, 1 retired, ");
+  });
+
+  it("reports an export filesystem error with a code, a field, and no traceback", () => {
+    const ns = ["--namespace", "cli_export_error"];
+    seed(ns, "Ada");
+    const parent = join(dir, "notes");
+    writeFileSync(parent, "not a directory");
+    const target = join(parent, "nested");
+
+    const result = cli([...kuzu, ...ns, "export", "obsidian", target]);
+
+    expect(result.code).toBe(2);
+    expect(result.err).toContain(
+      `error[invalid_argument]: cannot write the vault to ${pyRepr(target)}: not a directory`,
+    );
+    expect(result.err).toContain("field: directory");
   });
 
   it("refuses a non-empty export directory unless forced and removes only its own stale notes", () => {
@@ -668,6 +708,46 @@ describe("built CLI against Kuzu", () => {
     );
   });
 
+  it("reports unknown flags, missing arguments, and unknown commands with the Python CLI's coded error", () => {
+    const actions = "create, delete, evidence, find, get, list, merge, merges, retype, unmerge, update";
+    for (const [args, message, command, field] of [
+      [
+        ["relation", "list", "--from-entity", "person:ann"],
+        "unknown option '--from-entity'",
+        "relation list",
+        "from_entity",
+      ],
+      [["entity", "list", "--limt", "5"], "unknown option '--limt'; did you mean '--limit'?", "entity list", "limt"],
+      [["--bogus=1", "entity", "list"], "unknown option '--bogus'", "entity list", "bogus"],
+      [["entity", "create"], "the following arguments are required: --name, --type", "entity create"],
+      [["entity", "get", "--bogus"], "the following arguments are required: id", "entity get"],
+      [["relation", "certify"], "the following arguments are required: id, --by", "relation certify"],
+      [["check-answerable"], "the following arguments are required: question", "check-answerable"],
+      [["code", "index"], "the following arguments are required: DIRECTORY", "code index"],
+      [["entity", "list", "--limit"], "expected one argument", "entity list", "limit"],
+      [["entity", "create", "--name", "--type", "T"], "expected one argument", "entity create", "name"],
+      [["relation", "list", "--", "extra"], "unexpected argument 'extra'", "relation list"],
+      [["schema", "--bogus"], "unknown option '--bogus'", "schema", "bogus"],
+      [["--bogus", "entity", "create", "--name", "A"], "the following arguments are required: --type", "entity create"],
+      [["relation", "list", "extra"], "unexpected argument 'extra'", "relation list"],
+      [["entity", "frobnicate"], `unknown command 'frobnicate'; choose from ${actions}`, "entity"],
+      [["entity"], `missing command; choose from ${actions}`, "entity"],
+    ] as Array<[string[], string, string, string?]>) {
+      const res = cli([...kuzu, ...args]);
+      expect([res.code, res.out, res.err], args.join(" ")).toEqual([
+        2,
+        "",
+        cliError("invalid_argument", message, `selfgraph ${command}`, field),
+      ]);
+    }
+    expect(cli([...kuzu, "entity", "list", "--store"]).err).toBe(
+      cliError("invalid_setting", "expected one argument", "selfgraph entity list", "store"),
+    );
+    expect(cli(["--help"])).toMatchObject({ code: 0, err: "" });
+    expect(cli(["entity", "create", "--help"])).toMatchObject({ code: 0, err: "" });
+    expect(cli(["--version"])).toMatchObject({ code: 0, err: "" });
+  });
+
   it("fails get of a missing id like delete", () => {
     for (const resource of ["entity", "relation", "preference", "decision"]) {
       const missing = resource === "entity" ? "x:missing" : `${resource}:missing`;
@@ -888,6 +968,47 @@ describe("built CLI against Kuzu", () => {
     expect(warned.out).toMatchObject({ warnings: [{ code: "unknown_entity_type" }, { code: "unknown_entity_type" }] });
   });
 
+  it("explains a retired relation on get and supersedes from now on create", () => {
+    const schema = join(dir, "employer.json");
+    writeFileSync(schema, JSON.stringify(SINGLE_EMPLOYER));
+    const g = ["--store", "kuzu", "--uri", join(dir, "retired.kuzu"), "--schema", schema];
+    const facts = join(dir, "ann.json");
+    writeFileSync(facts, JSON.stringify(ANN_AT_ACME));
+    expect(cli([...g, "insert", "facts", facts]).code).toBe(0);
+    const made = cli([
+      ...g,
+      "relation",
+      "create",
+      "person:ann",
+      "WORKS_AT",
+      "company:globex",
+      "--contradiction",
+      "supersede",
+    ]);
+    expect(made.code).toBe(0);
+    const acme = (
+      cli([...g, "relation", "list", "--include-invalidated"]).out as {
+        items: Array<{ id: string; invalidated_by: string | null }>;
+      }
+    ).items.find((r) => r.invalidated_by !== null);
+    expect(acme?.invalidated_by).toBe((made.out as { id: string }).id);
+    const res = cli([...g, "relation", "get", acme!.id]);
+    expect(res.code).toBe(2);
+    expect(res.err).toContain(
+      `error[relation_invalidated]: relation ${acme!.id} was invalidated by ${acme!.invalidated_by} at `,
+    );
+    expect(res.err).toContain("; use relation versions or relation list --include-invalidated");
+    const none = cli([...g, "relation", "versions", "relation:ghost"]);
+    expect([none.code, none.err]).toEqual([
+      1,
+      cliError(
+        "not_found",
+        "Relation 'relation:ghost' does not exist in namespace 'default'",
+        "selfgraph relation versions",
+      ),
+    ]);
+  });
+
   it("takes connection flags after the subcommand and parses time flags", () => {
     const ns = ["--namespace", "cli_late"];
     expect(cli(["entity", "create", "--name", "A", "--type", "T", ...kuzu, ...ns]).code).toBe(0);
@@ -1091,6 +1212,20 @@ describe("CLI settings", () => {
       expect(message).not.toContain("--");
       expect(surfaceHint(message)).toContain(surface);
     }
+  });
+
+  it("rewords the embedder hint for the CLI", async () => {
+    const { seedTier } = await import("../src/access.js");
+    let message = "";
+    try {
+      seedTier("embeddings", null, "max");
+    } catch (exc) {
+      message = (exc as Error).message;
+    }
+    expect(message).toBe("seeds 'embeddings' needs an embedder: pass embedder= to SelfGraph");
+    expect(surfaceHint(message)).toBe(
+      "seeds 'embeddings' needs an embedder: which only the SDK can take; use --seeds bm25 or synonyms here",
+    );
   });
 
   it("binds raw query parameters, warns when kuzu ignores a setting, and rejects a kuzu path for a server", async () => {

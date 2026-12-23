@@ -78,6 +78,20 @@ const leadsLlm = () =>
 await forEachStore("insert.text with facts", (spec) => {
   const open = freshGraphs(spec, "withfacts");
 
+  it("keeps text without a source_id as a source under its digest", async () => {
+    const g = open();
+    const text = "Priya Shah leads the payments team at Acme.";
+    const first = await g.insert.text(text);
+    expect(first.source_id).toBe("text:3025acfb3ad7c4261025cb9e");
+    expect((await g.retrieve("who leads payments")).context.split("\n")[0]).toBe(`SOURCE | ${text}`);
+    const again = await g.insert.text(text);
+    expect([again.source_id, again.source_version, again.status]).toEqual([
+      first.source_id,
+      first.source_version,
+      "unchanged",
+    ]);
+  });
+
   it("1655 extract writes nothing and its facts store as insert.text would", async () => {
     const llm = leadsLlm();
     const g = open({ llm, extraction: "llm" });
@@ -136,6 +150,20 @@ await forEachStore("insert.text with facts", (spec) => {
     expect(llm.calls).toBe(calls);
     synced = await g.insert.sync({ doc2: text }, { chunk_size: 32 });
     expect(synced.sources.map((s) => [s.source_id, s.status])).toEqual([["doc2", "updated"]]);
+  });
+
+  it("gives evidence the call's source_id unless it names one", async () => {
+    const g = open();
+    const evidence = [
+      { quote: QUOTE, source_id: undefined },
+      { source_id: "other", quote: QUOTE },
+    ];
+    const facts = { ...FACTS, relations: [{ ...FACTS.relations![0]!, evidence }] } as FactsInput;
+    const result = await g.insert.facts(facts, { source_id: "doc2" });
+    expect((await evidenceOf(g, result.relations[0]!.id)).sort()).toEqual([
+      ["doc2", result.source_version, QUOTE],
+      ["other", "other:manual", QUOTE],
+    ]);
   });
 
   it("keeps every part of a version written over several calls with restate off", async () => {
@@ -261,6 +289,57 @@ await forEachStore("insert.text with facts", (spec) => {
     expect((await g.decisions.get(dec!.id))!.status).toBe("reversed");
   });
 
+  it.each([false, true])("retires preferences and decisions an entity merge moved (unmerge %s)", async (unmerge) => {
+    const g = open();
+    const relations = [{ from_entity: "person:ann-lee", type: "USES", to_entity: "tool:stripe" }];
+    const decisions = [{ ...MEMORY.decisions![0]!, actor_entity: "person:ann-lee" }];
+    const facts = { ...MEMORY, relations, decisions };
+    const first = await g.insert.text("Ann avoids mocks. Ann uses Stripe.", { source_id: "note", facts });
+    await g.entities.create("Annie", "Person");
+    const moved = await g.entities.merge("person:annie", "person:ann-lee");
+    if (unmerge) await g.entities.unmerge(moved.merges[0]!.id);
+    const held = unmerge ? first : moved;
+    const [rel, pref, dec] = [held.relations[0]!, held.preferences[0]!, held.decisions[0]!];
+    const second = await g.insert.text("Use Adyen.", { source_id: "note", replace_source: true, facts: ADYEN });
+    const reason = "only older versions of source note stated it";
+    expect(second.warnings.map((w) => w.message).sort()).toEqual([
+      `decision ${dec.id} was marked reversed: ${reason}`,
+      `preference ${pref.id} was retired: ${reason}`,
+      `relation ${rel.id} was retired: ${reason}`,
+    ]);
+    expect(await g.preferences.get(pref.id)).toBeNull();
+    expect((await g.decisions.get(dec.id))!.status).toBe("reversed");
+  });
+
+  it("drops the source evidence of the preferences and decisions an entity delete removes", async () => {
+    const g = open();
+    const adyen = { subject_entity: "person:ann-lee", key: "tool", value_entity: "tool:adyen" };
+    const facts = { ...MEMORY, preferences: [...MEMORY.preferences!, adyen] };
+    const first = await g.insert.text("Ann avoids mocks. Use Stripe.", { source_id: "note", facts });
+    const kept = first.preferences.find((p) => p.value_entity === "tool:adyen")!.id;
+    await g.entities.delete("practice:mocks");
+    await g.entities.delete("tool:stripe");
+    await g.entities.create("Mocks", "Practice");
+    await g.entities.create("Stripe", "Tool");
+    const pref = await g.preferences.create("person:ann-lee", "practice", "practice:mocks", { stance: "disinterest" });
+    const dec = await g.decisions.create("Use Stripe", { outcome_entity: "tool:stripe", status: "active" });
+    expect([pref.id, kept].sort()).toEqual(first.preferences.map((p) => p.id).sort());
+    expect(dec.id).toBe(first.decisions[0]!.id);
+    const second = await g.insert.text("Use Adyen.", { source_id: "note", replace_source: true, facts: ADYEN });
+    const reason = "only older versions of source note stated it";
+    expect(second.warnings.map((w) => w.message)).toEqual([`preference ${kept} was retired: ${reason}`]);
+    expect((await g.preferences.get(pref.id))!.is_current).toBe(true);
+    expect((await g.decisions.get(dec.id))!.status).toBe("active");
+  });
+
+  it("rejects caller facts outside the schema in strict mode", async () => {
+    const g = open({ schema: { entities: [{ name: "Person" }] }, schema_mode: "strict" });
+    const error = await g.insert.text(TEXT, { source_id: "doc1", facts: FACTS }).catch((exc: unknown) => exc);
+    expect(error).toBeInstanceOf(ValidationError);
+    expect((error as ValidationError).code).toBe("schema_violation");
+    expect((await g.entities.list()).items).toEqual([]);
+  });
+
   it.each([{ instructions: { entities: "people" } }, { prompts: {} }])("rejects facts with %o", async (extra) => {
     const g = open();
     const error = await g.insert.text(TEXT, { source_id: "doc1", facts: FACTS, ...extra }).catch((exc: unknown) => exc);
@@ -360,6 +439,24 @@ await forEachStore("insert.text with facts", (spec) => {
       ["doc1", later, ids.chunkId(result.source_version!, 1), 40, 64],
     ]);
   });
+
+  it.each([false, true])(
+    "gives a quote a chunk of the version stored at a custom chunk size (extracted: %s)",
+    async (extracted) => {
+      const quote = "Bob Diaz joined Payments";
+      const quoting = { extract: async () => withEvidence({ source_id: "doc1", quote }) as never };
+      const g = extracted ? open({ extractor: quoting }) : open();
+      const text = `${"The team met again. ".repeat(40)}${quote}.`;
+      const facts = extracted ? undefined : withEvidence({ quote });
+      const result = await g.insert.text(text, { source_id: "doc1", facts, chunk_size: 32 });
+      const sv = result.source_version!;
+      const rows = await g.store.childNodes(g.namespace, "SourceVersion", sv, "HAS_CHUNK", "Chunk");
+      rows.sort((a, b) => Number(a.index) - Number(b.index));
+      const holding = rows.filter((row) => String(row.text).includes(quote)).map((row) => row.id);
+      expect((await located(g, result.relations[0]!.id))[0]![2]).toBe(holding[0]);
+      expect(holding[0]).not.toBe(ids.chunkId(sv, 0));
+    },
+  );
 
   it("reports a quote the text does not hold from sync", async () => {
     const quoting = withEvidence({ source_id: "notes.md", quote: INVENTED });

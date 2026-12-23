@@ -260,6 +260,24 @@ describe.skipIf(!["python", "typescript", "java", "go"].every((l) => available(l
     ]);
   });
 
+  it("registers Express routes on any receiver the file binds to an app or router", async () => {
+    const text =
+      'import express, { Router } from "express";\n' +
+      'const ex = require("express");\n' +
+      "const server = express();\nconst api = express.Router();\nconst admin = Router();\nconst r = ex();\n" +
+      "const db = makeDb();\nfunction h(req, res) {}\n" +
+      'server.get("/a", h);\napi.post("/b", h);\nadmin.delete("/c", h);\nr.patch("/d", h);\n' +
+      'router.put("/e", h);\ndb.get("/f", h);\n';
+    const model = await parseFile({ root: 0, path: "r.ts", source_id: "r.ts", language: "typescript", text });
+    expect(model.routes.map((r) => [r.method, r.path])).toEqual([
+      ["GET", "/a"],
+      ["POST", "/b"],
+      ["DELETE", "/c"],
+      ["PATCH", "/d"],
+      ["PUT", "/e"],
+    ]);
+  });
+
   it("registers Express route chains on app or router without a binding, like direct routes", async () => {
     const text = 'import app from "./app";\nfunction h(req, res) {}\napp.route("/x").get(h);\napp.get("/y", h);\n';
     const model = await parseFile({ root: 0, path: "r.ts", source_id: "r.ts", language: "typescript", text });
@@ -292,6 +310,26 @@ describe.skipIf(!["python", "typescript", "java", "go"].every((l) => available(l
     ]);
     expect(await expressRoutes('api.get("/items", h);\napp.use((req, res, next) => next(), api);\n')).toEqual([
       ["GET", "/items"],
+    ]);
+  });
+
+  it("reads a first argument that is not a path as middleware, so the Express sub-router is mounted at the root", async () => {
+    expect(await expressRoutes('api.get("/items", h);\napp.use(express.json(), api);\n')).toEqual([["GET", "/items"]]);
+    expect(await expressRoutes('api.get("/items", h);\napp.use(cors(), helmet(), api);\n')).toEqual([
+      ["GET", "/items"],
+    ]);
+    expect(await expressRoutes('api.get("/items", h);\napp.use([cors(), helmet()], api);\n')).toEqual([
+      ["GET", "/items"],
+    ]);
+    expect(await expressRoutes('api.get("/items", h);\napp.use(auth, api);\n')).toEqual([["GET", "/items"]]);
+    expect(await expressRoutes('api.get("/items", h);\napp.use(passport.session, api);\n')).toEqual([
+      ["GET", "/items"],
+    ]);
+    expect(await expressRoutes('api.get("/items", h);\napp.use(new Limiter(), api);\n')).toEqual([["GET", "/items"]]);
+    expect(await expressRoutes('api.get("/items", h);\napp.use(await mw(), api);\n')).toEqual([["GET", "/items"]]);
+    expect(await expressRoutes('api.get("/items", h);\napp.use(auth || noop, api);\n')).toEqual([["GET", "/items"]]);
+    expect(await expressRoutes('api.get("/items", h);\napp.use("/api", express.json(), api);\n')).toEqual([
+      ["GET", "/api/items"],
     ]);
   });
 
@@ -334,6 +372,43 @@ describe.skipIf(!["python", "typescript", "java", "go"].every((l) => available(l
       'await fetch("/orders", options);',
       'await fetch("https://api.example.com/orders", { method: "POST" });',
     ]);
+  });
+
+  it("reads a quoted fetch method key and leaves computed or shorthand keys unknown", async () => {
+    for (const language of ["typescript", "javascript"]) {
+      const options: [string, string | null, string | null][] = [
+        ["unquoted", '{ method: "POST" }', "endpoint:post-/orders"],
+        ["double", '{ "method": "POST" }', "endpoint:post-/orders"],
+        ["single", "{ 'method': 'POST' }", "endpoint:post-/orders"],
+        ["later", '{ headers: {}, "method": "POST" }', "endpoint:post-/orders"],
+        ["template", "{ method: `POST` }", "endpoint:post-/orders"],
+        ["computed", '{ ["method"]: "POST" }', null],
+        ["computedtemplate", '{ [`method`]: "POST" }', null],
+        ["computedname", '{ [key]: "POST" }', null],
+        ["escaped", '{ "m\\u0065thod": "POST" }', null],
+        ["shorthand", "{ method }", null],
+        ["none", null, "endpoint:get-/orders"],
+      ];
+      const calls = options
+        .map(
+          ([name, opts]) => `function ${name}(key, method) { fetch("/orders"${opts === null ? "" : `, ${opts}`}); }\n`,
+        )
+        .join("");
+      const text =
+        `app.get("/orders", list);\napp.post("/orders", create);\n${calls}` +
+        'function remove() { fetch("/orders/7", { "method": "DELETE" }); }\napp.delete("/orders/:id", drop);\n';
+      const path = language === "typescript" ? "a.ts" : "a.js";
+      const model = await parseFile({ root: 0, path, source_id: path, language, text });
+      const project: ProjectModel = { roots: ["/r"], files: [model] };
+      assignIds(project);
+      const requested = Object.fromEntries(
+        fileFacts(model, resolve(project))
+          .relations.filter((r) => r.type === "REQUESTS")
+          .map((r) => [r.from_entity.split(":").at(-1), r.to_entity]),
+      );
+      const expected = Object.fromEntries(options.filter(([, , to]) => to !== null).map(([name, , to]) => [name, to]));
+      expect(requested).toEqual({ ...expected, remove: "endpoint:delete-/orders/{id}" });
+    }
   });
 
   it("quotes the registration line as route evidence that slices back out of the text", async () => {

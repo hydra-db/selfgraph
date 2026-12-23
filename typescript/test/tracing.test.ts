@@ -2,12 +2,14 @@ import { writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { context, trace } from "@opentelemetry/api";
+import { context, SpanStatusCode, trace } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { z } from "zod";
+import { available } from "../src/code/parse.js";
 import type { LLMClient } from "../src/index.js";
+import { NotFoundError } from "../src/index.js";
 import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempDir } from "./helpers.js";
 
 const FACTS = {
@@ -81,6 +83,57 @@ function suite(spec: StoreSpec): void {
     ]);
   });
 
+  it("emits spans for inserts and reads with counts and tiers", async () => {
+    const g = open();
+    const ns = g.namespace;
+    await g.insert.facts(FACTS);
+    await g.retrieve("Ann");
+    await g.neighbors("person:ann");
+    await g.findPath("person:ann", "company:acme");
+    expect(finished()).toEqual([
+      [
+        "selfgraph.insert.facts",
+        {
+          "selfgraph.namespace": ns,
+          "selfgraph.entities": 2,
+          "selfgraph.relations": 1,
+          "selfgraph.preferences": 0,
+          "selfgraph.decisions": 0,
+          "selfgraph.merges": 0,
+          "selfgraph.warnings": 0,
+          "selfgraph.tier.resolution": "default",
+          "selfgraph.tier.contradiction": "warn",
+        },
+      ],
+      [
+        "selfgraph.retrieve",
+        {
+          "selfgraph.namespace": ns,
+          "selfgraph.seeds": 1,
+          "selfgraph.entities": 2,
+          "selfgraph.relations": 1,
+          "selfgraph.hubs": 0,
+          "selfgraph.tier.seeds": "bm25",
+          "selfgraph.tier.traversal": "bfs",
+          "selfgraph.tier.rerank": "off",
+        },
+      ],
+      [
+        "selfgraph.neighbors",
+        {
+          "selfgraph.namespace": ns,
+          "selfgraph.entities": 1,
+          "selfgraph.relations": 1,
+          "selfgraph.truncated": false,
+        },
+      ],
+      ["selfgraph.find_path", { "selfgraph.namespace": ns, "selfgraph.found": true, "selfgraph.steps": 1 }],
+    ]);
+    expect(new Set(exporter.getFinishedSpans().map((s) => s.instrumentationScope.name))).toEqual(
+      new Set(["selfgraph"]),
+    );
+  });
+
   it("nests text and LLM spans under sync without text in attributes", async () => {
     const g = open({ llm: EMPTY_LLM });
     await g.insert.sync({ doc: "Ann works at Acme in Paris." });
@@ -105,6 +158,34 @@ function suite(spec: StoreSpec): void {
     expect(text.attributes["selfgraph.tier.extraction"]).toBe("llm");
     const values = spans.flatMap((s) => Object.values(s.attributes));
     expect(values.some((v) => typeof v === "string" && (v.includes("Ann") || v.includes("Paris")))).toBe(false);
+  });
+
+  it("sets the status and code on an error", async () => {
+    const g = open();
+    await expect(g.neighbors("person:nobody")).rejects.toThrow(NotFoundError);
+    const [span] = exporter.getFinishedSpans();
+    expect(span!.status).toEqual({ code: SpanStatusCode.ERROR, message: "not_found" });
+    expect(span!.attributes["selfgraph.error.code"]).toBe("not_found");
+    expect(span!.attributes["error.type"]).toBe("not_found");
+    expect(span!.events).toEqual([]);
+  });
+
+  it.runIf(available("python"))("emits a span for code.index", async () => {
+    const dir = tempDir("trace-code");
+    writeFileSync(join(dir, "app.py"), "def main():\n    return 1\n");
+    const g = open();
+    await g.code.index(dir);
+    const span = exporter.getFinishedSpans().find((s) => s.name === "selfgraph.code.index")!;
+    expect({ ...span.attributes }).toEqual({
+      "selfgraph.namespace": g.namespace,
+      "selfgraph.files": 1,
+      "selfgraph.files.added": 1,
+      "selfgraph.files.updated": 0,
+      "selfgraph.files.unchanged": 0,
+      "selfgraph.files.removed": 0,
+      "selfgraph.skipped": 0,
+      "selfgraph.warnings": 0,
+    });
   });
 }
 

@@ -180,6 +180,23 @@ function suite(spec: StoreSpec) {
     return [merges.sort((a, b) => (a.join() < b.join() ? -1 : 1)), result.entities.map((e) => e.id).sort(), offered];
   }
 
+  it("835 fuzzy gate does not hand every numbered pair to the resolver", async () => {
+    const resolver = new DefaultResolver({ fuzzy: true });
+    let offered = 0;
+    const resolve = resolver.resolve.bind(resolver);
+    resolver.resolve = async (candidate, existing) => {
+      offered += existing.length;
+      return resolve(candidate, existing);
+    };
+    const g: SelfGraph = open();
+    const result = await g.insert.facts(
+      { entities: Array.from({ length: 60 }, (_, i) => ({ type: "Person", name: `Employee ${i}` })) },
+      { resolver },
+    );
+    expect(result.entities).toHaveLength(60);
+    expect(offered).toBeLessThan(300);
+  });
+
   const cases: Array<[string, EntityResolver, EntityResolver, string[]]> = [
     ["default", new DefaultResolver(), new FullDefault(), ["alias", "external_id"]],
     [

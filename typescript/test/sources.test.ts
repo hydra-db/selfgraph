@@ -157,6 +157,51 @@ function suite(spec: StoreSpec): void {
     expect((await g.sources.get("crm"))!.source_version).toBeNull();
   });
 
+  it("does not re-report a retirement on same-text replace when the displaced relation lost support", async () => {
+    const g = open({
+      schema: {
+        entities: [{ name: "Person" }, { name: "Company" }],
+        relations: [{ type: "WORKS_AT" }, { type: "ADVISES", from: { types: ["Person"], max_count: 1 } }],
+      },
+      contradiction: "supersede",
+    });
+    const oldco = { type: "Company", name: "Oldco" };
+    const initech = { type: "Company", name: "Initech" };
+    const oldRel = { ...ADVISES, to_entity: "company:oldco" };
+    const newRel = { ...ADVISES, to_entity: "company:initech" };
+    const oldId = relationId(oldRel.from_entity, oldRel.type, oldRel.to_entity);
+    const newId = relationId(newRel.from_entity, newRel.type, newRel.to_entity);
+    const globex = { ...WORKS, to_entity: "company:globex" };
+    const text = "Ann works at Globex and advises Initech.";
+    await g.insert.text("Ann advises Oldco.", {
+      source_id: "doc0",
+      event_time: "2010-01-01",
+      facts: { entities: [PEOPLE[0]!, oldco], relations: [oldRel] },
+    });
+    await g.insert.text(text, {
+      source_id: "doc2",
+      replace_source: true,
+      event_time: "2024-01-01",
+      facts: { entities: [PEOPLE[0]!, PEOPLE[2]!, initech], relations: [globex, newRel] },
+    });
+    expect((await g.relations.versions(oldId))[0]?.invalidated_by).toBe(newId);
+    await g.sources.retire("doc0");
+
+    const record = () =>
+      g.insert.text(text, {
+        source_id: "doc2",
+        replace_source: true,
+        facts: { entities: [PEOPLE[0]!, PEOPLE[2]!], relations: [globex] },
+      });
+
+    expect((await record()).source_diff?.retired).toEqual([newId]);
+    const retried = await record();
+    expect(retried.source_diff?.retired).toEqual([]);
+    expect(retried.warnings.map((w) => w.code)).not.toContain("fact_retired_by_source");
+    expect(await g.relations.get(oldId)).toBeNull();
+    expect(await g.relations.get(newId)).toBeNull();
+  });
+
   it("finishes restoring displaced facts on retire or replace retry", async () => {
     const schema = {
       entities: [{ name: "Person" }, { name: "Company" }],

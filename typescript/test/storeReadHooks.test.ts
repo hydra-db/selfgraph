@@ -70,6 +70,14 @@ function suite(spec: StoreSpec): void {
     ]);
   });
 
+  it("a read a store cut short marks each walk result truncated", async () => {
+    const { g } = await graph({ partial: true });
+    expect((await g.retrieve(null, { entity_ids: ["person:ann"] })).truncated).toBe(true);
+    expect((await g.neighbors("person:ann")).truncated).toBe(true);
+    const path = await g.findPath("person:ann", "company:acme");
+    expect([path.found, path.truncated]).toEqual([true, true]);
+  });
+
   it("findPath holds when a cut read lets the searches meet early", async () => {
     const base = fresh();
     const people = ["ann", "bob", "carl", "dave"];

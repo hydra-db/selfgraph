@@ -44,6 +44,17 @@ await forEachStore("write warnings", (spec) => {
     expect((await graph.entities.delete(person.id)).warnings).toEqual([]);
   });
 
+  it("explains empty graphs and missing matches", async () => {
+    const graph = open({ level: "light" });
+    expect((await graph.retrieve("nobody")).reason).toBe("empty_graph");
+    expect((await graph.search("nobody")).reason).toBe("empty_graph");
+    await graph.entities.create("Ada", "Person");
+    expect((await graph.retrieve("unmatched")).reason).toBe("no_seeds_matched");
+    expect((await graph.search("unmatched")).reason).toBe("no_matches");
+    expect((await graph.retrieve("Ada")).reason).toBeNull();
+    expect((await graph.search("Ada")).reason).toBeNull();
+  });
+
   it("names a namespace that differs from an empty one only by case or separators", async () => {
     const held = open({});
     await held.entities.create("Ada", "Person");
@@ -53,5 +64,18 @@ await forEachStore("write warnings", (spec) => {
     expect([result.reason, result.similar]).toEqual(["empty_graph", [held.namespace]]);
     expect(await held.retrieve("nobody")).not.toHaveProperty("similar");
     expect((await held.readiness()).lint.map((issue) => issue.code)).not.toContain("similar_namespace");
+  });
+
+  it("reports the fallback engine and custom extractor in graph and result tiers", async () => {
+    const graph = open({ extraction: "spacy" });
+    expect([graph.tiers.extraction, graph.tiers.seeds]).toEqual(["regex", "bm25"]);
+    expect((await graph.insert.text("Ada builds Engines.")).tiers.extraction).toBe("regex");
+    expect((await graph.retrieve("Ada")).tiers.seeds).toBe(graph.tiers.seeds);
+    const custom = open({
+      extractor: { tier: "claimed", extract: async () => ({ entities: [] }) },
+      extraction: "regex",
+    });
+    expect(custom.tiers.extraction).toBe("custom");
+    expect((await custom.insert.text("Ada builds Engines.")).tiers.extraction).toBe("custom");
   });
 });

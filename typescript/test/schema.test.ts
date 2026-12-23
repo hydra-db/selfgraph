@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { toOssie } from "../src/export.js";
 import { FalkorDBStore, KuzuStore, type LLMClient, SelfGraph, ValidationError } from "../src/index.js";
@@ -219,6 +220,18 @@ describe("Schema.parse and asSchema", () => {
     expect(() => asSchema(spec as Schema)).toThrow(expect.objectContaining({ name: "ValidationError", message }));
   });
 
+  it("lets an alias repeat its own type name", () => {
+    const schema = asSchema({
+      entities: [
+        { name: "Person", aliases: ["person", "Human", "human"] },
+        { name: "Company", aliases: ["org"] },
+      ],
+    });
+    expect(schema?.entities.map((e) => e.aliases)).toEqual([["person", "Human", "human"], ["org"]]);
+    const relation = asSchema({ relations: [{ type: "WORKS_AT", aliases: ["works at", "works-at"] }] });
+    expect(relation?.relations[0]?.aliases).toEqual(["works at", "works-at"]);
+  });
+
   it("stores a parent as the schema type name", () => {
     const spec = {
       entities: [
@@ -290,6 +303,49 @@ describe("validateAgainstSchema", () => {
     expect(check(schema, facts).map((w) => w.code)).toEqual(expected);
   });
 
+  it("uses canonical ids and words messages for inheritance, aliases, and min counts", () => {
+    const [unknown, ...rest] = check(SPEC, {
+      entities: [
+        { type: "Alien", name: "Z" },
+        { type: "Person", name: "A" },
+      ],
+    });
+    expect(unknown).toEqual({
+      code: "unknown_entity_type",
+      message: "entity alien:z has unknown type 'Alien'",
+      source_id: null,
+      chunk_id: null,
+      merge_id: null,
+    });
+    expect(rest.map((w) => w.message)).toEqual(["entity person:a is missing required property 'age'"]);
+    expect(check(WRITE_SPEC, { entities: [{ id: "manager:m", type: "Manager", name: "M" }] })).toMatchObject([
+      { message: "entity manager:m is missing required property 'age'" },
+    ]);
+    const twoEmployers = check(WRITE_SPEC, {
+      entities: [
+        PERSON,
+        { id: "company:a", type: "Company", name: "A" },
+        { id: "company:b", type: "Company", name: "B" },
+      ],
+      relations: [
+        { from_entity: "person:p", type: "WORKS_AT", to_entity: "company:a" },
+        { from_entity: "person:p", type: "employed by", to_entity: "company:b" },
+      ],
+    });
+    expect(twoEmployers.map((w) => w.message)).toEqual(["person:p has 2 WORKS_AT (from) in this insert, above max 1"]);
+    const below = check(
+      {
+        entities: [{ name: "Person" }, { name: "Company" }],
+        relations: [{ type: "WORKS_AT", from: { types: ["Person"], min_count: 2 }, to: { types: ["Company"] } }],
+      },
+      {
+        entities: [PERSON, COMPANY],
+        relations: [{ from_entity: "person:p", type: "WORKS_AT", to_entity: "company:c" }],
+      },
+    );
+    expect(below).toMatchObject([{ code: "cardinality_violation", message: expect.stringContaining("below min 2") }]);
+  });
+
   it("checks datetime properties as ISO 8601", () => {
     const spec = { entities: [{ name: "Event", properties: [{ name: "at", type: "datetime" }] }] };
     const codes = (value: unknown) =>
@@ -315,7 +371,24 @@ describe("renderSchemaCatalog", () => {
 });
 
 describe("schema through the client", () => {
+  const schema = {
+    entities: [{ name: "Person", properties: [{ name: "age", type: "integer" as const, required: true }] }],
+  };
   const open = freshGraphs(KUZU_SPEC, "schema");
+
+  it("injects the schema catalog into the extraction prompt", async () => {
+    const prompts: string[] = [];
+    const recorder: LLMClient = {
+      async generate({ system, user, output }) {
+        prompts.push(system + user);
+        return output.parse({ entities: [], relations: [], preferences: [], decisions: [] });
+      },
+    };
+    await open({ llm: recorder, schema: SPEC }).insert.text("Jane manages Acme.");
+    const joined = prompts.join("\n");
+    expect(joined).toContain("Extract entities using these known types");
+    expect(joined).toContain("Known relationship types:");
+  });
 
   it("rejects a bad schema mode and strict mode without a schema everywhere", async () => {
     const memory = (options: object) => () => new SelfGraph(new KuzuStore(":memory:"), options);

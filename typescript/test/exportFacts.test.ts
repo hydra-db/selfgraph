@@ -1,9 +1,21 @@
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { beforeAll, expect, it } from "vitest";
 
 import { decisionId, type Extraction, relationId, type SelfGraph, ValidationError } from "../src/index.js";
 import { jsonIso } from "../src/internal/time.js";
 import { dumps } from "../src/output.js";
-import { buildCli, forEachStore, freshGraphs, SINGLE_EMPLOYER, type StoreSpec, worksAt } from "./helpers.js";
+import {
+  buildCli,
+  cliError,
+  forEachStore,
+  freshGraphs,
+  runCli,
+  SINGLE_EMPLOYER,
+  type StoreSpec,
+  tempDir,
+  worksAt,
+} from "./helpers.js";
 
 const ANN_ACME = relationId("person:ann", "WORKS_AT", "company:acme");
 const ANN_GLOBEX = relationId("person:ann", "WORKS_AT", "company:globex");
@@ -139,4 +151,37 @@ function suite(spec: StoreSpec) {
 
 await forEachStore("export facts", suite);
 
+const dir = tempDir("sg-export-cli-");
+
+const cli = (ns: string, args: string[]) =>
+  runCli(["--store", "kuzu", "--uri", join(dir, "cli.kuzu"), "--namespace", ns, ...args], {
+    env: { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined },
+  });
+
 beforeAll(buildCli);
+
+it("exports to stdout or a file that insert facts reads back", () => {
+  for (const facts of [FIRST, LATER]) {
+    const file = join(dir, "in.json");
+    writeFileSync(file, JSON.stringify(facts));
+    expect(cli("source", ["insert", "facts", file, "--placeholders"]).code).toBe(0);
+  }
+  const out = cli("source", ["export", "facts"]).out as Extraction;
+  expect(out.relations!.map((r) => r.id)).toEqual([ANN_CY, BOB_ACME, ANN_ACME, ANN_GLOBEX, BOB_GLOBEX].sort());
+  const file = join(dir, "facts.json");
+  const counts = { entities: 4, relations: 5, preferences: 1, decisions: 1 };
+  expect(cli("source", ["export", "facts", file]).out).toEqual({ file, ...counts });
+  expect(readFileSync(file, "utf8")).toBe(`${dumps(out)}\n`);
+  expect(cli("copy", ["insert", "facts", file, "--placeholders"]).code).toBe(0);
+  expect(cli("copy", ["export", "facts"]).out).toEqual(out);
+  const bad = cli("source", ["export", "facts", dir]);
+  expect([bad.code, bad.err]).toEqual([
+    2,
+    cliError(
+      "invalid_argument",
+      `cannot write the facts to '${dir}': is a directory`,
+      "selfgraph export facts",
+      "file",
+    ),
+  ]);
+});

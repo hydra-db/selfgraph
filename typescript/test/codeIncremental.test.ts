@@ -1,4 +1,4 @@
-import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -25,12 +25,54 @@ function tree(root: string, files: Record<string, string>): string {
   return root;
 }
 
+/**
+ * Map each file a code index changed to its status.
+ *
+ * @param result (CodeIndexResult): the result.
+ * @return (Record<string, string>): each path that is not unchanged, with its status.
+ */
+function statuses(result: CodeIndexResult): Record<string, string> {
+  return Object.fromEntries(result.files.filter((f) => f.status !== "unchanged").map((f) => [f.path, f.status]));
+}
+
 describe.skipIf(!available("python"))("incremental code index", () => {
   const open = freshGraphs(KUZU_SPEC, "code_incremental");
   const dir = tempDir("sg-code-incremental-");
   const uri = tempKuzu("sg-code-mcp-");
   afterAll(close);
   beforeAll(buildCli);
+
+  it("retires what an edited, renamed, or deleted file no longer contains", async () => {
+    const root = tree(join(dir, "edit"), {
+      "a.py": "def old():\n    pass\n",
+      "b.py": "def keep():\n    pass\n",
+      "c.py": "X = 1\n",
+    });
+    const g = open();
+    await g.code.index(root);
+    writeFileSync(join(root, "a.py"), "def new():\n    pass\n");
+    renameSync(join(root, "b.py"), join(root, "d.py"));
+    rmSync(join(root, "c.py"));
+    const result = await g.code.index(root);
+    expect(statuses(result)).toEqual({ "a.py": "updated", "b.py": "removed", "c.py": "removed", "d.py": "added" });
+    const removed = Object.fromEntries(
+      result.files.filter((f) => f.status === "removed").map((f) => [f.path, f.source_diff?.retired.length]),
+    );
+    expect(removed).toEqual({ "b.py": 1, "c.py": 0 });
+    const contains = (await g.relations.list({ type: "CONTAINS", limit: 100 })).items.map((r) => r.to_entity);
+    expect(contains.sort()).toEqual(["function:a.py:new", "function:d.py:keep"]);
+    const old = (await g.relations.list({ to_entity: "function:a.py:old", include_invalidated: true })).items;
+    expect(old.map((r) => r.invalidated_at !== null)).toEqual([true]);
+    const hits = (await g.search("old keep", { kinds: ["entity"] })).hits.map((h) => h.id);
+    expect(hits).toEqual(["function:d.py:keep"]);
+    rmSync(join(root, "d.py"));
+    const kept = await g.code.index(root, { remove_missing: false });
+    expect(statuses(kept)).toEqual({});
+    expect((await g.relations.list({ to_entity: "function:d.py:keep" })).items).toHaveLength(1);
+    await expect(g.code.index(root, { remove_missing: "no" as never })).rejects.toThrow(
+      "remove_missing must be a boolean",
+    );
+  });
 
   it("warns once per file that retired relations and totals the run", async () => {
     const root = tree(join(dir, "retired"), {

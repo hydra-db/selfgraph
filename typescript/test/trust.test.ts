@@ -4,16 +4,18 @@ import { beforeAll, describe, expect, it } from "vitest";
 import type { z } from "zod";
 import { toOssie } from "../src/export.js";
 import {
+  type Embedder,
   type Entity,
   KuzuStore,
   type LLMClient,
   type Readiness,
+  type Relation,
   SelfGraph,
   type SelfGraphOptions,
   StoreError,
 } from "../src/index.js";
 import { callTool, close, configure } from "../src/mcp.js";
-import { answerability } from "../src/retrieval.js";
+import { answerability, HUB_DEGREE, pprRank } from "../src/retrieval.js";
 import { checkedCypher, cypherEtypes, DEFAULT_SETTINGS } from "../src/runtime.js";
 import { asSchema } from "../src/schema.js";
 import { expandTokens } from "../src/terms.js";
@@ -43,8 +45,34 @@ const judge: LLMClient = {
   generate: async <T>(args: { output: z.ZodType<T> }): Promise<T> => args.output.parse({ retired: [1] }),
 };
 
+const flatEmbedder: Embedder = { embed: async (texts: string[]) => texts.map(() => [1, 0]) };
+
 const entity = (id: string, name: string, type = "Thing"): Entity =>
   storedEntity({ id, type, name, created_at: utc(2026), updated_at: utc(2026) });
+
+const relation = (id: string, from: string, to: string): Relation => ({
+  warnings: [],
+  outcome: null,
+  id,
+  revision: 1,
+  from_entity: from,
+  type: "R",
+  to_entity: to,
+  properties: {},
+  event_time: null,
+  created_at: utc(2026),
+  is_current: true,
+  invalidated_at: null,
+  invalidated_by: null,
+  invalidated_known_at: null,
+  source_count: 0,
+  relevance: null,
+  relevance_at: null,
+  certified_at: null,
+  certified_by: null,
+  certifications: [],
+  corrections: [],
+});
 
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "trust");
@@ -68,6 +96,37 @@ function suite(spec: StoreSpec): void {
       await expect(g.checkAnswerable("Ann", options)).rejects.toThrow(message);
     }
     await expect(g.checkAnswerable("  ")).rejects.toThrow("question must be a non-empty string");
+  });
+
+  it("checks the sign, currency and percent mark of a number", async () => {
+    const g = open();
+    await g.insert.text("Acme revenue was 1.2 million in 2021 at a rate of 5.", {
+      source_id: "d1",
+      facts: { entities: [{ name: "Acme", type: "Company" }] },
+    });
+    for (const [term, missing] of [
+      ["1.2 million", []],
+      ["-1.2 million", ["-1.2 million"]],
+      ["$1.2 million", ["$1.2 million"]],
+      ["5%", ["5%"]],
+    ] as const) {
+      expect((await g.checkAnswerable("What was Acme's revenue?", { terms: ["Acme", term] })).missing).toEqual(missing);
+    }
+    const marked = open();
+    const none = { entities: [], relations: [] };
+    await marked.insert.text("The low was -5C and revenue was $1.2 million at 5% growth.", {
+      source_id: "m",
+      facts: none,
+    });
+    for (const [question, missing] of [
+      ["Was the low -5C?", []],
+      ["Was revenue $1.2 million?", []],
+      ["Was revenue €1.2 million?", ["€1.2"]],
+      ["Was growth 5 percent?", []],
+      ["Was the low -$5?", ["-$5"]],
+    ] as const) {
+      expect((await marked.checkAnswerable(question)).missing, question).toEqual(missing);
+    }
   });
 
   it("keeps a number whole in a question without terms", async () => {
@@ -191,6 +250,25 @@ function suite(spec: StoreSpec): void {
         `${question} ${terms}`,
       ).toEqual(relations.length ? [relations] : []);
     }
+  });
+
+  it("lists hubs, marks lines through them, and can skip them", async () => {
+    const g = open();
+    const names = ["Ada", "Bo", ...Array.from({ length: HUB_DEGREE }, (_, i) => `Leaf${i}`)];
+    await g.insert.facts({
+      entities: ["Hub", ...names].map((name) => ({ type: "Thing", name })),
+      relations: names.map((n) => ({ from_entity: "thing:hub", type: "HAS", to_entity: `thing:${n.toLowerCase()}` })),
+    });
+    const result = await g.retrieve("Ada", { k: 1, depth: 2 });
+    expect(result.hubs).toEqual(["thing:hub"]);
+    expect(result.context.split("\n")).toContain("GRAPH [unsourced] (via hub) | Hub -[HAS]-> Ada");
+    expect(result.subgraph.entities.map((e) => e.id)).toContain("thing:bo");
+    const skipped = await g.retrieve("Ada", { k: 1, depth: 2, skip_hubs: true });
+    expect(skipped.subgraph.entities.map((e) => e.id).sort()).toEqual(["thing:ada", "thing:hub"]);
+    expect((await g.retrieve("Hub", { k: 1, depth: 1 })).context).not.toContain("(via hub)");
+    await expect(g.retrieve("Ada", { skip_hubs: "yes" as unknown as boolean })).rejects.toThrow(
+      "skip_hubs must be a boolean",
+    );
   });
 
   it("keeps certified relations through supersede and lists them first", async () => {
@@ -474,6 +552,17 @@ function suite(spec: StoreSpec): void {
     expect((await g.relations.get(acme.id))!.is_current).toBe(true);
   });
 
+  it("leaves what the LLM judge retired retired when the judged relation is deleted", async () => {
+    const g = open({ llm: judge, extraction: "regex", contradiction: "llm" });
+    const acme = (
+      await g.insert.facts({ entities: ANN_AT_ACME.entities, relations: [worksAt("person:ann", "company:acme", 2020)] })
+    ).relations[0]!;
+    const globex = (await g.insert.facts({ relations: [worksAt("person:ann", "company:globex", 2022)] })).relations[0]!;
+    expect((await g.relations.versions(acme.id))[0]!.invalidated_by).toBe(globex.id);
+    expect((await g.relations.delete(globex.id)).restored_relations).toBe(0);
+    expect((await g.relations.versions(acme.id))[0]!.is_current).toBe(false);
+  });
+
   it("warns when a write changes a certified relation", async () => {
     const g = await employment();
     const rel = (await g.insert.facts({ relations: [worksAt("person:ann", "company:acme", 2024)] })).relations[0]!;
@@ -703,6 +792,36 @@ function suite(spec: StoreSpec): void {
     },
   );
 
+  it("reports only the dedupe duplicates it folded", async () => {
+    const g = open();
+    await g.insert.facts({ entities: ANN_AT_ACME.entities });
+    for (const id of ["relation:a", "relation:b", "relation:c"])
+      await g.relations.create("person:ann", "WORKS_AT", "company:acme", { id });
+    afterScan(g, async () => {
+      await g.relations.delete("relation:c");
+      await g.relations.create("person:ann", "WORKS_AT", "company:globex", { id: "relation:c" });
+    });
+    const done = await g.maintenance.dedupeRelations({ dry_run: false });
+    expect(done.groups.map((grp) => [grp.survivor, grp.duplicates, Object.keys(grp.versions_lost)])).toEqual([
+      ["relation:a", ["relation:b"], ["relation:b"]],
+    ]);
+    const stored = Object.fromEntries((await g.relations.list()).items.map((r) => [r.id, r.to_entity]));
+    expect(stored).toEqual({ "relation:a": "company:acme", "relation:c": "company:globex" });
+  });
+
+  it("keeps a merge survivor off the orphan list", async () => {
+    const g = open();
+    await g.insert.facts({ entities: [{ type: "Thing", name: "acme", aliases: ["AcmeCorp"] }] });
+    expect((await g.insert.facts({ entities: [{ type: "Thing", name: "acmecorp" }] })).merges).toHaveLength(1);
+    expect((await g.readiness()).lint.map((i) => i.code)).not.toContain("orphan_entity");
+  });
+
+  it("notes that a check with embedding seeds is lexical", async () => {
+    const g = open({ seeds: "embeddings", embedder: flatEmbedder });
+    expect((await g.checkAnswerable("zebra")).note).toContain("lexical");
+    expect((await open().checkAnswerable("zebra")).note).toBeNull();
+  });
+
   it.runIf(spec.name === "kuzu" || spec.name === "hydradb")("notes the edge type for a typed pattern", async () => {
     const edge = spec.name === "kuzu" ? "R" : "RELATES";
     const g = await employment();
@@ -882,6 +1001,17 @@ describe("trust rules without a store", () => {
       ["type", ["Company"]],
       ["definition", ["headcount"]],
     ]);
+  });
+
+  it("passes no PageRank mass through a blocked hub", () => {
+    const seeds: Array<[Entity, number]> = [[entity("thing:a", "A"), 1]];
+    const rels = [relation("relation:ah", "thing:a", "thing:h"), relation("relation:hb", "thing:h", "thing:b")];
+    const nodes = ["thing:a", "thing:h", "thing:b", "thing:0"];
+    const open = pprRank(seeds, nodes, rels);
+    expect(open.get("thing:b")!).toBeLessThan(open.get("thing:0")!);
+    const blocked = pprRank(seeds, nodes, rels, new Set(["thing:h"]));
+    expect(blocked.get("thing:0")!).toBeLessThan(blocked.get("thing:b")!);
+    expect(blocked.get("thing:h")).toBe(1);
   });
 
   it("logs every schema field the Ossie export leaves out", async () => {

@@ -20,6 +20,39 @@ if (PY) {
   paired = JSON.parse(python.stdout);
 }
 
+it("batches current versions without writes or evidence churn", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { vi } = await import("vitest");
+  const { SelfGraph } = await import("../src/client.js");
+  const { KuzuStore } = await import("../src/stores/kuzu.js");
+  const dir = mkdtempSync(join(tmpdir(), "sg-quality-"));
+  const root = join(dir, "sources");
+  mkdirSync(root);
+  for (let index = 0; index < 12; index++)
+    writeFileSync(join(root, `file${index}.py`), "def helper():\n    return 1\ndef use():\n    helper()\n");
+  const path = join(dir, "store");
+  const store = new KuzuStore(path);
+  const graph = new SelfGraph(store, { namespace: "quality" });
+  try {
+    await graph.code.index(root);
+    const before = await store.matchNodes("quality", "Evidence", { limit: 10000 });
+    const calls = vi.spyOn(store as unknown as { _run: (...args: unknown[]) => Promise<unknown> }, "_run");
+    const result = await graph.code.index(root);
+    const statements = calls.mock.calls.map(([query]) => String(query));
+    calls.mockRestore();
+    expect(result.files.every((file) => file.status === "unchanged" && file.source_diff === null)).toBe(true);
+    expect(statements).toHaveLength(4);
+    expect(statements.some((query) => /\b(?:MERGE|CREATE|SET|DELETE)\b/.test(query))).toBe(false);
+    expect(await store.matchNodes("quality", "Evidence", { limit: 10000 })).toEqual(before);
+  } finally {
+    await store.close();
+    await KuzuStore.closeDatabase(path);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 for (const fixture of cases) {
   it.skipIf(!PY)(fixture.name, async () => {
     const files = await Promise.all(
