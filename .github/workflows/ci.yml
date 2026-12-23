@@ -324,6 +324,7 @@ jobs:
           - { store: ladybug, shard: 1, shards: 2, workers: "-n auto --dist worksteal" }
           - { store: ladybug, shard: 2, shards: 2, workers: "-n auto --dist worksteal" }
     env:
+      HYDRADB_PORT: "17687"
       SELFGRAPH_TEST_STORES: ${{ matrix.store }}
       SG_NEO4J_PASSWORD: testpassword123
       STORE: ${{ matrix.store }}
@@ -348,10 +349,6 @@ jobs:
           path: dist
       - run: uv pip install --system "$(ls dist/*.whl)[dev,tokenizer,falkordb,code,ladybug]"
       - run: .github/scripts/db.sh wait "$STORE"
-      - if: matrix.store == 'hydradb'
-        uses: ./.github/actions/hydradb
-        with:
-          port: "17687"
       - run: pytest $WORKERS --durations=0 --durations-min=0.1 --store-tests-only --test-shard "$SHARD/$SHARDS"
         env:
           KUZU_PATH: ${{ runner.temp }}/selfgraph-kuzu
@@ -361,8 +358,8 @@ jobs:
           WORKERS: ${{ matrix.workers }}
       - if: failure() && matrix.store == 'hydradb'
         run: |
-          docker inspect --format 'OOMKilled={{.State.OOMKilled}} ExitCode={{.State.ExitCode}} Status={{.State.Status}}' hydradb-17687
-          docker logs --tail 200 hydradb-17687
+          docker inspect --format 'OOMKilled={{.State.OOMKilled}} ExitCode={{.State.ExitCode}} Status={{.State.Status}}' sg-db
+          docker logs --tail 200 sg-db
 
   backends-typescript:
     needs: [python-build, typescript-build]
@@ -383,6 +380,7 @@ jobs:
           - { store: hydradb, shard: 7, shards: 8 }
           - { store: hydradb, shard: 8, shards: 8 }
     env:
+      HYDRADB_PORT: "17688"
       SELFGRAPH_TEST_STORES: ${{ matrix.store }}
       SG_NEO4J_PASSWORD: testpassword123
       STORE: ${{ matrix.store }}
@@ -414,10 +412,6 @@ jobs:
           name: typescript-dist
           path: typescript/dist
       - run: .github/scripts/db.sh wait "$STORE"
-      - if: matrix.store == 'hydradb'
-        uses: ./.github/actions/hydradb
-        with:
-          port: "17688"
       - run: |
           SELFGRAPH_TEST_PARTS="$(node scripts/testShard.mjs --store-only --shard "$SHARD/$SHARDS" --parts)"
           export SELFGRAPH_TEST_PARTS
@@ -430,8 +424,8 @@ jobs:
           SHARDS: ${{ matrix.shards }}
       - if: failure() && matrix.store == 'hydradb'
         run: |
-          docker inspect --format 'OOMKilled={{.State.OOMKilled}} ExitCode={{.State.ExitCode}} Status={{.State.Status}}' hydradb-17688
-          docker logs --tail 200 hydradb-17688
+          docker inspect --format 'OOMKilled={{.State.OOMKilled}} ExitCode={{.State.ExitCode}} Status={{.State.Status}}' sg-db
+          docker logs --tail 200 sg-db
 
   postgres:
     needs: [python-build]
