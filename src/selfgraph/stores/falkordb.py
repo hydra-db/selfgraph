@@ -57,11 +57,11 @@ _HELD: ContextVar[tuple[FalkorDBStore, dict[str, float]] | None] = ContextVar("f
 _log = logging.getLogger("selfgraph")
 
 
-def _to_json(value: Any) -> Any:
+def _to_json(value: object) -> object:
     """Convert FalkorDB graph values to plain JSON.
 
-    @param value (Any): the value to convert.
-    @return (Any): the plain-JSON equivalent.
+    @param value (object): the value to convert.
+    @return (object): the plain-JSON equivalent.
     """
     if value is None or type(value) in (str, int, bool):
         return value
@@ -117,7 +117,7 @@ class FalkorDBStore(AutoCommitStore, CypherPrimitives):
         graph: str = "selfgraph",
         read_only: bool = False,
         read_timeout: float | None = READ_TIMEOUT,
-        **client_kwargs: Any,
+        **client_kwargs: object,
     ) -> None:
         try:
             from falkordb.asyncio import FalkorDB
@@ -181,11 +181,11 @@ class FalkorDBStore(AutoCommitStore, CypherPrimitives):
         counters = {name: int(getattr(res, name, 0) or 0) for name in WRITE_COUNTERS}
         return CypherResult(columns=columns, rows=rows, counters={k: v for k, v in counters.items() if v})
 
-    async def _redis(self, *args: Any) -> Any:
+    async def _redis(self, *args: object) -> object:
         """Send one Redis command on the graph's connection.
 
-        @param args (Any): the command and its arguments.
-        @return (Any): the reply.
+        @param args (object): the command and its arguments.
+        @return (object): the reply.
         """
         self._require_open()
         self._ensure_connected()

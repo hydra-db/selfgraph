@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextvars import ContextVar
 from functools import partial
 from hashlib import sha256
 from json import dumps
-from typing import Any
+from typing import Any, cast
 
 from pydantic import BaseModel
 
@@ -68,10 +68,10 @@ def _local(props: dict) -> dict:
     return {key: value for key, value in props.items() if key != "ns"}
 
 
-async def snapshot_rows(reader: Any, ns: str) -> list[SnapshotRow]:
+async def snapshot_rows(reader: GraphPrimitives, ns: str) -> list[SnapshotRow]:
     """Read every stored node and edge of a namespace, versions and timestamps included, as snapshot rows.
 
-    @param reader (Any): graph runner.
+    @param reader (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @return (list[SnapshotRow]): the header row, nodes by label and id, edges by label pair, then the end row.
     """
@@ -117,10 +117,10 @@ async def snapshot_rows(reader: Any, ns: str) -> list[SnapshotRow]:
     return [*rows, SnapshotEnd(nodes=kinds.count("node"), edges=kinds.count("edge"))]
 
 
-def _valid_row(row: Any) -> bool:
+def _valid_row(row: object) -> bool:
     """Whether a snapshot row is a well-formed node or edge row.
 
-    @param row (Any): the row.
+    @param row (object): the row.
     @return (bool): True for a node or edge row.
     """
     if not isinstance(row, dict) or not isinstance(row.get("props"), dict):
@@ -198,10 +198,10 @@ def _check_end(rows: list | tuple) -> None:
         )
 
 
-def check_snapshot(rows: Any) -> list[dict[str, Any]]:
+def check_snapshot(rows: object) -> list[dict[str, Any]]:
     """Validate snapshot rows: a version 1 header, node rows, edge rows between those nodes, and a matching end row.
 
-    @param rows (Any): the rows, as export_snapshot returns them or as JSON objects.
+    @param rows (object): the rows, as export_snapshot returns them or as JSON objects.
     @return (list[dict[str, Any]]): the node and edge rows.
     """
     if not isinstance(rows, list | tuple):
@@ -231,10 +231,10 @@ def check_snapshot(rows: Any) -> list[dict[str, Any]]:
     return list(rows[1:-1])
 
 
-async def holds_rows(runner: Any, ns: str) -> bool:
+async def holds_rows(runner: GraphPrimitives, ns: str) -> bool:
     """Whether a namespace holds any stored row other than its schema, deletion records included.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @return (bool): True when a snapshot could not restore into it.
     """
@@ -244,9 +244,9 @@ async def holds_rows(runner: Any, ns: str) -> bool:
     return False
 
 
-def _fingerprint(*parts: Any) -> bytes:
+def _fingerprint(*parts: object) -> bytes:
     """Ignore top-level null properties, which native Cypher removes on write."""
-    props = {key: value for key, value in parts[-1].items() if value is not None}
+    props = {key: value for key, value in cast(Mapping[str, object], parts[-1]).items() if value is not None}
     return sha256(dumps((*parts[:-1], props), sort_keys=True).encode()).digest()
 
 
@@ -257,7 +257,7 @@ class ImportReceipt:
         self.nodes: set[bytes] = set()
         self.edges: set[bytes] = set()
 
-    async def undo(self, tx: Any, ns: str) -> None:
+    async def undo(self, tx: GraphPrimitives, ns: str) -> None:
         """Remove unchanged imported rows without detaching another writer's edges."""
         if not self.nodes:
             return
@@ -292,10 +292,10 @@ class ImportReceipt:
 migration_receipt: ContextVar[ImportReceipt | None] = ContextVar("migration_receipt", default=None)
 
 
-async def restore_rows(runner: Any, ns: str, rows: list[dict[str, Any]]) -> SnapshotImport:
+async def restore_rows(runner: GraphPrimitives, ns: str, rows: list[dict[str, Any]]) -> SnapshotImport:
     """Write checked snapshot rows into an empty namespace as stored, keeping a schema the namespace already stores.
 
-    @param runner (Any): graph runner, inside a transaction.
+    @param runner (GraphPrimitives): graph runner, inside a transaction.
     @param ns (str): the namespace to restore into.
     @param rows (list[dict[str, Any]]): node and edge rows from check_snapshot.
     @return (SnapshotImport): the nodes and edges written.

@@ -20,6 +20,8 @@ from bisect import bisect_right
 from collections.abc import Callable
 from typing import Any
 
+from .models import Entity
+
 _GREP_CACHE_MAX = 10_000_000
 
 
@@ -35,7 +37,7 @@ class TypeKeep:
     def __init__(self, key: Callable[[str], str], wanted: set[str]) -> None:
         self.key, self.wanted = key, wanted
 
-    def __call__(self, entity: Any) -> bool:
+    def __call__(self, entity: Entity) -> bool:
         return self.key(entity.type) in self.wanted
 
 

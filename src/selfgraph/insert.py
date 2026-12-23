@@ -373,10 +373,10 @@ class Insert:
         relations = sorted(t for t in targets if t.lower().startswith("relation:"))
         return SourceDiff(kept=[t for t in relations if await _ops.get_relation_current(reader, ns, t) is not None])
 
-    def _tier(self, extractor: Any) -> str:
+    def _tier(self, extractor: object) -> str:
         """Name the extraction tier an extractor runs: custom for a caller's own, llm, or the NER engine.
 
-        @param extractor (Any): the extractor of the insert.
+        @param extractor (object): the extractor of the insert.
         @return (str): the tier.
         """
         if self._c._extractor is not None:
@@ -743,10 +743,10 @@ class Insert:
     upsert_facts = facts
 
 
-def _fingerprint(extractor: Any, tier: str, chunking: Chunking, sizes: tuple[int, int] | None = None) -> str:
+def _fingerprint(extractor: object, tier: str, chunking: Chunking, sizes: tuple[int, int] | None = None) -> str:
     """Digest the extraction settings that decide what a source yields, so a change to them reads as a change.
 
-    @param extractor (Any): the extractor of the insert.
+    @param extractor (object): the extractor of the insert.
     @param tier (str): the extraction tier it runs.
     @param chunking (Chunking): how the text is chunked.
     @param sizes (tuple[int, int] | None): the chunk size and overlap, or None for the defaults, which add nothing.
@@ -833,12 +833,12 @@ def _masked(facts: Extraction, rules: Redactor | None) -> tuple[Extraction, int,
     return (facts, 0, 0) if rules is None else rules.mask_quotes(facts)
 
 
-def _inherit_source(facts: Any, source_id: str | None) -> Any:
+def _inherit_source(facts: object, source_id: str | None) -> object:
     """Give relation evidence that names no source the call's source_id.
 
-    @param facts (Any): the facts as given.
+    @param facts (object): the facts as given.
     @param source_id (str | None): the call's source id.
-    @return (Any): the facts, with each evidence item lacking a source_id citing the call's source.
+    @return (object): the facts, with each evidence item lacking a source_id citing the call's source.
     """
     if source_id is None or not isinstance(facts, Mapping) or not isinstance(facts.get("relations"), list | tuple):
         return facts

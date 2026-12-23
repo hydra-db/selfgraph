@@ -37,6 +37,7 @@ from ..models import (
     check_options,
     key_hint,
 )
+from ..protocols import GraphPrimitives
 from ..retrieval import followed
 from ..retrieval import impact as _impact
 from ._changes import change_impact as _change_impact
@@ -106,11 +107,11 @@ def _totals(files: list[CodeFile], skipped: list[CodeSkip]) -> CodeTotals:
     )
 
 
-def _strings(name: str, value: Any) -> list[str] | None:
+def _strings(name: str, value: object) -> list[str] | None:
     """Validate an optional list of strings.
 
     @param name (str): the argument name, for the error.
-    @param value (Any): the value.
+    @param value (object): the value.
     @return (list[str] | None): a copy of the list, or None.
     """
     if value is None:
@@ -174,10 +175,10 @@ def _parse_all(files: list[SourceFile]) -> list[FileModel | None]:
         return list(pool.map(run, files))
 
 
-async def _current_versions(reader: Any, ns: str, source_ids: list[str]) -> dict[str, list[str]]:
+async def _current_versions(reader: GraphPrimitives, ns: str, source_ids: list[str]) -> dict[str, list[str]]:
     """Read the versions no other version replaced of many sources at once, oldest first per source.
 
-    @param reader (Any): the graph reader.
+    @param reader (GraphPrimitives): the graph reader.
     @param ns (str): the namespace.
     @param source_ids (list[str]): the source ids.
     @return (dict[str, list[str]]): each source's current version ids, for the sources that have any.
