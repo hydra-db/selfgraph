@@ -34,6 +34,20 @@ def test_307_from_tables_rejects_a_non_list_columns_value():
         assert str(exc.value) == f"tables[0].columns must be a list of column mappings, got {name}"
 
 
+def test_1531_from_tables_ignores_type_words_inside_quoted_values():
+    types = {
+        "enum('created','updated')": "string",
+        "set('point','int')": "string",
+        "ENUM('it''s a date','x')": "string",
+        "enum('created','upda": "string",
+        "date default 'json'": "datetime",
+        "int unsigned": "integer",
+    }
+    columns = [{"name": f"c{i}", "type": sql_type} for i, sql_type in enumerate(types)]
+    schema = Schema.from_tables([{"name": "orders", "columns": columns}])
+    assert [prop.type for prop in schema.entities[0].properties] == list(types.values())
+
+
 def test_1606_from_tables_reads_type_names_as_whole_words():
     types = {
         "update_kind": "string",

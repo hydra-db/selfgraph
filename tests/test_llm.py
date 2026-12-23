@@ -5,6 +5,7 @@ import logging
 import re
 import threading
 import time
+from dataclasses import replace
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -22,6 +23,7 @@ from selfgraph.llm.base import (
     _fatal,
     _require_provider,
     _retry_delay,
+    _sends_temperature,
     build_embedder,
     resolve_llm,
     summarize_error,
@@ -236,6 +238,15 @@ def test_llm_config_masks_the_api_key_when_printed_dumped_or_logged(caplog, monk
     assert sent["api_key"] == secret
 
 
+def test_errors_are_summarized_to_one_capped_line_and_gemini_gets_no_temperature():
+    wrapped = InstructorRetryException(ValueError("\x1b[1mNo tool calls\x1b[0m\nModelResponse(...)"))
+    assert summarize_error(wrapped) == "ValueError: No tool calls"
+    assert len(summarize_error(RuntimeError("z" * 1000))) == 300
+    assert _sends_temperature("openai/gpt-4o")
+    assert not _sends_temperature("gemini/gemini-2.5-flash")
+    assert not _sends_temperature("gemini/gemini-3-flash-preview")
+
+
 def test_llm_config_rejects_unknown_shapes_and_keys_and_takes_a_timeout():
     class Chat:
         def chat(self) -> None: ...
@@ -334,11 +345,52 @@ def test_a_tiktoken_that_cannot_load_its_encoding_warns_once_and_falls_back(monk
     assert "Failed to resolve 'openaipublic.blob.core.windows.net'" in warnings[0]
 
 
+def test_token_chunks_are_exact_slices_when_a_token_splits_a_character():
+    text = "भारत एक विशाल देश है। 東京は日本の首都です。 Launch 🚀🎉 day, 👩‍💻 café. " * 12
+    for max_tokens, overlap in ((50, 10), (7, 0), (1, 0)):
+        chunks = chunk_text(text, max_tokens=max_tokens, overlap_tokens=overlap)
+        assert chunks
+        for chunk in chunks:
+            assert chunk.text == text[chunk.start_offset : chunk.end_offset]
+            assert "�" not in chunk.text
+        assert chunks[0].start_offset == 0
+        assert chunks[-1].end_offset >= len(text.rstrip())
+        for a, b in zip(chunks, chunks[1:], strict=False):
+            assert not text[a.end_offset : b.start_offset].strip()
+
+
 def test_token_chunks_end_on_the_token_edge_after_a_literal_replacement_character():
     pytest.importorskip("tiktoken")
     chunks = chunk_text(" \ufffd" * 50, max_tokens=4, overlap_tokens=1)
     assert [c.start_offset for c in chunks] == list(range(0, 97, 6))
     assert [c.text for c in chunks] == [" \ufffd" * 4] * 16 + [" \ufffd" * 2]
+
+
+def test_a_nel_or_byte_order_mark_counts_and_chunks_as_a_space():
+    pytest.importorskip("tiktoken")
+    issue = {
+        "Line one \x85Line two": (5, [(0, 9), (9, 18)]),
+        "End of first file. \ufeffSecond file starts here.": (11, [(0, 12), (12, 19), (19, 38), (38, 44)]),
+        " \x85!": (2, [(0, 3)]),
+        " \ufeff!": (2, [(0, 3)]),
+    }
+    for text, (tokens, offsets) in issue.items():
+        assert count_tokens(text) == tokens
+        chunks = chunk_text(text, max_tokens=3, overlap_tokens=0)
+        assert [(c.start_offset, c.end_offset) for c in chunks] == offsets
+        assert [c.text for c in chunks] == [text[start:end] for start, end in offsets]
+    for text in (
+        "\ufeffBOM at the start",
+        "after a newline\n\ufeffBOM",
+        "NEL\x85without a space",
+        "a \x85\x85 b \ufeff c",
+    ):
+        spaced = text.replace("\x85", " ").replace("\ufeff", " ")
+        assert count_tokens(text) == count_tokens(spaced)
+        assert chunk_text(text, max_tokens=2, overlap_tokens=0) == [
+            replace(c, text=text[c.start_offset : c.end_offset])
+            for c in chunk_text(spaced, max_tokens=2, overlap_tokens=0)
+        ]
 
 
 def test_token_chunking_and_counting_read_special_tokens_as_text():
@@ -438,6 +490,19 @@ def test_every_llm_call_sends_max_tokens_and_a_cut_off_reply_names_it(monkeypatc
     assert sent == [8192, 50]
 
 
+LLM_TIMEOUTS = [("30", 30.0), (" 1.5 ", 1.5), ("+2", 2.0), (".5", 0.5), ("5.", 5.0), ("1e1", 10.0), ("1E+1", 10.0)]
+
+
+LLM_CONCURRENCIES = [
+    ("7", 7),
+    (" 7 ", 7),
+    ("+7", 7),
+    ("007", 7),
+    ("9007199254740991", 9007199254740991),
+    ("0" * 5000 + "5", 5),
+]
+
+
 BAD_LLM_TIMEOUTS = [
     "1_0",
     "\u0665",
@@ -474,6 +539,17 @@ BAD_LLM_CONCURRENCIES = [
 ]
 
 
+def test_llm_settings_accept_a_plain_ascii_number_and_integer():
+    for value, seconds in LLM_TIMEOUTS:
+        settings = GraphSettings(llm_model="openai/m", llm_timeout=value)
+        check_settings(settings)
+        assert _build_llm(settings).timeout == seconds
+    for value, count in LLM_CONCURRENCIES:
+        settings = GraphSettings(llm_model="openai/m", llm_concurrency=value)
+        check_settings(settings)
+        assert _build_llm(settings).concurrency == count
+
+
 def test_bad_llm_settings_raise_invalid_setting_from_every_entry_point(monkeypatch):
     cases = [("llm_timeout", v) for v in BAD_LLM_TIMEOUTS] + [("llm_concurrency", v) for v in BAD_LLM_CONCURRENCIES]
     for setting, value in cases:
@@ -496,6 +572,34 @@ def test_non_text_llm_timeouts_that_are_not_finite_positive_numbers_raise_invali
         with pytest.raises(ValidationError) as caught:
             check_settings(GraphSettings(llm_timeout=value))
         assert (caught.value.code, caught.value.field) == ("invalid_setting", "llm_timeout")
+
+
+def test_a_provider_prefix_conflict_from_settings_names_llm_provider(monkeypatch, capsys):
+    from selfgraph import SelfGraph
+    from selfgraph.cli import main
+
+    message = (
+        "llm_provider 'openai' conflicts with model prefix 'anthropic'; "
+        "pass the llm_provider option (or SELFGRAPH_LLM_PROVIDER) matching the model"
+    )
+    with pytest.raises(ValidationError) as built:
+        _build_llm(GraphSettings(llm_provider="openai", llm_model="anthropic/claude"))
+    with pytest.raises(ValidationError) as connected:
+        SelfGraph.connect(store="kuzu", llm_provider="openai", llm_model="anthropic/claude")
+    for exc in (built, connected):
+        assert (exc.value.code, exc.value.field, str(exc.value)) == ("invalid_setting", "llm_provider", message)
+    monkeypatch.setenv("SELFGRAPH_LLM_PROVIDER", "openai")
+    monkeypatch.setenv("SELFGRAPH_LLM_MODEL", "anthropic/claude")
+    assert main(["version"]) == 2
+    err = capsys.readouterr().err
+    assert "pass --llm-provider (or SELFGRAPH_LLM_PROVIDER) matching the model" in err
+    assert "field: llm_provider\n" in err
+    with pytest.raises(ValidationError) as direct:
+        LLMConfig(provider="openai", model="anthropic/claude")
+    assert (direct.value.field, str(direct.value)) == (
+        "provider",
+        "provider 'openai' conflicts with model prefix 'anthropic'",
+    )
 
 
 def test_chunks_extract_concurrently_up_to_the_setting_and_merge_in_order():

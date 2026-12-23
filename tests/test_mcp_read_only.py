@@ -1,4 +1,5 @@
 import importlib.util
+import logging
 
 import pytest
 from helpers import mcp_session, run, unique_ns
@@ -265,3 +266,12 @@ def test_pinned_server_hides_the_other_namespaces_and_their_escapes():
             assert {pub, secret} <= {n["namespace"] for n in listed["namespaces"]}
     finally:
         run(srv.configure())
+
+
+@needs_mcp
+def test_build_server_leaves_the_root_logger_alone(monkeypatch):
+    root = logging.getLogger()
+    monkeypatch.setattr(root, "handlers", [])
+    monkeypatch.setattr(root, "level", logging.ERROR)
+    srv.build_server()
+    assert (root.handlers, root.level) == ([], logging.ERROR)

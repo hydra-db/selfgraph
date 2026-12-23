@@ -81,6 +81,18 @@ def insert(g, *relations, **kwargs):
     return run(g.insert.facts({"relations": list(relations)}, **kwargs))
 
 
+def test_off_skips_max_count_checks_and_in_batch_conflicts_warn_once_in_any_schema_mode():
+    g = graph(contradiction="off")
+    insert(g, works_at("acme", 2020))
+    assert insert(g, works_at("globex", 2023)).warnings == []
+    assert insert(g, works_at("acme"), works_at("globex", 2024)).warnings == []
+    assert len(run(g.relations.list()).items) == 2
+    for mode in ("warn", "off"):
+        g = graph(schema_mode=mode)
+        assert [w.code for w in insert(g, works_at("acme"), works_at("globex")).warnings] == ["contradiction"]
+        assert {r.id for r in run(g.relations.list()).items} == {ACME, GLOBEX}
+
+
 def test_supersede_retires_the_older_relation_in_place():
     g = graph(contradiction="supersede")
     insert(g, works_at("acme", 2020))
@@ -301,6 +313,29 @@ def test_reads_and_updates_of_a_retired_relation_name_who_retired_it(capsys):
     assert run(g.relations.delete(ACME)).deleted_relation_versions == 1
     with pytest.raises(NotFoundError, match="does not exist"):
         run(g.relations.versions(ACME))
+
+
+def test_strict_schema_rejects_a_max_count_conflict_unless_superseding_or_off():
+    g = graph(schema_mode="strict")
+    run(g.relations.create("person:ann", "WORKS_AT", "company:acme"))
+    with pytest.raises(ValidationError, match="would exceed max_count 1 for WORKS_AT at from entity person:ann"):
+        run(g.relations.create("person:ann", "WORKS_AT", "company:globex"))
+    with pytest.raises(ValidationError, match=f"relation {GLOBEX} would exceed max_count 1"):
+        insert(g, works_at("globex"))
+    assert [r.id for r in run(g.relations.list()).items] == [ACME]
+    g = graph(schema_mode="strict", contradiction="off")
+    run(g.relations.create("person:ann", "WORKS_AT", "company:acme"))
+    run(g.relations.create("person:ann", "WORKS_AT", "company:globex"))
+    assert insert(g, works_at("acme"), works_at("initech")).warnings == []
+    assert len(run(g.relations.list()).items) == 3
+    g = graph(schema_mode="strict", contradiction="supersede")
+    with pytest.raises(ValidationError, match="above max 1"):
+        insert(g, works_at("acme"), works_at("globex"))
+    assert run(g.relations.list()).items == []
+    run(g.relations.create("person:ann", "WORKS_AT", "company:acme"))
+    assert run(g.relations.create("person:ann", "WORKS_AT", "company:globex")).is_current
+    insert(g, works_at("initech"))
+    assert [r.to_entity for r in run(g.relations.list()).items] == ["company:initech"]
 
 
 def test_within_batch_conflicts_survive_aliases_case_and_extraction():

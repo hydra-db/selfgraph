@@ -41,6 +41,28 @@ def test_diff_and_decay_echo_their_times_in_utc():
     assert decay.now.isoformat() == "2026-01-01T00:00:00+00:00"
 
 
+@pytest.mark.parametrize("first, second", [("company:acme", "company:globex"), ("company:globex", "company:acme")])
+def test_writes_within_one_clock_tick_order_by_when_they_ran(monkeypatch, first, second):
+    frozen = datetime.now(timezone.utc)
+
+    class Frozen(type):
+        def __instancecheck__(cls, value):
+            return isinstance(value, datetime)
+
+    class Clock(datetime, metaclass=Frozen):
+        @classmethod
+        def now(cls, tz=None):
+            return frozen
+
+    monkeypatch.setattr(_serde, "datetime", Clock)
+    g = employment_graph("diff", contradiction="supersede")
+    until = run(g.diff("1900-01-01")).until
+    older = run(g.relations.create("person:ann", "WORKS_AT", first))
+    newer = run(g.relations.create("person:ann", "WORKS_AT", second))
+    assert [(v.is_current, v.invalidated_by) for v in run(g.relations.versions(older.id))] == [(False, newer.id)]
+    assert sorted(r.id for r in run(g.diff(until)).relations_added) == sorted([older.id, newer.id])
+
+
 def test_a_graph_after_time_frozen_in_the_future_stamps_real_time(monkeypatch):
     class Frozen(type):
         def __instancecheck__(cls, value):
@@ -162,6 +184,55 @@ def test_diff_is_read_only_after_initialization(monkeypatch):
     assert run(g.diff(start)).relations_added == []
 
 
+def test_diff_revisions_do_not_repeat_a_copied_retirement():
+    g = employment_graph("diff-copied", contradiction="supersede")
+    acme = run(g.relations.create("person:ann", "WORKS_AT", "company:acme"))
+    start = instant()
+    globex = run(g.relations.create("person:ann", "WORKS_AT", "company:globex"))
+    retired = instant()
+    run(
+        g.insert.facts(
+            {
+                "relations": [
+                    {
+                        "id": acme.id,
+                        "from_entity": "person:ann",
+                        "type": "WORKS_AT",
+                        "to_entity": "company:acme",
+                        "properties": {"note": "still retired"},
+                        "event_time": "2000-01-01T00:00:00Z",
+                    }
+                ]
+            }
+        )
+    )
+    end = instant()
+    assert [(r.id, r.revision) for r in run(g.diff(start, end)).relations_retired] == [(acme.id, 1)]
+    later = run(g.diff(retired, end))
+    assert later.relations_retired == later.relations_added == []
+    assert [(r.id, r.revision) for r in later.relations_revised] == [(acme.id, 2)]
+    assert [r.id for r in run(g.retrieve("Ann", known_at=retired)).subgraph.relations] == [globex.id]
+
+
+def test_diff_reports_a_certification_once_after_a_delete_copies_it():
+    g = employment_graph("diff-cert-copy", contradiction="supersede")
+    run(g.entities.create("Initech", "Company"))
+    start = instant()
+    acme = run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time="2020-01-01"))
+    run(g.relations.certify(acme.id, by="alice"))
+    globex = run(g.relations.create("person:ann", "WORKS_AT", "company:globex", event_time="2021-01-01"))
+    run(g.relations.uncertify(acme.id))
+    run(g.relations.create("person:ann", "WORKS_AT", "company:initech", event_time="2022-01-01"))
+    deleting = instant()
+    run(g.relations.delete(globex.id))
+    end = instant()
+    d = run(g.diff(start, end))
+    assert [(r.id, r.revision) for r in d.relations_certified] == [(acme.id, 1)]
+    assert [(r.id, r.revision) for r in d.relations_uncertified] == [(acme.id, 1)]
+    later = run(g.diff(deleting, end))
+    assert later.relations_certified == later.relations_uncertified == []
+
+
 def test_diff_validates_naive_and_offset_times_and_closed_graph():
     from datetime import datetime
 
@@ -280,6 +351,49 @@ def test_document_edge_pages_order_by_id_and_revision(backend, monkeypatch):
         assert "ORDER BY r.revision, a.id" in queries[-1] if backend == "kuzu" else "ORDER BY __ob, fa" in queries[-1]
     finally:
         run(store.close())
+
+
+def test_diff_lists_preference_decision_merge_unmerge_and_source_history():
+    g = fresh_graph("diff-history")
+    create_entities(g, "Person:Ann", "Tool:Anvil")
+    run(g.insert.facts({"entities": [{"type": "Person", "name": "Mergia Robert", "aliases": ["Mergia Bob"]}]}))
+    start = instant()
+    pref = run(g.preferences.create("person:ann", "tool", "tool:anvil"))
+    run(g.preferences.update(pref.id, strength=0.5))
+    decision = run(g.decisions.create("Pick a tool"))
+    written = instant()
+    run(g.decisions.update(decision.id, summary="the anvil"))
+    merged = run(
+        g.insert.facts({"entities": [{"type": "Person", "name": "Mergia Bob"}]}, source_id="doc", resolver="default")
+    )
+    [record] = merged.merges
+    middle = instant()
+    run(g.entities.unmerge(record.id))
+    end = instant()
+    d = run(g.diff(start, end))
+    assert [(p.id, p.revision) for p in d.preferences_added] == [(pref.id, 1)]
+    assert [(p.id, p.revision, p.strength) for p in d.preferences_revised] == [(pref.id, 2, 0.5)]
+    assert [t.id for t in d.decisions_created] == [t.id for t in d.decisions_updated] == [decision.id]
+    assert d.decisions_updated[0].summary == "the anvil"
+    assert [(m.id, m.absorbed_id, m.survivor_id) for m in d.entities_merged] == [
+        (record.id, record.absorbed_id, record.survivor_id)
+    ]
+    assert [m.id for m in d.entities_unmerged] == [record.id]
+    assert d.entities_unmerged[0].reverted_at is not None
+    assert [(v.source_id, v.id, v.media_type) for v in d.source_versions_added] == [
+        ("doc", merged.source_version, "application/octet-stream")
+    ]
+    early = run(g.diff(start, written))
+    assert [t.id for t in early.decisions_created] == [decision.id]
+    assert early.decisions_updated == early.entities_merged == early.source_versions_added == []
+    late = run(g.diff(middle, end))
+    assert late.entities_merged == late.preferences_added == late.decisions_created == []
+    assert [m.id for m in late.entities_unmerged] == [record.id]
+    after = run(g.diff(end))
+    assert after.next_cursor is d.next_cursor is None
+    assert after.model_dump(exclude={"since", "until", "limitations", "next_cursor"}) == {
+        name: [] for name in d.model_dump(exclude={"since", "until", "limitations", "next_cursor"})
+    }
 
 
 def test_diff_and_decision_list_read_every_decision_in_one_batch(monkeypatch):
@@ -408,6 +522,50 @@ def test_diff_for_one_entity_keeps_only_the_changes_that_name_it():
         run(g.diff(start, end, entity="nobody"))
 
 
+def test_diff_for_one_entity_lists_its_retirements_and_merges():
+    g = employment_graph("diff-entity", contradiction="supersede")
+    run(g.insert.facts({"entities": [{"type": "Person", "name": "Mergia Robert", "aliases": ["Mergia Bob"]}]}))
+    start = instant()
+    acme = run(g.relations.create("person:ann", "WORKS_AT", "company:acme"))
+    globex = run(g.relations.create("person:ann", "WORKS_AT", "company:globex"))
+    merged = run(g.insert.facts({"entities": [{"type": "Person", "name": "Mergia Bob"}]}, resolver="default"))
+    [record] = merged.merges
+    run(g.entities.unmerge(record.id))
+    end = instant()
+    left = run(g.diff(start, end, entity="company:acme"))
+    assert [r.id for r in left.relations_added] == [r.id for r in left.relations_retired] == [acme.id]
+    joined = run(g.diff(start, end, entity="company:globex"))
+    assert ([r.id for r in joined.relations_added], joined.relations_retired) == ([globex.id], [])
+    bob = run(g.diff(start, end, entity="person:mergia-bob"))
+    assert [m.id for m in bob.entities_merged] == [m.id for m in bob.entities_unmerged] == [record.id]
+    assert run(g.diff(start, end, entity="person:ann")).entities_merged == []
+
+
+def test_diff_for_one_entity_on_the_cli_and_mcp(capsys):
+    from helpers import cli, mcp_session
+
+    from selfgraph.cli import build_parser, dispatch
+    from selfgraph.mcp import server
+    from selfgraph.runtime import to_jsonable
+
+    with mcp_session():
+        g = run(server._graph_handle())
+        start = instant()
+        create_entities(g, "Person:Ann", "Tool:Anvil", "Tool:Hammer")
+        rel = run(g.relations.create("person:ann", "USES", "tool:anvil"))
+        end = instant()
+        expected = to_jsonable(run(g.diff(start, end, entity="tool:anvil")))
+        flags = ["diff", "--since", start.isoformat(), "--until", end.isoformat(), "--entity", "Tool:Anvil"]
+        assert cli(g, [*flags, "--json"], capsys) == expected
+        run(dispatch(g, build_parser().parse_args(flags)))
+        summary = capsys.readouterr().out
+        assert "+ entity tool:anvil" in summary and f"+ relation {rel.id}" in summary
+        assert "tool:hammer" not in summary and "+ entity person:ann" not in summary
+        assert run(server.graph_diff(start.isoformat(), end.isoformat(), entity="tool:anvil")) == expected
+        with pytest.raises(ValidationError, match="entity id must be 'type:name'"):
+            run(server.graph_diff(start.isoformat(), entity="anvil"))
+
+
 def test_timeline_lists_every_change_once_in_time_order():
     g = employment_graph("diff-timeline", contradiction="supersede")
     run(g.insert.facts({"entities": [{"type": "Person", "name": "Mergia Robert", "aliases": ["Mergia Bob"]}]}))
@@ -447,6 +605,42 @@ def test_timeline_lists_every_change_once_in_time_order():
     assert {e.change for e in ann} >= {"relation_added", "relation_retired", "preference_added", "decision_created"}
     assert all(e.change != "source_version_added" for e in ann)
     assert run(g.diff(end)).timeline() == []
+
+
+def test_timeline_on_the_cli_and_mcp(capsys):
+    from helpers import cli, mcp_session
+
+    from selfgraph.cli import build_parser, dispatch
+    from selfgraph.mcp import server
+    from selfgraph.runtime import to_jsonable
+
+    with mcp_session():
+        g = run(server._graph_handle())
+        start = instant()
+        create_entities(g, "Person:Ann", "Tool:Anvil")
+        rel = run(g.relations.create("person:ann", "USES", "tool:anvil"))
+        end = instant()
+        d = run(g.diff(start, end, entity="tool:anvil"))
+        flags = ["diff", "--since", start.isoformat(), "--until", end.isoformat(), "--entity", "tool:anvil"]
+        assert cli(g, [*flags, "--timeline", "--json"], capsys) == to_jsonable(d.timeline())
+        run(dispatch(g, build_parser().parse_args([*flags, "--timeline"])))
+        lines = capsys.readouterr().out.splitlines()
+        assert lines[1:3] == ["Note: Entity edits are not visible.", "Note: Event time corrections are not visible."]
+        assert lines[3:] == [
+            f"{d.entities_created[0].created_at.isoformat()} entity_created tool:anvil",
+            f"{rel.created_at.isoformat()} relation_added {rel.id} revision 1",
+        ]
+        shown = run(server.graph_diff(start.isoformat(), end.isoformat(), entity="tool:anvil", timeline=True))
+        assert shown == to_jsonable(
+            {
+                "since": d.since,
+                "until": d.until,
+                "events": d.timeline(),
+                "limitations": d.limitations,
+                "next_cursor": None,
+            }
+        )
+        assert run(server.graph_diff(start.isoformat(), end.isoformat(), entity="tool:anvil")) == to_jsonable(d)
 
 
 def test_diff_reports_deleted_pruned_and_deduped_entities_and_relations(capsys):

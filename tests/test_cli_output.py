@@ -128,6 +128,19 @@ def test_text_summaries_add_warnings_when_verbose_and_color_statuses_on_request(
 @pytest.mark.parametrize(
     ("flag", "env", "tty", "expected"),
     [
+        (None, None, True, "text"),
+        (None, None, False, "json"),
+        (None, "text", False, "text"),
+        ("json", "text", True, "json"),
+    ],
+)
+def test_output_mode_prints_text_on_a_terminal_and_json_when_piped(flag, env, tty, expected):
+    assert output_mode(flag, env, tty) == expected
+
+
+@pytest.mark.parametrize(
+    ("flag", "env", "tty", "expected"),
+    [
         ("never", {"FORCE_COLOR": "1"}, True, False),
         ("always", {"NO_COLOR": "1"}, False, True),
         (None, {"NO_COLOR": "1", "FORCE_COLOR": "1"}, True, False),

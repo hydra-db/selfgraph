@@ -11,6 +11,9 @@ V1 = "def total(xs):\n    return sum(xs)\n\n\ndef avg(xs):\n    return total(xs)
 V2 = V1.replace("/ len(xs)", "/ max(len(xs), 1)")
 
 
+PULL = {"number": 7, "title": "Stats", "body": "Adds stats."}
+
+
 def git(root, *args, date="2026-01-02T03:04:05+00:00"):
     env = {**os.environ, "GIT_AUTHOR_DATE": date, "GIT_COMMITTER_DATE": date, "GIT_CONFIG_GLOBAL": os.devnull}
     argv = ["git", "-c", "user.name=Ann", "-c", "user.email=ann@example.com", *args]
@@ -91,6 +94,20 @@ def test_commits_become_sources_linked_to_the_files_and_declarations_they_change
     assert added is not None and added.source_version is not None
     assert statuses(run(g.code.commits(root))) == [(f"commit:{first}", "unchanged"), (f"commit:{second}", "unchanged")]
     assert statuses(run(g.code.commits(root, revisions="HEAD~1..HEAD", limit=5))) == [(f"commit:{second}", "unchanged")]
+
+
+def test_a_pull_request_links_to_the_commits_read_and_drops_ones_it_no_longer_includes(repo):
+    root, first, second = repo
+    g = indexed()
+    result = run(g.code.commits(root, pull_request=PULL))
+    assert statuses(result)[-1] == ("pullrequest:7", "added")
+    assert links(g, "INCLUDES") == [("pullrequest:7", f"commit:{first}"), ("pullrequest:7", f"commit:{second}")]
+    assert run(g.entities.get("pullrequest:7")).name == "Stats"
+    assert statuses(run(g.code.commits(root, pull_request=PULL)))[-1] == ("pullrequest:7", "unchanged")
+    narrowed = run(g.code.commits(root, revisions="HEAD~1..HEAD", pull_request=PULL))
+    assert statuses(narrowed)[-1] == ("pullrequest:7", "updated")
+    assert links(g, "INCLUDES") == [("pullrequest:7", f"commit:{second}")]
+    assert [w.code for w in narrowed.warnings] == ["fact_retired_by_source"]
 
 
 def test_the_llm_reads_only_the_messages_it_writes_and_only_when_configured(repo):

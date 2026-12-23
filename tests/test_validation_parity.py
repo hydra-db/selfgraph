@@ -124,6 +124,17 @@ def test_399_unknown_options_are_coded(call, key, message):
         assert str(exc.value) == message
 
 
+@pytest.mark.parametrize(("key", "hint"), [("subject", "from_entity"), ("predicate", "type"), ("object", "to_entity")])
+def test_1776_triple_keys_hint_relation_keys(key, hint):
+    relation = {"from_entity": "t:a", "type": "R", "to_entity": "t:b"}
+    relation[key] = relation.pop(hint)
+    facts = {"entities": [{"type": "T", "name": "a"}, {"type": "T", "name": "b"}], "relations": [relation]}
+    with SyncSelfGraph(make_store()) as graph, pytest.raises(ValidationError) as exc:
+        graph.insert.facts(facts)
+    assert (exc.value.code, exc.value.field) == ("unknown_key", f"relations[0].{key}")
+    assert str(exc.value).startswith(f"unknown key {key!r} in facts.relations[0]; did you mean {hint!r}? (valid keys: ")
+
+
 @pytest.mark.skipif(not KUZU, reason="KuzuStore option validation is backend specific")
 def test_399_unknown_store_option_is_coded():
     with pytest.raises(ValidationError) as exc:

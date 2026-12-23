@@ -18,6 +18,7 @@ from helpers import (
     error_links,
     fresh_graph,
     mcp_session,
+    preference_update_recorder,
     run,
     store_settings,
     unique_ns,
@@ -892,6 +893,16 @@ def test_facts_evidence_versions_dry_runs_and_decision_steps():
             run(srv.insert_facts({"entities": [{"name": "X", "type": "T"}]}, schema=schema, schema_mode="strict"))
         result = run(srv.insert_text("Ann met Bob.", schema=schema, schema_mode="off", instructions={"entities": "x"}))
         assert "prompts_ignored" in [w["code"] for w in result["warnings"]]
+
+
+def test_update_preference_passes_clear_to_the_library():
+    run(srv.close())
+    srv._graph, calls = preference_update_recorder()
+    try:
+        run(srv.update_preference("preference:p", clear=["strength", "about_entity"]))
+    finally:
+        srv._graph = None
+    assert calls == [("preference:p", {"clear": ["strength", "about_entity"]})]
 
 
 def test_run_stdio_validates_settings_and_files_at_startup(tmp_path):

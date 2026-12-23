@@ -38,6 +38,7 @@ from selfgraph import (
     preference_id,
     relation_id,
 )
+from selfgraph.cli import build_parser
 from selfgraph.resolution import (
     _SameEntity,
     distinct_names,
@@ -46,6 +47,7 @@ from selfgraph.resolution import (
     name_similarity,
     token_jaccard,
 )
+from selfgraph.runtime import settings_from_env
 
 AT = utc(2024)
 IBM = entity_id("Company", "International Business Machines")
@@ -189,6 +191,35 @@ def test_external_id_merge_rewrites_relations_and_records_the_merge():
     assert survivor.name == "International Business Machines"
     assert survivor.aliases == ["IBM", "Big Blue"]
     assert [m.id for m in run(g.entities.merges(IBM)).items] == [merge.id]
+
+
+def test_alias_merge_and_type_gating_with_and_without_schema():
+    g = fresh_graph("res", resolver="default")
+    _seed(g, {"type": "Person", "name": "Robert Smith", "aliases": ["Bob Smith"]})
+    _seed(g, {"type": "Company", "name": "Apple Inc", "aliases": ["Apple"]})
+    res = run(g.insert.facts({"entities": [{"type": "Person", "name": "bob smith", "properties": {"age": 40}}]}))
+    [merge] = res.merges
+    assert (merge.reason, merge.confidence) == ("alias", 0.95)
+    survivor = run(g.entities.get(entity_id("Person", "Robert Smith")))
+    assert (survivor.properties, survivor.type) == ({"age": 40}, "Person")
+    assert run(g.insert.facts({"entities": [{"type": "Fruit", "name": "Apple"}]})).merges == []
+
+    schema = {
+        "entities": [
+            {"name": "Person"},
+            {"name": "Manager", "parent": "Person"},
+            {"name": "Engineer", "parent": "Person"},
+        ]
+    }
+    g = fresh_graph("res", resolver="default", schema=schema)
+    _seed(g, {"type": "Person", "name": "Grace Hopper", "aliases": ["Amazing Grace"]})
+    _seed(g, {"type": "Manager", "name": "Linus Torvalds", "aliases": ["Linus"]})
+    _seed(g, {"type": "Engineer", "name": "Ken Thompson", "aliases": ["Ken"]})
+    down = run(g.insert.facts({"entities": [{"type": "Manager", "name": "Amazing Grace"}]}))
+    assert [m.survivor_id for m in down.merges] == [entity_id("Person", "Grace Hopper")]
+    up = run(g.insert.facts({"entities": [{"type": "Person", "name": "Linus"}]}))
+    assert [m.survivor_id for m in up.merges] == [entity_id("Manager", "Linus Torvalds")]
+    assert run(g.insert.facts({"entities": [{"type": "Manager", "name": "Ken"}]})).merges == []
 
 
 def test_484_fuzzy_keeps_plus_and_sharp_names_apart():
@@ -1140,6 +1171,16 @@ def test_id_derivation_merges_and_the_name_never_repeats_as_an_alias():
     assert updated.aliases == ["ACME", "Acme", "ACME INC"]
     created = run(g.entities.create("Globex", "Company", aliases=["globex", "Globex Ltd"]))
     assert created.aliases == ["Globex Ltd"]
+
+
+def test_settings_read_the_resolver_from_the_environment(monkeypatch):
+    monkeypatch.setenv("SELFGRAPH_RESOLVER", "default")
+    assert settings_from_env().resolver == "default"
+    assert settings_from_env(resolver="exact").resolver == "exact"
+    monkeypatch.setenv("SELFGRAPH_RESOLVER", "fuzzy")
+    assert settings_from_env().resolver == "fuzzy"
+    for mode in ("fuzzy", "llm"):
+        assert build_parser().parse_args(["--resolver", mode, "version"]).resolver == mode
 
 
 @pytest.mark.parametrize(

@@ -496,6 +496,22 @@ def test_sync_cli_and_mcp_expose_maintenance(capsys):
             run(srv.maintenance_prune(older_than="not a date"))
 
 
+def test_prune_notes_when_nothing_is_scored(capsys):
+    g = fresh_graph("mt")
+    t_entities(g, "a")
+    plan = run(g.maintenance.prune(min_relevance=0.5))
+    assert (
+        plan.entity_ids == []
+        and plan.note == "no items have a relevance score yet; run maintenance.decay(dry_run=False) first"
+    )
+    assert run(g.maintenance.prune(older_than=_later(0.0005))).note is None
+    out = cli(g, ["maintenance", "prune", "--min-relevance", "0.5"], capsys)
+    assert out["note"] == "no items have a relevance score yet; run maintenance decay --apply first"
+    assert run(g.maintenance.decay(now=_later(0.0005))).dry_run
+    run(g.maintenance.decay(dry_run=False))
+    assert run(g.maintenance.prune(min_relevance=0.5)).note is None
+
+
 def test_dedupe_relations_repoints_every_step_and_never_deletes_a_decision():
     g = fresh_graph("mt")
     t_entities(g, "a", "b", "c")

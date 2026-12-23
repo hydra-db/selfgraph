@@ -35,6 +35,19 @@ def test_create_preference_makes_profile():
         assert rows.rows and rows.rows[0]["id"] == "profile:person:soham"
 
 
+def test_list_and_filters():
+    g = new_graph()
+    seed(g)
+    run(g.preferences.create("person:soham", "database", "company:hydradb"))
+    run(g.preferences.create("person:soham", "ide", "company:neo4j", stance="disinterest"))
+    allp = run(g.preferences.list("person:soham"))
+    assert len(allp.items) == 2
+    db = run(g.preferences.list("person:soham", key="database"))
+    assert len(db.items) == 1 and db.items[0].key == "database"
+    dis = run(g.preferences.list("person:soham", stance="disinterest"))
+    assert len(dis.items) == 1 and dis.items[0].stance == "disinterest"
+
+
 def test_missing_refs_and_errors():
     g = new_graph()
     seed(g)
@@ -272,6 +285,31 @@ def test_a_replaced_source_that_changes_a_preference_value_warns_only_of_values_
     assert kept.id in warning.message and changed.preferences[0].id not in warning.message
 
 
+def test_retrieve_marks_the_current_values_of_a_changed_preference_as_a_conflict_newest_first():
+    g = new_graph()
+    seed(g)
+    new = run(g.preferences.create("person:soham", "database", "company:hydradb", event_time="2026-12-01"))
+    old = run(g.preferences.create("person:soham", "database", "company:neo4j", event_time="2026-11-01"))
+    run(g.preferences.create("person:soham", "editor", "company:neo4j"))
+    result = run(g.retrieve("Soham"))
+    marked = [(r.id, r.text) for r in result.context_records if "conflict" in r.labels]
+    assert marked == [
+        (new.id, "Soham prefers HydraDB (database, since 2026-12-01)"),
+        (old.id, "Soham prefers Neo4j (database, since 2026-11-01)"),
+    ]
+    assert "GRAPH [conflict] [unsourced] | Soham prefers HydraDB (database, since 2026-12-01)" in result.context
+    assert [c.model_dump() for c in result.conflicts] == [
+        {"endpoint": "person:soham", "side": "from", "type": "PREFERS:database", "relations": sorted([new.id, old.id])}
+    ]
+    past = run(g.retrieve("Soham", as_of="2026-11-15"))
+    assert past.conflicts == [] and "Soham prefers Neo4j (database)" in past.context
+    run(g.preferences.create("person:soham", "ide", "company:hydradb", event_time="1960-01-01"))
+    run(g.preferences.create("person:soham", "ide", "company:neo4j", event_time="1965-01-01"))
+    marked = [r.text for r in run(g.retrieve("Soham")).context_records if r.kind == "preference"][:4]
+    assert [t.split(" (")[1][:3] for t in marked] == ["dat", "dat", "ide", "ide"]
+    assert "since 1965-01-01" in marked[2] and "since 1960-01-01" in marked[3]
+
+
 def test_retrieve_seeds_from_decision_text_and_preference_keys_written_as_facts():
     g = new_graph()
     create_entities(g, "Tool:Postgres", "Tool:MySQL", "Person:Ana", "Tool:bun")
@@ -355,6 +393,22 @@ def test_a_newer_value_from_insert_facts_sorts_above_an_older_value_from_a_note(
         ("Soham prefers HydraDB (database, since 2026-12-01)", ["conflict", "unsourced"]),
         ("Soham prefers Neo4j (database, since 2026-11-01)", ["conflict"]),
     ]
+
+
+def test_a_value_that_replaced_another_is_no_conflict_over_a_range():
+    g = new_graph()
+    create_entities(g, "Person:Soham", "Company:HydraDB", "Company:Neo4j")
+    old = {"subject_entity": "person:soham", "key": "database", "value_entity": "company:neo4j"}
+    run(g.insert.text("v1", source_id="note:s", facts={"preferences": [old]}, event_time="2026-01-01"))
+    new = {**old, "value_entity": "company:hydradb", "id": "preference:soham db choice"}
+    changed = run(
+        g.insert.text(
+            "v2", source_id="note:s", facts={"preferences": [new]}, event_time="2026-02-01", replace_source=True
+        )
+    )
+    assert [w.code for w in changed.warnings] == ["fact_retired_by_source"]
+    ranged = run(g.retrieve("Soham", valid_from="2026-01-01", valid_to="2026-03-01"))
+    assert "Soham prefers Neo4j (database)" in ranged.context and ranged.conflicts == []
 
 
 def test_a_changed_insert_reasserts_a_superseded_preference_from_now_not_its_old_event_time():

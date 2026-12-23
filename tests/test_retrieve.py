@@ -590,6 +590,21 @@ def _budget_context(*, passages=(), entities=(), relations=(), names=None, budge
     )[0]
 
 
+@pytest.mark.parametrize("names", [("A", "B", "C"), ("😀", "🚀", "🦉")])
+def test_fallback_rounding_and_unicode_do_not_exceed_budget(monkeypatch, names):
+    monkeypatch.setattr("selfgraph.retrieval.count_tokens", lambda text: max(1, len(text) // 4))
+    entities = [_budget_entity(name, i) for i, name in enumerate(names)]
+    full = _budget_context(entities=entities)
+    assert len(full) == 41
+    context = _budget_context(entities=entities, budget=9)
+    assert len(context.splitlines()) < 3
+    assert max(1, len(context) // 4) <= 9
+    for budget in range(1, 18):
+        context = _budget_context(entities=entities, budget=budget)
+        assert context and max(1, len(context) // 4) <= budget
+        assert full.startswith(context)
+
+
 def test_rejected_passages_do_not_consume_budget_and_global_overflow_stops(monkeypatch):
     monkeypatch.setattr("selfgraph.retrieval.count_tokens", lambda text: max(1, len(text) // 4))
     assert _budget_context(passages=["Ann\n\n[][]"], entities=[_budget_entity("A")], budget=12) == "GRAPH | A [P]"

@@ -11,6 +11,7 @@ from selfgraph import (
     EntityInput,
     Extraction,
     ExtractionError,
+    ExtractionInstructions,
     ExtractionPrompts,
     ParsedDocument,
     PromptTemplate,
@@ -384,11 +385,71 @@ def _full_responses():
     }
 
 
+def test_insert_text_full_pipeline_with_custom_prompts_and_instructions():
+    llm = FakeLLM(_full_responses())
+    g = new_graph(llm=llm)
+    res = run(
+        g.insert.text(
+            "Soham prefers HydraDB. The team selected it.",
+            source_id="m1",
+            prompts=ExtractionPrompts(
+                entities=PromptTemplate(system="CUSTOM-SYS", user="custom {text}", version="c-v1")
+            ),
+            instructions=ExtractionInstructions(preferences="Only explicit DB preferences."),
+        )
+    )
+    assert {"person:soham", "company:hydradb", "thing:team"} <= {e.id for e in res.entities}
+    assert {"WORKS_AT", "SELECTED"} <= {r.type for r in res.relations}
+    assert [p.key for p in res.preferences] == ["database"]
+    [dec] = res.decisions
+    assert (dec.title, len(dec.steps)) == ("Select the graph database", 1)
+    assert res.source_version is not None
+    calls = {name: (system, user) for name, system, user in llm.calls}
+    assert calls["_EntitiesOut"][0] == "CUSTOM-SYS"
+    assert calls["_EntitiesOut"][1].startswith("custom ")
+    assert "Only explicit DB preferences." in calls["_PreferencesOut"][1]
+
+
+def test_basic_extraction_is_logged_once_per_graph_but_warned_on_every_insert(caplog):
+    g = fresh_graph("logged-once", extraction="regex")
+    results = [run(g.insert.text(f"Acme acquired Globex in 北京 {i}.")) for i in range(3)]
+    for code in ("basic_extraction", "caseless_script"):
+        assert all(any(w.code == code for w in r.warnings) for r in results)
+        assert len([r for r in caplog.records if r.getMessage().startswith(f"{code}:")]) == 1
+
+
+@pytest.mark.parametrize(
+    ("text", "names"),
+    [
+        ("# Acme Handbook\n\nAcme was founded in 2019 by Jane Doe.", ["Acme Handbook", "Acme", "Jane Doe"]),
+        ("Company Handbook\nAnn works at Acme.", ["Company Handbook", "Ann", "Acme"]),
+        ("Attendees:\nAnn Smith\nBob Lee", ["Attendees", "Ann Smith", "Bob Lee"]),
+        ("Acme Report\r\nAnn works at Acme.", ["Acme Report", "Ann", "Acme"]),
+        ("Ann\tSmith works at Acme.", ["Ann Smith", "Acme"]),
+        ("Acme Report\fAnn works at Acme.", ["Acme Report", "Ann", "Acme"]),
+        ("Acme Report\u2028Ann works at Acme.", ["Acme Report", "Ann", "Acme"]),
+    ],
+    ids=["heading", "title-line", "list", "crlf", "tab", "form-feed", "line-separator"],
+)
+def test_regex_extraction_stops_names_at_line_breaks(text, names):
+    res = run(fresh_graph("lines", extraction="regex").insert.text(text))
+    assert sorted(e.name for e in res.entities) == sorted(names)
+    assert [w.code for w in res.warnings] == ["basic_extraction"]
+
+
 def test_regex_extraction_keeps_a_mark_with_no_precomposed_form():
     res = run(fresh_graph("marks", extraction="regex").insert.text("Ann met Q\u0307ing Lee at Acme."))
     assert sorted(e.name for e in res.entities) == sorted(
         ["Ann", unicodedata.normalize("NFC", "Q\u0307ing Lee"), "Acme"]
     )
+
+
+def test_regex_extraction_still_relates_names_in_a_sentence_wrapped_across_lines():
+    res = run(fresh_graph("wrapped", extraction="regex").insert.text("Jane Doe met\nBob Smith at Acme."))
+    assert {(r.from_entity, r.to_entity) for r in res.relations} == {
+        ("thing:jane-doe", "thing:bob-smith"),
+        ("thing:bob-smith", "thing:acme"),
+    }
 
 
 _NEAR_MISS = [
@@ -499,6 +560,14 @@ def test_extracted_relation_with_an_invalid_endpoint_is_dropped_with_a_warning()
     assert [w.message for w in res.warnings if w.code == "extraction_partial_failure"] == [
         "dropped an extracted entity: entity name cannot contain control or surrogate characters"
     ]
+
+
+def test_regex_extraction_keeps_names_that_start_with_a_non_ascii_capital():
+    g = fresh_graph("regex-unicode", extraction="regex")
+    res = run(g.insert.text("Émile Zola met Łukasz Nowak in Århus. Иван Петров wrote to Σωκράτης."))
+    names = {e.name for e in res.entities}
+    assert {"Émile Zola", "Łukasz Nowak", "Århus", "Иван Петров", "Σωκράτης"} <= names
+    assert "Zola" not in names
 
 
 def test_llm_entity_ids_are_ignored_and_relation_endpoints_use_the_derived_ids():
@@ -723,6 +792,14 @@ def test_llm_restatement_keeps_the_stored_decision_fields():
     assert (again.id, again.status, again.rationale) == (dec.id, "active", "needs temporal history")
 
 
+def test_lenient_event_time_reads_a_bare_year_and_drops_what_it_cannot_parse():
+    assert _lenient_event_time("2021") == utc(2021)
+    assert _lenient_event_time(" 0001 ") == utc(1)
+    assert _lenient_event_time("2021-06-15T12:00:00Z") == utc(2021, 6, 15).replace(hour=12)
+    for noise in ("0000", "\u00b2\u00b2\u00b2\u00b2", "\uff12\uff10\uff12\uff11", "March 2021", "", None):
+        assert _lenient_event_time(noise) is None
+
+
 def test_llm_year_event_time_is_stored_and_an_unparseable_one_keeps_its_relation():
     times = {"JOINED": "2021", "KNOWS": "March 2021", "MET": "\u00b2\u00b2\u00b2\u00b2"}
 
@@ -871,6 +948,32 @@ def test_name_resolution_picks_the_endpoint_type_out_of_several_matches(monkeypa
         entities, [_RelOut(from_name="ACME", type="WORKS_AT", to_name="Acme.")], [], [], schema=schema
     )
     assert [(r.from_entity, r.to_entity) for r in facts.relations] == [("person:acme", "company:acme")]
+
+
+@pytest.mark.parametrize(
+    ("from_types", "expected"),
+    [(["Person"], "person:acme"), (["Place"], "place:acme"), (["Person", "Company"], None), (["Org"], None)],
+)
+def test_name_resolution_narrows_several_matches_by_endpoint_type(from_types, expected, monkeypatch):
+    _limit_derivations(monkeypatch, 6 * _FILLERS + 100)
+    schema = Schema.model_validate(
+        {
+            "entities": [{"name": "Person"}, {"name": "Company"}, {"name": "Place"}, {"name": "Org"}],
+            "relations": [{"type": "KNOWS", "from": {"types": from_types}, "to": {"types": ["Person"]}}],
+        }
+    )
+    entities = [EntityInput(type=t, name="Acme") for t in ["Company", "Person", "Place"]]
+    sink = []
+    facts = LLMExtractor._assemble(
+        [*_fillers(), *entities, EntityInput(type="Person", name="Anchor")],
+        [_RelOut(from_name="ACME", type="KNOWS", to_name="Anchor")],
+        [],
+        [],
+        sink,
+        schema,
+    )
+    assert [r.from_entity for r in facts.relations] == ([] if expected is None else [expected])
+    assert len(sink) == (expected is None)
 
 
 def test_every_name_lookup_resolves_through_the_same_index(monkeypatch):

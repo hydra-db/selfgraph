@@ -29,6 +29,14 @@ def test_a_wrong_year_inside_a_run_is_unsupported():
         assert len(report.unsupported) == 1, answer
 
 
+def test_a_wrong_latin_name_inside_a_run_is_unsupported():
+    evidence = [{"n": 4, "kind": "passage", "id": "p4", "text": "Intellectual property: Acme收购了Globex。"}]
+    assert check_citations("Acme收购了Globex[4]。", evidence).ok
+    report = check_citations("Intel收购了Globex[4]。", evidence)
+    assert report.ok is False
+    assert len(report.unsupported) == 1
+
+
 def test_pieces_may_come_from_different_cited_records():
     evidence = [{"n": 1, "text": "阿克米公司在2021年"}, {"n": 2, "text": "公司收购了环球公司"}]
     assert check_citations("阿克米公司收购了环球公司[1][2]。", evidence).ok

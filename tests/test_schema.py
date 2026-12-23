@@ -438,6 +438,46 @@ def test_an_alias_may_repeat_its_own_type_name():
     assert relation.relations[0].aliases == ["works at", "works-at"]
 
 
+def test_a_parent_is_stored_as_the_schema_type_name():
+    def parents(spec):
+        return [entity.parent for entity in as_schema(spec).entities]
+
+    person = {"entities": [{"name": "Person"}, {"name": "Manager", "parent": "person"}]}
+    human = {"entities": [{"name": "Person", "aliases": ["Human"]}, {"name": "Manager", "parent": "human"}]}
+    shouted = {"entities": [{"name": "Person", "aliases": ["Human"]}, {"name": "Manager", "parent": "HUMAN"}]}
+    exact = {"entities": [{"name": "Person"}, {"name": "Manager", "parent": "Person"}]}
+    exact_alias = {"entities": [{"name": "Person", "aliases": ["Human"]}, {"name": "Manager", "parent": "Human"}]}
+    assert (
+        parents(person)
+        == parents(human)
+        == parents(shouted)
+        == parents(exact)
+        == parents(exact_alias)
+        == [
+            None,
+            "Person",
+        ]
+    )
+    with pytest.raises(ValidationError, match="entities\\[1\\].parent: unknown type 'X'"):
+        as_schema({"entities": [{"name": "Person"}, {"name": "Manager", "parent": "X"}]})
+    with pytest.raises(ValidationError, match="entities\\[0\\].parent: parent cycle 'A' -> 'B' -> 'A'"):
+        as_schema({"entities": [{"name": "A", "parent": "b"}, {"name": "B", "parent": "a"}]})
+    with pytest.raises(ValidationError, match="entities\\[0\\].parent: parent cycle 'A' -> 'A'"):
+        as_schema({"entities": [{"name": "A", "parent": "a"}]})
+    spec = {
+        "entities": [
+            {"name": "Person", "properties": [{"name": "age", "type": "integer", "required": True}]},
+            {"name": "Manager", "parent": "person"},
+        ]
+    }
+    schema = as_schema(spec)
+    assert schema.to_ossie()["ontology"][1]["extends"] == ["Person"]
+    facts = Extraction.model_validate({"entities": [{"type": "Manager", "name": "M"}]})
+    assert [w.message for w in validate_against_schema(facts, schema)] == [
+        "entity manager:m is missing required property 'age'"
+    ]
+
+
 def test_models_built_directly_raise_the_sdk_validation_error():
     with pytest.raises(ValidationError) as err:
         Extraction(entities=[{"type": "Person"}])
@@ -485,6 +525,58 @@ WRITE_SPEC = {
 }
 
 
+MIN_SPEC = {
+    "entities": [{"name": "Person"}, {"name": "Company"}],
+    "relations": [{"type": "WORKS_AT", "from": {"types": ["Person"], "min_count": 2}, "to": {"types": ["Company"]}}],
+}
+
+
+AGED_P = PERSON_P
+
+
+@pytest.mark.parametrize(
+    ("spec", "facts", "expected"),
+    [
+        (
+            MIN_SPEC,
+            _o(_e("person:p", "Person"), COMPANY_C, rels=[("person:p", "WORKS_AT", "company:c")]),
+            ["person:p has 1 WORKS_AT (from) in this insert, below min 2"],
+        ),
+        (WRITE_SPEC, _o(_e("manager:m", "Manager")), ["entity manager:m is missing required property 'age'"]),
+        (
+            WRITE_SPEC,
+            _o(
+                AGED_P,
+                _e("company:a", "Company"),
+                _e("company:b", "Company"),
+                rels=[("person:p", "WORKS_AT", "company:a"), ("person:p", "employed by", "company:b")],
+            ),
+            ["person:p has 2 WORKS_AT (from) in this insert, above max 1"],
+        ),
+        (
+            WRITE_SPEC,
+            _o(AGED_P, _e("tool:t", "Tool"), rels=[("person:p", "WORKS_AT", "tool:t")]),
+            [
+                "entity tool:t has unknown type 'Tool'",
+                "relation person:p -WORKS_AT-> tool:t to entity tool:t is not one of ['Company']",
+            ],
+        ),
+        (
+            SPEC,
+            {"entities": [_e("thing:x", "Alien"), {"type": "Alien", "name": "Z"}, {"type": "Person", "name": "A"}]},
+            [
+                "entity thing:x has unknown type 'Alien'",
+                "entity alien:z has unknown type 'Alien'",
+                "entity person:a is missing required property 'age'",
+            ],
+        ),
+    ],
+    ids=["below-min", "inherited-required", "alias-cardinality", "undeclared-endpoint", "given-or-canonical-ids"],
+)
+def test_validation_messages(spec, facts, expected):
+    assert [w.message for w in warnings(spec, facts)] == expected
+
+
 def schema_graph(mode):
     return fresh_graph(f"schema-{mode}", schema=WRITE_SPEC, schema_mode=mode)
 
@@ -520,6 +612,174 @@ def test_strict_rejects_writes_before_touching_the_graph():
     with pytest.raises(ValidationError, match=f"^relation {rel.id} property 'since' should be integer$"):
         run(g.relations.create("person:jane", "WORKS_AT", "company:acme", id=rel.id, properties={"since": "x"}))
     assert [r.revision for r in run(g.relations.versions(rel.id))] == [1]
+
+
+def test_an_update_fails_or_warns_only_for_violations_it_introduces(caplog):
+    g = fresh_graph("schema-before")
+    run(g.entities.create("Jane", "Person", properties={"nick": "J"}))
+    run(g.entities.create("Acme", "Company"))
+    rel = run(g.relations.create("person:jane", "WORKS_AT", "company:acme", properties={"since": "2020"}))
+    strict = new_graph(namespace=g.namespace, schema=WRITE_SPEC, schema_mode="strict")
+    renamed = run(strict.entities.update("person:jane", name="Janet", remove_properties=["nick"]))
+    assert (renamed.name, renamed.properties) == ("Janet", {})
+    assert run(strict.relations.update(rel.id, set_properties={"note": "x"})).revision == 2
+    with pytest.raises(ValidationError, match=r"^entity person:jane property 'age' should be integer$"):
+        run(strict.entities.update("person:jane", properties={"age": "old"}))
+    warn = new_graph(namespace=g.namespace, schema=WRITE_SPEC, schema_mode="warn")
+    with caplog.at_level("WARNING", logger="selfgraph"):
+        run(warn.entities.update("person:jane", properties={"x": 1}))
+        run(warn.entities.update("person:jane", properties={"age": "old"}))
+    assert [r.getMessage() for r in caplog.records] == [
+        "schema warning [property_type_mismatch]: entity person:jane property 'age' should be integer"
+    ]
+
+
+def test_insert_checks_merged_properties_and_treats_none_as_missing_for_required_specs():
+    spec = {
+        "entities": [
+            {"name": "Person", "properties": [{"name": "age", "type": "integer", "required": True}]},
+            {"name": "Company", "properties": [{"name": "note", "type": "string"}]},
+        ],
+        "relations": [
+            {
+                "type": "WORKS_AT",
+                "from": {"types": ["Person"]},
+                "to": {"types": ["Company"]},
+                "properties": [{"name": "since", "type": "integer", "required": True}],
+            },
+            {
+                "type": "KNOWS",
+                "from": {"types": ["Person"]},
+                "to": {"types": ["Person"]},
+                "properties": [{"name": "since", "type": "integer", "required": True}],
+            },
+        ],
+    }
+    assert [
+        w.code for w in warnings(spec, {"entities": [{"type": "Person", "name": "Jane", "properties": {"age": None}}]})
+    ] == ["missing_required_property"]
+    assert warnings(spec, {"entities": [{"type": "Company", "name": "Acme", "properties": {"note": None}}]}) == []
+
+    strict = fresh_graph("schema-upsert-strict", schema=spec, schema_mode="strict")
+    with pytest.raises(ValidationError, match=r"^entity person:ghost is missing required property 'age'$"):
+        run(strict.insert.facts({"entities": [{"type": "Person", "name": "Ghost", "properties": {"age": None}}]}))
+    assert run(strict.entities.get("person:ghost")) is None
+
+    seeded = run(
+        strict.insert.facts(
+            {
+                "entities": [
+                    {"type": "Person", "name": "Jane", "properties": {"city": "NYC"}},
+                    {"type": "Person", "name": "Jane", "properties": {"age": 30}},
+                    {"type": "Company", "name": "Acme"},
+                ],
+                "relations": [
+                    {
+                        "from_entity": "person:jane",
+                        "type": "WORKS_AT",
+                        "to_entity": "company:acme",
+                        "properties": {"since": 2020},
+                    }
+                ],
+            }
+        )
+    )
+    assert [w.code for w in seeded.warnings] == ["rows_folded"]
+
+    extended = run(
+        strict.insert.facts(
+            {
+                "entities": [{"type": "Person", "name": "Jane", "properties": {"city": "SF"}}],
+                "relations": [
+                    {
+                        "from_entity": "person:jane",
+                        "type": "WORKS_AT",
+                        "to_entity": "company:acme",
+                        "properties": {"role": "CTO"},
+                    }
+                ],
+            }
+        )
+    )
+    assert extended.warnings == []
+    assert run(strict.entities.get("person:jane")).properties == {"age": 30, "city": "SF"}
+    rel = run(strict.relations.list(from_entity="person:jane")).items[0]
+    assert rel.properties == {"since": 2020, "role": "CTO"}
+
+    warn = new_graph(namespace=strict.namespace, schema=spec, schema_mode="warn")
+    assert (
+        run(
+            warn.insert.facts(
+                {
+                    "entities": [{"type": "Person", "name": "Jane"}],
+                    "relations": [{"from_entity": "person:jane", "type": "WORKS_AT", "to_entity": "company:acme"}],
+                }
+            )
+        ).warnings
+        == []
+    )
+
+    with pytest.raises(ValidationError, match=r"^entity person:jane is missing required property 'age'$"):
+        run(strict.insert.facts({"entities": [{"type": "Person", "name": "Jane", "properties": {"age": None}}]}))
+    with pytest.raises(ValidationError, match="missing required property 'since'"):
+        run(
+            strict.insert.facts(
+                {
+                    "relations": [
+                        {
+                            "from_entity": "person:jane",
+                            "type": "WORKS_AT",
+                            "to_entity": "company:acme",
+                            "properties": {"since": None},
+                        }
+                    ]
+                }
+            )
+        )
+    assert run(strict.entities.get("person:jane")).properties == {"age": 30, "city": "SF"}
+    assert run(strict.relations.get(rel.id)).properties == {"since": 2020, "role": "CTO"}
+
+    folded_rel = run(
+        strict.insert.facts(
+            {
+                "entities": [{"type": "Person", "name": "Jane Doe", "aliases": ["Janie"], "properties": {"age": 35}}],
+                "relations": [
+                    {
+                        "from_entity": "person:jane",
+                        "type": "KNOWS",
+                        "to_entity": "person:jane-doe",
+                        "properties": {"role": "mentor"},
+                    },
+                    {
+                        "from_entity": "person:jane",
+                        "type": "KNOWS",
+                        "to_entity": "person:jane-doe",
+                        "properties": {"since": 2021},
+                    },
+                ],
+            }
+        )
+    )
+    assert [w.code for w in folded_rel.warnings] == ["rows_folded"]
+    assert folded_rel.relations[0].properties == {"role": "mentor", "since": 2021}
+
+    resolved_res = run(
+        strict.insert.facts(
+            {
+                "entities": [{"type": "Person", "name": "Janie"}],
+                "relations": [
+                    {
+                        "from_entity": "person:janie",
+                        "type": "WORKS_AT",
+                        "to_entity": "company:acme",
+                        "properties": {"since": 2022},
+                    }
+                ],
+            }
+        )
+    )
+    assert [m.survivor_id for m in resolved_res.merges] == ["person:jane-doe"]
+    assert [r.from_entity for r in resolved_res.relations] == ["person:jane-doe"]
 
 
 def test_strict_mode_needs_a_schema(tmp_path, capsys):

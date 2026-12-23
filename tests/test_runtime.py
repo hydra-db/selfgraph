@@ -6,6 +6,7 @@ import subprocess
 import sys
 import traceback
 import weakref
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -26,6 +27,7 @@ from selfgraph.errors import (
 from selfgraph.models import CypherResult
 from selfgraph.runtime import (
     GraphSettings,
+    bind_params,
     build_graph,
     check_settings,
     dumps,
@@ -850,6 +852,15 @@ def test_kuzu_database_identity_and_close(path, tmp_path):
         first.entities.create("Ann", "Person")
 
 
+def test_bind_params_checks_references_and_drops_unused():
+    assert bind_params("RETURN $a AS a", {"a": 1, "b": 2}) == {"a": 1}
+    assert bind_params("RETURN '$a' AS a, `$b` AS b /* $c */ // $d", None) == {}
+    with pytest.raises(ValidationError, match=r"^missing parameter \$a$"):
+        bind_params("RETURN $a, '$b'", {})
+    with pytest.raises(ValidationError, match=r"^missing parameters \$a, \$c$"):
+        bind_params("RETURN $a, $c, $a", None)
+
+
 def test_a_closed_store_says_so_on_reuse():
     store = make_store()
     g = SelfGraph(store, namespace="closed-reuse")
@@ -893,6 +904,20 @@ def test_cached_timestamps_keep_the_parser_grammar(value):
     assert _cached_iso.cache_info().hits == 1
 
 
+def test_timestamp_cache_bounds_entry_count_and_key_length():
+    _cached_iso.cache_clear()
+    for microsecond in range(1030):
+        value = f"2026-01-01T00:00:00.{microsecond:06}+00:00"
+        assert from_iso(value) == datetime(2026, 1, 1, microsecond=microsecond, tzinfo=timezone.utc)
+    assert _cached_iso.cache_info().currsize == 1024
+    info = _cached_iso.cache_info()
+    assert from_iso("2026-01-01" + " " * 10000 + "Z") == datetime(2026, 1, 1, tzinfo=timezone.utc)
+    assert _cached_iso.cache_info() == info
+    assert from_iso(None) is None
+    stamp = datetime.now(timezone.utc)
+    assert from_iso(stamp) is stamp
+
+
 @pytest.mark.parametrize("base,value", [(str, "text"), (int, 7), (float, float("nan"))])
 def test_falkordb_scalar_subclasses_keep_graph_properties(base, value):
     from selfgraph.stores.falkordb import _to_json
@@ -920,6 +945,14 @@ def test_the_postgres_store_needs_a_postgresql_uri_and_a_graph_name():
     assert "pw" not in str(bad_uri.value)
     g = build_graph(GraphSettings(store="postgres", uri="postgresql://reader:pw@h/db", database="work"))
     assert isinstance(g.store, PgHydraDBStore) and g.store._graph == "work"
+
+
+def test_a_json_file_with_a_leading_byte_order_mark_reads_like_one_without(tmp_path):
+    path = tmp_path / "facts.json"
+    path.write_bytes(b"\xef\xbb\xbf" + json.dumps({"entities": []}).encode())
+
+    assert runtime.read_text(str(path)) == '{"entities": []}'
+    assert runtime.read_json(str(path)) == {"entities": []}
 
 
 def test_a_json_stdin_with_a_leading_byte_order_mark_reads_like_one_without(monkeypatch):

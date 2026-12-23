@@ -10,6 +10,14 @@ from selfgraph.runtime import GraphSettings, check_settings
 BAD_ID = "must be a nonempty string with no control characters or lone surrogates"
 
 
+def test_tenant_scopes_the_database_name_as_hydradb_spells_it():
+    assert HydraDBStore("bolt://127.0.0.1:1", tenant="tenant-a")._database == "default.scope1.dGVuYW50LWE._"
+    scoped = HydraDBStore("bolt://127.0.0.1:1", database="hydradb", tenant="acme", sub_tenant="team-1")
+    assert scoped._database == "hydradb.scope1.YWNtZQ.dGVhbS0x"
+    assert HydraDBStore("bolt://127.0.0.1:1", tenant="acme", sub_tenant="")._database == "default.scope1.YWNtZQ._"
+    assert HydraDBStore("bolt://127.0.0.1:1", database="work")._database == "work"
+
+
 @pytest.mark.parametrize(
     ("options", "field", "message"),
     [

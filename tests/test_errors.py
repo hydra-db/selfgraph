@@ -489,6 +489,19 @@ def test_every_code_comes_back_from_a_real_call(monkeypatch, tmp_path):
     assert codes == {code: code for code in HINTS}
 
 
+def test_the_identity_and_cursor_errors_name_their_argument():
+    g = new_graph()
+    run(g.insert.facts(PEOPLE))
+
+    with pytest.raises(SelfGraphError) as raised:
+        run(g.entities.update("person:ada", type="Robot"))
+    assert (raised.value.code, raised.value.field) == ("immutable_identity", "type")
+
+    with pytest.raises(SelfGraphError) as raised:
+        run(g.entities.list(cursor="bogus"))
+    assert (raised.value.code, raised.value.field) == ("invalid_cursor", "cursor")
+
+
 class Foo:
     """A class JSON cannot hold."""
 
@@ -591,6 +604,16 @@ def test_an_error_carries_its_code_hint_retryability_and_both_docs_links():
     guide, _, section = missing.agent_guide.partition("#")
     assert pathlib.Path(guide).is_absolute() and section == "not_found"
     assert f"#### `{section}`" in pathlib.Path(guide).read_text(encoding="utf-8")
+
+
+def test_docs_link_uses_the_release_tag_and_main_for_a_dev_build(monkeypatch):
+    import selfgraph
+
+    base = "https://github.com/hydra-db/selfgraph/blob/{}/docs/errors.md#not_found"
+    monkeypatch.setattr(selfgraph, "__version__", "0.3.0")
+    assert NotFoundError("Entity", "person:nobody").docs == base.format("v0.3.0")
+    monkeypatch.setattr(selfgraph, "__version__", "0.3.1.dev0")
+    assert NotFoundError("Entity", "person:nobody").docs == base.format("main")
 
 
 def test_a_missing_entity_names_the_namespace_and_the_closest_id_of_its_type():

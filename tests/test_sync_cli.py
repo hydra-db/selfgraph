@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import os
 import sys
 
@@ -72,6 +73,35 @@ def test_cli_sync_reads_text_files_and_skips_what_is_not_utf8(capsys, caplog, tm
     assert [(s["source_id"], s["status"]) for s in out["sources"]] == [("vault/a.md", "removed")]
     out = cli(g, ["sync", str(tmp_path), "--glob", "**/*.zz", "--remove-missing"], capsys)
     assert out["sources"] == []
+
+
+def test_cli_sync_prints_ids_and_counts_unless_full_result_and_logs_progress(capsys, caplog, tmp_path):
+    caplog.set_level(logging.INFO, logger="selfgraph")
+    names = "\n".join(f"{a}{b}n Lee works at Acme Corp." for a in "ABCDEFGHIJKL" for b in "aeiou")
+    (tmp_path / "a.md").write_text(names, encoding="utf-8")
+    (tmp_path / "b.md").write_text("Bob knows Carol.", encoding="utf-8")
+    g = fresh_graph("sync-cli-bounded", extraction="regex")
+    out = cli(g, ["sync", str(tmp_path)], capsys)
+    big, small = out["sources"]
+    assert [m for m in caplog.messages if m.startswith("syncing")] == [
+        "syncing vault/a.md (1/2)",
+        "syncing vault/b.md (2/2)",
+    ]
+    assert (big["result"]["counts"]["entities"], big["result"]["counts"]["relations"]) == (61, 60)
+    assert (len(big["result"]["entities"]), big["result"]["truncated"], out["truncated"]) == (50, True, True)
+    assert big["counts"] == {"source_diff": {"kept": 0, "added": 60, "retired": 0}}
+    assert len(big["source_diff"]["added"]) == len(big["result"]["source_diff"]["added"]) == 50
+    assert small["result"]["entities"] == ["thing:bob", "thing:carol"] and small["result"]["truncated"] is False
+    (tmp_path / "a.md").write_text("Ann Lee works at Acme Corp.", encoding="utf-8")
+    caplog.clear()
+    out = cli(g, ["sync", str(tmp_path)], capsys)
+    assert [m for m in caplog.messages if m.startswith("syncing")] == ["syncing vault/a.md (1/2)"]
+    assert (out["counts"], len(out["warnings"]), out["sources"][1]["status"]) == ({"warnings": 61}, 50, "unchanged")
+    (tmp_path / "a.md").write_text(names, encoding="utf-8")
+    out = cli(g, ["sync", str(tmp_path), "--full-result"], capsys)
+    big = out["sources"][0]
+    assert "counts" not in out and "counts" not in big and big["result"]["entities"][0]["id"] == "thing:aan-lee"
+    assert (len(big["result"]["entities"]), len(big["source_diff"]["added"]), len(out["warnings"])) == (61, 60, 2)
 
 
 @pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permissions as a non-root user")

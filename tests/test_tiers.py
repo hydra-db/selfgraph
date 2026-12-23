@@ -23,7 +23,7 @@ from selfgraph._embedding_cache import EmbeddingCache
 from selfgraph.contradiction import _line
 from selfgraph.retrieval import _format_props
 from selfgraph.runtime import build_graph
-from selfgraph.terms import stem
+from selfgraph.terms import schema_forms, stem
 
 ACME = ids.relation_id("person:ann", "WORKS_AT", "company:acme")
 STEM_PAIRS = json.loads((Path(__file__).parent / "fixtures" / "stem_cases.json").read_text(encoding="utf-8"))
@@ -429,6 +429,31 @@ def test_llm_judge_prompt_keeps_an_entity_name_on_its_own_numbered_line(brk):
     assert {r.id for r in run(g.relations.list(from_entity="person:ann")).items} == {*(r.id for r in old), GLOBEX}
 
 
+def test_llm_judge_prompt_escapes_stored_text_and_leaves_ordinary_values_readable():
+    judge = Judge(retire=())
+    g = fresh_graph("tier", llm=judge, extraction="regex", contradiction="llm")
+    props = {
+        "bio": "tab\there",
+        "city": "Zürich",
+        "level": 3,
+        "tags": ["a", "b"],
+        "role": "staff engineer",
+        "note": "a\nb" + chr(0x2028) + "c\x1b[0m" + chr(0x202E),
+        "nested": ["x\ny"],
+    }
+    run(g.insert.facts({"entities": ANN_ACME_GLOBEX, "relations": [works_at("acme", 2020, properties=props)]}))
+    run(g.insert.facts({"relations": [works_at("globex", 2022)]}))
+    fact = (
+        "1. Ann -[WORKS_AT]-> Acme {bio=tab\there, city=Zürich, level=3, nested=['x\\ny'], "
+        "note=a\\nb\\nc\\u001b[0m\\u202e, role=staff engineer, tags=['a', 'b']}"
+    )
+    assert judge.prompts == [
+        "New fact: Ann -[WORKS_AT]-> Globex\nOlder facts:\n"
+        + fact
+        + "\nWhich older facts, by number, are no longer true now that the new fact holds?"
+    ]
+
+
 def test_llm_judge_leaves_cardinality_types_to_the_schema_rule_and_judges_other_types():
     judge = Judge()
     spec = {"relations": [{"type": "WORKS_AT", "from": {"max_count": 1}}]}
@@ -516,6 +541,27 @@ def test_certification_follows_the_stored_definitions_name():
     assert [(t.status, t.matches, t.certified) for t in report.terms] == [("definition", ["status"], True)]
 
 
+def test_a_schema_only_shared_synonym_lists_every_definition_it_names():
+    schema = {
+        "entities": [
+            {
+                "name": "Employee",
+                "definitions": [{"name": "status", "expression": "a", "synonyms": ["state"], "certified": True}],
+            },
+            {
+                "name": "Project",
+                "definitions": [{"name": "phase", "expression": "b", "synonyms": ["state"], "certified": False}],
+            },
+            {"name": "Person"},
+        ]
+    }
+    assert schema_forms(Schema.model_validate(schema))["definition"]["state"] == [("status", True), ("phase", False)]
+    g = fresh_graph("tier", schema=schema)
+    run(g.insert.facts({"entities": [{"type": "Person", "name": "Alice"}]}))
+    report = run(g.check_answerable("state"))
+    assert [(t.status, t.matches, t.certified) for t in report.terms] == [("schema_only", ["phase", "status"], True)]
+
+
 @pytest.mark.parametrize(("stored", "status"), [("Employee", "definition"), ("Person", "schema_only")])
 def test_a_shared_definition_name_is_certified_only_when_every_declaring_type_certifies_it(stored, status):
     schema = {
@@ -538,6 +584,26 @@ def test_a_shared_definition_name_is_certified_only_when_every_declaring_type_ce
         ("standing", status, ["status"], False),
         ("invoice", "type", ["Invoice", "InvoiceLine"], True),
     ]
+
+
+@pytest.mark.parametrize("certified_first", [True, False])
+def test_a_definition_declared_twice_by_one_type_keeps_both_declarations(certified_first):
+    declarations = [
+        {"name": "status", "expression": "a", "synonyms": ["payroll marker"], "certified": True},
+        {"name": "status", "expression": "b", "synonyms": ["staff metric"]},
+    ]
+    schema = {
+        "entities": [
+            {"name": "Employee", "definitions": declarations if certified_first else declarations[::-1]},
+            {"name": "Person"},
+        ]
+    }
+    g = fresh_graph("tier", schema=schema)
+    run(g.insert.facts({"entities": [{"type": "Employee", "name": "Alice"}, {"type": "Person", "name": "Bob"}]}))
+    for term in ("payroll marker", "staff metric"):
+        report = run(g.check_answerable(term, terms=[term]))
+        assert [(t.status, t.matches, t.certified) for t in report.terms] == [("definition", ["status"], True)]
+        assert [seed.id for seed in run(g.retrieve(term, depth=0)).seeds] == ["employee:alice"]
 
 
 def test_check_answerable_ignores_possessive_and_contraction_endings():
@@ -661,6 +727,14 @@ def test_stem_singularizes_es_plurals_and_keeps_status_and_analysis():
     for question, matched in (("which addresses", "Address"), ("which statuses", "Status"), ("which status", "Status")):
         report = run(g.check_answerable(question))
         assert (report.verdict, [t.matches for t in report.terms]) == ("answerable", [[matched]])
+
+
+def test_from_tables_upper_cases_first_character_like_typescript():
+    assert [e.name for e in Schema.from_tables([{"name": t} for t in ["ﬂights", "ǆungla", "ß"]]).entities] == [
+        "FLight",
+        "Ǆungla",
+        "SS",
+    ]
 
 
 def test_synonym_seeding_finds_entities_by_a_type_synonym():
@@ -875,6 +949,19 @@ def test_from_tables_drafts_types_properties_relations_and_mappings():
         Schema.from_tables([{"name": "t", "columns": [{"name": "x_id", "references": "nope"}]}])
     with pytest.raises(ValidationError, match="each table needs a name"):
         Schema.from_tables([{}])
+
+
+@pytest.mark.parametrize(
+    "reference, shown",
+    [
+        ({"table": "users"}, "{'table': 'users'}"),
+        (["users"], "['users']"),
+    ],
+)
+def test_from_tables_rejects_non_string_references_with_a_validation_error(reference, shown):
+    with pytest.raises(ValidationError) as exc:
+        Schema.from_tables([{"name": "orders", "columns": [{"name": "user_id", "references": reference}]}])
+    assert str(exc.value) == f"tables[0].columns[0].references: unknown table {shown}"
 
 
 def test_from_tables_maps_only_integer_sql_types_to_integer():

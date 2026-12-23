@@ -322,6 +322,21 @@ def test_llm_extra_targets_the_running_interpreter(monkeypatch):
     assert calls == [["uv", "--no-config", "pip", "install", "--python", sys.executable, "selfgraph[llm]"]]
 
 
+def test_llm_install_skips_relative_path_entries(monkeypatch, tmp_path):
+    name = "uv.exe" if os.name == "nt" else "uv"
+    for folder in (tmp_path, tmp_path / "relative"):
+        folder.mkdir(exist_ok=True)
+        executable = folder / name
+        executable.write_text("")
+        executable.chmod(0o755)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", os.pathsep.join(["", ".", "relative"]))
+    if os.name == "nt":
+        monkeypatch.setenv("PATHEXT", ".EXE;.BAT;.CMD")
+    command = pip_command(isolated=True)
+    assert command[0] == sys.executable
+
+
 def test_llm_install_uses_absolute_path_not_working_directory(monkeypatch, tmp_path):
     project = tmp_path / "project"
     trusted = tmp_path / "trusted"
@@ -1705,6 +1720,17 @@ def test_global_install_writes_an_absolute_embedded_store_path(capsys, dirs):
     assert install(capsys, "claude", "--global", "--store", "neo4j", "--uri", "bolt://127.0.0.1:7687")[0] == 0
     entry = json.loads((home / ".claude.json").read_text())["mcpServers"]["selfgraph"]
     assert entry["env"]["SELFGRAPH_URI"] == "bolt://127.0.0.1:7687"
+
+
+def test_install_writes_the_store_set_in_the_environment(capsys, dirs, monkeypatch):
+    project, _ = dirs
+    env = {"SELFGRAPH_STORE": "sqlite", "SELFGRAPH_URI": str(project / "work.sqlite"), "SELFGRAPH_NAMESPACE": "work"}
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("SELFGRAPH_DATABASE", "ignored")
+    assert install(capsys, "claude", "--namespace", "team")[0] == 0
+    entry = json.loads((project / ".mcp.json").read_text())["mcpServers"]["selfgraph"]
+    assert entry["env"] == {**env, "SELFGRAPH_NAMESPACE": "team"}
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the fake CLI is a shell script")

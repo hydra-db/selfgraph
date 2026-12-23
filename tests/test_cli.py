@@ -2,17 +2,20 @@ import argparse
 import errno
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import pathlib
 import subprocess
 import sys
+from datetime import datetime, timezone
 
 import pytest
 from helpers import (
     AB_FACTS,
     cli,
     cli_error,
+    extracting_llm,
     fresh_graph,
     json_file,
     kuzu_main,
@@ -27,7 +30,7 @@ import selfgraph
 import selfgraph.cli as cli_module
 from selfgraph.cli import _USAGE_CODES, _metadata, build_parser, main
 from selfgraph.errors import WARNING_HINTS, SelfGraphError, ValidationError, install_command
-from selfgraph.runtime import read_json
+from selfgraph.runtime import parse_time, read_json
 
 
 def test_source_commands_list_get_retire_and_erase(capsys):
@@ -45,6 +48,15 @@ def test_source_commands_list_get_retire_and_erase(capsys):
     assert cli(g, ["source", "retire", "wiki", "--at", "2024-01-01"], capsys)["source_id"] == "wiki"
     assert cli(g, ["source", "erase", "crm", "--yes"], capsys)["deleted_entities"] == 1
     assert [s["source_id"] for s in cli(g, ["source", "list"], capsys)["items"]] == ["wiki"]
+
+
+def test_entity_create_parses_props_and_aliases(capsys):
+    g = new_graph()
+    argv = ["entity", "create", "--name", "A", "--type", "T", "--id", "t:a", "--alias", "Ay"]
+    out = cli(g, [*argv, "--prop", "score=1", "--prop", "tag=x"], capsys)
+    assert out["id"] == "t:a"
+    assert out["aliases"] == ["Ay"]
+    assert out["properties"] == {"score": 1, "tag": "x"}
 
 
 def test_nan_and_infinity_are_text_in_flags_and_invalid_json_in_files(capsys, tmp_path):
@@ -67,6 +79,34 @@ def test_query_param_is_json_typed(capsys):
     cli(g, ["entity", "create", "--name", "A", "--type", "T", "--id", "t:a"], capsys)
     query = "MATCH (e:Entity {id:$id, ns:'default'}) RETURN e.id AS id"
     assert {"id": "t:a"} in cli(g, ["query", query, "--param", 'id="t:a"'], capsys)["rows"]
+
+
+def test_insert_text_dash_reads_stdin(capsys, monkeypatch):
+    g = new_graph()
+    monkeypatch.setattr("sys.stdin", io.StringIO("Acme Corp hired Jane Doe."))
+    out = cli(g, ["insert", "text", "-", "--event-time", "2024-01-02T03:04:05+00:00"], capsys)
+    assert {e["name"] for e in out["entities"]} >= {"Acme Corp", "Jane Doe"}
+    assert out["relations"] and all(r["event_time"] == "2024-01-02T03:04:05Z" for r in out["relations"])
+
+
+def test_decision_event_time_and_alternatives(capsys):
+    g = new_graph()
+    t_entities(g, "a", "b", "c")
+    cli(g, ["relation", "create", "t:a", "KNOWS", "t:b", "--id", "relation:r1"], capsys)
+
+    create = ["decision", "create", "D", "--id", "decision:d1", "--step", "relation:r1", "--alternative", "t:c"]
+    assert (
+        cli(g, [*create, "--event-time", "2024-05-06T00:00:00+00:00"], capsys)["event_time"] == "2024-05-06T00:00:00Z"
+    )
+
+    update = ["decision", "update", "decision:d1", "--alternative", "t:a", "--alternative", "t:b"]
+    for argv in (
+        [*update, "--event-time", "2023-01-01T00:00:00+00:00"],
+        ["decision", "update", "decision:d1", "--title", "D2"],
+    ):
+        out = cli(g, argv, capsys)
+        assert out["alternative_entities"] == ["t:a", "t:b"]
+        assert out["event_time"] == "2023-01-01T00:00:00Z"
 
 
 def _subcommands(parser):
@@ -486,6 +526,28 @@ def test_an_empty_relation_type_filter_is_rejected_instead_of_listing_every_rela
     assert len(cli(g, ["relation", "list"], capsys)["items"]) == 1
     with pytest.raises(ValidationError, match="^relation type cannot be empty$"):
         cli(g, ["relation", "list", "--type", ""], capsys)
+
+
+def test_time_arguments_read_one_iso_grammar_on_every_python():
+    accepted = {
+        "2021-03-04T10:15:00,5": datetime(2021, 3, 4, 10, 15, 0, 500000, tzinfo=timezone.utc),
+        "2021-03-04T10:15:00.123456789Z": datetime(2021, 3, 4, 10, 15, 0, 123456, tzinfo=timezone.utc),
+        "2021-03-04T10:15:00+0530": datetime(2021, 3, 4, 4, 45, tzinfo=timezone.utc),
+        "2021-03-04T10:15:00+05": datetime(2021, 3, 4, 5, 15, tzinfo=timezone.utc),
+        "2021-03-04T10:15:00 -05:30:15": datetime(2021, 3, 4, 15, 45, 15, tzinfo=timezone.utc),
+    }
+    for text, want in accepted.items():
+        assert parse_time(text, "as_of") == want, text
+    rejected = ["20210304", "2021-W09-4", "2021-063", "2021-03-04T1015", "2021-03-04X10:15:00"]
+    rejected += ["2021-03-04T10:15:00+24:00", "2021-03-04T10:15:00+05:60", "2021-03-04T10:15:00\u00a0+05:30"]
+    for text in rejected:
+        with pytest.raises(ValidationError, match="is not an ISO 8601 date or time"):
+            parse_time(text, "as_of")
+    schema = {"entities": [{"name": "Company", "properties": [{"name": "founded", "type": "datetime"}]}]}
+    g = fresh_graph("iso", schema=schema, schema_mode="strict")
+    run(g.entities.create("Acme", "Company", properties={"founded": "2021-03-04T10:15:00+0530"}))
+    with pytest.raises(ValidationError):
+        run(g.entities.create("Globex", "Company", properties={"founded": "20210304"}))
 
 
 def test_schema_formats_default_to_neo4j_and_bare_schema_hints(capsys, tmp_path):
@@ -966,6 +1028,14 @@ def test_exit_codes_and_context_only(capsys, tmp_path):
     assert out.strip() and not out.startswith("{")
     assert kuzu_main(tmp_path, "decision", "create", "No steps") == 0
     assert json.loads(capsys.readouterr().out)["steps"] == []
+
+
+def test_multi_chunk_llm_insert_prints_progress_on_stderr(capsys, tmp_path, monkeypatch):
+    monkeypatch.setattr(selfgraph.runtime, "_build_llm", lambda settings: extracting_llm([("Person", "Alice")]))
+    text = "Alice met Bob near the old river bridge at dawn. " * 600
+    assert kuzu_main(tmp_path, "insert", "text", text) == 0
+    err = capsys.readouterr().err
+    assert "selfgraph: extracting chunk 1/" in err and "selfgraph: extracting chunk 2/" in err
 
 
 def test_a_dropped_basic_extraction_item_is_printed_once(capsys, tmp_path):

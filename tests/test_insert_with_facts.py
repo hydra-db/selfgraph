@@ -47,6 +47,24 @@ def test_extract_writes_nothing_and_its_facts_store_as_insert_text_would():
     assert evidence_of(g, stored.relations[0].id) == evidence_of(direct, extracted.relations[0].id)
 
 
+def test_extract_chunks_at_the_sizes_insert_text_stores():
+    llm = extracting_llm([("Person", "Ann Lee"), ("Team", "Payments")], [("Ann Lee", "LEADS", "Payments")])
+    text = " ".join([TEXT] * 12)
+    g = fresh_graph("extract-sizes", llm=llm)
+    facts = run(g.insert.extract(text, source_id="doc1", chunk_size=32, chunk_overlap=8))
+    stored = run(g.insert.text(text, source_id="doc1", facts=facts, chunk_size=32, chunk_overlap=8))
+    direct = fresh_graph("extract-sizes-direct", llm=llm)
+    extracted = run(direct.insert.text(text, source_id="doc1", chunk_size=32, chunk_overlap=8))
+
+    def cited(graph, result):
+        return sorted(
+            (ev.source_version, ev.chunk_id) for ev in run(graph.relations.evidence(result.relations[0].id)).items
+        )
+
+    assert cited(g, stored) == cited(direct, extracted)
+    assert {chunk.rsplit(":chunk:", 1)[0] for _, chunk in cited(g, stored)} == {stored.source_version}
+
+
 def test_extracted_facts_stored_with_their_text_leave_a_sync_of_it_unchanged():
     llm = extracting_llm([("Person", "Ann Lee"), ("Team", "Payments")], [("Ann Lee", "LEADS", "Payments")])
     text = " ".join([TEXT] * 12)

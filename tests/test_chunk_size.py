@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from helpers import extracting_llm, fresh_graph, run, stored_chunks
+from helpers import cli, extracting_llm, fresh_graph, run, stored_chunks
 
 from selfgraph import ValidationError
 from selfgraph._ops import current_versions
@@ -88,3 +88,12 @@ def test_out_of_range_chunk_sizes_name_the_option(options, field, message):
         with pytest.raises(ValidationError, match=message) as raised:
             run(call)
         assert (raised.value.code, raised.value.field) == ("invalid_argument", field)
+
+
+def test_cli_takes_chunk_size_and_chunk_overlap(capsys, tmp_path):
+    g = fresh_graph("chunk-size-cli")
+    out = cli(g, ["insert", "text", TEXT, "--source-id", "doc", "--chunk-size", "16", "--chunk-overlap", "4"], capsys)
+    assert out["source_version"] == text_version_id("doc", TEXT, (16, 4))
+    (tmp_path / "note.md").write_text(TEXT, encoding="utf-8")
+    synced = cli(g, ["sync", str(tmp_path), "--chunk-size", "16"], capsys)
+    assert len(stored_chunks(g, synced["sources"][0]["source_version"])) > 1

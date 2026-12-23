@@ -100,6 +100,32 @@ def test_duplicate_entities_groups_pairs_the_default_resolver_would_merge():
     assert _groups(g, threshold=0.5, type="project") == []
 
 
+def test_duplicate_entities_keeps_names_ending_in_different_capitals_apart():
+    g = fresh_graph("dupes", resolver="exact")
+    teams = [
+        *({"type": "Team", "name": f"Team{c}"} for c in "ABCDE"),
+        {"type": "Team", "name": "Team B"},
+        {"type": "Team", "name": "Server 1"},
+        {"type": "Team", "name": "Server 2"},
+        {"type": "Team", "name": "Lovelace"},
+        {"type": "Team", "name": "Lovelase"},
+        {"type": "Team", "name": "Widget"},
+        {"type": "Team", "name": "Widgets"},
+        {"id": "team:acme-dot", "type": "Team", "name": "Acme Corp."},
+        {"type": "Team", "name": "Acme Corp"},
+        {"id": "team:initech-caps", "type": "Team", "name": "INITECH"},
+        {"type": "Team", "name": "Initech"},
+    ]
+    run(g.insert.facts({"entities": teams}))
+    assert _groups(g) == [
+        (["team:acme-corp", "team:acme-dot"], "similarity", 1.0),
+        (["team:widget", "team:widgets"], "similarity", 0.9714),
+        (["team:team-b", "team:teamb"], "similarity", 0.9667),
+        (["team:initech", "team:initech-caps"], "alias", 0.95),
+        (["team:lovelace", "team:lovelase"], "similarity", 0.95),
+    ]
+
+
 def test_duplicate_entities_follows_schema_type_compatibility_and_feeds_merge():
     schema = {"entities": [{"name": "Org"}, {"name": "Company", "parent": "Org"}, {"name": "Person"}]}
     g = fresh_graph("dupes", schema=schema, resolver="exact")
@@ -132,6 +158,23 @@ def test_duplicate_entities_validates_threshold_and_limit(kwargs, field):
     with pytest.raises(ValidationError) as exc:
         run(g.maintenance.duplicate_entities(**kwargs))
     assert exc.value.field == field
+
+
+def test_duplicate_entities_refuses_a_similarity_pass_over_max_comparisons():
+    g = _graph()
+    full = _groups(g)
+    assert _groups(g, max_comparisons=16) == full
+    with pytest.raises(ValidationError) as exc:
+        run(g.maintenance.duplicate_entities(max_comparisons=15))
+    assert (exc.value.code, exc.value.field) == ("scan_too_large", "max_comparisons")
+    assert str(exc.value) == (
+        "duplicate_entities would compare 16 same-type name and alias pairs, more than max_comparisons 15; "
+        "the largest type 'Person' has 4 entities"
+    )
+    assert _groups(g, type="Place", max_comparisons=4) == [(NYC, "alias", 0.95)]
+    with pytest.raises(ValidationError, match="compare 4 same-type name and alias pairs"):
+        run(g.maintenance.duplicate_entities(type="Place", max_comparisons=3))
+    assert run(fresh_graph("dupes_empty").maintenance.duplicate_entities(max_comparisons=1)) == []
 
 
 def test_duplicate_entities_matches_scoring_every_pair_on_random_graphs(monkeypatch):

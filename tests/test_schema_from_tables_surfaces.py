@@ -34,6 +34,21 @@ def assert_draft(draft):
     assert all(not entity["certified"] for entity in draft["entities"])
 
 
+def test_cli_from_tables_file_and_stdin_without_connection(tmp_path, capsys, monkeypatch):
+    def no_connection(*args, **kwargs):
+        pytest.fail("drafting opened a connection")
+
+    monkeypatch.setattr(cli, "build_graph", no_connection)
+    path = tmp_path / "tables.json"
+    path.write_text(json.dumps(TABLES))
+    for source in [str(path), "-"]:
+        monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(TABLES)))
+        assert cli.main(["schema", "from-tables", source]) == 0
+        draft = json.loads(capsys.readouterr().out)
+        assert draft["name"] is None
+        assert_draft(draft)
+
+
 @pytest.mark.parametrize("tables", [{}, [1], [{"columns": []}]])
 def test_cli_from_tables_rejects_invalid_metadata(tables, capsys, monkeypatch):
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(tables)))

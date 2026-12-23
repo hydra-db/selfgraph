@@ -1,3 +1,5 @@
+import re
+
 import pytest
 from helpers import cli, extracting_llm, fresh_graph, mcp_session, run, stored_chunks
 
@@ -56,6 +58,25 @@ def test_markdown_chunking_stores_sections_and_shows_them_above_passages():
     lines = run(g.retrieve("Ann widget install")).context.splitlines()
     at = lines.index("SOURCE | [section: Guide > Install]")
     assert lines[at + 1 : at + 3] == ["SOURCE | ## Install", "SOURCE | Ann installs the Widget."]
+
+
+def test_numbered_retrieve_numbers_the_section_line_with_its_passage():
+    g = fresh_graph("md-num")
+    sv = run(g.insert.text(DOC, source_id="guide", chunking="markdown")).source_version
+    plain = run(g.retrieve("Ann widget install"))
+    result = run(g.retrieve("Ann widget install", numbered=True))
+    install = next(r for r in result.evidence if r.id == f"{sv}:chunk:2")
+    assert install.kind == "passage"
+    assert install.text == "[section: Guide > Install]\n## Install\nAnn installs the Widget."
+    lines = result.context.split("\n")
+    at = lines.index(f"SOURCE #{install.n} | [section: Guide > Install]")
+    assert lines[at + 1 : at + 3] == [
+        f"SOURCE #{install.n} | ## Install",
+        f"SOURCE #{install.n} | Ann installs the Widget.",
+    ]
+    assert plain.context == "\n".join(re.sub(r" #[0-9]+ \| ", " | ", line, count=1) for line in lines)
+    assert len({line.split(" | ", 1)[0] for line in lines}) == len(result.evidence)
+    assert run(g.check_citations(f"Ann installs the Widget [{install.n}].", result)).ok
 
 
 def test_markdown_chunking_reaches_the_llm_sync_cli_and_mcp(capsys):
@@ -155,6 +176,19 @@ def test_markdown_zero_overlap_preserves_every_character(monkeypatch, fallback):
     chunks = chunk_markdown(doc, max_tokens=32, overlap_tokens=0)
     assert "".join(c.text for c in chunks) == doc
     assert all(doc[c.start_offset : c.end_offset] == c.text for c in chunks)
+
+
+def test_markdown_keeps_a_fenced_block_whole_when_its_edge_fits_the_budget(monkeypatch):
+    from selfgraph.extraction import chunking
+
+    monkeypatch.setattr(chunking, "_encoder", lambda: None)
+    doc = "```txt\n" + "sample line\n" * 15 + "```\n\n" + "word " * 20
+    block = "```txt\n" + "sample line\n" * 15 + "```\n"
+    chunks = chunk_markdown(doc, max_tokens=64, overlap_tokens=0)
+    assert len(chunks) > 1
+    assert any(block in c.text for c in chunks)
+    assert not any(c.start_offset < doc.index(block) + len(block) < c.end_offset for c in chunks)
+    assert "".join(c.text for c in chunks) == doc
 
 
 ARABIC_LIST = "مقدمة قصيرة هنا\n١. البند الأول في القائمة\nسطر آخر بعد القائمة\n٢. البند الثاني\n"

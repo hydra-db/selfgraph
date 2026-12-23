@@ -17,7 +17,7 @@ from helpers import (
     works_at,
 )
 
-from selfgraph import EntityInput, Extraction, StoreError, ValidationError, _ops
+from selfgraph import EntityInput, Extraction, NotFoundError, StoreError, ValidationError, _ops
 from selfgraph._ops import _retired
 from selfgraph._serde import from_iso
 from selfgraph.runtime import to_jsonable
@@ -154,6 +154,21 @@ def test_backdated_decisions_do_not_make_future_step_endpoints_visible():
     assert run(g.entities.get("person:cy", as_of=utc(2025))) is None
     assert run(g.entities.get("person:dee", as_of=utc(2025))) is None
     assert result.subgraph.decisions == []
+
+
+def test_backdated_decision_does_not_expose_entity_created_after_known_at():
+    g = fresh_graph("asofdecisionknown")
+    create_entities(g, "Person:Ada")
+    decision = run(g.decisions.create("Choose supplier", actor_entity="person:ada", event_time=utc(2020)))
+    learned = instant()
+    create_entities(g, "Company:Acme")
+    run(g.decisions.update(decision.id, outcome_entity="company:acme"))
+
+    historical = run(g.retrieve("Ada Acme", as_of=utc(2025), known_at=learned))
+    assert "company:acme" not in {entity.id for entity in historical.subgraph.entities}
+    assert historical.subgraph.decisions == []
+    assert run(g.entities.get("company:acme", as_of=utc(2025), known_at=learned)) is None
+    assert run(g.entities.get("company:acme", as_of=utc(2025), known_at=instant())) is not None
 
 
 def test_as_of_parsing_on_every_surface(capsys):
@@ -378,6 +393,17 @@ def test_known_at_shows_the_certification_in_force_then():
     assert held(instant()) == (None, [("alice", False), ("bob", False)])
 
 
+def test_an_insert_that_changes_a_certified_relation_ends_its_certification():
+    g = graph()
+    [rel] = run(g.insert.facts({"relations": [works_at("acme")]})).relations
+    run(g.relations.certify(rel.id, by="alice"))
+    run(g.insert.facts({"relations": [works_at("acme", properties={"role": "cto"})]}))
+    [new, old] = run(g.relations.versions(rel.id))
+    assert (new.certified_by, new.certifications) == (None, [])
+    assert (old.certified_at, old.certified_by) == (None, None)
+    assert [(c.by, c.until) for c in old.certifications] == [("alice", new.created_at)]
+
+
 def test_a_failed_update_keeps_the_certification_until_one_succeeds(monkeypatch):
     g = graph()
     rel = run(g.relations.create("person:ann", "WORKS_AT", "company:acme"))
@@ -551,6 +577,33 @@ def test_from_iso_reads_stored_times_with_the_parse_time_grammar():
     assert from_iso("2024-01-01 05:30+05:30") == utc(2024)
 
 
+def test_entity_property_edits_read_as_of_and_known_at():
+    g = fresh_graph("asof")
+    run(g.insert.facts({"entities": [{"type": "Person", "name": "Ann", "properties": {"title": "Engineer"}}]}))
+    first = instant()
+    run(g.entities.update("person:ann", properties={"title": "CTO"}))
+    second = instant()
+    run(g.insert.facts({"entities": [{"type": "Person", "name": "Ann", "properties": {"title": "CEO"}}]}))
+    third = instant()
+    run(g.maintenance.migrate_attributes("Person", "rename", from_key="title", to_key="role", dry_run=False))
+    run(g.maintenance.decay(dry_run=False))
+    run(g.maintenance.rename_type("Person", "Human", dry_run=False))
+
+    def props(**at):
+        result = run(g.retrieve("Ann", **at))
+        assert result.seeds[0].entity.properties == result.subgraph.entities[0].properties
+        return result.subgraph.entities[0].properties
+
+    assert props(as_of=first) == {"title": "Engineer"}
+    assert props(as_of=second) == {"title": "CTO"}
+    assert "Ann [Human] {title=CTO}" in run(g.retrieve("Ann", as_of=second)).context
+    assert props(as_of=third) == {"title": "CEO"}
+    assert props() == {"role": "CEO"}
+    assert props(as_of=third, known_at=first) == {"title": "Engineer"}
+    assert run(g.neighbors("human:ann", as_of=first)).start.properties == {"title": "Engineer"}
+    assert run(g.search("Ann", as_of=second)).hits[0].entity.properties == {"title": "CTO"}
+
+
 def test_check_answerable_reads_entity_properties_as_of_and_known_at():
     g = fresh_graph("asof")
     run(g.insert.facts({"entities": [{"type": "Person", "name": "Ann", "properties": {"title": "Engineer"}}]}))
@@ -639,6 +692,16 @@ def test_entity_and_decision_gets_without_times_skip_the_scheduled_read(monkeypa
     assert calls == []
     assert run(g.relations.get(rel.id)) is None
     assert len(calls) == 1
+
+
+def test_entity_get_before_it_existed_does_not_suggest_its_own_id(capsys):
+    g = fresh_graph("asof")
+    create_entities(g, "Person:Ann", "Person:Anne")
+    with pytest.raises(NotFoundError, match="; did you mean 'person:anne'\\?$"):
+        cli(g, ["entity", "get", "person:ann", "--as-of", "2000-01-01"], capsys)
+    with pytest.raises(NotFoundError, match="; did you mean 'person:ann'\\?$"):
+        cli(g, ["entity", "get", "person:anne", "--as-of", "2000-01-01"], capsys)
+    run(g.close())
 
 
 def _employers(g, when, **at):

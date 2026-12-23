@@ -190,6 +190,23 @@ def test_create_conflict_and_update_of_a_missing_relation():
         run(g.relations.update("relation:nope", set_properties={"a": 1}))
 
 
+def test_an_empty_type_filter_is_rejected_like_a_blank_one_instead_of_listing_every_relation():
+    g = new_graph()
+    seed(g)
+    run(g.relations.create("person:soham", "WORKS_AT", "company:hydradb"))
+
+    for blank in ("", " "):
+        with pytest.raises(ValidationError, match="^relation type cannot be empty$"):
+            run(g.relations.list(type=blank))
+
+        async def drain(blank=blank):
+            return [r async for r in g.relations.iterate(type=blank)]
+
+        with pytest.raises(ValidationError, match="^relation type cannot be empty$"):
+            run(drain())
+    assert len(run(g.relations.list(type=None)).items) == 1
+
+
 def test_a_type_with_a_digit_before_a_letter_reads_back_and_reinserts():
     g = new_graph()
     create_entities(g, "Thing:App", "Thing:Cluster")

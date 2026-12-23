@@ -55,6 +55,18 @@ def ann_graph():
     return g
 
 
+def test_each_unit_counts_back_from_the_given_now():
+    assert parse_time("90m", "since", AT) == AT - timedelta(minutes=90)
+    assert parse_time("2h", "since", AT) == AT - timedelta(hours=2)
+    assert parse_time("7d", "since", AT) == AT - timedelta(days=7)
+    assert parse_time("1w", "since", AT) == AT - timedelta(weeks=1)
+    assert parse_time("007d", "since", AT) == AT - timedelta(days=7)
+    before = datetime.now(timezone.utc)
+    got = parse_time("1h", "as_of")
+    assert before - timedelta(hours=1) <= got <= datetime.now(timezone.utc) - timedelta(hours=1)
+    assert got.tzinfo is not None
+
+
 @pytest.mark.parametrize("text", REJECTED)
 def test_other_forms_stay_invalid_and_name_the_relative_form(text):
     with pytest.raises(ValidationError) as exc:
