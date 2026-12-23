@@ -18,6 +18,7 @@ import threading
 import time
 from collections.abc import Callable
 from functools import partial
+from typing import Any
 
 from ..errors import STORE_SQLITE_HINT, StoreError, TransientError, ValidationError, on_path, setting_hint
 from ._cypher import NO_REPLY
@@ -833,7 +834,7 @@ class LocalHydraDBStore(HydraDBStore):
             Docker and keep a new store in a Docker volume.
         """
         self.folder, self.start = folder, bool(start)
-        self._scope = {"database": database, "tenant": tenant, "sub_tenant": sub_tenant}
+        self._scope: dict[str, Any] = {"database": database, "tenant": tenant, "sub_tenant": sub_tenant}
         node_token(folder)
         if start == "volume":
             _choose_volume(folder)
