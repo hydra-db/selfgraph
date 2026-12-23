@@ -1,14 +1,64 @@
+default_install_hook_types: [pre-commit, pre-push]
+default_stages: [pre-commit]
 repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.17.3
     hooks:
       - id: ruff-check
+        stages: [pre-commit]
       - id: ruff-format
+        stages: [pre-commit]
   - repo: local
     hooks:
+      - id: zizmor
+        name: zizmor
+        entry: zizmor --offline --min-severity medium --config .github/zizmor.yml .github/
+        language: python
+        additional_dependencies: ["zizmor==1.33.1"]
+        files: ^\.github/
+        pass_filenames: false
+      - id: pr-gate
+        name: PR gate tests
+        entry: node --test .github/scripts/pr-gate.test.cjs
+        language: system
+        files: ^\.github/
+        pass_filenames: false
+      - id: pyright
+        name: pyright baseline
+        entry: bash -c 'py=${SELFGRAPH_PY:-$([ -x .venv/bin/python ] && echo .venv/bin/python || echo python3)}; "$py" -m pyright --pythonpath "$(command -v "$py")" --outputjson | "$py" scripts/pyright_baseline.py'
+        language: system
+        files: ^(src/selfgraph/.*\.py|pyproject\.toml|scripts/pyright_baseline\.py)$
+        pass_filenames: false
       - id: typescript
         name: biome and tsc
         entry: bash -c 'npm --prefix typescript run lint && npm --prefix typescript run typecheck'
         language: system
         files: ^typescript/
+        pass_filenames: false
+      - id: docs-site
+        name: docs site build
+        entry: bash -c '{ [ -d site/node_modules ] || npm --prefix site ci; } && npm --prefix site run build'
+        language: system
+        files: ^(site/|docs/|src/selfgraph/(__init__\.py|studio/static/brands\.js)$)
+        pass_filenames: false
+      - id: precheck
+        name: precheck static rules
+        entry: bash -c 'git fetch -q https://github.com/hydra-db/selfgraph main && python3 scripts/precheck.py --base FETCH_HEAD --skip tests,size,merge'
+        language: system
+        stages: [pre-push]
+        always_run: true
+        pass_filenames: false
+      - id: typescript-build
+        name: TypeScript build
+        entry: npm --prefix typescript run build
+        language: system
+        files: ^(typescript/|src/selfgraph/code/)
+        stages: [pre-push]
+        pass_filenames: false
+      - id: probes
+        name: probes
+        entry: bash -c 'make probes PYTHON="${SELFGRAPH_PY:-$([ -x .venv/bin/python ] && echo .venv/bin/python || echo python3)}"'
+        language: system
+        files: ^(src/selfgraph/|typescript/src/|scripts/probes/)
+        stages: [pre-push]
         pass_filenames: false

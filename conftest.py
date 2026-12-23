@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 
 import pytest
@@ -11,6 +12,16 @@ for _path in (os.path.join(_ROOT, "src"), os.path.join(_ROOT, "tests")):
 if worker := os.environ.get("PYTEST_XDIST_WORKER"):
     os.environ["KUZU_PATH"] = f"{os.environ.get('KUZU_PATH') or '/tmp/selfgraph_kuzu_test'}-{worker}"
     os.environ["SQLITE_PATH"] = f"{os.environ.get('SQLITE_PATH') or '/tmp/selfgraph_sqlite_test.db'}-{worker}"
+    if os.environ.get("SELFGRAPH_TEST_DATABASES"):
+        for _name, _default in (
+            ("SG_NEO4J_URI", "bolt://127.0.0.1:7687"),
+            ("SG_MEMGRAPH_URI", "bolt://127.0.0.1:7688"),
+            ("SG_FALKOR_PORT", "6380"),
+            ("SG_HYDRADB_URI", "bolt://127.0.0.1:17687"),
+        ):
+            os.environ[_name] = re.sub(
+                r"\d+$", lambda port: str(int(port[0]) + int(worker[2:])), os.environ.get(_name) or _default
+            )
 
 from helpers import (  # noqa: E402
     CYPHER_URI,
@@ -41,6 +52,8 @@ _LABELS = (
     "_SgEntityKey",
 )
 _HYDRADB_DELETE_BATCH = 1024
+with open(os.path.join(_ROOT, "tests", "no_store_files.txt"), encoding="utf-8") as _file:
+    NO_STORE_FILES = frozenset(_file.read().split())
 
 
 def _wipe_bolt(uri, auth, database=None):
@@ -95,7 +108,10 @@ def _wipe_falkordb():
 
 
 @pytest.fixture(autouse=True)
-def _wipe_store():
+def _wipe_store(request):
+    if request.node.nodeid.split("::")[0] in NO_STORE_FILES:
+        yield
+        return
     if KUZU:
         _wipe_kuzu()
     elif TEST_STORE == "sqlite":
@@ -112,12 +128,17 @@ def _wipe_store():
 
 
 def pytest_addoption(parser):
-    """Register disjoint test shards for jobs with isolated backend services."""
+    """Register disjoint test shards and the filter for jobs with isolated backend services."""
     parser.addoption("--test-shard", metavar="INDEX/TOTAL")
+    parser.addoption("--store-tests-only", action="store_true", help="deselect the files no backend changes")
 
 
 def pytest_collection_modifyitems(config, items):
-    """Assign every collected test to exactly one deterministic shard."""
+    """Drop the files no backend changes when asked, then deal the rest round robin over the shards."""
+    deselected = []
+    if config.getoption("--store-tests-only"):
+        deselected = [item for item in items if item.nodeid.split("::")[0] in NO_STORE_FILES]
+        items[:] = [item for item in items if item.nodeid.split("::")[0] not in NO_STORE_FILES]
     if shard := config.getoption("--test-shard"):
         try:
             index, total = map(int, shard.split("/"))
@@ -125,8 +146,7 @@ def pytest_collection_modifyitems(config, items):
                 raise ValueError
         except ValueError as error:
             raise pytest.UsageError("--test-shard must be INDEX/TOTAL with 1 <= INDEX <= TOTAL") from error
-        ordered = sorted(items, key=lambda item: item.nodeid)
-        selected = ordered[index - 1 :: total]
-        deselected = [item for offset, item in enumerate(ordered) if offset % total != index - 1]
-        items[:] = selected
+        deselected += [item for position, item in enumerate(items) if position % total != index - 1]
+        items[:] = items[index - 1 :: total]
+    if deselected:
         config.hook.pytest_deselected(items=deselected)

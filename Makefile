@@ -18,10 +18,8 @@ test-store:
 	cd typescript && SELFGRAPH_TEST_STORES=$(STORE) npm test
 
 ci:
-	$(PYTHON) -m ruff check .
-	$(PYTHON) -m ruff format --check .
-	$(PYTHON) -m pyright --pythonpath "$$(command -v $(PYTHON))" --outputjson | $(PYTHON) scripts/pyright_baseline.py
-	cd typescript && npm run lint && npm run typecheck && npm run build
+	SELFGRAPH_PY=$(PYTHON) $(PYTHON) -m pre_commit run --all-files
+	cd typescript && npm run build
 	SELFGRAPH_TEST_STORES=kuzu $(PYTHON) -m pytest -n auto -q
 	cd typescript && SELFGRAPH_TEST_STORES=kuzu SELFGRAPH_PY=$(PYTHON) npm test
 	$(MAKE) probes

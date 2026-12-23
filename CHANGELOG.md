@@ -71,6 +71,7 @@ None.
 
 ### Fixed
 
+- A long-lived process on a Kuzu file no longer crashes after relations are added and deleted: SelfGraph saves the log by closing and reopening the database in place of Kuzu's automatic checkpoint. A `CHECKPOINT` that runs out of memory no longer empties documents (#1857).
 - The `mcp` extra asks for `mcp>=2.2,<2.4`: `mcp` 2.4.0 changed a tool schema and the error for a request with a lone surrogate (#1833).
 - Supersede, `replace_source`, and source withdrawal keep exactly one current relation, preference, or decision (#887, #1020, #1024, #1082, #1219).
 - Merge and unmerge keep the facts another merge or statement still backs, including chained merges (#1022, #1139, #1169, #1179, #1221).
@@ -80,6 +81,7 @@ None.
 - `close()` waits for running writes (#1233).
 - Code index fixes for stdlib imports, decorators, Express receivers, C# file-scoped namespaces, and Windows file URLs (#952, #1031, #1060).
 - `retrieve` keeps context within `budget_tokens` in every format (#953).
+- `check_citations` compares full-width digits, separators, signs, and percent marks in their plain form on both sides: `２５％` is held by `２５％` and `25%`, and `25％` or `－25` is no longer held by `25` (#1820).
 - The `search` tool, API, and docs say that decisions, preferences, and relations are not search hits, and point to `retrieve` for them, so an agent does not read an empty search as "nothing on this topic" (#1723).
 
 ### Security
