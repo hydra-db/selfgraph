@@ -6998,6 +6998,9 @@ async function citations(graph: SelfGraph): Promise<unknown> {
     "Sales rose 3.5 to 1.2 billion USD [1].",
     "Sales rose 3.5% to $ 1.2 billion [1].",
     "Sales rose 3.5% to € 1.2 billion [1].",
+    "Sales rose ３．５％ to ＄１．２ billion with １，２５０ staff [1].",
+    "Sales rose －3.5％ to ￥1.2 billion on ２０２４－０１－０２ [1].",
+    "Soft\u00adly, Sales™ rose １０² ㎏ and ½ ｶﾞ５％ [1].",
   ];
   return toJsonable({
     numbered: [first, later].map((r) => [r.context, r.evidence]),

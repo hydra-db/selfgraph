@@ -44,7 +44,7 @@ to this repository.
 | `make dev` | Installs the Python package in editable mode with the dev and store extras, and runs `npm ci` in `typescript/`. |
 | `make test` | Runs the Python suite and the TypeScript suite on embedded SQLite. The fast local default. |
 | `make test-store STORE=kuzu` | Runs both suites on one store: `kuzu`, `ladybug`, `sqlite`, `neo4j`, `memgraph`, `falkordb`, or `hydradb`. A server store reads its address from the variables in [`AGENTS.md`](AGENTS.md). |
-| `make ci` | Runs what CI runs: ruff, pyright, Biome, `tsc`, the build, both suites and the conformance test on Kuzu, and the probes. |
+| `make ci` | Runs what CI runs: the pre-commit hooks, the TypeScript build, both suites and the conformance test on Kuzu, and the probes. |
 
 Set `PYTHON=` to pick an interpreter, such as `make test PYTHON=.venv/bin/python`.
 [`AGENTS.md`](AGENTS.md) covers the architecture and the conventions every change
@@ -60,6 +60,12 @@ in [Upgrading](docs/upgrading.md). The PR gate asks for the changelog line when
 ## Before you push
 
 Most review rounds are spent on mechanical misses. Catch them yourself first.
+Run `pre-commit install` once after `make dev`. Run it again if you installed the hooks
+before the push hooks existed. A commit runs ruff, zizmor, the PR gate tests, pyright,
+Biome, `tsc`, and the docs site build, each only when its files change. A push runs the
+static part of the precheck, the TypeScript build, and the probes. The CI `lint` job runs
+the commit hooks on every file. The Python hooks use `SELFGRAPH_PY`, then
+`.venv/bin/python`, then `python3`.
 
 1. Run the precheck: `python scripts/precheck.py --base origin/main` (or `make precheck`).
    It is stdlib only and runs on embedded Kuzu. It flags tests that already pass on
@@ -75,7 +81,7 @@ Most review rounds are spent on mechanical misses. Catch them yourself first.
    judge, `secret_echo.py` for store or connection code, and `unmerge_order.py` for
    resolution and merges.
 3. If you change anything under `.github/`, run
-   `uvx zizmor@1.33.1 --offline --min-severity medium --config .github/zizmor.yml .github/`.
+   `pre-commit run zizmor --all-files`.
    The CI `lint` job runs the same. Every PR also gets a dependency review that fails
    on a new dependency with a high or critical advisory, and `area:` labels from
    `.github/labeler.yml`.
