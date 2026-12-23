@@ -1222,9 +1222,10 @@ export class Insert {
     }
     if (changed.length) warnings.push(settingsChanged(changed, tier, chunking, sizes));
     const key = folder ?? "";
-    for (const source of synced.filter((s) => s.status !== "removed")) {
-      await this.graph.write((tx, ns) => ops.markSynced(tx, ns, source.source_id, key, path));
-    }
+    const kept = synced.filter((s) => s.status !== "removed").map((s) => s.source_id);
+    let stale = await this.graph.read((store, ns) => ops.unsyncedSources(store, ns, kept, key, path));
+    if (!stale.length && (await this.graph.read((store) => this.graph.schemaPending(store)))) stale = kept.slice(0, 1);
+    for (const sourceId of stale) await this.graph.write((tx, ns) => ops.markSynced(tx, ns, sourceId, key, path));
     if (stop !== null) throw stop;
     if (removeMissing && !synced.some((s) => s.status === "failed")) {
       const stored = await this.graph.read((store, ns) => ops.syncedSources(store, ns, key));

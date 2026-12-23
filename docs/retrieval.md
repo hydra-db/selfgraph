@@ -3,6 +3,9 @@
 `retrieve` answers a query with context from the graph, ready to pass to a model.
 [Seeding](concepts.md#retrieval) is lexical by default; a caller-supplied `embedder=` adds an optional embeddings seed tier.
 
+Over MCP: `retrieve`, `search`, `neighbors`, `find_path`, `graph_diff`. In a shell:
+`selfgraph retrieve`, `search`, `neighbors`, `path`, `diff`.
+
 ```python
 result = await graph.retrieve("who runs Acme and what did they acquire")
 print(result.context)
@@ -135,24 +138,18 @@ its id, as in `GRAPH | person:jane-doe -[WORKS_AT]-> Acme`, and gets no entity
 record of its own, since no source gave its name or type. It still seeds and is
 walked like any entity, and stays in `subgraph` with `placeholder: true`.
 
-Passage line endings are normalized while retaining line layout. Embedded line
-separators in graph records become visible `\n` text so a stored field cannot
-start a new header. Terminal control characters and every format or default
-ignorable character in the pinned Unicode 15.0 tables, such as bidirectional
-controls, zero-width spaces and joiners, invisible operators (U+2061 to U+2064),
-the BOM, Hangul fillers, and tag characters, are displayed as `\uNNNN` escapes.
-This prevents cursor commands, text direction overrides, or invisible text from
-disguising a header or hiding content in raw CLI output. An emoji presentation
-selector (U+FE0E or U+FE0F) stays raw only right after an emoji, or as U+FE0F in
-a keycap such as 1️⃣ (a digit, `#`, or `*`, then U+FE0F and U+20E3), so ❤️ and
-1️⃣ remain readable; every other variation selector, and any second selector in
-a row, is escaped. A zero-width joiner stays raw between two emoji, so sequences
-such as 👨‍👩‍👧 remain readable. These kept characters can still carry a little
-data: choosing U+FE0E or U+FE0F after each emoji in a run, or a joiner or none
-between each pair, encodes one bit per emoji. A joiner anywhere else is
-escaped, including the joiner and non-joiner inside ordinary Persian and Indic
-words, so `می‌خواهم` shows as `می\u200cخواهم`. Tabs and normal Unicode text
-remain readable. Flag emoji built from tag characters show as escapes.
+Stored text cannot fake a header or hide content:
+
+| In stored text | Shown as |
+|----------------|----------|
+| Line separators in a graph record | A visible `\n` |
+| Control characters, bidirectional controls, zero-width and other invisible characters, and tag characters (pinned to Unicode 15.0) | `\uNNNN` escapes |
+| An emoji selector right after an emoji or in a keycap, and a joiner between two emoji | Unchanged, so ❤️, 1️⃣, and 👨‍👩‍👧 stay readable |
+| Any other selector or joiner, including those in Persian and Indic words | Escaped: `می‌خواهم` shows as `می\u200cخواهم` |
+| Tabs and normal text | Unchanged |
+
+Flag emoji built from tag characters show as escapes. The emoji characters that stay raw
+can still carry about one bit of hidden data per emoji.
 
 This rendering applies only to `context`. Stored text, retrieval matching,
 structured `subgraph` values, IDs, and certification state are unchanged. It is

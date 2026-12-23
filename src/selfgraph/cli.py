@@ -1459,7 +1459,7 @@ def _add_globals(p: argparse.ArgumentParser, *, nested: bool = False, listed: bo
             "--store",
             {
                 "choices": STORES,
-                "help": "backend: hydradb, neo4j, cypher, memgraph, falkordb, kuzu, ladybug, or sqlite "
+                "help": "backend: hydradb, hydradb-cloud, neo4j, cypher, memgraph, falkordb, kuzu, ladybug, or sqlite "
                 "(default $SELFGRAPH_STORE, else hydradb: this project's local node, or the server at --uri)",
             },
         ),
@@ -1467,21 +1467,21 @@ def _add_globals(p: argparse.ArgumentParser, *, nested: bool = False, listed: bo
             "--uri",
             {
                 "help": "Bolt URI for neo4j/cypher/hydradb, host:port for falkordb, file path for kuzu, ladybug, or "
-                "sqlite (default: one per project under ~/.selfgraph/projects)"
+                "sqlite, API address for hydradb-cloud (default: one per project under ~/.selfgraph/projects)"
             },
         ),
         (
             "--auth",
             {
                 "help": "'user:password', or a bare token (user neo4j); falkordb takes 'user:password' or a bare "
-                "password for the default user; ignored by kuzu, ladybug, and sqlite"
+                "password for the default user; hydradb-cloud takes the API key; ignored by kuzu, ladybug, and sqlite"
             },
         ),
         (
             "--database",
             {
                 "help": "Bolt: database name (default: server default); FalkorDB: graph name (default selfgraph); "
-                "ignored by kuzu, ladybug, and sqlite"
+                "hydradb-cloud: database name, required; ignored by kuzu, ladybug, and sqlite"
             },
         ),
         ("--tenant", {"help": "HydraDB tenant that scopes the database; ignored by every other store"}),

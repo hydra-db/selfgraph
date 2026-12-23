@@ -96,6 +96,7 @@ import {
 } from "../../src/index.js";
 import { applyChanges, hookBlock, mergeHook, mergeToml, planInstall } from "../../src/install.js";
 import { casefold } from "../../src/internal/casefold.js";
+import { lexicalProblem } from "../../src/internal/cypherGuard.js";
 import { loadsStored } from "../../src/internal/json.js";
 import { setLogger } from "../../src/internal/log.js";
 import { comparePy } from "../../src/internal/py.js";
@@ -4637,6 +4638,9 @@ async function choiceErrors(graph: SelfGraph): Promise<Record<string, object | s
   return {
     cypher_query_length: await errorOf(() => graph.runCypher(`RETURN 1 // ${"é".repeat(32_768)}`)),
     cypher_keyword_boundary: { blocked: isBlockedQuery("RETURN 42SET") },
+    cypher_lexical_problems: ["RETURN 1 /***/", "RETURN 1 //\u2028", "RETURN @'a'", "RETURN 'a", "RETURN 's'"].map(
+      lexicalProblem,
+    ),
     cypher_etype_filters: cypherEtypes(ETYPE_QUERY),
     mcp_http_options: await Promise.all(
       HTTP_OPTIONS.map(([host, port]) => errorOf(async () => httpOptions({ host, port, token: "" }))),
@@ -7064,6 +7068,8 @@ async function textSummaries(graph: SelfGraph): Promise<unknown> {
     await g.search("Zoë"),
     await g.entities.list(),
     await g.preferences.create("person:zoë", "home", "city:århus"),
+    await g.sources.get("s"),
+    await g.dropNamespace({ dry_run: true }),
   );
   return results.map((r) => [summary(toJsonable(r), { verbose: 1 }), summary(toJsonable(r), { quiet: true })]);
 }

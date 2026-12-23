@@ -409,13 +409,25 @@ export function autoCommit<B extends AbstractConstructor<object>>(Base: B): B & 
 export abstract class AutoCommitStore extends autoCommit(CypherRunner) {}
 
 const EDGE_KEYS_DONE = { id: "backfilled", ns: "" };
-const ENTITY_KEYS_DONE = { id: "backfilled", ns: "" };
+export const ENTITY_KEYS_DONE = { id: "backfilled", ns: "" };
 
 export abstract class CypherPrimitives extends CypherRunner implements GraphPrimitives {
   protected readonly nodePageMaps: boolean = false;
   protected readonly countedNodeDelete: boolean = false;
+  protected readonly propertyMaps: boolean = false;
+
+  /**
+   * The RETURN item that reads a node or edge, as its property map when the server mixes other fields into it.
+   *
+   * @param name (string): the node or edge variable.
+   * @return (string): the item, named as the variable.
+   */
+  private returned(name: string): string {
+    return this.propertyMaps ? `properties(${name}) AS ${name}` : name;
+  }
+
   async getNode(ns: string, label: string, id: string): Promise<Props | null> {
-    const res = await this._run(`MATCH (n:${label} {id:$id, ns:$ns}) RETURN n`, { id, ns });
+    const res = await this._run(`MATCH (n:${label} {id:$id, ns:$ns}) RETURN ${this.returned("n")}`, { id, ns });
     const row = res.rows[0];
     return row ? (row.n as Props) : null;
   }
@@ -803,7 +815,7 @@ export abstract class CypherPrimitives extends CypherRunner implements GraphPrim
     if (found === null) return null;
     const [pattern, params] = found;
     const res = await this._run(
-      `MATCH ${pattern} WHERE r.is_current = true RETURN r, a.id AS from_e, b.id AS to_e, type(r) AS t LIMIT 1`,
+      `MATCH ${pattern} WHERE r.is_current = true RETURN ${this.returned("r")}, a.id AS from_e, b.id AS to_e, type(r) AS t LIMIT 1`,
       params,
     );
     const row = res.rows[0];
@@ -815,7 +827,7 @@ export abstract class CypherPrimitives extends CypherRunner implements GraphPrim
     if (found === null) return [];
     const [pattern, params] = found;
     const res = await this._run(
-      `MATCH ${pattern} RETURN r, a.id AS from_e, b.id AS to_e, type(r) AS t ORDER BY r.revision`,
+      `MATCH ${pattern} RETURN ${this.returned("r")}, a.id AS from_e, b.id AS to_e, type(r) AS t ORDER BY r.revision`,
       params,
     );
     return res.rows.map(edgeRow);
@@ -842,7 +854,7 @@ export abstract class CypherPrimitives extends CypherRunner implements GraphPrim
     const toPattern = toLabel === null ? "" : `:${quoteLabel(toLabel)}`;
     const result = await this._run(
       `MATCH (a${fromPattern})-[r]->(b${toPattern}) WHERE r.ns = $ns AND r.id IN $ids ` +
-        "RETURN r, a.id AS from_e, b.id AS to_e, type(r) AS t",
+        `RETURN ${this.returned("r")}, a.id AS from_e, b.id AS to_e, type(r) AS t`,
       { ns, ids },
     );
     const order = new Map(ids.map((id, i) => [id, i]));
@@ -913,7 +925,7 @@ export abstract class CypherPrimitives extends CypherRunner implements GraphPrim
     whereAfter("r.id", id_gt, where, params);
     const query =
       `MATCH (a:${from_label})-[r]->(b${blabel}) WHERE ${where.join(" AND ")} ` +
-      `RETURN r, a.id AS from_e, b.id AS to_e, type(r) AS t ` +
+      `RETURN ${this.returned("r")}, a.id AS from_e, b.id AS to_e, type(r) AS t ` +
       "ORDER BY r.id, r.revision, from_e, to_e, t SKIP $skip LIMIT $limit";
     const res = await this._run(query, params);
     return res.rows.map(edgeRow);
@@ -939,7 +951,7 @@ export abstract class CypherPrimitives extends CypherRunner implements GraphPrim
     childLabel: string,
   ): Promise<Props[]> {
     const res = await this._run(
-      `MATCH (p:${parentLabel} {id:$id, ns:$ns})-[:${edgeType}]->(c:${childLabel}) RETURN c`,
+      `MATCH (p:${parentLabel} {id:$id, ns:$ns})-[:${edgeType}]->(c:${childLabel}) RETURN ${this.returned("c")}`,
       { id: parentId, ns },
     );
     return res.rows.map((r) => r.c as Props);

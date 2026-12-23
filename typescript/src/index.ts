@@ -260,6 +260,7 @@ export { CypherStore, type CypherStoreOptions, Neo4jStore } from "./stores/cyphe
 export { CypherPrimitives } from "./stores/cypherPrimitives.js";
 export { type FalkorDBSocketOptions, FalkorDBStore, type FalkorDBStoreOptions } from "./stores/falkordb.js";
 export { HydraDBStore, type HydraDBStoreOptions } from "./stores/hydradb.js";
+export { HydraDBCloudStore, type HydraDBCloudStoreOptions } from "./stores/hydradbCloud.js";
 export { KuzuStore, type KuzuStoreOptions } from "./stores/kuzu.js";
 export { LadybugStore } from "./stores/ladybug.js";
 export { PgHydraDBStore, type PgHydraDBStoreOptions } from "./stores/pgHydradb.js";

@@ -5,8 +5,8 @@
 <h1 align="center">SelfGraph</h1>
 
 <p align="center">
-  <b>Turn unstructured text into a queryable, versioned knowledge graph.</b><br/>
-  One SDK for graphs and ontologies, over any graph database, in Python and TypeScript.
+  <b>Graph memory for agents.</b><br/>
+  Ask why. Get the decision and the lines that prove it.
 </p>
 
 <p align="center">
@@ -17,58 +17,46 @@
   <a href="https://discord.gg/HcBKJHXmnu"><img src="https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white" alt="Discord" /></a>
 </p>
 
-## Before you start
-
-You need Python 3.10 or newer (`python3 --version`). TypeScript needs Node 20 or newer; see [typescript/README.md](https://github.com/hydra-db/selfgraph/blob/main/typescript/README.md).
-Install into an isolated environment, not the system Python. On Ubuntu and Debian, a bare `pip install` fails with `externally-managed-environment` (PEP 668).
-
-## Use as memory for your coding agent
+## Set up your agent
 
 <!-- mcp-name: io.github.hydra-db/selfgraph-memory -->
 
-Install the command with [uv](https://docs.astral.sh/uv/) or [pipx](https://pipx.pypa.io/), which give it its own environment and put `selfgraph` on your `PATH`, so the agent can start the server:
+Paste this to your agent:
+
+```text
+Set up SelfGraph as your memory in this project.
+Read https://raw.githubusercontent.com/hydra-db/selfgraph/main/docs/agents.md and follow it.
+```
+
+Or run it yourself in the project folder, then restart the agent:
 
 ```bash
 uv tool install "selfgraph[mcp]"   # or: pipx install "selfgraph[mcp]"
-selfgraph install                  # or name agents: selfgraph install claude cursor codex
+selfgraph install claude           # or cursor, codex, vscode, gemini, windsurf
+selfgraph studio                   # watch what it saves
 ```
 
-The graph lives in a local HydraDB node per project, which SelfGraph starts with HydraDB's `graph-node` or Docker (without either, install picks embedded SQLite). Upgrading from 0.3? See [Upgrading from 0.3](#upgrading-from-03).
+You need Python 3.10 or newer. Each project gets its own graph in a local HydraDB node, started with HydraDB's `graph-node` or Docker. With neither, install picks embedded SQLite. Upgrading from 0.3? See [Upgrading from 0.3](#upgrading-from-03).
 
-When it ends with `Restart or reload the agent to pick up the change.`, restart the agent. Install adds the MCP server and a short block that tells the agent when to recall and what to save. See [MCP quick setup](https://github.com/hydra-db/selfgraph/blob/main/docs/mcp.md#quick-setup).
+| Your agent can | With |
+|----------------|------|
+| Recall facts and the passages behind them | `retrieve` |
+| Save a note, with or without an LLM | `insert_text`, `insert_facts` |
+| Ask why: the decision, its reason, and what was passed over | `retrieve` |
+| Check that the graph can answer before it does | `check_answerable` |
+| Check the citations in its answer | `check_citations` |
+| Read what was true, or known, on a past date | `as_of`, `known_at` |
+| See what changed | `graph_diff` |
+| See what a code change can break, in 18 languages | `index_code`, `code_impact` (`--tools write`) |
+| Keep a folder of docs in the graph | `sync_folder` (`--tools write`) |
+
+It runs on HydraDB, Neo4j, Memgraph, FalkorDB, SQLite, or Kuzu, and needs no vector store.
 
 To see what the agent saves, run [`selfgraph studio`](https://github.com/hydra-db/selfgraph/blob/main/docs/studio.md) in the project folder. It opens the graph in a local web app.
 
-## Upgrading from 0.3
+See the [agent guide](https://github.com/hydra-db/selfgraph/blob/main/docs/agents.md) and [every tool](https://github.com/hydra-db/selfgraph/blob/main/docs/mcp.md#tools).
 
-SelfGraph 0.3 kept every project's graph in one Kuzu file, `~/.selfgraph/default.kuzu`. Now each project has its own HydraDB node, and a project refuses to open with `store_migration_required` until you copy the graph into it. In each project where your agent uses SelfGraph, run:
-
-```bash
-uv tool install "selfgraph[mcp,kuzu]" --force   # or: pipx install --force "selfgraph[mcp,kuzu]"
-cd path/to/your/project
-selfgraph migrate                               # copy the 0.3 graph into this project's node
-selfgraph install claude                        # name the agents you set up before
-```
-
-Then restart the agent. In a virtual environment, use `pip install -U "selfgraph[mcp,kuzu]"` for the first line. The `kuzu` extra is needed only to read the old file. `selfgraph install` again is needed because the agent's MCP entry from 0.3 does not start this release's node.
-
-`selfgraph migrate` copies all of `~/.selfgraph/default.kuzu`, every namespace, into the project where you run it. Each project you migrate gets its own copy. To start a project empty instead, run `selfgraph --store hydradb init` there once. Keep `~/.selfgraph/default.kuzu` until every project is migrated. [Switching from Kuzu or SQLite](https://github.com/hydra-db/selfgraph/blob/main/docs/backends.md#switching-from-kuzu-or-sqlite) has the details.
-
-## Why SelfGraph
-
-- **Text in, graph out.** Extract entities and relations with any LLM, or without one.
-- **Any graph database.** Neo4j, Memgraph, FalkorDB, HydraDB, or embedded SQLite or Kuzu, behind one API.
-- **Facts that change.** Every change is versioned, newer facts retire older ones, and you can read the graph as of any past time, or as it was known then.
-- **An ontology, not just a graph.** Types, synonyms, and definitions ground a question, so the answerability check knows a firm is a `Company`.
-- **Light by default, powerful on request.** One `level` option moves every capability from free and deterministic to LLM-backed.
-- **Knows when it has no answer.** An LLM-free answerability check, readiness lint, and certified facts tell an agent what the graph holds.
-- **No vector store.** Retrieval walks the graph from keyword matches and returns the source passages. Embeddings are optional.
-- **Code too.** `graph.code.index` puts a codebase in the graph: files, declarations, imports, and the calls it can resolve, each cited by file and line.
-- **SDK, CLI, and MCP server** over the same graph, in Python and TypeScript.
-
-## Install
-
-Make a virtual environment first, then install the SDK into it:
+## Use it from code
 
 ```bash
 uv venv && . .venv/bin/activate    # on Windows: .venv\Scripts\activate
@@ -76,18 +64,11 @@ uv pip install selfgraph           # HydraDB (the default), embedded SQLite, Neo
 uv pip install "selfgraph[llm]"    # plus LLM extraction
 ```
 
-Without uv, run `python3 -m venv .venv`, activate it, and use `pip install` in place of `uv pip install`. On Debian and Ubuntu, `python3 -m venv` needs the `python3-venv` package first.
-
-Every extra, `all` included, is listed in [install](https://github.com/hydra-db/selfgraph/blob/main/docs/install.md). For TypeScript, see [typescript/README.md](https://github.com/hydra-db/selfgraph/blob/main/typescript/README.md).
+Without uv, use `python3 -m venv .venv` and `pip install`. For other extras, see [install](https://github.com/hydra-db/selfgraph/blob/main/docs/install.md). For TypeScript (Node 20 or newer), see [typescript/README.md](https://github.com/hydra-db/selfgraph/blob/main/typescript/README.md).
 
 ## Quickstart
 
-Start with `SelfGraph` (or `SyncSelfGraph`) and a store such as `SQLiteStore`, `HydraDBStore`,
-or `Neo4jStore`. Use `Schema` when you want to define entity and relation types, and
-`Extraction` when you want to construct structured facts as a model. Resource methods
-return typed results. Import the other models, protocols, and helpers directly when you need them.
-
-No server and no LLM, with `uv pip install selfgraph` (or `pip install selfgraph`):
+No server and no LLM:
 
 ```python
 import asyncio
@@ -138,7 +119,7 @@ async with SelfGraph(
 
 ## Levels
 
-Every capability is a ladder of tiers, and `level` sets them all. The default, `balanced`, is the strongest tier that is free and deterministic.
+`level` sets the tier of every capability. The default, `balanced`, is free and deterministic.
 
 | Capability | `light` | `balanced` (default) | `max` |
 |------------|---------|----------------------|-------|
@@ -200,7 +181,7 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-The retired relation keeps its history and records what replaced it. The [supersede lesson](https://github.com/hydra-db/selfgraph/blob/main/docs/tutorial/index.md#supersede-an-older-fact) has the same example in TypeScript. See [contradictions](https://github.com/hydra-db/selfgraph/blob/main/docs/schema.md#contradictions). `graph.diff(since, until)` lists what the graph stored between two known times: relations added, revised, retired, and certified, preference versions, decision writes, merges and unmerges, and source versions ([changes between known times](https://github.com/hydra-db/selfgraph/blob/main/docs/retrieval.md#changes-between-known-times)).
+The retired relation keeps its history and records what replaced it. See [contradictions](https://github.com/hydra-db/selfgraph/blob/main/docs/schema.md#contradictions), and [`graph.diff`](https://github.com/hydra-db/selfgraph/blob/main/docs/retrieval.md#changes-between-known-times) for what changed between two times.
 
 ## Ontology
 
@@ -251,7 +232,9 @@ selfgraph --store neo4j --uri bolt://localhost:7687 insert text "Jane runs Acme.
 selfgraph --store neo4j --uri bolt://localhost:7687 retrieve "who runs Acme" --context-only
 ```
 
-`selfgraph mcp` serves the same API as MCP tools. Stdio clients do not pass your shell environment, so set the connection in `env`:
+[`selfgraph studio`](https://github.com/hydra-db/selfgraph/blob/main/docs/studio.md) opens the graph in a local web app. It needs the `mcp` extra.
+
+`selfgraph install` writes the MCP config for you. By hand, set the connection in `env`, since clients do not pass your shell environment:
 
 ```json
 {
@@ -269,9 +252,24 @@ selfgraph --store neo4j --uri bolt://localhost:7687 retrieve "who runs Acme" --c
 }
 ```
 
+## Upgrading from 0.3
+
+SelfGraph 0.3 kept every project's graph in one Kuzu file, `~/.selfgraph/default.kuzu`. Now each project has its own HydraDB node, and a project refuses to open with `store_migration_required` until you copy the graph into it. In each project where your agent uses SelfGraph, run:
+
+```bash
+uv tool install "selfgraph[mcp,kuzu]" --force   # or: pipx install --force "selfgraph[mcp,kuzu]"
+cd path/to/your/project
+selfgraph migrate                               # copy the 0.3 graph into this project's node
+selfgraph install claude                        # name the agents you set up before
+```
+
+Then restart the agent. In a virtual environment, use `pip install -U "selfgraph[mcp,kuzu]"` for the first line. The `kuzu` extra is needed only to read the old file. `selfgraph install` again is needed because the agent's MCP entry from 0.3 does not start this release's node.
+
+`selfgraph migrate` copies all of `~/.selfgraph/default.kuzu`, every namespace, into the project where you run it. Each project you migrate gets its own copy. To start a project empty instead, run `selfgraph --store hydradb init` there once. Keep `~/.selfgraph/default.kuzu` until every project is migrated. [Switching from Kuzu or SQLite](https://github.com/hydra-db/selfgraph/blob/main/docs/backends.md#switching-from-kuzu-or-sqlite) has the details.
+
 ## Documentation
 
-Start with the [documentation index](https://github.com/hydra-db/selfgraph/blob/main/docs/index.md) for concepts, the hands-on tutorial, and API reference for both SDKs.
+[Agent guide](https://github.com/hydra-db/selfgraph/blob/main/docs/agents.md), [quickstart](https://github.com/hydra-db/selfgraph/blob/main/docs/quickstart.md), [tutorial](https://github.com/hydra-db/selfgraph/blob/main/docs/tutorial/index.md), and [reference](https://github.com/hydra-db/selfgraph/blob/main/docs/reference/index.md).
 
 ## Telemetry
 

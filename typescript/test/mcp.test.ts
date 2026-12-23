@@ -380,6 +380,44 @@ describe("MCP run_cypher guard", () => {
     }
   });
 
+  it("refuses only tokens that engines end at different places", async () => {
+    const lineEnds = ["\u2028", "\u2029", "\x85", "\x0b", "\x0c", "\x1c", "\r"];
+    const cases: [string, string][] = [
+      ["MATCH (n) /***/ ' /* x */ DETACH DELETE n /* ' */ RETURN count(*) AS c", "single '*'"],
+      ["MATCH (n) /* note **/ RETURN n", "single '*'"],
+      ...lineEnds.map((end): [string, string] => [
+        `MATCH (n) //${end}'\nDETACH DELETE n //'\nRETURN count(*) AS c`,
+        "line break characters",
+      ]),
+      ["MATCH (n) WHERE n.x = @'\\' DETACH DELETE n //'", "before the quote"],
+      ["RETURN s'{1}' AS x", "before the quote"],
+      ["MATCH (n) RETURN 'open", "has no end"],
+      ["MATCH (n) /* open", "has no end"],
+    ];
+    await configure({ namespace: uniqueNs("cypher_guard_refuses") });
+    for (const [query, fix] of cases) {
+      expect(isBlockedQuery(query), query).toBe(true);
+      expect(await mcpError("run_cypher", { query }), query).toMatchObject({
+        code: "read_only_query",
+        error: expect.stringContaining(fix),
+      });
+    }
+    for (const query of ["MATCH ()-[r]->() WHERE r.x = $1DELETE r", "MATCH (n) WHERE n.x > 1_000. SET n.x = 1"]) {
+      expect(isBlockedQuery(query), query).toBe(true);
+    }
+    for (const query of [
+      "// DELETE it\nRETURN 1 AS x",
+      "RETURN 1 AS x // it's DELETE\r\n",
+      "/* CREATE 'a' */ RETURN 1 AS x",
+      "/** doc * 2 */ RETURN /**/ 1 AS x",
+      "WITH 'DELETE // /* **/ é\u2028' AS s RETURN 1 AS x",
+      `WITH "it's" AS s, 'a\\'b' AS t RETURN 1 AS x`,
+      "WITH 1 AS `DELETE /***/ '` RETURN 1 AS x",
+    ]) {
+      expect((await mcpOk<{ rows: unknown[] }>("run_cypher", { query })).rows, query).toEqual([{ x: 1 }]);
+    }
+  });
+
   it("rejects SHOW statements", async () => {
     for (const query of [
       "SHOW TRANSACTIONS",

@@ -6363,6 +6363,21 @@ async def synced_sources(runner: Any, ns: str, folder: str) -> dict[str, str | N
     return dict(sorted(out.items()))
 
 
+async def unsynced_sources(runner: Any, ns: str, source_ids: list[str], folder: str, path: str | None) -> list[str]:
+    """Keep the sources that do not hold the folder key and directory of a sync, so only those need mark_synced.
+
+    @param runner (Any): graph runner.
+    @param ns (str): namespace.
+    @param source_ids (list[str]): the source ids.
+    @param folder (str): the folder key.
+    @param path (str | None): the directory the sync read the sources from, or None to accept any stored one.
+    @return (list[str]): the ids to mark, in the given order; a source that is not stored is one of them.
+    """
+    nodes = await _nodes_by_id(runner, ns, L_SOURCE, [_ids.source_node_id(source_id) for source_id in source_ids])
+    props = {"sync_folder": folder} if path is None else {"sync_folder": folder, "sync_path": path}
+    return [s for s in source_ids if any(nodes.get(_ids.source_node_id(s), {}).get(k) != v for k, v in props.items())]
+
+
 async def mark_synced(runner: Any, ns: str, source_id: str, folder: str, path: str | None) -> None:
     """Store the folder key and directory of the sync that wrote a source, unless the source already holds them.
 
