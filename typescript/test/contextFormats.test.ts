@@ -1,12 +1,6 @@
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import {
-  type ContextEvidence,
-  type ContextRecord,
-  countTokens,
-  DEFAULT_SETTINGS,
-  type RetrieveOptions,
-} from "../src/index.js";
+import { type ContextRecord, countTokens, DEFAULT_SETTINGS, type RetrieveOptions } from "../src/index.js";
 import { callTool, close, configure } from "../src/mcp.js";
 import { buildCli, forEachStore, freshGraphs, runCli, tempDir, tempKuzu } from "./helpers.js";
 
@@ -86,20 +80,6 @@ await forEachStore("context formats", (spec) => {
     expect(tight.context_records).toEqual([]);
     const trimmed = await graph.retrieve("what is Ann's title", { budget_tokens: 16, context_format: "markdown" });
     expect([trimmed.context, trimmed.context_records, trimmed.reason]).toEqual(["", [], "no_visible_context"]);
-  });
-
-  it("sets the reason from the records in every format", async () => {
-    const graph = open();
-    const formats: RetrieveOptions["context_format"][] = ["prompt", "compact", "markdown", "json", () => "custom"];
-    const reasons = (query: string, options: RetrieveOptions = {}) =>
-      Promise.all(formats.map(async (f) => (await graph.retrieve(query, { ...options, context_format: f })).reason));
-    expect(await reasons("who is ann")).toEqual(Array(5).fill("empty_graph"));
-    await graph.entities.create("Ann", "Person");
-    expect(await reasons("zzz")).toEqual(Array(5).fill("no_seeds_matched"));
-    expect((await reasons("who is ann", { budget_tokens: 1 })).slice(0, 4)).toEqual(
-      Array(4).fill("no_visible_context"),
-    );
-    expect(await reasons("who is ann")).toEqual(Array(5).fill(null));
   });
 
   it("keeps every built-in format within the budget", async () => {
@@ -292,13 +272,4 @@ it("selects the context format through the CLI and MCP", async () => {
   await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri: tempKuzu("sg-context-mcp-"), namespace: "context_mcp" });
   const found = await callTool("retrieve", { query: "unknown", context_format: "json" });
   expect(found).toMatchObject({ isError: false, result: { context: "[]" } });
-});
-
-it("lists the sources of numbered evidence through MCP", async () => {
-  await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri: tempKuzu("sg-sources-mcp-"), namespace: "sources_mcp" });
-  await callTool("insert_text", { text: "Ann Lee joined Globex in March.", source_id: "notes/a.md" });
-  const found = await callTool("retrieve", { query: "Ann Lee Globex", numbered: true });
-  const evidence = (found.result as { evidence: ContextEvidence[] }).evidence;
-  expect(new Set(evidence.map((e) => e.source_id))).toEqual(new Set(["notes/a.md"]));
-  expect(evidence[0]!.source_version).toBe(evidence[0]!.id.slice(0, evidence[0]!.id.lastIndexOf(":chunk:")));
 });

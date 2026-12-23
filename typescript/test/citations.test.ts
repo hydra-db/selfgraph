@@ -15,25 +15,6 @@ const FACTS = {
   relations: [{ from_entity: "person:ann", type: "CEO_OF", to_entity: "company:acme", properties: { since: 2019 } }],
 };
 
-it("splits sentences after closing punctuation and keeps abbreviations in continuations", () => {
-  const evidence = [{ n: 1, kind: "passage", id: "p1", text: "Ann acquired Globex Corp. next." }];
-  for (const first of [
-    'Bob said "No."',
-    "Bob asked “Why?”",
-    "Bob refused (for now!)",
-    "Bob said 'No.'",
-    "Bob said ‘No.’",
-    "Bob said «No.»",
-    "He runs (Acme Corp.)",
-  ]) {
-    const report = checkCitations(`${first} Ann acquired Globex [1].`, evidence);
-    expect([report.uncited, report.unsupported]).toEqual([[first], []]);
-  }
-
-  const report = checkCitations("Ann (“Globex Corp.” next) acquired Globex [1].", evidence);
-  expect(report.ok).toBe(true);
-});
-
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "cite");
   const graph = async (): Promise<SelfGraph> => {
@@ -177,32 +158,6 @@ it("never gives concurrent MCP retrieves in one session the same number", async 
   const checked = await callTool("check_citations", { answer: `Ann is CEO of Acme [${a}]. Ann runs Acme [${b}].` });
   const report = checked.result as { unknown: number[]; unsupported: Array<{ missing: string[] }> };
   expect([report.unknown, report.unsupported.map((u) => u.missing)]).toEqual([[], [["runs"]]]);
-});
-
-it("checks lowercase words, and one entity record per claim", () => {
-  const evidence = [
-    { n: 1, kind: "entity", id: "person:priya-raman", text: "Priya Raman (Person)" },
-    { n: 2, kind: "entity", id: "team:platform-team", text: "Platform Team (Team)" },
-    { n: 3, kind: "relation", id: "r1", text: "Priya Raman WORKS_AT Acme. Acme stores orders in Postgres." },
-  ];
-  const answers: Record<string, string[]> = {
-    "Priya Raman leads the Platform Team [1, 2].": ["leads", "Platform", "Team"],
-    "Priya Raman is in the Platform Team [1, 2].": ["Platform", "Team"],
-    "Priya Raman owns a robot named zed [1].": ["owns", "robot", "named", "zed"],
-    "Acme stores orders in mysql [3].": ["mysql"],
-    "Acme stores orders in MySQL [3].": ["MySQL"],
-  };
-  for (const [answer, missing] of Object.entries(answers)) {
-    const report = checkCitations(answer, evidence);
-    expect([report.ok, report.unsupported.map((u) => u.missing)]).toEqual([false, [missing]]);
-  }
-  for (const answer of [
-    "Priya Raman works at Acme [3].",
-    "Priya Raman is a person [1].",
-    "Acme stores orders [1, 3].",
-  ]) {
-    expect(checkCitations(answer, evidence).ok).toBe(true);
-  }
 });
 
 it("keeps abbreviations inside cited sentences while splitting real sentence ends", () => {

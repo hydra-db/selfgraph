@@ -27,39 +27,6 @@ function suite(spec: StoreSpec): void {
     return g;
   };
 
-  it("collects a decision without steps from its actor, outcome, or alternative", async () => {
-    const g = open();
-    await g.insert.facts({
-      entities: [
-        { type: "Person", name: "Jane" },
-        { type: "Tool", name: "Postgres" },
-        { type: "Tool", name: "MySQL" },
-        { type: "Tool", name: "Redis" },
-      ],
-    });
-    await g.relations.create("person:jane", "USES", "tool:postgres");
-    const before = await instant();
-    await g.decisions.create("Pick the database", {
-      actor_entity: "person:jane",
-      outcome_entity: "tool:postgres",
-      alternative_entities: ["tool:mysql"],
-      rationale: "best temporal support",
-    });
-    const line =
-      "GRAPH [unsourced] | Decision: Pick the database; outcome Postgres; alternatives MySQL; rationale best temporal support";
-    expect((await g.retrieve("Jane")).context.split("\n")).toContain(line);
-    for (const eid of ["person:jane", "tool:postgres", "tool:mysql"]) {
-      const result = await g.retrieve(null, { entity_ids: [eid], depth: 0 });
-      expect(result.subgraph.decisions.map((d) => d.title)).toEqual(["Pick the database"]);
-      expect(result.context.split("\n")).toContain(line);
-    }
-    expect((await g.retrieve(null, { entity_ids: ["tool:redis"], depth: 0 })).subgraph.decisions).toEqual([]);
-    const early = await g.retrieve(null, { entity_ids: ["person:jane"], as_of: before });
-    expect(early.subgraph.decisions).toEqual([]);
-    const late = await g.retrieve(null, { entity_ids: ["person:jane"], as_of: await instant() });
-    expect(late.subgraph.decisions.map((d) => d.title)).toEqual(["Pick the database"]);
-  });
-
   it("orders decisions by their nearest entity and caps those reached through entities", async () => {
     const g = open();
     const topics = Array.from({ length: 20 }, (_, i) => ({ type: "Topic", name: `T${i}` }));

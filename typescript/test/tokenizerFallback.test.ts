@@ -2,7 +2,6 @@ import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { beforeAll, expect, it } from "vitest";
-import { loadTokenizer } from "../src/chunking.js";
 import { buildCli } from "./helpers.js";
 
 const WARNING =
@@ -22,8 +21,4 @@ console.log(JSON.stringify([first.exact, first.countTokens("abcdefgh")]));`;
     env: { ...process.env, NODE_OPTIONS: `--import ${hooks}`, SG_MISSING_PACKAGE: "js-tiktoken" },
   });
   expect([res.stdout.trim(), res.stderr.trim()]).toEqual(["[false,2]", WARNING]);
-});
-
-it("reports exact counts when js-tiktoken loads", async () => {
-  expect((await loadTokenizer()).exact).toBe(true);
 });

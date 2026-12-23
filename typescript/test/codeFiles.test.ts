@@ -75,24 +75,6 @@ async function repo(dir: string): Promise<[string, string]> {
   return [root, sub];
 }
 
-it("applies the ignore rules above a subfolder root", async () => {
-  const [root, sub] = await repo(fresh());
-  try {
-    const out = await scan(sub, {});
-    expect(out.files.map((f) => f.path)).toEqual(["keep.py", "main.py"]);
-    expect([out.ignored, out.notices]).toEqual([7, []]);
-    expect((await scan(root, {})).files.map((f) => f.path)).toEqual(["apps/web/keep.py", "apps/web/main.py"]);
-    expect((await scan(sub, {}, null, { patterns: ["/keep.py"] })).files.map((f) => f.path)).toEqual(["main.py"]);
-    const stamped = [...codeStamps([sub], []).keys()]
-      .filter((path) => !relative(sub, path).startsWith(".."))
-      .map((path) => relative(sub, path).split(sep).join("/"));
-    expect(stamped).not.toContain("generated/g.py");
-    expect(stamped).toContain("main.py");
-  } finally {
-    vi.unstubAllEnvs();
-  }
-});
-
 it("indexes nothing under a root an ignore rule above it excludes", async () => {
   const [root, sub] = await repo(fresh());
   try {

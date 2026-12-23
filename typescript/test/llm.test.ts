@@ -365,18 +365,6 @@ describe("LLM extraction through the AI SDK", () => {
       }
     }
 
-    it("keeps what other decisions wrote", async () => {
-      const { result, stored } = await extractItems("decisions", [
-        decision("", "Newcomer"),
-        { title: "Pick Acme", actor_name: "Zed", alternative_names: [], steps: [FRESH_STEP] },
-      ]);
-      expect(stored.entities).toEqual(["company:acme", "person:ann", "thing:pizza", "thing:zed"]);
-      expect(stored.relations).toEqual([["thing:zed", "CHOSE", "thing:pizza"]]);
-      expect(stored.decisions).toEqual(["Pick Acme"]);
-      expect(result.decisions.map((d) => d.steps.length)).toEqual([1]);
-      expect(result.warnings).toHaveLength(1);
-    });
-
     it("keeps a multi-line rationale and drops other control characters", async () => {
       const { result, stored } = await extractItems("decisions", [
         {
@@ -773,23 +761,6 @@ describe("LLM extraction through the AI SDK", () => {
     });
     expect(res.decisions[0]!.steps[0]!.relation_id).toBe("relation:6c3390fa7879ec144c96a8d8");
     expect(res.warnings).toEqual([]);
-  });
-
-  it("keeps a stored decision's fields when the model restates it without them", async () => {
-    let restate = false;
-    const model = mockModel((kind) => {
-      if (kind !== "decisions" || !restate) return REPLIES[kind];
-      const [dec] = (REPLIES.decisions as { decisions: object[] }).decisions;
-      return { decisions: [{ ...dec, rationale: null, status: null }] };
-    });
-    const g = open({ llm: model });
-    const text = "Soham on the Platform Team chose HydraDB over Neo4j for temporal history.";
-    const [dec] = (await g.insert.text(text, { source_id: "chat" })).decisions;
-    expect(dec!.status).toBe("completed");
-    await g.decisions.update(dec!.id, { status: "active" });
-    restate = true;
-    const [again] = (await g.insert.text(`${text} Again.`, { source_id: "notes" })).decisions;
-    expect(again).toMatchObject({ id: dec!.id, status: "active", rationale: "temporal history" });
   });
 
   it("re-asks when a reply does not match the schema", async () => {

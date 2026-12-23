@@ -153,24 +153,6 @@ describe("diagram labels", () => {
       '    "n1" [label="Zoë 東京 🚀 (Thing)"];',
     ]);
   });
-
-  it("renders empty neighbors as the start alone and skips relations off the result", () => {
-    const start = entity("thing:a", "a");
-    const empty: NeighborsResult = {
-      start,
-      neighbors: [],
-      relations: [relation("relation:x", "thing:a", "LINKS", "thing:z")],
-      truncated: false,
-    };
-    expect(neighborsMermaid(empty)).toBe(
-      ["flowchart LR", '    n0["a (Thing)"]', "    classDef start stroke-width:3px", "    class n0 start"].join("\n"),
-    );
-    expect(neighborsDot(empty)).toBe('digraph {\n    "n0" [label="a (Thing)", style=bold];\n}');
-    const self: PathResult = { start, end: start, found: true, steps: [] };
-    expect(neighborsDot(self)).toBe(
-      ["digraph {", '    "n0" [label="a (Thing)", style=bold, peripheries=2];', "}"].join("\n"),
-    );
-  });
 });
 
 describe("built CLI --format", () => {

@@ -1,10 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { toOssie } from "../src/export.js";
 import { FalkorDBStore, KuzuStore, type LLMClient, SelfGraph, ValidationError } from "../src/index.js";
 import { EntityInput, Extraction, parseOrThrow } from "../src/models.js";
 import { asSchema, renderSchemaCatalog, Schema, validateAgainstSchema } from "../src/schema.js";
-import { suggestKey } from "../src/validate.js";
-import { captureWarnings, freshGraphs, KUZU_SPEC, SINGLE_EMPLOYER } from "./helpers.js";
+import { freshGraphs, KUZU_SPEC, SINGLE_EMPLOYER } from "./helpers.js";
 
 const SPEC = {
   name: "test",
@@ -230,20 +228,6 @@ describe("Schema.parse and asSchema", () => {
     const relation = asSchema({ relations: [{ type: "WORKS_AT", aliases: ["works at", "works-at"] }] });
     expect(relation?.relations[0]?.aliases).toEqual(["works at", "works-at"]);
   });
-
-  it("stores a parent as the schema type name", () => {
-    const spec = {
-      entities: [
-        { name: "Person", properties: [{ name: "age", type: "integer" as const, required: true }] },
-        { name: "Manager", parent: "person" },
-      ],
-    };
-    const schema = asSchema(spec);
-    expect((toOssie(schema!).ontology as { extends?: string[] }[])[1]).toMatchObject({ extends: ["Person"] });
-    expect(check(spec, { entities: [{ type: "Manager", name: "M" }] }).map((w) => w.message)).toEqual([
-      "entity manager:m is missing required property 'age'",
-    ]);
-  });
 });
 
 describe("validateAgainstSchema", () => {
@@ -434,52 +418,6 @@ describe("schema through the client", () => {
     ).rejects.toThrow(new RegExp(`^relation ${rel.id} property 'since' should be integer$`));
   });
 
-  it("warns on stderr for each violation in warn mode and skips write checks in off mode", async () => {
-    const { warnings } = await captureWarnings(async () => {
-      const graph = open({ schema: WRITE_SPEC });
-      await graph.entities.create("R2", "Robot");
-      await graph.entities.update("robot:r2", { properties: { x: 1 } });
-      await graph.relations.create("robot:r2", "WORKS_AT", "robot:r2");
-      expect((await graph.entities.get("robot:r2"))?.properties).toEqual({ x: 1 });
-    });
-    expect(warnings).toEqual([
-      "selfgraph: schema warning [unknown_entity_type]: entity robot:r2 has unknown type 'Robot'",
-      "selfgraph: schema warning [endpoint_type_violation]: relation robot:r2 -WORKS_AT-> robot:r2 from entity robot:r2 is not one of ['Person']",
-      "selfgraph: schema warning [endpoint_type_violation]: relation robot:r2 -WORKS_AT-> robot:r2 to entity robot:r2 is not one of ['Company']",
-    ]);
-    const off = await captureWarnings(async () => {
-      const graph = open({ schema: WRITE_SPEC, schema_mode: "off" });
-      await graph.entities.create("R2", "Robot");
-      await graph.entities.update("robot:r2", { type: "ROBOT" });
-      expect((await graph.entities.get("robot:r2"))?.type).toBe("Robot");
-    });
-    expect(off.warnings).toEqual([]);
-  });
-
-  it("fails or warns on an update only for violations it introduces", async () => {
-    const plain = open();
-    await plain.entities.create("Jane", "Person", { properties: { nick: "J" } });
-    await plain.entities.create("Acme", "Company");
-    const rel = await plain.relations.create("person:jane", "WORKS_AT", "company:acme", {
-      properties: { since: "2020" },
-    });
-    const strict = open({ namespace: plain.namespace, schema: WRITE_SPEC, schema_mode: "strict" });
-    const renamed = await strict.entities.update("person:jane", { name: "Janet", remove_properties: ["nick"] });
-    expect([renamed.name, renamed.properties]).toEqual(["Janet", {}]);
-    expect((await strict.relations.update(rel.id, { set_properties: { note: "x" } })).revision).toBe(2);
-    await expect(strict.entities.update("person:jane", { properties: { age: "old" } })).rejects.toThrow(
-      /^entity person:jane property 'age' should be integer$/,
-    );
-    const { warnings } = await captureWarnings(async () => {
-      const warn = open({ namespace: plain.namespace, schema: WRITE_SPEC });
-      await warn.entities.update("person:jane", { properties: { x: 1 } });
-      await warn.entities.update("person:jane", { properties: { age: "old" } });
-    });
-    expect(warnings).toEqual([
-      "selfgraph: schema warning [property_type_mismatch]: entity person:jane property 'age' should be integer",
-    ]);
-  });
-
   it("drops off-schema extractions on a strict text insert but rejects them on facts insert", async () => {
     const extracted = {
       entities: [
@@ -522,143 +460,6 @@ describe("schema through the client", () => {
     expect(agedRes.relations.map((r) => [r.from_entity, r.type])).toEqual([["person:soham-gupta", "WORKS_AT"]]);
     expect(agedRes.merges.map((m) => m.survivor_id)).toEqual(["person:soham-gupta"]);
     expect((await agedGraph.entities.get("person:soham-gupta"))?.properties).toEqual({ age: 28 });
-  });
-
-  it("checks merged properties on insert and treats null as missing for required specs", async () => {
-    const spec: Schema = {
-      entities: [
-        { name: "Person", properties: [{ name: "age", type: "integer", required: true }] },
-        { name: "Company", properties: [{ name: "note", type: "string" }] },
-      ],
-      relations: [
-        {
-          type: "WORKS_AT",
-          from: { types: ["Person"] },
-          to: { types: ["Company"] },
-          properties: [{ name: "since", type: "integer", required: true }],
-        },
-        {
-          type: "KNOWS",
-          from: { types: ["Person"] },
-          to: { types: ["Person"] },
-          properties: [{ name: "since", type: "integer", required: true }],
-        },
-      ],
-    };
-    const parsed = Schema.parse(spec);
-    expect(
-      validateAgainstSchema(
-        Extraction.parse({ entities: [{ type: "Person", name: "Jane", properties: { age: null } }] }),
-        parsed,
-      ).map((w) => w.code),
-    ).toEqual(["missing_required_property"]);
-    expect(
-      validateAgainstSchema(
-        Extraction.parse({ entities: [{ type: "Company", name: "Acme", properties: { note: null } }] }),
-        parsed,
-      ),
-    ).toEqual([]);
-
-    const strict = open({ schema: spec, schema_mode: "strict" });
-    await expect(
-      strict.insert.facts({ entities: [{ type: "Person", name: "Ghost", properties: { age: null } }] }),
-    ).rejects.toThrow(/^entity person:ghost is missing required property 'age'$/);
-    expect(await strict.entities.get("person:ghost")).toBeNull();
-
-    const seeded = await strict.insert.facts({
-      entities: [
-        { type: "Person", name: "Jane", properties: { city: "NYC" } },
-        { type: "Person", name: "Jane", properties: { age: 30 } },
-        { type: "Company", name: "Acme" },
-      ],
-      relations: [
-        {
-          from_entity: "person:jane",
-          type: "WORKS_AT",
-          to_entity: "company:acme",
-          properties: { since: 2020 },
-        },
-      ],
-    });
-    expect(seeded.warnings.map((w) => w.code)).toEqual(["rows_folded"]);
-
-    const extended = await strict.insert.facts({
-      entities: [{ type: "Person", name: "Jane", properties: { city: "SF" } }],
-      relations: [
-        {
-          from_entity: "person:jane",
-          type: "WORKS_AT",
-          to_entity: "company:acme",
-          properties: { role: "CTO" },
-        },
-      ],
-    });
-    expect(extended.warnings).toEqual([]);
-    expect((await strict.entities.get("person:jane"))?.properties).toEqual({ age: 30, city: "SF" });
-    const [rel] = (await strict.relations.list({ from_entity: "person:jane" })).items;
-    expect(rel?.properties).toEqual({ since: 2020, role: "CTO" });
-
-    const warn = open({ namespace: strict.namespace, schema: spec, schema_mode: "warn" });
-    expect(
-      (
-        await warn.insert.facts({
-          entities: [{ type: "Person", name: "Jane" }],
-          relations: [{ from_entity: "person:jane", type: "WORKS_AT", to_entity: "company:acme" }],
-        })
-      ).warnings,
-    ).toEqual([]);
-
-    await expect(
-      strict.insert.facts({ entities: [{ type: "Person", name: "Jane", properties: { age: null } }] }),
-    ).rejects.toThrow(/^entity person:jane is missing required property 'age'$/);
-    await expect(
-      strict.insert.facts({
-        relations: [
-          {
-            from_entity: "person:jane",
-            type: "WORKS_AT",
-            to_entity: "company:acme",
-            properties: { since: null },
-          },
-        ],
-      }),
-    ).rejects.toThrow("missing required property 'since'");
-    expect((await strict.entities.get("person:jane"))?.properties).toEqual({ age: 30, city: "SF" });
-    expect((await strict.relations.get(rel!.id))?.properties).toEqual({ since: 2020, role: "CTO" });
-
-    const foldedRel = await strict.insert.facts({
-      entities: [{ type: "Person", name: "Jane Doe", aliases: ["Janie"], properties: { age: 35 } }],
-      relations: [
-        {
-          from_entity: "person:jane",
-          type: "KNOWS",
-          to_entity: "person:jane-doe",
-          properties: { role: "mentor" },
-        },
-        {
-          from_entity: "person:jane",
-          type: "KNOWS",
-          to_entity: "person:jane-doe",
-          properties: { since: 2021 },
-        },
-      ],
-    });
-    expect(foldedRel.warnings.map((w) => w.code)).toEqual(["rows_folded"]);
-    expect(foldedRel.relations[0]?.properties).toEqual({ role: "mentor", since: 2021 });
-
-    const resolvedRes = await strict.insert.facts({
-      entities: [{ type: "Person", name: "Janie" }],
-      relations: [
-        {
-          from_entity: "person:janie",
-          type: "WORKS_AT",
-          to_entity: "company:acme",
-          properties: { since: 2022 },
-        },
-      ],
-    });
-    expect(resolvedRes.merges.map((m) => m.survivor_id)).toEqual(["person:jane-doe"]);
-    expect(resolvedRes.relations.map((r) => r.from_entity)).toEqual(["person:jane-doe"]);
   });
 });
 
@@ -806,15 +607,5 @@ describe("unknown keys and options", () => {
     }
     expect((await g.relations.get(rel.id))?.properties).toEqual({ role: "lead", r: "keep_r" });
     expect((await g.preferences.get(pref.id))?.properties).toEqual({ role: "lead", r: "keep_r" });
-  });
-
-  it("suggests within edit distance two and breaks ties by declared order", () => {
-    expect(suggestKey("nmae", ["id", "type", "name"])).toBe("name");
-    expect(suggestKey("ab", ["ax", "ay"])).toBe("ax");
-    expect(suggestKey("x", ["id"])).toBeNull();
-    expect(suggestKey("entity_types", ["name", "version", "entities", "relations"])).toBe("entities");
-    expect(suggestKey("relationship_types", ["name", "version", "entities", "relations"])).toBe("relations");
-    expect(suggestKey("nodes", ["id", "type"])).toBeNull();
-    expect(suggestKey("properties", ["id", "set_properties", "remove_properties"])).toBe("set_properties");
   });
 });

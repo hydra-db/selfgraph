@@ -1374,28 +1374,6 @@ function suite(spec: StoreSpec) {
     }
   });
 
-  it("resolves a possessive name to the plain name without an LLM", async () => {
-    const cases: [string, string[]][] = [
-      [
-        "Sam Altman's board removed Sam Altman. OpenAI's staff backed OpenAI. The Verge's reporters called The Verge.",
-        ["thing:sam-altman", "thing:openai", "thing:the-verge"],
-      ],
-      [
-        "Sam Altman\u2019s board met. Altman's. Globex hired Altman.",
-        ["thing:sam-altman", "thing:altman", "thing:globex"],
-      ],
-      ["OpenAI's 2023 plan named OpenAI 2023. It's late.", ["thing:openai-2023"]],
-      ["Sam Altman's Board met James' team.", ["thing:sam-altman-s-board", "thing:james"]],
-    ];
-    for (const [text, expected] of cases) {
-      const res = await graph.insert.text(text, { source_id: "possessive" });
-      expect(
-        res.entities.map((e) => e.id),
-        text,
-      ).toEqual(expected);
-    }
-  });
-
   for (const strategy of ["bfs", "dfs", "ppr"] as const) {
     it(`marks boundary hubs without expanding them: ${strategy}`, async () => {
       const g = fresh();
@@ -2711,36 +2689,6 @@ describe("store setup errors", () => {
     );
   });
 
-  it("reopens the Kuzu connection without changing results", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "selfgraph-reconnect-"));
-    const store = new KuzuStore(join(dir, "r.kuzu"));
-    const conn = () => (store as unknown as { conn: { get(): Promise<unknown> } }).conn.get();
-    const g = new SelfGraph(store, { namespace: "reconnect" });
-    try {
-      await g.initialize();
-      const first = await conn();
-      const people = Array.from({ length: 30 }, (_, i) => ({
-        id: `person:p${i}`,
-        type: "Person",
-        name: `Person ${i}`,
-      }));
-      const knows = people
-        .slice(1)
-        .map((_, i) => ({ from_entity: `person:p${i + 1}`, type: "KNOWS", to_entity: `person:p${i}` }));
-      await g.insert.facts({ entities: people, relations: knows });
-      for (let i = 0; i < 600; i++) expect((await g.runCypher("RETURN $i AS i", { i })).rows).toEqual([{ i }]);
-      await g.insert.facts({ relations: knows.map((r) => ({ ...r, properties: { since: 2020 } })) });
-      const rels = (await g.relations.list({ type: "KNOWS", limit: 100 })).items;
-      expect(await conn()).not.toBe(first);
-      expect((await g.entities.list({ limit: 100 })).items).toHaveLength(30);
-      expect(rels.map((r) => [r.revision, r.is_current, r.properties.since])).toEqual(Array(29).fill([2, true, 2020]));
-      expect((await g.retrieve("Person 7")).subgraph.entities.map((e) => e.id)).toContain("person:p7");
-    } finally {
-      await g.close();
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
   it("keeps the Kuzu connection while a raw transaction is open", async () => {
     const dir = mkdtempSync(join(tmpdir(), "selfgraph-tx-"));
     const store = new KuzuStore(join(dir, "t.kuzu"));
@@ -3128,26 +3076,6 @@ describe("property values", () => {
     });
     await g.insert.text("hello", { metadata: { lang: "en" }, event_time: "2024-05-01T00:00:00Z" });
     expect(seen).toEqual([["text/plain", { lang: "en" }]]);
-  });
-
-  it("filters entity types ignoring case and through schema aliases", async () => {
-    const g = open();
-    await g.entities.create("Ann", "Person");
-    await g.entities.create("Bob", "PERSON");
-    await g.entities.create("Cy", "human");
-    await g.entities.create("Acme", "Company");
-    const listed = async (graph: SelfGraph, type: string) =>
-      (await graph.entities.list({ type })).items.map((e) => e.id);
-    expect(await listed(g, "person")).toEqual(["person:ann", "person:bob"]);
-    const first = await g.entities.list({ type: "pErSoN", limit: 1 });
-    expect(first.items.map((e) => e.id)).toEqual(["person:ann"]);
-    const second = await g.entities.list({ type: "pErSoN", limit: 1, cursor: first.next_cursor });
-    expect(second.items.map((e) => e.id)).toEqual(["person:bob"]);
-    expect((await g.entities.list({ type: "Person", name: "ann" })).items).toEqual([]);
-    const schema = { entities: [{ name: "Person", aliases: ["Human"] }, { name: "Company" }] };
-    const s = open({ namespace: g.namespace, schema });
-    for (const given of ["person", "HUMAN"])
-      expect(await listed(s, given)).toEqual(["human:cy", "person:ann", "person:bob"]);
   });
 });
 

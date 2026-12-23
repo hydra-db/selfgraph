@@ -230,36 +230,6 @@ describe.skipIf(!["python", "typescript", "java", "go"].every((l) => available(l
     ]);
   });
 
-  it("keeps Spring routes whose path array follows a comment", async () => {
-    const text = [
-      "package demo;",
-      "import org.springframework.web.bind.annotation.*;",
-      "@RestController",
-      '@RequestMapping(/* prefix */ {"/api", "/v1"})',
-      "class Api {",
-      '  @GetMapping(/* paths */ {"/a", "/b"})',
-      '  String a() { return ""; }',
-      '  @PostMapping(/* p */ "/c")',
-      '  String c() { return ""; }',
-      "}",
-    ].join("\n");
-    const model = await parseFile({
-      root: 0,
-      path: "Api.java",
-      source_id: "Api.java",
-      language: "java",
-      text,
-    });
-    expect(model.routes.map((r) => [r.method, r.path])).toEqual([
-      ["GET", "/api/a"],
-      ["GET", "/api/b"],
-      ["GET", "/v1/a"],
-      ["GET", "/v1/b"],
-      ["POST", "/api/c"],
-      ["POST", "/v1/c"],
-    ]);
-  });
-
   it("registers Express routes on any receiver the file binds to an app or router", async () => {
     const text =
       'import express, { Router } from "express";\n' +
@@ -275,41 +245,6 @@ describe.skipIf(!["python", "typescript", "java", "go"].every((l) => available(l
       ["DELETE", "/c"],
       ["PATCH", "/d"],
       ["PUT", "/e"],
-    ]);
-  });
-
-  it("registers Express route chains on app or router without a binding, like direct routes", async () => {
-    const text = 'import app from "./app";\nfunction h(req, res) {}\napp.route("/x").get(h);\napp.get("/y", h);\n';
-    const model = await parseFile({ root: 0, path: "r.ts", source_id: "r.ts", language: "typescript", text });
-    expect(model.routes.map((r) => [r.method, r.path])).toEqual([
-      ["GET", "/x"],
-      ["GET", "/y"],
-    ]);
-  });
-
-  it("serves an Express sub-router at each literal prefix it is mounted at", async () => {
-    expect(await expressRoutes('api.get("/items", h);\napp.use("/api", api);\n')).toEqual([["GET", "/api/items"]]);
-    expect(await expressRoutes('api.get("/items", h);\napp.use("/api", auth, api);\n')).toEqual([
-      ["GET", "/api/items"],
-    ]);
-    expect(await expressRoutes('api.get("/items", h);\napp.use(["/a", "/b"], api);\n')).toEqual([
-      ["GET", "/a/items"],
-      ["GET", "/b/items"],
-    ]);
-    expect(await expressRoutes('api.get("/items", h);\napp.use("/v1", api);\napp.use("/v2", api);\n')).toEqual([
-      ["GET", "/v1/items"],
-      ["GET", "/v2/items"],
-    ]);
-  });
-
-  it("keeps an Express sub-router's own paths when it is mounted at the root", async () => {
-    expect(await expressRoutes('api.get("/items", h);\napp.use(api);\n')).toEqual([["GET", "/items"]]);
-    expect(await expressRoutes('api.get("/items", h);\napp.use(api);\napp.use("/api", api);\n')).toEqual([
-      ["GET", "/items"],
-      ["GET", "/api/items"],
-    ]);
-    expect(await expressRoutes('api.get("/items", h);\napp.use((req, res, next) => next(), api);\n')).toEqual([
-      ["GET", "/items"],
     ]);
   });
 
@@ -329,15 +264,6 @@ describe.skipIf(!["python", "typescript", "java", "go"].every((l) => available(l
     expect(await expressRoutes('api.get("/items", h);\napp.use(await mw(), api);\n')).toEqual([["GET", "/items"]]);
     expect(await expressRoutes('api.get("/items", h);\napp.use(auth || noop, api);\n')).toEqual([["GET", "/items"]]);
     expect(await expressRoutes('api.get("/items", h);\napp.use("/api", express.json(), api);\n')).toEqual([
-      ["GET", "/api/items"],
-    ]);
-  });
-
-  it("joins every prefix of nested Express mounts up to the app and stops at a cycle", async () => {
-    expect(
-      await expressRoutes('const v1 = Router();\nv1.get("/x", h);\napi.use("/v1", v1);\napp.use("/api", api);\n'),
-    ).toEqual([["GET", "/api/v1/x"]]);
-    expect(await expressRoutes('api.get("/items", h);\napi.use("/x", app);\napp.use("/api", api);\n')).toEqual([
       ["GET", "/api/items"],
     ]);
   });

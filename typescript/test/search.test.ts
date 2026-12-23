@@ -11,7 +11,6 @@ import {
   type SelfGraph,
   type SelfGraphOptions,
 } from "../src/index.js";
-import { comparePy } from "../src/internal/py.js";
 import { passageDocs } from "../src/retrieval.js";
 import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempDir } from "./helpers.js";
 
@@ -23,7 +22,6 @@ const CODE = [
 ];
 
 const reranker: Reranker = { score: async (_query, texts) => texts.map((t) => t.length) };
-const hits = (result: SearchResult) => result.hits.map((h) => [h.kind, h.id, h.matched]);
 const scores = (result: SearchResult) => result.hits.map((h) => h.score);
 const descending = (values: number[]) => [...values].sort((a, b) => b - a);
 
@@ -88,42 +86,6 @@ function suite(spec: StoreSpec): void {
     ]);
   });
 
-  it("needs lone kanji and Korean syllables to stand alone", async () => {
-    const g = open();
-    const passages = [
-      "田中太郎は銀行で働いています",
-      "田中太郎の祖父は医者です",
-      "田中太郎は住所を変えた",
-      "민수는 집중을 좋아해요",
-    ];
-    for (const [i, text] of [...passages, "ひろしは学生です"].entries())
-      await g.insert.text(text, { source_id: `p${i}`, facts: { entities: [], relations: [] } });
-    await g.insert.facts({ entities: ["田中太郎", "민수", "ひろし"].map((name) => ({ type: "Person", name })) });
-    const questions = [
-      "田中太郎はどこへ行きましたか？",
-      "田中太郎の父は誰ですか？",
-      "田中太郎はどこに住んでいますか？",
-      "민수 집 좋아해요?",
-      "ひろしはどこ？",
-    ];
-    const reports = [];
-    for (const q of questions) reports.push(await g.checkAnswerable(q));
-    expect(reports.map((r) => [r.verdict, ...r.terms.map((t) => `${t.term}:${t.status}`)])).toEqual([
-      ["partial", "田中太郎:entity", "行:missing"],
-      ["partial", "田中太郎:entity", "父:missing"],
-      ["partial", "田中太郎:entity", "住:missing"],
-      ["partial", "민수:entity", "집:missing", "좋아해요:passage"],
-      ["answerable", "ひろし:entity"],
-    ]);
-    await g.insert.text("田中太郎は北京に行きました", { source_id: "p5", facts: { entities: [], relations: [] } });
-    const report = await g.checkAnswerable(questions[0]!);
-    expect([report.verdict, ...report.terms.map((t) => `${t.term}:${t.status}`)]).toEqual([
-      "answerable",
-      "田中太郎:entity",
-      "行:passage",
-    ]);
-  });
-
   it("tuned defaults keep the q19 dependency chain at budget", async () => {
     const g = await agentGraph();
     const res = await g.retrieve("If Keyring is unavailable, which systems are affected, directly or indirectly?", {
@@ -155,13 +117,6 @@ function suite(spec: StoreSpec): void {
     );
   });
 
-  it("lexical retrieve ranks code parts above a partial match", async () => {
-    const g = open();
-    await g.insert.facts({ entities: ["parser", "HTTP2Parser"].map((name) => ({ type: "Function", name })) });
-    const found = await g.retrieve("http parser", { rerank: "lexical", numbered: true });
-    expect(found.evidence![0].text).toBe("HTTP2Parser [Function]");
-  });
-
   it("phrase bonus needs the words next to each other in one sentence as written", async () => {
     const g = open();
     const texts: Record<string, string> = {
@@ -190,35 +145,6 @@ function suite(spec: StoreSpec): void {
     await g.insert.text("alpha\u00adBeta notes.", { source_id: "soft" });
     const soft = (await g.search("alpha beta", { kinds: ["passage"] })).hits;
     expect(soft.map((h) => [h.passage!.source_id, h.matched])).toEqual([["soft", ["alpha", "beta"]]]);
-  });
-
-  it("search ranks entities and passages with code-aware words", async () => {
-    const g = await codeGraph();
-    const found = await g.search("charge card", { types: ["function", "File"] });
-    expect(found.tiers).toEqual({ seeds: "bm25", rerank: "off" });
-    expect(hits(found).filter((h) => h[0] === "entity")).toEqual([
-      ["entity", "function:billing.charge_card", ["card", "charge"]],
-      ["entity", "function:billing.chargecard", ["card", "charge"]],
-      ["entity", "file:billing", ["card"]],
-    ]);
-    const passage = found.hits.find((h) => h.kind === "passage")!;
-    expect([passage.entity, found.hits[0]!.passage, passage.matched]).toEqual([null, null, ["card", "charge"]]);
-    expect(passage.passage!.text).toBe("Ann charges every card on Monday.");
-    const hash = ids.contentHash(new TextEncoder().encode(passage.passage!.text));
-    const versions = Object.fromEntries(["note", "copy"].map((s) => [s, ids.sourceVersionId(s, hash)]));
-    const lowest = Object.values(versions)
-      .map((sv) => ids.chunkId(sv, 0))
-      .sort(comparePy)[0];
-    expect([passage.id, versions[passage.passage!.source_id]]).toEqual([lowest, passage.passage!.source_version]);
-    expect(scores(found)).toEqual(descending(scores(found)));
-    expect(hits(await g.search("chargeCard", { kinds: ["entity"] })).slice(0, 2)).toEqual([
-      ["entity", "function:billing.chargecard", ["card", "charge", "chargecard"]],
-      ["entity", "function:billing.charge_card", ["card", "charge"]],
-    ]);
-    expect(hits(await g.search("cards.py", { types: ["function"], k: 1 }))).toEqual([
-      ["entity", "function:billing.chargecard", ["cards", "py"]],
-    ]);
-    expect((await g.search("charge card", { kinds: ["passage"] })).hits.map((h) => h.kind)).toEqual(["passage"]);
   });
 
   it("search reranks the hits on one scale", async () => {

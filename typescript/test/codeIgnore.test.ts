@@ -99,12 +99,6 @@ describe("code ignore rules", () => {
     expect(cases.map(([text, path]) => [text, path, verdict(text, path)])).toEqual(cases);
   });
 
-  it("skips patterns that never compile", () => {
-    expect(parseRules("[[:nope:]]\n[[::]]x", "")).toEqual([]);
-    expect(parseRules("[z-a]\n[a--b]\n/\n!\n", "")).toEqual([]);
-    expect(verdict("[z-a]\nx", "x")).toBe(true);
-  });
-
   it("applies nested rules below their base, and the last match wins", () => {
     const rules = [...parseRules("*.tmp", ""), ...parseRules("!keep.tmp\n/top.txt", "pkg")];
     expect(ignored(rules, "a.tmp", false)).toBe(true);

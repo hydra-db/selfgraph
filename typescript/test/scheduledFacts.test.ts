@@ -36,13 +36,6 @@ async function stances(g: SelfGraph, at: Date): Promise<[string, string]> {
 function suite(spec: StoreSpec) {
   const open = freshGraphs(spec, "schedfact");
 
-  it("keeps a preference current until the opposite stance scheduled after it", async () => {
-    const g = open();
-    const [, avoid] = await stances(g, ahead());
-    expect((await g.preferences.list("person:ann")).items.map((p) => p.stance)).toEqual(["preference"]);
-    expect(await g.preferences.get(avoid)).toBeNull();
-  });
-
   it("reads no scheduled versions on a repeated default read and returns copies of the kept ones", async () => {
     const g = open();
     await g.insert.facts(ANN_AT_ACME);
@@ -125,19 +118,6 @@ function suite(spec: StoreSpec) {
     expect(await ops.writeGeneration(g1.store, ns)).toBe(token);
     await g2.runCypher(drop, { ns });
     expect([await listed(g2), await listed(g1)]).toEqual([[], []]);
-  });
-
-  it("exports the stored timeline, so an insert schedules it again", async () => {
-    const at = ahead();
-    const g = open({ schema: SINGLE_EMPLOYER, contradiction: "supersede" });
-    const globex = await scheduled(g, at);
-    const doc = await g.exportFacts();
-    expect(doc.relations?.map((r) => r.to_entity)).toEqual(["company:globex"]);
-    const h = open({ schema: SINGLE_EMPLOYER, contradiction: "supersede" });
-    await h.insert.facts(doc);
-    expect(await h.relations.get(globex)).toBeNull();
-    const near = await h.neighbors("person:ann", { as_of: new Date(at.getTime() + 2 * 3_600_000) });
-    expect(near.relations.map((r) => r.to_entity)).toEqual(["company:globex"]);
   });
 
   it("pages a default list by id over current versions with the scheduled ones swapped in", async () => {

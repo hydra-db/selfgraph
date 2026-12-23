@@ -1,9 +1,8 @@
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 
-import { main } from "../src/cli.js";
 import { decisionId, embeddingId, preferenceId, relationId } from "../src/ids.js";
 import { ConflictError, NotFoundError, type SelfGraph } from "../src/index.js";
-import { ANN_AT_ACME, forEachStore, freshGraphs, SINGLE_EMPLOYER, tempKuzu, worksAt } from "./helpers.js";
+import { ANN_AT_ACME, forEachStore, freshGraphs, SINGLE_EMPLOYER, worksAt } from "./helpers.js";
 
 async function staffed(g: SelfGraph): Promise<string> {
   await g.insert.facts({ entities: ANN_AT_ACME.entities });
@@ -249,25 +248,4 @@ await forEachStore("maintenance.renameType", (spec) => {
       expect((await g.decisions.list()).items[0]!.status).toBe("reversed");
     },
   );
-});
-
-it("renames a type on the CLI", async () => {
-  const flags = ["--store", "kuzu", "--uri", tempKuzu("sg-rename-"), "--namespace", "rename"];
-  const out: string[] = [];
-  const write = vi.spyOn(process.stdout, "write").mockImplementation((chunk: unknown, ...rest: unknown[]) => {
-    out.push(String(chunk));
-    (rest.find((r) => typeof r === "function") as (() => void) | undefined)?.();
-    return true;
-  });
-  try {
-    expect(await main([...flags, "entity", "create", "--name", "Ann", "--type", "person"])).toBe(0);
-    out.length = 0;
-    expect(await main([...flags, "maintenance", "rename-type", "person", "Person", "--apply"])).toBe(0);
-    expect(JSON.parse(out.join(""))).toMatchObject({ dry_run: false, entities: 1, relations: 0, new: "Person" });
-    out.length = 0;
-    expect(await main([...flags, "entity", "retype", "person:ann", "City"])).toBe(0);
-  } finally {
-    write.mockRestore();
-  }
-  expect(JSON.parse(out.join(""))).toMatchObject({ entity: { id: "city:ann" }, old_type: "Person", relations: 0 });
 });

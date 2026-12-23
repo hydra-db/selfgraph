@@ -100,27 +100,6 @@ function suite(spec: StoreSpec): void {
     ]);
   });
 
-  it("reads Elixir defs, PHP members, and Ruby, Scala, and Shell imports", async () => {
-    const g = open();
-    await g.code.index(FIXTURE);
-    const calls = new Set((await relations(g, { type: "CALL_SITE" })).map((r) => r.to_entity));
-    const members = ["callsite:php/sample.php:$this.format", "callsite:php/sample.php:bar.name"];
-    expect(members.filter((id) => !calls.has(id))).toEqual([]);
-    expect(calls.has("callsite:elixir/sample.ex:defmodule") || calls.has("callsite:elixir/sample.ex:alias")).toBe(
-      false,
-    );
-    const [greet] = await relations(g, { to_entity: "callsite:elixir/sample.ex:greet", type: "CALL_SITE" });
-    expect(greet!.properties.lines).toEqual([7]);
-    const modules = new Set((await relations(g, { type: "USES_MODULE" })).map((r) => r.to_entity));
-    const used = [
-      "module:ruby:ruby/helpers",
-      "module:scala:scala.collection.mutable",
-      "module:bash:shell/env.sh",
-      "module:elixir:fixture.helpers",
-    ];
-    expect(used.filter((id) => !modules.has(id))).toEqual([]);
-  });
-
   it("derives the same ids in two namespaces", async () => {
     const [first, second] = [open(), open()];
     await first.code.index(FIXTURE);

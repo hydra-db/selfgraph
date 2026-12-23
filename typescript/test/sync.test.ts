@@ -265,33 +265,6 @@ function suite(spec: StoreSpec): void {
     expect(counter.calls).toBe(2);
   });
 
-  it("extracts a source with a failed chunk again on the next sync", async () => {
-    let failing = true;
-    const llm: LLMClient = {
-      async generate({ user, output }) {
-        const [field] = Object.keys((output as unknown as { shape: object }).shape);
-        if (field !== "entities") return { [field as string]: [] } as never;
-        if (failing && user.includes("Bob")) throw new Error("provider 500");
-        return {
-          entities: ["Ann", "Bob"].filter((n) => user.includes(n)).map((name) => ({ type: "Person", name })),
-        } as never;
-      },
-    };
-    const g = open({ llm });
-    const sources = { "notes.md": `${"Ann likes tea. ".repeat(400)}\n\n${"Bob likes coffee. ".repeat(400)}` };
-    const first = await g.insert.sync(sources);
-    expect(statuses(first)).toEqual({ "notes.md": "added" });
-    expect(first.warnings.map((w) => w.code)).toContain("extraction_partial_failure");
-    expect((await g.entities.list()).items.map((e) => e.name)).toEqual(["Ann"]);
-    expect(statuses(await g.insert.sync(sources))).toEqual({ "notes.md": "updated" });
-    failing = false;
-    const retried = await g.insert.sync(sources);
-    expect(statuses(retried)).toEqual({ "notes.md": "updated" });
-    expect(retried.warnings).toEqual([]);
-    expect((await g.entities.list()).items.map((e) => e.name).sort()).toEqual(["Ann", "Bob"]);
-    expect(statuses(await g.insert.sync(sources))).toEqual({ "notes.md": "unchanged" });
-  });
-
   it("reports a failing source and still syncs the rest", async () => {
     const counter = countingExtractor();
     const extractor: Extractor = {

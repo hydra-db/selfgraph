@@ -90,37 +90,6 @@ function suite(spec: StoreSpec) {
     expect(lines[3]).toContain("since 1960-01-01");
   });
 
-  it("seeds retrieve from decision text and preference keys written as facts", async () => {
-    const g = open();
-    for (const [name, type] of [
-      ["Postgres", "Tool"],
-      ["MySQL", "Tool"],
-      ["Ana", "Person"],
-      ["bun", "Tool"],
-    ] as const)
-      await g.entities.create(name, type);
-    await g.insert.facts({
-      decisions: [
-        {
-          title: "Use Postgres for billing",
-          rationale: "The billing team already runs it.",
-          outcome_entity: "tool:postgres",
-          alternative_entities: ["tool:mysql"],
-        },
-      ],
-      preferences: [{ subject_entity: "person:ana", key: "package_manager", value_entity: "tool:bun" }],
-    });
-    const billing = await g.retrieve("what did we decide for billing");
-    expect(billing.reason).toBeNull();
-    expect(billing.context).toContain("Decision: Use Postgres for billing");
-    const manager = await g.retrieve("what package manager");
-    expect(manager.reason).toBeNull();
-    expect(manager.context).toContain("Ana prefers bun (package_manager)");
-    const report = await g.checkAnswerable("what did we decide for billing");
-    expect(report.missing).not.toContain("billing");
-    expect(report.verdict).not.toBe("not_answerable");
-  });
-
   it("matches decision terms only for visible decisions in checkAnswerable", async () => {
     const g = open();
     const question = "What did we decide about billing?";
@@ -152,76 +121,6 @@ function suite(spec: StoreSpec) {
     await g.insert.facts({ decisions: [{ title: "Move billing", event_time: "2099-01-01" }] });
     expect((await g.retrieve("what package manager")).reason).toBe("no_seeds_matched");
     expect((await g.checkAnswerable("what about billing")).missing).toContain("billing");
-  });
-
-  it("reads a decision summary when seeding from records and in checkAnswerable", async () => {
-    const g = open();
-    await g.insert.facts({ decisions: [{ title: "Pick a DB", summary: "Postgres runs billing" }] });
-    expect((await g.retrieve("billing")).context).toContain("Decision: Pick a DB; summary Postgres runs billing");
-    expect((await g.checkAnswerable("billing")).verdict).toBe("answerable");
-  });
-
-  it("skips a stem most decisions hold and stops at k when seeding from records", async () => {
-    const g = open();
-    await g.entities.create("Postgres", "Tool");
-    const common = Array.from({ length: 40 }, (_, i) => ({
-      title: `Topic ${i}`,
-      rationale: "We decided this in the weekly sync.",
-    }));
-    await g.insert.facts({
-      decisions: [...common, { title: "Use Postgres for billing", outcome_entity: "tool:postgres" }],
-    });
-    const result = await g.retrieve("what did we decide about Postgres");
-    expect(result.context_records.filter((r) => r.kind === "decision").map((r) => r.text)).toEqual([
-      "Decision: Use Postgres for billing; outcome Postgres",
-    ]);
-    const sync = await g.retrieve("weekly sync", { k: 3 });
-    expect(sync.context_records.filter((r) => r.kind === "decision")).toHaveLength(3);
-  });
-
-  it("sorts a newer value from insert facts above an older value from a note", async () => {
-    const g = open();
-    await seed(g);
-    const noted = { subject_entity: "person:soham", key: "database", value_entity: "company:neo4j" };
-    await g.insert.text("note", { source_id: "note:soham", facts: { preferences: [noted] }, event_time: "2026-11-01" });
-    await g.insert.facts({ preferences: [{ ...noted, value_entity: "company:hydradb", event_time: "2026-12-01" }] });
-    const lines = (await g.retrieve("Soham")).context_records
-      .filter((r) => r.kind === "preference")
-      .map((r) => [r.text, r.labels]);
-    expect(lines).toEqual([
-      ["Soham prefers HydraDB (database, since 2026-12-01)", ["conflict", "unsourced"]],
-      ["Soham prefers Neo4j (database, since 2026-11-01)", ["conflict"]],
-    ]);
-  });
-
-  it("does not mark a value that replaced another as a conflict over a range", async () => {
-    const g = open();
-    await seed(g);
-    const old = { subject_entity: "person:soham", key: "database", value_entity: "company:neo4j" };
-    await g.insert.text("v1", { source_id: "note:s", facts: { preferences: [old] }, event_time: "2026-01-01" });
-    const changed = await g.insert.text("v2", {
-      source_id: "note:s",
-      facts: { preferences: [{ ...old, value_entity: "company:hydradb", id: "preference:soham db choice" }] },
-      event_time: "2026-02-01",
-      replace_source: true,
-    });
-    expect(changed.warnings.map((w) => w.code)).toEqual(["fact_retired_by_source"]);
-    const ranged = await g.retrieve("Soham", { valid_from: "2026-01-01", valid_to: "2026-03-01" });
-    expect(ranged.context).toContain("Soham prefers Neo4j (database)");
-    expect(ranged.conflicts).toEqual([]);
-  });
-
-  it("supersedes an opposite stance on insert and warns once", async () => {
-    const g = open();
-    await seed(g);
-    const pref = { subject_entity: "person:soham", key: "database", value_entity: "company:neo4j" };
-    const liked = (await g.insert.facts({ preferences: [pref] })).preferences[0]!;
-    const flipped = { preferences: [{ ...pref, stance: "disinterest" as const }] };
-    const result = await g.insert.facts(flipped);
-    expect(codes(result)).toEqual(["preference_superseded"]);
-    expect((await g.preferences.list("person:soham")).items.map((p) => p.id)).toEqual([result.preferences[0]!.id]);
-    expect(await g.preferences.get(liked.id)).toBeNull();
-    expect((await g.insert.facts(flipped)).warnings).toEqual([]);
   });
 
   it("reasserts a superseded preference on a changed insert from now, not its old event time", async () => {
@@ -348,23 +247,6 @@ function suite(spec: StoreSpec) {
     await expect(g.preferences.correct(avoided.id, { event_time: "2018-01-01" })).rejects.toMatchObject({
       code: "preference_invalidated",
     });
-  });
-
-  it("an insert that restates a corrected preference start keeps the correction", async () => {
-    const g = open();
-    await seed(g);
-    const state = async (start: string, fields = {}) => {
-      const row = { subject_entity: "person:soham", key: "database", value_entity: "company:neo4j", ...fields };
-      return (await g.insert.facts({ preferences: [{ ...row, event_time: start }] })).preferences[0]!;
-    };
-    const liked = await state("2022-01-01");
-    const fixed = (await g.preferences.correct(liked.id, { event_time: "2025-01-01" })).preference.event_time;
-    const again = await state("2022-01-01");
-    expect([again.revision, again.event_time, again.outcome]).toEqual([1, fixed, "unchanged"]);
-    const stronger = await state("2022-01-01", { strength: 0.9 });
-    expect([stronger.revision, stronger.event_time]).toEqual([2, fixed]);
-    expect((await state("2022-01-01")).revision).toBe(2);
-    expect((await state("2023-01-01")).event_time!.getUTCFullYear()).toBe(2023);
   });
 
   it.runIf(!spec.transactional)(

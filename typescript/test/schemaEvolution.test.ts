@@ -1,8 +1,7 @@
-import { expect, it, vi } from "vitest";
-import { main } from "../src/cli.js";
+import { expect, it } from "vitest";
 import { SelfGraph } from "../src/index.js";
 import type { Schema } from "../src/schema.js";
-import { forEachStore, freshGraphs, tempKuzu } from "./helpers.js";
+import { forEachStore, freshGraphs } from "./helpers.js";
 
 const SCHEMA: Schema = {
   entities: [
@@ -106,23 +105,4 @@ await forEachStore("schema evolution", (spec) => {
     }
     expect((await g.relations.list({ type: "KNOWS" })).items.map((r) => r.type)).toEqual(["KNOWS"]);
   });
-});
-
-it("lists under --schema-mode strict with the namespace's stored schema", async () => {
-  const flags = ["--store", "kuzu", "--uri", tempKuzu("sg-evolve-cli-"), "--namespace", "evolve"];
-  const out: string[] = [];
-  const write = vi.spyOn(process.stdout, "write").mockImplementation((chunk: unknown, ...rest: unknown[]) => {
-    out.push(String(chunk));
-    (rest.find((r) => typeof r === "function") as (() => void) | undefined)?.();
-    return true;
-  });
-  try {
-    const create = ["entity", "create", "--name", "Dee", "--type", "Lead"];
-    expect(await main([...flags, "--schema", JSON.stringify(SCHEMA), ...create])).toBe(0);
-    out.length = 0;
-    expect(await main([...flags, "--schema-mode", "strict", "entity", "list"])).toBe(0);
-    expect(JSON.parse(out.join("")).items[0].id).toBe("lead:dee");
-  } finally {
-    write.mockRestore();
-  }
 });

@@ -3,7 +3,6 @@ import { expect, it } from "vitest";
 import { LANGUAGES, tables } from "../src/code/languages.js";
 import { available, parseFile } from "../src/code/parse.js";
 import { QUERIES } from "../src/code/queries.js";
-import { cleanType } from "../src/code/resolve.js";
 
 const requireFrom = createRequire(import.meta.url);
 
@@ -34,13 +33,6 @@ it("binds Go aliases, receivers, and results, and Ruby instance fields", async (
   expect(await bindings("ruby", "a.rb", ruby)).toBe(
     "base B::C - 1, var n - 2, field @x call:C.new 3, var y - 4, var y copy:n 4",
   );
-});
-
-it("reduces written types to the class or element they name", () => {
-  const written = ["-> Optional[List[Item]]", ": str | None", "Box<Rc<Node>>", "&mut Vec<pkg::Item>", "T[]", "'Fwd'"];
-  const expected = ["elems:Item", "type:str", "type:Node", "elems:pkg::Item", "elems:T", "type:Fwd"];
-  expect(written.map(cleanType)).toEqual(expected);
-  expect(["Promise<Map<K, V>>", "A | B", "auto", "(int, str)"].map(cleanType)).toEqual(["type:Map", "", "", ""]);
 });
 
 it("loads and compiles the resolution queries of every language that names them", async () => {

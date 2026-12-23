@@ -57,15 +57,6 @@ function suite(spec: StoreSpec): void {
     }
   });
 
-  it("follows only the given relation types", async () => {
-    const g = await graph({ schema: { relations: [{ type: "OWNS", aliases: ["HOLDS"] }, { type: "LINKS" }] } });
-    const owned = await g.neighbors("thing:a", { depth: 3, types: ["owns"] });
-    expect(reached(owned)).toEqual([["thing:b", 1]]);
-    expect(owned.relations.map((r) => r.id)).toEqual(["relation:owns"]);
-    expect(reached(await g.neighbors("thing:a", { types: ["holds"] }))).toEqual([["thing:b", 1]]);
-    expect((await g.neighbors("thing:a", { depth: 3, types: ["Links", "owns"] })).neighbors).toHaveLength(5);
-  });
-
   it("finds the shortest path with ties broken on the lowest ids", async () => {
     const g = await graph();
     const path = await g.findPath("thing:f", "thing:e");

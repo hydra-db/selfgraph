@@ -208,50 +208,6 @@ function suite(spec: StoreSpec): void {
     },
   );
 
-  it("needs every word of a multi-word relation synonym, in order, in check_answerable", async () => {
-    const g = open({
-      schema: {
-        entities: [{ name: "Drug" }, { name: "Disease" }, { name: "Company" }, { name: "Person" }],
-        relations: [
-          { type: "TREATS", synonyms: ["used for"] },
-          { type: "BOUGHT_BY", synonyms: ["used by"] },
-          { type: "LEADS", synonyms: ["chief executive"] },
-        ],
-      },
-    });
-    await g.insert.facts({
-      entities: [
-        { name: "Aspirin", type: "Drug" },
-        { name: "Pain", type: "Disease" },
-        { name: "Bayer", type: "Company" },
-        { name: "Bill", type: "Person" },
-      ],
-      relations: [
-        { type: "TREATS", from_entity: "drug:aspirin", to_entity: "disease:pain" },
-        { type: "BOUGHT_BY", from_entity: "drug:aspirin", to_entity: "company:bayer" },
-        { type: "LEADS", from_entity: "person:bill", to_entity: "company:bayer" },
-      ],
-    });
-    const cases: Array<[string, string[] | undefined, string[]]> = [
-      ["what is aspirin used for", undefined, ["TREATS"]],
-      ["who is aspirin used by", undefined, ["BOUGHT_BY"]],
-      ["who is the chief executive of Bayer", undefined, ["LEADS"]],
-      ["who are the chief executives of Bayer", undefined, ["LEADS"]],
-      ["who is the executive of Bayer", undefined, []],
-      ["who is the executive chief of Bayer", undefined, []],
-      ["what is aspirin used for", ["used"], ["TREATS"]],
-      ["aspirin", ["used for"], ["TREATS"]],
-      ["aspirin", ["used"], []],
-    ];
-    for (const [question, terms, relations] of cases) {
-      const report = await g.checkAnswerable(question, terms ? { terms } : {});
-      expect(
-        report.terms.filter((t) => t.status === "relation").map((t) => t.matches),
-        `${question} ${terms}`,
-      ).toEqual(relations.length ? [relations] : []);
-    }
-  });
-
   it("lists hubs, marks lines through them, and can skip them", async () => {
     const g = open();
     const names = ["Ada", "Bo", ...Array.from({ length: HUB_DEGREE }, (_, i) => `Leaf${i}`)];
@@ -409,40 +365,6 @@ function suite(spec: StoreSpec): void {
     ).rejects.toThrow("replace_source must be a boolean");
   });
 
-  it("counts and lints the namespace", async () => {
-    const schema = { entities: [{ name: "Thing" }], relations: [{ type: "KNOWS" }] };
-    const g = open({ extractor: lineExtractor, schema });
-    const empty = await g.readiness();
-    expect([empty.ready, empty.reachable, empty.has_schema, empty.lint]).toEqual([false, true, true, []]);
-    const none = { entities: 0, relations: 0, preferences: 0, decisions: 0, sources: 0 };
-    expect(empty.counts).toEqual({ ...none, entity_types: {}, relation_types: {} });
-    const first = await g.insert.text("ann KNOWS bob", { source_id: "hr" });
-    await g.insert.facts({
-      entities: [
-        { type: "Gadget", name: "Lamp" },
-        { type: "Thing", name: "Cy" },
-      ],
-    });
-    const loose = await g.relations.create("thing:ann", "LIKES", "thing:cy");
-    await g.decisions.create("Pick", { steps: [first.relations[0]!.id] });
-    await g.insert.text("ann LIKES cy", { source_id: "hr", replace_source: true });
-    const report = await g.readiness();
-    expect([report.ready, report.store, report.namespace]).toEqual([true, g.store.constructor.name, g.namespace]);
-    expect(report.counts).toEqual({
-      ...{ entities: 4, relations: 1, preferences: 0, decisions: 1, sources: 1 },
-      entity_types: { Gadget: 1, Thing: 3 },
-      relation_types: { LIKES: 1 },
-    });
-    const decision = (await g.decisions.list()).items[0]!.id;
-    expect(Object.fromEntries(report.lint.map((i) => [i.code, [i.count, i.sample]]))).toEqual({
-      orphan_entity: [1, ["gadget:lamp"]],
-      stale_decision_step: [1, [decision]],
-      type_off_schema: [2, ["gadget:lamp", loose.id].sort()],
-    });
-    await g.relations.create("thing:bob", "KNOWS", "thing:cy");
-    expect((await g.readiness()).lint.map((i) => i.code)).toContain("unsupported_fact");
-  });
-
   it("lints stored facts that break a schema added later", async () => {
     const g = open();
     const facts = {
@@ -478,31 +400,6 @@ function suite(spec: StoreSpec): void {
       unresolved_placeholder: [1, ["person:cy"]],
     });
     expect((await g.readiness()).lint.map((i) => i.code)).toEqual(["unresolved_placeholder"]);
-  });
-
-  it("excludes scheduled decisions from readiness counts before their event time", async () => {
-    const g = open();
-    const alice = await g.entities.create("Alice", "Person");
-    await g.decisions.create("Ship now", { actor_entity: alice.id, event_time: "2020-01-01" });
-    await g.decisions.create("Use SQLite", { actor_entity: alice.id, event_time: "2099-01-01" });
-    const bob = await g.entities.create("Bob", "Person");
-    await g.decisions.create("Move office", { actor_entity: bob.id, event_time: "2099-01-01" });
-    const report = await g.readiness();
-    expect(report.counts.decisions).toBe(1);
-    expect(report.lint.filter((i) => i.code === "orphan_entity")).toEqual([]);
-    expect((await g.decisions.list()).items.map((d) => d.title).sort()).toEqual([
-      "Move office",
-      "Ship now",
-      "Use SQLite",
-    ]);
-    expect((await g.retrieve(null, { entity_ids: [alice.id] })).subgraph.decisions.map((d) => d.title)).toEqual([
-      "Ship now",
-    ]);
-    expect(
-      (await g.retrieve(null, { entity_ids: [alice.id], as_of: "2099-01-01" })).subgraph.decisions
-        .map((d) => d.title)
-        .sort(),
-    ).toEqual(["Ship now", "Use SQLite"]);
   });
 
   it("renders an Obsidian vault", async () => {

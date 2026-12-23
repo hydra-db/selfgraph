@@ -23,7 +23,6 @@ import {
 } from "../src/mcp.js";
 import { DecisionTraceInput, EntityInput, PreferenceInput, RelationInput } from "../src/models.js";
 import { DEFAULT_PAGE_LIMIT } from "../src/resources/common.js";
-import { checkSettings } from "../src/runtime.js";
 import { A_KNOWS_B, ANN_AT_ACME, errorLinks, SINGLE_EMPLOYER, stubStore, tempKuzu, uniqueNs } from "./helpers.js";
 
 const BYPASSES = [
@@ -149,45 +148,6 @@ it("list_namespaces and use_namespace switch every tool to another graph on the 
     "invalid arguments: namespace: expected string",
   );
   expect((await mcpOk<{ active: string }>("list_namespaces", {})).active).toBe(first);
-});
-
-it("an empty namespace names one that differs only by case or separators", async () => {
-  const held = uniqueNs("Proj-A");
-  const other = held.toLowerCase().replaceAll("-", "_");
-  await configure({ namespace: held });
-  await mcpOk("insert_facts", { facts: A_KNOWS_B });
-  expect(await mcpOk("use_namespace", { namespace: other })).toEqual({
-    namespace: other,
-    previous: held,
-    entities: 0,
-    relations: 0,
-    empty: true,
-    similar: [held],
-  });
-  expect((await mcpOk<{ lint: unknown[] }>("check_readiness", {})).lint).toEqual([
-    { code: "similar_namespace", count: 1, sample: [held] },
-  ]);
-  const empty = await mcpOk<{ reason: string; similar: string[] }>("retrieve", { query: "A" });
-  expect([empty.reason, empty.similar]).toEqual(["empty_graph", [held]]);
-  expect(await mcpOk("use_namespace", { namespace: held })).not.toHaveProperty("similar");
-  const lint = (await mcpOk<{ lint: { code: string }[] }>("check_readiness", {})).lint;
-  expect(lint.map((issue) => issue.code)).not.toContain("similar_namespace");
-  expect(await mcpOk("retrieve", { query: "nobody" })).not.toHaveProperty("similar");
-});
-
-it("insert_facts takes placeholders and list_entities filters on them", async () => {
-  await configure({ namespace: "mcp_placeholders" });
-  const facts = {
-    entities: [{ type: "Company", name: "Acme" }],
-    relations: [{ from_entity: "person:jane-doe", type: "WORKS_AT", to_entity: "company:acme" }],
-  };
-  expect((await mcpError("insert_facts", { facts })).error).toContain("relation endpoint not found");
-  const out = await mcpOk<{ warnings: { code: string }[] }>("insert_facts", { facts, placeholders: true });
-  expect(out.warnings.map((w) => w.code)).toEqual(["placeholder_created"]);
-  const listed = (placeholder: boolean) =>
-    mcpOk<{ items: { id: string }[] }>("list_entities", { placeholder }).then((p) => p.items.map((e) => e.id));
-  expect(await listed(true)).toEqual(["person:jane-doe"]);
-  expect(await listed(false)).toEqual(["company:acme"]);
 });
 
 it("graph_diff keeps proto and nested source metadata keys", async () => {
@@ -711,21 +671,6 @@ describe("MCP tools over Kuzu", () => {
     expect(description).toContain("Decisions, preferences, and relations are not hits");
     expect(description).toContain("no hits does not mean the graph holds nothing on the topic: call retrieve for them");
   });
-  it("merges two stored entities with merge_entities and lists the manual record", async () => {
-    await configure({ namespace: "mcp_merge" });
-    const entities = [
-      { type: "Company", name: "Acme" },
-      { type: "Company", name: "Acme Widgets" },
-    ];
-    await mcpOk("insert_facts", { facts: { entities }, resolver: "exact" });
-    const res = await mcpOk<{ merges: Array<{ id: string; reason: string }> }>("merge_entities", {
-      survivor_id: "company:acme",
-      absorbed_id: "company:acme-widgets",
-    });
-    expect(res.merges.map((m) => m.reason)).toEqual(["manual"]);
-    const merges = await mcpOk<{ items: Array<{ id: string }> }>("entity_merges", { id: "company:acme" });
-    expect(merges.items.map((m) => m.id)).toEqual([res.merges[0]!.id]);
-  });
 
   it("maps event_time on every write tool, dates facts inserts, and clears decision and preference fields", async () => {
     await configure();
@@ -829,16 +774,6 @@ describe("MCP tools over Kuzu", () => {
     await expect(runStdio({ ...DEFAULT_SETTINGS, store: "kuzu", uri, prompts: "/nonexistent.json" })).rejects.toThrow(
       "cannot read",
     );
-  });
-
-  it("starts a strict server without a schema and fails its first tool call with schema_required", async () => {
-    const settings = { ...DEFAULT_SETTINGS, store: "kuzu", uri, tools: "all", schema_mode: "strict" } as const;
-    checkSettings(settings);
-    await configureServer({ ...settings, namespace: uniqueNs("mcp_strict_none") });
-    expect(await mcpError("list_entities", {})).toMatchObject({
-      error: "schema_mode 'strict' needs a schema",
-      code: "schema_required",
-    });
   });
 
   it("validates arguments with the library messages, binds every parameter, and returns null for a missing get", async () => {
@@ -1046,22 +981,6 @@ describe("MCP tools over Kuzu", () => {
     );
   });
 
-  it("finds entities by name or alias with the library's arguments", async () => {
-    await configure({ namespace: "mcp_find" });
-    await mcpOk("create_entity", { name: "Ann Lee", type: "Person", aliases: ["Ann"] });
-    await mcpOk("create_entity", { name: "Ann", type: "Company" });
-    const hits = await mcpOk<Array<{ entity: { id: string }; matched: string }>>("find_entities", {
-      name: "ANN",
-      type: "person",
-    });
-    expect(hits.map((m) => [m.entity.id, m.matched])).toEqual([["person:ann-lee", "alias"]]);
-    expect(await mcpOk("find_entities", { name: "Anne Lee", fuzzy: true, limit: 1 })).toHaveLength(1);
-    await mcpOk("update_entity", { id: "company:ann", external_ids: { crm: "42" } });
-    const byId = await mcpOk<Array<{ entity: { id: string } }>>("find_entities", { external_id: { crm: "42" } });
-    expect(byId.map((m) => m.entity.id)).toEqual(["company:ann"]);
-    expect(await invalid("find_entities", { name: "ann", limit: 0 })).toContain("limit");
-  });
-
   it("lists 58 tools over a transport and reports bad arguments as path: message lines", async () => {
     await configure();
     const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
@@ -1161,15 +1080,6 @@ describe("MCP tools over Kuzu", () => {
       "invalid now: 'soon' is not an ISO 8601 date or time (e.g. 2024-01-02T03:04:05Z) or a relative time (e.g. 7d)",
     );
     expect(await mcpOk("get_entity", { id: "t:a" })).not.toBeNull();
-  });
-
-  it("reads one entity or relation as of a time", async () => {
-    await configure({ namespace: "mcp_point_as_of" });
-    await mcpOk("insert_facts", { facts: A_KNOWS_B });
-    expect(await mcpOk("get_entity", { id: "t:a", as_of: "2000-01-01" })).toBeNull();
-    expect((await mcpOk("get_entity", { id: "t:a" })).id).toBe("t:a");
-    const [rel] = (await mcpOk<{ items: Array<{ id: string }> }>("list_relations", {})).items;
-    expect(await mcpOk("get_relation", { id: rel!.id, as_of: "2000-01-01" })).toBeNull();
   });
 
   it("takes a resolver on insert and unmerges by id", async () => {

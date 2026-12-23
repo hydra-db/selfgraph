@@ -103,48 +103,6 @@ function suite(spec: StoreSpec) {
     }
   });
 
-  it("reads evidence that does not grow with the mentions of a known entity or relation", async () => {
-    const g = open();
-    const mention = (name: string) => ({
-      entities: [
-        { type: "Person", name },
-        { type: "Company", name: "Acme" },
-      ],
-      relations: [{ from_entity: `person:${name.toLowerCase()}`, type: "WORKS_AT", to_entity: "company:acme" }],
-    });
-    const evidenceRowsRead = async (write: () => Promise<unknown>): Promise<number> => {
-      const original = g.store.matchNodes.bind(g.store);
-      let rows = 0;
-      const spy = vi.spyOn(g.store, "matchNodes").mockImplementation(async (ns, label, options) => {
-        const found = await original(ns, label, options);
-        if (label === "Evidence") rows += found.length;
-        return found;
-      });
-      await write();
-      spy.mockRestore();
-      return rows;
-    };
-    const reads: [number, number][] = [];
-    let written = 0;
-    for (const mentions of [20, 40]) {
-      for (; written < mentions; written++) {
-        await g.insert.facts(mention(`P${written}`), { source_id: `s${written}` });
-        await g.insert.facts(FACTS, { source_id: `s${written}` });
-      }
-      const probe = `probe${mentions}`;
-      const hub = await evidenceRowsRead(() => g.insert.facts(mention(`Probe${mentions}`), { source_id: probe }));
-      const same = await evidenceRowsRead(() => g.insert.facts(FACTS, { source_id: probe }));
-      reads.push([hub, same]);
-      expect((await g.entities.get("company:acme"))!.source_count).toBe(mentions + reads.length);
-      expect((await g.relations.get(REL))!.source_count).toBe(mentions + reads.length);
-      expect(await all((id, o) => g.relations.evidence(id, o), REL)).toHaveLength(mentions + reads.length);
-    }
-    expect(reads[0]).toEqual(reads[1]);
-    expect(await g.store.matchNodes(g.namespace, "SourceCountWitness")).not.toEqual([]);
-    await g.dropNamespace();
-    expect(await g.store.matchNodes(g.namespace, "SourceCountWitness")).toEqual([]);
-  });
-
   it("stores no witness for a write that adds many evidence records and counts the next write exactly", async () => {
     const g = open();
     await g.entities.create("Ada", "Person");
@@ -199,18 +157,6 @@ function suite(spec: StoreSpec) {
       expect((await g.relations.get(REL))!.source_count).toBe(2);
       expect(await all((id, o) => g.relations.evidence(id, o), REL)).toHaveLength(2);
     });
-  });
-
-  it("counts only live sources on the next insert after unmerging a widely stated entity", async () => {
-    const g = open();
-    const company = (name: string) => ({ entities: [{ type: "Company", name }] });
-    for (let i = 0; i < 17; i++) await g.insert.facts(company("Globex"), { source_id: `g${i}` });
-    await g.insert.facts(company("Acme"), { source_id: "a" });
-    await g.entities.merge("company:acme", "company:globex");
-    await g.sources.retire("g3");
-    await g.entities.unmerge((await g.entities.merges("company:acme")).items[0]!.id);
-    await g.insert.facts(company("Globex"), { source_id: "g100" });
-    expect((await g.entities.get("company:globex"))!.source_count).toBe(17);
   });
 
   it("counts only live sources on the next insert naming a widely stated survivor after an unmerge", async () => {

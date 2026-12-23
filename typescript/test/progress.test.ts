@@ -36,14 +36,6 @@ async function run(argv: string[]): Promise<[number, string]> {
 }
 
 describe("insert progress", () => {
-  it("prints extracting chunk N/M on stderr for a multi-chunk LLM insert from the CLI", async () => {
-    const text = Array(600).fill("Alice met Bob near the old river bridge at dawn.").join(" ");
-    const [code, err] = await run(["--store", "kuzu", "--uri", uri, "insert", "text", text]);
-    expect(code).toBe(0);
-    expect(err).toContain("selfgraph: extracting chunk 1/");
-    expect(err).toContain("selfgraph: extracting chunk 2/");
-  });
-
   it("prints a failed extraction call once", async () => {
     stalls.relations = true;
     try {

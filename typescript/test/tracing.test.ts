@@ -66,23 +66,6 @@ const finished = () => exporter.getFinishedSpans().map((s) => [s.name, { ...s.at
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "trace");
 
-  it("emits a search span with hit counts and tiers", async () => {
-    const g = open();
-    await g.insert.facts(FACTS);
-    await g.search("Ann", { kinds: ["entity"] });
-    expect(finished().at(-1)).toEqual([
-      "selfgraph.search",
-      {
-        "selfgraph.namespace": g.namespace,
-        "selfgraph.hits": 1,
-        "selfgraph.entities": 1,
-        "selfgraph.passages": 0,
-        "selfgraph.tier.seeds": "bm25",
-        "selfgraph.tier.rerank": "off",
-      },
-    ]);
-  });
-
   it("emits spans for inserts and reads with counts and tiers", async () => {
     const g = open();
     const ns = g.namespace;

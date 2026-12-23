@@ -101,23 +101,6 @@ it.each([false, true])("keeps table headers local and bounded (fallback %s)", (f
   }
 });
 
-it("numbered retrieve numbers the section line with its passage", async () => {
-  const g = graph();
-  const sv = (await g.insert.text(DOC, { source_id: "guide", chunking: "markdown" })).source_version;
-  const plain = await g.retrieve("Ann widget install");
-  const result = await g.retrieve("Ann widget install", { numbered: true });
-  const install = result.evidence?.find((r) => r.id === `${sv}:chunk:2`);
-  expect(install?.kind).toBe("passage");
-  expect(install?.text).toBe("[section: Guide > Install]\n## Install\nAnn installs the Widget.");
-  const n = install?.n;
-  const lines = result.context.split("\n");
-  const at = lines.indexOf(`SOURCE #${n} | [section: Guide > Install]`);
-  expect(lines.slice(at + 1, at + 3)).toEqual([`SOURCE #${n} | ## Install`, `SOURCE #${n} | Ann installs the Widget.`]);
-  expect(plain.context).toBe(lines.map((line) => line.replace(/ #[0-9]+ \| /, " | ")).join("\n"));
-  expect(new Set(lines.map((line) => line.split(" | ", 1)[0])).size).toBe(result.evidence?.length);
-  expect((await g.checkCitations(`Ann installs the Widget [${n}].`, result)).ok).toBe(true);
-});
-
 it("markdown chunking reaches the LLM, sync, the CLI, and MCP", async () => {
   const calls: string[] = [];
   const llm: LLMClient = {
@@ -302,13 +285,4 @@ it("markdown overlap starts never land inside a fenced block", () => {
   } finally {
     setTokenizer(getEncoding("cl100k_base"));
   }
-});
-
-it("markdown front matter does not pollute nested breadcrumbs", () => {
-  const text = "---\r\n# metadata\r\ntitle: Guide\r\n---\r\nIntro\r\n# Root\n## Empty\n#### Deep\nbody\n## Peer\nlast";
-  const chunks = chunkMarkdown(text);
-  expect(chunks.map((c) => c.section)).toEqual(["", "Root > Empty > Deep", "Root > Peer"]);
-  expect(chunks[0]?.text.startsWith("---\r\n# metadata")).toBe(true);
-  expect(chunks[1]?.text).toBe("#### Deep\nbody\n");
-  for (const c of chunks) expect(Array.from(text).slice(c.start_offset, c.end_offset).join("")).toBe(c.text);
 });

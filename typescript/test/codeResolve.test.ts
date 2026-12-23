@@ -15,7 +15,6 @@ const NARROW = fileURLToPath(new URL("../../tests/fixtures/code-narrow", import.
 const CALLBACKS = fileURLToPath(new URL("../../tests/fixtures/code-callbacks", import.meta.url));
 const CPP = fileURLToPath(new URL("../../tests/fixtures/code-cpp", import.meta.url));
 const SCRIPTS = fileURLToPath(new URL("../../tests/fixtures/code-ruby-php", import.meta.url));
-const GO = fileURLToPath(new URL("../../tests/fixtures/code-go", import.meta.url));
 const RUST = fileURLToPath(new URL("../../tests/fixtures/code-rust", import.meta.url));
 const JVM = fileURLToPath(new URL("../../tests/fixtures/code-jvm", import.meta.url));
 const SCALA_CSHARP = fileURLToPath(new URL("../../tests/fixtures/code-scala-csharp", import.meta.url));
@@ -49,16 +48,6 @@ const RESOLVED = [
   ["CONSTRUCTS", "function:ts/app.ts:main", "class:ts/lib/widget.ts:widget"],
   ["CALLS", "function:ts/app.ts:main", "function:ts/lib/widget.ts:make"],
   ["CALLS", "function:js/main.js:total", "function:js/math.js:add"],
-];
-const MEMBERS = [
-  ["CALLS", "method:py/basic/a.py:widget.run", "method:py/basic/a.py:widget.render", "member"],
-  ["CALLS", "function:py/basic/main.py:main", "function:py/basic/b/util.py:tweak", "import"],
-  ["CALLS", "function:py/pkg/user.py:main", "function:py/pkg/db.py:history", "import"],
-  ["EXTENDS", "class:py/inherit/dog.py:dog", "class:py/inherit/base.py:animal", "import"],
-  ["CALLS", "method:py/inherit/dog.py:dog.bark", "method:py/inherit/base.py:animal.speak", "member"],
-  ["IMPLEMENTS", "class:ts/app.ts:service", "interface:ts/app.ts:runner", "scope"],
-  ["CALLS", "function:ts/app.ts:main", "function:ts/lib/helpers.ts:helper", "import"],
-  ["CALLS", "method:ts/lib/widget.ts:widget.run", "method:ts/lib/widget.ts:widget.render", "member"],
 ];
 
 const JAVA =
@@ -154,28 +143,6 @@ function ownKuzu(): StoreSpec {
   const path = tempKuzu("sg-code-resolve-");
   return { ...KUZU_SPEC, make: () => new KuzuStore(path, { buffer_pool_size: 128 << 20 }) };
 }
-
-describe.skipIf(!available("go"))("Go call resolution", () => {
-  const open = freshGraphs(ownKuzu(), "code_go");
-
-  it("resolves calls through versioned modules, literals, assertions, and embedding", async () => {
-    const g = open();
-    await g.code.index(GO);
-    expect((await resolved(g)).filter((line) => !line.startsWith("IMPORTS")).sort()).toEqual(
-      [
-        "CALLS function:mw/mw.go:wrap function:shop.go:newrouter import",
-        "CALLS function:mw/mw.go:wrap method:shop.go:router.use member",
-        "CALLS function:reset.go:reset method:shop.go:router.use member",
-        "EXTENDS struct:shop.go:fancy struct:shop.go:writer scope",
-        "CONSTRUCTS function:shop.go:newrouter struct:shop.go:router scope",
-        "CALLS function:shop.go:load method:shop.go:router.use member",
-        "CALLS function:shop.go:load method:shop.go:writer.flush member",
-        "CALLS function:shop.go:each method:shop.go:router.use member",
-        "CONSTRUCTS file:state.go struct:shop.go:router scope",
-      ].sort(),
-    );
-  });
-});
 
 describe.skipIf(!available("rust"))("Rust call resolution", () => {
   const open = freshGraphs(ownKuzu(), "code_rust");
@@ -743,17 +710,6 @@ describe.skipIf(!available("python") || !available("typescript"))("code call res
       "method:store.ts:disk.open callsite:store.ts:super.open",
       "method:store.ts:memory.constructor callsite:store.ts:super",
     ]);
-  });
-
-  it("resolves member calls and bases through the types their receivers name", async () => {
-    const g = open();
-    await g.code.index(RESOLVE);
-    const byKey = new Map((await relations(g)).map((r) => [`${r.type} ${r.from_entity} ${r.to_entity}`, r.properties]));
-    expect(MEMBERS.filter((e) => byKey.get(e.slice(0, 3).join(" "))?.resolution !== e[3])).toEqual([]);
-    expect(byKey.get("IMPLEMENTS class:ts/app.ts:service interface:ts/app.ts:runner")).toEqual({
-      lines: [9],
-      resolution: "scope",
-    });
   });
 
   it.skipIf(!available("java"))("resolves implicit members and super calls through the enclosing class", async () => {

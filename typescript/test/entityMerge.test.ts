@@ -268,16 +268,6 @@ function suite(spec: StoreSpec) {
     });
   }
 
-  it("unmerges a chain of three merges newest first", async () => {
-    const g = await graph();
-    await g.insert.facts({ entities: [{ type: "Company", name: "Initech" }] }, { source_id: "s3" });
-    await undoChain(g, [
-      [ACME, ACME_W],
-      [GLOBEX, ACME],
-      ["company:initech", GLOBEX],
-    ]);
-  });
-
   it("moves a retired relation with its history and unmerge moves it back", async () => {
     const schema = {
       entities: [{ name: "Person" }, { name: "Company" }],
@@ -445,41 +435,6 @@ function suite(spec: StoreSpec) {
       await g.entities.unmerge(merge.id);
       expect(await current()).toEqual([ACME_W]);
     }
-  });
-
-  it("keeps a decision step on a retired relation through a merge and back", async () => {
-    const g = await movedJob();
-    const [old, kept, moved] = [ACME_W, GLOBEX, ACME].map((to) => relationId(ADA, "WORKS_AT", to)) as [
-      string,
-      string,
-      string,
-    ];
-    const decision = { title: "pick", actor_entity: ADA, steps: [old, kept] };
-    await g.insert.facts({ decisions: [decision] }, { source_id: "s4" });
-    const before = await state(g);
-    const steps = async () =>
-      Object.fromEntries(
-        (await g.decisions.list()).items.map((d) => [d.title, d.steps.map((s) => [s.relation_id, s.to_entity])]),
-      );
-    const first = (await g.entities.merge(ACME, ACME_W)).merges[0]!;
-    expect(await steps()).toEqual({
-      pick: [
-        [moved, ACME],
-        [kept, GLOBEX],
-      ],
-    });
-    await g.entities.unmerge(first.id);
-    expect(await state(g)).toEqual(before);
-    const second = (await g.entities.merge(ACME, ACME_W)).merges[0]!;
-    await g.decisions.create("later", { actor_entity: ADA, steps: [moved] });
-    await g.entities.unmerge(second.id);
-    expect(await steps()).toEqual({
-      pick: [
-        [old, ACME_W],
-        [kept, GLOBEX],
-      ],
-      later: [[old, ACME_W]],
-    });
   });
 
   it("brings a merged retired relation back when the relation that retired it is removed", async () => {

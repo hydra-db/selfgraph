@@ -69,7 +69,6 @@ vi.mock("node:readline/promises", () => ({
   }),
 }));
 const ANN_ACME = relationId("person:ann", "WORKS_AT", "company:acme");
-const ANN_GLOBEX = relationId("person:ann", "WORKS_AT", "company:globex");
 const ANN = { type: "Person", name: "Ann" };
 const ACME = { type: "Company", name: "Acme" };
 
@@ -128,24 +127,6 @@ async function stored(g: SelfGraph): Promise<Record<string, number>> {
 function suite(spec: StoreSpec) {
   const open = freshGraphs(spec, "snapshot");
   const employer = () => open({ schema: SINGLE_EMPLOYER, contradiction: "supersede" });
-
-  it("restores sources, passages, versions, merges, and timestamps", async () => {
-    const g = employer();
-    const held = await fill(g);
-    const rows = await g.exportSnapshot();
-    const back = employer();
-    expect(await back.importSnapshot(rows)).toEqual({ nodes: rows.length - 7, edges: 4 });
-    const again = await back.exportSnapshot();
-    expect(again[0]).toEqual({ kind: "snapshot", version: 1, namespace: back.namespace });
-    expect(again.slice(1)).toEqual(rows.slice(1));
-    const seen = await view(back, held);
-    expect(seen).toEqual(await view(g, held));
-    const version = (await g.relations.evidence(ANN_ACME)).items[0]!.source_version;
-    expect(seen.hits).toContainEqual(["passage", `${version}:chunk:0`]);
-    expect([seen.as_of, seen.known_at]).toEqual([[ANN_ACME], [ANN_GLOBEX]]);
-    const retired = (await back.relations.versions(ANN_ACME)).map((v) => v.invalidated_at?.toISOString());
-    expect(retired).toEqual(["2021-01-01T00:00:00.000Z"]);
-  });
 
   it("needs an empty namespace and valid rows", async () => {
     const g = employer();

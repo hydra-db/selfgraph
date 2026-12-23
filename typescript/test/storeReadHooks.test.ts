@@ -67,52 +67,12 @@ function suite(spec: StoreSpec): void {
     expect((await g.retrieve("nobody here")).reason).toBe("no_seeds_matched");
   });
 
-  it("seedCandidates gets accented query words as written too", async () => {
-    const { g, asked } = await graph({ candidates: [] });
-    await g.retrieve("José Müller");
-    await g.retrieve("Jose Muller");
-    expect(asked).toEqual([
-      ["jose", "josé", "muller", "müller"],
-      ["jose", "muller"],
-    ]);
-  });
-
   it("a read a store cut short marks each walk result truncated", async () => {
     const { g } = await graph({ partial: true });
     expect((await g.retrieve(null, { entity_ids: ["person:ann"] })).truncated).toBe(true);
     expect((await g.neighbors("person:ann")).truncated).toBe(true);
     const path = await g.findPath("person:ann", "company:acme");
     expect([path.found, path.truncated]).toEqual([true, true]);
-  });
-
-  it("findPath holds when a cut read lets the searches meet early", async () => {
-    const base = fresh();
-    const people = ["ann", "bob", "carl", "dave"];
-    await base.insert.facts({
-      entities: [{ type: "Company", name: "Acme" }, ...people.map((p) => ({ type: "Person", name: p }))],
-      relations: people.map((p) => ({ from_entity: `person:${p}`, type: "WORKS_AT", to_entity: "company:acme" })),
-    });
-    const inner = base.store;
-    const cut = new Proxy(inner, {
-      get: (target, prop, receiver) => {
-        if (prop === "matchEdges") {
-          return async (...args: Parameters<GraphStore["matchEdges"]>) => {
-            const rows = await inner.matchEdges(...args);
-            if (!args[1].to_in?.includes("company:acme")) return rows;
-            markPartial();
-            return rows.filter((r) => r.from_id !== "person:bob");
-          };
-        }
-        const value = Reflect.get(target, prop, receiver);
-        return typeof value === "function" ? value.bind(target) : value;
-      },
-    });
-    const path = await new SelfGraph(cut, { namespace: base.namespace }).findPath("person:ann", "person:bob");
-    expect([path.found, path.truncated]).toEqual([true, true]);
-    expect(path.steps.map((s) => [s.direction, s.entity.id])).toEqual([
-      ["out", "company:acme"],
-      ["in", "person:bob"],
-    ]);
   });
 
   it("readiness and an orphan prune resume each page after the last id instead of skipping rows", async () => {

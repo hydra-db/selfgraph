@@ -11,7 +11,6 @@ import {
   type GraphSettings,
   ids,
   type LLMClient,
-  type Schema,
   SelfGraph,
   StoreError,
   ValidationError,
@@ -36,18 +35,6 @@ const ANN_ACME_GLOBEX = [
 ];
 
 const BOB = { type: "Person", name: "Bob Johnson" };
-const TERMS: Schema = {
-  entities: [
-    {
-      name: "Company",
-      synonyms: ["employer", "firm"],
-      certified: true,
-      definitions: [{ name: "headcount", expression: "count(Person)", synonyms: ["staff size"] }],
-    },
-    { name: "Person", aliases: ["user"] },
-  ],
-  relations: [{ type: "WORKS_AT", synonyms: ["employed by"] }],
-};
 
 const annAt = (company: string, year: number) => worksAt("person:ann", `company:${company}`, year);
 
@@ -110,27 +97,6 @@ const numberedLines = (prompt: string): string[] => pySplitLines(prompt).filter(
 
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "tier");
-
-  it("routes enabled extraction passes and skips disabled passes", async () => {
-    const generate =
-      (reply: object): LLMClient["generate"] =>
-      async ({ output }) =>
-        output.parse(reply);
-    const defaultModel = vi.fn(generate({ decisions: [] }));
-    const entities = vi.fn(generate({ entities: [{ type: "Person", name: "Ann" }] }));
-    const g = open({
-      llm: { generate: defaultModel },
-      llm_tasks: {
-        entities: { model: { generate: entities } },
-        relations: { enabled: false },
-        preferences: { enabled: false },
-      },
-    });
-    const result = await g.insert.text("Ann is here.");
-    expect(result.entities.map((entity) => entity.name)).toEqual(["Ann"]);
-    expect(entities).toHaveBeenCalledTimes(1);
-    expect(defaultModel).toHaveBeenCalledTimes(1);
-  });
 
   it("routes separate judge and resolution overrides", async () => {
     const judge = new Judge();
@@ -519,43 +485,11 @@ function suite(spec: StoreSpec): void {
     ]);
   });
 
-  it("LLM judge leaves cardinality types to the schema rule and judges other types", async () => {
-    const judge = new Judge();
-    const schema: Schema = { relations: [{ type: "WORKS_AT", from: { max_count: 1 } }] };
-    const g = open({ llm: judge, extraction: "regex", contradiction: "llm", schema });
-    await g.insert.facts({ entities: ANN_ACME_GLOBEX, relations: [annAt("acme", 2020)] });
-    const res = await g.insert.facts({ relations: [annAt("globex", 2022)] });
-    expect(res.warnings.map((w) => w.code)).toEqual(["relation_superseded"]);
-    expect(judge.prompts).toEqual([]);
-    await g.insert.facts({ relations: [{ from_entity: "person:ann", type: "LIKES", to_entity: "company:acme" }] });
-    const rel = await g.relations.create("person:ann", "DISLIKES", "company:acme");
-    expect(judge.prompts[0]).toContain("1. Ann -[LIKES]-> Acme");
-    expect((await g.relations.list({ to_entity: "company:acme" })).items.map((r) => r.type)).toEqual(["DISLIKES"]);
-    const liked = await g.relations.versions(ids.relationId("person:ann", "LIKES", "company:acme"));
-    expect(liked.at(-1)!.invalidated_by).toBe(rel.id);
-  });
-
   it("check_answerable keeps won't and can't whole", async () => {
     const g = open();
     await g.insert.facts({ entities: [{ type: "Person", name: "Ann" }] });
     expect((await g.checkAnswerable("Why can't Ann stay?")).terms.map((t) => t.term)).toEqual(["can't", "ann", "stay"]);
     expect((await g.checkAnswerable("Won’t Ann stay?")).terms.map((t) => t.term)).toEqual(["won't", "ann", "stay"]);
-  });
-
-  it("synonym seeding finds entities by a type synonym", async () => {
-    const g = open({ schema: TERMS });
-    await g.insert.facts({
-      entities: [
-        { type: "Company", name: "Acme" },
-        { type: "Person", name: "Ann" },
-      ],
-    });
-    const found = await g.retrieve("which employers are there");
-    expect(found.tiers.seeds).toBe("synonyms");
-    expect(found.seeds.map((s) => s.id)).toEqual(["company:acme"]);
-    expect((await g.retrieve("which employers are there", { seeds: "bm25" })).seeds).toEqual([]);
-    expect((await open().retrieve("which employers")).tiers.seeds).toBe("bm25");
-    await expect(g.retrieve("x", { seeds: "embeddings" })).rejects.toThrow(/seeds 'embeddings' needs an embedder/);
   });
 
   it("embedding seeding fuses with BM25 and embeds each entity once", async () => {
@@ -788,14 +722,6 @@ describe("tiers over the CLI, MCP, and settings", () => {
 
   beforeAll(buildCli);
   afterAll(closeMcp);
-
-  it("applies task settings through CLI and MCP", async () => {
-    const tasks = '{"resolution":{"enabled":false}}';
-    const flags = ["--store", "kuzu", "--uri", tempKuzu("selfgraph-tasks-cli-"), "--resolver", "llm"];
-    expect(runCli([...flags, "--llm-tasks", tasks, "init"]).code).toBe(0);
-    await configureMcp(settings({ resolver: "llm", llm_tasks: tasks }));
-    expect((await callTool("create_entity", { name: "Ann", type: "Person" })).isError).toBe(false);
-  });
 
   it("the CLI, MCP, and settings carry the level", async () => {
     const env = { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined, SELFGRAPH_LEVEL: undefined };

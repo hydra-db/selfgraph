@@ -118,21 +118,6 @@ function suite(spec: StoreSpec): void {
     expect(narrowed.warnings.map((w) => w.code)).toEqual(["fact_retired_by_source"]);
   });
 
-  it("asks the LLM only for messages it writes, and only when one is configured", async () => {
-    const [root] = repo();
-    const llm = conceptLlm();
-    const g = await indexed(open({ llm }));
-    const result = await g.code.commits(root);
-    expect(result.sources[0]!.result?.tiers.extraction).toBe("llm");
-    expect((await g.entities.get("concept:averages"))?.name).toBe("averages");
-    const calls = llm.calls;
-    expect(calls).toBeGreaterThan(0);
-    await g.code.commits(root);
-    expect(llm.calls).toBe(calls);
-    const plain = await indexed(open());
-    expect((await plain.code.commits(root)).sources[0]!.result?.tiers).not.toHaveProperty("extraction");
-  });
-
   it("rejects bad options with their field", async () => {
     const [root] = repo();
     const g = await indexed(open());

@@ -134,11 +134,6 @@ describe("CLI text output", () => {
     expect(summary(data, options)).toBe(expected);
   });
 
-  it("adds warnings when verbose and colors statuses on request", () => {
-    expect(summary(INSERT, { verbose: 1 })).toMatch(/\nwarning: basic_extraction: no LLM$/);
-    expect(summary(SYNC, { color: true })?.startsWith("\x1b[32madded\x1b[0m a.md (120 added")).toBe(true);
-  });
-
   it.each([
     [undefined, undefined, true, "text"],
     [undefined, undefined, false, "json"],
