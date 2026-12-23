@@ -1043,7 +1043,9 @@ await other.close();`;
       });
       await runner._run(`MATCH ()-[r:RELATES]->() WHERE NOT r.ns <> $ns REMOVE r.\`${key}\``, { ns });
       expect((await reader.relations.list()).items).toHaveLength(2);
-      expect((await reader.exportSnapshot()).filter((row) => row.kind === "edge")).toHaveLength(2);
+      expect(
+        (await reader.exportSnapshot({ allow_inconsistent: true })).filter((row) => row.kind === "edge"),
+      ).toHaveLength(2);
       const walked = await store.matchEdges(ns, { from_label: "Entity" });
       expect(walked).toHaveLength(2);
       expect(walked).toEqual(await store.matchEdges(ns, { from_label: "Entity", equals: { ns } }));

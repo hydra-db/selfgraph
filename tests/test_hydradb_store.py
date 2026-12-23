@@ -1046,7 +1046,7 @@ def test_edges_stored_without_the_sort_key_still_list_and_export():
         store = make_store()
         async with SelfGraph(store, namespace=ns) as g:
             listed = len((await g.relations.list()).items)
-            exported = sum(1 for row in await g.export_snapshot() if row.kind == "edge")
+            exported = sum(1 for row in await g.export_snapshot(allow_inconsistent=True) if row.kind == "edge")
             walked = await store.match_edges(ns, from_label="Entity")
             same = walked == await store.match_edges(ns, from_label="Entity", equals={"ns": ns})
             await g.drop_namespace()

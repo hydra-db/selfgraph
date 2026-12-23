@@ -29,7 +29,7 @@ from ._export import facts_document, obsidian_vault
 from ._maintenance import index_lint, inspect, namespace_lint, scan_entities, scan_relations
 from ._redact import Redact, redactor
 from ._serde import L_EVIDENCE, L_SOURCE_VERSION, L_TRACE, aware, decode_evidence, now
-from ._snapshot import check_snapshot, drop_rows, restore_rows, snapshot_rows
+from ._snapshot import check_snapshot, drop_rows, export_rows, require_consistent_export, restore_rows
 from ._telemetry import UsageReporter, counted, telemetry_enabled
 from ._telemetry import telemetry_url as check_telemetry_url
 from ._tracing import neighbors_attributes, path_attributes, retrieve_attributes, search_attributes, traced_method
@@ -1391,16 +1391,24 @@ class SelfGraph:
 
     @_store_call
     @counted("export_snapshot")
-    async def export_snapshot(self) -> list[SnapshotRow]:
+    async def export_snapshot(
+        self, *, allow_inconsistent: bool = False, **options: Unpack[_NoOptions]
+    ) -> list[SnapshotRow]:
         """Export every stored row of the namespace, for a backup that import_snapshot restores in full.
 
         Unlike export_facts, the snapshot keeps retired relation versions, sources with their versions and passages,
         evidence, merge records, profiles, and decisions, each with its stored timestamps, so a restored graph
-        answers as_of, known_at, and passage search as the original did.
+        answers as_of, known_at, and passage search as the original did. SQLite and Kuzu read every row from one
+        committed state; any other store raises StoreError with code inconsistent_snapshot before reading.
 
+        @param allow_inconsistent (bool): export from a store that cannot read one committed state anyway, so a
+            write during the export can leave an old row beside a new one.
         @return (list[SnapshotRow]): the header row, node and edge rows, then the end row with their counts.
         """
-        return await snapshot_rows(await self._reader(), self.namespace)
+        check_options("export_snapshot", options, ["allow_inconsistent"])
+        _ops._require_bool("allow_inconsistent", allow_inconsistent)
+        require_consistent_export(self.store, allow_inconsistent)
+        return await export_rows(await self._reader(), self.namespace)
 
     @_store_call
     @counted("import_snapshot")

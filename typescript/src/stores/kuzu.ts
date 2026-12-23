@@ -854,6 +854,18 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     });
   }
 
+  /**
+   * Hold every writer on this database while reading, so every read sees one committed state.
+   *
+   * Kuzu lets one process open a database to write, and every store on it in this process shares its write queue.
+   *
+   * @param fn ((reader: GraphPrimitives) => Promise<T>): the reads.
+   * @return (Promise<T>): their result, the writers held until it settles.
+   */
+  async readSnapshot<T>(fn: (reader: GraphPrimitives) => Promise<T>): Promise<T> {
+    return super.transaction(() => fn(this));
+  }
+
   /** Drain the current write group as ordered clauses separated by aggregate barriers. */
   private async flushWrites(): Promise<void> {
     const pending = this.pendingWrites.getStore();

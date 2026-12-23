@@ -7292,8 +7292,9 @@ async def snapshot_case(graph):
     @return (dict): each row's shape, the drop dry run's counts, and each error's fields.
     """
     exported = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_export")
-    rows = [row.model_dump() for row in await exported.export_snapshot()]
+    rows = [row.model_dump() for row in await exported.export_snapshot(allow_inconsistent=True)]
     empty = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_snapshot")
+    refused = SelfGraph(store=Neo4jStore("bolt://127.0.0.1:1"))
     entity = next(r for r in rows if r.get("label") == "Entity")
     bad = [
         {},
@@ -7318,6 +7319,11 @@ async def snapshot_case(graph):
             await error_of(empty.drop_namespace(dry_runn=True)),
             await error_of(empty.drop_namespace(dry_run="yes")),
             await error_of(empty.drop_namespace(confirm=1)),
+        ],
+        "export_errors": [
+            await error_of(refused.export_snapshot()),
+            await error_of(empty.export_snapshot(allow_inconsistent="yes")),
+            await error_of(empty.export_snapshot(allow_inconsistant=True)),
         ],
     }
 

@@ -2601,14 +2601,23 @@ export function buildParser(): Command<[], GlobalOptions> {
     .description(
       "write every stored row of the namespace, history included, as JSONL to FILE, or '-' or none for stdout",
     )
-    .action((file: string | undefined, _o, cmd) =>
+    .option(
+      "--allow-inconsistent",
+      "export from a store that cannot read one committed state, though a write during it can mix states",
+    )
+    .action((file: string | undefined, opts, cmd) =>
       emit(cmd, async (g) => {
-        const rows = await g.exportSnapshot();
+        const rows = await g.exportSnapshot({ allow_inconsistent: opts.allowInconsistent === true });
         const text = rows.map((row) => pyJsonDumps(row, { sortKeys: true, ensureAscii: false })).join("\n");
         if (file === undefined || file === "-") return new Text(text);
+        const work = `${file}.partial`;
         try {
-          writeFileSync(file, `${text}\n`, "utf8");
+          writeFileSync(work, `${text}\n`, "utf8");
+          renameSync(work, file);
         } catch (exc) {
+          try {
+            unlinkSync(work);
+          } catch {}
           throw new ValidationError(`cannot write the snapshot to ${pyRepr(file)}: ${writeError(exc)}`, {
             field: "file",
           });

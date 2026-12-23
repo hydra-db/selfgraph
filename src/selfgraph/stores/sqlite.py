@@ -434,6 +434,38 @@ class SQLiteStore(AutoCommitStore):
             if began:
                 await self._settle(self._end, True)
 
+    def _begin_read(self) -> bool:
+        """Open a read transaction and read once, so every later read sees the file as it is now.
+
+        @return (bool): True when this call opened it, False when a transaction was already open.
+        """
+        self._require_open()
+        if self._conn.in_transaction:
+            return False
+        self._sqlite(self._conn.execute, "BEGIN")
+        try:
+            self._sqlite(self._conn.execute, "SELECT count(*) FROM sqlite_master")
+        except BaseException:
+            self._end(False)
+            raise
+        return True
+
+    @asynccontextmanager
+    async def read_snapshot(self):
+        """Read inside one SQLite read transaction, holding this store's writes, so every read sees one committed state.
+
+        Writers on other connections to the file still commit; in WAL mode the reads do not see them.
+
+        @return (AsyncIterator[SQLiteStore]): this store, its read transaction ended on exit.
+        """
+        async with super().transaction():
+            began = await self._settle(self._begin_read, undo=partial(self._end, False))
+            try:
+                yield self
+            finally:
+                if began:
+                    await self._settle(self._end, False)
+
     async def run_cypher(
         self, query: str, params: Mapping[str, JsonValue] | None = None, **limits: Any
     ) -> CypherResult:

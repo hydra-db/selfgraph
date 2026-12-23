@@ -481,6 +481,14 @@ This store is read-only, so it refuses every write. A Postgres store reads table
 
 This store has no Cypher engine, or reads rows only by id, by a name match, or by a walk from known rows. Use retrieve, entities.get, neighbors, or find_path instead of a call that lists every row or runs Cypher.
 
+#### `inconsistent_snapshot`
+
+This store cannot read every row from one committed state, so a write during the export could leave the snapshot holding an old row beside a new one. Export from a SQLite or Kuzu store, or stop every writer first. Do not set `allow_inconsistent` (`--allow-inconsistent` in the CLI) unless the user asks.
+
+`export_snapshot` raises it before reading anything, with field
+`allow_inconsistent`. SQLite and Kuzu read the whole export from one committed
+state ([Snapshot backup and restore](retrieval.md#snapshot-backup-and-restore)).
+
 #### `graph_unavailable`
 
 The pg_hydradb graph is not registered, is paused, or this login cannot read its tables. Do what the message says, or ask the database owner to register the graph, refresh it, or grant SELECT.

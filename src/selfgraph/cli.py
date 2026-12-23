@@ -869,17 +869,26 @@ async def _view_graph(graph, args):
 async def _export_snapshot(graph, args):
     """Export every stored row of the namespace as snapshot JSONL, printed for no file or '-', else written to the file.
 
+    The file is written beside the target as FILE.partial and renamed over it only once complete, so a failed export
+    or write leaves an earlier backup at FILE as it was.
+
     @param graph (SelfGraph): the open graph.
-    @param args (argparse.Namespace): the parsed command, with file or None.
+    @param args (argparse.Namespace): the parsed command, with file or None and allow_inconsistent.
     @return (Any): the JSONL without a file, else the file and the node and edge counts.
     """
-    rows = await graph.export_snapshot()
+    rows = await graph.export_snapshot(allow_inconsistent=args.allow_inconsistent)
     text = "\n".join(json.dumps(row.model_dump(), sort_keys=True, ensure_ascii=False) for row in rows)
     if args.file in (None, "-"):
         return _Text(text)
+    work = f"{args.file}.partial"
     try:
-        Path(args.file).write_text(f"{text}\n", encoding="utf-8")
-    except OSError as exc:
+        Path(work).write_text(f"{text}\n", encoding="utf-8")
+        os.replace(work, args.file)
+    except BaseException as exc:
+        with contextlib.suppress(OSError):
+            os.remove(work)
+        if not isinstance(exc, OSError):
+            raise
         kind = _WRITE_ERRORS.get(exc.errno) or exc.strerror or exc
         raise ValidationError(f"cannot write the snapshot to {args.file!r}: {kind}", field="file") from exc
     kinds = [row.kind for row in rows]
@@ -1788,6 +1797,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="write every stored row of the namespace, history included, as JSONL to FILE, or '-' or none for stdout",
     )
     es.add_argument("file", nargs="?")
+    es.add_argument(
+        "--allow-inconsistent",
+        action="store_true",
+        help="export from a store that cannot read one committed state, though a write during it can mix states",
+    )
     es.set_defaults(func=_export_snapshot)
     im = sub.add_parser("import", help="restore an export").add_subparsers(dest="target", required=True)
     ims = im.add_parser("snapshot", help="restore snapshot JSONL from FILE ('-' for stdin) into an empty namespace")

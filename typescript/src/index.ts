@@ -15,6 +15,7 @@ export {
   type CheckAnswerableOptions,
   type DiffOptions,
   type DropNamespaceOptions,
+  type ExportSnapshotOptions,
   SelfGraph,
   type SelfGraphOptions,
   type SuggestSchemaOptions,

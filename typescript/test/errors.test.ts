@@ -390,6 +390,8 @@ describe("error codes", () => {
       wrong_engine: () => mapError(hydradb, "", "unsupported protocol version"),
       read_only_store: () => raise(readOnlyStore("upsertNode")),
       unsupported_read: () => raise(unsupportedRead("count every row")),
+      inconsistent_snapshot: () =>
+        new SelfGraph(new Neo4jStore(CLOSED_PORT, { auth: ["neo4j", "pw"] })).exportSnapshot(),
       graph_unavailable: () => raise(graphUnavailable("work", "cannot be read by this login")),
       write_too_large: () => hydradb.upsertNode("n", "Entity", "x", { id: "x", blob: "x".repeat(3_000_000) }),
       write_conflict: () => mapError(hydradb, "", "transaction conflict"),

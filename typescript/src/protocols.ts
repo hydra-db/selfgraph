@@ -353,6 +353,13 @@ export interface GraphStore extends GraphPrimitives {
    * @return (T): the result of fn.
    */
   transaction<T>(fn: (tx: GraphPrimitives) => Promise<T>): Promise<T>;
+  /**
+   * Run reads that all see one committed state, for a store that can hold one; exportSnapshot needs it.
+   *
+   * @param fn ((reader: GraphPrimitives) => Promise<T>): the reads.
+   * @return (T): the result of fn.
+   */
+  readSnapshot?<T>(fn: (reader: GraphPrimitives) => Promise<T>): Promise<T>;
   /** Release the connection lease a read scope took when its first statement pinned the connection. */
   releaseRead?(): void;
   close?(): Promise<void>;

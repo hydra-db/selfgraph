@@ -115,10 +115,11 @@ import { decodeEvidence } from "./serde.js";
 import {
   checkSnapshot,
   dropRows,
+  exportRows,
+  requireConsistentExport,
   restoreRows,
   type SnapshotImport,
   type SnapshotRow,
-  snapshotRows,
 } from "./snapshot.js";
 import {
   clamp,
@@ -173,6 +174,12 @@ export interface DropNamespaceOptions {
 }
 
 const DROP_KEYS = keysOf<DropNamespaceOptions>({ dry_run: true, confirm: true });
+
+export interface ExportSnapshotOptions {
+  allow_inconsistent?: boolean;
+}
+
+const EXPORT_SNAPSHOT_KEYS = keysOf<ExportSnapshotOptions>({ allow_inconsistent: true });
 
 export interface SelfGraphOptions {
   telemetry?: boolean | null;
@@ -803,12 +810,22 @@ export class SelfGraph {
   /**
    * Export every stored row of the namespace, for a backup that importSnapshot restores in full.
    *
-   * Unlike exportFacts, the snapshot keeps retired relation versions, sources with their versions and passages, evidence, merge records, profiles, and decisions, each with its stored timestamps, so a restored graph answers as_of, known_at, and passage search as the original did.
+   * Unlike exportFacts, the snapshot keeps retired relation versions, sources with their versions and passages, evidence, merge records, profiles, and decisions, each with its stored timestamps, so a restored graph answers as_of, known_at, and passage search as the original did. SQLite and Kuzu read every row from one committed state; any other store throws StoreError with code inconsistent_snapshot before reading.
    *
+   * @param options (ExportSnapshotOptions): allow_inconsistent exports from a store that cannot read one committed state anyway, so a write during the export can leave an old row beside a new one.
    * @return (SnapshotRow[]): the header row, node and edge rows, then the end row with their counts.
    */
-  async exportSnapshot(): Promise<SnapshotRow[]> {
-    return this.graph.read((store, ns) => snapshotRows(store, ns));
+  async exportSnapshot(options: ExportSnapshotOptions = {}): Promise<SnapshotRow[]> {
+    if (!isPlainObject(options)) {
+      throw new ValidationError(`export_snapshot options must be an object, got ${typeName(options)}`, {
+        field: "options",
+      });
+    }
+    checkOptions("export_snapshot", options, EXPORT_SNAPSHOT_KEYS);
+    const allowInconsistent = options.allow_inconsistent === undefined ? false : options.allow_inconsistent;
+    requireBool("allow_inconsistent", allowInconsistent);
+    requireConsistentExport(this.store, allowInconsistent);
+    return this.graph.read((_store, ns) => exportRows(this.store, ns));
   }
 
   /**
