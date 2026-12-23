@@ -163,7 +163,7 @@ jobs:
           if [ "${{ matrix.python-version }}" = "3.12" ]; then
             cov=(--cov=selfgraph --cov-report=term)
           fi
-          pytest -n auto --dist worksteal --test-shard "$SHARD/2" "${cov[@]}"
+          pytest -n auto --dist worksteal --durations=0 --durations-min=0.1 --test-shard "$SHARD/2" "${cov[@]}"
         env:
           COVERAGE_CORE: sysmon
           KUZU_PATH: ${{ runner.temp }}/selfgraph-kuzu
@@ -351,7 +351,7 @@ jobs:
         uses: ./.github/actions/hydradb
         with:
           port: "17687"
-      - run: pytest $WORKERS --store-tests-only --test-shard "$SHARD/$SHARDS"
+      - run: pytest $WORKERS --durations=0 --durations-min=0.1 --store-tests-only --test-shard "$SHARD/$SHARDS"
         env:
           KUZU_PATH: ${{ runner.temp }}/selfgraph-kuzu
           SQLITE_PATH: ${{ runner.temp }}/selfgraph.db
