@@ -1,0 +1,118 @@
+{
+  "round_trip": {
+    "name": "hr",
+    "entities": [
+      {
+        "name": "Person",
+        "description": "a human",
+        "properties": [
+          {"name": "age", "type": "integer", "description": "in years"},
+          {"name": "score", "type": "float"},
+          {"name": "active", "type": "boolean"},
+          {"name": "born", "type": "datetime"},
+          {"name": "email"}
+        ]
+      },
+      {"name": "Employee", "parent": "Person"},
+      {"name": "Company"}
+    ],
+    "relations": [
+      {"type": "KNOWS", "description": "met", "from": {"types": ["Person"]}, "to": {"types": ["Person", "Company"]}},
+      {"type": "REACHES_COMPANY", "from": {"types": ["Person"]}, "to": {"types": ["Company"]}},
+      {"type": "LIKES", "from": {"types": ["Person"]}},
+      {
+        "type": "WORKS_AT",
+        "from": {"types": ["Person", "Company"], "max_count": 1},
+        "to": {"types": ["Company", "Person"], "max_count": 1}
+      }
+    ]
+  },
+  "document": {
+    "version": "0.2.0",
+    "name": "people",
+    "prefixes": {"foaf": "http://xmlns.com/foaf/0.1/"},
+    "concepts": [
+      {"name": "Code", "type": "ValueType", "extends": ["ShortCode"], "requires": ["Code <> ''"]},
+      {"name": "ShortCode", "type": "ValueType", "extends": ["Integer"]},
+      {"name": "Loop", "type": "ValueType", "extends": ["Loop"]},
+      {
+        "name": "Employee",
+        "type": "EntityType",
+        "extends": ["Any", "Agent", "Payee"],
+        "identify_by": ["nr"],
+        "relationships": [
+          {"name": "nr", "roles": [{"concept": "Code"}], "multiplicity": "OneToOne", "verbalizes": ["is"]},
+          {"name": "phone", "roles": [{"concept": "String"}]},
+          {"name": "retired", "verbalizes": ["{Employee} is retired"]},
+          {"name": "reports_to", "roles": [{"concept": "Employee", "name": "manager"}], "multiplicity": "ManyToOne"},
+          {"name": "owns", "roles": [{"concept": "Payee"}], "multiplicity": "OneToOne"},
+          {"name": "sold", "roles": [{"concept": "Payee"}, {"concept": "Date"}]},
+          {"name": "likes", "roles": [{"concept": "Ghost"}]}
+        ]
+      },
+      {"name": "Agent", "type": "EntityType"},
+      {
+        "name": "Payee",
+        "type": "EntityType",
+        "relationships": [
+          {"name": "owns", "roles": [{"concept": "Agent"}], "multiplicity": "OneToOne", "description": "holds"},
+          {"name": "Owns", "roles": [{"concept": "Payee"}], "multiplicity": "ManyToOne"}
+        ]
+      }
+    ]
+  },
+  "schema": {
+    "name": "people",
+    "entities": [
+      {
+        "name": "Employee",
+        "parent": "Agent",
+        "properties": [{"name": "nr", "type": "integer"}, {"name": "phone", "type": "json"}, {"name": "retired", "type": "boolean"}]
+      },
+      {"name": "Agent"},
+      {"name": "Payee"}
+    ],
+    "relations": [
+      {"type": "REPORTS_TO", "from": {"types": ["Employee"], "max_count": 1}, "to": {"types": ["Employee"]}},
+      {
+        "type": "OWNS",
+        "description": "holds",
+        "from": {"types": ["Employee", "Payee"]},
+        "to": {"types": ["Payee", "Agent"]}
+      }
+    ]
+  },
+  "warnings": [
+    "ontology: left out prefixes",
+    "ontology: version 0.2.0 is read as 0.3.0.dev0",
+    "value type Code: read as integer",
+    "value type Code: left out requires",
+    "value type ShortCode: read as integer",
+    "value type Loop: extends no built-in value type, so it is read as string",
+    "value type Loop: read as string",
+    "Employee: left out identify_by, extends Payee",
+    "Employee.nr: left out OneToOne multiplicity, verbalizes",
+    "Employee.phone: may hold several values, so it is read as json",
+    "Employee.retired: left out verbalizes",
+    "Employee.reports_to: left out role name",
+    "Employee.sold: left out, as it relates more than two concepts",
+    "Employee.likes: left out, as concept Ghost is not declared",
+    "relation OWNS: joins Employee.owns, Payee.owns, Payee.Owns, so each from type allows every to type",
+    "relation OWNS: left out from.max_count, as it does not hold for Employee.owns, Payee.owns, Payee.Owns together",
+    "relation OWNS: left out to.max_count, as it does not hold for Employee.owns, Payee.owns, Payee.Owns together"
+  ],
+  "malformed": [
+    [[], "ossie ontology must be an object, got array"],
+    [{"entities": []}, "an Ossie ontology needs at least one concept in concepts"],
+    [{"concepts": [{"type": "EntityType"}]}, "concepts[0].name must be a non-empty string, got None"],
+    [{"concepts": [{"name": "A", "type": "Thing"}]}, "concepts[0].type must be 'EntityType' or 'ValueType'"],
+    [
+      {"concepts": [{"name": "A", "type": "EntityType", "relationships": [{"name": "r", "multiplicity": "1"}]}]},
+      "A.r.multiplicity must be 'ManyToOne' or 'OneToOne'"
+    ],
+    [
+      {"concepts": [{"name": "A", "type": "EntityType", "description": 1}]},
+      "A.description must be a string, got number"
+    ]
+  ]
+}

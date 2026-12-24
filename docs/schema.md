@@ -577,7 +577,7 @@ Within the mapped subset above, a round trip is lossless. Outside it:
 Each direction names every loss in one warning on the `selfgraph` logger. The
 CLI and TypeScript print it on stderr.
 
-## Apache Ossie export
+## Apache Ossie export and import
 
 `schema.to_ossie()` renders the schema as an
 [Apache Ossie](https://ossie.apache.org/) ontology document (spec 0.3.0.dev0). JSON is valid YAML, so the result can
@@ -596,6 +596,38 @@ and the MCP `get_schema` tool takes `format: "ossie"`.
 Export leaves out, with a warning on the `selfgraph` logger, a relation type with
 no `from` types and the properties of relation types; Ossie has no place for
 either. A schema with no entity types raises `ValidationError`.
+
+`Schema.from_ossie(document)` (TypeScript `fromOssie(document)`) is the inverse. It
+takes the parsed document and returns the schema with a `warnings` list that
+names each thing it could not keep:
+
+```python
+import json
+
+from selfgraph import Schema
+
+schema, warnings = Schema.from_ossie(json.load(open("people.ontology.json")))
+```
+
+The CLI is `selfgraph schema import --from ossie FILE`. It prints the schema and
+writes the warnings to stderr. The file must be JSON, so convert a YAML document first.
+
+| Ossie | SelfGraph |
+|-------|-----------|
+| `EntityType` concept | Entity type. The first declared concept in `extends` is its `parent`. |
+| `ValueType` concept | No type of its own. A property that uses it gets the type of the built-in value type it extends. |
+| Relationship to a value type | Property. `Date` and `DateTime` become `datetime`, `Decimal` becomes `float`. Without a `multiplicity` it may hold several values, so it becomes `json`. |
+| Relationship with no other role | `boolean` property. |
+| Relationship to an entity type | Relation type with the normalized name. `ManyToOne` sets `from.max_count` to 1, and `OneToOne` sets both sides. |
+| Relationship with more than two roles | Left out. |
+
+Relationships that share a normalized name become one relation type. It keeps a
+`max_count` only when that is no stricter than the document, and a warning says when
+one is dropped. Import reads the `concepts` and `name` keys of the published
+spec, and the `ontology` and `concept` keys that `to_ossie` in 0.4.0 writes.
+
+A round trip keeps what export writes. Relation types come back in upper snake case and
+may change order, and a `json` property comes back as `string`.
 
 ## TypeScript
 

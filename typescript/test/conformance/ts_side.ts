@@ -77,6 +77,7 @@ import {
   DefaultResolver,
   FalkorDBStore,
   fromNeo4jOntology,
+  fromOssie,
   fromTables,
   HydraDBStore,
   ids,
@@ -995,13 +996,14 @@ export function neo4jExportWarnings(): string {
 }
 
 /**
- * Export a schema with aliases and OneToMany multiplicity to Ossie, and return the document and warnings.
+ * Export a schema with aliases and OneToMany multiplicity to Ossie, then import it and a foreign document.
  *
- * @return ({ doc: unknown; warnings: string }): the Ossie document and the logged warning lines joined by newlines.
+ * @return ({ doc: unknown; warnings: string; imported: unknown }): the Ossie document, the logged warning lines joined by newlines, and each imported schema.
  */
-export function ossieExport(): { doc: unknown; warnings: string } {
+export function ossieExport(): { doc: unknown; warnings: string; imported: unknown } {
   const { result, logs } = capturedLogs(() => toJsonable(toOssie(Schema.parse(OSSIE_SPEC))));
-  return { doc: result, warnings: logs };
+  const fixture = JSON.parse(readFileSync(new URL("../../../tests/fixtures/ossie.json", import.meta.url), "utf8"));
+  return { doc: result, warnings: logs, imported: toJsonable([fromOssie(result), fromOssie(fixture.document)]) };
 }
 
 const JSON_INPUTS = ["NaN", "Infinity", "-Infinity", "1.5", "[1]", "nope"];
@@ -1315,7 +1317,7 @@ export function schemaWarnings(): {
   intervals: Array<number | string>;
   terms_subtypes: unknown[];
   neo4j_dropped: string;
-  ossie: { doc: unknown; warnings: string };
+  ossie: { doc: unknown; warnings: string; imported: unknown };
   json_constants: { flags: unknown[]; documents: unknown[] };
   lenient_event_times: Array<string | null>;
   repeated_extracted_relations: { extraction: unknown; warnings: unknown };

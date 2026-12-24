@@ -37,7 +37,7 @@ Where things live: `client.py` is the `SelfGraph` entry point. `tiers.py` holds 
 capability ladders, the `level` presets, and the `max_tier` ceilings. `insert.py` is the
 insert namespace, `schema.py` is the optional TBox that guides extraction and
 validates inserts (`_neo4j_schema.py` converts it to and from the Neo4j graph
-schema, `_tables.py` drafts one from table metadata, `_export.py` renders it as an Apache Ossie ontology and
+schema, `_tables.py` drafts one from table metadata, `_schema_import.py` reads one from an Apache Ossie ontology, `_export.py` renders it as one and
 the graph as an Obsidian vault), `terms.py` maps schema terms to their
 surface forms, `resolution.py` merges duplicate entities on insert, `contradiction.py`
 is the LLM judge behind `contradiction="llm"`, `resources/` holds the

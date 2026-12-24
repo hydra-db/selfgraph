@@ -137,7 +137,16 @@ from .protocols import (
     RerankScores,
 )
 from .resolution import DefaultResolver, EntityResolver, LLMResolver, ResolutionDecision, ResolverMode, SameEntity
-from .schema import Definition, EntityType, PropertySpec, RelationEndpoint, RelationType, Schema, TermMapping
+from .schema import (
+    Definition,
+    EntityType,
+    PropertySpec,
+    RelationEndpoint,
+    RelationType,
+    Schema,
+    SchemaImport,
+    TermMapping,
+)
 from .sync import SyncSelfGraph
 from .tiers import Level
 
@@ -240,6 +249,7 @@ __all__ = [
     "Extraction",
     "ExportFacts",
     "Schema",
+    "SchemaImport",
     "EntityType",
     "RelationType",
     "RelationEndpoint",

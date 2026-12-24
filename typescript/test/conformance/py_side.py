@@ -929,12 +929,14 @@ def neo4j_export_warnings():
 
 
 def ossie_export():
-    """Export a schema with aliases and OneToMany multiplicity to Ossie, and return the document and warnings.
+    """Export a schema with aliases and OneToMany multiplicity to Ossie, then import it and a foreign document.
 
-    @return (dict): the Ossie document and the logged warning lines joined by newlines.
+    @return (dict): the Ossie document, the logged warning lines joined by newlines, and each imported schema.
     """
     doc, warnings = captured_logs(lambda: Schema.model_validate(OSSIE_SPEC).to_ossie())
-    return {"doc": to_jsonable(doc), "warnings": warnings}
+    fixture = json.loads((Path(__file__).parents[3] / "tests" / "fixtures" / "ossie.json").read_text())
+    imported = [Schema.from_ossie(source)._asdict() for source in (doc, fixture["document"])]
+    return {"doc": to_jsonable(doc), "warnings": warnings, "imported": to_jsonable(imported)}
 
 
 JSON_INPUTS = ["NaN", "Infinity", "-Infinity", "1.5", "[1]", "nope"]
