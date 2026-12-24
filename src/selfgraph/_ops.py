@@ -1641,6 +1641,175 @@ async def validate_facts(
 _SUGGEST_SCAN = 500
 
 
+def _stored_kept(kind: str, oid: str, fields: Iterable[str]) -> InsertWarning:
+    """The insert warning for a record that kept its values because it changed after the facts were exported.
+
+    @param kind (str): "entity", "relation", "preference", or "decision".
+    @param oid (str): the record's id.
+    @param fields (Iterable[str]): the fields the facts give another value.
+    @return (InsertWarning): a "stored_kept" warning.
+    """
+    message = f"{kind} {oid} was written after these facts were exported, so it keeps its stored {', '.join(fields)}"
+    return InsertWarning(code="stored_kept", message=message)
+
+
+def _newer_edge(kind: str, prev: Relation | Preference, at: datetime) -> tuple[bool, InsertWarning | None]:
+    """Whether a relation or preference changed after an export, with the warning when it was retired since.
+
+    @param kind (str): "relation" or "preference".
+    @param prev (Relation | Preference): the newest stored version.
+    @param at (datetime): when the facts were exported.
+    @return (tuple[bool, InsertWarning | None]): whether it changed since, and the warning for a retired one.
+    """
+    if not prev.is_current and prev.invalidated_known_at is not None and aware(prev.invalidated_known_at) > at:
+        message = f"{kind} {prev.id} was retired after these facts were exported, so it stays retired"
+        return True, InsertWarning(code="stored_kept", message=message)
+    return prev.is_current and aware(prev.created_at) > at, None
+
+
+async def keep_newer(runner: GraphPrimitives, ns: str, facts: Extraction) -> tuple[Extraction, list[InsertWarning]]:
+    """Take out of exported facts what would undo a later write to an entity, relation, or preference.
+
+    A record written since the export keeps its stored values, and one retired since is left out. Decisions are
+    checked as they are written (see keep_decision).
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param facts (Extraction): the validated facts, with canonical entity ids.
+    @return (tuple[Extraction, list[InsertWarning]]): the facts to write, and a "stored_kept" warning per record
+        whose stored values differ; facts with no exported_at come back unchanged.
+    """
+    if facts.exported_at is None:
+        return facts, []
+    at = aware(facts.exported_at)
+    found: list[InsertWarning] = []
+    keyed = [(ent.id or _ids.entity_id(ent.type, ent.name), ent) for ent in facts.entities]
+    await _lock_nodes(runner, ns, L_ENTITY, sorted({*(e for e, _ in keyed), *(r.from_entity for r in facts.relations)}))
+    nodes = await _nodes_by_id(runner, ns, L_ENTITY, _dedup_list(eid for eid, _ in keyed))
+    entities = []
+    for eid, ent in keyed:
+        held = decode_entity(nodes[eid]) if eid in nodes else None
+        if held is None or held.placeholder or aware(held.updated_at) <= at:
+            entities.append(ent)
+            continue
+        merged = {
+            "aliases": _alias_list(held.name, [*held.aliases, *ent.aliases, ent.name]),
+            "external_ids": {**held.external_ids, **ent.external_ids},
+            "properties": _merge_props(held.properties, ent.properties),
+        }
+        if differ := [name for name, value in merged.items() if not _json_equal(value, getattr(held, name))]:
+            found.append(_stored_kept("entity", eid, differ))
+        kept = {"id": eid, "name": held.name, "aliases": [], "external_ids": {}, "properties": {}}
+        entities.append(ent.model_copy(update=kept))
+
+    pairs = [(r.id or _ids.relation_id(r.from_entity, r.type, r.to_entity), r) for r in facts.relations]
+    edges = await _current_relations(runner, ns, pairs)
+    relations = []
+    for rid, rel in pairs:
+        prev = _relation_of(edges[rid]) if rid in edges else None
+        newer, retired = (False, None) if prev is None else _newer_edge("relation", prev, at)
+        if retired is not None:
+            found.append(retired)
+            continue
+        if prev is not None and newer:
+            differ = (
+                [] if _json_equal(_merge_props(prev.properties, rel.properties), prev.properties) else ["properties"]
+            )
+            if rel.event_time is not None and to_iso(rel.event_time) != to_iso(prev.event_time):
+                differ.append("event_time")
+            if differ:
+                found.append(_stored_kept("relation", rid, differ))
+            rel = rel.model_copy(update={"properties": {}, "event_time": prev.event_time})
+        relations.append(rel)
+
+    preferences = []
+    for pref in facts.preferences:
+        pid = pref.id or _ids.preference_id(pref.subject_entity, pref.stance, pref.key, pref.value_entity)
+        edge = await _newest_edge(runner, ns, pid, _is_preference_type)
+        base = None if edge is None else _preference_of(edge)
+        newer, retired = (False, None) if base is None else _newer_edge("preference", base, at)
+        if retired is not None:
+            found.append(retired)
+            continue
+        if base is not None and newer:
+            differ = [
+                name
+                for name in ("strength", "about_entity")
+                if getattr(pref, name) is not None and getattr(pref, name) != getattr(base, name)
+            ]
+            if not _json_equal(_merge_props(base.properties, pref.properties), base.properties):
+                differ.append("properties")
+            if pref.event_time is not None and to_iso(pref.event_time) != to_iso(base.event_time):
+                differ.append("event_time")
+            if differ:
+                found.append(_stored_kept("preference", pid, differ))
+            kept = {"strength": None, "about_entity": None, "properties": {}, "event_time": base.event_time}
+            pref = pref.model_copy(update=kept)
+        preferences.append(pref)
+    return facts.model_copy(update={"entities": entities, "relations": relations, "preferences": preferences}), found
+
+
+def keep_decision(
+    dec: DecisionTraceInput,
+    stored: DecisionTrace | None,
+    revived: bool,
+    exported_at: datetime | None,
+    adds_only: bool,
+    written: Collection[str],
+) -> tuple[DecisionTraceInput, list[InsertWarning]]:
+    """Keep a stored decision's values over an insert that may not replace them.
+
+    A decision written after the facts were exported keeps every field. Otherwise an insert that only adds may fill
+    an empty field, and bring back a decision its sources dropped, but not change a value.
+
+    @param dec (DecisionTraceInput): the decision to write, already merged over the stored one.
+    @param stored (DecisionTrace | None): the stored trace, or None when it is new.
+    @param revived (bool): the stored trace was reversed only because its sources stopped stating it.
+    @param exported_at (datetime | None): when the facts were exported, or None.
+    @param adds_only (bool): the graph's inserts may not change a stored decision.
+    @param written (Collection[str]): the decisions this insert already wrote, which it may write again.
+    @return (tuple[DecisionTraceInput, list[InsertWarning]]): the decision to write, with a "stored_kept" warning
+        when a stored value was kept over another.
+    """
+    if stored is None or stored.id in written:
+        return dec, []
+    newer = exported_at is not None and aware(stored.updated_at) > aware(exported_at)
+    if not newer and not adds_only:
+        return dec, []
+    given = {
+        "title": _ids.normalize_text(dec.title),
+        "alternative_entities": _dedup_list(dec.alternative_entities),
+        "event_time": dec.event_time and aware(dec.event_time),
+    }
+    held = {
+        "title": stored.title,
+        "steps": [s.relation_id for s in stored.steps],
+        "actor_entity": stored.actor_entity,
+        "summary": stored.summary,
+        "rationale": stored.rationale,
+        "outcome_entity": stored.outcome_entity,
+        "alternative_entities": stored.alternative_entities,
+        "status": stored.status,
+        "event_time": stored.event_time and aware(stored.event_time),
+    }
+    if revived and not newer:
+        del held["status"]
+    kept = {
+        name: value
+        for name, value in held.items()
+        if given.get(name, getattr(dec, name)) != value and (newer or value not in (None, []))
+    }
+    if not kept:
+        return dec, []
+    if newer:
+        return dec.model_copy(update=kept), [_stored_kept("decision", stored.id, kept)]
+    message = (
+        f"decision {stored.id} keeps its stored {', '.join(kept)}, because the core tool profile cannot change a "
+        "stored decision"
+    )
+    return dec.model_copy(update=kept), [InsertWarning(code="stored_kept", message=message)]
+
+
 async def missing_entity(runner: GraphPrimitives, ns: str, eid: str) -> NotFoundError:
     """The error for an entity id that does not exist, suggesting the closest existing id of the same type.
 

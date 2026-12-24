@@ -293,6 +293,7 @@ function setFields(fields: Obj): Obj {
  * @param evidence (ReadonlyMap<string, readonly Evidence[]>): each target id's evidence records, in stored order.
  * @param preferences (readonly Preference[]): the current preferences.
  * @param decisions (readonly DecisionTrace[]): the decisions.
+ * @param exportedAt (Date): the time the reads began.
  * @return (ExportFacts): the facts, as JSON-ready data.
  */
 export function factsDocument(
@@ -301,6 +302,7 @@ export function factsDocument(
   evidence: ReadonlyMap<string, readonly Evidence[]>,
   preferences: readonly Preference[],
   decisions: readonly DecisionTrace[],
+  exportedAt: Date,
 ): ExportFacts {
   const byId = <T extends { id: string }>(items: readonly T[]) => [...items].sort((a, b) => comparePy(a.id, b.id));
   const iso = (d: Date | null | undefined) => (d == null ? null : jsonIso(d));
@@ -372,5 +374,6 @@ export function factsDocument(
       status: d.status,
       ...setFields({ event_time: iso(d.event_time) }),
     })),
+    exported_at: jsonIso(exportedAt),
   } as ExportFacts;
 }

@@ -285,6 +285,44 @@ describe("MCP write policy", () => {
     }
   });
 
+  it("does not change a stored decision in the core profile", async () => {
+    const decision = { id: "decision:db", title: "Pick a database" };
+    const first = { ...decision, status: "active" as const, outcome_entity: "company:acme" };
+    const change = { ...decision, status: "reversed", outcome_entity: "person:ann", summary: "Cheaper" };
+    for (const [tools, moves] of [
+      ["core", false],
+      ["core", true],
+      ["write", false],
+    ] as const) {
+      const namespace = `policy-${randomUUID().slice(0, 12)}`;
+      const client = await connect(tools, false, { namespace, schema: null, schema_mode: null });
+      const writer = new SelfGraph(new KuzuStore(uri), { namespace });
+      try {
+        await writer.insert.facts({ entities: PEOPLE, decisions: [first] });
+        for (const to of moves ? [`${namespace}-other`, namespace] : [])
+          expect((await client.call("use_namespace", { namespace: to }))[0]).toBe(false);
+        const [failed, out] = await client.call("insert_facts", { facts: { decisions: [change] } });
+        const stored = (await writer.decisions.get("decision:db"))!;
+        expect([failed, stored.summary]).toEqual([false, "Cheaper"]);
+        const warned = ((out.warnings ?? []) as { code: string; message: string }[]).map((w) => [w.code, w.message]);
+        if (tools === "write") {
+          expect([stored.status, stored.outcome_entity, warned]).toEqual(["reversed", "person:ann", []]);
+          continue;
+        }
+        expect([stored.status, stored.outcome_entity]).toEqual(["active", "company:acme"]);
+        expect(warned).toEqual([
+          [
+            "stored_kept",
+            "decision decision:db keeps its stored outcome_entity, status, because the core tool profile cannot change a stored decision",
+          ],
+        ]);
+      } finally {
+        await client.close();
+        await writer.close();
+      }
+    }
+  });
+
   it("install memory names only tools and arguments the installed server serves", async () => {
     const every = new Set(TOOLS.map((t) => t.name));
     const calls: Record<string, Record<string, unknown>> = {

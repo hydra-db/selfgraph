@@ -866,6 +866,7 @@ export const Extraction = z.strictObject({
   preferences: z.array(PreferenceInput).default([]),
   decisions: z.array(DecisionTraceInput).default([]),
   extraction_fingerprint: nullable(z.string()),
+  exported_at: optDate,
 });
 export type Extraction = DeepReadonly<z.input<typeof Extraction>>;
 export type ParsedExtraction = z.output<typeof Extraction>;

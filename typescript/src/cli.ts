@@ -2547,7 +2547,12 @@ export function buildParser(): Command<[], GlobalOptions> {
         } catch (exc) {
           throw new ValidationError(`cannot write the facts to ${pyRepr(file)}: ${writeError(exc)}`, { field: "file" });
         }
-        return { file, ...Object.fromEntries(Object.entries(facts).map(([key, items]) => [key, items.length])) };
+        return {
+          file,
+          ...Object.fromEntries(
+            Object.entries(facts).flatMap(([key, items]) => (Array.isArray(items) ? [[key, items.length]] : [])),
+          ),
+        };
       }),
     );
   program

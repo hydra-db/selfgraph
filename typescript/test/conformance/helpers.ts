@@ -118,6 +118,7 @@ export function roundFloats(value: unknown): unknown {
 }
 
 const MASKED: Record<string, string> = {
+  exported_at: "<ts>",
   created_at: "<ts>",
   updated_at: "<ts>",
   invalidated_known_at: "<ts>",

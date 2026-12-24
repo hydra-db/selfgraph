@@ -2836,6 +2836,19 @@ const SUGGEST_SCHEMA: Schema = {
     { type: "part of", from: { types: ["human"] } },
   ],
 };
+const EXPORT_CHANGED: Extraction = {
+  entities: [{ id: "person:ann", type: "Person", name: "Ann", aliases: ["Anna"], properties: { age: 41 } }],
+  relations: [
+    {
+      from_entity: "person:ann",
+      type: "WORKS_AT",
+      to_entity: "company:globex",
+      properties: { role: "lead" },
+      event_time: "2023-01-01",
+    },
+  ],
+  decisions: [{ title: "Hire", actor_entity: "person:ann", status: "reversed" }],
+};
 const EXPORT_LATER: Extraction = {
   entities: [
     { type: "Person", name: "Cy" },
@@ -7783,12 +7796,12 @@ async function entityLookup(graph: SelfGraph): Promise<unknown> {
 }
 
 /**
- * Export facts with certifications, evidence, a placeholder, and a retired relation, insert them, and export again.
+ * Export facts with certifications, evidence, a placeholder, and a retired relation, insert them, and export again, then insert the first export over later changes.
  *
  * @param graph (SelfGraph): the conformance graph, whose store holds separate namespaces for this case.
- * @return (Promise<{ first: Extraction; second: Extraction }>): both exports.
+ * @return (Promise<{ first: Extraction; second: Extraction; stale: unknown[] }>): both exports, and what the late insert warned, wrote, and left.
  */
-async function exportRoundTrip(graph: SelfGraph): Promise<{ first: Extraction; second: Extraction }> {
+async function exportRoundTrip(graph: SelfGraph): Promise<{ first: Extraction; second: Extraction; stale: unknown[] }> {
   const options = { schema: SUPERSEDE_SCHEMA, contradiction: "supersede" as const };
   const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_export`, ...options });
   const back = new SelfGraph(graph.store, { namespace: `${graph.namespace}_export_back`, ...options });
@@ -7796,7 +7809,14 @@ async function exportRoundTrip(graph: SelfGraph): Promise<{ first: Extraction; s
   await g.insert.facts(EXPORT_LATER);
   const first = await g.exportFacts();
   await back.insert.facts(first, { placeholders: true });
-  return { first, second: await back.exportFacts() };
+  const second = await back.exportFacts();
+  await g.insert.facts(EXPORT_CHANGED);
+  const stale = await g.insert.facts(first, { placeholders: true });
+  return {
+    first,
+    second,
+    stale: [stale.warnings.map((w) => `${w.code}: ${w.message}`), stale.outcomes, await g.exportFacts()],
+  };
 }
 
 /**
@@ -8254,7 +8274,7 @@ export async function dump(graph: SelfGraph, ns: string): Promise<unknown> {
     },
     raw_steps: (await store.matchNodes(ns, "DecisionStep")).sort((a, b) => comparePy(a.id as string, b.id as string)),
     raw_entities: rawEntities,
-    export_facts: await graph.exportFacts(),
+    export_facts: { ...(await graph.exportFacts()), exported_at: null },
     evidence,
     raw_evidence: rawEvidence,
     source_versions: sourceVersions,

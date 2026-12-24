@@ -509,7 +509,7 @@ class SelfGraph:
         self._schema = as_schema(schema)
         self._schema_unsaved = self._schema is not None
         self._schema_mode: SchemaMode = schema_mode
-        self._finishes_incomplete = True
+        self._adds_only = False
         self._ready = False
         self._closed = False
         self._writes: set[asyncio.Future[None]] = set()
@@ -1376,10 +1376,11 @@ class SelfGraph:
         Entities come with aliases, external ids, and properties; current relations with properties, evidence, and
         certifications; then current preferences, and decisions with their steps. Ids are kept, and retired versions
         and source history are left out, so inserting the export into an empty namespace and exporting again gives
-        the same JSON.
+        the same JSON but for exported_at, the time that keeps a later insert from undoing newer writes.
 
         @return (ExportFacts): the facts, whose model_dump keeps only the fields each record sets.
         """
+        exported_at = now()
         reader = await self._reader()
         ns = self.namespace
         evidence: dict[str, list] = {}
@@ -1391,6 +1392,7 @@ class SelfGraph:
             evidence,
             await _ops._paged(partial(_ops.list_preferences, reader, ns, subject_entity=None, key=None, stance=None)),
             await _ops._paged(partial(_ops.list_traces, reader, ns, actor_entity=None, status=None)),
+            exported_at,
         )
 
     @_store_call
@@ -1758,6 +1760,7 @@ class SelfGraph:
                 rewrite=partial(canonicalize_stored_types, tx, ns, schema=active_schema),
                 placeholders=missing,
             )
+            canonical, outdated = await _ops.keep_newer(tx, ns, canonical)
             resolution = None
             if active_resolver is not None:
                 dated = [
@@ -1774,7 +1777,7 @@ class SelfGraph:
                     resolution = trim_resolution(resolution, resolved)
             max_count = mode == "strict" and conflicts != "off"
             checked = await enforce_schema(tx, ns, resolved, active_schema, mode, max_count=max_count, upsert=True)
-            found = [] if extracted else _ops.folded_warnings(canonical)
+            found = [*outdated, *([] if extracted else _ops.folded_warnings(canonical))]
             if mode == "strict" and conflicts == "warn":
                 await _ops.require_max_count(tx, ns, caps, resolved.relations, default_event_time, created_at)
             await _ops.require_relation_identities(tx, ns, resolved.relations)
@@ -1894,12 +1897,16 @@ class SelfGraph:
             preferences = await revise_restated(tx, ns, source_id, preferences, created_at)
 
             decisions = []
+            written: set[str] = set()
             for dec in resolved.decisions:
                 tid = dec.id or decision_id(dec.actor_entity, dec.title)
                 await tx.lock_node(ns, L_TRACE, tid)
                 stored = await _ops.get_trace(tx, ns, tid)
                 revived = stored is not None and await _ops.reversed_by_source(tx, ns, stored)
                 dec = _restated(dec, stored, default_event_time, revived)
+                dec, kept = _ops.keep_decision(dec, stored, revived, facts.exported_at, self._adds_only, written)
+                written.add(tid)
+                found.extend(kept)
                 decisions.append(
                     await _ops.upsert_trace(
                         tx,
@@ -1942,7 +1949,7 @@ class SelfGraph:
                 produced = {r.id for r in relations}
                 at = aware(default_event_time or created_at)
                 stale = prior - produced - stated
-                if stale and not replace_source and not self._finishes_incomplete:
+                if stale and not replace_source and self._adds_only:
                     withheld = bool(stale - (await _ops._nodes_by_id(tx, ns, L_ENTITY, sorted(stale))).keys())
                 kept = await _ops.held_targets(tx, ns, stale, held) if incomplete and held is not None else set()
                 if kept:
