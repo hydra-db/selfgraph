@@ -18,6 +18,10 @@ open an issue  ->  issue /approved  ->  open a PR  ->  review & merge
 2. Wait until a maintainer approves the issue with `/approved`.
 3. Open a PR that links the approved issue with `Closes #123`.
 
+Do not open a public issue for a vulnerability. Report it privately on the
+[Security tab](https://github.com/hydra-db/selfgraph/security/advisories/new), as
+the [security policy](https://github.com/hydra-db/selfgraph/security/policy) describes.
+
 Only the issue author or a person assigned to the issue can open the PR for it.
 To work on an issue that another person opened, comment on the issue and ask a
 maintainer to assign it to you.
