@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 from helpers import mcp_session, run
+from packaging.requirements import Requirement
 
 from selfgraph import SelfGraph, _install
 from selfgraph.cli import check_server_store, main
@@ -321,6 +322,18 @@ def test_llm_extra_targets_the_running_interpreter(monkeypatch):
     monkeypatch.setattr(_install.subprocess, "run", lambda args, **kwargs: calls.append(args))
     _install.install_llm()
     assert calls == [["uv", "--no-config", "pip", "install", "--python", sys.executable, "selfgraph[llm]"]]
+
+
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="reading pyproject.toml needs tomllib")
+def test_every_extra_with_litellm_excludes_the_compromised_releases():
+    import tomllib
+
+    pyproject = tomllib.loads((Path(__file__).parent.parent / "pyproject.toml").read_text())
+    extras = pyproject["project"]["optional-dependencies"]
+    pins = {name: req for name, reqs in extras.items() for req in map(Requirement, reqs) if req.name == "litellm"}
+    assert pins.keys() == {"llm", "all"}
+    for pin in pins.values():
+        assert list(pin.specifier.filter(["1.82.6", "1.82.7", "1.82.8", "1.83.0"])) == ["1.82.6", "1.83.0"]
 
 
 def test_llm_install_skips_relative_path_entries(monkeypatch, tmp_path):
