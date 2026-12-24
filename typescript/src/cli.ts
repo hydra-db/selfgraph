@@ -580,6 +580,16 @@ function checked<T>(result: T, passed: boolean): T {
   return result;
 }
 
+/**
+ * Print a note on stderr about a command that succeeded, unless -q is given.
+ *
+ * @param cmd (Command): the command being run.
+ * @param text (string): the note.
+ */
+function note(cmd: { optsWithGlobals(): GlobalOptions }, text: string): void {
+  if (cmd.optsWithGlobals().quiet !== true) process.stderr.write(`note: ${text}\n`);
+}
+
 const flag = (key: string) => key.replace(/_(\w)/g, (_, c: string) => c.toUpperCase());
 
 function settingsOf(cmd: { optsWithGlobals(): GlobalOptions }): GraphSettings {
@@ -805,11 +815,13 @@ async function emit(cmd: { optsWithGlobals(): GlobalOptions }, call: (graph: Sel
 /**
  * Drop the active namespace, or count what it holds with --dry-run, asking for its name on a terminal.
  *
+ * @param cmd (Command): the command being run.
  * @param graph (SelfGraph): the open graph.
  * @param opts ({ yes?: true; dryRun?: true; confirm?: string }): the command's options.
  * @return (Promise<DropNamespaceResult>): the namespace and what was deleted, or would be.
  */
 async function dropNamespace(
+  cmd: { optsWithGlobals(): GlobalOptions },
   graph: SelfGraph,
   opts: { yes?: true; dryRun?: true; confirm?: string },
 ): Promise<DropNamespaceResult> {
@@ -830,7 +842,14 @@ async function dropNamespace(
       prompt.close();
     }
   }
-  return graph.dropNamespace({ dry_run: dryRun, confirm });
+  const result = await graph.dropNamespace({ dry_run: dryRun, confirm });
+  if (result.nodes === 0) {
+    note(
+      cmd,
+      `namespace ${pyRepr(result.namespace)} holds nothing; selfgraph namespaces lists the ones that hold data`,
+    );
+  }
+  return result;
 }
 
 /**
@@ -1414,7 +1433,13 @@ async function codeCommand(cmd: { optsWithGlobals(): GlobalOptions }, directorie
   if (o.watch !== undefined && directories.some((root) => remoteName(root) !== null)) {
     throw new ValidationError("watch requires local code roots", { field: "watch" });
   }
-  if (o.watch === undefined) return emit(cmd, async (g) => inserted(await g.code.index(directories, codeOptions(o))));
+  if (o.watch === undefined) {
+    return emit(cmd, async (g) => {
+      const result = inserted(await g.code.index(directories, codeOptions(o)));
+      if (!result.files.length) note(cmd, "code index found no file it can index");
+      return result;
+    });
+  }
   const graph = SelfGraph.connect(connectSettings(cmd));
   try {
     for await (const line of watchCode(graph, directories, o)) await writeOut(`${line}\n`);
@@ -2064,7 +2089,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     .addOption(
       new Option(
         "--store <store>",
-        "backend: hydradb, hydradb-cloud, neo4j, cypher, memgraph, falkordb, kuzu, ladybug, or sqlite (default $SELFGRAPH_STORE, else hydradb: this project's local node, or the server at --uri)",
+        "backend: hydradb, hydradb-cloud, neo4j, cypher, memgraph, falkordb, postgres, kuzu, ladybug, or sqlite (default $SELFGRAPH_STORE, else hydradb: this project's local node, or the server at --uri)",
       )
         .choices(STORES)
         .argParser(choiceArg("--store", STORES)),
@@ -2449,7 +2474,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option("--yes", "confirm the drop, which cannot be undone")
     .option("--dry-run", "count what the drop would delete and write nothing")
     .option("--confirm <NAME>", "the namespace name, which must match the active one (asked on a terminal)")
-    .action((o, cmd) => emit(cmd, (g) => dropNamespace(g, o)));
+    .action((o, cmd) => emit(cmd, (g) => dropNamespace(cmd, g, o)));
   program
     .command("migrate")
     .description(
@@ -2657,8 +2682,8 @@ export function buildParser(): Command<[], GlobalOptions> {
           return diffTimelineView(result);
         }
         if (o.json) return events ?? result;
+        for (const limitation of result.limitations) note(cmd, limitation);
         const lines = [`Changes (${toIso(result.since)}, ${toIso(result.until)}]`];
-        lines.push(...result.limitations.map((limitation) => `Note: ${limitation}`));
         const more = result.next_cursor === null ? [] : [`Next cursor: ${result.next_cursor}`];
         if (events !== null) return new Text([...lines, ...events.map(timelineLine), ...more].join("\n"));
         for (const e of result.entities_created) lines.push(`+ entity ${e.id}`);
@@ -2775,6 +2800,7 @@ export function buildParser(): Command<[], GlobalOptions> {
           rerank: o.rerank,
           context_format: o.contextFormat as ContextFormat,
         });
+        if (result.reason != null) note(cmd, `retrieve found no context: ${result.reason}`);
         return o.contextOnly ? new Text(result.context) : result;
       }),
     );
@@ -2927,8 +2953,14 @@ export function buildParser(): Command<[], GlobalOptions> {
     .addOption(callResolver())
     .addOption(contradictionOption())
     .action((text, o, cmd) =>
-      emit(cmd, (g) =>
-        g.insert
+      emit(cmd, (g) => {
+        if (text !== "-" && existsSync(text) && statSync(text).isFile()) {
+          note(
+            cmd,
+            `${pyRepr(text)} is a file, and only its name is stored as the text; to store what the file holds, pass '-' and send it on stdin`,
+          );
+        }
+        return g.insert
           .text(text === "-" ? readText("-") : text, {
             source_id: o.sourceId,
             event_time: o.eventTime,
@@ -2943,8 +2975,8 @@ export function buildParser(): Command<[], GlobalOptions> {
             force: o.force === true,
             restate: o.restate !== false,
           })
-          .then(inserted),
-      ),
+          .then(inserted);
+      }),
     );
   insert
     .command("facts")
@@ -3047,7 +3079,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option("--known-at <iso>", `walk only what the graph held at this time (${ISO})`, timeArg("known_at"))
     .option("--at-commit <SHA>", AT_COMMIT)
     .action((id: string | undefined, o, cmd) =>
-      emit(cmd, (g) => {
+      emit(cmd, async (g) => {
         if ([id, o.diff, o.since].filter((v) => v === undefined).length !== 2) {
           throw new ValidationError("code impact takes an id, --diff, or --since, exactly one of them", {
             field: "id",
@@ -3062,7 +3094,16 @@ export function buildParser(): Command<[], GlobalOptions> {
           known_at: o.knownAt,
           at_commit: o.atCommit,
         };
-        if (id !== undefined) return g.code.impact(id, options);
+        if (id !== undefined) {
+          const result = await g.code.impact(id, options);
+          if (options.types === null && result.start.type === "File" && !result.reached.length) {
+            note(
+              cmd,
+              `${pyRepr(result.start.id)} is a file, and impact found no calls to follow from it; pass --relation-type IMPORTS, or the id of a declaration in it`,
+            );
+          }
+          return result;
+        }
         const [revisions, field] = o.since === undefined ? [o.diff!, "diff"] : [`${o.since}...HEAD`, "since"];
         return g.code.changeImpact(gitDiff(revisions, field), options);
       }),

@@ -234,7 +234,10 @@ describe("built CLI against Kuzu", () => {
     const summary = cli(args);
     expect(summary.code).toBe(0);
     expect(summary.out).toContain("+ entity t:ann");
-    expect(summary.out).toContain("Entity edits are not visible.");
+    expect(summary.out).not.toContain("not visible");
+    expect(summary.err).toContain(
+      "note: Entity edits are not visible.\nnote: Event time corrections are not visible.\n",
+    );
     expect(summary.out).toContain(`* certified relation ${rel.id} revision 1`);
     expect(summary.out).toContain(`+ preference ${pref.id} revision 1: t:ann tool -> t:anvil`);
     expect(summary.out).toContain(`+ decision ${decision.id}: Pick a tool`);
@@ -264,11 +267,7 @@ describe("built CLI against Kuzu", () => {
       "preference_added",
     ]);
     const lines = (cli([...args, "--entity", "t:anvil", "--timeline"]).out as string).trimEnd().split("\n");
-    expect(lines.slice(1, 3)).toEqual([
-      "Note: Entity edits are not visible.",
-      "Note: Event time corrections are not visible.",
-    ]);
-    expect(lines.slice(3).map((line) => line.split(" ").slice(1).join(" "))).toEqual([
+    expect(lines.slice(1).map((line) => line.split(" ").slice(1).join(" "))).toEqual([
       "entity_created t:anvil",
       `relation_added ${rel.id} revision 1`,
       `relation_certified ${rel.id} revision 1`,
@@ -277,6 +276,35 @@ describe("built CLI against Kuzu", () => {
     const bad = cli([...args, "--entity", "anvil"]);
     expect(bad.code).toBe(2);
     expect(bad.err).toContain("entity id must be 'type:name'");
+  });
+
+  it("says on stderr when a command found or did nothing, and -q hides it", () => {
+    const folder = tempDir("sg-cli-notes-");
+    const note = join(folder, "doc.md");
+    const [empty, code] = [join(folder, "empty"), join(folder, "code")];
+    writeFileSync(note, "Ann works at Acme.");
+    for (const path of [empty, code]) mkdirSync(path);
+    writeFileSync(join(code, "m.py"), "def f():\n    pass\n");
+    const ns = [...kuzu, "--namespace", "cli_notes"];
+    expect(cli([...ns, "code", "index", code]).err).not.toContain("note: ");
+    for (const [args, text] of [
+      [["retrieve", "zebra", "--context-only"], "retrieve found no context: no_seeds_matched"],
+      [["code", "index", empty, "--keep-missing"], "code index found no file it can index"],
+      [["code", "impact", "file:m.py"], "'file:m.py' is a file, and impact found no calls to follow from it"],
+      [["insert", "text", note], `${pyRepr(note)} is a file, and only its name is stored as the text`],
+      [["--namespace", "cli_nope", "drop-namespace", "--yes"], "namespace 'cli_nope' holds nothing"],
+    ] as const) {
+      const shown = cli([...ns, ...args]);
+      expect([shown.code, shown.err]).toEqual([0, expect.stringContaining(`note: ${text}`)]);
+      expect(cli([...ns, "-q", ...args]).err).not.toContain("note: ");
+    }
+    for (const args of [
+      ["code", "impact", "function:m.py:f"],
+      ["code", "impact", "file:m.py", "--relation-type", "IMPORTS"],
+      ["insert", "text", folder],
+    ]) {
+      expect(cli([...ns, ...args]).err).not.toContain("note: ");
+    }
   });
 
   it("prints a preference retired by its opposite stance in the diff summary", () => {

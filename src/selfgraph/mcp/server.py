@@ -39,7 +39,7 @@ from ..errors import SelfGraphError, ValidationError, install_command, internal_
 from ..extraction.chunking import Chunking
 from ..ids import MAX_SAFE_INTEGER, _has_control, _has_surrogate, _require_namespace, type_name
 from ..llm.base import summarize_error
-from ..models import ContextEvidence, Stance, Status, check_options, validation_error
+from ..models import ContextEvidence, Stance, Status, check_options, did_you_mean, suggest_key, validation_error
 from ..resolution import ResolverMode
 from ..resources._common import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT
 from ..retrieval import MAX_DEPTH, MAX_TERM_CHARS, MAX_TERMS
@@ -2086,7 +2086,8 @@ def _unknown_tool(name: str, read_only: bool, tools: str, pinned: bool) -> Valid
                 code="tool_not_served",
                 field="read_only",
             )
-    return ValidationError(f"unknown tool {name!r}")
+    served = sorted(fn.__name__ for fn in _served_tools(read_only, tools, pinned))
+    return ValidationError(f"unknown tool {name!r}{did_you_mean(suggest_key(name, served))}")
 
 
 def _server_class():

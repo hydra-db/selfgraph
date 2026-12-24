@@ -876,7 +876,8 @@ code.
 - An unknown argument names the closest one, and lists the tool's arguments when
   there are at most eight.
 - An unknown tool name fails as the result above, a `ValidationError` with code
-  `invalid_argument` (`unknown tool 'list_entitys'`).
+  `invalid_argument`, and names the closest tool the server has
+  (`unknown tool 'list_entitys'; did you mean 'list_entities'?`).
 - Over stdio, the Python server answers a request whose JSON holds an unpaired
   surrogate escape, such as `"\ud800"`, with a JSON-RPC error for its id: code
   `-32602`, message `request cannot contain unpaired surrogate characters`, and the

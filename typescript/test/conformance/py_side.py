@@ -801,6 +801,7 @@ def mcp_read_only():
                 "run_cypher",
                 "upsert_facts",
                 "get_entity",
+                "retreive",
                 "nope",
             )
             for read_only in (False, True)

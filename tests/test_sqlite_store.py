@@ -76,6 +76,19 @@ def test_sqlite_store_rolls_back_a_failed_transaction_and_refuses_cypher():
     run(store.close())
 
 
+def test_a_database_that_cannot_be_opened_says_why(tmp_path):
+    (tmp_path / "file").write_text("x")
+    sub = str(tmp_path / "file" / "sub")
+    for path, reason in (
+        (f"{sub}/x.db", f"cannot create directory {sub!r} (ENOTDIR)"),
+        (str(tmp_path), "unable to open database file"),
+    ):
+        with pytest.raises(StoreError) as exc:
+            SQLiteStore(path)
+        assert str(exc.value) == f"could not open SQLite database {path!r}: {reason}"
+        assert exc.value.code == "store_unreachable"
+
+
 def _lock(store, busy_ms=0):
     store._conn.execute(f"PRAGMA busy_timeout = {busy_ms}")
     holder = sqlite3.connect(store.path, isolation_level=None, check_same_thread=False)

@@ -31,7 +31,7 @@ from helpers import (
 import selfgraph
 import selfgraph.cli as cli_module
 from selfgraph._serde import from_iso
-from selfgraph.cli import _USAGE_CODES, _metadata, build_parser, main
+from selfgraph.cli import _USAGE_CODES, _metadata, build_parser, dispatch, main
 from selfgraph.errors import WARNING_HINTS, SelfGraphError, ValidationError, install_command
 from selfgraph.runtime import parse_time, read_json
 
@@ -42,6 +42,39 @@ def test_namespaces_prints_the_store_namespaces_and_the_active_one(capsys):
     out = cli(g, ["namespaces"], capsys)
     assert out["active"] == g.namespace
     assert {"namespace": g.namespace, "entities": 2, "relations": 1} in out["namespaces"]
+
+
+def test_commands_that_found_or_did_nothing_say_so_on_stderr_and_quiet_hides_it(capsys, tmp_path):
+    g = fresh_graph("cli-notes")
+    note, empty, code = tmp_path / "doc.md", tmp_path / "empty", tmp_path / "code"
+    note.write_text("Ann works at Acme.")
+    empty.mkdir()
+    code.mkdir()
+    (code / "m.py").write_text("def f():\n    pass\n")
+
+    def notes(graph, *argv):
+        assert run(dispatch(graph, build_parser().parse_args(argv))) == 0
+        return capsys.readouterr().err
+
+    assert notes(g, "code", "index", str(code)) == ""
+    drop = ("drop-namespace", "--yes", "--confirm")
+    unused = fresh_graph("cli-nope")
+    for graph, argv, text in (
+        (g, ("retrieve", "zebra", "--context-only"), "retrieve found no context: no_seeds_matched"),
+        (g, ("code", "index", str(empty), "--keep-missing"), "code index found no file it can index"),
+        (g, ("code", "impact", "file:m.py"), "'file:m.py' is a file, and impact found no calls to follow from it"),
+        (g, ("insert", "text", str(note)), f"{str(note)!r} is a file, and only its name is stored as the text"),
+        (unused, (*drop, unused.namespace), f"namespace {unused.namespace!r} holds nothing"),
+    ):
+        assert notes(graph, *argv).startswith(f"note: {text}"), argv
+        assert notes(graph, "-q", *argv) == ""
+    for argv in (
+        ("code", "impact", "function:m.py:f"),
+        ("code", "impact", "file:m.py", "--relation-type", "IMPORTS"),
+        ("insert", "text", str(tmp_path)),
+        (*drop, g.namespace),
+    ):
+        assert "note: " not in notes(g, *argv)
 
 
 def test_insert_facts_then_read(capsys, tmp_path):
