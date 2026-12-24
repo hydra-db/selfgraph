@@ -447,6 +447,7 @@ async def _open_graph() -> SelfGraph:
     @return (SelfGraph): the initialised graph.
     """
     graph = build_graph(_settings)  # type: ignore[arg-type]
+    graph._finishes_incomplete = _tool_profile(_settings.tools) != "core"  # type: ignore[union-attr]
     try:
         await graph.initialize()
     except BaseException:
@@ -529,6 +530,7 @@ async def use_namespace(namespace: str) -> dict[str, Any]:
     settings = replace(_settings or settings_from_env(), namespace=namespace)
     switched = build_graph(settings, store=g.store)
     switched._telemetry = g._telemetry
+    switched._finishes_incomplete = _tool_profile(settings.tools) != "core"
     selected = _session_graph.get()
     if selected is None:
         _graph, _settings = switched, settings

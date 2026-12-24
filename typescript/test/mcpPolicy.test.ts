@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, describe, expect, it } from "vitest";
 
-import { DEFAULT_SETTINGS } from "../src/index.js";
+import { DEFAULT_SETTINGS, KuzuStore, type LLMClient, SelfGraph } from "../src/index.js";
 import { planInstall } from "../src/install.js";
 import { buildServer, close, configure, TOOLS } from "../src/mcp.js";
 import { tempDir, tempKuzu } from "./helpers.js";
@@ -186,6 +186,54 @@ describe("MCP write policy", () => {
       await write.close();
     }
     expect(await retired(other)).toEqual(["company:acme"]);
+  });
+
+  it("does not retire facts by finishing an incomplete version in the core profile", async () => {
+    const text = "Ann works at Acme.";
+    const left = ["thing:ann", "WORKS_AT", "thing:acme"];
+    const args = { text, source_id: "doc", facts: { entities: [{ type: "Person", name: "Bo" }] } };
+    for (const [tools, switched, kept] of [
+      ["core", false, [left]],
+      ["core", true, [left]],
+      ["write", false, []],
+    ] as const) {
+      const namespace = `policy-${randomUUID().slice(0, 12)}`;
+      let down = true;
+      const llm: LLMClient = {
+        async generate({ output }) {
+          const fields = (output as unknown as { shape: object }).shape;
+          if ("entities" in fields && down) throw new Error("entities pass down");
+          const named = [
+            { type: "Person", name: "Ann", aliases: [] },
+            { type: "Company", name: "Acme", aliases: [] },
+          ];
+          const stated = [{ from_name: "Ann", type: "WORKS_AT", to_name: "Acme", properties: {}, event_time: null }];
+          return { entities: named, relations: stated, preferences: [], decisions: [] } as never;
+        },
+      };
+      const client = await connect(tools, false, { namespace, schema: null, schema_mode: null });
+      const writer = new SelfGraph(new KuzuStore(uri), { namespace, llm, extraction: "llm" });
+      const current = async () =>
+        (await writer.relations.list()).items.map((r) => [r.from_entity, r.type, r.to_entity]);
+      try {
+        await writer.insert.text(text, { source_id: "doc" });
+        if (switched)
+          for (const name of [`${namespace}-other`, namespace])
+            expect((await client.call("use_namespace", { namespace: name }))[0]).toBe(false);
+        for (let i = 0; i < 2; i++) {
+          expect((await client.call("insert_text", args))[0]).toBe(false);
+          expect(await current()).toEqual(kept);
+        }
+        expect(await writer.entities.get("person:bo")).not.toBeNull();
+        if (tools === "write") continue;
+        down = false;
+        await writer.insert.text(text, { source_id: "doc" });
+        expect(await current()).toEqual([["person:ann", "WORKS_AT", "company:acme"]]);
+      } finally {
+        await client.close();
+        await writer.close();
+      }
+    }
   });
 
   it("install memory names only tools and arguments the installed server serves", async () => {

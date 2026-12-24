@@ -407,8 +407,8 @@ export interface Provenance {
  *
  * @param tx (GraphPrimitives): the active write runner.
  * @param ns (string): the namespace.
- * @param args (object): source, version, whether it replaces the other versions, prior targets, relations, stated ids, flags, caps, and timestamps.
- * @return (Promise<[Relation[], SourceDiff, InsertWarning[]]>): the updated relations, source diff, and warnings.
+ * @param args (object): source, version, whether it replaces the other versions, whether the graph may finish an incomplete version, prior targets, relations, stated ids, flags, caps, and timestamps.
+ * @return (Promise<[Relation[], SourceDiff, InsertWarning[], boolean]>): the updated relations, source diff, warnings, and whether stale facts were kept because the graph may not finish the version.
  */
 async function finishSourceReplacement(
   tx: GraphPrimitives,
@@ -417,6 +417,7 @@ async function finishSourceReplacement(
     source_id: string;
     source_version: string;
     replace: boolean;
+    finishes: boolean;
     prior: ReadonlySet<string>;
     relations: Relation[];
     stated: ReadonlySet<string>;
@@ -430,15 +431,16 @@ async function finishSourceReplacement(
     conflicts: string;
     caps: Parameters<typeof ops.restoreStated>[5];
   },
-): Promise<[Relation[], SourceDiff, InsertWarning[]]> {
+): Promise<[Relation[], SourceDiff, InsertWarning[], boolean]> {
   const produced = new Set(args.relations.map((r) => r.id));
   const at = args.default_event_time ?? args.created_at;
   const stale = [...args.prior].filter((id) => !produced.has(id) && !args.stated.has(id));
+  const withheld = stale.length > 0 && !args.replace && !args.finishes;
   const kept =
     args.incomplete && args.held !== null ? await ops.heldTargets(tx, ns, stale, args.held) : new Set<string>();
   if (kept.size) await ops.recordEvidence(tx, ns, kept, args.base_evidence, args.created_at);
   const [retired, notes, marks] =
-    args.incomplete && args.held === null
+    withheld || (args.incomplete && args.held === null)
       ? [[], [], []]
       : await ops.replaceSource(
           tx,
@@ -461,6 +463,7 @@ async function finishSourceReplacement(
     relations,
     { kept: sorted((id) => args.prior.has(id)), added: sorted((id) => !args.prior.has(id)), retired },
     notes,
+    withheld,
   ];
 }
 
@@ -724,6 +727,7 @@ export class Insert {
           ? []
           : await saveMerges(tx, ns, resolution, source.source_id, sourceVersion, baseEvidence, createdAt);
       let diff: SourceDiff | null = null;
+      let withheld = false;
       const completes =
         !incomplete &&
         Boolean(before?.incomplete) &&
@@ -731,10 +735,11 @@ export class Insert {
       if ((source.replace_source || completes) && source.source_id !== null && sourceVersion !== null) {
         let notes: InsertWarning[];
         let restatedDiff: SourceDiff;
-        [relations, restatedDiff, notes] = await finishSourceReplacement(tx, ns, {
+        [relations, restatedDiff, notes, withheld] = await finishSourceReplacement(tx, ns, {
           source_id: source.source_id,
           source_version: sourceVersion,
           replace: source.replace_source === true,
+          finishes: this.graph.finishes_incomplete,
           prior: source.replace_source ? prior : await ops.sourceTargets(tx, ns, source.source_id, sourceVersion),
           relations,
           stated,
@@ -752,7 +757,7 @@ export class Insert {
         found.splice(0, found.length, ...(await ops.recheckValueChanges(tx, ns, preferences, found)), ...notes);
       }
       if (source.source_id !== null && sourceVersion !== null) {
-        await linkVersion(tx, ns, source.source_id, sourceVersion, source.fingerprint ?? null, incomplete);
+        await linkVersion(tx, ns, source.source_id, sourceVersion, source.fingerprint ?? null, incomplete || withheld);
       }
       const bridged =
         resolution === null ? [] : await mergeBridges(tx, ns, resolution.bridges ?? [], activeSchema, source.source_id);

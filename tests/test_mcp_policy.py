@@ -3,10 +3,10 @@ import json
 import re
 
 import pytest
-from helpers import mcp_session, run
+from helpers import extracting_llm, mcp_session, run
 
 import selfgraph.mcp.server as srv
-from selfgraph import _install
+from selfgraph import SelfGraph, _install
 
 needs_mcp = pytest.mark.skipif(importlib.util.find_spec("mcp") is None, reason="mcp is not installed")
 
@@ -196,5 +196,39 @@ def test_core_profile_refuses_contradiction_arguments_that_retire_other_writers_
                 r.to_entity for r in run(graph.relations.list(include_invalidated=True)).items if r.invalidated_at
             ]
             assert retired == ["company:acme"]
+    finally:
+        run(srv.configure())
+
+
+@needs_mcp
+def test_core_profile_does_not_retire_facts_by_finishing_an_incomplete_version():
+    text = "Ann works at Acme."
+    left = ("thing:ann", "WORKS_AT", "thing:acme")
+    args = {"text": text, "source_id": "doc", "facts": {"entities": [{"type": "Person", "name": "Bo"}]}}
+    try:
+        for tools, switch, kept in (("core", False, [left]), ("core", True, [left]), ("write", False, [])):
+            llm = extracting_llm([("Person", "Ann"), ("Company", "Acme")], [("Ann", "WORKS_AT", "Acme")])
+            entities, llm.responses["_EntitiesOut"] = llm.responses["_EntitiesOut"], RuntimeError("entities pass down")
+            with mcp_session(prefix="policy", tools=tools):
+                server = srv.build_server()
+                graph = run(srv._graph_handle())
+                writer = SelfGraph(graph.store, namespace=graph.namespace, llm=llm, extraction="llm")
+                run(writer.insert.text(text, source_id="doc"))
+                if switch:
+                    for namespace in (f"{graph.namespace}-other", graph.namespace):
+                        assert _call(server, "use_namespace", {"namespace": namespace})[0] is False
+                for _ in range(2):
+                    assert _call(server, "insert_text", args)[0] is False
+                    found = run(writer.relations.list()).items
+                    assert [(r.from_entity, r.type, r.to_entity) for r in found] == kept
+                assert run(writer.entities.get("person:bo")) is not None
+                if tools == "write":
+                    continue
+                llm.responses["_EntitiesOut"] = entities
+                run(writer.insert.text(text, source_id="doc"))
+                found = run(writer.relations.list()).items
+                assert [(r.from_entity, r.type, r.to_entity) for r in found] == [
+                    ("person:ann", "WORKS_AT", "company:acme")
+                ]
     finally:
         run(srv.configure())
