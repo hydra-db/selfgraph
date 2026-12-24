@@ -232,3 +232,35 @@ def test_core_profile_does_not_retire_facts_by_finishing_an_incomplete_version()
                 ]
     finally:
         run(srv.configure())
+
+
+@needs_mcp
+def test_core_profile_finishes_an_incomplete_version_when_it_restates_every_fact():
+    text = "Bo knows Cy."
+    facts = {
+        "entities": [{"type": "Person", "name": "X"}, {"type": "Person", "name": "Y"}],
+        "relations": [
+            {"from_entity": "thing:bo", "type": "KNOWS", "to_entity": "thing:cy"},
+            {"from_entity": "person:x", "type": "KNOWS", "to_entity": "person:y"},
+        ],
+    }
+    left, added = ("thing:bo", "KNOWS", "thing:cy"), ("person:x", "KNOWS", "person:y")
+    partial = {**facts, "relations": facts["relations"][1:]}
+    llm = extracting_llm([("Thing", "Bo"), ("Thing", "Cy")], [("Bo", "KNOWS", "Cy")])
+    entities, llm.responses["_EntitiesOut"] = llm.responses["_EntitiesOut"], RuntimeError("entities pass down")
+    try:
+        with mcp_session(prefix="policy", tools="core"):
+            server = srv.build_server()
+            graph = run(srv._graph_handle())
+            writer = SelfGraph(graph.store, namespace=graph.namespace, llm=llm, extraction="llm")
+            run(writer.insert.text(text, source_id="doc"))
+            for given in (partial, facts):
+                assert _call(server, "insert_text", {"text": text, "source_id": "doc", "facts": given})[0] is False
+                found = run(writer.relations.list()).items
+                assert [(r.from_entity, r.type, r.to_entity) for r in found] == [added, left]
+            llm.responses["_EntitiesOut"] = entities
+            run(writer.insert.text(text, source_id="doc"))
+            found = run(writer.relations.list()).items
+            assert [(r.from_entity, r.type, r.to_entity) for r in found] == [added, left]
+    finally:
+        run(srv.configure())

@@ -236,6 +236,55 @@ describe("MCP write policy", () => {
     }
   });
 
+  it("finishes an incomplete version in the core profile when the call restates every fact", async () => {
+    const text = "Bo knows Cy.";
+    const facts = {
+      entities: [
+        { type: "Person", name: "X" },
+        { type: "Person", name: "Y" },
+      ],
+      relations: [
+        { from_entity: "thing:bo", type: "KNOWS", to_entity: "thing:cy" },
+        { from_entity: "person:x", type: "KNOWS", to_entity: "person:y" },
+      ],
+    };
+    const partial = { ...facts, relations: facts.relations.slice(1) };
+    const both = [
+      ["person:x", "KNOWS", "person:y"],
+      ["thing:bo", "KNOWS", "thing:cy"],
+    ];
+    const namespace = `policy-${randomUUID().slice(0, 12)}`;
+    let down = true;
+    const llm: LLMClient = {
+      async generate({ output }) {
+        const fields = (output as unknown as { shape: object }).shape;
+        if ("entities" in fields && down) throw new Error("entities pass down");
+        const named = [
+          { type: "Thing", name: "Bo", aliases: [] },
+          { type: "Thing", name: "Cy", aliases: [] },
+        ];
+        const stated = [{ from_name: "Bo", type: "KNOWS", to_name: "Cy", properties: {}, event_time: null }];
+        return { entities: named, relations: stated, preferences: [], decisions: [] } as never;
+      },
+    };
+    const client = await connect("core", false, { namespace, schema: null, schema_mode: null });
+    const writer = new SelfGraph(new KuzuStore(uri), { namespace, llm, extraction: "llm" });
+    const current = async () => (await writer.relations.list()).items.map((r) => [r.from_entity, r.type, r.to_entity]);
+    try {
+      await writer.insert.text(text, { source_id: "doc" });
+      for (const given of [partial, facts]) {
+        expect((await client.call("insert_text", { text, source_id: "doc", facts: given }))[0]).toBe(false);
+        expect(await current()).toEqual(both);
+      }
+      down = false;
+      await writer.insert.text(text, { source_id: "doc" });
+      expect(await current()).toEqual(both);
+    } finally {
+      await client.close();
+      await writer.close();
+    }
+  });
+
   it("install memory names only tools and arguments the installed server serves", async () => {
     const every = new Set(TOOLS.map((t) => t.name));
     const calls: Record<string, Record<string, unknown>> = {

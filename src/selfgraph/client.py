@@ -28,7 +28,7 @@ from ._execution import _WRITE_WARNINGS, _WRITING, _store_call
 from ._export import facts_document, obsidian_vault
 from ._maintenance import index_lint, inspect, namespace_lint, scan_entities, scan_relations
 from ._redact import Redact, redactor
-from ._serde import L_EVIDENCE, L_SOURCE_VERSION, L_TRACE, aware, decode_evidence, now
+from ._serde import L_ENTITY, L_EVIDENCE, L_SOURCE_VERSION, L_TRACE, aware, decode_evidence, now
 from ._snapshot import check_snapshot, drop_rows, restore_rows, snapshot_rows
 from ._telemetry import UsageReporter, counted, telemetry_enabled
 from ._telemetry import telemetry_url as check_telemetry_url
@@ -1942,7 +1942,8 @@ class SelfGraph:
                 produced = {r.id for r in relations}
                 at = aware(default_event_time or created_at)
                 stale = prior - produced - stated
-                withheld = bool(stale) and not replace_source and not self._finishes_incomplete
+                if stale and not replace_source and not self._finishes_incomplete:
+                    withheld = bool(stale - (await _ops._nodes_by_id(tx, ns, L_ENTITY, sorted(stale))).keys())
                 kept = await _ops.held_targets(tx, ns, stale, held) if incomplete and held is not None else set()
                 if kept:
                     await _ops.record_evidence(tx, ns, kept, base_evidence, created_at)

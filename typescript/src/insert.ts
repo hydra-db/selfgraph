@@ -12,7 +12,7 @@ import { comparePy, isPlainObject, pyJsonDumps, pyRepr, pyStrip, utf8 } from "./
 import { countMethods } from "./internal/telemetry.js";
 import { now } from "./internal/time.js";
 import { insertAttributes, syncAttributes, traced } from "./internal/tracing.js";
-import { L_SOURCE_VERSION, L_TRACE } from "./labels.js";
+import { L_ENTITY, L_SOURCE_VERSION, L_TRACE } from "./labels.js";
 import { summarizeError } from "./llm/index.js";
 import { type ExtractionTasks, taskCap } from "./llm/tasks.js";
 import {
@@ -435,7 +435,9 @@ async function finishSourceReplacement(
   const produced = new Set(args.relations.map((r) => r.id));
   const at = args.default_event_time ?? args.created_at;
   const stale = [...args.prior].filter((id) => !produced.has(id) && !args.stated.has(id));
-  const withheld = stale.length > 0 && !args.replace && !args.finishes;
+  const entities =
+    stale.length > 0 && !args.replace && !args.finishes ? await ops.nodesById(tx, ns, L_ENTITY, stale) : null;
+  const withheld = entities !== null && stale.some((id) => !entities.has(id));
   const kept =
     args.incomplete && args.held !== null ? await ops.heldTargets(tx, ns, stale, args.held) : new Set<string>();
   if (kept.size) await ops.recordEvidence(tx, ns, kept, args.base_evidence, args.created_at);
