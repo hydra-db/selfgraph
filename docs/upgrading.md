@@ -95,3 +95,8 @@ casefold. An entity whose name has a leading dot, one of those symbols, or
 characters that NFKC folds, gets a new id the next time a source names it. Find
 the old and new entity with `maintenance.duplicate_entities` and fold them with
 `entities.merge`.
+
+Ids also drop U+034F, U+115F, U+1160, U+17B4, U+17B5, U+3164, and U+FFA0. Before:
+`entity_id("Person", "Alice\u3164")` was `person:alice\u1160`. After: it is
+`person:alice`. Fold an entity stored under the old id into the new one with
+`entities.merge`.

@@ -181,7 +181,7 @@ const STATUSES: readonly Status[] = [...Status.options].sort();
 const MAX_ID_BYTES = 1024;
 const ENDPOINT_HINT = "create the entities first, then reference them by id ('type:name')";
 
-export const cleanText = (s: string): string => pyStrip(ids.normalizeText(s));
+export const cleanText = ids.cleanName;
 
 /**
  * The key entity type filters compare on: the cleaned type, through canonical when given, case-folded.

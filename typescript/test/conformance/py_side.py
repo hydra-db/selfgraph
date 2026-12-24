@@ -7111,6 +7111,8 @@ async def entity_lookup(graph):
         ("Jonathan Smithers", "Person", []),
         ("Project 12", "Project", []),
         ("Acme Inc", "Company", []),
+        ("Zeta\u200bCorp", "Company", ["Ze\u3164ta"]),
+        ("Austria", "Place", []),
         ("Gone", "Thing", ["Ann"]),
     ]:
         await g.entities.create(name, etype, aliases=aliases)
@@ -7137,6 +7139,8 @@ async def entity_lookup(graph):
                 found(await g.entities.find("Jonathon Smithers")),
                 found(await g.entities.find("Jonathon Smithers", fuzzy=True)),
                 found(await g.entities.find("Project 13", fuzzy=True)),
+                found(await g.entities.find("Australia", fuzzy=True)),
+                found(await g.entities.find("Austrai", fuzzy=True)),
                 found(await g.entities.find("ann", fuzzy=True, type="Company")),
                 found(await g.entities.find(external_id={"crm": "42"})),
                 found(await g.entities.find(external_id={"crm": "42"}, type="person", limit=1)),
@@ -7144,6 +7148,7 @@ async def entity_lookup(graph):
                 found(await g.entities.find(None, external_id={"github": "ann"})),
             ],
             "full": await g.entities.find("Ann Lee"),
+            "cleaned": (await g.entities.list(name="ZetaCorp")).items,
             "errors": [
                 await error_of(g.entities.find(" ")),
                 await error_of(g.entities.find("ann", limit=0)),

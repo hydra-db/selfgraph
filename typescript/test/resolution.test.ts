@@ -588,6 +588,18 @@ function suite(spec: StoreSpec) {
     expect(await ids(g)).toHaveLength(names.length);
   });
 
+  it("keeps names that only start alike apart when fuzzy", async () => {
+    const names = ["Austria", "Australia", "Niger", "Nigeria", "Bank of Austria", "Bank of Australia"];
+    const typos = ["Microsoft", "Microsft", "Tchaikovsky", "Tchaikovskii"];
+    const g = open({ resolver: "fuzzy" });
+    const res = await g.insert.facts({ entities: [...names, ...typos].map((name) => ({ type: "Place", name })) });
+    expect(res.merges.map((m) => [m.absorbed_id, m.survivor_id]).sort()).toEqual([
+      ["place:microsft", "place:microsoft"],
+      ["place:tchaikovskii", "place:tchaikovsky"],
+    ]);
+    expect(distinctNames("Kathryn Smith", "Katherine Smith", 0.8)).toBe(false);
+  });
+
   it("keeps names ending in different capitals apart", () => {
     for (const [a, b] of [
       ["CompanyA", "CompanyB"],

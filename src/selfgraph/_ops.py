@@ -668,7 +668,7 @@ def relation_evidence(
 
 
 def _clean_text(value: _T) -> _T:
-    return cast(_T, _ids.normalize_text(value).strip()) if isinstance(value, str) else value
+    return cast(_T, _ids.clean_name(value)) if isinstance(value, str) else value
 
 
 def entity_type_key(etype: str, canonical: Callable[[str], str] | None = None) -> str:

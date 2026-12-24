@@ -7739,6 +7739,8 @@ async function entityLookup(graph: SelfGraph): Promise<unknown> {
     ["Jonathan Smithers", "Person", []],
     ["Project 12", "Project", []],
     ["Acme Inc", "Company", []],
+    ["Zeta\u200bCorp", "Company", ["Ze\u3164ta"]],
+    ["Austria", "Place", []],
     ["Gone", "Thing", ["Ann"]],
   ];
   for (const [name, type, aliases] of entities) await g.entities.create(name, type, { aliases });
@@ -7762,6 +7764,8 @@ async function entityLookup(graph: SelfGraph): Promise<unknown> {
       found(await g.entities.find("Jonathon Smithers")),
       found(await g.entities.find("Jonathon Smithers", { fuzzy: true })),
       found(await g.entities.find("Project 13", { fuzzy: true })),
+      found(await g.entities.find("Australia", { fuzzy: true })),
+      found(await g.entities.find("Austrai", { fuzzy: true })),
       found(await g.entities.find("ann", { fuzzy: true, type: "Company" })),
       found(await g.entities.find(null, { external_id: { crm: "42" } })),
       found(await g.entities.find(null, { external_id: { crm: "42" }, type: "person", limit: 1 })),
@@ -7769,6 +7773,7 @@ async function entityLookup(graph: SelfGraph): Promise<unknown> {
       found(await g.entities.find(null, { external_id: { github: "ann" } })),
     ],
     full: await g.entities.find("Ann Lee"),
+    cleaned: (await g.entities.list({ name: "ZetaCorp" })).items,
     errors: [
       await errorOf(() => g.entities.find(" ")),
       await errorOf(() => g.entities.find("ann", { limit: 0 })),

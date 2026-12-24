@@ -10,6 +10,10 @@ under Unreleased here.
 
 ## Unreleased
 
+### Changed
+
+- Derived ids drop seven more invisible characters, such as the Hangul filler U+3164, so a name holding one gets a new id. Stored names and aliases drop invisible characters too, and fuzzy matching no longer pairs words that only start alike, such as Austria and Australia (#1913).
+
 ## 0.4.0
 
 ### Added

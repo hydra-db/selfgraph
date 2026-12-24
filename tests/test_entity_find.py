@@ -110,6 +110,32 @@ def test_names_insert_merges_and_accent_free_spellings_are_found():
         assert found(scanned) == found(run(g.entities.find(name)))
 
 
+def test_invisible_characters_are_dropped_from_stored_names_and_aliases():
+    g = fresh_graph("find")
+    joined = "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645"
+    entities = [
+        {"type": "Org", "name": "Zeta\u200bCorp", "aliases": ["Ze\u00adta\ufeff", "Z\u3164"]},
+        {"type": "Org", "name": joined},
+    ]
+    run(g.insert.facts({"entities": entities}))
+    run(g.insert.facts({"entities": [{"type": "Org", "name": "Zeta\u2060Corp"}]}))
+    stored = run(g.entities.get("org:zetacorp"))
+    assert (stored.name, sorted(stored.aliases)) == ("ZetaCorp", ["Z", "Zeta"])
+    for name in ("ZetaCorp", "Zeta\u200bCorp"):
+        assert [e.id for e in run(g.entities.list(name=name)).items] == ["org:zetacorp"]
+    assert "ZetaCorp" in run(g.retrieve("ZetaCorp")).context
+    assert [e.name for e in run(g.entities.list(name=joined)).items] == [joined]
+
+
+def test_fuzzy_leaves_out_a_name_that_only_starts_alike():
+    g = fresh_graph("find")
+    for name in ("Austria", "Bank of Austria", "Microsoft"):
+        run(g.entities.create(name, "Place"))
+    assert run(g.entities.find("Australia", fuzzy=True)) == []
+    assert run(g.entities.find("Bank of Australia", fuzzy=True)) == []
+    assert [m.entity.id for m in run(g.entities.find("Microsft", fuzzy=True))] == ["place:microsoft"]
+
+
 def test_external_id_matches_exactly_by_system_and_id():
     g = graph()
     run(g.entities.update("person:ann-lee", external_ids={"crm": "42", "github": "ann"}))

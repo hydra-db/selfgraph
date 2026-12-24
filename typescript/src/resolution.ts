@@ -101,13 +101,13 @@ export interface EntityResolver {
 }
 
 /**
- * Score two strings by Jaro-Winkler similarity over code points, with the prefix bonus capped at four.
+ * Score two strings by Jaro similarity over code points.
  *
  * @param a (string): the first string.
  * @param b (string): the second string.
  * @return (number): the similarity in [0, 1].
  */
-export function jaroWinkler(a: string, b: string): number {
+function jaroSimilarity(a: string, b: string): number {
   if (a === b) return 1;
   const x = Array.from(a);
   const y = Array.from(b);
@@ -137,9 +137,22 @@ export function jaroWinkler(a: string, b: string): number {
     if (x[i] !== y[j]) transposed++;
     j++;
   }
-  const jaro = (matches / la + matches / lb + (matches - transposed / 2) / matches) / 3;
+  return (matches / la + matches / lb + (matches - transposed / 2) / matches) / 3;
+}
+
+/**
+ * Score two strings by Jaro-Winkler similarity over code points, with the prefix bonus capped at four.
+ *
+ * @param a (string): the first string.
+ * @param b (string): the second string.
+ * @return (number): the similarity in [0, 1].
+ */
+export function jaroWinkler(a: string, b: string): number {
+  const jaro = jaroSimilarity(a, b);
+  const x = Array.from(a);
+  const y = Array.from(b);
   let prefix = 0;
-  for (let i = 0; i < Math.min(PREFIX_LIMIT, la, lb); i++) {
+  for (let i = 0; i < Math.min(PREFIX_LIMIT, x.length, y.length); i++) {
     if (x[i] !== y[i]) break;
     prefix++;
   }
@@ -162,7 +175,7 @@ export function tokenJaccard(a: string, b: string): number {
   return shared / (ta.size + tb.size - shared);
 }
 
-const folded = (s: string): string => fold(pyStrip(s));
+const folded = (s: string): string => fold(ids.cleanName(s));
 
 /**
  * Score two entity names lexically: the higher of folded Jaro-Winkler and token Jaccard.
@@ -202,7 +215,7 @@ function surfaceOf(name: string): Surface {
       counts.set(char, nth);
       held.add(`${char}\u0000${nth}`);
     }
-    hit = { folded: form, length: held.size, counts, held, words: nameTokens(ids.spellSymbols(name)) };
+    hit = { folded: form, length: held.size, counts, held, words: nameTokens(ids.spellSymbols(ids.cleanName(name))) };
     if (surfaceCache.size >= FORMS_CACHE_LIMIT) surfaceCache.clear();
     surfaceCache.set(name, hit);
   }
@@ -306,26 +319,52 @@ function gateOf(name: string): [string[], string[], string[]] {
 }
 
 /**
+ * Report whether two folded words are close enough to be one word misspelled, not two words that start alike.
+ *
+ * @param a (string): the first word.
+ * @param b (string): the second word.
+ * @param threshold (number): the similarity to reach.
+ * @return (boolean): true when Jaro similarity reaches the threshold, or Jaro-Winkler does and at most one letter in six of the longer word, or one letter of a shorter word, has no match in the other.
+ */
+function misspelled(a: string, b: string, threshold: number): boolean {
+  if (jaroSimilarity(a, b) >= threshold) return true;
+  const longest = Math.max(cpLen(a), cpLen(b));
+  const left = Array.from(b);
+  let shared = 0;
+  for (const char of a) {
+    const at = left.indexOf(char);
+    if (at < 0) continue;
+    left.splice(at, 1);
+    shared++;
+  }
+  return longest - shared <= Math.max(1, Math.floor(longest / 6)) && jaroWinkler(a, b) >= threshold;
+}
+
+/**
  * Report whether every word has a counterpart among the other name's words: a word one of the two starts with, or one whose Jaro-Winkler similarity reaches the threshold.
  *
  * @param mine (string[]): the folded words that need a counterpart.
  * @param others (string[]): the other name's folded words.
  * @param threshold (number): the per-word similarity a counterpart needs.
+ * @param strict (boolean): also require a similar word to pass misspelled.
  * @return (boolean): true when every word has a counterpart.
  */
-function covered(mine: string[], others: string[], threshold: number): boolean {
-  return mine.every((w) => others.some((o) => w.startsWith(o) || o.startsWith(w) || jaroWinkler(w, o) >= threshold));
+function covered(mine: string[], others: string[], threshold: number, strict: boolean): boolean {
+  const alike = (w: string, o: string): boolean =>
+    strict ? misspelled(w, o, threshold) : jaroWinkler(w, o) >= threshold;
+  return mine.every((w) => others.some((o) => w.startsWith(o) || o.startsWith(w) || alike(w, o)));
 }
 
 /**
- * Report whether two similar names carry different distinguishing tokens, so they must not merge by similarity. Names differ when their digit runs, each with the letters right after it, differ as multisets (Employee1 and Employee2, Project 12 and Project 13, GPT-4 and GPT-4o), when their generational suffixes (Jr, Sr, II to XXXIX) differ (Bobby Tables Jr and Bobby Tables, Henry VII and Henry VIII), when their + and # symbols or word-leading dots differ (C, C++, and C#; .NET and NET), when both have single letters and those differ (Model A and Model B, CompanyA and CompanyB), or when both have several words and a word of the shorter name (of either, at equal length) has no counterpart in the other, so Katherine Zorkfuzzy and Katherine Zorkdefault differ while Jon Smithers and Jonathan Smithers do not.
+ * Report whether two similar names carry different distinguishing tokens, so they must not merge by similarity. Names differ when their digit runs, each with the letters right after it, differ as multisets (Employee1 and Employee2, Project 12 and Project 13, GPT-4 and GPT-4o), when their generational suffixes (Jr, Sr, II to XXXIX) differ (Bobby Tables Jr and Bobby Tables, Henry VII and Henry VIII), when their + and # symbols or word-leading dots differ (C, C++, and C#; .NET and NET), when both have single letters and those differ (Model A and Model B, CompanyA and CompanyB), or when both have several words and a word of the shorter name (of either, at equal length) has no counterpart in the other, so Katherine Zorkfuzzy and Katherine Zorkdefault differ while Jon Smithers and Jonathan Smithers do not. A strict check, for a merge no LLM confirms, also tells apart one-word names and words that only start alike, so Austria and Australia differ while Microsoft and Microsft do not.
  *
  * @param a (string): the first name.
  * @param b (string): the second name.
  * @param threshold (number): the per-word Jaro-Winkler similarity that counts as the same word.
+ * @param strict (boolean): also require similar words to pass misspelled.
  * @return (boolean): true when a similarity or LLM merge between the names is not allowed.
  */
-export function distinctNames(a: string, b: string, threshold: number = DEFAULT_THRESHOLD): boolean {
+export function distinctNames(a: string, b: string, threshold: number = DEFAULT_THRESHOLD, strict = false): boolean {
   const wordsA = words(a);
   const wordsB = words(b);
   const [digitsA, lettersA, suffixesA] = distinguishers(a);
@@ -333,10 +372,11 @@ export function distinctNames(a: string, b: string, threshold: number = DEFAULT_
   const same = (x: string[], y: string[]): boolean => x.length === y.length && x.every((t, i) => t === y[i]);
   if (!same(digitsA, digitsB) || !same(suffixesA, suffixesB)) return true;
   if (lettersA.length > 0 && lettersB.length > 0 && !same(lettersA, lettersB)) return true;
+  if (wordsA.length === 1 && wordsB.length === 1) return strict && !misspelled(wordsA[0]!, wordsB[0]!, threshold);
   if (wordsA.length < 2 || wordsB.length < 2) return false;
   return (
-    (wordsA.length <= wordsB.length && !covered(wordsA, wordsB, threshold)) ||
-    (wordsB.length <= wordsA.length && !covered(wordsB, wordsA, threshold))
+    (wordsA.length <= wordsB.length && !covered(wordsA, wordsB, threshold, strict)) ||
+    (wordsB.length <= wordsA.length && !covered(wordsB, wordsA, threshold, strict))
   );
 }
 
@@ -470,7 +510,7 @@ function formsOf(name: string, aliases: readonly string[], collapse = true): Rea
   let forms = formsCache.get(key);
   if (forms === undefined) {
     if (formsCache.size >= FORMS_CACHE_LIMIT) formsCache.clear();
-    forms = new Set([name, ...aliases].map((f) => (collapse ? fold(pySplit(f).join(" ")) : folded(f))));
+    forms = new Set([name, ...aliases].map((f) => (collapse ? fold(pySplit(ids.cleanName(f)).join(" ")) : folded(f))));
     formsCache.set(key, forms);
   }
   return forms;
@@ -632,7 +672,7 @@ export class DefaultResolver implements EntityResolver {
         const sim = scored(mine, form, this.threshold);
         if (sim <= best || sim < this.threshold || mine.folded === form.folded) continue;
         if ((i && genericAlias(a, pair)) || (j && genericAlias(b, pair))) continue;
-        if (!distinctNames(a, b, this.threshold)) best = sim;
+        if (!distinctNames(a, b, this.threshold, true)) best = sim;
       }
     }
     return best;
@@ -711,7 +751,7 @@ function lookupMatch(name: string, form: string, bare: string, ent: Entity, fuzz
     return { entity: ent, score: ALIAS_CONFIDENCE, matched: "name" };
   }
   if ([...forms].some((f) => plain(f) === bare)) return { entity: ent, score: ALIAS_CONFIDENCE, matched: "alias" };
-  if (fuzzy && !distinctNames(name, ent.name)) {
+  if (fuzzy && !distinctNames(name, ent.name, DEFAULT_THRESHOLD, true)) {
     const score = nameSimilarity(name, ent.name);
     if (score >= DEFAULT_THRESHOLD) return { entity: ent, score, matched: "similarity" };
   }

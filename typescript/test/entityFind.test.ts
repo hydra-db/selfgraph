@@ -35,6 +35,33 @@ function suite(spec: StoreSpec): void {
     expect(await g.entities.find("Ann Le")).toEqual([]);
   });
 
+  it("drops invisible characters from stored names and aliases", async () => {
+    const g = open();
+    const joined = "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645";
+    await g.insert.facts({
+      entities: [
+        { type: "Org", name: "Zeta\u200bCorp", aliases: ["Ze\u00adta\ufeff", "Z\u3164"] },
+        { type: "Org", name: joined },
+      ],
+    });
+    await g.insert.facts({ entities: [{ type: "Org", name: "Zeta\u2060Corp" }] });
+    const stored = (await g.entities.get("org:zetacorp"))!;
+    expect([stored.name, [...stored.aliases].sort()]).toEqual(["ZetaCorp", ["Z", "Zeta"]]);
+    for (const name of ["ZetaCorp", "Zeta\u200bCorp"]) {
+      expect((await g.entities.list({ name })).items.map((e) => e.id)).toEqual(["org:zetacorp"]);
+    }
+    expect((await g.retrieve("ZetaCorp")).context).toContain("ZetaCorp");
+    expect((await g.entities.list({ name: joined })).items.map((e) => e.name)).toEqual([joined]);
+  });
+
+  it("leaves out a name that only starts alike when fuzzy", async () => {
+    const g = open();
+    for (const name of ["Austria", "Bank of Austria", "Microsoft"]) await g.entities.create(name, "Place");
+    expect(await g.entities.find("Australia", { fuzzy: true })).toEqual([]);
+    expect(await g.entities.find("Bank of Australia", { fuzzy: true })).toEqual([]);
+    expect(ids(await g.entities.find("Microsft", { fuzzy: true }))).toEqual(["place:microsoft"]);
+  });
+
   it("filters by type, where a schema alias matches its type", async () => {
     const g = await graph({
       schema: { entities: [{ name: "Person", aliases: ["Human"] }, { name: "Company" }, { name: "Project" }] },
