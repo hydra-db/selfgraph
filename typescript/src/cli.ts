@@ -54,9 +54,11 @@ import {
   AGENTS,
   applyChanges,
   applyHooks,
+  type Change,
   ENTRY_SETTINGS,
   HYDRADB_INSTALL_WARNING,
   hookCommand,
+  installedSettings,
   installServer,
   llmServerPackages,
   planHooks,
@@ -65,7 +67,7 @@ import {
   serverCommand,
 } from "./install.js";
 import { log, setLogger } from "./internal/log.js";
-import { comparePy, isPlainObject, pyJsonDumps, pyRepr } from "./internal/py.js";
+import { comparePy, isPlainObject, pyJsonDumps, pyRepr, shellQuote } from "./internal/py.js";
 import { setEntrypoint } from "./internal/telemetry.js";
 import { sleep, toIso } from "./internal/time.js";
 import { flushSpans } from "./internal/tracing.js";
@@ -239,6 +241,7 @@ const formatOption = () =>
     .argParser(choiceArg("--format", DIAGRAM_FORMATS))
     .default("json" as const);
 
+const ANALYZE_HELP = "index this folder's code and docs, set up an agent to read the graph, and print a first query";
 type GlobalOptions = {
   store?: string;
   uri?: string;
@@ -1294,6 +1297,138 @@ async function syncCommand(cmd: { optsWithGlobals(): GlobalOptions }, directory:
   }
 }
 
+const ANALYZE_KEYS = [
+  ...ENTRY_SETTINGS,
+  "auth",
+  "start_local",
+  "schema",
+  "schema_mode",
+  "redact",
+  "sqlite_busy_timeout",
+  "telemetry",
+  "telemetry_url",
+];
+
+type InstallFlags = {
+  global?: true;
+  dryRun?: true;
+  remove?: true;
+  tools?: string;
+  readOnly?: true;
+  force?: true;
+};
+
+/**
+ * Plan the MCP server's files for each agent, and install the packages the server needs, writing no config.
+ *
+ * @param cmd (Command): the install or analyze command.
+ * @param agents (string[]): the agents named on the command line.
+ * @param o (InstallFlags): the command's flags.
+ * @return (Change[]): the planned changes.
+ */
+function plannedInstall(cmd: { optsWithGlobals(): GlobalOptions }, agents: string[], o: InstallFlags): Change[] {
+  const settings = connectSettings(cmd);
+  const { tools: _, read_only: __, ...given } = givenSettings(cmd, settings);
+  const changes = planInstall(agents, {
+    user: o.global === true,
+    remove: o.remove === true,
+    ...serverCommand(homedir()),
+    settings: { ...envStore(given, settings), ...given },
+    cwd: process.cwd(),
+    home: homedir(),
+    tools: o.tools === undefined ? null : settings.tools,
+    readOnly: o.readOnly === true,
+    force: o.force === true,
+  });
+  const packages = changes.flatMap((change) => change.packages ?? []);
+  if (!o.dryRun && !o.remove && changes.some((change) => change.packages)) installServer(homedir(), packages);
+  return changes;
+}
+
+/**
+ * Write the planned files and print one line per file.
+ *
+ * @param cmd (Command): the install or analyze command.
+ * @param changes (Change[]): the planned changes.
+ * @param o (InstallFlags): the command's flags.
+ */
+async function applyInstall(
+  cmd: { optsWithGlobals(): GlobalOptions },
+  changes: Change[],
+  o: InstallFlags,
+): Promise<void> {
+  const settings = settingsOf(cmd);
+  await writeOut(`${applyChanges(changes, o.dryRun === true).join("\n")}\n`);
+  const remote = settings.uri && storeKind(settings) === "hydradb";
+  if (changes.length && !o.remove && remote && !parseAuth(settings.auth)?.[1].trim())
+    process.stderr.write(`warning: ${HYDRADB_INSTALL_WARNING}\n`);
+}
+
+/**
+ * Index the current folder's code, sync its docs folder when it has one, and find who calls its most called code.
+ *
+ * @param settings (GraphSettings): the store settings.
+ * @return ([string[], string | null]): the lines to print, and the id queried or null when no call resolved.
+ */
+async function buildFirstGraph(settings: GraphSettings): Promise<[string[], string | null]> {
+  const graph = SelfGraph.connect(settings);
+  try {
+    const { totals } = inserted(await graph.code.index(["."]));
+    const count = Object.entries(totals.files).reduce((sum, [status, n]) => sum + (status === "removed" ? 0 : n), 0);
+    const lines = [`code: ${count} files, ${totals.entities} entities, ${totals.relations} relations`];
+    if (statSync("docs", { throwIfNoEntry: false })?.isDirectory()) {
+      const scan = scanFolder("docs", SYNC_GLOBS.map(globPattern));
+      const { sources } = await syncCliFiles(graph, "docs", { glob: [] }, scan, new Set(scan.found.keys()));
+      checkFailed ||= sources.some((source) => source.status === "failed");
+      lines.push(`docs: ${sources.length} files`);
+    }
+    const calls = await graph.relations.list({ type: "CALLS", limit: MAX_PAGE_LIMIT });
+    const counts = new Map<string, number>();
+    for (const { to_entity } of calls.items) counts.set(to_entity, (counts.get(to_entity) ?? 0) + 1);
+    const top = [...counts].sort(([a, m], [b, n]) => n - m || comparePy(a, b))[0]?.[0] ?? null;
+    if (top !== null) {
+      const impact = await graph.code.impact(top, { max_depth: 1, limit: 5 });
+      lines.push(`what calls ${impact.start.name}:`);
+      lines.push(...impact.reached.map((hit) => `  ${hit.entity.name} (${hit.entity.id})`));
+    }
+    return [lines, top];
+  } finally {
+    await graph.close();
+  }
+}
+
+/**
+ * Build a first graph of the current folder in the store the agents' MCP server opens, then set the agents up.
+ *
+ * @param cmd (Command): the analyze command.
+ * @param agents (string[]): the agents named on the command line.
+ * @param o (InstallFlags): the command's flags.
+ */
+async function analyze(cmd: { optsWithGlobals(): GlobalOptions }, agents: string[], o: InstallFlags): Promise<void> {
+  const settings = connectSettings(cmd);
+  const changes = plannedInstall(cmd, agents, o);
+  const entries = installedSettings(changes);
+  const servers = entries.map((entry) => ({
+    ...DEFAULT_SETTINGS,
+    read_only: settings.read_only,
+    ...Object.fromEntries(ANALYZE_KEYS.map((key) => [key, entry[key] || settings[key as keyof GraphSettings]])),
+  }));
+  if (new Set(servers.map((server) => JSON.stringify(server))).size > 1)
+    throw new ValidationError(
+      "the agents' selfgraph entries open different stores; name one agent, or pass --store and --uri",
+      { field: "agents" },
+    );
+  const [lines, top] = await buildFirstGraph(servers[0]!);
+  await applyInstall(cmd, changes, o);
+  const shown = entries[0]!;
+  const flags = ENTRY_SETTINGS.flatMap((key) =>
+    shown[key] && secretOf({ [key]: shown[key] }) === undefined ? [`--${key.replaceAll("_", "-")}`, shown[key]] : [],
+  );
+  const query = top === null ? ["namespaces"] : ["code", "impact", top, "--depth", "1"];
+  lines.push(`next: ${["selfgraph", ...flags, ...query].map(shellQuote).join(" ")}`);
+  await writeOut(`${lines.join("\n")}\n`);
+}
+
 type CodeFlags = {
   ref?: string;
   language: string[];
@@ -2274,26 +2409,15 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option("--force", "overwrite skill files edited since install wrote them")
     .configureHelp({ showGlobalOptions: true })
     .action(async (agents: string[], o, cmd) => {
-      const settings = connectSettings(cmd);
-      const { tools: _, read_only: __, ...given } = givenSettings(cmd, settings);
-      const changes = planInstall(agents, {
-        user: o.global === true,
-        remove: o.remove === true,
-        ...serverCommand(homedir()),
-        settings: { ...envStore(given, settings), ...given },
-        cwd: process.cwd(),
-        home: homedir(),
-        tools: o.tools === undefined ? null : settings.tools,
-        readOnly: o.readOnly === true,
-        force: o.force === true,
-      });
-      const packages = changes.flatMap((change) => change.packages ?? []);
-      if (!o.dryRun && !o.remove && changes.some((change) => change.packages)) installServer(homedir(), packages);
-      await writeOut(`${applyChanges(changes, o.dryRun === true).join("\n")}\n`);
-      const remote = settings.uri && storeKind(settings) === "hydradb";
-      if (changes.length && !o.remove && remote && !parseAuth(settings.auth)?.[1].trim())
-        process.stderr.write(`warning: ${HYDRADB_INSTALL_WARNING}\n`);
+      await applyInstall(cmd, plannedInstall(cmd, agents, o), o);
     });
+  program
+    .command("analyze")
+    .summary(ANALYZE_HELP)
+    .description(`${ANALYZE_HELP}; it calls no LLM and uses the store install writes to the agent's config`)
+    .argument("[AGENT...]", `${AGENTS.join(", ")} (default: every agent whose config folder exists)`)
+    .configureHelp({ showGlobalOptions: true })
+    .action((agents: string[], o, cmd) => analyze(cmd, agents, o));
   program
     .command("llm")
     .description("configure LLM extraction")

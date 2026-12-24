@@ -10,8 +10,10 @@ import logging
 import math
 import os
 import re
+import shlex
 import sys
 import time
+from collections import Counter
 from collections.abc import AsyncIterator, Callable, Collection, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from operator import attrgetter
@@ -32,6 +34,7 @@ from ._install import (
     apply_changes,
     apply_hooks,
     install_llm,
+    installed_settings,
     missing_server_packages,
     missing_store_package,
     plan_hooks,
@@ -1654,6 +1657,15 @@ def build_parser() -> argparse.ArgumentParser:
     ins.add_argument("--read-only", action="store_true", default=None, help=_INSTALL_READ_ONLY_HELP)
     _add_globals(ins, nested=True, listed=True)
     ins.set_defaults(func=None)
+    analyze_help = "index this folder's code and docs, set up an agent to read the graph, and print a first query"
+    an = sub.add_parser(
+        "analyze",
+        help=analyze_help,
+        description=f"{analyze_help}; it calls no LLM and uses the store install writes to the agent's config",
+    )
+    an.add_argument("agents", nargs="*", metavar="AGENT", help=agents_help)
+    _add_globals(an, nested=True, listed=True)
+    an.set_defaults(func=None, user=False, remove=False, dry_run=False, force=False)
     llm = sub.add_parser("llm", help="configure LLM extraction").add_subparsers(dest="llm_action", required=True)
     enable = llm.add_parser("enable", help="install the LLM extra and merge settings into existing agent entries")
     enable.add_argument("model", help="provider/model")
@@ -2655,13 +2667,13 @@ def error_text(exc: SelfGraphError, command: str, color: bool = False) -> str:
     return "\n".join(lines)
 
 
-def _install(args: argparse.Namespace, given: dict[str, str], settings: GraphSettings) -> int:
-    """Add or remove the MCP server in each agent's config and print one line per file.
+def _planned(args: argparse.Namespace, given: dict[str, str], settings: GraphSettings) -> list[Change]:
+    """Plan the MCP server's files for each agent and check that the server can start, writing nothing.
 
-    @param args (argparse.Namespace): the parsed install command.
+    @param args (argparse.Namespace): the parsed install or analyze command.
     @param given (dict[str, str]): the settings given as flags that the store does not ignore.
     @param settings (GraphSettings): the effective settings, including inherited environment variables.
-    @return (int): the process exit code.
+    @return (list[Change]): the planned changes.
     """
     command, server_args = server_command()
     changes = plan_install(
@@ -2676,8 +2688,8 @@ def _install(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
         },
         cwd=Path.cwd(),
         home=Path.home(),
-        tools=settings.tools if args.tools is not None else None,
-        read_only=args.read_only is True,
+        tools=settings.tools if getattr(args, "tools", None) is not None else None,
+        read_only=getattr(args, "read_only", None) is True,
         force=args.force,
     )
     missing = None if args.remove else missing_server_packages([c.store for c in changes if c.store])
@@ -2689,12 +2701,116 @@ def _install(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
             (tuple(sorted(c.settings.items())), c.cwd) for c in changes if c.settings is not None
         ):
             check_server_store(server_settings({**inherited, **dict(server)}), cwd)
+    return changes
+
+
+def _install(args: argparse.Namespace, given: dict[str, str], settings: GraphSettings) -> int:
+    """Add or remove the MCP server in each agent's config and print one line per file.
+
+    @param args (argparse.Namespace): the parsed install command.
+    @param given (dict[str, str]): the settings given as flags that the store does not ignore.
+    @param settings (GraphSettings): the effective settings, including inherited environment variables.
+    @return (int): the process exit code.
+    """
+    _apply(args, _planned(args, given, settings), settings)
+    return 0
+
+
+def _apply(args: argparse.Namespace, changes: list[Change], settings: GraphSettings) -> None:
+    """Write the planned files and print one line per file.
+
+    @param args (argparse.Namespace): the parsed install or analyze command.
+    @param changes (list[Change]): the planned changes.
+    @param settings (GraphSettings): the effective settings.
+    @return (None): nothing.
+    """
     print("\n".join(apply_changes(changes, dry_run=args.dry_run)), flush=True)
     if changes and not args.remove and settings.uri and store_kind(settings) == "hydradb":
         auth = parse_auth(settings.auth)
         if auth is None or not auth[1].strip():
             print(f"warning: {HYDRADB_INSTALL_WARNING}", file=sys.stderr)
-    return 0
+
+
+async def _build_first_graph(settings: GraphSettings) -> tuple[list[str], str | None, bool]:
+    """Index the current folder's code, sync its docs folder when it has one, and find who calls its most called code.
+
+    @param settings (GraphSettings): the store settings.
+    @return (tuple[list[str], str | None, bool]): the lines to print, the id queried or None when no call resolved,
+        and whether every docs file synced.
+    """
+    graph = build_graph(settings)
+    try:
+        totals = _inserted(await graph.code.index(["."])).totals
+        count = sum(n for status, n in totals.files.items() if status != "removed")
+        lines = [f"code: {count} files, {totals.entities} entities, {totals.relations} relations"]
+        synced = True
+        docs = Path("docs")
+        if docs.is_dir():
+            scan = scan_folder(docs, [sync_glob(pattern) for pattern in SYNC_GLOBS])
+            options = build_parser().parse_args(["sync", "docs"])
+            result = await _sync_files(graph, options, docs, scan, scan.found.keys())
+            synced = all(source.status != "failed" for source in result.sources)
+            lines.append(f"docs: {len(result.sources)} files")
+        calls = await graph.relations.list(type="CALLS", limit=MAX_PAGE_LIMIT)
+        counts = Counter(r.to_entity for r in calls.items)
+        if not counts:
+            return lines, None, synced
+        top = min(counts, key=lambda id: (-counts[id], id))
+        impact = await graph.code.impact(top, max_depth=1, limit=5)
+        lines.append(f"what calls {impact.start.name}:")
+        lines += [f"  {hit.entity.name} ({hit.entity.id})" for hit in impact.reached]
+        return lines, top, synced
+    finally:
+        await graph.close()
+
+
+_ANALYZE_KEYS = (
+    *_ARG_SETTINGS,
+    "auth",
+    "start_local",
+    "schema",
+    "schema_mode",
+    "redact",
+    "sqlite_busy_timeout",
+    "telemetry",
+    "telemetry_url",
+)
+
+
+def _analyze(args: argparse.Namespace, given: dict[str, str], settings: GraphSettings) -> int:
+    """Build a first graph of the current folder in the store the agents' MCP server opens, then set the agents up.
+
+    @param args (argparse.Namespace): the parsed analyze command.
+    @param given (dict[str, str]): the settings given as flags that the store does not ignore.
+    @param settings (GraphSettings): the effective settings, including inherited environment variables.
+    @return (int): the process exit code, 1 when a docs file failed to sync.
+    """
+    changes = _planned(args, given, settings)
+    entries = installed_settings(changes)
+    servers = [
+        GraphSettings(
+            read_only=settings.read_only,
+            **{key: entry.get(key) or getattr(settings, key) for key in _ANALYZE_KEYS},
+        )
+        for entry in entries
+    ]
+    if any(server != servers[0] for server in servers):
+        raise ValidationError(
+            "the agents' selfgraph entries open different stores; name one agent, or pass --store and --uri",
+            field="agents",
+        )
+    lines, top, synced = asyncio.run(_build_first_graph(servers[0]))
+    _apply(args, changes, settings)
+    print("\n".join(lines))
+    flags = [
+        part
+        for key in _ARG_SETTINGS
+        if (value := entries[0].get(key)) and _secret({key: value}) is None
+        for part in (f"--{key.replace('_', '-')}", value)
+    ]
+    query = ["code", "impact", top, "--depth", "1"] if top else ["namespaces"]
+    print(f"next: {shlex.join(['selfgraph', *flags, *query])}", flush=True)
+    return 0 if synced else 1
 
 
 _CHECKED_STORES = ("sqlite", "kuzu")
@@ -3015,9 +3131,11 @@ def main(argv: list[str] | None = None) -> int:
             for key, v in flags.items()
             if v is not None and key not in ignored
         }
-        if args.command in ("llm", "install"):
+        if args.command in ("llm", "install", "analyze"):
             with _diagnostics(args):
-                return _enable_llm(args, given) if args.command == "llm" else _install(args, given, settings)
+                if args.command == "llm":
+                    return _enable_llm(args, given)
+                return (_analyze if args.command == "analyze" else _install)(args, given, settings)
         if args.command == "code" and args.action == "hook":
             return _code_hook(args, given, settings)
         return asyncio.run(_run_with_diagnostics(args, settings))

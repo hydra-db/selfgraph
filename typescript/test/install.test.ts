@@ -596,6 +596,17 @@ function install(where: Where, args: string[]) {
 }
 
 /**
+ * Run the built CLI in a case's project folder with its own home folder and only the given SELFGRAPH_* variables.
+ *
+ * @param where (Where): the folders.
+ * @param args (string[]): the arguments.
+ * @param env (Record<string, string>): the variables.
+ * @return ({ code: number; out: unknown; err: string }): the exit code, parsed stdout, and stderr.
+ */
+const cli = (where: Where, args: string[], env: Record<string, string> = {}) =>
+  runCli(args, { cwd: where.project, env: { ...NO_SETTINGS, HOME: where.home, USERPROFILE: where.home, ...env } });
+
+/**
  * Read every file under some folders, keyed by path.
  *
  * @param roots (string[]): the folders.
@@ -2050,5 +2061,38 @@ it.skipIf(!POSIX)("writes nothing when the trust record is read-only", () => {
     2,
     `error[invalid_argument]: cannot write '~/.selfgraph/install-trust.json': ${DENIED}`,
   ]);
+  expect(snapshot(where.project)).toEqual(before);
+});
+
+it.skipIf(!process.getBuiltinModule?.("node:sqlite"))("analyzes a project into the store the agent reads", () => {
+  const where = dirs();
+  mkdirSync(join(where.project, "docs"));
+  writeFileSync(join(where.project, "docs/billing.md"), "Ana chose Postgres for invoices.");
+  writeFileSync(join(where.project, "shop.py"), "def tax(x):\n    return x\n\n\ndef total(x):\n    return tax(x)\n");
+  const env = { SELFGRAPH_NAMESPACE: "shop" };
+  writeFileSync(join(where.project, ".mcp.json"), JSON.stringify({ mcpServers: { selfgraph: { env } } }));
+  const llm = { SELFGRAPH_LLM_PROVIDER: "openai", SELFGRAPH_LLM_MODEL: "gpt-4o" };
+  const res = cli(where, ["--store", "sqlite", "analyze", "claude"], llm);
+  expect(res.code, res.err).toBe(0);
+  const lines = String(res.out).trimEnd().split("\n").slice(-5);
+  expect(lines).toEqual([
+    "code: 1 files, 4 entities, 4 relations",
+    "docs: 1 files",
+    "what calls tax:",
+    "  total (function:shop.py:total)",
+    "next: selfgraph --store sqlite --namespace shop code impact function:shop.py:tax --depth 1",
+  ]);
+  const query = cli(where, lines.at(-1)!.split(" ").slice(2));
+  expect(JSON.stringify(query.out)).toContain("function:shop.py:total");
+});
+
+it("refuses to analyze for agents whose entries open different stores", () => {
+  const where = dirs();
+  expect(install(where, ["claude", "--store", "sqlite", "--uri", "a.sqlite"]).code).toBe(0);
+  expect(install(where, ["cursor", "--store", "sqlite", "--uri", "b.sqlite"]).code).toBe(0);
+  const before = snapshot(where.project);
+  const res = cli(where, ["analyze", "claude", "cursor"]);
+  expect(res.code).toBe(2);
+  expect(res.err).toContain("open different stores");
   expect(snapshot(where.project)).toEqual(before);
 });

@@ -1983,3 +1983,36 @@ def test_install_refuses_before_any_write_when_the_trust_record_is_not_writable(
         assert install(capsys, "claude", "--global")[0] == 0
     finally:
         (home / ".selfgraph").chmod(0o700)
+
+
+def test_analyze_builds_the_graph_its_agent_reads(capsys, dirs, monkeypatch):
+    pytest.importorskip("tree_sitter_python")
+    project, _ = dirs
+    (project / "docs").mkdir()
+    (project / "docs/billing.md").write_text("Ana chose Postgres for invoices.")
+    (project / "shop.py").write_text("def tax(x):\n    return x\n\n\ndef total(x):\n    return tax(x)\n")
+    (project / ".mcp.json").write_text('{"mcpServers": {"selfgraph": {"env": {"SELFGRAPH_NAMESPACE": "shop"}}}}')
+    monkeypatch.setenv("SELFGRAPH_LLM_PROVIDER", "openai")
+    monkeypatch.setenv("SELFGRAPH_LLM_MODEL", "gpt-4o")
+    assert main(["--store", "sqlite", "analyze", "claude"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[-5:] == [
+        "code: 1 files, 4 entities, 4 relations",
+        "docs: 1 files",
+        "what calls tax:",
+        "  total (function:shop.py:total)",
+        "next: selfgraph --store sqlite --namespace shop code impact function:shop.py:tax --depth 1",
+    ]
+    monkeypatch.delenv("SELFGRAPH_LLM_PROVIDER")
+    monkeypatch.delenv("SELFGRAPH_LLM_MODEL")
+    assert main(out[-1].split()[2:]) == 0
+    assert "function:shop.py:total" in capsys.readouterr().out
+
+
+def test_analyze_refuses_agents_whose_entries_open_different_stores(capsys, dirs):
+    assert install(capsys, "claude", "--store", "sqlite", "--uri", "a.sqlite")[0] == 0
+    assert install(capsys, "cursor", "--store", "sqlite", "--uri", "b.sqlite")[0] == 0
+    before = snapshot(*dirs)
+    assert main(["analyze", "claude", "cursor"]) == 2
+    assert "open different stores" in capsys.readouterr().err
+    assert snapshot(*dirs) == before
