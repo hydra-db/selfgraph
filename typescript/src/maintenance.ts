@@ -912,7 +912,7 @@ export async function retypeEntity(
 /**
  * Give some entities a new type and id, and move everything that references them to the new ids.
  *
- * Each old entity is first marked with its new id, everything is written at its new id before the old one is deleted, and the old entities go last, so a run cut off part way leaves them for the next run to finish; the new id of a marked entity is that unfinished run, not a conflict.
+ * Each old entity is first marked with its new id, everything is written at its new id before the old one is deleted, and the old entities go last, so a run cut off part way leaves them for the next run to finish; the new id of a marked entity is that unfinished run, not a conflict. Another unfinished move of one of them is refused.
  *
  * @param runner (GraphPrimitives): the graph runner.
  * @param ns (string): the namespace.
@@ -974,6 +974,12 @@ async function retype(
     L_ENTITY,
     entities.map((e) => e.id),
   );
+  await ops.requireFinished(
+    runner,
+    ns,
+    stored,
+    new Map([...moved].map(([eid, nid]) => [eid, ["retype_to", nid] as const])),
+  );
   const taken = await ops.nodesById(runner, ns, L_ENTITY, [...moved.values()]);
   const result: RenameTypeResult = {
     dry_run: !apply,
@@ -992,10 +998,11 @@ async function retype(
   if (!apply) return result;
   if (result.conflicts.length) throw new ConflictError("Entity", result.conflicts[0]!);
   for (const e of entities) if (!moved.has(e.id)) await runner.removeNodeLabel(ns, L_ENTITY, e.id, e.type);
-  const rows: NodeRow[] = entities.map((e) => [
-    swap(e.id),
-    { ...encodeEntityProps({ ...e, ns, id: swap(e.id), type }), ...ops.propertyHistory(stored.get(e.id)) },
-  ]);
+  const rows: NodeRow[] = entities.map((e) => {
+    const kept = ops.propertyHistory(stored.get(e.id));
+    for (const [mark] of ops.MOVE_MARKS) delete kept[mark];
+    return [swap(e.id), { ...encodeEntityProps({ ...e, ns, id: swap(e.id), type }), ...kept }];
+  });
   ops.precheckNodes(runner, ns, L_ENTITY, rows);
   await runner.upsertNodes(
     ns,

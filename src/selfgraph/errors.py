@@ -46,6 +46,7 @@ ErrorCode = Literal[
     "preference_invalidated",
     "merge_reverted",
     "merge_order",
+    "unfinished_move",
     "invalid_cursor",
     "invalid_resolver_decision",
     "read_only_query",
@@ -160,6 +161,10 @@ HINTS: dict[ErrorCode, str] = {
     "merge_reverted": "The merge was already reverted. There is nothing left to undo.",
     "merge_order": (
         "A later merge moved what this merge wrote. Unmerge the later merge named in the message first, then this one."
+    ),
+    "unfinished_move": (
+        "An earlier merge or retype of this entity stopped part way, so its facts are split between two ids. Run the "
+        "call named in the message again to finish it, then run this one."
     ),
     "invalid_cursor": (
         "The cursor is malformed or does not match this listing. Restart the listing without a cursor, then "

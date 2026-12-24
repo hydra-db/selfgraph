@@ -1,7 +1,7 @@
 import pytest
-from helpers import HYDRADB, fresh_graph, run
+from helpers import AUTO_COMMIT, HYDRADB, fresh_graph, run
 
-from selfgraph import ConflictError
+from selfgraph import ConflictError, ValidationError
 from selfgraph._serde import L_WRITE_GENERATION
 
 ACME, WIDGETS, ADA, GLOBEX = "company:acme", "company:acme-widgets", "person:ada", "company:globex"
@@ -149,3 +149,61 @@ def test_a_cut_off_retype_finishes_while_an_identical_entity_it_did_not_write_co
     with pytest.raises(ConflictError, match="employee:ann"):
         run(g.entities.retype("person:ann", "Employee"))
     assert run(g.entities.get("person:ann")) is not None
+
+
+SUPPLIER = "Supplier"
+OTHER_MOVES = {
+    "merge": {
+        "reverse": lambda g: g.entities.merge(WIDGETS, ACME),
+        "absorbed elsewhere": lambda g: g.entities.merge(GLOBEX, WIDGETS),
+        "survivor elsewhere": lambda g: g.entities.merge(GLOBEX, ACME),
+        "retype absorbed": lambda g: g.entities.retype(WIDGETS, SUPPLIER),
+        "retype survivor": lambda g: g.entities.retype(ACME, SUPPLIER),
+        "rename type": lambda g: g.maintenance.rename_type("Company", SUPPLIER, kind="entity", dry_run=False),
+    },
+    "retype": {
+        "merge old": lambda g: g.entities.merge(GLOBEX, WIDGETS),
+        "merge into old": lambda g: g.entities.merge(WIDGETS, GLOBEX),
+        "retype old": lambda g: g.entities.retype(WIDGETS, SUPPLIER),
+        "retype new": lambda g: g.entities.retype("vendor:acme-widgets", SUPPLIER),
+    },
+}
+
+
+@pytest.mark.skipif(not AUTO_COMMIT, reason="only an auto-commit store keeps the writes before a cut")
+@pytest.mark.skipif(HYDRADB, reason="HydraDB runs independent writes concurrently, so a cut has no fixed place")
+@pytest.mark.parametrize("op", sorted(OTHER_MOVES))
+def test_a_different_move_waits_for_a_cut_off_one_which_an_insert_does_not_disturb(op, monkeypatch):
+    g = _graph()
+    run(OPS[op](g))
+    want = _state(g)
+    g = _graph()
+    with monkeypatch.context() as m:
+        _cut_at(g, m, 7)
+        with pytest.raises(RuntimeError, match="connection lost"):
+            run(OPS[op](g))
+    run(g.insert.facts({"entities": [{"type": "Company", "name": "Acme Widgets", "properties": {"hq": "Oslo"}}]}))
+    target = ACME if op == "merge" else "vendor:acme-widgets"
+    for name, other in OTHER_MOVES[op].items():
+        with pytest.raises(ValidationError) as exc:
+            run(other(g))
+        assert exc.value.code == "unfinished_move", name
+        assert f"{WIDGETS!r} has an unfinished {op} into {target!r}; run that {op} again" in str(exc.value), name
+    run(OPS[op](g))
+    assert _state(g) == want
+
+
+@pytest.mark.skipif(not AUTO_COMMIT, reason="only an auto-commit store keeps the writes before a cut")
+@pytest.mark.skipif(HYDRADB, reason="HydraDB runs independent writes concurrently, so a cut has no fixed place")
+def test_a_cut_off_merge_blocks_a_different_one_until_it_is_unmerged(monkeypatch):
+    g = _graph()
+    with monkeypatch.context() as m:
+        _cut_at(g, m, 7)
+        with pytest.raises(RuntimeError, match="connection lost"):
+            run(OPS["merge"](g))
+    [cut] = run(g.entities.merges(ACME)).items
+    with pytest.raises(ValidationError, match="unfinished merge"):
+        run(g.entities.merge(WIDGETS, ACME))
+    run(g.entities.unmerge(cut.id))
+    run(g.entities.merge(WIDGETS, ACME))
+    assert run(g.relations.get("relation:supply")).to_entity == WIDGETS

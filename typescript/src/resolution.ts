@@ -2694,6 +2694,7 @@ export async function mergeEntities(
       { field: "absorbed_id" },
     );
   }
+  await ops.requireFinished(runner, ns, found, new Map([[absorbedId, ["merge_to", survivorId]]]));
   const edges: EdgeRow[] = [];
   for (const side of ["from_in", "to_in"] as const) {
     const rows = await ops.edgesAt(runner, ns, { from_label: L_ENTITY, to_label: L_ENTITY }, side, [absorbedId]);
@@ -2846,6 +2847,7 @@ export async function mergeEntities(
     raw.delete(rid);
   }
   merge.rewrites.push(...[...retired, ...stancesRetired].map(([rw]) => rw));
+  await runner.upsertNodes(ns, L_ENTITY, [[absorbedId, { ...found.get(absorbedId)!, merge_to: survivorId }]]);
   const merges = await saveMerges(runner, ns, resolution, sourceId, null, [], at);
   const liveIds = new Map([...evidence.keys()].map((rid, i) => [rid, ridOf(rewritten.relations[i]!)] as const));
   const livePids = new Map([...prefs.keys()].sort(comparePy).map((pid, i) => [pid, pidOf(rewritten.preferences[i]!)]));

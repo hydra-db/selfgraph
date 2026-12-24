@@ -5786,6 +5786,9 @@ def _replaced_by(version: dict | None, known: datetime) -> bool:
     )
 
 
+MOVE_MARKS = {"merge_to": ("merge", L_MERGE), "retype_to": ("retype", L_ENTITY)}
+
+
 def property_history(
     stored: Mapping[str, Any] | None, properties: dict[str, Any] | None = None, at: datetime | None = None
 ) -> dict[str, Any]:
@@ -5795,8 +5798,8 @@ def property_history(
     @param stored (Mapping[str, Any] | None): the entity as stored, or None when it is new.
     @param properties (dict[str, Any] | None): the properties written, or None to carry the history unchanged.
     @param at (datetime | None): when the write happens, which ends the stored properties.
-    @return (dict[str, Any]): history_json with each earlier set of properties and when it ended, and manual when
-        entities.create made the entity, or nothing.
+    @return (dict[str, Any]): history_json with each earlier set of properties and when it ended, manual when
+        entities.create made the entity, and the marks of a move that has not finished, or nothing.
     """
     if stored is None:
         return {}
@@ -5807,7 +5810,39 @@ def property_history(
     return {
         **({"history_json": _dumps(history)} if history else {}),
         **({"manual": True} if stored.get("manual") else {}),
+        **{mark: stored[mark] for mark in MOVE_MARKS if stored.get(mark)},
     }
+
+
+async def require_finished(
+    runner: GraphPrimitives, ns: str, stored: Mapping[str, dict], moves: Mapping[str, tuple[str, str]]
+) -> None:
+    """Refuse a move while another merge or retype out of one of its entities, or into one that leaves, is unfinished.
+
+    A merge has moved nothing before its record is stored, nor a retype before its new entity is, and a reverted merge
+    is over, so a mark left by any of those does not count.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param stored (Mapping[str, dict]): the stored rows of the entities the move takes part in, by id.
+    @param moves (Mapping[str, tuple[str, str]]): each entity that leaves its id to the mark and target of its move.
+    @return (None): nothing; raises ValidationError with code unfinished_move.
+    """
+    rows = list(stored.values())
+    for mark in MOVE_MARKS:
+        rows += await _nodes_where(runner, ns, L_ENTITY, mark, list(moves))
+    for row in rows:
+        for mark, (kind, label) in MOVE_MARKS.items():
+            eid, target = row["id"], row.get(mark)
+            if not target or moves.get(eid) == (mark, target):
+                continue
+            written = await runner.get_node(ns, label, _ids.entity_merge_id(target, eid) if kind == "merge" else target)
+            if written is not None and not written.get("reverted_at"):
+                raise ValidationError(
+                    f"entity {eid!r} has an unfinished {kind} into {target!r}; "
+                    f"run that {kind} again to finish it first",
+                    code="unfinished_move",
+                )
 
 
 async def entities_as_of(runner: GraphPrimitives, ns: str, entities: list[Entity], as_of: AsOf) -> list[Entity]:

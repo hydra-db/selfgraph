@@ -235,6 +235,9 @@ describe("error codes", () => {
     const chained = (await g.entities.merge("company:acme", "company:globex")).merges[0]!.id;
     await g.entities.create("Initech", "Company");
     await g.entities.merge("company:initech", "company:acme");
+    await g.entities.create("Bo", "Person");
+    const bo = (await g.store.getNode(g.namespace, "Entity", "person:bo"))!;
+    await g.store.upsertNode(g.namespace, "Entity", "person:bo", { ...bo, retype_to: "person:ada" });
     await gs.insert.facts({
       ...PEOPLE,
       relations: [{ ...WORKS_AT, to_entity: "company:acme", event_time: "2024-01-01" }],
@@ -300,6 +303,7 @@ describe("error codes", () => {
       preference_invalidated: () => gs.preferences.update(liked, { strength: 0.5 }),
       merge_reverted: () => g.entities.unmerge(mergeId),
       merge_order: () => g.entities.unmerge(chained),
+      unfinished_move: () => g.entities.retype("person:bo", "Robot"),
       invalid_cursor: () => g.entities.list({ cursor: "bogus" }),
       invalid_resolver_decision: () =>
         g.insert.facts({ entities: [{ name: "Cy", type: "Person" }] }, { resolver: resolver as never }),
