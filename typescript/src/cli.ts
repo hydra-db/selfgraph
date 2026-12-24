@@ -1782,7 +1782,7 @@ function eraseSource(graph: SelfGraph, id: string, opts: { yes?: true; dryRun?: 
 }
 
 function sourceCommands(program: Command<[], GlobalOptions>): void {
-  const src = program.command("source").description("list/get/retire/erase what one source wrote");
+  const src = program.command("source").description("list/get/check/retire/erase what one source wrote");
   paging(
     src.command("list").description("list stored sources with their versions and counts of what each backs"),
   ).action((o, cmd) => emit(cmd, (g) => g.sources.list({ cursor: o.cursor, limit: o.limit })));
@@ -1790,6 +1790,10 @@ function sourceCommands(program: Command<[], GlobalOptions>): void {
     .command("get <id>")
     .description("print one source")
     .action((id, _o, cmd) => emit(cmd, (g) => g.sources.get(id).then(found(g, "Source", id))));
+  src
+    .command("check <id> <file>")
+    .description("list the evidence quotes that drifted from a source's current text; - reads stdin")
+    .action((id, file, _o, cmd) => emit(cmd, (g) => g.sources.checkQuotes(id, readText(file))));
   src
     .command("retire <id>")
     .description("retire a source: what only it states stops counting, history is kept")

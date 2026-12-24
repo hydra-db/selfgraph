@@ -3107,6 +3107,41 @@ async def sources_retire(graph):
     }
 
 
+async def sources_check_quotes(graph):
+    """Check the quotes of one source against changed texts, as the TypeScript side does.
+
+    @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+    @return (dict): each check as JSON, and the errors.
+    """
+    g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_quotes")
+    people = [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": "Acme"}]
+    quotes = ["\U0001f600 Ann", "Stra\u00dfe 5", "met  Acme", "left Acme", "sued Acme"]
+    relations = [
+        {
+            "from_entity": "person:ann",
+            "type": f"R{i}",
+            "to_entity": "company:acme",
+            "evidence": [{"source_id": "memo", "quote": quote}],
+        }
+        for i, quote in enumerate(quotes)
+    ]
+    facts = {"entities": people, "relations": relations}
+    text = "\U0001f600 Ann of Stra\u00dfe 5 met Acme, left Acme, then sued Acme"
+    await g.insert.text(text, source_id="memo", facts=facts)
+    by_hand = [{"source_id": "call", "quote": "Ann", "start_offset": 4}, {"source_id": "call", "quote": " Acme"}]
+    await g.insert.facts({"entities": people, "relations": [{**relations[0], "type": "CALLED", "evidence": by_hand}]})
+    texts = [text, "\U0001f600\U0001f600 Ann, STRASSE 5\r\nmet Acme met Acme", ""]
+    checks = [await g.sources.check_quotes("memo", t) for t in texts]
+    checks += [await g.sources.check_quotes("call", t) for t in ("Hey Ann at Acme", "Ann", "Acme, Acme")]
+    errors = []
+    for source_id, value in (("nope", "x"), ("memo", None), (" ", "x")):
+        try:
+            await g.sources.check_quotes(source_id, value)
+        except SelfGraphError as exc:
+            errors.append([exc.code, str(exc).replace(g.namespace, "NS")])
+    return {"checks": [c.model_dump(mode="json") for c in checks], "errors": errors}
+
+
 async def sources_erase(graph):
     """Erase one of two sources after a dry run, as the TypeScript side does.
 
@@ -4345,6 +4380,7 @@ async def write(graph):
     out["failed_entities_retry"] = await failed_entities_retry(graph)
     out["line_ending_sync"] = await line_ending_sync(graph)
     out["sources_retire"] = await sources_retire(graph)
+    out["sources_check_quotes"] = await sources_check_quotes(graph)
     out["sources_erase"] = await sources_erase(graph)
     out["unmerged_by_hand"] = await unmerged_by_hand(graph)
     out["merge_key_order"] = await merge_key_order(graph)

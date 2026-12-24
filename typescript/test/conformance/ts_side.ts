@@ -64,6 +64,7 @@ import type {
   Page,
   PathResult,
   Provider,
+  QuoteCheck,
   Relation,
   RetrievalResult,
   SearchOptions,
@@ -4233,6 +4234,50 @@ async function sourcesRetire(graph: SelfGraph): Promise<object> {
 }
 
 /**
+ * Check the quotes of one source against changed texts, as the Python side does.
+ *
+ * @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+ * @return (Promise<object>): each check as JSON, and the errors.
+ */
+async function sourcesCheckQuotes(graph: SelfGraph): Promise<object> {
+  const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_quotes` });
+  const people = [
+    { type: "Person", name: "Ann" },
+    { type: "Company", name: "Acme" },
+  ];
+  const quotes = ["\u{1f600} Ann", "Stra\u00dfe 5", "met  Acme", "left Acme", "sued Acme"];
+  const relations = quotes.map((quote, i) => ({
+    from_entity: "person:ann",
+    type: `R${i}`,
+    to_entity: "company:acme",
+    evidence: [{ source_id: "memo", quote }],
+  }));
+  const text = "\u{1f600} Ann of Stra\u00dfe 5 met Acme, left Acme, then sued Acme";
+  await g.insert.text(text, { source_id: "memo", facts: { entities: people, relations } });
+  const byHand = [
+    { source_id: "call", quote: "Ann", start_offset: 4 },
+    { source_id: "call", quote: " Acme" },
+  ];
+  await g.insert.facts({ entities: people, relations: [{ ...relations[0]!, type: "CALLED", evidence: byHand }] });
+  const checks: QuoteCheck[] = [];
+  for (const t of [text, "\u{1f600}\u{1f600} Ann, STRASSE 5\r\nmet Acme met Acme", ""]) {
+    checks.push(await g.sources.checkQuotes("memo", t));
+  }
+  for (const t of ["Hey Ann at Acme", "Ann", "Acme, Acme"]) checks.push(await g.sources.checkQuotes("call", t));
+  const errors: string[][] = [];
+  for (const [sourceId, value] of [
+    ["nope", "x"],
+    ["memo", null],
+    [" ", "x"],
+  ] as const) {
+    await g.sources.checkQuotes(sourceId, value as string).catch((exc: SelfGraphError) => {
+      errors.push([exc.code, exc.message.replace(g.namespace, "NS")]);
+    });
+  }
+  return { checks, errors };
+}
+
+/**
  * Erase one of two sources after a dry run, as the Python side does.
  *
  * @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
@@ -5320,6 +5365,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   out.failed_entities_retry = await failedEntitiesRetry(graph);
   out.line_ending_sync = await lineEndingSync(graph);
   out.sources_retire = await sourcesRetire(graph);
+  out.sources_check_quotes = await sourcesCheckQuotes(graph);
   out.sources_erase = await sourcesErase(graph);
   out.unmerged_by_hand = await unmergedByHand(graph);
   out.merge_key_order = await mergeKeyOrder(graph);

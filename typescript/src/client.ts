@@ -394,7 +394,7 @@ export class SelfGraph {
     this.relations = new Relations(this.graph, redact);
     this.preferences = new Preferences(this.graph);
     this.decisions = new Decisions(this.graph);
-    this.sources = new Sources(this.graph);
+    this.sources = new Sources(this.graph, redact);
     this.maintenance = new Maintenance(this.graph);
     this.insert = new Insert(this.graph, {
       llm,

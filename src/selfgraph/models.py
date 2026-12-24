@@ -116,6 +116,8 @@ __all__ = [
     "SourceVersion",
     "SourceInfo",
     "SourceEraseResult",
+    "QuoteCheck",
+    "QuoteDrift",
     "SourceRetireResult",
     "Tombstone",
     "TermCoverage",
@@ -762,6 +764,20 @@ class SourceInfo(BaseModel):
     relations: int = 0
     preferences: int = 0
     decisions: int = 0
+
+
+class QuoteDrift(BaseModel):
+    relation_id: str
+    status: Literal["moved", "ambiguous", "changed", "gone"]
+    evidence: Evidence
+    start_offset: int | None = None
+    end_offset: int | None = None
+
+
+class QuoteCheck(BaseModel):
+    source_id: str
+    intact: int = 0
+    drifted: list[QuoteDrift] = Field(default_factory=list)
 
 
 class Tombstone(BaseModel):

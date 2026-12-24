@@ -449,6 +449,20 @@ export interface SourceRetireResult {
   warnings: InsertWarning[];
 }
 
+export interface QuoteDrift {
+  relation_id: string;
+  status: "moved" | "ambiguous" | "changed" | "gone";
+  evidence: Evidence;
+  start_offset: number | null;
+  end_offset: number | null;
+}
+
+export interface QuoteCheck {
+  source_id: string;
+  intact: number;
+  drifted: QuoteDrift[];
+}
+
 export interface Tombstone {
   id: string;
   kind: "entity" | "relation";

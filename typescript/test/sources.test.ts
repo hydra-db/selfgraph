@@ -18,6 +18,22 @@ const PEOPLE = [
 const WORKS = { from_entity: "person:ann", type: "WORKS_AT", to_entity: "company:acme" };
 const ADVISES = { from_entity: "person:ann", type: "ADVISES", to_entity: "company:globex" };
 
+const FIRST_DRAFT =
+  "Ann works at Acme. Ann advises Globex. Ann founded Initech. Ann left Umbrella in the spring of 2019. " +
+  "Ann likes Hooli.";
+const NEXT_DRAFT = "Ann  works at ACME. So, Ann advises Globex. Ann founded Initech! Ann founded Initech.";
+const QUOTES = {
+  WORKS_AT: "works at",
+  ADVISES: "Ann advises Globex",
+  FOUNDED: "Ann founded Initech",
+  LEFT: "Ann left Umbrella",
+  LIKES: "Ann likes Hooli",
+};
+const quoting = (quotes: Record<string, string>, source_id = "memo") => ({
+  entities: PEOPLE.slice(0, 2),
+  relations: Object.entries(quotes).map(([type, quote]) => ({ ...WORKS, type, evidence: [{ source_id, quote }] })),
+});
+
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "sources");
 
@@ -54,6 +70,61 @@ function suite(spec: StoreSpec): void {
     expect((await g.sources.get("wiki"))!.relations).toBe(1);
     const again = await g.sources.retire("crm");
     expect([again.source_diff.retired, again.warnings]).toEqual([[], []]);
+  });
+
+  it("tells how each quote drifted from the current text", async () => {
+    const g = open();
+    await g.insert.text(FIRST_DRAFT, { source_id: "memo", facts: quoting(QUOTES) });
+    const same = await g.sources.checkQuotes("memo", `\ufeff${FIRST_DRAFT}`);
+    expect(same).toEqual({ source_id: "memo", intact: 5, drifted: [] });
+    const recased = await g.sources.checkQuotes("memo", FIRST_DRAFT.replace("works at", "WORKS\nAT"));
+    expect([recased.intact, recased.drifted]).toEqual([5, []]);
+
+    const found = await g.sources.checkQuotes("memo", NEXT_DRAFT);
+    const at = NEXT_DRAFT.indexOf("Ann advises");
+    const moved = NEXT_DRAFT.indexOf("works at");
+    const id = (type: string) => relationId("person:ann", type, "company:acme");
+    const drift = Object.fromEntries(
+      found.drifted.map((d) => [d.relation_id, [d.status, d.start_offset, d.end_offset]]),
+    );
+    expect(drift).toEqual({
+      [id("WORKS_AT")]: ["moved", moved, moved + 8],
+      [id("ADVISES")]: ["moved", at, at + 18],
+      [id("FOUNDED")]: ["ambiguous", null, null],
+      [id("LEFT")]: ["changed", null, null],
+      [id("LIKES")]: ["gone", null, null],
+    });
+    expect(new Set(found.drifted.map((d) => d.evidence.quote))).toEqual(new Set(Object.values(QUOTES)));
+    expect((await g.sources.checkQuotes("memo", FIRST_DRAFT)).intact).toBe(5);
+
+    await g.relations.end(id("LIKES"), { at: new Date() });
+    const empty = await g.sources.checkQuotes("memo", "");
+    const left = ["WORKS_AT", "ADVISES", "FOUNDED", "LEFT"].map(id).sort();
+    expect(empty.drifted.map((d) => d.relation_id).sort()).toEqual(left);
+    expect(new Set(empty.drifted.map((d) => d.status))).toEqual(new Set(["gone"]));
+  });
+
+  it("checks only the quotes the source still states", async () => {
+    const g = open();
+    const advises = quoting({ ADVISES: QUOTES.ADVISES });
+    await g.insert.text(FIRST_DRAFT, { source_id: "memo", facts: advises });
+    await g.insert.text(NEXT_DRAFT, { source_id: "memo", facts: advises, replace_source: true });
+    const kept = await g.sources.checkQuotes("memo", NEXT_DRAFT);
+    expect([kept.intact, kept.drifted]).toEqual([1, []]);
+
+    await g.insert.facts(quoting({ KNOWS: "Ann knows Acme", MET: "Ann" }, "call"));
+    const call = await g.sources.checkQuotes("call", "Ann knows Acme. Ann called.");
+    expect([call.intact, call.drifted.map((d) => d.status)]).toEqual([1, ["ambiguous"]]);
+    const lost = await g.sources.checkQuotes("call", "Bob called.");
+    expect(lost.drifted.map((d) => d.status)).toEqual(["gone", "gone"]);
+
+    const line = "Ann: password=hunter2x9 ok";
+    await g.insert.text(line, { source_id: "keys", facts: quoting({ HAS: "password=hunter2x9 ok" }, "keys") });
+    expect((await g.sources.checkQuotes("keys", line)).intact).toBe(1);
+    expect((await g.sources.checkQuotes("keys", line, { redact: false })).intact).toBe(0);
+
+    await expect(g.sources.checkQuotes("nope", "text")).rejects.toThrow("Source 'nope' does not exist");
+    await expect(g.sources.checkQuotes("memo", 3 as never)).rejects.toThrow("text must be a string, got number");
   });
 
   it("erases what only one source backs, with a dry run first", async () => {

@@ -2451,7 +2451,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_versions(pref, "preferences", "preference")
     _id_command(pref, "preferences", "delete", help="delete a preference and its versions")
 
-    src = sub.add_parser("source", help="list/get/retire/erase what one source wrote").add_subparsers(
+    src = sub.add_parser("source", help="list/get/check/retire/erase what one source wrote").add_subparsers(
         dest="action", required=True
     )
     sl = src.add_parser("list", help="list stored sources with their versions and counts of what each backs")
@@ -2460,6 +2460,10 @@ def build_parser() -> argparse.ArgumentParser:
     sg = src.add_parser("get", help="print one source")
     sg.add_argument("id")
     sg.set_defaults(func=_get_source)
+    sq = src.add_parser("check", help="list the evidence quotes that drifted from a source's current text")
+    sq.add_argument("id")
+    sq.add_argument("file", help="the source's current text, or - for stdin")
+    sq.set_defaults(func=lambda g, a: g.sources.check_quotes(a.id, read_text(a.file)))
     sr = src.add_parser("retire", help="retire a source: what only it states stops counting, history is kept")
     sr.add_argument("id")
     sr.add_argument("--at", type=_time("at"), help=f"when the source stopped stating its facts (default now; {_ISO})")

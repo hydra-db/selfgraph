@@ -1,14 +1,23 @@
+import type { GraphAccess } from "../access.js";
+import { ValidationError } from "../errors.js";
+import { normalizeSourceText } from "../ids.js";
 import { countMethods } from "../internal/telemetry.js";
 import { now } from "../internal/time.js";
-import type { DateTimeInput, Page, SourceEraseResult, SourceInfo, SourceRetireResult } from "../models.js";
+import type { DateTimeInput, Page, QuoteCheck, SourceEraseResult, SourceInfo, SourceRetireResult } from "../models.js";
 import * as ops from "../ops.js";
-import { checkOptions, keysOf, parseTime, requireBool, requireStr } from "../validate.js";
+import { quoteCheck } from "../provenance.js";
+import { type Redact, type Redactor, redactor } from "../redact.js";
+import { checkOptions, keysOf, parseTime, requireBool, requireStr, typeName } from "../validate.js";
 import { Resource } from "./common.js";
 import { requireNotFuture } from "./maintenance.js";
 
 export interface SourceListOptions {
   cursor?: string | null;
   limit?: number;
+}
+
+export interface SourceCheckQuotesOptions {
+  redact?: Redact | null;
 }
 
 export interface SourceRetireOptions {
@@ -20,10 +29,24 @@ export interface SourceEraseOptions {
 }
 
 const LIST_KEYS = keysOf<SourceListOptions>({ cursor: true, limit: true });
+const CHECK_QUOTES_KEYS = keysOf<SourceCheckQuotesOptions>({ redact: true });
 const RETIRE_KEYS = keysOf<SourceRetireOptions>({ at: true });
 const ERASE_KEYS = keysOf<SourceEraseOptions>({ dry_run: true });
 
 export class Sources extends Resource {
+  /**
+   * Bind the source resource to a graph and the redactor a checked text goes through.
+   *
+   * @param graph (GraphAccess): the graph.
+   * @param redact (Redactor | null): masks the text, or null when redaction is off.
+   */
+  constructor(
+    graph: GraphAccess,
+    private readonly redact: Redactor | null,
+  ) {
+    super(graph);
+  }
+
   /**
    * List the stored sources in id order, with their versions and counts of what each backs.
    *
@@ -44,6 +67,25 @@ export class Sources extends Resource {
   async get(sourceId: string): Promise<SourceInfo | null> {
     requireStr("source_id", sourceId);
     return this.graph.read((store, ns) => ops.getSource(store, ns, sourceId));
+  }
+
+  /**
+   * Compare the evidence quotes stored for a source with its current text, writing nothing.
+   *
+   * @param sourceId (string): the source id.
+   * @param text (string): the source's text as it reads now.
+   * @param options (SourceCheckQuotesOptions): redact, how the text is masked before it is compared, default the graph's.
+   * @return (QuoteCheck): how many quotes are intact, and each one that moved, is ambiguous, changed, or is gone.
+   */
+  async checkQuotes(sourceId: string, text: string, options: SourceCheckQuotesOptions = {}): Promise<QuoteCheck> {
+    checkOptions("sources.check_quotes", options, CHECK_QUOTES_KEYS);
+    requireStr("source_id", sourceId);
+    if (typeof text !== "string") throw new ValidationError(`text must be a string, got ${typeName(text)}`);
+    const rules = options.redact == null ? this.redact : redactor(options.redact);
+    const normalized = normalizeSourceText(text);
+    const current = rules === null ? normalized : rules.mask(normalized)[0];
+    const cited = await this.graph.read((store, ns) => ops.sourceQuotes(store, ns, sourceId));
+    return quoteCheck(sourceId, current, cited);
   }
 
   /**

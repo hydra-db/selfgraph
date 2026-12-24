@@ -7516,6 +7516,28 @@ export async function getSource(runner: Runner, ns: string, sourceId: string): P
 }
 
 /**
+ * List the evidence that quotes a source for a current relation, leaving out records from replaced versions.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param sourceId (string): the source id.
+ * @return (Array<[string, Evidence]>): each relation id with its evidence, by evidence id; throws NotFoundError when the source is not stored and no evidence cites it.
+ */
+export async function sourceQuotes(runner: Runner, ns: string, sourceId: string): Promise<Array<[string, Evidence]>> {
+  const rows = await scan(nodeListing(runner, ns, L_EVIDENCE, { equals: { source_id: sourceId } }), Infinity, BATCH);
+  if (!rows.length && (await runner.getNode(ns, L_SOURCE, ids.sourceNodeId(sourceId))) === null) {
+    throw new NotFoundError("Source", sourceId, undefined, { namespace: ns });
+  }
+  const quoted = rows.filter((row) => pyStrip((row.quote as string | null | undefined) ?? ""));
+  const versions = await evidenceVersions(runner, ns, quoted);
+  const live = quoted.filter((row) => !versions.get(row.source_version as string)?.replaced_by);
+  const edges = await relationVersions(runner, ns, dedupList(live.map((row) => row.target_id as string)));
+  return live
+    .filter((row) => edges.get(row.target_id as string)?.some((edge) => Boolean(edge.props.is_current)))
+    .map((row) => [row.target_id as string, decodeEvidence(row)]);
+}
+
+/**
  * List stored sources in id order.
  *
  * @param runner (Runner): the graph runner.
