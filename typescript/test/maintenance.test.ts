@@ -615,6 +615,44 @@ function suite(spec: StoreSpec) {
     expect(sorted((await g.entities.list()).items.map((e) => e.id))).toEqual(["t:a", "t:b"]);
   });
 
+  const writeAfterTheScan = (g: SelfGraph, late: () => Promise<unknown>) => {
+    const { graph } = g.maintenance as unknown as { graph: { write: (...args: unknown[]) => Promise<unknown> } };
+    const spy = vi.spyOn(graph, "write").mockImplementationOnce(async (...args) => {
+      spy.mockRestore();
+      await late();
+      return graph.write(...args);
+    });
+  };
+
+  it("keeps entities referenced since the scan in an applied orphan prune", async () => {
+    const g = open();
+    for (const n of ["subject", "value", "about", "actor", "outcome", "option", "survivor", "absorbed", "lonely"])
+      await g.entities.create(n, "T", { id: `t:${n}` });
+    writeAfterTheScan(g, async () => {
+      await g.preferences.create("t:subject", "tool", "t:value", { about_entity: "t:about" });
+      await g.decisions.create("Pick", {
+        steps: [],
+        actor_entity: "t:actor",
+        outcome_entity: "t:outcome",
+        alternative_entities: ["t:option"],
+      });
+      await g.entities.merge("t:survivor", "t:absorbed");
+    });
+    const done = await g.maintenance.prune({ orphaned: true, dry_run: false });
+    expect([done.entity_ids, done.merge_ids]).toEqual([["t:lonely"], []]);
+    expect([done.deleted!.deleted_preference_versions, done.deleted!.deleted_decisions]).toEqual([0, 0]);
+    expect((await g.preferences.list("t:subject")).items[0]!.about_entity).toBe("t:about");
+    expect((await g.decisions.list()).items[0]!.alternative_entities).toEqual(["t:option"]);
+  });
+
+  it("keeps the entities of a preference scheduled since the scan in an applied prune", async () => {
+    const g = open();
+    for (const n of ["a", "b", "c"]) await g.entities.create(n, "T", { id: `t:${n}` });
+    writeAfterTheScan(g, () => g.preferences.create("t:a", "tool", "t:b", { event_time: later(30) }));
+    const done = await g.maintenance.prune({ older_than: later(0.0005), dry_run: false });
+    expect([done.entity_ids, done.deleted!.deleted_preference_versions]).toEqual([["t:c"], 0]);
+  });
+
   it("keeps what was written since decay out of a min_relevance prune", async () => {
     const g = open();
     for (const name of ["a", "b", "c", "d"]) await g.entities.create(name.toUpperCase(), "T", { id: `t:${name}` });

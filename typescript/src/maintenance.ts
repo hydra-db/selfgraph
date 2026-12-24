@@ -460,7 +460,7 @@ export function takenBy(versions: readonly Relation[], doomed: Iterable<string>)
 /**
  * Delete the entities a prune planned, after checking the plan again under their locks.
  *
- * Each entity is read again with the current relations that touch it, and those relations' source entities are locked too, so a concurrent certify or edit either lands before the check or waits for the delete. An entity that no longer matches, or that a certified relation (unless includeCertified) or a current or retired relation version holds keeps now connects, is kept. The relations listed are those with a current or retired version the deleted entities took with them, including any created since the scan, and the merges listed are the live merge records they took with them, including any made since the scan.
+ * Each entity is read again with the current relations that touch it, and those relations' source entities are locked too, so a concurrent certify or edit either lands before the check or waits for the delete. An entity that no longer matches, or that a certified relation (unless includeCertified) or a current or retired relation version holds keeps now connects, or a scheduled preference version now names, is kept. The relations listed are those with a current or retired version the deleted entities took with them, including any created since the scan, and the merges listed are the live merge records they took with them, including any made since the scan.
  *
  * @param runner (GraphPrimitives): the graph runner.
  * @param ns (string): the namespace.
@@ -468,8 +468,9 @@ export function takenBy(versions: readonly Relation[], doomed: Iterable<string>)
  * @param stillMatches ((e: Entity) => boolean): the prune criteria, applied to the entity as stored now.
  * @param includeCertified (boolean): also delete entities a certified relation connects.
  * @param caps (ReadonlyMap<string, ops.RelationCap>): the schema's max_count limits, to settle endpoints after deletes.
- * @param orphaned (boolean): also keep an entity that a current relation or an evidence record now references.
+ * @param orphaned (boolean): also keep an entity that something now references (see referencedEntities).
  * @param holds ((r: Relation) => boolean): whether a relation version, current or retired, keeps both its endpoints.
+ * @param at (Date): a preference version that takes effect or ends after this keeps the entities it names.
  * @return (PruneBatch): the delete counts, the entities, relations, and live merge records deleted, and the certified relations kept.
  */
 export async function pruneEntities(
@@ -481,6 +482,7 @@ export async function pruneEntities(
   caps: ReadonlyMap<string, ops.RelationCap>,
   orphaned: boolean,
   holds: (r: Relation) => boolean,
+  at: Date,
 ): Promise<PruneBatch> {
   for (const eid of eids) await runner.lockNode(ns, L_ENTITY, eid);
   const planned = new Set(eids);
@@ -497,14 +499,10 @@ export async function pruneEntities(
   const certified = includeCertified ? [] : [...touching.values()].filter((r) => r.certified_at !== null);
   const versions = await versionsTouching(runner, ns, live);
   const held = new Set([...certified, ...versions.filter(holds)].flatMap((r) => [r.from_entity, r.to_entity]));
+  for (const eid of await scheduledStanceEntities(runner, ns, at)) held.add(eid);
   const doomed = live.filter((eid) => !held.has(eid)).sort(comparePy);
   const taken = [...takenBy(versions, doomed)].sort(comparePy);
-  const merges = new Set<string>();
-  for (const side of ["survivor_id", "absorbed_id"]) {
-    for (const row of await ops.nodesWhere(runner, ns, L_MERGE, side, doomed)) {
-      if (row.reverted_at == null) merges.add(row.id as string);
-    }
-  }
+  const merges = new Set((await liveMergesOf(runner, ns, doomed)).map((row) => row.id as string));
   const counts = await ops.deleteEntities(runner, ns, doomed, caps, "prune");
   return {
     counts,
@@ -517,7 +515,23 @@ export async function pruneEntities(
 }
 
 /**
- * Keep the entities that no current relation touches and no evidence record supports.
+ * Read the merge records not reverted that some entities survived or were absorbed in.
+ *
+ * @param runner (GraphPrimitives): the graph runner.
+ * @param ns (string): the namespace.
+ * @param eids (readonly string[]): the entity ids.
+ * @return (Props[]): the stored merge records; one that names two of the entities is listed twice.
+ */
+async function liveMergesOf(runner: GraphPrimitives, ns: string, eids: readonly string[]): Promise<Props[]> {
+  const found: Props[] = [];
+  for (const side of ["survivor_id", "absorbed_id"]) {
+    found.push(...(await ops.nodesWhere(runner, ns, L_MERGE, side, eids)).filter((row) => row.reverted_at == null));
+  }
+  return found;
+}
+
+/**
+ * Keep the entities that nothing referencedEntities counts references, reading only what touches them.
  *
  * @param runner (GraphPrimitives): the graph runner.
  * @param ns (string): the namespace.
@@ -525,9 +539,24 @@ export async function pruneEntities(
  * @return (string[]): the ids still orphaned, in the given order.
  */
 async function unreferenced(runner: GraphPrimitives, ns: string, eids: readonly string[]): Promise<string[]> {
-  const used = new Set(
-    [...(await currentTouching(runner, ns, eids)).values()].flatMap((r) => [r.from_entity, r.to_entity]),
-  );
+  if (!eids.length) return [];
+  const relations = [...(await currentTouching(runner, ns, eids)).values()];
+  const current = { from_label: L_PROFILE, to_label: L_ENTITY, current_only: true };
+  const stances = [
+    ...(await ops.edgesAt(runner, ns, current, "from_in", eids.map(profileId))),
+    ...(await ops.edgesAt(runner, ns, current, "to_in", eids)),
+    ...(await ops.preferencesAbout(runner, ns, new Set(eids))),
+  ];
+  const traces = new Set([
+    ...(await ops.tracesTouchingEntities(runner, ns, eids)).keys(),
+    ...(await ops.tracesNamingEntities(runner, ns, eids)),
+  ]);
+  const merged = (await liveMergesOf(runner, ns, eids)).flatMap((m) => [
+    m.survivor_id as string,
+    m.absorbed_id as string,
+  ]);
+  const decisions = await ops.getTraces(runner, ns, [...traces].sort(comparePy));
+  const used = referenced(relations, stances.map(ops.preferenceOf), decisions, merged);
   for (const row of await ops.nodesWhere(runner, ns, L_EVIDENCE, "target_id", eids)) used.add(row.target_id as string);
   return eids.filter((eid) => !used.has(eid));
 }

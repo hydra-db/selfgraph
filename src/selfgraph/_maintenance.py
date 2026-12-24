@@ -289,15 +289,16 @@ async def prune_entities(
     caps: Mapping[str, _ops.RelationCap],
     orphaned: bool,
     holds: Callable[[Relation], bool],
+    at: datetime,
 ) -> PruneBatch:
     """Delete the entities a prune planned, after checking the plan again under their locks.
 
     Each entity is read again with the current relations that touch it, and those relations' source entities are locked
     too, so a concurrent certify or edit either lands before the check or waits for the delete. An entity that no longer
     matches, or that a certified relation (unless include_certified) or a current or retired relation version holds
-    keeps now connects, is kept. The relations listed are those with a current or retired version the deleted entities
-    took with them, including any created since the scan, and the merges listed are the live merge records they took
-    with them, including any made since the scan.
+    keeps now connects, or a scheduled preference version now names, is kept. The relations listed are those with a
+    current or retired version the deleted entities took with them, including any created since the scan, and the merges
+    listed are the live merge records they took with them, including any made since the scan.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
@@ -305,8 +306,9 @@ async def prune_entities(
     @param still_matches (Callable[[Entity], bool]): the prune criteria, applied to the entity as stored now.
     @param include_certified (bool): also delete entities a certified relation connects.
     @param caps (Mapping[str, RelationCap]): the schema's max_count limits, to settle endpoints after deletes.
-    @param orphaned (bool): also keep an entity that a current relation or an evidence record now references.
+    @param orphaned (bool): also keep an entity that something now references (see referenced_entities).
     @param holds (Callable[[Relation], bool]): whether a relation version, current or retired, keeps both its endpoints.
+    @param at (datetime): a preference version that takes effect or ends after this keeps the entities it names.
     @return (PruneBatch): the delete counts, the entities, relations, and live merge records deleted, and the
         certified relations kept.
     """
@@ -323,27 +325,54 @@ async def prune_entities(
     certified = [] if include_certified else [r for r in touching.values() if r.certified_at is not None]
     versions = await versions_touching(runner, ns, live)
     held = {eid for r in [*certified, *filter(holds, versions)] for eid in (r.from_entity, r.to_entity)}
+    held |= await scheduled_stance_entities(runner, ns, at)
     doomed = sorted(eid for eid in live if eid not in held)
     taken = sorted(taken_by(versions, doomed))
-    merges = {
-        row["id"]
-        for side in ("survivor_id", "absorbed_id")
-        for row in await _ops._nodes_where(runner, ns, L_MERGE, side, doomed)
-        if row.get("reverted_at") is None
-    }
+    merges = {row["id"] for row in await _live_merges_of(runner, ns, doomed)}
     counts = await _ops.delete_entities(runner, ns, doomed, caps, "prune")
     return PruneBatch(counts, doomed, taken, sorted(r.id for r in certified), sorted(merges), [])
 
 
+async def _live_merges_of(runner: GraphPrimitives, ns: str, eids: list[str]) -> list[dict]:
+    """Read the merge records not reverted that some entities survived or were absorbed in.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param eids (list[str]): the entity ids.
+    @return (list[dict]): the stored merge records; one that names two of the entities is listed twice.
+    """
+    return [
+        row
+        for side in ("survivor_id", "absorbed_id")
+        for row in await _ops._nodes_where(runner, ns, L_MERGE, side, eids)
+        if row.get("reverted_at") is None
+    ]
+
+
 async def _unreferenced(runner: GraphPrimitives, ns: str, eids: list[str]) -> list[str]:
-    """Keep the entities that no current relation touches and no evidence record supports.
+    """Keep the entities that nothing referenced_entities counts references, reading only what touches them.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param eids (list[str]): the entity ids.
     @return (list[str]): the ids still orphaned, in the given order.
     """
-    used = {eid for r in (await _current_touching(runner, ns, eids)).values() for eid in (r.from_entity, r.to_entity)}
+    if not eids:
+        return []
+    relations = list((await _current_touching(runner, ns, eids)).values())
+    profiles = [_ids.profile_id(eid) for eid in eids]
+    stances = [
+        *await _ops._edges_into(runner, ns, L_PROFILE, L_ENTITY, "from_in", profiles, current_only=True),
+        *await _ops._edges_into(runner, ns, L_PROFILE, L_ENTITY, "to_in", eids, current_only=True),
+        *await _ops._preferences_about(runner, ns, set(eids)),
+    ]
+    traces = {
+        *await _ops._traces_touching_entities(runner, ns, eids),
+        *await _ops._traces_naming_entities(runner, ns, eids),
+    }
+    merged = {m[side] for m in await _live_merges_of(runner, ns, eids) for side in ("survivor_id", "absorbed_id")}
+    preferences = [_ops._preference_of(edge) for edge in stances]
+    used = referenced(relations, preferences, await _ops.get_traces(runner, ns, sorted(traces)), merged)
     used.update(row["target_id"] for row in await _ops._nodes_where(runner, ns, L_EVIDENCE, "target_id", eids))
     return [eid for eid in eids if eid not in used]
 

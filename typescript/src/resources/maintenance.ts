@@ -333,7 +333,7 @@ export class Maintenance extends Resource {
     const steppedNow = [...decisionSteps];
     for (const batch of ops.batches(doomed)) {
       const done = await this.graph.write((tx, n) =>
-        m.pruneEntities(tx, n, batch, entityMatches, includeCertified, this.graph.caps(), orphaned, holds),
+        m.pruneEntities(tx, n, batch, entityMatches, includeCertified, this.graph.caps(), orphaned, holds, at),
       );
       ops.addCounts(deleted, done.counts);
       removed.push(...done.entity_ids);
