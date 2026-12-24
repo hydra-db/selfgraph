@@ -133,8 +133,18 @@ function guardSizes(row: Props): void {
   );
 }
 
+/**
+ * Whether neo4j-driver failed to read a split Bolt handshake reply, on connect or on a query's fresh connection.
+ *
+ * @param exc (unknown): the error.
+ * @return (boolean): true for that error, whose stack a query's Result replaces with its own.
+ */
 function isSplitHandshake(exc: unknown): boolean {
-  return exc instanceof RangeError && errorCode(exc) === "ERR_OUT_OF_RANGE" && /handshake/i.test(exc.stack ?? "");
+  return (
+    exc instanceof RangeError &&
+    errorCode(exc) === "ERR_OUT_OF_RANGE" &&
+    /handshake|captureStacktrace/.test(exc.stack ?? "")
+  );
 }
 
 /**

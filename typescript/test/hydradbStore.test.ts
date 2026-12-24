@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { createServer } from "node:net";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import neo4j, { type Driver } from "neo4j-driver";
@@ -1742,6 +1743,55 @@ it("keeps retrying a split Bolt handshake for seconds", async () => {
   const store = new HydraDBStore("bolt://127.0.0.1:7687", { auth: ["neo4j", "token"] });
   try {
     await expect(store.initialize()).resolves.toBeUndefined();
+  } finally {
+    await store.close();
+    open.mockRestore();
+  }
+}, 15_000);
+
+it("retries a split Bolt handshake on a query's fresh connection", async () => {
+  const server = createServer((socket) => {
+    socket.on("error", () => undefined);
+    socket.once("data", () => {
+      socket.write(Buffer.from("000001ff", "hex"));
+      setTimeout(() => socket.write(Buffer.from("01000805050000", "hex")), 50);
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as { port: number };
+  const real = neo4j.driver(`bolt://127.0.0.1:${port}`, neo4j.auth.basic("neo4j", "token"));
+  const split = await real
+    .session()
+    .run("RETURN 1")
+    .then(
+      () => null,
+      (exc: unknown) => exc,
+    );
+  await real.close();
+  server.close();
+  expect(split).toBeInstanceOf(RangeError);
+  let fails = 3;
+  const summary = {
+    server: { agent: "Neo4j/5.26.0 compatible - SlateDBGraph/0.6.0" },
+    counters: { updates: () => ({}) },
+  };
+  const result = Object.assign(Promise.resolve({ summary, records: [] }), { keys: async () => [] });
+  const driver = {
+    verifyConnectivity: async () => undefined,
+    session: () => ({
+      run: () => {
+        if (fails-- > 0) throw split;
+        return result;
+      },
+      close: async () => undefined,
+    }),
+    close: async () => undefined,
+  } as unknown as Driver;
+  const open = vi.spyOn(neo4j, "driver").mockReturnValue(driver);
+  const store = new HydraDBStore("bolt://127.0.0.1:7687", { auth: ["neo4j", "token"] });
+  try {
+    await expect(store.initialize()).resolves.toBeUndefined();
+    expect(fails).toBe(-1);
   } finally {
     await store.close();
     open.mockRestore();
