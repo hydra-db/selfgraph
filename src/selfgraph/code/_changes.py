@@ -358,6 +358,7 @@ async def change_impact(
     limit: int,
     as_of: AsOf | None,
     bridge: tuple[str, Callable[[Entity, Entity], bool]] | None,
+    keep: Callable[[Entity], bool] | None,
 ) -> ChangeImpactResult:
     """Map changed lines to the declarations they touch and follow relations of the given types from all of them.
 
@@ -370,11 +371,14 @@ async def change_impact(
     @param as_of (AsOf | None): the time to read the graph at, or None for now.
     @param bridge (tuple[str, Callable[[Entity, Entity], bool]] | None): a relation type also followed between an
         owner and a member when the check on (owner, member) holds, or None for none.
+    @param keep (Callable[[Entity], bool] | None): list only the entities reached that pass this check, or None for all.
     @return (ChangeImpactResult): the changed entities, each entity reached from them, the deleted declarations,
         the notices, and whether limit cut the list.
     """
     changed, deleted, notices = await _locate(graph, changes, as_of)
-    entities, dist, _, via, truncated = await _walk(graph, changed, max_depth, direction, types, limit, as_of, bridge)
+    entities, dist, _, via, truncated = await _walk(
+        graph, changed, max_depth, direction, types, limit, as_of, bridge, keep
+    )
     return ChangeImpactResult(
         changed=entities[: len(changed)],
         reached=[ImpactedEntity(entity=e, distance=dist[e.id], via=via[e.id]) for e in entities[len(changed) :]],

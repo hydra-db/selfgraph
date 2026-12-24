@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from functools import cache
 from importlib import resources
 from typing import TYPE_CHECKING, Any
@@ -8,12 +9,14 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from ..models import Entity
 
-__all__ = ["DATA", "LANGUAGES", "constructs", "language_for", "tables"]
+__all__ = ["DATA", "LANGUAGES", "constructs", "in_tests", "language_for", "tables"]
 
 DATA: dict[str, Any] = json.loads(resources.files(__package__).joinpath("languages.json").read_text("utf-8"))
 LANGUAGES: dict[str, dict[str, Any]] = {lang["id"]: lang for lang in DATA["languages"]}
 _BY_EXTENSION = {ext: lang for lang in DATA["languages"] for ext in lang["extensions"]}
 _OWNERS = frozenset(DATA["types"][kind] for kind in DATA["method_owners"])
+_TEST_PATH = re.compile(DATA["tests"]["path"])
+_TEST_NAMES = {language: re.compile(pattern) for language, pattern in DATA["tests"]["names"].items()}
 
 
 def language_for(name: str) -> dict[str, Any] | None:
@@ -57,3 +60,15 @@ def constructs(owner: Entity, member: Entity) -> bool:
     return name in rules.get("initializers", ()) or (
         rules.get("named_initializers", False) and name == owner.name.rsplit(".", 1)[-1]
     )
+
+
+def in_tests(entity: Entity) -> bool:
+    """Tell whether an indexed entity is test code, by its file's path or its language's test module names.
+
+    @param entity (Entity): a file or declaration.
+    @return (bool): True when it is in a test file or a test module.
+    """
+    path, names = entity.properties.get("path"), _TEST_NAMES.get(str(entity.properties.get("language")))
+    if not isinstance(path, str):
+        return False
+    return _TEST_PATH.search(path) is not None or (names is not None and names.search(entity.name) is not None)

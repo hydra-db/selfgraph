@@ -154,7 +154,7 @@ such as `curl URL | selfgraph insert facts -` gets the whole input.
 | `code index DIR...` | Indexes source code into the graph, writing only the files that changed, once or with `--watch` until interrupted. See [`code index`](#code-index). |
 | `code commits [DIR...]` | Records the commits of git folders as sources linked to the code they change. See [`code commits`](#code-commits). |
 | `code hook install [DIR...]` | Writes git hooks that index the code again after each commit, merge, and checkout. See [`code hook install`](#code-hook-install). |
-| `code impact ID` | Follows calls from a code entity, or with `--diff RANGE` from what a git range changes, transitively. See [`code impact`](#code-impact). |
+| `code impact ID` | Follows calls from a code entity, or with `--diff [RANGE]` from what a git range changes, transitively. See [`code impact`](#code-impact). |
 | `entity` | `create`, `get`, `list`, `find`, `evidence`, `merges`, `unmerge`, `retype ID TYPE`, `update`, `delete`. `list --placeholder` lists only placeholders. |
 | `relation` | `create`, `get`, `list`, `versions`, `evidence`, `update`, `certify ID --by NAME`, `uncertify`, `delete`. |
 | `preference` | `create`, `get`, `list`, `versions`, `update`, `delete`. |
@@ -458,18 +458,20 @@ first reached it, and `truncated`.
 ```bash
 selfgraph --store kuzu --uri code.kuzu --namespace myapp code impact --diff main...HEAD
 selfgraph --store kuzu --uri code.kuzu --namespace myapp code impact --since origin/main
+selfgraph --store kuzu --uri code.kuzu --namespace myapp code impact --diff --tests
 ```
 
-With `--diff RANGE` or `--since REF` instead of an id, it runs
+With `--diff [RANGE]` or `--since REF` instead of an id, it runs
 `git diff --unified=0` in the current folder and prints
 [`graph.code.change_impact`](code.md#impact-of-a-change) for the
 declarations the range changes. Give one of an id, `--diff`, or `--since`.
 
 | Flag | Default | Meaning |
 |------|---------|---------|
-| `--diff RANGE` | | Start from the declarations `git diff RANGE` changes, such as `main...HEAD`. |
+| `--diff [RANGE]` | `HEAD` | Start from the declarations `git diff RANGE` changes, such as `main...HEAD`. Without `RANGE`, from what is not committed yet. |
 | `--since REF` | | Short for `--diff REF...HEAD`. |
 | `--out` | | Follow what the entity reaches instead of what reaches it. |
+| `--tests` | | Print only what is in test code. See [Tests that reach a symbol](code.md#tests-that-reach-a-symbol). |
 | `--depth N` | none | Most hops. Without it the walk goes on until nothing new is reached. |
 | `--relation-type TYPE` | `CALLS`, `CONSTRUCTS` | Follow this relation type instead, repeatable. `--type` is a deprecated alias that prints a warning. |
 | `--limit N` | 500 | Most entities to print. `truncated` is true when more were reachable. |

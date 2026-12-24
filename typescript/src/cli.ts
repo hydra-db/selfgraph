@@ -3036,9 +3036,13 @@ export function buildParser(): Command<[], GlobalOptions> {
     .description(
       "follow CALLS, CONSTRUCTS, and REFERENCES, into constructors, from a code entity transitively, nearest first",
     )
-    .option("--diff <RANGE>", "start from the declarations that git diff RANGE changes")
+    .option(
+      "--diff [RANGE]",
+      "start from the declarations git diff RANGE changes, such as main...HEAD (default HEAD: what is not committed yet)",
+    )
     .option("--since <REF>", "start from the declarations changed since REF: --diff REF...HEAD")
     .option("--out", "follow what it reaches instead of what reaches it")
+    .option("--tests", "list only what is in test code")
     .option("--depth <n>", "most hops (default: until nothing new is reached)", intArg("--depth"))
     .option("--relation-type <type>", "follow this relation type instead (repeatable)", collect, [])
     .option("--type <type>", "deprecated alias of --relation-type", collect, [])
@@ -3061,9 +3065,11 @@ export function buildParser(): Command<[], GlobalOptions> {
           as_of: o.asOf,
           known_at: o.knownAt,
           at_commit: o.atCommit,
+          tests: o.tests === true,
         };
         if (id !== undefined) return g.code.impact(id, options);
-        const [revisions, field] = o.since === undefined ? [o.diff!, "diff"] : [`${o.since}...HEAD`, "since"];
+        const range = o.diff === true ? "HEAD" : o.diff!;
+        const [revisions, field] = o.since === undefined ? [range, "diff"] : [`${o.since}...HEAD`, "since"];
         return g.code.changeImpact(gitDiff(revisions, field), options);
       }),
     );

@@ -144,12 +144,15 @@ export interface LanguageData {
     slash: string[];
     prefixes: Record<string, string>;
   };
+  tests: { path: string; names: Record<string, string> };
   languages: LanguageSpec[];
 }
 
 export const DATA = data as unknown as LanguageData;
 export const LANGUAGES: ReadonlyMap<string, LanguageSpec> = new Map(DATA.languages.map((lang) => [lang.id, lang]));
 const OWNERS = new Set(DATA.method_owners.map((kind) => DATA.types[kind]));
+const TEST_PATH = new RegExp(DATA.tests.path);
+const TEST_NAMES = new Map(Object.entries(DATA.tests.names).map(([language, name]) => [language, new RegExp(name)]));
 const BY_EXTENSION = new Map(DATA.languages.flatMap((lang) => lang.extensions.map((ext) => [ext, lang] as const)));
 
 /**
@@ -191,4 +194,16 @@ export function constructs(owner: Entity, member: Entity): boolean {
     (rules.initializers ?? []).includes(name) ||
     (rules.named_initializers === true && name === owner.name.slice(owner.name.lastIndexOf(".") + 1))
   );
+}
+
+/**
+ * Tell whether an indexed entity is test code, by its file's path or its language's test module names.
+ *
+ * @param entity (Entity): a file or declaration.
+ * @return (boolean): true when it is in a test file or a test module.
+ */
+export function inTests(entity: Entity): boolean {
+  const { path, language } = entity.properties;
+  if (typeof path !== "string") return false;
+  return TEST_PATH.test(path) || (TEST_NAMES.get(language as string)?.test(entity.name) ?? false);
 }

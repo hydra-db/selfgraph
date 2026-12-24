@@ -814,7 +814,8 @@ export const TOOLS: Tool[] = [
       "as in retrieve. Instead of entity_id, changes takes unified diff text, such as git diff prints, or each path's " +
       "changed [start, end] line ranges: changed lists the innermost declarations they touch, or the file when none " +
       "does, reached what reaches any of them, deleted the ids of the declarations the diff removed, and notices each " +
-      "unknown path or range in no declaration. at_commit reads the graph as indexed at a git commit, as in retrieve.",
+      "unknown path or range in no declaration. at_commit reads the graph as indexed at a git commit, as in retrieve. " +
+      "tests lists in reached only what is in test code, to find the tests to run.",
     input: {
       entity_id: optStr,
       direction: z.enum(["in", "out"]).default(IMPACT_DEFAULTS.direction),
@@ -825,6 +826,7 @@ export const TOOLS: Tool[] = [
       known_at: optStr,
       changes: z.union([z.string(), z.record(z.string(), z.array(z.array(safeInt())))]).nullish(),
       at_commit: optStr,
+      tests: z.boolean().default(false),
     },
     run: (g, a) => {
       if ((a.entity_id == null) === (a.changes == null)) {
@@ -838,6 +840,7 @@ export const TOOLS: Tool[] = [
         as_of: a.as_of,
         known_at: a.known_at,
         at_commit: a.at_commit,
+        tests: a.tests,
       };
       return a.entity_id == null ? g.code.changeImpact(a.changes!, options) : g.code.impact(a.entity_id, options);
     },

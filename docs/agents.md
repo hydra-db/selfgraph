@@ -96,6 +96,7 @@ selfgraph code hook install --commits   # index again on each commit
 | What it calls and imports | `neighbors` |
 | What calls, constructs, or references it, up to 500 | `code_impact` with `entity_id` |
 | What your diff can break | `code_impact` with `changes` |
+| Which tests reach it | `code_impact` with `tests` |
 
 `index_code` and `code_impact` need the [`write` tools](mcp.md#tool-profiles). In a
 shell, use `selfgraph code impact`. [Code](code.md) lists the 18 languages.

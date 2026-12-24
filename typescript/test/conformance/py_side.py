@@ -6585,6 +6585,8 @@ CHANGE_DECLS = [
     ("s.py", "helper.inner", 9, 10, ["total"]),
     ("s.py", "gone", 14, 16, []),
     ("a.py", "report", 4, 5, ["avg"]),
+    ("tests/a.py", "check", 1, 2, ["avg"]),
+    ("tests/a.py", "direct", 4, 5, ["total"]),
 ]
 CHANGE_DIFF = (
     "diff --git a/s.py b/s.py\n--- a/s.py\n+++ b/s.py\n@@ -1,3 +1,3 @@\n def total(xs):\n-    return sum(xs)\n"
@@ -6600,7 +6602,7 @@ async def code_change_impact(graph):
     @return (dict): the diff's and the ranges' results, and the errors.
     """
     g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_change")
-    for path in ("s.py", "a.py"):
+    for path in ("s.py", "a.py", "tests/a.py"):
         entities = [{"id": f"file:{path}", "type": "File", "name": path, "properties": {"path": path}}]
         relations = []
         for where, name, line, end, callees in CHANGE_DECLS:
@@ -6622,9 +6624,11 @@ async def code_change_impact(graph):
             "quoted": await g.code.change_impact('--- a/s.py\n+++ "b/caf\\303\\251 \\"x\\".py"\n@@ -1 +1 @@\n+z\n'),
             "diff": await g.code.change_impact(CHANGE_DIFF),
             "ranges": await g.code.change_impact(ranges, direction="out", max_depth=1, limit=1),
+            "tests": await g.code.change_impact(CHANGE_DIFF, tests=True, limit=1),
             "renamed": await g.code.change_impact("diff --git a/s.py b/a.py\nrename from s.py\nrename to a.py\n"),
             "errors": [
                 await error_of(g.code.change_impact(3)),
+                await error_of(g.code.change_impact(CHANGE_DIFF, tests=1)),
                 await error_of(g.code.change_impact({"a.py": "1-2"})),
                 await error_of(g.code.change_impact({"a.py": [[2, 1]]})),
                 await error_of(g.code.change_impact(CHANGE_DIFF, limit=0)),

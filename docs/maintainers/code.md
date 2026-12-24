@@ -74,6 +74,10 @@ These sit outside `resolve`:
 | `stubs` | The decorators that mark a signature-only declaration |
 | `branches` | Keep only the first branch of each `#if` block |
 
+The top-level `tests` entry holds the path pattern, and the declaration name
+pattern per language, that [`tests`](../code.md#tests-that-reach-a-symbol) reads.
+Both SDKs compile them, so use only syntax that Python and JavaScript share.
+
 Each SDK has one generic resolver over these captures and keys, so a language gains
 resolution by adding queries and data. It must be deterministic, identical in both SDKs,
 and never pick a target by a name's spelling.

@@ -1259,6 +1259,7 @@ def _code_impact(graph, args):
         "as_of": args.as_of,
         "known_at": args.known_at,
         "at_commit": args.at_commit,
+        "tests": args.tests,
     }
     if args.id is not None:
         return graph.code.impact(args.id, **options)
@@ -2172,10 +2173,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     cm.add_argument("id", nargs="?")
     cm.add_argument(
-        "--diff", metavar="RANGE", help="start from the declarations git diff RANGE changes, such as main...HEAD"
+        "--diff",
+        nargs="?",
+        const="HEAD",
+        metavar="RANGE",
+        help="start from the declarations git diff RANGE changes, such as main...HEAD (default HEAD: what is not "
+        "committed yet)",
     )
     cm.add_argument("--since", metavar="REF", help="start from the declarations changed since REF: --diff REF...HEAD")
     cm.add_argument("--out", action="store_true", help="follow what it reaches instead of what reaches it")
+    cm.add_argument("--tests", action="store_true", help="list only what is in test code")
     cm.add_argument("--depth", type=int, help="most hops (default: until nothing new is reached)")
     _add_relation_type(cm, "follow this relation type instead (repeatable)")
     cm.add_argument("--limit", type=int, default=500, help="most entities to return (default 500)")

@@ -223,6 +223,10 @@ def test_change_impact_from_the_cli_and_mcp(capsys, tmp_path, monkeypatch):
             out = cli(g, ["code", "impact", *flags], capsys)
             assert [e["id"] for e in out["changed"]] == ["function:stats.py:total"]
             assert [r["entity"]["id"] for r in out["reached"]][-1] == "function:app.py:report"
+        assert cli(g, ["code", "impact", "--diff"], capsys)["changed"] == []
+        (tmp_path / "stats.py").write_text("def total(xs):\n    return sum(xs) or 0\n")
+        out = cli(g, ["code", "impact", "--diff", "--tests"], capsys)
+        assert ([e["id"] for e in out["changed"]], out["reached"]) == (["function:stats.py:total"], [])
         with pytest.raises(ValidationError, match="git diff .* failed: ") as caught:
             cli(g, ["code", "impact", "--since", "nope"], capsys)
         assert caught.value.field == "since"
@@ -234,6 +238,10 @@ def test_change_impact_from_the_cli_and_mcp(capsys, tmp_path, monkeypatch):
             "function:stats.py:avg",
             "function:stats.py:helper.inner",
         ]
+        run(srv.insert_facts(facts("test_stats.py\ncheck 1 2 function:stats.py:avg\n"), source_id="test_stats.py"))
+        for asked in ({"changes": {"stats.py": [[2, 2]]}}, {"entity_id": "function:stats.py:total"}):
+            tests = run(srv.code_impact(**asked, tests=True))["reached"]
+            assert [(r["entity"]["id"], r["distance"]) for r in tests] == [("function:test_stats.py:check", 2)]
         with pytest.raises(ValidationError, match="code_impact takes entity_id or changes, exactly one of them"):
             run(srv.code_impact("function:stats.py:avg", changes=DIFF))
         with pytest.raises(ValidationError, match="code_impact takes entity_id or changes, exactly one of them"):

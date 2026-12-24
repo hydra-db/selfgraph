@@ -947,6 +947,7 @@ async def code_impact(
     known_at: str | None = None,
     changes: str | dict[str, list[list[int]]] | None = None,
     at_commit: str | None = None,
+    tests: bool = False,
 ) -> dict[str, Any]:
     """Follow CALLS, CONSTRUCTS, and REFERENCES from a code entity, such as a function id from index_code,
     transitively and beyond the 4 hops of neighbors: direction in (default) lists what reaches it, for the impact of
@@ -957,7 +958,8 @@ async def code_impact(
     as in retrieve. Instead of entity_id, changes takes unified diff text, such as git diff prints, or each path's
     changed [start, end] line ranges: changed lists the innermost declarations they touch, or the file when none
     does, reached what reaches any of them, deleted the ids of the declarations the diff removed, and notices each
-    unknown path or range in no declaration. at_commit reads the graph as indexed at a git commit, as in retrieve."""
+    unknown path or range in no declaration. at_commit reads the graph as indexed at a git commit, as in retrieve.
+    tests lists in reached only what is in test code, to find the tests to run."""
     if (entity_id is None) == (changes is None):
         raise ValidationError("code_impact takes entity_id or changes, exactly one of them", field="changes")
     g = await _graph_handle()
@@ -969,6 +971,7 @@ async def code_impact(
         "as_of": as_of,
         "known_at": known_at,
         "at_commit": at_commit,
+        "tests": tests,
     }
     if entity_id is not None:
         return to_jsonable(await g.code.impact(entity_id, **options))
