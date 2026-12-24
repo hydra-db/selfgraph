@@ -423,17 +423,23 @@ def test_check_citations_splits_after_closing_punctuation():
 def test_check_citations_keeps_a_superscript_or_a_fraction_apart_from_the_digits_before_it():
     for claim, source, missing in (
         ("10²", "10²", []),
-        ("10²", "102", ["10", "²"]),
+        ("10²", "102", ["10", "²", "10²"]),
         ("102", "10²", ["102"]),
         ("1½", "1½", []),
         ("1½", "1 1/2", []),
-        ("1½", "11/2", ["1", "½"]),
+        ("1½", "11/2", ["1", "½", "1½"]),
         ("11/2", "1½", ["11", "11/2"]),
         ("2024", "2024¹", []),
         ("10₋₃", "10₋₃", []),
-        ("10₋₃", "10-3", ["₋₃"]),
+        ("10₋₃", "10-3", ["10₋₃", "₋₃"]),
         ("10-3", "10₋₃", ["10-3"]),
         ("１０²", "10²", []),
+        ("10²", "10 in 2 regions", ["10²"]),
+        ("10²", "2 and 10", ["10²"]),
+        ("1½", "1 site, 1/2 staff", ["1½"]),
+        ("10²", "10 2", ["10²"]),
+        ("10²", "10₂", ["10²"]),
+        ("10²", "10²⁰", ["²", "10²"]),
     ):
         evidence = [{"n": 1, "kind": "passage", "id": "p1", "text": f"Growth was {source}."}]
         report = check_citations(f"Growth was {claim} [1].", evidence)

@@ -327,13 +327,22 @@ def _is_common(word: str, first: bool) -> bool:
     return word == word.lower() or (first and word[1:] == word[1:].lower() and folded not in _NAMES)
 
 
+def _joint(m: re.Match[str]) -> str:
+    """The mark that keeps the digits before a superscript, subscript, or fraction apart from it.
+
+    @param m (re.Match[str]): the _RAISED match.
+    @return (str): ^ before a superscript, ~ before a subscript, and a space before a fraction.
+    """
+    return "^" if m[1] else "~" if m[2] else " "
+
+
 def _fold_evidence(text: str) -> str:
-    """Fold an evidence text, with a space before a superscript, subscript, or fraction that follows a digit.
+    """Fold an evidence text, with a mark before a superscript, subscript, or fraction that follows a digit.
 
     @param text (str): the evidence text.
-    @return (str): the folded text, where 10² reads as 10 2 and not as 102.
+    @return (str): the folded text, where 10² reads as 10^2 and not as 102, and 1½ as 1 1/2.
     """
-    return _fold(_RAISED.sub(" ", text))
+    return _fold(_RAISED.sub(_joint, text))
 
 
 def _folded(text: str) -> tuple[str, list[tuple[int, int]]]:
@@ -346,7 +355,8 @@ def _folded(text: str) -> tuple[str, list[tuple[int, int]]]:
     pieces: list[str] = []
     spans: list[tuple[int, int]] = []
     for m in _CLUSTER.finditer(text):
-        piece = " " * bool(_RAISED.match(text, m.start())) + _fold(m[0])
+        raised = _RAISED.match(text, m.start())
+        piece = (_joint(raised) if raised else "") + _fold(m[0])
         pieces.append(piece)
         spans += [m.span()] * len(piece)
     return "".join(pieces), spans
@@ -369,7 +379,8 @@ def _terms(sentence: str) -> list[tuple[str, str | tuple[str, str, str, bool]]]:
 
     @param sentence (str): the sentence, markers included.
     @return (list[tuple[str, str | tuple[str, str, str, bool]]]): the distinct terms, each as written with its key: a
-        word and its folded stem, then a folded digit group such as a date or a time, then a number's sign and marks.
+        word and its folded stem, then a folded digit group such as a date or a time, then a number with a
+        superscript, subscript, or fraction as one folded term, then a number's sign and marks.
     """
     text = normalize_text(_MARKERS.sub(" ", sentence))
     folded, spans = _folded(text)
@@ -385,6 +396,8 @@ def _terms(sentence: str) -> list[tuple[str, str | tuple[str, str, str, bool]]]:
             found[word, stem(_fold(run))] = None
     for m in _DIGIT_GROUP.finditer(folded.translate(_DASHES)):
         found[text[spans[m.start()][0] : spans[m.end() - 1][1]], m[0]] = None
+    for m in _RAISED_NUMBER.finditer(text):
+        found[m[0], _fold_evidence(m[0]).translate(_PLAIN)] = None
     for start, end, number in _number_spans(folded):
         found[text[spans[start][0] : spans[end - 1][1]], number] = None
     return list(found)
@@ -399,7 +412,14 @@ def _whole(stretch: str) -> re.Pattern[str]:
     return re.compile(rf"(?<![0-9A-Za-z]){re.escape(stretch)}(?![0-9A-Za-z])")
 
 
-_RAISED = LazyPattern(rf"(?<=[{DECIMAL_CLASS}])(?=[\xb2\xb3\xb9\xbc-\xbe\u2070-\u208e\u2150-\u215f\u2189])")
+_SUPERSCRIPT, _SUBSCRIPT, _FRACTION = r"\xb2\xb3\xb9\u2070-\u207f", r"\u2080-\u208e", r"\xbc-\xbe\u2150-\u215f\u2189"
+_RAISED = LazyPattern(rf"(?<=[{DECIMAL_CLASS}])(?=([{_SUPERSCRIPT}])|([{_SUBSCRIPT}])|[{_FRACTION}])")
+_RAISED_NUMBER = LazyPattern(
+    rf"(?<![{DECIMAL_CLASS}{_SUPERSCRIPT}{_SUBSCRIPT}{_FRACTION}])[{DECIMAL_CLASS}]+(?:[.,][{DECIMAL_CLASS}]+)*"
+    rf"[{_SUPERSCRIPT}{_SUBSCRIPT}{_FRACTION}]+(?![{DECIMAL_CLASS}{_SUPERSCRIPT}{_SUBSCRIPT}{_FRACTION}])"
+)
+_JOINT = re.compile("[ ^~]")
+_PLAIN = {**_DASHES, 0x2044: "/"}
 _CLUSTER = LazyPattern(rf"[\s\S][{MARK_CLASS}\uff9e\uff9f]*")
 _ATOM = LazyPattern(f"{_UNSPACED._source}[{MARK_CLASS}]*|[^{_UNSPACED._source[1:-1]}]+")
 
@@ -454,7 +474,8 @@ def _missing(
     terms: Sequence[tuple[str, str | tuple[str, str, str, bool]]],
     pool: Sequence[tuple[bool, set[str], str, list]],
 ) -> list[tuple[str, str | tuple[str, str, str, bool]]]:
-    """List the terms that cited records do not hold: a digit group, a word stem, an unspaced run's pieces, or a number.
+    """List the terms that cited records do not hold: a digit group or a number with a superscript, subscript, or
+    fraction, a word stem, an unspaced run's pieces, or a number.
 
     @param terms (Sequence[tuple[str, str | tuple[str, str, str, bool]]]): each term as written, and its folded stem,
         its folded digit group, or its number with sign and marks.
@@ -470,7 +491,7 @@ def _missing(
             any(_holds_numbers(record[3], [key]) for record in pool)
             if isinstance(key, tuple)
             else any(_on_boundary(text, key, figures=False) for text in texts)
-            if _digit_groups(key) == [key]
+            if _JOINT.search(key) or _digit_groups(key) == [key]
             else key in words or (_UNSPACED.search(key) and _pieces(key, texts))
         )
     ]
@@ -511,7 +532,7 @@ def check_citations(answer: str, evidence: CitationEvidence) -> CitationReport:
             (
                 texts[n][0],
                 {stem(word) for word in _figure_runs(_CLITIC.sub("", _ELISION.sub("", _fold_evidence(texts[n][1]))))},
-                _fold_evidence(texts[n][1]).translate(_DASHES),
+                _fold_evidence(texts[n][1]).translate(_PLAIN),
                 _numbers(_fold_evidence(texts[n][1])),
             )
             for n in cited
