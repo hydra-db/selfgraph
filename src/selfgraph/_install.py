@@ -1552,7 +1552,7 @@ def _close_kept(c: Change) -> None:
     if not c.private or not c.secret or os.name == "nt" or not c.path.stat().st_mode & 0o077:
         return
     with contextlib.suppress(OSError):
-        c.path.chmod(0o600)
+        os.chmod(c.path, 0o600)
     if c.path.stat().st_mode & 0o044:
         _log.warning(
             "credential_file_readable: %s holds a credential and other users can read it; run chmod 600 %s",
