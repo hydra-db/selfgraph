@@ -1,0 +1,23 @@
+Screen { background: #f3f3f2; color: #20201f; layers: stage prompt; }
+Screen:inline { height: 6; border: none; min-height: 6; }
+Stage { layer: stage; width: 1fr; height: 1fr; }
+Stage:focus { border: none; }
+
+Input, Input:focus { border: none; height: 1; padding: 0; background: #f3f3f2; color: #20201f; background-tint: transparent; }
+Input > .input--placeholder { color: #626260; }
+Input > .input--cursor { background: #20201f; color: #f3f3f2; text-style: none; }
+#prompt { layer: prompt; dock: bottom; width: 1fr; margin: 0 3 3 5; display: none; }
+
+Note { align: center middle; background: #f3f3f2 70%; }
+.box { width: 76; max-width: 92%; height: auto; padding: 1 3; background: #ffffff; }
+.box .title { text-style: bold; margin-bottom: 1; }
+.box TextArea, .box TextArea:focus { height: 8; border: none; padding: 0; background: #ffffff; color: #20201f; }
+.box TextArea > .text-area--cursor { background: #20201f; color: #ffffff; }
+.box TextArea > .text-area--cursor-line { background: #ffffff; }
+.box Input, .box Input:focus { background: #ffffff; margin-top: 1; }
+.box .hint { color: #626260; margin-top: 1; }
+
+Screen.-dark-look { background: #1c1c1a; color: #f3f3f2; }
+Screen.-dark-look Input, Screen.-dark-look Input:focus { background: #1c1c1a; color: #f3f3f2; }
+Screen.-dark-look Input > .input--placeholder { color: #a5a5a2; }
+Screen.-dark-look Input > .input--cursor { background: #f3f3f2; color: #1c1c1a; }

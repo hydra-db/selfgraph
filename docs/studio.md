@@ -2,6 +2,7 @@
 
 A local web app to watch what your agent saves, see why it decided, find what a
 code change can break, and settle facts that disagree. It works on every store and calls no LLM.
+To stay in the terminal, use [`selfgraph tui`](tui.md).
 
 ```bash
 uv tool install "selfgraph[mcp]"   # or: pip install "selfgraph[mcp]"

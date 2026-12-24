@@ -38,6 +38,7 @@ from ._install import (
     plan_install,
     server_command,
 )
+from ._shell import drawable, drawn, installed, settle_now, watch_line, watching
 from ._telemetry import set_entrypoint
 from .citations import check_citations
 from .code._changes import git_diff
@@ -48,8 +49,10 @@ from .errors import (
     WARNING_HINTS,
     NotFoundError,
     SelfGraphError,
+    SetupError,
     StoreError,
     ValidationError,
+    install_command,
     internal_error,
     redact_uris,
     surface_hint,
@@ -1147,8 +1150,10 @@ async def _sync(graph, args):
         scan = scan_folder(folder, [sync_glob(pattern) for pattern in args.glob or SYNC_GLOBS])
         result = await _sync_files(graph, args, folder, scan, scan.found.keys())
         return bounded_sync(to_jsonable(result), args.full_result)
+    if started := watching(f"{args.directory}", args):
+        print(started, flush=True)
     async for line in _watch(graph, args):
-        print(line, flush=True)
+        print(watch_line(line, args), flush=True)
 
 
 def _synced(result: dict[str, Any] | None) -> bool:
@@ -1288,8 +1293,10 @@ async def _code_index(graph, args):
         raise ValidationError("watch requires local code roots", field="watch")
     if not args.watch:
         return _inserted(await graph.code.index(args.directories, **_code_options(args)))
+    if started := watching(", ".join(args.directories), args):
+        print(started, flush=True)
     async for line in _code_watch(graph, args):
-        print(line, flush=True)
+        print(watch_line(line, args), flush=True)
 
 
 def _add_list_paging(p: argparse.ArgumentParser) -> None:
@@ -1626,6 +1633,11 @@ def build_parser() -> argparse.ArgumentParser:
     studio.add_argument("--read-only", action="store_true", default=None, help=_STUDIO_READ_ONLY_HELP)
     _add_globals(studio, nested=True, listed=True)
     studio.set_defaults(func=None)
+    tui = sub.add_parser("tui", help="browse, ask, and repair the graph in the terminal")
+    tui.add_argument("--strip", action="store_true", help="show six lines that watch the graph, to keep under an agent")
+    tui.add_argument("--read-only", action="store_true", default=None, help=_STUDIO_READ_ONLY_HELP)
+    _add_globals(tui, nested=True, listed=True)
+    tui.set_defaults(func=None)
     install_help = (
         "add the MCP server and memory instructions to an agent's config; the global options given here go into "
         "its env as SELFGRAPH_* variables"
@@ -2550,11 +2562,31 @@ async def dispatch(graph, args: argparse.Namespace) -> int:
     """
     started = time.monotonic()
     result = await args.func(graph, args)
-    text = _shown(result, args, time.monotonic() - started)
+    text = await _drawn_or_shown(graph, result, args, time.monotonic() - started)
     if text:
         print(text, flush=True)
+    if getattr(args, "drawn", False):
+        await settle_now(graph, result, args)
     passed = getattr(args, "passed", None)
     return 1 if passed is not None and not passed(result) else 0
+
+
+async def _drawn_or_shown(graph: Any, result: Any, args: argparse.Namespace, seconds: float) -> str:
+    """The text a command prints: a drawing on a terminal, else what _shown gives. The command has already run, so a
+    drawing that fails falls back to text rather than failing it.
+
+    @param graph (SelfGraph | None): the open graph.
+    @param result (Any): what the command returned.
+    @param args (argparse.Namespace): the parsed command.
+    @param seconds (float): how long the command ran.
+    @return (str): the text.
+    """
+    try:
+        found = await drawn(graph, result, args)
+    except Exception as exc:  # noqa: BLE001
+        logging.getLogger("selfgraph").debug("could not draw the result: %s", summarize_error(exc))
+        found = None
+    return found or _shown(result, args, seconds)
 
 
 def _shown(result: Any, args: argparse.Namespace, seconds: float) -> str:
@@ -2681,7 +2713,8 @@ def _install(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
             (tuple(sorted(c.settings.items())), c.cwd) for c in changes if c.settings is not None
         ):
             check_server_store(server_settings({**inherited, **dict(server)}), cwd)
-    print("\n".join(apply_changes(changes, dry_run=args.dry_run)), flush=True)
+    lines = apply_changes(changes, dry_run=args.dry_run)
+    print((installed(lines, args.color) if args.drawn else None) or "\n".join(lines), flush=True)
     if changes and not args.remove and settings.uri and store_kind(settings) == "hydradb":
         auth = parse_auth(settings.auth)
         if auth is None or not auth[1].strip():
@@ -2875,6 +2908,32 @@ def _code_hook(args: argparse.Namespace, given: dict[str, str], settings: GraphS
     return 0
 
 
+def _tui(settings: GraphSettings, strip: bool, given: Mapping[str, Any]) -> None:
+    """Open the terminal app, once there is a terminal and the package that draws it.
+
+    @param settings (GraphSettings): the checked settings.
+    @param strip (bool): show the six-line strip instead of the full screen.
+    @param given (Mapping[str, Any]): the settings given as flags, which an install from the app is given too.
+    @return (None): nothing.
+    """
+    if not all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)):
+        raise ValidationError(
+            "selfgraph tui needs a terminal, with nothing redirected; use retrieve or entity list in a script"
+        )
+    try:
+        from .tui.app import run_tui
+    except ModuleNotFoundError as exc:
+        if exc.name != "textual":
+            raise
+        raise SetupError(
+            f"selfgraph tui needs the 'textual' package; run `{install_command('tui')}`", code="missing_package"
+        ) from exc
+    flags = []
+    for key, value in given.items():
+        flags += [f"--{key.replace('_', '-')}"] + ([] if value is True else [str(value)]) if value is not False else []
+    run_tui(settings, strip, flags)
+
+
 @contextlib.contextmanager
 def _diagnostics(args: argparse.Namespace) -> Iterator[None]:
     """Show the library's warnings and progress (such as 'extracting chunk 3/12') on stderr while the block runs.
@@ -2979,6 +3038,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"warning: {misspelt_env_text(name, meant)}", file=sys.stderr)
         if args.command != "migrate":
             settings = check_settings(settings)
+        args.drawn = drawable(os.environ, args.output, args.quiet, args.verbose or 0, sys.stdout.isatty())
         args.output = output_mode(args.output, os.environ.get("SELFGRAPH_OUTPUT"), sys.stdout.isatty())
         if args.command == "mcp":
             from .mcp.server import run_http, run_stdio
@@ -3001,6 +3061,9 @@ def main(argv: list[str] | None = None) -> int:
             from .studio.server import run_studio
 
             run_studio(settings, port=args.port, open_browser=not args.no_open)
+            return 0
+        if args.command == "tui":
+            _tui(settings, args.strip, {k: v for k, v in flags.items() if v is not None and k not in ignored})
             return 0
         given: dict[str, str] = {
             key: ("1" if v else "0") if isinstance(v, bool) else v
