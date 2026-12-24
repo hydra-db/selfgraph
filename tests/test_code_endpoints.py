@@ -34,15 +34,28 @@ EXPOSED = {
     "function:go/main.go:health endpoint:put-/orders/{id} scope",
 }
 REQUESTED = {
-    "function:ts/client.ts:loaduser endpoint:patch-/users/{id} [4]",
-    "function:ts/client.ts:loaduser endpoint:post-/orders [6, 7]",
-    "function:ts/client.ts:loaduser endpoint:delete-/items/{item_id} [8]",
-    "function:py/client.py:fetch_account endpoint:get-/api/accounts/{id} [6]",
-    "function:py/client.py:search endpoint:post-/api/accounts/search [10]",
-    "method:java/accountclient.java:accountclient.load endpoint:get-/api/accounts/{id} [8]",
-    "method:java/accountclient.java:accountclient.create endpoint:post-/api/accounts [12]",
-    "function:ts/quoted.ts:quoted endpoint:patch-/users/{id} [2]",
-    "function:ts/quoted.ts:quoted endpoint:delete-/items/{item_id} [3]",
+    "function:ts/client.ts:loaduser endpoint:patch-/users/{id} [4] route",
+    "function:ts/client.ts:loaduser endpoint:post-/orders [6, 7] host",
+    "function:ts/client.ts:loaduser endpoint:delete-/items/{item_id} [8] route",
+    "function:py/client.py:fetch_account endpoint:get-/api/accounts/{id} [6] host",
+    "function:py/client.py:search endpoint:post-/api/accounts/search [10] route",
+    "method:java/accountclient.java:accountclient.load endpoint:get-/api/accounts/{id} [8] host",
+    "method:java/accountclient.java:accountclient.create endpoint:post-/api/accounts [12] route",
+    "function:ts/quoted.ts:quoted endpoint:patch-/users/{id} [2] route",
+    "function:ts/quoted.ts:quoted endpoint:delete-/items/{item_id} [3] route",
+    "function:py/shapes.py:keyword endpoint:get-/api/accounts/{id} [6] route",
+    "function:py/shapes.py:positional endpoint:post-/api/accounts [10] route",
+    "function:py/shapes.py:keywords endpoint:post-/api/accounts/search [14] route",
+    "function:py/shapes.py:mixed endpoint:patch-/users/{id} [18] host",
+    "function:py/shapes.py:chosen endpoint:post-/api/accounts [22] method",
+    "function:py/shapes.py:given endpoint:get-/api/accounts/{id} [26] name",
+    "function:py/shapes.py:spread endpoint:post-/api/accounts [30] method",
+    "function:ts/shapes.ts:called endpoint:post-/orders [3] route",
+    "function:ts/shapes.ts:configured endpoint:delete-/items/{item_id} [4] route",
+    "function:ts/shapes.ts:requested endpoint:patch-/users/{id} [5] host",
+    "function:ts/shapes.ts:defaulted endpoint:get-/api/accounts/{id} [6] route",
+    "function:ts/shapes.ts:chosen endpoint:post-/orders [7] method",
+    "function:ts/shapes.ts:given endpoint:post-/orders [8] name",
 }
 
 
@@ -54,8 +67,10 @@ def test_client_calls_with_a_literal_path_request_the_one_endpoint_they_match():
         return [r async for r in g.relations.iterate(type="REQUESTS")]
 
     rows = run(collect())
-    assert {f"{r.from_entity} {r.to_entity} {r.properties['lines']}" for r in rows} == REQUESTED
-    [orders] = [r for r in rows if r.to_entity == "endpoint:post-/orders"]
+    assert {
+        f"{r.from_entity} {r.to_entity} {r.properties['lines']} {r.properties['resolution']}" for r in rows
+    } == REQUESTED
+    [orders] = [r for r in rows if r.from_entity.endswith(":loaduser") and r.to_entity == "endpoint:post-/orders"]
     evidence = run(g.relations.evidence(orders.id))
     quotes = sorted(e.quote for e in evidence.items)
     assert quotes == [

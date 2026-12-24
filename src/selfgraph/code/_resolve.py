@@ -327,6 +327,15 @@ def _fits(request: Request, method: str, template: tuple[str, ...]) -> bool:
     return all(t == s or (s != "" and _SLOT.fullmatch(t) is not None) for t, s in zip(template, segs, strict=True))
 
 
+def _strongest(kinds: set[str]) -> str:
+    """Pick the best settled of the ways a caller's client calls reached one endpoint.
+
+    @param kinds (set[str]): the resolution kinds, at least one.
+    @return (str): the kind to record.
+    """
+    return next(kind for kind in ("route", "host", "method", "name") if kind in kinds)
+
+
 def _dotted(name: str) -> str:
     """Write a qualified name with dots between its segments.
 
@@ -2434,6 +2443,24 @@ class _Resolver:
                 out.append(ResolvedEdge(f.sid, source, "REFERENCES", found[0].id, ref.span, ref.excerpt, found[1]))
         return out
 
+    def _requested(self, f: _File, request: Request) -> str:
+        """Say how well a client call settles the endpoint it matches, by the weakest thing it leaves open.
+
+        @param f (_File): the file.
+        @param request (Request): the client call.
+        @return (str): "name" when the client is a parameter, variable, or indexed declaration that only shares the
+            library's name, "method" when the method is unknown, "host" when the URL names a host, or "route".
+        """
+        scope: _Scope | None = self._scope_at(f, request.at)
+        while scope is not None and (
+            request.client not in scope.names or (scope.decl is not None and scope.decl.kind in TYPE_KINDS)
+        ):
+            scope = scope.parent
+        entries = scope.names[request.client] if request.client and scope is not None else []
+        if entries and not any(kind == "import" and self._import(f, b) is None for kind, b in entries):
+            return "name"
+        return "method" if not request.method else "host" if request.host else "route"
+
     def edges(self) -> list[ResolvedEdge]:
         """Resolve every import, base, call, function reference, route handler, and client call of the project.
 
@@ -2568,14 +2595,19 @@ class _Resolver:
                 handler = found[0] if found is not None and how else self._decl_at(f, route.at)
                 source = handler.id if handler is not None else model.id
                 out.append(ResolvedEdge(f.sid, source, "EXPOSES", route.id, route.span, route.excerpt, how))
+            settled: dict[tuple[str, str], set[str]] = {}
+            requested: list[tuple[str, str, Request]] = []
             for request in model.requests:
                 reached = {eid for eid, method, segs in endpoints if _fits(request, method, segs)}
                 if len(reached) == 1:
                     caller = self._decl_at(f, request.at)
                     source = caller.id if caller is not None else model.id
-                    out.append(
-                        ResolvedEdge(f.sid, source, "REQUESTS", reached.pop(), request.span, request.excerpt, "")
-                    )
+                    target = reached.pop()
+                    settled.setdefault((source, target), set()).add(self._requested(f, request))
+                    requested.append((source, target, request))
+            for source, target, request in requested:
+                how = _strongest(settled[(source, target)])
+                out.append(ResolvedEdge(f.sid, source, "REQUESTS", target, request.span, request.excerpt, how))
         return out
 
 
