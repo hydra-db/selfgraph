@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { beforeAll, describe, expect, it, vi } from "vitest";
@@ -1085,6 +1085,70 @@ describe("built CLI against Kuzu", () => {
     expect(res.status).toBe(0);
     expect(JSON.parse(res.stdout).relations).toHaveLength(1);
   });
+});
+
+it("namespace_from keeps one graph per branch or worktree", () => {
+  const base = mkdtempSync(join(dir, "branches-"));
+  const [root, linked] = [join(base, "repo"), join(base, "linked")];
+  mkdirSync(join(root, "docs"), { recursive: true });
+  let cwd = join(root, "docs");
+  const env: Record<string, string | undefined> = {
+    ...ENV,
+    HOME: base,
+    USERPROFILE: base,
+    GIT_CEILING_DIRECTORIES: base,
+    SELFGRAPH_NAMESPACE_FROM: "branch",
+  };
+  for (const key of Object.keys(process.env)) if (key.startsWith("GIT_")) env[key] ??= undefined;
+  const git = (...args: string[]) => {
+    const vars = Object.fromEntries(
+      Object.entries({ ...process.env, ...env }).filter(([, value]) => value !== undefined),
+    );
+    const done = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, env: vars });
+    expect(done.status, String(done.stderr)).toBe(0);
+  };
+  const run = (...args: string[]) => runCli(["--store", "kuzu", "--uri", join(base, "g.kuzu"), ...args], { cwd, env });
+  const ok = <T>(...args: string[]) => {
+    const done = run(...args);
+    expect(done.code, done.err).toBe(0);
+    return done.out as T;
+  };
+  const active = (...args: string[]) => ok<{ namespace: string }>(...args, "init").namespace;
+  const stored = () =>
+    ok<{ namespaces: { namespace: string }[] }>("namespaces").namespaces.map(({ namespace }) => namespace);
+  const refused = (message: string, ...args: string[]) => {
+    const done = run(...args);
+    expect([done.code, done.err.includes("field: namespace_from")]).toEqual([2, true]);
+    expect(done.err).toContain(message);
+  };
+
+  ok("version");
+  refused("not a git repository", "init");
+  git("init", "-q", "-b", "main", root);
+  ok("entity", "create", "--name", "Ann", "--type", "Person");
+  git("commit", "-q", "--allow-empty", "-m", "one");
+  git("switch", "-q", "-c", "fix/a@b");
+  const gone = "default:branch:fix/a@b";
+  expect(active()).toBe(gone);
+  expect(active("--namespace", "team")).toBe("team:branch:fix/a@b");
+  expect(ok("entity", "list")).toMatchObject({ items: [] });
+  ok("entity", "create", "--name", "Bob", "--type", "Person");
+  expect(stored()).toEqual([gone, "default:branch:main"]);
+
+  git("worktree", "add", "-q", "--detach", linked);
+  cwd = linked;
+  refused("HEAD is detached", "entity", "create", "--name", "Cy", "--type", "Person");
+  expect(active("--namespace-from", "worktree")).toMatch(/^default:worktree:linked-[0-9a-f]{12}$/);
+  cwd = join(root, "docs");
+  expect(active("--namespace-from", "worktree")).toMatch(/^default:worktree:repo-[0-9a-f]{12}$/);
+
+  git("switch", "-q", "main");
+  const drop = ["drop-namespace", "--yes", "--confirm", gone];
+  expect(ok("--namespace-from", "off", "--namespace", gone, ...drop)).toMatchObject({ entities: 1 });
+  expect(stored()).toEqual(["default:branch:main"]);
+  expect(ok("entity", "list")).toMatchObject({ items: [{ name: "Ann" }] });
+  env.SELFGRAPH_NAMESPACE_FROM = "tag";
+  refused("error[invalid_setting]: namespace_from must be one of branch, worktree, off, got 'tag'", "version");
 });
 
 describe("CLI settings", () => {

@@ -112,7 +112,7 @@ variables:
 | Who wrote the entry last | Variables kept |
 |--------------------------|----------------|
 | Install, as recorded in `~/.selfgraph/install-trust.json` | All but `SELFGRAPH_TOOLS` and `SELFGRAPH_ALLOW_REMOTE_CODE` |
-| Anyone else, such as a cloned repository | Only those that cannot send data or keys to another server: `SELFGRAPH_STORE`, `SELFGRAPH_START_LOCAL`, `SELFGRAPH_NAMESPACE`, `SELFGRAPH_LEVEL`, `SELFGRAPH_MAX_TIER`, `SELFGRAPH_SCHEMA_MODE`, `SELFGRAPH_RESOLVER`, `SELFGRAPH_CONTRADICTION`, `SELFGRAPH_READ_ONLY`, `SELFGRAPH_LLM_TIMEOUT`, `SELFGRAPH_LLM_CONCURRENCY`, `SELFGRAPH_LLM_MAX_TOKENS`, `SELFGRAPH_SQLITE_BUSY_TIMEOUT`, `SELFGRAPH_OUTPUT`, `SELFGRAPH_MAINTENANCE_EVERY`, and `SELFGRAPH_TELEMETRY`, so a shared `SELFGRAPH_TELEMETRY=false` stays. `SELFGRAPH_TELEMETRY_URL` is dropped, since it chooses where reports go. Pass a connection or LLM setting, such as `--uri` or `--llm-base-url`, again. |
+| Anyone else, such as a cloned repository | Only those that cannot send data or keys to another server: `SELFGRAPH_STORE`, `SELFGRAPH_START_LOCAL`, `SELFGRAPH_NAMESPACE`, `SELFGRAPH_NAMESPACE_FROM`, `SELFGRAPH_LEVEL`, `SELFGRAPH_MAX_TIER`, `SELFGRAPH_SCHEMA_MODE`, `SELFGRAPH_RESOLVER`, `SELFGRAPH_CONTRADICTION`, `SELFGRAPH_READ_ONLY`, `SELFGRAPH_LLM_TIMEOUT`, `SELFGRAPH_LLM_CONCURRENCY`, `SELFGRAPH_LLM_MAX_TOKENS`, `SELFGRAPH_SQLITE_BUSY_TIMEOUT`, `SELFGRAPH_OUTPUT`, `SELFGRAPH_MAINTENANCE_EVERY`, and `SELFGRAPH_TELEMETRY`, so a shared `SELFGRAPH_TELEMETRY=false` stays. `SELFGRAPH_TELEMETRY_URL` is dropped, since it chooses where reports go. Pass a connection or LLM setting, such as `--uri` or `--llm-base-url`, again. |
 
 Install prints a warning on stderr for each key it drops, such as `cwd`, `envFile`,
 `--tools`, or `--read-only`. When the trust file is not writable, a project install
@@ -688,6 +688,12 @@ graphs without a restart.
   file, which only one process can open at a time.
 - The other tools take no `namespace` argument. Switch first, then call them.
   `run_cypher` still sees every namespace.
+
+With `--namespace-from branch` or `worktree` the server starts in
+[the graph of its branch or worktree](backends.md#a-graph-per-branch-or-worktree).
+It reads the branch once, when the first tool call opens the graph, so restart it
+after switching branches. `list_namespaces` shows the graph in use, and
+`use_namespace` takes the full name, such as `default:branch:main`.
 
 ### Pinning the namespace
 

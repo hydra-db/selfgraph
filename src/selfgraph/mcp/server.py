@@ -540,7 +540,7 @@ async def use_namespace(namespace: str) -> dict[str, Any]:
     the same project. It clears the evidence check_citations checks against."""
     _require_namespace(namespace)
     g = await _graph_handle()
-    settings = replace(_state.settings or settings_from_env(), namespace=namespace)
+    settings = replace(_state.settings or settings_from_env(), namespace=namespace, namespace_from=None)
     switched = build_graph(settings, store=g.store)
     switched._telemetry = g._telemetry
     switched._finishes_incomplete = _tool_profile(settings.tools) != "core"

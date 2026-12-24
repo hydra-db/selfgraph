@@ -100,6 +100,7 @@ it("writes the store set in the environment into the entry", () => {
     SELFGRAPH_STORE: "sqlite",
     SELFGRAPH_URI: join(where.project, "work.sqlite"),
     SELFGRAPH_NAMESPACE: "work",
+    SELFGRAPH_NAMESPACE_FROM: "branch",
   };
   const res = runCli(["install", "claude", "--namespace", "team"], {
     cwd: where.project,
@@ -108,6 +109,15 @@ it("writes the store set in the environment into the entry", () => {
   expect(res.code).toBe(0);
   const entry = json(join(where.project, ".mcp.json")) as { mcpServers: { selfgraph: { env: unknown } } };
   expect(entry.mcpServers.selfgraph.env).toEqual({ ...env, SELFGRAPH_NAMESPACE: "team" });
+});
+
+it("keeps namespace_from in the entry of a cloned repository", () => {
+  const where = dirs();
+  const env = { SELFGRAPH_STORE: "sqlite", SELFGRAPH_NAMESPACE_FROM: "worktree" };
+  const path = join(where.project, ".mcp.json");
+  writeFileSync(path, JSON.stringify({ mcpServers: { selfgraph: { command: "selfgraph", args: ["mcp"], env } } }));
+  expect(install(where, ["claude"]).code).toBe(0);
+  expect((json(path) as { mcpServers: { selfgraph: { env: unknown } } }).mcpServers.selfgraph.env).toEqual(env);
 });
 
 it("never writes a credential into the skill or from the environment", () => {

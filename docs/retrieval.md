@@ -971,7 +971,8 @@ refuses every write.
 result. Without `--yes` it fails and deletes nothing. `--dry-run` prints the
 counts without deleting and needs no `--yes`. `--confirm NAME` passes `confirm`;
 without it, when stdin is a terminal, the command asks for the namespace name
-and drops only when the answer matches.
+and drops only when the answer matches. To drop the graph of a deleted branch, see
+[a graph per branch or worktree](backends.md#a-graph-per-branch-or-worktree).
 
 ## Changes between known times
 

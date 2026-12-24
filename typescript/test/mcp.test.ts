@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 
 import { HINTS, mcpWarningHints, WARNING_HINTS } from "../src/errors.js";
@@ -121,6 +124,26 @@ type InsertReply = {
   truncated: boolean;
   warning_hints?: Record<string, string>;
 };
+
+it("use_namespace leaves the namespace of the worktree", async () => {
+  const root = mkdtempSync(join(tmpdir(), "repo-"));
+  mkdirSync(join(root, ".git"));
+  const home = process.cwd();
+  process.chdir(root);
+  try {
+    const active = async () => (await mcpOk<{ active: string }>("list_namespaces", {})).active;
+    await configure({ namespace: uniqueNs("mcp_tree"), namespace_from: "worktree" });
+    const start = await active();
+    expect(start).toContain(":worktree:repo-");
+    const other = uniqueNs("mcp_ns_other");
+    expect(await mcpOk("use_namespace", { namespace: other })).toMatchObject({ previous: start });
+    await close();
+    expect(await active()).toBe(other);
+  } finally {
+    process.chdir(home);
+    rmSync(root, { recursive: true });
+  }
+});
 
 it("list_namespaces and use_namespace switch every tool to another graph on the same store", async () => {
   const first = uniqueNs("mcp_ns_first");

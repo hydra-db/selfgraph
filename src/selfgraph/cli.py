@@ -76,6 +76,7 @@ from .resources._common import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT
 from .retrieval import DIRECTIONS, KINDS, MAX_DEPTH, STRATEGIES
 from .runtime import (
     DECISION_CLEARABLE,
+    NAMESPACE_SOURCES,
     PREFERENCE_CLEARABLE,
     SETTING_KEYS,
     STORES,
@@ -374,7 +375,7 @@ def _kv(pairs: list[str] | None, flag: str, *, text: bool = False) -> dict[str, 
 
 async def _init(graph, args):
     await graph.initialize()
-    return {"ok": True, "store": args.store, "namespace": args.namespace}
+    return {"ok": True, "store": args.store, "namespace": graph.namespace}
 
 
 def _installed_version() -> str:
@@ -1495,6 +1496,14 @@ def _add_globals(p: argparse.ArgumentParser, *, nested: bool = False, listed: bo
         ("--tenant", {"help": "HydraDB tenant that scopes the database; ignored by every other store"}),
         ("--sub-tenant", {"help": "HydraDB sub-tenant within --tenant; ignored by every other store"}),
         ("--namespace", {"help": "graph namespace (default 'default')"}),
+        (
+            "--namespace-from",
+            {
+                "choices": NAMESPACE_SOURCES,
+                "help": "keep a graph per git branch or work tree, in the namespace NAMESPACE:branch:NAME or "
+                "NAMESPACE:worktree:FOLDER-HASH (default off)",
+            },
+        ),
         (
             "--telemetry",
             {
@@ -2968,7 +2977,7 @@ def main(argv: list[str] | None = None) -> int:
     flags = {key: getattr(args, key, None) for key in SETTING_KEYS}
     settings = settings_from_env(**flags)
     args.settings, args.only_namespace = settings, flags["namespace"] or os.environ.get("SELFGRAPH_NAMESPACE")
-    args.store, args.namespace = resolved_kind(settings), settings.namespace
+    args.store = resolved_kind(settings)
     ignored = ignored_settings(settings) if args.command not in ("version", "migrate") else []
     for key in ignored:
         if getattr(args, key, None) is not None:

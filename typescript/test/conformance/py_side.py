@@ -120,6 +120,7 @@ from selfgraph.runtime import (
     SYNC_GLOBS,
     TOOL_PROFILES,
     GraphSettings,
+    _active_namespace,
     _build_llm,
     _falkor_credentials,
     _llm_concurrency,
@@ -789,6 +790,10 @@ def mcp_read_only():
         "profiles": [[profile, names(False, profile), names(True, profile)] for profile in TOOL_PROFILES],
         "pinned": [[profile, names(False, profile, True), names(True, profile, True)] for profile in TOOL_PROFILES],
         "profile_settings": parsed(_tool_profile, (None, "", " ALL ", "Write", "everything", "\u0131", 3)),
+        "namespaces": parsed(
+            lambda source: _active_namespace(check_settings(GraphSettings(namespace_from=source))),
+            (None, "", "off", "branch", "worktree", "tag"),
+        ),
         "start_local_settings": parsed(
             _start_local, (None, True, "", " Volume ", "VOLUME\u0085", "off", "vol", "\u0131")
         ),

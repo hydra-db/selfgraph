@@ -588,7 +588,7 @@ export const TOOLS: Tool[] = [
     input: { namespace: str },
     run: async (g, a) => {
       requireNamespace(a.namespace);
-      const next = { ...(settings ?? settingsFromEnv()), namespace: a.namespace };
+      const next = { ...(settings ?? settingsFromEnv()), namespace: a.namespace, namespace_from: null };
       const switched = buildGraph(next, g.store);
       telemetryOwners.get(switched)!.telemetry = telemetryOwners.get(g)!.telemetry;
       telemetryOwners.get(switched)!.finishes_incomplete = toolsSetting(next.tools) !== "core";

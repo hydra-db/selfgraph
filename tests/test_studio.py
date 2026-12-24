@@ -2,6 +2,7 @@ import asyncio
 import json
 import re
 import shlex
+import subprocess
 
 import pytest
 
@@ -52,6 +53,15 @@ def test_studio_page_sets_no_cookie(store):
         page = http.get("/", headers={"authorization": ""})
     assert "SelfGraph Studio" in page.text
     assert "set-cookie" not in page.headers
+
+
+def test_studio_names_the_branch_namespace_its_page_sends_back(store, monkeypatch, tmp_path):
+    subprocess.run(["git", "init", "-q", "-b", "main", str(tmp_path)], check=True)
+    monkeypatch.chdir(tmp_path)
+    with client(store, namespace_from="branch") as http:
+        shown = http.post("/api/meta").json()["namespace"]
+        assert shown == "default:branch:main"
+        assert http.post("/api/meta", headers={"x-selfgraph-namespace": shown}).status_code == 200
 
 
 @pytest.mark.parametrize("header", [{"host": "evil.example"}, {"origin": "https://evil.example"}])
@@ -155,6 +165,8 @@ def test_studio_loads_when_an_agent_config_is_malformed(store, tmp_path, monkeyp
 def test_studio_install_command_leaves_out_a_credential(tmp_path):
     settings = GraphSettings(store="neo4j", uri="bolt://neo4j:hunter2@localhost:7687")
     assert studio._agents(settings, tmp_path)["install"] == "selfgraph --store neo4j install"
+    settings = GraphSettings(store="neo4j", namespace_from="branch")
+    assert studio._agents(settings, tmp_path)["install"] == "selfgraph --store neo4j --namespace-from branch install"
     path = tmp_path / "team@work.sqlite"
     install = studio._agents(GraphSettings(store="sqlite", uri=str(path)), tmp_path)["install"]
     assert install == shlex.join(["selfgraph", "--store", "sqlite", "--uri", str(path), "install"])

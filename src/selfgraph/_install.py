@@ -73,6 +73,7 @@ _PROJECT_ENV = frozenset(
         "STORE",
         "START_LOCAL",
         "NAMESPACE",
+        "NAMESPACE_FROM",
         "LEVEL",
         "MAX_TIER",
         "SCHEMA_MODE",
@@ -331,7 +332,7 @@ def _entry_store(text: str, key: str | None) -> str:
     )
 
 
-_ARG_SETTINGS = ("store", "uri", "database", "tenant", "sub_tenant", "namespace")
+_ARG_SETTINGS = ("store", "uri", "database", "tenant", "sub_tenant", "namespace", "namespace_from")
 
 
 def _opens_local_node(text: str, key: str | None) -> bool:

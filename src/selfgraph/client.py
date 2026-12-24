@@ -237,6 +237,7 @@ class _ConnectionOptions(TypedDict, total=False):
     tenant: str | None
     sub_tenant: str | None
     namespace: str
+    namespace_from: Literal["branch", "worktree", "off"] | None
     llm_provider: str | None
     llm_model: str | None
     llm_tasks: LLMTasks | str | None

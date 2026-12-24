@@ -92,6 +92,7 @@ import {
   search,
 } from "./retrieval.js";
 import {
+  activeNamespace,
   buildLlm,
   buildStore,
   checkSettings,
@@ -884,8 +885,8 @@ export class SelfGraph {
  * @return (SelfGraph): the constructed graph.
  */
 export function buildGraph(value: GraphSettings, reuse: GraphStore | null = null): SelfGraph {
-  const settings = checkSettings(value);
-  const namespace = settings.namespace ?? DEFAULT_SETTINGS.namespace;
+  const checked = checkSettings(value);
+  const settings = { ...checked, namespace: activeNamespace(checked), namespace_from: null };
   const store = reuse ?? buildStore(settings);
   try {
     return new SelfGraph(store, {
@@ -893,7 +894,7 @@ export function buildGraph(value: GraphSettings, reuse: GraphStore | null = null
       llm_tasks: settings.llm_tasks as LLMTasks,
       instructions: settings.instructions as ExtractionInstructions | null,
       prompts: settings.prompts as ExtractionPrompts | null,
-      namespace,
+      namespace: settings.namespace,
       schema: settings.schema as ParsedSchema | null,
       schema_mode: (settings.schema_mode || "warn") as SchemaMode,
       resolver: (settings.resolver || null) as ResolverMode | null,

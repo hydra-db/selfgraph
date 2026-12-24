@@ -129,6 +129,7 @@ import {
   maintain,
   misspeltEnv,
   misspeltEnvText,
+  NAMESPACE_SOURCES,
   namespaceListing,
   parseJson,
   privateDefault,
@@ -247,6 +248,7 @@ type GlobalOptions = {
   tenant?: string;
   subTenant?: string;
   namespace?: string;
+  namespaceFrom?: string;
   llmProvider?: string;
   llmModel?: string;
   llmApiKey?: string;
@@ -2084,6 +2086,14 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option("--tenant <tenant>", "HydraDB tenant that scopes the database; ignored by every other store")
     .option("--sub-tenant <subTenant>", "HydraDB sub-tenant within --tenant; ignored by every other store")
     .option("--namespace <ns>", `graph namespace (default '${DEFAULT_SETTINGS.namespace}')`)
+    .addOption(
+      new Option(
+        "--namespace-from <source>",
+        "keep a graph per git branch or work tree, in the namespace NAMESPACE:branch:NAME or NAMESPACE:worktree:FOLDER-HASH (default off)",
+      )
+        .choices(NAMESPACE_SOURCES)
+        .argParser(choiceArg("--namespace-from", NAMESPACE_SOURCES)),
+    )
     .option(
       "--telemetry <boolean>",
       "send anonymous usage counts (on by default; false turns them off); see docs/telemetry.md",
@@ -2178,7 +2188,7 @@ export function buildParser(): Command<[], GlobalOptions> {
       emit(cmd, async (g) => {
         await g.initialize();
         const s = settingsOf(cmd);
-        return { ok: true, store: resolvedKind(s), namespace: s.namespace };
+        return { ok: true, store: resolvedKind(s), namespace: g.namespace };
       }),
     );
   program

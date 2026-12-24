@@ -54,7 +54,7 @@ const READ_ONLY_MEMORY = "references/memory-read-only.md";
 const WRITE_MEMORY = "references/memory-write.md";
 const RECORD = ".selfgraph-install.json";
 const READINESS = "scripts/readiness.sh";
-export const ENTRY_SETTINGS = ["store", "uri", "database", "tenant", "sub_tenant", "namespace"];
+export const ENTRY_SETTINGS = ["store", "uri", "database", "tenant", "sub_tenant", "namespace", "namespace_from"];
 const PACKAGE = "@hydradb/selfgraph";
 const SECRETS = ["auth", "llm_api_key"];
 export const NO_NODE_LAUNCHER =
@@ -77,6 +77,7 @@ const PROJECT_ENV = new Set(
     "STORE",
     "START_LOCAL",
     "NAMESPACE",
+    "NAMESPACE_FROM",
     "LEVEL",
     "MAX_TIER",
     "SCHEMA_MODE",

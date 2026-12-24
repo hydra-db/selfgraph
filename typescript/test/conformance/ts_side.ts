@@ -152,6 +152,7 @@ import { dumps, summary } from "../../src/output.js";
 import type { EdgeRow, EdgeWrite, GraphPrimitives, NodeRow, Props } from "../../src/protocols.js";
 import { answerKeys, tokenList, tokens } from "../../src/retrieval.js";
 import {
+  activeNamespace,
   buildLlm,
   checkSettings,
   codeRoots,
@@ -866,7 +867,7 @@ function mcpToolBounds(): Record<string, Record<string, Record<string, unknown>>
 /**
  * Parse the MCP switches, tools, and start_local settings, list each profile's tools, pinned or not, and refuse remote roots.
  *
- * @return ({ settings: unknown[]; tools: string[]; remote: unknown[]; profiles: unknown[]; pinned: unknown[]; profile_settings: unknown[]; start_local_settings: unknown[]; refused: unknown[] }): each value's parsed setting or error, the sorted tool names, each remote root's outcome, and each hidden tool's refusal.
+ * @return ({ settings: unknown[]; tools: string[]; remote: unknown[]; profiles: unknown[]; pinned: unknown[]; profile_settings: unknown[]; namespaces: unknown[]; start_local_settings: unknown[]; refused: unknown[] }): each value's parsed setting or error, the sorted tool names, each remote root's outcome, and each hidden tool's refusal.
  */
 function mcpReadOnly(): {
   settings: unknown[];
@@ -875,6 +876,7 @@ function mcpReadOnly(): {
   profiles: unknown[];
   pinned: unknown[];
   profile_settings: unknown[];
+  namespaces: unknown[];
   start_local_settings: unknown[];
   refused: unknown[];
 } {
@@ -923,6 +925,10 @@ function mcpReadOnly(): {
       "\u0131",
       3 as unknown as string,
     ]),
+    namespaces: parsed(
+      (source) => activeNamespace(checkSettings({ ...DEFAULT_SETTINGS, namespace_from: source })),
+      [null, "", "off", "branch", "worktree", "tag"],
+    ),
     start_local_settings: parsed(startLocalSetting, [
       null,
       true,
@@ -1303,6 +1309,7 @@ export function schemaWarnings(): {
     remote: unknown[];
     profiles: unknown[];
     profile_settings: unknown[];
+    namespaces: unknown[];
     start_local_settings: unknown[];
   };
   mcp_tool_bounds: Record<string, Record<string, Record<string, unknown>>>;
