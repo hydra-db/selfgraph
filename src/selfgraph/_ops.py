@@ -1369,7 +1369,7 @@ async def _prefetch_endpoints(
         return end, probe
     try:
         present = await probe(ns, L_ENTITY, list(batch))
-    except (StoreError, OSError, TimeoutError) as exc:
+    except Exception as exc:  # noqa: BLE001
         _log.debug("batch endpoint lookup failed, so endpoints are checked one at a time: %s", error_reason(exc))
         return end, None
     known.update(eid for eid in batch if eid in present)

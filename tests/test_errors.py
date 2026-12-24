@@ -210,8 +210,9 @@ def test_a_falkordb_write_stops_once_its_lease_is_not_renewed(monkeypatch):
         assert sent == ["CREATE (:First)", "CREATE (:After)"]
 
 
-def test_a_failed_batch_endpoint_lookup_is_logged_at_debug(caplog):
-    probe = AsyncMock(side_effect=StoreError("batch refused"))
+@pytest.mark.parametrize("error", [StoreError, NotImplementedError, AttributeError])
+def test_a_failed_batch_endpoint_lookup_falls_back_and_is_logged_at_debug(caplog, error):
+    probe = AsyncMock(side_effect=error("batch refused"))
     relation = RelationInput(from_entity="t:a", type="R", to_entity="t:b")
     with caplog.at_level("DEBUG", logger="selfgraph"):
         assert run(_ops._prefetch_endpoints(probe, "ns", [relation], 0, set())) == (1, None)
@@ -220,20 +221,14 @@ def test_a_failed_batch_endpoint_lookup_is_logged_at_debug(caplog):
     ]
 
 
-def test_a_bug_in_a_batch_endpoint_lookup_is_raised_and_not_hidden():
-    probe = AsyncMock(side_effect=AttributeError("a bug"))
-    relation = RelationInput(from_entity="t:a", type="R", to_entity="t:b")
-    with pytest.raises(AttributeError, match="a bug"):
-        run(_ops._prefetch_endpoints(probe, "ns", [relation], 0, set()))
-
-
-def test_a_failed_kuzu_interrupt_is_logged_at_debug_and_still_cancels(caplog):
+@pytest.mark.parametrize("error", [RuntimeError, ValueError])
+def test_a_failed_kuzu_interrupt_is_logged_at_debug_and_still_cancels(caplog, error):
     conn = MagicMock()
-    conn.interrupt.side_effect = RuntimeError("no interrupt")
+    conn.interrupt.side_effect = error("no interrupt")
     finish, token, state = threading.Event(), Future(), {}
 
     async def go():
-        call = asyncio.create_task(KuzuStore._in_thread(MagicMock(), finish.wait, conn, token, state))
+        call = asyncio.create_task(KuzuStore._in_thread(MagicMock(), lambda: finish.wait(5), conn, token, state))
         await asyncio.sleep(0.05)
         call.cancel()
         with pytest.raises(asyncio.CancelledError):

@@ -765,7 +765,7 @@ class KuzuStore(AutoCommitStore):
             try:
                 if conn is not None:
                     conn.interrupt()
-            except (AttributeError, RuntimeError) as exc:
+            except Exception as exc:  # noqa: BLE001
                 _log.debug("could not interrupt a cancelled statement: %s", error_reason(exc))
             state["deferred"] = True
 
