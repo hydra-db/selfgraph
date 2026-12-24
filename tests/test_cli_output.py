@@ -219,7 +219,7 @@ def test_cli_text_output_prints_json_for_a_source_and_a_dropped_namespace(capsys
         (["--color", "always", "search", "--bogus"], {}, True),
         (["--color", "always", "--output", "pretty", "search", "Ann"], {}, True),
         (["--", "--color", "always"], {}, False),
-        ([], {}, False),
+        (["entity"], {}, False),
     ],
 )
 def test_cli_honours_color_for_errors_in_the_command_line(capsys, monkeypatch, argv, env, colored):

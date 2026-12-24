@@ -98,6 +98,7 @@ _NOTES_START = "<!-- >>> selfgraph memory >>> -->"
 _NOTES_END = "<!-- <<< selfgraph memory <<< -->"
 _FENCE = re.compile(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})")
 _MDC_HEAD = "---\ndescription: SelfGraph memory\nalwaysApply: true\n---\n\n"
+RESTART = "Restart or reload the agent to pick up the change."
 _log = logging.getLogger(__name__)
 
 
@@ -1715,7 +1716,7 @@ def apply_changes(changes: Sequence[Change], *, dry_run: bool) -> list[str]:
     if dry_run:
         lines.append("Dry run: nothing was written.")
     elif any(c.changed for c in changes):
-        lines.append("Restart or reload the agent to pick up the change.")
+        lines.append(RESTART)
     return lines
 
 

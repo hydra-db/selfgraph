@@ -12,6 +12,7 @@ under Unreleased here.
 
 ### Added
 
+- **Python** `selfgraph status`, `show`, `add`, `conflicts`, `settle`, and `help`, a short `retrieve`, and `--json`, `--text`, and `--fields` on every command, which answer in one form with the next command to run.
 - `insert.text` and `insert.sync` take `chunk_size` and `chunk_overlap`, with `--chunk-size` and `--chunk-overlap` on `insert text` and `sync`; a size other than the default makes the text a version of its own (#1599).
 - `selfgraph migrate` copies a Kuzu or SQLite graph into the project's local HydraDB node, history included; `--to-store ladybug` copies into LadybugDB (#1188, #1197).
 - Stores: `SQLiteStore` (#905, #914, #917), `LadybugStore` (#1197), and a local HydraDB node per project for `store="hydradb"` with no URI (#1187).
@@ -29,10 +30,13 @@ under Unreleased here.
 - `diff` reports deletes, prunes, dedupes, and retired preferences (#879, #1177).
 - Inserted text has secrets and private blocks redacted (#1193).
 - `insert.extract` runs the graph's extraction on a text and writes nothing, so its facts can be stored later with `insert.text(facts=...)` (#1655).
+- `selfgraph tui` browses, asks, and repairs a graph in the terminal, and `--strip` watches it in six lines, with the `tui` extra. **Python**
+- `retrieve`, `path`, `neighbors`, `readiness`, `upsert facts`, `relation list --type`, `sync`, `code impact`, and `install` draw their result on a terminal at least 72 columns wide. Pipes, `--output text`, and `--output json` print what they did before. **Python**
 - `make dev`, `make test`, `make test-store`, and `make ci`, a store contract suite (`selfgraph.testing` and `@hydradb/selfgraph/testing`), and guides for adding a store or a code index language.
 
 ### Changed
 
+- **Python** On a terminal, a command that deletes asks before it runs, an error prints its message and a fix unless `-v` is given, and `retrieve` prints ranked facts unless `--full` is given. `selfgraph` with no command runs `status`. Piped output of existing commands is unchanged.
 - `sources.erase` now also takes the property values and aliases that only the erased source gave off the entities and relations it keeps, their version history, and deletion records. Evidence records now store the values their source gave; evidence written before this change has none, so erase cannot take those older values back (#1797).
 - Code index now applies the ignore rules above the indexed folder, as sync already did: ancestor `.gitignore` and `.selfgraphignore` files, `.git/info/exclude`, and the global excludes file. Indexing a repository root now applies `.git/info/exclude` and global excludes too, a root excluded by a rule above it indexes nothing and raises the new `ignored_root` notice (previously indexed files under it are removed on a `remove_missing` reindex), and unreadable git exclude or config notices and sync reasons now name the specific failed file (#1627).
 - The HydraDB store requires HydraDB 0.6.0 and the local node runs 0.6.0. A 0.5.0 node is refused with `unsupported_store_version`; move a 0.5.0 graph with `export_snapshot` and `import_snapshot` (#1679).

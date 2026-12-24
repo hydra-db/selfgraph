@@ -2,9 +2,11 @@
 
 The `selfgraph` command reads and writes the graph from a shell. It prints JSON
 when piped and a short summary on a terminal ([output](#output)). In TypeScript,
-`npx @hydradb/selfgraph` takes the same flags and commands.
+`npx @hydradb/selfgraph` takes the same flags and commands, apart from
+[the short commands](#the-short-commands), `studio`, and `tui`.
 
 ```bash
+selfgraph
 selfgraph init
 selfgraph insert facts graph.json
 selfgraph retrieve "who works at Acme" --context-only
@@ -18,7 +20,68 @@ starts with `graph-node` or Docker. For a single file instead, pass
 keeps using it. One with an older Kuzu graph fails with `store_migration_required`
 until you [switch](backends.md#switching-from-kuzu-or-sqlite).
 
-Run any command with `--help` for its arguments.
+Run any command with `--help` for its arguments, or `selfgraph help --all` for
+every command.
+
+## The short commands
+
+These six answer most questions about a graph, for a person or an agent. They are
+in the Python CLI only.
+
+| Command | Does |
+|---------|------|
+| `selfgraph`, `status` | Says what the graph holds and how many conflicts are open, with a line of when its facts became true. It never starts a local node. |
+| `retrieve QUESTION` | Gives ranked facts, each with its date and source. `--limit` (12), `--budget-tokens` (800), `--depth` (1), and `--as-of` shape it. In a pipe, pass `--json` or `--limit`: without either, [`retrieve`](#retrieve) prints the whole result. |
+| `show ENTITY` | Lists the facts on one entity, newest first. `--history` adds facts that are no longer true. |
+| `add FROM TYPE TO --source ID` | Writes one fact. `--since` dates it, `--quote` stores the words that say so, `--supersede` retires what it replaces, and `--new-type` allows a type the schema lacks. |
+| `conflicts` | Lists the facts that cannot all be true now, by the schema's [`max_count`](schema.md#contradictions). `--about ENTITY` keeps one entity's. |
+| `settle CLAIM` | Keeps the true claim and ends its rivals on the day it began. A rival that starts on or after it is deleted, and only with `--delete-newer`. |
+
+`ENTITY`, `FROM`, and `TO` take a name or an id. Two matches or none is an error
+that lists the choices.
+
+```bash
+selfgraph conflicts
+selfgraph settle relation:38fc6fd61836894edacbd846 --dry-run
+selfgraph settle relation:38fc6fd61836894edacbd846 --yes --source handover.md
+```
+
+### One form for agents
+
+In a pipe, these commands print one JSON object on one line. Any other command
+does the same with `--json`, and prints what it always has without it.
+
+| Key | Holds |
+|-----|-------|
+| `ok`, `command`, `data` | Whether it passed, what ran, and the result. Empty values are left out. |
+| `more` | `shown`, sometimes `total`, and `run`, the command that gets the rest. |
+| `next` | Commands that make sense now, each with `why` and `run`. |
+| `warnings` | What would otherwise go to stderr. |
+
+A failure prints `{"ok":false,"command":...,"error":{...}}` on stderr and nothing
+on stdout. `error` has `code`, `message`, and `retryable`, and when they apply
+`field`, `hint`, `choices`, and one of these:
+
+- `fix` is a command that runs as printed and never deletes.
+- `confirm` is a command that does delete. It comes with a `preview`.
+
+Suggested commands repeat the connection flags you gave, but never `--auth`, an
+LLM key, or a `--uri` with a login in it. Set those in the environment.
+
+| Flag | Meaning |
+|------|---------|
+| `--json`, `--text` | Force one form. `diff --json` keeps [its own meaning](retrieval.md#changes-between-known-times). |
+| `--fields A,B` | Return only these fields of each row, as JSON. |
+| `--dry-run`, `--yes` | On a command that deletes: preview it, or go ahead without asking. |
+
+On a terminal, a command that deletes asks first. In a pipe `settle` needs `--yes`,
+and so does any other delete with `--json`. Without `--json` a delete in a pipe
+runs at once, as it always has.
+
+An agent that runs in a terminal still counts as an agent. It is recognised by
+`AI_AGENT`, `CLAUDECODE`, `CODEX_CI`, `CODEX_SANDBOX`, `CURSOR_AGENT`,
+`GEMINI_CLI`, or `OPENCODE` in the environment. The history line moves for about
+half a second for a person; `SELFGRAPH_MOTION=off` or `CI` keeps it still.
 
 ## Connection flags
 
@@ -111,8 +174,17 @@ Text mode summarizes these results, the same way in both CLIs:
 | `readiness` | `ready:` with the namespace, store, and counts, or `not ready:` with why, then one `lint CODE: COUNT` line per lint issue. |
 | An entity, a relation, or a list or page of them | One line each: `ID  NAME  (TYPE)` or `ID  FROM -[TYPE]-> TO`, then `next cursor: ...` when there is one. |
 
+On a terminal at least 72 columns wide, the Python CLI draws some of these
+results when `--output` is `auto`: `retrieve --full`, `path`, `neighbors`, `readiness`,
+`upsert facts`, `relation list --type`, `sync`, `code impact`, and `install`. A
+fact that disagrees with another is orange. When an `upsert` causes one conflict,
+the drawing asks which fact to keep; `s` leaves both. `--output text`, `-q`, and
+`-v` turn the drawings off.
+
 Any other result, and every result in `json` mode, prints the JSON. Errors print
 the same structured lines on stderr in both modes ([exit codes](#exit-codes)).
+On a terminal in `auto` mode the Python CLI prints an error as its message and
+the command that fixes it; `-v` prints the full lines.
 
 Output is always UTF-8. An argument that is not valid UTF-8 fails with
 `invalid_argument` in Python; the TypeScript CLI reads such bytes as U+FFFD.
@@ -128,6 +200,7 @@ such as `curl URL | selfgraph insert facts -` gets the whole input.
 | `version` | Prints the installed version as JSON. `--version` or `-V` prints it bare. |
 | `mcp` | Runs the [MCP](mcp.md) server over stdio with the global flags, or over streamable HTTP with `--transport http`, `--host`, `--port`, `--token`, and `--allowed-host` ([over HTTP](mcp.md#over-http)). `--tools` picks the [tool profile](mcp.md#tool-profiles), `--read-only` serves only its read tools, `--pin-namespace` keeps it in one namespace, and `--allow-remote-code` lets `index_code` fetch remote git URLs. |
 | `studio` | Opens [Studio](studio.md), a web app on `127.0.0.1` to browse and repair the graph, with `--port`, `--no-open`, and `--read-only`. Needs the `mcp` extra; Python only. |
+| `tui` | Opens the [terminal app](tui.md) to browse, ask, and repair the graph, with `--read-only`; `--strip` shows six lines that watch it. Needs the `tui` extra; Python only. |
 | `install` | Adds the MCP server to an agent's config. See [`install`](#install). |
 | `schema codegen FILE` | Emits [typed models](schema.md#generating-typed-models) in the CLI's SDK language. `-` reads schema JSON from stdin. |
 | `schema from-tables FILE` | Drafts schema JSON from table metadata, reading no rows and opening no connection. `-` reads stdin. |
@@ -242,6 +315,8 @@ than one, and pass no query with it. See [Retrieval](retrieval.md) and
 | `--strategy` | by level | `bfs`, `dfs`, or `ppr`. |
 | `--seeds` | by level | `bm25` or `synonyms`. See [seeding tiers](retrieval.md#seeding-tiers). |
 | `--rerank` | by level | `off` or `lexical`. See [reranking](retrieval.md#reranking). |
+| `--limit` | | Answer with this many [ranked facts](#the-short-commands) instead of the whole result. |
+| `--full` | | Give the whole result on a terminal or with `--json`. Any flag below but `--depth`, `--budget-tokens`, and `--as-of` does too. |
 | `--depth` | 3 | Hops from each seed. |
 | `--k` | 20 | Seed entities. |
 | `--max-nodes` | 200 | Entity cap. |
