@@ -139,6 +139,7 @@ _READ_ONLY_SKILL = (
 _JSON = json.JSONDecoder()
 _FENCE = re.compile(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})")
 _MDC_HEAD = "---\ndescription: SelfGraph memory\nalwaysApply: true\n---\n\n"
+RESTART = "Restart or reload the agent to pick up the change."
 _log = logging.getLogger(__name__)
 
 
@@ -2426,7 +2427,7 @@ def apply_changes(changes: Sequence[Change], *, dry_run: bool, diffs: bool | Non
     if dry_run:
         lines.append("Dry run: nothing was written.")
     elif any(c.changed for c in changes):
-        lines.append("Restart or reload the agent to pick up the change.")
+        lines.append(RESTART)
     return lines
 
 

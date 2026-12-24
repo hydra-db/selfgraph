@@ -38,7 +38,7 @@ Set up SelfGraph in this project.
 Read https://raw.githubusercontent.com/hydra-db/selfgraph/main/docs/agents.md and follow it.
 ```
 
-You need Python 3.10 or newer. Each project gets its own graph in a local HydraDB node, which needs Docker or HydraDB's `graph-node`. With neither and no existing project graph, install and a first `selfgraph sync` use SQLite. To see the graph, run [`selfgraph studio`](https://github.com/hydra-db/selfgraph/blob/main/docs/studio.md).
+You need Python 3.10 or newer. Each project gets its own graph in a local HydraDB node, which needs Docker or HydraDB's `graph-node`. With neither and no existing project graph, install and a first `selfgraph sync` use SQLite. To see the graph, run [`selfgraph studio`](https://github.com/hydra-db/selfgraph/blob/main/docs/studio.md), or [`selfgraph tui`](https://github.com/hydra-db/selfgraph/blob/main/docs/tui.md) in the terminal.
 
 ## What your agent can do
 
