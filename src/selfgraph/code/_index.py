@@ -703,6 +703,8 @@ class Code:
         listed = await _ops._paged(partial(_ops.list_entities, reader, ns, type="File", name=None, placeholder=False))
         files: list[CodeFile] = []
         warnings: list[InsertWarning] = []
+        mode, caps = self._c._contradiction_for(None, self._c._schema)
+        settle = caps if caps or mode == "llm" else None
         for entity in listed:
             path = entity.properties.get("path")
             if (
@@ -714,7 +716,7 @@ class Code:
                 continue
             at = now()
             removed = await self._c._in_tx(
-                partial(_ops.remove_source, ns=ns, source_id=path, at=at, known=at, caps=self._c._caps())
+                partial(_ops.remove_source, ns=ns, source_id=path, at=at, known=at, caps=settle)
             )
             if removed is None:
                 continue

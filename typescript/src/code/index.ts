@@ -646,6 +646,8 @@ export class Code {
     );
     const files: CodeFile[] = [];
     const warnings: InsertWarning[] = [];
+    const { caps, judged } = this.graph.contradictionFor(null, this.graph.schema);
+    const settle = caps.size || judged ? caps : null;
     for (const entity of listed) {
       const path = entity.properties.path;
       if (
@@ -657,7 +659,7 @@ export class Code {
         continue;
       }
       const at = now();
-      const removed = await this.graph.write((tx, ns) => ops.removeSource(tx, ns, path, at, at, this.graph.caps()));
+      const removed = await this.graph.write((tx, ns) => ops.removeSource(tx, ns, path, at, at, settle));
       if (removed === null) continue;
       const [retired, notes] = removed;
       files.push({

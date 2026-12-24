@@ -166,6 +166,52 @@ def test_sources_erase_restores_what_the_source_superseded_from_its_own_start():
     assert [r.id for r in seen] == [acme]
 
 
+class _Judge:
+    async def generate(self, *, system, user, output):
+        return output(retired=[1])
+
+
+@pytest.mark.parametrize("how", ["retire", "erase", "replace", "sync"])
+@pytest.mark.parametrize("order", [("one", "two"), ("two", "one")])
+def test_withdrawing_a_source_brings_back_what_the_judge_retired_for_it(how, order):
+    g = fresh_graph("sources-judged", contradiction="llm", llm=_Judge(), extraction="regex")
+    globex, initech = ({**WORKS, "to_entity": f"company:{name}"} for name in ("globex", "initech"))
+    people = [*PEOPLE, {"type": "Company", "name": "Initech"}]
+    run(g.insert.facts({"entities": people, "relations": [WORKS]}, event_time="2020-01-01"))
+    for source, rel, year in (("one", globex, 2022), ("two", initech, 2023)):
+        facts = {"entities": people, "relations": [rel]}
+        run(g.insert.text(f"note {source}", source_id=source, facts=facts, event_time=f"{year}-01-01"))
+    assert [r.to_entity for r in run(g.relations.list()).items] == ["company:initech"]
+
+    def withdraw(source):
+        if how == "replace":
+            return run(g.insert.text("nothing", source_id=source, replace_source=True, facts={}))
+        return run(g.insert.sync({source: ""}) if how == "sync" else getattr(g.sources, how)(source))
+
+    withdraw(order[0])
+    left = "initech" if order[0] == "one" else "globex"
+    assert [r.to_entity for r in run(g.relations.list()).items] == [f"company:{left}"]
+    done = withdraw(order[1])
+    [back] = run(g.relations.list()).items
+    assert (back.id, back.revision, back.invalidated_by) == (relation_id(**WORKS), 2, None)
+    if how == "erase":
+        assert (back.event_time.year, done.restored_relations) == (2020, 1)
+    else:
+        rival = relation_id(**(initech if order[1] == "two" else globex))
+        assert back.event_time == run(g.relations.versions(rival))[0].invalidated_at
+
+
+def test_withdrawing_a_source_brings_back_only_what_is_still_stated():
+    g = fresh_graph("sources-judged-own", contradiction="llm", llm=_Judge(), extraction="regex")
+    globex, initech = ({**WORKS, "to_entity": f"company:{name}"} for name in ("globex", "initech"))
+    people = [*PEOPLE, {"type": "Company", "name": "Initech"}]
+    run(g.insert.facts({"entities": people, "relations": [WORKS]}))
+    for text, rel in (("old", globex), ("new", initech)):
+        run(g.insert.text(text, source_id="crm", facts={"entities": people, "relations": [rel]}))
+    run(g.sources.retire("crm"))
+    assert [r.to_entity for r in run(g.relations.list()).items] == ["company:acme"]
+
+
 def test_sources_erase_keeps_a_preference_context_and_previews_the_decisions_it_takes():
     g = fresh_graph("sources-erase-held")
     run(g.insert.facts({"entities": PEOPLE, "relations": [ADVISES]}, source_id="crm"))
