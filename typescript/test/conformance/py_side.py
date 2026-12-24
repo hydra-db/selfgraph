@@ -6327,9 +6327,16 @@ async def rerank_tiers(graph):
     out["custom"] = (await custom.retrieve("Ann Paris")).context
     cited = await g.retrieve("Ann Paris", rerank="lexical", numbered=3)
     out["numbered"] = {"context": cited.context, "evidence": cited.evidence}
+    out["diverse"] = {
+        f"{tier} {weight}": (await g.retrieve("Ann Paris", rerank=tier, diversity=weight, budget_tokens=b)).context
+        for tier in ("off", "lexical", "embeddings")
+        for weight, b in ((0.3, 3000), (0.7, 3000), (1, 40))
+    }
     out["errors"] = [
         await error_of(custom.retrieve("Ann", rerank="embeddings")),
         await error_of(custom.retrieve("Ann", rerank="best")),
+        await error_of(custom.retrieve("Ann", diversity=1.5)),
+        await error_of(custom.retrieve("Ann", diversity="high")),
     ]
     return to_jsonable(out)
 

@@ -416,6 +416,7 @@ async def _retrieve(graph, args):
         skip_hubs=args.skip_hubs,
         numbered=args.numbered,
         rerank=args.rerank,
+        diversity=args.diversity,
         context_format=args.context_format,
     )
     return _Text(result.context) if args.context_only else result
@@ -1830,6 +1831,7 @@ def build_parser() -> argparse.ArgumentParser:
     rt.add_argument("--strategy", choices=STRATEGIES, default=None, help="traversal order, or ppr for PageRank ranking")
     rt.add_argument("--seeds", choices=LADDERS["seeds"], default=None, help="seeding tier (default: the level's)")
     rt.add_argument("--rerank", choices=LADDERS["rerank"], default=None, help="reranking tier (default: the level's)")
+    rt.add_argument("--diversity", type=float, default=0, help="move repeated records down, 0 to 1 (default 0)")
     rt.add_argument("--depth", type=int, default=3, help="traversal hops (default 3)")
     rt.add_argument("--k", type=int, default=20, help="seed count (default 20)")
     rt.add_argument("--max-nodes", type=int, default=200, help="entity cap (default 200)")

@@ -1497,6 +1497,7 @@ async def retrieve(
     skip_hubs: StrictBool = False,
     numbered: StrictBool = False,
     rerank: RerankTier | None = None,
+    diversity: Fraction = 0,
     context_format: ContextFormat = "prompt",
     include_subgraph: StrictBool = False,
     format: Literal["json", "mermaid"] = "json",
@@ -1510,8 +1511,9 @@ async def retrieve(
     only the versions that took effect in it. at_commit (a git commit SHA, or a unique prefix) reads the code graph as
     indexed at that commit, or at its nearest indexed ancestor, by setting known_at. strategy, seeds (bm25, synonyms,
     embeddings), and rerank (off, lexical, embeddings), which reorders passages and graph records by relevance before
-    the budget, default to the server's level. hubs lists entities with 50 or more relations the walk reached; context
-    lines through one are marked (via hub), as weak links. skip_hubs stops the walk at hubs. Pass entity_ids (from
+    the budget, default to the server's level. diversity (0 to 1, default 0) moves records that repeat the words of a
+    higher one down before the budget. hubs lists entities with 50 or more relations the walk reached; context lines
+    through one are marked (via hub), as weak links. skip_hubs stops the walk at hubs. Pass entity_ids (from
     find_entities) instead of query to start from those entities as the seeds.
     context_format can be prompt (default), compact, markdown, or json.
     numbered numbers each context record in its header (GRAPH #3 | ...) and lists it in evidence as {n, kind, id,
@@ -1541,6 +1543,7 @@ async def retrieve(
             skip_hubs=skip_hubs,
             numbered=len(held) + 1 if numbered else False,
             rerank=rerank,
+            diversity=diversity,
             context_format=context_format,
         )
         held.extend(result.evidence or ())

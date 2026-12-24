@@ -242,6 +242,7 @@ than one, and pass no query with it. See [Retrieval](retrieval.md) and
 | `--strategy` | by level | `bfs`, `dfs`, or `ppr`. |
 | `--seeds` | by level | `bm25` or `synonyms`. See [seeding tiers](retrieval.md#seeding-tiers). |
 | `--rerank` | by level | `off` or `lexical`. See [reranking](retrieval.md#reranking). |
+| `--diversity` | 0 | Move records that repeat a higher one down, from 0 to 1. See [diversity](retrieval.md#diversity). |
 | `--depth` | 3 | Hops from each seed. |
 | `--k` | 20 | Seed entities. |
 | `--max-nodes` | 200 | Entity cap. |

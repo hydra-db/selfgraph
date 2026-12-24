@@ -238,13 +238,14 @@ await graph.retrieve(
     skip_hubs=False,     # do not walk through hubs other than the seeds
     numbered=False,      # True, or the first number, to number the records for citing
     rerank=None,         # "off", "lexical", or "embeddings"; default by level
+    diversity=0.0,       # 0 to 1: move records that repeat a higher one down
 )
 ```
 
 `query` and `entity_ids` are mutually exclusive. Supply exactly one.
 Passing both or neither raises `ValidationError`, as does an empty `query`
-(`query cannot be empty`), a negative `depth`, or a `k`, `max_nodes`, or
-`budget_tokens` below 1.
+(`query cannot be empty`), a negative `depth`, a `k`, `max_nodes`, or
+`budget_tokens` below 1, or a `diversity` outside 0 to 1.
 
 ## Which one do I want: neighbors or retrieve from entity ids?
 
@@ -446,6 +447,34 @@ await graph.retrieve("where does Ann live", rerank="lexical")
 - A `reranker=` object has an async `score(query, texts)` that returns one
   finite number per text, higher first. The graph then reranks with it unless
   `rerank=` names a tier.
+
+### Diversity
+
+Several notes that say the same thing can fill a tight budget and push out the
+one that says something else. `diversity` moves a record that repeats the words
+of a higher one down, before `budget_tokens` cuts the context:
+
+```python
+await graph.retrieve("Ann Paris office", rerank="lexical", diversity=0.7, budget_tokens=500)
+```
+
+- Records are picked one at a time by maximal marginal relevance:
+  `(1 - diversity) * relevance - diversity * overlap`. `relevance` is the
+  `rerank` score, scaled to 0 to 1 over the passages and over the graph records
+  separately; with `rerank="off"` it falls evenly down the current order.
+  `overlap` is the share of words a record has in common with the closest record
+  already picked.
+- `0` (default) changes nothing, and `1` goes by overlap alone. The first record
+  of each group stays first.
+- It works with every `rerank` tier, makes no LLM or embedder call of its own,
+  and gives the same order on every run.
+- Conflicting facts often share most of their words, so one side can move down
+  and be cut. `result.conflicts` still lists both.
+- It reorders the records already collected and fetches no others. The first 200
+  passages and the first 200 graph records are picked this way; any after them
+  keep their order.
+
+CLI: `selfgraph retrieve --diversity 0.7`. MCP: `retrieve` with `diversity`.
 
 ## Which one do I want: identity lookup or ranked search?
 

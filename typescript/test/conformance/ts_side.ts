@@ -6820,9 +6820,23 @@ async function rerankTiers(graph: SelfGraph): Promise<unknown> {
   out.custom = (await custom.retrieve("Ann Paris")).context;
   const cited = await g.retrieve("Ann Paris", { rerank: "lexical", numbered: 3 });
   out.numbered = { context: cited.context, evidence: cited.evidence };
+  const diverse: Record<string, string> = {};
+  for (const tier of ["off", "lexical", "embeddings"] as const) {
+    for (const [weight, b] of [
+      [0.3, 3000],
+      [0.7, 3000],
+      [1, 40],
+    ] as const) {
+      const found = await g.retrieve("Ann Paris", { rerank: tier, diversity: weight, budget_tokens: b });
+      diverse[`${tier} ${weight}`] = found.context;
+    }
+  }
+  out.diverse = diverse;
   out.errors = [
     await errorOf(() => custom.retrieve("Ann", { rerank: "embeddings" })),
     await errorOf(() => custom.retrieve("Ann", { rerank: "best" as "off" })),
+    await errorOf(() => custom.retrieve("Ann", { diversity: 1.5 })),
+    await errorOf(() => custom.retrieve("Ann", { diversity: "high" as unknown as number })),
   ];
   return out;
 }
