@@ -69,8 +69,9 @@ const PROP_IN_BATCH = 170;
 const PARALLEL = 32;
 const SEEK_CHUNK = 8;
 const queuing = new AsyncLocalStorage<object>();
-const HANDSHAKE_RETRIES = 50;
-const HANDSHAKE_JITTER_MS = 25;
+const HANDSHAKE_WINDOW_MS = 10_000;
+const HANDSHAKE_PAUSE_MS = 25;
+const HANDSHAKE_MAX_PAUSE_MS = 1_000;
 const MIN_VERSION = [0, 6, 0] as const;
 const WRITE_LEASE_MS = 10_000;
 const WRITE_WAIT_MS = 5_000;
@@ -83,7 +84,6 @@ const WRITES = /\b(?:CREATE|MERGE|SET|DELETE|REMOVE)\b/;
 const SERVER_VERSION =
   /(?:^| )SlateDBGraph\/(([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})(-[0-9A-Za-z.-]+)?)(?:\+[0-9A-Za-z.-]+)?$/;
 
-const jitter = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, Math.random() * HANDSHAKE_JITTER_MS));
 const MAX_MESSAGE_BYTES = 2 * 1024 * 1024;
 export const MAX_WRITE_BYTES = MAX_MESSAGE_BYTES - 64 * 1024;
 const WRITE_BATCH = 1000;
@@ -138,18 +138,19 @@ function isSplitHandshake(exc: unknown): boolean {
 }
 
 /**
- * Run an operation, retrying it with jitter while it fails on a split Bolt handshake reply.
+ * Run an operation, retrying it with jittered exponential backoff for up to 10 s while it fails on a split Bolt handshake reply.
  *
  * @param op (() => Promise<T>): the operation; it must open a fresh connection or session on each call.
  * @return (T): the operation's result.
  */
 async function withHandshakeRetry<T>(op: () => Promise<T>): Promise<T> {
-  for (let retry = 0; ; retry++) {
+  const deadline = performance.now() + HANDSHAKE_WINDOW_MS;
+  for (let pause = HANDSHAKE_PAUSE_MS; ; pause = Math.min(pause * 2, HANDSHAKE_MAX_PAUSE_MS)) {
     try {
       return await op();
     } catch (exc) {
-      if (!isSplitHandshake(exc) || retry >= HANDSHAKE_RETRIES) throw exc;
-      await jitter();
+      if (!isSplitHandshake(exc) || performance.now() >= deadline) throw exc;
+      await sleep(Math.random() * pause);
     }
   }
 }
