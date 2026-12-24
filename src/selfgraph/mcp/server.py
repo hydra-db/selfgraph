@@ -13,12 +13,12 @@ import re
 import secrets
 import signal
 import sys
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from contextvars import ContextVar
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from types import FunctionType
-from typing import Annotated, Any, Literal, get_args, get_type_hints
+from types import FunctionType, TracebackType
+from typing import TYPE_CHECKING, Annotated, Any, Literal, TypeVar, cast, get_args, get_type_hints
 from urllib.parse import urlsplit
 from weakref import WeakKeyDictionary
 
@@ -30,6 +30,7 @@ from .._context import ContextFormat
 from .._cypher_guard import _BLANK, blank_lexical_tokens, check_cypher_limits, lexical_problem
 from .._diagram import neighbors_mermaid, subgraph_mermaid
 from .._diff import timeline_view
+from .._human import write_stderr
 from .._ops import parse_interval, similar_namespaces
 from .._telemetry import set_entrypoint
 from ..citations import check_citations as _check_citations
@@ -75,11 +76,17 @@ from ..runtime import (
 from ..schema import ContradictionMode, Schema, SchemaMode, as_schema, contradiction_caps
 from ..tiers import RerankTier, SeedTier
 
-__all__ = ["configure", "close", "build_server", "run_stdio", "run_http", "TOOLS"]
+if TYPE_CHECKING:
+    from mcp.server.mcpserver import MCPServer
+    from mcp.server.mcpserver.tools import Tool
+    from mcp.shared._stream_protocols import ReadStream, WriteStream
+    from mcp.types import CallToolResult
+    from starlette.types import ASGIApp, Receive, Scope, Send
 
-_settings: GraphSettings | None = None
-_graph: SelfGraph | None = None
-_opening: asyncio.Future[SelfGraph] | None = None
+
+_log = logging.getLogger("selfgraph.mcp")
+
+__all__ = ["configure", "close", "build_server", "run_stdio", "run_http", "TOOLS"]
 
 
 class _Evidence(list[ContextEvidence]):
@@ -89,7 +96,15 @@ class _Evidence(list[ContextEvidence]):
         self.lock = asyncio.Lock()
 
 
-_evidence = _Evidence()
+@dataclass
+class _ServerState:
+    settings: GraphSettings | None = None
+    graph: SelfGraph | None = None
+    opening: asyncio.Future[SelfGraph] | None = None
+    evidence: _Evidence = field(default_factory=_Evidence)
+
+
+_state = _ServerState()
 _session_hints: ContextVar[set[str]] = ContextVar("selfgraph_session_hints")
 _session_evidence: ContextVar[_Evidence] = ContextVar("selfgraph_session_evidence")
 _client_evidence: WeakKeyDictionary[Any, _Evidence] = WeakKeyDictionary()
@@ -143,12 +158,12 @@ def _is_blocked_query(query: str) -> bool:
 _VERBATIM_FIELDS = {"run_cypher": ("rows",)}
 
 
-def compact(value: Any, keep: tuple[str, ...] = ()) -> Any:
+def compact(value: object, keep: tuple[str, ...] = ()) -> object:
     """Drop every null, empty list, and empty object field from the objects in a JSON value, keeping list items.
 
-    @param value (Any): the JSON-ready value.
+    @param value (object): the JSON-ready value.
     @param keep (tuple[str, ...]): top-level fields sent as they are, such as run_cypher's query rows.
-    @return (Any): the value without null or empty fields.
+    @return (object): the value without null or empty fields.
     """
     if isinstance(value, dict):
         kept = ((key, item if key in keep else compact(item)) for key, item in value.items())
@@ -158,10 +173,12 @@ def compact(value: Any, keep: tuple[str, ...] = ()) -> Any:
     return value
 
 
-def _json_result(result: Any, *, error: bool = False, wrap: bool = False, keep: tuple[str, ...] = ()) -> Any:
+def _json_result(
+    result: object, *, error: bool = False, wrap: bool = False, keep: tuple[str, ...] = ()
+) -> CallToolResult:
     """Send a result as one compact JSON text content alongside its structured form, without null or empty fields.
 
-    @param result (Any): the JSON-ready result.
+    @param result (object): the JSON-ready result.
     @param error (bool): whether the call failed.
     @param wrap (bool): put an object in {"result": ...} too, as for any other value.
     @param keep (tuple[str, ...]): top-level fields sent as they are.
@@ -177,7 +194,7 @@ def _json_result(result: Any, *, error: bool = False, wrap: bool = False, keep: 
     )
 
 
-def _error_result(exc: SelfGraphError, tool: str, hinted: set[str]) -> Any:
+def _error_result(exc: SelfGraphError, tool: str, hinted: set[str]) -> CallToolResult:
     """The error result for a failed tool, with the hint and links only the first time the session sees its code.
 
     @param exc (SelfGraphError): the error.
@@ -221,7 +238,7 @@ def _count_tool(name: str) -> None:
     @return (None): nothing.
     """
     selected = _session_graph.get()
-    graph = selected[0] if selected is not None and selected[0] is not None else _graph
+    graph = selected[0] if selected is not None and selected[0] is not None else _state.graph
     reporter = getattr(graph, "_telemetry", None)
     if reporter is not None:
         reporter.count_tool(name)
@@ -238,14 +255,14 @@ def _tool(fn: Callable[..., Awaitable[Any]], hinted: set[str], tools: str) -> Ca
     wrap = get_type_hints(fn).get("return", dict[str, Any]) != dict[str, Any]
 
     @functools.wraps(fn)
-    async def wrapper(*args: Any, **kwargs: Any) -> Any:
+    async def wrapper(*args: object, **kwargs: object) -> object:
         try:
             result = await fn(*args, **kwargs)
         except SelfGraphError as exc:
             return _error_result(exc, fn.__name__, hinted)
         except Exception as exc:  # noqa: BLE001
-            uri = _settings.uri if _settings is not None else None
-            base_url = _settings.llm_base_url if _settings is not None else None
+            uri = _state.settings.uri if _state.settings is not None else None
+            base_url = _state.settings.llm_base_url if _state.settings is not None else None
             return _error_result(internal_error(exc, uri, base_url), fn.__name__, hinted)
         finally:
             _count_tool(fn.__name__)
@@ -257,11 +274,11 @@ def _tool(fn: Callable[..., Awaitable[Any]], hinted: set[str], tools: str) -> Ca
 
 class _Unset:
     @classmethod
-    def __get_pydantic_core_schema__(cls, source: Any, handler: Any) -> core_schema.CoreSchema:
+    def __get_pydantic_core_schema__(cls, source: object, handler: object) -> core_schema.CoreSchema:
         """Describe the sentinel as null, so a tool schema advertises the same null default as a None default.
 
-        @param source (Any): the annotated source type.
-        @param handler (Any): pydantic's schema handler.
+        @param source (object): the annotated source type.
+        @param handler (object): pydantic's schema handler.
         @return (core_schema.CoreSchema): a null schema that serializes the sentinel as null.
         """
         return core_schema.none_schema(serialization=core_schema.plain_serializer_function_ser_schema(lambda _: None))
@@ -270,29 +287,29 @@ class _Unset:
 _UNSET: Any = _Unset()
 
 
-def _json_number(value: Any) -> Any:
+def _json_number(value: object) -> int | float:
     """Reject a boolean or text for a number argument, as the TypeScript server does, and pass a number on.
 
-    @param value (Any): the argument value.
-    @return (Any): the value; raises ValueError for anything but an int or a float.
+    @param value (object): the argument value.
+    @return (int | float): the value; raises ValueError for anything but an int or a float.
     """
     if isinstance(value, bool) or not isinstance(value, int | float):
         raise ValueError("Expected number")
     return value
 
 
-def _safe_integer(value: Any) -> Any:
+def _safe_integer(value: object) -> int | float:
     """Reject a number outside the safe integer range before a tighter bound, as the TypeScript server does.
 
-    @param value (Any): the argument value.
-    @return (Any): the value; raises a bound error when it is beyond +/-MAX_SAFE_INTEGER.
+    @param value (object): the argument value.
+    @return (int | float): the value; raises a bound error when it is beyond +/-MAX_SAFE_INTEGER.
     """
-    _json_number(value)
-    if value < -MAX_SAFE_INTEGER:
+    number = _json_number(value)
+    if number < -MAX_SAFE_INTEGER:
         raise PydanticCustomError("greater_than_equal", "must be >= {ge}", {"ge": -MAX_SAFE_INTEGER})
-    if value > MAX_SAFE_INTEGER:
+    if number > MAX_SAFE_INTEGER:
         raise PydanticCustomError("less_than_equal", "must be <= {le}", {"le": MAX_SAFE_INTEGER})
-    return value
+    return number
 
 
 PositiveInteger = Annotated[int, Field(ge=1, le=MAX_SAFE_INTEGER), BeforeValidator(_safe_integer)]
@@ -303,7 +320,7 @@ Fraction = Annotated[float, Field(ge=0, le=1), BeforeValidator(_json_number)]
 DUPLICATE_SCAN_PAIRS = 1_000_000
 
 
-def _described(kind: str, description: str, **extra: Any) -> dict[str, Any]:
+def _described(kind: str, description: str, **extra: object) -> dict[str, Any]:
     """A described JSON schema. @param kind (str): type. @param description (str): text. @return (dict): schema."""
     return {"type": kind, "description": description, **extra}
 
@@ -405,9 +422,8 @@ async def configure(settings: GraphSettings | None = None) -> None:
     @param settings (GraphSettings | None): the backend settings, or None to read the environment.
     @return (None): nothing.
     """
-    global _settings, _evidence
-    _settings = settings or settings_from_env()
-    _evidence = _Evidence()
+    _state.settings = settings or settings_from_env()
+    _state.evidence = _Evidence()
     _client_evidence.clear()
     _client_graphs.clear()
     await close()
@@ -418,9 +434,8 @@ async def close() -> None:
 
     @return (None): nothing.
     """
-    global _graph, _opening
-    graph, _graph = _graph, None
-    opening, _opening = _opening, None
+    graph, _state.graph = _state.graph, None
+    opening, _state.opening = _state.opening, None
     if opening is not None:
         if not opening.done():
             opening.cancel()
@@ -446,8 +461,8 @@ async def _open_graph() -> SelfGraph:
 
     @return (SelfGraph): the initialised graph.
     """
-    graph = build_graph(_settings)  # type: ignore[arg-type]
-    graph._finishes_incomplete = _tool_profile(_settings.tools) != "core"  # type: ignore[union-attr]
+    graph = build_graph(_state.settings)  # type: ignore[arg-type]
+    graph._finishes_incomplete = _tool_profile(_state.settings.tools) != "core"  # type: ignore[union-attr]
     try:
         await graph.initialize()
     except BaseException:
@@ -461,25 +476,24 @@ async def _graph_handle() -> SelfGraph:
 
     @return (SelfGraph): the shared, initialised graph.
     """
-    global _graph, _opening, _settings
     selected = _session_graph.get()
     if selected is not None and selected[0] is not None:
         return selected[0]
-    if _graph is not None:
-        return _graph
-    if _opening is None:
-        if _settings is None:
-            _settings = settings_from_env()
-        _opening = asyncio.ensure_future(_open_graph())
-    opening = _opening
+    if _state.graph is not None:
+        return _state.graph
+    if _state.opening is None:
+        if _state.settings is None:
+            _state.settings = settings_from_env()
+        _state.opening = asyncio.ensure_future(_open_graph())
+    opening = _state.opening
     try:
         graph = await asyncio.shield(opening)
     except BaseException:
-        if _opening is opening and opening.done() and not _opened(opening):
-            _opening = None
+        if _state.opening is opening and opening.done() and not _opened(opening):
+            _state.opening = None
         raise
-    if _opening is opening:
-        _graph, _opening = graph, None
+    if _state.opening is opening:
+        _state.graph, _state.opening = graph, None
     return graph
 
 
@@ -515,7 +529,7 @@ async def suggest_schema(
 async def list_namespaces() -> dict[str, Any]:
     """List the namespaces in the store that hold data, each a separate graph, with its entity and current relation
     counts. active is the namespace the other tools read and write; use_namespace switches it."""
-    return await namespace_listing(await _graph_handle(), _pinned_namespace(_settings or settings_from_env()))
+    return await namespace_listing(await _graph_handle(), _pinned_namespace(_state.settings or settings_from_env()))
 
 
 async def use_namespace(namespace: str) -> dict[str, Any]:
@@ -524,19 +538,18 @@ async def use_namespace(namespace: str) -> dict[str, Any]:
     namespace, the previous one, and its entity and current relation counts. When it is empty, similar lists the
     namespaces holding data whose names differ from it only by case or separators; switch to one of them when it is
     the same project. It clears the evidence check_citations checks against."""
-    global _graph, _settings
     _require_namespace(namespace)
     g = await _graph_handle()
-    settings = replace(_settings or settings_from_env(), namespace=namespace)
+    settings = replace(_state.settings or settings_from_env(), namespace=namespace)
     switched = build_graph(settings, store=g.store)
     switched._telemetry = g._telemetry
     switched._finishes_incomplete = _tool_profile(settings.tools) != "core"
     selected = _session_graph.get()
     if selected is None:
-        _graph, _settings = switched, settings
+        _state.graph, _state.settings = switched, settings
     else:
         selected[0] = switched
-    _session_evidence.get(_evidence).clear()
+    _session_evidence.get(_state.evidence).clear()
     listed = await switched.namespaces()
     held = {n.namespace: n for n in listed}.get(namespace)
     similar = similar_namespaces(namespace, listed)
@@ -556,7 +569,10 @@ async def check_readiness() -> dict[str, Any]:
     type, and lint (orphan entities, relations with no evidence, decisions with a retired step, types the schema
     does not declare, unresolved placeholders)."""
     g = await _graph_handle()
-    return to_jsonable(await g.readiness())
+    report = await g.readiness()
+    if _pinned_namespace(_state.settings or settings_from_env()):
+        report.lint = [issue for issue in report.lint if issue.code != "similar_namespace"]
+    return to_jsonable(report)
 
 
 async def check_answerable(
@@ -675,7 +691,7 @@ def bounded_sync(data: dict[str, Any], full_result: bool = False) -> dict[str, A
 
 
 async def _check_write_policy(
-    facts: Any,
+    facts: object,
     schema: dict | None,
     schema_mode: SchemaMode | None,
     contradiction: ContradictionMode | None,
@@ -683,14 +699,14 @@ async def _check_write_policy(
 ) -> None:
     """Refuse write arguments that would loosen the server's policy under its tool profile.
 
-    @param facts (Any): the facts argument, or None.
+    @param facts (object): the facts argument, or None.
     @param schema (dict | None): the per-call schema, or None.
     @param schema_mode (SchemaMode | None): the per-call schema mode, or None.
     @param contradiction (ContradictionMode | None): the per-call contradiction mode, or None.
     @param replace_source (bool): whether the call replaces a source.
     @return (None): nothing; raises profile_required for an argument the profile does not allow.
     """
-    settings = _settings or settings_from_env()
+    settings = _state.settings or settings_from_env()
     profile = _tool_profile(settings.tools)
     rank = TOOL_PROFILES.index(profile)
 
@@ -874,7 +890,7 @@ async def index_code(
     before that this run did not index, except the ones skipped for their language or grammar. Returns counts by
     status, the files that changed, and the skipped files and notices.
     """
-    allowed = _switch((_settings or settings_from_env()).allow_remote_code, "allow_remote_code")
+    allowed = _switch((_state.settings or settings_from_env()).allow_remote_code, "allow_remote_code")
     roots = code_roots(paths, allow_remote=allowed)
     g = await _graph_handle()
     return code_summary(
@@ -1505,7 +1521,7 @@ async def retrieve(
     budget_tokens. include_subgraph also returns subgraph (every collected record, bounded by max_nodes, not by
     budget_tokens), each seed's entity, and context_records."""
     g = await _graph_handle()
-    held = _session_evidence.get(_evidence)
+    held = _session_evidence.get(_state.evidence)
     async with held.lock if numbered else contextlib.nullcontext():
         result = await g.retrieve(
             query,
@@ -1528,6 +1544,8 @@ async def retrieve(
             context_format=context_format,
         )
         held.extend(result.evidence or ())
+    if _pinned_namespace(_state.settings or settings_from_env()):
+        result.similar = []
     data = to_jsonable(result)
     if format == "mermaid":
         data["diagram"] = subgraph_mermaid(result.subgraph)
@@ -1541,7 +1559,7 @@ async def check_citations(answer: str) -> dict[str, Any]:
     """Check an answer's [n] citations against every numbered retrieve of this session, without an LLM. Returns ok,
     unknown (cited numbers no retrieve returned), uncited (sentences with no [n]), and unsupported (cited sentences
     with words none of their cited records hold, with the missing terms)."""
-    held = _session_evidence.get(_evidence)
+    held = _session_evidence.get(_state.evidence)
     if not held:
         raise ValidationError("no numbered retrieve in this session; call retrieve with numbered true first")
     return to_jsonable(_check_citations(answer, held))
@@ -1719,7 +1737,7 @@ async def maintenance_migrate_attributes(
     from_key: str | None = None,
     to_key: str | None = None,
     key: str | None = None,
-    value: Any = None,
+    value: object = None,
     dry_run: StrictBool = True,
 ) -> dict[str, Any]:
     """Migrate one property key on every entity of type: rename moves from_key to to_key, drop removes key, and
@@ -2093,30 +2111,30 @@ def _server_class():
         ) from exc
 
 
-def _check_arguments(server: Any, name: str, hinted: set[str]) -> None:
+def _check_arguments(server: MCPServer, name: str, hinted: set[str]) -> None:
     """Make a registered tool reject undeclared argument names and return bad arguments as a structured error result.
 
-    @param server (Any): the MCP server holding the tool.
+    @param server (MCPServer): the MCP server holding the tool.
     @param name (str): the tool name.
     @param hinted (set[str]): the codes the server's session has seen.
     @return (None): nothing; the tool's argument model and run method are replaced in place.
     """
-    tool = server._tool_manager.get_tool(name)
+    tool = cast("Tool", server._tool_manager.get_tool(name))
     model = tool.fn_metadata.arg_model
     allowed = [field.alias or key for key, field in model.model_fields.items()]
-    run = tool.run
+    execute = cast(Callable[..., Awaitable[Any]], tool.run)
 
-    def validate(cls: Any, obj: Any, *args: Any, **kwargs: Any) -> Any:
+    def validate(cls: type[Any], obj: object, *args: object, **kwargs: object) -> object:
         if isinstance(obj, dict):
             check_options(name, obj, allowed)
         try:
-            return super(checked, cls).model_validate(obj, *args, **kwargs)
+            return super(cast(type[Any], checked), cls).model_validate(obj, *args, **kwargs)
         except PydanticValidationError as exc:
             raise validation_error("invalid arguments", exc) from None
 
-    async def checked_run(*args: Any, **kwargs: Any) -> Any:
+    async def checked_run(*args: object, **kwargs: object) -> object:
         try:
-            return await run(*args, **kwargs)
+            return await execute(*args, **kwargs)
         except Exception as exc:
             if isinstance(exc.__cause__, SelfGraphError):
                 return _error_result(exc.__cause__, name, hinted)
@@ -2128,24 +2146,26 @@ def _check_arguments(server: Any, name: str, hinted: set[str]) -> None:
     object.__setattr__(tool, "run", checked_run)
 
 
-def _check_tool_name(server: Any, hinted: set[str], refuse: Callable[[str], ValidationError]) -> None:
+def _check_tool_name(server: MCPServer, hinted: set[str], refuse: Callable[[str], ValidationError]) -> None:
     """Answer a tool this server does not serve with a coded error, and keep hints and evidence per session.
 
-    @param server (Any): the MCP server holding the tools.
+    @param server (MCPServer): the MCP server holding the tools.
     @param hinted (set[str]): the codes seen by calls made without a client session.
     @param refuse (Callable[[str], ValidationError]): the error for a tool name the server does not serve.
     @return (None): nothing; the server's call_tool is replaced in place.
     """
-    call_tool = server.call_tool
+    call_tool = cast(Callable[..., Awaitable[Any]], server.call_tool)
     sessions: WeakKeyDictionary[Any, set[str]] = WeakKeyDictionary()
 
-    async def checked_call_tool(name: str, arguments: dict[str, Any], *args: Any, **kwargs: Any) -> Any:
+    async def checked_call_tool(name: str, arguments: dict[str, Any], *args: object, **kwargs: object) -> object:
         context = args[0] if args else kwargs.get("context")
         session = getattr(getattr(context, "_request_context", None), "session", None)
         client = getattr(session, "_connection", session)
         scope = _session_hints.set(hinted if client is None else sessions.setdefault(client, set()))
         selected = _session_graph.set(None if client is None else _client_graphs.setdefault(client, [None]))
-        held = _session_evidence.set(_evidence if client is None else _client_evidence.setdefault(client, _Evidence()))
+        held = _session_evidence.set(
+            _state.evidence if client is None else _client_evidence.setdefault(client, _Evidence())
+        )
         try:
             if server._tool_manager.get_tool(name) is None:
                 return _error_result(refuse(name), name, hinted)
@@ -2155,7 +2175,7 @@ def _check_tool_name(server: Any, hinted: set[str], refuse: Callable[[str], Vali
             _session_evidence.reset(held)
             _session_hints.reset(scope)
 
-    server.call_tool = checked_call_tool
+    server.call_tool = checked_call_tool  # type: ignore[method-assign]
 
 
 def build_server(name: str = "selfgraph"):
@@ -2166,7 +2186,7 @@ def build_server(name: str = "selfgraph"):
     """
     from .. import __version__
 
-    settings = _settings or settings_from_env()
+    settings = _state.settings or settings_from_env()
     read_only = _switch(settings.read_only)
     instructions = READ_ONLY_INSTRUCTIONS if read_only else INSTRUCTIONS
     server_class = _server_class()
@@ -2226,7 +2246,7 @@ def _schedule(settings: GraphSettings, every: str | None, prune: str | None) -> 
 
 
 async def _maintain(every: float, prune: dict[str, Any]) -> None:
-    """Run maintenance now and then every interval, printing a line per run, or its failure, on stderr.
+    """Run maintenance now and then every interval, logging a line per run, or its failure.
 
     @param every (float): the seconds between runs.
     @param prune (dict[str, Any]): the prune arguments.
@@ -2234,11 +2254,39 @@ async def _maintain(every: float, prune: dict[str, Any]) -> None:
     """
     while True:
         try:
-            line = await maintain(await _graph_handle(), prune)
+            _log.info("%s", await maintain(await _graph_handle(), prune))
         except Exception as exc:  # noqa: BLE001
-            line = f"maintenance failed: {summarize_error(exc)}"
-        print(f"selfgraph mcp: {line}", file=sys.stderr, flush=True)
+            _log.warning("maintenance failed: %s", summarize_error(exc))
         await asyncio.sleep(every)
+
+
+class _StderrHandler(logging.Handler):
+    def emit(self, record: logging.LogRecord) -> None:
+        """Write a server diagnostic to the current stderr.
+
+        @param record (logging.LogRecord): the record.
+        @return (None): nothing.
+        """
+        try:
+            write_stderr(f"selfgraph mcp: {record.getMessage()}")
+        except (OSError, ValueError):
+            self.handleError(record)
+
+
+@contextlib.contextmanager
+def _diagnostics() -> Iterator[None]:
+    """Show the server's own log lines on stderr while the block runs.
+
+    @return (Iterator[None]): the context.
+    """
+    handler, level = _StderrHandler(), _log.level
+    _log.addHandler(handler)
+    _log.setLevel(logging.INFO)
+    try:
+        yield
+    finally:
+        _log.removeHandler(handler)
+        _log.setLevel(level)
 
 
 async def _maintained(serve: Callable[[], Awaitable[Any]], schedule: tuple[float, dict[str, Any]] | None) -> None:
@@ -2248,13 +2296,14 @@ async def _maintained(serve: Callable[[], Awaitable[Any]], schedule: tuple[float
     @param schedule (tuple[float, dict[str, Any]] | None): the seconds between runs and the prune arguments, or None.
     @return (None): nothing.
     """
-    task = None if schedule is None else asyncio.create_task(_maintain(*schedule))
-    try:
-        await serve()
-    finally:
-        if task is not None:
-            task.cancel()
-            await asyncio.wait([task])
+    with _diagnostics():
+        task = None if schedule is None else asyncio.create_task(_maintain(*schedule))
+        try:
+            await serve()
+        finally:
+            if task is not None:
+                task.cancel()
+                await asyncio.wait([task])
 
 
 async def _until_interrupted(serve: Callable[[], Awaitable[Any]]) -> None:
@@ -2282,10 +2331,10 @@ async def _until_interrupted(serve: Callable[[], Awaitable[Any]]) -> None:
     os._exit(130)
 
 
-def _unparsed_request_id(item: Any) -> str | int | None:
+def _unparsed_request_id(item: object) -> str | int | None:
     """The id of a request line the transport could not parse because it holds a lone surrogate escape.
 
-    @param item (Any): an item read from the transport: a message, or the error it raised for a line.
+    @param item (object): an item read from the transport: a message, or the error it raised for a line.
     @return (str | int | None): the request id, or None for anything else.
     """
     if not isinstance(item, PydanticValidationError) or not item.error_count():
@@ -2303,11 +2352,14 @@ def _unparsed_request_id(item: Any) -> str | int | None:
     return request_id if _has_surrogate(json.dumps(message, ensure_ascii=False)) else None
 
 
+_Item = TypeVar("_Item")
+
+
 class _AnsweringReader:
-    def __init__(self, inner: Any, write: Any) -> None:
+    def __init__(self, inner: ReadStream[Any], write: WriteStream[Any]) -> None:
         self._inner, self._write = inner, write
 
-    def __getattr__(self, name: str) -> Any:
+    def __getattr__(self, name: str) -> object:
         return getattr(self._inner, name)
 
     def __aiter__(self) -> _AnsweringReader:
@@ -2317,20 +2369,22 @@ class _AnsweringReader:
         await self._inner.__aenter__()
         return self
 
-    async def __aexit__(self, *exc: Any) -> Any:
-        return await self._inner.__aexit__(*exc)
+    async def __aexit__(
+        self, kind: type[BaseException] | None, exc: BaseException | None, trace: TracebackType | None
+    ) -> bool | None:
+        return await self._inner.__aexit__(kind, exc, trace)
 
-    async def receive(self) -> Any:
+    async def receive(self) -> object:
         return await self._next(self._inner.receive)
 
-    async def __anext__(self) -> Any:
+    async def __anext__(self) -> object:
         return await self._next(self._inner.__anext__)
 
-    async def _next(self, take: Callable[[], Awaitable[Any]]) -> Any:
+    async def _next(self, take: Callable[[], Awaitable[_Item]]) -> _Item:
         """Read the next item, answering each request line that holds a lone surrogate with an invalid_argument error.
 
-        @param take (Callable[[], Awaitable[Any]]): reads one item from the transport.
-        @return (Any): the next item the server should handle.
+        @param take (Callable[[], Awaitable[_Item]]): reads one item from the transport.
+        @return (_Item): the next item the server should handle.
         """
         from mcp.shared.message import SessionMessage
         from mcp.types import INVALID_PARAMS, ErrorData, JSONRPCError
@@ -2344,7 +2398,7 @@ class _AnsweringReader:
         return item
 
 
-async def _serve_stdio(server: Any) -> None:
+async def _serve_stdio(server: MCPServer) -> None:
     """Serve over stdio until stdin closes, answering request lines the transport cannot parse instead of dropping them.
 
     @param server (MCPServer | FastMCP): the server.
@@ -2352,7 +2406,7 @@ async def _serve_stdio(server: Any) -> None:
     """
     from mcp.server.stdio import stdio_server
 
-    lowlevel = getattr(server, "_lowlevel_server", None) or server._mcp_server
+    lowlevel = getattr(server, "_lowlevel_server", None) or server._mcp_server  # type: ignore[attr-defined]
     async with stdio_server() as (read, write):
         await lowlevel.run(_AnsweringReader(read, write), write, lowlevel.create_initialization_options())
 
@@ -2504,25 +2558,25 @@ def _http_refusal(
     return None
 
 
-def _guarded(app: Any, loopback: bool, token: str, allowed: frozenset[str]) -> Any:
+def _guarded(app: ASGIApp, loopback: bool, token: str, allowed: frozenset[str]) -> ASGIApp:
     """Wrap an ASGI app so each HTTP request passes the Host, Origin, and token checks first, logging each refusal.
 
-    @param app (Any): the MCP ASGI app.
+    @param app (ASGIApp): the MCP ASGI app.
     @param loopback (bool): whether the server is bound to a loopback host.
     @param token (str): the bearer token the server needs.
     @param allowed (frozenset[str]): the names from --allowed-host or SELFGRAPH_MCP_ALLOWED_HOSTS.
-    @return (Any): the guarded ASGI app.
+    @return (ASGIApp): the guarded ASGI app.
     """
     from starlette.responses import JSONResponse
 
-    async def guarded(scope: Any, receive: Any, send: Any) -> None:
+    async def guarded(scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http":
             headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope["headers"]}
             refusal = _http_refusal(headers, loopback, token, allowed)
             if refusal is not None:
                 status, message = refusal
                 client = (scope.get("client") or ("unknown",))[0]
-                print(f"selfgraph mcp: refused a request from {client} with {status}: {message}", file=sys.stderr)
+                _log.warning("refused a request from %s with %s: %s", client, status, message)
                 extra = {"WWW-Authenticate": "Bearer"} if status == 401 else None
                 return await JSONResponse({"error": message}, status, extra)(scope, receive, send)
         await app(scope, receive, send)
@@ -2582,7 +2636,7 @@ async def _serve_http(
     app = _guarded(build_server().streamable_http_app(transport_security=security), _is_loopback(host), token, allowed)
     try:
         server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning"))
-        print(line, file=sys.stderr, flush=True)
+        write_stderr(line)
         await _maintained(server.serve, schedule)
     finally:
         await close()

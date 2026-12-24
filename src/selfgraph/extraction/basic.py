@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import re
+from dataclasses import dataclass
 
 from .._marks import MARK_CLASS, UPPERCASE_CLASS
 from .._unicode import CASELESS_LETTER, DECIMAL_CLASS, LETTER_CLASS, WORD_CLASS, LazyPattern, lower, upper
@@ -13,9 +14,15 @@ _log = logging.getLogger("selfgraph")
 
 __all__ = ["NERExtractor"]
 
-_SPACY = None
-_SPACY_READY = False
-_SPACY_HAS_LIB = False
+
+@dataclass
+class _SpacyCache:
+    nlp: object | None = None
+    ready: bool = False
+    has_lib: bool = False
+
+
+_SPACY = _SpacyCache()
 _TYPE_MAP = {
     "PERSON": "Person",
     "ORG": "Organization",
@@ -187,20 +194,23 @@ _ALONE = frozenset(
 )
 
 
-def _nlp():
-    global _SPACY, _SPACY_READY, _SPACY_HAS_LIB
-    if not _SPACY_READY:
-        _SPACY_READY = True
+def _nlp() -> object | None:
+    """Load the spaCy English model once.
+
+    @return (object | None): the model, or None when spaCy or its model is not installed.
+    """
+    if not _SPACY.ready:
+        _SPACY.ready = True
         try:
             import spacy
         except ImportError:  # pragma: no cover
-            return _SPACY
-        _SPACY_HAS_LIB = True
+            return None
+        _SPACY.has_lib = True
         try:
-            _SPACY = spacy.load("en_core_web_sm")
+            _SPACY.nlp = spacy.load("en_core_web_sm")
         except OSError:  # pragma: no cover
-            _SPACY = None
-    return _SPACY
+            _SPACY.nlp = None
+    return _SPACY.nlp
 
 
 def _spacy_extract(nlp, text: str):
@@ -309,7 +319,7 @@ class NERExtractor(_WarningSink):
             engine = "heuristic regex"
         else:
             entities, relations = _regex_extract(document.text)
-            if _SPACY_HAS_LIB:
+            if _SPACY.has_lib:
                 engine = "heuristic regex; run 'python -m spacy download en_core_web_sm' for spaCy NER"
             else:
                 engine = "heuristic regex; install the 'ner' extra for spaCy NER"

@@ -695,7 +695,8 @@ graphs without a restart.
 `env`, keeps every session in the server's starting namespace, for a server
 shared by a team that should see one graph only.
 
-- `list_namespaces` lists only that namespace.
+- `list_namespaces` lists only that namespace, and `check_readiness` and
+  `retrieve` leave out the names of similar namespaces.
 - `use_namespace` and `run_cypher`, which reads every namespace, are not served.
   Calling one fails with [`tool_not_served`](errors.md#tool_not_served) and
   `field="pin_namespace"`.

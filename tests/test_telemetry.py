@@ -589,7 +589,7 @@ def test_telemetry_cli_env_mcp_and_sync_settings(receiver, home, monkeypatch, ca
         store = SQLiteStore(":memory:")
         mcp_graph = build_graph(settings_from_env(), store)
         await server.configure(settings_from_env())
-        monkeypatch.setattr(server, "_graph", mcp_graph)
+        monkeypatch.setattr(server._state, "graph", mcp_graph)
         server._count_tool("search")
         await server.search("Ada")
         await server.use_namespace(PRIVATE)

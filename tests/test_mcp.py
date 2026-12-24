@@ -63,10 +63,10 @@ def test_namespace_tools_list_switch_and_scope_every_tool():
         first = run(srv.list_namespaces())["active"]
         second = unique_ns("ns-second")
         run(srv.insert_facts(AB_FACTS))
-        store = srv._graph.store
+        store = srv._state.graph.store
         switched = run(srv.use_namespace(second))
         assert switched == {"namespace": second, "previous": first, "entities": 0, "relations": 0, "empty": True}
-        assert srv._graph.store is store
+        assert srv._state.graph.store is store
         assert run(srv.list_entities())["items"] == []
         assert run(srv.get_relation("relation:ab")) is None
         run(srv.create_entity("Solo", "Person"))
@@ -199,7 +199,7 @@ def test_close_while_opening_closes_the_graph(slow_graph):
 
     run(scenario())
     assert slow_graph.closed == 1
-    assert srv._graph is None
+    assert srv._state.graph is None
 
 
 def test_configure_while_opening_closes_the_graph(slow_graph):
@@ -290,7 +290,7 @@ def test_run_cypher_refuses_only_tokens_that_engines_end_at_different_places():
     for query in ("MATCH ()-[r]->() WHERE r.x = $1DELETE r", "MATCH (n) WHERE n.x > 1_000. SET n.x = 1"):
         assert srv._is_blocked_query(query), query
     g = fresh_graph("cypher_guard_reads")
-    original, srv._graph = srv._graph, g
+    original, srv._state.graph = srv._state.graph, g
     try:
         for query in (
             "// DELETE it\nRETURN 1 AS x",
@@ -305,7 +305,7 @@ def test_run_cypher_refuses_only_tokens_that_engines_end_at_different_places():
             if KUZU:
                 assert run(srv.run_cypher(query))["rows"] == [{"x": 1}], query
     finally:
-        srv._graph = original
+        srv._state.graph = original
 
 
 def test_run_cypher_guard_rejects_show_statements():
@@ -979,11 +979,11 @@ def test_facts_evidence_versions_dry_runs_and_decision_steps():
 
 def test_update_preference_passes_clear_to_the_library():
     run(srv.close())
-    srv._graph, calls = preference_update_recorder()
+    srv._state.graph, calls = preference_update_recorder()
     try:
         run(srv.update_preference("preference:p", clear=["strength", "about_entity"]))
     finally:
-        srv._graph = None
+        srv._state.graph = None
     assert calls == [("preference:p", {"clear": ["strength", "about_entity"]})]
 
 
@@ -1049,7 +1049,7 @@ def test_graph_diff_tool_returns_structured_changes_and_validates_window(server)
 @needs_mcp
 def test_retrieve_tool_sends_context_and_seed_ids_and_the_subgraph_only_on_request(server):
     run(srv.insert_facts(AB_FACTS))
-    sdk = run(srv._graph.retrieve("A", budget_tokens=50))
+    sdk = run(srv._state.graph.retrieve("A", budget_tokens=50))
     result = run(server.call_tool("retrieve", {"query": "A", "budget_tokens": 50}))
     assert json.loads(result.content[0].text) == result.structured_content
     assert list(result.structured_content) == ["query", "strategy", "seeds", "context", "tiers"]
@@ -1063,12 +1063,12 @@ def test_retrieve_tool_sends_context_and_seed_ids_and_the_subgraph_only_on_reque
     assert "diagram" in full_diagram.structured_content and "subgraph" in full_diagram.structured_content
     near = run(server.call_tool("neighbors", {"entity_id": "t:a", "format": "mermaid"}))
     assert near.structured_content == {
-        "diagram": neighbors_mermaid(run(srv._graph.neighbors("t:a"))),
+        "diagram": neighbors_mermaid(run(srv._state.graph.neighbors("t:a"))),
         "truncated": False,
     }
     path = run(server.call_tool("find_path", {"from_id": "t:a", "to_id": "t:b", "format": "mermaid"}))
     assert path.structured_content == {
-        "diagram": neighbors_mermaid(run(srv._graph.find_path("t:a", "t:b"))),
+        "diagram": neighbors_mermaid(run(srv._state.graph.find_path("t:a", "t:b"))),
         "truncated": False,
     }
     full = run(server.call_tool("retrieve", {"query": "A", "budget_tokens": 50, "include_subgraph": True}))
@@ -1153,9 +1153,9 @@ def test_results_are_compact_json_without_null_or_empty_fields(server):
     assert json.loads(text)["id"] == "t:a" and "aliases" not in json.loads(text)
     assert run(server.call_tool("get_entity", {"id": "t:zz"})).structured_content == {"result": None}
     if not SQLITE:
+        ns = srv._state.graph.namespace
         query = {"query": "RETURN null AS x"}
         if HYDRADB:
-            ns = srv._graph.namespace
             query = {"query": "MATCH (n:Entity) WHERE n.ns = $ns RETURN n.absent AS x LIMIT 1", "params": {"ns": ns}}
         cypher = run(server.call_tool("run_cypher", query))
         assert cypher.structured_content["rows"] == json.loads(cypher.content[0].text)["rows"] == [{"x": None}]
@@ -1202,7 +1202,7 @@ def test_proto_keys_are_rejected_by_mcp():
 def test_unexpected_tool_errors_come_back_coded_and_mask_credentials(monkeypatch):
     uri = "bolt://user:store-secret@db.example:7687"
     base_url = "https://proxy:llm-secret@llm.example/v1"
-    monkeypatch.setattr(srv, "_settings", srv.GraphSettings(store="neo4j", uri=uri, llm_base_url=base_url))
+    monkeypatch.setattr(srv._state, "settings", srv.GraphSettings(store="neo4j", uri=uri, llm_base_url=base_url))
 
     async def insert_facts(**kwargs):
         raise RuntimeError(f"driver blew up talking to {uri} and {base_url}")
@@ -1232,8 +1232,8 @@ def test_namespace_selection_is_scoped_to_each_client(monkeypatch):
     class Client:
         pass
 
-    monkeypatch.setattr(srv, "_graph", Graph())
-    monkeypatch.setattr(srv, "_settings", GraphSettings(namespace="default"))
+    monkeypatch.setattr(srv._state, "graph", Graph())
+    monkeypatch.setattr(srv._state, "settings", GraphSettings(namespace="default"))
     monkeypatch.setattr(srv, "build_graph", lambda settings, store: Graph(settings.namespace))
     server = srv.build_server()
     first = SimpleNamespace(_request_context=SimpleNamespace(session=Client()))
@@ -1248,8 +1248,8 @@ def test_namespace_selection_is_scoped_to_each_client(monkeypatch):
             result = await server.call_tool("list_namespaces", {}, context=context)
             assert result.structured_content["active"] == expected
             selected = srv._client_graphs[context._request_context.session][0]
-            assert selected._telemetry is srv._graph._telemetry
-        assert srv._graph.namespace == "default"
+            assert selected._telemetry is srv._state.graph._telemetry
+        assert srv._state.graph.namespace == "default"
 
     run(exercise())
 

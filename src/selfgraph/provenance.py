@@ -18,6 +18,7 @@ from ._serde import (
 from ._unicode import casefold
 from .extraction.chunking import Chunking, chunk_by
 from .models import Evidence, EvidenceInput, Extraction, InsertWarning
+from .protocols import GraphPrimitives
 
 
 def version_fields(metadata: dict[str, Any] | None, event_time: datetime | None) -> dict[str, str | None]:
@@ -31,7 +32,7 @@ def version_fields(metadata: dict[str, Any] | None, event_time: datetime | None)
 
 
 async def record_source(
-    runner: Any,
+    runner: GraphPrimitives,
     ns: str,
     *,
     source_id: str,
@@ -46,7 +47,7 @@ async def record_source(
 ) -> tuple[str, list[Evidence]]:
     """Write the source, content-addressed version, and chunks, leaving the version unlinked until link_version.
 
-    @param runner (Any): the graph runner used to write nodes and relationships.
+    @param runner (GraphPrimitives): the graph runner used to write nodes and relationships.
     @param ns (str): the namespace the source belongs to.
     @param source_id (str): the stable id of the source.
     @param parsed_text (str): the parsed document text to chunk and record.
@@ -111,11 +112,16 @@ async def record_source(
 
 
 async def link_version(
-    runner: Any, ns: str, source_id: str, version: str, fingerprint: str | None = None, incomplete: bool = False
+    runner: GraphPrimitives,
+    ns: str,
+    source_id: str,
+    version: str,
+    fingerprint: str | None = None,
+    incomplete: bool = False,
 ) -> None:
     """Stamp and link a recorded version to its source as the insert's last writes, so a failed insert is retried.
 
-    @param runner (Any): the graph runner used to write the relationship.
+    @param runner (GraphPrimitives): the graph runner used to write the relationship.
     @param ns (str): the namespace the source belongs to.
     @param source_id (str): the stable id of the source.
     @param version (str): the source version id record_source returned.

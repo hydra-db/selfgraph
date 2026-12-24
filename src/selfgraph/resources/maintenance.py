@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from datetime import date, datetime, timedelta, timezone
 from functools import partial
-from typing import Any, Literal
+from typing import Literal, cast
 
 from typing_extensions import Unpack
 
@@ -546,7 +546,7 @@ class Maintenance(Resource):
         from_key: str | None = None,
         to_key: str | None = None,
         key: str | None = None,
-        value: Any = None,
+        value: object = None,
         dry_run: bool = True,
         **options: Unpack[_NoOptions],
     ) -> MigrateAttributesResult:
@@ -566,12 +566,13 @@ class Maintenance(Resource):
             _ops._require_text("to_key", to_key)
             if from_key == to_key or key is not None or value is not None:
                 raise ValidationError("rename needs distinct from_key and to_key and no key or value")
-            _ops._require_json_mapping("properties", {from_key: None, to_key: None})
+            _ops._require_json_mapping("properties", {cast(str, from_key): None, cast(str, to_key): None})
         else:
             _ops._require_text("key", key)
             if from_key is not None or to_key is not None or (action == "drop" and value is not None):
                 raise ValidationError("drop and default take key, with value only for default")
-            value = _ops._require_json_mapping("properties", {key: value})[key]
+            name = cast(str, key)
+            value = cast(dict, _ops._require_json_mapping("properties", {name: value}))[name]
         await self._c._ensure_ready()
         canonical = partial(canonical_entity_type, schema=self._c.schema)
         type = _ops.entity_type_key(type, canonical=canonical)

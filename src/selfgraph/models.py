@@ -248,10 +248,10 @@ def check_options(method: str, given: Iterable[str], allowed: Iterable[str]) -> 
         )
 
 
-def _nested_input(annotation: Any) -> "tuple[type[InputModel] | None, bool]":
+def _nested_input(annotation: object) -> "tuple[type[InputModel] | None, bool]":
     """Find the input model a field holds, directly or as a list, through optional unions.
 
-    @param annotation (Any): the field annotation.
+    @param annotation (object): the field annotation.
     @return (tuple[type[InputModel] | None, bool]): the model, or None, and whether the field is a list of it.
     """
     origin = get_origin(annotation)
@@ -283,11 +283,11 @@ def _input_fields(model: "type[InputModel]") -> "tuple[dict[str, Any], tuple[tup
     return fields, tuple((key, sub, many) for key, sub, many in nested if sub is not None)
 
 
-def _unknown_key(model: "type[InputModel]", value: Any, label: str, path: str = "") -> ValidationError | None:
+def _unknown_key(model: "type[InputModel]", value: object, label: str, path: str = "") -> ValidationError | None:
     """Walk raw input against an input model and report the first unknown key, depth first in declared order.
 
     @param model (type[InputModel]): the model the value should match.
-    @param value (Any): the raw input.
+    @param value (object): the raw input.
     @param label (str): what the input is, for the message.
     @param path (str): the location of the value inside the input, such as "entities[0]".
     @return (ValidationError | None): the error, or None when every key is known.
@@ -319,17 +319,17 @@ def _unknown_key(model: "type[InputModel]", value: Any, label: str, path: str = 
 
 def _check(
     check: Callable[[str, Any], None], label: str, *fields: str, mode: Literal["before", "after"] = "after"
-) -> Any:
+) -> object:
     """Build a pydantic field validator that runs a label-taking check and passes the value through.
 
     @param check (Callable[[str, Any], None]): the check, raising ValidationError on a bad value.
     @param label (str): the field label for the error message.
     @param fields (str): the fields to validate.
     @param mode (Literal["before", "after"]): run the check on the raw input or on the parsed value.
-    @return (Any): the field validator.
+    @return (object): the field validator.
     """
 
-    def run(cls: type, value: Any) -> Any:
+    def run(cls: type, value: object) -> object:
         check(label, value)
         return value
 
@@ -342,7 +342,7 @@ class InputModel(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def _reject_unknown_keys(cls, data: Any) -> Any:
+    def _reject_unknown_keys(cls, data: object) -> object:
         found = _unknown_key(cls, data, cls.input_label)
         if found:
             raise found
@@ -350,13 +350,13 @@ class InputModel(BaseModel):
 
 
 class TopInputModel(InputModel):
-    def __init__(self, /, **data: Any) -> None:
+    def __init__(self, /, **data: object) -> None:
         """Validate keyword fields, raising SelfGraph's ValidationError with one "path: message" line per issue.
 
         Only top-level inputs override __init__: pydantic calls a custom __init__ for nested models too, which
         would cut the path of an error inside them.
 
-        @param data (Any): the model fields.
+        @param data (object): the model fields.
         """
         try:
             super().__init__(**data)
@@ -367,13 +367,13 @@ class TopInputModel(InputModel):
 M = TypeVar("M", bound=BaseModel)
 
 
-def _entity_error(exc: ValidationError, index: int, kind: Any, name: Any) -> ValidationError:
+def _entity_error(exc: ValidationError, index: int, kind: object, name: object) -> ValidationError:
     """Locate a facts error without printing the full entity.
 
     @param exc (ValidationError): the original failure.
     @param index (int): zero-based position in the batch.
-    @param kind (Any): supplied entity type.
-    @param name (Any): supplied entity name.
+    @param kind (object): supplied entity type.
+    @param name (object): supplied entity name.
     @return (ValidationError): the failure with a bounded identity preview.
     """
     from ._redact import Redactor
@@ -386,7 +386,7 @@ def _entity_error(exc: ValidationError, index: int, kind: Any, name: Any) -> Val
     return ValidationError(f"{exc} (type={parts[0]}, name={parts[1]})", code=exc.code, field=f"entities[{index}]")
 
 
-def as_input(model: type[M], value: Any, what: str) -> M | None:
+def as_input(model: type[M], value: object, what: str) -> M | None:
     """Coerce an input argument: a model instance passes through, a mapping is validated, None stays None.
 
     A mapping with a non-string top-level key cannot be expanded into ``**data`` at all: Python raises a bare
@@ -394,7 +394,7 @@ def as_input(model: type[M], value: Any, what: str) -> M | None:
     That check runs here, on the raw mapping, because it is the last place that can still see the key.
 
     @param model (type[M]): the input model.
-    @param value (Any): the argument.
+    @param value (object): the argument.
     @param what (str): a label for the error message.
     @return (M | None): the model instance, or None.
     """
@@ -1073,8 +1073,12 @@ class CypherResult(BaseModel):
 
     @field_validator("rows", mode="before")
     @classmethod
-    def _result_depth(cls, rows: Any) -> Any:
-        """Bound result cell nesting. @param rows (Any): rows. @return (Any): checked rows."""
+    def _result_depth(cls, rows: Iterable[dict[str, Any]]) -> Iterable[dict[str, Any]]:
+        """Bound result cell nesting.
+
+        @param rows (Iterable[dict[str, Any]]): the rows.
+        @return (Iterable[dict[str, Any]]): the checked rows.
+        """
         containers = (dict, list, tuple)
         pending = [(value, 0) for row in rows for value in row.values() if isinstance(value, containers)]
         while pending:
@@ -1098,8 +1102,8 @@ class EntityInput(InputModel):
 
     @model_validator(mode="before")
     @classmethod
-    def _derive_type(cls, data: Any) -> Any:
-        """Fill type from id. @param data (Any): raw input. @return (Any): input with type."""
+    def _derive_type(cls, data: object) -> object:
+        """Fill type from id. @param data (object): raw input. @return (object): input with type."""
         if isinstance(data, Mapping) and "type" not in data and isinstance(data.get("id"), str):
             cls._reject_unknown_keys(data)
             return {**data, "type": canonical_entity_id(data["id"]).split(":", 1)[0]}
@@ -1128,11 +1132,11 @@ class EntityInput(InputModel):
     _json_depth = _check(_require_json_depth, "entity property and external id", "properties", mode="before")
 
 
-def _facts_time(value: Any) -> Any:
+def _facts_time(value: object) -> object:
     """Read a facts time as parse_time reads ISO 8601 text, with no relative form and the TypeScript port's errors.
 
-    @param value (Any): a datetime, a date, ISO 8601 text, or None.
-    @return (Any): the datetime, or None; raises ValueError for any other type or for text that is not ISO 8601.
+    @param value (object): a datetime, a date, ISO 8601 text, or None.
+    @return (object): the datetime, or None; raises ValueError for any other type or for text that is not ISO 8601.
     """
     if value is None or isinstance(value, datetime):
         return value
@@ -1149,11 +1153,11 @@ def _facts_time(value: Any) -> Any:
 FactsTime = Annotated[datetime | None, BeforeValidator(_facts_time)]
 
 
-def _evidence_offset(value: Any) -> Any:
+def _evidence_offset(value: object) -> object:
     """Reject nonnumeric evidence offsets before integer validation.
 
-    @param value (Any): the raw offset.
-    @return (Any): the numeric offset or None.
+    @param value (object): the raw offset.
+    @return (object): the numeric offset or None.
     """
     if value is not None and (isinstance(value, bool) or not isinstance(value, int | float)):
         raise ValueError("expected number")
@@ -1227,11 +1231,11 @@ class EntityRefInput(InputModel):
     name: str
 
 
-def _entity_ref(value: Any) -> Any:
+def _entity_ref(value: object) -> object:
     """Turn a {type, name} entity reference into its entity id, leaving any other value for the field to check.
 
-    @param value (Any): an entity id, a {type, name} mapping, or anything else.
-    @return (Any): the entity id the mapping names, else value unchanged.
+    @param value (object): an entity id, a {type, name} mapping, or anything else.
+    @return (object): the entity id the mapping names, else value unchanged.
     """
     if not isinstance(value, Mapping):
         return value
@@ -1321,18 +1325,18 @@ class Extraction(TopInputModel):
 
 
 class ExportFacts(Extraction):
-    def model_dump(self, **kwargs: Any) -> dict[str, Any]:
+    def model_dump(self, **kwargs: object) -> dict[str, Any]:
         """Dump only the fields the export set, the facts JSON insert.facts reads.
 
-        @param kwargs (Any): model_dump options.
+        @param kwargs (object): model_dump options.
         @return (dict[str, Any]): the facts.
         """
         return super().model_dump(**{"exclude_unset": True, **kwargs})
 
-    def model_dump_json(self, **kwargs: Any) -> str:
+    def model_dump_json(self, **kwargs: object) -> str:
         """Dump only the fields the export set, as JSON text.
 
-        @param kwargs (Any): model_dump_json options.
+        @param kwargs (object): model_dump_json options.
         @return (str): the facts JSON.
         """
         return super().model_dump_json(**{"exclude_unset": True, **kwargs})

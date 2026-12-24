@@ -145,3 +145,20 @@ def test_cli_mcp_forwards_the_maintenance_flags(monkeypatch):
     flags = ["--maintenance-every", "1h", "--maintenance-prune", '{"orphaned": true}']
     assert main(["--store", "kuzu", "--uri", "x.kuzu", "mcp", *flags]) == 0
     assert seen == [{"maintenance_every": "1h", "maintenance_prune": '{"orphaned": true}'}]
+
+
+def test_server_diagnostics_reach_the_selfgraph_mcp_logger_and_stderr_once(caplog, capsys):
+    before = (list(srv._log.handlers), srv._log.level)
+    with caplog.at_level("INFO"), srv._diagnostics():
+        srv._log.info("prune dry_run=true")
+    assert capsys.readouterr().err == "selfgraph mcp: prune dry_run=true\n"
+    assert [(r.name, r.getMessage()) for r in caplog.records] == [("selfgraph.mcp", "prune dry_run=true")]
+    assert (srv._log.handlers, srv._log.level) == before
+
+
+def test_a_notice_is_dropped_when_the_process_has_no_stderr(monkeypatch, capsys):
+    from selfgraph._human import write_stderr
+
+    monkeypatch.setattr("sys.stderr", None)
+    write_stderr("note: hidden")
+    assert capsys.readouterr().out == ""

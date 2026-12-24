@@ -9,7 +9,9 @@ import secrets
 from collections.abc import AsyncIterator, Awaitable, Iterable, Mapping
 from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
-from typing import Any, TypeVar
+from typing import Any, TypeVar, cast
+
+from neo4j import Query
 
 from .._ops import _batches
 from .._serde import L_ENTITY, L_EVIDENCE, L_MERGE, LABELS, decode_entity
@@ -154,23 +156,19 @@ def _edge_sort_key(ns: str, from_label: str) -> str:
     return f"k_{_EDGE}_{from_label}_{_sk(ns, _EDGE + from_label)}"
 
 
-def _edge_order(sid: Any, revision: Any, from_id: str, to_id: str, type: str) -> str:
+def _edge_order(sid: object, revision: object, from_id: str, to_id: str, type: str) -> str:
     """Encode an edge version's id, revision, endpoints and type as one string that sorts in the order lists return.
 
-    @param sid (Any): the stored relation id, or None, which sorts last.
-    @param revision (Any): the revision, or None, which sorts last among one id's versions.
+    @param sid (object): the stored relation id, or None, which sorts last.
+    @param revision (object): the revision, or None, which sorts last among one id's versions.
     @param from_id (str): the source node id.
     @param to_id (str): the destination node id.
     @param type (str): the edge type.
     @return (str): the sort key.
     """
-    whole = (
-        isinstance(revision, (int, float))
-        and not isinstance(revision, bool)
-        and 0 <= revision < 10**12
-        and revision == int(revision)
-    )
-    rev = f"{int(revision):012d}" if whole else "z"
+    rev = "z"
+    if isinstance(revision, (int, float)) and not isinstance(revision, bool) and 0 <= revision < 10**12:
+        rev = f"{int(revision):012d}" if revision == int(revision) else "z"
     return "\x00".join(("\U0010ffff" if sid is None else str(sid), rev, from_id, to_id, type))
 
 
@@ -328,15 +326,15 @@ def _node_write_row(ns: str, label: str, id: str, props: dict) -> dict:
     }
 
 
-def _edge_id(ns: str, from_id: str, type: str, to_id: str, sid: Any, revision: Any) -> int:
+def _edge_id(ns: str, from_id: str, type: str, to_id: str, sid: object, revision: object) -> int:
     """The surrogate id an edge write creates, derivable from its stored identity columns.
 
     @param ns (str): namespace.
     @param from_id (str): the source node id.
     @param type (str): the edge type.
     @param to_id (str): the destination node id.
-    @param sid (Any): the stored relation id, or None for unversioned edges.
-    @param revision (Any): the stored revision, or None for unversioned edges.
+    @param sid (object): the stored relation id, or None for unversioned edges.
+    @param revision (object): the stored revision, or None for unversioned edges.
     @return (int): the edge's surrogate id.
     """
     return _sk(ns, f"{from_id}|{type}|{to_id}|{sid}|{revision}")
@@ -530,7 +528,7 @@ class HydraDBStore(AutoCommitStore):
         tenant: str | None = None,
         sub_tenant: str | None = None,
         read_timeout: float | None = READ_TIMEOUT,
-        **driver_kwargs: Any,
+        **driver_kwargs: object,
     ) -> None:
         """Open a Bolt driver for a HydraDB server.
 
@@ -541,14 +539,14 @@ class HydraDBStore(AutoCommitStore):
         @param sub_tenant (str | None): the sub-tenant within the tenant, or None for none.
         @param read_timeout (float | None): seconds a call waits for a reply past its own query timeout, 30 by
             default; None waits for ever.
-        @param driver_kwargs (Any): extra keyword arguments for the neo4j driver.
+        @param driver_kwargs (object): extra keyword arguments for the neo4j driver.
         """
         self._read_timeout = check_read_timeout(read_timeout)
         database = tenant_database(database, tenant, sub_tenant)
-        auth = bolt_auth(auth)
-        self._driver = bolt_driver(uri, auth, store=type(self).__name__, **driver_kwargs)
+        credentials = bolt_auth(auth)
+        self._driver = bolt_driver(uri, credentials, store=type(self).__name__, **driver_kwargs)
         self._uri = uri
-        self._has_auth = auth is not None
+        self._has_auth = credentials is not None
         self._database = database or "default"
         self._queued: list[tuple[str, dict, frozenset[int], frozenset[int]]] = []
         self._dirty: set[int] = set()
@@ -655,7 +653,7 @@ class HydraDBStore(AutoCommitStore):
 
     async def _fetch(self, query: str, params: Mapping[str, Any] | None) -> CypherResult:
         async with self._session() as session:
-            return await records_to_result(await session.run(query, dict(params or {})))
+            return await records_to_result(await session.run(cast(Query, query), dict(params or {})))
 
     def _error(self, exc: BaseException) -> StoreError:
         """Map a driver error to a library error, saying when a token is missing or the server is another engine.

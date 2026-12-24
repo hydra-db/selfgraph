@@ -7,13 +7,16 @@ from bisect import bisect_left
 from collections.abc import Callable
 from functools import cache, partial
 from importlib import resources
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 from ..ids import _has_control
 from ..models import CodeNotice
 from ._languages import DATA, LANGUAGES, tables
 from ._model import Binding, CallSite, Declaration, FileModel, ModuleRef, Reference, Request, Route, SourceFile, Span
 from ._resolve import clean_type, shape_type
+
+if TYPE_CHECKING:
+    from tree_sitter import Language, Node, Query
 
 __all__ = ["available", "parse_file"]
 
@@ -44,11 +47,11 @@ _USING = re.compile(
 
 
 @cache
-def _grammar(language: str) -> Any:
+def _grammar(language: str) -> tuple[Language, Query] | None:
     """Load a language's tree-sitter grammar and its capture query, or None when the grammar is not installed.
 
     @param language (str): the language id.
-    @return (Any): a (Language, Query) pair, or None.
+    @return (tuple[Language, Query] | None): a (Language, Query) pair, or None.
     """
     spec = LANGUAGES[language]["grammar"]
     try:
@@ -67,12 +70,12 @@ def _grammar(language: str) -> Any:
 
 
 @cache
-def _queries(language: str) -> Any:
+def _queries(language: str) -> Query | None:
     """Load the queries call resolution reads for a language: the grammar packages' own query files it names, and the
     repository's.
 
     @param language (str): the language id.
-    @return (Any): the compiled query, or None when the language names none.
+    @return (Query | None): the compiled query, or None when the language names none.
     """
     import tree_sitter
 
@@ -114,25 +117,25 @@ class _Text:
         """
         return byte if self.cont is None else byte - bisect_left(self.cont, byte)
 
-    def node(self, node: Any) -> str:
+    def node(self, node: Node) -> str:
         """The text a syntax node covers.
 
-        @param node (Any): the node.
+        @param node (Node): the node.
         @return (str): its text.
         """
         return self.data[node.start_byte : node.end_byte].decode("utf-8")
 
-    def span(self, node: Any, last: Any = None) -> Span:
+    def span(self, node: Node, last: Node | None = None) -> Span:
         """Where a syntax node sits, or the run from it to the end of another, in characters and 1-based lines and
         columns.
 
-        @param node (Any): the node.
-        @param last (Any): the node the span ends with, None for the node itself.
+        @param node (Node): the node.
+        @param last (Node | None): the node the span ends with, None for the node itself.
         @return (Span): its span.
         """
-        last = node if last is None else last
-        start, end = self.offset(node.start_byte), self.offset(last.end_byte)
-        row, end_row = node.start_point[0], last.end_point[0]
+        final = node if last is None else last
+        start, end = self.offset(node.start_byte), self.offset(final.end_byte)
+        row, end_row = node.start_point[0], final.end_point[0]
         return Span(
             start=start,
             end=end,
@@ -153,12 +156,12 @@ def _clean(text: str, limit: int) -> str:
     return _WS.sub(" ", text).strip()[:limit]
 
 
-def _first_of(node: Any, types: tuple[str, ...] | list[str]) -> Any:
+def _first_of(node: Node, types: tuple[str, ...] | list[str]) -> Node | None:
     """The first named child of one of the given types.
 
-    @param node (Any): the parent node.
+    @param node (Node): the parent node.
     @param types (tuple[str, ...] | list[str]): the node types.
-    @return (Any): the child, or None.
+    @return (Node | None): the child, or None.
     """
     for child in node.named_children:
         if child.type in types:
@@ -166,13 +169,13 @@ def _first_of(node: Any, types: tuple[str, ...] | list[str]) -> Any:
     return None
 
 
-def _descendant(node: Any, types: tuple[str, ...], depth: int = 0) -> Any:
+def _descendant(node: Node | None, types: tuple[str, ...], depth: int = 0) -> Node | None:
     """The first node of one of the given types at or below a node, depth first, at most six levels down.
 
-    @param node (Any): the node to search from.
+    @param node (Node | None): the node to search from.
     @param types (tuple[str, ...]): the node types.
     @param depth (int): the current depth.
-    @return (Any): the node found, or None.
+    @return (Node | None): the node found, or None.
     """
     if node is None or depth > 6:
         return None
@@ -185,11 +188,11 @@ def _descendant(node: Any, types: tuple[str, ...], depth: int = 0) -> Any:
     return None
 
 
-def _inner(declarator: Any) -> Any:
+def _inner(declarator: Node) -> Node | None:
     """The declarator a C or C++ declarator wraps: its declarator field, or a reference declarator's operand.
 
-    @param declarator (Any): the declarator node.
-    @return (Any): the wrapped declarator, or None.
+    @param declarator (Node): the declarator node.
+    @return (Node | None): the wrapped declarator, or None.
     """
     inner = declarator.child_by_field_name("declarator")
     if inner is None and declarator.type == "reference_declarator" and declarator.named_children:
@@ -197,11 +200,11 @@ def _inner(declarator: Any) -> Any:
     return inner
 
 
-def _identifier(node: Any) -> Any:
+def _identifier(node: Node) -> Node | None:
     """Find the node that names a declaration: its name field, its declarator chain, or a leading identifier.
 
-    @param node (Any): the declaration node.
-    @return (Any): the name node, or None.
+    @param node (Node): the declaration node.
+    @return (Node | None): the name node, or None.
     """
     name = node.child_by_field_name("name")
     while name is not None and name.type == "qualified_identifier" and name.child_by_field_name("name") is not None:
@@ -240,11 +243,11 @@ def _last_segment(text: str) -> str:
     return parts[-1].strip("*& ") if parts else ""
 
 
-def _owner_type(language: str, node: Any, text: _Text) -> str | None:
+def _owner_type(language: str, node: Node, text: _Text) -> str | None:
     """The type a function belongs to without being nested in it: a Go receiver, a Rust impl, a C++ qualified name.
 
     @param language (str): the language id.
-    @param node (Any): the function declaration node.
+    @param node (Node): the function declaration node.
     @param text (_Text): the file text.
     @return (str | None): the type name, or None.
     """
@@ -279,13 +282,13 @@ def _owner_type(language: str, node: Any, text: _Text) -> str | None:
     return found or None
 
 
-def _definition_head(t: dict[str, Any], rule: dict[str, Any], node: Any) -> tuple[Any, Any] | None:
+def _definition_head(t: dict[str, Any], rule: dict[str, Any], node: Node) -> tuple[Any, Any] | None:
     """Follow a definition's head, such as Julia's f(x) in f(x) = x, through its wrappers to the node that names it.
 
     @param t (dict[str, Any]): the language tables.
     @param rule (dict[str, Any]): the head rule: the wrapper types to go "through", the name types it accepts as
         "names", and whether a "call" must hold the name.
-    @param node (Any): the declaration node.
+    @param node (Node): the declaration node.
     @return (tuple[Any, Any] | None): the name node (None when the head names nothing) and the call that holds it (None
         when there is none), or None when the node declares nothing.
     """
@@ -300,11 +303,11 @@ def _definition_head(t: dict[str, Any], rule: dict[str, Any], node: Any) -> tupl
     return (current if current is not None and current.type in rule["names"] else None), call
 
 
-def _declaration(t: dict[str, Any], node: Any, text: _Text) -> tuple[str, str, Any] | None:
+def _declaration(t: dict[str, Any], node: Node, text: _Text) -> tuple[str, str, Any] | None:
     """Decide whether a node declares something, returning its kind, its name, and the call that names it.
 
     @param t (dict[str, Any]): the language tables.
-    @param node (Any): a captured node.
+    @param node (Node): a captured node.
     @param text (_Text): the file text.
     @return (tuple[str, str, Any] | None): the kind, the name as written ("" when nothing names it), and the head call
         that is part of the declaration rather than a call (or None), or None when the node declares nothing.
@@ -316,7 +319,7 @@ def _declaration(t: dict[str, Any], node: Any, text: _Text) -> tuple[str, str, A
         target = node.child_by_field_name("target")
         args = _first_of(node, ("arguments",))
         head = args.named_children[0] if args is not None and args.named_children else None
-        word = target.text.decode("utf-8") if target is not None else ""
+        word = (target.text or b"").decode("utf-8") if target is not None else ""
         if head is None:
             return None
         if word in elixir["modules"]:
@@ -328,7 +331,7 @@ def _declaration(t: dict[str, Any], node: Any, text: _Text) -> tuple[str, str, A
     if spec is None:
         return None
     if isinstance(spec, str):
-        spec = {"kind": spec}
+        spec = cast(dict[str, Any], {"kind": spec})
     if "requires" in spec and node.child_by_field_name(spec["requires"]) is None:
         return None
     kind = spec.get("kind")
@@ -356,11 +359,11 @@ def _declaration(t: dict[str, Any], node: Any, text: _Text) -> tuple[str, str, A
     return kind, spec.get("prefix", "") + text.node(name) if name is not None else "", call
 
 
-def _stub(t: dict[str, Any], node: Any, text: _Text) -> bool:
+def _stub(t: dict[str, Any], node: Node, text: _Text) -> bool:
     """Whether a declaration carries a decorator that marks it a stub, such as Python's @overload.
 
     @param t (dict[str, Any]): the language tables.
-    @param node (Any): the declaration node.
+    @param node (Node): the declaration node.
     @param text (_Text): the file text.
     @return (bool): True when one of its decorators names a stub marker.
     """
@@ -375,11 +378,11 @@ def _stub(t: dict[str, Any], node: Any, text: _Text) -> bool:
     )
 
 
-def _callee(spec: dict[str, Any] | None, node: Any, text: _Text) -> str:
+def _callee(spec: dict[str, Any] | None, node: Node, text: _Text) -> str:
     """The callee expression of a call node as written, or "" when the node is not a call to report.
 
     @param spec (dict[str, Any] | None): the call table entry, None for the general rule.
-    @param node (Any): the call node.
+    @param node (Node): the call node.
     @param text (_Text): the file text.
     @return (str): the callee text.
     """
@@ -424,21 +427,21 @@ def _callee(spec: dict[str, Any] | None, node: Any, text: _Text) -> str:
     return name
 
 
-def _arity(t: dict[str, Any], node: Any) -> int:
+def _arity(t: dict[str, Any], node: Node) -> int:
     """Count the arguments a call passes, trailing lambdas included.
 
     @param t (dict[str, Any]): the language tables, whose "arguments" entry names the argument list and lambda types.
-    @param node (Any): the call node.
+    @param node (Node): the call node.
     @return (int): the count, or -1 when the language does not count arguments.
     """
     spec = t.get("arguments")
     if spec is None:
         return -1
 
-    def count(held: Any) -> int:
+    def count(held: Node) -> int:
         """Count what one argument node passes: each item of a list, or one block.
 
-        @param held (Any): the argument node.
+        @param held (Node): the argument node.
         @return (int): the count.
         """
         if held.type in spec["lists"]:
@@ -449,7 +452,7 @@ def _arity(t: dict[str, Any], node: Any) -> int:
     total = count(held) if held is not None else 0
     total += sum(1 for c in node.named_children if c.type in spec["lambdas"])
     parent = node.parent
-    if parent is not None and parent.type == node.type and parent.named_child(0).id == node.id:
+    if parent is not None and parent.type == node.type and cast("Node", parent.named_child(0)).id == node.id:
         outer = parent.child_by_field_name("arguments")
         total += sum(1 for c in parent.named_children if c.type in spec["lambdas"])
         total += 1 if outer is not None and outer.type not in spec["lists"] else 0
@@ -504,11 +507,11 @@ def _module_name(directory: str, spec: str, relative: bool) -> str:
     return _normpath(directory + "/" + spec)
 
 
-def _import_nodes(rule: dict[str, Any], node: Any) -> list[Any]:
+def _import_nodes(rule: dict[str, Any], node: Node) -> list[Any]:
     """Follow an import rule's steps (a field, named children of some types, or descendants) to its specifier nodes.
 
     @param rule (dict[str, Any]): the import table entry.
-    @param node (Any): the import node.
+    @param node (Node): the import node.
     @return (list[Any]): the specifier nodes, in order.
     """
     current = [node]
@@ -541,10 +544,10 @@ def _import_nodes(rule: dict[str, Any], node: Any) -> list[Any]:
     return out
 
 
-def _errors(root: Any, path: str) -> list[CodeNotice]:
+def _errors(root: Node, path: str) -> list[CodeNotice]:
     """List the lines that hold a syntax error or a missing node, at most twenty per file.
 
-    @param root (Any): the root node of a tree that has errors.
+    @param root (Node): the root node of a tree that has errors.
     @param path (str): the file's source id.
     @return (list[CodeNotice]): one notice per line, in line order.
     """
@@ -564,13 +567,13 @@ def _errors(root: Any, path: str) -> list[CodeNotice]:
     return sorted(notices, key=lambda n: n.line or 0)
 
 
-def _describe(t: dict[str, Any], node: Any, text: _Text, called: Any) -> str:
+def _describe(t: dict[str, Any], node: Node, text: _Text, called: Callable[[Node], str]) -> str:
     """Describe what a bound expression holds, for type flow: a call, a copied name, or an attribute path.
 
     @param t (dict[str, Any]): the language tables.
-    @param node (Any): the expression node.
+    @param node (Node): the expression node.
     @param text (_Text): the file text.
-    @param called (Any): a function that returns a call node's callee text.
+    @param called (Callable[[Node], str]): a function that returns a call node's callee text.
     @return (str): "call:<callee>", "copy:<name>", "path:<a.b>", "extends:<name>" for a class expression, or "" when
         nothing is known.
     """
@@ -632,11 +635,11 @@ def _template(path: str) -> str:
     )
 
 
-def _line(text: _Text, node: Any) -> tuple[Span, str]:
+def _line(text: _Text, node: Node) -> tuple[Span, str]:
     """The line a node starts on, without its indentation and trailing spaces, as a span and its bounded quote.
 
     @param text (_Text): the file text.
-    @param node (Any): the node.
+    @param node (Node): the node.
     @return (tuple[Span, str]): the span and the quote.
     """
     row = node.start_point[0]
@@ -650,7 +653,7 @@ def _line(text: _Text, node: Any) -> tuple[Span, str]:
 
 
 def _mounted(
-    router: Any,
+    router: Node,
     mounts: dict[int, tuple[str, Any]],
     bindings: list[Binding],
     scopes: set[tuple[int, int]],
@@ -659,7 +662,7 @@ def _mounted(
 ) -> str | None:
     """Read the prefix of the router a route is registered on, from the call the nearest assignment before it makes.
 
-    @param router (Any): the node of the route's receiver.
+    @param router (Node): the node of the route's receiver.
     @param mounts (dict[int, tuple[str, Any]]): the prefix keyword and arguments of each router call, by the start of
         the name it is assigned to.
     @param bindings (list[Binding]): the names the file binds.
@@ -790,7 +793,9 @@ def _routes(
                 if held or ("route.named" not in caps and receiver is None):
                     full_paths = [path]
                 else:
-                    full_paths = _served(text.node(caps.get("route.named", receiver)), path, uses, receivers)
+                    full_paths = _served(
+                        text.node(cast("Node", caps.get("route.named", receiver))), path, uses, receivers
+                    )
                 for full in full_paths:
                     for method in methods:
                         if (method, _template(full)) not in seen:
@@ -825,13 +830,13 @@ def _served(name: str, path: str, uses: dict[str, list[tuple[str, str | None]]],
     return out
 
 
-def _path_like(node: Any) -> bool:
+def _path_like(node: Node) -> bool:
     """Tell whether an expression can only be a path, so Express could not read it as middleware.
 
     A string, a template, a regular expression, or a sum such as `base + "/v1"` is one. A choice, as in
     `flag ? "/a" : "/b"` or `BASE || "/api"`, is one when a side it can give is, so `auth || noop` is not.
 
-    @param node (Any): the expression.
+    @param node (Node): the expression.
     @return (bool): True when the expression is a path.
     """
     if node.type == "binary_expression":
@@ -868,12 +873,12 @@ def _mount_prefixes(args: list[Any], text: _Text) -> list[str | None]:
     return [_literal(text.node(c)) if c.type in ("string", "template_string") else None for c in items]
 
 
-def _add_use(uses: dict[str, list[tuple[str, str | None]]], receiver: str, use: Any, text: _Text) -> None:
+def _add_use(uses: dict[str, list[tuple[str, str | None]]], receiver: str, use: Node, text: _Text) -> None:
     """Record what a use call mounts: its last argument, when that is a name, on the receiver at each prefix it reads.
 
     @param uses (dict[str, list[tuple[str, str | None]]]): what each Express router is mounted on, and at which prefix.
     @param receiver (str): the app or router the use call is on.
-    @param use (Any): the call's arguments.
+    @param use (Node): the call's arguments.
     @param text (_Text): the file text.
     """
     args = [c for c in use.named_children if c.type != "comment"]
@@ -894,10 +899,10 @@ def _prefixed(base: str, path: str) -> str:
     return ("" if base == "/" else base if base.startswith("/") else "/" + base).rstrip("/") + path
 
 
-def _chained(call: Any) -> list[tuple[Any, Any]]:
+def _chained(call: Node) -> list[tuple[Any, Any]]:
     """Find the verb calls chained onto a call, such as the get and post in app.route(path).get(h).post(h).
 
-    @param call (Any): the call the chain starts from.
+    @param call (Node): the call the chain starts from.
     @return (list[tuple[Any, Any]]): each verb name and the last argument of its call, in order.
     """
     out: list[tuple[Any, Any]] = []
@@ -911,21 +916,28 @@ def _chained(call: Any) -> list[tuple[Any, Any]]:
             break
         if not _same(verb_call.child_by_field_name("function"), member):
             break
-        args = [c for c in verb_call.child_by_field_name("arguments").named_children if c.type != "comment"]
+        listed = cast("Node", verb_call.child_by_field_name("arguments"))
+        args = [c for c in listed.named_children if c.type != "comment"]
         if args:
             out.append((member.child_by_field_name("property"), args[-1]))
         node = verb_call
     return out
 
 
-def _same(a: Any, b: Any) -> bool:
+def _same(a: Node | None, b: Node | None) -> bool:
     """Tell whether two syntax nodes cover the same text with the same type.
 
-    @param a (Any): a syntax node, or None.
-    @param b (Any): a syntax node.
+    @param a (Node | None): a syntax node, or None.
+    @param b (Node | None): a syntax node.
     @return (bool): true when both are present and match.
     """
-    return a is not None and a.type == b.type and a.start_byte == b.start_byte and a.end_byte == b.end_byte
+    return (
+        a is not None
+        and b is not None
+        and a.type == b.type
+        and a.start_byte == b.start_byte
+        and a.end_byte == b.end_byte
+    )
 
 
 def _requests(found: dict[int, dict[str, Any]], text: _Text) -> list[Request]:
@@ -939,7 +951,7 @@ def _requests(found: dict[int, dict[str, Any]], text: _Text) -> list[Request]:
     for _, caps in sorted(found.items()):
         url = _literal(text.node(caps["request.url"])) if "request.url" in caps else None
         origin = _ORIGIN.match(url or "")
-        path = _UNTIL_QUERY.match(url[origin.end() :] if origin and url else url or "")[0]
+        path = cast(re.Match[str], _UNTIL_QUERY.match(url[origin.end() :] if origin and url else url or ""))[0]
         if origin and not path:
             path = "/"
         if url is None or not path.startswith("/"):
@@ -954,10 +966,10 @@ def _requests(found: dict[int, dict[str, Any]], text: _Text) -> list[Request]:
     return out
 
 
-def _guarded(check: Any, text: _Text) -> Span | None:
+def _guarded(check: Node, text: _Text) -> Span | None:
     """Find where a type check holds: the block an if guards with it, or the rest of the block after an exit.
 
-    @param check (Any): the isinstance call or instanceof expression.
+    @param check (Node): the isinstance call or instanceof expression.
     @param text (_Text): the file text.
     @return (Span | None): the region, or None when the check guards no block.
     """
@@ -990,24 +1002,25 @@ def _guarded(check: Any, text: _Text) -> Span | None:
             return None
     if parent.next_named_sibling is None:
         return None
-    after, block = text.span(parent.next_named_sibling), text.span(parent.parent)
+    after, block = text.span(parent.next_named_sibling), text.span(cast("Node", parent.parent))
     return Span(after.start, block.end, after.line, after.column, block.end_line, block.end_column)
 
 
-def _callbacks(t: dict[str, Any], node: Any, text: _Text, called: Any) -> list[Binding]:
+def _callbacks(t: dict[str, Any], node: Node, text: _Text, called: Callable[[Node], str]) -> list[Binding]:
     """Bind a callback argument's untyped parameters as "arg:<arg>:<args>:<param>:<call offset>:<callee>".
 
     @param t (dict[str, Any]): the language tables.
-    @param node (Any): the arrow function, function expression, or lambda.
+    @param node (Node): the arrow function, function expression, or lambda.
     @param text (_Text): the file text.
-    @param called (Any): a function that returns a call node's callee text.
+    @param called (Callable[[Node], str]): a function that returns a call node's callee text.
     @return (list[Binding]): the parameter bindings, empty when the call spreads or names its arguments.
     """
-    call = node.parent.parent
-    items = [c for c in node.parent.named_children if c.type != "comment"]
+    listing = cast("Node", node.parent)
+    call = listing.parent
+    items = [c for c in listing.named_children if c.type != "comment"]
     callee = _describe(t, call, text, called) if call is not None and call.type in t["calls"] else ""
     params = node.child_by_field_name("parameters") or node.child_by_field_name("parameter")
-    if not callee or params is None or any(c.type in _SPREADS for c in items):
+    if call is None or not callee or params is None or any(c.type in _SPREADS for c in items):
         return []
     head = f"arg:{[c.id for c in items].index(node.id)}:{len(items)}:"
     out: list[Binding] = []
@@ -1022,14 +1035,16 @@ def _callbacks(t: dict[str, Any], node: Any, text: _Text, called: Any) -> list[B
     return out
 
 
-def _destructured(t: dict[str, Any], node: Any, value: Any, text: _Text, called: Any) -> list[Binding]:
+def _destructured(
+    t: dict[str, Any], node: Node, value: Node, text: _Text, called: Callable[[Node], str]
+) -> list[Binding]:
     """Bind the names a pattern takes apart as "part:<property or position>:<source>".
 
     @param t (dict[str, Any]): the language tables.
-    @param node (Any): the pattern.
-    @param value (Any): the expression it takes apart.
+    @param node (Node): the pattern.
+    @param value (Node): the expression it takes apart.
     @param text (_Text): the file text.
-    @param called (Any): a function that returns a call node's callee text.
+    @param called (Callable[[Node], str]): a function that returns a call node's callee text.
     @return (list[Binding]): the bindings, empty when nothing is known about the source.
     """
     source = _describe(t, value, text, called)
@@ -1046,10 +1061,11 @@ def _destructured(t: dict[str, Any], node: Any, value: Any, text: _Text, called:
         elif child.type == "shorthand_property_identifier_pattern":
             key, name = text.node(child), child
         elif child.type == "object_assignment_pattern":
-            left = child.child_by_field_name("left")
+            left = cast("Node", child.child_by_field_name("left"))
             key, name = text.node(left), left if left.type == "shorthand_property_identifier_pattern" else None
         elif child.type == "pair_pattern":
-            label, held = child.child_by_field_name("key"), child.child_by_field_name("value")
+            label = cast("Node", child.child_by_field_name("key"))
+            held = cast("Node", child.child_by_field_name("value"))
             if label.type == "property_identifier" and held.type == "identifier":
                 key, name = text.node(label), held
         if name is not None:
@@ -1057,15 +1073,17 @@ def _destructured(t: dict[str, Any], node: Any, value: Any, text: _Text, called:
     return out
 
 
-def _resolution(language: str, t: dict[str, Any], root: Any, text: _Text, model: FileModel, called: Any) -> None:
+def _resolution(
+    language: str, t: dict[str, Any], root: Node, text: _Text, model: FileModel, called: Callable[[Node], str]
+) -> None:
     """Run a language's resolution queries over a file and keep its scopes, bindings, imports, and bases.
 
     @param language (str): the language id.
     @param t (dict[str, Any]): the language tables.
-    @param root (Any): the root node.
+    @param root (Node): the root node.
     @param text (_Text): the file text.
     @param model (FileModel): the parsed file, which receives the scopes and bindings.
-    @param called (Any): a function that returns a call node's callee text.
+    @param called (Callable[[Node], str]): a function that returns a call node's callee text.
     @return (None): nothing.
     """
     import tree_sitter
@@ -1086,15 +1104,24 @@ def _resolution(language: str, t: dict[str, Any], root: Any, text: _Text, model:
     uses: dict[str, list[tuple[str, str | None]]] = {}
     for _, caps in tree_sitter.QueryCursor(query).matches(root):
 
-        def one(name: str, caps: dict[str, list[Any]] = caps) -> Any:
+        def one(name: str, caps: dict[str, list[Any]] = caps) -> Node | None:
             """The first node this match captured under a name.
 
             @param name (str): the capture name.
             @param caps (dict[str, list[Any]]): the match's captures.
-            @return (Any): the node, or None.
+            @return (Node | None): the node, or None.
             """
             nodes = caps.get(name)
             return nodes[0] if nodes else None
+
+        def held_by(name: str, caps: dict[str, list[Any]] = caps) -> Node:
+            """The first node captured under a name that the query always captures with this match.
+
+            @param name (str): the capture name.
+            @param caps (dict[str, list[Any]]): the match's captures.
+            @return (Node): the node.
+            """
+            return caps[name][0]
 
         for node in caps.get("local.scope", []):
             span = text.span(node)
@@ -1113,16 +1140,16 @@ def _resolution(language: str, t: dict[str, Any], root: Any, text: _Text, model:
             continue
         app = one("route.app")
         if app is not None:
-            apps.append((text.node(app), text.node(one("route.factory"))))
+            apps.append((text.node(app), text.node(held_by("route.factory"))))
             continue
         mount = one("route.mount")
         if mount is not None:
-            keyword = _HTTP["prefixes"][text.node(one("route.factory"))]
+            keyword = _HTTP["prefixes"][text.node(held_by("route.factory"))]
             mounts[text.span(mount).start] = (keyword, one("route.arguments"))
             continue
         chain = one("route.chain")
         if chain is not None:
-            chained_on = one("route.receiver")
+            chained_on = held_by("route.receiver")
             for verb, handler in _chained(chain):
                 if text.node(verb) in _CHAIN_VERBS:
                     entry = {
@@ -1137,7 +1164,7 @@ def _resolution(language: str, t: dict[str, Any], root: Any, text: _Text, model:
             continue
         use = one("mount.args")
         if use is not None:
-            _add_use(uses, text.node(one("mount.receiver")), use, text)
+            _add_use(uses, text.node(held_by("mount.receiver")), use, text)
             continue
         anchor = one("route.owner") or one("route.verb")
         if anchor is not None:
@@ -1186,9 +1213,9 @@ def _resolution(language: str, t: dict[str, Any], root: Any, text: _Text, model:
                 desc = _describe(t, value, text, called)
             out.append(Binding(kind, text.node(nodes[0]), desc, text.span(nodes[0])))
         narrow = one("local.narrow")
-        named = clean_type(text.node(one("local.type"))) if narrow is not None else ""
-        region = _guarded(one("local.check"), text) if named.startswith("type:") else None
-        if region is not None:
+        named = clean_type(text.node(held_by("local.type"))) if narrow is not None else ""
+        region = _guarded(held_by("local.check"), text) if named.startswith("type:") else None
+        if narrow is not None and region is not None:
             out.append(Binding("narrow", text.node(narrow), named, region))
         package = one("local.package")
         if package is not None:
@@ -1200,11 +1227,11 @@ def _resolution(language: str, t: dict[str, Any], root: Any, text: _Text, model:
             out.append(Binding("bound", text.node(bound), named, text.span(bound)))
         mixin = one("local.mixin")
         named = clean_type(text.node(mixin)) if mixin is not None else ""
-        if named.startswith("type:"):
+        if mixin is not None and named.startswith("type:"):
             out.append(Binding("mixin", named[5:], "", text.span(mixin)))
         using = one("local.using")
         named = _USING.fullmatch(text.node(using)) if using is not None else None
-        if named is not None:
+        if using is not None and named is not None:
             out.append(Binding("using", named.group(2), "path:" + _WS.sub("", named.group(1)), text.span(using)))
         typing = one("local.typing")
         if typing is not None:
@@ -1214,8 +1241,9 @@ def _resolution(language: str, t: dict[str, Any], root: Any, text: _Text, model:
         returned = one("local.return")
         returns = clean_type(text.node(returned)) if returned is not None else ""
         shape = shape_type(text.node(returned)) if returned is not None and index is not None else []
-        out.extend(Binding("shape", key, desc, text.span(returned), index) for key, desc in shape)
-        if returns and index is not None and not shape:
+        if returned is not None:
+            out.extend(Binding("shape", key, desc, text.span(returned), index) for key, desc in shape)
+        if returned is not None and returns and index is not None and not shape:
             out.append(Binding("return", "", returns, text.span(returned), index))
         generics = one("local.generics")
         for key, kind in (("local.params", "sig"), ("local.alias", "alias")):
@@ -1228,7 +1256,7 @@ def _resolution(language: str, t: dict[str, Any], root: Any, text: _Text, model:
             out.extend(_callbacks(t, callback, text, called))
         pattern = one("local.destructure")
         if pattern is not None:
-            out.extend(_destructured(t, pattern, one("local.value"), text, called))
+            out.extend(_destructured(t, pattern, held_by("local.value"), text, called))
         base = one("local.base")
         if (
             base is None
@@ -1241,8 +1269,8 @@ def _resolution(language: str, t: dict[str, Any], root: Any, text: _Text, model:
             held = clean_type(text.node(owner)) if owner is not None and index is None else ""
             if named.startswith("type:"):
                 out.append(Binding("base", named[5:], held[5:], text.span(base), index))
-            elif base.type in t["calls"] and base.child_by_field_name("arguments") is not None:
-                args = [c for c in base.child_by_field_name("arguments").named_children if c.type != "comment"]
+            elif base.type in t["calls"] and (given := base.child_by_field_name("arguments")) is not None:
+                args = [c for c in given.named_children if c.type != "comment"]
                 names = ",".join(text.node(c) if c.type == "identifier" else "" for c in args)
                 out.append(Binding("base", names, _describe(t, base, text, called), text.span(base), index))
         result = one("local.result")
@@ -1250,7 +1278,7 @@ def _resolution(language: str, t: dict[str, Any], root: Any, text: _Text, model:
             out.append(Binding("result", "", _describe(t, result, text, called), text.span(result)))
         alias = one("export.alias")
         if alias is not None:
-            spec = "./" + posixpath.basename(model.source.path) + "#" + text.node(one("export.local"))
+            spec = "./" + posixpath.basename(model.source.path) + "#" + text.node(held_by("export.local"))
             out.append(Binding("import", text.node(alias), spec, text.span(alias)))
         for key in ("export.default", "export.table"):
             node = one(key)
@@ -1270,8 +1298,8 @@ def _resolution(language: str, t: dict[str, Any], root: Any, text: _Text, model:
     model.bindings = sorted([*model.bindings, *out], key=lambda b: (b.span.start, b.span.end, b.kind, b.name, b.value))
 
 
-def _table(node: Any, text: _Text, model: FileModel) -> Binding | None:
-    """Map. @param node (Any): AST @param text (_Text): text @param model (FileModel): file @return (Binding): map."""
+def _table(node: Node, text: _Text, model: FileModel) -> Binding | None:
+    """Map. @param node (Node): AST @param text (_Text): text @param model (FileModel): file @return (Binding): map."""
     language = model.source.language
     owner = len(model.declarations) - 1
     name = model.declarations[owner].name
@@ -1404,7 +1432,7 @@ def parse_file(source: SourceFile) -> FileModel:
     """
     import tree_sitter
 
-    lang, query = _grammar(source.language)
+    lang, query = cast("tuple[Language, Query]", _grammar(source.language))
     t = tables(source.language)
     data = source.text.encode("utf-8")
     text = _Text(source.text, data)
@@ -1424,10 +1452,10 @@ def parse_file(source: SourceFile) -> FileModel:
     relative = re.compile(t["relative"]) if "relative" in t else None
     require = t.get("require")
 
-    def called(node: Any) -> str:
+    def called(node: Node) -> str:
         return _clean(_callee(t["calls"][node.type], node, text), _LIMITS["callee"])
 
-    def module(raw: str, rel: bool, node: Any) -> bool:
+    def module(raw: str, rel: bool, node: Node) -> bool:
         spec = _specifier(raw)
         if spec:
             model.modules.append(

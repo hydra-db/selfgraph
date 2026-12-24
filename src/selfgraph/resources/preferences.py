@@ -20,6 +20,7 @@ from ..models import (
     _NoOptions,
     check_options,
 )
+from ..protocols import GraphPrimitives
 from ..schema import log_schema_warnings
 from ._common import DEFAULT_PAGE_LIMIT, Resource, paginate
 
@@ -55,8 +56,8 @@ class Preferences(Resource):
         )
         found: list[InsertWarning] = []
 
-        async def create(tx: Any, ns: str) -> Preference:
-            """Create the preference in one write attempt. @param tx (Any): transaction. @return (Preference): it."""
+        async def create(tx: GraphPrimitives, ns: str) -> Preference:
+            """Create the preference in one attempt. @param tx (GraphPrimitives): writer. @return (Preference): it."""
             found.clear()
             return await _ops.create_preference(
                 tx,
@@ -231,4 +232,5 @@ class Preferences(Resource):
         """
         check_options("preferences.delete", options, [])
         _ops._validate_own_id("preference", id)
-        return DeleteResult(**await self._c._write(_ops.delete_preference, id))
+        counts: dict[str, Any] = dict(await self._c._write(_ops.delete_preference, id))
+        return DeleteResult(**counts)
