@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   closeSync,
   existsSync,
@@ -672,25 +673,23 @@ function writeError(exc: unknown): string {
 const VAULT_MANIFEST = ".selfgraph-export.json";
 
 /**
- * Read the note paths an earlier export recorded in the vault, keeping only Markdown paths inside it.
+ * Read the notes an earlier export recorded in the vault, keeping only Markdown paths inside it.
  *
  * @param directory (string): the vault folder.
- * @return (Set<string>): the recorded paths, or none when the record is missing or unreadable.
+ * @return (Map<string, unknown>): the sha256 of each recorded path, or none when the record is missing or unreadable.
  */
-function exportedNotes(directory: string): Set<string> {
+function exportedNotes(directory: string): Map<string, unknown> {
   let recorded: unknown;
   try {
     recorded = JSON.parse(readFileSync(join(directory, VAULT_MANIFEST), "utf8"));
   } catch {
-    return new Set();
+    return new Map();
   }
   const notes = isPlainObject(recorded) ? recorded.notes : undefined;
-  return new Set(
-    (Array.isArray(notes) ? notes : []).filter(
-      (path): path is string =>
-        typeof path === "string" &&
-        path.endsWith(".md") &&
-        path.split("/").every((part) => !["", ".", ".."].includes(part) && !/[\\:]/.test(part)),
+  return new Map(
+    Object.entries(isPlainObject(notes) ? notes : {}).filter(
+      ([path]) =>
+        path.endsWith(".md") && path.split("/").every((part) => !["", ".", ".."].includes(part) && !/[\\:]/.test(part)),
     ),
   );
 }
@@ -715,16 +714,18 @@ function realTarget(path: string): string {
 }
 
 /**
- * Write the namespace as an Obsidian vault, removing the notes an earlier export wrote that this one does not.
+ * Write the namespace as an Obsidian vault, removing the unedited notes only an earlier export wrote.
  *
  * @param g (SelfGraph): the open graph.
  * @param directory (string): the vault folder.
  * @param force (boolean): whether to write into a non-empty folder.
- * @return (Promise<object>): the directory, the count of notes written, and the count of stale notes removed.
+ * @return (Promise<object>): the directory, the counts of notes written and stale notes removed, and the edited stale notes kept.
  */
 async function exportObsidian(g: SelfGraph, directory: string, force: boolean) {
-  const notes = await g.exportObsidian();
+  const notes = new Map(Object.entries(await g.exportObsidian()).map(([path, text]) => [path, Buffer.from(text)]));
+  const sha256 = (content: Buffer) => createHash("sha256").update(content).digest("hex");
   let removed = 0;
+  let kept: string[] = [];
   try {
     if (!force && statSync(directory, { throwIfNoEntry: false })?.isDirectory() && readdirSync(directory).length) {
       throw new ValidationError(
@@ -734,7 +735,7 @@ async function exportObsidian(g: SelfGraph, directory: string, force: boolean) {
     }
     mkdirSync(directory, { recursive: true });
     const root = realpathSync(directory);
-    for (const path of [...Object.keys(notes), VAULT_MANIFEST]) {
+    for (const path of [...notes.keys(), VAULT_MANIFEST]) {
       if (!inside(realTarget(join(directory, path)), root)) {
         throw new ValidationError(
           `cannot write the vault to ${pyRepr(directory)}: ${pyRepr(path)} resolves outside it`,
@@ -742,22 +743,33 @@ async function exportObsidian(g: SelfGraph, directory: string, force: boolean) {
         );
       }
     }
-    for (const path of [...exportedNotes(directory)].filter((p) => !Object.hasOwn(notes, p)).sort(comparePy)) {
+    const recorded = exportedNotes(directory);
+    const edited = new Map<string, Buffer>();
+    for (const path of [...recorded.keys()].filter((p) => !notes.has(p)).sort(comparePy)) {
       const target = join(directory, path);
       try {
         if (!inside(realpathSync(dirname(target)), root)) continue;
+        const content = readFileSync(target);
+        if (sha256(content) !== recorded.get(path)) {
+          edited.set(path, content);
+          continue;
+        }
         unlinkSync(target);
         removed++;
       } catch (exc) {
         if ((exc as NodeJS.ErrnoException).code !== "ENOENT") throw exc;
       }
     }
-    for (const [path, text] of Object.entries(notes)) {
+    for (const [path, content] of notes) {
       const target = join(directory, path);
       mkdirSync(dirname(target), { recursive: true });
-      writeFileSync(target, text, "utf8");
+      writeFileSync(target, content);
     }
-    writeFileSync(join(directory, VAULT_MANIFEST), `${dumps({ notes: Object.keys(notes).sort(comparePy) })}\n`, "utf8");
+    const digests = Object.fromEntries(
+      [...notes].sort(([a], [b]) => comparePy(a, b)).map(([path, content]) => [path, sha256(content)]),
+    );
+    writeFileSync(join(directory, VAULT_MANIFEST), `${dumps({ notes: digests })}\n`, "utf8");
+    kept = [...edited].filter(([path, content]) => readFileSync(join(directory, path)).equals(content)).map(([p]) => p);
   } catch (exc) {
     if (exc instanceof SelfGraphError) throw exc;
     throw new ValidationError(`cannot write the vault to ${pyRepr(directory)}: ${writeError(exc)}`, {
@@ -766,8 +778,9 @@ async function exportObsidian(g: SelfGraph, directory: string, force: boolean) {
   }
   return {
     directory: normalize(directory).replace(/(.)\/+$/, "$1"),
-    notes: Object.keys(notes).length,
+    notes: notes.size,
     removed,
+    kept,
   };
 }
 

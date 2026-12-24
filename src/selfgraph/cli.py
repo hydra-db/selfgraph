@@ -5,6 +5,7 @@ import asyncio
 import contextlib
 import dataclasses
 import errno
+import hashlib
 import json
 import logging
 import math
@@ -951,36 +952,37 @@ async def _erase_source(graph, args):
 _VAULT_MANIFEST = ".selfgraph-export.json"
 
 
-def _exported_notes(folder: Path) -> set[str]:
-    """Read the note paths an earlier export recorded in the vault, keeping only Markdown paths inside it.
+def _exported_notes(folder: Path) -> dict[str, str]:
+    """Read the notes an earlier export recorded in the vault, keeping only Markdown paths inside it.
 
     @param folder (Path): the vault folder.
-    @return (set[str]): the recorded paths, or none when the record is missing or unreadable.
+    @return (dict[str, str]): the sha256 of each recorded path, or none when the record is missing or unreadable.
     """
     try:
         recorded = json.loads((folder / _VAULT_MANIFEST).read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return set()
+        return {}
     notes = recorded.get("notes") if isinstance(recorded, dict) else None
     return {
-        path
-        for path in (notes if isinstance(notes, list) else [])
-        if isinstance(path, str)
-        and path.endswith(".md")
+        path: digest
+        for path, digest in (notes if isinstance(notes, dict) else {}).items()
+        if path.endswith(".md")
         and all(part not in ("", ".", "..") and not {"\\", ":"} & set(part) for part in path.split("/"))
     }
 
 
 async def _export_obsidian(graph, args):
-    """Write the namespace as an Obsidian vault, removing the notes an earlier export wrote that this one does not.
+    """Write the namespace as an Obsidian vault, removing the unedited notes only an earlier export wrote.
 
     @param graph (SelfGraph): the open graph.
     @param args (argparse.Namespace): the parsed command, with directory and force.
-    @return (dict[str, Any]): the directory, the count of notes written, and the count of stale notes removed.
+    @return (dict[str, Any]): the directory, the counts of notes written and stale notes removed, and the edited stale
+        notes kept.
     """
     folder = Path(args.directory)
-    notes = await graph.export_obsidian()
+    notes = {path: text.encode() for path, text in (await graph.export_obsidian()).items()}
     removed = 0
+    edited: dict[str, bytes] = {}
     try:
         if not args.force and folder.is_dir() and any(folder.iterdir()):
             raise ValidationError(
@@ -994,18 +996,25 @@ async def _export_obsidian(graph, args):
                 raise ValidationError(
                     f"cannot write the vault to {str(folder)!r}: {path!r} resolves outside it", field="directory"
                 )
-        for path in sorted(_exported_notes(folder) - notes.keys()):
+        recorded = _exported_notes(folder)
+        for path in sorted(recorded.keys() - notes.keys()):
             target = folder / path
             if not _inside(os.path.realpath(target.parent), root):
                 continue
             with contextlib.suppress(FileNotFoundError):
+                content = target.read_bytes()
+                if hashlib.sha256(content).hexdigest() != recorded[path]:
+                    edited[path] = content
+                    continue
                 target.unlink()
                 removed += 1
-        for path, text in notes.items():
+        for path, content in notes.items():
             target = folder / path
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(text, encoding="utf-8")
-        (folder / _VAULT_MANIFEST).write_text(f"{dumps({'notes': sorted(notes)})}\n", encoding="utf-8")
+            target.write_bytes(content)
+        digests = {path: hashlib.sha256(notes[path]).hexdigest() for path in sorted(notes)}
+        (folder / _VAULT_MANIFEST).write_text(f"{dumps({'notes': digests})}\n", encoding="utf-8")
+        kept = [path for path, content in edited.items() if (folder / path).read_bytes() == content]
     except OSError as exc:
         code = exc.errno
         if code == errno.EEXIST and exc.filename is not None and Path(exc.filename) != folder:
@@ -1014,7 +1023,7 @@ async def _export_obsidian(graph, args):
         raise ValidationError(
             f"cannot write the vault to {str(folder)!r}: {kind or exc.strerror or exc}", field="directory"
         ) from exc
-    return {"directory": str(folder), "notes": len(notes), "removed": removed}
+    return {"directory": str(folder), "notes": len(notes), "removed": removed, "kept": kept}
 
 
 def _seconds(value: str) -> float:

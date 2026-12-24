@@ -839,14 +839,15 @@ the notes into a folder you can open as a vault.
 
 `selfgraph export obsidian DIR` refuses a `DIR` that is not empty, so it never
 replaces a hand-written note by accident. With `--force` it writes into it,
-overwriting notes of the same name. It records the notes it wrote in
-`DIR/.selfgraph-export.json`, and the next export removes the recorded notes it
-no longer writes, such as those of deleted or merged entities. Notes it did not
-write are left alone, and so is a recorded note whose folder resolves outside
-`DIR`, such as one behind a symlink. It refuses to write at all, with
-`invalid_argument` and `field="directory"`, when a note or the record would
-resolve outside `DIR` through a symlink. A missing `DIR` is created, even for an
-empty namespace.
+overwriting notes of the same name, edited or not. It records the notes it wrote
+and a hash of each in `DIR/.selfgraph-export.json`, and the next export removes
+the recorded notes it no longer writes, such as those of deleted or merged
+entities. If you edited such a note, the export keeps it, lists it under `kept`,
+and no longer tracks it. Notes it did not write are left alone, and so is a
+recorded note whose folder resolves outside `DIR`, such as one behind a symlink.
+It refuses to write at all, with `invalid_argument` and `field="directory"`,
+when a note or the record would resolve outside `DIR` through a symlink. A
+missing `DIR` is created, even for an empty namespace.
 
 ## Export as facts
 
