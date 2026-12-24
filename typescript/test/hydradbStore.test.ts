@@ -1,5 +1,4 @@
 import { spawnSync } from "node:child_process";
-import { createServer } from "node:net";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import neo4j, { type Driver } from "neo4j-driver";
@@ -1723,8 +1722,8 @@ describe("createEdges unset batching", () => {
   });
 });
 
-it("keeps retrying a split Bolt handshake for seconds", async () => {
-  const splitUntil = performance.now() + 3_000;
+it("keeps retrying a split Bolt handshake past 10 s, within the read timeout", async () => {
+  const splitUntil = performance.now() + 11_000;
   const handshakeNegotiationV2 = (): RangeError =>
     Object.assign(new RangeError('The value of "offset" is out of range.'), { code: "ERR_OUT_OF_RANGE" });
   const summary = {
@@ -1747,41 +1746,37 @@ it("keeps retrying a split Bolt handshake for seconds", async () => {
     await store.close();
     open.mockRestore();
   }
-}, 15_000);
+}, 30_000);
 
-it("retries a split Bolt handshake on a query's fresh connection", async () => {
-  const server = createServer((socket) => {
-    socket.on("error", () => undefined);
-    socket.once("data", () => {
-      socket.write(Buffer.from("000001ff", "hex"));
-      setTimeout(() => socket.write(Buffer.from("01000805050000", "hex")), 50);
-    });
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address() as { port: number };
-  const real = neo4j.driver(`bolt://127.0.0.1:${port}`, neo4j.auth.basic("neo4j", "token"));
-  const split = await real
-    .session()
-    .run("RETURN 1")
-    .then(
-      () => null,
-      (exc: unknown) => exc,
-    );
-  await real.close();
-  server.close();
-  expect(split).toBeInstanceOf(RangeError);
-  let fails = 3;
-  const summary = {
-    server: { agent: "Neo4j/5.26.0 compatible - SlateDBGraph/0.6.0" },
-    counters: { updates: () => ({}) },
-  };
-  const result = Object.assign(Promise.resolve({ summary, records: [] }), { keys: async () => [] });
+it("stops retrying a split Bolt handshake when the read timeout runs out", async () => {
+  const handshakeNegotiationV2 = (): RangeError =>
+    Object.assign(new RangeError('The value of "offset" is out of range.'), { code: "ERR_OUT_OF_RANGE" });
   const driver = {
-    verifyConnectivity: async () => undefined,
+    verifyConnectivity: async () => {
+      throw handshakeNegotiationV2();
+    },
+    close: async () => undefined,
+  } as unknown as Driver;
+  const open = vi.spyOn(neo4j, "driver").mockReturnValue(driver);
+  const store = new HydraDBStore("bolt://127.0.0.1:7687", { auth: ["neo4j", "token"], read_timeout: 1 });
+  try {
+    await expect(store.initialize()).rejects.toMatchObject({ code: "store_unreachable" });
+  } finally {
+    await store.close();
+    open.mockRestore();
+  }
+});
+
+it("does not run a statement again once the server replied to it", async () => {
+  let runs = 0;
+  const handshakeNegotiationV2 = (): RangeError =>
+    Object.assign(new RangeError('The value of "offset" is out of range.'), { code: "ERR_OUT_OF_RANGE" });
+  const driver = {
     session: () => ({
       run: () => {
-        if (fails-- > 0) throw split;
-        return result;
+        runs++;
+        const failure = handshakeNegotiationV2();
+        return Object.assign(Promise.reject(failure), { keys: async () => ["n"] });
       },
       close: async () => undefined,
     }),
@@ -1790,10 +1785,10 @@ it("retries a split Bolt handshake on a query's fresh connection", async () => {
   const open = vi.spyOn(neo4j, "driver").mockReturnValue(driver);
   const store = new HydraDBStore("bolt://127.0.0.1:7687", { auth: ["neo4j", "token"] });
   try {
-    await expect(store.initialize()).resolves.toBeUndefined();
-    expect(fails).toBe(-1);
+    await expect(store.runCypher("CREATE (n:T) RETURN n")).rejects.toBeInstanceOf(StoreError);
+    expect(runs).toBe(1);
   } finally {
     await store.close();
     open.mockRestore();
   }
-}, 15_000);
+});

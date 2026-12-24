@@ -69,7 +69,6 @@ const PROP_IN_BATCH = 170;
 const PARALLEL = 32;
 const SEEK_CHUNK = 8;
 const queuing = new AsyncLocalStorage<object>();
-const HANDSHAKE_WINDOW_MS = 10_000;
 const HANDSHAKE_PAUSE_MS = 25;
 const HANDSHAKE_MAX_PAUSE_MS = 1_000;
 const MIN_VERSION = [0, 6, 0] as const;
@@ -133,33 +132,29 @@ function guardSizes(row: Props): void {
   );
 }
 
-/**
- * Whether neo4j-driver failed to read a split Bolt handshake reply, on connect or on a query's fresh connection.
- *
- * @param exc (unknown): the error.
- * @return (boolean): true for that error, whose stack a query's Result replaces with its own.
- */
+const replied = new WeakSet<object>();
+
 function isSplitHandshake(exc: unknown): boolean {
   return (
     exc instanceof RangeError &&
     errorCode(exc) === "ERR_OUT_OF_RANGE" &&
-    /handshake|captureStacktrace/.test(exc.stack ?? "")
+    !replied.has(exc) &&
+    /handshake/i.test(exc.stack ?? "")
   );
 }
 
 /**
- * Run an operation, retrying it with jittered exponential backoff for up to 10 s while it fails on a split Bolt handshake reply.
+ * Run an operation, retrying it with jittered exponential backoff while it fails on a split Bolt handshake reply; the caller's read timeout bounds it.
  *
  * @param op (() => Promise<T>): the operation; it must open a fresh connection or session on each call.
  * @return (T): the operation's result.
  */
 async function withHandshakeRetry<T>(op: () => Promise<T>): Promise<T> {
-  const deadline = performance.now() + HANDSHAKE_WINDOW_MS;
   for (let pause = HANDSHAKE_PAUSE_MS; ; pause = Math.min(pause * 2, HANDSHAKE_MAX_PAUSE_MS)) {
     try {
       return await op();
     } catch (exc) {
-      if (!isSplitHandshake(exc) || performance.now() >= deadline) throw exc;
+      if (!isSplitHandshake(exc)) throw exc;
       await sleep(Math.random() * pause);
     }
   }
@@ -834,13 +829,6 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
-   * Run one auto-commit statement, retrying the split-handshake ERR_OUT_OF_RANGE that fails before any RUN is sent, so a fresh-connection retry cannot double-apply.
-   *
-   * @param query (string): the Cypher statement.
-   * @param params (Record<string, unknown> | null): the query parameters.
-   * @return (CypherResult): the rows.
-   */
-  /**
    * Run one statement, inside the write transaction once the queued writes it can see have run. Only the transaction that queued the writes runs them, so another task reads what is committed.
    *
    * @param query (string): the Cypher statement.
@@ -1179,7 +1167,18 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
       });
     }
     const boltParams = toBoltParams(params);
-    return this.answer(() => this.inSession((session) => recordsToResult(session.run(query, boltParams))), timeout);
+    return this.answer(
+      () =>
+        this.inSession(async (session) => {
+          const pending = session.run(query, boltParams);
+          await pending.keys();
+          return recordsToResult(pending).catch((exc: unknown) => {
+            if (exc instanceof Object) replied.add(exc);
+            throw exc;
+          });
+        }),
+      timeout,
+    );
   }
 
   /**
