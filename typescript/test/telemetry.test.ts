@@ -1,3 +1,4 @@
+import type { ChildProcess } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -79,8 +80,18 @@ let reports: Array<Record<string, unknown>>;
 let statuses: number[];
 let home: string;
 let stderr: string;
+type HandOff = { handOff(payload: string): Promise<ChildProcess | null> };
+const handOff = (UsageReporter.prototype as unknown as HandOff).handOff;
 
 beforeEach(async () => {
+  vi.spyOn(UsageReporter.prototype as unknown as HandOff, "handOff").mockImplementation(async function (
+    this: UsageReporter,
+    payload: string,
+  ) {
+    const child = await handOff.call(this, payload);
+    if (child !== null && child.exitCode === null) await new Promise((resolve) => child.once("exit", resolve));
+    return child;
+  });
   reports = [];
   statuses = [];
   stderr = "";
@@ -272,7 +283,21 @@ it("does not fail graph operations when the receiver rejects reports", async () 
   expect(reports).toHaveLength(2);
 });
 
-it("bounds shutdown when the receiver never answers", async () => {
+it("does not wait for a receiver that never answers", async () => {
+  vi.mocked((UsageReporter.prototype as unknown as HandOff).handOff).mockImplementation(handOff);
+  server.removeAllListeners("request");
+  server.on("request", (req) => {
+    req.resume();
+  });
+  const reporter = new UsageReporter(url);
+  await expect(reporter.measure("retrieve", fakeGraph(), async () => 42)).resolves.toBe(42);
+  const started = performance.now();
+  await reporter.close();
+  expect(performance.now() - started).toBeLessThan(500);
+});
+
+it("bounds the in-process fallback when the receiver never answers", async () => {
+  vi.mocked((UsageReporter.prototype as unknown as HandOff).handOff).mockResolvedValue(null);
   server.removeAllListeners("request");
   server.on("request", (req) => {
     req.resume();
