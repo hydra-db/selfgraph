@@ -6,7 +6,9 @@ import pathlib
 import re
 import socket
 import sys
+import threading
 import types
+from concurrent.futures import Future
 from datetime import datetime, timezone
 from decimal import InvalidOperation
 from typing import get_args
@@ -27,6 +29,7 @@ from selfgraph import (
     StoreError,
     TransientError,
     ValidationError,
+    _ops,
     runtime,
 )
 from selfgraph._install import plan_install
@@ -45,8 +48,8 @@ from selfgraph.errors import (
 from selfgraph.llm.base import _fatal
 from selfgraph.mcp import server as mcp_server
 from selfgraph.mcp.server import run_cypher
-from selfgraph.models import as_input
-from selfgraph.resolution import ResolutionDecision
+from selfgraph.models import RelationInput, as_input
+from selfgraph.resolution import ResolutionDecision, find_entities
 from selfgraph.runtime import GraphSettings, build_graph, check_settings, settings_from_env
 from selfgraph.stores._cypher import query_error
 from selfgraph.stores.cypher import _translate_cypher_error
@@ -155,6 +158,98 @@ def test_falkordb_run_cypher_raises_at_the_server_resultset_size(monkeypatch):
         assert len(run(store.run_cypher("RETURN 1", max_rows=max_rows)).rows) == 3
 
 
+def test_falkordb_warns_once_when_it_cannot_read_the_resultset_size(monkeypatch, caplog):
+    store = _busy_falkordb(monkeypatch, _RowsGraph(), RuntimeError("no permissions"))
+    for _ in range(2):
+        assert len(run(store.run_cypher("RETURN 1")).rows) == 3
+    assert [(r.levelname, r.getMessage()) for r in caplog.records if r.name == "selfgraph"] == [
+        (
+            "WARNING",
+            "could not read RESULTSET_SIZE from FalkorDB at localhost:6379, so run_cypher cannot tell when the server "
+            "cuts a result short: no permissions",
+        )
+    ]
+
+
+def test_a_falkordb_write_stops_once_its_lease_is_not_renewed(monkeypatch):
+    sent = []
+
+    class Graph:
+        async def query(self, query, params):
+            sent.append(query)
+            return types.SimpleNamespace(header=[], result_set=[])
+
+    async def write(store):
+        async with store.transaction():
+            await store.run_cypher("CREATE (:First)")
+            await asyncio.sleep(0.4)
+            await store.run_cypher("CREATE (:Late)")
+
+    monkeypatch.setattr("selfgraph.stores.falkordb._WRITE_LEASE_MS", 300)
+    for renewal in (0, RuntimeError("down"), 1):
+
+        async def reply(command, *args, renewal=renewal):
+            if command == "EVAL" and "pexpire" in args[0] and isinstance(renewal, Exception):
+                raise renewal
+            return renewal if command == "EVAL" else "OK"
+
+        store = _busy_falkordb(monkeypatch, Graph())
+        store._db.connection = types.SimpleNamespace(execute_command=reply)
+        sent.clear()
+        if renewal == 1:
+            run(write(store))
+            assert sent == ["CREATE (:First)", "CREATE (:Late)"]
+            continue
+        with pytest.raises(TransientError) as caught:
+            run(write(store))
+        assert (caught.value.code, str(caught.value)) == (
+            "write_conflict",
+            "lost the write lease on FalkorDB graph selfgraph, so another writer may hold it; retry the write",
+        )
+        run(store.run_cypher("CREATE (:After)"))
+        assert sent == ["CREATE (:First)", "CREATE (:After)"]
+
+
+@pytest.mark.parametrize("error", [StoreError, NotImplementedError, AttributeError])
+def test_a_failed_batch_endpoint_lookup_falls_back_and_is_logged_at_debug(caplog, error):
+    probe = AsyncMock(side_effect=error("batch refused"))
+    relation = RelationInput(from_entity="t:a", type="R", to_entity="t:b")
+    with caplog.at_level("DEBUG", logger="selfgraph"):
+        assert run(_ops._prefetch_endpoints(probe, "ns", [relation], 0, set())) == (1, None)
+    assert [(r.levelname, r.getMessage()) for r in caplog.records if r.name == "selfgraph"] == [
+        ("DEBUG", "batch endpoint lookup failed, so endpoints are checked one at a time: batch refused")
+    ]
+
+
+@pytest.mark.parametrize("error", [RuntimeError, ValueError])
+def test_a_failed_kuzu_interrupt_is_logged_at_debug_and_still_cancels(caplog, error):
+    conn = MagicMock()
+    conn.interrupt.side_effect = error("no interrupt")
+    finish, token, state = threading.Event(), Future(), {}
+
+    async def go():
+        call = asyncio.create_task(KuzuStore._in_thread(MagicMock(), lambda: finish.wait(5), conn, token, state))
+        await asyncio.sleep(0.05)
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+        assert state == {"deferred": True} and not token.done()
+        finish.set()
+        await asyncio.wrap_future(token)
+
+    with caplog.at_level("DEBUG", logger="selfgraph"):
+        run(go())
+    assert [(r.levelname, r.getMessage()) for r in caplog.records if r.name == "selfgraph"] == [
+        ("DEBUG", "could not interrupt a cancelled statement: no interrupt")
+    ]
+
+
+def test_find_entities_refuses_a_lookup_with_no_name_or_external_id():
+    with pytest.raises(ValidationError) as caught:
+        run(find_entities(None, "ns", None, type=None, fuzzy=False, limit=1))
+    assert (caught.value.field, str(caught.value)) == ("name", "pass a name or external_id")
+
+
 def _without_kuzu(monkeypatch, path):
     """Open a KuzuStore while the kuzu package cannot be imported.
 
@@ -211,7 +306,7 @@ def _core_profile(monkeypatch, call):
     @return (Any): the call's result.
     """
     with monkeypatch.context() as patch:
-        patch.setattr(mcp_server, "_settings", settings_from_env(tools="core"))
+        patch.setattr(mcp_server._state, "settings", settings_from_env(tools="core"))
         return run(call())
 
 

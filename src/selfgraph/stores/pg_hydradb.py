@@ -149,11 +149,11 @@ class _Table:
     target_label: str = ""
     kind: str | None = None
 
-    def key_of(self, text: str) -> Any:
+    def key_of(self, text: str) -> object:
         """Read one key from the text after an id's colon, typed as the key column is.
 
         @param text (str): the key text.
-        @return (Any): an int, a uuid string, or the text with its escapes read; None when the text cannot be a key
+        @return (object): an int, a uuid string, or the text with its escapes read; None when the text cannot be a key
             of this table.
         """
         if self.cast == "bigint":
@@ -186,7 +186,7 @@ def _refuse(name: str):
     @return (Callable[..., Awaitable[NoReturn]]): the refusing method.
     """
 
-    async def refuse(self: PgHydraDBStore, *args: Any, **kwargs: Any) -> NoReturn:
+    async def refuse(self: PgHydraDBStore, *args: object, **kwargs: object) -> NoReturn:
         """Refuse the write."""
         raise read_only_store(name)
 
@@ -393,21 +393,21 @@ class PgHydraDBStore:
         if pool is not None:
             await pool.close()
 
-    async def _fetch(self, query: str, *args: Any) -> list:
+    async def _fetch(self, query: str, *args: object) -> list:
         """Run one fixed, parameterised read and return its rows, mapping a driver error to a coded one.
 
         @param query (str): the statement.
-        @param args (Any): its parameters.
+        @param args (object): its parameters.
         @return (list): the rows.
         """
         await self.initialize()
         return await self._query(query, *args)
 
-    async def _query(self, query: str, *args: Any) -> list:
+    async def _query(self, query: str, *args: object) -> list:
         """Run one statement on the pool, mapping a driver error to a coded one.
 
         @param query (str): the statement.
-        @param args (Any): its parameters.
+        @param args (object): its parameters.
         @return (list): the rows.
         """
         if self._pool is None:
@@ -790,7 +790,7 @@ class PgHydraDBStore:
     async def list_edge_versions(self, ns: str, id: str) -> list[dict]:
         return await self._edge_rows(ns, [id])
 
-    async def child_nodes(self, ns: str, *args: Any, **kwargs: Any) -> list[dict]:
+    async def child_nodes(self, ns: str, *args: object, **kwargs: object) -> list[dict]:
         return []
 
     async def count_nodes_in_ns(self, ns: str, label: str) -> int:
@@ -805,7 +805,7 @@ class PgHydraDBStore:
     async def count_edges_by_ns(self, from_label: str, to_label: str, *, current_only: bool = False) -> dict[str, int]:
         raise unsupported_read("count every row")
 
-    async def run_cypher(self, query: str, params: Mapping[str, Any] | None = None, **limits: Any) -> Any:
+    async def run_cypher(self, query: str, params: Mapping[str, Any] | None = None, **limits: object) -> NoReturn:
         raise unsupported_read("run Cypher")
 
     @asynccontextmanager
@@ -839,7 +839,7 @@ def _reloading(read):
     """
 
     @functools.wraps(read)
-    async def reloading(self: PgHydraDBStore, *args: Any, **kwargs: Any) -> Any:
+    async def reloading(self: PgHydraDBStore, *args: object, **kwargs: object) -> object:
         args = tuple(_reusable(a) for a in args)
         kwargs = {k: _reusable(v) for k, v in kwargs.items()}
         try:
@@ -853,11 +853,11 @@ def _reloading(read):
     return reloading
 
 
-def _reusable(value: Any) -> Any:
+def _reusable(value: object) -> object:
     """Turn a one-pass iterator, alone or as a mapping value, into a list, so a retried read gets the same input.
 
-    @param value (Any): a read argument.
-    @return (Any): the argument, with iterators read into lists.
+    @param value (object): a read argument.
+    @return (object): the argument, with iterators read into lists.
     """
     if isinstance(value, Iterator):
         return list(value)
@@ -870,17 +870,21 @@ for _name in _READS:
     setattr(PgHydraDBStore, _name, _reloading(getattr(PgHydraDBStore, _name)))
 
 
-def _table(row: Mapping[str, Any], type: str, **columns: Any) -> _Table:
+def _table(
+    row: Mapping[str, Any], type: str, *, name: str | None = None, kind: str | None = None, **columns: str
+) -> _Table:
     """Describe one registered table from its registry row.
 
     @param row (Mapping[str, Any]): the registry row.
     @param type (str): the entity or relation type its rows get.
-    @param columns (Any): the display, endpoint, and kind columns.
+    @param name (str | None): the display column.
+    @param kind (str | None): the kind column.
+    @param columns (str): the endpoint columns and labels.
     @return (_Table): the table.
     """
     ref = f"{_ident(row['nspname'])}.{_ident(row['relname'])}"
     cast = _CASTS.get(row["key_type"], "text")
-    return _Table(row["label"], slug(row["label"]), ref, type, _ident(row["key"]), cast, **columns)
+    return _Table(row["label"], slug(row["label"]), ref, type, _ident(row["key"]), cast, name, kind=kind, **columns)
 
 
 def _kind_type(kind: str) -> str | None:
@@ -919,9 +923,9 @@ def _wanted(one: str | None, many: list[str] | None) -> set[str] | None:
     return {one} if many is None or one in many else set()
 
 
-async def _keep_session(connection: Any) -> None:
+async def _keep_session(connection: object) -> None:
     """Return a connection to the pool as it is, so the pool runs no reset statement on the user's server.
 
-    @param connection (Any): the pooled connection.
+    @param connection (object): the pooled connection.
     @return (None): nothing.
     """

@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import functools
 from collections.abc import Awaitable, Callable, Mapping
-from typing import Any, TypeVar
+from types import ModuleType
+from typing import Any, TypeVar, cast
 
-from ._telemetry import count_llm, counted
+from ._telemetry import F, count_llm, counted
 from .errors import SelfGraphError
 from .models import (
     CodeIndexResult,
@@ -33,10 +34,10 @@ Attributes = Mapping[str, str | bool | int]
 
 
 @functools.cache
-def _api() -> Any:
+def _api() -> ModuleType | None:
     """Import the OpenTelemetry trace API once, or report that it is not installed.
 
-    @return (Any): the opentelemetry.trace module, or None without the otel extra.
+    @return (ModuleType | None): the opentelemetry.trace module, or None without the otel extra.
     """
     try:
         from opentelemetry import trace
@@ -57,7 +58,7 @@ async def traced(
     @return (T): the call's result; an error or cancellation sets the span status and its code and is raised unchanged.
     """
     if name == "selfgraph.llm":
-        call = count_llm(attributes.get("selfgraph.llm.task"), call)
+        call = count_llm(cast(str, attributes.get("selfgraph.llm.task")), call)
     trace = _api()
     if trace is None:
         return await call
@@ -76,22 +77,22 @@ async def traced(
         return result
 
 
-def traced_method(name: str, describe: Callable[[Any], Attributes]) -> Callable[[T], T]:
+def traced_method(name: str, describe: Callable[[Any], Attributes]) -> Callable[[F], F]:
     """Wrap an async graph method in a span that carries the graph's namespace and the counts of its result.
 
     @param name (str): the span name.
     @param describe (Callable[[Any], Attributes]): the attributes of the method's result.
-    @return (Callable[[T], T]): the decorator.
+    @return (Callable[[F], F]): the decorator.
     """
 
-    def wrap(fn: Any) -> Any:
+    def wrap(fn: F) -> F:
         @counted(name.removeprefix("selfgraph."))
         @functools.wraps(fn)
-        async def run(self: Any, *args: Any, **kwargs: Any) -> Any:
-            namespace = getattr(self, "_c", self).namespace
-            return await traced(name, {"selfgraph.namespace": namespace}, fn(self, *args, **kwargs), describe)
+        async def run(self: object, *args: object, **kwargs: object) -> object:
+            graph: Any = getattr(self, "_c", self)
+            return await traced(name, {"selfgraph.namespace": graph.namespace}, fn(self, *args, **kwargs), describe)
 
-        return run
+        return cast(F, run)
 
     return wrap
 

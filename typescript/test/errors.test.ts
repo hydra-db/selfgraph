@@ -31,6 +31,7 @@ import {
   NotFoundError,
   SelfGraph,
   StoreError,
+  setLogger,
   TransientError,
 } from "../src/index.js";
 import { planInstall } from "../src/install.js";
@@ -587,6 +588,97 @@ it("raises cypher_run_limit when a FalkorDB result reaches the server RESULTSET_
   ];
   for (const [cap, max_rows] of under) {
     expect((await threeRows(cap).runCypher("RETURN 1", null, { max_rows })).rows).toHaveLength(3);
+  }
+});
+
+it("warns once when it cannot read the FalkorDB RESULTSET_SIZE", async () => {
+  for (const [reply, reason] of [
+    [new Error("no permissions"), "no permissions"],
+    [["RESULTSET_SIZE"], "the reply holds no number"],
+  ] as const) {
+    const query = async () => ({ headers: ["x"], data: [{ x: 1 }] });
+    const configGet = async () => {
+      if (reply instanceof Error) throw reply;
+      return reply;
+    };
+    const connection = new Lazy(async () => ({ graph: { query }, client: { configGet } }));
+    const store: FalkorDBStore = Object.assign(new FalkorDBStore(), { connection });
+    const logged: string[][] = [];
+    const previous = setLogger((message, level) => logged.push([level, message]));
+    try {
+      for (let i = 0; i < 2; i++) expect((await store.runCypher("RETURN 1")).rows).toHaveLength(1);
+    } finally {
+      setLogger(previous);
+    }
+    expect(logged).toEqual([
+      [
+        "warning",
+        "could not read RESULTSET_SIZE from FalkorDB at localhost:6379, so run_cypher cannot tell when the server " +
+          `cuts a result short: ${reason}`,
+      ],
+    ]);
+  }
+});
+
+it("logs a failed batch endpoint lookup at info", async () => {
+  const store = new KuzuStore(":memory:", { max_db_size: 1 << 30, buffer_pool_size: 64 << 20 });
+  const graph = new SelfGraph(store);
+  await graph.insert.facts(PEOPLE);
+  Object.assign(store, {
+    nodesExist: async () => {
+      throw new StoreError("batch refused");
+    },
+  });
+  const logged: string[][] = [];
+  const previous = setLogger((message, level) => logged.push([level, message]));
+  try {
+    await graph.insert.facts({ relations: [{ ...WORKS_AT, to_entity: "company:acme" }] });
+  } finally {
+    setLogger(previous);
+    await graph.close();
+  }
+  expect(logged).toEqual([
+    ["info", "batch endpoint lookup failed, so endpoints are checked one at a time: batch refused"],
+  ]);
+});
+
+it("stops a FalkorDB write once its lease is not renewed", async () => {
+  for (const renewal of [0, new Error("down"), 1]) {
+    const sent: string[] = [];
+    const query = async (text: string) => {
+      sent.push(text);
+      return { headers: [], data: [] };
+    };
+    const sendCommand = async ([command, script]: string[]) => {
+      if (command !== "EVAL") return "OK";
+      if (script!.includes("pexpire") && renewal instanceof Error) throw renewal;
+      return renewal;
+    };
+    const store: FalkorDBStore = Object.assign(new FalkorDBStore(), {
+      connection: new Lazy(async () => ({ graph: { query }, client: {} })),
+      lease: new Lazy(async () => ({ sendCommand })),
+    });
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance"] });
+    try {
+      const write = store.transaction(async (tx) => {
+        await tx.runCypher("CREATE (:First)");
+        for (let i = 0; i < 4; i++) await vi.advanceTimersByTimeAsync(3_000);
+        await tx.runCypher("CREATE (:Late)");
+      });
+      if (renewal === 1) {
+        await write;
+        expect(sent).toEqual(["CREATE (:First)", "CREATE (:Late)"]);
+        continue;
+      }
+      await expect(write).rejects.toMatchObject({
+        code: "write_conflict",
+        message: "lost the write lease on FalkorDB graph selfgraph, so another writer may hold it; retry the write",
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    await store.runCypher("CREATE (:After)");
+    expect(sent).toEqual(["CREATE (:First)", "CREATE (:After)"]);
   }
 });
 

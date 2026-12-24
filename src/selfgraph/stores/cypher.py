@@ -5,7 +5,7 @@ import logging
 from collections.abc import Mapping
 from contextlib import asynccontextmanager, suppress
 from functools import partial
-from typing import Any
+from typing import Any, cast
 
 from neo4j import Query
 
@@ -197,7 +197,7 @@ class CypherStore(CypherPrimitives):
         database: str | None = None,
         read_only: bool = False,
         read_timeout: float | None = READ_TIMEOUT,
-        **driver_kwargs: Any,
+        **driver_kwargs: object,
     ) -> None:
         """Open a Bolt driver with server notifications off.
 
@@ -211,7 +211,7 @@ class CypherStore(CypherPrimitives):
         @param read_only (bool): skip schema setup and backfill in initialize, checking only that the server answers.
         @param read_timeout (float | None): seconds a call waits for a reply past its own query timeout, 30 by
             default; None waits for ever.
-        @param driver_kwargs (Any): extra keyword arguments for the neo4j driver.
+        @param driver_kwargs (object): extra keyword arguments for the neo4j driver.
         """
         self._read_timeout = check_read_timeout(read_timeout)
         logging.getLogger("neo4j.notifications").setLevel(logging.ERROR)
@@ -249,7 +249,7 @@ class CypherStore(CypherPrimitives):
 
     async def _fetch(self, query: str | Query, params: Mapping[str, Any] | None) -> CypherResult:
         async with self._session() as session:
-            return await records_to_result(await session.run(query, dict(params or {})))
+            return await records_to_result(await session.run(cast(Query, query), dict(params or {})))
 
     async def run_cypher(
         self,

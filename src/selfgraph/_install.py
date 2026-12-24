@@ -16,8 +16,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from importlib import resources
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
+from ._human import write_stderr
 from .errors import ValidationError, install_command, mask_uri, on_path, pip_command
 from .runtime import (
     _FILE_STORES,
@@ -430,13 +431,13 @@ def agent_entries(project: Path, home: Path) -> dict[str, dict[str, str] | None]
     return found
 
 
-def entry_value(text: str, key: str | None, name: str) -> Any:
+def entry_value(text: str, key: str | None, name: str) -> object:
     """Read one top-level key of the selfgraph entry, such as cwd or enabled.
 
     @param text (str): the config text.
     @param key (str | None): the object that holds the servers, or None for a TOML file.
     @param name (str): the key.
-    @return (Any): the value, a TOML string or boolean decoded, or None when the entry does not set it.
+    @return (object): the value, a TOML string or boolean decoded, or None when the entry does not set it.
     """
     if key is not None:
         data = parse_json(text)
@@ -586,7 +587,7 @@ def _secret(settings: Mapping[str, str]) -> str | None:
         if key in _SECRETS or _masked(value) != value:
             return key
         if key == "llm_tasks" and value.lstrip().startswith("{"):
-            tasks = parse_json(value, " in --llm-tasks", key)
+            tasks = cast(dict[str, Any], parse_json(value, " in --llm-tasks", key))
             for task in tasks.values():
                 model = task.get("model") if isinstance(task, dict) else None
                 if isinstance(model, dict):
@@ -1462,9 +1463,9 @@ def plan_install(
                     )
                 )
     for warning in dropped:
-        print(f"warning: {warning}", file=sys.stderr, flush=True)
+        write_stderr(f"warning: {warning}")
     if sqlite:
-        print(f"note: {NO_NODE_LAUNCHER}", file=sys.stderr, flush=True)
+        write_stderr(f"note: {NO_NODE_LAUNCHER}")
     return changes
 
 

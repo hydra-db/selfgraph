@@ -1722,8 +1722,8 @@ describe("createEdges unset batching", () => {
   });
 });
 
-it("keeps retrying a split Bolt handshake for seconds", async () => {
-  const splitUntil = performance.now() + 3_000;
+it("keeps retrying a split Bolt handshake past 10 s, within the read timeout", async () => {
+  const splitUntil = performance.now() + 11_000;
   const handshakeNegotiationV2 = (): RangeError =>
     Object.assign(new RangeError('The value of "offset" is out of range.'), { code: "ERR_OUT_OF_RANGE" });
   const summary = {
@@ -1746,4 +1746,49 @@ it("keeps retrying a split Bolt handshake for seconds", async () => {
     await store.close();
     open.mockRestore();
   }
-}, 15_000);
+}, 30_000);
+
+it("stops retrying a split Bolt handshake when the read timeout runs out", async () => {
+  const handshakeNegotiationV2 = (): RangeError =>
+    Object.assign(new RangeError('The value of "offset" is out of range.'), { code: "ERR_OUT_OF_RANGE" });
+  const driver = {
+    verifyConnectivity: async () => {
+      throw handshakeNegotiationV2();
+    },
+    close: async () => undefined,
+  } as unknown as Driver;
+  const open = vi.spyOn(neo4j, "driver").mockReturnValue(driver);
+  const store = new HydraDBStore("bolt://127.0.0.1:7687", { auth: ["neo4j", "token"], read_timeout: 1 });
+  try {
+    await expect(store.initialize()).rejects.toMatchObject({ code: "store_unreachable" });
+  } finally {
+    await store.close();
+    open.mockRestore();
+  }
+});
+
+it("does not run a statement again once the server replied to it", async () => {
+  let runs = 0;
+  const handshakeNegotiationV2 = (): RangeError =>
+    Object.assign(new RangeError('The value of "offset" is out of range.'), { code: "ERR_OUT_OF_RANGE" });
+  const driver = {
+    session: () => ({
+      run: () => {
+        runs++;
+        const failure = handshakeNegotiationV2();
+        return Object.assign(Promise.reject(failure), { keys: async () => ["n"] });
+      },
+      close: async () => undefined,
+    }),
+    close: async () => undefined,
+  } as unknown as Driver;
+  const open = vi.spyOn(neo4j, "driver").mockReturnValue(driver);
+  const store = new HydraDBStore("bolt://127.0.0.1:7687", { auth: ["neo4j", "token"] });
+  try {
+    await expect(store.runCypher("CREATE (n:T) RETURN n")).rejects.toBeInstanceOf(StoreError);
+    expect(runs).toBe(1);
+  } finally {
+    await store.close();
+    open.mockRestore();
+  }
+});

@@ -5,7 +5,8 @@ import os
 import posixpath
 import re
 from bisect import bisect_right
-from typing import Any
+from collections.abc import Callable
+from typing import Any, TypeVar
 
 from ..models import CodeNotice
 from ._languages import tables
@@ -16,6 +17,7 @@ __all__ = ["CONFIG_FILES", "PLACES", "clean_type", "resolve", "shape_type"]
 CONFIG_FILES = ("tsconfig.json", "jsconfig.json", "package.json", "go.mod", "Cargo.toml")
 TYPE_KINDS = frozenset({"class", "struct", "interface", "enum", "type"})
 FUNC_KINDS = frozenset({"function", "method"})
+_T = TypeVar("_T")
 _DEPTH = 6
 PLACES = {"root": "", "lib": "lib", "src": "src"}
 _IDENT = re.compile(r"(?a)^[$@#]?[A-Za-z_][A-Za-z0-9_$]*$")
@@ -201,11 +203,11 @@ def _norm(path: str) -> str:
     return "/".join(parts)
 
 
-def _json(text: str) -> Any:
+def _json(text: str) -> object:
     """Parse a JSON file that may hold comments and trailing commas, as tsconfig.json does.
 
     @param text (str): the file text.
-    @return (Any): the parsed value, or None.
+    @return (object): the parsed value, or None.
     """
     out: list[str] = []
     i, n = 0, len(text)
@@ -288,7 +290,7 @@ def _extends(text: str) -> bool:
     return re.match(r"(?a)^\(\s*(?:\[[^\]]*\]\s*)*this\s", text.strip()) is not None
 
 
-def _param_types(sym: Any) -> str:
+def _param_types(sym: _Sym) -> str:
     """The parameter types a declaration's first parameter list writes, without names, defaults, or modifiers.
 
     @param sym (_Sym): the declaration.
@@ -348,13 +350,13 @@ def _join_member(cls: _Sym, sym: _Sym) -> None:
     cls.overloads.setdefault(sym.name, []).append(sym)
 
 
-def _pick(entries: list[tuple[str, Any]], types: bool) -> Any:
+def _pick(entries: list[tuple[str, Any]], types: bool) -> _Sym | None:
     """The declaration a scope binds under a name: the type in a type position, else the value, so a function or
     constant wins over an interface or type alias of the same name.
 
     @param entries (list[tuple[str, Any]]): what the scope binds under the name.
     @param types (bool): whether the name is in a type position.
-    @return (Any): the declaration, or None when there is none or a value position finds only a type beside a
+    @return (_Sym | None): the declaration, or None when there is none or a value position finds only a type beside a
         variable or an import of the same name.
     """
     syms = [value for kind, value in entries if kind == "sym"]
@@ -426,14 +428,14 @@ class _File:
         self.top = self.scopes[0]
 
 
-def _innermost(starts: list[int], items: list[Any], offset: int, up: Any) -> Any:
+def _innermost(starts: list[int], items: list[_T], offset: int, up: Callable[[_T], tuple[int, _T | None]]) -> _T | None:
     """The innermost of nested spans that holds an offset.
 
     @param starts (list[int]): the span starts, sorted.
-    @param items (list[Any]): the spans, in the same order.
+    @param items (list[_T]): the spans, in the same order.
     @param offset (int): the offset.
-    @param up (Any): a function that returns a span's end and its enclosing span.
-    @return (Any): the span, or None.
+    @param up (Callable[[_T], tuple[int, _T | None]]): a function that returns a span's end and its enclosing span.
+    @return (_T | None): the span, or None.
     """
     i = bisect_right(starts, offset) - 1
     current = items[i] if i >= 0 else None
@@ -492,10 +494,10 @@ class _Resolver:
                     if cls is not None:
                         cls.bases.append((f, b))
 
-    def _hit(self, key: Any, depth: int) -> tuple[bool, Any]:
+    def _hit(self, key: object, depth: int) -> tuple[bool, Any]:
         """Read a cached type-flow result, unless the depth limit cut it short at a depth deeper than a request's.
 
-        @param key (Any): the cache key.
+        @param key (object): the cache key.
         @param depth (int): the type-flow depth of the request.
         @return (tuple[bool, Any]): whether the cache holds a result for the depth, and the result.
         """
@@ -504,24 +506,24 @@ class _Resolver:
         self.deep = self.deep or self.cache[key][1] is not None
         return True, self.cache[key][0]
 
-    def _begin(self, key: Any) -> bool:
+    def _begin(self, key: object) -> bool:
         """Start computing a type-flow result: guard it against cycles and watch for the depth limit below it.
 
-        @param key (Any): the cache key.
+        @param key (object): the cache key.
         @return (bool): whether the depth limit already cut the computations that enclose it.
         """
         self.active.add(key)
         outer, self.deep = self.deep, False
         return outer
 
-    def _finish(self, key: Any, outer: bool, depth: int, result: Any) -> Any:
+    def _finish(self, key: object, outer: bool, depth: int, result: _T) -> _T:
         """Cache a type-flow result, marked with its depth when the depth limit cut it short.
 
-        @param key (Any): the cache key.
+        @param key (object): the cache key.
         @param outer (bool): whether the depth limit cut the enclosing computations.
         @param depth (int): the type-flow depth it was computed at.
-        @param result (Any): the result.
-        @return (Any): the result.
+        @param result (_T): the result.
+        @return (_T): the result.
         """
         self.active.discard(key)
         self.cache[key] = (result, depth if self.deep else None)
@@ -1337,8 +1339,9 @@ class _Resolver:
                 continue
             for index, config in enumerate(self.configs):
                 if kind == "package.json":
-                    data = _json(config.get("package.json", ""))
-                    name = data.get("name") if isinstance(data, dict) else None
+                    parsed = _json(config.get("package.json", ""))
+                    data = parsed if isinstance(parsed, dict) else {}
+                    name = data.get("name")
                     if isinstance(name, str) and name and (text == name or text.startswith(name + "/")):
                         sub = text[len(name) + 1 :]
                         entries = [sub, "src/" + sub] if sub else [data.get(k) for k in ("source", "module", "main")]
@@ -2008,7 +2011,7 @@ class _Resolver:
                 outcomes.append(("obj", found) if found is not None else None)
         return self._agree(outcomes) if outcomes and None not in outcomes else None
 
-    def _hook(self, f: _File, offset: int, kind: str, position: int, names: dict[str, Any], depth: int) -> Any:
+    def _hook(self, f: _File, offset: int, kind: str, position: int, names: dict[str, Any], depth: int) -> _Sym | None:
         """Find the class a function type gives one of its parameters, through unions and type aliases.
 
         @param f (_File): the file the type is written in.
@@ -2018,7 +2021,7 @@ class _Resolver:
         @param names (dict[str, Any]): the type parameters in scope, each mapped to (text, file, offset, names) for
             the argument or default it stands for, or None when that is not known.
         @param depth (int): the type-flow depth so far.
-        @return (Any): the class, or None when the type gives the parameter no one known class.
+        @return (_Sym | None): the class, or None when the type gives the parameter no one known class.
         """
         if position < 0:
             desc = clean_type(kind)

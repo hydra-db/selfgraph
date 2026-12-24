@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from types import ModuleType
 from typing import Any
 
@@ -41,11 +42,11 @@ class LazyPattern:
         self._source = source
         self._compiled: re.Pattern[str] | None = None
 
-    def __getattr__(self, name: str) -> Any:
+    def __getattr__(self, name: str) -> Callable[..., Any]:
         """Compile the pattern on first use and keep the named attribute, so later lookups skip this hook.
 
         @param name (str): the re.Pattern attribute, such as search or sub.
-        @return (Any): that attribute of the compiled pattern.
+        @return (Callable[..., Any]): that attribute of the compiled pattern.
         """
         if name.startswith("_"):
             raise AttributeError(name)

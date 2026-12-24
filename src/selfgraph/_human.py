@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from collections.abc import Mapping
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
@@ -21,6 +22,17 @@ _STATUS_STYLES = {
 _STATUSES = ("added", "updated", "removed", "failed", "unchanged")
 _CHANGES = ("created", "updated", "unchanged")
 _RECORDS = ("entities", "relations", "preferences", "decisions")
+
+
+def write_stderr(line: str) -> None:
+    """Write a line the user must see to the current stderr, or nothing when the process has none.
+
+    @param line (str): the line, without its newline.
+    @return (None): nothing.
+    """
+    if sys.stderr is not None:
+        sys.stderr.write(f"{line}\n")
+        sys.stderr.flush()
 
 
 def output_mode(flag: str | None, env: str | None, tty: bool) -> str:
@@ -65,7 +77,7 @@ def _score(value: float) -> str:
     return str(Decimal(value + 0.0).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP))
 
 
-def _record_line(item: Any, color: bool) -> str | None:
+def _record_line(item: object, color: bool) -> str | None:
     """One line for an entity or a relation, or None for anything else."""
     if not isinstance(item, dict) or not isinstance(item.get("id"), str) or "type" not in item:
         return None
@@ -174,21 +186,21 @@ def _insert(data: dict[str, Any], quiet: bool, color: bool) -> list[str]:
     return lines + ([f"retired: {_count(len(retired), 'relation')}"] if retired else [])
 
 
-def _records(data: Any, quiet: bool, color: bool) -> list[str] | None:
+def _records(data: object, quiet: bool, color: bool) -> list[str] | None:
     """Render an entity, a relation, a list or page of them, one line each, else None; quiet lists any result's ids."""
-    paged = isinstance(data, dict) and set(data) == {"items", "next_cursor"}
-    cursor = data["next_cursor"] if paged else None
-    items = data["items"] if paged else data if isinstance(data, list) else [data]
+    page = data if isinstance(data, dict) and set(data) == {"items", "next_cursor"} else None
+    cursor = page["next_cursor"] if page is not None else None
+    items = page["items"] if page is not None else data if isinstance(data, list) else [data]
     if quiet:
         return [item["id"] for item in items if isinstance(item, dict) and isinstance(item.get("id"), str)]
     lines = [_record_line(item, color) for item in items]
-    if any(line is None for line in lines) or (not paged and not lines):
+    if any(line is None for line in lines) or (page is None and not lines):
         return None
     rows = [line for line in lines if line is not None] or [_count(0, "item")]
     return rows + ([f"next cursor: {cursor}"] if cursor else [])
 
 
-def summary(data: Any, *, verbose: int = 0, quiet: bool = False, color: bool = False) -> str | None:
+def summary(data: object, *, verbose: int = 0, quiet: bool = False, color: bool = False) -> str | None:
     """Render a command's JSON result as a short text summary, or None when the result has no summary."""
     lines: list[str] | None = None
     if isinstance(data, dict) and "hits" in data and "query" in data:

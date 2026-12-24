@@ -61,10 +61,10 @@ def _type_name(table: str) -> str:
     return "".join(upper(w[:1]) + w[1:] for w in words)
 
 
-def _property_type(sql_type: Any) -> str:
+def _property_type(sql_type: object) -> str:
     """Map a SQL column type to the nearest SelfGraph property type by whole words, ignoring quoted values.
 
-    @param sql_type (Any): the column type text, or None.
+    @param sql_type (object): the column type text, or None.
     @return (str): the property type, string when nothing closer fits.
     """
     text = _QUOTED.sub("", str(sql_type or "")).lower()

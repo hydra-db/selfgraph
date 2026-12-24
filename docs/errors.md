@@ -399,7 +399,8 @@ another writer may have taken it over; the write stops before its next write
 statement and the SDK retries it.
 On hosted HydraDB the lease lasts 30 seconds and is renewed every 10; once a
 renewal fails long enough for it to lapse, or finds another holder, the write
-stops before its next statement with a message saying it lost the lease.
+stops before its next statement with a message saying it lost the lease. A
+FalkorDB write does the same with its 10 second lease.
 
 #### `store_busy`
 

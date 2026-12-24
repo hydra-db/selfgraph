@@ -31,6 +31,7 @@ from ._cypher import (
     LOOKUP_INDEXES,
     AutoCommitStore,
     CypherPrimitives,
+    check_lease,
     graph_properties,
 )
 
@@ -208,7 +209,7 @@ class HydraDBCloudStore(AutoCommitStore, CypherPrimitives):
         @param params (Mapping[str, Any] | None): its parameters.
         @return (CypherResult): the rows of every request.
         """
-        self._check_lease()
+        check_lease(_HELD.get(), self, f"HydraDB database {self._target['database']}")
         body = self._body(query, params)
         given = params or {}
         key = next((k for k in _SPLIT_PARAMS if len(given.get(k) or ()) > 1), None)
@@ -235,21 +236,8 @@ class HydraDBCloudStore(AutoCommitStore, CypherPrimitives):
         @param max_rows (int | None): most rows it may return, which the graph checks on the result.
         @return (CypherResult): the rows.
         """
-        self._check_lease()
+        check_lease(_HELD.get(), self, f"HydraDB database {self._target['database']}")
         return await self._send(self._body(query, params), managed=False)
-
-    def _check_lease(self) -> None:
-        """Refuse the next statement of a write whose lease has expired or passed to another writer.
-
-        @return (None): nothing.
-        """
-        held = _HELD.get()
-        if held is not None and held[0] is self and time.monotonic() >= held[1]["until"]:
-            raise TransientError(
-                f"lost the write lease on HydraDB database {self._target['database']}, so another writer may "
-                "hold it; retry the write",
-                code="write_conflict",
-            )
 
     @asynccontextmanager
     async def _hold_writers(self) -> AsyncIterator[None]:

@@ -27,6 +27,7 @@ from ..models import (
     _NoOptions,
     check_options,
 )
+from ..protocols import GraphPrimitives
 from ..retrieval import entity_at
 from ..schema import alias_refs, canonical_entity_ref, canonical_entity_type, entity_type_spellings
 from ._common import DEFAULT_PAGE_LIMIT, Resource, paginate
@@ -275,8 +276,8 @@ class Entities(Resource):
         if contradiction != "supersede":
             contradiction, caps = "off", None
 
-        async def merge(tx: Any, ns: str) -> InsertResult:
-            """Merge, then stamp what the merge wrote. @param tx (Any): transaction. @return (InsertResult): result."""
+        async def merge(tx: GraphPrimitives, ns: str) -> InsertResult:
+            """Merge, then stamp its writes. @param tx (GraphPrimitives): writer. @return (InsertResult): result."""
             since = _ops.now()
             result = await resolution.merge_entities(
                 tx, ns, survivor_id, absorbed_id, schema, contradiction=contradiction, caps=caps

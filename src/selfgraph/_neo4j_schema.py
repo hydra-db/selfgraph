@@ -8,7 +8,7 @@ from .errors import ValidationError
 from .ids import type_name
 
 if TYPE_CHECKING:
-    from .schema import Schema
+    from .schema import EntityType, RelationType, Schema
 
 _log = logging.getLogger("selfgraph")
 
@@ -43,10 +43,10 @@ _CAMEL_KEYS = {
 }
 
 
-def _mapping(value: Any, where: str) -> Mapping[str, Any]:
+def _mapping(value: object, where: str) -> Mapping[str, Any]:
     """Require a JSON object, reading each camelCase key as its snake_case form; the snake_case key wins a clash.
 
-    @param value (Any): the value.
+    @param value (object): the value.
     @param where (str): its location, for the error message.
     @return (Mapping[str, Any]): the value with snake_case keys.
     """
@@ -73,10 +73,10 @@ def _items(data: Mapping[str, Any], key: str, where: str) -> list[Any]:
     return list(value)
 
 
-def _text(value: Any, where: str) -> str:
+def _text(value: object, where: str) -> str:
     """Require a non-empty string.
 
-    @param value (Any): the value.
+    @param value (object): the value.
     @param where (str): its location, for the error message.
     @return (str): the string.
     """
@@ -136,10 +136,10 @@ def _import_type(data: Mapping[str, Any], where: str, dropped: list[str]) -> dic
     }
 
 
-def _pattern(raw: Any, where: str) -> tuple[str, str, str]:
+def _pattern(raw: object, where: str) -> tuple[str, str, str]:
     """Read one pattern as (source, relationship, target), from a 3-item list or a source/relationship/target object.
 
-    @param raw (Any): the pattern.
+    @param raw (object): the pattern.
     @param where (str): its location, for the error message.
     @return (tuple[str, str, str]): the source label, relationship label, and target label.
     """
@@ -239,11 +239,13 @@ def from_neo4j(data: Mapping[str, Any]) -> dict[str, Any]:
     return {"entities": entities, "relations": relations}
 
 
-def _export_type(label: str, spec: Any, scope: str, constraints: list, dropped: list[str]) -> dict[str, Any]:
+def _export_type(
+    label: str, spec: EntityType | RelationType, scope: str, constraints: list, dropped: list[str]
+) -> dict[str, Any]:
     """Render one SelfGraph entity or relation type as a Neo4j type, collecting its EXISTENCE constraints.
 
     @param label (str): the type name.
-    @param spec (Any): the EntityType or RelationType; aliases are kept as an extra aliases key when present.
+    @param spec (EntityType | RelationType): the type; aliases are kept as an extra aliases key when present.
     @param scope (str): "node_type" or "relationship_type".
     @param constraints (list): the running constraints, extended with one per required property.
     @param dropped (list[str]): the running list of dropped fields, extended with each json-typed property and each

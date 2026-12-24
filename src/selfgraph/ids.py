@@ -81,11 +81,11 @@ _MAX_JSON_DEPTH = 64
 MAX_SAFE_INTEGER = 2**53 - 1
 
 
-def _reject_proto_keys(value: Any) -> Any:
+def _reject_proto_keys(value: _T) -> _T:
     """Reject __proto__ keys before property or external-id values are parsed.
 
-    @param value (Any): the raw input, traversed through mappings and sequences.
-    @return (Any): the unchanged input; raises ValidationError for a __proto__ key.
+    @param value (_T): the raw input, traversed through mappings and sequences.
+    @return (_T): the unchanged input; raises ValidationError for a __proto__ key.
     """
     pending = [value]
     seen = set()
@@ -482,6 +482,7 @@ def _canonical_name(type: str, name: str) -> str:
 
 
 _F = TypeVar("_F", bound=Callable[..., Any])
+_T = TypeVar("_T")
 
 
 def _memo(fn: _F) -> _F:
@@ -493,7 +494,7 @@ def _memo(fn: _F) -> _F:
     cached = lru_cache(maxsize=1 << 16)(fn)
 
     @wraps(fn)
-    def call(*args: Any, **kwargs: Any) -> Any:
+    def call(*args: object, **kwargs: object) -> object:
         plain = all(type(arg) is str for arg in (*args, *kwargs.values()))
         return cached(*args, **kwargs) if plain else fn(*args, **kwargs)
 
@@ -524,16 +525,16 @@ def entity_id(type: str, name: str) -> str:
 
 
 @_memo
-def _canonical_id(eid: Any) -> Any:
+def _canonical_id(eid: _T) -> _T:
     """Canonicalise an entity id without validating it; text without a colon, or a non-string, is returned as is.
 
-    @param eid (Any): the entity id as given.
-    @return (Any): the canonical entity id, or eid unchanged when it has no colon or is not a string.
+    @param eid (_T): the entity id as given.
+    @return (_T): the canonical entity id, or eid unchanged when it has no colon or is not a string.
     """
     if not isinstance(eid, str) or ":" not in eid:
         return eid
     prefix, name = eid.split(":", 1)
-    return f"{slug(prefix)}:{_name_slug(name)}"
+    return cast(_T, f"{slug(prefix)}:{_name_slug(name)}")
 
 
 def _require_entity_shape(eid: str) -> None:
