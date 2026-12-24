@@ -8315,6 +8315,7 @@ async def determinism():
         pref = await graph.preferences.create("person:ada", "choice", "machine:engine", strength=0.5)
         decision = await graph.decisions.create("Pick", summary="kept")
         kept = [
+            (await graph.preferences.update(pref.id, strength=0.5000000000000001)).revision,
             (await graph.preferences.update(pref.id, strength=None, properties={"x": 1})).strength,
             (await graph.relations.update(relation.id, event_time=None, set_properties={"x": 1})).properties["x"],
             (await graph.decisions.update(decision.id, summary=None, title="Picked")).summary,

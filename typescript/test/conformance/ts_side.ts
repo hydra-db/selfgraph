@@ -8998,6 +8998,7 @@ export async function determinism(): Promise<object> {
   const pref = await graph.preferences.create("person:ada", "choice", "machine:engine", { strength: 0.5 });
   const verbDecision = await graph.decisions.create("Pick", { summary: "kept" });
   const kept = [
+    (await graph.preferences.update(pref.id, { strength: 0.5000000000000001 })).revision,
     (await graph.preferences.update(pref.id, { strength: null, properties: { x: 1 } })).strength,
     (await graph.relations.update(relation.id, { event_time: null, set_properties: { x: 1 } })).properties.x,
     (await graph.decisions.update(verbDecision.id, { summary: null, title: "Picked" })).summary,

@@ -1,20 +1,99 @@
 import { EventEmitter } from "node:events";
 import net from "node:net";
-import { expect, it, vi } from "vitest";
-import { CypherStore, FalkorDBStore, StoreError, TransientError } from "../src/index.js";
+import { afterEach, expect, it, vi } from "vitest";
+import { CypherStore, FalkorDBStore, SelfGraph, StoreError, TransientError } from "../src/index.js";
 
 const client = vi.hoisted(() => {
   const { EventEmitter: Emitter } = require("node:events") as typeof import("node:events");
-  const state = { failure: new Error("Socket closed unexpectedly"), isReady: true };
+  const lease = { on: () => undefined, sendCommand: async () => 1, close: async () => undefined };
+  const state = {
+    failure: new Error("Socket closed unexpectedly"),
+    isReady: true,
+    answer: null as ((query: string) => Promise<unknown>) | null,
+    duplicate: () => ({ ...lease, connect: async () => lease }),
+  };
   return Object.assign(new Emitter(), {
     state,
     close: async () => undefined,
     connection: Promise.resolve(state),
-    selectGraph: () => ({ query: () => Promise.reject(state.failure) }),
+    selectGraph: () => ({ query: (query: string) => state.answer?.(query) ?? Promise.reject(state.failure) }),
   });
 });
 
 vi.mock("falkordb", () => ({ FalkorDB: { connect: async () => client } }));
+
+/**
+ * Answer as a FalkorDB graph holding one preference, with floats at 15 digits like its replies.
+ *
+ * @param drop (string | null): text of the statement that loses its reply after it ran, once the edge is gone.
+ * @param held (boolean): whether the preference is stored.
+ * @return (string[]): the statements sent, filled as they run.
+ */
+function servePreference(drop: string | null, held = true): string[] {
+  const sent: string[] = [];
+  let left = drop;
+  client.state.answer = async (query) => {
+    sent.push(query);
+    let row: Record<string, unknown> | null = null;
+    if (held && query.includes("RETURN k.label AS label, k.src AS src")) {
+      row = { label: "Profile", src: "profile:person:ana" };
+    } else if (held && query.includes("type(r) AS t")) {
+      const properties = {
+        id: "preference:1",
+        ns: "t",
+        revision: 1,
+        is_current: true,
+        subject_entity: "person:ana",
+        key: "drink",
+        strength: Number((0.1 + 0.2).toPrecision(15)),
+        created_at: "2026-01-01T00:00:00+00:00",
+      };
+      const r = { relationshipType: "PREFERS", properties };
+      row = { r, from_e: "profile:person:ana", to_e: "drink:tea", t: "PREFERS" };
+    } else if (query.includes("DELETE r")) {
+      row = { n: Number(held) };
+      held = false;
+    }
+    if (left !== null && query.includes(left) && !held) {
+      left = null;
+      throw client.state.failure;
+    }
+    return { headers: Object.keys(row ?? {}), data: row ? [row] : [] };
+  };
+  return sent;
+}
+
+afterEach(() => {
+  client.state.answer = null;
+});
+
+it("reports what a FalkorDB delete whose reply was lost deleted", async () => {
+  for (const drop of ["DELETE r", "WriteGeneration"]) {
+    servePreference(drop);
+    const graph = new SelfGraph(new FalkorDBStore(), { namespace: "t" });
+    expect((await graph.preferences.delete("preference:1")).deleted_preference_versions).toBe(1);
+    await graph.close();
+  }
+  const store = new FalkorDBStore();
+  const step = ["DecisionTrace", "decision:1", "DecisionStep", "step:1", { id: "hasstep:1" }] as const;
+  for (const [drop, call] of [
+    ["CREATE (:X)", () => store.runCypher("CREATE (:X)")],
+    ["CREATE (a)-[", () => store.createEdge("t", "HAS_STEP", ...step)],
+  ] as const) {
+    const sent = servePreference(drop, false);
+    await expect(call()).rejects.toBeInstanceOf(TransientError);
+    expect(sent.filter((query) => query.includes(drop))).toHaveLength(1);
+  }
+  await store.close();
+});
+
+it("writes no new version for a strength FalkorDB returns rounded", async () => {
+  const sent = servePreference(null);
+  const graph = new SelfGraph(new FalkorDBStore(), { namespace: "t" });
+  expect((await graph.preferences.update("preference:1", { strength: 0.1 + 0.2 })).revision).toBe(1);
+  expect(sent.some((query) => query.includes("MERGE (a)-[r:"))).toBe(false);
+  await graph.close();
+});
 
 it("keeps the process up and reports a retryable error when an open FalkorDB connection drops", async () => {
   expect(client).toBeInstanceOf(EventEmitter);

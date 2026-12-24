@@ -44,6 +44,7 @@ const TRANSIENT_MARKERS = [
   "deadlock",
   "try again",
 ];
+const EDGE_CREATE = "CREATE (a)-[";
 const WRITE_LEASE_MS = 10_000;
 const WRITE_WAIT_MS = 5_000;
 const RELEASE = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0";
@@ -302,14 +303,32 @@ export class FalkorDBStore extends autoCommit(CypherPrimitives) implements Graph
   }
 
   /**
-   * Run one statement, with FalkorDB's per-query timeout when one is given.
+   * Run one of SelfGraph's statements, once more when the connection drops before its reply.
+   *
+   * The statement can have run before the drop. Every one but a plain edge CREATE has the same effect twice.
+   *
+   * @param query (string): the statement.
+   * @param params (Record<string, unknown> | null): its parameters.
+   * @return (CypherResult): the rows.
+   */
+  protected async _run(query: string, params?: Record<string, unknown> | null): Promise<CypherResult> {
+    try {
+      return await this.send(query, params);
+    } catch (exc) {
+      if (!(exc instanceof TransientError) || exc.code !== "connection_lost" || query.includes(EDGE_CREATE)) throw exc;
+      return await this.send(query, params);
+    }
+  }
+
+  /**
+   * Send one statement, with FalkorDB's per-query timeout when one is given.
    *
    * @param query (string): the statement.
    * @param params (Record<string, unknown> | null): its parameters.
    * @param timeout (number | null): seconds it may run, or null for the server default.
    * @return (CypherResult): the rows.
    */
-  protected async _run(
+  private async send(
     query: string,
     params?: Record<string, unknown> | null,
     timeout: number | null = null,
@@ -365,7 +384,7 @@ export class FalkorDBStore extends autoCommit(CypherPrimitives) implements Graph
     params?: Record<string, JsonValue> | null,
     limits: CypherLimits = {},
   ): Promise<CypherResult> {
-    const result = await this._run(query, params, limits.timeout ?? null);
+    const result = await this.send(query, params, limits.timeout ?? null);
     const rows = result.rows.length;
     if (rows && (limits.max_rows == null || rows <= limits.max_rows)) {
       const cap = await this.resultsetSize();

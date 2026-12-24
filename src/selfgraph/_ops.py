@@ -228,6 +228,18 @@ def _reject_reserved_rel_type(rtype: str, given: str) -> None:
         raise ValidationError(f"relation type {given!r} is reserved for internal use; choose another type")
 
 
+def _same_strength(left: float | None, right: float | None) -> bool:
+    """Compare two preference strengths at 15 significant digits, the most FalkorDB returns of a stored float.
+
+    @param left (float | None): the first strength.
+    @param right (float | None): the second strength.
+    @return (bool): whether they are the same strength.
+    """
+    if left is None or right is None:
+        return left is right
+    return f"{left:.15g}" == f"{right:.15g}"
+
+
 def _validate_strength(strength: float | None) -> None:
     """Validate a preference strength is a real number in the unit interval.
 
@@ -2982,10 +2994,10 @@ async def delete_relations(
     for batch in _batches(found, _RELATION_ID_BATCH):
         if delete_from is None:
             for rid in batch:
-                counts["deleted_relation_versions"] += await runner.delete_edges(ns, rid)
+                await runner.delete_edges(ns, rid)
         else:
-            sources = [e["from_id"] for rid in batch for e in versions[rid]]
-            counts["deleted_relation_versions"] += await delete_from(ns, batch, sources)
+            await delete_from(ns, batch, [e["from_id"] for rid in batch for e in versions[rid]])
+    counts["deleted_relation_versions"] = sum(map(len, versions.values()))
     await _delete_nodes_where(runner, ns, L_EVIDENCE, "target_id", found)
     counts["warnings"] = _certified_deleted(newest)
     counts["restored_relations"] = await resettle_endpoints(runner, ns, newest, caps, at)
@@ -7681,7 +7693,7 @@ async def upsert_preference(
 
     same = (
         base is not None
-        and base.strength == strength
+        and _same_strength(base.strength, strength)
         and base.about_entity == about_entity
         and _json_equal(base.properties, merged_props)
     )
@@ -7900,7 +7912,7 @@ async def update_preference(
     if (
         current.is_current
         and now_edge is None
-        and new_strength == current.strength
+        and _same_strength(new_strength, current.strength)
         and new_about == current.about_entity
         and _json_equal(new_props, current.properties)
         and to_iso(new_event_time) == to_iso(current.event_time)
@@ -8046,9 +8058,9 @@ async def delete_preference(runner: GraphPrimitives, ns: str, pid: str) -> dict[
     versions = await _typed_edge_versions(runner, ns, pid, _is_preference_type)
     if not versions:
         raise NotFoundError("Preference", pid, namespace=ns)
-    dropped = len(versions) - _authored_versions(versions)
     await _delete_evidence(runner, ns, pid)
-    return {**_NO_DELETES, "deleted_preference_versions": await runner.delete_edges(ns, pid) - dropped}
+    await runner.delete_edges(ns, pid)
+    return {**_NO_DELETES, "deleted_preference_versions": _authored_versions(versions)}
 
 
 async def _read_steps(runner: GraphPrimitives, ns: str, tid: str) -> list[DecisionStep]:

@@ -237,6 +237,18 @@ function requireIdMatchesType(eid: string, type: string): void {
 }
 
 /**
+ * Compare two preference strengths at 15 significant digits, the most FalkorDB returns of a stored float.
+ *
+ * @param left (number | null | undefined): the first strength.
+ * @param right (number | null | undefined): the second strength.
+ * @return (boolean): whether they are the same strength.
+ */
+function sameStrength(left: number | null | undefined, right: number | null | undefined): boolean {
+  if (left == null || right == null) return left === right;
+  return left.toPrecision(15) === right.toPrecision(15);
+}
+
+/**
  * Validate an entity's type, name, and resolved id before writing.
  *
  * @param eid (unknown): the resolved entity id.
@@ -3033,11 +3045,12 @@ export async function deleteRelations(
   for (const batch of batches(found, RELATION_ID_BATCH)) {
     if (runner.deleteEdgesFrom) {
       const sources = batch.flatMap((rid) => versions.get(rid)!.map((e) => e.from_id));
-      counts.deleted_relation_versions += await runner.deleteEdgesFrom(ns, batch, sources);
+      await runner.deleteEdgesFrom(ns, batch, sources);
     } else {
-      for (const rid of batch) counts.deleted_relation_versions += await runner.deleteEdges(ns, rid);
+      for (const rid of batch) await runner.deleteEdges(ns, rid);
     }
   }
+  counts.deleted_relation_versions = [...versions.values()].flat().length;
   await deleteNodesWhere(runner, ns, L_EVIDENCE, "target_id", found);
   counts.warnings = certifiedDeleted(newest);
   counts.restored_relations = await resettleEndpoints(runner, ns, newest, caps, at);
@@ -8388,7 +8401,7 @@ export async function upsertPreference(
 
   const same =
     base !== null &&
-    base.strength === strength &&
+    sameStrength(base.strength, strength) &&
     base.about_entity === aboutEntity &&
     deepEqual(base.properties, mergedProps);
   if (same && current !== null && toIso(current.event_time) === toIso(eventTime)) return current;
@@ -8601,7 +8614,7 @@ export async function updatePreference(
   if (
     current.is_current &&
     nowEdge === null &&
-    newStrength === current.strength &&
+    sameStrength(newStrength, current.strength) &&
     newAbout === current.about_entity &&
     deepEqual(newProps, current.properties) &&
     toIso(newEventTime) === toIso(current.event_time)
@@ -8713,9 +8726,9 @@ export async function deletePreference(runner: Runner, ns: string, pid: string):
   requireStr("preference id", pid);
   const versions = await typedEdgeVersions(runner, ns, pid, isPreferenceType);
   if (!versions.length) throw new NotFoundError("Preference", pid, undefined, { namespace: ns });
-  const dropped = versions.length - authoredVersions(versions);
   await deleteEvidence(runner, ns, pid);
-  return { ...NO_DELETES, warnings: [], deleted_preference_versions: (await runner.deleteEdges(ns, pid)) - dropped };
+  await runner.deleteEdges(ns, pid);
+  return { ...NO_DELETES, warnings: [], deleted_preference_versions: authoredVersions(versions) };
 }
 
 async function readSteps(runner: Runner, ns: string, tid: string): Promise<DecisionStep[]> {
