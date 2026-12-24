@@ -518,6 +518,12 @@ output goes to `selfgraph-hook.log` in the git folder, such as
 `.git/selfgraph-hook.log`, replaced on each run.
 It prints one line per hook, such as `post-commit: wrote .git/hooks/post-commit`.
 
+The index runs only for the working tree you ran install in. Repositories that
+share a `core.hooksPath` folder, and the linked worktrees of one repository,
+share the hook files, so run install in each one you want indexed, with its own
+flags. A line names its working tree by absolute path: after you move the
+repository, run install again.
+
 - The SelfGraph lines sit between `# >>> selfgraph code hook >>>` and
   `# <<< selfgraph code hook <<<`. A hook that already exists keeps its other
   lines and gets the block at its end; a hook that does not gets `#!/bin/sh`
@@ -531,11 +537,13 @@ It prints one line per hook, such as `post-commit: wrote .git/hooks/post-commit`
   script by hand, or replace the link with a file. Install and `--remove` also
   refuse, naming the hook and line, when a marker has lost its partner, rather
   than guess where the block ends.
-- Installing again replaces the block, so the latest flags and roots win, and
-  prints `unchanged` when nothing differs.
+- Installing again replaces this working tree's line in the block, so the latest
+  flags and roots win, and prints `unchanged` when nothing differs. The lines of
+  other working trees stay.
 - `--commits` also runs `code commits` on the same roots once `code index` is done.
-- `--remove` takes the block out, and deletes a hook only when nothing but a
-  shebang is left.
+- `--remove` takes this working tree's line out, the block with its last line,
+  and deletes a hook only when nothing but a shebang is left. Run it before you
+  delete a worktree.
 - Outside a git working tree, with a `DIR` that is not a directory, or with a
   credential (`--auth`, `--llm-api-key`, or a URI with a user or password), it
   fails with exit code 2 before writing anything. Set the credential as a

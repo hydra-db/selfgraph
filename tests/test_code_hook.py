@@ -1,4 +1,5 @@
 import os
+import shlex
 import stat
 import subprocess
 import sys
@@ -12,7 +13,16 @@ from selfgraph.runtime import SETTING_KEYS
 
 HOOKS = ("post-commit", "post-merge", "post-checkout")
 LOG = '>"$(git rev-parse --git-dir)/selfgraph-hook.log" 2>&1 &'
-BLOCK = f"# >>> selfgraph code hook >>>\n(selfgraph code index .) </dev/null {LOG}\n# <<< selfgraph code hook <<<\n"
+START, END = "# >>> selfgraph code hook >>>\n", "# <<< selfgraph code hook <<<\n"
+
+
+def line(run="selfgraph code index ."):
+    top = git("rev-parse", "--show-toplevel").strip()
+    return f'if [ "$(git rev-parse --show-toplevel)" = {shlex.quote(top)} ]; then ({run}) </dev/null {LOG} fi\n'
+
+
+def block():
+    return START + line() + END
 
 
 def git(*argv):
@@ -55,7 +65,7 @@ def test_writes_three_hooks_that_index_in_the_background(capsys, repo):
     assert out == [f"{name}: wrote .git/hooks/{name}" for name in HOOKS]
     for name in HOOKS:
         path = repo / ".git/hooks" / name
-        assert path.read_text() == "#!/bin/sh\n" + BLOCK
+        assert path.read_text() == "#!/bin/sh\n" + block()
         assert path.stat().st_mode & stat.S_IXUSR
     assert hook(capsys)[1] == [f"{name}: unchanged .git/hooks/{name}" for name in HOOKS]
 
@@ -66,8 +76,8 @@ def test_passes_flags_roots_and_folder_and_replaces_on_reinstall(capsys, repo):
     code, out, _ = hook(capsys, "src", ".", "--store", "kuzu", "--uri", "code db.kuzu", "--namespace", "it's")
     assert code == 0
     assert out[0] == "post-commit: wrote ../.git/hooks/post-commit"
-    run = "(cd app && selfgraph --store kuzu --uri 'code db.kuzu' --namespace 'it'\"'\"'s' code index src .)"
-    assert (repo / ".git/hooks/post-merge").read_text().splitlines()[2] == f"{run} </dev/null {LOG}"
+    run = "cd app && selfgraph --store kuzu --uri 'code db.kuzu' --namespace 'it'\"'\"'s' code index src ."
+    assert (repo / ".git/hooks/post-merge").read_text() == "#!/bin/sh\n" + START + line(run) + END
     code, _, err = hook(capsys, "--namespace", "other", "--auth", "u:p")
     assert (code, "--auth holds a credential" in err) == (2, True)
     hook(capsys, "--store", "sqlite", "--namespace", "other", "--auth", "ignored", "--start-local")
@@ -85,7 +95,7 @@ def test_keeps_other_hook_lines_and_removes_only_its_own(capsys, repo):
     hooks = repo / ".git/hooks"
     (hooks / "post-commit").write_text("#!/bin/sh\necho mine")
     hook(capsys)
-    assert (hooks / "post-commit").read_text() == "#!/bin/sh\necho mine\n" + BLOCK
+    assert (hooks / "post-commit").read_text() == "#!/bin/sh\necho mine\n" + block()
     code, out, _ = hook(capsys, "--remove")
     assert code == 0
     assert out == [
@@ -116,8 +126,56 @@ def test_refuses_a_hook_whose_block_lost_its_end_marker(capsys, repo):
 def test_honours_core_hooks_path(capsys, repo):
     git("config", "core.hooksPath", "githooks")
     assert hook(capsys)[1][0] == "post-commit: wrote githooks/post-commit"
-    assert (repo / "githooks/post-checkout").read_text() == "#!/bin/sh\n" + BLOCK
+    assert (repo / "githooks/post-checkout").read_text() == "#!/bin/sh\n" + block()
     assert not (repo / ".git/hooks/post-checkout").exists()
+
+
+def test_shared_hooks_folder_keeps_a_line_per_repository(capsys, repo, tmp_path, monkeypatch):
+    git("config", "--file", str(tmp_path / "gitconfig"), "core.hooksPath", str(tmp_path / "hooks"))
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+    shared = tmp_path / "hooks/post-commit"
+    shared.parent.mkdir()
+    shared.write_text(f"#!/bin/sh\n{START}(selfgraph code index .) </dev/null {LOG}\n{END}")
+    hook(capsys, "--namespace", "app")
+    first = line("selfgraph --namespace app code index .")
+    assert shared.read_text() == "#!/bin/sh\n" + START + first + END
+    git("init", "-q", str(tmp_path / "it's other"))
+    os.chdir(tmp_path / "it's other")
+    assert hook(capsys, "--remove")[1][0] == f"post-commit: unchanged {shared.as_posix()}"
+    hook(capsys, "--namespace", "other")
+    second = line("selfgraph --namespace other code index .")
+    assert shared.read_text() == "#!/bin/sh\n" + START + first + second + END
+    os.chdir(repo)
+    assert "unchanged" in hook(capsys, "--namespace", "app")[1][0]
+    hook(capsys, "--remove")
+    assert shared.read_text() == "#!/bin/sh\n" + START + second + END
+    os.chdir(tmp_path / "it's other")
+    hook(capsys, "--remove")
+    assert not shared.exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the fake CLI is a shell script")
+def test_each_worktree_runs_only_its_own_line(capsys, repo, tmp_path, monkeypatch):
+    fake, ran = tmp_path / "fake-selfgraph", tmp_path / "ran"
+    fake.write_text(f'#!/bin/sh\nprintf "%s\\n" "$PWD $2" >> "{ran}"\n')
+    fake.chmod(0o755)
+    monkeypatch.setattr("selfgraph.cli.server_command", lambda bare=True: (str(fake), ["mcp"]))
+    commit = ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x")
+    git(*commit)
+    linked, bare = tmp_path / "linked", tmp_path / "bare"
+    git("worktree", "add", "-q", str(linked))
+    hook(capsys, "--namespace", "app")
+    os.chdir(linked)
+    hook(capsys, "--namespace", "linked")
+    git("worktree", "add", "-q", str(bare))
+    for tree in (bare, repo, linked):
+        git("-C", str(tree), *commit)
+    want = sorted(f"{os.path.realpath(tree)} {name}" for tree, name in ((repo, "app"), (linked, "linked")))
+    deadline = time.monotonic() + 20
+    while not (ran.exists() and ran.read_text().count("\n") >= 2) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    time.sleep(0.5)
+    assert sorted(ran.read_text().splitlines()) == want
 
 
 @pytest.mark.parametrize(
@@ -153,7 +211,7 @@ def test_refuses_hooks_the_block_cannot_run_in_and_appends_to_sh_compatible_ones
     text = "#!/usr/bin/env bash\nexec >&2\necho mine\n"
     (hooks / "post-merge").write_text(text)
     assert hook(capsys)[0] == 0
-    assert (hooks / "post-merge").read_text() == text + BLOCK
+    assert (hooks / "post-merge").read_text() == text + block()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="symlinks need extra rights on Windows")
@@ -216,16 +274,11 @@ def test_hook_runs_this_install_and_the_store_set_in_the_environment(capsys, rep
     run = (repo / ".git/hooks/post-commit").read_text().splitlines()[2]
     flag = "-P" if sys.version_info >= (3, 11) else "-I"
     command = f"{sys.executable} {flag} -m selfgraph --store sqlite --uri /data/code.sqlite --namespace app"
-    assert run.startswith(f"({command} code index .)")
+    assert f"; then ({command} code index .) <" in run
 
 
 def test_hook_leaves_a_credential_set_in_the_environment_to_git(capsys, repo, monkeypatch):
     monkeypatch.setenv("SELFGRAPH_STORE", "neo4j")
     monkeypatch.setenv("SELFGRAPH_URI", "bolt://neo4j:s3cret@127.0.0.1:7687")
     assert hook(capsys)[0] == 0
-    assert (
-        (repo / ".git/hooks/post-commit")
-        .read_text()
-        .splitlines()[2]
-        .startswith("(selfgraph --store neo4j code index .)")
-    )
+    assert "; then (selfgraph --store neo4j code index .) <" in (repo / ".git/hooks/post-commit").read_text()
