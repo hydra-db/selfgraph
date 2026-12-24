@@ -2797,6 +2797,7 @@ export async function mergeEntities(
       );
     }),
     extraction_fingerprint: null,
+    exported_at: null,
   };
   const rowsOf = (target: string): Promise<Props[]> => ops.nodesWhere(runner, ns, L_EVIDENCE, "target_id", [target]);
   const raw = new Map<string, Props[]>();

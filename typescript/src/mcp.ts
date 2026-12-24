@@ -260,6 +260,7 @@ export const FACTS_SCHEMA: JsonSchema = {
       status: described("string", "active, completed or reversed.", { enum: [...Status.options] }),
       event_time: WHEN,
     }),
+    exported_at: described("string", "When export_facts wrote these facts; a record changed since keeps its values."),
   },
   additionalProperties: false,
 };
@@ -591,7 +592,7 @@ export const TOOLS: Tool[] = [
       const next = { ...(settings ?? settingsFromEnv()), namespace: a.namespace };
       const switched = buildGraph(next, g.store);
       telemetryOwners.get(switched)!.telemetry = telemetryOwners.get(g)!.telemetry;
-      telemetryOwners.get(switched)!.finishes_incomplete = toolsSetting(next.tools) !== "core";
+      telemetryOwners.get(switched)!.adds_only = toolsSetting(next.tools) === "core";
       const selected = graphScope.getStore();
       if (selected === undefined) {
         settings = next;
@@ -1723,7 +1724,7 @@ const graph = new Lazy(async () => {
   if (settings === null) settings = settingsFromEnv();
   const g = SelfGraph.connect(settings);
   const owner = telemetryOwners.get(g);
-  if (owner) owner.finishes_incomplete = toolsSetting(settings.tools) !== "core";
+  if (owner) owner.adds_only = toolsSetting(settings.tools) === "core";
   try {
     await g.initialize();
   } catch (exc) {

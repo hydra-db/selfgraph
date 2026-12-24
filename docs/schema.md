@@ -264,6 +264,7 @@ result full of `dropped_off_schema` warnings.
 | `dropped_off_schema` | In strict mode, `insert.text` dropped an extracted item that breaks the schema or references a dropped one. |
 | `entity_merged` | Entity resolution folded an entity into another. See [Entity resolution](resolution.md). |
 | `merge_self_loop` | A merge would have joined both ends of a relation, so the relation was dropped. Unmerging restores it. |
+| `stored_kept` | A stored record kept its values over an insert's: it changed after the [facts were exported](retrieval.md#export-as-facts), or the MCP `core` profile cannot change a stored decision. |
 | `certified_kept` | A [certified](trust.md#certification) relation stayed current where a contradiction or a replaced source would have retired it. |
 | `certified_dropped` | A write, an insert or `relations.update`, changed a certified relation, so its new revision is not certified. |
 | `certified_deleted` | A relation or entity delete removed a certified relation. Returned in the delete result. |

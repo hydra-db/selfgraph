@@ -264,3 +264,40 @@ def test_core_profile_finishes_an_incomplete_version_when_it_restates_every_fact
             assert [(r.from_entity, r.type, r.to_entity) for r in found] == [added, left]
     finally:
         run(srv.configure())
+
+
+@needs_mcp
+def test_core_profile_does_not_change_a_stored_decision():
+    decision = {"id": "decision:db", "title": "Pick a database"}
+    first = {**decision, "status": "active", "outcome_entity": "company:acme"}
+    change = {**decision, "status": "reversed", "outcome_entity": "person:ann", "summary": "Cheaper"}
+    try:
+        for tools, switch in (("core", False), ("core", True), ("write", False)):
+            with mcp_session(prefix="policy", tools=tools):
+                server = srv.build_server()
+                graph = run(srv._graph_handle())
+                writer = SelfGraph(graph.store, namespace=graph.namespace)
+                run(writer.insert.facts({"entities": PEOPLE, "decisions": [first]}))
+                if switch:
+                    for namespace in (f"{graph.namespace}-other", graph.namespace):
+                        assert _call(server, "use_namespace", {"namespace": namespace})[0] is False
+                failed, out = _call(server, "insert_facts", {"facts": {"decisions": [change]}})
+                stored = run(writer.decisions.get("decision:db"))
+                assert (failed, stored.summary) == (False, "Cheaper")
+                if tools == "write":
+                    assert (stored.status, stored.outcome_entity, out.get("warnings", [])) == (
+                        "reversed",
+                        "person:ann",
+                        [],
+                    )
+                    continue
+                assert (stored.status, stored.outcome_entity) == ("active", "company:acme")
+                assert [(w["code"], w["message"]) for w in out["warnings"]] == [
+                    (
+                        "stored_kept",
+                        "decision decision:db keeps its stored outcome_entity, status, because the core tool profile "
+                        "cannot change a stored decision",
+                    )
+                ]
+    finally:
+        run(srv.configure())

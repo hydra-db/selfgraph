@@ -1322,6 +1322,7 @@ class Extraction(TopInputModel):
     preferences: list[PreferenceInput] = Field(default_factory=list)
     decisions: list[DecisionTraceInput] = Field(default_factory=list)
     extraction_fingerprint: str | None = None
+    exported_at: FactsTime = None
 
 
 class ExportFacts(Extraction):

@@ -2686,6 +2686,19 @@ EXPORT_FACTS = {
         }
     ],
 }
+EXPORT_CHANGED = {
+    "entities": [{"id": "person:ann", "name": "Ann", "aliases": ["Anna"], "properties": {"age": 41}}],
+    "relations": [
+        {
+            "from_entity": "person:ann",
+            "type": "WORKS_AT",
+            "to_entity": "company:globex",
+            "properties": {"role": "lead"},
+            "event_time": "2023-01-01",
+        }
+    ],
+    "decisions": [{"title": "Hire", "actor_entity": "person:ann", "status": "reversed"}],
+}
 EXPORT_LATER = {
     "entities": [{"type": "Person", "name": "Cy"}, {"type": "Person", "name": "Dee"}],
     "relations": [
@@ -7285,7 +7298,16 @@ async def export_round_trip(graph):
     await g.insert.facts(EXPORT_LATER)
     first = await g.export_facts()
     await back.insert.facts(first, placeholders=True)
-    return to_jsonable({"first": first, "second": await back.export_facts()})
+    second = await back.export_facts()
+    await g.insert.facts(EXPORT_CHANGED)
+    stale = await g.insert.facts(first, placeholders=True)
+    return to_jsonable(
+        {
+            "first": first,
+            "second": second,
+            "stale": [[f"{w.code}: {w.message}" for w in stale.warnings], stale.outcomes, await g.export_facts()],
+        }
+    )
 
 
 async def snapshot_case(graph):
@@ -7787,7 +7809,7 @@ async def dump(graph, ns):
             },
             "raw_steps": sorted(await store.match_nodes(ns, "DecisionStep"), key=lambda row: row["id"]),
             "raw_entities": raw_entities,
-            "export_facts": to_jsonable(await graph.export_facts()),
+            "export_facts": {**to_jsonable(await graph.export_facts()), "exported_at": None},
             "filters": filters,
             "evidence": evidence,
             "raw_evidence": sorted(raw_evidence, key=lambda r: r["id"]),

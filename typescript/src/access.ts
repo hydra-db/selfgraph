@@ -157,7 +157,7 @@ export class GraphAccess {
   readonly answerIndex = new Map<string, readonly [string | null, AnswerIndex]>();
   readonly schedule: ScheduleHeld = new Map();
   telemetry: UsageReporter | null = null;
-  finishes_incomplete = true;
+  adds_only = false;
 
   /**
    * One namespace of a store, initialized on first use, with reads and retried transactional writes.

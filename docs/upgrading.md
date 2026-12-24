@@ -49,6 +49,10 @@ details. Do not delete the Kuzu file before the migration finishes.
   `--allow-remote-code` or `SELFGRAPH_ALLOW_REMOTE_CODE=1`.
 - The `run_cypher` tool rejects `SHOW` statements. `run_cypher` in the Python and
   TypeScript API still runs them.
+- Under the default `core` tool profile, an insert can fill the empty fields of a stored
+  decision but not change its values. Before: `insert_facts` could set a decision to
+  `reversed`. After: it keeps the stored status with a `stored_kept` warning, so start the
+  server with `--tools write` to change decisions.
 
 ## CLI
 
@@ -85,6 +89,11 @@ details. Do not delete the Kuzu file before the migration finishes.
   time to read them.
 - A `provider=` reranker runs only where reranking would run `embeddings`, such as
   `level="max"` or `rerank="embeddings"`, not at the default level ([tiers](tiers.md#rules)).
+- `export_facts` adds `exported_at`, and an insert of those facts no longer undoes later
+  work. Before: inserting an old export put back its values. After: a record written or
+  retired since the export stays as it is, with a `stored_kept` warning. Remove
+  `exported_at` first to go back to the exported values, or to read the file with 0.4.0 or
+  older.
 
 ## Changed ids
 

@@ -547,7 +547,9 @@ await graph.decisions.create(
   stored decision. Use distinct titles or an explicit `id` for distinct decisions.
 - An insert that restates a stored decision keeps every field it leaves out. A
   missing field or an empty `steps` or `alternative_entities` keeps the stored
-  value, and a given one replaces it. A new decision without a `status` is
+  value, and a given one replaces it, except over MCP in the
+  [`core` profile](mcp.md#argument-rules), and in an
+  [export](retrieval.md#export-as-facts) older than the stored decision. A new decision without a `status` is
   `"completed"`, and so is one without a `status` that was `reversed` only
   because its [source stopped stating it](inserting.md#replacing-a-source).
   `DecisionTraceInput.status` is therefore `None` until the insert fills it. To clear a field, use `decisions.update(clear=[...])`.

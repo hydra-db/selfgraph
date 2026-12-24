@@ -116,7 +116,57 @@ function suite(spec: StoreSpec) {
     ]);
     const empty = employer();
     await empty.insert.facts(out, { placeholders: true });
-    expect(dumps(await empty.exportFacts())).toBe(dumps(out));
+    const again = await empty.exportFacts();
+    expect(String(again.exported_at) > String(out.exported_at)).toBe(true);
+    expect(dumps({ ...again, exported_at: null })).toBe(dumps({ ...out, exported_at: null }));
+  });
+
+  it("does not undo what was written since when an old export is inserted", async () => {
+    const g = open();
+    const pref = { subject_entity: "person:ann", key: "db", value_entity: "tool:pg" };
+    const liked = { ...pref, key: "editor", strength: 0.2 };
+    const decision = { title: "Pick a database", actor_entity: "person:ann", outcome_entity: "tool:pg" };
+    const uses = ends("person:ann", "USES", "tool:pg");
+    const knows = ends("person:ann", "KNOWS", "tool:pg");
+    const entity = (type: string, name: string) => ({ type, name, properties: { note: "old" } });
+    await g.insert.facts({
+      entities: [entity("Person", "Ann"), entity("Tool", "PG"), entity("Tool", "My")],
+      relations: [{ ...uses, properties: { plan: "old" } }, knows],
+      preferences: [pref, liked],
+      decisions: [{ ...decision, status: "active" }],
+    });
+    const old = await g.exportFacts();
+    expect((await g.insert.facts(old)).status).toBe("unchanged");
+    await g.insert.facts({
+      entities: [{ ...entity("Person", "Ann"), properties: { note: "new" } }],
+      relations: [{ ...uses, properties: { plan: "new" }, event_time: "2024-01-01" }],
+      preferences: [
+        { ...pref, stance: "disinterest" },
+        { ...liked, strength: 0.9 },
+      ],
+      decisions: [{ ...decision, status: "reversed", outcome_entity: "tool:my" }],
+    });
+    await g.relations.end(relationId("person:ann", "KNOWS", "tool:pg"));
+    const before = await g.exportFacts();
+
+    const late = await g.insert.facts(old);
+    const exported = "after these facts were exported, so it";
+    const [db, editor] = ["db", "editor"].map((key) => old.preferences!.find((p) => p.key === key)!.id);
+    expect(late.warnings.every((w) => w.code === "stored_kept")).toBe(true);
+    expect(late.warnings.map((w) => w.message).sort()).toEqual(
+      [
+        `entity person:ann was written ${exported} keeps its stored properties`,
+        `relation ${relationId("person:ann", "USES", "tool:pg")} was written ${exported} keeps its stored properties`,
+        `relation ${relationId("person:ann", "KNOWS", "tool:pg")} was retired ${exported} stays retired`,
+        `preference ${db} was retired ${exported} stays retired`,
+        `preference ${editor} was written ${exported} keeps its stored strength`,
+        `decision ${late.decisions[0]!.id} was written ${exported} keeps its stored outcome_entity, status`,
+      ].sort(),
+    );
+    expect(late.status).toBe("unchanged");
+    expect({ ...(await g.exportFacts()), exported_at: null }).toEqual({ ...before, exported_at: null });
+    await g.insert.facts({ ...old, exported_at: null });
+    expect((await g.decisions.get(late.decisions[0]!.id))!.status).toBe("active");
   });
 
   it("starts a new relation with its inserted certifications and leaves a stored one alone", async () => {
@@ -171,9 +221,12 @@ it("exports to stdout or a file that insert facts reads back", () => {
   const file = join(dir, "facts.json");
   const counts = { entities: 4, relations: 5, preferences: 1, decisions: 1 };
   expect(cli("source", ["export", "facts", file]).out).toEqual({ file, ...counts });
-  expect(readFileSync(file, "utf8")).toBe(`${dumps(out)}\n`);
+  const text = readFileSync(file, "utf8");
+  expect(text).toBe(`${dumps({ ...out, exported_at: JSON.parse(text).exported_at })}\n`);
   expect(cli("copy", ["insert", "facts", file, "--placeholders"]).code).toBe(0);
-  expect(cli("copy", ["export", "facts"]).out).toEqual(out);
+  const copied = cli("copy", ["export", "facts"]).out as Extraction;
+  expect(String(copied.exported_at) > String(out.exported_at)).toBe(true);
+  expect({ ...copied, exported_at: null }).toEqual({ ...out, exported_at: null });
   const bad = cli("source", ["export", "facts", dir]);
   expect([bad.code, bad.err]).toEqual([
     2,

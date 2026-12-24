@@ -91,8 +91,17 @@ function expectSharedResults(ops: unknown, store: string): void {
     nel_space: [0, "Ann\x85Lee works", 0, 13],
     bom_not_space: [1, null, null, null],
   });
-  const exported = (ops as { export_facts: { first: unknown; second: unknown } }).export_facts;
-  expect(exported.second, "an export inserts back to the same facts").toEqual(exported.first);
+  const exported = (ops as { export_facts: { first: object; second: object; stale: [string[]] } }).export_facts;
+  expect({ ...exported.second, exported_at: null }, "an export inserts back to the same facts").toEqual({
+    ...exported.first,
+    exported_at: null,
+  });
+  const kept = exported.stale[0].filter((w) => w.startsWith("stored_kept: "));
+  expect(kept.map((w) => w.split(" ")[1]).sort(), "an old export keeps later writes").toEqual([
+    "decision",
+    "entity",
+    "relation",
+  ]);
   const plural = (ops as { retrieval_plural_seeds: Record<string, { seeds: string[]; verdict: string }> })
     .retrieval_plural_seeds;
   expect(Object.values(plural).map((row) => [row.seeds.length > 0, row.verdict])).toEqual(

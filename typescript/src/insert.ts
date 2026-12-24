@@ -574,13 +574,14 @@ export class Insert {
         await ops.lockKeys(tx, ns, [ids.sourceNodeId(source.source_id)]);
       }
       const missing: string[] | undefined = placeholders ? [] : undefined;
-      const canonical = await ops.validateFacts(
+      const valid = await ops.validateFacts(
         tx,
         ns,
         facts,
         (o) => canonicalizeStoredTypes(tx, ns, o, activeSchema),
         missing,
       );
+      const [canonical, outdated] = await ops.keepNewer(tx, ns, valid);
       const stamped = {
         ...canonical,
         relations: canonical.relations.map((r) => ({ ...r, event_time: r.event_time ?? source.default_event_time })),
@@ -595,7 +596,7 @@ export class Insert {
       }
       const maxCount = mode === "strict" && conflicts !== "off";
       const checked = await enforceSchema(tx, ns, resolved, activeSchema, mode, true, maxCount, null, true);
-      const found = extracted ? [] : ops.foldedWarnings(canonical);
+      const found = [...outdated, ...(extracted ? [] : ops.foldedWarnings(canonical))];
       if (mode === "strict" && conflicts === "warn")
         await ops.requireMaxCount(tx, ns, caps, resolved.relations, source.default_event_time, createdAt);
       await ops.requireRelationIdentities(tx, ns, resolved.relations);
@@ -698,12 +699,17 @@ export class Insert {
       const preferences = await reviseRestated(tx, ns, source.source_id, written, createdAt);
 
       const decisions = [];
+      const rewritten = new Set<string>();
       for (const given of resolved.decisions) {
         const tid = given.id || ids.decisionId(given.actor_entity, given.title);
         await tx.lockNode(ns, L_TRACE, tid);
         const stored = await ops.getTrace(tx, ns, tid);
         const revived = stored !== null && (await ops.reversedBySource(tx, ns, stored));
-        const dec = restated(given, stored, source.default_event_time, revived);
+        const merged = restated(given, stored, source.default_event_time, revived);
+        const adds = this.graph.adds_only;
+        const [dec, kept] = ops.keepDecision(merged, stored, revived, facts.exported_at, adds, rewritten);
+        rewritten.add(tid);
+        found.push(...kept);
         decisions.push(
           await ops.upsertTrace(tx, ns, {
             tid,
@@ -741,7 +747,7 @@ export class Insert {
           source_id: source.source_id,
           source_version: sourceVersion,
           replace: source.replace_source === true,
-          finishes: this.graph.finishes_incomplete,
+          finishes: !this.graph.adds_only,
           prior: source.replace_source ? prior : await ops.sourceTargets(tx, ns, source.source_id, sourceVersion),
           relations,
           stated,

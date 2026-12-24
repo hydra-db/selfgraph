@@ -162,7 +162,10 @@ def test_cli_exports_snapshot_and_facts_to_stdout_for_a_dash(capsys, monkeypatch
     monkeypatch.chdir(tmp_path)
     run(dispatch(g, build_parser().parse_args(["export", "snapshot", "-"])))
     assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == _rows(g)
-    assert cli(g, ["export", "facts", "-"], capsys) == to_jsonable(run(g.export_facts()))
+    facts = cli(g, ["export", "facts", "-"], capsys)
+    again = to_jsonable(run(g.export_facts()))
+    assert facts["exported_at"] < again["exported_at"]
+    assert {**facts, "exported_at": None} == {**again, "exported_at": None}
     assert list(tmp_path.iterdir()) == []
 
 

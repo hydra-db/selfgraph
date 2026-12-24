@@ -503,7 +503,10 @@ it("exports snapshot and facts to stdout for a dash", () => {
       cwd,
     }).out;
   expect(dash(["snapshot", "-"])).toEqual(cli("dash", ["export", "snapshot"]).out);
-  expect(dash(["facts", "-"])).toEqual(cli("dash", ["export", "facts"]).out);
+  expect({ ...(dash(["facts", "-"]) as object), exported_at: null }).toEqual({
+    ...(cli("dash", ["export", "facts"]).out as object),
+    exported_at: null,
+  });
   expect(readdirSync(cwd)).toEqual([]);
 });
 

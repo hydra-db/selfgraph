@@ -608,6 +608,9 @@ the library:
   [incomplete version](inserting.md#inserting-the-same-text-again) again adds
   facts but retires none. If the version holds facts the call leaves out, it stays
   incomplete until a writer with a larger profile, the SDK, or a sync finishes it.
+- Under `core`, an insert that names a stored decision can fill its empty fields
+  but not change a value, such as its `status`. The stored values stay, with a
+  [`stored_kept`](errors.md#stored_kept) warning.
 - `insert_text`'s `instructions` and `prompts` override the server's extraction
   settings.
 

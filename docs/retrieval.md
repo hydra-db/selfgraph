@@ -868,7 +868,13 @@ JSON, since times are `datetime` objects. In TypeScript it is an `ExportFacts` o
   [certifications](trust.md#certification); current preferences; and decisions
   with their steps. Ids are kept.
 - Each list is ordered by id, and a field appears only when it is set, so both
-  SDKs write the same file.
+  SDKs write the same file but for `exported_at`.
+- `exported_at` is when the export began. An insert of facts that carry it does not
+  undo later work: an entity, relation, preference, or decision written since then
+  keeps its stored values, and a relation or preference retired since stays
+  retired, each with a [`stored_kept`](errors.md#stored_kept) warning when the
+  facts say otherwise. To go back to the exported values, remove `exported_at`
+  before the insert.
 - Retired versions, sources and chunks, merge records, and entity evidence are
   left out. Relation evidence is listed without its source version, the way an
   insert without a source records it, once per record that insert would keep.
@@ -876,7 +882,7 @@ JSON, since times are `datetime` objects. In TypeScript it is an `ExportFacts` o
   to restore them. A decision step whose relation is retired is left out.
 
 Inserting an export into an empty namespace, with the same settings, and
-exporting again gives the same JSON.
+exporting again gives the same JSON but for `exported_at`.
 
 ## Snapshot backup and restore
 

@@ -10,6 +10,11 @@ under Unreleased here.
 
 ## Unreleased
 
+### Changed
+
+- `export_facts` records `exported_at`, and inserting those facts keeps any record written or retired since, with a `stored_kept` warning. Remove `exported_at` to go back to the exported values; 0.4.0 and older reject the field (#1905).
+- On an MCP server with the default `core` tool profile, `insert_facts` and `insert_text` no longer change a value of a stored decision, such as its `status`. Start the server with `--tools write` to allow it (#1905).
+
 ## 0.4.0
 
 ### Added
