@@ -6758,8 +6758,12 @@ async def code_impact(graph):
                 {"type": "Class", "name": "Service", "properties": java},
                 {"type": "Method", "name": "Service.Service", "properties": java},
                 {"type": "Method", "name": "Service.run", "properties": java},
+                {"type": "Class", "name": "Sub", "properties": java},
+                {"type": "Function", "name": "m"},
             ],
             "relations": [
+                {"id": "relation:ss", "from_entity": "class:sub", "type": "EXTENDS", "to_entity": "class:service"},
+                {"id": "relation:ms", "from_entity": "function:m", "type": "CONSTRUCTS", "to_entity": "class:sub"},
                 {"id": "relation:hs", "from_entity": "function:h", "type": "CONSTRUCTS", "to_entity": "class:service"},
                 {
                     "id": "relation:sc",
@@ -6797,6 +6801,7 @@ async def code_impact(graph):
                 walk(await g.code.impact("function:a", direction="out", as_of="2025-01-01")),
                 walk(await g.code.impact("function:h", direction="out")),
                 walk(await g.code.impact("function:k")),
+                walk(await g.code.impact("function:m", direction="out")),
                 walk(await g.code.impact("method:service-service", types=["CALLS"])),
             ],
             "full": await g.code.impact("Function:E", max_depth=1),
