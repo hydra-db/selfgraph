@@ -42,6 +42,7 @@ from ..llm.base import summarize_error
 from ..models import ContextEvidence, Stance, Status, check_options, validation_error
 from ..resolution import ResolverMode
 from ..resources._common import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT
+from ..resources.maintenance import check_prune
 from ..retrieval import MAX_DEPTH, MAX_TERM_CHARS, MAX_TERMS
 from ..runtime import (
     DECISION_CLEARABLE,
@@ -2242,7 +2243,9 @@ def _schedule(settings: GraphSettings, every: str | None, prune: str | None) -> 
             code="invalid_setting",
             field="maintenance_prune",
         )
-    return seconds, scheduled_prune(options)
+    planned = scheduled_prune(options)
+    check_prune(**planned)
+    return seconds, planned
 
 
 async def _maintain(every: float, prune: dict[str, Any]) -> None:
@@ -2481,6 +2484,13 @@ def _http_options(host: str, port: int | str, token: str | None) -> tuple[str, i
         raise ValidationError(
             "the token has leading or trailing whitespace or a control character, which no HTTP client can send; "
             "remove it, such as a \\r left by a file saved with Windows line endings",
+            code="invalid_setting",
+            field="token",
+        )
+    if token is not None and not token.isascii():
+        raise ValidationError(
+            "the token has a character outside ASCII, which HTTP clients refuse or encode differently; "
+            "pass a random one, such as the output of openssl rand -hex 32",
             code="invalid_setting",
             field="token",
         )

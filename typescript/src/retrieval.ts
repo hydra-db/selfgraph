@@ -2798,7 +2798,8 @@ async function assemble(
   for (const p of [...preferences].sort(prefRank)) {
     const verb = preferenceEdgeType(p.stance).toLowerCase();
     const since = conflicted.has(p.id) ? `, since ${toIso(ops.effectiveTime(p))?.slice(0, 10)}` : "";
-    let line = `${nameOf(p.subject_entity)} ${verb} ${nameOf(p.value_entity)} (${p.key}${since})`;
+    const about = p.about_entity !== null && names.has(p.about_entity) ? `, about ${names.get(p.about_entity)}` : "";
+    let line = `${nameOf(p.subject_entity)} ${verb} ${nameOf(p.value_entity)} (${p.key}${about}${since})`;
     if (p.strength !== null) line += ` [strength ${pyFloatRepr(p.strength)}]`;
     const labels: ContextLabel[] = [];
     if (conflicted.has(p.id)) labels.push("conflict");
@@ -3208,7 +3209,8 @@ async function run(
   }
   const names = new Map(entities.map((e) => [e.id, displayName(e)]));
   const mentioned = new Set<string>();
-  for (const p of preferences) mentioned.add(p.subject_entity).add(p.value_entity);
+  for (const p of preferences)
+    for (const x of [p.subject_entity, p.value_entity, p.about_entity]) if (x) mentioned.add(x);
   for (const d of decisions) for (const x of [d.outcome_entity, ...d.alternative_entities]) if (x) mentioned.add(x);
   await load(
     store,

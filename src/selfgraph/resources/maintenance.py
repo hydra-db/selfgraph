@@ -54,6 +54,61 @@ def _require_not_future(name: str, at: datetime, action: str) -> None:
         raise ValidationError(f"{name} {json_iso(at)} is in the future; {action} a past or present time")
 
 
+def check_prune(
+    *,
+    min_relevance: float | None = None,
+    older_than: date | str | None = None,
+    types: list[str] | None = None,
+    relation_types: list[str] | None = None,
+    orphaned: bool = False,
+    retired_before: date | str | None = None,
+    include_certified: bool = False,
+    max_delete: int | None = None,
+    dry_run: bool = True,
+) -> tuple[datetime | None, datetime | None, bool]:
+    """Validate the arguments of a prune, before it reads the graph or a schedule starts running it.
+
+    @param min_relevance (float | None): as for Maintenance.prune, like every other parameter.
+    @param older_than (date | str | None): a time at most one minute ahead.
+    @param types (list[str] | None): entity types.
+    @param relation_types (list[str] | None): relation types.
+    @param orphaned (bool): match orphans.
+    @param retired_before (date | str | None): a time at most one minute ahead.
+    @param include_certified (bool): match certified relations.
+    @param max_delete (int | None): a bound of at least 0.
+    @param dry_run (bool): plan only.
+    @return (tuple[datetime | None, datetime | None, bool]): the older_than and retired_before times, and whether a
+        criterion other than retired_before is set.
+    """
+    if min_relevance is not None:
+        _m.require_number("min_relevance", min_relevance, upper=1)
+    older_than = _ops.parse_time(older_than, "older_than")
+    cutoff = None if older_than is None else aware(older_than)
+    if cutoff is not None:
+        _require_not_future("older_than", cutoff, "prune removes items older than")
+    retired_before = _ops.parse_time(retired_before, "retired_before")
+    before = None if retired_before is None else aware(retired_before)
+    if before is not None:
+        _require_not_future("retired_before", before, "prune removes versions retired before")
+    for name, value in (("types", types), ("relation_types", relation_types)):
+        if value is not None:
+            _ops._require_list(name, value)
+    _ops._require_bool("orphaned", orphaned)
+    _ops._require_bool("include_certified", include_certified)
+    _ops._require_bool("dry_run", dry_run)
+    if max_delete is not None:
+        _ops._require_int("max_delete", max_delete)
+        if max_delete < 0:
+            raise ValidationError(f"max_delete must be >= 0, got {_ids.number_text(max_delete)}", field="max_delete")
+    current = min_relevance is not None or older_than is not None or orphaned
+    if not current and before is None:
+        raise ValidationError(
+            "prune needs min_relevance, older_than, orphaned, or retired_before; "
+            "types and relation_types only narrow them"
+        )
+    return cutoff, before, current
+
+
 class Maintenance(Resource):
     async def decay(
         self,
@@ -195,34 +250,17 @@ class Maintenance(Resource):
                 "dry_run",
             ],
         )
-        if min_relevance is not None:
-            _m.require_number("min_relevance", min_relevance, upper=1)
-        older_than = _ops.parse_time(older_than, "older_than")
-        cutoff = None if older_than is None else aware(older_than)
-        if cutoff is not None:
-            _require_not_future("older_than", cutoff, "prune removes items older than")
-        retired_before = _ops.parse_time(retired_before, "retired_before")
-        before = None if retired_before is None else aware(retired_before)
-        if before is not None:
-            _require_not_future("retired_before", before, "prune removes versions retired before")
-        for name, value in (("types", types), ("relation_types", relation_types)):
-            if value is not None:
-                _ops._require_list(name, value)
-        _ops._require_bool("orphaned", orphaned)
-        _ops._require_bool("include_certified", include_certified)
-        _ops._require_bool("dry_run", dry_run)
-        if max_delete is not None:
-            _ops._require_int("max_delete", max_delete)
-            if max_delete < 0:
-                raise ValidationError(
-                    f"max_delete must be >= 0, got {_ids.number_text(max_delete)}", field="max_delete"
-                )
-        current = min_relevance is not None or older_than is not None or orphaned
-        if not current and before is None:
-            raise ValidationError(
-                "prune needs min_relevance, older_than, orphaned, or retired_before; "
-                "types and relation_types only narrow them"
-            )
+        cutoff, before, current = check_prune(
+            min_relevance=min_relevance,
+            older_than=older_than,
+            types=types,
+            relation_types=relation_types,
+            orphaned=orphaned,
+            retired_before=retired_before,
+            include_certified=include_certified,
+            max_delete=max_delete,
+            dry_run=dry_run,
+        )
         narrowed = types is not None or relation_types is not None
         await self._c._ensure_ready()
         type_key = partial(_ops.entity_type_key, canonical=partial(canonical_entity_type, schema=self._c.schema))

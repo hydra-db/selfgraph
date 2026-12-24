@@ -117,6 +117,43 @@ export function requireNotFuture(name: string, at: Date, action: string): void {
   }
 }
 
+/**
+ * Validate the arguments of Maintenance.prune and fill in their defaults.
+ *
+ * @param options (PruneOptions): the arguments.
+ * @return (object): the checked arguments, and in current whether a criterion other than retired_before is set.
+ */
+export function checkPrune(options: PruneOptions) {
+  const minRelevance = options.min_relevance ?? null;
+  if (minRelevance !== null) m.requireNumber("min_relevance", minRelevance, false, 1);
+  const olderThan = parseTime(options.older_than, "older_than");
+  if (olderThan !== null) requireNotFuture("older_than", olderThan, "prune removes items older than");
+  const before = parseTime(options.retired_before, "retired_before");
+  if (before !== null) requireNotFuture("retired_before", before, "prune removes versions retired before");
+  const types = options.types ?? null;
+  const relTypes = options.relation_types ?? null;
+  if (types !== null) requireList("types", types);
+  if (relTypes !== null) requireList("relation_types", relTypes);
+  const orphaned = options.orphaned ?? false;
+  requireBool("orphaned", orphaned);
+  const includeCertified = options.include_certified ?? false;
+  requireBool("include_certified", includeCertified);
+  const dryRun = options.dry_run ?? true;
+  requireBool("dry_run", dryRun);
+  const maxDelete: unknown = options.max_delete ?? null;
+  if (maxDelete !== null) {
+    requireInt("max_delete", maxDelete);
+    if (maxDelete < 0) throw new ValidationError(`max_delete must be >= 0, got ${maxDelete}`, { field: "max_delete" });
+  }
+  const current = minRelevance !== null || olderThan !== null || orphaned;
+  if (!current && before === null) {
+    throw new ValidationError(
+      "prune needs min_relevance, older_than, orphaned, or retired_before; types and relation_types only narrow them",
+    );
+  }
+  return { minRelevance, olderThan, before, types, relTypes, orphaned, includeCertified, dryRun, maxDelete, current };
+}
+
 export class Maintenance extends Resource {
   /**
    * Score every entity and current relation by recency and frequency and store it as relevance.
@@ -190,34 +227,8 @@ export class Maintenance extends Resource {
    */
   async prune(options: PruneOptions = {}): Promise<PruneResult> {
     checkOptions("maintenance.prune", options, PRUNE_KEYS);
-    const minRelevance = options.min_relevance ?? null;
-    if (minRelevance !== null) m.requireNumber("min_relevance", minRelevance, false, 1);
-    const olderThan = parseTime(options.older_than, "older_than");
-    if (olderThan !== null) requireNotFuture("older_than", olderThan, "prune removes items older than");
-    const before = parseTime(options.retired_before, "retired_before");
-    if (before !== null) requireNotFuture("retired_before", before, "prune removes versions retired before");
-    const types = options.types ?? null;
-    const relTypes = options.relation_types ?? null;
-    if (types !== null) requireList("types", types);
-    if (relTypes !== null) requireList("relation_types", relTypes);
-    const orphaned = options.orphaned ?? false;
-    requireBool("orphaned", orphaned);
-    const includeCertified = options.include_certified ?? false;
-    requireBool("include_certified", includeCertified);
-    const dryRun = options.dry_run ?? true;
-    requireBool("dry_run", dryRun);
-    const maxDelete: unknown = options.max_delete ?? null;
-    if (maxDelete !== null) {
-      requireInt("max_delete", maxDelete);
-      if (maxDelete < 0)
-        throw new ValidationError(`max_delete must be >= 0, got ${maxDelete}`, { field: "max_delete" });
-    }
-    const current = minRelevance !== null || olderThan !== null || orphaned;
-    if (!current && before === null) {
-      throw new ValidationError(
-        "prune needs min_relevance, older_than, orphaned, or retired_before; types and relation_types only narrow them",
-      );
-    }
+    const { minRelevance, olderThan, before, types, relTypes, orphaned, includeCertified, dryRun, maxDelete, current } =
+      checkPrune(options);
     const narrowed = types !== null || relTypes !== null;
     await this.graph.ensureReady();
     const schema = this.graph.schema;

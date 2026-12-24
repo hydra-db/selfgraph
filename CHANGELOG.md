@@ -10,6 +10,10 @@ under Unreleased here.
 
 ## Unreleased
 
+### Changed
+
+- An MCP token with a character outside ASCII fails at startup. A certification whose `until` is in the future or before its `at` fails with `invalid_argument`. In TypeScript, an unknown option to `SQLiteStore`, `Neo4jStore`, `CypherStore`, or `HydraDBStore` throws `unknown_key` (#1922).
+
 ## 0.4.0
 
 ### Added

@@ -2536,7 +2536,8 @@ async def _assemble(
             if p.id in conflicted
             else ""
         )
-        line = f"{subject} {verb} {value} ({p.key}{since})"
+        about = f", about {names[p.about_entity]}" if p.about_entity in names else ""
+        line = f"{subject} {verb} {value} ({p.key}{about}{since})"
         if p.strength is not None:
             line += f" [strength {p.strength}]"
         records.append(
@@ -2830,7 +2831,7 @@ async def retrieve(
         )
         passages = _fuse_passages(passages, namespace_hits)
     names = {e.id: _display_name(e) for e in entities}
-    mentioned = {p.subject_entity for p in preferences} | {p.value_entity for p in preferences}
+    mentioned = {e for p in preferences for e in (p.subject_entity, p.value_entity, p.about_entity) if e}
     for d in decisions:
         mentioned.update(x for x in (d.outcome_entity, *d.alternative_entities) if x)
     await _load(graph, ns, known, sorted(mentioned - names.keys()))

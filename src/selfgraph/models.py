@@ -1221,6 +1221,10 @@ class CertificationInput(InputModel):
 
         if aware(self.at) > datetime.now(timezone.utc):
             raise ValidationError("certification at must not be in the future")
+        if self.until is not None and aware(self.until) > datetime.now(timezone.utc):
+            raise ValidationError("certification until must not be in the future")
+        if self.until is not None and aware(self.until) < aware(self.at):
+            raise ValidationError("certification until must not be before at")
         return self
 
 

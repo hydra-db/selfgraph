@@ -37,7 +37,7 @@ import { DECISION_CLEARABLE, PREFERENCE_CLEARABLE, requireChanges, similarNamesp
 import { toJsonable } from "./output.js";
 import { RESOLVER_MODES } from "./resolution.js";
 import { DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT } from "./resources/common.js";
-import { PRUNE_KEYS, type PruneOptions } from "./resources/maintenance.js";
+import { checkPrune, PRUNE_KEYS, type PruneOptions } from "./resources/maintenance.js";
 import {
   DIRECTIONS,
   IMPACT_DEFAULTS,
@@ -2182,7 +2182,9 @@ export function maintenanceSchedule(checked: GraphSettings, options: Maintenance
         field: "maintenance_prune",
       },
     );
-  return { seconds, prune: scheduledPrune(prune as PruneOptions) };
+  const planned = scheduledPrune(prune as PruneOptions);
+  checkPrune(planned);
+  return { seconds, prune: planned };
 }
 
 /**
@@ -2342,6 +2344,13 @@ export function httpOptions(options: HttpOptions): { host: string; port: number;
     throw new ValidationError(
       "the token has leading or trailing whitespace or a control character, which no HTTP client can send; " +
         "remove it, such as a \\r left by a file saved with Windows line endings",
+      { code: "invalid_setting", field: "token" },
+    );
+  }
+  if (token !== null && /[^ -~]/.test(token)) {
+    throw new ValidationError(
+      "the token has a character outside ASCII, which HTTP clients refuse or encode differently; " +
+        "pass a random one, such as the output of openssl rand -hex 32",
       { code: "invalid_setting", field: "token" },
     );
   }

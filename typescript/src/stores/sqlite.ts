@@ -29,6 +29,7 @@ import {
   type UpsertNodeOptions,
 } from "../protocols.js";
 import { answerKeys } from "../retrieval.js";
+import { checkOptions } from "../validate.js";
 import {
   AutoCommitStore,
   entityKeys,
@@ -240,6 +241,7 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
    */
   constructor(file = "selfgraph.sqlite", options: SQLiteStoreOptions = {}) {
     super();
+    checkOptions("SQLiteStore", options, ["read_only", "busyTimeout"]);
     const busyGiven = options.busyTimeout === undefined ? 5 : options.busyTimeout;
     if (typeof busyGiven !== "number" || !Number.isFinite(busyGiven) || busyGiven < 0) {
       throw new StoreError(`busy_timeout must be a non-negative number of seconds, got ${pyRepr(busyGiven)}`, {

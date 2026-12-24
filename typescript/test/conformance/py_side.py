@@ -4896,6 +4896,7 @@ async def write(graph):
     out["code_at_commit"] = await code_at_commit(graph)
     out["code_commits"] = await code_commits(graph)
     out["diagrams"] = await diagrams(graph)
+    out["refused_inputs"] = await refused_inputs(graph)
     out["retrieval_entity_ids"] = await retrieval_entity_ids(graph)
     out["citations"] = await citations(graph)
     out["unmerged_preference"] = await unmerged_preference(graph)
@@ -6899,6 +6900,32 @@ async def duplicate_groups(graph):
             ],
         }
     )
+
+
+async def refused_inputs(graph):
+    """Refuse a wrong certification end, diagram value, and prune schedule, and name what a preference is about.
+
+    @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+    @return (list): the errors, then the context.
+    """
+    g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_refused")
+
+    async def later(call):
+        return call()
+
+    def ended(until):
+        certified = [{"by": "ann", "at": "2024-01-01T00:00:00Z", "until": until}]
+        return {"relations": [{"from_entity": "t:a", "type": "R", "to_entity": "t:b", "certifications": certified}]}
+
+    out = [await error_of(g.insert.facts(ended(until))) for until in ("2999-01-01", "2023-01-01")]
+    out.append(await error_of(later(lambda: neighbors_mermaid([]))))
+    for prune in ('{"min_relevance": 5}', '{"older_than": "2s"}', '{"orphaned": true, "max_delete": -1}'):
+        out.append(await error_of(later(lambda text=prune: mcp_server._schedule(GraphSettings(), "1h", text))))
+    out.append(await error_of(later(lambda: mcp_server._http_options("127.0.0.1", 8765, "t" + chr(0xF6)))))
+    for name in ("Ana", "Bun", "Atlas"):
+        await g.entities.create(name, "T")
+    await g.preferences.create("t:ana", "tool", "t:bun", about_entity="t:atlas")
+    return [*out, (await g.retrieve("Ana")).context]
 
 
 async def diagrams(graph):

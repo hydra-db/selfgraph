@@ -283,6 +283,21 @@ function suite(spec: StoreSpec) {
     expect(await stored(g)).toEqual(held);
   });
 
+  it("lets a strict graph without a schema take the one in the snapshot", async () => {
+    const g = employer();
+    await fill(g);
+    const rows = await g.exportSnapshot();
+    const strict = open({ schema_mode: "strict" });
+    const bare = rows.filter((row) => !("label" in row && row.label === L_SCHEMA));
+    const end = bare.at(-1) as SnapshotEnd;
+    bare[bare.length - 1] = { ...end, nodes: end.nodes - 1 };
+    await expect(strict.importSnapshot(bare)).rejects.toMatchObject({ code: "schema_required" });
+    await strict.importSnapshot(rows);
+    expect(strict.schema).toEqual(g.schema);
+    const off = strict.insert.facts({ entities: [{ type: "Planet", name: "Mars" }] });
+    await expect(off).rejects.toMatchObject({ code: "schema_violation" });
+  });
+
   it("stores its schema again after another graph drops the namespace", async () => {
     const g = employer();
     await g.insert.facts({ entities: [ANN, ACME] });

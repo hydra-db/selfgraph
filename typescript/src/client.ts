@@ -27,7 +27,7 @@ import {
   searchAttributes,
   traced,
 } from "./internal/tracing.js";
-import { L_EVIDENCE } from "./labels.js";
+import { L_EVIDENCE, L_SCHEMA } from "./labels.js";
 import { buildEmbedder, type EmbedderArg, type LLMArg, resolveLlm } from "./llm/index.js";
 import {
   checkLlmTasks,
@@ -821,9 +821,8 @@ export class SelfGraph {
    */
   async importSnapshot(rows: readonly (SnapshotRow | Record<string, unknown>)[]): Promise<SnapshotImport> {
     const checked = checkSnapshot(rows);
-    const written = await this.graph.write((tx, ns) => restoreRows(tx, ns, checked));
-    if (this.schema === null) await this.graph.loadSchema();
-    return written;
+    const incoming = checked.find((row) => row.kind === "node" && row.label === L_SCHEMA) ?? null;
+    return this.graph.restore((tx, ns) => restoreRows(tx, ns, checked), incoming);
   }
 
   /**

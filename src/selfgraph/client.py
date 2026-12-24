@@ -28,7 +28,7 @@ from ._execution import _WRITE_WARNINGS, _WRITING, _store_call
 from ._export import facts_document, obsidian_vault
 from ._maintenance import index_lint, inspect, namespace_lint, scan_entities, scan_relations
 from ._redact import Redact, redactor
-from ._serde import L_ENTITY, L_EVIDENCE, L_SOURCE_VERSION, L_TRACE, aware, decode_evidence, now
+from ._serde import L_ENTITY, L_EVIDENCE, L_SCHEMA, L_SOURCE_VERSION, L_TRACE, aware, decode_evidence, now
 from ._snapshot import check_snapshot, drop_rows, restore_rows, snapshot_rows
 from ._telemetry import UsageReporter, counted, telemetry_enabled
 from ._telemetry import telemetry_url as check_telemetry_url
@@ -658,11 +658,19 @@ class SelfGraph:
     async def initialize(self) -> None:
         """Create the store's ID constraints and indexes."""
         async with self._writing():
-            await self.store.initialize()
-            _warn_unisolated(self.store)
-            await self._load_schema()
-            require_schema_for_mode(self._schema_mode, self._schema)
+            await self._prepare()
             self._ready = True
+
+    async def _prepare(self, incoming: object = None) -> None:
+        """Initialize the store and load the namespace's stored schema.
+
+        @param incoming (object): the schema the coming write stores, which strict mode accepts, or None.
+        @return (None): nothing.
+        """
+        await self.store.initialize()
+        _warn_unisolated(self.store)
+        await self._load_schema()
+        require_schema_for_mode(self._schema_mode, self._schema or incoming)
 
     @asynccontextmanager
     async def _writing(self) -> AsyncIterator[None]:
@@ -1424,9 +1432,14 @@ class SelfGraph:
         """
         check_options("import_snapshot", options, [])
         checked = check_snapshot(rows)
-        written = await self._in_tx(lambda tx: restore_rows(tx, self.namespace, checked))
-        if self._schema is None:
-            await self._load_schema()
+        async with self._writing():
+            if not self._ready:
+                await self._prepare(next((row for row in checked if row.get("label") == L_SCHEMA), None))
+            _warm_write_patterns()
+            written = await self._run_tx(lambda tx: restore_rows(tx, self.namespace, checked), True)
+            if self._schema is None:
+                await self._load_schema()
+            self._ready = True
         return written
 
     @_store_call

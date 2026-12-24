@@ -247,7 +247,8 @@ startup, then once per interval, from `1m` to `2w`. It is off by default.
 `maintenance_prune` arguments for each run as a JSON object. With no criterion,
 each run prunes orphans and the history retired over 30 days ago, as
 [`maintenance run`](maintenance.md#schedule) does. A run deletes only with
-`"dry_run": false`, which a read-only server refuses at startup. Add
+`"dry_run": false`, which a read-only server refuses at startup. An argument a
+prune would reject, such as a `min_relevance` above 1, also fails at startup. Add
 `"max_delete": N` to fail a run, with `delete_limit` and no deletes, whose plan
 lists more than N entities and relations.
 
@@ -288,7 +289,8 @@ exits with status 130 (SIGINT) or 143 (SIGTERM).
   ([secrets](cli.md#secrets)). A token with leading or trailing whitespace or a
   control character, such as a `\r` from a file with Windows line endings,
   fails at startup with `invalid_setting` on `token`, since no HTTP client can
-  send it.
+  send it. So does one with a character outside ASCII, which clients refuse or
+  encode differently.
 - **Startup line.** The server prints one line on stderr with its URL and how
   requests authenticate:
 

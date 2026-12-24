@@ -197,6 +197,9 @@ GRAPH [conflict] | Ana prefers bun (package_manager, since 2026-12-01)
 GRAPH [conflict] | Ana prefers pnpm (package_manager, since 2026-11-01)
 ```
 
+A preference with an `about_entity` names it after the key, such as
+`Ana prefers bun (package_manager, about Atlas)`.
+
 `conflicts` is sorted by endpoint, type, then side, and each `relations` list
 by id. Nothing is stored, so a later `supersede` write, a delete, or a source
 withdrawal that brings the endpoint back within its cap clears the mark. With
@@ -772,7 +775,8 @@ path of four hops reads at most four levels.
 
 To draw a walk, `neighbors_mermaid(result)` and `neighbors_dot(result)`
 (TypeScript `neighborsMermaid`, `neighborsDot`) render a neighbors or a path
-result as Mermaid or Graphviz DOT text, the same in both SDKs:
+result as Mermaid or Graphviz DOT text, the same in both SDKs. Any other value,
+such as a `retrieve` result, raises `ValidationError`:
 
 ```python
 from selfgraph import neighbors_dot, neighbors_mermaid

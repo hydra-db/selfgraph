@@ -2,7 +2,7 @@ import { z } from "zod";
 import { ValidationError } from "./errors.js";
 import { canonicalEntityId, entityId, normalizeRelType } from "./ids.js";
 import { comparePy, cpLen, isPlainObject, pyRepr, pyStrip } from "./internal/py.js";
-import { parseIso, toIso } from "./internal/time.js";
+import { epochMicros, parseIso, toIso } from "./internal/time.js";
 import { STANCES } from "./labels.js";
 import { Redactor } from "./redact.js";
 import {
@@ -802,6 +802,10 @@ export const CertificationInput = z
   .transform((value) => {
     if (value.at === null) throw new ValidationError("certification at must be a datetime or ISO 8601 text");
     if (value.at.getTime() > Date.now()) throw new ValidationError("certification at must not be in the future");
+    if (value.until !== null && value.until.getTime() > Date.now())
+      throw new ValidationError("certification until must not be in the future");
+    if (value.until !== null && epochMicros(value.until) < epochMicros(value.at))
+      throw new ValidationError("certification until must not be before at");
     return value as typeof value & { at: Date };
   });
 export type CertificationInput = DeepReadonly<z.input<typeof CertificationInput>>;

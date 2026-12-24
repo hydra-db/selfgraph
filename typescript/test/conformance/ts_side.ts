@@ -133,6 +133,7 @@ import {
   httpOptions,
   httpRefusal,
   isBlockedQuery,
+  maintenanceSchedule,
   servedTools,
   TOOLS,
   unknownTool,
@@ -5956,6 +5957,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   out.code_at_commit = await codeAtCommit(graph);
   out.code_commits = await codeCommits(graph);
   out.diagrams = await diagrams(graph);
+  out.refused_inputs = await refusedInputs(graph);
   out.retrieval_entity_ids = await retrievalEntityIds(graph);
   out.citations = await citations(graph);
   out.unmerged_preference = await unmergedPreference(graph);
@@ -7440,6 +7442,36 @@ async function codeImpact(graph: SelfGraph): Promise<unknown> {
       await errorOf(() => g.code.impact("nocolon")),
     ],
   });
+}
+
+/**
+ * Refuse a wrong certification end, diagram value, and prune schedule, and name what a preference is about.
+ *
+ * @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+ * @return (Promise<unknown[]>): the errors, then the context.
+ */
+async function refusedInputs(graph: SelfGraph): Promise<unknown[]> {
+  const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_refused` });
+  const out: unknown[] = [];
+  for (const until of ["2999-01-01", "2023-01-01"]) {
+    const certifications = [{ by: "ann", at: "2024-01-01T00:00:00Z", until }];
+    const relations = [{ from_entity: "t:a", type: "R", to_entity: "t:b", certifications }];
+    out.push(await errorOf(() => g.insert.facts({ relations })));
+  }
+  out.push(await errorOf(async () => neighborsMermaid([] as never)));
+  for (const maintenancePrune of [
+    '{"min_relevance": 5}',
+    '{"older_than": "2s"}',
+    '{"orphaned": true, "max_delete": -1}',
+  ]) {
+    const options = { maintenanceEvery: "1h", maintenancePrune };
+    out.push(await errorOf(async () => maintenanceSchedule({ ...DEFAULT_SETTINGS }, options)));
+  }
+  const token = `t${String.fromCodePoint(0xf6)}`;
+  out.push(await errorOf(async () => httpOptions({ host: "127.0.0.1", port: 8765, token })));
+  for (const name of ["Ana", "Bun", "Atlas"]) await g.entities.create(name, "T");
+  await g.preferences.create("t:ana", "tool", "t:bun", { about_entity: "t:atlas" });
+  return [...out, (await g.retrieve("Ana")).context];
 }
 
 /**

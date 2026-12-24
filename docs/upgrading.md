@@ -85,6 +85,14 @@ details. Do not delete the Kuzu file before the migration finishes.
   time to read them.
 - A `provider=` reranker runs only where reranking would run `embeddings`, such as
   `level="max"` or `rerank="embeddings"`, not at the default level ([tiers](tiers.md#rules)).
+- A certification in `insert_facts` whose `until` is in the future or before its `at` fails
+  with `invalid_argument`. Before: the relation was stored as not certified. After: fix or
+  drop that `until` first, also in an old export.
+- TypeScript store constructors refuse unknown options. Before:
+  `new SQLiteStore(path, { readonly: true })` opened a writable store. After: it throws
+  `unknown_key`, so write `read_only: true`.
+- An MCP token must be ASCII. Before: the server started with a token such as `töken`.
+  After: it stops with `invalid_setting`, so make one with `openssl rand -hex 32`.
 
 ## Changed ids
 

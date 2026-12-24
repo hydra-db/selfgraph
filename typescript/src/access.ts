@@ -234,12 +234,14 @@ export class GraphAccess {
 
   /**
    * Initialize the store and load the namespace's stored schema.
+   *
+   * @param incoming (unknown): the schema the coming write stores, which strict mode accepts, or null.
    */
-  private async prepare(): Promise<void> {
+  private async prepare(incoming: unknown = null): Promise<void> {
     await this.store.initialize();
     warnUnisolated(this.store);
     await this.loadSchema();
-    requireSchemaForMode(this.schemaMode, this.schema);
+    requireSchemaForMode(this.schemaMode, this.schema ?? incoming);
   }
 
   /**
@@ -394,6 +396,24 @@ export class GraphAccess {
     return this.tracked(async () => {
       await this.ensureReady();
       return this.runWrite(op, bump);
+    });
+  }
+
+  /**
+   * Run a write that restores a snapshot, then adopt the schema it stored when the graph has none.
+   *
+   * @param op (GraphOp<T>): the write, given the transaction and the namespace.
+   * @param incoming (unknown): the schema the snapshot carries, or null.
+   * @return (T): the write's result.
+   */
+  async restore<T>(op: GraphOp<T>, incoming: unknown): Promise<T> {
+    return this.tracked(async () => {
+      if (incoming === null || this.schemaMode !== "strict" || this.schema !== null) await this.ensureReady();
+      else await this.prepare(incoming);
+      const written = await this.runWrite(op, true);
+      if (this.schema === null) await this.loadSchema();
+      this.ready.set(undefined);
+      return written;
     });
   }
 

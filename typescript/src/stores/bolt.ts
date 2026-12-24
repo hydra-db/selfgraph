@@ -17,6 +17,7 @@ import {
 import { isMissing, packageRequire } from "../internal/optional.js";
 import { isPlainObject, pyRepr } from "../internal/py.js";
 import { type CypherResult, checkResultDepth, type JsonValue } from "../models.js";
+import { keysOf } from "../validate.js";
 import { CONNECT_TIMEOUT, type CounterName, graphProperties, WRITE_COUNTER_NAMES } from "./cypherPrimitives.js";
 
 const COUNTER_NAMES: ReadonlyArray<readonly [CounterName, string]> = [
@@ -76,6 +77,31 @@ export interface BoltStoreOptions extends BoltDriverConfig {
   auth?: BoltAuth;
   database?: string | null;
 }
+
+export const BOLT_KEYS = keysOf<BoltStoreOptions>({
+  auth: true,
+  database: true,
+  encrypted: true,
+  trust: true,
+  trustedCertificates: true,
+  fetchSize: true,
+  maxConnectionPoolSize: true,
+  maxTransactionRetryTime: true,
+  maxConnectionLifetime: true,
+  connectionAcquisitionTimeout: true,
+  connectionLivenessCheckTimeout: true,
+  connectionTimeout: true,
+  disableAutoCommitRetries: true,
+  disableLosslessIntegers: true,
+  notificationFilter: true,
+  useBigInt: true,
+  logging: true,
+  resolver: true,
+  userAgent: true,
+  telemetryDisabled: true,
+  clientCertificate: true,
+  encryptionProfiles: true,
+});
 
 /**
  * The code of a thrown value, or "" when it has none.

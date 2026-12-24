@@ -35,8 +35,9 @@ import {
 } from "../protocols.js";
 import { lookupKeys } from "../resolution.js";
 import { decodeEntity } from "../serde.js";
-import { hasSurrogate, requireArgStr } from "../validate.js";
+import { checkOptions, hasSurrogate, requireArgStr } from "../validate.js";
 import {
+  BOLT_KEYS,
   type BoltStoreOptions,
   boltFailure,
   confirmLost,
@@ -760,6 +761,7 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
   constructor(uri: string, options: HydraDBStoreOptions = {}) {
     super();
     requireArgStr(new.target.name, "uri", uri);
+    checkOptions(new.target.name, options, ["tenant", "sub_tenant", "read_timeout", ...BOLT_KEYS]);
     const { auth, database, tenant, sub_tenant, read_timeout = READ_TIMEOUT, ...config } = options;
     this.readTimeout = checkReadTimeout(read_timeout);
     this.database = tenantDatabase(database, tenant, sub_tenant) || "default";
