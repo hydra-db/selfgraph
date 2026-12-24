@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import neo4j, { type Driver } from "neo4j-driver";
 import { describe, expect, it, vi } from "vitest";
 
 import { type GraphStore, HydraDBStore, SelfGraph, StoreError, TransientError } from "../src/index.js";
@@ -626,7 +627,7 @@ function suite(spec: StoreSpec) {
     const lease = thief as unknown as {
       lease(): Promise<{ fence: number }>;
       setLease(fence: number, holder: string): Promise<boolean>;
-      passLease(token: string, holder: string): Promise<boolean>;
+      passLease(token: string, holder: string): Promise<number | null>;
     };
     const ns = uniqueNs("lease");
     try {
@@ -1720,3 +1721,29 @@ describe("createEdges unset batching", () => {
     exec.mockRestore();
   });
 });
+
+it("keeps retrying a split Bolt handshake for seconds", async () => {
+  const splitUntil = performance.now() + 3_000;
+  const handshakeNegotiationV2 = (): RangeError =>
+    Object.assign(new RangeError('The value of "offset" is out of range.'), { code: "ERR_OUT_OF_RANGE" });
+  const summary = {
+    server: { agent: "Neo4j/5.26.0 compatible - SlateDBGraph/0.6.0" },
+    counters: { updates: () => ({}) },
+  };
+  const result = Object.assign(Promise.resolve({ summary, records: [] }), { keys: async () => [] });
+  const driver = {
+    verifyConnectivity: async () => {
+      if (performance.now() < splitUntil) throw handshakeNegotiationV2();
+    },
+    session: () => ({ run: () => result, close: async () => undefined }),
+    close: async () => undefined,
+  } as unknown as Driver;
+  const open = vi.spyOn(neo4j, "driver").mockReturnValue(driver);
+  const store = new HydraDBStore("bolt://127.0.0.1:7687", { auth: ["neo4j", "token"] });
+  try {
+    await expect(store.initialize()).resolves.toBeUndefined();
+  } finally {
+    await store.close();
+    open.mockRestore();
+  }
+}, 15_000);

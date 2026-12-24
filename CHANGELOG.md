@@ -38,6 +38,7 @@ under Unreleased here.
 - The HydraDB store requires HydraDB 0.6.0 and the local node runs 0.6.0. A 0.5.0 node is refused with `unsupported_store_version`; move a 0.5.0 graph with `export_snapshot` and `import_snapshot` (#1679).
 - Anonymous usage telemetry is on by default. Turn it off with `telemetry=False`, `SELFGRAPH_TELEMETRY=false` or `DO_NOT_TRACK=1`; [Usage telemetry](docs/telemetry.md) lists what is sent (#824).
 - The default store is a local HydraDB node per project. A project with a Kuzu graph from 0.3.0 refuses to start an empty graph beside it until you run `selfgraph migrate` or set the store (#1189, #1209).
+- `HydraDBStore` takes `read_timeout`, 30 seconds by default as on the other server stores, and the local node uses that default: a call whose reply does not come in time fails with `store_unreachable` instead of waiting for ever. Raise it if your server allows statements longer than 30 seconds (#1807).
 - Kuzu graphs are kept per project, and a locked graph opens read-only (#900).
 - The MCP server serves the `core` tool profile by default (#882) and stays pinned to its namespace (#947).
 - The MCP HTTP server always requires a bearer token and refuses weak ones (#868, #947, #1072).
@@ -81,6 +82,7 @@ None.
 - `close()` waits for running writes (#1233).
 - Code index fixes for stdlib imports, decorators, Express receivers, C# file-scoped namespaces, and Windows file URLs (#952, #1031, #1060).
 - `retrieve` keeps context within `budget_tokens` in every format (#953).
+- `check_citations` compares full-width digits, separators, signs, and percent marks in their plain form on both sides: `２５％` is held by `２５％` and `25%`, and `25％` or `－25` is no longer held by `25` (#1820).
 - The `search` tool, API, and docs say that decisions, preferences, and relations are not search hits, and point to `retrieve` for them, so an agent does not read an empty search as "nothing on this topic" (#1723).
 
 ### Security

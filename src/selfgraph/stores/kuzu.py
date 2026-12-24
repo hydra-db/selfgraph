@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Any, TypeVar, cast
 from .._cypher_guard import cypher_rows_error, cypher_timeout_error, timeout_ms
 from .._execution import _ACTIVE
 from .._ops import _PAGE, _batches
-from .._serde import L_ENTITY
+from .._serde import L_ENTITY, L_WRITE_GENERATION
 from ..errors import (
     SelfGraphError,
     StoreError,
@@ -70,11 +70,20 @@ _SCHEMA = (
     "is_current BOOLEAN, revision INT64, doc STRING)",
     "CREATE NODE TABLE IF NOT EXISTS K(pk STRING, ns STRING, key STRING, eid STRING, PRIMARY KEY(pk))",
     "CREATE NODE TABLE IF NOT EXISTS E(pk STRING, src STRING, PRIMARY KEY(pk))",
+    "CREATE NODE TABLE IF NOT EXISTS WriteGeneration(pk STRING, id STRING, ns STRING, label STRING, token UUID, "
+    "PRIMARY KEY(pk))",
 )
 _EDGE_KEYS_DONE = ""
 _BACKFILL_EDGE_KEYS = (
     "MATCH (a:N)-[r:R]->(:N) WHERE r.sid IS NOT NULL AND r.ns IS NOT NULL "
     "WITH DISTINCT concat(r.ns, $sep, r.sid) AS k, a.pk AS src MERGE (e:E {pk: k}) ON CREATE SET e.src = src"
+)
+_MOVE_TOKENS = (
+    "MATCH (n:N) WHERE n.label = $label MERGE (w:WriteGeneration {pk: n.pk}) "
+    "ON CREATE SET w.id = n.id, w.ns = n.ns, w.label = n.label SET w.token = gen_random_uuid() DELETE n"
+)
+_TOKEN_DOC = (
+    """concat('{"id": "', n.id, '", "token": "', regexp_replace(CAST(n.token AS STRING), '-', '', 'g'), '"}')"""
 )
 _SEEK_BATCH = 256
 _DATABASES: dict[object, Any] = {}
@@ -482,6 +491,10 @@ _UPSERT_NODES = (
 _MERGE_KEYS = (
     "UNWIND $rows AS row WITH row, row.pk AS k MERGE (n:K {pk: k}) SET n.ns = $ns, n.key = row.key, n.eid = row.eid"
 )
+_MERGE_TOKENS = (
+    "UNWIND $rows AS row WITH row, row.pk AS k MERGE (n:WriteGeneration {pk: k}) "
+    "ON CREATE SET n.id = row.id, n.ns = $ns, n.label = $label SET n.token = CAST(row.token AS UUID)"
+)
 _UPSERT_NEW_NODES = (
     "UNWIND $keys AS key WITH key, key.pk AS kp MERGE (k:K {pk: kp}) "
     "SET k.ns = $ns, k.key = key.key, k.eid = key.eid "
@@ -543,6 +556,7 @@ _WRITES = (
     _UPSERT_NODES,
     _UPSERT_NEW_NODES,
     _MERGE_KEYS,
+    _MERGE_TOKENS,
     _EDGE_ROWS + _MERGE_EDGES + _MERGE_EDGE_KEY,
     _EDGE_ROWS + _CREATE_EDGES + _MERGE_EDGE_KEY,
     _EDGE_ROWS + _CREATE_EDGES,
@@ -679,6 +693,7 @@ class KuzuStore(AutoCommitStore):
         self._path = path
         self._read_only = _DATABASE_OPTIONS[key]["read_only"]
         self._edge_keys = True
+        self._token_table = True
         self._db = db
         self._connect = lambda: kuzu.Connection(self._db)
         self._statements = 0
@@ -1065,14 +1080,19 @@ class KuzuStore(AutoCommitStore):
         return await self._execute(query, params, raw=True, timeout=timeout, max_rows=max_rows)
 
     async def initialize(self) -> None:
-        """Create the node, relationship, and entity key tables if they do not exist, and index entities stored
-        before the key table; a read-only store writes nothing, so it only checks whether its edge keys are there.
+        """Create the node, relationship, key, and write token tables if they do not exist, index entities stored
+        before the key table, and move write tokens stored as nodes; a read-only store writes nothing, so it only
+        checks whether its edge keys and token table are there.
         """
         if self._read_only:
             self._edge_keys = await self._edge_keys_done()
+            self._token_table = await self._has_table(L_WRITE_GENERATION)
             return
         for stmt in _SCHEMA:
             await self._run(stmt)
+        held = await self._run("MATCH (n:N) WHERE n.label = $label RETURN count(*) AS n", {"label": L_WRITE_GENERATION})
+        if count_of(held.rows):
+            await self._run(_MOVE_TOKENS, {"label": L_WRITE_GENERATION})
         await self._backfill_edge_keys()
         if count_of((await self._run("MATCH (k:K) RETURN count(*) AS n")).rows):
             return
@@ -1089,12 +1109,34 @@ class KuzuStore(AutoCommitStore):
             for ns in sorted({r["ns"] for r in page.rows}):
                 await self._merge_keys(ns, _readable(r for r in page.rows if r["ns"] == ns))
 
+    async def _has_table(self, name: str) -> bool:
+        """Tell whether the database holds a table.
+
+        @param name (str): the table name.
+        @return (bool): True when it exists.
+        """
+        return name in {r["name"] for r in (await self._run("CALL show_tables() RETURN name")).rows}
+
+    def _on(self, label: str, query: str) -> str:
+        """Point a query over nodes n of one label at the table that stores them, the token table for write tokens.
+
+        Tokens sit apart because Kuzu rewrites every document of the node table after an update of one row, and as
+        UUIDs because it never frees a replaced string.
+
+        @param label (str): the node label.
+        @param query (str): the query, matching (n:N) and reading n.doc.
+        @return (str): the query for that table.
+        """
+        if label != L_WRITE_GENERATION or not self._token_table:
+            return query
+        return query.replace("(n:N", "(n:WriteGeneration").replace("n.doc", _TOKEN_DOC)
+
     async def _edge_keys_done(self) -> bool:
         """Tell whether the edge key table exists and holds the marker that every stored edge has its key.
 
         @return (bool): True when edge keys can be trusted.
         """
-        if "E" not in {r["name"] for r in (await self._run("CALL show_tables() RETURN name")).rows}:
+        if not await self._has_table("E"):
             return False
         return bool((await self._run("MATCH (e:E {pk:$pk}) RETURN e.pk AS pk", {"pk": _EDGE_KEYS_DONE})).rows)
 
@@ -1144,7 +1186,7 @@ class KuzuStore(AutoCommitStore):
         @param keys (Iterable[str]): the match keys, as resolution.lookup_keys derives them.
         @return (list[dict]): the matching entities' properties.
         """
-        if self._read_only and "K" not in {r["name"] for r in (await self._run("CALL show_tables() RETURN name")).rows}:
+        if self._read_only and not await self._has_table("K"):
             res = await self._run(
                 "MATCH (n:N) WHERE n.ns = $ns AND n.label = $label "
                 "RETURN n.doc AS doc, n.id AS stored_id, n.ns AS stored_ns",
@@ -1202,14 +1244,17 @@ class KuzuStore(AutoCommitStore):
 
     async def get_node(self, ns: str, label: str, id: str) -> dict | None:
         res = await self._run(
-            "MATCH (n:N {pk:$pk}) WHERE n.label = $label RETURN n.doc AS doc, n.id AS stored_id, n.ns AS stored_ns",
+            self._on(
+                label,
+                "MATCH (n:N {pk:$pk}) WHERE n.label = $label RETURN n.doc AS doc, n.id AS stored_id, n.ns AS stored_ns",
+            ),
             {"pk": _pk(ns, id), "label": label},
         )
         return first_doc(res.rows)
 
     async def node_exists(self, ns: str, label: str, id: str) -> bool:
         res = await self._run(
-            "MATCH (n:N {pk:$pk}) WHERE n.label = $label RETURN n.pk AS pk",
+            self._on(label, "MATCH (n:N {pk:$pk}) WHERE n.label = $label RETURN n.pk AS pk"),
             {"pk": _pk(ns, id), "label": label},
         )
         return bool(res.rows)
@@ -1225,7 +1270,7 @@ class KuzuStore(AutoCommitStore):
         found: set[str] = set()
         for batch in _batches(list(dict.fromkeys(ids)), _SEEK_BATCH):
             res = await self._run(
-                "MATCH (n:N) WHERE n.pk IN $pks AND n.label = $label RETURN n.pk AS pk",
+                self._on(label, "MATCH (n:N) WHERE n.pk IN $pks AND n.label = $label RETURN n.pk AS pk"),
                 {"pks": [_pk(ns, id) for id in batch], "label": label},
             )
             hits = {row["pk"] for row in res.rows}
@@ -1250,6 +1295,10 @@ class KuzuStore(AutoCommitStore):
             quote_label(extra_label)
         for _, props in rows:
             require_keys(props)
+        if label == L_WRITE_GENERATION:
+            tokens = [{"pk": _pk(ns, id), "id": id, "token": props["token"]} for id, props in rows]
+            await self._run(_MERGE_TOKENS, {"rows": tokens, "ns": ns, "label": label})
+            return
         if await self._upsert_bounded_entities(ns, label, rows):
             return
         if label == L_ENTITY:
@@ -1351,12 +1400,12 @@ class KuzuStore(AutoCommitStore):
         elif ids and len(set(ids)) == 1:
             params["seek"] = _pk(ns, ids[0])
             match = "MATCH (n:N {pk:$seek})"
-        res = await self._run(
+        query = (
             f"{match} WHERE {' AND '.join(where)} "
             f"RETURN n.doc AS doc, n.id AS stored_id, n.ns AS stored_ns"
-            f" ORDER BY {ob} SKIP {int(skip)} LIMIT {int(limit)}",
-            params,
+            f" ORDER BY {ob} SKIP {int(skip)} LIMIT {int(limit)}"
         )
+        res = await self._run(self._on(label, query), params)
         return docs(res.rows)
 
     async def iter_nodes(self, ns: str, label: str, *, page: int = _PAGE) -> AsyncIterator[list[dict]]:
@@ -1368,8 +1417,11 @@ class KuzuStore(AutoCommitStore):
         @return (AsyncIterator[list[dict]]): each non-empty page of node properties.
         """
         res = await self._run(
-            "MATCH (n:N) WHERE n.ns = $ns AND n.label = $label "
-            "RETURN n.doc AS doc, n.id AS stored_id, n.ns AS stored_ns ORDER BY n.id",
+            self._on(
+                label,
+                "MATCH (n:N) WHERE n.ns = $ns AND n.label = $label "
+                "RETURN n.doc AS doc, n.id AS stored_id, n.ns AS stored_ns ORDER BY n.id",
+            ),
             {"ns": ns, "label": label},
         )
         for rows in _batches(docs(res.rows), page):
@@ -1411,7 +1463,8 @@ class KuzuStore(AutoCommitStore):
         @return (int): node count.
         """
         res = await self._run(
-            "MATCH (n:N) WHERE n.ns = $ns AND n.label = $label RETURN count(*) AS n", {"ns": ns, "label": label}
+            self._on(label, "MATCH (n:N) WHERE n.ns = $ns AND n.label = $label RETURN count(*) AS n"),
+            {"ns": ns, "label": label},
         )
         return count_of(res.rows)
 
@@ -1460,7 +1513,8 @@ class KuzuStore(AutoCommitStore):
         @param label (str): node label.
         @return (dict[str, int]): the count per namespace, for namespaces holding any.
         """
-        res = await self._run("MATCH (n:N) WHERE n.label = $label RETURN n.ns AS ns, count(*) AS n", {"label": label})
+        query = self._on(label, "MATCH (n:N) WHERE n.label = $label RETURN n.ns AS ns, count(*) AS n")
+        res = await self._run(query, {"label": label})
         return counts_by_ns(res.rows)
 
     async def count_edges_by_ns(self, from_label: str, to_label: str, *, current_only: bool = False) -> dict[str, int]:
@@ -1481,17 +1535,21 @@ class KuzuStore(AutoCommitStore):
     async def delete_node(self, ns: str, label: str, id: str) -> None:
         await self.delete_nodes(ns, label, [id])
 
-    async def _detach_delete(self, ns: str, pks: list[str]) -> None:
+    async def _detach_delete(self, ns: str, label: str, pks: list[str]) -> None:
         """Detach-delete nodes by primary key, then the edge keys of the edges they touched.
 
         @param ns (str): namespace.
+        @param label (str): the label of the nodes.
         @param pks (list[str]): the node primary keys.
         @return (None): nothing.
         """
         edges = await self._run(
-            "MATCH (n:N)-[r:R]-(:N) WHERE n.pk IN $pks AND r.sid IS NOT NULL RETURN DISTINCT r.sid AS sid", {"pks": pks}
+            self._on(
+                label, "MATCH (n:N)-[r:R]-(:N) WHERE n.pk IN $pks AND r.sid IS NOT NULL RETURN DISTINCT r.sid AS sid"
+            ),
+            {"pks": pks},
         )
-        await self._run("MATCH (n:N) WHERE n.pk IN $pks DETACH DELETE n", {"pks": pks})
+        await self._run(self._on(label, "MATCH (n:N) WHERE n.pk IN $pks DETACH DELETE n"), {"pks": pks})
         await self._drop_edge_keys(ns, {r["sid"] for r in edges.rows})
 
     async def _drop_edge_keys(self, ns: str, sids: set[str]) -> None:
@@ -1516,7 +1574,7 @@ class KuzuStore(AutoCommitStore):
 
     async def delete_nodes(self, ns: str, label: str, ids: list[str]) -> None:
         if ids:
-            await self._detach_delete(ns, [_pk(ns, i) for i in ids])
+            await self._detach_delete(ns, label, [_pk(ns, i) for i in ids])
             if label == L_ENTITY:
                 await self._drop_keys(ns, ids)
 
@@ -1524,10 +1582,11 @@ class KuzuStore(AutoCommitStore):
         where = ["n.ns = $ns", "n.label = $label"]
         params: dict[str, Any] = {"ns": ns, "label": label}
         _where_doc_equals("n", equals, where, params)
-        res = await self._run(f"MATCH (n:N) WHERE {' AND '.join(where)} RETURN n.pk AS pk, n.id AS id", params)
+        query = f"MATCH (n:N) WHERE {' AND '.join(where)} RETURN n.pk AS pk, n.id AS id"
+        res = await self._run(self._on(label, query), params)
         pks = [r["pk"] for r in res.rows]
         if pks:
-            await self._detach_delete(ns, pks)
+            await self._detach_delete(ns, label, pks)
             if label == L_ENTITY:
                 await self._drop_keys(ns, [r["id"] for r in res.rows])
         return len(pks)

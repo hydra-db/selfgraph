@@ -429,13 +429,22 @@ Any other shape raises `ValidationError` when the store is built.
 (`connectionTimeout` and `connectionAcquisitionTimeout` in TypeScript, also in
 seconds). Pass your own driver settings to change them.
 
-**Read timeout.** `CypherStore`, `Neo4jStore`, and `FalkorDBStore` take
-`read_timeout` (same name in both SDKs), the seconds a call waits for the
-server's reply, 30 by default. A `run_cypher` timeout adds to it. A server that
+**Read timeout.** `CypherStore`, `Neo4jStore`, `FalkorDBStore`, and
+`HydraDBStore` take `read_timeout` (same name in both SDKs), the seconds a call
+waits for the server's reply, 30 by default. A `run_cypher` timeout adds to it. A server that
 accepts the connection and then stops answering, such as a paused container,
 fails the call with [`store_unreachable`](errors.md#store_unreachable) once
 the time is up, instead of hanging. Raise it for statements that run longer, or
-pass `None` (`null` in TypeScript) to wait for ever.
+pass `None` (`null` in TypeScript) to wait for ever. The server can still apply a
+write whose reply did not come in time, so the store does not retry it. The ids
+are deterministic: run the same insert again once the server answers.
+
+HydraDB ends a statement itself after 30 seconds by default
+(`GRAPH_MAX_QUERY_RUNTIME_MS` on the server). If you raise that limit, raise
+`read_timeout` with it. For this project's [local node](#the-local-hydradb-node)
+the message also names `node.log` and the `docker logs` command. A local node that
+listens but does not answer while it starts is asked again until the 60-second
+start limit passes.
 
 **`HydraDBStore`** takes its token bare or in the second slot of a pair.
 See [Run HydraDB locally](quickstart.md#run-hydradb-locally) for the address
@@ -776,7 +785,7 @@ defaults. The cap raises; it never truncates.
 | Kuzu | The connection's query timeout, set for the raw query alone and cleared after it. | Checked before any row is read. |
 | Neo4j, Memgraph | The Bolt transaction timeout of the query's auto-commit transaction. Neo4j checks it periodically, so a query can finish or run a little past a very short timeout. Memgraph applies it only where its server honors the client timeout. | Checked after the rows are read. |
 | FalkorDB | FalkorDB's per-query `TIMEOUT`. The server may apply it to reads only. | Checked after the rows are read. A result that reaches the server's `RESULTSET_SIZE`, which drops the rows past it, also raises. A server that does not let the client read `RESULTSET_SIZE` logs one warning per store instead, and can cut a result short. |
-| HydraDB | None: the store sends no timeout. | Checked after the rows are read. |
+| HydraDB | None: the store sends no timeout. It waits for the reply for `timeout` plus its `read_timeout`. | Checked after the rows are read. |
 | A custom store | Whatever its `run_cypher` does with `timeout`. | Checked after the rows are read. |
 
 On Kuzu every statement waits on one lock per database, so the timeout also bounds how
