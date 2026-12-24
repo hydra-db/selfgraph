@@ -249,9 +249,10 @@ function wholeWord(stretch: string): RegExp {
 const SUPERSCRIPT = "\\xb2\\xb3\\xb9\\u2070-\\u207f";
 const SUBSCRIPT = "\\u2080-\\u208e";
 const FRACTION = "\\xbc-\\xbe\\u2150-\\u215f\\u2189";
+const SEPARATOR = ".,\\ufe50\\ufe52\\uff0c\\uff0e";
 const RAISED = new RegExp(`(?<=[${DECIMAL_CLASS}])(?=([${SUPERSCRIPT}])|([${SUBSCRIPT}])|[${FRACTION}])`, "gu");
 const RAISED_NUMBER = new RegExp(
-  `(?<![${DECIMAL_CLASS}${SUPERSCRIPT}${SUBSCRIPT}${FRACTION}])[${DECIMAL_CLASS}]+(?:[.,][${DECIMAL_CLASS}]+)*` +
+  `(?<![${DECIMAL_CLASS}${SUPERSCRIPT}${SUBSCRIPT}${FRACTION}])[${DECIMAL_CLASS}]+(?:[${SEPARATOR}][${DECIMAL_CLASS}]+)*` +
     `[${SUPERSCRIPT}${SUBSCRIPT}${FRACTION}]+(?![${DECIMAL_CLASS}${SUPERSCRIPT}${SUBSCRIPT}${FRACTION}])`,
   "gu",
 );

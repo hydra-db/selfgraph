@@ -413,9 +413,10 @@ def _whole(stretch: str) -> re.Pattern[str]:
 
 
 _SUPERSCRIPT, _SUBSCRIPT, _FRACTION = r"\xb2\xb3\xb9\u2070-\u207f", r"\u2080-\u208e", r"\xbc-\xbe\u2150-\u215f\u2189"
+_SEPARATOR = r".,\ufe50\ufe52\uff0c\uff0e"
 _RAISED = LazyPattern(rf"(?<=[{DECIMAL_CLASS}])(?=([{_SUPERSCRIPT}])|([{_SUBSCRIPT}])|[{_FRACTION}])")
 _RAISED_NUMBER = LazyPattern(
-    rf"(?<![{DECIMAL_CLASS}{_SUPERSCRIPT}{_SUBSCRIPT}{_FRACTION}])[{DECIMAL_CLASS}]+(?:[.,][{DECIMAL_CLASS}]+)*"
+    rf"(?<![{DECIMAL_CLASS}{_SUPERSCRIPT}{_SUBSCRIPT}{_FRACTION}])[{DECIMAL_CLASS}]+(?:[{_SEPARATOR}][{DECIMAL_CLASS}]+)*"
     rf"[{_SUPERSCRIPT}{_SUBSCRIPT}{_FRACTION}]+(?![{DECIMAL_CLASS}{_SUPERSCRIPT}{_SUBSCRIPT}{_FRACTION}])"
 )
 _JOINT = re.compile("[ ^~]")
