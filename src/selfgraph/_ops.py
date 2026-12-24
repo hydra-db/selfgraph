@@ -4013,7 +4013,7 @@ async def _contradiction_check(
     @param contradiction (str): "off", "warn", "supersede", or "strict".
     @param caps (Mapping[str, RelationCap] | None): the max_count limits, or None without a schema.
     @param ends (Iterable[tuple[str, str, str]]): (normalized type, source id, destination id) of each write.
-    @param drop (Collection[str]): the ids of retired relations no source states any more, left out of the history.
+    @param drop (Collection[str]): the ids of relations that no longer count, current or retired.
     @return (tuple[Contradictions | None, dict[str, dict]]): the tracker, or None when off, and each relation's
         newest edge row at the constrained endpoints by id, current or retired, in read order.
     """
@@ -4035,14 +4035,14 @@ async def _contradiction_check(
         for eid in sorted(set(_relation_lock_ids(caps, shared)) - set(_relation_lock_ids(caps, ends))):
             await runner.lock_node(ns, L_ENTITY, eid)
         found = {**found, **await _endpoint_edges(runner, ns, caps, shared, every, seen)}
-    current = [_relation_of(e) for e in found.values() if e["props"]["is_current"]]
+    counted = [e for rid, e in found.items() if rid not in drop]
+    current = [_relation_of(e) for e in counted if e["props"]["is_current"]]
     history = [
         _relation_of(e)
-        for e in found.values()
+        for e in counted
         if not e["props"]["is_current"]
         and e["props"].get("invalidated_at")
         and not _by_source(e["props"].get("invalidated_by"))
-        and e["props"]["id"] not in drop
     ]
     versions = {rid: [_relation_of(e) for e in edges] for rid, edges in every.items()}
     return Contradictions(caps, contradiction, current, history, versions), found
@@ -4152,6 +4152,7 @@ async def resettle_endpoints(
     keep: Collection[str] = (),
     kept: bool = False,
     back: Iterable[dict] = (),
+    drop: Collection[str] = (),
 ) -> int:
     """Settle again each max_count endpoint a deleted or moved relation sat at, as supersede would settle it now.
 
@@ -4172,6 +4173,7 @@ async def resettle_endpoints(
     @param keep (Collection[str]): the ids only turns away that a source still states.
     @param kept (bool): the moved relations were retired, not deleted.
     @param back (Iterable[dict]): the newest edge rows of other retired relations to bring back as well.
+    @param drop (Collection[str]): the ids of relations the caller is about to delete, which no longer count.
     @return (int): how many relations came back.
     """
     caps = caps or {}
@@ -4201,10 +4203,10 @@ async def resettle_endpoints(
         )
     ]
     stale += [e for e in back if e["props"]["id"] not in {s["props"]["id"] for s in stale}]
-    drop: set[str] = set()
+    drop = set(drop)
     if only is not None and stale:
         allowed = await only([e["props"]["id"] for e in stale])
-        drop = {e["props"]["id"] for e in stale if e["props"]["id"] not in allowed} - set(keep)
+        drop |= {e["props"]["id"] for e in stale if e["props"]["id"] not in allowed} - set(keep)
         stale = [e for e in stale if e["props"]["id"] in allowed]
     older = _clear_older_pointers(every, found, {e["props"]["id"] for e in moved}) if in_place else []
     if not stale:
@@ -4451,6 +4453,7 @@ async def upsert_relations(
     returned: Collection[str] = frozenset(),
     dry_run: bool = False,
     values: list[list[Mapping[str, Any]]] | None = None,
+    replaces: Mapping[str, str | None] | None = None,
 ) -> list[Relation]:
     """Insert-semantics upsert of many relations: merge properties, versioning on change, recording evidence.
 
@@ -4486,6 +4489,9 @@ async def upsert_relations(
     @param dry_run (bool): compute relation versions without writing them.
     @param values (list[list[Mapping[str, Any]]] | None): for each input, each evidence record's stated values (see
         stated_values); None records each input's own properties.
+    @param replaces (Mapping[str, str | None] | None): each stored relation the caller is about to delete to the input
+        id it moves to, or None when nothing replaces it. One counts toward max_count only when it joins a relation
+        that was already current, so the endpoint keeps the place it held.
     @return (list[Relation]): each input's stored version, in input order.
     """
     inputs = []
@@ -4512,6 +4518,8 @@ async def upsert_relations(
     for rid, edge in stored.items():
         if edge["props"]["is_current"]:
             _found_current(claims[rid])
+    joined = {rid for rid, edge in stored.items() if edge["props"]["is_current"]}
+    drop = {old for old, new in (replaces or {}).items() if new not in joined}
     records, counts = await _plan_evidence(
         runner,
         ns,
@@ -4522,7 +4530,7 @@ async def upsert_relations(
         values=[v for rid, *_ in keyed for v in gave[rid]],
     )
     tracker, existing = await _contradiction_check(
-        runner, ns, contradiction, caps, [(rtype, rel.from_entity, rel.to_entity) for _, rtype, rel, _ in keyed]
+        runner, ns, contradiction, caps, [(rtype, rel.from_entity, rel.to_entity) for _, rtype, rel, _ in keyed], drop
     )
 
     current: dict[str, dict] = dict(stored)
@@ -4648,7 +4656,7 @@ async def upsert_relations(
             await runner.create_edges(ns, L_ENTITY, L_ENTITY, rows)
         await _write_evidence(runner, ns, records, created_at)
     if not dry_run and contradiction == "supersede" and moved:
-        await resettle_endpoints(runner, ns, [current[rid] for rid in moved], caps, created_at)
+        await resettle_endpoints(runner, ns, [current[rid] for rid in moved], caps, created_at, drop=drop)
         stored = {
             rid: await _newest_edge(runner, ns, rid, _is_relation_type) for rid in _dedup_list(r for r, _, _ in out)
         }

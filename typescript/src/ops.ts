@@ -4174,6 +4174,8 @@ export interface ContradictionOptions {
   values?: ReadonlyArray<readonly StatedValues[]>;
   /** The ids the source states again after its current text dropped them (see returnedTargets); one a rival retired comes back even when nothing about it changed, starting at the write when its stored start is before that retirement. */
   returned?: ReadonlySet<string>;
+  /** Each stored relation the caller is about to delete to the input id it moves to, or undefined when nothing replaces it. One counts toward max_count only when it joins a relation that was already current, so the endpoint keeps the place it held. */
+  replaces?: ReadonlyMap<string, string | undefined>;
 }
 
 /**
@@ -4186,7 +4188,7 @@ export interface ContradictionOptions {
  * @param ns (string): the namespace.
  * @param options (ContradictionOptions): the mode and the max_count limits.
  * @param ends (Iterable<readonly [string, string, string]>): (normalized type, source id, destination id) of each write.
- * @param drop (ReadonlySet<string>): the ids of retired relations no source states any more, left out of the history.
+ * @param drop (ReadonlySet<string>): the ids of relations that no longer count, current or retired.
  * @return ([Contradictions | null, Map<string, EdgeRow>]): the tracker, or null when off, and the rows read.
  */
 async function contradictionCheck(
@@ -4200,11 +4202,13 @@ async function contradictionCheck(
   if (contradiction === "off" || !caps?.size) return [null, new Map()];
   const every = new Map<string, EdgeRow[]>();
   const [existing, history] = await constrainedCurrent(runner, ns, caps, ends, every, contradiction === "supersede");
+  const counted = (rows: Map<string, EdgeRow>) =>
+    [...rows].filter(([rid]) => !drop.has(rid)).map(([, edge]) => relationOf(edge));
   const tracker = new Contradictions(
     caps,
     contradiction,
-    [...existing.values()].map(relationOf),
-    [...history.values()].filter((edge) => !drop.has(idOf(edge.props))).map(relationOf),
+    counted(existing),
+    counted(history),
     new Map([...every].map(([rid, edges]) => [rid, edges.map(relationOf)])),
   );
   return [tracker, new Map([...history, ...existing])];
@@ -4307,6 +4311,7 @@ export async function retireRelations(
  * @param keep (ReadonlySet<string>): the ids only turns away that a source still states.
  * @param kept (boolean): the moved relations were retired, not deleted.
  * @param back (readonly EdgeRow[]): the newest edge rows of other retired relations to bring back as well.
+ * @param dropped (ReadonlySet<string>): the ids of relations the caller is about to delete, which no longer count.
  * @return (number): how many relations came back.
  */
 export async function resettleEndpoints(
@@ -4320,6 +4325,7 @@ export async function resettleEndpoints(
   keep: ReadonlySet<string> = new Set(),
   kept = false,
   back: readonly EdgeRow[] = [],
+  dropped: ReadonlySet<string> = new Set(),
 ): Promise<number> {
   const limits = caps ?? new Map<string, RelationCap>();
   const slotsOf = (edge: EdgeRow) => capSlots(limits, edge.type, edge.from_id, edge.to_id);
@@ -4352,7 +4358,7 @@ export async function resettleEndpoints(
   );
   const staleIds = new Set(stale.map((edge) => idOf(edge.props)));
   stale.push(...back.filter((edge) => !staleIds.has(idOf(edge.props))));
-  const drop = new Set<string>();
+  const drop = new Set(dropped);
   if (only !== null && stale.length) {
     const allowed = await only(stale.map((edge) => idOf(edge.props)));
     for (const edge of stale)
@@ -4710,6 +4716,9 @@ export async function upsertRelations(
     keyed.map((k) => [k.rid, k.rel] as const),
   );
   for (const [rid, edge] of stored) if (edge.props.is_current) foundCurrent(claims.get(rid)!);
+  const drop = new Set(
+    [...(options.replaces ?? [])].filter(([, to]) => !stored.get(to ?? "")?.props.is_current).map(([old]) => old),
+  );
   const [records, counts] = await planEvidence(
     runner,
     ns,
@@ -4726,6 +4735,7 @@ export async function upsertRelations(
     ns,
     options,
     keyed.map((k) => [k.rtype, k.rel.from_entity, k.rel.to_entity] as const),
+    drop,
   );
 
   const current = new Map(stored);
@@ -4859,6 +4869,12 @@ export async function upsertRelations(
       [...moved].map((rid) => current.get(rid)!),
       options.caps,
       createdAt,
+      false,
+      null,
+      new Set(),
+      false,
+      [],
+      drop,
     );
     const stored = new Map<string, Relation>();
     for (const rid of dedupList(out.map(([rid]) => rid))) stored.set(rid, (await newestRelation(runner, ns, rid))!);

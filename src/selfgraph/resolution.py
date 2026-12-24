@@ -2297,6 +2297,8 @@ async def merge_entities(
         if moved[pid] == pid:
             await runner.delete_edges(ns, pid)
     settlement_warnings: list[InsertWarning] = []
+    kept = {_rid_of(rel) for rel in rewritten.relations} | {str(rw.original["id"]) for rw, _ in retired}
+    left = [rid for rid in rids if rid not in kept]
     relations = await _ops.upsert_relations(
         runner,
         ns,
@@ -2311,6 +2313,7 @@ async def merge_entities(
             for rid, (rel, _) in zip(raw, items, strict=True)
         ],
         values=[[_ops.evidence_values(row) for row in raw[rid]] for rid in raw],
+        replaces={rid: live_ids.get(rid) for rid in left},
     )
     preferences = await _ops.upsert_preferences(
         runner,
@@ -2352,8 +2355,7 @@ async def merge_entities(
     for pid in sorted(prefs):
         if moved[pid] != pid:
             await runner.delete_edges(ns, pid)
-    kept = {_rid_of(rel) for rel in rewritten.relations} | {str(rw.original["id"]) for rw, _ in retired}
-    for rid in (rid for rid in rids if rid not in kept):
+    for rid in left:
         await _ops._delete_evidence(runner, ns, rid)
         await runner.delete_edges(ns, rid)
     await runner.delete_nodes(ns, L_PROFILE, [profile])

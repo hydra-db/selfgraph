@@ -2879,6 +2879,8 @@ export async function mergeEntities(
   }
   for (const pid of oldPids) if (moved.get(pid) === pid) await runner.deleteEdges(ns, pid);
   const settlementWarnings: InsertWarning[] = [];
+  const targets = new Set([...rewritten.relations.map(ridOf), ...retired.map(([rw]) => rw.original.id as string)]);
+  const left = rids.filter((rid) => !targets.has(rid));
   const relations = await ops.upsertRelations(runner, ns, items, null, at, {
     contradiction,
     caps,
@@ -2887,6 +2889,7 @@ export async function mergeEntities(
       rows.map((row) => ops.movedVia(row, statementsOf(resolution, items[i]![0]))),
     ),
     values: [...raw.values()].map((rows) => rows.map(ops.evidenceValues)),
+    replaces: new Map(left.map((rid) => [rid, liveIds.get(rid)])),
   });
   const preferences = await ops.upsertPreferences(
     runner,
@@ -2929,8 +2932,7 @@ export async function mergeEntities(
   for (const tid of [...tids].sort(comparePy))
     if (moved.get(tid) !== tid) await ops.deleteMovedTrace(runner, ns, tid, touching.get(tid));
   for (const pid of oldPids) if (moved.get(pid) !== pid) await runner.deleteEdges(ns, pid);
-  const targets = new Set([...rewritten.relations.map(ridOf), ...retired.map(([rw]) => rw.original.id as string)]);
-  for (const rid of rids.filter((r) => !targets.has(r))) {
+  for (const rid of left) {
     await ops.deleteEvidence(runner, ns, rid);
     await runner.deleteEdges(ns, rid);
   }

@@ -2976,6 +2976,37 @@ async def unmerged_by_hand(graph):
     return out
 
 
+async def merge_counts(graph):
+    """Merge under supersede where the absorbed entity's relation at a max_count moves, is dropped, or joins another.
+
+    @param graph (SelfGraph): the graph whose store holds the isolated cases.
+    @return (list): per case, the current relations and warnings after the merge, and the relations after unmerge.
+    """
+    out = []
+    for case, side, stated in (
+        ("moved", "to", [("bob", "carl", 2020), ("annie", "carl", 2022)]),
+        ("loop", "from", [("ann", "bob", 2020), ("annie", "carl", 2021), ("ann", "annie", 2022)]),
+        ("joined", "to", [("bob", "carl", 2015), ("ann", "carl", 2017), ("annie", "carl", 2019)]),
+    ):
+        schema = {"relations": [{"type": "KNOWS", side: {"types": ["Person"], "max_count": 2}}]}
+        g = SelfGraph(
+            store=graph.store,
+            namespace=f"{graph.namespace}_merge_counts_{case}",
+            schema=schema,
+            contradiction="supersede",
+        )
+        for name in ("Ann", "Annie", "Bob", "Carl"):
+            await g.entities.create(name, "Person")
+        for source, target, year in stated:
+            await g.relations.create(f"person:{source}", "KNOWS", f"person:{target}", event_time=f"{year}-01-01")
+        merged = await g.entities.merge("person:ann", "person:annie")
+        after = sorted([r.from_entity, r.to_entity] for r in (await g.relations.list()).items)
+        await g.entities.unmerge(merged.merges[0].id)
+        undone = sorted([r.from_entity, r.to_entity] for r in (await g.relations.list()).items)
+        out.append([after, [[w.code, w.message] for w in merged.warnings], undone])
+    return out
+
+
 async def merge_key_order(graph):
     """Read back a merge whose rewrite carries evidence and list the keys in the order each SDK prints them.
 
@@ -4347,6 +4378,7 @@ async def write(graph):
     out["sources_retire"] = await sources_retire(graph)
     out["sources_erase"] = await sources_erase(graph)
     out["unmerged_by_hand"] = await unmerged_by_hand(graph)
+    out["merge_counts"] = await merge_counts(graph)
     out["merge_key_order"] = await merge_key_order(graph)
     out["external_id_errors"] = []
     for bad in ({"crm": ""}, {"crm": " \t"}):

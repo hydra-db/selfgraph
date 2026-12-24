@@ -4022,6 +4022,63 @@ async function unmergedByHand(graph: SelfGraph): Promise<unknown> {
 }
 
 /**
+ * Merge under supersede where the absorbed entity's relation at a max_count moves, is dropped, or joins another.
+ *
+ * @param graph (SelfGraph): the graph whose store holds the isolated cases.
+ * @return (Promise<unknown[]>): per case, the current relations and warnings after the merge, and the relations after unmerge.
+ */
+async function mergeCounts(graph: SelfGraph): Promise<unknown[]> {
+  const out: unknown[] = [];
+  const cases: Array<[string, string, Array<[string, string, number]>]> = [
+    [
+      "moved",
+      "to",
+      [
+        ["bob", "carl", 2020],
+        ["annie", "carl", 2022],
+      ],
+    ],
+    [
+      "loop",
+      "from",
+      [
+        ["ann", "bob", 2020],
+        ["annie", "carl", 2021],
+        ["ann", "annie", 2022],
+      ],
+    ],
+    [
+      "joined",
+      "to",
+      [
+        ["bob", "carl", 2015],
+        ["ann", "carl", 2017],
+        ["annie", "carl", 2019],
+      ],
+    ],
+  ];
+  for (const [label, side, stated] of cases) {
+    const g = new SelfGraph(graph.store, {
+      namespace: `${graph.namespace}_merge_counts_${label}`,
+      schema: { relations: [{ type: "KNOWS", [side]: { types: ["Person"], max_count: 2 } }] },
+      contradiction: "supersede",
+    });
+    const current = async () =>
+      (await g.relations.list()).items
+        .map((r) => [r.from_entity, r.to_entity])
+        .sort((a, b) => comparePy(a.join(" "), b.join(" ")));
+    for (const name of ["Ann", "Annie", "Bob", "Carl"]) await g.entities.create(name, "Person");
+    for (const [from, to, year] of stated)
+      await g.relations.create(`person:${from}`, "KNOWS", `person:${to}`, { event_time: `${year}-01-01` });
+    const merged = await g.entities.merge("person:ann", "person:annie");
+    const after = await current();
+    await g.entities.unmerge(merged.merges[0]!.id);
+    out.push([after, merged.warnings.map((w) => [w.code, w.message]), await current()]);
+  }
+  return out;
+}
+
+/**
  * Read back a merge whose rewrite carries evidence and list the keys in the order each SDK prints them.
  *
  * @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
@@ -5322,6 +5379,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   out.sources_retire = await sourcesRetire(graph);
   out.sources_erase = await sourcesErase(graph);
   out.unmerged_by_hand = await unmergedByHand(graph);
+  out.merge_counts = await mergeCounts(graph);
   out.merge_key_order = await mergeKeyOrder(graph);
   const externalIdErrors: unknown[] = [];
   for (const bad of [{ crm: "" }, { crm: " \t" }]) {
