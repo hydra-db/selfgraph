@@ -631,6 +631,12 @@ A required property is absent or null. Add the property to the facts.
 A property value does not match its declared type. Write the value as the
 declared type.
 
+#### `property_rule_violation`
+
+A property value breaks a rule its schema declares: `enum`, `minimum`,
+`maximum`, or `pattern`. Write a value the message allows, or ask the user to
+change the rule.
+
 #### `cardinality_violation`
 
 An entity has fewer relations of a type in this insert than the schema's

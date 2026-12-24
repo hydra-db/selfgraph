@@ -126,6 +126,8 @@ export const WARNING_HINTS: Readonly<Record<string, string>> = {
     "A relation endpoint is not one of the types the schema allows. Check the relation's direction and its endpoints.",
   missing_required_property: "A required property is absent or null. Add the property to the facts.",
   property_type_mismatch: "A property value does not match its declared type. Write the value as the declared type.",
+  property_rule_violation:
+    "A property value breaks a rule its schema declares: `enum`, `minimum`, `maximum`, or `pattern`. Write a value the message allows, or ask the user to change the rule.",
   cardinality_violation:
     "An entity has fewer relations of a type in this insert than the schema's `min_count`. Add the missing relations, or check the schema with the user.",
   contradiction:

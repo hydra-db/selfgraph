@@ -174,7 +174,14 @@ import {
   TOOL_PROFILES,
   toolsSetting,
 } from "../../src/runtime.js";
-import { asSchema, type ParsedSchema, requireSchemaNotOlder, Schema, validateAgainstSchema } from "../../src/schema.js";
+import {
+  asSchema,
+  type ParsedSchema,
+  renderSchemaCatalog,
+  requireSchemaNotOlder,
+  Schema,
+  validateAgainstSchema,
+} from "../../src/schema.js";
 import { decodeEntity } from "../../src/serde.js";
 import { requireIdentifier } from "../../src/stores/cypherPrimitives.js";
 import { parseDoc } from "../../src/stores/docRows.js";
@@ -360,6 +367,50 @@ const TABLES = [
   { name: "ǆungla" },
   { name: "ß" },
 ];
+
+const RULES_SPEC = {
+  entities: [
+    {
+      name: "Item",
+      properties: [
+        { name: "status", enum: ["open", "it's done", "é"] },
+        { name: "qty", type: "integer", minimum: 1.0, maximum: 10 },
+        { name: "ratio", type: "float", minimum: -0.5, maximum: 1e-7 },
+        { name: "zero", type: "float", minimum: -0.0 },
+        { name: "sku", pattern: "[A-Z]{2,3}-\\d+" },
+      ],
+    },
+    { name: "Part", parent: "Item", properties: [{ name: "qty", type: "integer", maximum: 5 }] },
+  ],
+  relations: [{ type: "HOLDS", properties: [{ name: "since", type: "integer", minimum: 1900 }] }],
+};
+
+const RULES_CASES: Array<[string, JsonObject]> = [
+  ["Item", { status: "é", qty: 10, ratio: -0.5, zero: 0, sku: "ABC-1" }],
+  ["Item", { status: "shut", qty: 0, ratio: 0.1, zero: -1e-7, sku: "AB-1\n" }],
+  ["Item", { status: 1, qty: "3", ratio: null, sku: "" }],
+  ["Part", { status: "shut", qty: 6 }],
+  ["Part", { qty: 0 }],
+];
+
+const BAD_RULES = [
+  { enum: [] },
+  { enum: ["a"], type: "integer" },
+  { minimum: 1 },
+  { pattern: "a", type: "json" },
+  { type: "float", minimum: 2, maximum: 1.5 },
+  { type: "float", minimum: 1e300 },
+  { type: "float", maximum: -(2 ** 53) },
+  { type: "float", maximum: true },
+];
+
+const PATTERNS = (
+  " . \\d+ \\w* [^a-c]{2} [\\d.\\-]{1,}/? a{0}b{1,2} [^@]+@[^@]+\\.\\w{2,} [\\]\\^]+ [a&|]+ [\\w\\-]+ .*.*.*! 💥? [é-ü] \\{\\}" +
+  " ^a$ a|b (a) a** a+? a++ * [] [^] [a [z-a] [a--b] [a&&b] [a||b] [a~~b] [[a] a{3,1} a{,2} a{ a] \\s \\b \\1 \\- \\ [\\d-z]" +
+  " a{12345} \\u0041 \\p{L}"
+).split(" ");
+const PATTERN_TEXTS =
+  " a b bb bbb ab 0 ٣ 1.2-3 1/ dé 💥💥 💥 a@b.co ]^ a&| a_-1 xx! é \n \r \u2028 {} 1\n \ufeff".split(" ");
 
 const NEO4J_LOSS_SPEC = {
   name: "conformance",
@@ -1254,6 +1305,38 @@ function droppedExtractedItems(): { extraction: unknown; warnings: unknown } {
 }
 
 /**
+ * Check the value rules a schema property declares.
+ *
+ * @return (Record<string, unknown>): the parsed schema, the warnings per case, the prompt, the exports with what they drop, the error per invalid rule, and what each pattern accepts.
+ */
+function propertyRules(): Record<string, unknown> {
+  const ruleWarnings = (schema: ParsedSchema, type: string, properties: JsonObject) =>
+    validateAgainstSchema(Extraction.parse({ entities: [{ type, name: "x", properties }] }), schema).map(
+      ({ code, message }) => ({ code, message }),
+    );
+  const patternOutcome = (pattern: string) => {
+    const spec = { entities: [{ name: "T", properties: [{ name: "p", pattern }] }] };
+    const error = unknownKeyError("schema", spec);
+    if (error !== "no error") return error;
+    return PATTERN_TEXTS.filter((p) => !ruleWarnings(Schema.parse(spec), "T", { p }).length);
+  };
+  const schema = parseOrThrow(Schema, RULES_SPEC, "schema");
+  const neo4j = capturedLogs(() => toNeo4jOntology(schema));
+  const ossie = capturedLogs(() => toOssie(schema));
+  return {
+    schema: toJsonable(schema),
+    warnings: RULES_CASES.map(([type, properties]) => ruleWarnings(schema, type, properties)),
+    prompt: renderSchemaCatalog(schema),
+    neo4j: [toJsonable(neo4j.result), neo4j.logs],
+    ossie: [toJsonable(ossie.result), ossie.logs],
+    errors: BAD_RULES.map((rule) =>
+      unknownKeyError("schema", { entities: [{ name: "T", properties: [{ name: "p", ...rule }] }] }),
+    ),
+    patterns: PATTERNS.map(patternOutcome),
+  };
+}
+
+/**
  * Validate each schema case and return its warnings as code and message pairs, plus unknown-key errors.
  *
  * @return ({ warnings: Array<Array<{ code: string; message: string }>>; unknown_keys: string[]; tables: unknown; tables_errors: string[]; term_forms: unknown; terms: unknown[]; shared_term_forms: unknown; shared_terms: string[][]; neo4j_dropped: string; ossie: { doc: unknown; warnings: string }; mcp_warning_hints: Record<string, Record<string, string>> }): one list per case, one message per unknown-key case, the schema drafted from tables, the errors for invalid table references, the schema term forms, the expanded tokens per question, the forms and expansion of a definition shared by two entities, the fields the Neo4j export drops, the Ossie export document and warnings, the MCP warning hints per profile, and how NaN and Infinity parse.
@@ -1265,6 +1348,7 @@ export function schemaWarnings(): {
   schema_dump_roundtrip: unknown;
   generated_properties: unknown[];
   schema_types: string[];
+  property_rules: Record<string, unknown>;
   schema_property_errors: string[];
   alias_errors: string[];
   consistency_errors: Array<{ code: string; field: string | null; message: string }>;
@@ -1540,6 +1624,7 @@ export function schemaWarnings(): {
         { relations: [{ type: "R", certified: value }] },
       ].map((spec) => unknownKeyError("schema", spec)),
     ),
+    property_rules: propertyRules(),
     schema_property_errors: [
       { entities: [{ name: "P", properties: [{ name: "age" }, { name: "age", type: "integer" }] }] },
       { relations: [{ type: "R", aliases: [" "] }] },

@@ -41,13 +41,14 @@ report = await graph.readiness()
 | `type_off_schema` | With a schema, an entity or relation type it does not declare. A placeholder is left out. |
 | `missing_required_property` | With a schema, an entity or current relation lacks a required property. |
 | `property_type_mismatch` | With a schema, a stored property value is not of its declared type. |
+| `property_rule_violation` | With a schema, a stored property value breaks its `enum`, `minimum`, `maximum`, or `pattern`. |
 | `endpoint_type_violation` | With a schema, a current relation joins entity types the schema does not allow at that end. |
 | `cardinality_violation` | With a schema, an entity has more current relations of a type than its `max_count`. The sample holds the entity. `min_count` is not checked. |
 | `unresolved_placeholder` | A [placeholder](inserting.md#references-to-entities-not-yet-inserted) that no insert has filled in yet. |
 | `missing_trgm_index` | A display column that a [Postgres store](backends.md#postgres-tables-read-only) finds names in has no pg_trgm index, so each name lookup scans its table. The sample holds the `CREATE INDEX` to run for each column, naming the table and the column. |
 | `similar_namespace` | The namespace holds no entities, and the sample names the namespaces holding data whose names differ from it only by case or by `-`, `_`, `.`, and spaces, such as `Project-A` for `project_a`. |
 
-The four schema codes use the names of the [insert warnings](errors.md#warning-codes) and check
+The five schema codes use the names of the [insert warnings](errors.md#warning-codes) and check
 what is already stored, so you can see what to clean up before you set
 `schema_mode="strict"`. A placeholder is left out of them.
 

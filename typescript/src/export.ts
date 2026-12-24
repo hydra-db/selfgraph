@@ -3,10 +3,10 @@ import { evidenceId, normalizeRelType } from "./ids.js";
 import { casefold } from "./internal/casefold.js";
 import { dumps } from "./internal/json.js";
 import { log } from "./internal/log.js";
-import { comparePy, isPlainObject, pyFloatRepr, pyStrip, utf8 } from "./internal/py.js";
+import { comparePy, isPlainObject, pyFloatRepr, pyRepr, pyStrip, utf8 } from "./internal/py.js";
 import { jsonIso } from "./internal/time.js";
 import type { DecisionTrace, Entity, Evidence, ExportFacts, JsonObject, Preference, Relation } from "./models.js";
-import { asSchema, type ParsedSchema, type Schema } from "./schema.js";
+import { asSchema, type ParsedPropertySpec, type ParsedSchema, type Schema } from "./schema.js";
 
 type Obj = Record<string, unknown>;
 
@@ -54,9 +54,22 @@ function leftOut(kind: string, name: string, fields: Record<string, unknown>): v
 }
 
 /**
+ * Render a property's minimum and maximum as the constraints of its Ossie relationship.
+ *
+ * @param prop (ParsedPropertySpec): the property.
+ * @return (Obj): the requires key with one expression per bound, or nothing.
+ */
+function ossieRange({ type, minimum, maximum }: ParsedPropertySpec): Obj {
+  const requires = [];
+  if (minimum !== undefined) requires.push(`${OSSIE_TYPES[type]} >= ${pyRepr(minimum)}`);
+  if (maximum !== undefined) requires.push(`${OSSIE_TYPES[type]} <= ${pyRepr(maximum)}`);
+  return requires.length ? { requires } : {};
+}
+
+/**
  * Render a schema as an Apache Ossie ontology document (spec 0.3.0.dev0).
  *
- * Each entity type becomes an EntityType concept that extends its parent. Each property becomes a ManyToOne relationship to the matching built-in value type. Each relation type becomes a relationship under every one of its from types, one per to type (Any when it lists none), named by its type plus the to type when there are several; it is ManyToOne when from max_count is 1 and OneToOne when to max_count is 1 too. A relation type with no from types is left out, as Ossie declares a relationship under a concept. Relation properties, aliases, synonyms, definitions, mappings, certified flags, required flags, min counts, and OneToMany multiplicities have no Ossie form and are left out too; each omission is logged.
+ * Each entity type becomes an EntityType concept that extends its parent. Each property becomes a ManyToOne relationship to the matching built-in value type. Each relation type becomes a relationship under every one of its from types, one per to type (Any when it lists none), named by its type plus the to type when there are several; it is ManyToOne when from max_count is 1 and OneToOne when to max_count is 1 too. A relation type with no from types is left out, as Ossie declares a relationship under a concept. Relation properties, aliases, synonyms, definitions, mappings, certified flags, required flags, enums, patterns, min counts, and OneToMany multiplicities have no Ossie form and are left out too; each omission is logged. A property's minimum and maximum become requires expressions on its relationship.
  *
  * @param raw (Schema | ParsedSchema): the schema.
  * @return (Obj): the Ossie document; JSON is valid YAML, so it can be written as either.
@@ -77,6 +90,7 @@ export function toOssie(raw: Schema | ParsedSchema): Obj {
       roles: [{ concept: OSSIE_TYPES[prop.type] }],
       multiplicity: "ManyToOne",
       verbalizes: [`{${entity.name}} has ${prop.name} {${OSSIE_TYPES[prop.type]}}`],
+      ...ossieRange(prop),
     }));
     concepts.set(entity.name, concept as Obj & { relationships: Obj[] });
     leftOut("entity type", entity.name, {
@@ -86,6 +100,8 @@ export function toOssie(raw: Schema | ParsedSchema): Obj {
       definitions: entity.definitions,
       "certified flag": entity.certified,
       "required flags": entity.properties.some((p) => p.required),
+      enums: entity.properties.some((p) => p.enum !== undefined),
+      patterns: entity.properties.some((p) => p.pattern !== undefined),
     });
   }
   for (const relation of schema.relations) {

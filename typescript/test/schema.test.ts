@@ -7,7 +7,7 @@ import { buildGraph } from "../src/client.js";
 import { toOssie } from "../src/export.js";
 import { relationId } from "../src/ids.js";
 import { FalkorDBStore, KuzuStore, type LLMClient, SelfGraph, toNeo4jOntology, ValidationError } from "../src/index.js";
-import { EntityInput, Extraction, parseOrThrow } from "../src/models.js";
+import { EntityInput, Extraction, type JsonObject, parseOrThrow } from "../src/models.js";
 import { DEFAULT_SETTINGS } from "../src/runtime.js";
 import { asSchema, renderSchemaCatalog, Schema, validateAgainstSchema } from "../src/schema.js";
 import { suggestKey } from "../src/validate.js";
@@ -32,6 +32,22 @@ const SPEC = {
     { type: "WORKS_AT", from: { types: ["Person"], max_count: 1 }, to: { types: ["Company"], min_count: 1 } },
     { type: "KNOWS", aliases: ["is friends with"], from: { types: ["Person"] }, to: { types: ["Person"] } },
   ],
+};
+
+const RULES_SPEC = {
+  entities: [
+    {
+      name: "Item",
+      properties: [
+        { name: "status", enum: ["open", "it's done"] },
+        { name: "qty", type: "integer" as const, minimum: 1, maximum: 10 },
+        { name: "ratio", type: "float" as const, minimum: -0.5, maximum: 1e-7 },
+        { name: "sku", pattern: "[A-Z]{2,3}-\\d+" },
+      ],
+    },
+    { name: "Part", parent: "Item", properties: [{ name: "qty", type: "integer" as const, maximum: 5 }] },
+  ],
+  relations: [{ type: "HOLDS", properties: [{ name: "since", type: "integer" as const, minimum: 1900 }] }],
 };
 
 const TYPES_SPEC = {
@@ -479,6 +495,40 @@ describe("validateAgainstSchema", () => {
     expect(below).toMatchObject([{ code: "cardinality_violation", message: expect.stringContaining("below min 2") }]);
   });
 
+  it("checks property rules and carries them to subtypes", () => {
+    const rules = (type: string, properties: JsonObject) =>
+      check(RULES_SPEC, { entities: [{ type, name: "X", properties }] }).map((w) => [
+        w.code,
+        w.message.split(" property ")[1],
+      ]);
+    const broken = "property_rule_violation";
+    expect(rules("Item", { status: "it's done", qty: 10, ratio: 0, sku: "AB-12" })).toEqual([]);
+    expect(rules("Item", { status: null, qty: null, ratio: null, sku: null })).toEqual([]);
+    expect(rules("Item", { status: "shut", qty: 0, ratio: 0.1, sku: "AB-12\n" })).toEqual([
+      [broken, `'status' should be one of ['open', "it's done"]`],
+      [broken, "'qty' should be >= 1"],
+      [broken, "'ratio' should be <= 1e-07"],
+      [broken, "'sku' should be text matching '[A-Z]{2,3}-\\\\d+'"],
+    ]);
+    expect(rules("Item", { qty: "0", status: 1 }).map(([code]) => code)).toEqual(
+      Array(2).fill("property_type_mismatch"),
+    );
+    expect(rules("Part", { qty: 6 })).toEqual([[broken, "'qty' should be <= 5"]]);
+    expect(rules("Part", { qty: 0, status: "shut" }).map(([code]) => code)).toEqual([broken, broken]);
+  });
+
+  it.each([
+    [{ enum: [] }, ".enum: must list at least one value"],
+    [{ minimum: 1 }, ".minimum: needs a property of type 'integer' or 'float', got 'string'"],
+    [{ type: "float", maximum: 1e300 }, ".maximum: must be <= 9007199254740991"],
+    [{ type: "float", minimum: Number.NaN }, ".minimum: expected number"],
+    [{ pattern: "^a$" }, ".pattern: unsupported pattern '^a$'; it matches the whole value"],
+    [{ pattern: "[z-a]" }, ".pattern: unsupported pattern '[z-a]'; it matches the whole value"],
+  ])("rejects the property rule %o", (rule, message) => {
+    const spec = { entities: [{ name: "T", properties: [{ name: "p", ...rule }] }] };
+    expect(() => asSchema(spec as Schema)).toThrow(`invalid schema: entities[0].properties[0]${message}`);
+  });
+
   it("checks datetime properties as ISO 8601", () => {
     const spec = { entities: [{ name: "Event", properties: [{ name: "at", type: "datetime" }] }] };
     const codes = (value: unknown) =>
@@ -500,6 +550,9 @@ describe("renderSchemaCatalog", () => {
     );
     expect(relations).toBe("Known relationship types:\n- WORKS_AT (Person -> Company)\n- KNOWS (Person -> Person)");
     expect(renderSchemaCatalog(Schema.parse({}))).toEqual(["", ""]);
+    expect(renderSchemaCatalog(Schema.parse(RULES_SPEC))[1]).toMatch(
+      /- HOLDS \(any -> any\)\. properties: since \(integer, >= 1900\)$/,
+    );
   });
 });
 
@@ -517,6 +570,19 @@ describe("schema through the client", () => {
     expect((await graph.insert.facts(facts)).warnings.map((w) => w.code)).toEqual(["missing_required_property"]);
     expect((await graph.insert.facts(facts, { schema_mode: "off" })).warnings).toEqual([]);
     await expect(open({ schema, schema_mode: "strict" }).insert.facts(facts)).rejects.toBeInstanceOf(ValidationError);
+  });
+
+  it("stores nothing that breaks a property rule in strict mode, and stores the rules", async () => {
+    const graph = open({ schema: RULES_SPEC, schema_mode: "strict" });
+    await expect(graph.entities.create("Bolt", "Item", { properties: { qty: 11 } })).rejects.toMatchObject({
+      code: "schema_violation",
+      message: "entity item:bolt property 'qty' should be <= 10",
+    });
+    expect(await graph.entities.get("item:bolt")).toBeNull();
+    await graph.entities.create("Bolt", "Item", { properties: { qty: 10 } });
+    const reopened = new SelfGraph(graph.store, { namespace: graph.namespace });
+    await reopened.initialize();
+    expect(reopened.schema).toEqual(Schema.parse(RULES_SPEC));
   });
 
   it("stores an entity without an optional constructor property in strict mode", async () => {

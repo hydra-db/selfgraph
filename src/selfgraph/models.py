@@ -1719,6 +1719,7 @@ class LintIssue(BaseModel):
         "type_off_schema",
         "missing_required_property",
         "property_type_mismatch",
+        "property_rule_violation",
         "endpoint_type_violation",
         "cardinality_violation",
         "unresolved_placeholder",

@@ -286,7 +286,7 @@ function existence(properties: Spec[], scope: "node_type" | "relationship_type",
 /**
  * Render a schema as a Neo4j graph schema JSON object, the format neo4j-graphrag reads.
  *
- * Required properties become EXISTENCE constraints and endpoint types become every source and target pattern. Fields with no Neo4j counterpart (name, version, parent, cardinality, json types, one-sided endpoints) are listed in one warning on stderr.
+ * Required properties become EXISTENCE constraints and endpoint types become every source and target pattern. Fields with no Neo4j counterpart (name, version, parent, cardinality, value rules, json types, one-sided endpoints) are listed in one warning on stderr.
  *
  * @param raw (Schema | ParsedSchema): the schema, parsed here; an invalid one throws ValidationError.
  * @return (Obj): node_types, relationship_types, patterns, and constraints.
@@ -301,6 +301,12 @@ export function toNeo4jOntology(raw: Schema | ParsedSchema): Obj {
   const constraints: Obj[] = [];
   const jsonTyped = (label: string, properties: Spec[]) =>
     properties.filter((p) => p.type === "json").map((p) => `${label}.${p.name} json type (exported as STRING)`);
+  const ruled = (label: string, properties: Spec[]) =>
+    properties.flatMap((p) =>
+      (["enum", "minimum", "maximum", "pattern"] as const)
+        .filter((rule) => p[rule] !== undefined)
+        .map((rule) => `${label}.${p.name} ${rule}`),
+    );
   const lostFields = (
     label: string,
     spec: { synonyms: string[]; certified: boolean; mappings?: unknown[]; definitions?: unknown[] },
@@ -319,7 +325,7 @@ export function toNeo4jOntology(raw: Schema | ParsedSchema): Obj {
     nodes.push(exportType(e.name, e.description, e.aliases, e.properties));
     constraints.push(...existence(e.properties, "node_type", e.name));
     if (e.parent != null) dropped.push(`${e.name}.parent`);
-    dropped.push(...jsonTyped(e.name, e.properties));
+    dropped.push(...jsonTyped(e.name, e.properties), ...ruled(e.name, e.properties));
     lostFields(e.name, e);
   }
   for (const r of schema.relations) {
@@ -332,7 +338,7 @@ export function toNeo4jOntology(raw: Schema | ParsedSchema): Obj {
     for (const side of ["from", "to"] as const) {
       if (r[side].min_count != null || r[side].max_count != null) dropped.push(`${r.type}.${side} cardinality`);
     }
-    dropped.push(...jsonTyped(r.type, r.properties));
+    dropped.push(...jsonTyped(r.type, r.properties), ...ruled(r.type, r.properties));
     lostFields(r.type, r);
   }
   if (dropped.length) log(`neo4j ontology: no Neo4j counterpart for: ${dropped.join(", ")}`);
