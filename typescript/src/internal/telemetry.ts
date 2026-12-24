@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { type ChildProcess, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
@@ -15,6 +16,26 @@ export const NOTICE =
   "SelfGraph sends anonymous usage counts to HydraDB: which operations run, how long they take, and error codes, " +
   "never graph data, queries or text. Turn it off with SELFGRAPH_TELEMETRY=false or DO_NOT_TRACK=1. " +
   "Details: https://github.com/hydra-db/selfgraph/blob/main/docs/telemetry.md";
+const SENDER = `
+const [url, body] = process.argv.slice(-2);
+const { request } = require(url.startsWith("https:") ? "node:https" : "node:http");
+const send = (left) => {
+  const retry = () => left > 1 && send(left - 1);
+  const req = request(url, {
+    method: "POST",
+    agent: false,
+    signal: AbortSignal.timeout(3000),
+    headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) },
+  }, (res) => {
+    res.destroy();
+    const status = res.statusCode ?? 0;
+    if (!((status >= 200 && status < 300) || (status !== 0 && status !== 429 && status < 500))) retry();
+  });
+  req.on("error", retry);
+  req.end(body);
+};
+send(2);
+`;
 export const OPERATIONS = new Set([
   "check_answerable",
   "check_citations",
@@ -491,16 +512,44 @@ export class UsageReporter {
     this.sending = null;
   }
 
-  /** Stop collection and flush within three seconds. @return (void): reporter stopped. */
+  /** Stop collection and hand the final report to a detached sender. @return (void): reporter stopped. */
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
     if (this.timer !== null) clearInterval(this.timer);
+    const payload = this.payload("shutdown");
+    if (payload === null || (await this.handOff(payload)) !== null) return;
     const flushed = (async () => {
       await this.sending;
-      await this.flush("shutdown");
+      await this.deliver(payload).catch(() => {});
     })();
     await Promise.race([flushed, new Promise((resolve) => setTimeout(resolve, 3000).unref())]);
+  }
+
+  /**
+   * Send the final report from a detached process so close does not wait on the network.
+   *
+   * @param payload (string): the report.
+   * @return (ChildProcess | null): the sender once it starts, or null to send in this process.
+   */
+  private handOff(payload: string): Promise<ChildProcess | null> {
+    return new Promise((resolve) => {
+      try {
+        const child = spawn(process.execPath, ["-e", SENDER, this.url, payload], {
+          detached: true,
+          stdio: "ignore",
+          windowsHide: true,
+          env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+        });
+        child.once("spawn", () => {
+          child.unref();
+          resolve(child);
+        });
+        child.once("error", () => resolve(null));
+      } catch {
+        resolve(null);
+      }
+    });
   }
 }
 
@@ -519,4 +568,4 @@ export function usageReporter(
   return destination === null ? null : new UsageReporter(destination);
 }
 
-export const telemetryOwners = new WeakMap<object, { telemetry: UsageReporter | null }>();
+export const telemetryOwners = new WeakMap<object, { telemetry: UsageReporter | null; finishes_incomplete: boolean }>();

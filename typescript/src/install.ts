@@ -6,7 +6,9 @@ import {
   closeSync,
   constants,
   existsSync,
+  fchmodSync,
   fstatSync,
+  ftruncateSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -1347,21 +1349,48 @@ function diff(change: Change): string[] {
 }
 
 /**
- * Write a user config file, creating a new one with mode 600 and keeping the mode of an existing one.
+ * Write a user config file with mode 600 for a credential, refusing before any write when others can still read it.
  *
  * @param path (string): the file.
  * @param text (string): its new content.
- * @return (boolean): whether other users can read the file.
+ * @param secret (string | null): the file as shown when it holds a credential; null keeps an existing file's mode.
+ * @return (void): nothing.
  */
-function writePrivate(path: string, text: string): boolean {
-  const fd = openSync(path, "w", 0o600);
+function writePrivate(path: string, text: string, secret: string | null = null): void {
+  const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT, 0o600);
   try {
-    const readable = process.platform !== "win32" && (fstatSync(fd).mode & 0o044) !== 0;
+    if (secret && process.platform !== "win32" && (fstatSync(fd).mode & 0o077) !== 0) {
+      try {
+        fchmodSync(fd, 0o600);
+      } catch {}
+      if ((fstatSync(fd).mode & 0o044) !== 0)
+        throw new ValidationError(
+          `cannot write ${pyRepr(secret)}: other users can read it and its mode cannot be set to 600 to keep the ` +
+            `credential private; run chmod 600 ${secret} and try again`,
+        );
+    }
+    ftruncateSync(fd);
     writeFileSync(fd, text, "utf8");
-    return readable;
   } finally {
     closeSync(fd);
   }
+}
+
+/**
+ * Set an unchanged user config file that holds a credential to mode 600, warning when others can still read it.
+ *
+ * @param c (Change): the unchanged change.
+ * @return (void): nothing.
+ */
+function closeKept(c: Change): void {
+  if (!c.private || !c.secret || process.platform === "win32" || (statSync(c.path).mode & 0o077) === 0) return;
+  try {
+    chmodSync(c.path, 0o600);
+  } catch {}
+  if ((statSync(c.path).mode & 0o044) !== 0)
+    log(
+      `credential_file_readable: ${c.shown} holds a credential and other users can read it; run chmod 600 ${c.shown}`,
+    );
 }
 
 /**
@@ -1554,15 +1583,12 @@ export function applyChanges(changes: Change[], dryRun: boolean): string[] {
     }
     if (dryRun || (c.files !== undefined && c.text === null)) continue;
     if (c.files !== undefined && Object.keys(c.files).length) writeSkill(dirname(c.path), c.files, writes, kept);
-    else if (!c.changed) continue;
+    else if (!c.changed) closeKept(c);
     else if (c.text === null) unlinkSync(c.path);
     else {
       mkdirSync(dirname(c.path), { recursive: true });
       if (!c.private) writeFileSync(c.path, c.text, "utf8");
-      else if (writePrivate(c.path, c.text) && c.secret)
-        log(
-          `credential_file_readable: ${c.shown} holds a credential and other users can read it; run chmod 600 ${c.shown}`,
-        );
+      else writePrivate(c.path, c.text, c.secret ? c.shown : null);
     }
   }
   const [trustFile, pending] = pendingTrust(changes);

@@ -265,10 +265,10 @@ def obsidian_vault(
     return vault
 
 
-def _set(**fields: Any) -> dict[str, Any]:
+def _set(**fields: object) -> dict[str, Any]:
     """Keep the fields that hold a value, so an export lists only what is set.
 
-    @param fields (Any): each field with its value.
+    @param fields (object): each field with its value.
     @return (dict[str, Any]): the fields that are not None, empty lists, or empty mappings.
     """
     return {k: v for k, v in fields.items() if v is not None and v != [] and v != {}}

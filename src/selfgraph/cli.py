@@ -12,11 +12,11 @@ import os
 import re
 import sys
 import time
-from collections.abc import AsyncIterator, Callable, Collection, Iterator, Mapping
+from collections.abc import AsyncIterator, Callable, Collection, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from operator import attrgetter
 from pathlib import Path
-from typing import Any, NoReturn, get_args
+from typing import Any, NoReturn, TypeVar, cast, get_args
 
 from . import _ops
 from ._context import CONTEXT_FORMATS
@@ -39,7 +39,7 @@ from ._install import (
     server_command,
 )
 from ._telemetry import set_entrypoint
-from .citations import check_citations
+from .citations import CitationEvidence, check_citations
 from .code._changes import git_diff
 from .code._files import SKIPPED_RULES, check_roots, ignore_rules, is_directory, outer_rules
 from .code._ignore import ignored, parse_rules
@@ -59,7 +59,9 @@ from .ids import _has_surrogate
 from .llm.base import summarize_error
 from .mcp.server import bounded_sync
 from .models import (
+    CodeIndexResult,
     CodeLimits,
+    InsertResult,
     SourceDiff,
     Stance,
     Status,
@@ -203,6 +205,7 @@ class _Text(str):
 
 
 _FAILED_COMMAND: list[str | None] = [None]
+_Logged = TypeVar("_Logged", InsertResult, SyncResult, CodeIndexResult)
 
 
 class _Parser(argparse.ArgumentParser):
@@ -213,13 +216,13 @@ class _Parser(argparse.ArgumentParser):
     through `error_text` like every other usage error.
     """
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
+    def __init__(self, **kwargs: object) -> None:
         """Make the parser read flags and flag-like values the same way on every Python version and in TypeScript.
 
-        @param args (Any): the ArgumentParser arguments.
-        @param kwargs (Any): the ArgumentParser keyword arguments.
+        @param kwargs (object): the ArgumentParser keyword arguments.
         """
-        super().__init__(*args, **kwargs, allow_abbrev=False)
+        given: dict[str, Any] = dict(kwargs)
+        super().__init__(**given, allow_abbrev=False)
         self._negative_number_matcher = _NEGATIVE_NUMBER
 
     def error(self, message: str) -> NoReturn:
@@ -257,11 +260,11 @@ class _Parser(argparse.ArgumentParser):
         code = "invalid_setting" if flag in _SETTING_FLAGS else "invalid_argument"
         raise ValidationError(text, code=code, field=field)
 
-    def _check_value(self, action: argparse.Action, value: Any) -> None:
+    def _check_value(self, action: argparse.Action, value: object) -> None:
         """Name an unknown subcommand and the ones that exist, the same way on every Python version.
 
         @param action (argparse.Action): the action the value is for.
-        @param value (Any): the converted value.
+        @param value (object): the converted value.
         @return (None): nothing; raises ValidationError for an unknown subcommand.
         """
         if isinstance(action, argparse._SubParsersAction) and value not in action.choices:
@@ -269,14 +272,16 @@ class _Parser(argparse.ArgumentParser):
             raise ValidationError(f"unknown command {value!r}; choose from {', '.join(sorted(action.choices))}")
         super()._check_value(action, value)
 
-    def parse_args(self, args: Any = None, namespace: Any = None) -> Any:
+    def parse_args(
+        self, args: Sequence[str] | None = None, namespace: argparse.Namespace | None = None
+    ) -> argparse.Namespace:
         """Parse the command line, and name the first unknown flag, else the first extra argument, as a coded error.
 
         @param args (list[str] | None): the arguments, or None for sys.argv.
         @param namespace (argparse.Namespace | None): the namespace to fill.
         @return (argparse.Namespace): the parsed command.
         """
-        parsed, extras = self.parse_known_args(args, namespace)
+        parsed, extras = self.parse_known_args(args, namespace or argparse.Namespace())
         cut = extras.index("--") if "--" in extras else len(extras)
         options, rest = extras[:cut], extras[:cut] + extras[cut + 1 :]
         _reject_undecodable(self, parsed)
@@ -383,7 +388,7 @@ async def _version(graph, args):
 
 
 async def _check_citations(graph, args):
-    return check_citations(read_text(args.answer), read_json(args.evidence))
+    return check_citations(read_text(args.answer), cast(CitationEvidence, read_json(args.evidence)))
 
 
 async def _schema(graph, args):
@@ -560,7 +565,7 @@ def _metadata(items: list[str] | None) -> dict[str, Any] | None:
     out: dict[str, Any] = {}
     for item in items:
         if item.lstrip().startswith("{"):
-            out.update(parse_json(item, " in --metadata", "metadata"))
+            out.update(cast(dict[str, Any], parse_json(item, " in --metadata", "metadata")))
         else:
             out.update(_kv([item], "--metadata"))
     return out
@@ -612,10 +617,10 @@ def _add_evidence(p: argparse.ArgumentParser, verb: str = "") -> None:
     p.add_argument("--evidence", action="append", metavar="JSON", help=f"{verb}{_EVIDENCE_HELP}")
 
 
-def _add_versions(sub: Any, resource: str, noun: str) -> None:
+def _add_versions(sub: argparse._SubParsersAction, resource: str, noun: str) -> None:
     """Add a versions subcommand that lists every version of a relation or preference, newest first by default.
 
-    @param sub (Any): the resource's subparsers.
+    @param sub (argparse._SubParsersAction): the resource's subparsers.
     @param resource (str): the graph attribute, e.g. "relations".
     @param noun (str): the resource name for the help, e.g. "relation".
     """
@@ -625,11 +630,11 @@ def _add_versions(sub: Any, resource: str, noun: str) -> None:
     p.set_defaults(func=lambda g, a: getattr(g, resource).versions(a.id, newest_first=not a.oldest_first))
 
 
-def _inserted(result: Any) -> Any:
+def _inserted(result: _Logged) -> _Logged:
     """Log each insert warning as one "code: message" line, except those the library already logged.
 
-    @param result (Any): the insert result.
-    @return (Any): the same result, its warnings worded for the CLI.
+    @param result (_Logged): the insert result.
+    @return (_Logged): the same result, its warnings worded for the CLI.
     """
     for w in surfaced(result).warnings:
         if w.code not in _LOGGED_WARNINGS:
@@ -638,11 +643,11 @@ def _inserted(result: Any) -> Any:
 
 
 async def _schema_codegen(graph, args):
-    return _Text(generate_schema_types(read_json(args.path, "path")).removesuffix("\n"))
+    return _Text(generate_schema_types(cast(dict[str, Any], read_json(args.path, "path"))).removesuffix("\n"))
 
 
 async def _schema_from_tables(graph, args):
-    return Schema.from_tables(read_json(args.path, "path"))
+    return Schema.from_tables(cast(list[dict[str, Any]], read_json(args.path, "path")))
 
 
 async def _schema_import(graph, args):
@@ -651,7 +656,7 @@ async def _schema_import(graph, args):
         raise ValidationError(
             f"{args.path!r} looks like a SelfGraph schema, not a Neo4j one; pass it as --schema instead"
         )
-    return Schema.from_neo4j_ontology(data)
+    return Schema.from_neo4j_ontology(cast(dict[str, Any], data))
 
 
 async def _schema_export(graph, args):
@@ -712,15 +717,15 @@ def _write_cli_file(path: str, content: str, label: str, field: str) -> None:
 
 
 async def _select_diagram_entities(
-    graph, max_nodes: int, *, entity_type: str | None = None, as_of: Any = None, known_at: Any = None
+    graph, max_nodes: int, *, entity_type: str | None = None, as_of: str | None = None, known_at: str | None = None
 ) -> list[str]:
     """Page through entities up to max_nodes, filtering historical reads before capping.
 
     @param graph (SelfGraph): the open graph.
     @param max_nodes (int): maximum number of seed entities to return.
     @param entity_type (str | None): optional entity type filter.
-    @param as_of (Any): optional valid-time filter.
-    @param known_at (Any): optional known-time filter.
+    @param as_of (str | None): optional valid-time filter.
+    @param known_at (str | None): optional known-time filter.
     @return (list[str]): selected entity ids.
     """
     historical = as_of is not None or known_at is not None
@@ -1302,16 +1307,19 @@ def _add_list_paging(p: argparse.ArgumentParser) -> None:
     )
 
 
-def _id_command(sub: Any, resource: str, action: str, *, paged: bool = False, **kwargs: Any) -> None:
+def _id_command(
+    sub: argparse._SubParsersAction, resource: str, action: str, *, paged: bool = False, **kwargs: object
+) -> None:
     """Add a subcommand that takes an id and calls graph.<resource>.<action>(id).
 
-    @param sub (Any): the resource's subparsers.
+    @param sub (argparse._SubParsersAction): the resource's subparsers.
     @param resource (str): the graph attribute, e.g. "entities".
     @param action (str): the subcommand and method name.
     @param paged (bool): add --cursor and --limit and pass them through.
-    @param kwargs (Any): add_parser options such as help.
+    @param kwargs (object): add_parser options such as help.
     """
-    p = sub.add_parser(action, **kwargs)
+    given: dict[str, Any] = dict(kwargs)
+    p = sub.add_parser(action, **given)
     p.add_argument("id")
     if paged:
         _add_list_paging(p)
@@ -2557,7 +2565,7 @@ async def dispatch(graph, args: argparse.Namespace) -> int:
     return 1 if passed is not None and not passed(result) else 0
 
 
-def _shown(result: Any, args: argparse.Namespace, seconds: float) -> str:
+def _shown(result: object, args: argparse.Namespace, seconds: float) -> str:
     """The text a command prints: its JSON, or in text mode its summary, falling back to JSON when it has none."""
     if isinstance(result, _Text):
         return result
@@ -2732,7 +2740,7 @@ def server_settings(entry: Mapping[str, str]) -> GraphSettings:
     )
 
 
-def check_server_store(settings: GraphSettings, cwd: Any = None) -> None:
+def check_server_store(settings: GraphSettings, cwd: str | Path | None = None) -> None:
     """Open the embedded store an installed MCP server will use and read it once, so install fails before writing.
 
     Only SQLite and Kuzu files are opened: they need no credential, and a server store may start later, so a server
@@ -2743,7 +2751,7 @@ def check_server_store(settings: GraphSettings, cwd: Any = None) -> None:
     older SQLite or Kuzu file not yet migrated holds the graph: that file is checked as the server opens or refuses it.
 
     @param settings (GraphSettings): the store settings the server entry resolves to.
-    @param cwd (Any): the working folder the entry sets, against which the server resolves its store.
+    @param cwd (str | Path | None): the working folder the entry sets, against which the server resolves its store.
     @return (None): nothing; raises StoreError with the cause's code when the store does not open or cannot be read. A
         store another process holds, such as the server install set up before, passes.
     """

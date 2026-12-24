@@ -2,9 +2,9 @@ import logging
 import math
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from typing import Any, ClassVar, Literal, get_args
+from typing import Any, ClassVar, Literal, TypeVar, cast, get_args
 
-from pydantic import Field, StrictBool, ValidationInfo, field_validator, model_validator
+from pydantic import Field, ModelWrapValidatorHandler, StrictBool, ValidationInfo, field_validator, model_validator
 from pydantic import ValidationError as PydanticValidationError
 from pydantic_core import InitErrorDetails, PydanticCustomError
 
@@ -15,6 +15,7 @@ from ._unicode import casefold
 from .errors import ValidationError
 from .ids import MAX_SAFE_INTEGER, _canonical_id, entity_id, normalize_rel_type, relation_id, slug
 from .models import Entity, Extraction, InputModel, InsertWarning, Relation, TopInputModel, as_input
+from .protocols import GraphPrimitives
 
 __all__ = [
     "PropertyType",
@@ -47,6 +48,7 @@ SchemaMode = Literal["off", "warn", "strict"]
 ContradictionMode = Literal["off", "warn", "supersede", "llm"]
 
 _log = logging.getLogger("selfgraph")
+_T = TypeVar("_T")
 
 
 def _non_blank_name(value: str) -> str:
@@ -143,12 +145,12 @@ class RelationEndpoint(InputModel):
 
     @field_validator("min_count", "max_count", mode="before")
     @classmethod
-    def _whole_count(cls, value: Any, info: ValidationInfo) -> Any:
+    def _whole_count(cls, value: object, info: ValidationInfo) -> object:
         """Accept a safe integer count, or a float with no fractional part, with the TypeScript error text.
 
-        @param value (Any): the raw count.
+        @param value (object): the raw count.
         @param info (ValidationInfo): the validation context; _UNBOUNDED_COUNTS skips the safe integer range.
-        @return (Any): the count as an int, or None.
+        @return (object): the count as an int, or None.
         """
         if value is None:
             return value
@@ -240,12 +242,12 @@ class Schema(TopInputModel):
 
     @model_validator(mode="wrap")
     @classmethod
-    def _report_counts_with_consistency(cls, data: Any, handler: Any) -> Any:
+    def _report_counts_with_consistency(cls, data: object, handler: "ModelWrapValidatorHandler[Schema]") -> "Schema":
         """Report the first consistency problem after counts outside the safe integer range, as TypeScript does.
 
-        @param data (Any): the raw schema.
-        @param handler (Any): the inner validator.
-        @return (Any): the validated schema.
+        @param data (object): the raw schema.
+        @param handler ("ModelWrapValidatorHandler[Schema]"): the inner validator.
+        @return ("Schema"): the validated schema.
         """
         try:
             return handler(data)
@@ -621,16 +623,16 @@ def entity_type_spellings(etype: str, schema: Schema | None) -> list[str]:
     return [etype, *(name for name, entity in _entity_index(schema).items() if casefold(entity.name) == key)]
 
 
-def canonical_entity_ref(eid: Any, etype: str, schema: Schema | None) -> Any:
+def canonical_entity_ref(eid: _T, etype: str, schema: Schema | None) -> _T:
     """Rewrite an explicit entity id whose prefix is another name or alias of its own schema type to the canonical id.
 
     For an entity typed Company or org, where org is an alias of Company, the id org:acme becomes company:acme. A
     prefix that names a different type is left as is, so the id check rejects it.
 
-    @param eid (Any): the explicit entity id as given.
+    @param eid (_T): the explicit entity id as given.
     @param etype (str): the cleaned entity type as given.
     @param schema (Schema | None): the active schema.
-    @return (Any): the canonical entity id, or eid canonicalized but otherwise unchanged.
+    @return (_T): the canonical entity id, or eid canonicalized but otherwise unchanged.
     """
     eid = _canonical_id(eid)
     if schema is None or not isinstance(eid, str) or ":" not in eid:
@@ -641,16 +643,16 @@ def canonical_entity_ref(eid: Any, etype: str, schema: Schema | None) -> Any:
     prefix, name = eid.split(":", 1)
     target = slug(canonical)
     if prefix != target and prefix in {slug(form) for form in forms}:
-        return f"{target}:{name}"
-    return eid
+        return cast(_T, f"{target}:{name}")
+    return cast(_T, eid)
 
 
-def schema_entity_id(eid: Any, schema: Schema | None) -> Any:
+def schema_entity_id(eid: _T, schema: Schema | None) -> _T:
     """Rewrite an entity id whose prefix is a schema type alias, and no type's name, to the id writes store.
 
-    @param eid (Any): the entity id as given.
+    @param eid (_T): the entity id as given.
     @param schema (Schema | None): the active schema.
-    @return (Any): the canonical entity id under its schema type's name, or eid canonicalized but otherwise unchanged.
+    @return (_T): the canonical entity id under its schema type's name, or eid canonicalized but otherwise unchanged.
     """
     eid = _canonical_id(eid)
     if schema is None or not isinstance(eid, str) or ":" not in eid:
@@ -659,13 +661,13 @@ def schema_entity_id(eid: Any, schema: Schema | None) -> Any:
     if any(slug(t.name) == prefix for t in schema.entities):
         return eid
     matched = next((t for t in schema.entities if any(slug(a) == prefix for a in t.aliases)), None)
-    return eid if matched is None else f"{slug(matched.name)}:{name}"
+    return cast(_T, eid if matched is None else f"{slug(matched.name)}:{name}")
 
 
-async def aliased_ids(runner: Any, ns: str, refs: Iterable[Any], schema: Schema | None) -> dict[str, str]:
+async def aliased_ids(runner: GraphPrimitives, ns: str, refs: Iterable[Any], schema: Schema | None) -> dict[str, str]:
     """Map each entity id whose prefix is a schema type alias, and that the graph does not hold, to the id writes store.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param refs (Iterable[Any]): the entity references as given.
     @param schema (Schema | None): the active schema.
@@ -676,10 +678,10 @@ async def aliased_ids(runner: Any, ns: str, refs: Iterable[Any], schema: Schema 
     return {eid: target for eid, target in moved.items() if eid not in held}
 
 
-async def alias_refs(runner: Any, ns: str, refs: Sequence[Any], schema: Schema | None) -> list[Any]:
+async def alias_refs(runner: GraphPrimitives, ns: str, refs: Sequence[Any], schema: Schema | None) -> list[Any]:
     """Rewrite the entity references aliased_ids maps, keeping every other one as given.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param refs (Sequence[Any]): the entity references as given.
     @param schema (Schema | None): the active schema.
@@ -689,10 +691,12 @@ async def alias_refs(runner: Any, ns: str, refs: Sequence[Any], schema: Schema |
     return [moved.get(eid, ref) if isinstance(eid := _canonical_id(ref), str) else ref for ref in refs]
 
 
-async def canonicalize_stored_types(runner: Any, ns: str, facts: Extraction, schema: Schema | None) -> Extraction:
+async def canonicalize_stored_types(
+    runner: GraphPrimitives, ns: str, facts: Extraction, schema: Schema | None
+) -> Extraction:
     """Canonicalize types as canonicalize_types does, reading an aliased reference the graph lacks as its type's id.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param facts (Extraction): the facts.
     @param schema (Schema | None): the active schema.
@@ -1060,10 +1064,10 @@ def schema_violations(
     return found
 
 
-async def _merged_facts(runner: Any, ns: str, facts: Extraction, schema: Schema) -> Extraction:
+async def _merged_facts(runner: GraphPrimitives, ns: str, facts: Extraction, schema: Schema) -> Extraction:
     """Resolve the entity types and entity and relation properties an upsert of facts would store.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param facts (Extraction): the facts being upserted, with canonical types.
     @param schema (Schema): the active schema.
@@ -1102,7 +1106,7 @@ async def _merged_facts(runner: Any, ns: str, facts: Extraction, schema: Schema)
 
 
 async def enforce_schema(
-    runner: Any,
+    runner: GraphPrimitives,
     ns: str,
     facts: Extraction,
     schema: Schema | None,
@@ -1115,7 +1119,7 @@ async def enforce_schema(
 ) -> list[InsertWarning]:
     """Check a pending write against the schema, looking up stored endpoint types, and apply the schema mode.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param facts (Extraction): the state about to be written.
     @param schema (Schema | None): the active schema.
@@ -1150,10 +1154,10 @@ async def enforce_schema(
     return warnings
 
 
-async def _stored_types(runner: Any, ns: str, facts: Extraction) -> dict[str, str]:
+async def _stored_types(runner: GraphPrimitives, ns: str, facts: Extraction) -> dict[str, str]:
     """Look up the stored type of every relation endpoint the facts do not define.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param facts (Extraction): the pending write.
     @return (dict[str, str]): each stored endpoint's type by entity id.
@@ -1170,13 +1174,13 @@ async def _stored_types(runner: Any, ns: str, facts: Extraction) -> dict[str, st
 
 
 async def drop_off_schema(
-    runner: Any, ns: str, facts: Extraction, schema: Schema | None
+    runner: GraphPrimitives, ns: str, facts: Extraction, schema: Schema | None
 ) -> tuple[Extraction, list[InsertWarning]]:
     """Drop the extracted entities and relations a schema rejects, and whatever references a dropped one.
 
     Strict mode applies this to extracted data, so one off-schema guess by the extractor does not fail the insert.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param facts (Extraction): the extracted facts, with canonical types.
     @param schema (Schema | None): the active schema.

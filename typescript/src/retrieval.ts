@@ -4435,7 +4435,7 @@ function dateWords(question: string): Set<string> {
 }
 
 export const DASHES = /[\u2010-\u2015\u2212]/gu;
-const DIGIT_GROUP = new RegExp(`(?<![${DECIMAL_CLASS}])[${DECIMAL_CLASS}]+(?:[-/:][${DECIMAL_CLASS}]+)+`, "gu");
+export const DIGIT_GROUP = new RegExp(`(?<![${DECIMAL_CLASS}])[${DECIMAL_CLASS}]+(?:[-/:][${DECIMAL_CLASS}]+)+`, "gu");
 const GROUP_SEARCHES = new Map<string, RegExp>();
 
 export type NumberMarks = readonly [sign: string, mark: string, digits: string, percent: boolean];

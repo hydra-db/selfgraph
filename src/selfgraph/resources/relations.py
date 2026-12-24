@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterable, Mapping
 from datetime import date
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from typing_extensions import Unpack
 
@@ -28,13 +28,13 @@ __all__ = ["Relations"]
 
 
 class Relations(Resource):
-    def _evidence(self, inputs: Any) -> list[Evidence]:
+    def _evidence(self, inputs: Iterable[EvidenceInput]) -> list[Evidence]:
         """Convert caller evidence to stored evidence, masking its quotes when the graph redacts.
 
-        @param inputs (Any): the caller's evidence records.
+        @param inputs (Iterable[EvidenceInput]): the caller's evidence records.
         @return (list[Evidence]): the stored evidence.
         """
-        evidence = _ops.evidence_from_inputs(inputs)
+        evidence = _ops.evidence_from_inputs(cast(list[EvidenceInput], inputs))
         return evidence if self._c._redact is None else self._c._redact.mask_evidence(evidence)[0]
 
     async def create(

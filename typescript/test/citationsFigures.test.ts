@@ -44,6 +44,33 @@ it("checks the sign, currency and percent mark of a number", () => {
   }
 });
 
+it("compares full-width numbers in their plain form and reports them as written", () => {
+  const cases: Array<[string, string, string[]]> = [
+    ["２５％", "２５％", []],
+    ["25%", "２５％", []],
+    ["２５％", "25%", []],
+    ["25％", "25", ["25％"]],
+    ["－25", "25", ["－25"]],
+    ["２５％", "３５％", ["２５"]],
+    ["２．５％", "２．５％", []],
+    ["１，０００", "1,000", []],
+    ["１，０００", "１，００１", ["１，０００"]],
+    ["２０２４－０１－０２", "２０２４－０１－０２", []],
+    ["１０：３０", "10:31", ["３０", "１０：３０"]],
+    ["＄５", "$5", []],
+    ["＄５", "¥5", ["＄５"]],
+    ["𝟐𝟓％", "𝟐𝟓％", []],
+  ];
+  for (const [claim, source, missing] of cases) {
+    const evidence = [{ n: 1, kind: "passage", id: "p1", text: `Growth was ${source}.` }];
+    const report = checkCitations(`Growth was ${claim} [1].`, evidence);
+    expect([report.ok, report.unsupported.flatMap((u) => u.missing)], `${claim} | ${source}`).toEqual([
+      !missing.length,
+      missing,
+    ]);
+  }
+});
+
 it("keeps a number with a decimal or group separator whole", () => {
   const text =
     "Acme's revenue rose 3.5% to $1.2 billion in 2021, with 1,250 employees. Profit fell -0.4% to 12,000,000.";

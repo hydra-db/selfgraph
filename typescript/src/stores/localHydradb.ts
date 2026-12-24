@@ -28,6 +28,7 @@ import { STORE_SQLITE_HINT, StoreError, settingHint, TransientError, ValidationE
 import { pyRepr, pySplit, pyStrip, shellQuote } from "../internal/py.js";
 import { SecretStr } from "../models.js";
 import { hiddenDriver } from "./bolt.js";
+import { noReply } from "./cypherPrimitives.js";
 import { HydraDBStore } from "./hydradb.js";
 
 export const IMAGE = "ghcr.io/hydra-db/hydradb:0.6.0";
@@ -1055,15 +1056,27 @@ export class LocalHydraDBStore extends HydraDBStore {
   }
 
   /**
+   * Name the node's log and the docker command that shows a container's log, for the read timeout message.
+   *
+   * @return (string): the text.
+   */
+  protected override logHelp(): string {
+    return (
+      ` (this project's node logs to ${pyRepr(join(this.folder, "node.log"))}, and a node SelfGraph started with ` +
+      `docker shows its log with: docker logs ${containerName(this.port)})`
+    );
+  }
+
+  /**
    * Wait before retrying a lease failure while the node recovers, up to START_SECONDS from the first failure.
    *
    * @param exc (unknown): the lease failure.
    * @param since (number): the monotonic time in milliseconds of this write's first lease failure.
-   * @return (Promise<void>): resolves after a poll interval; throws exc when the node is not starting, or a
+   * @return (Promise<void>): resolves after a poll interval; throws exc when the node is not starting or sent no reply, or a
    *   retryable TransientError once the node has not taken the lease for START_SECONDS.
    */
   protected override async waitForStart(exc: unknown, since: number): Promise<void> {
-    if (!(exc instanceof StoreError) || !startingUp(exc)) throw exc;
+    if (!(exc instanceof StoreError) || noReply(exc) || !startingUp(exc)) throw exc;
     if (performance.now() - since >= START_SECONDS * 1000) {
       throw new TransientError(
         `the local HydraDB node for this project at bolt://127.0.0.1:${this.port} is still recovering after ` +
@@ -1113,15 +1126,26 @@ export class LocalHydraDBStore extends HydraDBStore {
         }
         if (!waitForWrites || !startingUp(exc)) throw exc;
         if (Date.now() >= deadline) {
-          throw new StoreError(
-            `the HydraDB node for this project at ${uri} did not accept writes within ${START_SECONDS} seconds; ` +
-              `see ${pyRepr(log)}`,
-            { cause: exc, code: "store_not_started", field: "store" },
-          );
+          throw this.notReady(exc);
         }
         await new Promise((done) => setTimeout(done, POLL_MS));
       }
     }
+  }
+
+  /**
+   * The error for a node that listens but is not ready within START_SECONDS.
+   *
+   * @param exc (StoreError): the last failure.
+   * @return (StoreError): exc when the node sent no reply, which names its log, else a store_not_started error.
+   */
+  private notReady(exc: StoreError): StoreError {
+    if (noReply(exc)) return exc;
+    return new StoreError(
+      `the HydraDB node for this project at bolt://127.0.0.1:${this.port} did not accept writes within ` +
+        `${START_SECONDS} seconds; see ${pyRepr(join(this.folder, "node.log"))}`,
+      { cause: exc, code: "store_not_started", field: "store" },
+    );
   }
 
   /**

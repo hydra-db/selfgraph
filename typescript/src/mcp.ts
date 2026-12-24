@@ -492,7 +492,11 @@ export const TOOLS: Tool[] = [
       "type, and lint (orphan entities, relations with no evidence, decisions with a retired step, types the schema " +
       "does not declare, unresolved placeholders).",
     input: {},
-    run: (g) => g.readiness(),
+    run: async (g) => {
+      const report = await g.readiness();
+      if (!pinnedNamespace(settings ?? settingsFromEnv())) return report;
+      return { ...report, lint: report.lint.filter((issue) => issue.code !== "similar_namespace") };
+    },
   }),
   tool({
     name: "check_answerable",
@@ -587,6 +591,7 @@ export const TOOLS: Tool[] = [
       const next = { ...(settings ?? settingsFromEnv()), namespace: a.namespace };
       const switched = buildGraph(next, g.store);
       telemetryOwners.get(switched)!.telemetry = telemetryOwners.get(g)!.telemetry;
+      telemetryOwners.get(switched)!.finishes_incomplete = toolsSetting(next.tools) !== "core";
       const selected = graphScope.getStore();
       if (selected === undefined) {
         settings = next;
@@ -1415,6 +1420,7 @@ export const TOOLS: Tool[] = [
         return result;
       };
       const result = await (a.numbered ? inEvidenceTurn(held, fetch) : fetch());
+      if (pinnedNamespace(settings ?? settingsFromEnv())) delete result.similar;
       if (a.format === "mermaid") {
         const diagram = subgraphMermaid(result.subgraph);
         if (a.include_subgraph) return { ...result, diagram };
@@ -1716,6 +1722,8 @@ function inEvidenceTurn<T>(held: ContextEvidence[], run: () => Promise<T>): Prom
 const graph = new Lazy(async () => {
   if (settings === null) settings = settingsFromEnv();
   const g = SelfGraph.connect(settings);
+  const owner = telemetryOwners.get(g);
+  if (owner) owner.finishes_incomplete = toolsSetting(settings.tools) !== "core";
   try {
     await g.initialize();
   } catch (exc) {

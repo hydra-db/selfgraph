@@ -549,7 +549,9 @@ def _format_props(props: dict) -> str:
         return ""
     return (
         "{"
-        + ", ".join(f"{k}={v}" for k, v in sorted(_ops._canon_props(_ops._whole_floats_as_ints(props)).items()))
+        + ", ".join(
+            f"{k}={v}" for k, v in sorted(_ops._canon_props(cast(dict, _ops._whole_floats_as_ints(props))).items())
+        )
         + "}"
     )
 

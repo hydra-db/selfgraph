@@ -5,7 +5,7 @@ import binascii
 import inspect
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 from .._ops import _require_int
 from .._telemetry import counted
@@ -134,29 +134,29 @@ MAX_PAGE_LIMIT = 1000
 DEFAULT_PAGE_LIMIT = 50
 
 
-def page_limit(limit: Any) -> int:
+def page_limit(limit: object) -> int:
     """Validate a page size: an integer from 1 to 1000.
 
-    @param limit (Any): the requested page size.
+    @param limit (object): the requested page size.
     @return (int): the page size.
     """
     _require_int("limit", limit)
-    limit = int(limit)
-    if limit < 1:
-        raise ValidationError(f"limit must be >= 1, got {limit}", field="limit")
-    if limit > MAX_PAGE_LIMIT:
-        raise ValidationError(f"limit must be <= {MAX_PAGE_LIMIT}, got {limit}", field="limit")
-    return limit
+    size = int(cast(int, limit))
+    if size < 1:
+        raise ValidationError(f"limit must be >= 1, got {size}", field="limit")
+    if size > MAX_PAGE_LIMIT:
+        raise ValidationError(f"limit must be <= {MAX_PAGE_LIMIT}, got {size}", field="limit")
+    return size
 
 
 class Resource:
     def __init__(self, client: SelfGraph) -> None:
         self._c = client
 
-    def __init_subclass__(cls, **kwargs: Any) -> None:
+    def __init_subclass__(cls, **kwargs: object) -> None:
         """Count each public async method of a resource as resource.method in the usage report.
 
-        @param kwargs (Any): passed to the base class.
+        @param kwargs (object): passed to the base class.
         @return (None): the methods are wrapped in place.
         """
         super().__init_subclass__(**kwargs)
@@ -183,12 +183,12 @@ class Resource:
     async def _page(
         self,
         op: Callable[..., Awaitable[list[T]]],
-        *args: Any,
+        *args: object,
         cursor: str | None,
         limit: int,
         by_id: str | None = None,
         scope: list[Any] | None = None,
-        **filters: Any,
+        **filters: object,
     ) -> Page[T]:
         """Fetch one page: validate the limit and cursor, read limit + 1 rows, and set the next cursor.
 
@@ -196,12 +196,12 @@ class Resource:
         neither skip nor repeat an item; an offset page resumes at a row count.
 
         @param op (Callable[..., Awaitable[list[T]]]): the _ops list read, called as op(reader, namespace, *args, ...).
-        @param args (Any): positional arguments after the namespace.
+        @param args (object): positional arguments after the namespace.
         @param cursor (str | None): the opaque cursor from a previous page, or None to start.
         @param limit (int): the page size.
         @param by_id (str | None): the id kind to page by id (op takes after), or None to page by offset.
         @param scope (list[Any] | None): the filters a keyset cursor carries, so another listing rejects it.
-        @param filters (Any): filter keyword arguments forwarded to op.
+        @param filters (object): filter keyword arguments forwarded to op.
         @return (Page[T]): the page; the extra row only signals a next page.
         """
         limit = page_limit(limit)

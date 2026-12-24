@@ -1,11 +1,20 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes, randomInt } from "node:crypto";
 
-import { ConflictError, NotFoundError, RETYPE_HINT, StoreError, TransientError, ValidationError } from "./errors.js";
+import {
+  ConflictError,
+  errorReason,
+  NotFoundError,
+  RETYPE_HINT,
+  StoreError,
+  TransientError,
+  ValidationError,
+} from "./errors.js";
 import * as ids from "./ids.js";
 import { casefold, unfold } from "./internal/casefold.js";
 import { warnSchema } from "./internal/execution.js";
 import { dumps, loads, loadsStored } from "./internal/json.js";
+import { log } from "./internal/log.js";
 import { comparePy, deepEqual, isPlainObject, pyRepr, pyStrip, utf8 } from "./internal/py.js";
 import { endOfMilli, epochMicros, fromIso, jsonIso, now, toIso } from "./internal/time.js";
 import { ALNUM_CLASS, lower } from "./internal/unicode.js";
@@ -1296,7 +1305,8 @@ async function prefetchEndpoints(
   let present: Set<string>;
   try {
     present = await probe(ns, L_ENTITY, [...batch]);
-  } catch {
+  } catch (exc) {
+    log(`batch endpoint lookup failed, so endpoints are checked one at a time: ${errorReason(exc)}`, "info");
     return [end, null];
   }
   for (const eid of batch) if (present.has(eid)) known.add(eid);

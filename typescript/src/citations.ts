@@ -1,5 +1,5 @@
 import { ValidationError } from "./errors.js";
-import { normalizeText, wordRuns } from "./ids.js";
+import { FORMAT, normalizeText, wordRuns } from "./ids.js";
 import { MARK_CLASS } from "./internal/marks.js";
 import { PY_WS_CLASS, pyStrip } from "./internal/py.js";
 import { DECIMAL_CLASS, LETTER_CLASS, WORD_CLASS } from "./internal/unicode.js";
@@ -7,6 +7,7 @@ import type { CitationReport, RetrievalResult, UnsupportedSentence } from "./mod
 import {
   CLITIC,
   DASHES,
+  DIGIT_GROUP,
   digitGroups,
   FILLER,
   figureRuns,
@@ -23,6 +24,8 @@ import {
 } from "./retrieval.js";
 import { stem } from "./terms.js";
 import { typeName } from "./validate.js";
+
+type Term = { term: string; key: string | NumberMarks };
 
 const WS = `[${PY_WS_CLASS}]`;
 const MARKER = `\\[${WS}*[0-9]+(?:${WS}*,${WS}*[0-9]+)*${WS}*\\]`;
@@ -154,20 +157,57 @@ function isCommon(word: string, first: boolean): boolean {
 }
 
 /**
- * The words of a sentence a citation must support: every word that is not a common word, and every number. A currency code or percent word that a number carries is checked with the number, not as a word.
+ * Fold a sentence like the evidence, and keep where each folded character was written.
+ *
+ * @param text (string): the sentence.
+ * @return ([string, Array<[number, number]>]): the folded text; and for each of its characters the start and end of the text it folds from.
+ */
+function foldedSpans(text: string): [string, Array<[number, number]>] {
+  let folded = "";
+  const spans: Array<[number, number]> = [];
+  for (const m of text.matchAll(CLUSTER)) {
+    const piece = fold(m[0]);
+    folded += piece;
+    for (let i = 0; i < piece.length; i++) spans.push([m.index, m.index + m[0].length]);
+  }
+  return [folded, spans];
+}
+
+/**
+ * Replace a match with as many spaces, so the text after it keeps its place.
+ *
+ * @param match (string): the match.
+ * @return (string): the spaces.
+ */
+function blank(match: string): string {
+  return " ".repeat(match.length);
+}
+
+/**
+ * The words of a sentence a citation must support: every word that is not a common word, and every number. A currency code or percent word that a number carries is checked with the number, not as a word. Terms are read from the text folded like the evidence, so a full-width digit, separator, sign, or mark counts as its plain form.
  *
  * @param sentence (string): the sentence, markers included.
- * @return ([string[], Array<[string, NumberMarks]>]): the distinct terms as written, in order, then each digit group such as a date or a time; and each number as written with its sign and marks.
+ * @return (Term[]): the distinct terms, each as written with its key: a word and its folded stem, then a folded digit group such as a date or a time, then a number's sign and marks.
  */
-function terms(sentence: string): [string[], Array<[string, NumberMarks]>] {
-  const found = new Set<string>();
+function terms(sentence: string): Term[] {
   const text = normalizeText(sentence.replace(MARKERS, " "));
-  const runs = figureRuns(unmarked(text).replace(SPLIT, " ").replace(ENDING, "").replace(ELISION, ""));
-  for (const [i, word] of runs.entries()) {
-    if (DIGIT.test(word) || !isCommon(word, i === 0)) found.add(word);
+  const [folded, spans] = foldedSpans(text);
+  const written = (start: number, end: number) => text.slice(spans[start]![0], spans[end - 1]![1]);
+  const found = new Map<string, Term>();
+  const add = (term: string, key: Term["key"]) => found.set(JSON.stringify([term, key]), { term, key });
+  let at = 0;
+  const bare = unmarked(folded).replace(SPLIT, blank).replace(ENDING, blank).replace(ELISION, blank);
+  for (const [i, run] of figureRuns(bare).entries()) {
+    const start = bare.indexOf(run[0]!, at);
+    for (let j = 0; j < run.length; j++) at = bare.indexOf(run[j]!, at) + 1;
+    const word = written(start, at).replace(FORMAT, "");
+    if (DIGIT.test(run) || !isCommon(word, i === 0)) add(word, stem(fold(run)));
   }
-  for (const group of digitGroups(text)) found.add(group);
-  return [[...found], numberSpans(text).map(([start, end, number]) => [text.slice(start, end), number])];
+  for (const m of folded.replace(DASHES, "-").matchAll(DIGIT_GROUP)) {
+    add(written(m.index, m.index + m[0].length), m[0]);
+  }
+  for (const [start, end, number] of numberSpans(folded)) add(written(start, end), number);
+  return [...found.values()];
 }
 
 /**
@@ -181,6 +221,7 @@ function wholeWord(stretch: string): RegExp {
   return new RegExp(`(?<![0-9A-Za-z])${escaped}(?![0-9A-Za-z])`, "u");
 }
 
+const CLUSTER = new RegExp(`[\\s\\S][${MARK_CLASS}\\uff9e\\uff9f]*`, "gu");
 const ATOM = new RegExp(`${UNSPACED.source}[${MARK_CLASS}]*|[^${UNSPACED.source.slice(1, -1)}]+`, "gu");
 
 /**
@@ -232,21 +273,21 @@ function pieces(run: string, texts: readonly string[]): boolean {
 /**
  * List the terms that cited records do not hold: a digit group as written, a word by its stem, an unspaced run by its pieces, a number by its sign and marks.
  *
- * @param keyed (readonly { term: string; key: string | NumberMarks }[]): each term as written, and its folded stem or its number with sign and marks.
+ * @param keyed (readonly Term[]): each term as written, and its folded stem, its folded digit group, or its number with sign and marks.
  * @param pool (readonly { words: ReadonlySet<string>; text: string; numbers: readonly NumberMarks[] }[]): the cited records in scope.
- * @return ({ term: string; key: string | NumberMarks }[]): the terms not held with their keys, in order.
+ * @return (Term[]): the terms not held with their keys, in order.
  */
 function missingTerms(
-  keyed: readonly { term: string; key: string | NumberMarks }[],
+  keyed: readonly Term[],
   pool: readonly { words: ReadonlySet<string>; text: string; numbers: readonly NumberMarks[] }[],
-): { term: string; key: string | NumberMarks }[] {
+): Term[] {
   const words = new Set(pool.flatMap((r) => [...r.words]));
   const texts = pool.map((r) => r.text);
-  return keyed.filter(({ term, key }) =>
+  return keyed.filter(({ key }) =>
     typeof key !== "string"
       ? !pool.some((r) => holdsNumbers(r.numbers, [key]))
-      : digitGroups(term)[0] === term
-        ? !texts.some((text) => groupSearch(term).test(text))
+      : digitGroups(key)[0] === key
+        ? !texts.some((text) => groupSearch(key).test(text))
         : !words.has(key) && !(UNSPACED.test(key) && pieces(key, texts)),
   );
 }
@@ -291,16 +332,12 @@ export function checkCitations(answer: string, evidence: RetrievalResult | unkno
           ]
         : [];
     });
-    const [words, marked] = terms(sentence);
-    const keyed: Array<{ term: string; key: string | NumberMarks }> = [
-      ...words.map((term) => ({ term, key: stem(fold(term)) })),
-      ...marked.map(([term, key]) => ({ term, key })),
-    ];
+    const keyed = terms(sentence);
     const pool = records.every((r) => r.entity)
       ? [records.reduce((best, r) => (missingTerms(keyed, [r]).length < missingTerms(keyed, [best]).length ? r : best))]
       : records;
     const lacking = missingTerms(keyed, pool);
-    const wordsMissing = lacking.filter(({ key }) => typeof key === "string").map(({ term }) => term);
+    const wordsMissing = lacking.filter(({ key }) => typeof key === "string").map(({ key }) => key);
     const missing = [
       ...new Set(
         lacking.filter(({ key }) => typeof key === "string" || !wordsMissing.includes(key[2])).map(({ term }) => term),

@@ -12,14 +12,16 @@ import shutil
 import socket
 import ssl
 import subprocess
-import sys
 import tempfile
 import threading
 import time
 from collections.abc import Callable
 from functools import partial
+from typing import Any
 
+from .._human import write_stderr
 from ..errors import STORE_SQLITE_HINT, StoreError, TransientError, ValidationError, on_path, setting_hint
+from ._cypher import NO_REPLY
 from .hydradb import HydraDBStore
 
 __all__ = ["LocalHydraDBStore", "node_cert", "node_port", "node_token", "node_volume", "on_path"]
@@ -659,10 +661,8 @@ def _launch(folder: str, port: int, log: str) -> Callable[[], str | None] | None
         node = None
     if node is None and docker is None:
         return None
-    print(
-        f"selfgraph: starting this project's HydraDB node with {'graph-node' if node else 'docker'} at bolt://{address}",
-        file=sys.stderr,
-        flush=True,
+    write_stderr(
+        f"selfgraph: starting this project's HydraDB node with {'graph-node' if node else 'docker'} at bolt://{address}"
     )
     gone: Callable[[], str | None] | None = None
     with open(log, "ab") as out:
@@ -681,7 +681,7 @@ def _launch(folder: str, port: int, log: str) -> Callable[[], str | None] | None
             gone = partial(_process_exit, started, port, log)
         elif docker is not None:
             if _docker([docker, "image", "inspect", IMAGE], subprocess.DEVNULL, _DOCKER_SECONDS, address, False):
-                print("selfgraph: pulling HydraDB image (~180 MB), first run only", file=sys.stderr, flush=True)
+                write_stderr("selfgraph: pulling HydraDB image (~180 MB), first run only")
                 _docker([docker, "pull", IMAGE], out, _PULL_SECONDS, address)
             if volume:
                 owner = f"{os.getuid()}:{os.getgid()}" if hasattr(os, "getuid") else _IMAGE_USER
@@ -832,7 +832,7 @@ class LocalHydraDBStore(HydraDBStore):
             Docker and keep a new store in a Docker volume.
         """
         self.folder, self.start = folder, bool(start)
-        self._scope = {"database": database, "tenant": tenant, "sub_tenant": sub_tenant}
+        self._scope: dict[str, Any] = {"database": database, "tenant": tenant, "sub_tenant": sub_tenant}
         node_token(folder)
         if start == "volume":
             _choose_volume(folder)
@@ -853,6 +853,16 @@ class LocalHydraDBStore(HydraDBStore):
             **self._scope,
             encrypted=True,
             trusted_certificates=TrustCustomCAs(node_cert(self.folder)),
+        )
+
+    def _log_help(self) -> str:
+        """Name the node's log and the docker command that shows a container's log, for the read timeout message.
+
+        @return (str): the text.
+        """
+        return (
+            f" (this project's node logs to {os.path.join(self.folder, 'node.log')!r}, and a node SelfGraph started "
+            f"with docker shows its log with: docker logs {_container_name(self.port)})"
         )
 
     def _rejected(self, exc: BaseException) -> StoreError:
@@ -914,6 +924,8 @@ class LocalHydraDBStore(HydraDBStore):
                 if not wait_for_writes or not _starting_up(exc):
                     raise
                 if time.monotonic() >= deadline:
+                    if NO_REPLY in str(exc):
+                        raise
                     raise StoreError(
                         f"the HydraDB node for this project at {uri} did not accept writes within "
                         f"{_START_SECONDS} seconds; see {log!r}",
@@ -927,10 +939,10 @@ class LocalHydraDBStore(HydraDBStore):
 
         @param exc (StoreError): the lease failure.
         @param since (float): the event loop time of this write's first lease failure.
-        @return (None): nothing; raises exc when the node is not starting, or a retryable TransientError once the
-            node has not taken the lease for _START_SECONDS.
+        @return (None): nothing; raises exc when the node is not starting or sent no reply, or a retryable
+            TransientError once the node has not taken the lease for _START_SECONDS.
         """
-        if not _starting_up(exc):
+        if NO_REPLY in str(exc) or not _starting_up(exc):
             raise exc
         if asyncio.get_running_loop().time() - since >= _START_SECONDS:
             raise TransientError(

@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
@@ -23,7 +23,7 @@ import { activeStores } from "../internal/execution.js";
 import { Lazy } from "../internal/lazy.js";
 import { isMissing, loadOptional, packageRequire } from "../internal/optional.js";
 import { comparePy, pyJsonDumps, pyRepr, pyStr } from "../internal/py.js";
-import { L_ENTITY } from "../labels.js";
+import { L_ENTITY, L_WRITE_GENERATION } from "../labels.js";
 import { type CypherResult, type CypherRow, checkResultDepth, type JsonValue } from "../models.js";
 import { batches, PAGE } from "../ops.js";
 import {
@@ -61,11 +61,16 @@ const SCHEMA = [
     "is_current BOOLEAN, revision INT64, doc STRING)",
   "CREATE NODE TABLE IF NOT EXISTS K(pk STRING, ns STRING, key STRING, eid STRING, PRIMARY KEY(pk))",
   "CREATE NODE TABLE IF NOT EXISTS E(pk STRING, src STRING, PRIMARY KEY(pk))",
+  "CREATE NODE TABLE IF NOT EXISTS WriteGeneration(pk STRING, id STRING, ns STRING, label STRING, token UUID, PRIMARY KEY(pk))",
 ];
 const EDGE_KEYS_DONE = "";
 const BACKFILL_EDGE_KEYS =
   "MATCH (a:N)-[r:R]->(:N) WHERE r.sid IS NOT NULL AND r.ns IS NOT NULL " +
   "WITH DISTINCT concat(r.ns, $sep, r.sid) AS k, a.pk AS src MERGE (e:E {pk: k}) ON CREATE SET e.src = src";
+const MOVE_TOKENS =
+  "MATCH (n:N) WHERE n.label = $label MERGE (w:WriteGeneration {pk: n.pk}) " +
+  "ON CREATE SET w.id = n.id, w.ns = n.ns, w.label = n.label SET w.token = gen_random_uuid() DELETE n";
+const TOKEN_DOC = `concat('{"id": "', n.id, '", "token": "', regexp_replace(CAST(n.token AS STRING), '-', '', 'g'), '"}')`;
 const SEEK_BATCH = 256;
 
 interface KuzuQueryResult {
@@ -110,6 +115,7 @@ const OPTION_KEYS = keysOf<KuzuStoreOptions>({
 });
 
 interface KuzuDatabase {
+  init(): Promise<void>;
   close?(): Promise<void> | void;
 }
 
@@ -142,7 +148,8 @@ interface KuzuDatabaseOptions {
 const DATABASES = new Map<string | symbol, KuzuDatabase>();
 const DATABASE_OPTIONS = new Map<string | symbol, KuzuDatabaseOptions>();
 const HOLDS = new Map<string | symbol, FileHold>();
-const OPEN_STORES = new Map<string | symbol, number>();
+const SAVERS = new Map<string | symbol, Saver>();
+const OPEN_STORES = new Map<string | symbol, Set<KuzuStore>>();
 const WRITE_QUEUES = new Map<string | symbol, object>();
 const PATH_QUEUES = new Map<string | symbol, Promise<unknown>>();
 const OPENING = new Map<string | symbol, Promise<unknown>>();
@@ -150,8 +157,11 @@ const MAX_SKIP = 10_000_000;
 const RECONNECT_EVERY = 500;
 const DEFAULT_CHECKPOINT_THRESHOLD = 16 * 1024 ** 2;
 const CHECKPOINT_POOL_DIVISOR = 512;
+const REOPEN_WAIT_MS = 5000;
 const MAX_DB_SIZE_DEFAULT = 8_796_093_022_208;
 const NOW = "RETURN current_timestamp() AS now";
+const CHECKPOINT = /(?<!\w)CHECKPOINT(?!\w)/i;
+const KEEP_LOG_ON_CLOSE = "CALL force_checkpoint_on_close=false";
 const CLOCK_TICK_MS = 20;
 const KUZU_VERSION = /^([0-9]+)\.([0-9]+)(?:\.([0-9]+))?/;
 const MULTI_STATEMENT = (engine: string) =>
@@ -165,6 +175,82 @@ export interface EnginePackage {
   readonly minimum: readonly number[];
   readonly missing: string;
   readonly upgrade: string;
+  readonly checkpointsSafely?: boolean;
+}
+
+/** The queued writes of one write group, and whether the group ended while a promise it started still runs. */
+type Writes = Array<readonly [string, Record<string, unknown>]> & { ended?: boolean };
+
+class Saver {
+  readonly writing = new Set<object>();
+  closed = false;
+  seen = 0;
+  skipped = -1;
+  private dueAt = 0;
+  private checkpointed = false;
+  private readonly log: string;
+
+  /**
+   * Track the write-ahead log of one open Kuzu file, which SelfGraph saves by closing and reopening the database, since a Kuzu checkpoint inside an open session can leave a stale relation index that crashes the next read.
+   *
+   * @param path (string): the database path.
+   * @param limit (number): the log size in bytes above which the database is saved.
+   * @param reopen ((pool?: number) => Promise<void>): opens the database again, with another buffer pool size when given.
+   */
+  constructor(
+    path: string,
+    private readonly limit: number,
+    readonly reopen: (pool?: number) => Promise<void>,
+  ) {
+    this.log = `${path}.wal`;
+    this.reset();
+    this.dueAt = limit;
+  }
+
+  /**
+   * Read the size of the log.
+   *
+   * @return (number): its bytes, 0 when there is none.
+   */
+  size(): number {
+    return statSync(this.log, { throwIfNoEntry: false })?.size ?? 0;
+  }
+
+  /**
+   * Start from a database that was just saved and opened, whose log is empty unless Kuzu could not write it.
+   *
+   * @return (void): nothing.
+   */
+  reset(): void {
+    this.closed = false;
+    this.seen = this.size();
+    this.dueAt = this.seen + this.limit;
+    this.checkpointed = false;
+    this.skipped = -1;
+  }
+
+  /**
+   * Keep the log when the database closes, and save on a new database before the next statement. A second checkpoint on a database whose last one failed empties documents, and a close makes one by default.
+   *
+   * @param conn (KuzuConnection): a connection to the database.
+   * @return (Promise<void>): resolves once the setting is on.
+   */
+  async checkpointFailed(conn: KuzuConnection): Promise<void> {
+    ((await conn.query(KEEP_LOG_ON_CLOSE)) as KuzuQueryResult).close?.();
+    this.checkpointed = true;
+  }
+
+  /**
+   * Tell whether the log is over its limit, or shrank because a raw statement made Kuzu checkpoint.
+   *
+   * @return (boolean): true when the database should be saved before the next statement.
+   */
+  due(): boolean {
+    const size = this.size();
+    this.checkpointed ||= size < this.seen;
+    this.seen = size;
+    return (this.checkpointed || size > this.dueAt) && size !== this.skipped;
+  }
 }
 
 /**
@@ -428,6 +514,9 @@ const UPSERT_NODES =
   "SET n.id = row.id, n.ns = $ns, n.label = $label, n.doc = row.doc";
 const MERGE_KEYS =
   "UNWIND $rows AS row WITH row, row.pk AS k MERGE (n:K {pk: k}) SET n.ns = $ns, n.key = row.key, n.eid = row.eid";
+const MERGE_TOKENS =
+  "UNWIND $rows AS row WITH row, row.pk AS k MERGE (n:WriteGeneration {pk: k}) " +
+  "ON CREATE SET n.id = row.id, n.ns = $ns, n.label = $label SET n.token = CAST(row.token AS UUID)";
 const UPSERT_NEW_NODES =
   "UNWIND $keys AS key WITH key, key.pk AS kp MERGE (k:K {pk: kp}) " +
   "SET k.ns = $ns, k.key = key.key, k.eid = key.eid " +
@@ -446,6 +535,7 @@ const WRITES = new Set([
   UPSERT_NODES,
   UPSERT_NEW_NODES,
   MERGE_KEYS,
+  MERGE_TOKENS,
   EDGE_ROWS + MERGE_EDGES + MERGE_EDGE_KEY,
   EDGE_ROWS + CREATE_EDGES + MERGE_EDGE_KEY,
   EDGE_ROWS + CREATE_EDGES,
@@ -523,26 +613,39 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
       read_only: o.read_only ?? false,
       max_db_size: o.max_db_size ?? MAX_DB_SIZE_DEFAULT,
     };
+    const saves = !pkg.checkpointsSafely && typeof this.cacheKey === "string";
+    const checkpointThreshold =
+      typeof this.cacheKey === "string" && options.buffer_pool_size > 0
+        ? Math.min(
+            DEFAULT_CHECKPOINT_THRESHOLD,
+            Math.max(1, Math.floor(options.buffer_pool_size / CHECKPOINT_POOL_DIVISOR)),
+          )
+        : -1;
+    const newDatabase = (pool = options.buffer_pool_size): KuzuDatabase =>
+      new kuzu.Database(
+        this.path,
+        pool,
+        options.compression,
+        options.read_only,
+        options.max_db_size,
+        !saves,
+        checkpointThreshold,
+      );
+    const reopen = async (pool?: number): Promise<void> => {
+      let fresh: KuzuDatabase;
+      try {
+        fresh = newDatabase(pool);
+        await fresh.init();
+      } catch (exc) {
+        throw kuzuError(exc, opening, this.path, false, pkg.engine);
+      }
+      DATABASES.set(this.cacheKey, fresh);
+    };
     const openDatabase = (): KuzuDatabase => {
-      const checkpointThreshold =
-        typeof this.cacheKey === "string" && options.buffer_pool_size > 0
-          ? Math.min(
-              DEFAULT_CHECKPOINT_THRESHOLD,
-              Math.max(1, Math.floor(options.buffer_pool_size / CHECKPOINT_POOL_DIVISOR)),
-            )
-          : -1;
       const hold = typeof this.cacheKey === "string" ? this.hold(this.path) : undefined;
       let opened: KuzuDatabase;
       try {
-        opened = new kuzu.Database(
-          this.path,
-          options.buffer_pool_size,
-          options.compression,
-          options.read_only,
-          options.max_db_size,
-          true,
-          checkpointThreshold,
-        );
+        opened = newDatabase();
       } catch (exc) {
         throw kuzuError(exc, opening, this.path, options.read_only, pkg.engine);
       }
@@ -550,6 +653,10 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
       DATABASE_OPTIONS.set(this.cacheKey, options);
       if (hold && options.read_only) HOLDS.set(this.cacheKey, hold);
       else HOLDS.delete(this.cacheKey);
+      if (saves && !options.read_only) {
+        const limit = checkpointThreshold < 0 ? DEFAULT_CHECKPOINT_THRESHOLD : checkpointThreshold;
+        SAVERS.set(this.cacheKey, new Saver(this.path, limit, reopen));
+      }
       return opened;
     };
     let db = DATABASES.get(this.cacheKey);
@@ -570,8 +677,8 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
         );
       }
     }
-    OPEN_STORES.set(this.cacheKey, (OPEN_STORES.get(this.cacheKey) ?? 0) + 1);
-    this.connect = () => new kuzu.Connection(db as KuzuDatabase);
+    OPEN_STORES.set(this.cacheKey, (OPEN_STORES.get(this.cacheKey) ?? new Set()).add(this));
+    this.connect = () => new kuzu.Connection(DATABASES.get(this.cacheKey) as KuzuDatabase);
     const init = async (): Promise<KuzuConnection> => {
       const conn = this.connect();
       await conn.init().catch((exc) => {
@@ -599,7 +706,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     try {
       return await connected;
     } catch (exc) {
-      await KuzuStore.releaseStore(this.cacheKey).catch(() => undefined);
+      await this.releaseStore().catch(() => undefined);
       throw exc;
     } finally {
       if (OPENING.get(this.cacheKey) === settled) OPENING.delete(this.cacheKey);
@@ -629,11 +736,12 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
   protected hold(_path: string): FileHold | undefined {
     return undefined;
   }
-  private readonly pendingWrites = new AsyncLocalStorage<Array<readonly [string, Record<string, unknown>]>>();
+  private readonly pendingWrites = new AsyncLocalStorage<Writes>();
   private statements = 0;
   private leases = 0;
   private raw = false;
   private edgeKeys = true;
+  private tokenTable = true;
 
   /**
    * Release the connection lease a read scope took when its first statement pinned the connection.
@@ -692,6 +800,70 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
+   * Save the database when its log is due, and return a live connection for the next statement. A write saves only before its first statement, so a database that fails to open again never splits it.
+   *
+   * @return (Promise<KuzuConnection>): the connection.
+   */
+  private async ready(): Promise<KuzuConnection> {
+    const due = SAVERS.get(this.cacheKey);
+    if (due && ((due.due() && !due.writing.size) || due.closed)) await this.save(due);
+    const conn = await this.conn.get();
+    const saver = SAVERS.get(this.cacheKey);
+    const writes = this.pendingWrites.getStore();
+    if (writes && !writes.ended) saver?.writing.add(writes);
+    if (++this.statements <= RECONNECT_EVERY || this.closed || this.leases > 0) return conn;
+    this.statements = 1;
+    if ((this.raw && (await this.inTransaction(conn))) || this.closed) return conn;
+    const fresh = this.connect();
+    this.conn.set(fresh);
+    this.raw = false;
+    await conn.close?.();
+    return fresh;
+  }
+
+  /**
+   * Write the log to the database file by closing the database, then open it again for every store on the path. Runs in the path queue, so no statement is running. A pinned read scope or an open raw transaction on any store leaves the save to a later statement. A close that finds too little buffer memory leaves the log as it is, so the save is made once more with Kuzu's default pool. When another process takes the file between the close and the open, the database stays closed and the next statement tries to open it again.
+   *
+   * @param saver (Saver): the log tracker of the path.
+   * @return (Promise<void>): resolves once saved or left for later; throws StoreError when the database cannot be opened again.
+   */
+  private async save(saver: Saver): Promise<void> {
+    const stores = [...(OPEN_STORES.get(this.cacheKey) ?? [])];
+    if (!saver.closed) {
+      if (stores.some((store) => store.leases > 0)) return;
+      for (const store of stores) {
+        if (store.raw && (await store.inTransaction(await store.conn.get()))) {
+          saver.skipped = saver.seen;
+          return;
+        }
+      }
+      saver.closed = true;
+      for (const store of stores) await (await store.conn.get()).close?.();
+      await DATABASES.get(this.cacheKey)?.close?.();
+    }
+    const deadline = Date.now() + REOPEN_WAIT_MS;
+    for (;;) {
+      try {
+        if (saver.size()) {
+          await saver.reopen(0);
+          await DATABASES.get(this.cacheKey)?.close?.();
+        }
+        await saver.reopen();
+        break;
+      } catch (exc) {
+        if ((exc as StoreError).code !== "store_locked" || Date.now() > deadline) throw exc;
+      }
+      await new Promise((resolve) => setTimeout(resolve, CLOCK_TICK_MS));
+    }
+    saver.reset();
+    for (const store of stores) {
+      store.conn.set(store.connect());
+      store.raw = false;
+      store.statements = 0;
+    }
+  }
+
+  /**
    * Run one statement on the shared connection, setting the query timeout for it alone and checking the row cap before any row is read.
    *
    * @param query (string): the statement.
@@ -707,19 +879,8 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     limits: CypherLimits = {},
   ): Promise<CypherResult> {
     const { timeout, max_rows } = limits;
-    let conn = await this.conn.get();
+    const conn = await this.ready();
     const box = activeStores.getStore()?.get(this);
-    const pinned = this.leases > 0;
-    if (++this.statements > RECONNECT_EVERY && !this.closed && !pinned) {
-      this.statements = 1;
-      if (!(this.raw && (await this.inTransaction(conn))) && !this.closed) {
-        const stale = conn;
-        conn = this.connect();
-        this.conn.set(conn);
-        this.raw = false;
-        await stale.close?.();
-      }
-    }
     if (box && !box.started) {
       box.started = true;
       this.leases += 1;
@@ -736,6 +897,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
           ? await conn.execute(await conn.prepare(query), params)
           : await conn.query(query);
     } catch (exc) {
+      if (raw && CHECKPOINT.test(blankLexicalTokens(query))) await SAVERS.get(this.cacheKey)?.checkpointFailed(conn);
       if (timeout != null && errorMessage(exc) === "Interrupted.") throw cypherTimeoutError(timeout, exc);
       throw exc;
     } finally {
@@ -844,11 +1006,17 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
   override async transaction<T>(fn: (tx: GraphPrimitives) => Promise<T>): Promise<T> {
     return super.transaction(async () => {
       if (this.pendingWrites.getStore()) return fn(this);
-      return this.pendingWrites.run([], async () => {
+      const writes: Writes = [];
+      return this.pendingWrites.run(writes, async () => {
         try {
           return await fn(this);
         } finally {
-          await this.flushWrites();
+          try {
+            await this.flushWrites();
+          } finally {
+            writes.ended = true;
+            SAVERS.get(this.cacheKey)?.writing.delete(writes);
+          }
         }
       });
     });
@@ -885,14 +1053,18 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     return this.executeQuery(query, params, raw);
   }
 
-  /** Create the node, relationship, and entity key tables if they do not exist, and index entities stored before the key table; a read-only store writes nothing, so it only checks whether its edge keys are there. */
+  /** Create the node, relationship, key, and write token tables if they do not exist, index entities stored before the key table, and move write tokens stored as nodes; a read-only store writes nothing, so it only checks whether its edge keys and token table are there. */
   async initialize(): Promise<void> {
-    await this.conn.get();
+    await this.onPath(() => this.ready());
     if (DATABASE_OPTIONS.get(this.cacheKey)?.read_only) {
       this.edgeKeys = await this.edgeKeysDone();
+      this.tokenTable = await this.hasTable(L_WRITE_GENERATION);
       return;
     }
     for (const stmt of SCHEMA) await this._run(stmt);
+    const label = L_WRITE_GENERATION;
+    const held = await this._run("MATCH (n:N) WHERE n.label = $label RETURN count(*) AS n", { label });
+    if (toCount(held.rows)) await this._run(MOVE_TOKENS, { label });
     await this.backfillEdgeKeys();
     if (toCount((await this._run("MATCH (k:K) RETURN count(*) AS n")).rows)) return;
     let after = "";
@@ -910,9 +1082,33 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     }
   }
 
+  /**
+   * Tell whether the database holds a table.
+   *
+   * @param name (string): the table name.
+   * @return (Promise<boolean>): true when it exists.
+   */
+  private async hasTable(name: string): Promise<boolean> {
+    return (await this._run("CALL show_tables() RETURN name")).rows.some((r) => r.name === name);
+  }
+
+  /**
+   * Point a query over nodes n of one label at the table that stores them, the token table for write tokens.
+   *
+   * Tokens sit apart because Kuzu rewrites every document of the node table after an update of one row, and as UUIDs because it never frees a replaced string.
+   *
+   * @param label (string): the node label.
+   * @param query (string): the query, matching (n:N) and reading n.doc.
+   * @return (string): the query for that table.
+   */
+  private on(label: string, query: string): string {
+    if (label !== L_WRITE_GENERATION || !this.tokenTable) return query;
+    return query.replaceAll("(n:N", "(n:WriteGeneration").replaceAll("n.doc", () => TOKEN_DOC);
+  }
+
   /** Tell whether the edge key table exists and holds the marker that every stored edge has its key. */
   private async edgeKeysDone(): Promise<boolean> {
-    if (!(await this._run("CALL show_tables() RETURN name")).rows.some((r) => r.name === "E")) return false;
+    if (!(await this.hasTable("E"))) return false;
     return (await this._run("MATCH (e:E {pk:$pk}) RETURN e.pk AS pk", { pk: EDGE_KEYS_DONE })).rows.length > 0;
   }
 
@@ -961,7 +1157,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
    */
   async entitiesMatching(ns: string, keys: Iterable<string>): Promise<Props[]> {
     const readOnly = DATABASE_OPTIONS.get(this.cacheKey)?.read_only ?? false;
-    if (readOnly && !(await this._run("CALL show_tables() RETURN name")).rows.some((r) => r.name === "K")) {
+    if (readOnly && !(await this.hasTable("K"))) {
       const res = await this._run(
         "MATCH (n:N) WHERE n.ns = $ns AND n.label = $label RETURN n.doc AS doc, n.id AS stored_id, n.ns AS stored_ns",
         { ns, label: L_ENTITY },
@@ -1008,34 +1204,37 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     DATABASES.delete(key);
     DATABASE_OPTIONS.delete(key);
     HOLDS.delete(key);
+    SAVERS.delete(key);
     WRITE_QUEUES.delete(key);
     PATH_QUEUES.delete(key);
     await db?.close?.();
   }
 
-  private static async releaseStore(key: string | symbol): Promise<void> {
-    const open = (OPEN_STORES.get(key) ?? 1) - 1;
-    if (open > 0) OPEN_STORES.set(key, open);
-    else {
-      OPEN_STORES.delete(key);
-      await KuzuStore.closeCachedDatabase(key);
-    }
+  private async releaseStore(): Promise<void> {
+    const open = OPEN_STORES.get(this.cacheKey);
+    open?.delete(this);
+    if (open?.size) return;
+    OPEN_STORES.delete(this.cacheKey);
+    await KuzuStore.closeCachedDatabase(this.cacheKey);
   }
 
   /** Close the connection, and the database once no other store in this process holds it. */
   async close(): Promise<void> {
     this.closed = true;
-    await this.conn.release(async (conn) => {
-      await this.onPath(async () => {
+    await this.onPath(() =>
+      this.conn.release(async (conn) => {
         await conn.close?.();
-      });
-      await KuzuStore.releaseStore(this.cacheKey);
-    });
+        await this.releaseStore();
+      }),
+    );
   }
 
   async getNode(ns: string, label: string, id: string): Promise<Props | null> {
     const res = await this._run(
-      "MATCH (n:N {pk:$pk}) WHERE n.label = $label RETURN n.doc AS doc, n.id AS stored_id, n.ns AS stored_ns",
+      this.on(
+        label,
+        "MATCH (n:N {pk:$pk}) WHERE n.label = $label RETURN n.doc AS doc, n.id AS stored_id, n.ns AS stored_ns",
+      ),
       {
         pk: pk(ns, id),
         label,
@@ -1045,7 +1244,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
   }
 
   async nodeExists(ns: string, label: string, id: string): Promise<boolean> {
-    const res = await this._run("MATCH (n:N {pk:$pk}) WHERE n.label = $label RETURN n.pk AS pk", {
+    const res = await this._run(this.on(label, "MATCH (n:N {pk:$pk}) WHERE n.label = $label RETURN n.pk AS pk"), {
       pk: pk(ns, id),
       label,
     });
@@ -1063,10 +1262,13 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
   async nodesExist(ns: string, label: string, ids: readonly string[]): Promise<Set<string>> {
     const found = new Set<string>();
     for (const batch of batches([...new Set(ids)], SEEK_BATCH)) {
-      const res = await this._run("MATCH (n:N) WHERE n.pk IN $pks AND n.label = $label RETURN n.pk AS pk", {
-        pks: batch.map((id) => pk(ns, id)),
-        label,
-      });
+      const res = await this._run(
+        this.on(label, "MATCH (n:N) WHERE n.pk IN $pks AND n.label = $label RETURN n.pk AS pk"),
+        {
+          pks: batch.map((id) => pk(ns, id)),
+          label,
+        },
+      );
       const hits = new Set(res.rows.map((row) => row.pk as string));
       for (const id of batch) if (hits.has(pk(ns, id))) found.add(id);
     }
@@ -1099,6 +1301,11 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
   ): Promise<void> {
     if (options.extra_label != null) quoteLabel(options.extra_label);
     for (const [, props] of rows) requireKeys(props);
+    if (label === L_WRITE_GENERATION) {
+      const tokens = rows.map(([id, props]) => ({ pk: pk(ns, id), id, token: props.token }));
+      await this._run(MERGE_TOKENS, { rows: tokens, ns, label });
+      return;
+    }
     if (await this.upsertBoundedEntities(ns, label, rows)) return;
     if (label === L_ENTITY) await this.mergeKeys(ns, rows);
     for (const [, batch] of writeBatches(
@@ -1184,8 +1391,11 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
       match = "MATCH (n:N {pk:$seek})";
     }
     const res = await this._run(
-      `${match} WHERE ${where.join(" AND ")} ` +
-        `RETURN n.doc AS doc, n.id AS stored_id, n.ns AS stored_ns ORDER BY n.id SKIP ${intLiteral(skip)} LIMIT ${intLiteral(limit)}`,
+      this.on(
+        label,
+        `${match} WHERE ${where.join(" AND ")} ` +
+          `RETURN n.doc AS doc, n.id AS stored_id, n.ns AS stored_ns ORDER BY n.id SKIP ${intLiteral(skip)} LIMIT ${intLiteral(limit)}`,
+      ),
       params,
     );
     return docs(res.rows);
@@ -1201,8 +1411,11 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
    */
   async *iterNodes(ns: string, label: string, page = PAGE): AsyncGenerator<Props[]> {
     const res = await this._run(
-      "MATCH (n:N) WHERE n.ns = $ns AND n.label = $label " +
-        "RETURN n.doc AS doc, n.id AS stored_id, n.ns AS stored_ns ORDER BY n.id",
+      this.on(
+        label,
+        "MATCH (n:N) WHERE n.ns = $ns AND n.label = $label " +
+          "RETURN n.doc AS doc, n.id AS stored_id, n.ns AS stored_ns ORDER BY n.id",
+      ),
       { ns, label },
     );
     yield* batches(docs(res.rows), page);
@@ -1238,10 +1451,13 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
   }
 
   async countNodesInNs(ns: string, label: string): Promise<number> {
-    const res = await this._run("MATCH (n:N) WHERE n.ns = $ns AND n.label = $label RETURN count(*) AS n", {
-      ns,
-      label,
-    });
+    const res = await this._run(
+      this.on(label, "MATCH (n:N) WHERE n.ns = $ns AND n.label = $label RETURN count(*) AS n"),
+      {
+        ns,
+        label,
+      },
+    );
     return Number(res.rows[0]?.n ?? 0);
   }
 
@@ -1282,7 +1498,9 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
   }
 
   async countNodesByNs(label: string): Promise<Map<string, number>> {
-    const res = await this._run("MATCH (n:N) WHERE n.label = $label RETURN n.ns AS ns, count(*) AS n", { label });
+    const res = await this._run(this.on(label, "MATCH (n:N) WHERE n.label = $label RETURN n.ns AS ns, count(*) AS n"), {
+      label,
+    });
     return countsByNs(res.rows);
   }
 
@@ -1307,10 +1525,10 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     if (!ids.length) return;
     const pks = ids.map((id) => pk(ns, id));
     const edges = await this._run(
-      "MATCH (n:N)-[r:R]-(:N) WHERE n.pk IN $pks AND r.sid IS NOT NULL RETURN DISTINCT r.sid AS sid",
+      this.on(label, "MATCH (n:N)-[r:R]-(:N) WHERE n.pk IN $pks AND r.sid IS NOT NULL RETURN DISTINCT r.sid AS sid"),
       { pks },
     );
-    await this._run("MATCH (n:N) WHERE n.pk IN $pks DETACH DELETE n", { pks });
+    await this._run(this.on(label, "MATCH (n:N) WHERE n.pk IN $pks DETACH DELETE n"), { pks });
     await this.dropEdgeKeys(
       ns,
       edges.rows.map((r) => r.sid as string),
@@ -1322,7 +1540,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     const where = ["n.ns = $ns", "n.label = $label"];
     const params: Props = { ns, label };
     whereDocEquals("n", equals, where, params);
-    const res = await this._run(`MATCH (n:N) WHERE ${where.join(" AND ")} RETURN n.id AS id`, params);
+    const res = await this._run(this.on(label, `MATCH (n:N) WHERE ${where.join(" AND ")} RETURN n.id AS id`), params);
     await this.deleteNodes(
       ns,
       label,

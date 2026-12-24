@@ -429,13 +429,22 @@ Any other shape raises `ValidationError` when the store is built.
 (`connectionTimeout` and `connectionAcquisitionTimeout` in TypeScript, also in
 seconds). Pass your own driver settings to change them.
 
-**Read timeout.** `CypherStore`, `Neo4jStore`, and `FalkorDBStore` take
-`read_timeout` (same name in both SDKs), the seconds a call waits for the
-server's reply, 30 by default. A `run_cypher` timeout adds to it. A server that
+**Read timeout.** `CypherStore`, `Neo4jStore`, `FalkorDBStore`, and
+`HydraDBStore` take `read_timeout` (same name in both SDKs), the seconds a call
+waits for the server's reply, 30 by default. A `run_cypher` timeout adds to it. A server that
 accepts the connection and then stops answering, such as a paused container,
 fails the call with [`store_unreachable`](errors.md#store_unreachable) once
 the time is up, instead of hanging. Raise it for statements that run longer, or
-pass `None` (`null` in TypeScript) to wait for ever.
+pass `None` (`null` in TypeScript) to wait for ever. The server can still apply a
+write whose reply did not come in time, so the store does not retry it. The ids
+are deterministic: run the same insert again once the server answers.
+
+HydraDB ends a statement itself after 30 seconds by default
+(`GRAPH_MAX_QUERY_RUNTIME_MS` on the server). If you raise that limit, raise
+`read_timeout` with it. For this project's [local node](#the-local-hydradb-node)
+the message also names `node.log` and the `docker logs` command. A local node that
+listens but does not answer while it starts is asked again until the 60-second
+start limit passes.
 
 **`HydraDBStore`** takes its token bare or in the second slot of a pair.
 See [Run HydraDB locally](quickstart.md#run-hydradb-locally) for the address
@@ -500,12 +509,31 @@ the whole connect, including the client's own retries.
   A store that passes different database options (such as `max_db_size` or
   `buffer_pool_size`) than the database already open on that path raises
   `ValidationError`; omitted options join the open database.
-- For a file-backed database with an explicit `buffer_pool_size`, SelfGraph
-  lowers Kuzu's automatic write-ahead log checkpoint threshold to at most
-  one 512th of the pool. This frees committed write buffers sooner during
-  repeated updates without dropping historical versions. In-memory databases
-  cannot reclaim those buffers through disk checkpoints. The Python store
-  honors an explicit `checkpoint_threshold` or `auto_checkpoint` override.
+- Kuzu writes each change to a log (`<path>.wal`). When the log of a
+  file-backed database is larger than 16 MB, SelfGraph saves it to the main
+  file: before the next statement, it closes the database and opens it again
+  for every store on the path. It does not use Kuzu's own automatic checkpoint,
+  which can crash the process after relations are added and deleted.
+  - With an explicit `buffer_pool_size`, the limit is at most one 512th of the
+    pool. This frees committed write buffers sooner during repeated updates
+    without dropping historical versions.
+  - A save waits until the current write, any running graph read, and any raw
+    transaction end, on every store on the path.
+  - If another process opens the file during a save, SelfGraph waits up to 5
+    seconds, then the call raises `store_locked` and writes nothing. The next
+    call tries again. Data that was already written is safe.
+  - A save that needs more memory than `buffer_pool_size` is made with Kuzu's
+    default pool, only for that save.
+  - The Python store honors an explicit `checkpoint_threshold`. An explicit
+    `auto_checkpoint=True` is the default and saves in the same way.
+    `auto_checkpoint=False` saves only when the last store on the path closes.
+  - A `CHECKPOINT` through `run_cypher` is followed by the same save, also when it
+    fails because the pool is full. Do not run one while another call is reading
+    the graph.
+  - A save ends state that a raw statement set on the open database, such as
+    `ATTACH`.
+- An in-memory database has no log and makes no checkpoint, so it cannot free
+  its write buffers this way.
 - Each open Kuzu database reserves 8 TB of virtual memory by default, so a
   process holding many can run out of address space. Pass `max_db_size` (a
   positive integer of bytes), as in `KuzuStore("graph.kuzu", max_db_size=1 << 30)`,
@@ -590,7 +618,7 @@ before writing anything.
 | A `sources.retire` or `replace_source` cut off before restore | Rolls back as one unit. | Rolls back as one unit. | Retires the source's relations before restoring displaced `max_count` relations and marks old source versions replaced last, so retrying sees what this source already retired and finishes the restore. |
 | An `entities.merge`, `entities.retype`, or `maintenance.rename_type` cut off part way | Rolls back as one unit. | Rolls back as one unit. | Writes every relation, preference, and decision at its new id before it deletes the old one, and deletes the absorbed or retyped entity last, so a cut off call loses nothing. Run the same call again to finish it: a merge record or new entity that a cut off call already wrote is read as that call, not as a conflict. |
 | Writers in one process | Serialized per subject node. | One write at a time per file, across every store object on it. | One write at a time per store object. Kuzu shares one queue across every store object on the same path, FalkorDB one lease per graph, and HydraDB one lease per database (next row). |
-| Writers in separate processes | Each keeps its own version. A loser under heavy contention raises `TransientError` to retry. | One write at a time per file. A write holds the file's write lock from its first read to its commit, so `max_count` and merges hold. A writer that waits too long for the lock raises [`write_conflict`](errors.md#write_conflict), as [SQLite](#sqlite) describes. | Kuzu lets only one process open a database for writing. FalkorDB runs one write at a time per graph: a write holds a lease on the Redis key `selfgraph:write-lock:<graph>` from its first read to its last write, so `max_count` and merges hold and each relation keeps one current version. A writer waits up to 5 seconds per try for the lease and then raises [`write_conflict`](errors.md#write_conflict), which SelfGraph retries. A writer that dies holding the lease frees it after 10 seconds. HydraDB does the same with a lease on one `_SgWriteLock` node per database, which a writer takes with HydraDB's atomic guarded upsert. Every namespace in a database shares that lease, so HydraDB runs one write at a time across the whole database. A live holder renews the lease every few seconds, and a waiter treats it as dead once it has seen no renewal for 10 seconds on its own clock, so clock differences between machines do not matter. A write that stalled for longer than that, so its lease may have been taken over, stops before its next write statement and raises [`write_conflict`](errors.md#write_conflict), which SelfGraph retries. |
+| Writers in separate processes | Each keeps its own version. A loser under heavy contention raises `TransientError` to retry. | One write at a time per file. A write holds the file's write lock from its first read to its commit, so `max_count` and merges hold. A writer that waits too long for the lock raises [`write_conflict`](errors.md#write_conflict), as [SQLite](#sqlite) describes. | Kuzu lets only one process open a database for writing. FalkorDB runs one write at a time per graph: a write holds a lease on the Redis key `selfgraph:write-lock:<graph>` from its first read to its last write, so `max_count` and merges hold and each relation keeps one current version. A writer waits up to 5 seconds per try for the lease and then raises [`write_conflict`](errors.md#write_conflict), which SelfGraph retries. A writer that dies holding the lease frees it after 10 seconds, and one that lost its lease stops before its next statement with `write_conflict`. HydraDB does the same with a lease on one `_SgWriteLock` node per database, which a writer takes with HydraDB's atomic guarded upsert. Every namespace in a database shares that lease, so HydraDB runs one write at a time across the whole database. A live holder renews the lease every few seconds, and a waiter treats it as dead once it has seen no renewal for 10 seconds on its own clock, so clock differences between machines do not matter. A write that stalled for longer than that, so its lease may have been taken over, stops before its next write statement and raises [`write_conflict`](errors.md#write_conflict), which SelfGraph retries. |
 
 Within one process, one concurrent `create` of an id wins and the rest raise
 `ConflictError`. Every backend keeps exactly one current version per relation or
@@ -756,8 +784,8 @@ defaults. The cap raises; it never truncates.
 |-------|---------|---------|
 | Kuzu | The connection's query timeout, set for the raw query alone and cleared after it. | Checked before any row is read. |
 | Neo4j, Memgraph | The Bolt transaction timeout of the query's auto-commit transaction. Neo4j checks it periodically, so a query can finish or run a little past a very short timeout. Memgraph applies it only where its server honors the client timeout. | Checked after the rows are read. |
-| FalkorDB | FalkorDB's per-query `TIMEOUT`. The server may apply it to reads only. | Checked after the rows are read. A result that reaches the server's `RESULTSET_SIZE`, which drops the rows past it, also raises. |
-| HydraDB | None: the store sends no timeout. | Checked after the rows are read. |
+| FalkorDB | FalkorDB's per-query `TIMEOUT`. The server may apply it to reads only. | Checked after the rows are read. A result that reaches the server's `RESULTSET_SIZE`, which drops the rows past it, also raises. A server that does not let the client read `RESULTSET_SIZE` logs one warning per store instead, and can cut a result short. |
+| HydraDB | None: the store sends no timeout. It waits for the reply for `timeout` plus its `read_timeout`. | Checked after the rows are read. |
 | A custom store | Whatever its `run_cypher` does with `timeout`. | Checked after the rows are read. |
 
 On Kuzu every statement waits on one lock per database, so the timeout also bounds how

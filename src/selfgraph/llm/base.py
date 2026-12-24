@@ -39,6 +39,8 @@ EmbedderArg = LLMConfig | Mapping | Embedder | str
 
 T = TypeVar("T")
 
+_log = logging.getLogger("selfgraph")
+
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _JSON_MODE_PROVIDERS = frozenset({"gemini", "vertex_ai"})
 _KEY_HINT = f"check the API key, set by {KEY_SOURCES}"
@@ -83,7 +85,8 @@ def _rejects_forced_tools(model: str) -> bool:
 
         name, provider, *_ = litellm.get_llm_provider(model)
         return provider == "anthropic" and AnthropicModelInfo.forced_tool_use_unsupported(name) is True
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        _log.debug("could not tell whether %s rejects a forced tool_choice: %s", model, error_reason(exc))
         return False
 
 

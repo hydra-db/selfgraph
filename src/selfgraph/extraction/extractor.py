@@ -443,7 +443,8 @@ class LLMExtractor(_WarningSink):
 
         async def run(chunk, kind: str, schema: type[BaseModel]) -> list | InsertWarning:
             model = self._models[kind]
-            assert model is not None
+            if model is None:
+                raise ExtractionError(f"no model is set for {kind} extraction")
             async with gate:
                 if len(chunks) > 1 and kind == kinds[0][0]:
                     _log.info("extracting chunk %d/%d", chunk.index + 1, len(chunks))

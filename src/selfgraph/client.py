@@ -8,7 +8,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 from functools import cache, partial
-from typing import Any, Literal, TypedDict, overload
+from typing import Any, Literal, TypedDict, TypeVar, overload
 
 from typing_extensions import Unpack
 
@@ -28,7 +28,7 @@ from ._execution import _WRITE_WARNINGS, _WRITING, _store_call
 from ._export import facts_document, obsidian_vault
 from ._maintenance import index_lint, inspect, namespace_lint, scan_entities, scan_relations
 from ._redact import Redact, redactor
-from ._serde import L_EVIDENCE, L_SOURCE_VERSION, L_TRACE, aware, decode_evidence, now
+from ._serde import L_ENTITY, L_EVIDENCE, L_SOURCE_VERSION, L_TRACE, aware, decode_evidence, now
 from ._snapshot import check_snapshot, drop_rows, restore_rows, snapshot_rows
 from ._telemetry import UsageReporter, counted, telemetry_enabled
 from ._telemetry import telemetry_url as check_telemetry_url
@@ -83,6 +83,7 @@ from .models import (
     NeighborsResult,
     PathResult,
     Readiness,
+    Relation,
     RetrievalResult,
     SearchResult,
     SnapshotImport,
@@ -92,7 +93,7 @@ from .models import (
     as_input,
     check_options,
 )
-from .protocols import STORE_METHODS, Extractor, GraphStore, Provider, Reranker
+from .protocols import STORE_METHODS, Extractor, GraphPrimitives, GraphStore, Provider, Reranker
 from .provenance import link_version, record_source
 from .resolution import (
     EntityResolver,
@@ -133,6 +134,8 @@ from .schema import (
     suggest_from_graph,
 )
 
+_T = TypeVar("_T")
+
 __all__ = ["SelfGraph"]
 
 _MAX_TX_RETRIES = 12
@@ -146,7 +149,7 @@ _UNISOLATED_WARNED: weakref.WeakValueDictionary[int, Any] = weakref.WeakValueDic
 _STORE_HOLDS: dict[int, int] = {}
 
 
-def _hold_store(store: Any) -> None:
+def _hold_store(store: GraphStore) -> None:
     """Count one more open graph on a store, forgetting the count once the store is garbage collected."""
     key = id(store)
     if key not in _STORE_HOLDS:
@@ -157,7 +160,7 @@ def _hold_store(store: Any) -> None:
     _STORE_HOLDS[key] = _STORE_HOLDS.get(key, 0) + 1
 
 
-async def release_store(store: Any, every: bool = False) -> None:
+async def release_store(store: GraphStore, every: bool = False) -> None:
     """Drop one graph's hold on a store, or every hold when its owner shuts down, and close it once none is left."""
     held = _STORE_HOLDS.pop(id(store), 0)
     if held > 1 and not every:
@@ -168,10 +171,10 @@ async def release_store(store: Any, every: bool = False) -> None:
         await close()
 
 
-async def _wrote_raw(_tx: Any) -> None:
+async def _wrote_raw(_tx: GraphPrimitives) -> None:
     """Write nothing: the transaction around a raw Cypher write stores only the namespace's new write token.
 
-    @param _tx (Any): the transaction.
+    @param _tx (GraphPrimitives): the transaction.
     @return (None): nothing.
     """
 
@@ -182,10 +185,10 @@ def _warm_write_patterns() -> None:
     warm(_ops, ids, resolution, retrieval)
 
 
-def _warn_unisolated(store: Any) -> None:
+def _warn_unisolated(store: GraphStore) -> None:
     """Warn once per store object whose writes other processes or store objects on its graph can interleave.
 
-    @param store (Any): the graph store.
+    @param store (GraphStore): the graph store.
     @return (None): nothing.
     """
     if getattr(store, "isolates_processes", True) is not False or _UNISOLATED_WARNED.get(id(store)) is store:
@@ -506,6 +509,7 @@ class SelfGraph:
         self._schema = as_schema(schema)
         self._schema_unsaved = self._schema is not None
         self._schema_mode: SchemaMode = schema_mode
+        self._finishes_incomplete = True
         self._ready = False
         self._closed = False
         self._writes: set[asyncio.Future[None]] = set()
@@ -722,21 +726,21 @@ class SelfGraph:
 
     async def _read_at(
         self,
-        as_of: Any = None,
-        known_at: Any = None,
-        valid_from: Any = None,
-        valid_to: Any = None,
-        valid_mode: Any = "overlaps",
-        at_commit: Any = None,
+        as_of: object = None,
+        known_at: object = None,
+        valid_from: object = None,
+        valid_to: object = None,
+        valid_mode: object = "overlaps",
+        at_commit: object = None,
     ) -> _ops.AsOf | None:
         """Parse the read's times, and read a default read at now while a scheduled fact may be ahead (see read_at).
 
-        @param as_of (Any): the valid time asked for, or None.
-        @param known_at (Any): the knowledge time asked for, or None.
-        @param valid_from (Any): the start of the event-time range asked for, or None.
-        @param valid_to (Any): the end of the range, or None.
-        @param valid_mode (Any): how a version matches the range (see parse_as_of).
-        @param at_commit (Any): a git commit whose indexed code sets known_at, or None.
+        @param as_of (object): the valid time asked for, or None.
+        @param known_at (object): the knowledge time asked for, or None.
+        @param valid_from (object): the start of the event-time range asked for, or None.
+        @param valid_to (object): the end of the range, or None.
+        @param valid_mode (object): how a version matches the range (see parse_as_of).
+        @param at_commit (object): a git commit whose indexed code sets known_at, or None.
         @return (AsOf | None): the time to read at, or None for the current versions.
         """
         at = _ops.parse_as_of(as_of, known_at, valid_from, valid_to, valid_mode)
@@ -1451,20 +1455,20 @@ class SelfGraph:
             counts = await self._in_tx(lambda tx: drop_rows(tx, self.namespace), bump=False)
         return DropNamespaceResult(namespace=self.namespace, **counts)
 
-    async def _schema_pending(self, runner: Any) -> bool:
+    async def _schema_pending(self, runner: GraphPrimitives) -> bool:
         """Tell whether the next write stores the graph's schema.
 
-        @param runner (Any): graph runner.
+        @param runner (GraphPrimitives): graph runner.
         @return (bool): True when the schema differs from the stored one or none is stored.
         """
         if self._schema is None:
             return False
         return self._schema_unsaved or await _ops.stored_schema(runner, self.namespace) is None
 
-    async def _save_schema(self, tx: Any) -> None:
+    async def _save_schema(self, tx: GraphPrimitives) -> None:
         """Store the graph's schema when it differs from the stored one, refusing to replace a higher version.
 
-        @param tx (Any): the write's transaction.
+        @param tx (GraphPrimitives): the write's transaction.
         @return (None): nothing.
         """
         if self._schema is None:
@@ -1474,27 +1478,28 @@ class SelfGraph:
             require_schema_not_older(self.namespace, self._schema, stored)
             await _ops.store_schema(tx, self.namespace, self._schema)
 
-    async def _in_tx(self, fn: Callable[[Any], Awaitable[Any]], *, bump: bool = True) -> Any:
+    async def _in_tx(self, fn: Callable[[GraphPrimitives], Awaitable[_T]], *, bump: bool = True) -> _T:
         """Run a write as one of the graph's running writes, which close waits for.
 
-        @param fn (Callable[[Any], Awaitable[Any]]): the write, given the transaction.
+        @param fn (Callable[[GraphPrimitives], Awaitable[_T]]): the write, given the transaction.
         @param bump (bool): store a new write token for the namespace, False for a write that deletes it.
-        @return (Any): the write's result.
+        @return (_T): the write's result.
         """
         async with self._writing():
             await self._ensure_ready()
             _warm_write_patterns()
             return await self._run_tx(fn, bump)
 
-    async def _run_tx(self, fn: Callable[[Any], Awaitable[Any]], bump: bool) -> Any:
+    async def _run_tx(self, fn: Callable[[GraphPrimitives], Awaitable[_T]], bump: bool) -> _T:
         """Run a write in a transaction, retrying a TransientError with jittered exponential backoff.
 
-        @param fn (Callable[[Any], Awaitable[Any]]): the write, given the transaction.
+        @param fn (Callable[[GraphPrimitives], Awaitable[_T]]): the write, given the transaction.
         @param bump (bool): store a new write token for the namespace, False for a write that deletes it.
-        @return (Any): the write's result.
+        @return (_T): the write's result.
         """
         bump = bump and getattr(self.store, "seed_candidates", None) is None
-        for attempt in range(_MAX_TX_RETRIES):
+        attempt = 0
+        while True:
             try:
                 async with self.store.transaction() as tx, _ops.claim_scope():
                     if bump and getattr(self.store, "lock_refreshes_reads", True) is False:
@@ -1516,26 +1521,27 @@ class SelfGraph:
                     ) from exc
                 backoff = min(_TX_RETRY_BASE_DELAY * 2**attempt, _TX_RETRY_MAX_DELAY)
                 await asyncio.sleep(random.uniform(0, backoff))
+                attempt += 1
             finally:
                 self._seed_index.clear()
                 self._answer_index.clear()
                 self._schedule.clear()
 
-    async def _write(self, op: Callable[..., Awaitable[Any]], *args: Any, **kwargs: Any) -> Any:
+    async def _write(self, op: Callable[..., Awaitable[_T]], *args: object, **kwargs: object) -> _T:
         """Run an _ops write inside a transaction with the namespace injected.
 
-        @param op (Callable[..., Awaitable[Any]]): an _ops write taking (tx, namespace, ...).
-        @return (Any): the op's result.
+        @param op (Callable[..., Awaitable[_T]]): an _ops write taking (tx, namespace, ...).
+        @return (_T): the op's result.
         """
 
-        async def write(tx: Any) -> Any:
-            """Collect warnings for one write attempt. @param tx (Any): transaction. @return (Any): write result."""
+        async def write(tx: GraphPrimitives) -> _T:
+            """Collect one write attempt's warnings. @param tx (GraphPrimitives): transaction. @return (_T): result."""
             found: list[InsertWarning] = []
             token = _WRITE_WARNINGS.set(found)
             try:
                 since = now()
                 result = await op(tx, self.namespace, *args, **kwargs)
-                records = result if isinstance(result, list) else [result]
+                records: list[Any] = result if isinstance(result, list) else [result]
                 _ops.stamp_outcomes(records, since)
                 for record in records:
                     if hasattr(record, "warnings"):
@@ -1546,10 +1552,10 @@ class SelfGraph:
 
         return await self._in_tx(write)
 
-    async def _schema_check(self, runner: Any, facts: Extraction, before: Extraction | None = None) -> None:
+    async def _schema_check(self, runner: GraphPrimitives, facts: Extraction, before: Extraction | None = None) -> None:
         """Check a single entity or relation write against the graph schema, logging warnings in warn mode.
 
-        @param runner (Any): graph runner.
+        @param runner (GraphPrimitives): graph runner.
         @param facts (Extraction): the one entity or relation about to be written.
         @param before (Extraction | None): its stored state for an update, so only new violations count.
         """
@@ -1574,14 +1580,14 @@ class SelfGraph:
     def _caps(self) -> dict[str, Any]:
         return contradiction_caps(self._schema)
 
-    async def _create_relation(self, contradiction: ContradictionMode | None, **fields: Any) -> Any:
+    async def _create_relation(self, contradiction: ContradictionMode | None, **fields: object) -> Relation:
         """Create one relation under the contradiction mode, logging contradiction warnings like schema warnings.
 
         In strict schema mode a max_count conflict with the stored graph raises ValidationError, unless the mode is
         supersede, which retires the older relation instead, or off, which skips max_count checks.
 
         @param contradiction (ContradictionMode | None): the per-call mode, or None for the graph's.
-        @param fields (Any): the create_relation keyword arguments.
+        @param fields (object): the create_relation keyword arguments.
         @return (Relation): the created relation.
         """
         await self._ensure_ready()
@@ -1592,20 +1598,21 @@ class SelfGraph:
         if self._schema_mode == "strict" and mode == "warn":
             mode = "strict"
         found: list[InsertWarning] = []
+        given: dict[str, Any] = dict(fields)
 
-        async def create(tx: Any) -> Any:
+        async def create(tx: GraphPrimitives) -> Relation:
             found.clear()
             check = self._schema_check
             judgment = None
             if judged and self._judge_llm is not None:
                 planned = await _ops.create_relation(
-                    tx, self.namespace, **fields, schema_check=check, contradiction=mode, caps=caps, dry_run=True
+                    tx, self.namespace, **given, schema_check=check, contradiction=mode, caps=caps, dry_run=True
                 )
                 judgment = await judge_contradictions(
                     tx, self.namespace, self._judge_llm, [planned], caps, planned.created_at
                 )
             rel = await _ops.create_relation(
-                tx, self.namespace, **fields, schema_check=check, contradiction=mode, caps=caps, warnings=found
+                tx, self.namespace, **given, schema_check=check, contradiction=mode, caps=caps, warnings=found
             )
             if judgment is not None:
                 found.extend(await judgment(rel.created_at))
@@ -1738,7 +1745,7 @@ class SelfGraph:
         if extraction is not None:
             used = {"extraction": extraction, **used}
 
-        async def _apply(tx: Any) -> InsertResult:
+        async def _apply(tx: GraphPrimitives) -> InsertResult:
             created_at = now()
             _ops._require_datetime("event_time", default_event_time)
             if replace_source and source_id is not None:
@@ -1927,6 +1934,7 @@ class SelfGraph:
                     created_at=created_at,
                 )
             diff = None
+            withheld = False
             completes = completes and (replace_source or source_version in had)
             if (replace_source or completes) and source_id is not None and source_version is not None:
                 if not replace_source:
@@ -1934,12 +1942,14 @@ class SelfGraph:
                 produced = {r.id for r in relations}
                 at = aware(default_event_time or created_at)
                 stale = prior - produced - stated
+                if stale and not replace_source and not self._finishes_incomplete:
+                    withheld = bool(stale - (await _ops._nodes_by_id(tx, ns, L_ENTITY, sorted(stale))).keys())
                 kept = await _ops.held_targets(tx, ns, stale, held) if incomplete and held is not None else set()
                 if kept:
                     await _ops.record_evidence(tx, ns, kept, base_evidence, created_at)
                 retired, notes, marks = (
                     ([], [], [])
-                    if incomplete and held is None
+                    if withheld or (incomplete and held is None)
                     else await _ops.replace_source(
                         tx,
                         ns,
@@ -1961,7 +1971,7 @@ class SelfGraph:
                     diff = SourceDiff(kept=sorted(produced & prior), added=sorted(produced - prior), retired=retired)
 
             if source_id is not None and source_version is not None:
-                await link_version(tx, ns, source_id, source_version, fingerprint, incomplete)
+                await link_version(tx, ns, source_id, source_version, fingerprint, incomplete or withheld)
             bridged = (
                 [] if resolution is None else await merge_bridges(tx, ns, resolution.bridges, active_schema, source_id)
             )
