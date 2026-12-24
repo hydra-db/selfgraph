@@ -68,7 +68,7 @@ export function toOssie(raw: Schema | ParsedSchema): Obj {
   }
   const concepts = new Map<string, Obj & { relationships: Obj[] }>();
   for (const entity of schema.entities) {
-    const concept: Obj = { concept: entity.name, type: "EntityType" };
+    const concept: Obj = { name: entity.name, type: "EntityType" };
     if (entity.description) concept.description = entity.description;
     if (entity.parent) concept.extends = [entity.parent];
     concept.relationships = entity.properties.map((prop) => ({
@@ -116,7 +116,7 @@ export function toOssie(raw: Schema | ParsedSchema): Obj {
           role.name = "other";
           placeholder = `${target}:other`;
         }
-        if (!concepts.has(source)) concepts.set(source, { concept: source, type: "EntityType", relationships: [] });
+        if (!concepts.has(source)) concepts.set(source, { name: source, type: "EntityType", relationships: [] });
         concepts.get(source)!.relationships.push({
           name: targets.length === 1 ? rtype : `${rtype}_${target}`,
           ...(relation.description ? { description: relation.description } : {}),
@@ -127,13 +127,13 @@ export function toOssie(raw: Schema | ParsedSchema): Obj {
       }
     }
   }
-  const ontology: Obj[] = [];
+  const components: Obj[] = [];
   for (const concept of concepts.values()) {
     const out: Obj = { ...concept };
     if (!concept.relationships.length) delete out.relationships;
-    ontology.push(out);
+    components.push(out);
   }
-  return { version: OSSIE_VERSION, name: schema.name || "selfgraph", ontology };
+  return { version: OSSIE_VERSION, name: schema.name || "selfgraph", concepts: components };
 }
 
 /**

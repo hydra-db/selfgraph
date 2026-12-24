@@ -10,6 +10,10 @@ under Unreleased here.
 
 ## Unreleased
 
+### Changed
+
+- The Ossie export uses the keys of the published schema: `concepts` instead of `ontology`, and each concept's `name` instead of `concept` (#1942).
+
 ## 0.4.0
 
 ### Added
