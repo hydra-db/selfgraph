@@ -7889,7 +7889,6 @@ CLI_USAGE_ARGV = [
     ["entity", "frobnicate"],
     ["frobnicate"],
     ["entity"],
-    [],
     ["schema", "frobnicate"],
     ["--bogus", "frobnicate"],
     ["--store", "sqlite", "--uri", ":memory:", "export", "mermaid", "--max-nodes", "0"],

@@ -7,6 +7,7 @@ import sys
 import pytest
 
 from selfgraph import SelfGraph, SQLiteStore, _shell
+from selfgraph._answer import AGENTS
 from selfgraph._look import LIGHT, SHELL, Canvas, cells, clip, wrap
 from selfgraph.cli import main
 
@@ -30,6 +31,8 @@ def run(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("SELFGRAPH_OUTPUT", raising=False)
     monkeypatch.setenv("TERM", "xterm-256color")
+    for name in AGENTS:
+        monkeypatch.delenv(name, raising=False)
 
     async def seed():
         facts = {
@@ -62,7 +65,7 @@ COMMANDS = {
     "path": (["path", "team:core", "person:bo"], "2 stops"),
     "neighbors": (["neighbors", "person:ann"], "leads"),
     "readiness": (["readiness"], "no two facts disagree"),
-    "retrieve": (["retrieve", "who leads core"], "“Ann leads Core.”"),
+    "retrieve": (["retrieve", "who leads core", "--full"], "“Ann leads Core.”"),
     "list": (["relation", "list", "--type", "LEADS"], "├ Ann"),
 }
 

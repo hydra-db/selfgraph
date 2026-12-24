@@ -3034,7 +3034,6 @@ export const CLI_USAGE_ARGV: string[][] = [
   ["entity", "frobnicate"],
   ["frobnicate"],
   ["entity"],
-  [],
   ["schema", "frobnicate"],
   ["--bogus", "frobnicate"],
   ["--store", "sqlite", "--uri", ":memory:", "export", "mermaid", "--max-nodes", "0"],

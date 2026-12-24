@@ -9,6 +9,7 @@ from collections.abc import Mapping, Sequence
 from datetime import date, timedelta
 from typing import Any
 
+from ._answer import by_agent
 from ._install import RESTART
 from ._look import BARS, LOGO, SHELL, Canvas, cells, clip, count, kind_ink, span
 from .client import SelfGraph
@@ -33,7 +34,7 @@ def drawable(env: Mapping[str, str], output: str | None, quiet: bool, verbose: i
     """Whether a command may draw its result: on a wide enough terminal, when no output form was asked for."""
     asked = output or env.get("SELFGRAPH_OUTPUT") or "auto"
     wide = tty and shutil.get_terminal_size().columns >= _NARROW
-    return wide and asked == "auto" and not quiet and not verbose and env.get("TERM") != "dumb"
+    return wide and asked == "auto" and not quiet and not verbose and env.get("TERM") != "dumb" and not by_agent(env)
 
 
 def _page(height: int) -> Canvas:
