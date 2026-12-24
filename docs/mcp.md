@@ -604,6 +604,10 @@ the library:
 - Below the `admin` profile, a relation in `insert_text` or `insert_facts`
   `facts` cannot list `certifications`, and `insert_text`'s `replace_source`
   needs the `write` profile or larger. Both fail with `profile_required`.
+- Under `core`, inserting the text of an
+  [incomplete version](inserting.md#inserting-the-same-text-again) again adds
+  facts but retires none. If the version holds facts the call leaves out, it stays
+  incomplete until a writer with a larger profile, the SDK, or a sync finishes it.
 - `insert_text`'s `instructions` and `prompts` override the server's extraction
   settings.
 

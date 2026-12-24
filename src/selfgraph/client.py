@@ -28,7 +28,7 @@ from ._execution import _WRITE_WARNINGS, _WRITING, _store_call
 from ._export import facts_document, obsidian_vault
 from ._maintenance import index_lint, inspect, namespace_lint, scan_entities, scan_relations
 from ._redact import Redact, redactor
-from ._serde import L_EVIDENCE, L_SOURCE_VERSION, L_TRACE, aware, decode_evidence, now
+from ._serde import L_ENTITY, L_EVIDENCE, L_SOURCE_VERSION, L_TRACE, aware, decode_evidence, now
 from ._snapshot import check_snapshot, drop_rows, restore_rows, snapshot_rows
 from ._telemetry import UsageReporter, counted, telemetry_enabled
 from ._telemetry import telemetry_url as check_telemetry_url
@@ -509,6 +509,7 @@ class SelfGraph:
         self._schema = as_schema(schema)
         self._schema_unsaved = self._schema is not None
         self._schema_mode: SchemaMode = schema_mode
+        self._finishes_incomplete = True
         self._ready = False
         self._closed = False
         self._writes: set[asyncio.Future[None]] = set()
@@ -1933,6 +1934,7 @@ class SelfGraph:
                     created_at=created_at,
                 )
             diff = None
+            withheld = False
             completes = completes and (replace_source or source_version in had)
             if (replace_source or completes) and source_id is not None and source_version is not None:
                 if not replace_source:
@@ -1940,12 +1942,14 @@ class SelfGraph:
                 produced = {r.id for r in relations}
                 at = aware(default_event_time or created_at)
                 stale = prior - produced - stated
+                if stale and not replace_source and not self._finishes_incomplete:
+                    withheld = bool(stale - (await _ops._nodes_by_id(tx, ns, L_ENTITY, sorted(stale))).keys())
                 kept = await _ops.held_targets(tx, ns, stale, held) if incomplete and held is not None else set()
                 if kept:
                     await _ops.record_evidence(tx, ns, kept, base_evidence, created_at)
                 retired, notes, marks = (
                     ([], [], [])
-                    if incomplete and held is None
+                    if withheld or (incomplete and held is None)
                     else await _ops.replace_source(
                         tx,
                         ns,
@@ -1967,7 +1971,7 @@ class SelfGraph:
                     diff = SourceDiff(kept=sorted(produced & prior), added=sorted(produced - prior), retired=retired)
 
             if source_id is not None and source_version is not None:
-                await link_version(tx, ns, source_id, source_version, fingerprint, incomplete)
+                await link_version(tx, ns, source_id, source_version, fingerprint, incomplete or withheld)
             bridged = (
                 [] if resolution is None else await merge_bridges(tx, ns, resolution.bridges, active_schema, source_id)
             )

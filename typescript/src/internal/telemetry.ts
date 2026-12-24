@@ -568,4 +568,4 @@ export function usageReporter(
   return destination === null ? null : new UsageReporter(destination);
 }
 
-export const telemetryOwners = new WeakMap<object, { telemetry: UsageReporter | null }>();
+export const telemetryOwners = new WeakMap<object, { telemetry: UsageReporter | null; finishes_incomplete: boolean }>();
