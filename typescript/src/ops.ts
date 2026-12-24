@@ -874,6 +874,7 @@ export function movedVia(row: Props, statements: readonly string[]): string[] {
 export interface StatedValues {
   properties?: JsonObject;
   aliases?: string[];
+  added?: string[];
 }
 
 /**
@@ -893,15 +894,28 @@ export function statedValues(properties?: Props | null, aliases: readonly string
  *
  * @param held (StatedValues): the values held.
  * @param more (StatedValues): the values added.
- * @return (StatedValues): properties and aliases, each left out when empty.
+ * @return (StatedValues): properties, aliases, and added (the aliases the target did not have before), each left out when empty.
  */
 function addValues(held: StatedValues, more: StatedValues): StatedValues {
   const properties = { ...held.properties, ...more.properties };
   const aliases = dedupList([...(held.aliases ?? []), ...(more.aliases ?? [])]);
+  const added = dedupList([...(held.added ?? []), ...(more.added ?? [])]);
   return {
     ...(Object.keys(properties).length ? { properties } : {}),
     ...(aliases.length ? { aliases } : {}),
+    ...(added.length ? { added } : {}),
   };
+}
+
+/**
+ * Leave the aliases an entity already had out of those a statement added to it.
+ *
+ * @param values (StatedValues): the statement's values.
+ * @param held (ReadonlySet<string>): the entity's name and aliases before the statement, case-folded.
+ * @return (StatedValues): the values, with added left out when empty.
+ */
+function newlyAdded(values: StatedValues, held: ReadonlySet<string>): StatedValues {
+  return addValues({}, { ...values, added: (values.added ?? []).filter((a) => !held.has(casefold(a))) });
 }
 
 /**
@@ -1668,6 +1682,13 @@ export async function upsertEntities(
   const raw = await nodesById(runner, ns, L_ENTITY, eids);
   const stored = new Map<string, Entity>();
   for (const [eid, props] of raw) stored.set(eid, decodeEntity(props));
+  const before = new Map<string, Set<string>>();
+  for (const { eid, ename, ent } of keyed) {
+    const prev = stored.get(eid);
+    const names = prev === undefined || prev.placeholder ? [ename] : [prev.name, ...prev.aliases];
+    if (!before.has(eid)) before.set(eid, new Set(names.map(casefold)));
+    stated.set(eid, addValues(stated.get(eid)!, { added: [...ent.aliases, ename].map(cleanText).filter(Boolean) }));
+  }
   const [records, counts] = await planEvidence(
     runner,
     ns,
@@ -1676,7 +1697,9 @@ export async function upsertEntities(
     {
       via: via === null ? null : eids.flatMap((eid) => evidence.map((_, i) => [...(via.get(eid)?.[i] ?? [DIRECT])])),
       held: new Map([...stored].map(([eid, e]) => [eid, e.source_count])),
-      values: eids.flatMap((eid) => evidence.map((_, i) => values?.get(eid)?.[i] ?? stated.get(eid)!)),
+      values: eids.flatMap((eid) =>
+        evidence.map((_, i) => newlyAdded(values?.get(eid)?.[i] ?? stated.get(eid)!, before.get(eid)!)),
+      ),
     },
   );
 
@@ -7009,6 +7032,80 @@ export async function bumpWriteGeneration(runner: Runner, ns: string): Promise<v
 }
 
 /**
+ * The aliases a source added to each entity that no evidence which still counts states.
+ *
+ * @param rows (Iterable<Props>): every evidence row of the entities.
+ * @param active ((row: Props) => boolean): whether a row still counts.
+ * @return (Map<string, Set<string>>): the case-folded aliases by entity id, for entities with any.
+ */
+function unstatedAliases(rows: Iterable<Props>, active: (row: Props) => boolean): Map<string, Set<string>> {
+  const left = new Map<string, Set<string>>();
+  const named = new Map<string, Set<string>>();
+  for (const row of rows) {
+    const eid = row.target_id as string;
+    const values = evidenceValues(row);
+    if (values.added) left.set(eid, new Set([...(left.get(eid) ?? []), ...values.added.map(casefold)]));
+    if (active(row)) {
+      const stated = (values.aliases ?? []).map((a) => casefold(cleanText(a)));
+      named.set(eid, new Set([...(named.get(eid) ?? []), ...stated]));
+    }
+  }
+  for (const [eid, names] of left) {
+    for (const name of named.get(eid) ?? []) names.delete(name);
+    if (!names.size) left.delete(eid);
+  }
+  return left;
+}
+
+/**
+ * Take the aliases only withdrawn sources stated off their entities, and forget that those sources added them, so one
+ * written by hand later stays. An alias the entity had before a source stated it stays too.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param rows (Iterable<Props>): the evidence rows of the candidates, read before their entities are locked.
+ * @param active ((row: Props) => boolean): whether a row still counts.
+ * @param known (Date): the timestamp of the write.
+ * @return (Map<string, Entity>): the changed entities by id.
+ */
+async function dropUnstatedAliases(
+  runner: Runner,
+  ns: string,
+  rows: Iterable<Props>,
+  active: (row: Props) => boolean,
+  known: Date,
+): Promise<Map<string, Entity>> {
+  const changed = new Map<string, Entity>();
+  const eids = [...unstatedAliases(rows, active).keys()].sort(comparePy);
+  if (!eids.length) return changed;
+  await lockNodes(runner, ns, L_ENTITY, eids);
+  const nodes = await nodesById(runner, ns, L_ENTITY, eids);
+  const fresh = await nodesWhere(runner, ns, L_EVIDENCE, "target_id", eids);
+  const dropped = unstatedAliases(fresh, active);
+  const byType = new Map<string, NodeRow[]>();
+  for (const [eid, node] of nodes) {
+    const had = (node.aliases as string[] | null | undefined) ?? [];
+    const aliases = had.filter((a) => !dropped.get(eid)?.has(casefold(a)));
+    if (aliases.length === had.length) continue;
+    const props = { ...node, aliases, updated_at: toIso(known) };
+    const etype = node.type as string;
+    byType.set(etype, [...(byType.get(etype) ?? []), [eid, props]]);
+    changed.set(eid, decodeEntity(props));
+  }
+  for (const [etype, group] of byType) {
+    for (const batch of batches(group)) await runner.upsertNodes(ns, L_ENTITY, batch, { extra_label: etype });
+  }
+  const cleared: NodeRow[] = [];
+  for (const row of fresh) {
+    const values = evidenceValues(row);
+    const left = newlyAdded(values, dropped.get(row.target_id as string) ?? new Set());
+    if (left.added?.length !== values.added?.length) cleared.push([idOf(row), { ...row, ...valuesProps(left) }]);
+  }
+  for (const batch of batches(cleared)) await runner.upsertNodes(ns, L_EVIDENCE, batch);
+  return changed;
+}
+
+/**
  * Make one version of a source replace its others: mark them replaced_at and replaced_by, so retrieval stops quoting
  * them, and retire the current relations and preferences among some candidates whose every evidence record is from
  * one of them, as a newer fact retires one: invalidated_at is set and nothing is deleted. Such a decision is marked
@@ -7030,6 +7127,7 @@ export async function bumpWriteGeneration(runner: Runner, ns: string): Promise<v
  *   at the insert's effective time even when its evidence is from the version just recorded, as when the text is
  *   unchanged but what it yields is not.
  * @param wasCurrent (boolean): the kept version was linked and current before recording it again.
+ * @param trimmed (Map<string, Entity> | null): filled with each entity that lost an alias, by id.
  * @return ([string[], InsertWarning[], NodeRow[]]): the retired relation ids, one warning per decision, and the version marks still to write last.
  */
 export async function replaceSource(
@@ -7042,6 +7140,7 @@ export async function replaceSource(
   known: Date,
   restated = false,
   wasCurrent = false,
+  trimmed: Map<string, Entity> | null = null,
 ): Promise<[string[], InsertWarning[], NodeRow[]]> {
   const stored = restated ? null : await runner.getNode(ns, L_SOURCE_VERSION, version);
   if (stored !== null && (stored.replaced_by ?? null) === null) {
@@ -7050,7 +7149,7 @@ export async function replaceSource(
       loadsStored<Array<Record<string, string | null>>>(stored, "replacements_json", [], "array"),
     );
   }
-  return supersedeSource(runner, ns, sourceId, version, version, stale, at, known, restated, wasCurrent);
+  return supersedeSource(runner, ns, sourceId, version, version, stale, at, known, restated, wasCurrent, trimmed);
 }
 
 /**
@@ -7906,6 +8005,7 @@ function sourceBackfillMarks(
  *
  * A relation or preference is retired at the effective time, and a decision is marked reversed. A preference or
  * decision written by hand stays, and a preference a retired opposite stance superseded comes back when still stated.
+ * An entity loses the aliases that only versions which no longer count had added.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
@@ -7917,6 +8017,7 @@ function sourceBackfillMarks(
  * @param known (Date): the timestamp of the write.
  * @param restated (boolean): evidence from this source no longer supports a candidate, whatever its version.
  * @param wasCurrent (boolean): the kept version was linked and current before recording it again.
+ * @param trimmed (Map<string, Entity> | null): filled with each entity that lost an alias, by id.
  * @return ([string[], InsertWarning[], NodeRow[]]): the retired relation ids, one warning per decision, and the version marks still to write last.
  */
 async function supersedeSource(
@@ -7930,6 +8031,7 @@ async function supersedeSource(
   known: Date,
   restated = false,
   wasCurrent = false,
+  trimmed: Map<string, Entity> | null = null,
 ): Promise<[string[], InsertWarning[], NodeRow[]]> {
   const rows = await versionNodes(runner, ns, sourceId);
   const histories = new Map(
@@ -8047,6 +8149,8 @@ async function supersedeSource(
   const counts = new Map(
     candidates.map((rid) => [rid, new Set((support.get(rid) ?? []).filter(held).map((r) => r.source_id)).size]),
   );
+  const changed = await dropUnstatedAliases(runner, ns, [...support.values()].flat(), held, known);
+  for (const [eid, entity] of changed) trimmed?.set(eid, entity);
   if (keep !== null && rows.some((row) => row.id === keep && (row.replaced_by ?? null) !== null)) {
     const revived = await versionTargets(runner, ns, sourceId, keep);
     await dropWitnesses(runner, ns, revived);

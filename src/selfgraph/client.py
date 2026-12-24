@@ -70,6 +70,7 @@ from .models import (
     DecisionTrace,
     DecisionTraceInput,
     DropNamespaceResult,
+    Entity,
     ExportFacts,
     Extraction,
     ExtractionInstructions,
@@ -1947,6 +1948,7 @@ class SelfGraph:
                 kept = await _ops.held_targets(tx, ns, stale, held) if incomplete and held is not None else set()
                 if kept:
                     await _ops.record_evidence(tx, ns, kept, base_evidence, created_at)
+                trimmed: dict[str, Entity] = {}
                 retired, notes, marks = (
                     ([], [], [])
                     if withheld or (incomplete and held is None)
@@ -1960,8 +1962,10 @@ class SelfGraph:
                         created_at,
                         restates or completes,
                         source_version in had,
+                        trimmed,
                     )
                 )
+                entities = [trimmed.get(e.id, e) for e in entities]
                 found[:] = [*await _ops.recheck_value_changes(tx, ns, preferences, found), *notes]
                 if conflicts == "supersede" and caps:
                     relations = await _ops.restore_stated(tx, ns, source_id, retired, relations, caps, created_at)

@@ -20,6 +20,7 @@ import {
   type DateTimeInput,
   DEFAULT_STATUS,
   type DecisionTrace,
+  type Entity,
   type Evidence,
   Extraction,
   ExtractionInstructions,
@@ -407,7 +408,7 @@ export interface Provenance {
  *
  * @param tx (GraphPrimitives): the active write runner.
  * @param ns (string): the namespace.
- * @param args (object): source, version, whether it replaces the other versions, whether the graph may finish an incomplete version, prior targets, relations, stated ids, flags, caps, and timestamps.
+ * @param args (object): source, version, whether it replaces the other versions, whether the graph may finish an incomplete version, prior targets, relations, stated ids, flags, caps, timestamps, and a map filled with each entity that lost an alias.
  * @return (Promise<[Relation[], SourceDiff, InsertWarning[], boolean]>): the updated relations, source diff, warnings, and whether stale facts were kept because the graph may not finish the version.
  */
 async function finishSourceReplacement(
@@ -430,6 +431,7 @@ async function finishSourceReplacement(
     was_current: boolean;
     conflicts: string;
     caps: Parameters<typeof ops.restoreStated>[5];
+    trimmed: Map<string, Entity>;
   },
 ): Promise<[Relation[], SourceDiff, InsertWarning[], boolean]> {
   const produced = new Set(args.relations.map((r) => r.id));
@@ -454,6 +456,7 @@ async function finishSourceReplacement(
           args.created_at,
           args.restates,
           args.was_current,
+          args.trimmed,
         );
   const relations =
     args.conflicts === "supersede" && args.caps?.size
@@ -658,7 +661,7 @@ export class Insert {
             ] as const,
         ),
       );
-      const entities = await ops.upsertEntities(
+      let entities = await ops.upsertEntities(
         tx,
         ns,
         resolved.entities,
@@ -737,6 +740,7 @@ export class Insert {
       if ((source.replace_source || completes) && source.source_id !== null && sourceVersion !== null) {
         let notes: InsertWarning[];
         let restatedDiff: SourceDiff;
+        const trimmed = new Map<string, Entity>();
         [relations, restatedDiff, notes, withheld] = await finishSourceReplacement(tx, ns, {
           source_id: source.source_id,
           source_version: sourceVersion,
@@ -754,7 +758,9 @@ export class Insert {
           was_current: had.includes(sourceVersion),
           conflicts,
           caps,
+          trimmed,
         });
+        entities = entities.map((e) => trimmed.get(e.id) ?? e);
         if (source.replace_source) diff = restatedDiff;
         found.splice(0, found.length, ...(await ops.recheckValueChanges(tx, ns, preferences, found)), ...notes);
       }

@@ -147,6 +147,11 @@ print(result.source_diff)  # kept, added, and retired relation ids
   fact another source still states when [facts](#facts-with-their-text) given
   with a text the source held before drop it: the stored version's evidence
   for it still counts.
+- An entity loses an alias that a version of the source added when no current
+  source states it, so a later fact about that name no longer lands on it. An
+  alias the entity had before the source stated it stays. Aliases keep no
+  history, so an `as_of` read does not show the dropped one. An alias stored
+  by 0.4.0 or older stays, because its evidence does not say who added it.
 - Each retired relation adds a `fact_retired_by_source` warning. Entities are
   never deleted; one left with no facts shows up in
   [readiness](trust.md#readiness) as `orphan_entity`. When all its evidence is
@@ -223,8 +228,9 @@ Each source gets one status:
   retires an old version, as if the new text said nothing: relations and
   preferences only it stated get `invalidated_at` and, as `invalidated_by`, the
   source's last version id, and decisions only it stated are marked `reversed`.
-  Nothing is deleted, so `as_of` before the removal still reads them, and
-  retrieval stops quoting the source's passages. A relation that another
+  No fact is deleted, so `as_of` before the removal still reads them. Entities
+  lose the aliases only it added, and retrieval stops quoting the source's
+  passages. A relation that another
   source, hand-added evidence, or a certification keeps current stays current,
   as does a preference or decision another current source states. The removed
   source no longer counts in `source_count` or in readiness `counts["sources"]`.
