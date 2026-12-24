@@ -568,7 +568,7 @@ async def check_readiness() -> dict[str, Any]:
     does not declare, unresolved placeholders)."""
     g = await _graph_handle()
     report = await g.readiness()
-    if _pinned_namespace(_settings or settings_from_env()):
+    if _pinned_namespace(_state.settings or settings_from_env()):
         report.lint = [issue for issue in report.lint if issue.code != "similar_namespace"]
     return to_jsonable(report)
 
@@ -1542,7 +1542,7 @@ async def retrieve(
             context_format=context_format,
         )
         held.extend(result.evidence or ())
-    if _pinned_namespace(_settings or settings_from_env()):
+    if _pinned_namespace(_state.settings or settings_from_env()):
         result.similar = []
     data = to_jsonable(result)
     if format == "mermaid":
