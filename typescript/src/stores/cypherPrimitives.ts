@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { STORE_CLOSED_MESSAGE, StoreError, ValidationError } from "../errors.js";
+import { STORE_CLOSED_MESSAGE, StoreError, TransientError, ValidationError } from "../errors.js";
 import { type CypherLimits, checkRunLimits } from "../internal/cypherGuard.js";
 import { comparePy, pyFloatRepr, pyRepr, pyStrip } from "../internal/py.js";
 import { L_EDGE_KEY, L_ENTITY, L_ENTITY_KEY, L_EVIDENCE, LABELS } from "../labels.js";
@@ -371,6 +371,21 @@ export interface AutoCommit {
 
 const inWrite = new AsyncLocalStorage<boolean>();
 const writeQueues = new WeakMap<object, Promise<unknown>>();
+
+/**
+ * Refuse the next statement of a write whose lease has expired or passed to another writer.
+ * @param lease ({ store: object; until: number } | undefined): the store and lease end of the write in progress.
+ * @param store (object): the store about to run a statement.
+ * @param target (string): the leased graph, as the message names it.
+ * @return (void): nothing.
+ */
+export function checkLease(lease: { store: object; until: number } | undefined, store: object, target: string): void {
+  if (lease?.store === store && performance.now() >= lease.until) {
+    throw new TransientError(`lost the write lease on ${target}, so another writer may hold it; retry the write`, {
+      code: "write_conflict",
+    });
+  }
+}
 
 /**
  * Make a store auto-commit: a transaction runs its writes directly on the store, one transaction at a time per store,.

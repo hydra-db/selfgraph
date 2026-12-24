@@ -16,13 +16,14 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field, fields, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, TypeVar, cast, overload
 
 from pydantic import BaseModel
 
 from ._cypher_guard import blank_lexical_tokens
 from ._glob import ANY, DIRS, NAME_STAR, PATH_STAR, Glob, Token
 from ._glob import literal as glob_literal
+from ._human import write_stderr
 from ._maintenance import scan_entities, scan_relations
 from ._ops import (
     DECISION_CLEARABLE,
@@ -161,6 +162,7 @@ TOOL_PROFILES = ("core", "write", "admin", "all")
 SCHEDULED_PRUNE = {"orphaned": True, "retired_before": "30d"}
 _PRUNE_CRITERIA = ("min_relevance", "older_than", "orphaned", "retired_before")
 _Hinted = TypeVar("_Hinted", InsertResult, SyncResult, CodeIndexResult, PruneResult)
+_T = TypeVar("_T")
 
 
 @dataclass
@@ -223,10 +225,10 @@ _ENV_KEYS = (*SETTING_KEYS, "mcp_token", "mcp_allowed_hosts", "maintenance_every
 _KEY_SETTINGS = ("llm_api_key", "llm_api_key_env")
 
 
-def settings_from_env(**overrides: Any) -> GraphSettings:
+def settings_from_env(**overrides: object) -> GraphSettings:
     """Read GraphSettings from SELFGRAPH_* env vars; overrides win when set, and a given LLM key skips both key vars.
 
-    @param overrides (Any): field values that take precedence over the environment.
+    @param overrides (object): field values that take precedence over the environment.
     @return (GraphSettings): the resolved settings.
     """
     check_options("settings_from_env", overrides, SETTING_KEYS)
@@ -303,16 +305,16 @@ def read_text(path: str) -> str:
         raise ValidationError(f"cannot read {path!r}: {exc.strerror or exc}") from exc
 
 
-def _reject_constant(name: str) -> Any:
+def _reject_constant(name: str) -> object:
     """Refuse NaN, Infinity, and -Infinity, which Python's json accepts but JSON and the TypeScript SDK do not.
 
     @param name (str): the constant as written.
-    @return (Any): never returns; raises ValueError.
+    @return (object): never returns; raises ValueError.
     """
     raise ValueError(f"{name} is not a JSON value")
 
 
-def parse_json(text: str, where: str = "", field: str | None = None) -> Any:
+def parse_json(text: str, where: str = "", field: str | None = None) -> object:
     """Parse strict JSON text, naming where it came from in the error.
 
     A document nested past `_MAX_JSON_DEPTH` raises instead of returning a value, so an
@@ -322,7 +324,7 @@ def parse_json(text: str, where: str = "", field: str | None = None) -> Any:
     @param text (str): the JSON text.
     @param where (str): appended to "invalid JSON" in the error, e.g. " in 'graph.json'".
     @param field (str | None): the argument or key at fault, when one is.
-    @return (Any): the parsed value.
+    @return (object): the parsed value.
     """
     try:
         value = json.loads(text, parse_constant=_reject_constant)
@@ -339,22 +341,22 @@ def parse_json(text: str, where: str = "", field: str | None = None) -> Any:
     return value
 
 
-def read_json(path: str, field: str = "path") -> Any:
+def read_json(path: str, field: str = "path") -> object:
     """Read and parse a JSON file, or stdin when the path is '-'.
 
     @param path (str): the file path, or '-'.
     @param field (str): the argument or key at fault, when the JSON inside is too deep.
-    @return (Any): the parsed JSON.
+    @return (object): the parsed JSON.
     """
     return parse_json(read_text(path), f" in {path!r}", field)
 
 
-def _json_setting(value: Any, what: str) -> Any:
+def _json_setting(value: object, what: str) -> object:
     """Read a JSON setting such as the schema: inline JSON when it starts with "{", else a file path ('-' for stdin).
 
-    @param value (Any): the inline JSON or the path, or an already parsed value, returned as is.
+    @param value (object): the inline JSON or the path, or an already parsed value, returned as is.
     @param what (str): the setting name, for the error on bad inline JSON.
-    @return (Any): the parsed value.
+    @return (object): the parsed value.
     """
     if not isinstance(value, str):
         return value
@@ -420,10 +422,10 @@ def _squash(text: str) -> str:
     return casefold(" ".join(text.split()))
 
 
-async def _candidate_names(store: Any, ns: str, literals: list[str]) -> set[str]:
+async def _candidate_names(store: GraphStore, ns: str, literals: list[str]) -> set[str]:
     """Read only the entity names a name literal could squash-match, through the match-key index.
 
-    @param store (Any): the graph store.
+    @param store (GraphStore): the graph store.
     @param ns (str): namespace.
     @param literals (list[str]): the name literals a query compares against.
     @return (set[str]): the candidate entity names.
@@ -594,10 +596,10 @@ async def maintain(graph: SelfGraph, prune: Mapping[str, Any]) -> str:
     return line if result.note is None else f"{line}; {result.note}"
 
 
-def present(**fields: Any) -> dict[str, Any]:
+def present(**fields: object) -> dict[str, Any]:
     """Keep the fields that are not None, so only those reach an SDK update.
 
-    @param fields (Any): the candidate fields.
+    @param fields (object): the candidate fields.
     @return (dict[str, Any]): the fields that were given.
     """
     return {key: value for key, value in fields.items() if value is not None}
@@ -739,11 +741,11 @@ def _url_unquote(text: str) -> str:
         raise ValidationError(MALFORMED_USERINFO_ESCAPE, code="invalid_setting", field="uri") from None
 
 
-def _falkor_credentials(uri: str, auth: Any) -> tuple[str | None, str | None]:
+def _falkor_credentials(uri: str, auth: object) -> tuple[str | None, str | None]:
     """The user name and password a FalkorDB store logs in with: auth, else the URL's, percent-decoded.
 
     @param uri (str): the address.
-    @param auth (Any): the auth setting.
+    @param auth (object): the auth setting.
     @return (tuple[str | None, str | None]): the user name and password, None when empty.
     """
     parsed, _, _ = _falkor_address(uri)
@@ -1010,8 +1012,8 @@ _DUMP = (
 
 
 async def _in_namespace(
-    store: GraphStore, ns: str, options: dict[str, Any], call: Callable[..., Awaitable[Any]], *args: Any
-) -> Any:
+    store: GraphStore, ns: str, options: dict[str, Any], call: Callable[..., Awaitable[_T]], *args: object
+) -> _T:
     """Run one SelfGraph method on a namespace of a store through a graph closed after it, leaving the store open."""
     graph = SelfGraph(store=store, namespace=ns, **options)
     try:
@@ -1044,7 +1046,7 @@ def dump_graph(path: str, options: dict[str, Any]) -> None:
     """
     from .stores.kuzu import KuzuStore
 
-    def put(value: Any) -> None:
+    def put(value: object) -> None:
         sys.stdout.write(json.dumps(value) + "\n")
         sys.stdout.flush()
 
@@ -1072,9 +1074,10 @@ async def _read_apart(path: str, options: dict[str, Any]) -> AsyncIterator[_Read
         sys.executable, "-c", _DUMP, path, json.dumps(options), stdout=asyncio.subprocess.PIPE, limit=sys.maxsize
     )
     out = child.stdout
-    assert out is not None
+    if out is None:
+        raise StoreError(f"could not read the Kuzu graph at {path!r}; the reader has no output pipe")
 
-    async def line() -> Any:
+    async def line() -> object:
         text = await out.readline()
         if not text:
             raise StoreError(f"could not read the Kuzu graph at {path!r}; the reader stopped, see its error above")
@@ -1084,18 +1087,18 @@ async def _read_apart(path: str, options: dict[str, Any]) -> AsyncIterator[_Read
         return value
 
     try:
-        head = await line()
+        head = cast(dict[str, Any], await line())
         order = iter(head["namespaces"])
 
-        async def export(ns: str) -> Any:
+        async def export(ns: str) -> list[dict[str, Any]]:
             """Read one namespace's snapshot rows, skipping the lines of the namespaces before it.
 
             @param ns (str): the namespace, in the order the reader listed them.
-            @return (Any): the namespace's snapshot rows.
+            @return (list[dict[str, Any]]): the namespace's snapshot rows.
             """
             while next(order) != ns:
                 await line()
-            return await line()
+            return cast(list[dict[str, Any]], await line())
 
         yield head["namespaces"], head["skipped"], export
     finally:
@@ -1135,7 +1138,7 @@ async def _copy_graph(
                 )
             names, skipped = [ns for ns in names if ns == only], [ns for ns in skipped if ns == only]
         for ns in skipped:
-            print(f"note: namespace {ns!r} holds only deletion records, so migrate skips it", file=sys.stderr)
+            write_stderr(f"note: namespace {ns!r} holds only deletion records, so migrate skips it")
         held = {info.namespace for info in await writer.namespaces() if not shared or info.namespace in names}
         held.update([ns for ns in names if await holds_rows(target, ns)])
         if held:
@@ -1384,7 +1387,7 @@ def _redact_setting(value: bool | str | Sequence[str] | None) -> bool | list[str
     if isinstance(value, str):
         text = value.strip()
         if text.startswith("["):
-            value = parse_json(text, " in the inline redact", "redact")
+            value = cast(list[str], parse_json(text, " in the inline redact", "redact"))
         elif text.lower() in _READ_ONLY_WORDS:
             return not text or _READ_ONLY_WORDS[text.lower()]
         else:
@@ -1593,7 +1596,7 @@ def check_settings(settings: GraphSettings) -> GraphSettings:
     redact = _redact_setting(settings.redact)
     telemetry = _reporting(settings)["telemetry"]
     telemetry_url(telemetry_enabled(telemetry), settings.telemetry_url)
-    tasks = check_llm_tasks(_json_setting(settings.llm_tasks, "llm_tasks"))
+    tasks = check_llm_tasks(cast(LLMTasks | None, _json_setting(settings.llm_tasks, "llm_tasks")))
     llm = _build_llm(settings)
     if llm is None and not tasks:
         level = settings.level or "balanced"
@@ -1605,7 +1608,7 @@ def check_settings(settings: GraphSettings) -> GraphSettings:
             raise needs_llm("resolver 'llm'")
         if clamp("contradiction", settings.contradiction or preset["contradiction"], cap) == "llm":
             raise needs_llm("contradiction 'llm'")
-    schema = as_schema(_json_setting(settings.schema, "schema"))
+    schema = as_schema(cast(Schema | None, _json_setting(settings.schema, "schema")))
     instructions = as_input(
         ExtractionInstructions, _json_setting(settings.instructions, "instructions"), "instructions"
     )
@@ -1975,7 +1978,7 @@ async def sync_files(
     changed: Collection[str],
     *,
     inside: str | None = None,
-    **options: Any,
+    **options: object,
 ) -> SyncResult:
     """Sync the changed files of a folder as sources named by the folder's name and their relative path.
 
@@ -1984,16 +1987,17 @@ async def sync_files(
     @param scan (FolderScan): the folder's scan.
     @param changed (Collection[str]): the files to read and sync.
     @param inside (str | None): the real directory a linked file must lead into, or None to follow any link.
-    @param options (Any): remove_missing, resolver, contradiction, chunking, and force for insert.sync; remove_missing
+    @param options (object): remove_missing, resolver, contradiction, chunking, force for insert.sync; remove_missing
         retires nothing when a directory was skipped.
     @return (SyncResult): the result, with a source_skipped warning per directory or file that was skipped.
     """
+    given: dict[str, Any] = dict(options)
     if scan.unreadable:
-        options["remove_missing"] = False
+        given["remove_missing"] = False
     real = os.path.realpath(folder)
     name = os.path.basename(real)
     prefix = f"{name}/" if name else ""
-    kept = scan.kept if options.get("remove_missing") is True else ()
+    kept = scan.kept if given.get("remove_missing") is True else ()
     sources: dict[str, str | None] = dict.fromkeys(prefix + p for p in kept if not _is_blank(p) and not _has_control(p))
     skipped = [
         InsertWarning(code="source_skipped", message=f"{prefix + path or './'} was skipped: {reason}")
@@ -2018,16 +2022,24 @@ async def sync_files(
         if reason is not None:
             message = f"{prefix}{path} was skipped: {reason}"
             skipped.append(InsertWarning(code="source_skipped", message=message, source_id=prefix + path))
-    result = await graph.insert.sync(sources, folder=name or real, path=real, **options)
+    result = await graph.insert.sync(sources, folder=name or real, path=real, **given)
     result.warnings[:0] = skipped
     return result
 
 
-def to_jsonable(obj: Any) -> Any:
+@overload
+def to_jsonable(obj: BaseModel | Mapping[str, Any]) -> dict[str, Any]: ...
+@overload
+def to_jsonable(obj: BaseModel | None) -> dict[str, Any] | None: ...
+@overload
+def to_jsonable(obj: list[_T] | tuple[_T, ...]) -> list[dict[str, Any]]: ...
+@overload
+def to_jsonable(obj: object) -> object: ...
+def to_jsonable(obj: object) -> object:
     """Turn an SDK return value (model, page, list, counts) into JSON-ready data.
 
-    @param obj (Any): the SDK return value to convert.
-    @return (Any): JSON-ready data.
+    @param obj (object): the SDK return value to convert.
+    @return (object): JSON-ready data.
     """
     if isinstance(obj, float) and not math.isfinite(obj):
         return None
@@ -2044,10 +2056,10 @@ def to_jsonable(obj: Any) -> Any:
     return obj
 
 
-def dumps(obj: Any) -> str:
+def dumps(obj: object) -> str:
     """JSON string for any SDK return value, stable and non-ASCII-safe.
 
-    @param obj (Any): the SDK return value to serialise.
+    @param obj (object): the SDK return value to serialise.
     @return (str): the JSON string.
     """
     return json.dumps(

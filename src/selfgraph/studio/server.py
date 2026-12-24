@@ -8,17 +8,25 @@ import socket
 import subprocess
 import sys
 import webbrowser
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote
 
 from .. import _ops
+from .._human import write_stderr
 from .._install import _absolute_uri, agent_entries
 from .._serde import L_CHUNK, L_EVIDENCE, L_SOURCE_VERSION, decode_source_version
+from ..client import SelfGraph
 from ..errors import ValidationError, mask_uri
 from ..mcp import server as mcp_server
+from ..models import Relation
 from ..runtime import GraphSettings, _switch, check_settings, settings_from_env, to_jsonable
+
+if TYPE_CHECKING:
+    from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
 
 __all__ = ["build_app", "run_studio"]
 
@@ -75,15 +83,27 @@ def _source_text(chunks: list[dict[str, Any]]) -> str:
     return text
 
 
-async def _every_relation(graph: Any, **read: Any) -> list[Any]:
+async def _every_relation(
+    graph: SelfGraph, *, at: _ops.AsOf | None = None, include_invalidated: bool = False
+) -> list[Relation]:
     """Read every relation at once, since a paged read of past or retired relations reads them all for each page.
 
     @param graph (SelfGraph): the graph.
-    @param read (Any): at, the time to read at, or include_invalidated.
+    @param at (AsOf | None): the time to read at.
+    @param include_invalidated (bool): include retired relations.
     @return (list[Relation]): the relations, in id order.
     """
-    ends = {"from_entity": None, "type": None, "to_entity": None}
-    return await _ops.list_relations(await graph._reader(), graph.namespace, **ends, skip=0, limit=sys.maxsize, **read)
+    return await _ops.list_relations(
+        await graph._reader(),
+        graph.namespace,
+        from_entity=None,
+        type=None,
+        to_entity=None,
+        skip=0,
+        limit=sys.maxsize,
+        at=at,
+        include_invalidated=include_invalidated,
+    )
 
 
 async def _records() -> dict[str, Any]:
@@ -184,7 +204,7 @@ def _agents(settings: GraphSettings, project: Path) -> dict[str, Any]:
     }
 
 
-def _foreign_call(headers: Any) -> tuple[int, str] | None:
+def _foreign_call(headers: Mapping[str, str]) -> tuple[int, str] | None:
     """Why an API call is refused: another origin sent it, or its body is not JSON, which a form can post unasked.
 
     @param headers (Headers): the request headers, whose Host was already checked to be loopback.
@@ -197,7 +217,7 @@ def _foreign_call(headers: Any) -> tuple[int, str] | None:
     return None
 
 
-def build_app(token: str) -> Any:
+def build_app(token: str) -> ASGIApp:
     """Create the Studio web app over the configured MCP tools. Requires selfgraph[mcp].
 
     @param token (str): the secret every API call carries as a bearer token, which the page reads from its link.
@@ -231,7 +251,7 @@ def build_app(token: str) -> Any:
     async def meta(request: Request) -> Response:
         if refused := await stale(request):
             return refused
-        settings = mcp_server._settings or settings_from_env()
+        settings = mcp_server._state.settings or settings_from_env()
         graph = await mcp_server._graph_handle()
         return JSONResponse(
             {
@@ -279,7 +299,7 @@ def build_app(token: str) -> Any:
     ]
     app = Starlette(routes=[Route("/", index), *api, Mount("/", StaticFiles(directory=STATIC))])
 
-    async def guarded(scope: Any, receive: Any, send: Any) -> None:
+    async def guarded(scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             return await app(scope, receive, send)
         request = Request(scope)
@@ -290,7 +310,7 @@ def build_app(token: str) -> Any:
         if refusal is None and api:
             refusal = _foreign_call(request.headers)
 
-        async def send_with_headers(message: Any) -> None:
+        async def send_with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
                 extra = [(k.lower().encode(), v.encode()) for k, v in _HEADERS.items()]
                 message = {**message, "headers": [*message["headers"], *extra]}
@@ -340,7 +360,7 @@ async def _serve(settings: GraphSettings, port: int, open_browser: bool) -> None
     try:
         await mcp_server._graph_handle()
         link = f"http://{_HOST}:{port}/#token={token}"
-        print(f"selfgraph studio: {link}", file=sys.stderr, flush=True)
+        write_stderr(f"selfgraph studio: {link}")
         if open_browser:
             asyncio.get_running_loop().call_later(0.5, webbrowser.open, link)
         await uvicorn.Server(uvicorn.Config(app, log_level="warning")).serve(sockets=[bound])

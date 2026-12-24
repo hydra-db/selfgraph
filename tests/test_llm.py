@@ -335,8 +335,8 @@ def test_a_tiktoken_that_cannot_load_its_encoding_warns_once_and_falls_back(monk
         raise ConnectionError("Failed to resolve 'openaipublic.blob.core.windows.net'")
 
     monkeypatch.setattr(tiktoken, "get_encoding", offline)
-    monkeypatch.setattr(chunking, "_ENCODER", None)
-    monkeypatch.setattr(chunking, "_ENCODER_READY", False)
+    monkeypatch.setattr(chunking._ENCODER, "encoder", None)
+    monkeypatch.setattr(chunking._ENCODER, "ready", False)
     with caplog.at_level("WARNING", logger="selfgraph"):
         assert chunking.count_tokens("hello world, again") == 4
         assert chunking.count_tokens("hello") == 1

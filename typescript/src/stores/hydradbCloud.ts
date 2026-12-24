@@ -18,7 +18,14 @@ import { L_ENTITY_KEY, LABELS } from "../labels.js";
 import { type CypherResult, checkResultDepth, type JsonValue, SecretStr } from "../models.js";
 import type { GraphStore } from "../protocols.js";
 import { checkOptions, keysOf } from "../validate.js";
-import { autoCommit, CypherPrimitives, ENTITY_KEYS_DONE, graphProperties, LOOKUP_INDEXES } from "./cypherPrimitives.js";
+import {
+  autoCommit,
+  CypherPrimitives,
+  checkLease,
+  ENTITY_KEYS_DONE,
+  graphProperties,
+  LOOKUP_INDEXES,
+} from "./cypherPrimitives.js";
 
 export const CLOUD_URI = "https://api.hydradb.com";
 const MAX_BODY_BYTES = 256 * 1024;
@@ -204,7 +211,7 @@ export class HydraDBCloudStore extends autoCommit(CypherPrimitives) implements G
    * @return (CypherResult): the rows of every request.
    */
   protected async _run(query: string, params?: Record<string, unknown> | null): Promise<CypherResult> {
-    this.checkLease();
+    checkLease(held.getStore(), this, `HydraDB database ${this.target.database}`);
     const body = this.encode(query, params);
     const key = SPLIT_PARAMS.find((name) => ((params?.[name] as unknown[] | undefined)?.length ?? 0) > 1);
     if (body.length <= MAX_BODY_BYTES || key === undefined) return this.send(body);
@@ -228,19 +235,8 @@ export class HydraDBCloudStore extends autoCommit(CypherPrimitives) implements G
     params?: Record<string, JsonValue> | null,
     _limits: CypherLimits = {},
   ): Promise<CypherResult> {
-    this.checkLease();
+    checkLease(held.getStore(), this, `HydraDB database ${this.target.database}`);
     return this.send(this.encode(query, params), false);
-  }
-
-  /** Refuse the next statement of a write whose lease has expired or passed to another writer. */
-  private checkLease(): void {
-    const lease = held.getStore();
-    if (lease?.store === this && performance.now() >= lease.until) {
-      throw new TransientError(
-        `lost the write lease on HydraDB database ${this.target.database}, so another writer may hold it; retry the write`,
-        { code: "write_conflict" },
-      );
-    }
   }
 
   /**

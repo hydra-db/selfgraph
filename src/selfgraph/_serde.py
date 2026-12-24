@@ -6,7 +6,7 @@ import threading
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache, wraps
-from typing import Any, NoReturn
+from typing import Any, NoReturn, TypeVar, cast
 
 from .errors import ValidationError, stored_data_error
 from .models import (
@@ -21,6 +21,7 @@ from .models import (
     Tombstone,
 )
 
+_T = TypeVar("_T")
 _ISO_TIME = re.compile(
     r"([0-9]{4})(?:-([0-9]{2})(?:-([0-9]{2})"
     r"(?:[Tt ]([0-9]{2})(?::([0-9]{2})(?::([0-9]{2})(?:[.,]([0-9]{1,9}))?)?)?)?"
@@ -202,18 +203,18 @@ def _parse_iso(text: str) -> datetime:
 _cached_iso = lru_cache(maxsize=1024)(_parse_iso)
 
 
-def from_iso(value: Any) -> datetime | None:
+def from_iso(value: object) -> datetime | None:
     """Parse an ISO 8601 datetime, honoring a trailing Z/z as UTC.
 
-    @param value (Any): the value to parse.
+    @param value (object): the value to parse.
     @return (datetime | None): the parsed datetime, or None.
     """
     if value is None or isinstance(value, datetime):
         return value
-    return _cached_iso(value) if isinstance(value, str) and len(value) <= 40 else _parse_iso(value)
+    return _cached_iso(value) if isinstance(value, str) and len(value) <= 40 else _parse_iso(cast(str, value))
 
 
-def _dumps(value: Any) -> str:
+def _dumps(value: object) -> str:
     try:
         return json.dumps(value, sort_keys=True, allow_nan=False)
     except ValueError as exc:
@@ -222,21 +223,21 @@ def _dumps(value: Any) -> str:
         raise ValidationError(f"value is not JSON-serializable: {exc}") from exc
 
 
-def _loads(value: Any, fallback: Any) -> Any:
+def _loads(value: object, fallback: _T) -> _T:
     """Decode JSON text this process serialized itself, falling back on anything else.
 
     Stored data goes through _stored_json, which reports corruption instead of hiding it.
 
-    @param value (Any): the value to decode.
-    @param fallback (Any): the value to use when it is absent or does not decode.
-    @return (Any): the decoded value.
+    @param value (object): the value to decode.
+    @param fallback (_T): the value to use when it is absent or does not decode.
+    @return (_T): the decoded value.
     """
     if value is None:
         return fallback
     if isinstance(value, dict | list):
-        return value
+        return cast(_T, value)
     try:
-        return json.loads(value)
+        return json.loads(cast(str, value))
     except (TypeError, ValueError):
         return fallback
 
@@ -253,7 +254,7 @@ def _reject_json_constant(value: str) -> NoReturn:
     raise ValueError(f"non-standard JSON constant: {value}")
 
 
-def _stored_json(props: Mapping[str, Any], key: str, fallback: Any, expect: type | None = None) -> Any:
+def _stored_json(props: Mapping[str, Any], key: str, fallback: _T, expect: type | None = None) -> _T:
     """Decode a persisted *_json field, taking the fallback only when the field is absent or null.
 
     A field that is present but does not parse, or holds another JSON shape than the caller expects, is
@@ -261,9 +262,9 @@ def _stored_json(props: Mapping[str, Any], key: str, fallback: Any, expect: type
 
     @param props (Mapping[str, Any]): the stored record.
     @param key (str): the stored field, named in the error when it is malformed.
-    @param fallback (Any): the value an absent or null field takes.
+    @param fallback (_T): the value an absent or null field takes.
     @param expect (type | None): the container the field must hold, dict or list, or None to accept any JSON value.
-    @return (Any): the decoded value; raises StoreError when the field is present but does not hold expect.
+    @return (_T): the decoded value; raises StoreError when the field is present but does not hold expect.
     """
     if key not in props:
         return fallback
@@ -280,7 +281,7 @@ def _stored_json(props: Mapping[str, Any], key: str, fallback: Any, expect: type
         raise stored_data_error(props, key, holds)
     if expect is not None and type(value) is not expect:
         raise stored_data_error(props, key, holds)
-    return value
+    return cast(_T, value)
 
 
 def encode_evidence_props(*, ns: str, id: str, target_id: str, evidence: Evidence) -> dict[str, Any]:

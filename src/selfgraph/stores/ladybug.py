@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 import os
-from typing import Any
+from types import ModuleType
+from typing import TYPE_CHECKING, Any
 
 from ..errors import StoreError, escape_controls
 from .kuzu import _WS_RUN, KuzuStore, _locked_error
+
+if TYPE_CHECKING:
+    import kuzu
+
 
 try:
     import fcntl
@@ -92,21 +97,21 @@ class LadybugStore(KuzuStore):
     python = (3, 11)
     checkpoints_safely = True
 
-    def __init__(self, path: str = "selfgraph_ladybug", **db_kwargs: Any) -> None:
+    def __init__(self, path: str = "selfgraph_ladybug", **db_kwargs: object) -> None:
         """Open a LadybugDB store on a path, sharing one cached database per path in this process.
 
         @param path (str): the database file.
-        @param db_kwargs (Any): ladybug.Database options, applied when this process first opens the path;
+        @param db_kwargs (object): ladybug.Database options, applied when this process first opens the path;
             a second store on the path must not pass different values.
         @return (None): nothing.
         """
         super().__init__(path, **db_kwargs)
 
-    def _load_extensions(self, kuzu: Any, db: Any) -> None:
+    def _load_extensions(self, kuzu: ModuleType, db: kuzu.Database) -> None:
         """Load the json extension the store's queries need, installing it first when this release has not yet.
 
-        @param kuzu (Any): the loaded ladybug package.
-        @param db (Any): the database.
+        @param kuzu (ModuleType): the loaded ladybug package.
+        @param db (kuzu.Database): the database.
         @return (None): nothing; raises StoreError with code missing_package when the install fails.
         """
         conn = kuzu.Connection(db)
@@ -123,10 +128,10 @@ class LadybugStore(KuzuStore):
         finally:
             conn.close()
 
-    def _hold(self, path: str) -> Any:
+    def _hold(self, path: str) -> _ReadOnlyFile | None:
         """Start guarding a database file about to open, since LadybugDB takes no lock for a read-only open.
 
         @param path (str): the database path, or "" or ":memory:" in memory.
-        @return (Any): the guard, or None in memory.
+        @return (_ReadOnlyFile | None): the guard, or None in memory.
         """
         return None if path in ("", ":memory:") else _ReadOnlyFile(path)

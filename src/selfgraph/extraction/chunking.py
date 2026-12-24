@@ -5,10 +5,14 @@ import re
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from math import ceil
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Literal
 
 from .._ops import _require_int
 from ..errors import ValidationError, error_reason
+
+if TYPE_CHECKING:
+    from tiktoken import Encoding
+
 
 __all__ = ["CHUNKINGS", "Chunk", "Chunking", "chunk_markdown", "chunk_text", "count_tokens"]
 
@@ -18,8 +22,14 @@ DEFAULT_CHUNK_SIZE = 512
 
 _log = logging.getLogger("selfgraph")
 
-_ENCODER = None
-_ENCODER_READY = False
+
+@dataclass
+class _EncoderCache:
+    encoder: Encoding | None = None
+    ready: bool = False
+
+
+_ENCODER = _EncoderCache()
 _AS_SPACE = str.maketrans("\x85\ufeff", "  ")
 _HEADING = re.compile(r" {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*", re.S)
 _CLOSING = re.compile(r"(?:^|[ \t]+)#+$")
@@ -28,27 +38,26 @@ _FENCE_END = re.compile(r" {0,3}(`{3,}|~{3,})[ \t]*")
 _LIST = re.compile(r"( {0,3})(?:[-*+]|[0-9]{1,9}[.)])(?=[ \t]|$)")
 
 
-def _encoder():
+def _encoder() -> Encoding | None:
     """Return a cached tiktoken encoder, or None when tiktoken is not installed or cl100k_base fails to load.
 
-    @return (object | None): the encoder, or None.
+    @return (Encoding | None): the encoder, or None.
     """
-    global _ENCODER, _ENCODER_READY
-    if not _ENCODER_READY:
-        _ENCODER_READY = True
+    if not _ENCODER.ready:
+        _ENCODER.ready = True
         try:
             import tiktoken
         except ImportError:
             return None
         try:
-            _ENCODER = tiktoken.get_encoding("cl100k_base")
-        except Exception as exc:  # noqa: BLE001
+            _ENCODER.encoder = tiktoken.get_encoding("cl100k_base")
+        except (ImportError, OSError, ValueError, RuntimeError) as exc:
             _log.warning(
                 "tiktoken is installed but could not load cl100k_base (%s); token counts and chunks fall back to a "
                 "length estimate; set TIKTOKEN_CACHE_DIR to a directory holding the cached encoding to run offline",
                 error_reason(exc),
             )
-    return _ENCODER
+    return _ENCODER.encoder
 
 
 def count_tokens(text: str) -> int:
@@ -63,22 +72,22 @@ def count_tokens(text: str) -> int:
     return len(_encode(enc, text))
 
 
-def _encode(enc: Any, text: str) -> list[int]:
+def _encode(enc: Encoding, text: str) -> list[int]:
     """Encode text as ordinary text, so a special token such as <|endoftext|> in it is tokenized and not rejected.
 
     U+0085 and U+FEFF encode as spaces, since the regex engines of the two SDKs disagree on whether they are whitespace.
 
-    @param enc (Any): the tiktoken encoder.
+    @param enc (Encoding): the tiktoken encoder.
     @param text (str): the text to encode.
     @return (list[int]): the tokens.
     """
     return enc.encode(text.translate(_AS_SPACE), disallowed_special=())
 
 
-def _char_bounds(enc: Any, tokens: list[int], text: str) -> list[int]:
+def _char_bounds(enc: Encoding, tokens: list[int], text: str) -> list[int]:
     """Map each token boundary to a character offset in text, moving a boundary inside a character to its start.
 
-    @param enc (Any): the tiktoken encoder.
+    @param enc (Encoding): the tiktoken encoder.
     @param tokens (list[int]): the tokens of text.
     @param text (str): the encoded text.
     @return (list[int]): len(tokens) + 1 character offsets, the first 0 and the last len(text).

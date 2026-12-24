@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from bisect import bisect_right
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterable
 from datetime import datetime
 from typing import Any
 
@@ -24,16 +24,17 @@ from ._serde import (
     to_iso,
 )
 from .models import TIMELINE_CHANGES, Certification, DecisionTrace, GraphDiff, Preference, Relation, TimelineEvent
+from .protocols import GraphPrimitives
 from .resolution import decode_merges
 from .resources._common import cursor_json, cursor_text, encode_cursor
 
 _RANK = {change: i for i, change in enumerate(TIMELINE_CHANGES)}
 
 
-def _nodes(runner: Any, ns: str, label: str) -> AsyncIterator[list[dict[str, Any]]]:
+def _nodes(runner: GraphPrimitives, ns: str, label: str) -> AsyncIterator[list[dict[str, Any]]]:
     """Page through every node of one label in id order.
 
-    @param runner (Any): the graph runner.
+    @param runner (GraphPrimitives): the graph runner.
     @param ns (str): the namespace.
     @param label (str): the node label.
     @return (AsyncIterator[list[dict[str, Any]]]): each non-empty page of node properties.
@@ -102,13 +103,15 @@ def _relation(
         result.relations_uncertified.append(relation)
 
 
-async def _relations(runner: Any, ns: str, within: Callable[[datetime | None], bool], result: GraphDiff) -> None:
+async def _relations(
+    runner: GraphPrimitives, ns: str, within: Callable[[datetime | None], bool], result: GraphDiff
+) -> None:
     """Add the entity and relation changes in the window, the versions a relation tombstone keeps included.
 
     A tombstone whose target is still stored and was first written before it belongs to a delete that was cut off, so
     the diff leaves it out until the delete is retried.
 
-    @param runner (Any): the graph runner.
+    @param runner (GraphPrimitives): the graph runner.
     @param ns (str): the namespace.
     @param within (Callable[[datetime | None], bool]): whether a known time falls in the window.
     @param result (GraphDiff): the diff to fill.
@@ -140,10 +143,10 @@ async def _relations(runner: Any, ns: str, within: Callable[[datetime | None], b
     result.relations_retired = _by_retirement(retired)
 
 
-async def graph_diff(runner: Any, ns: str, since: datetime, until: datetime) -> GraphDiff:
+async def graph_diff(runner: GraphPrimitives, ns: str, since: datetime, until: datetime) -> GraphDiff:
     """Read the history stored in the known-time window (since, until], one list per kind and change.
 
-    @param runner (Any): the graph runner.
+    @param runner (GraphPrimitives): the graph runner.
     @param ns (str): the namespace.
     @param since (datetime): exclusive lower bound.
     @param until (datetime): inclusive upper bound.
@@ -241,7 +244,7 @@ def timeline(diff: GraphDiff) -> list[TimelineEvent]:
         revision.
     """
 
-    def first(stamps: Any) -> datetime | None:
+    def first(stamps: Iterable[datetime | None]) -> datetime | None:
         return min((aware(s) for s in stamps if s is not None and diff.since < aware(s) <= diff.until), default=None)
 
     def timed(records: list[Any], at: Callable[[Any], datetime | None]) -> list[tuple[datetime | None, Any]]:
@@ -306,10 +309,10 @@ def _field(change: str) -> str:
     return f"{noun[:-1]}ies_{verb}" if noun.endswith("y") else f"{noun}s_{verb}"
 
 
-def _is_iso(value: Any) -> bool:
+def _is_iso(value: object) -> bool:
     """Whether a cursor field is a UTC time in the exact form the cursor writes.
 
-    @param value (Any): the field.
+    @param value (object): the field.
     @return (bool): True for canonical ISO text.
     """
     try:

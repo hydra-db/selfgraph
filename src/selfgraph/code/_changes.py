@@ -4,7 +4,7 @@ import re
 import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from .. import _ops
 from .._ops import AsOf
@@ -176,10 +176,10 @@ def diff_changes(text: str) -> Changes:
     )
 
 
-def read_changes(changes: Any) -> Changes:
+def read_changes(changes: object) -> Changes:
     """Read the changes code.change_impact takes: unified diff text, or line ranges by path.
 
-    @param changes (Any): a unified diff, or a mapping of each path to [start, end] line ranges.
+    @param changes (object): a unified diff, or a mapping of each path to [start, end] line ranges.
     @return (Changes): the changes; raises ValidationError when they are neither.
     """
     if isinstance(changes, str):

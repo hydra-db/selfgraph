@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterable
 from datetime import date
-from typing import Literal, TypedDict
+from typing import Any, Literal, TypedDict
 
 from typing_extensions import Unpack
 
@@ -200,4 +200,5 @@ class Decisions(Resource):
         """
         check_options("decisions.delete", options, [])
         _ops._validate_own_id("decision", id)
-        return DeleteResult(**await self._c._write(_ops.delete_trace, id))
+        counts: dict[str, Any] = dict(await self._c._write(_ops.delete_trace, id))
+        return DeleteResult(**counts)
