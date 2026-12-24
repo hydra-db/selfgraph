@@ -2815,18 +2815,19 @@ def apply_hooks(changes: Sequence[Change], remove: bool = False) -> list[str]:
     return lines
 
 
-def install_llm() -> None:
+def install_llm(out: int | None = None) -> None:
     """Install the LLM extra into this interpreter from an empty folder.
 
     Running from an empty folder keeps a cloned repo's planted pip package or uv.toml from steering the install.
     A failed cleanup of that folder, such as an open file on Windows, is ignored so a finished install is not
     reported as failed.
 
+    @param out (int | None): where the installer's output goes, or None for stdout.
     @return (None): nothing.
     """
     try:
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as neutral:
-            subprocess.run([*pip_command(isolated=True), "selfgraph[llm]"], check=True, cwd=neutral)
+            subprocess.run([*pip_command(isolated=True), "selfgraph[llm]"], check=True, cwd=neutral, stdout=out)
     except (OSError, subprocess.CalledProcessError):
         raise ValidationError(
             "could not install the LLM extra; check the package installer and retry", code="missing_package"

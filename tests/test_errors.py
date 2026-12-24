@@ -38,9 +38,10 @@ from selfgraph import (
     _ops,
     runtime,
 )
+from selfgraph._answer import Fail, Voice
 from selfgraph._install import plan_install
 from selfgraph._serde import decode_entity
-from selfgraph.cli import main
+from selfgraph.cli import build_parser, main
 from selfgraph.errors import (
     HINTS,
     WARNING_HINTS,
@@ -804,6 +805,27 @@ def test_insert_warning_code_is_typed_as_the_documented_set_and_takes_a_custom_o
     assert "enum" not in InsertWarning.model_json_schema()["properties"]["code"]
 
 
+def _cli_codes():
+    """The codes only the Python CLI raises, each from a settle that raises it. @return (dict[str, str]): by code."""
+    schema = {"relations": [{"type": "LEADS", "to": {"types": ["Team"], "max_count": 1}}]}
+    g = new_graph(namespace=unique_ns("settle"), schema=schema)
+    people = [{"name": name, "type": "Person"} for name in ("Ann", "Bo")]
+    run(g.insert.facts({"entities": [*people, {"name": "Core", "type": "Team"}]}))
+    old, new = (
+        run(g.relations.create(f"person:{who}", "LEADS", "team:core", event_time=at)).id
+        for who, at in (("ann", "2024-01-01"), ("bo", "2025-01-01"))
+    )
+    found = {}
+    for code, keep in (("newer_fact_exists", old), ("confirmation_required", new)):
+        args = build_parser().parse_args(["settle", keep])
+        args.voice = Voice(True, True, False, False)
+        with pytest.raises(Fail) as raised:
+            run(args.func(g, args))
+        assert raised.value.body["hint"] == HINTS[code]
+        found[code] = raised.value.body["code"]
+    return found
+
+
 @skip_without_cypher
 def test_every_code_comes_back_from_a_real_call(monkeypatch, tmp_path):
     with monkeypatch.context() as hydra:
@@ -952,6 +974,7 @@ def test_every_code_comes_back_from_a_real_call(monkeypatch, tmp_path):
         "internal_error": lambda: _raise(internal_error(RuntimeError("boom"))),
     }
     codes |= {code: _code(call) for code, call in triggers.items()}
+    codes |= _cli_codes()
     assert codes == {code: code for code in HINTS}
 
 

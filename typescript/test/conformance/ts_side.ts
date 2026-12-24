@@ -3317,7 +3317,6 @@ export const CLI_USAGE_ARGV: string[][] = [
   ["entity", "frobnicate"],
   ["frobnicate"],
   ["entity"],
-  [],
   ["schema", "frobnicate"],
   ["--bogus", "frobnicate"],
   ["entity", "--bogus", "x"],

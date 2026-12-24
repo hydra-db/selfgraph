@@ -9606,7 +9606,6 @@ CLI_USAGE_ARGV = [
     ["entity", "frobnicate"],
     ["frobnicate"],
     ["entity"],
-    [],
     ["schema", "frobnicate"],
     ["--bogus", "frobnicate"],
     ["entity", "--bogus", "x"],

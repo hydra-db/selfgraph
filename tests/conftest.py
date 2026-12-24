@@ -5,6 +5,8 @@ import os
 import pytest
 from helpers import OPEN_STORES, run
 
+from selfgraph._answer import AGENTS
+
 os.environ["DO_NOT_TRACK"] = "1"
 
 
@@ -26,7 +28,7 @@ def plain_output(monkeypatch):
     @param monkeypatch (MonkeyPatch): pytest's monkeypatch.
     @return (None): nothing.
     """
-    for name in ("SELFGRAPH_OUTPUT", "NO_COLOR", "FORCE_COLOR", "COLORTERM"):
+    for name in (*AGENTS, "SELFGRAPH_OUTPUT", "SELFGRAPH_MOTION", "NO_COLOR", "FORCE_COLOR", "COLORTERM"):
         monkeypatch.delenv(name, raising=False)
 
 

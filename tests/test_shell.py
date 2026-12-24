@@ -67,7 +67,7 @@ COMMANDS = {
     "path": (["path", "team:core", "person:bo"], "2 stops"),
     "neighbors": (["neighbors", "person:ann"], "leads"),
     "readiness": (["readiness"], "no two facts disagree"),
-    "retrieve": (["retrieve", "who leads core"], "“Ann leads Core.”"),
+    "retrieve": (["retrieve", "who leads core", "--full"], "“Ann leads Core.”"),
     "list": (["relation", "list", "--type", "LEADS"], "├ Ann"),
 }
 
