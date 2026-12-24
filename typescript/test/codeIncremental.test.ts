@@ -1,4 +1,4 @@
-import { mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { watchCode } from "../src/cli.js";
 import * as files from "../src/code/files.js";
 import { available } from "../src/code/parse.js";
-import type { CodeIndexResult } from "../src/index.js";
+import type { CodeIndexResult, SelfGraph } from "../src/index.js";
 import { epochMicros } from "../src/internal/time.js";
 import { callTool, close, configure } from "../src/mcp.js";
 import { DEFAULT_SETTINGS } from "../src/runtime.js";
@@ -41,6 +41,18 @@ function statuses(result: CodeIndexResult): Record<string, string> {
   return Object.fromEntries(result.files.filter((f) => f.status !== "unchanged").map((f) => [f.path, f.status]));
 }
 
+/**
+ * List the endpoints of the current relations of a type.
+ *
+ * @param g (SelfGraph): the graph.
+ * @param type (string): the relation type.
+ * @return (Promise<string[]>): each relation as "from -> to", sorted.
+ */
+async function current(g: SelfGraph, type: string): Promise<string[]> {
+  const { items } = await g.relations.list({ type, limit: 100 });
+  return items.map((r) => `${r.from_entity} -> ${r.to_entity}`).sort();
+}
+
 describe.skipIf(!available("python"))("incremental code index", () => {
   const open = freshGraphs(KUZU_SPEC, "code_incremental");
   const dir = tempDir("sg-code-incremental-");
@@ -63,6 +75,78 @@ describe.skipIf(!available("python"))("incremental code index", () => {
       [],
       [],
     ]);
+  });
+
+  it.each([true, false])("retires the old path of a case-only rename with remove_missing %s", async (removeMissing) => {
+    const root = tree(join(dir, `case-${removeMissing}`), {
+      "Util.py": "def audit():\n    pass\n\n\ndef helper():\n    audit()\n",
+    });
+    const g = open();
+    await g.code.index(root);
+    expect(await current(g, "CALLS")).toEqual(["function:util.py:helper -> function:util.py:audit"]);
+    renameSync(join(root, "Util.py"), join(root, "util.py"));
+    writeFileSync(join(root, "util.py"), "def audit():\n    pass\n\n\ndef helper():\n    pass\n");
+    const renamed = await g.code.index(root, { remove_missing: removeMissing });
+    expect(statuses(renamed)).toEqual({ "Util.py": "removed", "util.py": "added" });
+    expect(await current(g, "CALLS")).toEqual([]);
+    expect(await current(g, "CONTAINS")).toHaveLength(2);
+    expect(statuses(await g.code.index(root))).toEqual({});
+  });
+
+  it("never retires a source another insert stored under a code path", async () => {
+    const root = tree(join(dir, "taken"), {
+      "app.py": "def main():\n    pass\n",
+      "b.py": "def b():\n    pass\n",
+    });
+    const g = open();
+    const note = {
+      entities: [
+        { type: "Person", name: "Ann" },
+        { type: "Service", name: "App" },
+      ],
+      relations: [{ from_entity: "person:ann", type: "OWNS", to_entity: "service:app" }],
+    };
+    await g.insert.facts(note, { source_id: "app.py" });
+    const first = await g.code.index(root);
+    const message = "another insert stored a source under this path; retire it or store it under another id";
+    expect(first.skipped).toEqual([{ path: "app.py", reason: "source_taken", message }]);
+    expect(statuses(first)).toEqual({ "b.py": "added" });
+    await g.insert.facts(note, { source_id: "b.py" });
+    rmSync(join(root, "b.py"));
+    const second = await g.code.index(root);
+    expect(second.skipped.map((s) => [s.path, s.reason])).toEqual([
+      ["app.py", "source_taken"],
+      ["b.py", "source_taken"],
+    ]);
+    expect([statuses(second), second.totals.retired]).toEqual([{}, 0]);
+    expect(await current(g, "OWNS")).toEqual(["person:ann -> service:app"]);
+    await g.sources.retire("app.py");
+    await g.insert.text(readFileSync(join(root, "app.py"), "utf8"), { source_id: "app.py", facts: note });
+    await g.sources.retire("app.py");
+    expect(statuses(await g.code.index(root))).toEqual({ "app.py": "added" });
+    writeFileSync(join(root, "app.py"), "def start():\n    pass\n");
+    expect(statuses(await g.code.index(root))).toEqual({ "app.py": "updated" });
+  });
+
+  it("keeps edges to files of other languages an earlier run indexed when languages narrows a run", async () => {
+    const root = tree(join(dir, "languages"), {
+      "a.ts": 'import { help } from "./b.js";\n\nexport function run() {\n  help();\n}\n',
+      "b.js": "export function help() {}\n",
+    });
+    const g = open();
+    await g.code.index(root, { languages: ["typescript"] });
+    expect(await current(g, "CALLS")).toEqual([]);
+    await g.code.index(root);
+    const calls = ["function:a.ts:run -> function:b.js:help"];
+    expect(await current(g, "CALLS")).toEqual(calls);
+    const again = await g.code.index(root, { languages: ["typescript"], limits: { files: 1 } });
+    expect(again.files.map((f) => [f.path, f.status])).toEqual([["a.ts", "unchanged"]]);
+    expect(again.skipped.map((s) => [s.path, s.reason])).toEqual([["b.js", "not_selected"]]);
+    expect([await current(g, "CALLS"), await current(g, "IMPORTS")]).toEqual([calls, ["file:a.ts -> file:b.js"]]);
+    rmSync(join(root, "b.js"));
+    const deleted = await g.code.index(root, { languages: ["typescript"] });
+    expect(statuses(deleted)).toEqual({ "a.ts": "updated", "b.js": "removed" });
+    expect(await current(g, "CALLS")).toEqual([]);
   });
 
   it("retires what an edited, renamed, or deleted file no longer contains", async () => {

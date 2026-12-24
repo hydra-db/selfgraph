@@ -76,6 +76,80 @@ def test_edit_rename_and_delete_retire_what_the_files_no_longer_contain(tmp_path
         run(g.code.index(str(root), remove_missing="no"))
 
 
+def current(g, type: str) -> list[tuple[str, str]]:
+    """List the endpoints of the current relations of a type.
+
+    @param g (SelfGraph): the graph.
+    @param type (str): the relation type.
+    @return (list[tuple[str, str]]): each relation's endpoints, sorted.
+    """
+    return sorted((r.from_entity, r.to_entity) for r in run(g.relations.list(type=type, limit=100)).items)
+
+
+@pytest.mark.parametrize("remove_missing", [True, False])
+def test_a_case_only_rename_retires_the_old_path(tmp_path, remove_missing):
+    root = tree(tmp_path, {"Util.py": "def audit():\n    pass\n\n\ndef helper():\n    audit()\n"})
+    g = fresh_graph("code-case")
+    run(g.code.index(str(root)))
+    assert current(g, "CALLS") == [("function:util.py:helper", "function:util.py:audit")]
+    (root / "Util.py").rename(root / "util.py")
+    (root / "util.py").write_text("def audit():\n    pass\n\n\ndef helper():\n    pass\n", encoding="utf-8")
+    renamed = run(g.code.index(str(root), remove_missing=remove_missing))
+    assert statuses(renamed) == {"Util.py": "removed", "util.py": "added"}
+    assert current(g, "CALLS") == []
+    assert len(current(g, "CONTAINS")) == 2
+    assert statuses(run(g.code.index(str(root)))) == {}
+
+
+def test_a_source_another_insert_stored_under_a_code_path_is_never_retired(tmp_path):
+    root = tree(tmp_path, {"app.py": "def main():\n    pass\n", "b.py": "def b():\n    pass\n"})
+    g = fresh_graph("code-taken")
+    note = {
+        "entities": [{"type": "Person", "name": "Ann"}, {"type": "Service", "name": "App"}],
+        "relations": [{"from_entity": "person:ann", "type": "OWNS", "to_entity": "service:app"}],
+    }
+    run(g.insert.facts(note, source_id="app.py"))
+    first = run(g.code.index(str(root)))
+    message = "another insert stored a source under this path; retire it or store it under another id"
+    assert [s.model_dump() for s in first.skipped] == [{"path": "app.py", "reason": "source_taken", "message": message}]
+    assert statuses(first) == {"b.py": "added"}
+    run(g.insert.facts(note, source_id="b.py"))
+    (root / "b.py").unlink()
+    second = run(g.code.index(str(root)))
+    assert [(s.path, s.reason) for s in second.skipped] == [("app.py", "source_taken"), ("b.py", "source_taken")]
+    assert (statuses(second), second.totals.retired) == ({}, 0)
+    assert current(g, "OWNS") == [("person:ann", "service:app")]
+    run(g.sources.retire("app.py"))
+    run(g.insert.text((root / "app.py").read_text(encoding="utf-8"), source_id="app.py", facts=note))
+    run(g.sources.retire("app.py"))
+    assert statuses(run(g.code.index(str(root)))) == {"app.py": "added"}
+    (root / "app.py").write_text("def start():\n    pass\n", encoding="utf-8")
+    assert statuses(run(g.code.index(str(root)))) == {"app.py": "updated"}
+
+
+def test_languages_keeps_edges_to_files_an_earlier_run_indexed(tmp_path):
+    root = tree(
+        tmp_path,
+        {
+            "a.ts": 'import { help } from "./b.js";\n\nexport function run() {\n  help();\n}\n',
+            "b.js": "export function help() {}\n",
+        },
+    )
+    g = fresh_graph("code-languages")
+    run(g.code.index(str(root), languages=["typescript"]))
+    assert current(g, "CALLS") == []
+    run(g.code.index(str(root)))
+    calls = [("function:a.ts:run", "function:b.js:help")]
+    assert current(g, "CALLS") == calls
+    again = run(g.code.index(str(root), languages=["typescript"], limits={"files": 1}))
+    assert [(f.path, f.status) for f in again.files] == [("a.ts", "unchanged")]
+    assert [(s.path, s.reason) for s in again.skipped] == [("b.js", "not_selected")]
+    assert (current(g, "CALLS"), current(g, "IMPORTS")) == (calls, [("file:a.ts", "file:b.js")])
+    (root / "b.js").unlink()
+    assert statuses(run(g.code.index(str(root), languages=["typescript"]))) == {"a.ts": "updated", "b.js": "removed"}
+    assert current(g, "CALLS") == []
+
+
 def test_retirements_warn_once_per_file_and_the_result_has_run_totals(tmp_path):
     root = tree(
         tmp_path,

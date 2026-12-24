@@ -14,7 +14,7 @@ from typing_extensions import Unpack
 
 from .. import _ops
 from .._redact import redacted_warning
-from .._serde import L_ENTITY, L_SOURCE_VERSION, decode_entity, now
+from .._serde import L_ENTITY, L_EVIDENCE, L_SOURCE_VERSION, decode_entity, decode_source_version, now
 from .._telemetry import counted
 from .._tracing import code_index_attributes, traced_method
 from ..errors import ValidationError, install_command
@@ -30,6 +30,7 @@ from ..models import (
     ImpactResult,
     InsertWarning,
     SourceDiff,
+    SourceVersion,
     SyncedSource,
     SyncResult,
     _NoOptions,
@@ -175,20 +176,40 @@ def _parse_all(files: list[SourceFile]) -> list[FileModel | None]:
         return list(pool.map(run, files))
 
 
-async def _current_versions(reader: GraphPrimitives, ns: str, source_ids: list[str]) -> dict[str, list[str]]:
+async def _current_versions(reader: GraphPrimitives, ns: str, source_ids: list[str]) -> dict[str, list[SourceVersion]]:
     """Read the versions no other version replaced of many sources at once, oldest first per source.
 
     @param reader (GraphPrimitives): the graph reader.
     @param ns (str): the namespace.
     @param source_ids (list[str]): the source ids.
-    @return (dict[str, list[str]]): each source's current version ids, for the sources that have any.
+    @return (dict[str, list[SourceVersion]]): each source's current versions, for the sources that have any.
     """
-    versions: dict[str, list[str]] = {}
+    versions: dict[str, list[SourceVersion]] = {}
     rows = await _ops._nodes_where(reader, ns, L_SOURCE_VERSION, "source_id", source_ids)
     for row in sorted(rows, key=lambda row: (row["created_at"], row["id"])):
         if row.get("replaced_by") is None:
-            versions.setdefault(row["source_id"], []).append(row["id"])
+            versions.setdefault(row["source_id"], []).append(decode_source_version(row))
     return versions
+
+
+async def _taken(reader: GraphPrimitives, ns: str, versions: dict[str, list[SourceVersion]]) -> dict[str, CodeSkip]:
+    """Skip the files whose source id holds a version code.index did not write, such as a note.
+
+    @param reader (GraphPrimitives): the graph reader.
+    @param ns (str): the namespace.
+    @param versions (dict[str, list[SourceVersion]]): the current versions by source id.
+    @return (dict[str, CodeSkip]): the skip of each such source id.
+    """
+    marks = [{"language": language} for language in LANGUAGES]
+    foreign = {v.id: path for path, held in versions.items() for v in held if v.metadata not in marks}
+    rows = await _ops._nodes_where(reader, ns, L_EVIDENCE, "source_id", sorted(set(foreign.values())))
+    indexed = {row["source_version"] for row in rows if row["target_id"].startswith("file:")}
+    message = "another insert stored a source under this path; retire it or store it under another id"
+    return {
+        path: CodeSkip(path=path, reason="source_taken", message=message)
+        for version, path in foreign.items()
+        if version not in indexed
+    }
 
 
 class Code:
@@ -276,26 +297,35 @@ class Code:
         prefixes = [
             remote[path] + "/" if path in remote else prefix for path, prefix in zip(real, prefixes, strict=True)
         ]
+        indexed = await self._indexed()
         found = await asyncio.to_thread(
-            walk, real, prefixes, languages=selected, patterns=patterns, limits=bounds, available=available
+            walk,
+            real,
+            prefixes,
+            languages=selected,
+            patterns=patterns,
+            limits=bounds,
+            available=available,
+            indexed=frozenset(indexed.values()),
         )
         parsed = await asyncio.to_thread(_parse_all, found.files)
         skipped = list(found.skipped)
         notices = list(found.notices)
         models: list[FileModel] = []
         for source, model in zip(found.files, parsed, strict=True):
-            if model is None:
+            if model is not None:
+                models.append(model)
+            elif not source.context:
                 skipped.append(
                     CodeSkip(path=source.source_id, reason="unparsable", message="the parser could not read it")
                 )
-            else:
-                models.append(model)
         configs = await asyncio.to_thread(_configs, real)
         project = ProjectModel(roots=real, names=prefixes, files=models, configs=configs)
         assign_ids(project)
         edges: dict[str, list[ResolvedEdge]] = {}
         for edge in await asyncio.to_thread(resolve, project):
             edges.setdefault(edge.source_id, []).append(edge)
+        models = [model for model in models if not model.source.context]
         notices.extend(notice for model in models for notice in model.notices)
         facts = [(model, file_facts(model, edges.get(model.source.source_id, []))) for model in models]
         for kind, bound in (("entities", bounds.entities), ("relations", bounds.relations)):
@@ -304,15 +334,21 @@ class Code:
                     f"code index exceeds {bound} {kind}; index a narrower folder or raise the {kind} limit"
                 )
         commits = await asyncio.to_thread(_work_tree_commits, real)
-        files, warnings = await self._write(facts)
+        kept = {model.source.source_id for model in models} | {s.path for s in skipped if s.reason in _KEPT_SKIPS}
+        unreadable = [n.path for n in notices if n.code == "unreadable_directory"]
+        unreadable.extend(s.path for s in skipped if s.reason == "unreadable")
+        unreadable_dirs = tuple(path if not path or path.endswith("/") else f"{path}/" for path in unreadable)
+        gone = {
+            eid: path
+            for eid, path in indexed.items()
+            if path not in kept and not any(d == "" or path.startswith(d) for d in unreadable_dirs)
+        }
+        files: list[CodeFile] = []
+        warnings: list[InsertWarning] = []
+        out = (files, warnings, skipped)
+        await self._write(facts, gone, out)
         if remove_missing:
-            kept = {model.source.source_id for model in models} | {s.path for s in skipped if s.reason in _KEPT_SKIPS}
-            unreadable = [n.path for n in notices if n.code == "unreadable_directory"]
-            unreadable.extend(s.path for s in skipped if s.reason == "unreadable")
-            unreadable_dirs = tuple(path if not path or path.endswith("/") else f"{path}/" for path in unreadable)
-            removed, notes = await self._remove(kept, unreadable_dirs)
-            files.extend(removed)
-            warnings.extend(notes)
+            await self._remove(list(dict.fromkeys(gone.values())), out)
         await self._mark(models, commits, patterns)
         missing = sorted(
             {language_for(s.path.rpartition("/")[2])["name"] for s in skipped if s.reason == "grammar_missing"}
@@ -395,7 +431,8 @@ class Code:
             stored = await _ops._nodes_by_id(
                 reader, self._c.namespace, L_ENTITY, [canonical_entity_id(s) for s in texts]
             )
-            state = stored, await _current_versions(reader, self._c.namespace, list(texts))
+            versions = await _current_versions(reader, self._c.namespace, list(texts))
+            state = stored, {source: [v.id for v in found] for source, found in versions.items()}
             synced: list[SyncedSource] = []
             warnings: list[InsertWarning] = []
             for commit in reversed(commits):
@@ -603,23 +640,45 @@ class Code:
             raise ValidationError(f"limit must be >= 1, got {limit}", field="limit")
         return frozenset(follow or ())
 
-    async def _write(self, facts: list[tuple[FileModel, dict[str, Any]]]) -> tuple[list[CodeFile], list[InsertWarning]]:
+    async def _indexed(self) -> dict[str, str]:
+        """Read the path of every file entity an earlier run wrote.
+
+        @return (dict[str, str]): each path by file entity id.
+        """
+        reader = await self._c._reader()
+        ns = self._c.namespace
+        listed = await _ops._paged(partial(_ops.list_entities, reader, ns, type="File", name=None, placeholder=False))
+        paths = {e.id: e.properties.get("path") for e in listed if "digest" in e.properties}
+        return {eid: path for eid, path in paths.items() if isinstance(path, str)}
+
+    async def _write(
+        self,
+        facts: list[tuple[FileModel, dict[str, Any]]],
+        gone: dict[str, str],
+        out: tuple[list[CodeFile], list[InsertWarning], list[CodeSkip]],
+    ) -> None:
         """Write each file whose facts or text changed, as a replacement of its source, and skip the rest.
 
         @param facts (list[tuple[FileModel, dict[str, Any]]]): each parsed file with the facts it states.
-        @return (tuple[list[CodeFile], list[InsertWarning]]): each file's status, and the warnings of the writes.
+        @param gone (dict[str, str]): by file entity id, the paths this run did not find; a file that takes over
+            such an entity, as after a rename that changes only letter case, retires the old path's source.
+        @param out (tuple[list[CodeFile], list[InsertWarning], list[CodeSkip]]): the run's file statuses, warnings, and
+            skipped files, appended to.
         """
+        files, warnings, skipped = out
         reader = await self._c._reader()
         ns = self._c.namespace
         stored = await _ops._nodes_by_id(reader, ns, L_ENTITY, [model.id for model, _ in facts])
         versions = await _current_versions(reader, ns, [model.source.source_id for model, _ in facts])
-        files: list[CodeFile] = []
-        warnings: list[InsertWarning] = []
+        taken = await _taken(reader, ns, versions)
         for model, fact in facts:
             source = model.source
             path = source.source_id
             version = source_version_id(path, content_hash(source.text.encode("utf-8")))
-            current = versions.get(path, [])
+            if path in taken:
+                skipped.append(taken[path])
+                continue
+            current = [v.id for v in versions.get(path, [])]
             counts = {"entities": len(fact["entities"]), "relations": len(fact["relations"])}
             props = stored.get(model.id)
             digest = fact["entities"][0]["properties"]["digest"]
@@ -652,7 +711,8 @@ class Code:
             notes = [w for w in result.warnings if w.code != "placeholder_created"]
             retired = len(result.source_diff.retired) if result.source_diff is not None else 0
             warnings.extend(_retired(path, notes, retired, "no longer states them"))
-        return files, warnings
+            if model.id in gone:
+                await self._remove([gone.pop(model.id)], out)
 
     async def _mark(
         self,
@@ -689,28 +749,21 @@ class Code:
                 replace_source=True,
             )
 
-    async def _remove(
-        self, kept: set[str], unreadable_dirs: tuple[str, ...] = ()
-    ) -> tuple[list[CodeFile], list[InsertWarning]]:
-        """Retire the sources of indexed files that this run did not index or keep.
+    async def _remove(self, paths: list[str], out: tuple[list[CodeFile], list[InsertWarning], list[CodeSkip]]) -> None:
+        """Retire the sources of indexed files that are gone, keeping one that another insert wrote to.
 
-        @param kept (set[str]): the source ids this run indexed or kept after skipping.
-        @param unreadable_dirs (tuple[str, ...]): prefixes of unreadable directories and entries of unknown type.
-        @return (tuple[list[CodeFile], list[InsertWarning]]): a removed status per retired file, and the warnings.
+        @param paths (list[str]): the source ids.
+        @param out (tuple[list[CodeFile], list[InsertWarning], list[CodeSkip]]): the run's file statuses, warnings, and
+            skipped files, appended to.
         """
-        reader = await self._c._reader()
+        files, warnings, skipped = out
         ns = self._c.namespace
-        listed = await _ops._paged(partial(_ops.list_entities, reader, ns, type="File", name=None, placeholder=False))
-        files: list[CodeFile] = []
-        warnings: list[InsertWarning] = []
-        for entity in listed:
-            path = entity.properties.get("path")
-            if (
-                not isinstance(path, str)
-                or path in kept
-                or any(d == "" or path.startswith(d) for d in unreadable_dirs)
-                or "digest" not in entity.properties
-            ):
+        reader = await self._c._reader()
+        versions = await _current_versions(reader, ns, paths)
+        taken = await _taken(reader, ns, versions)
+        skipped.extend(taken.values())
+        for path in paths:
+            if path not in versions or path in taken:
                 continue
             at = now()
             removed = await self._c._in_tx(
@@ -722,4 +775,3 @@ class Code:
             files.append(CodeFile(path=path, status="removed", source_diff=SourceDiff(retired=retired)))
             notes = [w.model_copy(update={"source_id": path}) for w in notes]
             warnings.extend(_retired(path, notes, len(retired), "was removed"))
-        return files, warnings

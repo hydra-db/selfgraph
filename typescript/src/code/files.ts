@@ -58,6 +58,7 @@ export interface Walk {
   ignored: number;
   entries: number;
   bytes: number;
+  context: number;
 }
 
 /**
@@ -351,6 +352,30 @@ export interface WalkOptions {
   patterns: string[];
   limits: CodeLimits;
   available: (language: string) => boolean;
+  indexed?: ReadonlySet<string>;
+}
+
+/**
+ * Read a wanted file that only resolves the edges of others into a walk, unless it is not readable source text.
+ *
+ * @param out (Walk): the walk.
+ * @param path (string): the file path.
+ * @param source (SourceFile): the file, without its text.
+ * @param limits (CodeLimits): the bounds.
+ * @param wanted (boolean): an earlier run indexed the file and its grammar is installed.
+ * @return (void): nothing.
+ */
+function addContext(out: Walk, path: string, source: SourceFile, limits: CodeLimits, wanted: boolean): void {
+  if (!wanted) return;
+  try {
+    const data = readBounded(path, limits.file_bytes);
+    if (data === null || data.includes(0)) return;
+    source.text = normalizeSourceText(UTF8.decode(data));
+  } catch {
+    return;
+  }
+  out.context++;
+  out.files.push({ ...source, context: true });
 }
 
 /**
@@ -358,12 +383,12 @@ export interface WalkOptions {
  *
  * @param roots (string[]): the real root paths.
  * @param prefixes (string[]): the source id prefix of each root.
- * @param options (WalkOptions): the language ids to index (null for all), extra ignore patterns applied at each root after its ignore files, the bounds, and a check that a language's grammar is installed.
+ * @param options (WalkOptions): the language ids to index (null for all), extra ignore patterns applied at each root after its ignore files, the bounds, a check that a language's grammar is installed, and the source ids an earlier run indexed; one of a language not selected is read as context, which the files and total_bytes limits do not count.
  * @return (Promise<Walk>): the files in path order, the skipped files with reasons, the notices, and the ignored count.
  */
 export async function walk(roots: string[], prefixes: string[], options: WalkOptions): Promise<Walk> {
   const { languages, limits, available } = options;
-  const out: Walk = { files: [], skipped: [], notices: [], ignored: 0, entries: 0, bytes: 0 };
+  const out: Walk = { files: [], skipped: [], notices: [], ignored: 0, entries: 0, bytes: 0, context: 0 };
   const skip = (path: string, reason: string, message: string) => out.skipped.push({ path, reason, message });
   const notice = (path: string, code: string, message: string) => out.notices.push({ path, line: null, code, message });
   const visit = async (
@@ -436,6 +461,9 @@ export async function walk(roots: string[], prefixes: string[], options: WalkOpt
       }
       if (languages !== null && !languages.includes(lang.id) && !languages.includes(lang.tables ?? "")) {
         skip(sourceId, "not_selected", `${lang.name} is not among the selected languages`);
+        const wanted = options.indexed?.has(sourceId) === true && available(lang.id);
+        const source = { root: index, path: child, source_id: sourceId, language: lang.id, text: "" };
+        addContext(out, path, source, limits, wanted);
         continue;
       }
       if (lang.grammar === null) {
@@ -450,7 +478,7 @@ export async function walk(roots: string[], prefixes: string[], options: WalkOpt
         skip(sourceId, "grammar_missing", `the ${lang.name} grammar is not installed`);
         continue;
       }
-      if (out.files.length >= limits.files) {
+      if (out.files.length - out.context >= limits.files) {
         throw new ValidationError(
           `code index exceeds ${limits.files} source files; index a narrower folder, ` +
             "add .selfgraphignore rules, or raise the files limit",

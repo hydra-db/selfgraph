@@ -8,7 +8,7 @@ import { comparePy, pyRepr, utf8 } from "../internal/py.js";
 import { countMethods } from "../internal/telemetry.js";
 import { now } from "../internal/time.js";
 import { codeIndexAttributes, traced } from "../internal/tracing.js";
-import { L_ENTITY, L_SOURCE_VERSION } from "../labels.js";
+import { L_ENTITY, L_EVIDENCE, L_SOURCE_VERSION } from "../labels.js";
 import {
   type ChangeImpactResult,
   type CodeFile,
@@ -22,6 +22,7 @@ import {
   type InsertWarning,
   type JsonObject,
   parseOrThrow,
+  type SourceVersion,
   type SyncedSource,
   type SyncResult,
 } from "../models.js";
@@ -29,7 +30,7 @@ import * as ops from "../ops.js";
 import type { GraphPrimitives } from "../protocols.js";
 import { type Redactor, redactedWarning } from "../redact.js";
 import { type CodeImpactOptions, codeChangeImpact, codeImpact, neighbors } from "../retrieval.js";
-import { decodeEntity } from "../serde.js";
+import { decodeEntity, decodeSourceVersion } from "../serde.js";
 import { checkOptions, keyHint, keysOf, parseTime, requireBool, requireInt, typeName } from "../validate.js";
 import {
   type CommitFacts,
@@ -160,7 +161,13 @@ async function configsOf(roots: string[]): Promise<Record<string, string>[]> {
   return out;
 }
 
-type SourceState = [Map<string, Record<string, unknown>>, Map<string, string[]>];
+interface RunOutput {
+  files: CodeFile[];
+  warnings: InsertWarning[];
+  skipped: CodeSkip[];
+}
+
+type SourceState = [Map<string, Record<string, unknown>>, Map<string, SourceVersion[]>];
 
 /**
  * Read the versions no other version replaced of many sources at once, oldest first per source.
@@ -168,22 +175,53 @@ type SourceState = [Map<string, Record<string, unknown>>, Map<string, string[]>]
  * @param store (GraphPrimitives): the graph reader.
  * @param ns (string): the namespace.
  * @param sourceIds (string[]): the source ids.
- * @return (Map<string, string[]>): each source's current version ids, for the sources that have any.
+ * @return (Map<string, SourceVersion[]>): each source's current versions, for the sources that have any.
  */
 async function currentVersions(
   store: GraphPrimitives,
   ns: string,
   sourceIds: string[],
-): Promise<Map<string, string[]>> {
+): Promise<Map<string, SourceVersion[]>> {
   const rows = await ops.nodesWhere(store, ns, L_SOURCE_VERSION, "source_id", sourceIds);
-  const versions = new Map<string, string[]>();
+  const versions = new Map<string, SourceVersion[]>();
   rows.sort((a, b) => comparePy(String(a.created_at), String(b.created_at)) || comparePy(String(a.id), String(b.id)));
   for (const row of rows) {
     if (row.replaced_by != null) continue;
     const id = String(row.source_id);
-    versions.set(id, [...(versions.get(id) ?? []), String(row.id)]);
+    versions.set(id, [...(versions.get(id) ?? []), decodeSourceVersion(row)]);
   }
   return versions;
+}
+
+/**
+ * Skip the files whose source id holds a version code.index did not write, such as a note.
+ *
+ * @param store (GraphPrimitives): the graph reader.
+ * @param ns (string): the namespace.
+ * @param versions (Map<string, SourceVersion[]>): the current versions by source id.
+ * @return (Promise<Map<string, CodeSkip>>): the skip of each such source id.
+ */
+async function takenSources(
+  store: GraphPrimitives,
+  ns: string,
+  versions: Map<string, SourceVersion[]>,
+): Promise<Map<string, CodeSkip>> {
+  const foreign = new Map<string, string>();
+  for (const [path, held] of versions) {
+    for (const { id, metadata } of held) {
+      if (Object.keys(metadata).length !== 1 || !LANGUAGES.has(String(metadata.language))) foreign.set(id, path);
+    }
+  }
+  const rows = await ops.nodesWhere(store, ns, L_EVIDENCE, "source_id", [...new Set(foreign.values())].sort(comparePy));
+  const indexed = new Set(
+    rows.filter((row) => String(row.target_id).startsWith("file:")).map((row) => String(row.source_version)),
+  );
+  const message = "another insert stored a source under this path; retire it or store it under another id";
+  const taken = new Map<string, CodeSkip>();
+  for (const [version, path] of foreign) {
+    if (!indexed.has(version)) taken.set(path, { path, reason: "source_taken", message });
+  }
+  return taken;
 }
 
 export class Code {
@@ -308,7 +346,7 @@ export class Code {
    * @param facts (CommitFacts): the facts, whose first entity carries their digest.
    * @param metadata (JsonObject): the source metadata.
    * @param eventTime (string | null): the ISO 8601 event time, or null.
-   * @param state (SourceState): the stored entities by id and the current version ids by source, read once per run.
+   * @param state (SourceState): the stored entities by id and the current versions by source, read once per run.
    * @param warnings (InsertWarning[]): the run's warnings, appended to.
    * @return (SyncedSource): the source's status, with its insert result when written.
    */
@@ -322,7 +360,7 @@ export class Code {
     warnings: InsertWarning[],
   ): Promise<SyncedSource> {
     let [text, secrets, hidden] = masked;
-    const current = state[1].get(sourceId) ?? [];
+    const current = (state[1].get(sourceId) ?? []).map((v) => v.id);
     const stored = state[0].get(canonicalEntityId(sourceId));
     const version = sourceVersionId(sourceId, contentHash(utf8(text)));
     const entity = facts.entities[0]!;
@@ -434,24 +472,29 @@ export class Code {
     for (const [i, path] of real.entries()) {
       if (remote.has(path)) prefixes[i] = `${remote.get(path)}/`;
     }
-    const found = await walk(real, prefixes, { languages: selected, patterns, limits: bounds, available });
+    const stored = await this.indexed();
+    const indexed = new Set(stored.values());
+    const found = await walk(real, prefixes, { languages: selected, patterns, limits: bounds, available, indexed });
     const skipped: CodeSkip[] = [...found.skipped];
     const notices: CodeNotice[] = [...found.notices];
-    const models: FileModel[] = [];
+    const parsed: FileModel[] = [];
     for (const source of found.files) {
       let model: FileModel;
       try {
         model = await parseFile(source);
       } catch {
-        skipped.push({ path: source.source_id, reason: "unparsable", message: "the parser could not read it" });
+        if (!source.context) {
+          skipped.push({ path: source.source_id, reason: "unparsable", message: "the parser could not read it" });
+        }
         continue;
       }
-      models.push(model);
+      parsed.push(model);
     }
-    const project = { roots: real, names: prefixes, files: models, configs: await configsOf(real) };
+    const project = { roots: real, names: prefixes, files: parsed, configs: await configsOf(real) };
     assignIds(project);
     const edges = new Map<string, ResolvedEdge[]>();
     for (const edge of resolve(project)) edges.set(edge.source_id, [...(edges.get(edge.source_id) ?? []), edge]);
+    const models = parsed.filter((model) => !model.source.context);
     for (const model of models) notices.push(...model.notices);
     const facts = models.map((model) => [model, fileFacts(model, edges.get(model.source.source_id) ?? [])] as const);
     for (const kind of ["entities", "relations"] as const) {
@@ -463,20 +506,22 @@ export class Code {
       }
     }
     const commits = withUserConfig((config) => real.map((root) => workTreeCommit(root, config)));
-    const [files, warnings] = await this.write(facts);
-    if (removeMissing) {
-      const kept = new Set([
-        ...models.map((model) => model.source.source_id),
-        ...skipped.filter((s) => KEPT_SKIPS.has(s.reason)).map((s) => s.path),
-      ]);
-      const unreadableDirs = [
-        ...notices.filter((n) => n.code === "unreadable_directory"),
-        ...skipped.filter((s) => s.reason === "unreadable"),
-      ].map(({ path }) => (!path || path.endsWith("/") ? path : `${path}/`));
-      const [removed, notes] = await this.remove(kept, unreadableDirs);
-      files.push(...removed);
-      warnings.push(...notes);
-    }
+    const kept = new Set([
+      ...models.map((model) => model.source.source_id),
+      ...skipped.filter((s) => KEPT_SKIPS.has(s.reason)).map((s) => s.path),
+    ]);
+    const unreadableDirs = [
+      ...notices.filter((n) => n.code === "unreadable_directory"),
+      ...skipped.filter((s) => s.reason === "unreadable"),
+    ].map(({ path }) => (!path || path.endsWith("/") ? path : `${path}/`));
+    const gone = new Map(
+      [...stored].filter(([, path]) => !kept.has(path) && !unreadableDirs.some((d) => d === "" || path.startsWith(d))),
+    );
+    const files: CodeFile[] = [];
+    const warnings: InsertWarning[] = [];
+    const out: RunOutput = { files, warnings, skipped };
+    await this.write(facts, gone, out);
+    if (removeMissing) await this.remove([...new Set(gone.values())], out);
     await this.mark(models, commits, patterns);
     const missing = [
       ...new Set(
@@ -507,12 +552,35 @@ export class Code {
   }
 
   /**
+   * Read the path of every file entity an earlier run wrote.
+   *
+   * @return (Map<string, string>): each path by file entity id.
+   */
+  private async indexed(): Promise<Map<string, string>> {
+    const listed = await this.graph.read((store, ns) =>
+      ops.scan((skip, limit) => ops.listEntities(store, ns, { type: "File", skip, limit, placeholder: false })),
+    );
+    return new Map(
+      listed.flatMap(({ id, properties }): [string, string][] =>
+        typeof properties.path === "string" && Object.hasOwn(properties, "digest") ? [[id, properties.path]] : [],
+      ),
+    );
+  }
+
+  /**
    * Write each file whose facts or text changed, as a replacement of its source, and skip the rest.
    *
    * @param facts (readonly (readonly [FileModel, FileFacts])[]): each parsed file with the facts it states.
-   * @return ([CodeFile[], InsertWarning[]]): each file's status, and the warnings of the writes.
+   * @param gone (Map<string, string>): by file entity id, the paths this run did not find; a file that takes over such an entity, as after a rename that changes only letter case, retires the old path's source.
+   * @param out (RunOutput): the run's file statuses, warnings, and skipped files, appended to.
+   * @return (Promise<void>): nothing.
    */
-  private async write(facts: readonly (readonly [FileModel, FileFacts])[]): Promise<[CodeFile[], InsertWarning[]]> {
+  private async write(
+    facts: readonly (readonly [FileModel, FileFacts])[],
+    gone: Map<string, string>,
+    out: RunOutput,
+  ): Promise<void> {
+    const { files, warnings, skipped } = out;
     const ids = facts.map(([model]) => model.id);
     const stored = await this.graph.read((store, ns) => ops.nodesById(store, ns, L_ENTITY, ids));
     const versions = await this.graph.read((store, ns) =>
@@ -522,13 +590,17 @@ export class Code {
         facts.map(([model]) => model.source.source_id),
       ),
     );
-    const files: CodeFile[] = [];
-    const warnings: InsertWarning[] = [];
+    const taken = await this.graph.read((store, ns) => takenSources(store, ns, versions));
     for (const [model, fact] of facts) {
       const source = model.source;
       const path = source.source_id;
       const version = sourceVersionId(path, contentHash(utf8(source.text)));
-      const current = versions.get(path) ?? [];
+      const skip = taken.get(path);
+      if (skip !== undefined) {
+        skipped.push(skip);
+        continue;
+      }
+      const current = (versions.get(path) ?? []).map((v) => v.id);
       const counts = { entities: fact.entities.length, relations: fact.relations.length };
       const props = stored.get(model.id);
       const digest = fact.entities[0]!.properties.digest;
@@ -578,8 +650,12 @@ export class Code {
       });
       const notes = result.warnings.filter((w) => w.code !== "placeholder_created");
       warnings.push(...retiredNotes(path, notes, result.source_diff?.retired.length ?? 0, "no longer states them"));
+      const old = gone.get(model.id);
+      if (old !== undefined) {
+        gone.delete(model.id);
+        await this.remove([old], out);
+      }
     }
-    return [files, warnings];
   }
 
   /**
@@ -631,31 +707,18 @@ export class Code {
   }
 
   /**
-   * Retire the sources of indexed files that this run did not index or keep.
+   * Retire the sources of indexed files that are gone, keeping one that another insert wrote to.
    *
-   * @param kept (Set<string>): the source ids this run indexed or kept after skipping.
-   * @param unreadableDirs (readonly string[]): prefixes of unreadable directories and entries of unknown type.
-   * @return ([CodeFile[], InsertWarning[]]): a removed status per retired file, and the warnings.
+   * @param paths (string[]): the source ids.
+   * @param out (RunOutput): the run's file statuses, warnings, and skipped files, appended to.
+   * @return (Promise<void>): nothing.
    */
-  private async remove(
-    kept: Set<string>,
-    unreadableDirs: readonly string[] = [],
-  ): Promise<[CodeFile[], InsertWarning[]]> {
-    const listed = await this.graph.read((store, ns) =>
-      ops.scan((skip, limit) => ops.listEntities(store, ns, { type: "File", skip, limit, placeholder: false })),
-    );
-    const files: CodeFile[] = [];
-    const warnings: InsertWarning[] = [];
-    for (const entity of listed) {
-      const path = entity.properties.path;
-      if (
-        typeof path !== "string" ||
-        kept.has(path) ||
-        unreadableDirs.some((d) => d === "" || path.startsWith(d)) ||
-        !Object.hasOwn(entity.properties, "digest")
-      ) {
-        continue;
-      }
+  private async remove(paths: string[], { files, warnings, skipped }: RunOutput): Promise<void> {
+    const versions = await this.graph.read((store, ns) => currentVersions(store, ns, paths));
+    const taken = await this.graph.read((store, ns) => takenSources(store, ns, versions));
+    skipped.push(...taken.values());
+    for (const path of paths) {
+      if (!versions.has(path) || taken.has(path)) continue;
       const at = now();
       const removed = await this.graph.write((tx, ns) => ops.removeSource(tx, ns, path, at, at, this.graph.caps()));
       if (removed === null) continue;
@@ -672,7 +735,6 @@ export class Code {
       const sourced = notes.map((w) => ({ ...w, source_id: path }));
       warnings.push(...retiredNotes(path, sourced, retired.length, "was removed"));
     }
-    return [files, warnings];
   }
 }
 
