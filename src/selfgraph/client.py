@@ -1972,8 +1972,11 @@ class SelfGraph:
 
             if source_id is not None and source_version is not None:
                 await link_version(tx, ns, source_id, source_version, fingerprint, incomplete or withheld)
+            left = "off" if conflicts == "off" else "warn"
             bridged = (
-                [] if resolution is None else await merge_bridges(tx, ns, resolution.bridges, active_schema, source_id)
+                []
+                if resolution is None
+                else await merge_bridges(tx, ns, resolution.bridges, active_schema, source_id, left, caps)
             )
             _log.debug(
                 "inserted %d entities, %d relations, %d preferences, %d decisions (source=%s)",

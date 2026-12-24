@@ -1,7 +1,7 @@
 import pytest
 from helpers import FakeLLM, fresh_graph, run
 
-from selfgraph import SelfGraph
+from selfgraph import SelfGraph, preference_id, relation_id
 
 
 @pytest.mark.parametrize("survivor", ["person:ann", "person:annie"])
@@ -138,9 +138,42 @@ def check_merge_without_supersede_keeps_conflicting_facts(mode):
     for person, company, stance in (("ann", "acme", "preference"), ("annie", "globex", "disinterest")):
         run(g.relations.create(f"person:{person}", "WORKS_AT", f"company:{company}"))
         run(g.preferences.create(f"person:{person}", "database", "database:hydradb", stance=stance))
-    run(g.entities.merge("person:ann", "person:annie"))
+    merged = run(g.entities.merge("person:ann", "person:annie"))
     assert len(run(g.relations.list()).items) == 2
     assert len(run(g.preferences.list()).items) == 2
+    conflicts = [w.message for w in merged.warnings if w.code == "contradiction"]
+    if mode == "off":
+        assert conflicts == []
+        return
+    [moved], [stance] = merged.relations, merged.preferences
+    kept = relation_id("person:ann", "WORKS_AT", "company:acme")
+    liked = preference_id("person:ann", "preference", "database", "database:hydradb")
+    assert conflicts == [
+        f"relation {moved.id} contradicts current WORKS_AT relation(s) {kept} at from entity person:ann (max_count 1)",
+        f"preference {stance.id} contradicts current preference {liked}, its opposite stance on the same value",
+    ]
+
+
+def test_merge_warns_about_a_changed_value_and_not_about_facts_it_only_repointed():
+    schema = {
+        "relations": [{"type": "WORKS_AT", "from": {"types": ["Person"]}, "to": {"types": ["Company"], "max_count": 2}}]
+    }
+    g = fresh_graph("merge-repointed", schema=schema)
+    for name, kind in (
+        ("Ann", "Person"),
+        ("Annie", "Person"),
+        ("Bob", "Person"),
+        ("Acme", "Company"),
+        ("Globex", "Company"),
+    ):
+        run(g.entities.create(name, kind))
+    for person in ("bob", "annie"):
+        run(g.relations.create(f"person:{person}", "WORKS_AT", "company:acme"))
+    for person in ("ann", "annie"):
+        run(g.preferences.create(f"person:{person}", "employer", "company:acme"))
+    run(g.preferences.create("person:annie", "employer", "company:globex"))
+    merged = run(g.entities.merge("person:ann", "person:annie"))
+    assert [w.code for w in merged.warnings] == ["entity_merged", "preference_value_changed"]
 
 
 def stance_graph(name, stated):

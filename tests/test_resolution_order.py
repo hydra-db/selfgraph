@@ -78,6 +78,20 @@ def test_931_bridges_merge_each_pair_as_it_joins():
     assert _clusters(g) == [["Microsft", "Micrsft"], ["Mikrosft"]]
 
 
+def test_bridging_merge_reports_opposite_stances_it_left_current():
+    left = {}
+    for mode in ("off", "warn", "supersede"):
+        g = fresh_graph("order", resolver="fuzzy", contradiction=mode)
+        seed = [{"type": "Company", "name": name} for name in CHAIN[::2]] + [{"type": "Database", "name": "HydraDB"}]
+        run(g.insert.facts({"entities": seed}))
+        for company, stance in (("micrsft", "preference"), ("mikrosft", "disinterest")):
+            run(g.preferences.create(f"company:{company}", "database", "database:hydradb", stance=stance))
+        result = run(g.insert.facts({"entities": [{"type": "Company", "name": "Microsft"}]}, source_id="s1"))
+        assert len(run(g.preferences.list("company:micrsft")).items) == 2
+        left[mode] = [w.source_id for w in result.warnings if w.code == "contradiction"]
+    assert left == {"off": [], "warn": ["s1"], "supersede": ["s1"]}
+
+
 def test_931_dotted_corporate_suffixes_fold_like_undotted_ones():
     for dotted, plain in [
         ("Repsol S.A.", "Repsol SA"),

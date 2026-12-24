@@ -8241,6 +8241,49 @@ function valueChanged(pref: Preference, rivals: readonly Preference[]): InsertWa
 }
 
 /**
+ * Report the conflicts that relations and preferences a merge moved are left in, retiring none of them.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param relations (readonly Relation[]): the relations the merge wrote; one that is not current is skipped.
+ * @param preferences (readonly Preference[]): the preferences the merge wrote; one that is not current is skipped.
+ * @param caps (ReadonlyMap<string, RelationCap> | null): the schema's max_count limits, or null without a schema.
+ * @return (InsertWarning[]): a "contradiction" warning per relation over a max_count and per preference whose opposite stance is current, and the "preference_value_changed" warnings.
+ */
+export async function movedConflicts(
+  runner: Runner,
+  ns: string,
+  relations: readonly Relation[],
+  preferences: readonly Preference[],
+  caps: ReadonlyMap<string, RelationCap> | null,
+): Promise<InsertWarning[]> {
+  const limits = caps ?? new Map<string, RelationCap>();
+  const ends = relations.map((r) => [r.type, r.from_entity, r.to_entity] as const);
+  const found = await endpointEdges(runner, ns, limits, ends);
+  const current = new Map([...found].filter(([, e]) => e.props.is_current).map(([rid, e]) => [rid, relationOf(e)]));
+  const moved = relations.flatMap((r) => current.get(r.id) ?? []);
+  for (const r of moved) current.delete(r.id);
+  const tracker = new Contradictions(limits, "warn", [...current.values()]);
+  const warnings = moved.flatMap((r) =>
+    tracker.admit(r.id, r.type, r.from_entity, r.to_entity, tracker.rank(r), effectiveTime(r)),
+  );
+  const pending = new Set(preferences.map((p) => p.id));
+  for (const pref of preferences) {
+    pending.delete(pref.id);
+    const rivals = (await keyRivals(runner, ns, pref)).filter((old) => !pending.has(old.id));
+    if (!rivals.some((old) => old.id === pref.id)) continue;
+    for (const old of rivals) {
+      if (old.value_entity !== pref.value_entity || old.stance === pref.stance) continue;
+      const message = `preference ${pref.id} contradicts current preference ${old.id}, its opposite stance on the same value`;
+      warnings.push(insertWarning("contradiction", message));
+    }
+    const changed = valueChanged(pref, rivals);
+    if (changed !== null) warnings.push(changed);
+  }
+  return warnings;
+}
+
+/**
  * Build each "preference_value_changed" warning again from the values still current, after a source replacement.
  *
  * @param runner (Runner): the graph runner.

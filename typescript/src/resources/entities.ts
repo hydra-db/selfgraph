@@ -216,10 +216,10 @@ export class Entities extends Resource {
    *
    * @param survivorId (string): the entity that keeps its id, name, type, and values.
    * @param absorbedId (string): the entity whose names, references, and evidence move to the survivor.
-   * @return (InsertResult): the survivor, the moved relations, preferences, and decisions, the merge record, and the entity_merged and merge_self_loop warnings.
+   * @return (InsertResult): the survivor, the moved relations, preferences, and decisions, the merge record, and the entity_merged, merge_self_loop, and contradiction warnings.
    */
   async merge(survivorId: string, absorbedId: string): Promise<InsertResult> {
-    const settle = this.graph.contradiction === "supersede";
+    const mode = this.graph.contradiction === "llm" ? "warn" : this.graph.contradiction;
     return this.graph.write(async (tx, ns) => {
       const since = upcoming();
       return ops.insertOutcomes(
@@ -231,8 +231,8 @@ export class Entities extends Resource {
           this.graph.schema,
           undefined,
           null,
-          settle ? "supersede" : "off",
-          settle ? this.graph.caps() : null,
+          mode,
+          this.graph.caps(),
         ),
         [],
         since,

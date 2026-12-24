@@ -2657,7 +2657,7 @@ async function moveRetired(
  * @param schema (ParsedSchema | null): active schema.
  * @param decision ([number, string]): confidence and reason.
  * @param sourceId (string | null): source of the merge.
- * @param contradiction (string): contradiction handling mode.
+ * @param contradiction (string): "supersede" settles contradictions on moved facts, "warn" keeps both and reports them, and "off" skips the check.
  * @param caps (ReadonlyMap<string, ops.RelationCap> | null): relation limits.
  * @return (Promise<InsertResult>): merged facts, warnings, and merge record.
  */
@@ -2878,10 +2878,11 @@ export async function mergeEntities(
     if (ridOf(items[i]![0]) === rid) await runner.deleteEdges(ns, rid);
   }
   for (const pid of oldPids) if (moved.get(pid) === pid) await runner.deleteEdges(ns, pid);
+  const settle = contradiction === "supersede";
   const settlementWarnings: InsertWarning[] = [];
   const relations = await ops.upsertRelations(runner, ns, items, null, at, {
-    contradiction,
-    caps,
+    contradiction: settle ? "supersede" : "off",
+    caps: settle ? caps : null,
     warnings: settlementWarnings,
     via: [...raw.values()].map((rows, i) =>
       rows.map((row) => ops.movedVia(row, statementsOf(resolution, items[i]![0]))),
@@ -2900,7 +2901,7 @@ export async function mergeEntities(
   const renamed = new Map([...[...evidence.keys()].map((rid, i) => [rid, ridOf(items[i]![0])] as const), ...moved]);
   const ended = [...current, ...prefs.values()].filter((v) => !v.is_current);
   await ops.retireMoved(runner, ns, ended, renamed, at);
-  if (contradiction === "supersede") {
+  if (settle) {
     for (const pref of preferences) {
       const current = await ops.getPreference(runner, ns, pref.id);
       if (current) {
@@ -2937,6 +2938,15 @@ export async function mergeEntities(
   await runner.deleteNodes(ns, L_PROFILE, [profile]);
   await ops.deleteEvidence(runner, ns, absorbedId);
   await ops.deleteEntityNodes(runner, ns, [absorbedId]);
+  if (contradiction === "warn") {
+    const written = ops.uniqueById(relations).filter((r) => r.created_at.getTime() === at.getTime());
+    const stated = ops
+      .uniqueById(stored)
+      .filter(
+        (p) => p.created_at.getTime() === at.getTime() && [p.subject_entity, p.value_entity].includes(survivorId),
+      );
+    settlementWarnings.push(...(await ops.movedConflicts(runner, ns, written, stated, caps)));
+  }
   return {
     source_id: null,
     source_version: null,
@@ -2947,8 +2957,7 @@ export async function mergeEntities(
     decisions,
     warnings: [
       ...mergeWarnings(merges),
-      ...settlementWarnings,
-      ...resolution.warnings.map((w) => ({ ...w, source_id: sourceId })),
+      ...[...settlementWarnings, ...resolution.warnings].map((w) => ({ ...w, source_id: sourceId })),
     ],
     merges,
     tiers: {},
@@ -3337,6 +3346,8 @@ async function tagEvidence(
  * @param bridges (ReadonlyArray<[string, string, string, number, string]>): each candidate, its target, another entity it matched, and that match's confidence and reason.
  * @param schema (ParsedSchema | null): the active schema, for type compatibility.
  * @param sourceId (string | null): the inserted source, if any.
+ * @param contradiction (string): "warn" reports the contradictions a merge leaves, "off" skips the check.
+ * @param caps (ReadonlyMap<string, ops.RelationCap> | null): the schema's relation limits.
  * @return (InsertResult[]): one result per merge made.
  */
 export async function mergeBridges(
@@ -3345,6 +3356,8 @@ export async function mergeBridges(
   bridges: ReadonlyArray<[string, string, string, number, string]>,
   schema: ParsedSchema | null,
   sourceId: string | null,
+  contradiction = "off",
+  caps: ReadonlyMap<string, ops.RelationCap> | null = null,
 ): Promise<InsertResult[]> {
   const parent = new Map<string, string>();
   const results: InsertResult[] = [];
@@ -3360,7 +3373,10 @@ export async function mergeBridges(
       continue;
     }
     try {
-      results.push(await mergeEntities(runner, ns, survivor, absorbed, schema, [confidence, reason], sourceId));
+      const decision: [number, string] = [confidence, reason];
+      results.push(
+        await mergeEntities(runner, ns, survivor, absorbed, schema, decision, sourceId, contradiction, caps),
+      );
     } catch (err) {
       if (!(err instanceof ValidationError) || err.code !== "relation_certified") throw err;
       continue;

@@ -1931,9 +1931,35 @@ function suite(spec: StoreSpec) {
       await g.relations.create(`person:${person}`, "WORKS_AT", `company:${company}`);
       await g.preferences.create(`person:${person}`, "database", "database:hydradb", { stance });
     }
-    await g.entities.merge("person:ann", "person:annie");
+    const merged = await g.entities.merge("person:ann", "person:annie");
     expect((await g.relations.list()).items).toHaveLength(2);
     expect((await g.preferences.list()).items).toHaveLength(2);
+    const kept = relationId("person:ann", "WORKS_AT", "company:acme");
+    const liked = preferenceId("person:ann", "preference", "database", "database:hydradb");
+    const conflicts = [
+      `relation ${merged.relations[0]!.id} contradicts current WORKS_AT relation(s) ${kept} at from entity person:ann (max_count 1)`,
+      `preference ${merged.preferences[0]!.id} contradicts current preference ${liked}, its opposite stance on the same value`,
+    ];
+    expect(merged.warnings.filter((w) => w.code === "contradiction").map((w) => w.message)).toEqual(
+      contradiction === "off" ? [] : conflicts,
+    );
+  });
+
+  it("warns on a manual merge about a changed value and not about facts it only repointed", async () => {
+    const schema = {
+      relations: [{ type: "WORKS_AT", from: { types: ["Person"] }, to: { types: ["Company"], max_count: 2 } }],
+    };
+    const g = open({ schema });
+    await seed(
+      g,
+      ...["Ann", "Annie", "Bob"].map((name) => ({ type: "Person", name })),
+      ...["Acme", "Globex"].map((name) => ({ type: "Company", name })),
+    );
+    for (const person of ["bob", "annie"]) await g.relations.create(`person:${person}`, "WORKS_AT", "company:acme");
+    for (const person of ["ann", "annie"]) await g.preferences.create(`person:${person}`, "employer", "company:acme");
+    await g.preferences.create("person:annie", "employer", "company:globex");
+    const merged = await g.entities.merge("person:ann", "person:annie");
+    expect(merged.warnings.map((w) => w.code)).toEqual(["entity_merged", "preference_value_changed"]);
   });
 
   const stanceGraph = async (stated: ReadonlyArray<readonly [string, string, "preference" | "disinterest"]>) => {

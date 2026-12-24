@@ -258,7 +258,7 @@ result full of `dropped_off_schema` warnings.
 | `unknown_relation_type` | A relation's type is not in the schema, and the schema lists at least one relation type. |
 | `endpoint_type_violation` | A relation endpoint is not one of the allowed types. |
 | `cardinality_violation` | An entity that is an endpoint of at least one relation of that type in this insert has fewer than `min_count` such relations in the insert. Over `max_count` is a [contradiction](#contradictions); in strict mode it raises as a cardinality violation unless `contradiction` is `off`. |
-| `contradiction`, `contradiction_out_of_order` | A relation breaks `max_count` across the graph or within one insert. See [Contradictions](#contradictions). |
+| `contradiction`, `contradiction_out_of_order` | A relation breaks `max_count` across the graph or within one insert. `contradiction` also reports opposite preference stances a [merge](resolution.md#merging-stored-entities-by-hand) left current. See [Contradictions](#contradictions). |
 | `relation_superseded` | In `supersede` mode, a newer relation retired this one. The message names both ids. |
 | `relation_reasserted` | `relations.create` recreated a relation a contradiction retired, as its next revision. Logged on the `selfgraph` logger. |
 | `dropped_off_schema` | In strict mode, `insert.text` dropped an extracted item that breaks the schema or references a dropped one. |

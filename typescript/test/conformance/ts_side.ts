@@ -5633,6 +5633,23 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
     ]);
   }
   out.unmerge_supersede = unmergedVersions;
+  const joined = new SelfGraph(graph.store, { namespace: `${graph.namespace}_merge_conflicts`, schema: USES_SPEC });
+  const pair = ["Robert", "Rob"].map((name) => ({ type: "Person", name }));
+  await joined.insert.facts({
+    entities: [...pair, ...["a", "b", "c"].map((name) => ({ type: "Tool", name }))],
+    relations: [
+      { from_entity: "person:robert", type: "USES", to_entity: "tool:a" },
+      { from_entity: "person:rob", type: "USES", to_entity: "tool:b" },
+      { from_entity: "person:rob", type: "USES", to_entity: "tool:c" },
+    ],
+    preferences: [
+      { subject_entity: "person:robert", key: "editor", value_entity: "tool:a" },
+      { subject_entity: "person:rob", key: "editor", value_entity: "tool:a", stance: "disinterest" },
+      { subject_entity: "person:rob", key: "editor", value_entity: "tool:b" },
+    ],
+  });
+  const left = await joined.entities.merge("person:robert", "person:rob");
+  out.merge_conflicts = left.warnings.map((w) => [w.code, w.message]);
   const keeps = new SelfGraph(graph.store, {
     namespace: `${graph.namespace}_merge_retired`,
     resolver: "exact",

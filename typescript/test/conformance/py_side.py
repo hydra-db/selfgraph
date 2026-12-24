@@ -4625,6 +4625,25 @@ async def write(graph):
         r.id: [[v.revision, v.is_current, v.invalidated_by] for v in await unmerged.relations.versions(r.id)]
         for r in (await unmerged.relations.list(include_invalidated=True, limit=100)).items
     }
+    joined = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_merge_conflicts", schema=USES_SPEC)
+    pair = [{"type": "Person", "name": n} for n in ("Robert", "Rob")]
+    await joined.insert.facts(
+        {
+            "entities": [*pair, *({"type": "Tool", "name": n} for n in "abc")],
+            "relations": [
+                {"from_entity": "person:robert", "type": "USES", "to_entity": "tool:a"},
+                {"from_entity": "person:rob", "type": "USES", "to_entity": "tool:b"},
+                {"from_entity": "person:rob", "type": "USES", "to_entity": "tool:c"},
+            ],
+            "preferences": [
+                {"subject_entity": "person:robert", "key": "editor", "value_entity": "tool:a"},
+                {"subject_entity": "person:rob", "key": "editor", "value_entity": "tool:a", "stance": "disinterest"},
+                {"subject_entity": "person:rob", "key": "editor", "value_entity": "tool:b"},
+            ],
+        }
+    )
+    left = await joined.entities.merge("person:robert", "person:rob")
+    out["merge_conflicts"] = [[w.code, w.message] for w in left.warnings]
     keeps = SelfGraph(
         store=graph.store,
         namespace=f"{graph.namespace}_merge_retired",

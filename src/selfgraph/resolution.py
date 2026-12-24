@@ -2143,7 +2143,8 @@ async def merge_entities(
     @param schema (Schema | None): the active schema, for type compatibility.
     @param decision (tuple[float, str]): the confidence and reason the merge record keeps.
     @param source_id (str | None): the insert that made the merge, which its record and warnings name.
-    @param contradiction (str): whether to settle contradictions on moved facts.
+    @param contradiction (str): "supersede" settles contradictions on moved facts, "warn" keeps both and reports them,
+        and "off" skips the check.
     @param caps (Mapping[str, RelationCap] | None): the schema's relation limits.
     @return (InsertResult): the survivor, what moved onto it, the merge record, and its warnings.
     """
@@ -2296,6 +2297,7 @@ async def merge_entities(
     for pid in sorted(prefs):
         if moved[pid] == pid:
             await runner.delete_edges(ns, pid)
+    settle = contradiction == "supersede"
     settlement_warnings: list[InsertWarning] = []
     relations = await _ops.upsert_relations(
         runner,
@@ -2303,8 +2305,8 @@ async def merge_entities(
         items,
         default_event_time=None,
         created_at=at,
-        contradiction=contradiction,
-        caps=caps,
+        contradiction="supersede" if settle else "off",
+        caps=caps if settle else None,
         warnings=settlement_warnings,
         via=[
             [_ops.moved_via(row, resolution.statements(rel)) for row in raw[rid]]
@@ -2324,7 +2326,7 @@ async def merge_entities(
     renamed = {**{rid: _rid_of(rel) for rid, (rel, _) in zip(evidence, items, strict=True)}, **moved}
     ended = [*(r for r in current if not r.is_current), *(p for p in prefs.values() if not p.is_current)]
     await _ops.retire_moved(runner, ns, ended, renamed, at)
-    if contradiction == "supersede":
+    if settle:
         for pref in preferences:
             current_pref = await _ops.get_preference(runner, ns, pref.id)
             if current_pref is not None:
@@ -2359,6 +2361,14 @@ async def merge_entities(
     await runner.delete_nodes(ns, L_PROFILE, [profile])
     await _ops._delete_evidence(runner, ns, absorbed_id)
     await _ops.delete_entity_nodes(runner, ns, [absorbed_id])
+    if contradiction == "warn":
+        written = [r for r in _ops.unique_by_id(relations) if r.created_at == at]
+        stated = [
+            p
+            for p in _ops.unique_by_id(preferences)
+            if p.created_at == at and survivor_id in (p.subject_entity, p.value_entity)
+        ]
+        settlement_warnings.extend(await _ops.moved_conflicts(runner, ns, written, stated, caps))
     return InsertResult(
         created_at=at,
         entities=[entity],
@@ -2367,8 +2377,7 @@ async def merge_entities(
         decisions=decisions,
         warnings=[
             *merge_warnings(records),
-            *settlement_warnings,
-            *(w.model_copy(update={"source_id": source_id}) for w in resolution.warnings),
+            *(w.model_copy(update={"source_id": source_id}) for w in (*settlement_warnings, *resolution.warnings)),
         ],
         merges=records,
     )
@@ -2991,6 +3000,8 @@ async def merge_bridges(
     bridges: Sequence[tuple[str, str, str, float, str]],
     schema: Schema | None,
     source_id: str | None,
+    contradiction: str = "off",
+    caps: Mapping[str, _ops.RelationCap] | None = None,
 ) -> list[InsertResult]:
     """Merge the entities a fuzzy candidate also matched into its target, so clusters do not depend on insert order.
 
@@ -3003,6 +3014,8 @@ async def merge_bridges(
         matched, and that match's confidence and reason.
     @param schema (Schema | None): the active schema, for type compatibility.
     @param source_id (str | None): the inserted source, if any.
+    @param contradiction (str): "warn" reports the contradictions a merge leaves, "off" skips the check.
+    @param caps (Mapping[str, RelationCap] | None): the schema's relation limits.
     @return (list[InsertResult]): one result per merge made.
     """
     parent: dict[str, str] = {}
@@ -3018,7 +3031,9 @@ async def merge_bridges(
             continue
         try:
             results.append(
-                await merge_entities(runner, ns, survivor, absorbed, schema, (confidence, reason), source_id)
+                await merge_entities(
+                    runner, ns, survivor, absorbed, schema, (confidence, reason), source_id, contradiction, caps
+                )
             )
         except ValidationError as exc:
             if exc.code != "relation_certified":

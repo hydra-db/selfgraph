@@ -761,8 +761,9 @@ export class Insert {
       if (source.source_id !== null && sourceVersion !== null) {
         await linkVersion(tx, ns, source.source_id, sourceVersion, source.fingerprint ?? null, incomplete || withheld);
       }
-      const bridged =
-        resolution === null ? [] : await mergeBridges(tx, ns, resolution.bridges ?? [], activeSchema, source.source_id);
+      const left = conflicts === "off" ? "off" : "warn";
+      const bridges = resolution?.bridges ?? [];
+      const bridged = await mergeBridges(tx, ns, bridges, activeSchema, source.source_id, left, caps);
       const result: InsertResult = {
         source_id: source.source_id,
         source_version: sourceVersion,

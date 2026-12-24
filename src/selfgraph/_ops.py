@@ -7538,6 +7538,45 @@ def _value_changed(pref: Preference, rivals: Iterable[Preference]) -> InsertWarn
     return InsertWarning(code="preference_value_changed", message=message)
 
 
+async def moved_conflicts(
+    runner: GraphPrimitives,
+    ns: str,
+    relations: Iterable[Relation],
+    preferences: Iterable[Preference],
+    caps: Mapping[str, RelationCap] | None,
+) -> list[InsertWarning]:
+    """Report the conflicts that relations and preferences a merge moved are left in, retiring none of them.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param relations (Iterable[Relation]): the relations the merge wrote; one that is not current is skipped.
+    @param preferences (Iterable[Preference]): the preferences the merge wrote; one that is not current is skipped.
+    @param caps (Mapping[str, RelationCap] | None): the schema's max_count limits, or None without a schema.
+    @return (list[InsertWarning]): a "contradiction" warning per relation over a max_count and per preference whose
+        opposite stance is current, and the "preference_value_changed" warnings.
+    """
+    caps, relations, pending = caps or {}, list(relations), {p.id: p for p in preferences}
+    found = await _endpoint_edges(runner, ns, caps, [(r.type, r.from_entity, r.to_entity) for r in relations])
+    current = {rid: _relation_of(e) for rid, e in found.items() if e["props"]["is_current"]}
+    moved = [current.pop(rel.id) for rel in relations if rel.id in current]
+    tracker = Contradictions(caps, "warn", current.values())
+    warnings = [w for r in moved for w in tracker.admit(r.id, r.type, r.from_entity, r.to_entity, tracker.rank(r))]
+    for pid, pref in list(pending.items()):
+        del pending[pid]
+        rivals = [old for old in await _key_rivals(runner, ns, pref) if old.id not in pending]
+        if all(old.id != pid for old in rivals):
+            continue
+        for old in rivals:
+            if old.value_entity == pref.value_entity and old.stance != pref.stance:
+                message = (
+                    f"preference {pid} contradicts current preference {old.id}, its opposite stance on the same value"
+                )
+                warnings.append(InsertWarning(code="contradiction", message=message))
+        changed = _value_changed(pref, rivals)
+        warnings.extend([changed] if changed is not None else [])
+    return warnings
+
+
 async def recheck_value_changes(
     runner: GraphPrimitives, ns: str, preferences: Iterable[Preference], warnings: list[InsertWarning]
 ) -> list[InsertWarning]:
