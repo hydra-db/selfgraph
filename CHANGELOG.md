@@ -29,6 +29,8 @@ under Unreleased here.
 - `diff` reports deletes, prunes, dedupes, and retired preferences (#879, #1177).
 - Inserted text has secrets and private blocks redacted (#1193).
 - `insert.extract` runs the graph's extraction on a text and writes nothing, so its facts can be stored later with `insert.text(facts=...)` (#1655).
+- `selfgraph tui` browses, asks, and repairs a graph in the terminal, and `--strip` watches it in six lines, with the `tui` extra. **Python**
+- `retrieve`, `path`, `neighbors`, `readiness`, `upsert facts`, `relation list --type`, `sync`, `code impact`, and `install` draw their result on a terminal at least 72 columns wide. Pipes, `--output text`, and `--output json` print what they did before. **Python**
 - `make dev`, `make test`, `make test-store`, and `make ci`, a store contract suite (`selfgraph.testing` and `@hydradb/selfgraph/testing`), and guides for adding a store or a code index language.
 
 ### Changed

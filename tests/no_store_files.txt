@@ -20,7 +20,9 @@ tests/test_precheck.py
 tests/test_public_types.py
 tests/test_schema_from_tables_surfaces.py
 tests/test_settings_surfaces.py
+tests/test_shell.py
 tests/test_skill_scripts.py
 tests/test_spec.py
 tests/test_store_protocol.py
 tests/test_sync_path_race.py
+tests/test_tui.py

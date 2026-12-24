@@ -232,7 +232,7 @@ selfgraph --store neo4j --uri bolt://localhost:7687 insert text "Jane runs Acme.
 selfgraph --store neo4j --uri bolt://localhost:7687 retrieve "who runs Acme" --context-only
 ```
 
-[`selfgraph studio`](https://github.com/hydra-db/selfgraph/blob/main/docs/studio.md) opens the graph in a local web app. It needs the `mcp` extra.
+[`selfgraph studio`](https://github.com/hydra-db/selfgraph/blob/main/docs/studio.md) opens the graph in a local web app. It needs the `mcp` extra. [`selfgraph tui`](https://github.com/hydra-db/selfgraph/blob/main/docs/tui.md) opens it in the terminal and needs the `tui` extra.
 
 `selfgraph install` writes the MCP config for you. By hand, set the connection in `env`, since clients do not pass your shell environment:
 

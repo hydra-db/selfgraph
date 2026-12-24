@@ -5,7 +5,7 @@ export const NAV = [
     title: "Build a graph",
     pages: ["inserting.md", "schema.md", "ontology.md", "resolution.md", "resources.md", "typescript.md"],
   },
-  { title: "Read it back", pages: ["retrieval.md", "studio.md"] },
+  { title: "Read it back", pages: ["retrieval.md", "studio.md", "tui.md"] },
   { title: "Configure", pages: ["backends.md", "tiers.md", "providers.md"] },
   { title: "Run it", pages: ["upgrading.md", "maintenance.md", "tracing.md", "telemetry.md", "errors.md"] },
   { title: "Lookup", pages: ["reference/index.md"] },

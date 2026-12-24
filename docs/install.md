@@ -40,6 +40,7 @@ again for your agents ([upgrading from 0.3](../README.md#upgrading-from-03)).
 | `ladybug` | The embedded LadybugDB backend, the maintained fork of Kuzu ([Backends](backends.md#ladybugdb)). | `--store ladybug`, and `selfgraph migrate --to-store ladybug`. |
 | `postgres` | The asyncpg driver. | `PgHydraDBStore` over Postgres tables ([Backends](backends.md#postgres-tables-read-only)). |
 | `mcp` | The MCP server. | `selfgraph mcp`. |
+| `tui` | The Textual package. | `selfgraph tui` ([Terminal app](tui.md)). |
 | `code` | Source code parsing with tree-sitter grammars at pinned versions. | `graph.code.index` ([Code](code.md)). |
 | `otel` | The OpenTelemetry API. | Spans for inserts, retrieval, and LLM calls ([Tracing](tracing.md)). |
 | `all` | Everything above except `falkordb-fast`, `ladybug`, and `postgres`. | All of the above except those three. |

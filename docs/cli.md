@@ -111,6 +111,13 @@ Text mode summarizes these results, the same way in both CLIs:
 | `readiness` | `ready:` with the namespace, store, and counts, or `not ready:` with why, then one `lint CODE: COUNT` line per lint issue. |
 | An entity, a relation, or a list or page of them | One line each: `ID  NAME  (TYPE)` or `ID  FROM -[TYPE]-> TO`, then `next cursor: ...` when there is one. |
 
+On a terminal at least 72 columns wide, the Python CLI draws some of these
+results when `--output` is `auto`: `retrieve`, `path`, `neighbors`, `readiness`,
+`upsert facts`, `relation list --type`, `sync`, `code impact`, and `install`. A
+fact that disagrees with another is orange. When an `upsert` causes one conflict,
+the drawing asks which fact to keep; `s` leaves both. `--output text`, `-q`, and
+`-v` turn the drawings off.
+
 Any other result, and every result in `json` mode, prints the JSON. Errors print
 the same structured lines on stderr in both modes ([exit codes](#exit-codes)).
 
@@ -128,6 +135,7 @@ such as `curl URL | selfgraph insert facts -` gets the whole input.
 | `version` | Prints the installed version as JSON. `--version` or `-V` prints it bare. |
 | `mcp` | Runs the [MCP](mcp.md) server over stdio with the global flags, or over streamable HTTP with `--transport http`, `--host`, `--port`, `--token`, and `--allowed-host` ([over HTTP](mcp.md#over-http)). `--tools` picks the [tool profile](mcp.md#tool-profiles), `--read-only` serves only its read tools, `--pin-namespace` keeps it in one namespace, and `--allow-remote-code` lets `index_code` fetch remote git URLs. |
 | `studio` | Opens [Studio](studio.md), a web app on `127.0.0.1` to browse and repair the graph, with `--port`, `--no-open`, and `--read-only`. Needs the `mcp` extra; Python only. |
+| `tui` | Opens the [terminal app](tui.md) to browse, ask, and repair the graph, with `--read-only`; `--strip` shows six lines that watch it. Needs the `tui` extra; Python only. |
 | `install` | Adds the MCP server to an agent's config. See [`install`](#install). |
 | `schema codegen FILE` | Emits [typed models](schema.md#generating-typed-models) in the CLI's SDK language. `-` reads schema JSON from stdin. |
 | `schema from-tables FILE` | Drafts schema JSON from table metadata, reading no rows and opening no connection. `-` reads stdin. |
