@@ -5948,6 +5948,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
     { source_id: "follow-up" },
   );
   out.retrieval_overflow = await overflow(graph);
+  out.answer_gaps = await answerGaps(graph);
   out.retrieval_ppr_ties = await pprTies(graph);
   out.retrieval_seed_rank = await seedRank(graph);
   out.navigation = await navigation(graph);
@@ -6681,6 +6682,33 @@ async function overflow(graph: SelfGraph): Promise<{ tight: string; full: string
   const tight = await g.retrieve("Ann", { k: 1, depth: 2, budget_tokens: 12 });
   const full = await g.retrieve("Ann", { k: 1, depth: 2 });
   return { tight: tight.context, full: full.context };
+}
+
+/**
+ * Check questions over stored values, shared names, and terms the graph lacks.
+ *
+ * @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+ * @return (Promise<object[]>): the reports.
+ */
+async function answerGaps(graph: SelfGraph): Promise<object[]> {
+  const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_gaps` });
+  const properties = {
+    desk: "Café north wing",
+    bio: `${"🚀".repeat(300)} pilot`,
+    motto: 'won\'t stop: 3.5% "analyses"',
+  };
+  await g.entities.create("Ann Lee", "Person", { properties });
+  await g.entities.create("Ann Wu", "Person", { properties: { desk: "south wing", floor: 3 } });
+  const reports: object[] = [];
+  for (const q of [
+    "Which Ann has the cafe desk?",
+    "Which pilot sits in the south?",
+    "who is the",
+    "Is the analysis 3.5%?",
+  ])
+    reports.push(await g.checkAnswerable(q));
+  reports.push(await g.checkAnswerable("x", { terms: ["ann", "3", "churn", "wing"] }));
+  return reports;
 }
 
 /**

@@ -496,7 +496,7 @@ def test_sqlite_check_answerable_reuses_vocabulary_until_the_database_changes(tm
             with _recorded(store) as seen:
                 first = await graph.check_answerable(question, terms=["region"])
                 assert await graph.check_answerable(question, terms=["region"]) == first
-            assert sum("json_each" in sql for sql, _ in seen) == 2
+            assert sum("json_each(CASE" in sql for sql, _ in seen) == 2
             assert first.missing == ["region"]
 
             await graph.insert.facts({"entities": [{"type": "Person", "name": "Bob", "properties": {"role": "B"}}]})
@@ -509,7 +509,7 @@ def test_sqlite_check_answerable_reuses_vocabulary_until_the_database_changes(tm
             with _recorded(store) as seen:
                 updated = await graph.check_answerable(question, terms=["region"])
                 assert await graph.check_answerable(question, terms=["region"]) == updated
-            assert sum("json_each" in sql for sql, _ in seen) == 2
+            assert sum("json_each(CASE" in sql for sql, _ in seen) == 2
             assert updated.missing == []
             assert updated.verdict == "answerable"
             assert set((await store.answer_vocabulary("sq"))["keys"]) == {"team", "role", "region"}

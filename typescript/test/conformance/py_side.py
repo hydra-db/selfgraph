@@ -4888,6 +4888,7 @@ async def write(graph):
         source_id="follow-up",
     )
     out["retrieval_overflow"] = await overflow(graph)
+    out["answer_gaps"] = await answer_gaps(graph)
     out["retrieval_ppr_ties"] = await ppr_ties(graph)
     out["retrieval_seed_rank"] = await seed_rank(graph)
     out["navigation"] = await navigation(graph)
@@ -6204,6 +6205,27 @@ async def overflow(graph):
     tight = await g.retrieve("Ann", k=1, depth=2, budget_tokens=12)
     full = await g.retrieve("Ann", k=1, depth=2)
     return {"tight": tight.context, "full": full.context}
+
+
+async def answer_gaps(graph):
+    """Check questions over stored values, shared names, and terms the graph lacks.
+
+    @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+    @return (list): the reports.
+    """
+    g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_gaps")
+    values = {"desk": "Café north wing", "bio": "🚀" * 300 + " pilot", "motto": 'won\'t stop: 3.5% "analyses"'}
+    await g.entities.create("Ann Lee", "Person", properties=values)
+    await g.entities.create("Ann Wu", "Person", properties={"desk": "south wing", "floor": 3})
+    questions = (
+        "Which Ann has the cafe desk?",
+        "Which pilot sits in the south?",
+        "who is the",
+        "Is the analysis 3.5%?",
+    )
+    reports = [await g.check_answerable(q) for q in questions]
+    reports.append(await g.check_answerable("x", terms=["ann", "3", "churn", "wing"]))
+    return [r.model_dump() for r in reports]
 
 
 async def ppr_ties(graph):

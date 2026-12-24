@@ -119,7 +119,7 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
         expect(first.missing).toEqual(["region"]);
         expect(await graph.checkAnswerable(question, { terms })).toEqual(first);
       });
-      expect(seen.filter(([sql]) => sql.includes("json_each"))).toHaveLength(2);
+      expect(seen.filter(([sql]) => sql.includes("json_each(CASE"))).toHaveLength(2);
 
       await graph.insert.facts({ entities: [{ type: "Person", name: "Bob", properties: { role: "B" } }] });
       expect(new Set((await store.answerVocabulary("sq")).keys)).toEqual(new Set(["team", "role"]));
@@ -136,7 +136,7 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
         expect(updated.verdict).toBe("answerable");
         expect(await graph.checkAnswerable(question, { terms })).toEqual(updated);
       });
-      expect(refreshed.filter(([sql]) => sql.includes("json_each"))).toHaveLength(2);
+      expect(refreshed.filter(([sql]) => sql.includes("json_each(CASE"))).toHaveLength(2);
       const expected = new Set(["team", "role", "region"]);
       expect(new Set((await store.answerVocabulary("sq")).keys)).toEqual(expected);
 

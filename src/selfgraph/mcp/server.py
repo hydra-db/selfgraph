@@ -584,13 +584,14 @@ async def check_answerable(
 ) -> dict[str, Any]:
     """Check whether the graph holds what a question asks about before retrieving or answering. terms are the
     key phrases of the question (names, types, attributes); pass them when you can, else they are read from the
-    question. Each term is matched to entities, types, definitions, relation types, property keys, or a quotable
-    source passage holding all its words; a schema term with nothing stored for it is schema_only and counts as
-    missing. verdict is answerable, partial (missing lists what the graph lacks), uncertain (matched entities are
-    not connected within depth hops, or only through a hub, or the terms passages cover share no passage), or
-    not_answerable. A note means the check is lexical and embedding seeds may still find the missing terms, so try
-    retrieve before concluding. truncated true means the store judged only the rows the question names and those
-    within depth hops, so a missing term may still be stored.
+    question. Each term is matched to entities, types, definitions, relation types, property keys, a quotable source
+    passage holding all its words, or a stored property value (matched_values); a schema term with nothing stored for it
+    is schema_only and counts as missing. verdict is answerable, partial (missing lists what the graph lacks), uncertain
+    (matched entities are not connected within depth hops, or only through a hub, or the terms passages cover share no
+    passage), or not_answerable. missing_information gives the reason for each gap, and ambiguities the terms several
+    entities match, so ask which one is meant. A note means the check is lexical and embedding seeds may still find the
+    missing terms, so try retrieve before concluding. truncated true means the store judged only the rows the question
+    names and those within depth hops, so a missing term may still be stored.
     as_of (ISO 8601 or relative such as 7d) judges the graph as it stood then; known_at judges only what the graph
     held at that time, leaving out facts and corrections written later."""
     g = await _graph_handle()

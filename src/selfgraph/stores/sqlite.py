@@ -828,6 +828,21 @@ class SQLiteStore(AutoCommitStore):
             found += docs(await self._rows(sql, [ns, L_ENTITY, ns, *batch]))
         return found
 
+    async def value_candidates(self, ns: str, spellings: list[list[str]]) -> list[dict]:
+        """Read the entities whose properties hold every spelling of some list, or any text that is not ASCII.
+
+        @param ns (str): namespace.
+        @param spellings (list[list[str]]): lists of folded word starts.
+        @return (list[dict]): the entities' properties.
+        """
+        held = "json_extract(n.doc, '$.properties_json')"
+        sql = (
+            f"{_NODES} FROM nodes n WHERE n.ns = ? AND n.label = ? AND {held} <> '{{}}' AND ({held} LIKE '%\\u%' OR "
+            f"EXISTS (SELECT 1 FROM json_each(?) t WHERE NOT EXISTS "
+            f"(SELECT 1 FROM json_each(t.value) w WHERE {held} NOT LIKE '%' || w.value || '%')))"
+        )
+        return docs(await self._rows(sql, [ns, L_ENTITY, _jv(spellings)]))
+
     async def answer_vocabulary(self, ns: str) -> dict[str, list]:
         """Read the distinct entity types, current relation types, and property keys of a namespace in SQL.
 

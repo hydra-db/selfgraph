@@ -616,8 +616,10 @@ describe("answerability, readiness lint, exports, and Cypher advice match Python
     const entities = a.entities.map(revive<Entity>);
     const relations = a.relations.map(revive<Relation>);
     const schema = asSchema(a.schema);
-    for (const [question, terms, depth, expected] of a.cases as Array<[string, string[] | null, number, unknown]>) {
-      expect(answerability(question, terms, entities, relations, a.keys, schema, depth), question).toEqual(expected);
+    for (const [question, terms, depth, expected] of a.cases as Array<[string, string[] | null, number, object]>) {
+      const report = answerability(question, terms, entities, relations, a.keys, schema, depth);
+      expect(report, question).toMatchObject(expected);
+      expect(!report.missing_information.length, question).toBe(report.verdict === "answerable");
     }
   });
 

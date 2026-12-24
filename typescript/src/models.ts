@@ -1201,9 +1201,33 @@ export interface PathResult {
 
 export interface TermCoverage {
   term: string;
-  status: "entity" | "type" | "definition" | "relation" | "property" | "passage" | "schema_only" | "missing";
+  status: "entity" | "type" | "definition" | "relation" | "property" | "passage" | "value" | "schema_only" | "missing";
   matches: string[];
   certified: boolean;
+}
+
+export interface MatchedValue {
+  term: string;
+  entity_id: string;
+  property: string;
+  value: string;
+}
+
+export interface MissingInformation {
+  reason: "no_terms" | "not_stored" | "schema_only" | "not_connected" | "hub_only" | "no_shared_passage";
+  terms: string[];
+}
+
+export interface AmbiguousEntity {
+  id: string;
+  name: string;
+  type: string;
+}
+
+export interface TermAmbiguity {
+  term: string;
+  count: number;
+  entities: AmbiguousEntity[];
 }
 
 export interface AnswerabilityReport {
@@ -1213,6 +1237,9 @@ export interface AnswerabilityReport {
   missing: string[];
   connected: boolean;
   hub_only: string[][];
+  matched_values: MatchedValue[];
+  missing_information: MissingInformation[];
+  ambiguities: TermAmbiguity[];
   /** Set when the check cannot rule out what embedding seeds would find. */
   note: string | null;
   truncated?: boolean;

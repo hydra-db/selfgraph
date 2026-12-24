@@ -219,6 +219,52 @@ def test_check_answerable_reads_the_graph_now_and_as_of():
         run(g.check_answerable("  "))
 
 
+def _gap_graph():
+    g = fresh_graph("gaps", schema=Schema.model_validate({"entities": [{"name": "Person"}, {"name": "Invoice"}]}))
+    people = [
+        {"name": "Ann Lee", "type": "Person", "properties": {"badge": "Zeta 7", "desk": "north wing"}},
+        {"name": "Ann Wu", "type": "Person", "properties": {"desk": "south wing"}},
+        {"name": "Bob", "type": "Person", "aliases": ["Bobby"], "properties": {"notes": "x" * 300 + " quarterly"}},
+        {"name": "Bob Ray", "type": "Person"},
+    ]
+    run(g.insert.facts({"entities": people}, schema_mode="off"))
+    run(g.relations.create("person:ann-lee", "KNOWS", "person:bob"))
+    return g
+
+
+def test_check_answerable_finds_a_term_in_a_stored_property_value():
+    g = _gap_graph()
+    report = run(g.check_answerable("who has badge zeta"))
+    assert [(t.term, t.status, t.matches) for t in report.terms][-1] == ("zeta", "value", ["person:ann-lee"])
+    assert report.verdict == "answerable" and report.missing_information == []
+    assert [v.model_dump() for v in report.matched_values] == [
+        {"term": "zeta", "entity_id": "person:ann-lee", "property": "badge", "value": "Zeta 7"}
+    ]
+    assert run(g.check_answerable("x", terms=["Bob", "Zeta 7"])).verdict == "answerable"
+    assert run(g.check_answerable("x", terms=["zeta 8"])).verdict == "not_answerable"
+    [long] = run(g.check_answerable("x", terms=["quarterly"])).matched_values
+    assert long.value == "x" * 200
+    apart = run(g.check_answerable("x", terms=["zeta", "south wing"]))
+    assert apart.verdict == "uncertain"
+    assert [m.model_dump() for m in apart.missing_information] == [
+        {"reason": "not_connected", "terms": ["zeta", "south wing"]}
+    ]
+    run(g.entities.update("person:ann-lee", properties={"badge": "Omega"}))
+    assert run(g.check_answerable("x", terms=["zeta"])).verdict == "not_answerable"
+
+
+def test_check_answerable_says_what_is_missing_and_which_names_are_ambiguous():
+    g = _gap_graph()
+    report = run(g.check_answerable("x", terms=["Ann", "Bob", "Invoice", "churn"]))
+    assert [(m.reason, m.terms) for m in report.missing_information] == [
+        ("schema_only", ["Invoice"]),
+        ("not_stored", ["churn"]),
+    ]
+    [ann] = report.ambiguities
+    assert (ann.term, ann.count, [e.id for e in ann.entities]) == ("Ann", 2, ["person:ann-lee", "person:ann-wu"])
+    assert [m.reason for m in run(g.check_answerable("where is the")).missing_information] == ["no_terms"]
+
+
 def test_check_answerable_does_not_report_dates_in_a_question_as_missing():
     g = employment_graph("trust")
     run(g.insert.facts({"relations": [works_at("acme", 2024)]}))

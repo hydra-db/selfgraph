@@ -771,6 +771,22 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
+   * Read the entities whose properties hold every spelling of some list, or any text that is not ASCII.
+   *
+   * @param ns (string): namespace.
+   * @param spellings (string[][]): lists of folded word starts.
+   * @return (Promise<Props[]>): the entities' properties.
+   */
+  async valueCandidates(ns: string, spellings: string[][]): Promise<Props[]> {
+    const held = "json_extract(n.doc, '$.properties_json')";
+    const sql =
+      `${NODES} FROM nodes n WHERE n.ns = ? AND n.label = ? AND ${held} <> '{}' AND (${held} LIKE '%\\u%' OR ` +
+      `EXISTS (SELECT 1 FROM json_each(?) t WHERE NOT EXISTS ` +
+      `(SELECT 1 FROM json_each(t.value) w WHERE ${held} NOT LIKE '%' || w.value || '%')))`;
+    return docs(await this.read(sql, [ns, L_ENTITY, JSON.stringify(spellings)]));
+  }
+
+  /**
    * Read the distinct entity types, current relation types, and property keys of a namespace in SQL.
    *
    * @param ns (string): namespace.
