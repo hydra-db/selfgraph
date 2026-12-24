@@ -13,6 +13,8 @@ from pydantic import (
     JsonValue,
     SecretStr,
     SerializerFunctionWrapHandler,
+    SkipValidation,
+    StrictBool,
     StrictFloat,
     field_validator,
     model_serializer,
@@ -54,6 +56,12 @@ __all__ = [
     "InsertResult",
     "InsertWarning",
     "Page",
+    "PlanNode",
+    "PlanRelation",
+    "PlanFilter",
+    "PlanOrder",
+    "QueryPlan",
+    "QueryResult",
     "DeleteResult",
     "DropNamespaceResult",
     "DecayResult",
@@ -1088,6 +1096,47 @@ class CypherResult(BaseModel):
             items = value.values() if isinstance(value, dict) else value
             pending.extend((item, depth + 1) for item in items if isinstance(item, containers))
         return rows
+
+
+class PlanNode(InputModel):
+    var: str
+    type: str | None = None
+
+
+class PlanRelation(InputModel):
+    var: str
+    from_node: str
+    to_node: str
+    type: str | None = None
+
+
+class PlanFilter(InputModel):
+    field: str
+    op: Literal["eq", "ne", "lt", "lte", "gt", "gte", "in", "starts_with"] = "eq"
+    value: Annotated[str | list[str], SkipValidation]
+
+
+class PlanOrder(InputModel):
+    field: str
+    descending: StrictBool = False
+
+
+class QueryPlan(TopInputModel):
+    input_label: ClassVar[str] = "query plan"
+
+    nodes: list[PlanNode]
+    relations: list[PlanRelation] = Field(default_factory=list)
+    where: list[PlanFilter] = Field(default_factory=list)
+    select: list[str]
+    order_by: list[PlanOrder] = Field(default_factory=list)
+    limit: Annotated[int, SkipValidation] = 50
+
+
+class QueryResult(BaseModel):
+    columns: list[str]
+    rows: list[dict[str, Any]]
+    query: str
+    params: dict[str, Any]
 
 
 class EntityInput(InputModel):

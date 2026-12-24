@@ -5951,6 +5951,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   out.retrieval_ppr_ties = await pprTies(graph);
   out.retrieval_seed_rank = await seedRank(graph);
   out.navigation = await navigation(graph);
+  out.query_plans = await queryPlans(graph);
   out.code_impact = await codeImpact(graph);
   out.code_change_impact = await codeChangeImpact(graph);
   out.code_at_commit = await codeAtCommit(graph);
@@ -7121,6 +7122,30 @@ async function retrievalEntityIds(graph: SelfGraph): Promise<unknown> {
       await errorOf(() => g.retrieve(null, { entity_ids: ["thing:zed"] })),
     ],
   });
+}
+
+/**
+ * Run the query plans of tests/fixtures/query-plans.json.
+ *
+ * @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+ * @return (Promise<unknown[]>): each plan's columns, rows, and query, or its error.
+ */
+async function queryPlans(graph: SelfGraph): Promise<unknown[]> {
+  const path = new URL("../../../tests/fixtures/query-plans.json", import.meta.url);
+  const cases = JSON.parse(readFileSync(path, "utf8"));
+  const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_plan`, schema: cases.schema });
+  await g.insert.facts(cases.facts);
+  const out: unknown[] = [];
+  for (const [plan] of cases.plans) {
+    try {
+      const result = await g.query(plan);
+      out.push([result.columns, result.rows, result.query]);
+    } catch (exc) {
+      if (!(exc instanceof ValidationError)) throw exc;
+      out.push([exc.code, exc.field ?? null, exc.message]);
+    }
+  }
+  return out;
 }
 
 /**

@@ -31,6 +31,7 @@ import {
   type MatchNodesOptions,
   type NodeRow,
   type Props,
+  type StorePlan,
   type UpsertNodeOptions,
 } from "../protocols.js";
 import { lookupKeys } from "../resolution.js";
@@ -60,6 +61,7 @@ import {
   within,
 } from "./cypherPrimitives.js";
 import { docs, edgeRow, firstDoc, mergedCurrentEdge } from "./docRows.js";
+import { type PlanOps, renderPlan } from "./plans.js";
 
 const EDGE = "RELATES";
 const KEY = "_SgEntityKey";
@@ -282,6 +284,11 @@ const docOf = (value: unknown): string => pyJsonDumps(value, { default: pyStr })
  */
 const same = (alias: string, key: string, param: string): string =>
   `NOT ${alias}.\`${requireIdentifier(key)}\` <> $${param}`;
+
+const PLAN_OPS: PlanOps = { in: (column, param) => `NOT (NOT ${column} IN ${param})` };
+
+const planColumn = (alias: string, field: string): string =>
+  `${alias}.\`${field === "id" ? "sid" : alias === "r" && field === "type" ? "etype" : field}\``;
 
 /**
  * Pick the edge column an unanchored match seeds its source vertices on.
@@ -2146,6 +2153,15 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
       params,
     );
     return res.rows.map(edgeRow);
+  }
+
+  async readPlan(ns: string, plan: StorePlan): Promise<[string, Props, CypherRow[]]> {
+    const head = plan.relation ? `(a:${L_ENTITY} {ns: $ns})-[r:${EDGE}]->(b:${L_ENTITY})` : `(a:${L_ENTITY})`;
+    const scope = plan.relation ? `${same("r", "ns", "ns")} AND NOT r.is_current <> true` : same("a", "ns", "ns");
+    const [where, items, tail, found] = renderPlan(plan, scope, planColumn, PLAN_OPS);
+    const query = `MATCH ${head} WHERE ${where} RETURN ${items} ${tail}`;
+    const params = { ns, ...found };
+    return [query, params, (await this._run(query, params)).rows];
   }
 
   async childNodes(

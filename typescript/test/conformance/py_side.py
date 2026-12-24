@@ -4891,6 +4891,7 @@ async def write(graph):
     out["retrieval_ppr_ties"] = await ppr_ties(graph)
     out["retrieval_seed_rank"] = await seed_rank(graph)
     out["navigation"] = await navigation(graph)
+    out["query_plans"] = await query_plans(graph)
     out["code_impact"] = await code_impact(graph)
     out["code_change_impact"] = await code_change_impact(graph)
     out["code_at_commit"] = await code_at_commit(graph)
@@ -6433,6 +6434,26 @@ async def plural_seeds(graph):
             "context": result.context,
             "verdict": (await g.check_answerable(query)).verdict,
         }
+    return out
+
+
+async def query_plans(graph):
+    """Run the query plans of tests/fixtures/query-plans.json.
+
+    @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+    @return (list): each plan's columns, rows, and query, or its error.
+    """
+    path = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "query-plans.json"
+    cases = json.loads(path.read_text(encoding="utf-8"))
+    g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_plan", schema=cases["schema"])
+    await g.insert.facts(cases["facts"])
+    out = []
+    for plan, _ in cases["plans"]:
+        try:
+            result = await g.query(plan)
+            out.append([result.columns, result.rows, result.query])
+        except ValidationError as exc:
+            out.append([exc.code, exc.field, str(exc)])
     return out
 
 

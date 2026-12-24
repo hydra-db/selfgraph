@@ -749,6 +749,45 @@ export interface CypherResult {
   warnings: string[];
 }
 
+export const PlanNode = z.strictObject({ var: z.string(), type: optString });
+export type PlanNode = z.input<typeof PlanNode>;
+
+export const PlanRelation = z.strictObject({
+  var: z.string(),
+  from_node: z.string(),
+  to_node: z.string(),
+  type: optString,
+});
+export type PlanRelation = z.input<typeof PlanRelation>;
+
+export const PlanFilter = z.strictObject({
+  field: z.string(),
+  op: z.enum(["eq", "ne", "lt", "lte", "gt", "gte", "in", "starts_with"]).default("eq"),
+  value: z.custom<string | string[]>((value) => value !== undefined, { error: "field required" }),
+});
+export type PlanFilter = z.input<typeof PlanFilter>;
+
+export const PlanOrder = z.strictObject({ field: z.string(), descending: z.boolean().default(false) });
+export type PlanOrder = z.input<typeof PlanOrder>;
+
+export const QueryPlan = z.strictObject({
+  nodes: z.array(PlanNode),
+  relations: z.array(PlanRelation).default([]),
+  where: z.array(PlanFilter).default([]),
+  select: z.array(z.string()),
+  order_by: z.array(PlanOrder).default([]),
+  limit: z.custom<number>().default(50),
+});
+export type QueryPlan = DeepReadonly<z.input<typeof QueryPlan>>;
+export type ParsedQueryPlan = z.output<typeof QueryPlan>;
+
+export interface QueryResult {
+  columns: string[];
+  rows: CypherRow[];
+  query: string;
+  params: Record<string, unknown>;
+}
+
 const EntityInputObject = z.strictObject({
   id: optString,
   type: entityText,

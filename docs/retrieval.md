@@ -786,6 +786,40 @@ From the CLI, run `selfgraph neighbors ID` and `selfgraph path FROM TO`, with
 [CLI](cli.md#neighbors-and-path)). The MCP tools are `neighbors` and
 `find_path`.
 
+## Query plans
+
+`graph.query` takes a typed plan instead of a Cypher string. The same plan runs on
+every store except Postgres, SQLite included, and reads only the graph's namespace.
+It is checked before it runs and has no way to write.
+
+```python
+result = await graph.query({
+    "nodes": [{"var": "p", "type": "Person"}, {"var": "c", "type": "Company"}],
+    "relations": [{"var": "w", "type": "WORKS_AT", "from_node": "p", "to_node": "c"}],
+    "where": [{"field": "c.name", "op": "starts_with", "value": "Ac"}],
+    "select": ["p.id", "p.name", "c.name"],
+    "order_by": [{"field": "p.name"}],
+    "limit": 20,
+})
+result.rows    # [{"p.id": "person:ann", "p.name": "Ann", "c.name": "Acme"}]
+result.query   # the statement the store ran, in its own dialect
+result.params  # the values bound to it
+```
+
+- A plan reads one node, or one relation between two different nodes. A relation is
+  read in its current version, even one whose `event_time` is still ahead.
+- A node has the fields `id`, `type`, `name`, `created_at`, and `updated_at`. A
+  relation has `id`, `type`, and `created_at`.
+- `op` is `eq` (the default), `ne`, `lt`, `lte`, `gt`, `gte`, `in` (with a list), or
+  `starts_with`. Every filter must hold. A time is ISO 8601 text or relative (`7d`).
+- `limit` is 1 to 1000, 50 by default. Ties, and a plan with no `order_by`, come in id
+  order. A result with `limit` rows may have left some out.
+- An optional `type` also matches by schema alias. An entity type the schema does not
+  declare matches only in the letter case it is stored in.
+
+A mistake in the plan raises [`unbound_variable`](errors.md#unbound_variable),
+[`unsupported_plan`](errors.md#unsupported_plan), or `invalid_argument`.
+
 ## Raw Cypher
 
 For queries the typed API does not cover, run Cypher directly. This counts the

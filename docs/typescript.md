@@ -69,6 +69,7 @@ unchanged.
 | `SelfGraph(store=..., llm=..., namespace=...)` | `new SelfGraph(store, { llm, namespace })` |
 | `SelfGraph.from_env()` / `SelfGraph.connect(...)` | `SelfGraph.fromEnv()` / `SelfGraph.connect({...})` |
 | `graph.run_cypher(q, params)` | `graph.runCypher(q, params)` |
+| `graph.query(plan)` | `graph.query(plan)` |
 | `graph.entities.create(name, type, id=..., properties=...)` | `graph.entities.create(name, type, { id, properties })` |
 | `graph.relations.versions(id, newest_first=False)` | `graph.relations.versions(id, { newest_first: false })` |
 | `graph.retrieve(q, max_nodes=100)` | `graph.retrieve(q, { max_nodes: 100 })` |

@@ -27,6 +27,7 @@ from ._embedding_cache import EmbeddingCache
 from ._execution import _WRITE_WARNINGS, _WRITING, _store_call
 from ._export import facts_document, obsidian_vault
 from ._maintenance import index_lint, inspect, namespace_lint, scan_entities, scan_relations
+from ._plan import resolve_plan
 from ._redact import Redact, redactor
 from ._serde import L_ENTITY, L_EVIDENCE, L_SOURCE_VERSION, L_TRACE, aware, decode_evidence, now
 from ._snapshot import check_snapshot, drop_rows, restore_rows, snapshot_rows
@@ -82,6 +83,8 @@ from .models import (
     NamespaceInfo,
     NeighborsResult,
     PathResult,
+    QueryPlan,
+    QueryResult,
     Readiness,
     Relation,
     RetrievalResult,
@@ -835,6 +838,38 @@ class SelfGraph:
         if len(result.rows) > max_rows:
             raise cypher_rows_error(max_rows)
         return result
+
+    @_store_call
+    @counted("query")
+    async def query(self, plan: QueryPlan | Mapping[str, Any], **options: Unpack[_NoOptions]) -> QueryResult:
+        """Read rows with a typed plan instead of a Cypher string, on this graph's namespace only.
+
+        The plan names one node, or one relation between two nodes, and the fields to filter, return, and sort on. The
+        same plan runs on every store but Postgres, and cannot write. A relation is read in its current version.
+
+        Args:
+            plan: a QueryPlan, or a mapping with nodes, relations, where, select, order_by, and limit (1 to 1000).
+
+        Returns:
+            the rows, keyed by the selected fields, with the query and parameters the store ran.
+        """
+        check_options("query", options, [])
+        given = as_input(QueryPlan, plan, "query plan")
+        if given is None:
+            raise ValidationError("query plan cannot be null", field="plan")
+        reader = await self._reader()
+        wanted = resolve_plan(given, self._schema)
+        read = getattr(reader, "read_plan", None)
+        if read is None:
+            raise StoreError(f"{type(reader).__name__} cannot run a query plan", code="unsupported_read")
+        query, params, rows = await read(self.namespace, wanted)
+        columns = list(dict.fromkeys(given.select))
+        return QueryResult(
+            columns=columns,
+            rows=[{name: row[f"c{i}"] for i, name in enumerate(columns)} for row in rows],
+            query=query,
+            params=params,
+        )
 
     @overload
     async def retrieve(

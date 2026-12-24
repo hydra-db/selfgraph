@@ -59,12 +59,15 @@ import {
   type NamespaceInfo,
   type NeighborsResult,
   type PathResult,
+  QueryPlan,
+  type QueryResult,
   type Readiness,
   type ReadinessCounts,
   type RetrievalResult,
   type SearchResult,
 } from "./models.js";
 import * as ops from "./ops.js";
+import { resolvePlan } from "./plan.js";
 import {
   type Embedder,
   type Extractor,
@@ -531,6 +534,31 @@ export class SelfGraph {
     }
     if (result.rows.length > max_rows) throw cypherRowsError(max_rows);
     return result;
+  }
+
+  /**
+   * Read rows with a typed plan instead of a Cypher string, on this graph's namespace only. The plan names one node, or one relation between two nodes, and the fields to filter, return, and sort on. The same plan runs on every store but Postgres, and cannot write. A relation is read in its current version.
+   *
+   * @param plan (QueryPlan): nodes, relations, where, select, order_by, and limit (1 to 1000).
+   * @return (QueryResult): the rows, keyed by the selected fields, with the query and parameters the store ran.
+   */
+  async query(plan: QueryPlan): Promise<QueryResult> {
+    const given = asInput(QueryPlan, plan, "query plan");
+    if (given === null) throw new ValidationError("query plan cannot be null", { field: "plan" });
+    return this.graph.read(async (store, ns) => {
+      const wanted = resolvePlan(given, this.graph.schema);
+      if (!store.readPlan) {
+        throw new StoreError(`${store.constructor.name} cannot run a query plan`, { code: "unsupported_read" });
+      }
+      const [query, params, rows] = await store.readPlan(ns, wanted);
+      const columns = [...new Set(given.select)];
+      return {
+        columns,
+        rows: rows.map((row) => Object.fromEntries(columns.map((name, i) => [name, row[`c${i}`]!]))),
+        query,
+        params,
+      };
+    });
   }
 
   /**

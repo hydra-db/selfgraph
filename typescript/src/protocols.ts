@@ -1,6 +1,6 @@
 import type { z } from "zod";
 import type { CypherLimits } from "./internal/cypherGuard.js";
-import type { CypherResult, Extraction, InsertWarning, JsonValue, ParsedDocument } from "./models.js";
+import type { CypherResult, CypherRow, Extraction, InsertWarning, JsonValue, ParsedDocument } from "./models.js";
 
 export type Props = Record<string, unknown>;
 
@@ -19,6 +19,14 @@ export interface MatchNodesOptions {
   skip?: number;
   limit?: number;
   id_gt?: string | null;
+}
+
+export interface StorePlan {
+  relation: boolean;
+  where: [alias: string, field: string, op: string, value: string | string[]][];
+  select: [alias: string, field: string][];
+  order_by: [alias: string, field: string, descending: boolean][];
+  limit: number;
 }
 
 export type NodeRow = readonly [id: string, props: Props];
@@ -271,6 +279,14 @@ export interface GraphPrimitives {
    * @return (Props[]): the matching entities' properties.
    */
   entitiesMatching?(ns: string, keys: Iterable<string>): Promise<Props[]>;
+  /**
+   * Render a resolved query plan in the store's dialect and run it, for a store that can serve graph.query.
+   *
+   * @param ns (string): the namespace.
+   * @param plan (StorePlan): the plan.
+   * @return ([string, Props, CypherRow[]]): the query, its parameters, and the rows, keyed c0, c1, ... as selected.
+   */
+  readPlan?(ns: string, plan: StorePlan): Promise<[string, Props, CypherRow[]]>;
   /**
    * Read the entities whose names hold one of some query words, for a store that cannot list every entity.
    *
