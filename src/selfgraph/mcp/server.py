@@ -91,9 +91,11 @@ __all__ = ["configure", "close", "build_server", "run_stdio", "run_http", "TOOLS
 
 class _Evidence(list[ContextEvidence]):
     def __init__(self) -> None:
-        """A session's numbered evidence, with the lock that keeps its numbered retrieves one at a time."""
+        """A session's numbered evidence, the graph it last switched to, and the lock that runs its numbered retrieves
+        one at a time."""
         super().__init__()
         self.lock = asyncio.Lock()
+        self.graph: SelfGraph | None = None
 
 
 @dataclass
@@ -436,6 +438,7 @@ async def close() -> None:
     """
     graph, _state.graph = _state.graph, None
     opening, _state.opening = _state.opening, None
+    _state.evidence.graph = None
     if opening is not None:
         if not opening.done():
             opening.cancel()
@@ -549,7 +552,9 @@ async def use_namespace(namespace: str) -> dict[str, Any]:
         _state.graph, _state.settings = switched, settings
     else:
         selected[0] = switched
-    _session_evidence.get(_state.evidence).clear()
+    evidence = _session_evidence.get(_state.evidence)
+    evidence.clear()
+    evidence.graph = switched
     listed = await switched.namespaces()
     held = {n.namespace: n for n in listed}.get(namespace)
     similar = similar_namespaces(namespace, listed)
@@ -1543,7 +1548,8 @@ async def retrieve(
             rerank=rerank,
             context_format=context_format,
         )
-        held.extend(result.evidence or ())
+        if held.graph is None or held.graph is g:
+            held.extend(result.evidence or ())
     if _pinned_namespace(_state.settings or settings_from_env()):
         result.similar = []
     data = to_jsonable(result)

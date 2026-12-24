@@ -553,6 +553,8 @@ get distinct numbers.
 `check_citations` checks an answer against all the evidence numbered
 `retrieve` calls returned in the session. Each client session, over stdio or
 [HTTP](#over-http), keeps its own. `use_namespace` and `configure()` clear it.
+A numbered `retrieve` still running when `use_namespace` switches returns its
+records, but `check_citations` does not accept them in the new namespace.
 With no numbered evidence in the session, `check_citations` fails with
 `invalid_argument` and no `field`.
 
