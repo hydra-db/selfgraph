@@ -159,6 +159,17 @@ def _readiness(data: dict[str, Any], quiet: bool, color: bool) -> list[str]:
     return [head, *(f"lint {issue['code']}: {issue['count']}" for issue in data.get("lint") or [])]
 
 
+def _doctor(data: dict[str, Any], quiet: bool, color: bool) -> list[str]:
+    """Render a doctor report: one line per check with its fix below; quiet lists only the checks that failed."""
+    lines = []
+    for row in data["checks"]:
+        if quiet and row["status"] != "fail":
+            continue
+        status = paint(row["status"].ljust(4), {"ok": "green", "warn": "yellow", "fail": "red"}[row["status"]], color)
+        lines += [f"{status}  {row['name']}: {row['detail']}", *([f"      fix: {row['fix']}"] if row["fix"] else [])]
+    return lines
+
+
 def _changes(items: list[dict[str, Any]], at: str) -> dict[str, int]:
     """Count the records an insert created, updated, and left unchanged, from their timestamps."""
     counts: dict[str, int] = dict.fromkeys(_CHANGES, 0)
@@ -211,6 +222,8 @@ def summary(data: object, *, verbose: int = 0, quiet: bool = False, color: bool 
         lines = _code(data, quiet, color)
     elif isinstance(data, dict) and "ready" in data and "reachable" in data:
         lines = _readiness(data, quiet, color)
+    elif isinstance(data, dict) and set(data) == {"ok", "checks"}:
+        lines = _doctor(data, quiet, color)
     elif isinstance(data, dict) and "source_version" in data and isinstance(data.get("entities"), list):
         lines = _insert(data, quiet, color)
     else:

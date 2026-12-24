@@ -27,7 +27,7 @@ import { peerDependencies } from "../package.json";
 import { maskUri, redactUris, ValidationError } from "./errors.js";
 import { log } from "./internal/log.js";
 import { moduleUrl } from "./internal/optional.js";
-import { isPlainObject, pyRepr, shellQuote } from "./internal/py.js";
+import { isPlainObject, pyJsonDumps, pyRepr, shellQuote } from "./internal/py.js";
 import { type LLMArg, llmConfig, llmPackages } from "./llm/index.js";
 import { checkLlmTasks } from "./llm/tasks.js";
 import {
@@ -1149,10 +1149,24 @@ function pickAgents(names: string[], user: boolean, roots: Record<Scope, string>
 }
 
 /**
+ * Whether install would change a file, or any skill file it does not keep.
+ *
+ * @param c (Change): the change, whose changed is not worked out yet.
+ * @param old (string | null): the file's text, or null when it does not exist.
+ * @return (boolean): true when it would.
+ */
+function wouldChange(c: Omit<Change, "changed">, old: string | null): boolean {
+  if (!c.files || !Object.keys(c.files).length) return c.text !== old;
+  return Object.entries(c.files).some(
+    ([rel, value]) => !c.kept?.includes(rel) && differs(join(dirname(c.path), rel), value, c.shown),
+  );
+}
+
+/**
  * Work out every file install would write or remove, reading them all before anything is written.
  *
  * @param names (string[]): the agents named on the command line; none means every detected one.
- * @param options ({ user: boolean; remove: boolean; command: string; args: string[]; settings: Record<string, string>; cwd: string; home: string; force?: boolean }): the scope, whether to remove, the server command, the settings given as flags (written to the env as SELFGRAPH_*), the project and home folders, and whether to overwrite skill files edited since install wrote them.
+ * @param options ({ user: boolean; remove: boolean; command: string; args: string[]; settings: Record<string, string>; cwd: string; home: string; force?: boolean; check?: boolean }): the scope, whether to remove, the server command, the settings given as flags (written to the env as SELFGRAPH_*), the project and home folders, whether to overwrite skill files edited since install wrote them, and whether to only compare, which keeps the tool profile, keys, and env of a project entry too and warns of nothing.
  * @return (Change[]): one change per file, in output order.
  */
 export function planInstall(
@@ -1169,6 +1183,7 @@ export function planInstall(
     tools?: string | null;
     readOnly?: boolean;
     force?: boolean;
+    check?: boolean;
   },
 ): Change[] {
   const given = absoluteUri(options.settings, options.cwd, options.user);
@@ -1184,6 +1199,7 @@ export function planInstall(
       throw new ValidationError(`${name} has no user-level config; run install ${name} without --global`);
     const scope: Scope = !options.user && agent.files.project ? "project" : "user";
     const project = scope === "project";
+    const strict = project && !options.check;
     if (options.existingOnly) {
       const old = read(join(roots[scope], agent.files[scope]!), agent.files[scope]!);
       let present: boolean;
@@ -1229,7 +1245,7 @@ export function planInstall(
       let packages: string[] | undefined;
       let trust: Change["trust"];
       const trustFile = join(options.home, ...TRUST);
-      const mode = entryMode(project, trustFile, path, old, agent.key);
+      const mode = entryMode(strict, trustFile, path, old, agent.key);
       if (rel === notes) {
         const block = options.remove ? null : `${NOTES_START}\n${installedSkill(memory)[MEMORY]}${NOTES_END}\n`;
         const head = rel.endsWith(".mdc") ? MDC_HEAD : "";
@@ -1243,7 +1259,7 @@ export function planInstall(
         if (entry)
           entry.args = [
             ...options.args,
-            ...profileFlags(project ? [] : previous, options.tools ?? null, options.readOnly === true),
+            ...profileFlags(strict ? [] : previous, options.tools ?? null, options.readOnly === true),
           ];
         text = write(entry);
         if (entry && text !== null)
@@ -1264,31 +1280,90 @@ export function planInstall(
         kept = editedSkill(dirname(path), shown, files, options.force === true);
       }
       const isPrivate = scope === "user" && rel === agent.files[scope];
-      if (old !== null || text !== null)
-        changes.push({
-          agent: name,
-          path,
-          shown,
-          text,
-          files,
-          packages,
-          private: isPrivate,
-          secret: isPrivate && !options.remove && text !== null && holdsSecret(text, agent.key),
-          kept,
-          trust,
-          changed:
-            files && Object.keys(files).length
-              ? Object.entries(files).some(
-                  ([rel, value]) => !kept.includes(rel) && differs(join(dirname(path), rel), value, shown),
-                )
-              : text !== old,
-        });
+      const change = {
+        agent: name,
+        path,
+        shown,
+        text,
+        files,
+        packages,
+        private: isPrivate,
+        secret: isPrivate && !options.remove && text !== null && holdsSecret(text, agent.key),
+        kept,
+        trust,
+      };
+      if (old !== null || text !== null) changes.push({ ...change, changed: wouldChange(change, old) });
     }
   }
+  if (options.check) return changes;
   process.stderr.write(
     [...warnings.map((warning) => `warning: ${warning}\n`), ...[...printed].map((note) => `note: ${note}\n`)].join(""),
   );
   return changes;
+}
+
+/** One file of an install check: its agent, the file as shown, its state, and the command that updates it. */
+export type FileState = { agent: string; shown: string; state: string; fix: string | null };
+
+/**
+ * Say how each file of a check compares with what install would write, and whether the server's packages are there.
+ *
+ * @param changes (Change[]): the changes planInstall worked out with check.
+ * @param home (string): the user's home folder.
+ * @return (FileState[]): each file with its state (current, edited, outdated, or missing), and for the last two the install command that previews the update, or that installs the packages.
+ */
+export function changeStates(changes: Change[], home: string): FileState[] {
+  const rows: FileState[] = [];
+  let flags: string[] = [];
+  for (const c of changes) {
+    const key = AGENT_SPECS[c.agent]!.key;
+    const old = read(c.path, c.shown) ?? "";
+    let present = old.trim() !== "";
+    if (c.packages) {
+      present &&= entryCommand(old, key) !== null;
+      flags = present ? profileFlags(previousArgs(old, key, c.shown), null, false) : [];
+    } else if (!c.files) present = old.includes(NOTES_START);
+    const sorted = (text: string) => pyJsonDumps(JSON.parse(text), { sortKeys: true });
+    const changed = c.changed && !(c.packages && key !== null && present && sorted(old) === sorted(c.text!));
+    const state = changed ? (present ? "outdated" : "missing") : c.kept?.length ? "edited" : "current";
+    const scope = c.shown.startsWith("~/") ? ["--global"] : [];
+    const fix = ["selfgraph install", c.agent, ...scope, ...flags.map(shellQuote)].join(" ");
+    rows.push({ agent: c.agent, shown: c.shown, state, fix: changed ? `${fix} --dry-run` : null });
+    if (c.packages && missingPackages(home, c.packages).length)
+      rows.push({ agent: c.agent, shown: "~/.selfgraph/mcp packages", state: "missing", fix: changed ? null : fix });
+  }
+  return rows;
+}
+
+/**
+ * Check each agent config that has a selfgraph entry, the project's and the user's, as rows of selfgraph doctor.
+ *
+ * @param project (string): the project folder.
+ * @param home (string): the user's home folder.
+ * @return (Array<[status: string, detail: string, fix: string | null]>): each row's status, its agent with the state of each file, and the fix, the command that previews an update, or null when the files are current.
+ */
+export function entryStates(project: string, home: string): Array<[string, string, string | null]> {
+  const rows: Array<[string, string, string | null]> = [];
+  for (const [name, agent] of Object.entries(AGENT_SPECS)) {
+    for (const scope of ["project", "user"] as const) {
+      const file = agent.files[scope];
+      if (file === undefined || (scope === "user" && home === project && file === agent.files.project)) continue;
+      const shown = scope === "project" ? file : `~/${file}`;
+      try {
+        const text = read(join(scope === "project" ? project : home, file), shown);
+        if (!text?.trim() || entryCommand(text, agent.key) === null) continue;
+        const plan = { user: scope === "user", remove: false, ...serverCommand(home), settings: {} };
+        const states = changeStates(planInstall([name], { ...plan, cwd: project, home, check: true }), home);
+        const fix = states.find((row) => row.fix !== null)?.fix ?? null;
+        const files = states.map((row) => `${row.shown} ${row.state}`).join(", ");
+        rows.push([fix ? "warn" : "ok", `${name}: ${files}`, fix]);
+      } catch (exc) {
+        if (!(exc instanceof ValidationError)) throw exc;
+        rows.push(["fail", `${name}: ${shown}: ${exc.message}`, `correct ${shown}, then run selfgraph doctor again`]);
+      }
+    }
+  }
+  return rows;
 }
 
 /** Diff a planned file. @param change (Change): plan. @return (string[]): redacted unified diff. */
@@ -1462,7 +1537,7 @@ function skillWrites(c: Change): Array<[string, string]> {
  * @param remove (boolean): the file is removed rather than written.
  * @return (boolean): true when the write or removal would be allowed.
  */
-function writable(path: string, remove: boolean): boolean {
+export function writable(path: string, remove: boolean): boolean {
   let target = path;
   if (remove || !existsSync(path)) {
     target = dirname(path);
@@ -2323,6 +2398,17 @@ function writeManifest(path: string): void {
 }
 
 /**
+ * List the packages the MCP server runs from that the server folder lacks.
+ *
+ * @param home (string): the user's home folder.
+ * @param packages (string[]): the optional packages the entries need, such as kuzu.
+ * @return (string[]): the missing package specs.
+ */
+function missingPackages(home: string, packages: string[]): string[] {
+  return [...new Set([...SERVER_PACKAGES, ...packages])].filter((spec) => !hasPackage(serverFolder(home), spec));
+}
+
+/**
  * Put the packages the MCP server runs from in the server folder, installing only those it lacks.
  *
  * @param home (string): the user's home folder.
@@ -2336,7 +2422,7 @@ export function installServer(
   run: (folder: string, args: string[]) => unknown = runNpm,
 ): void {
   const folder = serverFolder(home);
-  const missing = [...new Set([...SERVER_PACKAGES, ...packages])].filter((spec) => !hasPackage(folder, spec));
+  const missing = missingPackages(home, packages);
   if (!missing.length) return;
   const args = ["install", "--prefix", folder, "--no-audit", "--no-fund", ...missing];
   try {
