@@ -321,6 +321,7 @@ export function factsDocument(
           start_offset: ev.start_offset,
           end_offset: ev.end_offset,
           confidence: ev.confidence,
+          alignment: ev.alignment,
         }),
       );
   };

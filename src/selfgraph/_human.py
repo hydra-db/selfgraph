@@ -182,6 +182,8 @@ def _insert(data: dict[str, Any], quiet: bool, color: bool) -> list[str]:
         items = data.get(key) or []
         if items or key in ("entities", "relations"):
             lines.append(f"{key}: {_tally(_changes(items, data['created_at']), _CHANGES, color) or 'none'}")
+    if data.get("held"):
+        lines.append(f"held: {_count(len(data['held']), 'fact')} whose quote failed the check")
     retired = (data.get("source_diff") or {}).get("retired") or []
     return lines + ([f"retired: {_count(len(retired), 'relation')}"] if retired else [])
 

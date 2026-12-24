@@ -34,6 +34,7 @@ export function evidenceOf(e: Partial<Evidence> & Pick<Evidence, "source_id" | "
     start_offset: e.start_offset ?? null,
     end_offset: e.end_offset ?? null,
     confidence: e.confidence ?? null,
+    alignment: e.alignment ?? null,
   };
 }
 

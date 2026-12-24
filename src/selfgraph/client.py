@@ -75,6 +75,7 @@ from .models import (
     ExtractionInstructions,
     ExtractionPrompts,
     GraphDiff,
+    HeldFact,
     InsertResult,
     InsertWarning,
     JsonValue,
@@ -1699,6 +1700,7 @@ class SelfGraph:
         chunking: Chunking = "tokens",
         fingerprint: str | None = None,
         held: frozenset[str] | None = None,
+        held_facts: Sequence[HeldFact] = (),
         sizes: tuple[int, int] | None = None,
     ) -> InsertResult:
         """Validate and write facts, with optional source provenance, in one store transaction.
@@ -1724,6 +1726,8 @@ class SelfGraph:
         @param fingerprint (str | None): the extraction settings that produced the facts, stored on the source version.
         @param held (frozenset[str] | None): the lowercased names an item dropped from extraction named, whose facts an
             incomplete version keeps; None keeps every fact of an incomplete version.
+        @param held_facts (Sequence[HeldFact]): the extracted facts whose quote failed the check, reported with the
+            result; what older versions stated between the same entities is not retired.
         @param sizes (tuple[int, int] | None): the chunk size and overlap from chunk_sizes, or None for the defaults.
         @return (InsertResult): the insert result.
         """
@@ -1945,6 +1949,7 @@ class SelfGraph:
                 if stale and not replace_source and not self._finishes_incomplete:
                     withheld = bool(stale - (await _ops._nodes_by_id(tx, ns, L_ENTITY, sorted(stale))).keys())
                 kept = await _ops.held_targets(tx, ns, stale, held) if incomplete and held is not None else set()
+                kept |= await _ops.restated_by_held(tx, ns, stale, held_facts)
                 if kept:
                     await _ops.record_evidence(tx, ns, kept, base_evidence, created_at)
                 retired, notes, marks = (
@@ -2002,6 +2007,7 @@ class SelfGraph:
                         *found,
                     )
                 ],
+                held=list(held_facts),
                 merges=merges,
                 tiers=used,
                 source_diff=diff,

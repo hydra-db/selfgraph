@@ -2950,6 +2950,7 @@ export async function mergeEntities(
       ...settlementWarnings,
       ...resolution.warnings.map((w) => ({ ...w, source_id: sourceId })),
     ],
+    held: [],
     merges,
     tiers: {},
     source_diff: null,

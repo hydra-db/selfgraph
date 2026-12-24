@@ -62,6 +62,7 @@ import {
   type Entity,
   type Evidence,
   entityError,
+  type HeldFact,
   type InsertResult,
   type InsertWarning,
   insertWarning,
@@ -434,6 +435,7 @@ export function evidenceFromInputs(
       start_offset: ev.start_offset,
       end_offset: ev.end_offset,
       confidence: ev.confidence,
+      alignment: ev.alignment,
     });
   });
 }
@@ -7060,6 +7062,7 @@ export async function replaceSource(
  * @param ns (string): the namespace.
  * @param candidateIds (Iterable<string>): the candidate ids.
  * @param names (ReadonlySet<string>): the entity names or aliases to look for, matched by canonical name.
+ * @param every (boolean): list only the candidates whose every end has such a name.
  * @return (Set<string>): the candidates with an endpoint, subject, value, actor, or outcome of such a name.
  */
 export async function heldTargets(
@@ -7067,6 +7070,7 @@ export async function heldTargets(
   ns: string,
   candidateIds: Iterable<string>,
   names: ReadonlySet<string>,
+  every = false,
 ): Promise<Set<string>> {
   const candidates = names.size ? [...new Set(candidateIds)].sort(comparePy) : [];
   const traces = await nodesById(runner, ns, L_TRACE, candidates);
@@ -7099,7 +7103,35 @@ export async function heldTargets(
     )
       named.add(eid);
   }
-  return new Set([...ends].filter(([, held]) => [...held].some((e) => named.has(e))).map(([rid]) => rid));
+  const kept = [...ends].filter(
+    ([, held]) => [...held].some((e) => named.has(e)) && (!every || [...held].every((e) => named.has(e))),
+  );
+  return new Set(kept.map(([rid]) => rid));
+}
+
+/**
+ * List the relations, preferences, and decisions among some ids that link the same entities as a held fact.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param candidateIds (Iterable<string>): the candidate ids.
+ * @param facts (readonly HeldFact[]): the held facts; each step of a held decision counts as one.
+ * @return (Set<string>): the candidates whose ends are all named by one held fact.
+ */
+export async function restatedByHeld(
+  runner: Runner,
+  ns: string,
+  candidateIds: Iterable<string>,
+  facts: readonly HeldFact[],
+): Promise<Set<string>> {
+  const keys = ["from_entity", "to_entity", "subject_entity", "value_entity", "actor_entity", "outcome_entity"];
+  const rows = facts.flatMap((held) => [held.fact, ...((held.fact.steps ?? []) as JsonObject[])]);
+  const ends = rows.map((row) => keys.map((key) => (row[key] as string | null) ?? "").filter((name) => pyStrip(name)));
+  const near = await heldTargets(runner, ns, candidateIds, new Set(ends.flat()));
+  const found = new Set<string>();
+  for (const names of near.size ? ends : [])
+    for (const id of await heldTargets(runner, ns, near, new Set(names), true)) found.add(id);
+  return found;
 }
 
 /**

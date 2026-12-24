@@ -91,6 +91,7 @@ from .models import (
     Evidence,
     EvidenceInput,
     Extraction,
+    HeldFact,
     InsertResult,
     InsertWarning,
     NamespaceInfo,
@@ -646,6 +647,7 @@ def evidence_from_inputs(
                 start_offset=ev.start_offset,
                 end_offset=ev.end_offset,
                 confidence=ev.confidence,
+                alignment=ev.alignment,
             )
         )
     return out
@@ -6538,13 +6540,36 @@ async def replace_source(
     return await _supersede_source(runner, ns, source_id, version, version, stale, at, known, restated, was_current)
 
 
-async def held_targets(runner: GraphPrimitives, ns: str, ids: Iterable[str], names: frozenset[str]) -> set[str]:
+async def restated_by_held(runner: GraphPrimitives, ns: str, ids: Iterable[str], facts: Sequence[HeldFact]) -> set[str]:
+    """List the relations, preferences, and decisions among some ids that link the same entities as a held fact.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param ids (Iterable[str]): the candidate ids.
+    @param facts (Sequence[HeldFact]): the held facts; each step of a held decision counts as one.
+    @return (set[str]): the candidates whose ends are all named by one held fact.
+    """
+    keys = ("from_entity", "to_entity", "subject_entity", "value_entity", "actor_entity", "outcome_entity")
+    held_rows = cast("list[dict[str, Any]]", [held.fact for held in facts])
+    rows = [row for fact in held_rows for row in (fact, *(fact.get("steps") or []))]
+    ends = [frozenset(row[key] for key in keys if (row.get(key) or "").strip()) for row in rows]
+    near = await held_targets(runner, ns, ids, frozenset().union(*ends))
+    found: set[str] = set()
+    for names in ends if near else ():
+        found |= await held_targets(runner, ns, near, names, every=True)
+    return found
+
+
+async def held_targets(
+    runner: GraphPrimitives, ns: str, ids: Iterable[str], names: frozenset[str], every: bool = False
+) -> set[str]:
     """List the relations, preferences, and decisions among some ids that touch an entity with one of some names.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param ids (Iterable[str]): the candidate ids.
     @param names (frozenset[str]): the entity names or aliases to look for, matched by canonical name.
+    @param every (bool): list only the candidates whose every end has such a name.
     @return (set[str]): the candidates with an endpoint, subject, value, actor, or outcome of such a name.
     """
     candidates = sorted(set(ids)) if names else []
@@ -6562,7 +6587,7 @@ async def held_targets(runner: GraphPrimitives, ns: str, ids: Iterable[str], nam
         wanted = held.setdefault(row["type"], {_ids._canonical_name(row["type"], n) for n in names})
         if any(_ids._canonical_name(row["type"], n) in wanted for n in [row["name"], *(row.get("aliases") or [])]):
             named.add(eid)
-    return {rid for rid, held in ends.items() if held & named}
+    return {rid for rid, held in ends.items() if held & named and (not every or held <= named)}
 
 
 async def remove_source(

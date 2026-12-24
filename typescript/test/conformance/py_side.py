@@ -3215,7 +3215,8 @@ def mcp_insert_reply():
     diff = {"kept": [f"r{i}" for i in range(60)], "added": ["r60"], "retired": []}
     codes = [{"code": f"c{i}", "message": ""} for i in range(53)]
     small = {"entities": ids[:2], "relations": [], "preferences": [], "decisions": [], "warnings": [], "merges": []}
-    long = {**small, "entities": ids, "relations": ids[:3], "warnings": warnings}
+    small["held"] = []
+    long = {**small, "entities": ids, "relations": ids[:3], "warnings": warnings, "held": [{"quote": None}] * 55}
     cases = [
         ({**small, "source_diff": None}, False),
         ({**long, "source_diff": diff}, False),
@@ -4053,7 +4054,8 @@ async def quotes_located(graph):
     """Insert texts with evidence quotes they hold in other case and spacing, more than once, or not at all.
 
     @param graph (SelfGraph): the graph whose store hosts the isolated cases.
-    @return (dict): per case, the warnings and the stored quote, chunk, and offsets.
+    @return (dict): per case, the warnings and the stored quote, chunk, offsets, and alignment, and under "extracted"
+        the prompt, the held facts, and the evidence of an extraction that asks for quotes.
     """
     ann, acme = {"type": "Person", "name": "Ann Lee"}, {"type": "Company", "name": "Acme"}
     cases = {
@@ -4077,8 +4079,35 @@ async def quotes_located(graph):
         [ev] = (await g.relations.evidence(result.relations[0].id)).items
         out[case] = {
             "warnings": [[w.code, w.source_id, w.message] for w in result.warnings],
-            "evidence": [ev.quote, ev.chunk_id, ev.start_offset, ev.end_offset],
+            "evidence": [ev.quote, ev.chunk_id, ev.start_offset, ev.end_offset, ev.alignment],
         }
+    rel = {"from_entity": "Ann", "type": "WORKS_AT", "to_entity": "Acme"}
+    quotes = ["Ann works at Acme", "ann WORKS at acme", "Ann owns Acme", " An ", "", None, "Ann \ud800 Acme"]
+    replies = {
+        "relations": [{**rel, "type": f"R{i}", "quote": quote} for i, quote in enumerate(quotes)],
+        "preferences": [{"subject_entity": "Ann", "key": "k", "value_entity": "tea", "strength": "0.5"}],
+        "decisions": [{"title": "Go", "steps": [rel], "quote": "Ann works at Acme"}, {"title": "Stop", "steps": [rel]}],
+    }
+    prompts = []
+
+    class Client:
+        async def generate(self, *, system, user, output):
+            prompts.append(user)
+            return output.model_validate({name: replies.get(name, []) for name in output.model_fields})
+
+    tasks = {name: {"quotes": True} for name in replies}
+    g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_quotes_extracted", llm=Client(), llm_tasks=tasks)
+    result = await g.insert.text("\U0001f680 Ann works at Acme.", source_id="extracted")
+    found = {rel.type: (await g.relations.evidence(rel.id)).items for rel in result.relations}
+    out["extracted"] = {
+        "prompts": sorted(prompts),
+        "held": [to_jsonable(held) for held in result.held],
+        "evidence": {
+            type_: [[ev.quote, ev.chunk_id, ev.start_offset, ev.end_offset, ev.alignment] for ev in items]
+            for type_, items in found.items()
+        },
+        "warnings": [w.code for w in result.warnings],
+    }
     return out
 
 

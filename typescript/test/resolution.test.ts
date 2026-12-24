@@ -350,7 +350,7 @@ function suite(spec: StoreSpec) {
       "carried",
     ]);
     expect(rewrite!.evidence.map((ev) => Object.keys(ev))).toEqual([
-      ["source_id", "source_version", "chunk_id", "quote", "start_offset", "end_offset", "confidence"],
+      ["source_id", "source_version", "chunk_id", "quote", "start_offset", "end_offset", "confidence", "alignment"],
     ]);
   });
 

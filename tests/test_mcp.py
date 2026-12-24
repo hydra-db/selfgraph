@@ -1106,7 +1106,7 @@ def _people_at_missing_companies(count, prefix="p"):
 def test_insert_tools_send_ids_and_counts_unless_full_result(server):
     small = run(server.call_tool("insert_facts", {"facts": AB_FACTS})).structured_content
     assert (small["counts"], small["truncated"]) == (
-        {"entities": 2, "relations": 1, "preferences": 0, "decisions": 0, "warnings": 0, "merges": 0},
+        {"entities": 2, "relations": 1, "preferences": 0, "decisions": 0, "held": 0, "warnings": 0, "merges": 0},
         False,
     )
     assert (small["entities"], small["relations"]) == (["t:a", "t:b"], ["relation:ab"])
@@ -1174,9 +1174,11 @@ def test_insert_reply_keeps_one_warning_of_each_code():
             "decisions": [],
             "warnings": warnings,
             "merges": [],
+            "held": [{"kind": "relation", "quote": str(i)} for i in range(page + 4)],
             "source_diff": None,
         }
     )
+    assert [h["quote"] for h in kept["held"]] == [str(i) for i in range(page)] and kept["counts"]["held"] == page + 4
     assert [w["message"] for w in kept["warnings"]] == [str(i) for i in range(page - 1)] + ["last"]
     assert (kept["counts"]["warnings"], kept["truncated"]) == (page + 11, True)
     many = [{"code": f"c{i}", "message": ""} for i in range(page + 3)]

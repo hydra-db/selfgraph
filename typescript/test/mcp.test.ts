@@ -307,7 +307,7 @@ it("insert tools send ids and counts unless full_result", async () => {
   await configure({ namespace: uniqueNs("mcp_insert_page") });
   const small = await mcpOk<InsertReply>("insert_facts", { facts: A_KNOWS_B });
   expect([small.counts, small.truncated]).toEqual([
-    { entities: 2, relations: 1, preferences: 0, decisions: 0, warnings: 0, merges: 0 },
+    { entities: 2, relations: 1, preferences: 0, decisions: 0, held: 0, warnings: 0, merges: 0 },
     false,
   ]);
   expect([small.entities, small.relations]).toEqual([["t:a", "t:b"], ["relation:ab"]]);
@@ -357,7 +357,22 @@ it("insert reply keeps one warning of each code", () => {
     ...Array.from({ length: page + 10 }, (_, i) => ({ code: "a", message: String(i) })),
     { code: "b", message: "last" },
   ];
-  const empty = { entities: [], relations: [], preferences: [], decisions: [], merges: [], source_diff: null };
+  const empty = {
+    entities: [],
+    relations: [],
+    preferences: [],
+    decisions: [],
+    merges: [],
+    held: [],
+    source_diff: null,
+  };
+  const held = Array.from({ length: page + 4 }, (_, i) => ({ kind: "relation", quote: String(i) }));
+  const cut = boundedInsert({ ...empty, held, warnings: [] });
+  expect([cut.held, (cut.counts as InsertReply["counts"]).held, cut.truncated]).toEqual([
+    held.slice(0, page),
+    page + 4,
+    true,
+  ]);
   const kept = boundedInsert({ ...empty, warnings }) as Omit<InsertReply, "warnings"> & { warnings: typeof warnings };
   expect(kept.warnings.map((w) => w.message)).toEqual([
     ...Array.from({ length: page - 1 }, (_, i) => String(i)),

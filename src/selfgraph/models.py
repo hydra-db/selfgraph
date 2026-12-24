@@ -53,6 +53,7 @@ __all__ = [
     "DecisionTrace",
     "InsertResult",
     "InsertWarning",
+    "HeldFact",
     "Page",
     "DeleteResult",
     "DropNamespaceResult",
@@ -503,6 +504,7 @@ T = TypeVar("T")
 Stance = Literal["preference", "disinterest"]
 Status = Literal["active", "completed", "reversed"]
 Outcome = Literal["created", "updated", "unchanged"]
+QuoteAlignment = Literal["exact", "normalized"]
 
 
 class Evidence(BaseModel):
@@ -517,6 +519,11 @@ class Evidence(BaseModel):
         default=None, description="Where the quote ends, in characters into the source text."
     )
     confidence: float | None = Field(default=None, description="How sure the extractor was, from 0 to 1.")
+    alignment: QuoteAlignment | None = Field(
+        default=None,
+        description="How the quote matched the source text: exact, normalized when only case or whitespace differed, "
+        "or null when it was not checked.",
+    )
 
 
 class InsertWarning(BaseModel):
@@ -846,6 +853,17 @@ def no_outcomes() -> dict[str, dict[str, int]]:
     }
 
 
+class HeldFact(BaseModel):
+    kind: Literal["relation", "preference", "decision"] = Field(description="The kind of fact that was held.")
+    reason: Literal["quote_missing", "quote_too_short", "quote_not_found"] = Field(
+        description="Why its quote failed the check."
+    )
+    quote: str | None = Field(default=None, description="The quote the model gave, if any.")
+    fact: dict[str, JsonValue] = Field(description="The fact as extracted, with entities by name.")
+    source_id: str | None = Field(default=None, description="The source the fact was extracted from.")
+    chunk_id: str | None = Field(default=None, description="The chunk the fact was extracted from.")
+
+
 class InsertResult(BaseModel):
     source_id: str | None = Field(default=None, description="The source the facts were read from, if any.")
     source_version: str | None = Field(default=None, description="The version of the source text this insert stored.")
@@ -856,6 +874,9 @@ class InsertResult(BaseModel):
     decisions: list[DecisionTrace] = Field(default_factory=list, description="The decision traces written.")
     warnings: list[InsertWarning] = Field(
         default_factory=list, description="What went wrong or was changed, with a code each."
+    )
+    held: list[HeldFact] = Field(
+        default_factory=list, description="The extracted facts not written because their quote failed the check."
     )
     merges: list[MergeRecord] = Field(default_factory=list, description="The entity merges entity resolution made.")
     tiers: dict[str, str] = Field(
@@ -1173,6 +1194,7 @@ class EvidenceInput(InputModel):
     start_offset: Annotated[int | None, BeforeValidator(_evidence_offset)] = None
     end_offset: Annotated[int | None, BeforeValidator(_evidence_offset)] = None
     confidence: StrictFloat | None = None
+    alignment: QuoteAlignment | None = None
 
     _clean_source_id = _check(_require_no_control, "evidence source_id", "source_id")
 

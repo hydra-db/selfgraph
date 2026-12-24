@@ -1,6 +1,15 @@
 import { expect, it, vi } from "vitest";
 import { HINTS } from "../src/errors.js";
-import { ExtractionError, type Extractor, ids, type LLMClient } from "../src/index.js";
+import {
+  DecisionsOut,
+  EntitiesOut,
+  ExtractionError,
+  type Extractor,
+  ids,
+  type LLMClient,
+  PreferencesOut,
+  RelationsOut,
+} from "../src/index.js";
 import { setLogger } from "../src/internal/log.js";
 import { toIso } from "../src/internal/time.js";
 import { freshGraphs, KUZU_SPEC } from "./helpers.js";
@@ -59,9 +68,93 @@ function failingEntities(knows = false): LLMClient & { fail: boolean } {
   });
 }
 
+const QUOTED = { relations: { quotes: true }, preferences: { quotes: true }, decisions: { quotes: true } };
+
+function quoting(replies: Record<string, unknown[]>): LLMClient & { asked: Record<string, [boolean, boolean]> } {
+  const asked: Record<string, [boolean, boolean]> = {};
+  return {
+    asked,
+    async generate({ user, output }) {
+      const [name] = Object.keys((output as unknown as { shape: object }).shape) as [string];
+      const plain = [EntitiesOut, RelationsOut, PreferencesOut, DecisionsOut].some((model) => Object.is(model, output));
+      asked[name] = [plain, user.includes("`quote`")];
+      return output.parse({ [name]: replies[name] ?? [] });
+    },
+  };
+}
+
+const stated = (from_entity: string, type: string, to_entity: string, quote: string | null) => ({
+  from_entity,
+  type,
+  to_entity,
+  quote,
+});
+
 async function endpoints(g: ReturnType<typeof graph>): Promise<string[][]> {
   return (await g.relations.list()).items.map((r) => [r.from_entity, r.type, r.to_entity]).sort();
 }
+
+it("a quoted pass stores the quotes it finds and holds the other facts", async () => {
+  const text = "Ann works at Acme.\nBob   leads Globex, and Bob likes tea.";
+  const drink = { subject_entity: "Bob", key: "drink" };
+  const llm = quoting({
+    relations: [
+      stated("Ann", "WORKS_AT", "Acme", "Ann works at Acme"),
+      stated("Bob", "LEADS", "Globex", "bob leads globex"),
+      stated("Ann", "OWNS", "Mars", "Ann owns Mars"),
+      stated("Ann", "KNOWS", "Bob", " at "),
+      stated("Ann", "KNOWS", "Bob", null),
+    ],
+    preferences: [
+      { ...drink, value_entity: "tea", quote: "Bob likes tea" },
+      { ...drink, value_entity: "rum", quote: "Bob likes rum" },
+    ],
+    decisions: [{ title: "Move", steps: [{ from_entity: "Ann", type: "LEFT", to_entity: "Acme" }], quote: "we move" }],
+  });
+  const g = graph({ llm, llm_tasks: QUOTED });
+  const result = await g.insert.text(text, { source_id: "note" });
+  const found: Record<string, unknown> = {};
+  for (const rel of result.relations) {
+    const [ev] = (await g.relations.evidence(rel.id)).items;
+    expect(text.slice(ev!.start_offset!, ev!.end_offset!)).toBe(ev!.quote);
+    expect(ev!.chunk_id).not.toBeNull();
+    found[rel.type] = [ev!.quote, ev!.alignment];
+  }
+  expect(found).toEqual({ WORKS_AT: ["Ann works at Acme", "exact"], LEADS: ["Bob   leads Globex", "normalized"] });
+  expect(result.held.map((h) => [h.kind, h.reason, h.quote, h.fact.type ?? null, h.source_id])).toEqual([
+    ["relation", "quote_not_found", "Ann owns Mars", "OWNS", "note"],
+    ["relation", "quote_too_short", " at ", "KNOWS", "note"],
+    ["relation", "quote_missing", null, "KNOWS", "note"],
+    ["preference", "quote_not_found", "Bob likes rum", null, "note"],
+    ["decision", "quote_not_found", "we move", null, "note"],
+  ]);
+  expect([result.preferences.length, result.decisions, result.warnings]).toEqual([1, [], []]);
+  expect(await g.entities.get("thing:mars")).toBeNull();
+});
+
+it("a pass without quotes keeps its prompt and output model", async () => {
+  const llm = quoting({});
+  await graph({ llm, llm_tasks: { relations: { quotes: true } } }).insert.text("Ann works at Acme.");
+  expect(llm.asked).toEqual({
+    entities: [true, false],
+    relations: [false, true],
+    preferences: [true, false],
+    decisions: [true, false],
+  });
+});
+
+it("a held fact does not retire the same fact an older version stated", async () => {
+  const works = stated("Ann", "WORKS_AT", "Acme", "Ann works at Acme");
+  const replies = { relations: [works, stated("Ann", "LEADS", "Globex", "Ann leads Globex")] };
+  const g = graph({ llm: quoting(replies), llm_tasks: QUOTED });
+  const first = await g.insert.text("Ann works at Acme. Ann leads Globex.", { source_id: "note" });
+  const [kept, gone] = ["WORKS_AT", "LEADS"].map((type) => first.relations.find((r) => r.type === type)!.id);
+  replies.relations = [{ ...works, quote: "Ann is employed by Acme" }];
+  const second = await g.insert.text("Ann works at Acme.", { source_id: "note", replace_source: true });
+  expect(second.held.map((h) => h.reason)).toEqual(["quote_not_found"]);
+  expect(second.source_diff!.retired).toEqual([gone]);
+  expect((await g.relations.list()).items.map((r) => r.id)).toEqual([kept]);
+});
 
 it.each([false, true])(
   "1566 a retry of a failed entities pass retires the Thing relation it left (replace %s)",

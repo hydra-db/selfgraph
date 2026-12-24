@@ -358,6 +358,7 @@ export class Code {
         warnings: [...(extracted?.[1] ?? []), ...redactedWarning(secrets, hidden)],
         replace_source: replace,
         restated: replace,
+        held_facts: extracted?.[2] ?? [],
       },
       null,
       null,

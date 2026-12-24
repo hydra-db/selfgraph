@@ -890,7 +890,8 @@ is stored in the text's own wording, with the chunk that holds it and its start
 and end offsets in the text, whatever offsets were given. When the quote occurs
 more than once, the occurrence that starts nearest the given `start_offset` is
 kept; with only an `end_offset`, the one that ends nearest it; with neither, the
-first. A quote that is not found is dropped with its chunk and offsets, and the
+first. The evidence's `alignment` is `exact`, or `normalized` when case or whitespace
+differed. A quote that is not found is dropped with its chunk and offsets, and the
 warning gives the quote and the source id.
 
 ## Warnings and logging

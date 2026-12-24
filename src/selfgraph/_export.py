@@ -320,6 +320,7 @@ def facts_document(
                     start_offset=ev.start_offset,
                     end_offset=ev.end_offset,
                     confidence=ev.confidence,
+                    alignment=ev.alignment,
                 )
             )
             for _, ev in sorted(unique.items())

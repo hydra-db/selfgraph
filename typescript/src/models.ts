@@ -109,6 +109,9 @@ const noControl = (label: string) =>
     return value;
   });
 
+export const QuoteAlignment = z.enum(["exact", "normalized"]);
+export type QuoteAlignment = z.output<typeof QuoteAlignment>;
+
 export interface Evidence {
   /** The source the fact was read from. */
   source_id: string;
@@ -124,6 +127,8 @@ export interface Evidence {
   end_offset: number | null;
   /** How sure the extractor was, from 0 to 1. */
   confidence: number | null;
+  /** How the quote matched the source text: exact, normalized when only case or whitespace differed, or null when it was not checked. */
+  alignment: QuoteAlignment | null;
 }
 
 export const EvidenceSchema = z.object({
@@ -134,6 +139,7 @@ export const EvidenceSchema = z.object({
   start_offset: optNumber,
   end_offset: optNumber,
   confidence: optNumber,
+  alignment: QuoteAlignment.nullable(),
 });
 
 export interface Entity {
@@ -522,6 +528,21 @@ export function noOutcomes(): Record<string, Record<Outcome, number>> {
   );
 }
 
+export interface HeldFact {
+  /** The kind of fact that was held. */
+  kind: "relation" | "preference" | "decision";
+  /** Why its quote failed the check. */
+  reason: "quote_missing" | "quote_too_short" | "quote_not_found";
+  /** The quote the model gave, if any. */
+  quote: string | null;
+  /** The fact as extracted, with entities by name. */
+  fact: JsonObject;
+  /** The source the fact was extracted from. */
+  source_id: string | null;
+  /** The chunk the fact was extracted from. */
+  chunk_id: string | null;
+}
+
 export interface InsertResult {
   /** The source the facts were read from, if any. */
   source_id: string | null;
@@ -539,6 +560,8 @@ export interface InsertResult {
   decisions: DecisionTrace[];
   /** What went wrong or was changed, with a code each. */
   warnings: InsertWarning[];
+  /** The extracted facts not written because their quote failed the check. */
+  held: HeldFact[];
   /** The entity merges entity resolution made. */
   merges: MergeRecord[];
   /** The engine that ran, by capability, such as extraction. */
@@ -785,6 +808,7 @@ export const EvidenceInput = z.strictObject({
     if (value !== null) requireUnit("evidence confidence", value, true);
     return value;
   }),
+  alignment: nullable(QuoteAlignment),
 });
 export type EvidenceInput = DeepReadonly<z.input<typeof EvidenceInput>>;
 export type ParsedEvidenceInput = z.output<typeof EvidenceInput>;

@@ -4359,8 +4359,16 @@ function mcpInsertReply(): unknown[] {
   ];
   const diff = { kept: Array.from({ length: 60 }, (_, i) => `r${i}`), added: ["r60"], retired: [] };
   const codes = Array.from({ length: 53 }, (_, i) => ({ code: `c${i}`, message: "" }));
-  const small = { entities: ids.slice(0, 2), relations: [], preferences: [], decisions: [], warnings: [], merges: [] };
-  const long = { ...small, entities: ids, relations: ids.slice(0, 3), warnings };
+  const small = {
+    entities: ids.slice(0, 2),
+    relations: [],
+    preferences: [],
+    decisions: [],
+    warnings: [],
+    merges: [],
+    held: [],
+  };
+  const long = { ...small, entities: ids, relations: ids.slice(0, 3), warnings, held: Array(55).fill({ quote: null }) };
   const cases: Array<[Record<string, unknown>, boolean]> = [
     [{ ...small, source_diff: null }, false],
     [{ ...long, source_diff: diff }, false],
@@ -5010,9 +5018,43 @@ async function quotesLocated(graph: SelfGraph): Promise<Record<string, unknown>>
     const [ev] = (await g.relations.evidence(result.relations[0]!.id)).items;
     out[name] = {
       warnings: result.warnings.map((w) => [w.code, w.source_id, w.message]),
-      evidence: [ev!.quote, ev!.chunk_id, ev!.start_offset, ev!.end_offset],
+      evidence: [ev!.quote, ev!.chunk_id, ev!.start_offset, ev!.end_offset, ev!.alignment],
     };
   }
+  const rel = { from_entity: "Ann", type: "WORKS_AT", to_entity: "Acme" };
+  const quotes = ["Ann works at Acme", "ann WORKS at acme", "Ann owns Acme", " An ", "", null, "Ann \ud800 Acme"];
+  const replies: Record<string, unknown[]> = {
+    relations: quotes.map((quote, i) => ({ ...rel, type: `R${i}`, quote })),
+    preferences: [{ subject_entity: "Ann", key: "k", value_entity: "tea", strength: "0.5" }],
+    decisions: [
+      { title: "Go", steps: [rel], quote: "Ann works at Acme" },
+      { title: "Stop", steps: [rel] },
+    ],
+  };
+  const prompts: string[] = [];
+  const g = new SelfGraph(graph.store, {
+    namespace: `${graph.namespace}_quotes_extracted`,
+    llm: {
+      async generate({ user, output }) {
+        prompts.push(user);
+        const names = Object.keys((output as unknown as z.ZodObject).shape);
+        return output.parse(Object.fromEntries(names.map((name) => [name, replies[name] ?? []])));
+      },
+    },
+    llm_tasks: { relations: { quotes: true }, preferences: { quotes: true }, decisions: { quotes: true } },
+  });
+  const result = await g.insert.text("\u{1F680} Ann works at Acme.", { source_id: "extracted" });
+  const evidence: Record<string, unknown> = {};
+  for (const { id, type } of result.relations) {
+    const { items } = await g.relations.evidence(id);
+    evidence[type] = items.map((ev) => [ev.quote, ev.chunk_id, ev.start_offset, ev.end_offset, ev.alignment]);
+  }
+  out.extracted = {
+    prompts: prompts.sort(comparePy),
+    held: result.held,
+    evidence,
+    warnings: result.warnings.map((w) => w.code),
+  };
   return out;
 }
 
