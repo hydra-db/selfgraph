@@ -3366,7 +3366,7 @@ async def kuzu_open_errors():
     import subprocess
     import tempfile
 
-    root = tempfile.mkdtemp(prefix="sg-conf-open-")
+    root = os.path.realpath(tempfile.mkdtemp(prefix="sg-conf-open-"))
 
     async def opened(path, **options):
         try:

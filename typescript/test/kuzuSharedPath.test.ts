@@ -1,3 +1,5 @@
+import { mkdirSync, symlinkSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Schema } from "../src/index.js";
 import { KuzuStore, SelfGraph } from "../src/index.js";
@@ -109,6 +111,28 @@ describe("two KuzuStore instances over one database", () => {
 
   it("serialize their writes, so max_count holds", async () => {
     expect(await twoClients(tempKuzu("selfgraph-shared-"))).toBe(1);
+  });
+
+  it.skipIf(process.platform === "win32")("share one database through a symlinked folder or file", async () => {
+    for (const linked of ["folder", "file"]) {
+      const dir = dirname(tempKuzu("selfgraph-link-"));
+      const folder = join(dir, "real");
+      mkdirSync(folder);
+      const path = join(folder, "graph.kuzu");
+      const link = join(dir, "link");
+      symlinkSync(linked === "folder" ? folder : path, link, linked === "folder" ? "dir" : "file");
+      const first = new SelfGraph(store(path), { namespace: "link" });
+      const second = new SelfGraph(store(linked === "folder" ? join(link, "graph.kuzu") : link), { namespace: "link" });
+      await first.initialize();
+      await second.initialize();
+      await first.entities.create("Alice", "Person");
+      await second.entities.create("Bob", "Person");
+      await first.close();
+      await second.close();
+      const again = new SelfGraph(store(path), { namespace: "link" });
+      expect((await again.entities.list()).items.map((e) => e.name).sort(), linked).toEqual(["Alice", "Bob"]);
+      await again.close();
+    }
   });
 
   it("share one write queue, and drop it with the database", async () => {

@@ -505,7 +505,8 @@ the whole connect, including the client's own retries.
 - It expands a leading `~` and creates the file's folder if needed.
 - With no path, it opens `selfgraph_kuzu` in the current directory.
 - An empty path or `:memory:` opens a separate in-memory database for each store.
-  Stores opened on the same file path share that file's database instead.
+  Stores opened on the same file share that file's database instead, whether by
+  its real path or through a symlink. The log sits next to the real file.
   A store that passes different database options (such as `max_db_size` or
   `buffer_pool_size`) than the database already open on that path raises
   `ValidationError`; omitted options join the open database.

@@ -1,4 +1,5 @@
-import { realpathSync } from "node:fs";
+import { readlinkSync, realpathSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { SelfGraphError } from "../errors.js";
 import { Lazy } from "./lazy.js";
 import { loadOptional } from "./optional.js";
@@ -6,6 +7,24 @@ import { loadOptional } from "./optional.js";
 /** Resolve an existing path to the platform's canonical spelling. @param path (string): the path. @return (string): the canonical path, expanding Windows short names. */
 export function realPath(path: string): string {
   return process.platform === "win32" ? realpathSync.native(path) : realpathSync(path);
+}
+
+/** Resolve the symlinks of a path whose file or last folders need not exist yet. @param path (string): the absolute path. @return (string): the canonical path. */
+export function realTarget(path: string): string {
+  try {
+    return realPath(path);
+  } catch (exc) {
+    if ((exc as NodeJS.ErrnoException).code !== "ENOENT" || dirname(path) === path) return path;
+  }
+  const parent = realTarget(dirname(path));
+  const real = join(parent, basename(path));
+  let target: string;
+  try {
+    target = readlinkSync(real);
+  } catch {
+    return real;
+  }
+  return realTarget(resolve(parent, target));
 }
 
 export const descriptorPath = new Lazy<(fd: number) => string>(async () => {

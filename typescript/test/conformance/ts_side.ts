@@ -4075,7 +4075,7 @@ export function kuzuVersions(): Array<string | unknown[]> {
  * @return (Promise<object>): the code and message of each failed open, with the temporary directory masked.
  */
 export async function kuzuOpenErrors(): Promise<object> {
-  const root = mkdtempSync(join(tmpdir(), "sg-conf-open-"));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "sg-conf-open-")));
   const opened = async (path: string, options: { read_only?: boolean } = {}): Promise<object | string> => {
     try {
       await new SelfGraph(new KuzuStore(path, options)).initialize();
