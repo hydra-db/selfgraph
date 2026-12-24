@@ -2416,6 +2416,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     .description("suggest a schema from the types, properties, and endpoints stored")
     .option("--extend", "print only what the active schema (--schema) lacks")
     .option("--min-count <n>", "fewest items a type or property needs (default 1)", intArg("--min-count"), 1)
+    .option("--counts", "also print how many stored items back each suggestion")
     .addOption(
       new Option("--format <format>", "the output format")
         .choices(["selfgraph", "neo4j"])
@@ -2424,8 +2425,9 @@ export function buildParser(): Command<[], GlobalOptions> {
     )
     .action((o, cmd) =>
       emit(cmd, async (g) => {
-        const suggested = await g.suggestSchema({ extend: o.extend === true, min_count: o.minCount });
-        return o.format === "neo4j" ? toNeo4jOntology(suggested) : suggested;
+        const found = await g.suggestSchema({ extend: o.extend === true, min_count: o.minCount, counts: true });
+        const draft = o.format === "neo4j" ? toNeo4jOntology(found.draft) : found.draft;
+        return o.counts === true ? { draft, counts: found.counts } : draft;
       }),
     );
   program

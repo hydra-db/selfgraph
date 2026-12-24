@@ -671,11 +671,12 @@ async def _schema_suggest(graph, args):
     """Suggest a schema from the stored types, as SelfGraph or Neo4j graph schema JSON.
 
     @param graph (SelfGraph): the graph.
-    @param args (argparse.Namespace): extend, min_count, and format.
-    @return (Schema | dict): the suggested schema, or its Neo4j rendering.
+    @param args (argparse.Namespace): extend, min_count, counts, and format.
+    @return (Schema | dict): the suggested schema or its Neo4j rendering, under draft beside the counts with counts.
     """
-    schema = await graph.suggest_schema(extend=args.extend, min_count=args.min_count)
-    return schema.to_neo4j_ontology() if args.format == "neo4j" else schema
+    found = await graph.suggest_schema(extend=args.extend, min_count=args.min_count, counts=True)
+    draft = found.draft.to_neo4j_ontology() if args.format == "neo4j" else found.draft
+    return {"draft": draft, "counts": found.counts} if args.counts else draft
 
 
 _WRITE_ERRORS = {
@@ -1689,6 +1690,7 @@ def build_parser() -> argparse.ArgumentParser:
     ss = sca.add_parser("suggest", help="suggest a schema from the types, properties, and endpoints stored")
     ss.add_argument("--extend", action="store_true", help="print only what the active schema (--schema) lacks")
     ss.add_argument("--min-count", type=int, default=1, help="fewest items a type or property needs (default 1)")
+    ss.add_argument("--counts", action="store_true", help="also print how many stored items back each suggestion")
     ss.add_argument("--format", choices=["selfgraph", "neo4j"], default="selfgraph", help="the output format")
     ss.set_defaults(func=_schema_suggest)
 

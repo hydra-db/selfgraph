@@ -475,6 +475,8 @@ page at a time, writes nothing, and calls no LLM.
 draft = await graph.suggest_schema()                  # TypeScript: await graph.suggestSchema()
 missing = await graph.suggest_schema(extend=True)     # { extend: true }
 common = await graph.suggest_schema(min_count=3)      # { min_count: 3 }
+found = await graph.suggest_schema(counts=True)       # { counts: true }
+found.counts.entities["Person"].properties            # {"age": 998, "agee": 1}
 ```
 
 - **Entity types.** Every stored type, with each property that holds a non-null
@@ -496,11 +498,17 @@ common = await graph.suggest_schema(min_count=3)      # { min_count: 3 }
   endpoint types (none where its endpoint lists no types) and new properties. A
   declared type that a new endpoint names appears with no properties, so the
   result is itself a valid schema.
+- **`counts=True`** returns the suggested schema as `draft` beside `counts`, so
+  you can tell a real property from a one-off before you adopt it.
+  `counts.entities` gives each listed type its `count` of entities and, under
+  `properties`, how many hold a non-null value. `counts.relations` does the same
+  for current relations, with `from_types` and `to_types` counting the relations
+  at each listed endpoint type.
 - Every list is in name order.
 
-The CLI is `selfgraph schema suggest [--extend] [--min-count N] [--format
-selfgraph|neo4j]`, and the read-only MCP tool is `suggest_schema` with
-`extend`, `min_count`, and `format`. `neo4j` prints a
+The CLI is `selfgraph schema suggest [--extend] [--min-count N] [--counts]
+[--format selfgraph|neo4j]`, and the read-only MCP tool is `suggest_schema` with
+`extend`, `min_count`, `counts`, and `format`. `neo4j` prints a
 [Neo4j graph schema](#neo4j-graph-schema-interop).
 
 ## Neo4j graph schema interop

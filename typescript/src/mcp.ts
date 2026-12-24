@@ -558,15 +558,18 @@ export const TOOLS: Tool[] = [
       "Suggest a schema from what the namespace stores: each entity type with its property names, inferred types, " +
       "and required flags, and each relation type with the from and to types seen. Placeholders are left out. extend " +
       "returns only what the active schema does not declare yet (new types, relation types, endpoint types, properties). " +
-      'min_count drops types and properties seen on fewer items. format "neo4j" renders it as a Neo4j graph schema.',
+      "min_count drops types and properties seen on fewer items. counts returns the schema as draft beside how many " +
+      'stored items back each type, property, and endpoint type. format "neo4j" renders it as a Neo4j graph schema.',
     input: {
       extend: z.boolean().default(false),
       min_count: safeInt().min(1).default(1),
+      counts: z.boolean().default(false),
       format: z.enum(["selfgraph", "neo4j"]).default("selfgraph"),
     },
     run: async (g, a) => {
-      const suggested = await g.suggestSchema({ extend: a.extend, min_count: a.min_count });
-      return a.format === "neo4j" ? toNeo4jOntology(suggested) : suggested;
+      const found = await g.suggestSchema({ extend: a.extend, min_count: a.min_count, counts: true });
+      const draft = a.format === "neo4j" ? toNeo4jOntology(found.draft) : found.draft;
+      return a.counts ? { draft, counts: found.counts } : draft;
     },
   }),
   tool({

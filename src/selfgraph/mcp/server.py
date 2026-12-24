@@ -515,15 +515,20 @@ async def draft_schema_from_tables(tables: list[dict[str, Any]], name: str | Non
 
 
 async def suggest_schema(
-    extend: bool = False, min_count: PositiveInteger = 1, format: Literal["selfgraph", "neo4j"] = "selfgraph"
+    extend: bool = False,
+    min_count: PositiveInteger = 1,
+    counts: StrictBool = False,
+    format: Literal["selfgraph", "neo4j"] = "selfgraph",
 ) -> dict[str, Any]:
     """Suggest a schema from what the namespace stores: each entity type with its property names, inferred types,
     and required flags, and each relation type with the from and to types seen. Placeholders are left out. extend
     returns only what the active schema does not declare yet (new types, relation types, endpoint types, properties).
-    min_count drops types and properties seen on fewer items. format "neo4j" renders it as a Neo4j graph schema."""
+    min_count drops types and properties seen on fewer items. counts returns the schema as draft beside how many
+    stored items back each type, property, and endpoint type. format "neo4j" renders it as a Neo4j graph schema."""
     g = await _graph_handle()
-    schema = await g.suggest_schema(extend=extend, min_count=min_count)
-    return schema.to_neo4j_ontology() if format == "neo4j" else to_jsonable(schema)
+    found = await g.suggest_schema(extend=extend, min_count=min_count, counts=True)
+    draft = found.draft.to_neo4j_ontology() if format == "neo4j" else to_jsonable(found.draft)
+    return {"draft": draft, "counts": to_jsonable(found.counts)} if counts else draft
 
 
 async def list_namespaces() -> dict[str, Any]:

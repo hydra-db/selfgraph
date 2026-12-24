@@ -7339,12 +7339,15 @@ async def suggested_schemas(graph):
             "plain": await g.suggest_schema(),
             "min_count": await g.suggest_schema(min_count=2),
             "extend": await extended.suggest_schema(extend=True),
+            "counts": await g.suggest_schema(counts=True),
+            "extend_counts": await extended.suggest_schema(extend=True, counts=True),
             "neo4j": (await extended.suggest_schema()).to_neo4j_ontology(),
             "errors": [
                 await error_of(g.suggest_schema(extend=True)),
                 await error_of(g.suggest_schema(min_count=0)),
                 await error_of(g.suggest_schema(min_count="2")),
                 await error_of(g.suggest_schema(extend="yes")),
+                await error_of(g.suggest_schema(counts="yes")),
             ],
         }
     )

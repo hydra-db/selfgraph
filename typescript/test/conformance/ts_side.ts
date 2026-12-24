@@ -7861,12 +7861,15 @@ async function suggestedSchemas(graph: SelfGraph): Promise<Record<string, unknow
     plain: await g.suggestSchema(),
     min_count: await g.suggestSchema({ min_count: 2 }),
     extend: await extended.suggestSchema({ extend: true }),
+    counts: await g.suggestSchema({ counts: true }),
+    extend_counts: await extended.suggestSchema({ extend: true, counts: true }),
     neo4j: toNeo4jOntology(await extended.suggestSchema()),
     errors: [
       await errorOf(() => g.suggestSchema({ extend: true })),
       await errorOf(() => g.suggestSchema({ min_count: 0 })),
       await errorOf(() => g.suggestSchema({ min_count: "2" as never })),
       await errorOf(() => g.suggestSchema({ extend: "yes" as never })),
+      await errorOf(() => g.suggestSchema({ counts: "yes" as never })),
     ],
   };
 }

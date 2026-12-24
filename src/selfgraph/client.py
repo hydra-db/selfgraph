@@ -120,6 +120,7 @@ from .schema import (
     ContradictionMode,
     Schema,
     SchemaMode,
+    SchemaSuggestion,
     as_schema,
     canonicalize_stored_types,
     contradiction_caps,
@@ -1308,11 +1309,21 @@ class SelfGraph:
         lint = [*issues, *indexes, *similar]
         return Readiness(ready=counts["entities"] > 0, reachable=True, counts=counts, lint=lint, **fields)
 
+    @overload
+    async def suggest_schema(
+        self, *, extend: bool = False, min_count: int = 1, counts: Literal[False] = False
+    ) -> Schema: ...
+
+    @overload
+    async def suggest_schema(
+        self, *, extend: bool = False, min_count: int = 1, counts: Literal[True]
+    ) -> SchemaSuggestion: ...
+
     @_store_call
     @counted("suggest_schema")
     async def suggest_schema(
-        self, *, extend: bool = False, min_count: int = 1, **options: Unpack[_NoOptions]
-    ) -> Schema:
+        self, *, extend: bool = False, min_count: int = 1, counts: bool = False, **options: Unpack[_NoOptions]
+    ) -> Schema | SchemaSuggestion:
         """Suggest a schema from what the namespace stores, reading every entity and current relation a page at a time.
 
         Each entity type gets its property names, each typed integer, float, boolean, datetime, string, or json as
@@ -1322,10 +1333,13 @@ class SelfGraph:
         @param extend (bool): return only what the graph schema does not declare yet: new types, relation types,
             endpoint types, and properties. Needs a graph schema.
         @param min_count (int): the fewest entities, relations, or values a type or property needs, at least 1.
-        @return (Schema): the suggested schema, every list in name order.
+        @param counts (bool): also count the stored items behind each type, property, and endpoint type suggested.
+        @return (Schema | SchemaSuggestion): the suggested schema, every list in name order; with counts, that
+            schema as draft beside its counts.
         """
-        check_options("suggest_schema", options, ["extend", "min_count"])
+        check_options("suggest_schema", options, ["extend", "min_count", "counts"])
         _ops._require_bool("extend", extend)
+        _ops._require_bool("counts", counts)
         _ops._require_int("min_count", min_count)
         if min_count < 1:
             raise ValidationError(f"min_count must be >= 1, got {min_count}", field="min_count")
@@ -1334,7 +1348,8 @@ class SelfGraph:
             raise ValidationError("extend needs a graph schema to compare against", code="schema_required")
         entities = await scan_entities(reader, self.namespace)
         relations = await scan_relations(reader, self.namespace, await self._read_at())
-        return suggest_from_graph(entities, relations, self._schema, extend=extend, min_count=int(min_count))
+        found = suggest_from_graph(entities, relations, self._schema, extend=extend, min_count=int(min_count))
+        return found if counts else found.draft
 
     @_store_call
     @counted("namespaces")

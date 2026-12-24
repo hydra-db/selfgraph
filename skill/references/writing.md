@@ -110,10 +110,11 @@ keeps both with a `contradiction` warning, `"supersede"` retires the oldest curr
 `invalidated_at`, and `invalidated_by`; `relations.get` returns `None` for it and `relations.list` hides it
 unless `include_invalidated=True`; creating it again reasserts it (ranking details in `docs/schema.md`).
 
-`await graph.suggest_schema(extend=False, min_count=1)` (CLI `selfgraph schema suggest`)
+`await graph.suggest_schema(extend=False, min_count=1, counts=False)` (CLI `selfgraph schema suggest`)
 drafts a schema from the stored entity types, their properties with inferred types and `required` flags, and
 each relation type's endpoint types, leaving out placeholders. `extend=True` returns only what the graph
-schema does not declare yet.
+schema does not declare yet. `counts=True` returns that schema as `draft` beside `counts` of the stored items
+behind each type, property, and endpoint type.
 
 ## Entity resolution (optional)
 
