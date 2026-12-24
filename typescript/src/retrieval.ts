@@ -4538,7 +4538,7 @@ export function digitGroups(text: string): string[] {
 export function groupSearch(group: string): RegExp {
   let found = GROUP_SEARCHES.get(group);
   if (!found) {
-    const escaped = group.replace(/[.^]/g, "\\$&");
+    const escaped = group.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     found = new RegExp(`(?<![${DECIMAL_CLASS}])${escaped}(?![${DECIMAL_CLASS}])`, "u");
     if (GROUP_SEARCHES.size >= 256) GROUP_SEARCHES.clear();
     GROUP_SEARCHES.set(group, found);
