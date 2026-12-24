@@ -6,11 +6,11 @@ import math
 import re
 import threading
 from collections import Counter
-from collections.abc import AsyncIterator, Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import lru_cache, partial
-from typing import Any, Literal, NoReturn, Protocol, get_args, runtime_checkable
+from typing import Any, Literal, NoReturn, Protocol, cast, get_args, runtime_checkable
 
 from pydantic import BaseModel
 
@@ -64,7 +64,7 @@ from .models import (
     RelationInput,
     UnmergeResult,
 )
-from .protocols import LLMClient
+from .protocols import GraphPrimitives, LLMClient
 from .retrieval import _fold, _name_tokens, _plain
 from .schema import Schema, _entity_index, _lineage, _require_mode, canonical_entity_type
 
@@ -663,7 +663,7 @@ def _lookup_index(name: str, type: str | None) -> list[str]:
 
 
 async def find_entities(
-    runner: Any,
+    runner: GraphPrimitives,
     ns: str,
     name: str | None,
     *,
@@ -678,7 +678,7 @@ async def find_entities(
     An exact lookup reads the store's match key table when it has one; a fuzzy one, or a store without it, reads
     every entity in id order. An entity only removed or replaced sources state, with no current relation, is left out.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param name (str | None): the cleaned name to look up, or None to look up external_id.
     @param type (str | None): keep only entities of this type, or None for every type.
@@ -694,8 +694,9 @@ async def find_entities(
 
         def score(ent: Entity) -> tuple[float, str] | None:
             return (1.0, "external_id") if ent.external_ids.get(system) == value else None
+    elif name is None:
+        raise ValidationError("pass a name or external_id", field="name")
     else:
-        assert name is not None
         form, plain = _fold(name), _plain(name)
         index = _lookup_index(name, None if type is None else (canonical or str)(type))
 
@@ -745,7 +746,7 @@ def _root(parent: dict[str, str], eid: str) -> str:
 
 
 async def duplicate_entities(
-    runner: Any,
+    runner: GraphPrimitives,
     ns: str,
     resolver: DefaultResolver,
     *,
@@ -762,7 +763,7 @@ async def duplicate_entities(
     keep the default executor, and a cancelled call stops its scoring at the next pair. At most two scans run at
     once in a process; a call waits for a slot on the event loop, so waiting can be cancelled.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param resolver (DefaultResolver): the fuzzy resolver that scores each pair.
     @param type (str | None): only entities whose type may merge with this cleaned type, or None for every type.
@@ -1049,11 +1050,11 @@ def _question(candidate: EntityInput, ent: Entity) -> str:
     )
 
 
-def _require_unit(name: str, value: Any, *, open_low: bool) -> None:
+def _require_unit(name: str, value: object, *, open_low: bool) -> None:
     """Validate a number lies in the unit interval, optionally excluding zero.
 
     @param name (str): the parameter name for the message.
-    @param value (Any): the value.
+    @param value (object): the value.
     @param open_low (bool): reject zero when True.
     @return (None): nothing; raises ValidationError when out of range.
     """
@@ -1064,10 +1065,10 @@ def _require_unit(name: str, value: Any, *, open_low: bool) -> None:
         raise ValidationError(f"{name} must be in {bounds}, got {value}")
 
 
-def require_resolver(value: Any) -> None:
+def require_resolver(value: object) -> None:
     """Reject a resolver argument that is neither a mode name nor an object with a resolve method.
 
-    @param value (Any): the resolver argument.
+    @param value (object): the resolver argument.
     @return (None): nothing; raises ValidationError on anything else.
     """
     if isinstance(value, str):
@@ -1079,10 +1080,10 @@ def require_resolver(value: Any) -> None:
         )
 
 
-def as_resolver(value: Any, llm: LLMClient | None) -> EntityResolver | None:
+def as_resolver(value: object, llm: LLMClient | None) -> EntityResolver | None:
     """Turn a resolver argument into a resolver, or None for exact matching.
 
-    @param value (Any): "exact", "default", "fuzzy", "llm", or an EntityResolver.
+    @param value (object): "exact", "default", "fuzzy", "llm", or an EntityResolver.
     @param llm (LLMClient | None): the graph's LLM, needed for "llm".
     @return (EntityResolver | None): the resolver, or None for "exact".
     """
@@ -1097,7 +1098,7 @@ def as_resolver(value: Any, llm: LLMClient | None) -> EntityResolver | None:
         if llm is None:
             raise needs_llm("resolver 'llm'")
         return LLMResolver(llm)
-    return value
+    return cast(EntityResolver, value)
 
 
 def compatible_types(etype: str, schema: Schema | None) -> set[str]:
@@ -1223,8 +1224,8 @@ def _absorb_into(
 _UNRECORDED = {"evidence", "certifications"}
 
 
-def _dump(model: BaseModel, **kwargs: Any) -> dict[str, Any]:
-    return model.model_dump(mode="json", exclude=set(kwargs.pop("exclude", ())) | {"warnings", "outcome"}, **kwargs)
+def _dump(model: BaseModel, exclude: Iterable[str] = ()) -> dict[str, Any]:
+    return model.model_dump(mode="json", exclude={*exclude, "warnings", "outcome"})
 
 
 def _fold_absorbed(base: EntityInput, ent: EntityInput) -> EntityInput:
@@ -1488,14 +1489,19 @@ class _Offers:
 
 
 async def plan_resolution(
-    runner: Any, ns: str, facts: Extraction, resolver: EntityResolver, schema: Schema | None, created_at: datetime
+    runner: GraphPrimitives,
+    ns: str,
+    facts: Extraction,
+    resolver: EntityResolver,
+    schema: Schema | None,
+    created_at: datetime,
 ) -> Resolution:
     """Resolve each new entity without an explicit id against compatible stored and batch entities, and rewrite refs.
 
     A stored placeholder is never a candidate, since its name is read from its id: only an entity with that very id
     fills it.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param facts (Extraction): the validated facts.
     @param resolver (EntityResolver): the resolver.
@@ -1716,7 +1722,7 @@ def _redirect(ent: EntityInput, target: Entity) -> EntityInput:
 
 
 async def _rewrite_refs(
-    runner: Any,
+    runner: GraphPrimitives,
     ns: str,
     facts: Extraction,
     mapping: dict[str, str],
@@ -1733,7 +1739,7 @@ async def _rewrite_refs(
     A relation between two different entities that the merge would join into a self-loop is dropped, with a
     merge_self_loop warning; its rewrite is still recorded, marked dropped, so unmerging restores it.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param facts (Extraction): the facts.
     @param mapping (dict[str, str]): candidate id to target id.
@@ -1893,10 +1899,12 @@ def _entry_rows(ns: str, rec: MergeRecord) -> dict[str, dict[str, Any]]:
     return rows
 
 
-async def _load_entries(runner: Any, ns: str, records: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+async def _load_entries(
+    runner: GraphPrimitives, ns: str, records: list[dict[str, Any]]
+) -> dict[str, list[dict[str, Any]]]:
     """Read the source and rewrite rows of some stored merge records, by id from the counts each record keeps.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param records (list[dict[str, Any]]): the stored merge record nodes.
     @return (dict[str, list[dict[str, Any]]]): each record's entry rows, in no particular order.
@@ -1947,11 +1955,11 @@ def _decode_merge(props: dict[str, Any], entries: Sequence[dict[str, Any]] = ())
 
 
 async def _write_merges(
-    runner: Any, ns: str, records: list[MergeRecord], stored: dict[str, list[dict[str, Any]]]
+    runner: GraphPrimitives, ns: str, records: list[MergeRecord], stored: dict[str, list[dict[str, Any]]]
 ) -> None:
     """Write merge records, rewriting only the entry rows that are new or changed, so a repeat costs its own rows.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param records (list[MergeRecord]): the records to store.
     @param stored (dict[str, list[dict[str, Any]]]): each already stored record's entry rows, by id.
@@ -2026,7 +2034,7 @@ def _evidence_with_via(rw: MergeRewrite) -> list[tuple[Evidence, list[str]]]:
 
 
 async def save_merges(
-    runner: Any,
+    runner: GraphPrimitives,
     ns: str,
     resolution: Resolution,
     *,
@@ -2039,7 +2047,7 @@ async def save_merges(
 
     A dropped relation has no stored evidence to carry back, so its rewrite keeps the evidence it would have recorded.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param resolution (Resolution): the planned merges.
     @param source_id (str | None): the inserted source, if any.
@@ -2116,7 +2124,7 @@ def _own_id(oid: str, derived: str) -> str | None:
 
 
 async def merge_entities(
-    runner: Any,
+    runner: GraphPrimitives,
     ns: str,
     survivor_id: str,
     absorbed_id: str,
@@ -2128,7 +2136,7 @@ async def merge_entities(
 ) -> InsertResult:
     """Merge one stored entity into another as a resolver merge would, so unmerge reverses it.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param survivor_id (str): the entity that keeps its id, name, type, and values.
     @param absorbed_id (str): the entity folded into it.
@@ -2276,7 +2284,7 @@ async def merge_entities(
         values={survivor_id: [_ops.evidence_values(row) for row in own_rows]},
     )
     if found[absorbed_id].get("manual"):
-        kept = await runner.get_node(ns, L_ENTITY, survivor_id)
+        kept = cast(dict, await runner.get_node(ns, L_ENTITY, survivor_id))
         await runner.upsert_node(ns, L_ENTITY, survivor_id, {**kept, "manual": True}, extra_label=entity.type)
     items = [(rel, evidence[rid]) for rid, rel in zip(evidence, rewritten.relations, strict=True)]
     dids = [d.id or _ids.decision_id(d.actor_entity, d.title) for d in rewritten.decisions]
@@ -2367,7 +2375,7 @@ async def merge_entities(
 
 
 async def _retired_moves(
-    runner: Any,
+    runner: GraphPrimitives,
     ns: str,
     edges: list[dict],
     live: set[str],
@@ -2380,7 +2388,7 @@ async def _retired_moves(
     A relation keeps its own id where its derived id is taken, and one that would join the two entities stays behind. A
     relation a cut-off run of the same merge recorded keeps the id it recorded, though that run already wrote it.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param edges (list[dict]): every version of the absorbed entity's relations.
     @param live (set[str]): the ids of the relations with a current version, which the merge rewrites.
@@ -2419,7 +2427,7 @@ async def _retired_moves(
 
 
 async def _retired_preference_moves(
-    runner: Any,
+    runner: GraphPrimitives,
     ns: str,
     stances: list[dict],
     live: set[str],
@@ -2434,7 +2442,7 @@ async def _retired_preference_moves(
     version, and one whose newest version is current is not retired and stays. A preference a cut-off run of the same
     merge recorded keeps the id it recorded.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param stances (list[dict]): every version of the preferences the absorbed entity holds or is the value of.
     @param live (set[str]): the ids of the preferences with a current version, which the merge rewrites.
@@ -2490,7 +2498,7 @@ async def _retired_preference_moves(
 
 
 async def _move_retired_preferences(
-    runner: Any,
+    runner: GraphPrimitives,
     ns: str,
     moves: Sequence[tuple[MergeRewrite, list[dict]]],
     frm: str,
@@ -2506,7 +2514,7 @@ async def _move_retired_preferences(
     its id leaves its old rows to the deletion of the absorbed entity and its profile, or, moving back, is parked under
     another id while its own is deleted and written again, and a retry reads what a cut-off move parked.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param moves (Sequence[tuple[MergeRewrite, list[dict]]]): each recorded move with the versions it moves.
     @param frm (str): the entity the preferences leave.
@@ -2558,7 +2566,7 @@ async def _move_retired_preferences(
 
 
 async def _move_retired(
-    runner: Any,
+    runner: GraphPrimitives,
     ns: str,
     moves: Sequence[tuple[MergeRewrite, list[dict]]],
     ends: Mapping[str, str],
@@ -2571,7 +2579,7 @@ async def _move_retired(
     its id leaves its old rows to the deletion of the absorbed entity, or, moving back, is parked under another id
     while its own is deleted and written again, and a retry reads what a cut-off move parked.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param moves (Sequence[tuple[MergeRewrite, list[dict]]]): each recorded move with the versions it moves.
     @param ends (Mapping[str, str]): each entity id that changes to its new id.
@@ -2625,7 +2633,7 @@ async def _move_retired(
 
 
 async def _finish_moves(
-    runner: Any, ns: str, survivor_id: str, absorbed: Entity
+    runner: GraphPrimitives, ns: str, survivor_id: str, absorbed: Entity
 ) -> tuple[set[str], dict[tuple[str, str], str]]:
     """Write again what a cut-off merge of the same pair deleted to move under the same id, from its record.
 
@@ -2635,7 +2643,7 @@ async def _finish_moves(
     A retired relation is not written here: its old versions stay until the new ones are written, so the
     merge moves it again, under the id the record gives it.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param survivor_id (str): the surviving entity.
     @param absorbed (Entity): the absorbed entity.
@@ -2696,13 +2704,15 @@ def _parked(object_id: str) -> str:
     return f"{object_id}:moving"
 
 
-async def _restore_taken(runner: Any, ns: str, rw: MergeRewrite, absorbed_id: str, merged_at: datetime) -> bool:
+async def _restore_taken(
+    runner: GraphPrimitives, ns: str, rw: MergeRewrite, absorbed_id: str, merged_at: datetime
+) -> bool:
     """Whether a fact written since the merge holds the id a retired move would restore, so unmerge would overwrite it.
 
     A move under a new id needs its original id free; one that kept its id needs no version on the absorbed entity.
     Versions older than the merge are ones it carried, which a cut-off unmerge has already written back.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param rw (MergeRewrite): the retired move.
     @param absorbed_id (str): the entity the unmerge restores.
@@ -2731,10 +2741,10 @@ class _Parted:
     taken: bool = False
 
 
-async def _stored_versions(runner: Any, ns: str, kind: str, rid: str) -> list[dict]:
+async def _stored_versions(runner: GraphPrimitives, ns: str, kind: str, rid: str) -> list[dict]:
     """Every stored version of one relation or preference.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param kind (str): "relation" or "preference".
     @param rid (str): its id.
@@ -2744,13 +2754,13 @@ async def _stored_versions(runner: Any, ns: str, kind: str, rid: str) -> list[di
     return await _ops._typed_edge_versions(runner, ns, rid, keep)
 
 
-async def _brought_back(runner: Any, ns: str, rw: MergeRewrite, before: dict, version: dict) -> bool:
+async def _brought_back(runner: GraphPrimitives, ns: str, rw: MergeRewrite, before: dict, version: dict) -> bool:
     """Whether a version written after a merge only continues the one before it, instead of stating the fact again.
 
     It does when the version before was not retired, or when what retired that one was deleted, or was itself retired
     in the same write by something else, which brings the fact back.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param rw (MergeRewrite): the retired move.
     @param before (dict): the version before it.
@@ -2770,7 +2780,9 @@ async def _brought_back(runner: Any, ns: str, rw: MergeRewrite, before: dict, ve
     )
 
 
-async def _part_retired(runner: Any, ns: str, rw: MergeRewrite, versions: list[dict], merge_id: str) -> _Parted:
+async def _part_retired(
+    runner: GraphPrimitives, ns: str, rw: MergeRewrite, versions: list[dict], merge_id: str
+) -> _Parted:
     """Split a moved retired relation between what the merge carried and what was stated since.
 
     The evidence rows the merge tagged go back, and every other one stays. The versions the merge recorded go back
@@ -2779,7 +2791,7 @@ async def _part_retired(runner: Any, ns: str, rw: MergeRewrite, versions: list[d
     its revision and its creation time both match, since a relation deleted and stated again starts at revision 1
     again. When none of them is still stored, nothing moves back.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param rw (MergeRewrite): the retired move.
     @param versions (list[dict]): every stored version under the moved id.
@@ -2838,20 +2850,22 @@ async def _part_retired(runner: Any, ns: str, rw: MergeRewrite, versions: list[d
     return out
 
 
-async def _planned(runner: Any, ns: str, node: dict[str, Any], parts: list[_Parted], at: datetime) -> list[_Parted]:
+async def _planned(
+    runner: GraphPrimitives, ns: str, node: dict[str, Any], parts: list[_Parted], at: datetime
+) -> list[_Parted]:
     """Save how an unmerge parts its retired relations before it changes any, or read what a cut-off one saved.
 
     Moving the rows back rewrites what the plan was worked out from, so a retry follows the saved plan instead of
     working it out again. What was stated since the plan was saved joins what stays.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param node (dict[str, Any]): the merge record node, which holds the plan until the merge is reverted.
     @param parts (list[_Parted]): the moves as parted from the rows stored now.
     @param at (datetime): when the plan is saved.
     @return (list[_Parted]): the parted moves to carry out.
     """
-    saved = _loads(node.get("undo_json"), None)
+    saved: dict[str, Any] | None = _loads(node.get("undo_json"), None)
     if saved is None:
         plan = {
             str(part.rw.original["id"]): {
@@ -2886,10 +2900,10 @@ async def _planned(runner: Any, ns: str, node: dict[str, Any], parts: list[_Part
     return out
 
 
-async def _part_evidence(runner: Any, ns: str, parts: Sequence[_Parted]) -> None:
+async def _part_evidence(runner: GraphPrimitives, ns: str, parts: Sequence[_Parted]) -> None:
     """Put the evidence of some parted moves, all of it moved back, on the original id, the id that stays, or both.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param parts (Sequence[_Parted]): the parted moves.
     @return (None): nothing.
@@ -2907,13 +2921,13 @@ async def _part_evidence(runner: Any, ns: str, parts: Sequence[_Parted]) -> None
         await runner.delete_nodes(ns, L_EVIDENCE, [evid for evid in old if evid not in written])
 
 
-async def _keep_stated(runner: Any, ns: str, parts: Sequence[_Parted], since: datetime) -> None:
+async def _keep_stated(runner: GraphPrimitives, ns: str, parts: Sequence[_Parted], since: datetime) -> None:
     """Write the versions that stay on the survivor as a history of their own, numbered from 1.
 
     Where the survivor already has the relation under the id it would take, only the evidence joins it. What they
     retired since the merge points at the id they stay at.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param parts (Sequence[_Parted]): the parted moves, already moved back.
     @param since (datetime): when the merge was made.
@@ -2953,10 +2967,12 @@ async def _keep_stated(runner: Any, ns: str, parts: Sequence[_Parted], since: da
             await runner.create_edges(ns, L_ENTITY if relation else L_PROFILE, L_ENTITY, retired)
 
 
-async def _tag_evidence(runner: Any, ns: str, moves: Sequence[tuple[MergeRewrite, list[dict]]], merge_id: str) -> None:
+async def _tag_evidence(
+    runner: GraphPrimitives, ns: str, moves: Sequence[tuple[MergeRewrite, list[dict]]], merge_id: str
+) -> None:
     """Mark the evidence of some retired moves as carried by the merge, so unmerge tells it from what comes later.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param moves (Sequence[tuple[MergeRewrite, list[dict]]]): the moves, before they are written.
     @param merge_id (str): the merge.
@@ -2970,7 +2986,7 @@ async def _tag_evidence(runner: Any, ns: str, moves: Sequence[tuple[MergeRewrite
 
 
 async def merge_bridges(
-    runner: Any,
+    runner: GraphPrimitives,
     ns: str,
     bridges: Sequence[tuple[str, str, str, float, str]],
     schema: Schema | None,
@@ -2981,7 +2997,7 @@ async def merge_bridges(
     Each bridge merges the group of the other match into the group of the target as it is joined. A pair whose
     groups' external ids clash, or whose absorbed group has a certified relation, stays apart.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param bridges (Sequence[tuple[str, str, str, float, str]]): each candidate, its target, another entity it
         matched, and that match's confidence and reason.
@@ -3045,10 +3061,10 @@ def fold_bridges(result: InsertResult, bridged: Sequence[InsertResult]) -> Inser
     return result
 
 
-async def list_merges(runner: Any, ns: str, entity_id: str, *, skip: int, limit: int) -> list[MergeRecord]:
+async def list_merges(runner: GraphPrimitives, ns: str, entity_id: str, *, skip: int, limit: int) -> list[MergeRecord]:
     """List the merge records whose survivor is an entity, ordered by merge id.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param entity_id (str): the surviving entity id.
     @param skip (int): rows to skip.
@@ -3064,10 +3080,10 @@ async def list_merges(runner: Any, ns: str, entity_id: str, *, skip: int, limit:
     return await decode_merges(runner, ns, rows)
 
 
-async def decode_merges(runner: Any, ns: str, rows: list[dict[str, Any]]) -> list[MergeRecord]:
+async def decode_merges(runner: GraphPrimitives, ns: str, rows: list[dict[str, Any]]) -> list[MergeRecord]:
     """Rebuild stored merge records with their source and rewrite entries, in the order given.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param rows (list[dict[str, Any]]): the stored merge record nodes.
     @return (list[MergeRecord]): the records.
@@ -3076,7 +3092,7 @@ async def decode_merges(runner: Any, ns: str, rows: list[dict[str, Any]]) -> lis
     return [_decode_merge(r, entries[r["id"]]) for r in rows]
 
 
-async def _evidence_rows(runner: Any, ns: str, relation_id: str) -> list[dict[str, Any]]:
+async def _evidence_rows(runner: GraphPrimitives, ns: str, relation_id: str) -> list[dict[str, Any]]:
     return await _ops._nodes_where(runner, ns, L_EVIDENCE, "target_id", [relation_id])
 
 
@@ -3146,13 +3162,13 @@ def _split_evidence(rows: list[dict[str, Any]], statement: str, merge_id: str, e
     return out
 
 
-async def _leave_evidence(runner: Any, ns: str, relation_id: str, split: _Split) -> None:
+async def _leave_evidence(runner: GraphPrimitives, ns: str, relation_id: str, split: _Split) -> None:
     """Take a merge's statements off a relation that stays, and recount the distinct sources its evidence keeps.
 
     The count is written before any row is changed or deleted, so a write that fails partway leaves the merge's
     rows in place and a retried unmerge finds them again; the evidence was already carried to the restored relation.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param relation_id (str): the relation the merge rewrote onto.
     @param split (_Split): what _split_evidence found on it.
@@ -3165,10 +3181,10 @@ async def _leave_evidence(runner: Any, ns: str, relation_id: str, split: _Split)
     await _write_split(runner, ns, split)
 
 
-async def _write_split(runner: Any, ns: str, split: _Split) -> None:
+async def _write_split(runner: GraphPrimitives, ns: str, split: _Split) -> None:
     """Rewrite the evidence rows that keep fewer statements and delete the ones no statement backs.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param split (_Split): what _split_evidence found.
     @return (None): nothing.
@@ -3180,13 +3196,13 @@ async def _write_split(runner: Any, ns: str, split: _Split) -> None:
         await runner.delete_nodes(ns, L_EVIDENCE, split.emptied)
 
 
-async def _leave_entity_evidence(runner: Any, ns: str, entity_id: str, split: _Split) -> None:
+async def _leave_entity_evidence(runner: GraphPrimitives, ns: str, entity_id: str, split: _Split) -> None:
     """Take a merge's statement off the survivor's evidence, and recount the distinct sources its evidence keeps.
 
     The count is written before any row is changed or deleted, as _leave_evidence does, and the evidence was already
     carried to the restored entity.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param entity_id (str): the surviving entity.
     @param split (_Split): what _split_evidence found on it.
@@ -3202,11 +3218,11 @@ async def _leave_entity_evidence(runner: Any, ns: str, entity_id: str, split: _S
 
 
 async def _sibling_rewrites(
-    runner: Any, ns: str, merge_id: str
+    runner: GraphPrimitives, ns: str, merge_id: str
 ) -> tuple[dict[tuple[str, str], list[dict[str, Any]]], list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
     """List what the other live merges rewrote onto each object, so an unmerge keeps one another merge still backs.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param merge_id (str): the merge being reverted.
     @return (tuple[...]): the originals each object's live sibling rewrites came from, by (kind, id); and the live
@@ -3261,7 +3277,7 @@ def _explained(before: Relation, stated: list[RelationInput], newest: Relation) 
     return True
 
 
-async def _undo_revision(runner: Any, ns: str, rec: MergeRecord, rw: MergeRewrite) -> dict | None:
+async def _undo_revision(runner: GraphPrimitives, ns: str, rec: MergeRecord, rw: MergeRewrite) -> dict | None:
     """Put a relation that existed before the merge back to the version it had, when only the merge wrote after it.
 
     The versions the merge insert wrote carry its created_at. They are removed, and the version before them takes the
@@ -3270,7 +3286,7 @@ async def _undo_revision(runner: Any, ns: str, rec: MergeRecord, rw: MergeRewrit
     made of the version before, in some order. A version before them that was already retired stays retired as it was.
     Otherwise a direct statement or a later write shaped the relation, and it stays as it is.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param rec (MergeRecord): the merge being reverted.
     @param rw (MergeRewrite): one of its rewrites onto the existing relation.
@@ -3303,7 +3319,7 @@ async def _undo_revision(runner: Any, ns: str, rec: MergeRecord, rw: MergeRewrit
 
 
 async def revise_restated(
-    runner: Any, ns: str, source_id: str | None, preferences: list[Preference], at: datetime
+    runner: GraphPrimitives, ns: str, source_id: str | None, preferences: list[Preference], at: datetime
 ) -> list[Preference]:
     """Give each preference an insert without a source restated unchanged its own version, when entities.merge wrote
     the current one over a retired one.
@@ -3311,7 +3327,7 @@ async def revise_restated(
     Such a statement leaves no evidence, so without a version an unmerge could not tell it from the merge's write.
     Stating it once more changes nothing, since the current version is no longer the merge's.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param source_id (str | None): the insert's source, whose evidence already tells when there is one.
     @param preferences (list[Preference]): the stored versions of the preferences the insert stated.
@@ -3335,10 +3351,10 @@ async def revise_restated(
     return [revised.get(p.id, p) for p in preferences]
 
 
-async def _stated_since(runner: Any, ns: str, target_id: str, at: datetime) -> bool:
+async def _stated_since(runner: GraphPrimitives, ns: str, target_id: str, at: datetime) -> bool:
     """Whether a current source version stated a preference after a time, even when that changed nothing about it.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param target_id (str): the preference id.
     @param at (datetime): the time.
@@ -3355,14 +3371,14 @@ async def _stated_since(runner: Any, ns: str, target_id: str, at: datetime) -> b
     return False
 
 
-async def _undo_preference(runner: Any, ns: str, rec: MergeRecord, rw: MergeRewrite) -> list[dict]:
+async def _undo_preference(runner: GraphPrimitives, ns: str, rec: MergeRecord, rw: MergeRewrite) -> list[dict]:
     """Retire again a preference that was retired before entities.merge made it current, when nothing stated it since.
 
     Such a merge writes alone, so a version with its created_at is its own. Versions of such merges that were already
     reverted go as well, so the order of the unmerges does not matter. A merge an insert made is left alone, since
     the same insert may have stated the preference directly and its evidence does not tell.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param rec (MergeRecord): the merge being reverted.
     @param rw (MergeRewrite): one of its rewrites onto the existing preference.
@@ -3424,12 +3440,14 @@ async def _undo_preference(runner: Any, ns: str, rec: MergeRecord, rw: MergeRewr
     return [] if last["props"].get("is_current") else edges[len(kept) :]
 
 
-async def _withdrawal(runner: Any, ns: str, rows: list[dict[str, Any]]) -> tuple[str, datetime, datetime] | None:
+async def _withdrawal(
+    runner: GraphPrimitives, ns: str, rows: list[dict[str, Any]]
+) -> tuple[str, datetime, datetime] | None:
     """The source version that withdrew the last of a relation's evidence, when every record was replaced.
 
     Evidence recorded by hand has no stored version and always counts, as in _ops.replace_source.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param rows (list[dict[str, Any]]): the stored evidence nodes of a relation.
     @return (tuple[str, datetime, datetime] | None): the replacing version, when it replaced, and when the last
@@ -3444,10 +3462,10 @@ async def _withdrawal(runner: Any, ns: str, rows: list[dict[str, Any]]) -> tuple
     return last["replaced_by"], _parse_iso(last["replaced_at"]), max(map(_parse_iso, stored_at))
 
 
-async def _stood_at(runner: Any, ns: str, rid: str, at: datetime) -> datetime | None:
+async def _stood_at(runner: GraphPrimitives, ns: str, rid: str, at: datetime) -> datetime | None:
     """The last time a relation is known to have been current on its own around a merge.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param rid (str): the relation id.
     @param at (datetime): when a merge was stored.
@@ -3500,7 +3518,7 @@ def _forward(
 
 
 async def _forward_siblings(
-    runner: Any,
+    runner: GraphPrimitives,
     ns: str,
     merge_id: str,
     moved: list[tuple[MergeRewrite, MergeRewrite]],
@@ -3516,7 +3534,7 @@ async def _forward_siblings(
     existed before, and the restored entity id, and undo from there. An object the unmerged merge created and left
     in place for another merge is that merge's to undo now, so its rewrite stops saying the object already existed.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param merge_id (str): the merge being reverted.
     @param moved (list[tuple[MergeRewrite, MergeRewrite]]): each rewrite the unmerge replayed, with its new location.
@@ -3562,10 +3580,10 @@ def _later_merges(
     return sorted(out, key=lambda m: m.created_at, reverse=True)
 
 
-async def _stays_retired(runner: Any, ns: str, latest: Relation) -> bool:
+async def _stays_retired(runner: GraphPrimitives, ns: str, latest: Relation) -> bool:
     """Whether a moved relation goes back retired: relations.end ended it, or a replaced source retired it.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param latest (Relation): its newest version before the unmerge.
     @return (bool): True when it stays retired.
@@ -3573,7 +3591,9 @@ async def _stays_retired(runner: Any, ns: str, latest: Relation) -> bool:
     return latest.invalidated_by is None or await runner.node_exists(ns, L_SOURCE_VERSION, latest.invalidated_by)
 
 
-async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] | None = None) -> UnmergeResult:
+async def unmerge(
+    runner: GraphPrimitives, ns: str, merge_id: str, caps: Mapping[str, Any] | None = None
+) -> UnmergeResult:
     """Reverse one merge: recreate the absorbed entity, drop what it added to the survivor, and move references back.
 
     The record is replayed exactly: the absorbed entity gets back the created_at of the merge and the evidence the
@@ -3599,7 +3619,7 @@ async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] |
     order, restores the relations it would have written without them. Restored relations are written with contradiction
     checks off, so an unmerge never supersedes or warns about another relation.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param merge_id (str): the merge record id.
     @param caps (Mapping[str, Any] | None): the schema's max_count limits, or None without a schema.
@@ -3744,8 +3764,8 @@ async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] |
     relations = []
     for rw in (r for r in rec.rewrites if r.kind == "relation"):
         original, rewritten = RelationInput.model_validate(rw.original), RelationInput.model_validate(rw.rewritten)
-        source = await end(original.from_entity, rewritten.from_entity)
-        target = await end(original.to_entity, rewritten.to_entity)
+        source = cast(str, await end(original.from_entity, rewritten.from_entity))
+        target = cast(str, await end(original.to_entity, rewritten.to_entity))
         versions = history.get(rw.id, [])
         if not (await exists(source) and await exists(target)):
             continue
@@ -3826,7 +3846,7 @@ async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] |
             deleted[rw.id] = rel.id
         withdrawn = versions and not versions[0].is_current and not existed
         if withdrawn and await _stays_retired(runner, ns, versions[0]):
-            edge = await runner.get_current_edge(ns, rel.id)
+            edge = cast(dict, await runner.get_current_edge(ns, rel.id))
             [rel] = await _ops.retire_relations(
                 runner, ns, [(edge, versions[0].invalidated_by, versions[0].invalidated_at)], at
             )
@@ -3852,7 +3872,7 @@ async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] |
     for rel, old in superseded:
         by = next((r for r in relations if r.id == restored.get(old.invalidated_by)), None)
         if by is not None and slots(rel) & slots(by):
-            edge = await runner.get_current_edge(ns, rel.id)
+            edge = cast(dict, await runner.get_current_edge(ns, rel.id))
             await _ops.retire_relations(runner, ns, [(edge, by.id, old.invalidated_at)], at)
 
     for rid in dict.fromkeys([*restored.values(), *restored]):
@@ -3865,7 +3885,7 @@ async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] |
             since = stood.get(rid) or await _stood_at(runner, ns, rid, rec.created_at)
             if since is not None and stored_at < since:
                 continue
-            [ended] = await _ops.retire_relations(runner, ns, [(edge, by, ended_at)], at)
+            [ended] = await _ops.retire_relations(runner, ns, [(cast(dict, edge), by, ended_at)], at)
             relations = [ended if r.id == rid else r for r in relations]
 
     preferences = []
@@ -3873,8 +3893,8 @@ async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] |
     revised: list[dict[str, Any]] = []
     for rw in (r for r in rec.rewrites if r.kind == "preference"):
         original, rewritten = PreferenceInput.model_validate(rw.original), PreferenceInput.model_validate(rw.rewritten)
-        subject = await end(original.subject_entity, rewritten.subject_entity)
-        value = await end(original.value_entity, rewritten.value_entity)
+        subject = cast(str, await end(original.subject_entity, rewritten.subject_entity))
+        value = cast(str, await end(original.value_entity, rewritten.value_entity))
         about = await end(original.about_entity, rewritten.about_entity)
         if not (await exists(subject) and await exists(value)):
             continue
@@ -3893,7 +3913,7 @@ async def unmerge(runner: Any, ns: str, merge_id: str, caps: Mapping[str, Any] |
             if _backed_elsewhere(rw, rec, siblings):
                 handed.add((rw.kind, rw.id))
             else:
-                removed.append(removed_edge)
+                removed.append(cast(dict, removed_edge))
                 await runner.delete_edges(ns, rw.id)
         elif rw.existed and not _backed_elsewhere(rw, rec, siblings):
             revised.extend(await _undo_preference(runner, ns, rec, rw))

@@ -138,10 +138,10 @@ def merge_commits(logs: list[list[GitCommit]]) -> list[GitCommit]:
     return list(merged.values())
 
 
-def read_pull_request(value: Any) -> dict[str, Any] | None:
+def read_pull_request(value: object) -> dict[str, Any] | None:
     """Check the pull request code.commits links to the commits it reads.
 
-    @param value (Any): None, or a mapping with number, title, and an optional body.
+    @param value (object): None, or a mapping with number, title, and an optional body.
     @return (dict[str, Any] | None): the number, title, and body; raises ValidationError when malformed.
     """
     if value is None:

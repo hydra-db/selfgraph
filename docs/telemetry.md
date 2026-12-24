@@ -104,7 +104,7 @@ Example report from a short Python script:
   "period_start_unix_ms": 1797400167461,
   "process_started_unix_ms": 1797400166859,
   "sdk": "python",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "os": "linux",
   "arch": "x64",
   "runtime": "3.12",
@@ -148,9 +148,11 @@ Each report gets at most two attempts of 3 s each. Only network errors,
 HTTP 429 and HTTP 5xx are retried. Redirects are never followed. Failed reports
 are dropped, and a failed delivery does not change a graph operation's result.
 
-`close` stops collection and sends a final `shutdown` report, waiting at most
-three seconds. Reports are best effort; crashes or failed delivery can lose
-counts.
+`close` stops collection and hands the final `shutdown` report to a detached
+child process (Python or Node, the same runtime), so it does not wait on the
+network. If the child cannot start, `close` sends the report itself and waits
+at most three seconds. Reports are best effort; crashes or failed delivery can
+lose counts.
 
 A custom receiver must accept JSON POSTs and return a 2xx status. Its URL must
 use HTTPS without credentials, query parameters or fragments. Plain HTTP is

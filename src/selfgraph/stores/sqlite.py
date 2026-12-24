@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager, suppress
 from functools import partial
-from typing import Any
+from typing import Any, TypeVar
 
 from .._serde import L_ENTITY
 from ..errors import StoreError, TransientError, mask_uri, split_scheme, stored_data_error
@@ -23,6 +23,8 @@ from ..models import CypherResult, JsonValue
 from ..retrieval import answer_keys
 from ._cypher import AutoCommitStore, entity_keys, require_keys
 from ._docrows import docs, edge_row, first_doc, merged_current_edge
+
+_T = TypeVar("_T")
 
 __all__ = ["SQLiteStore"]
 
@@ -98,7 +100,7 @@ _BUSY_MS = 5000
 _NO_CYPHER = "the sqlite store cannot run Cypher; it has no Cypher engine, so read through the typed calls"
 
 
-def _jv(value: Any) -> str:
+def _jv(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, default=str)
 
 
@@ -114,7 +116,7 @@ def _marks(values: list[Any]) -> str:
     return ", ".join("?" * len(values))
 
 
-def _flag(value: Any) -> int | None:
+def _flag(value: object) -> int | None:
     return None if value is None else int(bool(value))
 
 
@@ -158,12 +160,12 @@ def _nodes_from(indexed: frozenset[str], equals: dict | None, any_of: dict | Non
     return "nodes n INDEXED BY nodes_label"
 
 
-def _while_locked(call: Callable[[], Any], timeout_ms: int = _BUSY_MS) -> Any:
+def _while_locked(call: Callable[[], _T], timeout_ms: int = _BUSY_MS) -> _T:
     """Run a call, retrying it after a short random pause while the file is locked, until the busy timeout runs out.
 
-    @param call (Callable[[], Any]): the work, which may raise a locked error at once instead of waiting.
+    @param call (Callable[[], _T]): the work, which may raise a locked error at once instead of waiting.
     @param timeout_ms (int): how long to keep retrying, in milliseconds.
-    @return (Any): its result.
+    @return (_T): its result.
     """
     deadline = time.monotonic() + timeout_ms / 1000
     while True:
@@ -313,23 +315,23 @@ class SQLiteStore(AutoCommitStore):
         if self.path != ":memory:":
             self._conn = None
 
-    async def _off(self, fn: Callable[..., Any], *args: Any) -> Any:
+    async def _off(self, fn: Callable[..., _T], *args: object) -> _T:
         """Run SQLite work on this store's one worker thread, so a long write never blocks the event loop.
 
-        @param fn (Callable[..., Any]): the synchronous work.
-        @param args (Any): its arguments.
-        @return (Any): its result.
+        @param fn (Callable[..., _T]): the synchronous work.
+        @param args (object): its arguments.
+        @return (_T): its result.
         """
         self._require_open()
         return await asyncio.get_running_loop().run_in_executor(self._pool(), partial(fn, *args))
 
-    async def _settle(self, fn: Callable[..., Any], *args: Any, undo: Callable[[], Any] | None = None) -> Any:
+    async def _settle(self, fn: Callable[..., _T], *args: object, undo: Callable[[], Any] | None = None) -> _T:
         """Run SQLite work on the worker so a cancel cannot drop it, undoing it if a cancel came after it returned True.
 
-        @param fn (Callable[..., Any]): the synchronous work.
-        @param args (Any): its arguments.
+        @param fn (Callable[..., _T]): the synchronous work.
+        @param args (object): its arguments.
         @param undo (Callable[[], Any] | None): work that reverses fn, run when a cancel arrives after fn returned True.
-        @return (Any): its result.
+        @return (_T): its result.
         """
         self._require_open()
         work = asyncio.get_running_loop().run_in_executor(self._pool(), partial(fn, *args))
@@ -351,7 +353,7 @@ class SQLiteStore(AutoCommitStore):
         self._require_open()
         return self._sqlite(self._conn.execute, sql, params)
 
-    def _sqlite(self, call: Callable[..., Any], *args: Any) -> Any:
+    def _sqlite(self, call: Callable[..., _T], *args: object) -> _T:
         """Run one sqlite3 call, raising TransientError for a locked database and StoreError for any other failure."""
         try:
             return call(*args)
@@ -435,7 +437,7 @@ class SQLiteStore(AutoCommitStore):
                 await self._settle(self._end, True)
 
     async def run_cypher(
-        self, query: str, params: Mapping[str, JsonValue] | None = None, **limits: Any
+        self, query: str, params: Mapping[str, JsonValue] | None = None, **limits: object
     ) -> CypherResult:
         raise StoreError(_NO_CYPHER, code="unsupported_read")
 
@@ -681,7 +683,7 @@ class SQLiteStore(AutoCommitStore):
             from_ok = self._existing_nodes(ns, from_label, [from_id for _, from_id, _, _ in rows])
             to_ok = self._existing_nodes(ns, to_label, [to_id for _, _, to_id, _ in rows])
 
-            def version_key(sid: Any, rev: Any, from_id: str, to_id: str) -> tuple[Any, Any, str, str]:
+            def version_key(sid: object, rev: object, from_id: str, to_id: str) -> tuple[Any, Any, str, str]:
                 """Key one edge version as the edges table stores it, so a text revision matches its integer row."""
                 if isinstance(rev, str) and rev.lstrip("-").isdigit():
                     rev = int(rev)

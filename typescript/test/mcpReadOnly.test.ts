@@ -268,6 +268,33 @@ describe("MCP namespace pin", () => {
     }
   });
 
+  it("does not name similar namespaces when pinned", async () => {
+    const held = `Proj-A-${Date.now()}`;
+    const namespace = held.toLowerCase().replaceAll("-", "_");
+    const writer = await connect(null, "all", { namespace: held });
+    const facts = { entities: [{ name: "Ann", type: "Person" }] };
+    expect((await writer.callTool({ name: "insert_facts", arguments: { facts } })).isError).toBeFalsy();
+    await writer.close();
+    for (const [readOnly, pin, named] of [
+      [null, "on", false],
+      ["true", null, false],
+      ["true", "off", true],
+    ] as const) {
+      const client = await connect(readOnly, "all", { namespace, pin_namespace: pin });
+      try {
+        const ready = await client.callTool({ name: "check_readiness", arguments: {} });
+        expect((ready.structuredContent as { lint?: unknown[] }).lint ?? []).toEqual(
+          named ? [{ code: "similar_namespace", count: 1, sample: [held] }] : [],
+        );
+        const found = (await client.callTool({ name: "retrieve", arguments: { query: "Ann" } })).structuredContent;
+        const { reason, similar } = found as { reason: string; similar?: string[] };
+        expect([reason, similar]).toEqual(["empty_graph", named ? [held] : undefined]);
+      } finally {
+        await client.close();
+      }
+    }
+  });
+
   it("takes --pin-namespace and --no-pin-namespace on the CLI", async () => {
     const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
     const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");

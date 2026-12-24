@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import json
-from typing import Any
 
 from ..errors import stored_data_error
+from ..protocols import GraphStore
 
 
 def parse_doc(row: dict) -> dict:
@@ -50,10 +50,10 @@ def edge_row(row: dict) -> dict:
     }
 
 
-async def merged_current_edge(store: Any, ns: str, id: str, props: dict) -> dict | None:
+async def merged_current_edge(store: GraphStore, ns: str, id: str, props: dict) -> dict | None:
     """The current edge's properties with the update applied, or None when there is no current edge.
 
-    @param store (Any): the store.
+    @param store (GraphStore): the store.
     @param ns (str): the namespace.
     @param id (str): the edge id.
     @param props (dict): the properties to apply.

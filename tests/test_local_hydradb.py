@@ -1,3 +1,4 @@
+import asyncio
 import contextlib
 import itertools
 import json
@@ -681,6 +682,87 @@ def test_local_write_startup_timeout_is_retryable(project, monkeypatch):
         "the local HydraDB node for this project at bolt://127.0.0.1:1 is still recovering after an unclean stop "
         "and did not accept its write lease within 0 seconds; retry the write",
     )
+
+
+class _SilentSession:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc_info):
+        return None
+
+    async def run(self, *args, **kwargs):
+        await asyncio.Event().wait()
+
+
+def _silent_store(monkeypatch, start_local):
+    """A store on this project's local node that listens but never answers a query.
+
+    @param monkeypatch (pytest.MonkeyPatch): the test's monkeypatch.
+    @param start_local (str): the start_local setting.
+    @return (tuple[LocalHydraDBStore, str]): the store, and the error each of its calls gives.
+    """
+    store = runtime._build_store(check_settings(GraphSettings(store="hydradb", start_local=start_local)))
+    assert store._read_timeout == 30
+    run(store._driver.close())
+    session = _SilentSession()
+    store._driver = SimpleNamespace(session=lambda **kwargs: session, close=session.__aexit__)
+    store._read_timeout = 0.25
+    monkeypatch.setattr(_local, "ensure_node", lambda folder, port, start: (False, port))
+    return store, (
+        f"the server at bolt://127.0.0.1:{store.port} sent no reply within 0.25 seconds; check that it is running and "
+        f"not stalled (this project's node logs to {os.path.join(store.folder, 'node.log')!r}, and a node SelfGraph "
+        f"started with docker shows its log with: docker logs selfgraph-hydradb-{store.port}), or raise read_timeout "
+        "for slow queries"
+    )
+
+
+def test_a_local_node_that_never_answers_fails_a_call_with_where_its_log_is(project, monkeypatch):
+    store, message = _silent_store(monkeypatch, "0")
+
+    async def write():
+        async with store._hold_writers():
+            pytest.fail("the write must not run without a lease")
+
+    for call in (store.initialize(), store.run_cypher("RETURN 1"), write()):
+        started = time.monotonic()
+        with pytest.raises(StoreError) as raised:
+            run(asyncio.wait_for(call, 10))
+        assert time.monotonic() - started < 3
+        assert (raised.value.code, str(raised.value)) == ("store_unreachable", message)
+    run(store.close())
+
+
+def test_a_local_node_that_starts_silent_is_retried_until_the_start_deadline(project, monkeypatch):
+    monkeypatch.setattr(_local, "_START_SECONDS", 0.8)
+    monkeypatch.setattr(_local, "_POLL_SECONDS", 0.05)
+    store, message = _silent_store(monkeypatch, "1")
+    started = time.monotonic()
+    with pytest.raises(StoreError) as raised:
+        run(asyncio.wait_for(store.initialize(), 10))
+    assert 0.8 <= time.monotonic() - started < 4
+    assert (raised.value.code, str(raised.value)) == ("store_unreachable", message)
+
+    silent = store._driver.session
+    attempts = []
+
+    async def agent():
+        return "SlateDBGraph/0.6.0"
+
+    async def answers_late():
+        attempts.append(1)
+        async with silent() as session:
+            await (session.run() if len(attempts) == 1 else agent())
+        return await agent()
+
+    async def accepts_writes():
+        return None
+
+    monkeypatch.setattr(store, "_server_agent", answers_late)
+    monkeypatch.setattr(store, "_probe_write", accepts_writes)
+    run(asyncio.wait_for(store.initialize(), 10))
+    assert len(attempts) == 2
+    run(store.close())
 
 
 def test_local_write_held_by_a_live_writer_waits_only_the_contention_deadline(project, monkeypatch):

@@ -283,6 +283,31 @@ def test_pinned_server_hides_the_other_namespaces_and_their_escapes():
 
 
 @needs_mcp
+def test_pinned_server_does_not_name_similar_namespaces():
+    held = unique_ns("Proj-A")
+    empty = held.lower().replace("-", "_")
+    try:
+        with mcp_session(namespace=held) as server:
+            facts = {"entities": [{"name": "Ann", "type": "Person"}]}
+            assert not run(server.build_server().call_tool("insert_facts", {"facts": facts})).is_error
+        for over, named in (
+            ({"pin_namespace": "on"}, False),
+            ({"read_only": "true"}, False),
+            ({"read_only": "true", "pin_namespace": "off"}, True),
+        ):
+            with mcp_session(namespace=empty, **over) as server:
+                built = server.build_server()
+                ready = run(built.call_tool("check_readiness", {})).structured_content
+                assert ready.get("lint", []) == (
+                    [{"code": "similar_namespace", "count": 1, "sample": [held]}] if named else []
+                )
+                found = run(built.call_tool("retrieve", {"query": "Ann"})).structured_content
+                assert (found["reason"], found.get("similar")) == ("empty_graph", [held] if named else None)
+    finally:
+        run(srv.configure())
+
+
+@needs_mcp
 def test_build_server_leaves_the_root_logger_alone(monkeypatch):
     root = logging.getLogger()
     monkeypatch.setattr(root, "handlers", [])

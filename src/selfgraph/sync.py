@@ -31,7 +31,7 @@ def _sync(
     """Mirror an async method as a blocking one with the same parameters and result type."""
 
     @functools.wraps(method)
-    def call(self: Any, *args: _P.args, **kwargs: _P.kwargs) -> _Result:
+    def call(self: SyncSelfGraph | _SyncResource, *args: _P.args, **kwargs: _P.kwargs) -> _Result:
         return self._run(getattr(self._target, method.__name__)(*args, **kwargs))
 
     return call
@@ -43,7 +43,7 @@ def _sync_iter(
     """Mirror a method that returns an async iterator as one that returns a blocking iterator."""
 
     @functools.wraps(method)
-    def call(self: Any, *args: _P.args, **kwargs: _P.kwargs) -> Iterator[_Item]:
+    def call(self: SyncSelfGraph | _SyncResource, *args: _P.args, **kwargs: _P.kwargs) -> Iterator[_Item]:
         return _drain(self._run, getattr(self._target, method.__name__)(*args, **kwargs))
 
     sig = inspect.signature(method)
@@ -61,7 +61,7 @@ def _drain(run: Callable[[Coroutine[Any, Any, _Item]], _Item], items: AsyncItera
 
 
 class _SyncResource:
-    def __init__(self, target: Any, run: Callable[[Coroutine[Any, Any, Any]], Any]) -> None:
+    def __init__(self, target: object, run: Callable[[Coroutine[Any, Any, Any]], Any]) -> None:
         self._target = target
         self._run = run
 
