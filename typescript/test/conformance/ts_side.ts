@@ -5713,6 +5713,12 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
       { type: "org", name: "Big Blue", aliases: ["IBM"] },
     ],
   });
+  await mixedSchema.entities.create("Acme", "Company");
+  out.subtype_filters = [
+    (await mixedSchema.entities.list({ type: "org" })).items.map((e) => e.id),
+    (await mixedSchema.entities.find("acme inc", { type: "Organization" })).map((m) => m.entity.id),
+    (await mixedSchema.search("acme", { types: ["Organization"] })).hits.map((h) => h.id),
+  ];
   out.mixed_case_merges = [
     mixedFuzzy.merges.map((m) => [m.absorbed_id, m.survivor_id, m.reason]),
     mixedOrg.merges.map((m) => [m.absorbed_id, m.survivor_id, m.reason]),

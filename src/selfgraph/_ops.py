@@ -2340,10 +2340,10 @@ async def list_entities(
 ) -> list[Entity]:
     """List entities, optionally filtered by type, exact name, and placeholder mark.
 
-    The type filter ignores letter case, as entity ids do, and compares both sides after canonical (the schema's
-    alias canonicalization) when given. Stores match properties exactly, so a type filter reads only the ids that
-    start with the id form of a type spelling that can match, and a placeholder filter alone reads entities in id
-    order; both filter what they read here.
+    The type filter ignores letter case, as entity ids do, and compares every spelling with the stored type after
+    canonical (the schema's alias canonicalization) when given. Stores match properties exactly, so a type filter
+    reads only the ids that start with the id form of a type spelling that can match, and a placeholder filter alone
+    reads entities in id order; both filter what they read here.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
@@ -2370,16 +2370,16 @@ async def list_entities(
         return [decode_entity(r) for r in await fetch(skip=skip, limit=limit)]
 
     key = partial(entity_type_key, canonical=canonical)
-    wanted = None if type is None else key(type)
+    types = None if type is None else [_clean_text(type)] if spellings is None else spellings(_clean_text(type))
+    wanted = None if types is None else {key(t) for t in types}
 
     def keep(row: dict) -> bool:
-        if wanted is not None and key(row["type"]) != wanted:
+        if wanted is not None and key(row["type"]) not in wanted:
             return False
         return placeholder is None or bool(row.get("placeholder")) == placeholder
 
-    if type is not None:
-        clean = _clean_text(type)
-        prefixes = _id_prefixes([clean] if spellings is None else spellings(clean))
+    if types is not None:
+        prefixes = _id_prefixes(types)
         if prefixes is not None:
             found = await _read_prefixes(runner, ns, equals, prefixes, after, skip + limit, keep)
             return [decode_entity(r) for r in found[skip : skip + limit]]
