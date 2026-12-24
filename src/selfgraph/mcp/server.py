@@ -554,7 +554,10 @@ async def check_readiness() -> dict[str, Any]:
     type, and lint (orphan entities, relations with no evidence, decisions with a retired step, types the schema
     does not declare, unresolved placeholders)."""
     g = await _graph_handle()
-    return to_jsonable(await g.readiness())
+    report = await g.readiness()
+    if _pinned_namespace(_settings or settings_from_env()):
+        report.lint = [issue for issue in report.lint if issue.code != "similar_namespace"]
+    return to_jsonable(report)
 
 
 async def check_answerable(
@@ -1526,6 +1529,8 @@ async def retrieve(
             context_format=context_format,
         )
         held.extend(result.evidence or ())
+    if _pinned_namespace(_settings or settings_from_env()):
+        result.similar = []
     data = to_jsonable(result)
     if format == "mermaid":
         data["diagram"] = subgraph_mermaid(result.subgraph)
