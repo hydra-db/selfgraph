@@ -857,11 +857,11 @@ an earlier run indexed for them.
 A user config file that holds a credential can be read by other users on this
 machine. Run `chmod 600` on the file the warning names.
 
-`install --global` creates a new user config file with mode 600. It does not
-change the mode of a file that already exists. Install checks the selfgraph
-entry as it writes it, so a credential kept from an earlier install also gives
-the warning. On Windows, file modes do not apply and install gives no such
-warning.
+`install --global` creates a new user config file with mode 600, and sets an
+existing one to 600 before it writes a selfgraph entry that holds a credential,
+one kept from an earlier install included. The warning means that change failed,
+for example because another user owns the file. On Windows, file modes do not
+apply and install gives no such warning.
 
 #### `redacted`
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import importlib.util
 import json
@@ -1519,15 +1520,19 @@ def _diff(change: Change) -> list[str]:
     ]
 
 
-def _write_private(path: Path, data: bytes) -> bool:
-    """Write a user config file, creating a new one with mode 600 and keeping the mode of an existing one.
+def _write_private(path: Path, data: bytes, secret: bool = False) -> bool:
+    """Write a user config file, creating a new one with mode 600 and setting an existing one to 600 for a credential.
 
     @param path (Path): the file.
     @param data (bytes): its new content.
+    @param secret (bool): whether the content holds a credential; without one an existing file keeps its mode.
     @return (bool): whether other users can read the file.
     """
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600)
     with os.fdopen(fd, "wb") as f:
+        if secret and os.name != "nt" and os.fstat(fd).st_mode & 0o077:
+            with contextlib.suppress(OSError):
+                os.fchmod(fd, 0o600)
         readable = os.name != "nt" and bool(os.fstat(fd).st_mode & 0o044)
         f.write(data)
     return readable
@@ -1704,7 +1709,7 @@ def apply_changes(changes: Sequence[Change], *, dry_run: bool) -> list[str]:
             c.path.parent.mkdir(parents=True, exist_ok=True)
             if not c.private:
                 c.path.write_bytes(c.text.encode("utf-8"))
-            elif _write_private(c.path, c.text.encode("utf-8")) and c.secret:
+            elif _write_private(c.path, c.text.encode("utf-8"), c.secret) and c.secret:
                 _log.warning(
                     "credential_file_readable: %s holds a credential and other users can read it; run chmod 600 %s",
                     c.shown,

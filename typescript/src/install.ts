@@ -6,6 +6,7 @@ import {
   closeSync,
   constants,
   existsSync,
+  fchmodSync,
   fstatSync,
   lstatSync,
   mkdirSync,
@@ -1347,15 +1348,20 @@ function diff(change: Change): string[] {
 }
 
 /**
- * Write a user config file, creating a new one with mode 600 and keeping the mode of an existing one.
+ * Write a user config file, creating a new one with mode 600 and setting an existing one to 600 for a credential.
  *
  * @param path (string): the file.
  * @param text (string): its new content.
+ * @param secret (boolean): whether the content holds a credential; without one an existing file keeps its mode.
  * @return (boolean): whether other users can read the file.
  */
-function writePrivate(path: string, text: string): boolean {
+function writePrivate(path: string, text: string, secret = false): boolean {
   const fd = openSync(path, "w", 0o600);
   try {
+    if (secret && process.platform !== "win32" && (fstatSync(fd).mode & 0o077) !== 0)
+      try {
+        fchmodSync(fd, 0o600);
+      } catch {}
     const readable = process.platform !== "win32" && (fstatSync(fd).mode & 0o044) !== 0;
     writeFileSync(fd, text, "utf8");
     return readable;
@@ -1559,7 +1565,7 @@ export function applyChanges(changes: Change[], dryRun: boolean): string[] {
     else {
       mkdirSync(dirname(c.path), { recursive: true });
       if (!c.private) writeFileSync(c.path, c.text, "utf8");
-      else if (writePrivate(c.path, c.text) && c.secret)
+      else if (writePrivate(c.path, c.text, c.secret) && c.secret)
         log(
           `credential_file_readable: ${c.shown} holds a credential and other users can read it; run chmod 600 ${c.shown}`,
         );
