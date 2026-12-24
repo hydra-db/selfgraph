@@ -133,10 +133,12 @@ import {
   httpOptions,
   httpRefusal,
   isBlockedQuery,
+  outputSchema,
   servedTools,
   TOOLS,
   unknownTool,
 } from "../../src/mcp.js";
+import { TOOL_OPTIONS } from "../../src/mcpSpec.js";
 import {
   EntityInput,
   Extraction,
@@ -1306,6 +1308,8 @@ export function schemaWarnings(): {
     start_local_settings: unknown[];
   };
   mcp_tool_bounds: Record<string, Record<string, Record<string, unknown>>>;
+  mcp_tool_options: Record<string, Record<string, string>>;
+  mcp_output_schemas: Record<string, Record<string, unknown>>;
   mcp_facts_schema: Record<string, unknown>;
   mcp_warning_hints: Record<string, Record<string, string>>;
   telemetry_settings: unknown[];
@@ -1587,6 +1591,8 @@ export function schemaWarnings(): {
     llm_task_settings: llmTaskSettings(),
     mcp_read_only: mcpReadOnly(),
     mcp_tool_bounds: mcpToolBounds(),
+    mcp_tool_options: TOOL_OPTIONS,
+    mcp_output_schemas: Object.fromEntries(TOOLS.map((t) => [t.name, outputSchema(t.name)])),
     mcp_facts_schema: FACTS_SCHEMA,
     mcp_warning_hints: Object.fromEntries(TOOL_PROFILES.map((profile) => [profile, mcpWarningHints(profile)])),
     telemetry_settings: telemetrySettings(),

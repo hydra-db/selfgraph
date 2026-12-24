@@ -104,6 +104,7 @@ from selfgraph.extraction.prompts import DEFAULT_PROMPTS
 from selfgraph.extraction.prompts import render as render_prompt
 from selfgraph.llm.base import model_shorthand
 from selfgraph.mcp import server as mcp_server
+from selfgraph.mcp.spec import output_schema, tool_options
 from selfgraph.models import (
     EntityMatch,
     Neighbor,
@@ -1402,6 +1403,10 @@ def schema_warnings():
         "llm_task_settings": llm_task_settings(),
         "mcp_read_only": mcp_read_only(),
         "mcp_tool_bounds": mcp_tool_bounds(),
+        "mcp_tool_options": {
+            fn.__name__: tool_options(fn.__name__, inspect.signature(fn).parameters) for fn in mcp_server.TOOLS
+        },
+        "mcp_output_schemas": {fn.__name__: output_schema(fn.__name__) for fn in mcp_server.TOOLS},
         "mcp_facts_schema": mcp_server.FACTS_SCHEMA,
         "mcp_warning_hints": {profile: mcp_warning_hints(profile) for profile in TOOL_PROFILES},
         "telemetry_settings": telemetry_settings(),

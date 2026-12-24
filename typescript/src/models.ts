@@ -635,7 +635,9 @@ export interface UnmergeResult {
 }
 
 export interface Page<T> {
+  /** The records on this page. */
   items: T[];
+  /** The cursor of the next page; null on the last page. */
   next_cursor: string | null;
 }
 
@@ -1148,8 +1150,11 @@ export interface SearchResult {
 }
 
 export interface EntityMatch {
+  /** The matched entity. */
   entity: Entity;
+  /** How well it matched, from 0 to 1. */
   score: number;
+  /** What the lookup matched. */
   matched: "name" | "alias" | "similarity" | "external_id";
 }
 

@@ -38,3 +38,8 @@ show on hover. The Python models are the source: after changing a description,
 run `python scripts/gen_spec.py` to rewrite the TypeScript JSDoc.
 `tests/test_spec.py` fails when a field has no description or the TypeScript
 JSDoc is stale.
+
+The options and results of the MCP tools are described in
+`src/selfgraph/mcp/spec.py`. The same script writes them to
+`typescript/src/mcpSpec.ts`, so both servers list the same option descriptions
+and [output schemas](../mcp.md#output-schemas).

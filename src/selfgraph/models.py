@@ -955,8 +955,8 @@ class UnmergeResult(BaseModel):
 
 
 class Page(BaseModel, Generic[T]):
-    items: list[T] = Field(default_factory=list)
-    next_cursor: str | None = None
+    items: list[T] = Field(default_factory=list, description="The records on this page.")
+    next_cursor: str | None = Field(default=None, description="The cursor of the next page; null on the last page.")
 
 
 class DeleteResult(BaseModel):
@@ -1618,9 +1618,9 @@ class SearchResult(BaseModel):
 
 
 class EntityMatch(BaseModel):
-    entity: Entity
-    score: float
-    matched: Literal["name", "alias", "similarity", "external_id"]
+    entity: Entity = Field(description="The matched entity.")
+    score: float = Field(description="How well it matched, from 0 to 1.")
+    matched: Literal["name", "alias", "similarity", "external_id"] = Field(description="What the lookup matched.")
 
 
 class Neighbor(BaseModel):
