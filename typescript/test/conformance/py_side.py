@@ -46,6 +46,7 @@ from selfgraph._human import summary
 from selfgraph._install import _merge_toml, apply_changes, hook_block, merge_hook, plan_install
 from selfgraph._ops import parse_interval, parse_time, store_schema, stored_schema
 from selfgraph._serde import json_iso
+from selfgraph._snapshot import with_source_evidence
 from selfgraph._telemetry import (
     ENTRYPOINTS,
     LLM_PROVIDERS,
@@ -4977,6 +4978,7 @@ async def write(graph):
     out["vault_names"] = await vault_names(graph)
     out["export_facts"] = await export_round_trip(graph)
     out["snapshot"] = await snapshot_case(graph)
+    out["source_evidence"] = source_evidence_case()
     out["suggest_schema"] = await suggested_schemas(graph)
     try:
         await graph.insert.facts(
@@ -7286,6 +7288,44 @@ async def export_round_trip(graph):
     first = await g.export_facts()
     await back.insert.facts(first, placeholders=True)
     return to_jsonable({"first": first, "second": await back.export_facts()})
+
+
+def source_evidence_case():
+    """Add the evidence of 0.3.0 rows: an edited source, a value another source names, and a stamp two versions share.
+
+    @return (list[dict]): the rows after the given ones.
+    """
+    rows = [{"kind": "snapshot", "version": 1, "namespace": "default"}]
+
+    def node(label, **props):
+        rows.append({"kind": "node", "label": label, "props": props})
+
+    for vid, source, at, by in (
+        ("sv:1", "a", "t1", "sv:2"),
+        ("sv:2", "a", "t2", None),
+        ("sv:3", "b", "t3", None),
+        ("sv:4", "c", "t4", None),
+        ("sv:5", "d", "t4", None),
+    ):
+        node("SourceVersion", id=vid, source_id=source, created_at=at, replaced_by=by)
+    for target, vid in (("person:ann", 1), ("tool:vim", 1), ("person:ann", 2), ("tool:vim", 2), ("person:bob", 3)):
+        node("Evidence", id=f"evidence:{target}{vid}", target_id=target, source_version=f"sv:{vid}")
+    for vid in (2, 3):
+        node("Evidence", id=f"evidence:nano{vid}", target_id="tool:nano", source_version=f"sv:{vid}")
+    node("Evidence", id="evidence:ann3", target_id="person:ann", source_version="sv:3")
+    for did, actor, at in (("decision:1", "person:ann", "t1"), ("decision:2", None, "t1"), ("decision:3", None, "t4")):
+        node("DecisionTrace", id=did, actor_entity=actor, outcome_entity=None, created_at=at)
+    for pid, value, at in (("vim", "vim", "t1"), ("nano", "nano", "t1"), ("hand", "vim", "t9")):
+        props = {"id": f"preference:{pid}", "subject_entity": "person:ann", "created_at": at}
+        ends = {
+            "from_label": "Profile",
+            "from_id": "profile:person:ann",
+            "to_label": "Entity",
+            "to_id": f"tool:{value}",
+        }
+        rows.append({"kind": "edge", "type": "PREFERS", **ends, "props": props})
+    counts = {"nodes": sum(r["kind"] == "node" for r in rows), "edges": 3}
+    return with_source_evidence([*rows, {"kind": "end", **counts}])[len(rows) :]
 
 
 async def snapshot_case(graph):

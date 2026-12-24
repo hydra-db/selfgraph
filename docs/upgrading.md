@@ -34,6 +34,51 @@ For the CLI and MCP server, pass `--store kuzu` or set `SELFGRAPH_STORE=kuzu`.
 [Switching from Kuzu or SQLite](backends.md#switching-from-kuzu-or-sqlite) has the
 details. Do not delete the Kuzu file before the migration finishes.
 
+0.3.0 did not record which source stated a preference or decision, so on its
+graphs editing or retiring a note leaves them current. `selfgraph migrate` adds
+the missing records where the stored timestamps show the source. To stay on
+Kuzu, copy the file once before you write to it with this release:
+
+```
+selfgraph --store kuzu --uri new.kuzu migrate --from ~/.selfgraph/default.kuzu
+```
+
+A preference that another current source may also state gets no record, and
+neither does one the stored timestamps do not match. Those stay current until
+you delete them, and so does one its note had already dropped under 0.3.0.
+`migrate` reads files only, so a 0.3.0 graph in a server store such as Neo4j
+gets no records either.
+
+Do not run 0.3.0 and this release on the same graph. 0.3.0 does not maintain
+the lookup data this release reads, so a fact it writes can be missing from
+reads and an edit can leave the old fact current. Stop every 0.3.0 process, MCP
+servers included, before the first open with this release, and upgrade them all.
+
+## Synced folders
+
+0.3.0 named a synced file by its path inside the folder, `a.md`. The source id
+now starts with the folder's name, `notes/a.md`, so the first `selfgraph sync
+notes` adds every file as a second source, and the old one keeps its facts
+current after you edit or delete the file. After that first sync, retire the
+old source of each file:
+
+```python
+from pathlib import Path
+
+from selfgraph import SelfGraph
+
+
+async def retire_old_sources(graph: SelfGraph, folder: Path) -> None:
+    for file in folder.rglob("*.md"):
+        old = file.relative_to(folder).as_posix()
+        if await graph.sources.get(old) and await graph.sources.get(f"{folder.name}/{old}"):
+            await graph.sources.retire(old)
+```
+
+or run `selfgraph source retire a.md` for each. `selfgraph source list` shows
+the ids; also retire the ones of files you deleted since the last 0.3.0 sync.
+Facts the new source states stay current.
+
 ## MCP server
 
 - The server serves the `core` tool profile by default. To serve every tool as 0.3.0 did:
@@ -90,8 +135,10 @@ details. Do not delete the Kuzu file before the migration finishes.
 
 Ids now spell a word-leading dot as `dot`, so `.NET` and `NET` are two entities,
 spell a minus sign before a number, `%`, and `!` as `minus`, `percent`, and
-`bang`, so `-5` and `5` are two entities, and entity names fold with NFKC and
-casefold. An entity whose name has a leading dot, one of those symbols, or
-characters that NFKC folds, gets a new id the next time a source names it. Find
-the old and new entity with `maintenance.duplicate_entities` and fold them with
-`entities.merge`.
+`bang`, so `-5` and `5` are two entities, drop a dotted company suffix, so
+`Acme S.A.` is `company:acme`, and fold entity names with NFKC and casefold.
+
+An entity stored by 0.3.0 keeps its old id. Inserts with the default resolver
+match it by name and keep using it. `entities.create` and `resolver="exact"` go
+by id, so they add a second entity under the new one. Find such pairs with
+`maintenance.duplicate_entities` and fold them with `entities.merge`.

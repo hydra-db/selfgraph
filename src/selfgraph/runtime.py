@@ -37,7 +37,7 @@ from ._ops import (
 )
 from ._redact import redactor
 from ._serde import EDGE_TYPES, L_TOMBSTONE, LABELS, PREFERENCE_EDGE_TYPES, json_iso
-from ._snapshot import ImportReceipt, holds_rows, migration_receipt
+from ._snapshot import ImportReceipt, holds_rows, migration_receipt, with_source_evidence
 from ._telemetry import telemetry_enabled, telemetry_url
 from ._unicode import casefold
 from .client import SelfGraph
@@ -1150,7 +1150,7 @@ async def _copy_graph(
         written: dict[str, ImportReceipt] = {}
         try:
             for ns in names:
-                rows = await export(ns)
+                rows = with_source_evidence(await export(ns))
                 written[ns] = ImportReceipt()
                 token = migration_receipt.set(written[ns])
                 try:
