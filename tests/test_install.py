@@ -1500,6 +1500,10 @@ USER_CONFIGS = (
     ".codex/config.toml",
 )
 NEO4J = ("--store", "neo4j", "--uri", "bolt://db:7687")
+READABLE = (
+    "other users can read it and its mode cannot be set to 600 to keep the credential private; "
+    "run chmod 600 ~/.claude.json and try again"
+)
 OPEN_HINT = "hint: A user config file that holds a credential can be read by other users on this machine. Run "
 
 
@@ -1528,7 +1532,7 @@ def test_global_creates_user_configs_that_only_the_user_can_read(capsys, dirs, m
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
-def test_global_warns_when_a_config_others_can_read_cannot_be_closed(capsys, dirs, monkeypatch):
+def test_global_refuses_a_credential_for_a_config_others_can_read_that_cannot_be_closed(capsys, dirs, monkeypatch):
     asked = []
 
     def denied(fd, mode):
@@ -1538,20 +1542,18 @@ def test_global_warns_when_a_config_others_can_read_cannot_be_closed(capsys, dir
     monkeypatch.setattr(os, "fchmod", denied)
     _, home = dirs
     (home / ".codex").mkdir()
-    (home / ".claude.json").write_text("{}")
+    (home / ".claude.json").write_text('{"theme": "dark"}')
     (home / ".claude.json").chmod(0o644)
     (home / ".codex/config.toml").write_text("")
     (home / ".codex/config.toml").chmod(0o600)
     code, _, err = install(capsys, "claude", "codex", "--global", *NEO4J, "--auth", "neo4j:secret")
-    assert (code, asked) == (0, [0o600])
-    assert err[0] == (
-        "selfgraph: credential_file_readable: ~/.claude.json holds a credential and other users can read it; "
-        "run chmod 600 ~/.claude.json"
-    )
-    assert err[1].startswith(OPEN_HINT) and len(err) == 2 and "secret" not in "\n".join(err)
+    assert (code, asked) == (2, [0o600])
+    assert err[0] == f"error[invalid_argument]: cannot write '~/.claude.json': {READABLE}"
+    assert "secret" not in "\n".join(err)
+    assert (home / ".claude.json").read_text() == '{"theme": "dark"}'
     assert (home / ".claude.json").stat().st_mode & 0o777 == 0o644
-    assert (home / ".codex/config.toml").stat().st_mode & 0o777 == 0o600
-    assert install(capsys, "claude", "--global", *NEO4J, "--namespace", "x")[2][0] == err[0]
+    code, _, err = install(capsys, "claude", "--global", *NEO4J, "--namespace", "x")
+    assert (code, err) == (0, [])
     assert install(capsys, "claude", "--global", "--remove", *NEO4J, "--auth", "neo4j:secret")[2] == []
     for text in ("", "  \n", '{"mcpServers": null}'):
         (home / ".claude.json").write_text(text)
@@ -1562,6 +1564,30 @@ def test_global_warns_when_a_config_others_can_read_cannot_be_closed(capsys, dir
             [],
             text,
         )
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_global_closes_or_warns_for_an_unchanged_config_with_a_credential_others_can_read(capsys, dirs, monkeypatch):
+    _, home = dirs
+    path = home / ".claude.json"
+    argv = ("claude", "--global", *NEO4J, "--auth", "neo4j:secret")
+    assert install(capsys, *argv)[0] == 0
+    path.chmod(0o644)
+    code, out, err = install(capsys, *argv)
+    assert (code, out[0], err, path.stat().st_mode & 0o777) == (0, "claude: unchanged ~/.claude.json", [], 0o600)
+    path.chmod(0o644)
+
+    def denied(*args, **kwargs):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(os, "chmod", denied)
+    code, out, err = install(capsys, *argv)
+    assert (code, out[0], path.stat().st_mode & 0o777) == (0, "claude: unchanged ~/.claude.json", 0o644)
+    assert err[0] == (
+        "selfgraph: credential_file_readable: ~/.claude.json holds a credential and other users can read it; "
+        "run chmod 600 ~/.claude.json"
+    )
+    assert err[1].startswith(OPEN_HINT) and len(err) == 2
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")

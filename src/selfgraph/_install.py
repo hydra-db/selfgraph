@@ -1521,22 +1521,44 @@ def _diff(change: Change) -> list[str]:
     ]
 
 
-def _write_private(path: Path, data: bytes, secret: bool = False) -> bool:
-    """Write a user config file, creating a new one with mode 600 and setting an existing one to 600 for a credential.
+def _write_private(path: Path, data: bytes, secret: str | None = None) -> None:
+    """Write a user config file with mode 600 for a credential, refusing before any write when others can still read it.
 
     @param path (Path): the file.
     @param data (bytes): its new content.
-    @param secret (bool): whether the content holds a credential; without one an existing file keeps its mode.
-    @return (bool): whether other users can read the file.
+    @param secret (str | None): the file as shown when it holds a credential; None keeps an existing file's mode.
+    @return (None): nothing.
     """
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600)
     with os.fdopen(fd, "wb") as f:
         if secret and os.name != "nt" and os.fstat(fd).st_mode & 0o077:
             with contextlib.suppress(OSError):
                 os.fchmod(fd, 0o600)
-        readable = os.name != "nt" and bool(os.fstat(fd).st_mode & 0o044)
+            if os.fstat(fd).st_mode & 0o044:
+                raise ValidationError(
+                    f"cannot write {secret!r}: other users can read it and its mode cannot be set to 600 to keep the "
+                    f"credential private; run chmod 600 {secret} and try again"
+                )
+        f.truncate()
         f.write(data)
-    return readable
+
+
+def _close_kept(c: Change) -> None:
+    """Set an unchanged user config file that holds a credential to mode 600, warning when others can still read it.
+
+    @param c (Change): the unchanged change.
+    @return (None): nothing.
+    """
+    if not c.private or not c.secret or os.name == "nt" or not c.path.stat().st_mode & 0o077:
+        return
+    with contextlib.suppress(OSError):
+        c.path.chmod(0o600)
+    if c.path.stat().st_mode & 0o044:
+        _log.warning(
+            "credential_file_readable: %s holds a credential and other users can read it; run chmod 600 %s",
+            c.shown,
+            c.shown,
+        )
 
 
 def _left_empty(folder: Path, gone: set[Path]) -> list[Path]:
@@ -1703,19 +1725,15 @@ def apply_changes(changes: Sequence[Change], *, dry_run: bool) -> list[str]:
         if c.files:
             _write_skill(c.path.parent, c.files, writes, c.kept)
         elif not c.changed:
-            continue
+            _close_kept(c)
         elif c.text is None:
             c.path.unlink()
         else:
             c.path.parent.mkdir(parents=True, exist_ok=True)
             if not c.private:
                 c.path.write_bytes(c.text.encode("utf-8"))
-            elif _write_private(c.path, c.text.encode("utf-8"), c.secret) and c.secret:
-                _log.warning(
-                    "credential_file_readable: %s holds a credential and other users can read it; run chmod 600 %s",
-                    c.shown,
-                    c.shown,
-                )
+            else:
+                _write_private(c.path, c.text.encode("utf-8"), c.shown if c.secret else None)
     if not dry_run:
         _remember_trust(_pending_trust(changes))
     if dry_run:

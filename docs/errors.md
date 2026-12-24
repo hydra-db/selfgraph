@@ -860,9 +860,11 @@ machine. Run `chmod 600` on the file the warning names.
 
 `install --global` creates a new user config file with mode 600, and sets an
 existing one to 600 before it writes a selfgraph entry that holds a credential,
-one kept from an earlier install included. The warning means that change failed,
-for example because another user owns the file. On Windows, file modes do not
-apply and install gives no such warning.
+one kept from an earlier install included. When that fails, for example because
+another user owns the file, install refuses with `invalid_argument` and leaves the
+file as it was. A rerun that leaves such an entry unchanged also sets the file to
+600; the warning means that change failed. On Windows, file modes do not apply
+and install gives no such warning.
 
 #### `redacted`
 
