@@ -89,6 +89,13 @@ _WORD_DIRTY = (
     "INSERT INTO passage_chunks_v1_dirty(ns, id) SELECT {0}.ns, {0}.{1} WHERE NOT EXISTS "
     "(SELECT 1 FROM passage_chunks_v1_dirty WHERE ns = {0}.ns AND id = {0}.{1});"
 )
+_WORD_DROP = (
+    "DELETE FROM passage_words_v1 WHERE (word, chunk) IN (SELECT w.value, o.chunk FROM passage_orders_v1 o, "
+    "json_each(o.words) w WHERE o.chunk IN (SELECT no FROM passage_chunks_v1 WHERE {0}))",
+    "DELETE FROM passage_orders_v1 WHERE chunk IN (SELECT no FROM passage_chunks_v1 WHERE {0})",
+    "DELETE FROM passage_chunks_v1 WHERE {0}",
+    "DELETE FROM passage_chunks_v1_dirty WHERE {0}",
+)
 _LIVE_VERSION = f"label = '{L_SOURCE_VERSION}' AND json_extract(doc, '$.replaced_at') IS NULL"
 _WORDS = (
     f"CREATE INDEX passage_versions_v1 ON nodes(ns, id) WHERE {_LIVE_VERSION}",
@@ -103,7 +110,7 @@ _WORDS = (
     f"CREATE TRIGGER passage_chunks_v1_update AFTER UPDATE ON nodes WHEN NEW.label = '{L_CHUNK}' AND "
     f"OLD.doc <> NEW.doc BEGIN {_WORD_DIRTY.format('NEW', 'id')} END",
     f"CREATE TRIGGER passage_chunks_v1_delete AFTER DELETE ON nodes WHEN OLD.label = '{L_CHUNK}' "
-    f"BEGIN {_WORD_DIRTY.format('OLD', 'id')} END",
+    f"BEGIN {'; '.join(_WORD_DROP).format('ns = OLD.ns AND id = OLD.id')}; END",
     f"CREATE TRIGGER passage_chunks_v1_link AFTER INSERT ON edges WHEN NEW.etype = '{R_HAS_CHUNK}' "
     f"BEGIN {_WORD_DIRTY.format('NEW', 'to_id')} END",
     f"CREATE TRIGGER passage_chunks_v1_unlink AFTER DELETE ON edges WHEN OLD.etype = '{R_HAS_CHUNK}' "
@@ -629,16 +636,8 @@ class SQLiteStore(AutoCommitStore):
         @param ids (list[str]): chunk ids, at most one batch.
         @return (None): nothing.
         """
-        listed = f"ns = ? AND id IN ({_marks(ids)})"
-        held = f"SELECT no FROM passage_chunks_v1 WHERE {listed}"
-        self._execute(
-            "DELETE FROM passage_words_v1 WHERE (word, chunk) IN (SELECT w.value, o.chunk FROM passage_orders_v1 o, "
-            f"json_each(o.words) w WHERE o.chunk IN ({held}))",
-            [ns, *ids],
-        )
-        self._execute(f"DELETE FROM passage_orders_v1 WHERE chunk IN ({held})", [ns, *ids])
-        for table in ("passage_chunks_v1", "passage_chunks_v1_dirty"):
-            self._execute(f"DELETE FROM {table} WHERE {listed}", [ns, *ids])
+        for stmt in _WORD_DROP:
+            self._execute(stmt.format(f"ns = ? AND id IN ({_marks(ids)})"), [ns, *ids])
 
     def _refresh_words(self, ns: str) -> bool:
         """Index the words of a namespace's new and changed chunks, a batch per transaction so writers get their turn.
@@ -1147,8 +1146,6 @@ class SQLiteStore(AutoCommitStore):
                     self._execute(f"DELETE FROM nodes WHERE ns = ? AND id IN ({marks})", [ns, *batch])
                     if self._termed:
                         self._drop_terms(ns, batch)
-                    if self._worded and label == L_CHUNK:
-                        self._drop_words(ns, batch)
 
         await self._off(delete)
 
