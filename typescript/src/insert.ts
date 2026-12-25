@@ -695,6 +695,8 @@ export class Insert {
       });
       if (judgment !== null) found.push(...(await judgment(createdAt)));
 
+      const values = ops.statedFacts(resolved.preferences, resolved.decisions);
+      const byHand = await ops.handFacts(tx, ns, [...values.keys()], baseEvidence);
       const written = await ops.upsertPreferences(
         tx,
         ns,
@@ -732,7 +734,8 @@ export class Insert {
       }
 
       const stated = new Set([...preferences.map((p) => p.id), ...decisions.map((d) => d.id)]);
-      await ops.recordEvidence(tx, ns, stated, baseEvidence, createdAt);
+      await ops.writeHandFacts(tx, ns, byHand, stated);
+      await ops.recordEvidence(tx, ns, stated, baseEvidence, createdAt, values);
 
       const merges =
         resolution === null

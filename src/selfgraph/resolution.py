@@ -2402,6 +2402,7 @@ async def merge_entities(
         for tid, d in zip(dids, rewritten.decisions, strict=True)
     ]
     await _move_evidence(runner, ns, moved)
+    await _ops.rename_stated_refs(runner, ns, moved.values(), {absorbed_id: survivor_id})
     for tid in sorted(tids):
         if moved.get(tid) != tid:
             await _ops._delete_moved_trace(runner, ns, tid, touching.get(tid, ()))
@@ -4136,6 +4137,10 @@ async def unmerge(
 
     left = [(rw, to) for rw, to in moved if rw.kind != "relation" and not rw.existed]
     await _move_evidence(runner, ns, {rw.id: to.id for rw, to in left if (rw.kind, rw.id) not in handed})
+    named = [
+        to.id for rw, to in left if absorbed_id in (rw.original.get(k) for k in ("about_entity", "outcome_entity"))
+    ]
+    await _ops.rename_stated_refs(runner, ns, named, {rec.survivor_id: absorbed_id})
     for tid, found in left_behind:
         await _ops._delete_moved_trace(runner, ns, tid, found)
     gone = [e for e in gone if e is not None]

@@ -2995,6 +2995,7 @@ export async function mergeEntities(
     );
   }
   await moveEvidence(runner, ns, moved);
+  await ops.renameStatedRefs(runner, ns, moved.values(), new Map([[absorbedId, survivorId]]));
   for (const tid of [...tids].sort(comparePy))
     if (moved.get(tid) !== tid) await ops.deleteMovedTrace(runner, ns, tid, touching.get(tid));
   for (const pid of oldPids) if (moved.get(pid) !== pid) await runner.deleteEdges(ns, pid);
@@ -4532,6 +4533,13 @@ export async function unmerge(
   const left = moved.filter(([rw]) => rw.kind !== "relation" && !rw.existed);
   const back = left.filter(([rw]) => !handed.has(JSON.stringify([rw.kind, rw.id])));
   await moveEvidence(runner, ns, new Map(back.map(([rw, to]) => [rw.id, to.id])));
+  const named = left.filter(([rw]) => [rw.original.about_entity, rw.original.outcome_entity].includes(absorbedId));
+  await ops.renameStatedRefs(
+    runner,
+    ns,
+    new Set(named.map(([, to]) => to.id)),
+    new Map([[rec.survivor_id, absorbedId]]),
+  );
   for (const [tid, found] of leftBehind) await ops.deleteMovedTrace(runner, ns, tid, found);
   const judged = await ops.retiredBy(runner, ns, gone, new Set(gone.map((edge) => edge.props.id as string)));
   const undid = await ops.retiredBy(runner, ns, undone, new Set(undone.map((edge) => edge.props.id as string)));
