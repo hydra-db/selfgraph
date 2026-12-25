@@ -812,7 +812,7 @@ def _passage_doc(section: str, text: str) -> tuple[int, dict[str, int], bytes]:
 
 
 def _remember(cache: dict[str, Any], key: str, value: object) -> None:
-    """Keep a value in a passage cache, dropping every other entry first when it is full.
+    """Keep a value in a passage cache, dropping every eighth entry first when it is full.
 
     A search reads every passage in the same order, so emptying the cache or dropping the oldest entries would leave
     the next search nothing to reuse.
@@ -823,7 +823,7 @@ def _remember(cache: dict[str, Any], key: str, value: object) -> None:
     @return (None): nothing.
     """
     if len(cache) >= _PASSAGE_CACHE:
-        for stale in list(cache)[::2]:
+        for stale in list(cache)[::8]:
             del cache[stale]
     cache[key] = value
 

@@ -769,20 +769,14 @@ def _alias_list(name: str, items: Iterable[str]) -> list[str]:
     return [a for a in aliases if not isinstance(a, str) or (a and casefold(a) != own)]
 
 
-async def _paged(fetch: Callable[..., Any], cap: int | None = None, page: int = _PAGE) -> list:
-    """Call a skip/limit list function page by page until it runs dry or reaches the cap.
+async def _paged(fetch: Callable[..., Any], page: int = _PAGE) -> list:
+    """Call a skip/limit list function page by page until it runs dry.
 
     @param fetch (Callable[..., Awaitable[list]]): the list call, given skip and limit as keywords.
-    @param cap (int | None): the most rows to read, or None for all.
     @param page (int): the rows to read in the first call; see _pages.
     @return (list): every row read, in store order.
     """
-    out: list = []
-    async for batch in _pages(fetch, page):
-        out.extend(batch)
-        if cap is not None and len(out) >= cap:
-            break
-    return out
+    return [row async for rows in _pages(fetch, page) for row in rows]
 
 
 async def _pages(fetch: Callable[..., Any], page: int = _PAGE) -> AsyncIterator[list]:

@@ -28,9 +28,3 @@ def test_growing_pages_read_every_row_under_a_server_row_cap(server_cap: int | N
     calls: list[tuple[int, int]] = []
     assert asyncio.run(_ops._paged(_lister(12_345, calls, server_cap))) == list(range(12_345))
     assert len(calls) <= 12
-
-
-def test_paged_stops_at_its_cap():
-    calls: list[tuple[int, int]] = []
-    assert len(asyncio.run(_ops._paged(_lister(9000, calls), cap=600))) >= 600
-    assert calls == [(0, 500), (500, 1000)]

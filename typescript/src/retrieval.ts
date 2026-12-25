@@ -745,7 +745,7 @@ function follows(seq: Uint32Array, first: number, second: number): boolean {
 }
 
 /**
- * Keep a value in a passage cache, dropping every other entry first when it is full.
+ * Keep a value in a passage cache, dropping every eighth entry first when it is full.
  *
  * A search reads every passage in the same order, so emptying the cache or dropping the oldest entries would leave the next search nothing to reuse.
  *
@@ -755,11 +755,8 @@ function follows(seq: Uint32Array, first: number, second: number): boolean {
  */
 export function remember<T>(cache: Map<string, T>, key: string, value: T): void {
   if (cache.size >= PASSAGE_CACHE) {
-    let stale = true;
-    for (const old of cache.keys()) {
-      if (stale) cache.delete(old);
-      stale = !stale;
-    }
+    let at = 0;
+    for (const old of cache.keys()) if (at++ % 8 === 0) cache.delete(old);
   }
   cache.set(key, value);
 }

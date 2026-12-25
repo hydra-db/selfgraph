@@ -420,11 +420,11 @@ function suite(spec: StoreSpec): void {
     expect((await g.search("murals")).hits.map((h) => h.id)).toContain("style:mural-painting");
   });
 
-  it("a full passage cache keeps half its entries", () => {
+  it("a full passage cache drops every eighth entry", () => {
     const cache = new Map<string, number>();
     for (let i = 0; i <= 40_000; i++) remember(cache, String(i), i);
-    expect(cache.size).toBe(20_001);
-    expect([cache.has("0"), cache.has("1"), cache.has("40000")]).toEqual([false, true, true]);
+    expect(cache.size).toBe(35_001);
+    expect([0, 1, 7, 8, 9, 40_000].map((i) => cache.has(String(i)))).toEqual([false, true, true, false, true, true]);
   });
 
   it("search and retrieve tokenize each passage once", async () => {
