@@ -2706,15 +2706,15 @@ def _install(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
         force=args.force,
         check=args.check,
     )
-    missing = None if args.remove else missing_server_packages([c.store for c in changes if c.store])
-    if missing:
-        raise ValidationError(missing, code="missing_package")
     if args.check:
         states = change_states(changes)
         lines = [f"{c.agent}: {state} {c.shown}" for c, state, _ in states]
         lines += dict.fromkeys(f"next: {fix}" for *_, fix in states if fix)
         print("\n".join(lines), flush=True)
         return 1 if any(fix for *_, fix in states) else 0
+    missing = None if args.remove else missing_server_packages([c.store for c in changes if c.store])
+    if missing:
+        raise ValidationError(missing, code="missing_package")
     if not args.remove and not args.dry_run:
         inherited = {k: v for k in _INHERITED_KEYS if (v := os.environ.get(f"SELFGRAPH_{k.upper()}")) is not None}
         for server, cwd in dict.fromkeys(

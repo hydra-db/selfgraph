@@ -1329,8 +1329,10 @@ export function changeStates(changes: Change[], home: string): FileState[] {
     const scope = c.shown.startsWith("~/") ? ["--global"] : [];
     const fix = ["selfgraph install", c.agent, ...scope, ...flags.map(shellQuote)].join(" ");
     rows.push({ agent: c.agent, shown: c.shown, state, fix: changed ? `${fix} --dry-run` : null });
-    if (c.packages && missingPackages(home, c.packages).length)
-      rows.push({ agent: c.agent, shown: "~/.selfgraph/mcp packages", state: "missing", fix: changed ? null : fix });
+    const missing = c.packages ? missingPackages(home, c.packages) : [];
+    const npm = ["npm", "install", "--prefix", serverFolder(home), ...missing].map(shellQuote).join(" ");
+    if (missing.length)
+      rows.push({ agent: c.agent, shown: "~/.selfgraph/mcp packages", state: "missing", fix: changed ? null : npm });
   }
   return rows;
 }
@@ -1351,15 +1353,21 @@ export function entryStates(project: string, home: string): Array<[string, strin
       const shown = scope === "project" ? file : `~/${file}`;
       try {
         const text = read(join(scope === "project" ? project : home, file), shown);
-        if (!text?.trim() || entryCommand(text, agent.key) === null) continue;
+        const rest = agent.key === null ? mergeToml(text, null, shown) : merge(text, agent.key, null, shown);
+        if (!text?.trim() || rest === text) continue;
         const plan = { user: scope === "user", remove: false, ...serverCommand(home), settings: {} };
         const states = changeStates(planInstall([name], { ...plan, cwd: project, home, check: true }), home);
         const fix = states.find((row) => row.fix !== null)?.fix ?? null;
+        if (entryCommand(text, agent.key) === null) {
+          if (!entryNames(text, agent.key)[0].some((key) => key.toLowerCase().endsWith("url")))
+            rows.push(["fail", `${name}: the selfgraph entry in ${pyRepr(shown)} has no command`, fix]);
+          continue;
+        }
         const files = states.map((row) => `${row.shown} ${row.state}`).join(", ");
         rows.push([fix ? "warn" : "ok", `${name}: ${files}`, fix]);
       } catch (exc) {
         if (!(exc instanceof ValidationError)) throw exc;
-        rows.push(["fail", `${name}: ${shown}: ${exc.message}`, `correct ${shown}, then run selfgraph doctor again`]);
+        rows.push(["fail", `${name}: ${exc.message}`, `correct ${shown}, then run selfgraph doctor again`]);
       }
     }
   }

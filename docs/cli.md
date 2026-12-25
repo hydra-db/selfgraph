@@ -205,7 +205,7 @@ and a `fix`, the next command or change, or `null`. It still runs when a setting
 | `extras` | Which optional packages are installed. Warns when the configured LLM lacks its package, and in Python when `mcp` is missing. |
 | `store` | The store opens read-only and answers one read. A store file not created yet, a local node that is not running but can be started, and a file another process holds are warnings; a missing store package is a failure. Left out when a setting is not valid. |
 | `writable` | The process may write the SQLite, Kuzu, or Ladybug file and its folder. Warns when `SELFGRAPH_READ_ONLY` is on. A server store has no such check, since only a write can tell. |
-| `agents` | One row per agent config with a `selfgraph` entry, with the state of each file as [`install --check`](#install) reports it. A config that does not parse fails. |
+| `agents` | One row per agent config with a `selfgraph` entry, with the state of each file as [`install --check`](#install) reports it. A config that does not parse fails, and so does an entry with no `command` or URL. |
 
 ### `install`
 

@@ -84,7 +84,14 @@ async def _store_checks(settings: GraphSettings) -> list[dict[str, Any]]:
     kind, place = _store_place(settings)
     where = f"{kind} at {mask_uri(place)}" if place else kind
     file = Path(place) if place and kind in _FILE_STORES and os.path.isabs(place) else None
-    rows = []
+    rows, found = [], None
+    try:
+        found = file.stat() if file else None
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    except OSError:
+        fix = f"make {str(file)!r} and its folder readable, or pass another --uri"
+        return [_check("store", "fail", f"cannot read {str(file)!r}", fix)]
     if kind == "hydradb" and place and settings.uri is None:
         from .stores._local import _listening, node_port
 
@@ -103,7 +110,7 @@ async def _store_checks(settings: GraphSettings) -> list[dict[str, Any]]:
                 detail = f"the {state}, and no Docker or graph-node is on PATH to start it"
                 return [_check("store", "fail", detail, fix)]
             return [_check("store", "warn", f"the {state}; the next command starts it", _INIT)]
-    if file and (not file.exists() or (file.is_file() and not file.stat().st_size)):
+    if file and (not found or (file.is_file() and not found.st_size)):
         module = _EXTRAS.get(kind)
         if module and not _has_package(module):
             detail = f"the {kind} store needs the {module} package, which is not installed"
@@ -133,7 +140,7 @@ async def _store_checks(settings: GraphSettings) -> list[dict[str, Any]]:
         fix = "unset SELFGRAPH_READ_ONLY to write"
         rows.append(_check("writable", "warn", "SELFGRAPH_READ_ONLY is on, so every write fails", fix))
     elif file:
-        writable = _writable(file, False) and (not file.exists() or _writable(file, True))
+        writable = _writable(file, False) and (not found or _writable(file, True))
         fix = None if writable else f"make {str(file)!r} and its folder writable, or pass another --uri"
         detail = "the store file and its folder are writable" if writable else f"cannot write {str(file)!r}"
         rows.append(_check("writable", "ok" if writable else "fail", detail, fix))

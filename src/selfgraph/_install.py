@@ -1520,15 +1520,19 @@ def entry_states(project: Path, home: Path, command: str, args: Sequence[str]) -
             shown = file if scope == "project" else f"~/{file}"
             try:
                 text = _read(root / file, shown)
-                if not text or not text.strip() or entry_value(text, agent.key, "command") is None:
+                if not text or not text.strip() or _merge_entry(text, agent.key, None, shown, True, False) == text:
                     continue
                 plan = {"user": scope == "user", "remove": False, "command": command, "args": args, "settings": {}}
                 states = change_states(plan_install([name], **plan, cwd=project, home=home, check=True))
+                fix = next((fix for *_, fix in states if fix), None)
+                if not isinstance(entry_value(text, agent.key, "command"), str):
+                    if not any(key.lower().endswith("url") for key in _entry_names(text, agent.key)[0]):
+                        rows.append(("fail", f"{name}: the selfgraph entry in {shown!r} has no command", fix))
+                    continue
             except ValidationError as exc:
-                rows.append(("fail", f"{name}: {shown}: {exc}", f"correct {shown}, then run selfgraph doctor again"))
+                rows.append(("fail", f"{name}: {exc}", f"correct {shown}, then run selfgraph doctor again"))
                 continue
             files = ", ".join(f"{c.shown} {state}" for c, state, _ in states)
-            fix = next((fix for *_, fix in states if fix), None)
             rows.append(("warn" if fix else "ok", f"{name}: {files}", fix))
     return rows
 

@@ -1,4 +1,4 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, type Stats, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { SelfGraph } from "./client.js";
@@ -166,7 +166,13 @@ async function storeChecks(settings: GraphSettings): Promise<Check[]> {
   const file = place && FILE_STORES.includes(kind) && isAbsolute(place) ? place : null;
   const node = kind === "hydradb" && place && settings.uri === null ? await nodeCheck(settings, place) : null;
   if (node) return [node];
-  const found = file ? statSync(file, { throwIfNoEntry: false }) : undefined;
+  let found: Stats | undefined;
+  try {
+    found = file ? statSync(file, { throwIfNoEntry: false }) : undefined;
+  } catch {
+    const fix = `make ${pyRepr(file)} and its folder readable, or pass another --uri`;
+    return [check("store", "fail", `cannot read ${pyRepr(file)}`, fix)];
+  }
   const rows =
     file && (!found || (found.isFile() && !found.size))
       ? [absentCheck(settings, kind, where)]
@@ -206,12 +212,8 @@ function packageCheck(settings: GraphSettings | null): Check {
   const llm = settings?.llm_model || settings?.llm_provider ? llmServerPackages(settings) : [];
   const needed = llm.filter((name) => !installed(name));
   const detail = `installed: ${have.join(", ") || "none"}; not installed: ${lack.join(", ") || "none"}`;
-  return check(
-    "extras",
-    needed.length ? "warn" : "ok",
-    detail,
-    needed.length ? `npm install ${needed.join(" ")}` : null,
-  );
+  const fix = needed.length ? `npm install ${needed.join(" ")}` : null;
+  return check("extras", fix ? "warn" : "ok", detail, fix);
 }
 
 /**

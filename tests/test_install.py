@@ -816,9 +816,8 @@ def test_doctor_fails_when_the_store_package_is_missing_and_the_file_does_not_ex
     project, home = dirs
     monkeypatch.setitem(sys.modules, "ladybug", None)
     code, checks = _doctor(capsys, "--store", "ladybug", "--uri", "g.lbug")
-    assert (
-        code == 1 and checks["store"]["status"] == "fail" and "needs the ladybug package" in checks["store"]["detail"]
-    )
+    assert code == 1 and checks["store"]["status"] == "fail"
+    assert "needs the ladybug package" in checks["store"]["detail"]
     assert snapshot(project, home) == {}
 
 
@@ -829,6 +828,24 @@ def test_doctor_does_not_start_the_local_node(capsys, dirs, monkeypatch):
     assert code == 0 and checks["store"]["status"] == "warn" and "not set up yet" in checks["store"]["detail"]
     code, checks = _doctor(capsys, "--no-start-local")
     assert code == 1 and checks["store"]["status"] == "fail" and snapshot(project, home) == {}
+
+
+def test_doctor_names_a_config_it_cannot_use_and_check_needs_no_package(capsys, dirs, monkeypatch):
+    project, home = dirs
+    monkeypatch.setattr("selfgraph.cli.missing_server_packages", lambda stores: "no mcp package")
+    assert install(capsys, "claude", "--check")[1][0] == "claude: missing .mcp.json"
+    (project / ".mcp.json").write_text('{"mcpServers": {"selfgraph": {"command": oops}}}')
+    (home / ".codex").mkdir()
+    (home / ".codex/config.toml").write_text('[mcp_servers.selfgraph]\nargs = ["mcp"]\n')
+    (home / ".claude.json").write_text('{"mcpServers": {"selfgraph": {"url": "http://h/mcp"}}}')
+    (project / "shut").mkdir(mode=0o000)
+    assert main(["doctor", "--store", "sqlite", "--uri", "shut/g.sqlite"]) == 1
+    checks = json.loads(capsys.readouterr().out)["checks"]
+    assert [row["detail"] for row in checks if row["status"] == "fail"] == [
+        f"cannot read {str(project / 'shut/g.sqlite')!r}",
+        "claude: cannot update '.mcp.json': not valid JSON",
+        "codex: the selfgraph entry in '~/.codex/config.toml' has no command",
+    ]
 
 
 def test_warns_for_hydradb_without_a_token(capsys, dirs, monkeypatch):
