@@ -140,14 +140,76 @@ function suite(spec: StoreSpec): void {
     ]);
     const apart = await g.checkAnswerable("x", { terms: ["zeta", "south wing"] });
     expect(apart.verdict).toBe("uncertain");
-    expect(apart.missing_information).toEqual([{ reason: "not_connected", terms: ["zeta", "south wing"] }]);
+    expect(apart.missing_information).toEqual([
+      { reason: "not_connected", terms: ["zeta", "south wing"], suggestion: null },
+    ]);
     const report = await g.checkAnswerable("x", { terms: ["Ann", "Invoice", "churn"] });
     expect(report.missing_information).toEqual([
-      { reason: "schema_only", terms: ["Invoice"] },
-      { reason: "not_stored", terms: ["churn"] },
+      { reason: "schema_only", terms: ["Invoice"], suggestion: null },
+      { reason: "not_stored", terms: ["churn"], suggestion: null },
     ]);
     expect(report.ambiguities.map((a) => [a.term, a.count, a.entities.map((e) => e.name)])).toEqual([
       ["Ann", 2, ["Ann Lee", "Ann Wu"]],
+    ]);
+  });
+
+  const berlin = async () => {
+    const g = open();
+    await g.insert.facts(
+      {
+        entities: [
+          { name: "Ann", type: "Person" },
+          { name: "Bob", type: "Person", aliases: ["Robert"] },
+          { name: "Acme", type: "Company" },
+          { name: "Berlin", type: "City" },
+          { name: "Still", type: "Band" },
+        ],
+        relations: [
+          { from_entity: "person:ann", type: "WORKS_AT", to_entity: "company:acme" },
+          { from_entity: "person:bob", type: "WORKS_AT", to_entity: "company:acme" },
+          { from_entity: "person:bob", type: "LIVES_IN", to_entity: "city:berlin" },
+        ],
+      },
+      { schema_mode: "off" },
+    );
+    return g;
+  };
+
+  it("drops function words that spell no stored name", async () => {
+    const g = await berlin();
+    for (const [question, missing] of [
+      ["Which people work at Acme?", []],
+      ["Did Ann ever work at Acme?", []],
+      ["Does each person work at Acme?", []],
+      ["Does Ann not work at Acme, or else Bob, and is she still there now, only then or before?", []],
+      ["Wer ist bei Acme?", []],
+      ["Où travaille Ann ?", ["travaille"]],
+      ["Did May join Acme?", ["may", "join"]],
+    ] as Array<[string, string[]]>) {
+      expect((await g.checkAnswerable(question)).missing, question).toEqual(missing);
+    }
+    expect((await g.checkAnswerable("who is still")).terms.map((t) => [t.term, t.status])).toEqual([
+      ["still", "entity"],
+    ]);
+  });
+
+  it("reports hops, what matched, and a close name", async () => {
+    const g = await berlin();
+    const direct = await g.checkAnswerable("Does Ann work at Acme?");
+    const chain = await g.checkAnswerable("Does Ann live in Berlin?");
+    expect([direct.verdict, direct.hops, chain.verdict, chain.hops]).toEqual(["answerable", 1, "answerable", 3]);
+    expect((await g.checkAnswerable("Where does Ann work?")).hops).toBeNull();
+    const report = await g.checkAnswerable("Where does Robert work with Ann?");
+    expect(report.terms.map((t) => [t.term, t.matched])).toEqual([
+      ["robert", "alias"],
+      ["work", null],
+      ["ann", "name"],
+    ]);
+    expect((await g.checkAnswerable("Where does Annn work?")).missing_information).toEqual([
+      { reason: "not_stored", terms: ["annn"], suggestion: "Ann" },
+    ]);
+    expect((await g.checkAnswerable("Where does Ann sleep?")).missing_information).toEqual([
+      { reason: "not_stored", terms: ["sleep"], suggestion: null },
     ]);
   });
 
@@ -1396,6 +1458,7 @@ describe("agent trust over the CLI and MCP", () => {
     expect(
       (cli(["check-answerable", "x", "--term", "Ann", "--term", "churn"]).out as { missing: string[] }).missing,
     ).toEqual(["churn"]);
+    expect((cli(["check-answerable", "--term", "Ann"]).out as { verdict: string }).verdict).toBe("answerable");
     expect((cli(["relation", "certify", rel.id, "--by", "hr"]).out as { certified_by: string }).certified_by).toBe(
       "hr",
     );

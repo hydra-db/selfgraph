@@ -147,7 +147,11 @@ def test_answerability_matches_names_on_whole_tokens_and_relations_near_the_name
     assert judge("Where does Smith work?")[0] == "answerable"
     assert judge("Where is Smith based?")[0] == "answerable"
     assert judge("Where is Smith based?", depth=1)[0] == "partial"
-    assert judge("who lives here") == ("partial", [("lives", "relation", ["LIVES_IN"]), ("here", "missing", [])])
+    assert judge("who lives here") == ("answerable", [("lives", "relation", ["LIVES_IN"])])
+    assert judge("who lives upstairs") == (
+        "partial",
+        [("lives", "relation", ["LIVES_IN"]), ("upstairs", "missing", [])],
+    )
 
 
 def test_check_answerable_matches_explicit_stopword_and_single_char_entity_names_and_aliases():
@@ -247,7 +251,7 @@ def test_check_answerable_finds_a_term_in_a_stored_property_value():
     apart = run(g.check_answerable("x", terms=["zeta", "south wing"]))
     assert apart.verdict == "uncertain"
     assert [m.model_dump() for m in apart.missing_information] == [
-        {"reason": "not_connected", "terms": ["zeta", "south wing"]}
+        {"reason": "not_connected", "terms": ["zeta", "south wing"], "suggestion": None}
     ]
     run(g.entities.update("person:ann-lee", properties={"badge": "Omega"}))
     assert run(g.check_answerable("x", terms=["zeta"])).verdict == "not_answerable"
@@ -287,6 +291,53 @@ def test_check_answerable_does_not_report_dates_in_a_question_as_missing():
         ("did Ann work on Apollo 11 in 1969", ["apollo", "11"]),
     ):
         assert run(g.check_answerable(question)).missing == missing, question
+
+
+def _berlin_graph() -> SelfGraph:
+    g = fresh_graph("trust")
+    people = [
+        {"name": "Ann", "type": "Person"},
+        {"name": "Bob", "type": "Person", "aliases": ["Robert"]},
+        {"name": "Acme", "type": "Company"},
+        {"name": "Berlin", "type": "City"},
+        {"name": "Still", "type": "Band"},
+    ]
+    relations = [
+        {"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": "company:acme"},
+        {"from_entity": "person:bob", "type": "WORKS_AT", "to_entity": "company:acme"},
+        {"from_entity": "person:bob", "type": "LIVES_IN", "to_entity": "city:berlin"},
+    ]
+    run(g.insert.facts({"entities": people, "relations": relations}, schema_mode="off"))
+    return g
+
+
+def test_check_answerable_drops_function_words_that_spell_no_stored_name():
+    g = _berlin_graph()
+    for question, missing in (
+        ("Which people work at Acme?", []),
+        ("Did Ann ever work at Acme?", []),
+        ("Does each person work at Acme?", []),
+        ("Does Ann not work at Acme, or else Bob, and is she still there now, only then or before?", []),
+        ("Wer ist bei Acme?", []),
+        ("Où travaille Ann ?", ["travaille"]),
+        ("Did May join Acme?", ["may", "join"]),
+    ):
+        assert run(g.check_answerable(question)).missing == missing, question
+    assert [(t.term, t.status) for t in run(g.check_answerable("who is still")).terms] == [("still", "entity")]
+
+
+def test_check_answerable_reports_hops_what_matched_and_a_close_name():
+    g = _berlin_graph()
+    direct = run(g.check_answerable("Does Ann work at Acme?"))
+    chain = run(g.check_answerable("Does Ann live in Berlin?"))
+    assert (direct.verdict, direct.hops, chain.verdict, chain.hops) == ("answerable", 1, "answerable", 3)
+    assert run(g.check_answerable("Where does Ann work?")).hops is None
+    report = run(g.check_answerable("Where does Robert work with Ann?"))
+    assert [(t.term, t.matched) for t in report.terms] == [("robert", "alias"), ("work", None), ("ann", "name")]
+    [info] = run(g.check_answerable("Where does Annn work?")).missing_information
+    assert (info.reason, info.terms, info.suggestion) == ("not_stored", ["annn"], "Ann")
+    [info] = run(g.check_answerable("Where does Ann sleep?")).missing_information
+    assert (info.reason, info.terms, info.suggestion) == ("not_stored", ["sleep"], None)
 
 
 def test_retrieve_lists_hubs_marks_lines_through_them_and_can_skip_them():
@@ -859,6 +910,7 @@ def test_cli_surfaces(tmp_path, capsys):
     report = cli(g, ["check-answerable", "where", "does", "Ann", "work"], capsys)
     assert report["verdict"] == "answerable"
     assert cli(g, ["check-answerable", "x", "--term", "Ann", "--term", "churn"], capsys)["missing"] == ["churn"]
+    assert cli(g, ["check-answerable", "--term", "Ann"], capsys)["verdict"] == "answerable"
     assert cli(g, ["relation", "certify", rel.id, "--by", "hr"], capsys)["certified_by"] == "hr"
     assert cli(g, ["relation", "uncertify", rel.id], capsys)["certified_by"] is None
     assert cli(g, ["schema", "export", "--to", "ossie"], capsys)["concepts"][0]["name"] == "Person"

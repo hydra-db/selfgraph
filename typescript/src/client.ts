@@ -612,7 +612,7 @@ export class SelfGraph {
   /**
    * Check an answer's [n] citations against numbered retrieve evidence, without an LLM.
    *
-   * @param answer - The answer, citing context records as [n] or [n, m].
+   * @param answer - The answer, citing context records as [n], [n, m], [n-m], [^n], or 【n】.
    * @param evidence - A numbered retrieval result, its JSON, or a list of numbered evidence records.
    * @returns Unknown numbers, uncited sentences, unsupported cited sentences, and whether the checks passed.
    */
@@ -628,7 +628,7 @@ export class SelfGraph {
    *
    * @param question (string): the question.
    * @param options (CheckAnswerableOptions): terms, the phrases to check (else each run of question words that spells a stored name, and every other content word); as_of, judge the graph as it stood then (no offset means UTC); known_at, judge only what the graph held at that time (alone, it also sets as_of); depth, the most hops between matched entities (default 3).
-   * @return (AnswerabilityReport): the verdict, each term's coverage, the missing terms, the hub-only pairs, the matched stored values, what is missing and why, and the terms several entities match.
+   * @return (AnswerabilityReport): the verdict, each term's coverage, the missing terms, the hops between joined terms, the hub-only pairs, the matched stored values, what is missing and why with a close stored name, and the terms several entities match.
    */
   async checkAnswerable(question: string, options: CheckAnswerableOptions = {}): Promise<AnswerabilityReport> {
     checkOptions("check_answerable", options, ANSWERABLE_KEYS);

@@ -350,8 +350,11 @@ The server tells every client to:
 
 1. Call `check_readiness` once.
 2. Call `check_answerable` with the question and its key terms. On `not_answerable`, say
-   the graph does not hold the answer. On `partial`, say which terms are missing.
+   the graph does not hold the answer. On `partial`, say which terms are missing. On
+   `uncertain`, say the graph does not show how the terms relate.
 3. Call `retrieve`, and answer only from what it returns.
+4. To cite, call `retrieve` with `numbered`, cite records as `[n]`, and check the answer
+   with [`check_citations`](#citations).
 
 It also explains the marks in a `GRAPH` header, and points to `neighbors`, `find_path`,
 `find_entities`, `retrieve` with `entity_ids`, and `graph_diff` for walking from a known

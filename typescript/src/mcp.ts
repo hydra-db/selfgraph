@@ -480,8 +480,10 @@ export const INSTRUCTIONS =
   "SelfGraph is a knowledge graph built from text. To answer from it: call check_readiness once to confirm the " +
   "graph is reachable and holds data; call check_answerable with the question and its key terms; if the verdict " +
   "is not_answerable (no term is in its facts or source passages), say the graph does not hold the answer " +
-  "instead of guessing, and if it is partial, say " +
-  "which terms are missing; then call retrieve and answer only from the facts and passages it returns. From a " +
+  "instead of guessing, if it is partial, say which terms are missing, and if it is uncertain (every term is " +
+  "stored, but they do not connect or connect only through a hub), say the graph does not show how they relate; " +
+  "then call retrieve and answer only from the facts and passages it returns. To cite, call retrieve with " +
+  "numbered, cite records as [n], and check the answer with check_citations. From a " +
   "known entity id, neighbors lists what it links to or what points at it, and find_path shows how two connect; " +
   "find_entities turns a name or alias into those ids, retrieve with entity_ids gives the context around them, " +
   "and graph_diff with entity shows what changed about one. " +

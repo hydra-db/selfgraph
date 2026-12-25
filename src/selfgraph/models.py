@@ -1680,6 +1680,7 @@ class UnsupportedSentence(BaseModel):
     sentence: str
     cited: list[int]
     missing: list[str]
+    closest: int | None = None
 
 
 class CitationReport(BaseModel):
@@ -1783,6 +1784,7 @@ class TermCoverage(BaseModel):
     ]
     matches: list[str] = Field(default_factory=list)
     certified: bool = False
+    matched: Literal["name", "alias"] | None = None
 
 
 class MatchedValue(BaseModel):
@@ -1793,8 +1795,11 @@ class MatchedValue(BaseModel):
 
 
 class MissingInformation(BaseModel):
-    reason: Literal["no_terms", "not_stored", "schema_only", "not_connected", "hub_only", "no_shared_passage"]
+    reason: Literal[
+        "no_terms", "not_stored", "schema_only", "not_connected", "hub_only", "no_shared_passage", "empty_graph"
+    ]
     terms: list[str] = Field(default_factory=list)
+    suggestion: str | None = None
 
 
 class AmbiguousEntity(BaseModel):
@@ -1815,6 +1820,7 @@ class AnswerabilityReport(BaseModel):
     terms: list[TermCoverage] = Field(default_factory=list)
     missing: list[str] = Field(default_factory=list)
     connected: bool
+    hops: int | None = None
     hub_only: list[list[str]] = Field(default_factory=list)
     matched_values: list[MatchedValue] = Field(default_factory=list)
     missing_information: list[MissingInformation] = Field(default_factory=list)

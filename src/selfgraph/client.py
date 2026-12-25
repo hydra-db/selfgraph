@@ -1036,7 +1036,7 @@ class SelfGraph:
         """Check an answer's [n] citations against numbered retrieve evidence, without an LLM.
 
         Args:
-            answer: the answer, citing context records as [n] or [n, m].
+            answer: the answer, citing context records as [n], [n, m], [n-m], [^n], or 【n】.
             evidence: the RetrievalResult of retrieve(numbered=True), its JSON, or its evidence list.
 
         Returns:
@@ -1153,8 +1153,9 @@ class SelfGraph:
              depth: the most hops between matched entities.
 
          Returns:
-             the verdict, each term's coverage, the missing terms, the hub-only pairs, the matched stored values,
-             what is missing and why, and the terms several entities match.
+             the verdict, each term's coverage, the missing terms, the hops between joined terms, the hub-only pairs,
+             the matched stored values, what is missing and why with a close stored name, and the terms several
+             entities match.
         """
         check_options("check_answerable", options, ["terms", "as_of", "known_at", "depth"])
         if not isinstance(question, str) or not question.strip():

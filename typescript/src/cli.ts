@@ -2755,7 +2755,7 @@ export function buildParser(): Command<[], GlobalOptions> {
       await printResult(cmd, await migrateGraph(o.from, o.to, start, o.toStore, into, only, settings), started);
     });
   program
-    .command("check-answerable <question...>")
+    .command("check-answerable [question...]")
     .description("judge whether the graph holds what a question asks about; words join into one")
     .option("--term <phrase>", "a key phrase to check instead of the question's words (repeatable)", collect, [])
     .option("--as-of <iso>", `judge the graph as of this time (${ISO})`, timeArg("as_of"))
@@ -2763,7 +2763,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option("--depth <n>", "most hops between matched entities", intArg("--depth"), 3)
     .action((words, o, cmd) =>
       emit(cmd, (g) =>
-        g.checkAnswerable(words.join(" "), {
+        g.checkAnswerable((words.length ? words : o.term).join(" "), {
           terms: o.term.length ? o.term : null,
           as_of: o.asOf,
           known_at: o.knownAt,

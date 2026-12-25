@@ -7511,6 +7511,7 @@ async def citations(graph):
         "Zoë rides Via to Århus in 2021 [1].",
         "Bob asked “Why?” Zoë lives in Århus [2].",
         "U.S. schools expanded (for now.) Zoë lives in Århus [2].",
+        "I don't know. Zoë lives in Århus [1-2]. She moved in 2021 [^1]. Oslo hosts 9 schools 【1, 3–4】。",
     ]
     figures = [
         {"n": 1, "kind": "passage", "id": "p1", "text": "Sales rose 3.5% to $1.2 billion with 1,250 staff, -0.4%."}
@@ -8224,7 +8225,13 @@ async def dump(graph, ns):
             ],
         }
     )
-    for question in ("Where does Ann work?", "Where does Smith live?", "Where does Smith work?", "who lives here"):
+    for question in (
+        "Where does Ann work?",
+        "Where does Smith live?",
+        "Where does Smith work?",
+        "who lives here",
+        "Wo ist Smiht, and does Tim ever live in Berlin?",
+    ):
         answerable.append(await nearby.check_answerable(question))
     seeded = {
         tier: await termed.retrieve("which employers hired staff members named Hopper", seeds=tier, depth=0)
