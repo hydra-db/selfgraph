@@ -722,11 +722,11 @@ function lookupMatch(name: string, form: string, bare: string, ent: Entity, fuzz
  * The index keys a name lookup reads: the folded and accent-free name, and the id names it derives.
  *
  * @param name (string): the cleaned name looked up.
- * @param type (string | null): the schema type it derives ids under, or null for the plain and organisation rules.
+ * @param types (string[] | null): the types it derives ids under, or null for the plain and organisation rules.
  * @return (string[]): the keys.
  */
-function lookupIndex(name: string, type: string | null): string[] {
-  const slugs = (type === null ? ["", "company"] : [type]).map((t) => ids.canonicalName(t, name));
+function lookupIndex(name: string, types: string[] | null): string[] {
+  const slugs = (types ?? ["", "company"]).map((t) => ids.canonicalName(t, name));
   return [...new Set([`form:${fold(name)}`, ...[name, ...slugs].map((s) => `plain:${plain(s)}`)])].sort(comparePy);
 }
 
@@ -736,7 +736,7 @@ function lookupIndex(name: string, type: string | null): string[] {
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
  * @param name (string | null): the cleaned name to look up, or null to look up args.external_id.
- * @param args ({ type, fuzzy, limit, canonical, external_id }): the type to keep or null for every type, whether to also return names whose similarity reaches the default resolver threshold, the most matches to return, the schema type mapping, and the system and id to match exactly when name is null.
+ * @param args ({ type, fuzzy, limit, canonical, spellings, external_id }): the type to keep or null for every type, whether to also return names whose similarity reaches the default resolver threshold, the most matches to return, the schema type mapping, every type a stored entity can carry and still match the filter, and the system and id to match exactly when name is null.
  * @return (EntityMatch[]): the matches, highest score first, then by id.
  */
 export async function findEntities(
@@ -748,16 +748,16 @@ export async function findEntities(
     fuzzy: boolean;
     limit: number;
     canonical?: (type: string) => string;
+    spellings?: (type: string) => string[];
     external_id?: [string, string] | null;
   },
 ): Promise<EntityMatch[]> {
+  const { type, canonical, spellings } = args;
+  const types = type === null ? null : (spellings?.(ops.cleanText(type)) ?? [canonical?.(type) ?? type]);
   const external = args.external_id ?? null;
   const form = name === null ? "" : fold(name);
   const bare = name === null ? "" : plain(name);
-  const index =
-    external === null
-      ? lookupIndex(name!, args.type === null ? null : (args.canonical?.(args.type) ?? args.type))
-      : [`xid:${dumps(external)}`];
+  const index = external === null ? lookupIndex(name!, types) : [`xid:${dumps(external)}`];
   const score = (ent: Entity): EntityMatch | null => {
     if (external === null) return lookupMatch(name!, form, bare, ent, args.fuzzy);
     const [system, value] = external;
@@ -765,8 +765,8 @@ export async function findEntities(
       ? { entity: ent, score: 1, matched: "external_id" }
       : null;
   };
-  const key = (etype: string): string => ops.entityTypeKey(etype, args.canonical);
-  const wanted = args.type === null ? null : key(args.type);
+  const key = (etype: string): string => ops.entityTypeKey(etype, canonical);
+  const wanted = types && new Set(types.map(key));
   async function* candidates(): AsyncGenerator<Props[]> {
     if (runner.entitiesMatching && !args.fuzzy) {
       yield await runner.entitiesMatching(ns, index);
@@ -777,7 +777,7 @@ export async function findEntities(
   const found: EntityMatch[] = [];
   for await (const rows of candidates()) {
     for (const ent of rows.map(decodeEntity)) {
-      const hit = wanted !== null && key(ent.type) !== wanted ? null : score(ent);
+      const hit = wanted !== null && !wanted.has(key(ent.type)) ? null : score(ent);
       if (hit !== null) found.push(hit);
     }
   }
@@ -2879,6 +2879,26 @@ export async function mergeEntities(
   }
   for (const pid of oldPids) if (moved.get(pid) === pid) await runner.deleteEdges(ns, pid);
   const settlementWarnings: InsertWarning[] = [];
+  const targets = new Set([...rewritten.relations.map(ridOf), ...retired.map(([rw]) => rw.original.id as string)]);
+  const left = rids.filter((rid) => !targets.has(rid));
+  const started = merges[0]!.created_at.getTime() >= absorbed.created_at.getTime() ? merges[0]!.rewrites : [];
+  const begun = started.filter((rw) => rw.kind === "relation");
+  const versions = await ops.relationVersions(runner, ns, [
+    ...new Set(begun.filter((rw) => rw.existed).map((rw) => rw.id)),
+  ]);
+  const since = toIso(merges[0]!.created_at)!;
+  const wasCurrent = new Set(
+    [...versions].flatMap(([rid, edges]) => {
+      const before = edges.filter((e) => (e.props.created_at as string) < since);
+      before.sort((a, b) => ops.revisionOf(b) - ops.revisionOf(a));
+      return before.length && before[0]!.props.invalidated_at == null ? [rid] : [];
+    }),
+  );
+  const fresh = new Set(
+    begun
+      .filter((rw) => !wasCurrent.has(rw.id))
+      .map((rw) => ridOf(parseOrThrow(RelationInput, rw.original, "relation"))),
+  );
   const relations = await ops.upsertRelations(runner, ns, items, null, at, {
     contradiction,
     caps,
@@ -2887,6 +2907,7 @@ export async function mergeEntities(
       rows.map((row) => ops.movedVia(row, statementsOf(resolution, items[i]![0]))),
     ),
     values: [...raw.values()].map((rows) => rows.map(ops.evidenceValues)),
+    replaces: new Map(left.map((rid) => [rid, fresh.has(rid) ? undefined : liveIds.get(rid)])),
   });
   const preferences = await ops.upsertPreferences(
     runner,
@@ -2929,8 +2950,7 @@ export async function mergeEntities(
   for (const tid of [...tids].sort(comparePy))
     if (moved.get(tid) !== tid) await ops.deleteMovedTrace(runner, ns, tid, touching.get(tid));
   for (const pid of oldPids) if (moved.get(pid) !== pid) await runner.deleteEdges(ns, pid);
-  const targets = new Set([...rewritten.relations.map(ridOf), ...retired.map(([rw]) => rw.original.id as string)]);
-  for (const rid of rids.filter((r) => !targets.has(r))) {
+  for (const rid of left) {
     await ops.deleteEvidence(runner, ns, rid);
     await runner.deleteEdges(ns, rid);
   }

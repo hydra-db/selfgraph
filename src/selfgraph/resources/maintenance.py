@@ -165,8 +165,8 @@ class Maintenance(Resource):
         @param min_relevance (float | None): remove items whose relevance is below this.
         @param older_than (date | str | None): remove items whose latest timestamp is before this; at most one
             minute ahead.
-        @param types (list[str] | None): only consider entities of these types, ignoring letter case; with a
-            schema, an alias matches its type.
+        @param types (list[str] | None): only consider entities of these types, not their subtypes,
+            ignoring letter case; with a schema, an alias matches its type.
         @param relation_types (list[str] | None): only consider relations of these types.
         @param orphaned (bool): remove only entities nothing references.
         @param retired_before (date | str | None): remove relation versions retired before this; at most one
@@ -326,7 +326,7 @@ class Maintenance(Resource):
         stepped_now = set(result.decision_steps)
         retired: dict[str, int] = {}
         for op, ids, still in (
-            (partial(_m.prune_entities, orphaned=orphaned, holds=holds), doomed, entity_matches),
+            (partial(_m.prune_entities, orphaned=orphaned, holds=holds, at=at), doomed, entity_matches),
             (_m.prune_relations, direct, relation_matches),
         ):
             for batch in _ops._batches(ids):
@@ -550,7 +550,7 @@ class Maintenance(Resource):
         dry_run: bool = True,
         **options: Unpack[_NoOptions],
     ) -> MigrateAttributesResult:
-        """Rename, drop, or default one property key on every entity of a type, as entities.list(type=...) matches it.
+        """Rename, drop, or default one property key on every entity of a type, leaving its subtypes alone.
 
         The changed entities are checked against the schema as entities.update checks them, failing in strict mode.
 

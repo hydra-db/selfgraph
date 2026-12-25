@@ -18,6 +18,10 @@ open an issue  ->  issue /approved  ->  open a PR  ->  review & merge
 2. Wait until a maintainer approves the issue with `/approved`.
 3. Open a PR that links the approved issue with `Closes #123`.
 
+Do not open a public issue for a vulnerability. Report it privately on the
+[Security tab](https://github.com/hydra-db/selfgraph/security/advisories/new), as
+the [security policy](https://github.com/hydra-db/selfgraph/security/policy) describes.
+
 Only the issue author or a person assigned to the issue can open the PR for it.
 To work on an issue that another person opened, comment on the issue and ask a
 maintainer to assign it to you.
@@ -92,7 +96,7 @@ the commit hooks on every file. The Python hooks use `SELFGRAPH_PY`, then
 - Reuse existing helpers; grep for the literal, regex, or Cypher before you write a new function.
 - No dead, defensive, backward-compatibility, legacy-data, or migration code.
 - One-line doxygen docstrings only; give the TypeScript side the same `@return`; no narration comments, em dashes, or BOMs.
-- A result field covered by `scripts/gen_spec.py` needs a `Field(description=...)` in Python; run `python scripts/gen_spec.py` to write the TypeScript JSDoc from it.
+- A result field covered by `scripts/gen_spec.py` needs a `Field(description=...)` in Python; run `python scripts/gen_spec.py` to write the TypeScript JSDoc from it. A new MCP tool option needs a line in `src/selfgraph/mcp/spec.py`, which the same script copies to TypeScript.
 - Change Python and TypeScript together (results, ids, encoding, error text, warning codes, flags, MCP shapes); any change to parsing, validation, error text, or ordering needs a case in both `py_side.py` and `ts_side.ts`.
 - Fix every sibling path: node and edge, single and batch, every store, scalar and nested, explicit and generated ids, API and CLI and MCP.
 - Key by owner and name, not the surface form; scope synonyms and certification to the owner; handle keys with `\0`, `:`, and `"`.

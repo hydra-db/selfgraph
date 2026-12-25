@@ -64,6 +64,7 @@ import type {
   Page,
   PathResult,
   Provider,
+  QuoteCheck,
   Relation,
   RetrievalResult,
   SearchOptions,
@@ -133,10 +134,12 @@ import {
   httpOptions,
   httpRefusal,
   isBlockedQuery,
+  outputSchema,
   servedTools,
   TOOLS,
   unknownTool,
 } from "../../src/mcp.js";
+import { TOOL_OPTIONS } from "../../src/mcpSpec.js";
 import {
   EntityInput,
   Extraction,
@@ -1307,6 +1310,8 @@ export function schemaWarnings(): {
     start_local_settings: unknown[];
   };
   mcp_tool_bounds: Record<string, Record<string, Record<string, unknown>>>;
+  mcp_tool_options: Record<string, Record<string, string>>;
+  mcp_output_schemas: Record<string, Record<string, unknown>>;
   mcp_facts_schema: Record<string, unknown>;
   mcp_warning_hints: Record<string, Record<string, string>>;
   telemetry_settings: unknown[];
@@ -1588,6 +1593,8 @@ export function schemaWarnings(): {
     llm_task_settings: llmTaskSettings(),
     mcp_read_only: mcpReadOnly(),
     mcp_tool_bounds: mcpToolBounds(),
+    mcp_tool_options: TOOL_OPTIONS,
+    mcp_output_schemas: Object.fromEntries(TOOLS.map((t) => [t.name, outputSchema(t.name)])),
     mcp_facts_schema: FACTS_SCHEMA,
     mcp_warning_hints: Object.fromEntries(TOOL_PROFILES.map((profile) => [profile, mcpWarningHints(profile)])),
     telemetry_settings: telemetrySettings(),
@@ -4023,6 +4030,63 @@ async function unmergedByHand(graph: SelfGraph): Promise<unknown> {
 }
 
 /**
+ * Merge under supersede where the absorbed entity's relation at a max_count moves, is dropped, or joins another.
+ *
+ * @param graph (SelfGraph): the graph whose store holds the isolated cases.
+ * @return (Promise<unknown[]>): per case, the current relations and warnings after the merge, and the relations after unmerge.
+ */
+async function mergeCounts(graph: SelfGraph): Promise<unknown[]> {
+  const out: unknown[] = [];
+  const cases: Array<[string, string, Array<[string, string, number]>]> = [
+    [
+      "moved",
+      "to",
+      [
+        ["bob", "carl", 2020],
+        ["annie", "carl", 2022],
+      ],
+    ],
+    [
+      "loop",
+      "from",
+      [
+        ["ann", "bob", 2020],
+        ["annie", "carl", 2021],
+        ["ann", "annie", 2022],
+      ],
+    ],
+    [
+      "joined",
+      "to",
+      [
+        ["bob", "carl", 2015],
+        ["ann", "carl", 2017],
+        ["annie", "carl", 2019],
+      ],
+    ],
+  ];
+  for (const [label, side, stated] of cases) {
+    const g = new SelfGraph(graph.store, {
+      namespace: `${graph.namespace}_merge_counts_${label}`,
+      schema: { relations: [{ type: "KNOWS", [side]: { types: ["Person"], max_count: 2 } }] },
+      contradiction: "supersede",
+    });
+    const current = async () =>
+      (await g.relations.list()).items
+        .map((r) => [r.from_entity, r.to_entity])
+        .sort((a, b) => comparePy(a.join(" "), b.join(" ")));
+    for (const name of ["Ann", "Annie", "Bob", "Carl"]) await g.entities.create(name, "Person");
+    for (const [from, to, year] of stated)
+      await g.relations.create(`person:${from}`, "KNOWS", `person:${to}`, { event_time: `${year}-01-01` });
+    const merged = await g.entities.merge("person:ann", "person:annie");
+    const after = await current();
+    await g.entities.unmerge(merged.merges[0]!.id);
+    out.push([after, merged.warnings.map((w) => [w.code, w.message]), await current()]);
+  }
+  return out;
+}
+
+/**
  * Read back a merge whose rewrite carries evidence and list the keys in the order each SDK prints them.
  *
  * @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
@@ -4076,7 +4140,7 @@ export function kuzuVersions(): Array<string | unknown[]> {
  * @return (Promise<object>): the code and message of each failed open, with the temporary directory masked.
  */
 export async function kuzuOpenErrors(): Promise<object> {
-  const root = mkdtempSync(join(tmpdir(), "sg-conf-open-"));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "sg-conf-open-")));
   const opened = async (path: string, options: { read_only?: boolean } = {}): Promise<object | string> => {
     try {
       await new SelfGraph(new KuzuStore(path, options)).initialize();
@@ -4231,6 +4295,50 @@ async function sourcesRetire(graph: SelfGraph): Promise<object> {
     after: info((await g.sources.get("crm"))!),
     error,
   };
+}
+
+/**
+ * Check the quotes of one source against changed texts, as the Python side does.
+ *
+ * @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+ * @return (Promise<object>): each check as JSON, and the errors.
+ */
+async function sourcesCheckQuotes(graph: SelfGraph): Promise<object> {
+  const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_quotes` });
+  const people = [
+    { type: "Person", name: "Ann" },
+    { type: "Company", name: "Acme" },
+  ];
+  const quotes = ["\u{1f600} Ann", "Stra\u00dfe 5", "met  Acme", "left Acme", "sued Acme"];
+  const relations = quotes.map((quote, i) => ({
+    from_entity: "person:ann",
+    type: `R${i}`,
+    to_entity: "company:acme",
+    evidence: [{ source_id: "memo", quote }],
+  }));
+  const text = "\u{1f600} Ann of Stra\u00dfe 5 met Acme, left Acme, then sued Acme";
+  await g.insert.text(text, { source_id: "memo", facts: { entities: people, relations } });
+  const byHand = [
+    { source_id: "call", quote: "Ann", start_offset: 4 },
+    { source_id: "call", quote: " Acme" },
+  ];
+  await g.insert.facts({ entities: people, relations: [{ ...relations[0]!, type: "CALLED", evidence: byHand }] });
+  const checks: QuoteCheck[] = [];
+  for (const t of [text, "\u{1f600}\u{1f600} Ann, STRASSE 5\r\nmet Acme met Acme", ""]) {
+    checks.push(await g.sources.checkQuotes("memo", t));
+  }
+  for (const t of ["Hey Ann at Acme", "Ann", "Acme, Acme"]) checks.push(await g.sources.checkQuotes("call", t));
+  const errors: string[][] = [];
+  for (const [sourceId, value] of [
+    ["nope", "x"],
+    ["memo", null],
+    [" ", "x"],
+  ] as const) {
+    await g.sources.checkQuotes(sourceId, value as string).catch((exc: SelfGraphError) => {
+      errors.push([exc.code, exc.message.replace(g.namespace, "NS")]);
+    });
+  }
+  return { checks, errors };
 }
 
 /**
@@ -5321,8 +5429,10 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   out.failed_entities_retry = await failedEntitiesRetry(graph);
   out.line_ending_sync = await lineEndingSync(graph);
   out.sources_retire = await sourcesRetire(graph);
+  out.sources_check_quotes = await sourcesCheckQuotes(graph);
   out.sources_erase = await sourcesErase(graph);
   out.unmerged_by_hand = await unmergedByHand(graph);
+  out.merge_counts = await mergeCounts(graph);
   out.merge_key_order = await mergeKeyOrder(graph);
   const externalIdErrors: unknown[] = [];
   for (const bad of [{ crm: "" }, { crm: " \t" }]) {
@@ -5714,6 +5824,12 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
       { type: "org", name: "Big Blue", aliases: ["IBM"] },
     ],
   });
+  await mixedSchema.entities.create("Acme", "Company");
+  out.subtype_filters = [
+    (await mixedSchema.entities.list({ type: "org" })).items.map((e) => e.id),
+    (await mixedSchema.entities.find("acme inc", { type: "Organization" })).map((m) => m.entity.id),
+    (await mixedSchema.search("acme", { types: ["Organization"] })).hits.map((h) => h.id),
+  ];
   out.mixed_case_merges = [
     mixedFuzzy.merges.map((m) => [m.absorbed_id, m.survivor_id, m.reason]),
     mixedOrg.merges.map((m) => [m.absorbed_id, m.survivor_id, m.reason]),
@@ -7408,8 +7524,12 @@ async function codeImpact(graph: SelfGraph): Promise<unknown> {
       { type: "Class", name: "Service", properties: java },
       { type: "Method", name: "Service.Service", properties: java },
       { type: "Method", name: "Service.run", properties: java },
+      { type: "Class", name: "Sub", properties: java },
+      { type: "Function", name: "m" },
     ],
     relations: [
+      { id: "relation:ss", from_entity: "class:sub", type: "EXTENDS", to_entity: "class:service" },
+      { id: "relation:ms", from_entity: "function:m", type: "CONSTRUCTS", to_entity: "class:sub" },
       { id: "relation:hs", from_entity: "function:h", type: "CONSTRUCTS", to_entity: "class:service" },
       { id: "relation:sc", from_entity: "class:service", type: "CONTAINS", to_entity: "method:service-service" },
       { id: "relation:sr", from_entity: "class:service", type: "CONTAINS", to_entity: "method:service-run" },
@@ -7430,6 +7550,7 @@ async function codeImpact(graph: SelfGraph): Promise<unknown> {
       walk(await g.code.impact("function:a", { direction: "out", as_of: "2025-01-01" })),
       walk(await g.code.impact("function:h", { direction: "out" })),
       walk(await g.code.impact("function:k")),
+      walk(await g.code.impact("function:m", { direction: "out" })),
       walk(await g.code.impact("method:service-service", { types: ["CALLS"] })),
     ],
     full: await g.code.impact("Function:E", { max_depth: 1 }),
@@ -8052,6 +8173,7 @@ export async function dump(graph: SelfGraph, ns: string): Promise<unknown> {
   }
   const cutoff = sourceVersions.find((s) => s.source_id === "spec")!.created_at as string;
   const historical = await graph.retrieve("database", { known_at: cutoff, k: 1, depth: 1 });
+  const listed = await graph.relations.list({ type: "USES", known_at: cutoff });
   const retrieval = await graph.retrieve("what did Grace Hopper write about COBOL and Jane", { depth: 2 });
   const defaults = await graph.retrieve("what did Grace Hopper write about COBOL and Jane", {
     depth: undefined,
@@ -8290,6 +8412,7 @@ export async function dump(graph: SelfGraph, ns: string): Promise<unknown> {
     known_at_sources: {
       seeds: historical.seeds.map((s) => s.id),
       counts: Object.fromEntries(historical.subgraph.entities.map((e) => [e.id, e.source_count])),
+      listed: Object.fromEntries(listed.items.map((r) => [r.id, r.source_count])),
     },
     retrieval_seeded: seeded,
     retrieval_boundary: boundaryResults,
@@ -9058,6 +9181,7 @@ export async function determinism(): Promise<object> {
   const pref = await graph.preferences.create("person:ada", "choice", "machine:engine", { strength: 0.5 });
   const verbDecision = await graph.decisions.create("Pick", { summary: "kept" });
   const kept = [
+    (await graph.preferences.update(pref.id, { strength: 0.5000000000000001 })).revision,
     (await graph.preferences.update(pref.id, { strength: null, properties: { x: 1 } })).strength,
     (await graph.relations.update(relation.id, { event_time: null, set_properties: { x: 1 } })).properties.x,
     (await graph.decisions.update(verbDecision.id, { summary: null, title: "Picked" })).summary,

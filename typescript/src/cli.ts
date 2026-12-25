@@ -1507,7 +1507,7 @@ function entityCommands(program: Command<[], GlobalOptions>): void {
     .command("find [name]")
     .description("look up the entities a name, an alias, or an external id could mean")
     .option("--external-id <SYSTEM=ID>", "match this external id instead", collect, [])
-    .option("--type <type>", "keep only this type")
+    .option("--type <type>", "keep only this type and its subtypes")
     .option("--fuzzy", "also match similar names, as a fuzzy merge would")
     .option("--limit <n>", "most matches to return (default 10)", intArg("--limit"))
     .action((name, o, cmd) =>
@@ -1782,7 +1782,7 @@ function eraseSource(graph: SelfGraph, id: string, opts: { yes?: true; dryRun?: 
 }
 
 function sourceCommands(program: Command<[], GlobalOptions>): void {
-  const src = program.command("source").description("list/get/retire/erase what one source wrote");
+  const src = program.command("source").description("list/get/check/retire/erase what one source wrote");
   paging(
     src.command("list").description("list stored sources with their versions and counts of what each backs"),
   ).action((o, cmd) => emit(cmd, (g) => g.sources.list({ cursor: o.cursor, limit: o.limit })));
@@ -1790,6 +1790,10 @@ function sourceCommands(program: Command<[], GlobalOptions>): void {
     .command("get <id>")
     .description("print one source")
     .action((id, _o, cmd) => emit(cmd, (g) => g.sources.get(id).then(found(g, "Source", id))));
+  src
+    .command("check <id> <file>")
+    .description("list the evidence quotes that drifted from a source's current text; - reads stdin")
+    .action((id, file, _o, cmd) => emit(cmd, (g) => g.sources.checkQuotes(id, readText(file))));
   src
     .command("retire <id>")
     .description("retire a source: what only it states stops counting, history is kept")
@@ -2501,7 +2505,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     exporter
       .command(`${format} [file]`)
       .description(`write a namespace or subgraph as ${format}`)
-      .option("--type <type>", "include entities of this type and their depth-hop neighbors")
+      .option("--type <type>", "include entities of this type and its subtypes, and their depth-hop neighbors")
       .option("--query <query>", "retrieve a subgraph for this question")
       .option("--depth <n>", "most hops", intArg("--depth"), 1)
       .option("--max-nodes <n>", "most nodes (default 200)", intArg("--max-nodes"), 200)
@@ -2791,7 +2795,7 @@ export function buildParser(): Command<[], GlobalOptions> {
   program
     .command("search <query...>")
     .description("rank the entities and passages matching a query; unquoted words join")
-    .option("--type <type>", "keep only entities of this type (repeatable)", collect, [])
+    .option("--type <type>", "keep only entities of this type and its subtypes (repeatable)", collect, [])
     .addOption(
       new Option("--kind <kind>", "return only entities or only passages")
         .choices(KINDS)

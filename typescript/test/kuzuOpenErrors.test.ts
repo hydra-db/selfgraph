@@ -8,7 +8,7 @@ import { buildStore, DEFAULT_SETTINGS } from "../src/runtime.js";
 import { kuzuError } from "../src/stores/kuzu.js";
 import { buildCli, holdKuzuLock, runCli } from "./helpers.js";
 
-const root = mkdtempSync(join(tmpdir(), "selfgraph-ts-open-"));
+const root = realpathSync.native(mkdtempSync(join(tmpdir(), "selfgraph-ts-open-")));
 beforeAll(buildCli);
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
