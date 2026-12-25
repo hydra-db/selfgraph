@@ -117,14 +117,15 @@ describe("two KuzuStore instances over one database", () => {
     for (const linked of ["folder", "file"]) {
       const dir = dirname(tempKuzu("selfgraph-link-"));
       const folder = join(dir, "real");
-      mkdirSync(folder);
+      mkdirSync(join(folder, "sub"), { recursive: true });
+      symlinkSync(join(folder, "sub"), join(dir, "hop"), "dir");
       const path = join(folder, "graph.kuzu");
       const link = join(dir, "link");
-      symlinkSync(linked === "folder" ? folder : path, link, linked === "folder" ? "dir" : "file");
+      symlinkSync(linked === "folder" ? folder : "hop/../graph.kuzu", link, linked === "folder" ? "dir" : "file");
       const first = new SelfGraph(store(path), { namespace: "link" });
       const second = new SelfGraph(store(linked === "folder" ? join(link, "graph.kuzu") : link), { namespace: "link" });
-      await first.initialize();
       await second.initialize();
+      await first.initialize();
       await first.entities.create("Alice", "Person");
       await second.entities.create("Bob", "Person");
       await first.close();

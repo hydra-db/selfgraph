@@ -1,5 +1,5 @@
 import { readlinkSync, realpathSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, parse, resolve } from "node:path";
 import { SelfGraphError } from "../errors.js";
 import { Lazy } from "./lazy.js";
 import { loadOptional } from "./optional.js";
@@ -24,7 +24,9 @@ export function realTarget(path: string): string {
   } catch {
     return real;
   }
-  return realTarget(resolve(parent, target));
+  const { root } = parse(target);
+  const parts = target.slice(root.length).split(process.platform === "win32" ? /[\\/]/ : "/");
+  return parts.reduce((at, part) => (part === ".." ? dirname(at) : realTarget(join(at, part))), resolve(parent, root));
 }
 
 export const descriptorPath = new Lazy<(fd: number) => string>(async () => {

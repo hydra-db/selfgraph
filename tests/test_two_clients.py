@@ -58,13 +58,14 @@ def test_two_clients_on_one_database_serialize_their_writes():
 @pytest.mark.parametrize("linked", ["folder", "file"])
 def test_a_symlink_and_the_real_path_open_one_database(tmp_path, linked):
     folder = tmp_path.resolve() / "real"
-    folder.mkdir()
+    (folder / "sub").mkdir(parents=True)
+    (tmp_path / "hop").symlink_to(folder / "sub", target_is_directory=True)
     path = folder / "graph.kuzu"
     link = tmp_path / "link"
-    link.symlink_to(folder if linked == "folder" else path, target_is_directory=linked == "folder")
+    link.symlink_to(folder if linked == "folder" else "hop/../graph.kuzu", target_is_directory=linked == "folder")
     alias = link / "graph.kuzu" if linked == "folder" else link
-    first = SelfGraph(store=EmbeddedStore(str(path)), namespace="link")
     second = SelfGraph(store=EmbeddedStore(str(alias)), namespace="link")
+    first = SelfGraph(store=EmbeddedStore(str(path)), namespace="link")
     run(first.entities.create("Alice", "Person"))
     run(second.entities.create("Bob", "Person"))
     run(first.close())
