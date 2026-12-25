@@ -1406,6 +1406,7 @@ function suite(spec: StoreSpec): void {
       { source_id: "src-withdrawn" },
     );
     await g.insert.text("nothing happened.", { source_id: "src-withdrawn", replace_source: true });
+    await g.entities.update(annSmith, { aliases: ["Annie"] });
     await g.insert.facts(
       { relations: [{ from_entity: annSmith, type: "WORKS_AT", to_entity: "company:globex", event_time: at(2024) }] },
       { source_id: "src-globex" },

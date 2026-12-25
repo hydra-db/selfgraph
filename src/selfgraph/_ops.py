@@ -1011,11 +1011,22 @@ def _add_values(held: Mapping[str, Any], more: Mapping[str, Any]) -> dict[str, A
 
     @param held (Mapping[str, Any]): the values held.
     @param more (Mapping[str, Any]): the values added.
-    @return (dict[str, Any]): properties and aliases, each left out when empty.
+    @return (dict[str, Any]): properties, aliases, and added (the aliases the target did not have before), each left
+        out when empty.
     """
     properties = {**held.get("properties", {}), **more.get("properties", {})}
-    aliases = _dedup_list([*held.get("aliases", []), *more.get("aliases", [])])
-    return {k: v for k, v in (("properties", properties), ("aliases", aliases)) if v}
+    names = {k: _dedup_list([*held.get(k, []), *more.get(k, [])]) for k in ("aliases", "added")}
+    return {k: v for k, v in {"properties": properties, **names}.items() if v}
+
+
+def _newly_added(values: Mapping[str, Any], held: Collection[str]) -> dict[str, Any]:
+    """Leave the aliases an entity already had out of those a statement added to it.
+
+    @param values (Mapping[str, Any]): the statement's values.
+    @param held (Collection[str]): the entity's name and aliases before the statement, case-folded.
+    @return (dict[str, Any]): the values, with added left out when empty.
+    """
+    return _add_values({}, {**values, "added": [a for a in values.get("added", []) if casefold(a) not in held]})
 
 
 def evidence_values(props: Mapping[str, Any]) -> dict[str, Any]:
@@ -1776,6 +1787,12 @@ async def upsert_entities(
     await _lock_nodes(runner, ns, L_ENTITY, eids)
     raw = await _nodes_by_id(runner, ns, L_ENTITY, eids)
     stored = {eid: decode_entity(p) for eid, p in raw.items()}
+    before: dict[str, set[str]] = {}
+    for eid, _, ename, ent in keyed:
+        prev = stored.get(eid)
+        names = [ename] if prev is None or prev.placeholder else [prev.name, *prev.aliases]
+        before.setdefault(eid, {casefold(n) for n in names})
+        stated[eid] = _add_values(stated[eid], {"added": [a for a in map(_clean_text, [*ent.aliases, ename]) if a]})
     records, counts = await _plan_evidence(
         runner,
         ns,
@@ -1786,7 +1803,7 @@ async def upsert_entities(
         else [list(via[eid][i]) if eid in via else [DIRECT] for eid in eids for i in range(len(evidence))],
         held={eid: e.source_count for eid, e in stored.items()},
         values=[
-            values[eid][i] if values is not None and eid in values else stated[eid]
+            _newly_added(values[eid][i] if values is not None and eid in values else stated[eid], before[eid])
             for eid in eids
             for i in range(len(evidence))
         ],
@@ -6498,6 +6515,83 @@ async def bump_write_generation(runner: GraphPrimitives, ns: str) -> None:
     await runner.upsert_node(ns, L_WRITE_GENERATION, slot, {"id": slot, "token": secrets.token_hex(16)})
 
 
+def _unstated_aliases(rows: Iterable[dict], active: Callable[[dict], bool]) -> dict[str, set[str]]:
+    """The aliases a source added to each entity that no evidence which still counts states.
+
+    @param rows (Iterable[dict]): every evidence row of the entities.
+    @param active (Callable[[dict], bool]): whether a row still counts.
+    @return (dict[str, set[str]]): the case-folded aliases by entity id, for entities with any.
+    """
+    added: dict[str, set[str]] = {}
+    named: dict[str, set[str]] = {}
+    for row in rows:
+        values = evidence_values(row)
+        added.setdefault(row["target_id"], set()).update(casefold(a) for a in values.get("added", []))
+        if active(row):
+            stated = (casefold(_clean_text(a)) for a in values.get("aliases", []))
+            named.setdefault(row["target_id"], set()).update(stated)
+    return {eid: left for eid, names in added.items() if (left := names - named.get(eid, set()))}
+
+
+async def _absorbed_names(runner: GraphPrimitives, ns: str, eids: list[str]) -> dict[str, set[str]]:
+    """The names and aliases the entities merged into each entity brought.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param eids (list[str]): the surviving entity ids.
+    @return (dict[str, set[str]]): the case-folded names and aliases of the merges still in effect, by entity id.
+    """
+    kept: dict[str, set[str]] = {}
+    for merge in await _nodes_where(runner, ns, L_MERGE, "survivor_id", eids):
+        if merge.get("reverted_at") is None:
+            absorbed = _stored_json(merge, "absorbed_json", {}, dict)
+            names = [absorbed.get("name") or "", *(absorbed.get("aliases") or [])]
+            kept.setdefault(merge["survivor_id"], set()).update(casefold(_clean_text(n)) for n in names)
+    return kept
+
+
+async def _drop_unstated_aliases(
+    runner: GraphPrimitives, ns: str, rows: Iterable[dict], active: Callable[[dict], bool], known: datetime
+) -> dict[str, Entity]:
+    """Take the aliases only withdrawn sources stated off their entities, and forget that those sources added them, so
+    one written by hand later stays. An alias the entity had before a source stated it stays too, and so do the names
+    of an entity merged into it.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param rows (Iterable[dict]): the evidence rows of the candidates, read before their entities are locked.
+    @param active (Callable[[dict], bool]): whether a row still counts.
+    @param known (datetime): the timestamp of the write.
+    @return (dict[str, Entity]): the changed entities by id.
+    """
+    eids = sorted(_unstated_aliases(rows, active))
+    if not eids:
+        return {}
+    await _lock_nodes(runner, ns, L_ENTITY, eids)
+    nodes = await _nodes_by_id(runner, ns, L_ENTITY, eids)
+    fresh = await _nodes_where(runner, ns, L_EVIDENCE, "target_id", eids)
+    kept = await _absorbed_names(runner, ns, eids)
+    dropped = {eid: names - kept.get(eid, set()) for eid, names in _unstated_aliases(fresh, active).items()}
+    by_type: dict[str, list[tuple[str, dict]]] = {}
+    for eid, node in nodes.items():
+        aliases = [a for a in node.get("aliases") or [] if casefold(a) not in dropped.get(eid, set())]
+        if len(aliases) != len(node.get("aliases") or []):
+            props = {**node, "aliases": aliases, "updated_at": to_iso(known)}
+            by_type.setdefault(node["type"], []).append((eid, props))
+    for etype, group in by_type.items():
+        for batch in _batches(group):
+            await runner.upsert_nodes(ns, L_ENTITY, batch, extra_label=etype)
+    cleared = []
+    for row in fresh:
+        values = evidence_values(row)
+        left = _newly_added(values, dropped.get(row["target_id"], set()))
+        if left.get("added") != values.get("added"):
+            cleared.append((row["id"], {**row, **_values_props(left)}))
+    for batch in _batches(cleared):
+        await runner.upsert_nodes(ns, L_EVIDENCE, batch)
+    return {eid: decode_entity(props) for group in by_type.values() for eid, props in group}
+
+
 async def replace_source(
     runner: GraphPrimitives,
     ns: str,
@@ -6508,6 +6602,7 @@ async def replace_source(
     known: datetime,
     restated: bool = False,
     was_current: bool = False,
+    trimmed: dict[str, Entity] | None = None,
 ) -> tuple[list[str], list[InsertWarning], list[tuple[str, dict]]]:
     """Make one version of a source replace its others: mark them replaced_at and replaced_by, so retrieval stops
     quoting them, and retire the current relations and preferences among some candidates whose every evidence record
@@ -6530,13 +6625,16 @@ async def replace_source(
         at the insert's effective time even when its evidence is from the version just recorded, as when the text is
         unchanged but what it yields is not.
     @param was_current (bool): the kept version was linked and current before recording it again.
+    @param trimmed (dict[str, Entity] | None): filled with each entity that lost an alias, by id.
     @return (tuple[list[str], list[InsertWarning], list[tuple[str, dict]]]): the retired relation ids, one warning
         per decision, and the version marks still to write last.
     """
     stored = None if restated else await runner.get_node(ns, L_SOURCE_VERSION, version)
     if stored is not None and stored.get("replaced_by") is None:
         at = _source_version_start(stored, _stored_json(stored, "replacements_json", [], list))
-    return await _supersede_source(runner, ns, source_id, version, version, stale, at, known, restated, was_current)
+    return await _supersede_source(
+        runner, ns, source_id, version, version, stale, at, known, restated, was_current, trimmed
+    )
 
 
 async def held_targets(runner: GraphPrimitives, ns: str, ids: Iterable[str], names: frozenset[str]) -> set[str]:
@@ -7249,6 +7347,7 @@ async def _supersede_source(
     known: datetime,
     restated: bool = False,
     was_current: bool = False,
+    trimmed: dict[str, Entity] | None = None,
 ) -> tuple[list[str], list[InsertWarning], list[tuple[str, dict]]]:
     """Retire the candidates no current evidence supports, mark every version of the source but one replaced, and
     recount the sources of each candidate, counting the kept version's evidence even when restated, and, when the kept
@@ -7257,6 +7356,7 @@ async def _supersede_source(
 
     A relation or preference is retired at the effective time, and a decision is marked reversed. A preference or
     decision written by hand stays, and a preference a retired opposite stance superseded comes back when still stated.
+    An entity loses the aliases that only versions which no longer count had added.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
@@ -7268,6 +7368,7 @@ async def _supersede_source(
     @param known (datetime): the timestamp of the write.
     @param restated (bool): evidence from this source no longer supports a candidate, whatever its version.
     @param was_current (bool): the kept version was linked and current before recording it again.
+    @param trimmed (dict[str, Entity] | None): filled with each entity that lost an alias, by id.
     @return (tuple[list[str], list[InsertWarning], list[tuple[str, dict]]]): the retired relation ids, one warning per
         decision, and the version marks still to write last.
     """
@@ -7375,6 +7476,9 @@ async def _supersede_source(
             marks.append((row["id"], {**row, **mark}))
     held = (await _source_support(runner, ns, source_id, head, candidates))[1] if restated else active
     counts = {rid: len({r["source_id"] for r in support.get(rid, []) if held(r)}) for rid in candidates}
+    changed = await _drop_unstated_aliases(runner, ns, [r for found in support.values() for r in found], held, known)
+    if trimmed is not None:
+        trimmed.update(changed)
     if keep is not None and any(row["id"] == keep and row.get("replaced_by") is not None for row in rows):
         revived = await _version_targets(runner, ns, source_id, keep)
         await _drop_witnesses(runner, ns, revived)

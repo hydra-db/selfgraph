@@ -132,6 +132,73 @@ def test_sources_erase_takes_back_the_values_only_that_source_wrote():
     assert secret not in run(g.diff("2000-01-01")).model_dump_json()
 
 
+@pytest.mark.parametrize("mode", ["retire", "replace", "sync"])
+def test_withdrawing_a_source_takes_back_the_aliases_only_it_added(mode):
+    g = fresh_graph(f"sources-alias-{mode}")
+    ann, bob = PEOPLE[0], {"type": "Person", "name": "Bob Stone"}
+    run(g.entities.create("Ann", "Person", aliases=["Annie"]))
+    named = {"entities": [{**ann, "aliases": ["Bob Stone", "Annie", "Nan"]}]}
+    run(g.insert.text("Ann, also Bob Stone, Annie or Nan.", source_id="crm", facts=named))
+    run(g.insert.facts({"entities": [{**ann, "aliases": ["nan"]}]}, source_id="wiki"))
+
+    if mode == "retire":
+        run(g.sources.retire("crm"))
+    elif mode == "sync":
+        run(g.insert.sync({"crm": ""}))
+    else:
+        result = run(g.insert.text("Ann.", source_id="crm", facts={"entities": [ann]}, replace_source=True))
+        assert (result.entities[0].aliases, result.entities[0].outcome) == (["Annie", "Nan", "nan"], "updated")
+    assert run(g.entities.get("person:ann")).aliases == ["Annie", "Nan", "nan"]
+    run(g.insert.facts({"entities": [bob, PEOPLE[1]], "relations": [{**WORKS, "from_entity": "person:bob-stone"}]}))
+    assert [rel.from_entity for rel in run(g.relations.list()).items] == ["person:bob-stone"]
+
+    run(g.sources.retire("wiki"))
+    assert run(g.entities.get("person:ann")).aliases == ["Annie"]
+
+
+def test_an_alias_written_by_hand_after_its_source_was_retired_stays():
+    g = fresh_graph("sources-alias-hand")
+    named = {"entities": [{**PEOPLE[0], "aliases": ["Annie"]}]}
+    run(g.insert.facts(named, source_id="crm"))
+    run(g.sources.retire("crm"))
+    assert run(g.entities.get("person:ann")).aliases == []
+    run(g.entities.update("person:ann", aliases=["Annie"]))
+    run(g.insert.facts(named, source_id="wiki"))
+    run(g.sources.retire("wiki"))
+    assert run(g.entities.get("person:ann")).aliases == ["Annie"]
+
+
+def test_retiring_a_merged_entitys_source_keeps_the_aliases_it_brought():
+    g = fresh_graph("sources-alias-merge")
+    run(
+        g.insert.facts({"entities": [{"type": "Person", "name": "A Lee", "aliases": ["Annie", "Al"]}]}, source_id="crm")
+    )
+    run(g.entities.create("Ann", "Person", aliases=["Annie"]))
+    run(g.entities.merge("person:ann", "person:a-lee"))
+    run(g.sources.retire("crm"))
+    assert run(g.entities.get("person:ann")).aliases == ["Annie", "Al", "A Lee"]
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_retiring_a_source_keeps_an_alias_that_names_a_merged_entity(again):
+    g = fresh_graph("sources-alias-absorbed")
+    run(g.entities.create("Ann", "Person"))
+    run(g.entities.create("Bob Stone", "Person", aliases=["Bobby"]))
+    bob = {"type": "Person", "name": "Bob Stone"}
+    named = {"entities": [{**PEOPLE[0], "aliases": ["Bob Stone", "Bobby", "Nan"]}, bob]}
+    run(g.insert.text("Ann, also Bob Stone.", source_id="crm", facts=named))
+    run(g.entities.merge("person:ann", "person:bob-stone"))
+    kept, names = "person:ann", ["Bob Stone", "Bobby"]
+    if again:
+        run(g.entities.create("Carol", "Person"))
+        run(g.entities.merge("person:carol", "person:ann"))
+        kept, names = "person:carol", ["Ann", "Bob Stone", "Bobby", "Nan"]
+    run(g.sources.retire("crm"))
+    assert sorted(run(g.entities.get(kept)).aliases) == names
+    later = run(g.insert.facts({"entities": [bob]}))
+    assert later.entities[0].id == kept
+
+
 def test_sources_erase_keeps_a_created_entity_and_drops_the_merges_that_moved_the_source():
     g = fresh_graph("sources-erase-created")
     run(g.entities.create("Ann", "Person"))

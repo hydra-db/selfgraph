@@ -3080,14 +3080,18 @@ async def sources_retire(graph):
     """List two sources written as facts, retire one, and read it again, as the TypeScript side does.
 
     @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
-    @return (dict): each listed source's id, versions, and counts, the retire result, the retired source, and the error.
+    @return (dict): each listed source's id, versions, and counts, the retire result, the retired source, the aliases
+        left with the values the evidence keeps, and the error.
     """
     g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_sources")
     people = [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": "Acme"}]
+    ann = {**people[0], "aliases": ["Annie", "Bob"]}
     works = {"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": "company:acme"}
     knows = {"from_entity": "person:ann", "type": "KNOWS", "to_entity": "company:acme"}
-    await g.insert.facts({"entities": people, "relations": [works, knows]}, source_id="crm")
-    await g.insert.facts({"entities": people, "relations": [works]}, source_id="wiki")
+    await g.insert.facts({"entities": [ann, people[1]], "relations": [works, knows]}, source_id="crm")
+    await g.insert.facts(
+        {"entities": [{**ann, "aliases": ["annie"]}, people[1]], "relations": [works]}, source_id="wiki"
+    )
 
     def info(s):
         return [s.id, s.source_id, s.source_version, len(s.versions), s.entities, s.relations, s.retired_at is None]
@@ -3103,6 +3107,8 @@ async def sources_retire(graph):
         "retired": result.source_diff.retired,
         "warnings": [[w.code, w.source_id, w.message] for w in result.warnings],
         "after": info(await g.sources.get("crm")),
+        "aliases": (await g.entities.get("person:ann")).aliases,
+        "values": sorted(row.get("values_json") or "" for row in await g.store.match_nodes(g.namespace, "Evidence")),
         "error": error,
     }
 
