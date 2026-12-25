@@ -18,6 +18,10 @@ under Unreleased here.
 - With a schema that uses `parent`, the type filters of `entities.list`, `entities.iterate`, `entities.find`, and `search`, and `--type` on `export mermaid` and `export dot`, now also return the subtypes of the type you name (#1901).
 - `check_answerable` counts a term as covered when a string property value holds it, so its verdict can change (#1956).
 
+### Fixed
+
+- `check_citations` reads a number with a superscript, subscript, or fraction as one number: `10²` is held by `10²`, and not by `102` or by a `10` and a `2` apart, and `1½` not by `11/2` (#1864).
+
 ## 0.4.0
 
 ### Added

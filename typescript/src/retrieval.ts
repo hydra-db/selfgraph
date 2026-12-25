@@ -4964,13 +4964,14 @@ export function digitGroups(text: string): string[] {
 /**
  * Build the search for a digit group that starts and ends on a piece boundary, so 10:30 is in 10:30-11:30.
  *
- * @param group (string): the digit group.
+ * @param group (string): the digit group, or a folded number with a superscript, subscript, or fraction.
  * @return (RegExp): the compiled search.
  */
 export function groupSearch(group: string): RegExp {
   let found = GROUP_SEARCHES.get(group);
   if (!found) {
-    found = new RegExp(`(?<![${DECIMAL_CLASS}])${group}(?![${DECIMAL_CLASS}])`, "u");
+    const escaped = group.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    found = new RegExp(`(?<![${DECIMAL_CLASS}])${escaped}(?![${DECIMAL_CLASS}])`, "u");
     if (GROUP_SEARCHES.size >= 256) GROUP_SEARCHES.clear();
     GROUP_SEARCHES.set(group, found);
   }

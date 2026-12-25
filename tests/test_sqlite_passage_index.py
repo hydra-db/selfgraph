@@ -97,6 +97,60 @@ def test_erasing_a_source_takes_its_words_out_of_the_file(tmp_path):
     assert b"xylophonequartz" not in b"".join(f.read_bytes() for f in tmp_path.iterdir())
 
 
+def test_a_passage_whose_link_is_deleted_is_no_longer_found(tmp_path):
+    g = open_graph(tmp_path / "g.sqlite")
+    version = run(g.insert.text("the invoice retry policy", source_id="kept")).source_version
+    assert run(g.search("invoice", kinds=["passage"])).hits
+    (link,) = run(g.store.match_edges("words", from_label="SourceVersion", to_label="Chunk", from_id=version))
+    run(g.store.delete_edges("words", link["props"]["id"]))
+    assert_same_as_scan(g)
+    assert run(g.search("invoice", kinds=["passage"])).hits == []
+    run(g.close())
+
+
+def test_erasing_one_source_reads_only_its_own_words(tmp_path):
+    g = open_graph(tmp_path / "g.sqlite")
+    load(g)
+    run(g.search("invoice", kinds=["passage"]))
+    plans = []
+    execute = g.store._execute
+
+    def planned(sql, params=()):
+        if sql.startswith("DELETE FROM passage_"):
+            plans.extend(row["detail"] for row in execute(f"EXPLAIN QUERY PLAN {sql}", params))
+        return execute(sql, params)
+
+    g.store._execute = planned
+    run(g.sources.erase("s3"))
+    del g.store._execute
+    assert plans and not [p for p in plans if p.startswith("SCAN passage_")]
+    run(g.close())
+
+
+def test_a_search_reads_only_the_words_of_its_own_current_passages(tmp_path):
+    path = tmp_path / "g.sqlite"
+    other = SelfGraph(store=SQLiteStore(str(path)), namespace="other")
+    for i in range(20):
+        run(other.insert.text(f"invoice number {i}", source_id=f"o{i}"))
+    run(other.search("invoice", kinds=["passage"]))
+    run(other.close())
+    g = open_graph(path)
+    for i in range(5):
+        run(g.insert.text(f"the invoice, edition {i}", source_id="edited", replace_source=True))
+    run(g.search("invoice", kinds=["passage"]))
+    fetch, read = g.store._fetch, []
+
+    def counted(sql, params=()):
+        rows = fetch(sql, params)
+        read.extend(rows if "FROM passage_words_v1" in sql else [])
+        return rows
+
+    g.store._fetch = counted
+    assert len(run(g.search("invoice", kinds=["passage"])).hits) == 1
+    assert len(read) == 1
+    run(g.close())
+
+
 def test_a_file_without_the_passage_index_gets_one_on_open(tmp_path):
     path = tmp_path / "g.sqlite"
     g = open_graph(path)

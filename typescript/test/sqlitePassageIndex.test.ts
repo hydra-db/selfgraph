@@ -81,6 +81,21 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
     expect(bytes.includes("invoice")).toBe(true);
   });
 
+  it("stops finding a passage whose link is deleted", async () => {
+    const [g, store] = open("unlinked.sqlite");
+    const { source_version: from_id } = await g.insert.text("the invoice retry policy", { source_id: "kept" });
+    expect((await g.search("invoice", { kinds: ["passage"] })).hits).toHaveLength(1);
+    const [link] = await store.matchEdges("words", {
+      from_label: "SourceVersion",
+      to_label: "Chunk",
+      from_id: from_id!,
+    });
+    await store.deleteEdges("words", link!.props.id as string);
+    await sameAsScan(g, store);
+    expect((await g.search("invoice", { kinds: ["passage"] })).hits).toEqual([]);
+    await g.close();
+  });
+
   it("indexes a file written without it", async () => {
     const [g] = open("old.sqlite");
     await load(g);

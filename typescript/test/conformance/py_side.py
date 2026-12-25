@@ -7357,6 +7357,7 @@ async def citations(graph):
         "Sales rose ３．５％ to ＄１．２ billion with １，２５０ staff [1].",
         "Sales rose －3.5％ to ￥1.2 billion on ２０２４－０１－０２ [1].",
         "Soft\u00adly, Sales™ rose １０² ㎏ and ½ ｶﾞ５％ [1].",
+        "Sales rose １０²⁰ and 1½ to 10⁻³ [1].",
     ]
     return to_jsonable(
         {
