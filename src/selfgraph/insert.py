@@ -804,7 +804,7 @@ def _settings_changed(
     @param sizes (tuple[int, int] | None): the chunk size and overlap this sync uses, or None for the defaults.
     @return (InsertWarning): the extraction_settings_changed warning.
     """
-    named = {t: _fingerprint(None, t, chunking, sizes) for t in ("custom", "regex", "spacy")}
+    named = {t: _fingerprint(None, t, chunking, sizes) for t in ("custom", "off", "regex", "spacy")}
     known = sorted(t for t, digest in named.items() if digest in stored)
     other = ["other chunking or LLM settings"] if set(stored) - set(named.values()) else []
     was = [f"tier {t!r}" for t in known] + other

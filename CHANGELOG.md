@@ -10,6 +10,10 @@ under Unreleased here.
 
 ## Unreleased
 
+### Added
+
+- `extraction="off"` on the graph stores texts with their passages and extracts nothing, to load many documents fast (#2085).
+
 ### Changed
 
 - The Ossie export uses the keys of the published schema: `concepts` instead of `ontology`, and each concept's `name` instead of `concept` (#1942).

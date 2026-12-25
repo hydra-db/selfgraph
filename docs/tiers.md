@@ -26,7 +26,7 @@ Cheapest tier first.
 
 | Capability | Tiers | Set with |
 |------------|-------|----------|
-| Extraction | `regex`, `spacy`, `llm` | `extraction=` on the graph |
+| Extraction | `off`, `regex`, `spacy`, `llm` | `extraction=` on the graph |
 | [Resolution](resolution.md) | `exact`, `default`, `fuzzy`, `llm` | `resolver=` on the graph or an insert |
 | [Contradictions](schema.md#contradictions) | `off`, `warn`, `supersede`, `llm` | `contradiction=` on the graph or a write |
 | [Retrieval seeds](retrieval.md#seeding-tiers) | `bm25`, `synonyms`, `embeddings` | `seeds=` on the graph or a `retrieve` |
@@ -57,7 +57,8 @@ not switch them on. Passing `provider=` makes its reranker available the same
 way: retrieval calls `provider.rerank` only where reranking would otherwise run
 `embeddings`, such as `level="max"`. The one exception is extraction:
 `insert.text` uses the LLM when one is passed, at any level. Pass
-`extraction="regex"` or `"spacy"` to keep it off.
+`extraction="regex"` or `"spacy"` to keep it off, or `"off"` to
+[extract nothing](inserting.md#without-extraction).
 
 **Cascade.** A higher tier runs the lower ones first and takes only what they
 could not decide. The `llm` resolver asks the model only about names in a middle

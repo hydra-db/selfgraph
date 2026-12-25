@@ -3,7 +3,7 @@ import { pyRepr } from "./internal/py.js";
 
 export const LEVELS = ["light", "balanced", "max"] as const;
 export type Level = (typeof LEVELS)[number];
-const EXTRACTION_TIERS = ["regex", "spacy", "llm"] as const;
+const EXTRACTION_TIERS = ["off", "regex", "spacy", "llm"] as const;
 export type ExtractionTier = (typeof EXTRACTION_TIERS)[number];
 export const SEED_TIERS = ["bm25", "synonyms", "embeddings"] as const;
 export type SeedTier = (typeof SEED_TIERS)[number];

@@ -19,7 +19,7 @@ __all__ = [
 ]
 
 Level = Literal["light", "balanced", "max"]
-ExtractionTier = Literal["regex", "spacy", "llm"]
+ExtractionTier = Literal["off", "regex", "spacy", "llm"]
 SeedTier = Literal["bm25", "synonyms", "embeddings"]
 RerankTier = Literal["off", "lexical", "embeddings"]
 
