@@ -719,7 +719,7 @@ def test_reserved_preference_relation_becomes_a_preference():
     )
     reserved = "AVOIDS, CONSIDERED, FROM, HAS_CHUNK, HAS_PROFILE, HAS_STEP, HAS_VERSION, MADE_DECISION, PREFERS, RESULTED_IN, TO"
     system = next(c[1] for c in llm.calls if c[0] == "_RelationsOut")
-    assert system.endswith(f"Never use these reserved relationship types: {reserved}.")
+    assert f"Never use these reserved relationship types: {reserved}. " in system
     decisions = next(c[1] for c in llm.calls if c[0] == "_DecisionsOut")
     assert f"never these reserved relationship types: {reserved}. Put the alternatives considered in " in decisions
     assert decisions.endswith("never as CONSIDERED or RESULTED_IN steps.")
