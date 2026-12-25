@@ -108,6 +108,7 @@ class SourceFile:
     source_id: str
     language: str
     text: str
+    context: bool = False
 
 
 @dataclass

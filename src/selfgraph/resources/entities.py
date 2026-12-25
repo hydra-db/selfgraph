@@ -129,7 +129,8 @@ class Entities(Resource):
         """List entities, optionally filtered by type, exact name, and placeholder mark.
 
         Args:
-            type: filter by type, ignoring letter case; with a schema, an alias matches its type.
+            type: filter by type, ignoring letter case; with a schema, an alias matches its type, and a type its
+                subtypes.
             name: filter by exact name.
             cursor: the cursor from a previous page, or None to start.
             limit: page size.
@@ -191,7 +192,8 @@ class Entities(Resource):
         Args:
             name: the name or alias, matched ignoring case, then accents, or by its id; give this or external_id.
             external_id: one {system: id} pair, matched exactly.
-            type: keep only this type, ignoring letter case; with a schema, an alias matches its type.
+            type: keep only this type, ignoring letter case; with a schema, an alias matches its type, and a type its
+                subtypes.
             fuzzy: also return names whose similarity reaches the default resolver threshold.
             limit: the most matches to return.
 
@@ -223,7 +225,7 @@ class Entities(Resource):
         if limit < 1:
             raise ValidationError(f"limit must be >= 1, got {limit}", field="limit")
         await self._c._ensure_ready()
-        canonical = partial(canonical_entity_type, schema=self._c.schema)
+        schema = self._c.schema
         return await resolution.find_entities(
             await self._c._reader(),
             self._c.namespace,
@@ -231,7 +233,8 @@ class Entities(Resource):
             type=type,
             fuzzy=fuzzy,
             limit=int(limit),
-            canonical=canonical,
+            canonical=partial(canonical_entity_type, schema=schema),
+            spellings=partial(entity_type_spellings, schema=schema),
             external_id=pair,
         )
 
@@ -267,14 +270,14 @@ class Entities(Resource):
         @param survivor_id (str): the entity that keeps its id, name, type, and values.
         @param absorbed_id (str): the entity whose names, references, and evidence move to the survivor.
         @return (InsertResult): the survivor, the moved relations, preferences, and decisions, the merge record, and
-            the entity_merged and merge_self_loop warnings.
+            the entity_merged, merge_self_loop, and contradiction warnings.
         """
         check_options("entities.merge", options, [])
         await self._c._ensure_ready()
         schema = self._c.schema
         contradiction, caps = self._c._contradiction_for(None, schema)
-        if contradiction != "supersede":
-            contradiction, caps = "off", None
+        if contradiction == "llm":
+            contradiction = "warn"
 
         async def merge(tx: GraphPrimitives, ns: str) -> InsertResult:
             """Merge, then stamp its writes. @param tx (GraphPrimitives): writer. @return (InsertResult): result."""
@@ -339,7 +342,8 @@ class Entities(Resource):
         """Yield every entity across pages, following the list cursor.
 
         Args:
-            type: filter by type, ignoring letter case; with a schema, an alias matches its type.
+            type: filter by type, ignoring letter case; with a schema, an alias matches its type, and a type its
+                subtypes.
             name: filter by exact name.
             limit: the page size per fetch, not a cap; iteration yields every match.
             placeholder: True for placeholders still waiting for their entity, False for the rest.

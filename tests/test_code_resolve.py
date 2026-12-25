@@ -824,6 +824,9 @@ def test_rust_calls_resolve_through_the_crate_name_modules_and_trait_bounds():
     assert {line for line in resolved(g) if line.startswith("IMPORTS")} == {
         "IMPORTS file:src/lib.rs file:src/buf.rs path",
         "IMPORTS file:tests/parse.rs file:src/parse.rs path",
+        "IMPORTS file:src/nested.rs file:src/parse.rs path",
+        "IMPORTS file:src/nested.rs file:src/units.rs path",
+        "IMPORTS file:src/nested.rs file:src/units/deep.rs path",
     }
     assert {line for line in resolved(g) if not line.startswith("IMPORTS")} == {
         "CALLS function:cli/src/main.rs:main function:cli/src/main.rs:helper import",
@@ -836,6 +839,12 @@ def test_rust_calls_resolve_through_the_crate_name_modules_and_trait_bounds():
         "CALLS function:tests/parse.rs:parse method:src/parse.rs:parser.next member",
         "CALLS function:tests/parse.rs:parse method:src/parse.rs:parser.done member",
         "CALLS function:tests/parse.rs:parse function:src/lib.rs:helper import",
+        "CALLS function:src/nested.rs:run function:src/units.rs:one import",
+        "CALLS function:src/nested.rs:run function:src/units.rs:two import",
+        "CALLS function:src/nested.rs:run function:src/units.rs:five import",
+        "CALLS function:src/nested.rs:run function:src/units/deep.rs:three import",
+        "CALLS function:src/nested.rs:run function:src/units/deep.rs:four import",
+        "CALLS function:src/nested.rs:run method:src/parse.rs:parser.new import",
     }
 
 

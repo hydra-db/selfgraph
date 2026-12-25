@@ -44,6 +44,18 @@ function suite(spec: StoreSpec): void {
     expect(await g.entities.find("ann", { type: "Place" })).toEqual([]);
   });
 
+  it("filters by type, including its schema subtypes", async () => {
+    const g = await graph({
+      schema: { entities: [{ name: "Party" }, { name: "Company", parent: "Party" }, { name: "Person" }] },
+    });
+    for (const [name, fuzzy] of [
+      ["Ann", false],
+      ["Ann Inc", false],
+      ["Ann", true],
+    ] as const)
+      expect(found(await g.entities.find(name, { type: "party", fuzzy }))).toEqual([["company:ann", 1, "name"]]);
+  });
+
   it("adds similar names when fuzzy but keeps distinct ones apart", async () => {
     const g = await graph();
     expect(await g.entities.find("Jonathon Smithers")).toEqual([]);
