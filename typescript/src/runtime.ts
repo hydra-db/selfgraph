@@ -394,7 +394,7 @@ function scanFile(scan: FolderScan, path: string, full: string, misnamed: boolea
 }
 
 /**
- * Find the files under a folder whose relative path matches a glob, skipping hidden, ignored, and unreadable ones.
+ * Find the files under a folder whose relative path matches a glob, skipping hidden, ignored, unreadable, and linked ones whose target it also finds.
  *
  * @param folder (string): the folder.
  * @param globs (Glob[]): the compiled globs.
@@ -404,12 +404,16 @@ export function scanFolder(folder: string, globs: Glob[]): FolderScan {
   const scan: FolderScan = { found: new Map(), kept: new Set(), failed: [], unreadable: [], named: [] };
   const [lead, outer, excluded, unread] = outerRules(folder);
   scan.unreadable.push(
-    ...unread.map((name): [string, string] => ["", `${name} above it is a link, over 64 KiB, or cannot be read`]),
+    ...unread.map((name): [string, string] => [
+      "",
+      `${name} above it is a link, over ${name.endsWith("config file") ? "4 MiB" : "64 KiB"}, or cannot be read`,
+    ]),
   );
   if (excluded && !unread.length) scan.unreadable.push(["", "an ignore rule above it excludes it"]);
   if (excluded || unread.length) return scan;
   const at = lead ? `${lead}/` : "";
   let masked = false;
+  const links: string[] = [];
   const pending: Array<[string, string, Rule[]]> = [[folder, "", outer]];
   while (pending.length) {
     const [directory, prefix, outer] = pending.pop()!;
@@ -446,12 +450,37 @@ export function scanFolder(folder: string, globs: Glob[]): FolderScan {
         continue;
       }
       scanFile(scan, path, full, misnamed, globs);
+      if (entry.isSymbolicLink() && scan.found.has(path)) links.push(path);
     }
+  }
+  const real = realPath(folder);
+  for (const path of links) {
+    const target = relative(real, realPath(join(folder, path)))
+      .split(sep)
+      .join("/");
+    if (target !== path && scan.found.has(target)) scan.found.delete(path);
   }
   if (masked && !scan.found.size && !scan.failed.length && !scan.unreadable.length && !scan.named.length) {
     scan.unreadable.push(["", "an ignore rule excludes every file it would sync"]);
   }
   return scan;
+}
+
+/**
+ * Get the name of a real directory as its parent lists it, which differs in letter case on some file systems.
+ *
+ * @param real (string): the real path.
+ * @return (string): the name as stored on disk.
+ */
+function diskName(real: string): string {
+  const name = basename(real);
+  let names: string[];
+  try {
+    names = readdirSync(dirname(real));
+  } catch {
+    return name;
+  }
+  return names.includes(name) ? name : (names.find((n) => casefold(n) === casefold(name)) ?? name);
 }
 
 /**
@@ -521,7 +550,7 @@ export async function syncFiles(
 ): Promise<SyncResult> {
   const removeMissing = scan.unreadable.length ? { remove_missing: false } : {};
   const real = realPath(folder);
-  const name = basename(real);
+  const name = diskName(real);
   const prefix = name ? `${name}/` : "";
   const sources: Record<string, string | null> = Object.create(null);
   if (!scan.unreadable.length && options.remove_missing === true) {

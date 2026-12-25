@@ -318,8 +318,8 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
     const result = await codeFacts();
     expect(result[1]!.entities.map((e) => e.id)).toEqual([
       "file:app/a.py#2",
-      "function:app/a.py:go",
-      "function:app/a.py:go#2",
+      "function:app/a.py#2:go",
+      "function:app/a.py#2:go#2",
     ]);
     expect(result).toEqual(py("code_facts", "-", "-"));
   });

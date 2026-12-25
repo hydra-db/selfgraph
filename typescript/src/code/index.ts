@@ -51,6 +51,30 @@ import { withRoots } from "./remote.js";
 import { CONFIG_FILES, resolve } from "./resolve.js";
 
 /**
+ * Warn when a run retires every file an earlier run indexed, as a subfolder or a file URL of the same code does.
+ *
+ * @param stored (Map<string, string>): each indexed file id with its path.
+ * @param gone (Map<string, string>): each file id this run retires with its path.
+ * @param removeMissing (boolean): whether the run retires the files it did not find.
+ * @param parsed (number): the files the run parsed.
+ * @return (InsertWarning[]): the code_root_changed warning, or nothing.
+ */
+function rootChanged(
+  stored: Map<string, string>,
+  gone: Map<string, string>,
+  removeMissing: boolean,
+  parsed: number,
+): InsertWarning[] {
+  const earlier = new Set(stored.values());
+  const retiring = new Set(gone.values());
+  if (!removeMissing || !parsed || !earlier.size || ![...earlier].every((path) => retiring.has(path))) return [];
+  const message =
+    `every file an earlier run indexed is retired, ${earlier.size} in all, as when a ` +
+    "subfolder or a file:// URL of the same code is indexed; index the earlier root to keep them";
+  return [{ code: "code_root_changed", message, source_id: null, chunk_id: null, merge_id: null }];
+}
+
+/**
  * Replace a file's per-relation fact_retired_by_source warnings with one that counts them.
  *
  * @param path (string): the file's source id.
@@ -109,7 +133,14 @@ export interface CodeCommitsOptions {
 
 const COMMITS_KEYS = keysOf<CodeCommitsOptions>({ revisions: true, limit: true, pull_request: true });
 const CONFIG_BYTES = 262_144;
-const KEPT_SKIPS = new Set(["not_selected", "no_grammar", "grammar_missing", "unreadable", "source_taken"]);
+const KEPT_SKIPS = new Set([
+  "not_selected",
+  "no_grammar",
+  "grammar_missing",
+  "unreadable",
+  "source_taken",
+  "merge_conflict",
+]);
 const INDEX_KEYS = keysOf<CodeIndexOptions>({
   ref: true,
   languages: true,
@@ -565,6 +596,7 @@ export class Code {
     const files: CodeFile[] = [];
     const warnings: InsertWarning[] = [];
     const out: RunOutput = { files, warnings, skipped };
+    warnings.push(...rootChanged(stored, gone, removeMissing, chosen.length));
     await this.write(facts, gone, out);
     if (removeMissing) await this.remove([...new Set(gone.values())], out);
     await this.mark(chosen, commits, patterns);

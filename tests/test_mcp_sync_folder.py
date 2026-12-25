@@ -197,7 +197,10 @@ def test_scan_folder_reports_a_git_link_into_an_unreadable_folder(tmp_path, monk
         (tmp_path / "shut").chmod(0o755)
     assert scan.found == {}
     unread = ("the .git file", "the .git/commondir file", "the .git/config file", ".git/info/exclude")
-    assert scan.unreadable == [("", f"{name} above it is a link, over 64 KiB, or cannot be read") for name in unread]
+    assert scan.unreadable == [
+        ("", f"{name} above it is a link, over {'4 MiB' if 'config' in name else '64 KiB'}, or cannot be read")
+        for name in unread
+    ]
 
 
 def test_scan_folder_treats_a_dangling_global_excludes_link_as_absent(tmp_path, monkeypatch):
@@ -216,7 +219,35 @@ def test_scan_folder_reads_a_git_config_over_64_kib_and_fails_closed_over_4_mib(
     scan = scan_folder(repo / "notes", [sync_glob("**/*.md")])
     assert (sorted(scan.found), scan.unreadable) == (["a.md"], [])
     (home / ".gitconfig").write_text("#" * (4 << 20) + "\n", encoding="utf-8")
-    assert scan_folder(repo / "notes", [sync_glob("**/*.md")]).found == {}
+    scan = scan_folder(repo / "notes", [sync_glob("**/*.md")])
+    assert (scan.found, scan.unreadable) == (
+        {},
+        [("", "the ~/.gitconfig file above it is a link, over 4 MiB, or cannot be read")],
+    )
+
+
+def test_scan_folder_skips_a_link_to_a_file_it_also_finds(tmp_path):
+    (tmp_path / "notes" / "sub").mkdir(parents=True)
+    (tmp_path / "notes" / "a.md").write_text("Ann works at Acme.", encoding="utf-8")
+    (tmp_path / "notes" / "alias.md").symlink_to("a.md")
+    (tmp_path / "notes" / "sub" / "deep.md").symlink_to("../alias.md")
+    scan = scan_folder(tmp_path / "notes", [sync_glob("**/*.md")])
+    assert sorted(scan.found) == ["a.md"]
+    assert sorted(scan_folder(tmp_path / "notes", [sync_glob("alias.md")]).found) == ["alias.md"]
+
+
+def test_sync_files_names_the_folder_as_the_file_system_stores_it(tmp_path, monkeypatch):
+    (tmp_path / "Notes").mkdir()
+    (tmp_path / "Notes" / "a.md").write_text("Ann works at Acme.", encoding="utf-8")
+    if not (tmp_path / "notes").exists():
+        (tmp_path / "notes").symlink_to("Notes")
+    typed, realpath, listdir = str(tmp_path / "notes"), os.path.realpath, os.listdir
+    monkeypatch.setattr(os.path, "realpath", lambda p, *a, **k: typed if str(p) == typed else realpath(p, *a, **k))
+    monkeypatch.setattr(os, "listdir", lambda p=".": [n for n in listdir(p) if n != "notes"])
+    g = fresh_graph("sync-case")
+    scan = scan_folder(tmp_path / "notes", [sync_glob("**/*.md")])
+    result = run(sync_files(g, tmp_path / "notes", scan, scan.found))
+    assert [s.source_id for s in result.sources] == ["Notes/a.md"]
 
 
 def test_mcp_sync_folder_warns_and_retires_nothing_when_the_folder_is_ignored(tmp_path, monkeypatch):

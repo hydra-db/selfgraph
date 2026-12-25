@@ -69,7 +69,9 @@ __all__ = ["Code", "PARSE_WORKERS"]
 PARSE_WORKERS = max(1, min(4, os.cpu_count() or 1))
 IMPACT_TYPES = ("CALLS", "CONSTRUCTS", "REFERENCES")
 _CONFIG_BYTES = 262_144
-_KEPT_SKIPS = frozenset({"not_selected", "no_grammar", "grammar_missing", "unreadable", "source_taken"})
+_KEPT_SKIPS = frozenset(
+    {"not_selected", "no_grammar", "grammar_missing", "unreadable", "source_taken", "merge_conflict"}
+)
 
 
 def _retired(path: str, warnings: list[InsertWarning], retired: int, reason: str) -> list[InsertWarning]:
@@ -376,6 +378,12 @@ class Code:
         files: list[CodeFile] = []
         warnings: list[InsertWarning] = []
         out = (files, warnings, skipped)
+        if remove_missing and selected_models and indexed and set(indexed.values()) <= set(gone.values()):
+            message = (
+                f"every file an earlier run indexed is retired, {len(set(indexed.values()))} in all, as when a "
+                "subfolder or a file:// URL of the same code is indexed; index the earlier root to keep them"
+            )
+            warnings.append(InsertWarning(code="code_root_changed", message=message))
         await self._write(facts, gone, out)
         if remove_missing:
             await self._remove(list(dict.fromkeys(gone.values())), out)

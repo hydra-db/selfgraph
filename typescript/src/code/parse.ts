@@ -44,6 +44,7 @@ const PARAM = /^(?::(\w+)|<(?:\w+:)?(\w+)>|\{(\w+):[^/]+\})$/;
 const VERB_PATH = /^([A-Z]+) +(\/.*)$/s;
 const ORIGIN = /^(?:[A-Za-z][A-Za-z0-9+.-]*:)?\/\/[^/?#]*/;
 const UNTIL_QUERY = /^[^?#]*/;
+const HOLDERS: Record<string, string> = { pair: "key", variable_declarator: "name", assignment_expression: "left" };
 const DIRECTIVE = /^[ \t]*#[ \t]*(if|ifdef|ifndef|elif|elifdef|elifndef|else|endif)(?![A-Za-z0-9_])/;
 const USING = /^using[ \t\r\n]+((?:[A-Za-z_][A-Za-z0-9_]*[ \t\r\n]*::[ \t\r\n]*)+([A-Za-z_][A-Za-z0-9_]*))[ \t\r\n]*;$/;
 const WS_RUN = new RegExp(`[${PY_WS_CLASS}]+`, "u");
@@ -397,6 +398,28 @@ function ownerType(language: string, node: Node, text: Text): string | null {
 }
 
 /**
+ * The dotted name of the variable, assignment, or keys that hold the object literal a method is written in.
+ *
+ * @param node (Node): the method node.
+ * @param text (Text): the file text.
+ * @return (string): the name, such as "a" for const a = { act() {} }, or "" when nothing names the object.
+ */
+function holder(node: Node, text: Text): string {
+  const parts: string[] = [];
+  let current = node.parent;
+  while (current !== null && current.type === "object" && current.parent !== null) {
+    const held = current.parent;
+    const field = HOLDERS[held.type];
+    const key = field !== undefined ? held.childForFieldName(field) : null;
+    if (key === null) return "";
+    parts.push(text.node(key));
+    if (held.type !== "pair") return parts.reverse().join(".");
+    current = held.parent;
+  }
+  return "";
+}
+
+/**
  * Follow a definition's head, such as Julia's f(x) in f(x) = x, through its wrappers to the node that names it.
  *
  * @param t (LanguageSpec): the language tables.
@@ -612,6 +635,29 @@ function moduleName(directory: string, spec: string, relative: boolean): string 
     return normpath(`${directory}/${"../".repeat(dots - 1)}${rest}`);
   }
   return normpath(`${directory}/${spec}`);
+}
+
+/**
+ * Spell out each path a grouped import names, such as a::b and a::c for Rust's use a::{b, c}.
+ *
+ * @param node (Node): the specifier node.
+ * @param text (Text): the file text.
+ * @param head (string): the paths of the groups it is nested in, each followed by "::".
+ * @return (string[]): the paths, in order.
+ */
+function listed(node: Node, text: Text, head = ""): string[] {
+  const named = node.type === "use_as_clause" ? (node.childForFieldName("path") ?? node) : node;
+  if (named.type === "self" && head) return [head.slice(0, -2)];
+  if (named.type === "scoped_use_list" || named.type === "use_list") {
+    const path = named.childForFieldName("path");
+    const group = named.type === "scoped_use_list" ? named.childForFieldName("list") : named;
+    const inner = head + (path !== null ? `${text.node(path)}::` : "");
+    if (group !== null) {
+      const items = namedChildren(group).filter((child) => !child.type.endsWith("comment"));
+      return items.flatMap((child) => listed(child, text, inner));
+    }
+  }
+  return [head + text.node(named)];
 }
 
 /**
@@ -1713,7 +1759,8 @@ export async function parseFile(source: SourceFile): Promise<FileModel> {
         const owner = parent !== null && name ? model.declarations[parent]! : null;
         const typed = kind === "function" || kind === "method" || ["c", "cpp", "rust"].includes(source.language);
         const owned = name && typed ? ownerType(source.language, node, text) : null;
-        const prefix = [owner !== null ? owner.qualified : "", owned ?? ""].filter((part) => part).join(".");
+        const held = name && node.type === "method_definition" ? holder(node, text) : "";
+        const prefix = [owner !== null ? owner.qualified : "", held, owned ?? ""].filter((part) => part).join(".");
         if (name && hasControl(prefix + name)) {
           const line = node.startPosition.row + 1;
           const message = `line ${line} declares a name with a control character; the declaration is skipped`;
@@ -1769,7 +1816,7 @@ export async function parseFile(source: SourceFile): Promise<FileModel> {
         const rule = own(t.imports, node.type)!;
         const raws = rule.rest
           ? [text.text.slice(children(node)[0]!.endIndex, node.endIndex).replace(/;+$/, "")]
-          : importNodes(rule, node).map((named) => text.node(named));
+          : importNodes(rule, node).flatMap((named) => listed(named, text));
         for (const raw of raws) module(raw, relative?.test(pyStrip(raw)) === true, node);
       }
     }

@@ -94,6 +94,35 @@ describe.skipIf(!available("python"))("incremental code index", () => {
     expect(statuses(await g.code.index(root))).toEqual({});
   });
 
+  it("skips a file with merge conflict markers and keeps its last index", async () => {
+    const root = tree(join(dir, "conflict"), { "a.py": "def f():\n    return 1\n" });
+    const g = open();
+    await g.code.index(root);
+    const conflict = "<<<<<<< HEAD\ndef f():\n    return 1\n=======\ndef f():\n    return 2\n>>>>>>> other\n";
+    writeFileSync(join(root, "a.py"), `x = 1\n${conflict}`);
+    const result = await g.code.index(root);
+    const skip = ["a.py", "merge_conflict", "line 2 starts a merge conflict; resolve it and index again"];
+    expect([result.skipped.map((s) => [s.path, s.reason, s.message]), statuses(result), result.notices]).toEqual([
+      [skip],
+      {},
+      [],
+    ]);
+    expect(await current(g, "CONTAINS")).toEqual(["file:a.py -> function:a.py:f"]);
+  });
+
+  it("warns when a run retires every file an earlier root indexed", async () => {
+    const root = tree(join(dir, "app"), { "a.py": "x = 1\n", "src/b.py": "y = 2\n" });
+    const g = open();
+    expect((await g.code.index(root)).warnings.map((w) => w.code)).not.toContain("code_root_changed");
+    const narrowed = await g.code.index(join(root, "src"));
+    expect(statuses(narrowed)).toEqual({ "a.py": "removed", "b.py": "added", "src/b.py": "removed" });
+    expect(narrowed.warnings.filter((w) => w.code === "code_root_changed").map((w) => w.message)).toEqual([
+      "every file an earlier run indexed is retired, 2 in all, as when a subfolder or a file:// URL of the same " +
+        "code is indexed; index the earlier root to keep them",
+    ]);
+    expect((await g.code.index(join(root, "src"))).warnings.map((w) => w.code)).not.toContain("code_root_changed");
+  });
+
   it("never retires a source another insert stored under a code path", async () => {
     const root = tree(join(dir, "taken"), {
       "app.py": "def main():\n    pass\n",

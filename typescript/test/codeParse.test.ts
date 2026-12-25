@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import type { FileModel } from "../src/code/model.js";
 import { available, parseFile } from "../src/code/parse.js";
 
+const JAVASCRIPT = available("javascript");
+const RUST = available("rust");
+
 /**
  * Parse an inline Python source.
  *
@@ -43,6 +46,19 @@ it("gives nested declarations qualified names and turns functions in classes int
     ["function", "top", "top", null],
   ]);
   expect(out.lines).toBe(10);
+});
+
+it.skipIf(!JAVASCRIPT)("names object literal methods by what holds the object", async () => {
+  const text =
+    "const a = { act() {} }\nconst b = { act() {}, x: { y() {} } }\nmodule.exports = { q() {} }\nf({ z() {} })\n";
+  const out = await parseFile({ root: 0, path: "m.js", source_id: "m.js", language: "javascript", text });
+  expect(out.declarations.map((d) => d.qualified)).toEqual(["a.act", "b.act", "b.x.y", "module.exports.q", "z"]);
+});
+
+it.skipIf(!RUST)("names one module per path of a Rust use list", async () => {
+  const text = "use std::{fs, io::{self, Read as R}};\nuse crate::{a::b /* c */};\n";
+  const out = await parseFile({ root: 0, path: "m.rs", source_id: "m.rs", language: "rust", text });
+  expect(out.modules.map((m) => m.module)).toEqual(["std::fs", "std::io", "std::io::Read", "crate::a::b"]);
 });
 
 it("counts spans in code points, not UTF-16 units", async () => {

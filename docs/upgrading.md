@@ -160,6 +160,12 @@ real path. Symlinks to a folder are not affected.
   in a value was in `missing`, and the verdict was `partial` or `not_answerable`. After: its
   status is `value`, and the verdict can be `answerable` or `uncertain`. To treat it as before,
   look for the status `value` in `terms`.
+- `code index` names a method of an object literal by what holds it. Before: `method:m.js:act` and
+  `method:m.js:act#2`. After: `method:m.js:a.act` and `method:m.js:b.act`. The second of two files
+  whose paths differ only in case, and Rust use lists, get new ids too. Run `code index` again to
+  retire the old ids.
+- `sync` skips a link to a file it also syncs. Before: the file was stored twice. After: the copy
+  under the link's path is retired on the next `sync` that removes missing files.
 
 ## Changed ids
 

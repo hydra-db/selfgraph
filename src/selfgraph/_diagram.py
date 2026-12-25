@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 
+from ._payload import escape_hidden
 from .errors import ValidationError
 from .ids import type_name
 from .models import Entity, NeighborsResult, PathResult, Relation, Subgraph
@@ -42,22 +43,32 @@ def _walked(
     return list(by_id.values()), names, [edges[rid] for rid in sorted(edges)], ends
 
 
+def _lost(result: NeighborsResult | PathResult, comment: str) -> list[str]:
+    """A comment line that says a path walk found no path, so its two ends are not read as a drawn path.
+
+    @param result (NeighborsResult | PathResult): the walk.
+    @param comment (str): the diagram language's comment mark.
+    @return (list[str]): the line, or nothing when the walk is not a path walk that found nothing.
+    """
+    return [f"    {comment} no path was found"] if isinstance(result, PathResult) and not result.found else []
+
+
 def _mermaid(text: str) -> str:
-    """Escape text for a quoted Mermaid label, writing each special character as its #code; entity.
+    """Escape text for a quoted Mermaid label, writing each special or invisible character as its #code; entity.
 
     @param text (str): the text.
     @return (str): the escaped text.
     """
-    return _MERMAID_UNSAFE.sub(lambda m: f"#{ord(m.group())};", text)
+    return escape_hidden(_MERMAID_UNSAFE.sub(lambda m: f"#{ord(m.group())};", text), lambda point: f"#{point};")
 
 
 def _dot(text: str) -> str:
-    """Escape text for a quoted DOT string with backslashes.
+    """Escape text for a quoted DOT string with backslashes, writing each invisible character as a shown \\uXXXX.
 
     @param text (str): the text.
     @return (str): the escaped text.
     """
-    return _DOT_UNSAFE.sub(lambda m: _DOT_CODES[m.group()], text)
+    return escape_hidden(_DOT_UNSAFE.sub(lambda m: _DOT_CODES[m.group()], text), lambda point: f"\\\\u{point:04x}")
 
 
 def neighbors_mermaid(result: NeighborsResult | PathResult) -> str:
@@ -67,7 +78,7 @@ def neighbors_mermaid(result: NeighborsResult | PathResult) -> str:
     @return (str): the flowchart text.
     """
     entities, names, edges, ends = _walked(result)
-    lines = ["flowchart LR"]
+    lines = ["flowchart LR", *_lost(result, "%%")]
     lines += [f'    {names[e.id]}["{_mermaid(e.name)} ({_mermaid(e.type)})"]' for e in entities]
     lines += [f'    {names[r.from_entity]} -->|"{_mermaid(r.type)}"| {names[r.to_entity]}' for r in edges]
     for mark, eid in ends:
@@ -82,7 +93,7 @@ def neighbors_dot(result: NeighborsResult | PathResult) -> str:
     @return (str): the digraph text.
     """
     entities, names, edges, ends = _walked(result)
-    lines = ["digraph {"]
+    lines = ["digraph {", *_lost(result, "//")]
     for e in entities:
         attrs = "".join(f", {_DOT_MARKS[mark]}" for mark, eid in ends if eid == e.id)
         lines.append(f'    "{names[e.id]}" [label="{_dot(e.name)} ({_dot(e.type)})"{attrs}];')

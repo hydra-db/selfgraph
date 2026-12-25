@@ -126,7 +126,17 @@ npm, so the two SDKs could not build the same graph. Their files are skipped wit
 the reason `no_grammar`.
 
 Parsing works on syntax alone. A file with a syntax error is still indexed with
-what the parser recovered, and each error line is reported as a notice.
+what the parser recovered, and each error line is reported as a notice. A file
+that holds merge conflict markers, `<<<<<<<`, `=======`, and `>>>>>>>` at the
+start of a line, is skipped as `merge_conflict` and keeps what an earlier run
+indexed for it.
+
+The TypeScript grammar misreads some valid code. It reports a syntax error, and
+can lose declarations, for a type argument that holds `typeof import(...)`, as in
+`const b = () => load<typeof import("x")>()`, which loses the declaration after
+it, and for a value named `using` followed by `!`, as in
+`(using: any) => go(using!)`, which can lose its own function and the next one.
+A value named `unique` after `<` only gives the notice.
 
 ## The graph
 
@@ -137,7 +147,7 @@ what the parser recovered, and each error line is reported as a notice.
 | `Module` | `module:<language>:<name>` | the module as imported; a Python relative import inside a package that sits at the top of a root or of `src/` is named by its dotted module name, so `from .core import x` and `import pkg.core` share one module, and any other relative import by the path it leads to | `language`, `relative` |
 | `Table` | `table:<path>:<model qualified name>` | the mapped table name | `path`, `language` |
 | `CallSite` | `callsite:<path>:<callee>` | the callee as written, such as `self.store.get` | `path`, `language` |
-| `Endpoint` | `endpoint:<METHOD> <path>` | the method and path, such as `GET /users/{id}` | `method`, `path` |
+| `Endpoint` | `endpoint:<method>-<path>`, such as `endpoint:get-/users/{id}` | the method and path, such as `GET /users/{id}` | `method`, `path` |
 
 | Relation | From | To | Properties |
 |----------|------|----|------------|
@@ -160,9 +170,19 @@ A method defined outside its type, such as a Go method, a Rust `impl` method, a
 C++ `Type::method` definition, or a Kotlin extension function, is qualified by
 that type: `func (s *Store) Read()` is `Store.Read`. A Julia method of another
 module's function keeps its qualifier, so `Base.show(io, c) = ...` is named
-`Base.show`, and a Julia macro is named as it is called, `@twice`. Lines and
+`Base.show`, and a Julia macro is named as it is called, `@twice`. A method
+written in an object literal is qualified by the variable, assignment, or keys
+that hold the object, so the method in `const a = { act() {} }` is `a.act`. A
+Rust `use std::{fs, io::Read};` names one module per path, `std::fs` and
+`std::io::Read`, so `std::fs` is the module a plain `use std::fs;` names. Lines and
 columns count from 1, and columns count characters. JavaScript and TypeScript share the module
 language `javascript`, and C and C++ share `c`.
+
+Each language's own kinds map to these types: a Rust or PHP trait, a Scala
+trait, and a Java annotation type are an `Interface`; a Rust, C, or C++ union is
+a `Struct`; a Java or C# record, a Kotlin or Scala object, and a Solidity
+contract or library are a `Class`; and a Ruby module, a Rust `mod`, and a Julia
+module are a `Namespace`.
 
 ## Resolution
 
@@ -182,6 +202,8 @@ a Java class or a Rust function, links to the file that declares it.
   standard library name such as `import json` is looked up only at the top of the roots,
   so a sibling `json.py` does not capture it.
 - **JavaScript and TypeScript** try the usual extensions and `index` files.
+- `from . import b` links the file to `b.py` and also to the package's
+  `__init__.py`, since the import reads `b` from that package.
 - An `unresolved_import` notice means a Python import names an indexed top-level package
   but reaches no indexed file, so calls through it are not linked. A stub-only folder such
   as `typings/requests` does not count as a package.
@@ -641,12 +663,22 @@ benchmark's README has the method and the commits measured.
 ## Ids
 
 Ids follow the usual [id rules](resources.md#ids): they are canonical, so they are
-lowercase with whitespace turned into `-`. An id does not depend on line numbers,
+lowercase with whitespace turned into `-`, so the path in an id is lowercase too:
+read the path as written from `properties.path`. An id does not depend on line numbers,
 so moving a function within its file keeps its id. Two declarations that would
 share an id, such as overloads or names that differ only in case, are told apart
 in document order: the second gets `#2`, the third `#3`. A Python `@overload`
 signature is numbered after the other declarations of its name, so the
-implementation keeps the plain id. An id longer than 1000
+implementation keeps the plain id. Two files whose paths differ only in case,
+such as `Widget.ts` and `widget.ts`, are told apart in path order, and the
+second file's `#2` goes into the ids of what it holds, as in
+`function:widget.ts#2:widget`.
+
+```python
+page = await graph.entities.list(type="Function")
+paths = sorted({f.properties["path"] for f in page.items})
+```
+ An id longer than 1000
 bytes is cut and ends with `~` and a digest of the whole.
 
 ## Sources and evidence
@@ -681,6 +713,7 @@ indexed with its `reason`:
 | `not_utf8` | The file is not valid UTF-8. |
 | `unreadable` | The file cannot be read. |
 | `unparsable` | The parser could not read the file. |
+| `merge_conflict` | The file holds merge conflict markers; the message names the line. |
 | `source_taken` | Another insert, such as `insert.text`, stored a source under the file's path. [Retire it](resources.md#sources) or store it under another id. |
 
 ## Incremental runs
@@ -705,8 +738,8 @@ Run `graph.code.index` again after an edit and only what changed is written:
   `removed`: its source is retired like a replaced source with no facts. Its
   entities stay, but no current relation reaches them through it, and `search`,
   `retrieve`, and `entities.find` leave out one that nothing else still states.
-- A file this run skipped as `not_selected`, `no_grammar`, `grammar_missing`, or
-  `unreadable`, or any file under a directory that raised `unreadable_directory`,
+- A file this run skipped as `not_selected`, `no_grammar`, `grammar_missing`,
+  `unreadable`, or `merge_conflict`, or any file under a directory that raised `unreadable_directory`,
   keeps what an earlier run indexed for it.
 - A file whose path is the id of a source another insert wrote, such as a note, is
   skipped as `source_taken`. The run neither replaces nor retires that source, and
@@ -725,8 +758,12 @@ and `as_of` still show the old code. Pass `remove_missing=False` to keep the
 files a run did not find.
 
 Index the same root each time, since paths are relative to it. After indexing
-`myapp`, indexing `myapp/src` on its own stores `src/util.py` a second time as
-`util.py`, and a later edit updates only one of the two.
+`myapp`, indexing `myapp/src` on its own adds `src/util.py` again as `util.py`
+and, with `remove_missing`, retires every file of `myapp`. A `file://` URL of a
+local repository names its paths after the repository, as a remote URL does, so
+indexing the path and then the URL retires every file and adds it again. A run
+that retires every file an earlier run indexed warns
+[`code_root_changed`](errors.md#code_root_changed).
 
 From the command line, `selfgraph code index DIR --watch` indexes again each time
 a file changes, including an ignore file above the root

@@ -10,6 +10,8 @@ const hooks = vi.hoisted(() => ({
   afterResolve: (_path: unknown) => {},
   afterOpen: (_fd: number) => {},
   afterStat: () => {},
+  resolvedAs: (_path: unknown, resolved: string) => resolved,
+  listed: (names: unknown) => names,
 }));
 vi.mock("node:fs", async (importOriginal) => {
   const original = await importOriginal<typeof import("node:fs")>();
@@ -19,7 +21,7 @@ vi.mock("node:fs", async (importOriginal) => {
       (path: fs.PathLike, options?: unknown) => {
         const resolved = original.realpathSync(path, options as undefined);
         hooks.afterResolve(path);
-        return resolved;
+        return hooks.resolvedAs(path, resolved);
       },
       {
         native: (path: fs.PathLike, options?: unknown) => {
@@ -29,6 +31,8 @@ vi.mock("node:fs", async (importOriginal) => {
         },
       },
     ),
+    readdirSync: (path: fs.PathLike, options?: unknown) =>
+      hooks.listed(original.readdirSync(path, options as undefined)),
     fstatSync: (...args: Parameters<typeof original.fstatSync>) => {
       const stat = original.fstatSync(...args);
       hooks.afterStat();
@@ -55,6 +59,8 @@ afterEach(() => {
   hooks.afterResolve = () => {};
   hooks.afterOpen = () => {};
   hooks.afterStat = () => {};
+  hooks.resolvedAs = (_path, resolved) => resolved;
+  hooks.listed = (names) => names;
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
 
@@ -153,4 +159,18 @@ it.skipIf(!WINDOWS)("keeps distinct Unicode directories outside the allowed root
   const graph = { insert: { sync } } as unknown as SelfGraph;
   await syncFiles(graph, root, scanOf(["link.md"]), new Set(["link.md"]), {}, realPath(root));
   expect(sync).toHaveBeenCalledWith({ "İ/link.md": null }, { folder: "İ", path: realPath(root) });
+});
+it.skipIf(WINDOWS)("names the synced folder as the file system stores it", async () => {
+  const base = realPath(fs.mkdtempSync(join(tmpdir(), "sg-sync-case-")));
+  roots.push(base);
+  fs.mkdirSync(join(base, "Notes"));
+  fs.writeFileSync(join(base, "Notes", "a.md"), "Ann works at Acme.");
+  if (!fs.existsSync(join(base, "notes"))) fs.symlinkSync(join(base, "Notes"), join(base, "notes"), "dir");
+  const typed = join(base, "notes");
+  hooks.resolvedAs = (path, resolved) => (String(path) === typed ? typed : resolved);
+  hooks.listed = (names) => (Array.isArray(names) ? names.filter((name) => name !== "notes") : names);
+  const sync = vi.fn(async () => ({ warnings: [] }));
+  const graph = { insert: { sync } } as unknown as SelfGraph;
+  await syncFiles(graph, typed, scanOf(["a.md"]), new Set(["a.md"]), {});
+  expect(sync).toHaveBeenCalledWith({ "Notes/a.md": "Ann works at Acme." }, { folder: "Notes", path: typed });
 });

@@ -9,6 +9,8 @@ import { toJsonable } from "../src/output.js";
 import { DEFAULT_SETTINGS, globPattern, scanFolder, surfaced, syncFiles } from "../src/runtime.js";
 import { freshGraphs, KUZU_SPEC, tempDir, tempKuzu, uniqueNs } from "./helpers.js";
 
+const SHUT_FOLDERS = process.getuid?.() !== 0 && process.platform !== "win32";
+
 const dir = realpathSync(tempDir("sg-mcp-sync-"));
 const uri = tempKuzu("sg-mcp-sync-");
 const open = freshGraphs(KUZU_SPEC, "mcp_sync_failed");
@@ -255,30 +257,30 @@ it("stays strict when one exclude file cannot be read", () => {
   }
 });
 
-it.skipIf(process.getuid?.() === 0 || process.platform === "win32")(
-  "reports a .git link into an unreadable folder instead of throwing",
-  () => {
-    const [home, repo] = outerRepo("outer-shut-git");
-    writeFileSync(join(home, ".gitconfig"), "[core]\n\texcludesFile = ~/global-ignore\n");
-    writeFileSync(join(home, "global-ignore"), "*.draft.md\n");
-    mkdirSync(join(dir, "outer-shut-git", "shut"));
-    renameSync(join(repo, ".git"), join(dir, "outer-shut-git", "shut", "git"));
-    symlinkSync(join(dir, "outer-shut-git", "shut", "git"), join(repo, ".git"));
-    chmodSync(join(dir, "outer-shut-git", "shut"), 0);
-    let scan: ReturnType<typeof scanFolder>;
-    try {
-      scan = scanFolder(join(repo, "notes"), [globPattern("**/*.md")]);
-    } finally {
-      chmodSync(join(dir, "outer-shut-git", "shut"), 0o755);
-      vi.unstubAllEnvs();
-    }
-    expect(scan.found.size).toBe(0);
-    const unread = ["the .git file", "the .git/commondir file", "the .git/config file", ".git/info/exclude"];
-    expect(scan.unreadable).toEqual(
-      unread.map((name) => ["", `${name} above it is a link, over 64 KiB, or cannot be read`]),
-    );
-  },
-);
+it.skipIf(!SHUT_FOLDERS)("reports a .git link into an unreadable folder instead of throwing", () => {
+  const [home, repo] = outerRepo("outer-shut-git");
+  writeFileSync(join(home, ".gitconfig"), "[core]\n\texcludesFile = ~/global-ignore\n");
+  writeFileSync(join(home, "global-ignore"), "*.draft.md\n");
+  mkdirSync(join(dir, "outer-shut-git", "shut"));
+  renameSync(join(repo, ".git"), join(dir, "outer-shut-git", "shut", "git"));
+  symlinkSync(join(dir, "outer-shut-git", "shut", "git"), join(repo, ".git"));
+  chmodSync(join(dir, "outer-shut-git", "shut"), 0);
+  let scan: ReturnType<typeof scanFolder>;
+  try {
+    scan = scanFolder(join(repo, "notes"), [globPattern("**/*.md")]);
+  } finally {
+    chmodSync(join(dir, "outer-shut-git", "shut"), 0o755);
+    vi.unstubAllEnvs();
+  }
+  expect(scan.found.size).toBe(0);
+  const unread = ["the .git file", "the .git/commondir file", "the .git/config file", ".git/info/exclude"];
+  expect(scan.unreadable).toEqual(
+    unread.map((name) => [
+      "",
+      `${name} above it is a link, over ${name.includes("config") ? "4 MiB" : "64 KiB"}, or cannot be read`,
+    ]),
+  );
+});
 
 it("treats a dangling global excludes link as absent", () => {
   const [home, repo] = outerRepo("outer-dangling");
@@ -302,10 +304,24 @@ it("reads a git config over 64 KiB and fails closed over 4 MiB", () => {
     const scan = scanFolder(join(repo, "notes"), [globPattern("**/*.md")]);
     expect([[...scan.found.keys()].sort(), scan.unreadable]).toEqual([["a.md"], []]);
     writeFileSync(join(home, ".gitconfig"), `${"#".repeat(4 << 20)}\n`);
-    expect(scanFolder(join(repo, "notes"), [globPattern("**/*.md")]).found.size).toBe(0);
+    const big = scanFolder(join(repo, "notes"), [globPattern("**/*.md")]);
+    expect([big.found.size, big.unreadable]).toEqual([
+      0,
+      [["", "the ~/.gitconfig file above it is a link, over 4 MiB, or cannot be read"]],
+    ]);
   } finally {
     vi.unstubAllEnvs();
   }
+});
+
+it("skips a link to a file the scan also finds", () => {
+  const notes = join(dir, "linked-notes");
+  mkdirSync(join(notes, "sub"), { recursive: true });
+  writeFileSync(join(notes, "a.md"), "Ann works at Acme.");
+  symlinkSync("a.md", join(notes, "alias.md"));
+  symlinkSync("../alias.md", join(notes, "sub", "deep.md"));
+  expect([...scanFolder(notes, [globPattern("**/*.md")]).found.keys()].sort()).toEqual(["a.md"]);
+  expect([...scanFolder(notes, [globPattern("alias.md")]).found.keys()]).toEqual(["alias.md"]);
 });
 
 it("warns and retires nothing when the synced folder is ignored", async () => {

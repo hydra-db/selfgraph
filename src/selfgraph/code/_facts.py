@@ -82,13 +82,23 @@ def _package_modules(project: ProjectModel) -> None:
                 ref.module, ref.relative = rest.replace("/", m.get("separator", "/")), False
 
 
+def _id_path(model: FileModel) -> str:
+    """The path a file's declaration and call site ids take: its source id, with the "#2" of a file id numbered apart.
+
+    @param model (FileModel): the parsed file, with its file id assigned.
+    @return (str): the path.
+    """
+    path = model.source.source_id
+    return path if model.id == _unique([f"file:{path}"])[0] else f"{path}#{model.id.rsplit('#', 1)[1]}"
+
+
 def _declaration_ids(model: FileModel) -> list[str]:
     """Give a file's declarations their ids, numbering stubs such as @overload signatures after the others of a name.
 
     @param model (FileModel): the parsed file.
     @return (list[str]): the ids, in declaration order.
     """
-    path = model.source.source_id
+    path = _id_path(model)
     order = sorted(range(len(model.declarations)), key=lambda i: model.declarations[i].stub)
     raw = [f"{_TYPES[model.declarations[i].kind].lower()}:{path}:{model.declarations[i].qualified}" for i in order]
     ids = dict(zip(order, _unique(raw), strict=True))
@@ -100,7 +110,7 @@ def assign_ids(project: ProjectModel) -> None:
     or "endpoint:<METHOD> <path>" id.
 
     @param project (ProjectModel): the parsed project; ids are set in place, and a later name that collides by case
-        or spacing, in document or path order, gets a "#2" suffix.
+        or spacing, in document or path order, gets a "#2" suffix, which a file passes on to the ids of its contents.
     @return (None): nothing.
     """
     _package_modules(project)
@@ -112,7 +122,7 @@ def assign_ids(project: ProjectModel) -> None:
     endpoints = sorted({(route.method, route.path) for f in project.files for route in f.routes})
     endpoint_ids = dict(zip(endpoints, _unique(f"endpoint:{m} {p}" for m, p in endpoints), strict=True))
     for model in project.files:
-        path = model.source.source_id
+        path = _id_path(model)
         for decl, did in zip(model.declarations, _declaration_ids(model), strict=True):
             decl.id = did
         scope = _module_scope(model.source.language)
