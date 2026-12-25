@@ -254,9 +254,9 @@ class Entities(Resource):
     async def merges(
         self, id: str, *, cursor: str | None = None, limit: int = DEFAULT_PAGE_LIMIT, **options: Unpack[_NoOptions]
     ) -> Page[MergeRecord]:
-        """List the merge records of entities that entity resolution folded into this one.
+        """List the merge records of entities folded into this one, or of the merges that absorbed it when it is gone.
 
-        @param id (str): the surviving entity id.
+        @param id (str): the surviving entity id, or the id of an absorbed entity.
         @param cursor (str | None): the cursor from a previous page, or None to start.
         @param limit (int): page size.
         @return (Page[MergeRecord]): records ordered by merge id; raises NotFoundError for an unknown entity.

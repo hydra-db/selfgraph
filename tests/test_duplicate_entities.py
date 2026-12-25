@@ -118,7 +118,7 @@ def test_duplicate_entities_keeps_names_ending_in_different_capitals_apart():
     ]
     run(g.insert.facts({"entities": teams}))
     assert _groups(g) == [
-        (["team:acme-corp", "team:acme-dot"], "similarity", 1.0),
+        (["team:acme-corp", "team:acme-dot"], "similarity", 0.98),
         (["team:widget", "team:widgets"], "similarity", 0.9714),
         (["team:team-b", "team:teamb"], "similarity", 0.9667),
         (["team:initech", "team:initech-caps"], "alias", 0.95),

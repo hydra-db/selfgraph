@@ -59,6 +59,9 @@ const PUNCT = new RegExp(`[^${WORD_CLASS}${PY_WS_CLASS}${MARK_CLASS}${SYMBOL_CLA
 const SYMBOL = new RegExp(`[${SYMBOL_CLASS}]+`, "gu");
 const HIDDEN = /[\u00ad\u200b\u2060\u3164\ufeff\uffa0]|\u17b4|\u17b5/gu;
 export const TRADE_MARKS = /[\u00a9\u00ae\u2120\u2122]/gu;
+const HAN_KANA =
+  "\u3005\u3007\u3021-\u3029\u3038-\u303b\u3041-\u30ff\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u{20000}-\u{323af}";
+const HAN_KANA_GAP = new RegExp(`(?<=[${HAN_KANA}])[${PY_WS_CLASS}]+(?=[${HAN_KANA}])`, "gu");
 const NON_IDENT = new RegExp(`[^${WORD_CLASS}${MARK_CLASS}]+`, "gu");
 const DOTTED = new RegExp(
   `(?:(?<![${WORD_CLASS}${MARK_CLASS}])(?<![a-z]\\.)|(?<=[${WORD_CLASS}${MARK_CLASS}][a-z]\\.))(?:[a-z]\\.)+[a-z]\\.?$`,
@@ -267,12 +270,12 @@ function undotSuffix(run: string): string {
  *
  * @param type (string): the entity type, which scopes suffix and article stripping.
  * @param rawName (string): the raw entity name.
- * @return (string): the canonical hyphenated form; a spelled word-leading dot stays one word with the word after it, so suffix stripping keeps .Co as dot-co.
+ * @return (string): the canonical hyphenated form; a spelled word-leading dot stays one word with the word after it, so suffix stripping keeps .Co as dot-co. The Arabic tatweel, which only stretches a word, and spaces between Han or kana characters are dropped, so Japanese and Chinese names written with and without one share an id.
  */
 export function canonicalName(type: string, rawName: string): string {
   const name = rawName.replace(FORMAT, "");
   const org = isOrgType(type);
-  let folded = foldName(pyStrip(name.replace(TRADE_MARKS, "")));
+  let folded = foldName(pyStrip(name.replace(TRADE_MARKS, "").replaceAll("\u0640", ""))).replace(HAN_KANA_GAP, "");
   if (org) folded = folded.replace(DOTTED, undotSuffix);
   let words: string[] = [];
   folded.split(LEADING_DOT).forEach((part, i) => {

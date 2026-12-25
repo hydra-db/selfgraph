@@ -3203,6 +3203,14 @@ describe("property values", () => {
     expect((await g.entities.update(jane.id, { name: "JD" })).aliases).toEqual(["Annié", "Janie", "Jane Doe"]);
   });
 
+  it("keeps aliases that differ only in case once, preferring a capital", async () => {
+    const g = open();
+    expect((await g.entities.create("Bob", "Person", { aliases: ["ZZ", "zz", "Zz"] })).aliases).toEqual(["ZZ"]);
+    const ann = await g.entities.create("Ann", "Person", { aliases: ["zz", "Zz", "ZZ", "yy"] });
+    expect(ann.aliases).toEqual(["Zz", "yy"]);
+    expect((await g.entities.update(ann.id, { aliases: ["YY"] })).aliases).toEqual(["Zz", "YY"]);
+  });
+
   it("keeps the old name as an alias on a rename and warns when the new name is taken (#1437)", async () => {
     const g = open();
     await g.insert.facts({

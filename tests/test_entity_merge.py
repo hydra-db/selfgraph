@@ -709,3 +709,57 @@ def test_an_unmerge_cut_off_at_any_write_keeps_the_decision_steps_after_a_retry(
         except ValidationError as exc:
             assert exc.code == "merge_reverted"
         assert _picks(g) == whole, f"cut at write {cut}: {writes[cut]}"
+
+
+def _owned():
+    g = fresh_graph("merge", resolver="exact")
+    owns = {"type": "OWNS", "to_entity": GLOBEX}
+    entities = [{"type": "Company", "name": n} for n in ("Acme", "Acme Widgets", "Globex", "Acme Widget")]
+    relations = [
+        {"from_entity": ACME, "event_time": "2020-01-01", **owns},
+        {"from_entity": ACME_INC, "event_time": "2023-01-01", **owns},
+    ]
+    run(g.insert.facts({"entities": entities, "relations": relations}))
+    return g, relation_id(ACME, "OWNS", GLOBEX)
+
+
+def test_unmerge_restores_a_survivor_relation_and_the_certification_the_merge_ended():
+    g, rid = _owned()
+    run(g.relations.certify(rid, by="ann"))
+    merged = run(g.entities.merge(ACME, ACME_INC))
+    assert run(g.relations.get(rid)).certified_by is None
+    run(g.entities.unmerge(merged.merges[0].id))
+    rel = run(g.relations.get(rid))
+    assert (rel.revision, rel.event_time.year, rel.certified_by) == (1, 2020, "ann")
+
+
+def test_merge_and_unmerge_keep_the_created_at_of_a_decision_that_moves_with_its_actor():
+    g, _ = _owned()
+    made = run(g.decisions.create("Pick Postgres", actor_entity=ACME_INC)).created_at
+    merged = run(g.entities.merge(ACME, ACME_INC))
+    assert [d.created_at for d in run(g.decisions.list()).items] == [made]
+    run(g.entities.unmerge(merged.merges[0].id))
+    assert [(d.actor_entity, d.created_at) for d in run(g.decisions.list()).items] == [(ACME_INC, made)]
+
+
+def test_merging_a_pair_again_after_an_unmerge_keeps_the_earlier_merge_and_its_undo():
+    g, _ = _owned()
+    first = run(g.entities.merge(ACME, ACME_INC)).merges[0]
+    undone = run(g.entities.unmerge(first.id)).merge
+    again = run(g.entities.merge(ACME, ACME_INC)).merges[0]
+    listed = {(m.created_at, m.reverted_at) for m in run(g.entities.merges(ACME)).items}
+    assert listed == {(first.created_at, undone.reverted_at), (again.created_at, None)}
+    assert again.id == first.id
+
+
+def test_an_absorbed_id_finds_its_merge_and_errors_name_the_survivor():
+    g, _ = _owned()
+    merge_id = run(g.entities.merge(ACME, ACME_INC)).merges[0].id
+    assert [m.id for m in run(g.entities.merges(ACME_INC)).items] == [merge_id]
+    said = f"it was merged into {ACME!r} by merge {merge_id}"
+    with pytest.raises(NotFoundError, match=said):
+        run(g.entities.update(ACME_INC, aliases=["AW"]))
+    with pytest.raises(NotFoundError, match=said):
+        run(g.neighbors(ACME_INC))
+    with pytest.raises(NotFoundError, match=r"unmerge takes a merge id \(entitymerge:\.\.\.\)"):
+        run(g.entities.unmerge(ACME))

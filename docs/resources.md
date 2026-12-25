@@ -120,7 +120,10 @@ A derived entity id slugs both the type and name:
 - the name stripped, NFKC-normalized, and casefolded, with `İ` folded to `i`,
   so full-width, ligature, and case variants (`Ａｃｍｅ`, `Straße`, `STRASSE`,
   `İstanbul`) share one form;
-- whitespace runs turned into one hyphen;
+- whitespace runs turned into one hyphen, except between Han or kana
+  characters, where they are dropped, so `山田 太郎` and `山田太郎` share an id;
+- the Arabic tatweel (U+0640), which only stretches a word, dropped, so `محـمد`
+  and `محمد` share an id;
 - `+`, `#`, `%`, and `!` spelled out as the words `plus`, `sharp`, `percent`,
   and `bang`, and a minus sign (`-` or `−`) at the start of a word and before a
   digit spelled out as `minus`;
@@ -166,13 +169,20 @@ In the same way, a graph written before a word-leading dot was spelled out holds
 `.NET` under `language:net`, and keeps that id.
 `entities.get(entity_id("Language", ".NET"))` now looks for `language:dot-net`
 and finds nothing, while an insert still lands on the old entity by name in every
-mode but `exact`.
+mode but `exact`. When `language:net` is only a placeholder, it has no name to
+match, so the insert creates `language:dot-net`.
 
 A graph written before a minus sign, `%`, and `!` were spelled out holds `-5°C`
 under `temperature:5-°-c` and `!=` under `operator:=`, and keeps those ids, with
 any name that shared the id, such as `5°C`, stored as an alias. An insert of
 `-5°C` still lands on the old entity by name in every mode but `exact`, while
 `entity_id("Temperature", "-5°C")` now gives `temperature:minus-5-°-c`.
+
+A graph written before the tatweel and spaces between Han or kana were dropped
+holds `山田 太郎` under `person:山田-太郎` and `محـمد` under `person:محـمد`, and
+keeps those ids. `entity_id` now gives `person:山田太郎` and `person:محمد`, while
+an insert of the same name still lands on the old entity by name in every mode
+but `exact`.
 
 Both SDKs take what counts as a letter, a digit, a symbol, or a combining mark,
 and the lowercase, uppercase, and case-folding mappings, from fixed tables of
@@ -201,7 +211,8 @@ explicit `id` to keep them apart.
 A graph written before dotted suffixes were dropped holds `Repsol S.A.` under
 `company:repsol-s-a`, and keeps that id. `entities.get(entity_id("Company", "Repsol S.A."))`
 now looks for `company:repsol` and finds nothing, while an insert of the same
-name still lands on the old entity by name in every mode but `exact`. To join it
+name still lands on the old entity by name in every mode but `exact`. When
+`company:repsol` is stored too, its id matches first and the insert writes to it. To join it
 with `company:repsol`, use `entities.merge("company:repsol", "company:repsol-s-a")`,
 or reinsert the sources into a fresh namespace.
 
@@ -252,7 +263,10 @@ characters that never change how a name reads, such as zero-width spaces, soft
 hyphens, and the Hangul filler U+3164) before they are stored or compared, so
 `" Other"` is stored as `Other`. `remove_aliases` is cleaned the same way.
 Inserts, `create`, and `update` silently drop a blank alias, or one equal to the
-entity's name ignoring case. That includes a rename to one of its aliases.
+entity's name ignoring case. That includes a rename to one of its aliases. Of
+aliases that differ only in case one is kept, the first with a capital letter if
+any, since an all-lowercase alias cannot trigger a merge: `ZZ`, `zz`, and `Zz`
+are stored as `ZZ`.
 
 ### Changing an entity's type
 

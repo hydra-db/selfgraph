@@ -102,7 +102,10 @@ facing `person:jane` (alias `Jane`) and `person:jane3` (named `Jane`), merges
 into `person:jane`.
 
 Lexical similarity is the higher of two scores: Jaro-Winkler over the
-case-folded names, and the Jaccard overlap of their content tokens.
+case-folded names, and the Jaccard overlap of their content tokens. The overlap
+ignores word order, so `Wei Li` and `Li Wei` match. For names that do not fold
+alike it counts at most 0.92, below an exact match, so such a pair merges at the
+default threshold and not above it.
 
 With `fuzzy=True` an entity can also merge into one earlier in the same insert
 (`within_batch`). Without it, only stored entities are targets.
@@ -254,7 +257,9 @@ A merge record holds:
 - each rewritten relation, preference, and decision, in its original and
   rewritten form, with the `evidence` of a relation dropped as a self-loop.
 
-Inserting the same merge again updates the one record. A repeat's aliases,
+Inserting the same merge again updates the one record. Merging the same pair again
+after an unmerge writes a new record, and the reverted one moves to an id of its
+own, so `entities.merges` and `diff` still list the earlier merge and its undo. A repeat's aliases,
 external ids, and properties fold into the absorbed input as an upsert of the
 absorbed id would fold them, so unmerging restores them too.
 
@@ -278,8 +283,9 @@ absorbed id would fold them, so unmerging restores them too.
 - Keeps decision steps on the relations they name. A step list edited after the merge is
   kept as edited.
 - Puts a relation from before the merge back to its earlier revision, when only the merge
-  wrote after it, nothing certified it, and nothing else backs it. One the merge made
-  current again goes back retired.
+  wrote after it, nothing certified the merge's version, and nothing else backs it. A
+  certification the merge ended comes back with it. One the merge made current again goes
+  back retired.
 - Never brings back a fact a [replaced source](inserting.md#replacing-a-source) withdrew
   or [`relations.end`](resources.md#ending-a-relation) ended.
   One stated by hand after that stays current.
@@ -306,7 +312,12 @@ absorbed id would fold them, so unmerging restores them too.
 
 The record stays, marked with `reverted_at`. `entities.merges` still lists it, so
 a record with `reverted_at` set is no longer live. Unmerging it twice raises
-`ValidationError`.
+`ValidationError`. `unmerge` takes a merge id (`entitymerge:...`); an entity id
+raises `NotFoundError` saying so.
+
+`entities.merges` with the id of an absorbed entity, which no longer exists, lists
+the merges that absorbed it. Other calls given that id raise `NotFoundError`
+naming the survivor and the merge id of the live merge that absorbed it.
 
 Deleting the survivor, or an entity whose id a merge absorbed, deletes those merge
 records. A later merge of the same pair starts fresh.

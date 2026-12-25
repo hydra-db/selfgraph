@@ -759,14 +759,21 @@ def _dedup_list(items: Iterable[str]) -> list[str]:
 def _alias_list(name: str, items: Iterable[str]) -> list[str]:
     """Dedup an entity's aliases after cleaning each like a name, dropping blank ones and any equal to the name.
 
+    Of aliases that differ only in case one is kept, the first with a capital if any, since an all-lowercase alias
+    cannot trigger a merge.
+
     @param name (str): the entity name.
     @param items (Iterable[str]): the aliases.
-    @return (list[str]): the trimmed, NFC-normalized aliases, order preserved, without duplicates, blanks, or the name
-        itself ignoring case.
+    @return (list[str]): the trimmed, NFC-normalized aliases, order preserved, without duplicates, blanks, case
+        variants, or the name itself ignoring case.
     """
     own = casefold(_clean_text(name))
-    aliases = _dedup_list(_clean_text(a) for a in items)
-    return [a for a in aliases if not isinstance(a, str) or (a and casefold(a) != own)]
+    picked: dict[Any, Any] = {}
+    for a in _dedup_list(_clean_text(a) for a in items):
+        key = casefold(a) if isinstance(a, str) else a
+        if key not in picked or (picked[key] == lower(picked[key]) and a != lower(a)):
+            picked[key] = a
+    return [a for a in picked.values() if not isinstance(a, str) or (a and casefold(a) != own)]
 
 
 async def _paged(fetch: Callable[..., Any], page: int = _PAGE) -> list:
@@ -1688,13 +1695,23 @@ _SUGGEST_SCAN = 500
 
 
 async def missing_entity(runner: GraphPrimitives, ns: str, eid: str) -> NotFoundError:
-    """The error for an entity id that does not exist, suggesting the closest existing id of the same type.
+    """The error for an entity id that does not exist, naming the merge that absorbed it, else the closest id.
 
     @param runner (GraphPrimitives): the store.
     @param ns (str): namespace.
     @param eid (str): the missing entity id.
-    @return (NotFoundError): the error, naming the namespace, and the suggestion when an id is close.
+    @return (NotFoundError): the error, naming the namespace, and the survivor and merge id of a live merge that
+        absorbed the id, or else the suggestion when an id is close.
     """
+    try:
+        merges = await _nodes_where(runner, ns, L_MERGE, "absorbed_id", [eid])
+    except StoreError:
+        merges = []
+    live = sorted((m for m in merges if not m.get("reverted_at")), key=lambda m: (m["created_at"], m["id"]))
+    if live:
+        survivor, mid = live[-1]["survivor_id"], live[-1]["id"]
+        message = f"Entity {eid!r} does not exist in namespace {ns!r}; it was merged into {survivor!r} by merge {mid}"
+        return NotFoundError("Entity", eid, message, namespace=ns)
     kind, _, name = eid.partition(":")
     ids: dict[str, None] = {}
     for stem in dict.fromkeys(f"{kind}:{part}" for part in (name[:-2], name[:1], "")):
