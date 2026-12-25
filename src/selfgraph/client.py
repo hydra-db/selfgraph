@@ -28,8 +28,8 @@ from ._execution import _WRITE_WARNINGS, _WRITING, _store_call
 from ._export import facts_document, obsidian_vault
 from ._maintenance import index_lint, inspect, namespace_lint, scan_entities, scan_relations
 from ._redact import Redact, redactor
-from ._serde import L_ENTITY, L_EVIDENCE, L_SCHEMA, L_SOURCE_VERSION, L_TRACE, aware, decode_evidence, now
-from ._snapshot import check_snapshot, drop_rows, restore_rows, snapshot_rows
+from ._serde import L_ENTITY, L_EVIDENCE, L_SOURCE_VERSION, L_TRACE, aware, decode_evidence, now
+from ._snapshot import check_snapshot, drop_rows, restore_rows, snapshot_rows, snapshot_schema
 from ._telemetry import UsageReporter, counted, telemetry_enabled
 from ._telemetry import telemetry_url as check_telemetry_url
 from ._tracing import neighbors_attributes, path_attributes, retrieve_attributes, search_attributes, traced_method
@@ -1434,7 +1434,7 @@ class SelfGraph:
         checked = check_snapshot(rows)
         async with self._writing():
             if not self._ready:
-                await self._prepare(next((row for row in checked if row.get("label") == L_SCHEMA), None))
+                await self._prepare(snapshot_schema(checked))
             _warm_write_patterns()
             written = await self._run_tx(lambda tx: restore_rows(tx, self.namespace, checked), True)
             if self._schema is None:
