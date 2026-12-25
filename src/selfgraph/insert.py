@@ -36,6 +36,7 @@ from .models import (
     _NoOptions,
     as_input,
     check_options,
+    tool_signatures,
 )
 from .provenance import check_quotes, version_fields
 from .resolution import EntityResolver, ResolverMode
@@ -50,6 +51,7 @@ _log = logging.getLogger("selfgraph")
 _STOPS_SYNC = frozenset({"llm_auth_failed", "llm_model_not_found", "missing_package"})
 
 
+@tool_signatures
 class Insert:
     def __init__(self, client: SelfGraph) -> None:
         self._c = client

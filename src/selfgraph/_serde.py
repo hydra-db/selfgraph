@@ -143,6 +143,15 @@ def now() -> datetime:
         return _LAST_NOW[0]
 
 
+def reset_clock() -> None:
+    """Forget the last time now() took, so tests that freeze the clock get the same times whatever ran before.
+
+    @return (None): nothing.
+    """
+    with _NOW_LOCK:
+        _LAST_NOW[0] = datetime.min.replace(tzinfo=timezone.utc)
+
+
 def aware(dt: datetime) -> datetime:
     """Read a naive datetime as UTC, as storage does, so it compares with aware ones.
 

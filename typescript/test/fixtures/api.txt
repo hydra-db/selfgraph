@@ -1,0 +1,1979 @@
+type src/index.ts AmbiguousEntity
+  .id: string
+  .name: string
+  .type: string
+type src/index.ts AnswerabilityReport
+  .question: string
+  .verdict: "answerable" | "partial" | "not_answerable" | "uncertain"
+  .terms: TermCoverage[]
+  .missing: string[]
+  .connected: boolean
+  .hub_only: string[][]
+  .matched_values: MatchedValue[]
+  .missing_information: MissingInformation[]
+  .ambiguities: TermAmbiguity[]
+  .note: string | null
+  .truncated?: boolean | undefined
+src/index.ts CODE_LIMITS: Readonly<CodeLimits>
+type src/index.ts Certification
+  .by: string
+  .at: Date
+  .until: Date | null
+type src/index.ts CertificationInput = { readonly by: string; readonly at?: string | Date | null | undefined; readonly until?: string | Date | null | undefined; }
+type src/index.ts ChangeImpactResult
+  .changed: Entity[]
+  .reached: ImpactedEntity[]
+  .deleted: string[]
+  .notices: CodeNotice[]
+  .truncated: boolean
+type src/index.ts CheckAnswerableOptions
+  .terms?: readonly string[] | null | undefined
+  .as_of?: string | Date | null | undefined
+  .known_at?: string | Date | null | undefined
+  .depth?: number | undefined
+type src/index.ts Chunk
+  .index: number
+  .text: string
+  .start_offset: number
+  .end_offset: number
+  .section?: string | undefined
+type src/index.ts Chunking = "tokens" | "markdown"
+type src/index.ts CitationEvidence = RetrievalResult | { readonly evidence?: readonly CitationRecord[] | null | undefined; } | readonly CitationRecord[] | null
+type src/index.ts CitationReport
+  .ok: boolean
+  .unknown: number[]
+  .uncited: string[]
+  .unsupported: UnsupportedSentence[]
+src/index.ts Code: class
+  new(graph: GraphAccess, insert: Insert, redact?: Redactor | null): Code
+  .impact: (entityId: string, options?: CodeImpactOptions) => Promise<ImpactResult>
+  .changeImpact: (changes: string | Readonly<Record<string, readonly (readonly number[])[]>>, options?: CodeImpactOptions) => Promise<ChangeImpactResult>
+  .commits: (roots?: string | readonly string[], options?: CodeCommitsOptions) => Promise<SyncResult>
+  .index: (roots: string | readonly string[], options?: CodeIndexOptions) => Promise<CodeIndexResult>
+type src/index.ts CodeFile
+  .path: string
+  .status: SyncStatus
+  .language: string | null
+  .source_version: string | null
+  .entities: number
+  .relations: number
+  .source_diff: SourceDiff | null
+type src/index.ts CodeImpactOptions
+  .direction?: "out" | "in" | null | undefined
+  .types?: readonly string[] | null | undefined
+  .max_depth?: number | null | undefined
+  .limit?: number | undefined
+  .as_of?: string | Date | null | undefined
+  .known_at?: string | Date | null | undefined
+  .at_commit?: string | null | undefined
+  .tests?: boolean | undefined
+type src/index.ts CodeIndexOptions
+  .ref?: string | null | undefined
+  .languages?: readonly string[] | null | undefined
+  .ignore?: readonly string[] | null | undefined
+  .limits?: Partial<CodeLimits> | null | undefined
+  .remove_missing?: boolean | undefined
+type src/index.ts CodeIndexResult
+  .roots: string[]
+  .files: CodeFile[]
+  .skipped: CodeSkip[]
+  .notices: CodeNotice[]
+  .ignored: number
+  .warnings: InsertWarning[]
+  .totals: CodeTotals
+type src/index.ts CodeLimits
+  .files: number
+  .file_bytes: number
+  .total_bytes: number
+  .entries: number
+  .entities: number
+  .relations: number
+type src/index.ts CodeNotice
+  .path: string
+  .line: number | null
+  .code: string
+  .message: string
+type src/index.ts CodeSkip
+  .path: string
+  .reason: string
+  .message: string
+type src/index.ts CodeTotals
+  .files: Record<string, number>
+  .skipped: number
+  .entities: number
+  .relations: number
+  .retired: number
+src/index.ts ConflictError: class
+  new(objectType: string, objectId: string, message?: string | undefined): ConflictError
+  .object_type: string
+  .object_id: string
+  .code: "invalid_argument" | "unknown_key" | "credential_in_project" | "invalid_setting" | "llm_required" | "embedder_required" | "schema_required" | "schema_violation" | "schema_outdated" | "immutable_identity" | "external_id_conflict" | "unknown_reference" | "relation_certified" | "relation_invalidated" | "preference_invalidated" | "merge_reverted" | "merge_order" | "invalid_cursor" | "invalid_resolver_decision" | "unbound_variable" | "unsupported_plan" | "read_only_query" | "remote_code_disabled" | "profile_required" | "tool_not_served" | "cypher_query_limit" | "cypher_run_limit" | "scan_too_large" | "delete_limit" | "missing_package" | "outdated_package" | "not_found" | "already_exists" | "extraction_failed" | "llm_auth_failed" | "llm_model_not_found" | "invalid_llm_output" | "invalid_prompt_template" | "query_failed" | "inexact_value" | "invalid_stored_data" | "graph_closed" | "store_closed" | "store_unreachable" | "store_locked" | "store_migration_required" | "store_not_started" | "store_auth_failed" | "plan_limit" | "unsupported_store_version" | "database_not_found" | "wrong_engine" | "read_only_store" | "unsupported_read" | "graph_unavailable" | "write_too_large" | "write_conflict" | "store_busy" | "connection_lost" | "internal_error"
+  .field?: string | undefined
+  .hint: string
+  .retryable: boolean
+  .docs: string
+  .agentGuide: string
+  .toJSON: () => ErrorFields
+  .name: string
+  .message: string
+  .stack?: string | undefined
+  .cause?: unknown
+type src/index.ts ContextData
+  .subgraph: Subgraph
+  .records: ContextRecord[]
+type src/index.ts ContextEvidence
+  .n: number
+  .kind: "passage" | "relation" | "preference" | "decision" | "entity"
+  .id: string
+  .text: string
+  .source_id: string | null
+  .source_version: string | null
+  .source_ids: string[]
+type src/index.ts ContextFormat = "markdown" | "prompt" | "compact" | "json"
+type src/index.ts ContextLabel = "certified" | "conflict" | "unsourced" | "via_hub" | "reversed"
+type src/index.ts ContextRecord
+  .kind: "passage" | "relation" | "preference" | "decision" | "entity"
+  .id: string
+  .text: string
+  .labels: ContextLabel[]
+  .n: number | null
+  .source_id: string | null
+  .source_version: string | null
+  .source_ids: string[]
+type src/index.ts ContextRenderer = (data: ContextData) => string
+type src/index.ts ContradictionMode = "off" | "warn" | "supersede" | "llm"
+type src/index.ts CorrectOptions
+  .event_time: string | Date
+  .revision?: number | null | undefined
+type src/index.ts CorrectedPreference
+  .preference: Preference
+  .changed: string[]
+type src/index.ts CorrectedRelation
+  .relation: Relation
+  .changed: string[]
+type src/index.ts Correction
+  .event_time: Date | null
+  .at: Date
+type src/index.ts CountEdgesOptions
+  .current_only?: boolean | undefined
+type src/index.ts CypherLimits
+  .timeout?: number | null | undefined
+  .max_rows?: number | null | undefined
+src/index.ts CypherPrimitives: class
+  new(): CypherPrimitives
+  .getNode: (ns: string, label: string, id: string) => Promise<Props | null>
+  .nodeExists: (ns: string, label: string, id: string) => Promise<boolean>
+  .nodesExist: (ns: string, label: string, ids: readonly string[]) => Promise<Set<string>>
+  .lockNode: (ns: string, label: string, id: string) => Promise<void>
+  .upsertNode: (ns: string, label: string, id: string, props: Props, options?: UpsertNodeOptions) => Promise<void>
+  .upsertNodes: (ns: string, label: string, rows: readonly NodeRow[], options?: UpsertNodeOptions) => Promise<void>
+  .createEdges: (ns: string, fromLabel: string, toLabel: string, rows: readonly EdgeWrite[]) => Promise<void>
+  .removeNodeLabel: (ns: string, label: string, id: string, dropLabel: string) => Promise<void>
+  .matchNodes: (ns: string, label: string, options?: MatchNodesOptions) => Promise<Props[]>
+  .entitiesMatching: (ns: string, keys: Iterable<string>) => Promise<Props[]>
+  .countNodesInNs: (ns: string, label: string) => Promise<number>
+  .countEdgeVersionsInNs: (ns: string) => Promise<[string, string, boolean, number][]>
+  .catalog: (ns: string) => Promise<[string[], string[]]>
+  .countNodesByNs: (label: string) => Promise<Map<string, number>>
+  .deleteNode: (ns: string, label: string, id: string) => Promise<void>
+  .deleteNodes: (ns: string, label: string, ids: readonly string[]) => Promise<void>
+  .deleteNodesBy: (ns: string, label: string, equals: Props) => Promise<number>
+  .createEdge: (ns: string, type: string, fromLabel: string, fromId: string, toLabel: string, toId: string, props: Props) => Promise<boolean>
+  .getCurrentEdge: (ns: string, id: string) => Promise<EdgeRow | null>
+  .listEdgeVersions: (ns: string, id: string) => Promise<EdgeRow[]>
+  .edgeVersions: (ns: string, fromLabel: string | null, toLabel: string | null, ids: readonly string[]) => Promise<EdgeRow[] | null>
+  .updateCurrentEdge: (ns: string, id: string, props: Props) => Promise<void>
+  .deleteEdges: (ns: string, id: string, revisions?: readonly number[] | undefined) => Promise<number>
+  .matchEdges: (ns: string, options: MatchEdgesOptions) => Promise<EdgeRow[]>
+  .countEdgesByNs: (fromLabel: string, toLabel: string, options?: CountEdgesOptions) => Promise<Map<string, number>>
+  .readPlan: (ns: string, plan: StorePlan) => Promise<[string, Props, CypherRow[]]>
+  .childNodes: (ns: string, parentLabel: string, parentId: string, edgeType: string, childLabel: string) => Promise<Props[]>
+  .deleteEdgesTouchingByType: (ns: string, label: string, id: string, type: string) => Promise<void>
+  .runCypher: (query: string, params?: Record<string, JsonValue> | null | undefined, _limits?: CypherLimits) => Promise<CypherResult>
+type src/index.ts CypherResult
+  .columns: string[]
+  .rows: CypherRow[]
+  .counters: Record<string, number>
+  .warnings: string[]
+type src/index.ts CypherRow = { [x: string]: bigint | JsonValue; }
+src/index.ts CypherStore: class
+  new(uri: string, options?: CypherStoreOptions): CypherStore
+  .runCypher: (query: string, params?: Record<string, JsonValue> | null | undefined, limits?: CypherLimits) => Promise<CypherResult>
+  .initialize: () => Promise<void>
+  .transaction: <T>(fn: (tx: GraphPrimitives) => Promise<T>) => Promise<T>
+  .close: () => Promise<void>
+  .getNode: (ns: string, label: string, id: string) => Promise<Props | null>
+  .nodeExists: (ns: string, label: string, id: string) => Promise<boolean>
+  .nodesExist: (ns: string, label: string, ids: readonly string[]) => Promise<Set<string>>
+  .lockNode: (ns: string, label: string, id: string) => Promise<void>
+  .upsertNode: (ns: string, label: string, id: string, props: Props, options?: UpsertNodeOptions) => Promise<void>
+  .upsertNodes: (ns: string, label: string, rows: readonly NodeRow[], options?: UpsertNodeOptions) => Promise<void>
+  .createEdges: (ns: string, fromLabel: string, toLabel: string, rows: readonly EdgeWrite[]) => Promise<void>
+  .removeNodeLabel: (ns: string, label: string, id: string, dropLabel: string) => Promise<void>
+  .matchNodes: (ns: string, label: string, options?: MatchNodesOptions) => Promise<Props[]>
+  .entitiesMatching: (ns: string, keys: Iterable<string>) => Promise<Props[]>
+  .countNodesInNs: (ns: string, label: string) => Promise<number>
+  .countEdgeVersionsInNs: (ns: string) => Promise<[string, string, boolean, number][]>
+  .catalog: (ns: string) => Promise<[string[], string[]]>
+  .countNodesByNs: (label: string) => Promise<Map<string, number>>
+  .deleteNode: (ns: string, label: string, id: string) => Promise<void>
+  .deleteNodes: (ns: string, label: string, ids: readonly string[]) => Promise<void>
+  .deleteNodesBy: (ns: string, label: string, equals: Props) => Promise<number>
+  .createEdge: (ns: string, type: string, fromLabel: string, fromId: string, toLabel: string, toId: string, props: Props) => Promise<boolean>
+  .getCurrentEdge: (ns: string, id: string) => Promise<EdgeRow | null>
+  .listEdgeVersions: (ns: string, id: string) => Promise<EdgeRow[]>
+  .edgeVersions: (ns: string, fromLabel: string | null, toLabel: string | null, ids: readonly string[]) => Promise<EdgeRow[] | null>
+  .updateCurrentEdge: (ns: string, id: string, props: Props) => Promise<void>
+  .deleteEdges: (ns: string, id: string, revisions?: readonly number[] | undefined) => Promise<number>
+  .matchEdges: (ns: string, options: MatchEdgesOptions) => Promise<EdgeRow[]>
+  .countEdgesByNs: (fromLabel: string, toLabel: string, options?: CountEdgesOptions) => Promise<Map<string, number>>
+  .readPlan: (ns: string, plan: StorePlan) => Promise<[string, Props, CypherRow[]]>
+  .childNodes: (ns: string, parentLabel: string, parentId: string, edgeType: string, childLabel: string) => Promise<Props[]>
+  .deleteEdgesTouchingByType: (ns: string, label: string, id: string, type: string) => Promise<void>
+type src/index.ts CypherStoreOptions
+  .read_only?: boolean | undefined
+  .read_timeout?: number | null | undefined
+  .auth?: BoltAuth
+  .database?: string | null | undefined
+  .connectionTimeout?: number | undefined
+  .connectionAcquisitionTimeout?: number | undefined
+  .encrypted?: boolean | EncryptionLevel | undefined
+  .trust?: TrustStrategy | undefined
+  .trustedCertificates?: string[] | undefined
+  .fetchSize?: number | undefined
+  .maxConnectionPoolSize?: number | undefined
+  .maxTransactionRetryTime?: number | undefined
+  .maxConnectionLifetime?: number | undefined
+  .connectionLivenessCheckTimeout?: number | undefined
+  .disableAutoCommitRetries?: boolean | undefined
+  .disableLosslessIntegers?: boolean | undefined
+  .notificationFilter?: NotificationFilter | undefined
+  .useBigInt?: boolean | undefined
+  .logging?: LoggingConfig | undefined
+  .resolver?: ((address: string) => string[] | Promise<string[]>) | undefined
+  .userAgent?: string | undefined
+  .telemetryDisabled?: boolean | undefined
+  .clientCertificate?: ClientCertificate | ClientCertificateProvider | undefined
+  .encryptionProfiles?: EncryptionProfile[] | undefined
+src/index.ts DEFAULT_PROMPTS: Readonly<Record<ObjectType, { system: string; user: string; version: string; }>>
+src/index.ts DEFAULT_SETTINGS: Readonly<GraphSettings>
+type src/index.ts DateTimeInput = string | Date
+type src/index.ts DecayOptions
+  .half_life_days?: number | undefined
+  .now?: string | Date | null | undefined
+  .dry_run?: boolean | undefined
+type src/index.ts DecayResult
+  .dry_run: boolean
+  .half_life_days: number
+  .now: Date
+  .entities: Record<string, number>
+  .relations: Record<string, number>
+  .updated_entities: number
+  .updated_relations: number
+type src/index.ts DecisionCreateOptions
+  .steps?: readonly string[] | undefined
+  .id?: string | null | undefined
+  .actor_entity?: string | null | undefined
+  .summary?: string | null | undefined
+  .rationale?: string | null | undefined
+  .outcome_entity?: string | null | undefined
+  .alternative_entities?: readonly string[] | undefined
+  .status?: "reversed" | "active" | "completed" | undefined
+  .event_time?: string | Date | null | undefined
+type src/index.ts DecisionListOptions
+  .actor_entity?: string | null | undefined
+  .status?: "reversed" | "active" | "completed" | null | undefined
+  .cursor?: string | null | undefined
+  .limit?: number | undefined
+type src/index.ts DecisionOut = { title: string; actor_entity: string | null; summary: string | null; rationale: string | null; outcome_entity: string | null; alternative_entities: string[]; status: "reversed" | "active" | "completed" | null; steps: { from_entity: string; type: string; to_entity: string; }[]; }
+type src/index.ts DecisionStep
+  .order: number
+  .relation_id: string
+  .from_entity: string
+  .to_entity: string
+type src/index.ts DecisionTrace
+  .warnings: InsertWarning[]
+  .outcome: Outcome | null
+  .id: string
+  .actor_entity: string | null
+  .title: string
+  .summary: string | null
+  .rationale: string | null
+  .status: "reversed" | "active" | "completed"
+  .outcome_entity: string | null
+  .alternative_entities: string[]
+  .steps: DecisionStep[]
+  .event_time: Date | null
+  .created_at: Date
+  .updated_at: Date
+  .status_history: StatusChange[]
+type src/index.ts DecisionTraceInput = { readonly title: string; readonly id?: string | null | undefined; readonly steps?: readonly string[] | undefined; readonly actor_entity?: string | { readonly type: string; readonly name: string; } | null | undefined; readonly summary?: string | null | undefined; readonly rationale?: string | null | undefined; readonly outcome_entity?: string | { readonly type: string; readonly name: string; } | null | undefined; readonly alternative_entities?: readonly (string | { readonly type: string; readonly name: string; })[] | undefined; readonly status?: "reversed" | "active" | "completed" | null | undefined; readonly event_time?: string | Date | null | undefined; }
+type src/index.ts DecisionUpdateFields
+  .title?: string | undefined
+  .steps?: readonly string[] | undefined
+  .actor_entity?: string | null | undefined
+  .summary?: string | null | undefined
+  .rationale?: string | null | undefined
+  .outcome_entity?: string | null | undefined
+  .alternative_entities?: readonly string[] | undefined
+  .status?: "reversed" | "active" | "completed" | undefined
+  .event_time?: string | Date | null | undefined
+  .clear?: readonly string[] | undefined
+type src/index.ts DecisionsOut = { decisions: { title: string; actor_entity: string | null; summary: string | null; rationale: string | null; outcome_entity: string | null; alternative_entities: string[]; status: "reversed" | "active" | "completed" | null; steps: { from_entity: string; type: string; to_entity: string; }[]; }[]; }
+type src/index.ts DedupeGroup
+  .from_entity: string
+  .type: string
+  .to_entity: string
+  .survivor: string
+  .duplicates: string[]
+  .conflicts: Record<string, string[]>
+  .versions_lost: Record<string, number>
+type src/index.ts DedupeRelationsOptions
+  .dry_run?: boolean | undefined
+type src/index.ts DedupeResult
+  .dry_run: boolean
+  .groups: DedupeGroup[]
+  .certified: DedupeGroup[]
+  .deleted?: DeleteResult | undefined
+  .note: string | null
+src/index.ts DefaultResolver: class
+  new(options?: DefaultResolverOptions): DefaultResolver
+  .fuzzy: boolean
+  .threshold: number
+  .within_batch: boolean
+  .resolve: (candidate: { id: string | null; type: string; name: string; aliases: string[]; external_ids: Record<string, string>; properties: Record<string, JsonValue>; }, existing: readonly Entity[]) => Promise<ResolutionDecision>
+  .score: (candidate: { id: string | null; type: string; name: string; aliases: string[]; external_ids: Record<string, string>; properties: Record<string, JsonValue>; }, ent: Entity) => [number, string] | null
+  .matches: (candidate: { id: string | null; type: string; name: string; aliases: string[]; external_ids: Record<string, string>; properties: Record<string, JsonValue>; }, existing: readonly Entity[]) => [number, string, string][]
+  .decide: (candidate: { id: string | null; type: string; name: string; aliases: string[]; external_ids: Record<string, string>; properties: Record<string, JsonValue>; }, existing: readonly Entity[]) => ResolutionDecision
+type src/index.ts DefaultResolverOptions
+  .fuzzy?: boolean | undefined
+  .threshold?: number | undefined
+src/index.ts Definition: ZodObject<{ name: ZodString; expression: ZodString; description: ZodPipe<ZodOptional<ZodNullable<ZodString>>, ZodTransform<string | null, string | ... 1 more ... | undefined>>; synonyms: ZodDefault<...>; certified: ZodDefault<...>; }, $strict>
+type src/index.ts DeleteResult
+  .warnings: InsertWarning[]
+  .deleted_entities: number
+  .deleted_relation_versions: number
+  .deleted_decisions: number
+  .deleted_preference_versions: number
+  .restored_relations: number
+type src/index.ts DiffOptions
+  .entity?: string | null | undefined
+  .cursor?: string | null | undefined
+  .limit?: number | null | undefined
+type src/index.ts Direction = "out" | "in" | "both"
+type src/index.ts DropNamespaceOptions
+  .dry_run?: boolean | undefined
+  .confirm?: string | null | undefined
+type src/index.ts DropNamespaceResult
+  .namespace: string
+  .dry_run: boolean
+  .nodes: number
+  .entities: number
+  .relations: number
+  .relation_history: number
+  .preferences: number
+  .preference_history: number
+  .decisions: number
+  .sources: number
+  .source_versions: number
+  .passages: number
+  .tombstones: number
+  .has_schema: boolean
+type src/index.ts DuplicateEntitiesOptions
+  .type?: string | null | undefined
+  .threshold?: number | undefined
+  .limit?: number | undefined
+  .max_comparisons?: number | null | undefined
+  .signal?: AbortSignal | undefined
+type src/index.ts DuplicateEntityGroup
+  .entities: string[]
+  .reason: "external_id" | "alias" | "similarity"
+  .confidence: number
+type src/index.ts EdgeRow
+  .props: Props
+  .from_id: string
+  .to_id: string
+  .type: string
+type src/index.ts EdgeWrite = readonly [type: string, fromId: string, toId: string, props: Props]
+type src/index.ts Embedder
+  .model?: string | undefined
+  .embed: (texts: string[]) => Promise<EmbeddingVectors>
+type src/index.ts EmbedderArg = string | Embedder | { provider: string; model: string; api_key?: string | SecretStr | null | undefined; base_url?: string | null | undefined; temperature?: number | undefined; max_retries?: number | undefined; timeout?: number | null | undefined; concurrency?: number | undefined; max_tokens?: number | null | undefined; }
+type src/index.ts EmbeddingTask = { model?: EmbedderArg | undefined; enabled?: boolean | undefined; }
+type src/index.ts EmbeddingVectors = number[][]
+type src/index.ts Encoder
+  .encode: (text: string, allowedSpecial?: string[] | "all" | undefined, disallowedSpecial?: string[] | "all" | undefined) => number[]
+  .decode: (tokens: number[]) => string
+type src/index.ts EndOptions
+  .at?: string | Date | null | undefined
+  .evidence?: readonly { readonly source_id: string; readonly chunk_id?: string | null | undefined; readonly quote?: string | null | undefined; readonly start_offset?: number | null | undefined; readonly end_offset?: number | null | undefined; readonly confidence?: number | null | undefined; readonly alignment?: "exact" | "normalized" | null | undefined; }[] | null | undefined
+type src/index.ts EntitiesOut = { entities: { type: string; name: string; aliases: string[] | null; }[]; }
+type src/index.ts Entity
+  .warnings: InsertWarning[]
+  .outcome: Outcome | null
+  .id: string
+  .type: string
+  .name: string
+  .aliases: string[]
+  .external_ids: Record<string, string>
+  .properties: JsonObject
+  .source_count: number
+  .created_at: Date
+  .updated_at: Date
+  .relevance: number | null
+  .relevance_at: Date | null
+  .placeholder: boolean
+type src/index.ts EntityCreateOptions
+  .id?: string | null | undefined
+  .aliases?: readonly string[] | null | undefined
+  .external_ids?: Record<string, string> | null | undefined
+  .properties?: JsonObject | null | undefined
+type src/index.ts EntityFindOptions
+  .external_id?: Record<string, string> | null | undefined
+  .type?: string | null | undefined
+  .fuzzy?: boolean | undefined
+  .limit?: number | undefined
+type src/index.ts EntityInput = { readonly id?: string | null | undefined; readonly name: string; readonly aliases?: readonly string[] | undefined; readonly external_ids?: { readonly [x: string]: string; } | undefined; readonly properties?: { readonly [x: string]: unknown; } | undefined; readonly type?: string | undefined; }
+type src/index.ts EntityListOptions
+  .type?: string | null | undefined
+  .name?: string | null | undefined
+  .cursor?: string | null | undefined
+  .limit?: number | undefined
+  .placeholder?: boolean | null | undefined
+type src/index.ts EntityMatch
+  .entity: Entity
+  .score: number
+  .matched: "name" | "external_id" | "alias" | "similarity"
+type src/index.ts EntityOut = { type: string; name: string; aliases: string[] | null; }
+type src/index.ts EntityResolver
+  .within_batch?: boolean | undefined
+  .resolve: (candidate: { id: string | null; type: string; name: string; aliases: string[]; external_ids: Record<string, string>; properties: Record<string, JsonValue>; }, existing: readonly Entity[]) => Promise<ResolutionDecision>
+src/index.ts EntityType: ZodObject<{ name: ZodPipe<ZodString, ZodTransform<string, string>>; description: ZodPipe<ZodOptional<ZodNullable<ZodString>>, ZodTransform<...>>; ... 6 more ...; certified: ZodDefault<...>; }, $strict>
+type src/index.ts EntityTypeCount
+  .count: number
+  .properties: Record<string, number>
+type src/index.ts EntityUpdateFields = UpdateEntityFields
+type src/index.ts ErrorCode = "invalid_argument" | "unknown_key" | "credential_in_project" | "invalid_setting" | "llm_required" | "embedder_required" | "schema_required" | "schema_violation" | "schema_outdated" | "immutable_identity" | "external_id_conflict" | "unknown_reference" | "relation_certified" | "relation_invalidated" | "preference_invalidated" | "merge_reverted" | "merge_order" | "invalid_cursor" | "invalid_resolver_decision" | "unbound_variable" | "unsupported_plan" | "read_only_query" | "remote_code_disabled" | "profile_required" | "tool_not_served" | "cypher_query_limit" | "cypher_run_limit" | "scan_too_large" | "delete_limit" | "missing_package" | "outdated_package" | "not_found" | "already_exists" | "extraction_failed" | "llm_auth_failed" | "llm_model_not_found" | "invalid_llm_output" | "invalid_prompt_template" | "query_failed" | "inexact_value" | "invalid_stored_data" | "graph_closed" | "store_closed" | "store_unreachable" | "store_locked" | "store_migration_required" | "store_not_started" | "store_auth_failed" | "plan_limit" | "unsupported_store_version" | "database_not_found" | "wrong_engine" | "read_only_store" | "unsupported_read" | "graph_unavailable" | "write_too_large" | "write_conflict" | "store_busy" | "connection_lost" | "internal_error"
+type src/index.ts Evidence
+  .source_id: string
+  .source_version: string
+  .chunk_id: string | null
+  .quote: string | null
+  .start_offset: number | null
+  .end_offset: number | null
+  .confidence: number | null
+  .alignment: "exact" | "normalized" | null
+type src/index.ts EvidenceInput = { readonly source_id: string; readonly chunk_id?: string | null | undefined; readonly quote?: string | null | undefined; readonly start_offset?: number | null | undefined; readonly end_offset?: number | null | undefined; readonly confidence?: number | null | undefined; readonly alignment?: "exact" | "normalized" | null | undefined; }
+type src/index.ts ExportFacts = { readonly entities?: readonly { readonly id?: string | null | undefined; readonly name: string; readonly aliases?: readonly string[] | undefined; readonly external_ids?: { readonly [x: string]: string; } | undefined; readonly properties?: { readonly [x: string]: unknown; } | undefined; readonly type?: string | undefined; }[] | undefined; readonly relations?: readonly { readonly from_entity: string | { readonly type: string; readonly name: string; }; readonly type: string; readonly to_entity: string | { readonly type: string; readonly name: string; }; readonly id?: string | null | undefined; readonly properties?: { readonly [x: string]: unknown; } | undefined; readonly event_time?: string | Date | null | undefined; readonly evidence?: readonly { readonly source_id: string; readonly chunk_id?: string | null | undefined; readonly quote?: string | null | undefined; readonly start_offset?: number | null | undefined; readonly end_offset?: number | null | undefined; readonly confidence?: number | null | undefined; readonly alignment?: "exact" | "normalized" | null | undefined; }[] | undefined; readonly certifications?: readonly { readonly by: string; readonly at?: string | Date | null | undefined; readonly until?: string | Date | null | undefined; }[] | undefined; }[] | undefined; readonly preferences?: readonly { readonly subject_entity: string | { readonly type: string; readonly name: string; }; readonly key: string; readonly value_entity: string | { readonly type: string; readonly name: string; }; readonly id?: string | null | undefined; readonly stance?: "preference" | "disinterest" | undefined; readonly about_entity?: string | { readonly type: string; readonly name: string; } | null | undefined; readonly strength?: number | null | undefined; readonly properties?: { readonly [x: string]: unknown; } | undefined; readonly event_time?: string | Date | null | undefined; }[] | undefined; readonly decisions?: readonly { readonly title: string; readonly id?: string | null | undefined; readonly steps?: readonly string[] | undefined; readonly actor_entity?: string | { readonly type: string; readonly name: string; } | null | undefined; readonly summary?: string | null | undefined; readonly rationale?: string | null | undefined; readonly outcome_entity?: string | { readonly type: string; readonly name: string; } | null | undefined; readonly alternative_entities?: readonly (string | { readonly type: string; readonly name: string; })[] | undefined; readonly status?: "reversed" | "active" | "completed" | null | undefined; readonly event_time?: string | Date | null | undefined; }[] | undefined; }
+type src/index.ts Extraction = { readonly entities?: readonly { readonly id?: string | null | undefined; readonly name: string; readonly aliases?: readonly string[] | undefined; readonly external_ids?: { readonly [x: string]: string; } | undefined; readonly properties?: { readonly [x: string]: unknown; } | undefined; readonly type?: string | undefined; }[] | undefined; readonly relations?: readonly { readonly from_entity: string | { readonly type: string; readonly name: string; }; readonly type: string; readonly to_entity: string | { readonly type: string; readonly name: string; }; readonly id?: string | null | undefined; readonly properties?: { readonly [x: string]: unknown; } | undefined; readonly event_time?: string | Date | null | undefined; readonly evidence?: readonly { readonly source_id: string; readonly chunk_id?: string | null | undefined; readonly quote?: string | null | undefined; readonly start_offset?: number | null | undefined; readonly end_offset?: number | null | undefined; readonly confidence?: number | null | undefined; readonly alignment?: "exact" | "normalized" | null | undefined; }[] | undefined; readonly certifications?: readonly { readonly by: string; readonly at?: string | Date | null | undefined; readonly until?: string | Date | null | undefined; }[] | undefined; }[] | undefined; readonly preferences?: readonly { readonly subject_entity: string | { readonly type: string; readonly name: string; }; readonly key: string; readonly value_entity: string | { readonly type: string; readonly name: string; }; readonly id?: string | null | undefined; readonly stance?: "preference" | "disinterest" | undefined; readonly about_entity?: string | { readonly type: string; readonly name: string; } | null | undefined; readonly strength?: number | null | undefined; readonly properties?: { readonly [x: string]: unknown; } | undefined; readonly event_time?: string | Date | null | undefined; }[] | undefined; readonly decisions?: readonly { readonly title: string; readonly id?: string | null | undefined; readonly steps?: readonly string[] | undefined; readonly actor_entity?: string | { readonly type: string; readonly name: string; } | null | undefined; readonly summary?: string | null | undefined; readonly rationale?: string | null | undefined; readonly outcome_entity?: string | { readonly type: string; readonly name: string; } | null | undefined; readonly alternative_entities?: readonly (string | { readonly type: string; readonly name: string; })[] | undefined; readonly status?: "reversed" | "active" | "completed" | null | undefined; readonly event_time?: string | Date | null | undefined; }[] | undefined; readonly extraction_fingerprint?: string | null | undefined; }
+src/index.ts ExtractionError: class
+  new(message?: string | undefined, options?: { cause?: unknown; code?: "invalid_argument" | "unknown_key" | "credential_in_project" | "invalid_setting" | "llm_required" | "embedder_required" | "schema_required" | "schema_violation" | "schema_outdated" | "immutable_identity" | "external_id_conflict" | "unknown_reference" | "relation_certified" | "relation_invalidated" | "preference_invalidated" | "merge_reverted" | "merge_order" | "invalid_cursor" | "invalid_resolver_decision" | "unbound_variable" | "unsupported_plan" | "read_only_query" | "remote_code_disabled" | "profile_required" | "tool_not_served" | "cypher_query_limit" | "cypher_run_limit" | "scan_too_large" | "delete_limit" | "missing_package" | "outdated_package" | "not_found" | "already_exists" | "extraction_failed" | "llm_auth_failed" | "llm_model_not_found" | "invalid_llm_output" | "invalid_prompt_template" | "query_failed" | "inexact_value" | "invalid_stored_data" | "graph_closed" | "store_closed" | "store_unreachable" | "store_locked" | "store_migration_required" | "store_not_started" | "store_auth_failed" | "plan_limit" | "unsupported_store_version" | "database_not_found" | "wrong_engine" | "read_only_store" | "unsupported_read" | "graph_unavailable" | "write_too_large" | "write_conflict" | "store_busy" | "connection_lost" | "internal_error" | undefined; field?: string | undefined; } | undefined): ExtractionError
+  .code: "invalid_argument" | "unknown_key" | "credential_in_project" | "invalid_setting" | "llm_required" | "embedder_required" | "schema_required" | "schema_violation" | "schema_outdated" | "immutable_identity" | "external_id_conflict" | "unknown_reference" | "relation_certified" | "relation_invalidated" | "preference_invalidated" | "merge_reverted" | "merge_order" | "invalid_cursor" | "invalid_resolver_decision" | "unbound_variable" | "unsupported_plan" | "read_only_query" | "remote_code_disabled" | "profile_required" | "tool_not_served" | "cypher_query_limit" | "cypher_run_limit" | "scan_too_large" | "delete_limit" | "missing_package" | "outdated_package" | "not_found" | "already_exists" | "extraction_failed" | "llm_auth_failed" | "llm_model_not_found" | "invalid_llm_output" | "invalid_prompt_template" | "query_failed" | "inexact_value" | "invalid_stored_data" | "graph_closed" | "store_closed" | "store_unreachable" | "store_locked" | "store_migration_required" | "store_not_started" | "store_auth_failed" | "plan_limit" | "unsupported_store_version" | "database_not_found" | "wrong_engine" | "read_only_store" | "unsupported_read" | "graph_unavailable" | "write_too_large" | "write_conflict" | "store_busy" | "connection_lost" | "internal_error"
+  .field?: string | undefined
+  .hint: string
+  .retryable: boolean
+  .docs: string
+  .agentGuide: string
+  .toJSON: () => ErrorFields
+  .name: string
+  .message: string
+  .stack?: string | undefined
+  .cause?: unknown
+type src/index.ts ExtractionInstructions = { entities?: string | null | undefined; relations?: string | null | undefined; preferences?: string | null | undefined; decisions?: string | null | undefined; }
+type src/index.ts ExtractionPrompts = { entities?: { system: string; user: string; version: string; } | null | undefined; relations?: { system: string; user: string; version: string; } | null | undefined; preferences?: { system: string; user: string; version: string; } | null | undefined; decisions?: { system: string; user: string; version: string; } | null | undefined; }
+type src/index.ts ExtractionTier = "llm" | "regex" | "spacy"
+type src/index.ts Extractor
+  .extract: (document: ParsedDocument) => Promise<{ readonly entities?: readonly { readonly id?: string | null | undefined; readonly name: string; readonly aliases?: readonly string[] | undefined; readonly external_ids?: { readonly [x: string]: string; } | undefined; readonly properties?: { readonly [x: string]: unknown; } | undefined; readonly type?: string | undefined; }[] | undefined; readonly relations?: readonly { readonly from_entity: string | { readonly type: string; readonly name: string; }; readonly type: string; readonly to_entity: string | { readonly type: string; readonly name: string; }; readonly id?: string | null | undefined; readonly properties?: { readonly [x: string]: unknown; } | undefined; readonly event_time?: string | Date | null | undefined; readonly evidence?: readonly { readonly source_id: string; readonly chunk_id?: string | null | undefined; readonly quote?: string | null | undefined; readonly start_offset?: number | null | undefined; readonly end_offset?: number | null | undefined; readonly confidence?: number | null | undefined; readonly alignment?: "exact" | "normalized" | null | undefined; }[] | undefined; readonly certifications?: readonly { readonly by: string; readonly at?: string | Date | null | undefined; readonly until?: string | Date | null | undefined; }[] | undefined; }[] | undefined; readonly preferences?: readonly { readonly subject_entity: string | { readonly type: string; readonly name: string; }; readonly key: string; readonly value_entity: string | { readonly type: string; readonly name: string; }; readonly id?: string | null | undefined; readonly stance?: "preference" | "disinterest" | undefined; readonly about_entity?: string | { readonly type: string; readonly name: string; } | null | undefined; readonly strength?: number | null | undefined; readonly properties?: { readonly [x: string]: unknown; } | undefined; readonly event_time?: string | Date | null | undefined; }[] | undefined; readonly decisions?: readonly { readonly title: string; readonly id?: string | null | undefined; readonly steps?: readonly string[] | undefined; readonly actor_entity?: string | { readonly type: string; readonly name: string; } | null | undefined; readonly summary?: string | null | undefined; readonly rationale?: string | null | undefined; readonly outcome_entity?: string | { readonly type: string; readonly name: string; } | null | undefined; readonly alternative_entities?: readonly (string | { readonly type: string; readonly name: string; })[] | undefined; readonly status?: "reversed" | "active" | "completed" | null | undefined; readonly event_time?: string | Date | null | undefined; }[] | undefined; readonly extraction_fingerprint?: string | null | undefined; }>
+  .tier?: string | undefined
+  .popWarnings?: (() => InsertWarning[]) | undefined
+type src/index.ts FactsInput = Omit<{ readonly entities?: readonly { readonly id?: string | null | undefined; readonly name: string; readonly aliases?: readonly string[] | undefined; readonly external_ids?: { readonly [x: string]: string; } | undefined; readonly properties?: { readonly [x: string]: unknown; } | undefined; readonly type?: string | undefined; }[] | undefined; readonly relations?: readonly { readonly from_entity: string | { readonly type: string; readonly name: string; }; readonly type: string; readonly to_entity: string | { readonly type: string; readonly name: string; }; readonly id?: string | null | undefined; readonly properties?: { readonly [x: string]: unknown; } | undefined; readonly event_time?: string | Date | null | undefined; readonly evidence?: readonly { readonly source_id: string; readonly chunk_id?: string | null | undefined; readonly quote?: string | null | undefined; readonly start_offset?: number | null | undefined; readonly end_offset?: number | null | undefined; readonly confidence?: number | null | undefined; readonly alignment?: "exact" | "normalized" | null | undefined; }[] | undefined; readonly certifications?: readonly { readonly by: string; readonly at?: string | Date | null | undefined; readonly until?: string | Date | null | undefined; }[] | undefined; }[] | undefined; readonly preferences?: readonly { readonly subject_entity: string | { readonly type: string; readonly name: string; }; readonly key: string; readonly value_entity: string | { readonly type: string; readonly name: string; }; readonly id?: string | null | undefined; readonly stance?: "preference" | "disinterest" | undefined; readonly about_entity?: string | { readonly type: string; readonly name: string; } | null | undefined; readonly strength?: number | null | undefined; readonly properties?: { readonly [x: string]: unknown; } | undefined; readonly event_time?: string | Date | null | undefined; }[] | undefined; readonly decisions?: readonly { readonly title: string; readonly id?: string | null | undefined; readonly steps?: readonly string[] | undefined; readonly actor_entity?: string | { readonly type: string; readonly name: string; } | null | undefined; readonly summary?: string | null | undefined; readonly rationale?: string | null | undefined; readonly outcome_entity?: string | { readonly type: string; readonly name: string; } | null | undefined; readonly alternative_entities?: readonly (string | { readonly type: string; readonly name: string; })[] | undefined; readonly status?: "reversed" | "active" | "completed" | null | undefined; readonly event_time?: string | Date | null | undefined; }[] | undefined; readonly extraction_fingerprint?: string | null | undefined; }, "relations"> & { readonly relations?: readonly (Omit<{ readonly from_entity: string | { readonly type: string; readonly name: string; }; readonly type: string; readonly to_entity: string | { readonly type: string; readonly name: string; }; readonly id?: string | null | undefined; readonly properties?: { readonly [x: string]: unknown; } | undefined; readonly event_time?: string | Date | null | undefined; readonly evidence?: readonly { readonly source_id: string; readonly chunk_id?: string | null | undefined; readonly quote?: string | null | undefined; readonly start_offset?: number | null | undefined; readonly end_offset?: number | null | undefined; readonly confidence?: number | null | undefined; readonly alignment?: "exact" | "normalized" | null | undefined; }[] | undefined; readonly certifications?: readonly { readonly by: string; readonly at?: string | Date | null | undefined; readonly until?: string | Date | null | undefined; }[] | undefined; }, "evidence"> & { readonly evidence?: readonly (Omit<{ readonly source_id: string; readonly chunk_id?: string | null | undefined; readonly quote?: string | null | undefined; readonly start_offset?: number | null | undefined; readonly end_offset?: number | null | undefined; readonly confidence?: number | null | undefined; readonly alignment?: "exact" | "normalized" | null | undefined; }, "source_id"> & { readonly source_id?: string | undefined; })[] | undefined; })[] | undefined; }
+type src/index.ts FalkorDBSocketOptions
+  .host?: string | undefined
+  .port?: number | undefined
+  .tls?: boolean | undefined
+  .connectTimeout?: number | undefined
+src/index.ts FalkorDBStore: class
+  new(host?: string, port?: number, options?: FalkorDBStoreOptions): FalkorDBStore
+  .isolatesProcesses: true
+  .holdWriters: <T>(fn: () => Promise<T>) => Promise<T>
+  .runCypher: (query: string, params?: Record<string, JsonValue> | null | undefined, limits?: CypherLimits) => Promise<CypherResult>
+  .initialize: () => Promise<void>
+  .close: () => Promise<void>
+  .getNode: (ns: string, label: string, id: string) => Promise<Props | null>
+  .nodeExists: (ns: string, label: string, id: string) => Promise<boolean>
+  .nodesExist: (ns: string, label: string, ids: readonly string[]) => Promise<Set<string>>
+  .lockNode: ((ns: string, label: string, id: string) => Promise<void>) & ((ns: string, label: string, id: string) => Promise<void>)
+  .upsertNode: (ns: string, label: string, id: string, props: Props, options?: UpsertNodeOptions) => Promise<void>
+  .upsertNodes: (ns: string, label: string, rows: readonly NodeRow[], options?: UpsertNodeOptions) => Promise<void>
+  .createEdges: (ns: string, fromLabel: string, toLabel: string, rows: readonly EdgeWrite[]) => Promise<void>
+  .removeNodeLabel: (ns: string, label: string, id: string, dropLabel: string) => Promise<void>
+  .matchNodes: (ns: string, label: string, options?: MatchNodesOptions) => Promise<Props[]>
+  .entitiesMatching: (ns: string, keys: Iterable<string>) => Promise<Props[]>
+  .countNodesInNs: (ns: string, label: string) => Promise<number>
+  .countEdgeVersionsInNs: (ns: string) => Promise<[string, string, boolean, number][]>
+  .catalog: (ns: string) => Promise<[string[], string[]]>
+  .countNodesByNs: (label: string) => Promise<Map<string, number>>
+  .deleteNode: (ns: string, label: string, id: string) => Promise<void>
+  .deleteNodes: (ns: string, label: string, ids: readonly string[]) => Promise<void>
+  .deleteNodesBy: (ns: string, label: string, equals: Props) => Promise<number>
+  .createEdge: (ns: string, type: string, fromLabel: string, fromId: string, toLabel: string, toId: string, props: Props) => Promise<boolean>
+  .getCurrentEdge: (ns: string, id: string) => Promise<EdgeRow | null>
+  .listEdgeVersions: (ns: string, id: string) => Promise<EdgeRow[]>
+  .edgeVersions: (ns: string, fromLabel: string | null, toLabel: string | null, ids: readonly string[]) => Promise<EdgeRow[] | null>
+  .updateCurrentEdge: (ns: string, id: string, props: Props) => Promise<void>
+  .deleteEdges: (ns: string, id: string, revisions?: readonly number[] | undefined) => Promise<number>
+  .matchEdges: (ns: string, options: MatchEdgesOptions) => Promise<EdgeRow[]>
+  .countEdgesByNs: (fromLabel: string, toLabel: string, options?: CountEdgesOptions) => Promise<Map<string, number>>
+  .readPlan: (ns: string, plan: StorePlan) => Promise<[string, Props, CypherRow[]]>
+  .childNodes: (ns: string, parentLabel: string, parentId: string, edgeType: string, childLabel: string) => Promise<Props[]>
+  .deleteEdgesTouchingByType: (ns: string, label: string, id: string, type: string) => Promise<void>
+  .lockRefreshesReads: boolean
+  .transaction: <T>(this: GraphPrimitives, fn: (tx: GraphPrimitives) => Promise<T>) => Promise<T>
+  .writeQueueKey: () => object
+type src/index.ts FalkorDBStoreOptions
+  .graph?: string | undefined
+  .read_only?: boolean | undefined
+  .read_timeout?: number | null | undefined
+  .username?: string | undefined
+  .password?: string | undefined
+  .socket?: FalkorDBSocketOptions | undefined
+  .name?: string | undefined
+  .pingInterval?: number | undefined
+  .disableClientInfo?: boolean | undefined
+  .clientInfoTag?: string | undefined
+  .retryWritesOnConnectionLoss?: boolean | undefined
+type src/index.ts FindPathOptions
+  .max_depth?: number | undefined
+  .direction?: "out" | "in" | "both" | null | undefined
+  .types?: readonly string[] | null | undefined
+  .as_of?: string | Date | null | undefined
+  .known_at?: string | Date | null | undefined
+type src/index.ts FromTablesOptions
+  .name?: string | null | undefined
+type src/index.ts GetOptions
+  .as_of?: string | Date | null | undefined
+  .known_at?: string | Date | null | undefined
+type src/index.ts GraphDiff
+  .since: Date
+  .until: Date
+  .relations_added: Relation[]
+  .relations_retired: Relation[]
+  .relations_revised: Relation[]
+  .entities_created: Entity[]
+  .relations_certified: Relation[]
+  .relations_uncertified: Relation[]
+  .preferences_added: Preference[]
+  .preferences_revised: Preference[]
+  .preferences_retired: Preference[]
+  .decisions_created: DecisionTrace[]
+  .decisions_updated: DecisionTrace[]
+  .entities_merged: MergeRecord[]
+  .entities_unmerged: MergeRecord[]
+  .source_versions_added: SourceVersion[]
+  .entities_deleted: Tombstone[]
+  .relations_deleted: Tombstone[]
+  .limitations: string[]
+  .next_cursor: string | null
+type src/index.ts GraphPrimitives
+  .parallelReads?: number | undefined
+  .runCypher: (query: string, params?: Record<string, JsonValue> | null | undefined, limits?: CypherLimits | undefined) => Promise<CypherResult>
+  .getNode: (ns: string, label: string, id: string) => Promise<Props | null>
+  .nodeExists: (ns: string, label: string, id: string) => Promise<boolean>
+  .lockNode: (ns: string, label: string, id: string) => Promise<void>
+  .lockAndGetNode?: ((ns: string, label: string, id: string) => Promise<Props | null>) | undefined
+  .lockNodes?: ((ns: string, label: string, ids: readonly string[]) => Promise<void>) | undefined
+  .lockKeys?: ((ns: string, keys: readonly string[]) => Promise<void>) | undefined
+  .lockRefreshesReads?: boolean | undefined
+  .isolatesProcesses?: boolean | undefined
+  .waitsForWriters?: boolean | undefined
+  .upsertNode: (ns: string, label: string, id: string, props: Props, options?: UpsertNodeOptions | undefined) => Promise<void>
+  .upsertNodes: (ns: string, label: string, rows: readonly NodeRow[], options?: UpsertNodeOptions | undefined) => Promise<void>
+  .upsertNewNodes?: ((ns: string, label: string, rows: readonly NodeRow[], options?: UpsertNodeOptions | undefined) => Promise<void>) | undefined
+  .removeNodeLabel: (ns: string, label: string, id: string, dropLabel: string) => Promise<void>
+  .matchNodes: (ns: string, label: string, options?: MatchNodesOptions | undefined) => Promise<Props[]>
+  .countNodesInNs: (ns: string, label: string) => Promise<number>
+  .countEdgeVersionsInNs: (ns: string) => Promise<[string, string, boolean, number][]>
+  .countNodesByNs: (label: string) => Promise<Map<string, number>>
+  .deleteNode: (ns: string, label: string, id: string) => Promise<void>
+  .deleteNodes: (ns: string, label: string, ids: readonly string[]) => Promise<void>
+  .deleteNodesBy: (ns: string, label: string, equals: Props) => Promise<number>
+  .deleteNamespaceNodes?: ((ns: string, labels: readonly string[]) => Promise<Map<string, number>>) | undefined
+  .createEdge: (ns: string, type: string, fromLabel: string, fromId: string, toLabel: string, toId: string, props: Props) => Promise<boolean>
+  .createEdges: (ns: string, fromLabel: string, toLabel: string, rows: readonly EdgeWrite[]) => Promise<void>
+  .getCurrentEdge: (ns: string, id: string) => Promise<EdgeRow | null>
+  .listEdgeVersions: (ns: string, id: string) => Promise<EdgeRow[]>
+  .updateCurrentEdge: (ns: string, id: string, props: Props) => Promise<void>
+  .deleteEdges: (ns: string, id: string, revisions?: readonly number[] | undefined) => Promise<number>
+  .deleteEdgesFrom?: ((ns: string, ids: readonly string[], sources: readonly string[]) => Promise<number>) | undefined
+  .matchEdges: (ns: string, options: MatchEdgesOptions) => Promise<EdgeRow[]>
+  .iterNodes?: ((ns: string, label: string, page?: number | undefined) => AsyncIterable<Props[]>) | undefined
+  .iterEdges?: ((ns: string, options: Pick<MatchEdgesOptions, "from_label" | "to_label" | "current_only">, page?: number | undefined) => AsyncIterable<EdgeRow[]>) | undefined
+  .countEdgesByNs: (fromLabel: string, toLabel: string, options?: CountEdgesOptions | undefined) => Promise<Map<string, number>>
+  .childNodes: (ns: string, parentLabel: string, parentId: string, edgeType: string, childLabel: string) => Promise<Props[]>
+  .deleteEdgesTouchingByType: (ns: string, label: string, id: string, type: string) => Promise<void>
+  .checkNodeWrites?: ((ns: string, label: string, rows: readonly NodeRow[]) => void) | undefined
+  .checkEdgeWrites?: ((ns: string, fromLabel: string, toLabel: string, rows: readonly EdgeWrite[]) => void) | undefined
+  .entitiesMatching?: ((ns: string, keys: Iterable<string>) => Promise<Props[]>) | undefined
+  .readPlan?: ((ns: string, plan: StorePlan) => Promise<[string, Props, CypherRow[]]>) | undefined
+  .seedCandidates?: ((ns: string, terms: readonly string[]) => Promise<Props[]>) | undefined
+  .answerCandidates?: ((ns: string, keys: string[], every: boolean) => Promise<Props[]>) | undefined
+  .answerVocabulary?: ((ns: string) => Promise<AnswerVocabulary>) | undefined
+  .valueCandidates?: ((ns: string, spellings: string[][]) => Promise<Props[]>) | undefined
+  .missingNameIndexes?: (() => Promise<string[]>) | undefined
+  .nodesExist?: ((ns: string, label: string, ids: readonly string[]) => Promise<Set<string>>) | undefined
+  .edgeVersions?: ((ns: string, fromLabel: string | null, toLabel: string | null, ids: readonly string[]) => Promise<EdgeRow[] | null>) | undefined
+  .childrenOf?: ((ns: string, parentLabel: string, parentIds: readonly string[], edgeType: string, childLabel: string) => Promise<Map<string, Props[]>>) | undefined
+type src/index.ts GraphSettings
+  .store: string | null
+  .uri: string | null
+  .auth: string | readonly [string, string] | null
+  .database: string | null
+  .tenant?: string | null | undefined
+  .sub_tenant?: string | null | undefined
+  .namespace: string
+  .namespace_from?: string | null | undefined
+  .llm_provider: string | null
+  .llm_model: string | null
+  .llm_tasks?: string | Partial<Record<"entities" | "relations" | "preferences" | "decisions" | "resolution" | "contradiction", LLMTask<LLMArg>> & Record<"seeds" | "rerank", EmbeddingTask>> | null | undefined
+  .llm_api_key: string | null
+  .llm_api_key_env: string | null
+  .llm_base_url: string | null
+  .llm_timeout: string | number | null
+  .llm_concurrency: string | number | null
+  .llm_max_tokens: string | number | null
+  .schema: string | { name?: string | null | undefined; version?: string | null | undefined; entities?: { name: string; description?: string | null | undefined; aliases?: string[] | undefined; synonyms?: string[] | undefined; properties?: { name: string; type?: "string" | "boolean" | "json" | "integer" | "float" | "datetime" | undefined; required?: boolean | undefined; description?: string | null | undefined; enum?: readonly string[] | null | undefined; minimum?: number | null | undefined; maximum?: number | null | undefined; pattern?: string | null | undefined; }[] | undefined; parent?: string | null | undefined; mappings?: { source?: string | null | undefined; table?: string | null | undefined; column?: string | null | undefined; }[] | undefined; definitions?: { name: string; expression: string; description?: string | null | undefined; synonyms?: string[] | undefined; certified?: boolean | undefined; }[] | undefined; certified?: boolean | undefined; }[] | undefined; relations?: { type: string; description?: string | null | undefined; aliases?: string[] | undefined; synonyms?: string[] | undefined; certified?: boolean | undefined; to?: { types?: string[] | undefined; min_count?: number | null | undefined; max_count?: number | null | undefined; } | undefined; properties?: { name: string; type?: "string" | "boolean" | "json" | "integer" | "float" | "datetime" | undefined; required?: boolean | undefined; description?: string | null | undefined; enum?: readonly string[] | null | undefined; minimum?: number | null | undefined; maximum?: number | null | undefined; pattern?: string | null | undefined; }[] | undefined; from?: { types?: string[] | undefined; min_count?: number | null | undefined; max_count?: number | null | undefined; } | undefined; from_?: { types?: string[] | undefined; min_count?: number | null | undefined; max_count?: number | null | undefined; } | undefined; }[] | undefined; } | { name: string | null; version: string | null; entities: { name: string; description: string | null; aliases: string[]; synonyms: string[]; properties: { name: string; type: "string" | "boolean" | "json" | "integer" | "float" | "datetime"; required: boolean; description: string | null; enum: readonly string[] | undefined; minimum: number | undefined; maximum: number | undefined; pattern: string | undefined; }[]; parent: string | null; mappings: { source: string | null; table: string | null; column: string | null; }[]; definitions: { name: string; expression: string; description: string | null; synonyms: string[]; certified: boolean; }[]; certified: boolean; }[]; relations: { from: { types: string[]; min_count: number | null; max_count: number | null; }; to: { types: string[]; min_count: number | null; max_count: number | null; }; properties: { name: string; type: "string" | "boolean" | "json" | "integer" | "float" | "datetime"; required: boolean; description: string | null; enum: readonly string[] | undefined; minimum: number | undefined; maximum: number | undefined; pattern: string | undefined; }[]; type: string; description: string | null; aliases: string[]; synonyms: string[]; certified: boolean; }[]; } | null
+  .instructions: string | { entities?: string | null | undefined; relations?: string | null | undefined; preferences?: string | null | undefined; decisions?: string | null | undefined; } | null
+  .prompts: string | { entities?: { system: string; user: string; version: string; } | null | undefined; relations?: { system: string; user: string; version: string; } | null | undefined; preferences?: { system: string; user: string; version: string; } | null | undefined; decisions?: { system: string; user: string; version: string; } | null | undefined; } | null
+  .schema_mode: string | null
+  .resolver: string | null
+  .contradiction: string | null
+  .level: string | null
+  .max_tier: string | null
+  .read_only: string | boolean | null
+  .pin_namespace: string | boolean | null
+  .allow_remote_code: string | boolean | null
+  .tools: string | null
+  .start_local: string | boolean | null
+  .redact?: string | boolean | readonly string[] | null | undefined
+  .sqlite_busy_timeout: string | number | null
+  .telemetry: string | boolean | null
+  .telemetry_url: string | null
+type src/index.ts GraphStore
+  .initialize: () => Promise<void>
+  .transaction: <T>(fn: (tx: GraphPrimitives) => Promise<T>) => Promise<T>
+  .releaseRead?: (() => void) | undefined
+  .close?: (() => Promise<void>) | undefined
+  .parallelReads?: number | undefined
+  .runCypher: (query: string, params?: Record<string, JsonValue> | null | undefined, limits?: CypherLimits | undefined) => Promise<CypherResult>
+  .getNode: (ns: string, label: string, id: string) => Promise<Props | null>
+  .nodeExists: (ns: string, label: string, id: string) => Promise<boolean>
+  .lockNode: (ns: string, label: string, id: string) => Promise<void>
+  .lockAndGetNode?: ((ns: string, label: string, id: string) => Promise<Props | null>) | undefined
+  .lockNodes?: ((ns: string, label: string, ids: readonly string[]) => Promise<void>) | undefined
+  .lockKeys?: ((ns: string, keys: readonly string[]) => Promise<void>) | undefined
+  .lockRefreshesReads?: boolean | undefined
+  .isolatesProcesses?: boolean | undefined
+  .waitsForWriters?: boolean | undefined
+  .upsertNode: (ns: string, label: string, id: string, props: Props, options?: UpsertNodeOptions | undefined) => Promise<void>
+  .upsertNodes: (ns: string, label: string, rows: readonly NodeRow[], options?: UpsertNodeOptions | undefined) => Promise<void>
+  .upsertNewNodes?: ((ns: string, label: string, rows: readonly NodeRow[], options?: UpsertNodeOptions | undefined) => Promise<void>) | undefined
+  .removeNodeLabel: (ns: string, label: string, id: string, dropLabel: string) => Promise<void>
+  .matchNodes: (ns: string, label: string, options?: MatchNodesOptions | undefined) => Promise<Props[]>
+  .countNodesInNs: (ns: string, label: string) => Promise<number>
+  .countEdgeVersionsInNs: (ns: string) => Promise<[string, string, boolean, number][]>
+  .countNodesByNs: (label: string) => Promise<Map<string, number>>
+  .deleteNode: (ns: string, label: string, id: string) => Promise<void>
+  .deleteNodes: (ns: string, label: string, ids: readonly string[]) => Promise<void>
+  .deleteNodesBy: (ns: string, label: string, equals: Props) => Promise<number>
+  .deleteNamespaceNodes?: ((ns: string, labels: readonly string[]) => Promise<Map<string, number>>) | undefined
+  .createEdge: (ns: string, type: string, fromLabel: string, fromId: string, toLabel: string, toId: string, props: Props) => Promise<boolean>
+  .createEdges: (ns: string, fromLabel: string, toLabel: string, rows: readonly EdgeWrite[]) => Promise<void>
+  .getCurrentEdge: (ns: string, id: string) => Promise<EdgeRow | null>
+  .listEdgeVersions: (ns: string, id: string) => Promise<EdgeRow[]>
+  .updateCurrentEdge: (ns: string, id: string, props: Props) => Promise<void>
+  .deleteEdges: (ns: string, id: string, revisions?: readonly number[] | undefined) => Promise<number>
+  .deleteEdgesFrom?: ((ns: string, ids: readonly string[], sources: readonly string[]) => Promise<number>) | undefined
+  .matchEdges: (ns: string, options: MatchEdgesOptions) => Promise<EdgeRow[]>
+  .iterNodes?: ((ns: string, label: string, page?: number | undefined) => AsyncIterable<Props[]>) | undefined
+  .iterEdges?: ((ns: string, options: Pick<MatchEdgesOptions, "from_label" | "to_label" | "current_only">, page?: number | undefined) => AsyncIterable<EdgeRow[]>) | undefined
+  .countEdgesByNs: (fromLabel: string, toLabel: string, options?: CountEdgesOptions | undefined) => Promise<Map<string, number>>
+  .childNodes: (ns: string, parentLabel: string, parentId: string, edgeType: string, childLabel: string) => Promise<Props[]>
+  .deleteEdgesTouchingByType: (ns: string, label: string, id: string, type: string) => Promise<void>
+  .checkNodeWrites?: ((ns: string, label: string, rows: readonly NodeRow[]) => void) | undefined
+  .checkEdgeWrites?: ((ns: string, fromLabel: string, toLabel: string, rows: readonly EdgeWrite[]) => void) | undefined
+  .entitiesMatching?: ((ns: string, keys: Iterable<string>) => Promise<Props[]>) | undefined
+  .readPlan?: ((ns: string, plan: StorePlan) => Promise<[string, Props, CypherRow[]]>) | undefined
+  .seedCandidates?: ((ns: string, terms: readonly string[]) => Promise<Props[]>) | undefined
+  .answerCandidates?: ((ns: string, keys: string[], every: boolean) => Promise<Props[]>) | undefined
+  .answerVocabulary?: ((ns: string) => Promise<AnswerVocabulary>) | undefined
+  .valueCandidates?: ((ns: string, spellings: string[][]) => Promise<Props[]>) | undefined
+  .missingNameIndexes?: (() => Promise<string[]>) | undefined
+  .nodesExist?: ((ns: string, label: string, ids: readonly string[]) => Promise<Set<string>>) | undefined
+  .edgeVersions?: ((ns: string, fromLabel: string | null, toLabel: string | null, ids: readonly string[]) => Promise<EdgeRow[] | null>) | undefined
+  .childrenOf?: ((ns: string, parentLabel: string, parentIds: readonly string[], edgeType: string, childLabel: string) => Promise<Map<string, Props[]>>) | undefined
+type src/index.ts HeldFact
+  .kind: "relation" | "preference" | "decision"
+  .reason: "quote_missing" | "quote_too_short" | "quote_not_found"
+  .quote: string | null
+  .fact: JsonObject
+  .source_id: string | null
+  .chunk_id: string | null
+src/index.ts HydraDBCloudStore: class
+  new(database: string, options: HydraDBCloudStoreOptions): HydraDBCloudStore
+  .isolatesProcesses: true
+  .parallelReads: 4
+  .uri: string
+  .runCypher: (query: string, params?: Record<string, JsonValue> | null | undefined, _limits?: CypherLimits) => Promise<CypherResult>
+  .holdWriters: <T>(fn: () => Promise<T>) => Promise<T>
+  .initialize: () => Promise<void>
+  .close: () => Promise<void>
+  .getNode: (ns: string, label: string, id: string) => Promise<Props | null>
+  .nodeExists: (ns: string, label: string, id: string) => Promise<boolean>
+  .nodesExist: (ns: string, label: string, ids: readonly string[]) => Promise<Set<string>>
+  .lockNode: ((ns: string, label: string, id: string) => Promise<void>) & ((ns: string, label: string, id: string) => Promise<void>)
+  .upsertNode: (ns: string, label: string, id: string, props: Props, options?: UpsertNodeOptions) => Promise<void>
+  .upsertNodes: (ns: string, label: string, rows: readonly NodeRow[], options?: UpsertNodeOptions) => Promise<void>
+  .createEdges: (ns: string, fromLabel: string, toLabel: string, rows: readonly EdgeWrite[]) => Promise<void>
+  .removeNodeLabel: (ns: string, label: string, id: string, dropLabel: string) => Promise<void>
+  .matchNodes: (ns: string, label: string, options?: MatchNodesOptions) => Promise<Props[]>
+  .entitiesMatching: (ns: string, keys: Iterable<string>) => Promise<Props[]>
+  .countNodesInNs: (ns: string, label: string) => Promise<number>
+  .countEdgeVersionsInNs: (ns: string) => Promise<[string, string, boolean, number][]>
+  .catalog: (ns: string) => Promise<[string[], string[]]>
+  .countNodesByNs: (label: string) => Promise<Map<string, number>>
+  .deleteNode: (ns: string, label: string, id: string) => Promise<void>
+  .deleteNodes: (ns: string, label: string, ids: readonly string[]) => Promise<void>
+  .deleteNodesBy: (ns: string, label: string, equals: Props) => Promise<number>
+  .createEdge: (ns: string, type: string, fromLabel: string, fromId: string, toLabel: string, toId: string, props: Props) => Promise<boolean>
+  .getCurrentEdge: (ns: string, id: string) => Promise<EdgeRow | null>
+  .listEdgeVersions: (ns: string, id: string) => Promise<EdgeRow[]>
+  .edgeVersions: (ns: string, fromLabel: string | null, toLabel: string | null, ids: readonly string[]) => Promise<EdgeRow[] | null>
+  .updateCurrentEdge: (ns: string, id: string, props: Props) => Promise<void>
+  .deleteEdges: (ns: string, id: string, revisions?: readonly number[] | undefined) => Promise<number>
+  .matchEdges: (ns: string, options: MatchEdgesOptions) => Promise<EdgeRow[]>
+  .countEdgesByNs: (fromLabel: string, toLabel: string, options?: CountEdgesOptions) => Promise<Map<string, number>>
+  .readPlan: (ns: string, plan: StorePlan) => Promise<[string, Props, CypherRow[]]>
+  .childNodes: (ns: string, parentLabel: string, parentId: string, edgeType: string, childLabel: string) => Promise<Props[]>
+  .deleteEdgesTouchingByType: (ns: string, label: string, id: string, type: string) => Promise<void>
+  .lockRefreshesReads: boolean
+  .transaction: <T>(this: GraphPrimitives, fn: (tx: GraphPrimitives) => Promise<T>) => Promise<T>
+  .writeQueueKey: () => object
+type src/index.ts HydraDBCloudStoreOptions
+  .api_key: string
+  .collection?: string | undefined
+  .uri?: string | undefined
+src/index.ts HydraDBStore: class
+  new(uri: string, options?: HydraDBStoreOptions): HydraDBStore
+  .isolatesProcesses: true
+  .parallelReads: 4
+  .queryLabels: readonly string[]
+  .relationEdge: "RELATES"
+  .typeMatch: "match (n:Entity) and filter on n.type = '{}'"
+  .typeLabel: RegExp
+  .runCypher: (query: string, params?: Record<string, JsonValue> | null | undefined, limits?: CypherLimits) => Promise<CypherResult>
+  .holdWriters: <T>(fn: () => Promise<T>) => Promise<T>
+  .transaction: <T>(fn: (tx: GraphPrimitives) => Promise<T>) => Promise<T>
+  .initialize: () => Promise<void>
+  .close: () => Promise<void>
+  .getNode: (ns: string, label: string, id: string) => Promise<Props | null>
+  .nodeExists: (ns: string, label: string, id: string) => Promise<boolean>
+  .nodesExist: (ns: string, label: string, ids: readonly string[]) => Promise<Set<string>>
+  .checkNodeWrites: (ns: string, label: string, rows: readonly NodeRow[]) => void
+  .checkEdgeWrites: (ns: string, fromLabel: string, toLabel: string, rows: readonly EdgeWrite[]) => void
+  .upsertNode: (ns: string, label: string, id: string, props: Props, options?: UpsertNodeOptions) => Promise<void>
+  .upsertNodes: (ns: string, label: string, rows: readonly NodeRow[], options?: UpsertNodeOptions) => Promise<void>
+  .upsertNewNodes: (ns: string, label: string, rows: readonly NodeRow[], options?: UpsertNodeOptions) => Promise<void>
+  .entitiesMatching: (ns: string, keys: Iterable<string>) => Promise<Props[]>
+  .removeNodeLabel: (ns: string, label: string, id: string, dropLabel: string) => Promise<void>
+  .matchNodes: (ns: string, label: string, options?: MatchNodesOptions) => Promise<Props[]>
+  .countNodesByNs: (label: string) => Promise<Map<string, number>>
+  .countEdgesByNs: (fromLabel: string, toLabel: string, options?: CountEdgesOptions) => Promise<Map<string, number>>
+  .countNodesInNs: (ns: string, label: string) => Promise<number>
+  .countEdgeVersionsInNs: (ns: string) => Promise<[string, string, boolean, number][]>
+  .deleteNode: (ns: string, label: string, id: string) => Promise<void>
+  .deleteNodes: (ns: string, label: string, ids: readonly string[]) => Promise<void>
+  .deleteNamespaceNodes: (ns: string, labels: readonly string[]) => Promise<Map<string, number>>
+  .deleteNodesBy: (ns: string, label: string, equals: Props) => Promise<number>
+  .createEdge: (ns: string, type: string, fromLabel: string, fromId: string, toLabel: string, toId: string, props: Props) => Promise<boolean>
+  .createEdges: (ns: string, fromLabel: string, toLabel: string, rows: readonly EdgeWrite[]) => Promise<void>
+  .getCurrentEdge: (ns: string, id: string) => Promise<EdgeRow | null>
+  .listEdgeVersions: (ns: string, id: string) => Promise<EdgeRow[]>
+  .edgeVersions: (ns: string, fromLabel: string | null, toLabel: string | null, ids: readonly string[]) => Promise<EdgeRow[] | null>
+  .updateCurrentEdge: (ns: string, id: string, props: Props) => Promise<void>
+  .deleteEdges: (ns: string, id: string, revisions?: readonly number[] | undefined) => Promise<number>
+  .deleteEdgesFrom: (ns: string, ids: readonly string[], sources: readonly string[]) => Promise<number>
+  .matchEdges: (ns: string, options: MatchEdgesOptions) => Promise<EdgeRow[]>
+  .readPlan: (ns: string, plan: StorePlan) => Promise<[string, Props, CypherRow[]]>
+  .childNodes: (ns: string, parentLabel: string, parentId: string, edgeType: string, childLabel: string) => Promise<Props[]>
+  .childrenOf: (ns: string, parentLabel: string, parentIds: readonly string[], edgeType: string, childLabel: string) => Promise<Map<string, Props[]>>
+  .deleteEdgesTouchingByType: (ns: string, label: string, id: string, type: string) => Promise<void>
+  .lockRefreshesReads: boolean
+  .lockNode: (ns: string, label: string, id: string) => Promise<void>
+  .writeQueueKey: () => object
+type src/index.ts HydraDBStoreOptions = BoltStoreOptions & { tenant?: string | null | undefined; sub_tenant?: string | null | undefined; read_timeout?: number | null | undefined; }
+type src/index.ts ImpactResult
+  .start: Entity
+  .reached: ImpactedEntity[]
+  .truncated: boolean
+type src/index.ts ImpactedEntity
+  .entity: Entity
+  .distance: number
+  .via: Relation
+type src/index.ts InsertExtractOptions
+  .source_id?: string | null | undefined
+  .instructions?: { entities?: string | null | undefined; relations?: string | null | undefined; preferences?: string | null | undefined; decisions?: string | null | undefined; } | null | undefined
+  .prompts?: { entities?: { system: string; user: string; version: string; } | null | undefined; relations?: { system: string; user: string; version: string; } | null | undefined; preferences?: { system: string; user: string; version: string; } | null | undefined; decisions?: { system: string; user: string; version: string; } | null | undefined; } | null | undefined
+  .schema?: { name?: string | null | undefined; version?: string | null | undefined; entities?: { name: string; description?: string | null | undefined; aliases?: string[] | undefined; synonyms?: string[] | undefined; properties?: { name: string; type?: "string" | "boolean" | "json" | "integer" | "float" | "datetime" | undefined; required?: boolean | undefined; description?: string | null | undefined; enum?: readonly string[] | null | undefined; minimum?: number | null | undefined; maximum?: number | null | undefined; pattern?: string | null | undefined; }[] | undefined; parent?: string | null | undefined; mappings?: { source?: string | null | undefined; table?: string | null | undefined; column?: string | null | undefined; }[] | undefined; definitions?: { name: string; expression: string; description?: string | null | undefined; synonyms?: string[] | undefined; certified?: boolean | undefined; }[] | undefined; certified?: boolean | undefined; }[] | undefined; relations?: { type: string; description?: string | null | undefined; aliases?: string[] | undefined; synonyms?: string[] | undefined; certified?: boolean | undefined; to?: { types?: string[] | undefined; min_count?: number | null | undefined; max_count?: number | null | undefined; } | undefined; properties?: { name: string; type?: "string" | "boolean" | "json" | "integer" | "float" | "datetime" | undefined; required?: boolean | undefined; description?: string | null | undefined; enum?: readonly string[] | null | undefined; minimum?: number | null | undefined; maximum?: number | null | undefined; pattern?: string | null | undefined; }[] | undefined; from?: { types?: string[] | undefined; min_count?: number | null | undefined; max_count?: number | null | undefined; } | undefined; from_?: { types?: string[] | undefined; min_count?: number | null | undefined; max_count?: number | null | undefined; } | undefined; }[] | undefined; } | { name: string | null; version: string | null; entities: { name: string; description: string | null; aliases: string[]; synonyms: string[]; properties: { name: string; type: "string" | "boolean" | "json" | "integer" | "float" | "datetime"; required: boolean; description: string | null; enum: readonly string[] | undefined; minimum: number | undefined; maximum: number | undefined; pattern: string | undefined; }[]; parent: string | null; mappings: { source: string | null; table: string | null; column: string | null; }[]; definitions: { name: string; expression: string; description: string | null; synonyms: string[]; certified: boolean; }[]; certified: boolean; }[]; relations: { from: { types: string[]; min_count: number | null; max_count: number | null; }; to: { types: string[]; min_count: number | null; max_count: number | null; }; properties: { name: string; type: "string" | "boolean" | "json" | "integer" | "float" | "datetime"; required: boolean; description: string | null; enum: readonly string[] | undefined; minimum: number | undefined; maximum: number | undefined; pattern: string | undefined; }[]; type: string; description: string | null; aliases: string[]; synonyms: string[]; certified: boolean; }[]; } | null | undefined
+  .chunking?: "tokens" | "markdown" | undefined
+  .chunk_size?: number | null | undefined
+  .chunk_overlap?: number | null | undefined
+  .redact?: Redact | null | undefined
+type src/index.ts InsertFactsOptions
+  .source_id?: string | null | undefined
+  .event_time?: string | Date | null | undefined
+  .schema?: { name?: string | null | undefined; version?: string | null | undefined; entities?: { name: string; description?: string | null | undefined; aliases?: string[] | undefined; synonyms?: string[] | undefined; properties?: { name: string; type?: "string" | "boolean" | "json" | "integer" | "float" | "datetime" | undefined; required?: boolean | undefined; description?: string | null | undefined; enum?: readonly string[] | null | undefined; minimum?: number | null | undefined; maximum?: number | null | undefined; pattern?: string | null | undefined; }[] | undefined; parent?: string | null | undefined; mappings?: { source?: string | null | undefined; table?: string | null | undefined; column?: string | null | undefined; }[] | undefined; definitions?: { name: string; expression: string; description?: string | null | undefined; synonyms?: string[] | undefined; certified?: boolean | undefined; }[] | undefined; certified?: boolean | undefined; }[] | undefined; relations?: { type: string; description?: string | null | undefined; aliases?: string[] | undefined; synonyms?: string[] | undefined; certified?: boolean | undefined; to?: { types?: string[] | undefined; min_count?: number | null | undefined; max_count?: number | null | undefined; } | undefined; properties?: { name: string; type?: "string" | "boolean" | "json" | "integer" | "float" | "datetime" | undefined; required?: boolean | undefined; description?: string | null | undefined; enum?: readonly string[] | null | undefined; minimum?: number | null | undefined; maximum?: number | null | undefined; pattern?: string | null | undefined; }[] | undefined; from?: { types?: string[] | undefined; min_count?: number | null | undefined; max_count?: number | null | undefined; } | undefined; from_?: { types?: string[] | undefined; min_count?: number | null | undefined; max_count?: number | null | undefined; } | undefined; }[] | undefined; } | { name: string | null; version: string | null; entities: { name: string; description: string | null; aliases: string[]; synonyms: string[]; properties: { name: string; type: "string" | "boolean" | "json" | "integer" | "float" | "datetime"; required: boolean; description: string | null; enum: readonly string[] | undefined; minimum: number | undefined; maximum: number | undefined; pattern: string | undefined; }[]; parent: string | null; mappings: { source: string | null; table: string | null; column: string | null; }[]; definitions: { name: string; expression: string; description: string | null; synonyms: string[]; certified: boolean; }[]; certified: boolean; }[]; relations: { from: { types: string[]; min_count: number | null; max_count: number | null; }; to: { types: string[]; min_count: number | null; max_count: number | null; }; properties: { name: string; type: "string" | "boolean" | "json" | "integer" | "float" | "datetime"; required: boolean; description: string | null; enum: readonly string[] | undefined; minimum: number | undefined; maximum: number | undefined; pattern: string | undefined; }[]; type: string; description: string | null; aliases: string[]; synonyms: string[]; certified: boolean; }[]; } | null | undefined
+  .schema_mode?: "off" | "warn" | "strict" | null | undefined
+  .resolver?: "default" | "llm" | "exact" | EntityResolver | "fuzzy" | null | undefined
+  .contradiction?: "off" | "warn" | "supersede" | "llm" | null | undefined
+  .placeholders?: boolean | undefined
+  .redact?: Redact | null | undefined
+type src/index.ts InsertResult
+  .source_id: string | null
+  .source_version: string | null
+  .created_at: Date
+  .entities: Entity[]
+  .relations: Relation[]
+  .preferences: Preference[]
+  .decisions: DecisionTrace[]
+  .warnings: InsertWarning[]
+  .held: HeldFact[]
+  .merges: MergeRecord[]
+  .tiers: Record<string, string>
+  .source_diff: SourceDiff | null
+  .status: Outcome
+  .outcomes: Record<string, Record<Outcome, number>>
+type src/index.ts InsertTextOptions
+  .source_id?: string | null | undefined
+  .event_time?: string | Date | null | undefined
+  .metadata?: JsonObject | null | undefined
+  .instructions?: { entities?: string | null | undefined; relations?: string | null | undefined; preferences?: string | null | undefined; decisions?: string | null | undefined; } | null | undefined
+  .prompts?: { entities?: { system: string; user: string; version: string; } | null | undefined; relations?: { system: string; user: string; version: string; } | null | undefined; preferences?: { system: string; user: string; version: string; } | null | undefined; decisions?: { system: string; user: string; version: string; } | null | undefined; } | null | undefined
+  .schema?: { name?: string | null | undefined; version?: string | null | undefined; entities?: { name: string; description?: string | null | undefined; aliases?: string[] | undefined; synonyms?: string[] | undefined; properties?: { name: string; type?: "string" | "boolean" | "json" | "integer" | "float" | "datetime" | undefined; required?: boolean | undefined; description?: string | null | undefined; enum?: readonly string[] | null | undefined; minimum?: number | null | undefined; maximum?: number | null | undefined; pattern?: string | null | undefined; }[] | undefined; parent?: string | null | undefined; mappings?: { source?: string | null | undefined; table?: string | null | undefined; column?: string | null | undefined; }[] | undefined; definitions?: { name: string; expression: string; description?: string | null | undefined; synonyms?: string[] | undefined; certified?: boolean | undefined; }[] | undefined; certified?: boolean | undefined; }[] | undefined; relations?: { type: string; description?: string | null | undefined; aliases?: string[] | undefined; synonyms?: string[] | undefined; certified?: boolean | undefined; to?: { types?: string[] | undefined; min_count?: number | null | undefined; max_count?: number | null | undefined; } | undefined; properties?: { name: string; type?: "string" | "boolean" | "json" | "integer" | "float" | "datetime" | undefined; required?: boolean | undefined; description?: string | null | undefined; enum?: readonly string[] | null | undefined; minimum?: number | null | undefined; maximum?: number | null | undefined; pattern?: string | null | undefined; }[] | undefined; from?: { types?: string[] | undefined; min_count?: number | null | undefined; max_count?: number | null | undefined; } | undefined; from_?: { types?: string[] | undefined; min_count?: number | null | undefined; max_count?: number | null | undefined; } | undefined; }[] | undefined; } | { name: string | null; version: string | null; entities: { name: string; description: string | null; aliases: string[]; synonyms: string[]; properties: { name: string; type: "string" | "boolean" | "json" | "integer" | "float" | "datetime"; required: boolean; description: string | null; enum: readonly string[] | undefined; minimum: number | undefined; maximum: number | undefined; pattern: string | undefined; }[]; parent: string | null; mappings: { source: string | null; table: string | null; column: string | null; }[]; definitions: { name: string; expression: string; description: string | null; synonyms: string[]; certified: boolean; }[]; certified: boolean; }[]; relations: { from: { types: string[]; min_count: number | null; max_count: number | null; }; to: { types: string[]; min_count: number | null; max_count: number | null; }; properties: { name: string; type: "string" | "boolean" | "json" | "integer" | "float" | "datetime"; required: boolean; description: string | null; enum: readonly string[] | undefined; minimum: number | undefined; maximum: number | undefined; pattern: string | undefined; }[]; type: string; description: string | null; aliases: string[]; synonyms: string[]; certified: boolean; }[]; } | null | undefined
+  .schema_mode?: "off" | "warn" | "strict" | null | undefined
+  .resolver?: "default" | "llm" | "exact" | EntityResolver | "fuzzy" | null | undefined
+  .contradiction?: "off" | "warn" | "supersede" | "llm" | null | undefined
+  .replace_source?: boolean | undefined
+  .chunking?: "tokens" | "markdown" | undefined
+  .chunk_size?: number | null | undefined
+  .chunk_overlap?: number | null | undefined
+  .facts?: FactsInput | null | undefined
+  .redact?: Redact | null | undefined
+  .force?: boolean | undefined
+  .restate?: boolean | undefined
+type src/index.ts InsertWarning
+  .code: string
+  .message: string
+  .source_id: string | null
+  .chunk_id: string | null
+  .merge_id: string | null
+type src/index.ts JsonObject
+type src/index.ts JsonValue = string | number | boolean | JsonValue[] | readonly JsonValue[] | { [key: string]: JsonValue; } | null
+src/index.ts KuzuStore: class
+  new(path?: string, options?: KuzuStoreOptions): KuzuStore
+  .queryLabels: readonly string[]
+  .relationEdge: "R"
+  .typeMatch: "match (n:N) and filter on json_extract(n.doc, 'type') = '\"{}\"'"
+  .isolatesProcesses: true
+  .releaseRead: () => void
+  .writeQueueKey: () => object
+  .runCypher: (query: string, params?: Record<string, JsonValue> | null | undefined, limits?: CypherLimits) => Promise<CypherResult>
+  .transaction: <T>(fn: (tx: GraphPrimitives) => Promise<T>) => Promise<T>
+  .initialize: () => Promise<void>
+  .entitiesMatching: (ns: string, keys: Iterable<string>) => Promise<Props[]>
+  .close: () => Promise<void>
+  .getNode: (ns: string, label: string, id: string) => Promise<Props | null>
+  .nodeExists: (ns: string, label: string, id: string) => Promise<boolean>
+  .nodesExist: (ns: string, label: string, ids: readonly string[]) => Promise<Set<string>>
+  .upsertNode: (ns: string, label: string, id: string, props: Props, options?: UpsertNodeOptions) => Promise<void>
+  .upsertNodes: (ns: string, label: string, rows: readonly NodeRow[], options?: UpsertNodeOptions) => Promise<void>
+  .createEdges: (ns: string, fromLabel: string, toLabel: string, rows: readonly EdgeWrite[]) => Promise<void>
+  .removeNodeLabel: () => Promise<void>
+  .matchNodes: (ns: string, label: string, options?: MatchNodesOptions) => Promise<Props[]>
+  .iterNodes: (ns: string, label: string, page?: number) => AsyncGenerator<Props[], any, any>
+  .iterEdges: (ns: string, options: Pick<MatchEdgesOptions, "from_label" | "to_label" | "current_only">, page?: number) => AsyncGenerator<EdgeRow[], any, any>
+  .countNodesInNs: (ns: string, label: string) => Promise<number>
+  .countEdgeVersionsInNs: (ns: string) => Promise<[string, string, boolean, number][]>
+  .catalog: (ns: string) => Promise<[string[], string[]]>
+  .countNodesByNs: (label: string) => Promise<Map<string, number>>
+  .countEdgesByNs: (fromLabel: string, toLabel: string, options?: CountEdgesOptions) => Promise<Map<string, number>>
+  .deleteNode: (ns: string, label: string, id: string) => Promise<void>
+  .deleteNodes: (ns: string, label: string, ids: readonly string[]) => Promise<void>
+  .deleteNodesBy: (ns: string, label: string, equals: Props) => Promise<number>
+  .createEdge: (ns: string, type: string, fromLabel: string, fromId: string, toLabel: string, toId: string, props: Props) => Promise<boolean>
+  .getCurrentEdge: (ns: string, id: string) => Promise<EdgeRow | null>
+  .listEdgeVersions: (ns: string, id: string) => Promise<EdgeRow[]>
+  .edgeVersions: (ns: string, fromLabel: string | null, toLabel: string | null, ids: readonly string[]) => Promise<EdgeRow[] | null>
+  .updateCurrentEdge: (ns: string, id: string, props: Props) => Promise<void>
+  .deleteEdges: (ns: string, id: string, revisions?: readonly number[] | undefined) => Promise<number>
+  .matchEdges: (ns: string, options: MatchEdgesOptions) => Promise<EdgeRow[]>
+  .readPlan: (ns: string, plan: StorePlan) => Promise<[string, Props, CypherRow[]]>
+  .childNodes: (ns: string, _parentLabel: string, parentId: string, edgeType: string, childLabel: string) => Promise<Props[]>
+  .deleteEdgesTouchingByType: (ns: string, _label: string, id: string, type: string) => Promise<void>
+  .lockRefreshesReads: boolean
+  .lockNode: (ns: string, label: string, id: string) => Promise<void>
+  .holdWriters: <T>(fn: () => Promise<T>) => Promise<T>
+type src/index.ts KuzuStoreOptions
+  .buffer_pool_size?: number | undefined
+  .max_db_size?: number | undefined
+  .compression?: boolean | undefined
+  .read_only?: boolean | undefined
+type src/index.ts LLMArg = string | object | { provider: string; model: string; api_key?: string | SecretStr | null | undefined; base_url?: string | null | undefined; temperature?: number | undefined; max_retries?: number | undefined; timeout?: number | null | undefined; concurrency?: number | undefined; max_tokens?: number | null | undefined; } | LLMClient | null | undefined
+type src/index.ts LLMClient
+  .generate: <T>(args: { system: string; user: string; output: ZodType<T, unknown, $ZodTypeInternals<T, unknown>>; }) => Promise<T>
+type src/index.ts LLMConfig = { provider: string; model: string; api_key?: string | SecretStr | null | undefined; base_url?: string | null | undefined; temperature?: number | undefined; max_retries?: number | undefined; timeout?: number | null | undefined; concurrency?: number | undefined; max_tokens?: number | null | undefined; }
+src/index.ts LLMExtractor: class
+  new(llm: string | LLMClient | null, options?: LLMExtractorOptions): LLMExtractor
+  .held: Set<string> | null
+  .heldFacts: HeldFact[]
+  .settings: () => Record<string, unknown>
+  .extract: (document: ParsedDocument) => Promise<{ entities: { id: string | null; type: string; name: string; aliases: string[]; external_ids: Record<string, string>; properties: Record<string, JsonValue>; }[]; relations: { id: string | null; from_entity: string; type: string; to_entity: string; properties: Record<string, JsonValue>; event_time: Date | null; evidence: { source_id: string; chunk_id: string | null; quote: string | null; start_offset: number | null; end_offset: number | null; confidence: number | null; alignment: NonNullable<"exact" | "normalized"> | null; }[]; certifications: ({ by: string; at: Date | null; until: Date | null; } & { at: Date; })[] | undefined; }[]; preferences: { id: string | null; subject_entity: string; stance: "preference" | "disinterest"; key: string; value_entity: string; about_entity: string | null; strength: number | null; properties: Record<string, JsonValue>; event_time: Date | null; }[]; decisions: { id: string | null; title: string; steps: string[]; actor_entity: string | null; summary: string | null; rationale: string | null; outcome_entity: string | null; alternative_entities: string[]; status: NonNullable<"reversed" | "active" | "completed"> | null; event_time: Date | null; }[]; extraction_fingerprint: string | null; }>
+  .popWarnings: () => InsertWarning[]
+type src/index.ts LLMExtractorOptions
+  .llm_tasks?: Partial<Record<ObjectType, LLMTask<LLMArg>>> | undefined
+  .prompts?: { entities?: { system: string; user: string; version: string; } | null | undefined; relations?: { system: string; user: string; version: string; } | null | undefined; preferences?: { system: string; user: string; version: string; } | null | undefined; decisions?: { system: string; user: string; version: string; } | null | undefined; } | null | undefined
+  .instructions?: { entities?: string | null | undefined; relations?: string | null | undefined; preferences?: string | null | undefined; decisions?: string | null | undefined; } | null | undefined
+  .call_prompts?: { entities?: { system: string; user: string; version: string; } | null | undefined; relations?: { system: string; user: string; version: string; } | null | undefined; preferences?: { system: string; user: string; version: string; } | null | undefined; decisions?: { system: string; user: string; version: string; } | null | undefined; } | null | undefined
+  .call_instructions?: { entities?: string | null | undefined; relations?: string | null | undefined; preferences?: string | null | undefined; decisions?: string | null | undefined; } | null | undefined
+  .schema?: { name: string | null; version: string | null; entities: { name: string; description: string | null; aliases: string[]; synonyms: string[]; properties: { name: string; type: "string" | "boolean" | "json" | "integer" | "float" | "datetime"; required: boolean; description: string | null; enum: readonly string[] | undefined; minimum: number | undefined; maximum: number | undefined; pattern: string | undefined; }[]; parent: string | null; mappings: { source: string | null; table: string | null; column: string | null; }[]; definitions: { name: string; expression: string; description: string | null; synonyms: string[]; certified: boolean; }[]; certified: boolean; }[]; relations: { from: { types: string[]; min_count: number | null; max_count: number | null; }; to: { types: string[]; min_count: number | null; max_count: number | null; }; properties: { name: string; type: "string" | "boolean" | "json" | "integer" | "float" | "datetime"; required: boolean; description: string | null; enum: readonly string[] | undefined; minimum: number | undefined; maximum: number | undefined; pattern: string | undefined; }[]; type: string; description: string | null; aliases: string[]; synonyms: string[]; certified: boolean; }[]; } | null | undefined
+  .source_id?: string | null | undefined
+  .chunking?: "tokens" | "markdown" | undefined
+  .sizes?: [number, number] | null | undefined
+  .stored?: ((names: string[]) => Promise<string[]>) | null | undefined
+src/index.ts LLMResolver: class
+  new(llm: LLMArg, options?: LLMResolverOptions): LLMResolver
+  .within_batch: true
+  .band: readonly [number, number]
+  .max_questions: number
+  .resolve: (candidate: { id: string | null; type: string; name: string; aliases: string[]; external_ids: Record<string, string>; properties: Record<string, JsonValue>; }, existing: readonly Entity[]) => Promise<ResolutionDecision>
+type src/index.ts LLMResolverOptions
+  .band?: readonly [number, number] | undefined
+  .max_questions?: number | undefined
+type src/index.ts LLMTask
+  .enabled?: boolean | undefined
+  .model?: Model | undefined
+  .max_tokens?: number | undefined
+  .quotes?: boolean | undefined
+type src/index.ts LLMTasks = { entities?: LLMTask<LLMArg> | undefined; relations?: LLMTask<LLMArg> | undefined; preferences?: LLMTask<LLMArg> | undefined; decisions?: LLMTask<LLMArg> | undefined; resolution?: LLMTask<LLMArg> | undefined; contradiction?: LLMTask<LLMArg> | undefined; seeds?: EmbeddingTask | undefined; rerank?: EmbeddingTask | undefined; }
+src/index.ts LadybugStore: class
+  new(path?: string, options?: KuzuStoreOptions): LadybugStore
+  .queryLabels: readonly string[]
+  .relationEdge: "R"
+  .typeMatch: "match (n:N) and filter on json_extract(n.doc, 'type') = '\"{}\"'"
+  .isolatesProcesses: true
+  .releaseRead: () => void
+  .writeQueueKey: () => object
+  .runCypher: (query: string, params?: Record<string, JsonValue> | null | undefined, limits?: CypherLimits) => Promise<CypherResult>
+  .transaction: <T>(fn: (tx: GraphPrimitives) => Promise<T>) => Promise<T>
+  .initialize: () => Promise<void>
+  .entitiesMatching: (ns: string, keys: Iterable<string>) => Promise<Props[]>
+  .close: () => Promise<void>
+  .getNode: (ns: string, label: string, id: string) => Promise<Props | null>
+  .nodeExists: (ns: string, label: string, id: string) => Promise<boolean>
+  .nodesExist: (ns: string, label: string, ids: readonly string[]) => Promise<Set<string>>
+  .upsertNode: (ns: string, label: string, id: string, props: Props, options?: UpsertNodeOptions) => Promise<void>
+  .upsertNodes: (ns: string, label: string, rows: readonly NodeRow[], options?: UpsertNodeOptions) => Promise<void>
+  .createEdges: (ns: string, fromLabel: string, toLabel: string, rows: readonly EdgeWrite[]) => Promise<void>
+  .removeNodeLabel: () => Promise<void>
+  .matchNodes: (ns: string, label: string, options?: MatchNodesOptions) => Promise<Props[]>
+  .iterNodes: (ns: string, label: string, page?: number) => AsyncGenerator<Props[], any, any>
+  .iterEdges: (ns: string, options: Pick<MatchEdgesOptions, "from_label" | "to_label" | "current_only">, page?: number) => AsyncGenerator<EdgeRow[], any, any>
+  .countNodesInNs: (ns: string, label: string) => Promise<number>
+  .countEdgeVersionsInNs: (ns: string) => Promise<[string, string, boolean, number][]>
+  .catalog: (ns: string) => Promise<[string[], string[]]>
+  .countNodesByNs: (label: string) => Promise<Map<string, number>>
+  .countEdgesByNs: (fromLabel: string, toLabel: string, options?: CountEdgesOptions) => Promise<Map<string, number>>
+  .deleteNode: (ns: string, label: string, id: string) => Promise<void>
+  .deleteNodes: (ns: string, label: string, ids: readonly string[]) => Promise<void>
+  .deleteNodesBy: (ns: string, label: string, equals: Props) => Promise<number>
+  .createEdge: (ns: string, type: string, fromLabel: string, fromId: string, toLabel: string, toId: string, props: Props) => Promise<boolean>
+  .getCurrentEdge: (ns: string, id: string) => Promise<EdgeRow | null>
+  .listEdgeVersions: (ns: string, id: string) => Promise<EdgeRow[]>
+  .edgeVersions: (ns: string, fromLabel: string | null, toLabel: string | null, ids: readonly string[]) => Promise<EdgeRow[] | null>
+  .updateCurrentEdge: (ns: string, id: string, props: Props) => Promise<void>
+  .deleteEdges: (ns: string, id: string, revisions?: readonly number[] | undefined) => Promise<number>
+  .matchEdges: (ns: string, options: MatchEdgesOptions) => Promise<EdgeRow[]>
+  .readPlan: (ns: string, plan: StorePlan) => Promise<[string, Props, CypherRow[]]>
+  .childNodes: (ns: string, _parentLabel: string, parentId: string, edgeType: string, childLabel: string) => Promise<Props[]>
+  .deleteEdgesTouchingByType: (ns: string, _label: string, id: string, type: string) => Promise<void>
+  .lockRefreshesReads: boolean
+  .lockNode: (ns: string, label: string, id: string) => Promise<void>
+  .holdWriters: <T>(fn: () => Promise<T>) => Promise<T>
+type src/index.ts Level = "light" | "balanced" | "max"
+type src/index.ts LintIssue
+  .code: "orphan_entity" | "unsupported_fact" | "stale_decision_step" | "type_off_schema" | "missing_required_property" | "property_type_mismatch" | "property_rule_violation" | "endpoint_type_violation" | "cardinality_violation" | "unresolved_placeholder" | "missing_trgm_index" | "similar_namespace"
+  .count: number
+  .sample: string[]
+type src/index.ts LogLevel = "info" | "warning"
+type src/index.ts Logger = (message: string, level: LogLevel) => void
+type src/index.ts MatchEdgesOptions
+  .from_label: string
+  .to_label?: string | null | undefined
+  .type?: string | null | undefined
+  .from_id?: string | null | undefined
+  .to_id?: string | null | undefined
+  .from_in?: readonly string[] | null | undefined
+  .to_in?: readonly string[] | null | undefined
+  .current_only?: boolean | undefined
+  .equals?: Props | null | undefined
+  .skip?: number | undefined
+  .limit?: number | undefined
+  .id_gt?: string | null | undefined
+type src/index.ts MatchNodesOptions
+  .equals?: Props | null | undefined
+  .any_of?: Record<string, readonly unknown[]> | null | undefined
+  .skip?: number | undefined
+  .limit?: number | undefined
+  .id_gt?: string | null | undefined
+type src/index.ts MatchedValue
+  .term: string
+  .entity_id: string
+  .property: string
+  .value: string
+type src/index.ts MergeRecord
+  .id: string
+  .survivor_id: string
+  .absorbed_id: string
+  .absorbed: JsonObject
+  .reason: string
+  .confidence: number
+  .source_id: string | null
+  .source_ids: string[]
+  .added_aliases: string[]
+  .added_external_ids: string[]
+  .added_properties: string[]
+  .rewrites: MergeRewrite[]
+  .created_at: Date
+  .reverted_at: Date | null
+type src/index.ts MergeRewrite
+  .kind: "relation" | "preference" | "decision"
+  .id: string
+  .original: JsonObject
+  .rewritten: JsonObject
+  .existed: boolean
+  .dropped: boolean
+  .evidence: Evidence[]
+  .evidence_via: string[][]
+  .retired: boolean
+  .carried: JsonObject[]
+type src/index.ts MigrateAttributesResult
+  .dry_run: boolean
+  .entities: number
+  .conflicts: string[]
+type src/index.ts MissingInformation
+  .reason: "no_terms" | "not_stored" | "schema_only" | "not_connected" | "hub_only" | "no_shared_passage"
+  .terms: string[]
+src/index.ts NERExtractor: class
+  new(logged?: Set<string>): NERExtractor
+  .tier: "regex"
+  .extract: (document: ParsedDocument) => Promise<{ entities: { id: string | null; type: string; name: string; aliases: string[]; external_ids: Record<string, string>; properties: Record<string, JsonValue>; }[]; relations: { id: string | null; from_entity: string; type: string; to_entity: string; properties: Record<string, JsonValue>; event_time: Date | null; evidence: { source_id: string; chunk_id: string | null; quote: string | null; start_offset: number | null; end_offset: number | null; confidence: number | null; alignment: NonNullable<"exact" | "normalized"> | null; }[]; certifications: ({ by: string; at: Date | null; until: Date | null; } & { at: Date; })[] | undefined; }[]; preferences: { id: string | null; subject_entity: string; stance: "preference" | "disinterest"; key: string; value_entity: string; about_entity: string | null; strength: number | null; properties: Record<string, JsonValue>; event_time: Date | null; }[]; decisions: { id: string | null; title: string; steps: string[]; actor_entity: string | null; summary: string | null; rationale: string | null; outcome_entity: string | null; alternative_entities: string[]; status: NonNullable<"reversed" | "active" | "completed"> | null; event_time: Date | null; }[]; extraction_fingerprint: string | null; }>
+  .popWarnings: () => InsertWarning[]
+type src/index.ts NamespaceInfo
+  .namespace: string
+  .entities: number
+  .relations: number
+type src/index.ts Neighbor
+  .entity: Entity
+  .distance: number
+type src/index.ts NeighborsOptions
+  .depth?: number | undefined
+  .direction?: "out" | "in" | "both" | null | undefined
+  .types?: readonly string[] | null | undefined
+  .limit?: number | undefined
+  .as_of?: string | Date | null | undefined
+  .known_at?: string | Date | null | undefined
+  .valid_from?: string | Date | null | undefined
+  .valid_to?: string | Date | null | undefined
+  .valid_mode?: "overlaps" | "starts" | undefined
+  .at_commit?: string | null | undefined
+type src/index.ts NeighborsResult
+  .start: Entity
+  .neighbors: Neighbor[]
+  .relations: Relation[]
+  .truncated: boolean
+src/index.ts Neo4jStore: class
+  new(uri: string, options?: CypherStoreOptions): Neo4jStore
+  .runCypher: (query: string, params?: Record<string, JsonValue> | null | undefined, limits?: CypherLimits) => Promise<CypherResult>
+  .initialize: () => Promise<void>
+  .transaction: <T>(fn: (tx: GraphPrimitives) => Promise<T>) => Promise<T>
+  .close: () => Promise<void>
+  .getNode: (ns: string, label: string, id: string) => Promise<Props | null>
+  .nodeExists: (ns: string, label: string, id: string) => Promise<boolean>
+  .nodesExist: (ns: string, label: string, ids: readonly string[]) => Promise<Set<string>>
+  .lockNode: (ns: string, label: string, id: string) => Promise<void>
+  .upsertNode: (ns: string, label: string, id: string, props: Props, options?: UpsertNodeOptions) => Promise<void>
+  .upsertNodes: (ns: string, label: string, rows: readonly NodeRow[], options?: UpsertNodeOptions) => Promise<void>
+  .createEdges: (ns: string, fromLabel: string, toLabel: string, rows: readonly EdgeWrite[]) => Promise<void>
+  .removeNodeLabel: (ns: string, label: string, id: string, dropLabel: string) => Promise<void>
+  .matchNodes: (ns: string, label: string, options?: MatchNodesOptions) => Promise<Props[]>
+  .entitiesMatching: (ns: string, keys: Iterable<string>) => Promise<Props[]>
+  .countNodesInNs: (ns: string, label: string) => Promise<number>
+  .countEdgeVersionsInNs: (ns: string) => Promise<[string, string, boolean, number][]>
+  .catalog: (ns: string) => Promise<[string[], string[]]>
+  .countNodesByNs: (label: string) => Promise<Map<string, number>>
+  .deleteNode: (ns: string, label: string, id: string) => Promise<void>
+  .deleteNodes: (ns: string, label: string, ids: readonly string[]) => Promise<void>
+  .deleteNodesBy: (ns: string, label: string, equals: Props) => Promise<number>
+  .createEdge: (ns: string, type: string, fromLabel: string, fromId: string, toLabel: string, toId: string, props: Props) => Promise<boolean>
+  .getCurrentEdge: (ns: string, id: string) => Promise<EdgeRow | null>
+  .listEdgeVersions: (ns: string, id: string) => Promise<EdgeRow[]>
+  .edgeVersions: (ns: string, fromLabel: string | null, toLabel: string | null, ids: readonly string[]) => Promise<EdgeRow[] | null>
+  .updateCurrentEdge: (ns: string, id: string, props: Props) => Promise<void>
+  .deleteEdges: (ns: string, id: string, revisions?: readonly number[] | undefined) => Promise<number>
+  .matchEdges: (ns: string, options: MatchEdgesOptions) => Promise<EdgeRow[]>
+  .countEdgesByNs: (fromLabel: string, toLabel: string, options?: CountEdgesOptions) => Promise<Map<string, number>>
+  .readPlan: (ns: string, plan: StorePlan) => Promise<[string, Props, CypherRow[]]>
+  .childNodes: (ns: string, parentLabel: string, parentId: string, edgeType: string, childLabel: string) => Promise<Props[]>
+  .deleteEdgesTouchingByType: (ns: string, label: string, id: string, type: string) => Promise<void>
+type src/index.ts NodeRow = readonly [id: string, props: Props]
+src/index.ts NotFoundError: class
+  new(objectType: string, objectId: string, message?: string | undefined, options?: { namespace?: string | undefined; suggestion?: string | null | undefined; }): NotFoundError
+  .object_type: string
+  .object_id: string
+  .code: "invalid_argument" | "unknown_key" | "credential_in_project" | "invalid_setting" | "llm_required" | "embedder_required" | "schema_required" | "schema_violation" | "schema_outdated" | "immutable_identity" | "external_id_conflict" | "unknown_reference" | "relation_certified" | "relation_invalidated" | "preference_invalidated" | "merge_reverted" | "merge_order" | "invalid_cursor" | "invalid_resolver_decision" | "unbound_variable" | "unsupported_plan" | "read_only_query" | "remote_code_disabled" | "profile_required" | "tool_not_served" | "cypher_query_limit" | "cypher_run_limit" | "scan_too_large" | "delete_limit" | "missing_package" | "outdated_package" | "not_found" | "already_exists" | "extraction_failed" | "llm_auth_failed" | "llm_model_not_found" | "invalid_llm_output" | "invalid_prompt_template" | "query_failed" | "inexact_value" | "invalid_stored_data" | "graph_closed" | "store_closed" | "store_unreachable" | "store_locked" | "store_migration_required" | "store_not_started" | "store_auth_failed" | "plan_limit" | "unsupported_store_version" | "database_not_found" | "wrong_engine" | "read_only_store" | "unsupported_read" | "graph_unavailable" | "write_too_large" | "write_conflict" | "store_busy" | "connection_lost" | "internal_error"
+  .field?: string | undefined
+  .hint: string
+  .retryable: boolean
+  .docs: string
+  .agentGuide: string
+  .toJSON: () => ErrorFields
+  .name: string
+  .message: string
+  .stack?: string | undefined
+  .cause?: unknown
+type src/index.ts Outcome = "unchanged" | "updated" | "created"
+type src/index.ts Page
+  .items: T[]
+  .next_cursor: string | null
+type src/index.ts ParsedDecisionTraceInput = { id: string | null; title: string; steps: string[]; actor_entity: string | null; summary: string | null; rationale: string | null; outcome_entity: string | null; alternative_entities: string[]; status: NonNullable<"reversed" | "active" | "completed"> | null; event_time: Date | null; }
+type src/index.ts ParsedDocument
+  .text: string
+  .media_type: string
+  .metadata: JsonObject
+type src/index.ts ParsedEntityInput = { id: string | null; type: string; name: string; aliases: string[]; external_ids: Record<string, string>; properties: Record<string, JsonValue>; }
+type src/index.ts ParsedEvidenceInput = { source_id: string; chunk_id: string | null; quote: string | null; start_offset: number | null; end_offset: number | null; confidence: number | null; alignment: NonNullable<"exact" | "normalized"> | null; }
+type src/index.ts ParsedExtraction = { entities: { id: string | null; type: string; name: string; aliases: string[]; external_ids: Record<string, string>; properties: Record<string, JsonValue>; }[]; relations: { id: string | null; from_entity: string; type: string; to_entity: string; properties: Record<string, JsonValue>; event_time: Date | null; evidence: { source_id: string; chunk_id: string | null; quote: string | null; start_offset: number | null; end_offset: number | null; confidence: number | null; alignment: NonNullable<"exact" | "normalized"> | null; }[]; certifications: ({ by: string; at: Date | null; until: Date | null; } & { at: Date; })[] | undefined; }[]; preferences: { id: string | null; subject_entity: string; stance: "preference" | "disinterest"; key: string; value_entity: string; about_entity: string | null; strength: number | null; properties: Record<string, JsonValue>; event_time: Date | null; }[]; decisions: { id: string | null; title: string; steps: string[]; actor_entity: string | null; summary: string | null; rationale: string | null; outcome_entity: string | null; alternative_entities: string[]; status: NonNullable<"reversed" | "active" | "completed"> | null; event_time: Date | null; }[]; extraction_fingerprint: string | null; }
+type src/index.ts ParsedLLMConfig = { provider: string; model: string; api_key: SecretStr | null; base_url: string | null; temperature: number; max_retries: number; timeout: number | null; concurrency: number; max_tokens: number | null; }
+type src/index.ts ParsedPreferenceInput = { id: string | null; subject_entity: string; stance: "preference" | "disinterest"; key: string; value_entity: string; about_entity: string | null; strength: number | null; properties: Record<string, JsonValue>; event_time: Date | null; }
+type src/index.ts ParsedRelationInput = { id: string | null; from_entity: string; type: string; to_entity: string; properties: Record<string, JsonValue>; event_time: Date | null; evidence: { source_id: string; chunk_id: string | null; quote: string | null; start_offset: number | null; end_offset: number | null; confidence: number | null; alignment: NonNullable<"exact" | "normalized"> | null; }[]; certifications: ({ by: string; at: Date | null; until: Date | null; } & { at: Date; })[] | undefined; }
+type src/index.ts ParsedSchema = { name: string | null; version: string | null; entities: { name: string; description: string | null; aliases: string[]; synonyms: string[]; properties: { name: string; type: "string" | "boolean" | "json" | "integer" | "float" | "datetime"; required: boolean; description: string | null; enum: readonly string[] | undefined; minimum: number | undefined; maximum: number | undefined; pattern: string | undefined; }[]; parent: string | null; mappings: { source: string | null; table: string | null; column: string | null; }[]; definitions: { name: string; expression: string; description: string | null; synonyms: string[]; certified: boolean; }[]; certified: boolean; }[]; relations: { from: { types: string[]; min_count: number | null; max_count: number | null; }; to: { types: string[]; min_count: number | null; max_count: number | null; }; properties: { name: string; type: "string" | "boolean" | "json" | "integer" | "float" | "datetime"; required: boolean; description: string | null; enum: readonly string[] | undefined; minimum: number | undefined; maximum: number | undefined; pattern: string | undefined; }[]; type: string; description: string | null; aliases: string[]; synonyms: string[]; certified: boolean; }[]; }
+type src/index.ts PathResult
+  .start: Entity
+  .end: Entity
+  .found: boolean
+  .steps: PathStep[]
+  .truncated?: boolean | undefined
+type src/index.ts PathStep
+  .relation: Relation
+  .direction: "out" | "in"
+  .entity: Entity
+src/index.ts PgHydraDBStore: class
+  new(uri: string, options: PgHydraDBStoreOptions): PgHydraDBStore
+  .initialize: () => Promise<void>
+  .draftSchema: () => Promise<{ name: string | null; version: string | null; entities: { name: string; description: string | null; aliases: string[]; synonyms: string[]; properties: { name: string; type: "string" | "boolean" | "json" | "integer" | "float" | "datetime"; required: boolean; description: string | null; enum: readonly string[] | undefined; minimum: number | undefined; maximum: number | undefined; pattern: string | undefined; }[]; parent: string | null; mappings: { source: string | null; table: string | null; column: string | null; }[]; definitions: { name: string; expression: string; description: string | null; synonyms: string[]; certified: boolean; }[]; certified: boolean; }[]; relations: { from: { types: string[]; min_count: number | null; max_count: number | null; }; to: { types: string[]; min_count: number | null; max_count: number | null; }; properties: { name: string; type: "string" | "boolean" | "json" | "integer" | "float" | "datetime"; required: boolean; description: string | null; enum: readonly string[] | undefined; minimum: number | undefined; maximum: number | undefined; pattern: string | undefined; }[]; type: string; description: string | null; aliases: string[]; synonyms: string[]; certified: boolean; }[]; }>
+  .close: () => Promise<void>
+  .error: (exc: unknown) => StoreError
+  .seedCandidates: (ns: string, terms: readonly string[]) => Promise<Props[]>
+  .entitiesMatching: (ns: string, keys: Iterable<string>) => Promise<Props[]>
+  .missingNameIndexes: () => Promise<string[]>
+  .getNode: (ns: string, label: string, id: string) => Promise<Props | null>
+  .nodeExists: (ns: string, label: string, id: string) => Promise<boolean>
+  .matchNodes: (ns: string, label: string, options?: MatchNodesOptions) => Promise<Props[]>
+  .matchEdges: (ns: string, options: MatchEdgesOptions) => Promise<EdgeRow[]>
+  .getCurrentEdge: (ns: string, id: string) => Promise<EdgeRow | null>
+  .listEdgeVersions: (ns: string, id: string) => Promise<EdgeRow[]>
+  .childNodes: () => Promise<Props[]>
+  .countNodesInNs: (_ns: string, _label: string) => Promise<number>
+  .countEdgeVersionsInNs: (_ns: string) => Promise<[string, string, boolean, number][]>
+  .countNodesByNs: () => Promise<Map<string, number>>
+  .countEdgesByNs: () => Promise<Map<string, number>>
+  .runCypher: () => Promise<CypherResult>
+  .transaction: <T>(_fn: (tx: GraphPrimitives) => Promise<T>) => Promise<T>
+  .lockNode: (ns: string, label: string, id: string) => Promise<void>
+  .upsertNode: (ns: string, label: string, id: string, props: Props, options?: UpsertNodeOptions | undefined) => Promise<void>
+  .upsertNodes: (ns: string, label: string, rows: readonly NodeRow[], options?: UpsertNodeOptions | undefined) => Promise<void>
+  .createEdge: (ns: string, type: string, fromLabel: string, fromId: string, toLabel: string, toId: string, props: Props) => Promise<boolean>
+  .createEdges: (ns: string, fromLabel: string, toLabel: string, rows: readonly EdgeWrite[]) => Promise<void>
+  .updateCurrentEdge: (ns: string, id: string, props: Props) => Promise<void>
+  .removeNodeLabel: (ns: string, label: string, id: string, dropLabel: string) => Promise<void>
+  .deleteNode: (ns: string, label: string, id: string) => Promise<void>
+  .deleteNodes: (ns: string, label: string, ids: readonly string[]) => Promise<void>
+  .deleteNodesBy: (ns: string, label: string, equals: Props) => Promise<number>
+  .deleteEdges: (ns: string, id: string, revisions?: readonly number[] | undefined) => Promise<number>
+  .deleteEdgesTouchingByType: (ns: string, label: string, id: string, type: string) => Promise<void>
+type src/index.ts PgHydraDBStoreOptions
+  .graph: string
+  .names?: Record<string, string> | undefined
+  .statementTimeout?: number | undefined
+  .seedLimit?: number | undefined
+  .poolSize?: number | undefined
+  .namespace?: string | undefined
+type src/index.ts PlanFilter = { field: string; value: string | string[]; op?: "in" | "eq" | "ne" | "lt" | "lte" | "gt" | "gte" | "starts_with" | undefined; }
+type src/index.ts PlanNode = { var: string; type?: string | null | undefined; }
+type src/index.ts PlanOrder = { field: string; descending?: boolean | undefined; }
+type src/index.ts PlanRelation = { var: string; from_node: string; to_node: string; type?: string | null | undefined; }
+type src/index.ts Preference
+  .warnings: InsertWarning[]
+  .outcome: Outcome | null
+  .id: string
+  .revision: number
+  .profile_id: string
+  .subject_entity: string
+  .stance: "preference" | "disinterest"
+  .key: string
+  .value_entity: string
+  .about_entity: string | null
+  .strength: number | null
+  .properties: JsonObject
+  .event_time: Date | null
+  .created_at: Date
+  .is_current: boolean
+  .invalidated_at: Date | null
+  .invalidated_by: string | null
+  .invalidated_known_at: Date | null
+  .corrections: Correction[]
+type src/index.ts PreferenceCreateOptions
+  .id?: string | null | undefined
+  .stance?: "preference" | "disinterest" | undefined
+  .about_entity?: string | null | undefined
+  .strength?: number | null | undefined
+  .properties?: JsonObject | null | undefined
+  .event_time?: string | Date | null | undefined
+type src/index.ts PreferenceInput = { readonly subject_entity: string | { readonly type: string; readonly name: string; }; readonly key: string; readonly value_entity: string | { readonly type: string; readonly name: string; }; readonly id?: string | null | undefined; readonly stance?: "preference" | "disinterest" | undefined; readonly about_entity?: string | { readonly type: string; readonly name: string; } | null | undefined; readonly strength?: number | null | undefined; readonly properties?: { readonly [x: string]: unknown; } | undefined; readonly event_time?: string | Date | null | undefined; }
+type src/index.ts PreferenceListOptions
+  .key?: string | null | undefined
+  .stance?: "preference" | "disinterest" | null | undefined
+  .cursor?: string | null | undefined
+  .limit?: number | undefined
+type src/index.ts PreferenceOut = { subject_entity: string; stance: "preference" | "disinterest"; key: string; value_entity: string; about_entity: string | null; strength: string | number | boolean | null; }
+type src/index.ts PreferenceUpdateOptions
+  .strength?: number | null | undefined
+  .properties?: JsonObject | null | undefined
+  .remove_properties?: readonly string[] | undefined
+  .event_time?: string | Date | null | undefined
+  .clear?: readonly string[] | undefined
+type src/index.ts PreferencesOut = { preferences: { subject_entity: string; stance: "preference" | "disinterest"; key: string; value_entity: string; about_entity: string | null; strength: string | number | boolean | null; }[]; }
+type src/index.ts PromptTemplate = { system: string; user: string; version: string; }
+src/index.ts PromptTemplateError: class
+  new(message?: string | undefined, options?: { cause?: unknown; code?: "invalid_argument" | "unknown_key" | "credential_in_project" | "invalid_setting" | "llm_required" | "embedder_required" | "schema_required" | "schema_violation" | "schema_outdated" | "immutable_identity" | "external_id_conflict" | "unknown_reference" | "relation_certified" | "relation_invalidated" | "preference_invalidated" | "merge_reverted" | "merge_order" | "invalid_cursor" | "invalid_resolver_decision" | "unbound_variable" | "unsupported_plan" | "read_only_query" | "remote_code_disabled" | "profile_required" | "tool_not_served" | "cypher_query_limit" | "cypher_run_limit" | "scan_too_large" | "delete_limit" | "missing_package" | "outdated_package" | "not_found" | "already_exists" | "extraction_failed" | "llm_auth_failed" | "llm_model_not_found" | "invalid_llm_output" | "invalid_prompt_template" | "query_failed" | "inexact_value" | "invalid_stored_data" | "graph_closed" | "store_closed" | "store_unreachable" | "store_locked" | "store_migration_required" | "store_not_started" | "store_auth_failed" | "plan_limit" | "unsupported_store_version" | "database_not_found" | "wrong_engine" | "read_only_store" | "unsupported_read" | "graph_unavailable" | "write_too_large" | "write_conflict" | "store_busy" | "connection_lost" | "internal_error" | undefined; field?: string | undefined; } | undefined): PromptTemplateError
+  .code: "invalid_argument" | "unknown_key" | "credential_in_project" | "invalid_setting" | "llm_required" | "embedder_required" | "schema_required" | "schema_violation" | "schema_outdated" | "immutable_identity" | "external_id_conflict" | "unknown_reference" | "relation_certified" | "relation_invalidated" | "preference_invalidated" | "merge_reverted" | "merge_order" | "invalid_cursor" | "invalid_resolver_decision" | "unbound_variable" | "unsupported_plan" | "read_only_query" | "remote_code_disabled" | "profile_required" | "tool_not_served" | "cypher_query_limit" | "cypher_run_limit" | "scan_too_large" | "delete_limit" | "missing_package" | "outdated_package" | "not_found" | "already_exists" | "extraction_failed" | "llm_auth_failed" | "llm_model_not_found" | "invalid_llm_output" | "invalid_prompt_template" | "query_failed" | "inexact_value" | "invalid_stored_data" | "graph_closed" | "store_closed" | "store_unreachable" | "store_locked" | "store_migration_required" | "store_not_started" | "store_auth_failed" | "plan_limit" | "unsupported_store_version" | "database_not_found" | "wrong_engine" | "read_only_store" | "unsupported_read" | "graph_unavailable" | "write_too_large" | "write_conflict" | "store_busy" | "connection_lost" | "internal_error"
+  .field?: string | undefined
+  .hint: string
+  .retryable: boolean
+  .docs: string
+  .agentGuide: string
+  .toJSON: () => ErrorFields
+  .name: string
+  .message: string
+  .stack?: string | undefined
+  .cause?: unknown
+src/index.ts PropertySpec: ZodObject<{ name: ZodPipe<ZodString, ZodTransform<string, string>>; type: ZodDefault<ZodEnum<{ string: "string"; boolean: "boolean"; json: "json"; integer: "integer"; float: "float"; datetime: "datetime"; }>>; ... 5 more ...; pattern: ZodPipe<...>; }, $strict>
+type src/index.ts PropertyType = "string" | "boolean" | "json" | "integer" | "float" | "datetime"
+type src/index.ts Props = { [x: string]: unknown; }
+type src/index.ts Provider
+  .rerank: (query: string, texts: string[]) => Promise<RerankScores>
+  .generate: <T>(args: { system: string; user: string; output: ZodType<T, unknown, $ZodTypeInternals<T, unknown>>; }) => Promise<T>
+  .model?: string | undefined
+  .embed: (texts: string[]) => Promise<EmbeddingVectors>
+type src/index.ts PruneOptions
+  .min_relevance?: number | null | undefined
+  .older_than?: string | Date | null | undefined
+  .types?: readonly string[] | null | undefined
+  .relation_types?: readonly string[] | null | undefined
+  .orphaned?: boolean | undefined
+  .retired_before?: string | Date | null | undefined
+  .include_certified?: boolean | undefined
+  .max_delete?: number | null | undefined
+  .dry_run?: boolean | undefined
+type src/index.ts PruneResult
+  .dry_run: boolean
+  .entity_ids: string[]
+  .relation_ids: string[]
+  .certified: string[]
+  .decision_steps: string[]
+  .merge_ids: string[]
+  .retired_versions: Record<string, number>
+  .deleted?: DeleteResult | undefined
+  .note: string | null
+type src/index.ts QueryPlan = { readonly nodes: readonly { readonly var: string; readonly type?: string | null | undefined; }[]; readonly select: readonly string[]; readonly relations?: readonly { readonly var: string; readonly from_node: string; readonly to_node: string; readonly type?: string | null | undefined; }[] | undefined; readonly where?: readonly { readonly field: string; readonly value: string | readonly string[]; readonly op?: "in" | "eq" | "ne" | "lt" | "lte" | "gt" | "gte" | "starts_with" | undefined; }[] | undefined; readonly order_by?: readonly { readonly field: string; readonly descending?: boolean | undefined; }[] | undefined; readonly limit?: number | undefined; }
+type src/index.ts QueryResult
+  .columns: string[]
+  .rows: CypherRow[]
+  .query: string
+  .params: Record<string, unknown>
+type src/index.ts QuoteCheck
+  .source_id: string
+  .intact: number
+  .drifted: QuoteDrift[]
+type src/index.ts QuoteDrift
+  .relation_id: string
+  .status: "moved" | "ambiguous" | "changed" | "gone"
+  .evidence: Evidence
+  .start_offset: number | null
+  .end_offset: number | null
+src/index.ts QuotedDecisionsOut: ZodObject<{ decisions: ZodArray<ZodPreprocess<ZodObject<{ title: ZodString; actor_entity: ZodDefault<ZodNullable<ZodString>>; summary: ZodDefault<ZodNullable<ZodString>>; ... 5 more ...; quote: ZodDefault<...>; }, $strip>, unknown>>; }, $strip>
+src/index.ts QuotedPreferencesOut: ZodObject<{ preferences: ZodArray<ZodPreprocess<ZodObject<{ subject_entity: ZodString; stance: ZodDefault<ZodEnum<{ preference: "preference"; disinterest: "disinterest"; }>>; key: ZodString; value_entity: ZodString; about_entity: ZodDefault<...>; strength: ZodDefault<...>; quote: ZodDefault<...>; }, $strip>, unknown...
+src/index.ts QuotedRelationsOut: ZodObject<{ relations: ZodArray<ZodPreprocess<ZodObject<{ from_entity: ZodString; type: ZodString; to_entity: ZodString; event_time: ZodDefault<ZodNullable<ZodString>>; properties: ZodOptional<...>; quote: ZodDefault<...>; }, $strip>, unknown>>; }, $strip>
+type src/index.ts Readiness
+  .ready: boolean
+  .store: string
+  .namespace: string
+  .reachable: boolean
+  .error: string | null
+  .has_schema: boolean
+  .counts: Partial<ReadinessCounts>
+  .lint: LintIssue[]
+type src/index.ts ReadinessCounts
+  .entities: number
+  .relations: number
+  .preferences: number
+  .decisions: number
+  .sources: number
+  .entity_types: Record<string, number>
+  .relation_types: Record<string, number>
+type src/index.ts Relation
+  .warnings: InsertWarning[]
+  .outcome: Outcome | null
+  .id: string
+  .revision: number
+  .from_entity: string
+  .type: string
+  .to_entity: string
+  .properties: JsonObject
+  .event_time: Date | null
+  .created_at: Date
+  .is_current: boolean
+  .source_count: number
+  .invalidated_at: Date | null
+  .invalidated_by: string | null
+  .invalidated_known_at: Date | null
+  .relevance: number | null
+  .relevance_at: Date | null
+  .certified_at: Date | null
+  .certified_by: string | null
+  .certifications: Certification[]
+  .corrections: Correction[]
+type src/index.ts RelationConflict
+  .endpoint: string
+  .side: "from" | "to"
+  .type: string
+  .relations: string[]
+type src/index.ts RelationCreateOptions
+  .id?: string | null | undefined
+  .properties?: JsonObject | null | undefined
+  .event_time?: string | Date | null | undefined
+  .evidence?: readonly { readonly source_id: string; readonly chunk_id?: string | null | undefined; readonly quote?: string | null | undefined; readonly start_offset?: number | null | undefined; readonly end_offset?: number | null | undefined; readonly confidence?: number | null | undefined; readonly alignment?: "exact" | "normalized" | null | undefined; }[] | undefined
+  .contradiction?: "off" | "warn" | "supersede" | "llm" | null | undefined
+  .placeholders?: boolean | undefined
+src/index.ts RelationEndpoint: ZodObject<{ types: ZodDefault<ZodArray<ZodString>>; min_count: ZodPipe<ZodOptional<ZodNullable<ZodNumber>>, ZodTransform<number | null, number | ... 1 more ... | undefined>>; max_count: ZodPipe<...>; }, $strict>
+type src/index.ts RelationInput = { readonly from_entity: string | { readonly type: string; readonly name: string; }; readonly type: string; readonly to_entity: string | { readonly type: string; readonly name: string; }; readonly id?: string | null | undefined; readonly properties?: { readonly [x: string]: unknown; } | undefined; readonly event_time?: string | Date | null | undefined; readonly evidence?: readonly { readonly source_id: string; readonly chunk_id?: string | null | undefined; readonly quote?: string | null | undefined; readonly start_offset?: number | null | undefined; readonly end_offset?: number | null | undefined; readonly confidence?: number | null | undefined; readonly alignment?: "exact" | "normalized" | null | undefined; }[] | undefined; readonly certifications?: readonly { readonly by: string; readonly at?: string | Date | null | undefined; readonly until?: string | Date | null | undefined; }[] | undefined; }
+type src/index.ts RelationListOptions
+  .from_entity?: string | null | undefined
+  .type?: string | null | undefined
+  .to_entity?: string | null | undefined
+  .cursor?: string | null | undefined
+  .limit?: number | undefined
+  .include_invalidated?: boolean | undefined
+  .as_of?: string | Date | null | undefined
+  .known_at?: string | Date | null | undefined
+  .valid_from?: string | Date | null | undefined
+  .valid_to?: string | Date | null | undefined
+  .valid_mode?: "overlaps" | "starts" | undefined
+type src/index.ts RelationOut = { from_entity: string; type: string; to_entity: string; event_time: string | null; properties?: Record<string, unknown> | undefined; }
+src/index.ts RelationType: ZodObject<{ type: ZodPipe<ZodString, ZodTransform<string, string>>; description: ZodPipe<ZodOptional<ZodNullable<ZodString>>, ZodTransform<...>>; ... 5 more ...; properties: ZodDefault<...>; }, $strict>
+type src/index.ts RelationTypeCount
+  .count: number
+  .from_types: Record<string, number>
+  .to_types: Record<string, number>
+  .properties: Record<string, number>
+type src/index.ts RelationUpdateOptions
+  .set_properties?: JsonObject | null | undefined
+  .remove_properties?: readonly string[] | undefined
+  .clear?: readonly string[] | undefined
+  .event_time?: string | Date | null | undefined
+  .evidence?: readonly { readonly source_id: string; readonly chunk_id?: string | null | undefined; readonly quote?: string | null | undefined; readonly start_offset?: number | null | undefined; readonly end_offset?: number | null | undefined; readonly confidence?: number | null | undefined; readonly alignment?: "exact" | "normalized" | null | undefined; }[] | null | undefined
+type src/index.ts RelationsOut = { relations: { from_entity: string; type: string; to_entity: string; event_time: string | null; properties?: Record<string, unknown> | undefined; }[]; }
+type src/index.ts RenameTypeResult
+  .dry_run: boolean
+  .old: string
+  .new: string
+  .entities: number
+  .relations: number
+  .preferences: number
+  .decisions: number
+  .conflicts: string[]
+  .warnings: InsertWarning[]
+type src/index.ts RerankScores = number[]
+type src/index.ts RerankTier = "off" | "lexical" | "embeddings"
+type src/index.ts Reranker
+  .score: (query: string, texts: string[]) => Promise<RerankScores>
+type src/index.ts ResolutionDecision
+  .target_id?: string | null | undefined
+  .confidence?: number | null | undefined
+  .reason?: string | null | undefined
+type src/index.ts ResolverMode = "default" | "llm" | "exact" | "fuzzy"
+type src/index.ts RetrievalResult
+  .reason: string | null
+  .query: string
+  .strategy: string
+  .seeds: RetrievalSeed[]
+  .subgraph: Subgraph
+  .context: string
+  .tiers: Record<string, string>
+  .hubs: string[]
+  .evidence?: ContextEvidence[] | undefined
+  .context_records: ContextRecord[]
+  .conflicts: RelationConflict[]
+  .truncated?: boolean | undefined
+  .similar?: string[] | undefined
+type src/index.ts RetrievalSeed
+  .id: string
+  .score: number
+  .entity: Entity | null
+type src/index.ts RetrieveOptions
+  .entity_ids?: readonly string[] | null | undefined
+  .strategy?: "bfs" | "dfs" | "ppr" | null | undefined
+  .depth?: number | undefined
+  .k?: number | undefined
+  .max_nodes?: number | undefined
+  .budget_tokens?: number | undefined
+  .as_of?: string | Date | null | undefined
+  .known_at?: string | Date | null | undefined
+  .valid_from?: string | Date | null | undefined
+  .valid_to?: string | Date | null | undefined
+  .valid_mode?: "overlaps" | "starts" | undefined
+  .at_commit?: string | null | undefined
+  .seeds?: "synonyms" | "embeddings" | "bm25" | null | undefined
+  .skip_hubs?: boolean | undefined
+  .numbered?: number | boolean | undefined
+  .rerank?: "off" | "lexical" | "embeddings" | null | undefined
+  .diversity?: number | undefined
+  .context_format?: "markdown" | "prompt" | "compact" | "json" | ContextRenderer | undefined
+type src/index.ts RetypeResult
+  .entity: Entity
+  .old_id: string
+  .old_type: string
+  .relations: number
+  .preferences: number
+  .decisions: number
+  .warnings: InsertWarning[]
+src/index.ts SQLiteStore: class
+  new(file?: string, options?: SQLiteStoreOptions): SQLiteStore
+  .queryLabels: readonly string[]
+  .isolatesProcesses: true
+  .waitsForWriters: true
+  .path: string
+  .busyTimeout: number
+  .writeQueueKey: () => object
+  .transaction: <T>(fn: (tx: GraphPrimitives) => Promise<T>) => Promise<T>
+  .initialize: () => Promise<void>
+  .close: () => Promise<void>
+  .getNode: (ns: string, label: string, id: string) => Promise<Props | null>
+  .nodeExists: (ns: string, label: string, id: string) => Promise<boolean>
+  .nodesExist: (ns: string, label: string, ids: readonly string[]) => Promise<Set<string>>
+  .upsertNode: (ns: string, label: string, id: string, props: Props, options?: UpsertNodeOptions) => Promise<void>
+  .upsertNodes: (ns: string, label: string, rows: readonly NodeRow[], options?: UpsertNodeOptions) => Promise<void>
+  .createEdges: (ns: string, fromLabel: string, toLabel: string, rows: readonly EdgeWrite[]) => Promise<void>
+  .removeNodeLabel: () => Promise<void>
+  .matchNodes: (ns: string, label: string, options?: MatchNodesOptions) => Promise<Props[]>
+  .entitiesMatching: (ns: string, keys: Iterable<string>) => Promise<Props[]>
+  .answerCandidates: (ns: string, keys: string[], every: boolean) => Promise<Props[]>
+  .valueCandidates: (ns: string, spellings: string[][]) => Promise<Props[]>
+  .answerVocabulary: (ns: string) => Promise<AnswerVocabulary>
+  .countNodesInNs: (ns: string, label: string) => Promise<number>
+  .countEdgeVersionsInNs: (ns: string) => Promise<[string, string, boolean, number][]>
+  .catalog: (ns: string) => Promise<[string[], string[]]>
+  .countNodesByNs: (label: string) => Promise<Map<string, number>>
+  .countEdgesByNs: (fromLabel: string, toLabel: string, options?: CountEdgesOptions) => Promise<Map<string, number>>
+  .deleteNode: (ns: string, label: string, id: string) => Promise<void>
+  .deleteNodes: (ns: string, _label: string, ids: readonly string[]) => Promise<void>
+  .deleteNodesBy: (ns: string, label: string, equals: Props) => Promise<number>
+  .createEdge: (ns: string, type: string, fromLabel: string, fromId: string, toLabel: string, toId: string, props: Props) => Promise<boolean>
+  .getCurrentEdge: (ns: string, id: string) => Promise<EdgeRow | null>
+  .listEdgeVersions: (ns: string, id: string) => Promise<EdgeRow[]>
+  .edgeVersions: (ns: string, fromLabel: string | null, toLabel: string | null, ids: readonly string[]) => Promise<EdgeRow[] | null>
+  .updateCurrentEdge: (ns: string, id: string, props: Props) => Promise<void>
+  .deleteEdges: (ns: string, id: string, revisions?: readonly number[] | undefined) => Promise<number>
+  .matchEdges: (ns: string, options: MatchEdgesOptions) => Promise<EdgeRow[]>
+  .readPlan: (ns: string, plan: StorePlan) => Promise<[string, Props, CypherRow[]]>
+  .childNodes: (ns: string, _parentLabel: string, parentId: string, edgeType: string, childLabel: string) => Promise<Props[]>
+  .deleteEdgesTouchingByType: (ns: string, _label: string, id: string, type: string) => Promise<void>
+  .runCypher: (query: string, params?: Record<string, JsonValue> | null | undefined, _limits?: CypherLimits) => Promise<CypherResult>
+  .lockRefreshesReads: boolean
+  .lockNode: (ns: string, label: string, id: string) => Promise<void>
+  .holdWriters: <T>(fn: () => Promise<T>) => Promise<T>
+type src/index.ts SQLiteStoreOptions
+  .read_only?: boolean | undefined
+  .busyTimeout?: number | undefined
+src/index.ts STORES: readonly string[]
+type src/index.ts SameEntity = { same: boolean; }
+type src/index.ts Schema = { name?: string | null | undefined; version?: string | null | undefined; entities?: { name: string; description?: string | null | undefined; aliases?: string[] | undefined; synonyms?: string[] | undefined; properties?: { name: string; type?: "string" | "boolean" | "json" | "integer" | "float" | "datetime" | undefined; required?: boolean | undefined; description?: string | null | undefined; enum?: readonly string[] | null | undefined; minimum?: number | null | undefined; maximum?: number | null | undefined; pattern?: string | null | undefined; }[] | undefined; parent?: string | null | undefined; mappings?: { source?: string | null | undefined; table?: string | null | undefined; column?: string | null | undefined; }[] | undefined; definitions?: { name: string; expression: string; description?: string | null | undefined; synonyms?: string[] | undefined; certified?: boolean | undefined; }[] | undefined; certified?: boolean | undefined; }[] | undefined; relations?: { type: string; description?: string | null | undefined; aliases?: string[] | undefined; synonyms?: string[] | undefined; certified?: boolean | undefined; to?: { types?: string[] | undefined; min_count?: number | null | undefined; max_count?: number | null | undefined; } | undefined; properties?: { name: string; type?: "string" | "boolean" | "json" | "integer" | "float" | "datetime" | undefined; required?: boolean | undefined; description?: string | null | undefined; enum?: readonly string[] | null | undefined; minimum?: number | null | undefined; maximum?: number | null | undefined; pattern?: string | null | undefined; }[] | undefined; from?: { types?: string[] | undefined; min_count?: number | null | undefined; max_count?: number | null | undefined; } | undefined; from_?: { types?: string[] | undefined; min_count?: number | null | undefined; max_count?: number | null | undefined; } | undefined; }[] | undefined; }
+type src/index.ts SchemaCounts
+  .entities: Record<string, EntityTypeCount>
+  .relations: Record<string, RelationTypeCount>
+type src/index.ts SchemaImport
+  .schema: { name: string | null; version: string | null; entities: { name: string; description: string | null; aliases: string[]; synonyms: string[]; properties: { name: string; type: "string" | "boolean" | "json" | "integer" | "float" | "datetime"; required: boolean; description: string | null; enum: readonly string[] | undefined; minimum: number | undefined; maximum: number | undefined; pattern: string | undefined; }[]; parent: string | null; mappings: { source: string | null; table: string | null; column: string | null; }[]; definitions: { name: string; expression: string; description: string | null; synonyms: string[]; certified: boolean; }[]; certified: boolean; }[]; relations: { from: { types: string[]; min_count: number | null; max_count: number | null; }; to: { types: string[]; min_count: number | null; max_count: number | null; }; properties: { name: string; type: "string" | "boolean" | "json" | "integer" | "float" | "datetime"; required: boolean; description: string | null; enum: readonly string[] | undefined; minimum: number | undefined; maximum: number | undefined; pattern: string | undefined; }[]; type: string; description: string | null; aliases: string[]; synonyms: string[]; certified: boolean; }[]; }
+  .warnings: string[]
+type src/index.ts SchemaMode = "off" | "warn" | "strict"
+type src/index.ts SchemaSuggestion
+  .draft: { name: string | null; version: string | null; entities: { name: string; description: string | null; aliases: string[]; synonyms: string[]; properties: { name: string; type: "string" | "boolean" | "json" | "integer" | "float" | "datetime"; required: boolean; description: string | null; enum: readonly string[] | undefined; minimum: number | undefined; maximum: number | undefined; pattern: string | undefined; }[]; parent: string | null; mappings: { source: string | null; table: string | null; column: string | null; }[]; definitions: { name: string; expression: string; description: string | null; synonyms: string[]; certified: boolean; }[]; certified: boolean; }[]; relations: { from: { types: string[]; min_count: number | null; max_count: number | null; }; to: { types: string[]; min_count: number | null; max_count: number | null; }; properties: { name: string; type: "string" | "boolean" | "json" | "integer" | "float" | "datetime"; required: boolean; description: string | null; enum: readonly string[] | undefined; minimum: number | undefined; maximum: number | undefined; pattern: string | undefined; }[]; type: string; description: string | null; aliases: string[]; synonyms: string[]; certified: boolean; }[]; }
+  .counts: SchemaCounts
+type src/index.ts SearchHit
+  .kind: "passage" | "entity"
+  .id: string
+  .score: number
+  .matched: string[]
+  .entity: Entity | null
+  .passage: SearchPassage | null
+type src/index.ts SearchKind = "passage" | "entity"
+type src/index.ts SearchOptions
+  .types?: readonly string[] | null | undefined
+  .kinds?: readonly ("passage" | "entity")[] | null | undefined
+  .k?: number | undefined
+  .seeds?: "synonyms" | "embeddings" | "bm25" | null | undefined
+  .rerank?: "off" | "lexical" | "embeddings" | null | undefined
+  .as_of?: string | Date | null | undefined
+  .known_at?: string | Date | null | undefined
+  .valid_from?: string | Date | null | undefined
+  .valid_to?: string | Date | null | undefined
+  .valid_mode?: "overlaps" | "starts" | undefined
+type src/index.ts SearchPassage
+  .source_id: string
+  .source_version: string
+  .section: string
+  .text: string
+type src/index.ts SearchResult
+  .reason: string | null
+  .query: string
+  .hits: SearchHit[]
+  .tiers: Record<string, string>
+src/index.ts SecretStr: class
+  new(value: string): SecretStr
+  .getSecretValue: () => string
+  .toString: () => string
+  .toJSON: () => string
+type src/index.ts SeedTier = "synonyms" | "embeddings" | "bm25"
+src/index.ts SelfGraph: class
+  new(store: GraphStore, options?: SelfGraphOptions): SelfGraph
+  .store: GraphStore
+  .namespace: string
+  .entities: Entities
+  .relations: Relations
+  .preferences: Preferences
+  .decisions: Decisions
+  .sources: Sources
+  .maintenance: Maintenance
+  .insert: Insert
+  .content: Insert
+  .code: Code
+  .schema: { name: string | null; version: string | null; entities: { name: string; description: string | null; aliases: string[]; synonyms: string[]; properties: { name: string; type: "string" | "boolean" | "json" | "integer" | "float" | "datetime"; required: boolean; description: string | null; enum: readonly string[] | undefined; minimum: number | undefined; maximum: number | undefined; pattern: string | undefined; }[]; parent: string | null; mappings: { source: string | null; table: string | null; column: string | null; }[]; definitions: { name: string; expression: string; description: string | null; synonyms: string[]; certified: boolean; }[]; certified: boolean; }[]; relations: { from: { types: string[]; min_count: number | null; max_count: number | null; }; to: { types: string[]; min_count: number | null; max_count: number | null; }; properties: { name: string; type: "string" | "boolean" | "json" | "integer" | "float" | "datetime"; required: boolean; description: string | null; enum: readonly string[] | undefined; minimum: number | undefined; maximum: number | undefined; pattern: string | undefined; }[]; type: string; description: string | null; aliases: string[]; synonyms: string[]; certified: boolean; }[]; } | null
+  .tiers: Record<string, string>
+  .initialize: () => Promise<void>
+  .close: () => Promise<void>
+  .runCypher: (query: string, params?: Record<string, JsonValue> | null | undefined, options?: CypherLimits) => Promise<CypherResult>
+  .query: (plan: { readonly nodes: readonly { readonly var: string; readonly type?: string | null | undefined; }[]; readonly select: readonly string[]; readonly relations?: readonly { readonly var: string; readonly from_node: string; readonly to_node: string; readonly type?: string | null | undefined; }[] | undefined; readonly where?: readonly { readonly field: string; readonly value: string | readonly string[]; readonly op?: "in" | "eq" | "ne" | "lt" | "lte" | "gt" | "gte" | "starts_with" | undefined; }[] | undefined; readonly order_by?: readonly { readonly field: string; readonly descending?: boolean | undefined; }[] | undefined; readonly limit?: number | undefined; }) => Promise<QueryResult>
+  .diff: (since: string | Date, until?: string | Date | null | undefined, options?: DiffOptions) => Promise<GraphDiff>
+  .retrieve: (query?: string | null, options?: RetrieveOptions) => Promise<RetrievalResult>
+  .checkCitations: (answer: string, evidence: CitationEvidence) => Promise<CitationReport>
+  .checkAnswerable: (question: string, options?: CheckAnswerableOptions) => Promise<AnswerabilityReport>
+  .search: (query: string, options?: SearchOptions) => Promise<SearchResult>
+  .neighbors: (entityId: string, options?: NeighborsOptions) => Promise<NeighborsResult>
+  .findPath: (fromId: string, toId: string, options?: FindPathOptions) => Promise<PathResult>
+  .readiness: () => Promise<Readiness>
+  .suggestSchema: { (options: SuggestSchemaCountsOptions): Promise<SchemaSuggestion>; (options?: SuggestSchemaOptions | undefined): Promise<{ name: string | null; version: string | null; entities: { name: string; description: string | null; aliases: string[]; synonyms: string[]; properties: { name: string; type: "string" | "boolean" | "json" | "integer" | "float" | "datetime"; required: boolean; description: string | null; enum: readonly string[] | undefined; minimum: number | undefined; maximum: number | undefined; pattern: string | undefined; }[]; parent: string | null; mappings: { source: string | null; table: string | null; column: string | null; }[]; definitions: { name: string; expression: string; description: string | null; synonyms: string[]; certified: boolean; }[]; certified: boolean; }[]; relations: { from: { types: string[]; min_count: number | null; max_count: number | null; }; to: { types: string[]; min_count: number | null; max_count: number | null; }; properties: { name: string; type: "string" | "boolean" | "json" | "integer" | "float" | "datetime"; required: boolean; description: string | null; enum: readonly string[] | undefined; minimum: number | undefined; maximum: number | undefined; pattern: string | undefined; }[]; type: string; description: string | null; aliases: string[]; synonyms: string[]; certified: boolean; }[]; }>; (options: SuggestSchemaOptions | SuggestSchemaCountsOptions): Promise<{ name: string | null; version: string | null; entities: { name: string; description: string | null; aliases: string[]; synonyms: string[]; properties: { name: string; type: "string" | "boolean" | "json" | "integer" | "float" | "datetime"; required: boolean; description: string | null; enum: readonly string[] | undefined; minimum: number | undefined; maximum: number | undefined; pattern: string | undefined; }[]; parent: string | null; mappings: { source: string | null; table: string | null; column: string | null; }[]; definitions: { name: string; expression: string; description: string | null; synonyms: string[]; certified: boolean; }[]; certified: boolean; }[]; relations: { from: { types: string[]; min_count: number | null; max_count: number | null; }; to: { types: string[]; min_count: number | null; max_count: number | null; }; properties: { name: string; type: "string" | "boolean" | "json" | "integer" | "float" | "datetime"; required: boolean; description: string | null; enum: readonly string[] | undefined; minimum: number | undefined; maximum: number | undefined; pattern: string | undefined; }[]; type: string; description: string | null; aliases: string[]; synonyms: string[]; certified: boolean; }[]; } | SchemaSuggestion>; }
+  .namespaces: () => Promise<NamespaceInfo[]>
+  .exportFacts: () => Promise<ExportFacts>
+  .exportSnapshot: () => Promise<SnapshotRow[]>
+  .importSnapshot: (rows: readonly (Record<string, unknown> | SnapshotRow)[]) => Promise<SnapshotImport>
+  .dropNamespace: (options?: DropNamespaceOptions) => Promise<DropNamespaceResult>
+  .exportObsidian: () => Promise<Record<string, string>>
+src/index.ts SelfGraphError: class
+  new(message?: string | undefined, options?: { cause?: unknown; code?: "invalid_argument" | "unknown_key" | "credential_in_project" | "invalid_setting" | "llm_required" | "embedder_required" | "schema_required" | "schema_violation" | "schema_outdated" | "immutable_identity" | "external_id_conflict" | "unknown_reference" | "relation_certified" | "relation_invalidated" | "preference_invalidated" | "merge_reverted" | "merge_order" | "invalid_cursor" | "invalid_resolver_decision" | "unbound_variable" | "unsupported_plan" | "read_only_query" | "remote_code_disabled" | "profile_required" | "tool_not_served" | "cypher_query_limit" | "cypher_run_limit" | "scan_too_large" | "delete_limit" | "missing_package" | "outdated_package" | "not_found" | "already_exists" | "extraction_failed" | "llm_auth_failed" | "llm_model_not_found" | "invalid_llm_output" | "invalid_prompt_template" | "query_failed" | "inexact_value" | "invalid_stored_data" | "graph_closed" | "store_closed" | "store_unreachable" | "store_locked" | "store_migration_required" | "store_not_started" | "store_auth_failed" | "plan_limit" | "unsupported_store_version" | "database_not_found" | "wrong_engine" | "read_only_store" | "unsupported_read" | "graph_unavailable" | "write_too_large" | "write_conflict" | "store_busy" | "connection_lost" | "internal_error" | undefined; field?: string | undefined; } | undefined): SelfGraphError
+  .code: "invalid_argument" | "unknown_key" | "credential_in_project" | "invalid_setting" | "llm_required" | "embedder_required" | "schema_required" | "schema_violation" | "schema_outdated" | "immutable_identity" | "external_id_conflict" | "unknown_reference" | "relation_certified" | "relation_invalidated" | "preference_invalidated" | "merge_reverted" | "merge_order" | "invalid_cursor" | "invalid_resolver_decision" | "unbound_variable" | "unsupported_plan" | "read_only_query" | "remote_code_disabled" | "profile_required" | "tool_not_served" | "cypher_query_limit" | "cypher_run_limit" | "scan_too_large" | "delete_limit" | "missing_package" | "outdated_package" | "not_found" | "already_exists" | "extraction_failed" | "llm_auth_failed" | "llm_model_not_found" | "invalid_llm_output" | "invalid_prompt_template" | "query_failed" | "inexact_value" | "invalid_stored_data" | "graph_closed" | "store_closed" | "store_unreachable" | "store_locked" | "store_migration_required" | "store_not_started" | "store_auth_failed" | "plan_limit" | "unsupported_store_version" | "database_not_found" | "wrong_engine" | "read_only_store" | "unsupported_read" | "graph_unavailable" | "write_too_large" | "write_conflict" | "store_busy" | "connection_lost" | "internal_error"
+  .field?: string | undefined
+  .hint: string
+  .retryable: boolean
+  .docs: string
+  .agentGuide: string
+  .toJSON: () => ErrorFields
+  .name: string
+  .message: string
+  .stack?: string | undefined
+  .cause?: unknown
+type src/index.ts SelfGraphOptions
+  .telemetry?: boolean | null | undefined
+  .telemetry_url?: string | null | undefined
+  .llm?: LLMArg
+  .llm_tasks?: Partial<Record<"entities" | "relations" | "preferences" | "decisions" | "resolution" | "contradiction", LLMTask<LLMArg>> & Record<"seeds" | "rerank", EmbeddingTask>> | null | undefined
+  .instructions?: { entities?: string | null | undefined; relations?: string | null | undefined; preferences?: string | null | undefined; decisions?: string | null | undefined; } | null | undefined
+  .prompts?: { entities?: { system: string; user: string; version: string; } | null | undefined; relations?: { system: string; user: string; version: string; } | null | undefined; preferences?: { system: string; user: string; version: string; } | null | undefined; decisions?: { system: string; user: string; version: string; } | null | undefined; } | null | undefined
+  .extractor?: Extractor | null | undefined
+  .namespace?: string | undefined
+  .schema?: { name?: string | null | undefined; version?: string | null | undefined; entities?: { name: string; description?: string | null | undefined; aliases?: string[] | undefined; synonyms?: string[] | undefined; properties?: { name: string; type?: "string" | "boolean" | "json" | "integer" | "float" | "datetime" | undefined; required?: boolean | undefined; description?: string | null | undefined; enum?: readonly string[] | null | undefined; minimum?: number | null | undefined; maximum?: number | null | undefined; pattern?: string | null | undefined; }[] | undefined; parent?: string | null | undefined; mappings?: { source?: string | null | undefined; table?: string | null | undefined; column?: string | null | undefined; }[] | undefined; definitions?: { name: string; expression: string; description?: string | null | undefined; synonyms?: string[] | undefined; certified?: boolean | undefined; }[] | undefined; certified?: boolean | undefined; }[] | undefined; relations?: { type: string; description?: string | null | undefined; aliases?: string[] | undefined; synonyms?: string[] | undefined; certified?: boolean | undefined; to?: { types?: string[] | undefined; min_count?: number | null | undefined; max_count?: number | null | undefined; } | undefined; properties?: { name: string; type?: "string" | "boolean" | "json" | "integer" | "float" | "datetime" | undefined; required?: boolean | undefined; description?: string | null | undefined; enum?: readonly string[] | null | undefined; minimum?: number | null | undefined; maximum?: number | null | undefined; pattern?: string | null | undefined; }[] | undefined; from?: { types?: string[] | undefined; min_count?: number | null | undefined; max_count?: number | null | undefined; } | undefined; from_?: { types?: string[] | undefined; min_count?: number | null | undefined; max_count?: number | null | undefined; } | undefined; }[] | undefined; } | { name: string | null; version: string | null; entities: { name: string; description: string | null; aliases: string[]; synonyms: string[]; properties: { name: string; type: "string" | "boolean" | "json" | "integer" | "float" | "datetime"; required: boolean; description: string | null; enum: readonly string[] | undefined; minimum: number | undefined; maximum: number | undefined; pattern: string | undefined; }[]; parent: string | null; mappings: { source: string | null; table: string | null; column: string | null; }[]; definitions: { name: string; expression: string; description: string | null; synonyms: string[]; certified: boolean; }[]; certified: boolean; }[]; relations: { from: { types: string[]; min_count: number | null; max_count: number | null; }; to: { types: string[]; min_count: number | null; max_count: number | null; }; properties: { name: string; type: "string" | "boolean" | "json" | "integer" | "float" | "datetime"; required: boolean; description: string | null; enum: readonly string[] | undefined; minimum: number | undefined; maximum: number | undefined; pattern: string | undefined; }[]; type: string; description: string | null; aliases: string[]; synonyms: string[]; certified: boolean; }[]; } | null | undefined
+  .schema_mode?: "off" | "warn" | "strict" | undefined
+  .resolver?: "default" | "llm" | "exact" | EntityResolver | "fuzzy" | null | undefined
+  .contradiction?: "off" | "warn" | "supersede" | "llm" | null | undefined
+  .level?: "light" | "balanced" | "max" | undefined
+  .max_tier?: "light" | "balanced" | "max" | undefined
+  .extraction?: "llm" | "regex" | "spacy" | null | undefined
+  .seeds?: "synonyms" | "embeddings" | "bm25" | null | undefined
+  .embedder?: EmbedderArg | null | undefined
+  .rerank?: "off" | "lexical" | "embeddings" | null | undefined
+  .reranker?: Reranker | null | undefined
+  .provider?: Provider | null | undefined
+  .cypher_timeout?: number | undefined
+  .cypher_max_rows?: number | undefined
+  .redact?: Redact | undefined
+src/index.ts SetupError: class
+  new(message?: string | undefined, options?: { cause?: unknown; code?: "invalid_argument" | "unknown_key" | "credential_in_project" | "invalid_setting" | "llm_required" | "embedder_required" | "schema_required" | "schema_violation" | "schema_outdated" | "immutable_identity" | "external_id_conflict" | "unknown_reference" | "relation_certified" | "relation_invalidated" | "preference_invalidated" | "merge_reverted" | "merge_order" | "invalid_cursor" | "invalid_resolver_decision" | "unbound_variable" | "unsupported_plan" | "read_only_query" | "remote_code_disabled" | "profile_required" | "tool_not_served" | "cypher_query_limit" | "cypher_run_limit" | "scan_too_large" | "delete_limit" | "missing_package" | "outdated_package" | "not_found" | "already_exists" | "extraction_failed" | "llm_auth_failed" | "llm_model_not_found" | "invalid_llm_output" | "invalid_prompt_template" | "query_failed" | "inexact_value" | "invalid_stored_data" | "graph_closed" | "store_closed" | "store_unreachable" | "store_locked" | "store_migration_required" | "store_not_started" | "store_auth_failed" | "plan_limit" | "unsupported_store_version" | "database_not_found" | "wrong_engine" | "read_only_store" | "unsupported_read" | "graph_unavailable" | "write_too_large" | "write_conflict" | "store_busy" | "connection_lost" | "internal_error" | undefined; field?: string | undefined; } | undefined): SetupError
+  .code: "invalid_argument" | "unknown_key" | "credential_in_project" | "invalid_setting" | "llm_required" | "embedder_required" | "schema_required" | "schema_violation" | "schema_outdated" | "immutable_identity" | "external_id_conflict" | "unknown_reference" | "relation_certified" | "relation_invalidated" | "preference_invalidated" | "merge_reverted" | "merge_order" | "invalid_cursor" | "invalid_resolver_decision" | "unbound_variable" | "unsupported_plan" | "read_only_query" | "remote_code_disabled" | "profile_required" | "tool_not_served" | "cypher_query_limit" | "cypher_run_limit" | "scan_too_large" | "delete_limit" | "missing_package" | "outdated_package" | "not_found" | "already_exists" | "extraction_failed" | "llm_auth_failed" | "llm_model_not_found" | "invalid_llm_output" | "invalid_prompt_template" | "query_failed" | "inexact_value" | "invalid_stored_data" | "graph_closed" | "store_closed" | "store_unreachable" | "store_locked" | "store_migration_required" | "store_not_started" | "store_auth_failed" | "plan_limit" | "unsupported_store_version" | "database_not_found" | "wrong_engine" | "read_only_store" | "unsupported_read" | "graph_unavailable" | "write_too_large" | "write_conflict" | "store_busy" | "connection_lost" | "internal_error"
+  .field?: string | undefined
+  .hint: string
+  .retryable: boolean
+  .docs: string
+  .agentGuide: string
+  .toJSON: () => ErrorFields
+  .name: string
+  .message: string
+  .stack?: string | undefined
+  .cause?: unknown
+type src/index.ts SnapshotEdge
+  .kind: "edge"
+  .type: string
+  .from_label: string
+  .from_id: string
+  .to_label: string
+  .to_id: string
+  .props: Props
+type src/index.ts SnapshotEnd
+  .kind: "end"
+  .nodes: number
+  .edges: number
+type src/index.ts SnapshotHeader
+  .kind: "snapshot"
+  .version: number
+  .namespace: string
+type src/index.ts SnapshotImport
+  .nodes: number
+  .edges: number
+type src/index.ts SnapshotNode
+  .kind: "node"
+  .label: string
+  .props: Props
+type src/index.ts SnapshotRow = SnapshotHeader | SnapshotNode | SnapshotEdge | SnapshotEnd
+type src/index.ts SourceCheckQuotesOptions
+  .redact?: Redact | null | undefined
+type src/index.ts SourceDiff
+  .kept: string[]
+  .added: string[]
+  .retired: string[]
+type src/index.ts SourceEraseOptions
+  .dry_run?: boolean | undefined
+type src/index.ts SourceEraseResult
+  .source_id: string
+  .dry_run: boolean
+  .erased: string[]
+  .source_versions: number
+  .passages: number
+  .evidence: number
+  .warnings: InsertWarning[]
+  .deleted_entities: number
+  .deleted_relation_versions: number
+  .deleted_decisions: number
+  .deleted_preference_versions: number
+  .restored_relations: number
+type src/index.ts SourceInfo
+  .id: string
+  .source_id: string
+  .source_version: string | null
+  .versions: SourceVersion[]
+  .created_at: Date | null
+  .retired_at: Date | null
+  .entities: number
+  .relations: number
+  .preferences: number
+  .decisions: number
+type src/index.ts SourceListOptions
+  .cursor?: string | null | undefined
+  .limit?: number | undefined
+type src/index.ts SourceRetireOptions
+  .at?: string | Date | null | undefined
+type src/index.ts SourceRetireResult
+  .source_id: string
+  .source_diff: SourceDiff
+  .warnings: InsertWarning[]
+type src/index.ts SourceVersion
+  .id: string
+  .source_id: string
+  .media_type: string
+  .metadata: JsonObject
+  .event_time: Date | null
+  .created_at: Date
+type src/index.ts Stance = "preference" | "disinterest"
+type src/index.ts Status = "reversed" | "active" | "completed"
+type src/index.ts StatusChange
+  .status: "reversed" | "active" | "completed"
+  .at: Date
+type src/index.ts StepOut = { from_entity: string; type: string; to_entity: string; }
+src/index.ts StoreError: class
+  new(message?: string | undefined, options?: { cause?: unknown; code?: "invalid_argument" | "unknown_key" | "credential_in_project" | "invalid_setting" | "llm_required" | "embedder_required" | "schema_required" | "schema_violation" | "schema_outdated" | "immutable_identity" | "external_id_conflict" | "unknown_reference" | "relation_certified" | "relation_invalidated" | "preference_invalidated" | "merge_reverted" | "merge_order" | "invalid_cursor" | "invalid_resolver_decision" | "unbound_variable" | "unsupported_plan" | "read_only_query" | "remote_code_disabled" | "profile_required" | "tool_not_served" | "cypher_query_limit" | "cypher_run_limit" | "scan_too_large" | "delete_limit" | "missing_package" | "outdated_package" | "not_found" | "already_exists" | "extraction_failed" | "llm_auth_failed" | "llm_model_not_found" | "invalid_llm_output" | "invalid_prompt_template" | "query_failed" | "inexact_value" | "invalid_stored_data" | "graph_closed" | "store_closed" | "store_unreachable" | "store_locked" | "store_migration_required" | "store_not_started" | "store_auth_failed" | "plan_limit" | "unsupported_store_version" | "database_not_found" | "wrong_engine" | "read_only_store" | "unsupported_read" | "graph_unavailable" | "write_too_large" | "write_conflict" | "store_busy" | "connection_lost" | "internal_error" | undefined; field?: string | undefined; } | undefined): StoreError
+  .code: "invalid_argument" | "unknown_key" | "credential_in_project" | "invalid_setting" | "llm_required" | "embedder_required" | "schema_required" | "schema_violation" | "schema_outdated" | "immutable_identity" | "external_id_conflict" | "unknown_reference" | "relation_certified" | "relation_invalidated" | "preference_invalidated" | "merge_reverted" | "merge_order" | "invalid_cursor" | "invalid_resolver_decision" | "unbound_variable" | "unsupported_plan" | "read_only_query" | "remote_code_disabled" | "profile_required" | "tool_not_served" | "cypher_query_limit" | "cypher_run_limit" | "scan_too_large" | "delete_limit" | "missing_package" | "outdated_package" | "not_found" | "already_exists" | "extraction_failed" | "llm_auth_failed" | "llm_model_not_found" | "invalid_llm_output" | "invalid_prompt_template" | "query_failed" | "inexact_value" | "invalid_stored_data" | "graph_closed" | "store_closed" | "store_unreachable" | "store_locked" | "store_migration_required" | "store_not_started" | "store_auth_failed" | "plan_limit" | "unsupported_store_version" | "database_not_found" | "wrong_engine" | "read_only_store" | "unsupported_read" | "graph_unavailable" | "write_too_large" | "write_conflict" | "store_busy" | "connection_lost" | "internal_error"
+  .field?: string | undefined
+  .hint: string
+  .retryable: boolean
+  .docs: string
+  .agentGuide: string
+  .toJSON: () => ErrorFields
+  .name: string
+  .message: string
+  .stack?: string | undefined
+  .cause?: unknown
+type src/index.ts StorePlan
+  .relation: boolean
+  .where: [alias: string, field: string, op: string, value: string | string[]][]
+  .select: [alias: string, field: string][]
+  .order_by: [alias: string, field: string, descending: boolean][]
+  .limit: number
+type src/index.ts Strategy = "bfs" | "dfs" | "ppr"
+type src/index.ts Subgraph
+  .entities: Entity[]
+  .relations: Relation[]
+  .preferences: Preference[]
+  .decisions: DecisionTrace[]
+type src/index.ts SuggestSchemaCountsOptions = Omit<SuggestSchemaOptions, "counts"> & { counts: true; }
+type src/index.ts SuggestSchemaOptions
+  .extend?: boolean | undefined
+  .min_count?: number | undefined
+  .counts?: false | undefined
+type src/index.ts SyncOptions
+  .remove_missing?: boolean | undefined
+  .folder?: string | null | undefined
+  .path?: string | null | undefined
+  .instructions?: { entities?: string | null | undefined; relations?: string | null | undefined; preferences?: string | null | undefined; decisions?: string | null | undefined; } | null | undefined
+  .prompts?: { entities?: { system: string; user: string; version: string; } | null | undefined; relations?: { system: string; user: string; version: string; } | null | undefined; preferences?: { system: string; user: string; version: string; } | null | undefined; decisions?: { system: string; user: string; version: string; } | null | undefined; } | null | undefined
+  .schema?: { name?: string | null | undefined; version?: string | null | undefined; entities?: { name: string; description?: string | null | undefined; aliases?: string[] | undefined; synonyms?: string[] | undefined; properties?: { name: string; type?: "string" | "boolean" | "json" | "integer" | "float" | "datetime" | undefined; required?: boolean | undefined; description?: string | null | undefined; enum?: readonly string[] | null | undefined; minimum?: number | null | undefined; maximum?: number | null | undefined; pattern?: string | null | undefined; }[] | undefined; parent?: string | null | undefined; mappings?: { source?: string | null | undefined; table?: string | null | undefined; column?: string | null | undefined; }[] | undefined; definitions?: { name: string; expression: string; description?: string | null | undefined; synonyms?: string[] | undefined; certified?: boolean | undefined; }[] | undefined; certified?: boolean | undefined; }[] | undefined; relations?: { type: string; description?: string | null | undefined; aliases?: string[] | undefined; synonyms?: string[] | undefined; certified?: boolean | undefined; to?: { types?: string[] | undefined; min_count?: number | null | undefined; max_count?: number | null | undefined; } | undefined; properties?: { name: string; type?: "string" | "boolean" | "json" | "integer" | "float" | "datetime" | undefined; required?: boolean | undefined; description?: string | null | undefined; enum?: readonly string[] | null | undefined; minimum?: number | null | undefined; maximum?: number | null | undefined; pattern?: string | null | undefined; }[] | undefined; from?: { types?: string[] | undefined; min_count?: number | null | undefined; max_count?: number | null | undefined; } | undefined; from_?: { types?: string[] | undefined; min_count?: number | null | undefined; max_count?: number | null | undefined; } | undefined; }[] | undefined; } | { name: string | null; version: string | null; entities: { name: string; description: string | null; aliases: string[]; synonyms: string[]; properties: { name: string; type: "string" | "boolean" | "json" | "integer" | "float" | "datetime"; required: boolean; description: string | null; enum: readonly string[] | undefined; minimum: number | undefined; maximum: number | undefined; pattern: string | undefined; }[]; parent: string | null; mappings: { source: string | null; table: string | null; column: string | null; }[]; definitions: { name: string; expression: string; description: string | null; synonyms: string[]; certified: boolean; }[]; certified: boolean; }[]; relations: { from: { types: string[]; min_count: number | null; max_count: number | null; }; to: { types: string[]; min_count: number | null; max_count: number | null; }; properties: { name: string; type: "string" | "boolean" | "json" | "integer" | "float" | "datetime"; required: boolean; description: string | null; enum: readonly string[] | undefined; minimum: number | undefined; maximum: number | undefined; pattern: string | undefined; }[]; type: string; description: string | null; aliases: string[]; synonyms: string[]; certified: boolean; }[]; } | null | undefined
+  .schema_mode?: "off" | "warn" | "strict" | null | undefined
+  .resolver?: "default" | "llm" | "exact" | EntityResolver | "fuzzy" | null | undefined
+  .contradiction?: "off" | "warn" | "supersede" | "llm" | null | undefined
+  .chunking?: "tokens" | "markdown" | undefined
+  .chunk_size?: number | null | undefined
+  .chunk_overlap?: number | null | undefined
+  .force?: boolean | undefined
+  .redact?: Redact | null | undefined
+type src/index.ts SyncResult
+  .sources: SyncedSource[]
+  .warnings: InsertWarning[]
+type src/index.ts SyncStatus = "unchanged" | "added" | "updated" | "removed" | "failed"
+type src/index.ts SyncedSource
+  .source_id: string
+  .status: SyncStatus
+  .source_version: string | null
+  .source_diff: SourceDiff | null
+  .result: InsertResult | null
+src/index.ts TIMELINE_CHANGES: readonly ["entity_created", "relation_added", "relation_revised", "relation_retired", "relation_certified", "relation_uncertified", "preference_added", "preference_revised", ... 7 more ..., "relation_deleted"]
+type src/index.ts TermAmbiguity
+  .term: string
+  .count: number
+  .entities: AmbiguousEntity[]
+type src/index.ts TermCoverage
+  .term: string
+  .status: "type" | "passage" | "relation" | "entity" | "value" | "schema_only" | "definition" | "property" | "missing"
+  .matches: string[]
+  .certified: boolean
+src/index.ts TermMapping: ZodObject<{ source: ZodPipe<ZodOptional<ZodNullable<ZodString>>, ZodTransform<string | null, string | null | undefined>>; table: ZodPipe<...>; column: ZodPipe<...>; }, $strict>
+type src/index.ts TimelineChange = "relation_certified" | "entity_created" | "relation_added" | "relation_revised" | "relation_retired" | "relation_uncertified" | "preference_added" | "preference_revised" | "preference_retired" | "decision_created" | "decision_updated" | "entity_merged" | "entity_unmerged" | "source_version_added" | "entity_deleted" | "relation_deleted"
+type src/index.ts TimelineEvent
+  .at: Date
+  .change: "relation_certified" | "entity_created" | "relation_added" | "relation_revised" | "relation_retired" | "relation_uncertified" | "preference_added" | "preference_revised" | "preference_retired" | "decision_created" | "decision_updated" | "entity_merged" | "entity_unmerged" | "source_version_added" | "entity_deleted" | "relation_deleted"
+  .record: Entity | Preference | Relation | DecisionTrace | MergeRecord | SourceVersion | Tombstone
+type src/index.ts Tokenizer
+  .countTokens: (text: string) => number
+  .chunkText: (text: string, options?: ChunkSizes) => Chunk[]
+  .exact: boolean
+type src/index.ts Tombstone
+  .id: string
+  .kind: "relation" | "entity"
+  .type: string
+  .cause: "delete" | "prune" | "dedupe"
+  .deleted_at: Date
+  .from_entity: string | null
+  .to_entity: string | null
+src/index.ts TransientError: class
+  new(message?: string | undefined, options?: { cause?: unknown; code?: "invalid_argument" | "unknown_key" | "credential_in_project" | "invalid_setting" | "llm_required" | "embedder_required" | "schema_required" | "schema_violation" | "schema_outdated" | "immutable_identity" | "external_id_conflict" | "unknown_reference" | "relation_certified" | "relation_invalidated" | "preference_invalidated" | "merge_reverted" | "merge_order" | "invalid_cursor" | "invalid_resolver_decision" | "unbound_variable" | "unsupported_plan" | "read_only_query" | "remote_code_disabled" | "profile_required" | "tool_not_served" | "cypher_query_limit" | "cypher_run_limit" | "scan_too_large" | "delete_limit" | "missing_package" | "outdated_package" | "not_found" | "already_exists" | "extraction_failed" | "llm_auth_failed" | "llm_model_not_found" | "invalid_llm_output" | "invalid_prompt_template" | "query_failed" | "inexact_value" | "invalid_stored_data" | "graph_closed" | "store_closed" | "store_unreachable" | "store_locked" | "store_migration_required" | "store_not_started" | "store_auth_failed" | "plan_limit" | "unsupported_store_version" | "database_not_found" | "wrong_engine" | "read_only_store" | "unsupported_read" | "graph_unavailable" | "write_too_large" | "write_conflict" | "store_busy" | "connection_lost" | "internal_error" | undefined; field?: string | undefined; } | undefined): TransientError
+  .code: "invalid_argument" | "unknown_key" | "credential_in_project" | "invalid_setting" | "llm_required" | "embedder_required" | "schema_required" | "schema_violation" | "schema_outdated" | "immutable_identity" | "external_id_conflict" | "unknown_reference" | "relation_certified" | "relation_invalidated" | "preference_invalidated" | "merge_reverted" | "merge_order" | "invalid_cursor" | "invalid_resolver_decision" | "unbound_variable" | "unsupported_plan" | "read_only_query" | "remote_code_disabled" | "profile_required" | "tool_not_served" | "cypher_query_limit" | "cypher_run_limit" | "scan_too_large" | "delete_limit" | "missing_package" | "outdated_package" | "not_found" | "already_exists" | "extraction_failed" | "llm_auth_failed" | "llm_model_not_found" | "invalid_llm_output" | "invalid_prompt_template" | "query_failed" | "inexact_value" | "invalid_stored_data" | "graph_closed" | "store_closed" | "store_unreachable" | "store_locked" | "store_migration_required" | "store_not_started" | "store_auth_failed" | "plan_limit" | "unsupported_store_version" | "database_not_found" | "wrong_engine" | "read_only_store" | "unsupported_read" | "graph_unavailable" | "write_too_large" | "write_conflict" | "store_busy" | "connection_lost" | "internal_error"
+  .field?: string | undefined
+  .hint: string
+  .retryable: boolean
+  .docs: string
+  .agentGuide: string
+  .toJSON: () => ErrorFields
+  .name: string
+  .message: string
+  .stack?: string | undefined
+  .cause?: unknown
+type src/index.ts UnmergeResult
+  .merge: MergeRecord
+  .entity: Entity
+  .survivor: Entity | null
+  .relations: Relation[]
+  .preferences: Preference[]
+  .decisions: DecisionTrace[]
+type src/index.ts UnsupportedSentence
+  .sentence: string
+  .cited: number[]
+  .missing: string[]
+type src/index.ts UpsertNodeOptions
+  .extra_label?: string | null | undefined
+src/index.ts ValidationError: class
+  new(message?: string | undefined, options?: { cause?: unknown; code?: "invalid_argument" | "unknown_key" | "credential_in_project" | "invalid_setting" | "llm_required" | "embedder_required" | "schema_required" | "schema_violation" | "schema_outdated" | "immutable_identity" | "external_id_conflict" | "unknown_reference" | "relation_certified" | "relation_invalidated" | "preference_invalidated" | "merge_reverted" | "merge_order" | "invalid_cursor" | "invalid_resolver_decision" | "unbound_variable" | "unsupported_plan" | "read_only_query" | "remote_code_disabled" | "profile_required" | "tool_not_served" | "cypher_query_limit" | "cypher_run_limit" | "scan_too_large" | "delete_limit" | "missing_package" | "outdated_package" | "not_found" | "already_exists" | "extraction_failed" | "llm_auth_failed" | "llm_model_not_found" | "invalid_llm_output" | "invalid_prompt_template" | "query_failed" | "inexact_value" | "invalid_stored_data" | "graph_closed" | "store_closed" | "store_unreachable" | "store_locked" | "store_migration_required" | "store_not_started" | "store_auth_failed" | "plan_limit" | "unsupported_store_version" | "database_not_found" | "wrong_engine" | "read_only_store" | "unsupported_read" | "graph_unavailable" | "write_too_large" | "write_conflict" | "store_busy" | "connection_lost" | "internal_error" | undefined; field?: string | undefined; } | undefined): ValidationError
+  .code: "invalid_argument" | "unknown_key" | "credential_in_project" | "invalid_setting" | "llm_required" | "embedder_required" | "schema_required" | "schema_violation" | "schema_outdated" | "immutable_identity" | "external_id_conflict" | "unknown_reference" | "relation_certified" | "relation_invalidated" | "preference_invalidated" | "merge_reverted" | "merge_order" | "invalid_cursor" | "invalid_resolver_decision" | "unbound_variable" | "unsupported_plan" | "read_only_query" | "remote_code_disabled" | "profile_required" | "tool_not_served" | "cypher_query_limit" | "cypher_run_limit" | "scan_too_large" | "delete_limit" | "missing_package" | "outdated_package" | "not_found" | "already_exists" | "extraction_failed" | "llm_auth_failed" | "llm_model_not_found" | "invalid_llm_output" | "invalid_prompt_template" | "query_failed" | "inexact_value" | "invalid_stored_data" | "graph_closed" | "store_closed" | "store_unreachable" | "store_locked" | "store_migration_required" | "store_not_started" | "store_auth_failed" | "plan_limit" | "unsupported_store_version" | "database_not_found" | "wrong_engine" | "read_only_store" | "unsupported_read" | "graph_unavailable" | "write_too_large" | "write_conflict" | "store_busy" | "connection_lost" | "internal_error"
+  .field?: string | undefined
+  .hint: string
+  .retryable: boolean
+  .docs: string
+  .agentGuide: string
+  .toJSON: () => ErrorFields
+  .name: string
+  .message: string
+  .stack?: string | undefined
+  .cause?: unknown
+type src/index.ts Verdict = { retired: number[]; }
+src/index.ts buildEmbedder(model: EmbedderArg): Embedder
+src/index.ts buildGraph(value: GraphSettings, reuse?: GraphStore | null): SelfGraph
+src/index.ts buildLlmClient(config: string | { provider: string; model: string; api_key?: string | SecretStr | null | undefined; base_url?: string | null | undefined; temperature?: number | undefined; max_retries?: number | undefined; timeout?: number | null | undefined; concurrency?: number | undefined; max_tokens?: number | null | undefined; }): LLMClient
+src/index.ts buildProvider(llm: { provider: string; model: string; api_key?: string | SecretStr | null | undefined; base_url?: string | null | undefined; temperature?: number | undefined; max_retries?: number | undefined; timeout?: number | null | undefined; concurrency?: number | undefined; max_tokens?: number | null | undefined; } | LLMClient, embedder: Embedder, reranker: Reranker): Provider
+src/index.ts checkCitations(answer: string, evidence: unknown): CitationReport
+src/index.ts checkGeneratedProperties(kind: Kind, ref: string, properties: JsonObject, specs: readonly GeneratedPropertySpec[]): JsonObject
+src/index.ts chunkMarkdown(text: string, options?: ChunkSizes): Chunk[]
+src/index.ts chunkText(text: string, options?: ChunkSizes): Chunk[]
+src/index.ts countTokens(text: string): number
+src/index.ts decisionId(actorEntity: string | null | undefined, title: string): string
+src/index.ts diffTimeline(diff: GraphDiff): TimelineEvent[]
+src/index.ts dumps(obj: unknown): string
+src/index.ts entityId(type: string, name: string): string
+src/index.ts fromNeo4jOntology(data: unknown): { name: string | null; version: string | null; entities: { name: string; description: string | null; aliases: string[]; synonyms: string[]; properties: { name: string; type: "string" | "boolean" | "json" | "integer" | "float" | "datetime"; required: boolean; description: string | null; enum: readonly string[] | undefined; minimum: number | undefined; maximum: number | undefined; pattern: string | undefined; }[]; parent: string | null; mappings: { source: string | null; table: string | null; column: string | null; }[]; definitions: { name: string; expression: string; description: string | null; synonyms: string[]; certified: boolean; }[]; certified: boolean; }[]; relations: { from: { types: string[]; min_count: number | null; max_count: number | null; }; to: { types: string[]; min_count: number | null; max_count: number | null; }; properties: { name: string; type: "string" | "boolean" | "json" | "integer" | "float" | "datetime"; required: boolean; description: string | null; enum: readonly string[] | undefined; minimum: number | undefined; maximum: number | undefined; pattern: string | undefined; }[]; type: string; description: string | null; aliases: string[]; synonyms: string[]; certified: boolean; }[]; }
+src/index.ts fromOssie(document: unknown): SchemaImport
+src/index.ts fromTables(tables: readonly object[], options?: FromTablesOptions): { name: string | null; version: string | null; entities: { name: string; description: string | null; aliases: string[]; synonyms: string[]; properties: { name: string; type: "string" | "boolean" | "json" | "integer" | "float" | "datetime"; required: boolean; description: string | null; enum: readonly string[] | undefined; minimum: number | undefined; maximum: number | undefined; pattern: string | undefined; }[]; parent: string | null; mappings: { source: string | null; table: string | null; column: string | null; }[]; definitions: { name: string; expression: string; description: string | null; synonyms: string[]; certified: boolean; }[]; certified: boolean; }[]; relations: { from: { types: string[]; min_count: number | null; max_count: number | null; }; to: { types: string[]; min_count: number | null; max_count: number | null; }; properties: { name: string; type: "string" | "boolean" | "json" | "integer" | "float" | "datetime"; required: boolean; description: string | null; enum: readonly string[] | undefined; minimum: number | undefined; maximum: number | undefined; pattern: string | undefined; }[]; type: string; description: string | null; aliases: string[]; synonyms: string[]; certified: boolean; }[]; }
+src/index.ts generateSchemaTypes(schema: { name?: string | null | undefined; version?: string | null | undefined; entities?: { name: string; description?: string | null | undefined; aliases?: string[] | undefined; synonyms?: string[] | undefined; properties?: { name: string; type?: "string" | "boolean" | "json" | "integer" | "float" | "datetime" | undefined; required?: boolean | undefined; description?: string | null | undefined; enum?: readonly string[] | null | undefined; minimum?: number | null | undefined; maximum?: number | null | undefined; pattern?: string | null | undefined; }[] | undefined; parent?: string | null | undefined; mappings?: { source?: string | null | undefined; table?: string | null | undefined; column?: string | null | undefined; }[] | undefined; definitions?: { name: string; expression: string; description?: string | null | undefined; synonyms?: string[] | undefined; certified?: boolean | undefined; }[] | undefined; certified?: boolean | undefined; }[] | undefined; relations?: { type: string; description?: string | null | undefined; aliases?: string[] | undefined; synonyms?: string[] | undefined; certified?: boolean | undefined; to?: { types?: string[] | undefined; min_count?: number | null | undefined; max_count?: number | null | undefined; } | undefined; properties?: { name: string; type?: "string" | "boolean" | "json" | "integer" | "float" | "datetime" | undefined; required?: boolean | undefined; description?: string | null | undefined; enum?: readonly string[] | null | undefined; minimum?: number | null | undefined; maximum?: number | null | undefined; pattern?: string | null | undefined; }[] | undefined; from?: { types?: string[] | undefined; min_count?: number | null | undefined; max_count?: number | null | undefined; } | undefined; from_?: { types?: string[] | undefined; min_count?: number | null | undefined; max_count?: number | null | undefined; } | undefined; }[] | undefined; }): string
+src/index.ts ids: namespace
+  .DOT_WORD
+  .ENTITY_SUFFIXES
+  .FORMAT
+  .RESERVED_ID_PREFIXES
+  .SIGN_WORD
+  .SYMBOL_WORDS
+  .TRADE_MARKS
+  .canonicalEntityId
+  .canonicalId
+  .canonicalName
+  .chunkId
+  .cleanName
+  .contentHash
+  .decisionId
+  .embeddingId
+  .embeddingKey
+  .entityId
+  .entityMergeId
+  .evidenceId
+  .foldName
+  .isMark
+  .isOrgType
+  .mergeEntryId
+  .normalizeRelType
+  .normalizeSourceText
+  .normalizeText
+  .preferenceId
+  .preferenceKey
+  .profileId
+  .rejectTypeColon
+  .relationId
+  .requireEntityShape
+  .slug
+  .sourceNodeId
+  .sourceVersionId
+  .spellSymbols
+  .stepId
+  .textVersionId
+  .tombstoneId
+  .traceOfStep
+  .wordRuns
+src/index.ts loadTokenizer(): Promise<Tokenizer>
+src/index.ts markPartial(): void
+src/index.ts neighborsDot(result: NeighborsResult | PathResult): string
+src/index.ts neighborsMermaid(result: NeighborsResult | PathResult): string
+src/index.ts normalizeRelType(type: string): string
+src/index.ts obsidianVault(entities: Entity[], relations: Relation[], preferences: Preference[], decisions: DecisionTrace[]): Record<string, string>
+src/index.ts preferenceId(subjectEntity: string, stance: string, key: string, valueEntity: string): string
+src/index.ts profileId(subjectEntity: string): string
+src/index.ts relationId(fromEntity: string, type: string, toEntity: string): string
+src/index.ts setLogger(fn: Logger | null | undefined): Logger | null
+src/index.ts setTokenizer(custom: Encoder | null): void
+src/index.ts settingsFromEnv(overrides?: Partial<GraphSettings>, env?: Record<string, string | undefined>): GraphSettings
+src/index.ts toJsonable(obj: unknown): unknown
+src/index.ts toNeo4jOntology(raw: { name?: string | null | undefined; version?: string | null | undefined; entities?: { name: string; description?: string | null | undefined; aliases?: string[] | undefined; synonyms?: string[] | undefined; properties?: { name: string; type?: "string" | "boolean" | "json" | "integer" | "float" | "datetime" | undefined; required?: boolean | undefined; description?: string | null | undefined; enum?: readonly string[] | null | undefined; minimum?: number | null | undefined; maximum?: number | null | undefined; pattern?: string | null | undefined; }[] | undefined; parent?: string | null | undefined; mappings?: { source?: string | null | undefined; table?: string | null | undefined; column?: string | null | undefined; }[] | undefined; definitions?: { name: string; expression: string; description?: string | null | undefined; synonyms?: string[] | undefined; certified?: boolean | undefined; }[] | undefined; certified?: boolean | undefined; }[] | undefined; relations?: { type: string; description?: string | null | undefined; aliases?: string[] | undefined; synonyms?: string[] | undefined; certified?: boolean | undefined; to?: { types?: string[] | undefined; min_count?: number | null | undefined; max_count?: number | null | undefined; } | undefined; properties?: { name: string; type?: "string" | "boolean" | "json" | "integer" | "float" | "datetime" | undefined; required?: boolean | undefined; description?: string | null | undefined; enum?: readonly string[] | null | undefined; minimum?: number | null | undefined; maximum?: number | null | undefined; pattern?: string | null | undefined; }[] | undefined; from?: { types?: string[] | undefined; min_count?: number | null | undefined; max_count?: number | null | undefined; } | undefined; from_?: { types?: string[] | undefined; min_count?: number | null | undefined; max_count?: number | null | undefined; } | undefined; }[] | undefined; } | { name: string | null; version: string | null; entities: { name: string; description: string | null; aliases: string[]; synonyms: string[]; properties: { name: string; type: "string" | "boolean" | "json" | "integer" | "float" | "datetime"; required: boolean; description: string | null; enum: readonly string[] | undefined; minimum: number | undefined; maximum: number | undefined; pattern: string | undefined; }[]; parent: string | null; mappings: { source: string | null; table: string | null; column: string | null; }[]; definitions: { name: string; expression: string; description: string | null; synonyms: string[]; certified: boolean; }[]; certified: boolean; }[]; relations: { from: { types: string[]; min_count: number | null; max_count: number | null; }; to: { types: string[]; min_count: number | null; max_count: number | null; }; properties: { name: string; type: "string" | "boolean" | "json" | "integer" | "float" | "datetime"; required: boolean; description: string | null; enum: readonly string[] | undefined; minimum: number | undefined; maximum: number | undefined; pattern: string | undefined; }[]; type: string; description: string | null; aliases: string[]; synonyms: string[]; certified: boolean; }[]; }): Obj
+src/index.ts toOssie(raw: { name?: string | null | undefined; version?: string | null | undefined; entities?: { name: string; description?: string | null | undefined; aliases?: string[] | undefined; synonyms?: string[] | undefined; properties?: { name: string; type?: "string" | "boolean" | "json" | "integer" | "float" | "datetime" | undefined; required?: boolean | undefined; description?: string | null | undefined; enum?: readonly string[] | null | undefined; minimum?: number | null | undefined; maximum?: number | null | undefined; pattern?: string | null | undefined; }[] | undefined; parent?: string | null | undefined; mappings?: { source?: string | null | undefined; table?: string | null | undefined; column?: string | null | undefined; }[] | undefined; definitions?: { name: string; expression: string; description?: string | null | undefined; synonyms?: string[] | undefined; certified?: boolean | undefined; }[] | undefined; certified?: boolean | undefined; }[] | undefined; relations?: { type: string; description?: string | null | undefined; aliases?: string[] | undefined; synonyms?: string[] | undefined; certified?: boolean | undefined; to?: { types?: string[] | undefined; min_count?: number | null | undefined; max_count?: number | null | undefined; } | undefined; properties?: { name: string; type?: "string" | "boolean" | "json" | "integer" | "float" | "datetime" | undefined; required?: boolean | undefined; description?: string | null | undefined; enum?: readonly string[] | null | undefined; minimum?: number | null | undefined; maximum?: number | null | undefined; pattern?: string | null | undefined; }[] | undefined; from?: { types?: string[] | undefined; min_count?: number | null | undefined; max_count?: number | null | undefined; } | undefined; from_?: { types?: string[] | undefined; min_count?: number | null | undefined; max_count?: number | null | undefined; } | undefined; }[] | undefined; } | { name: string | null; version: string | null; entities: { name: string; description: string | null; aliases: string[]; synonyms: string[]; properties: { name: string; type: "string" | "boolean" | "json" | "integer" | "float" | "datetime"; required: boolean; description: string | null; enum: readonly string[] | undefined; minimum: number | undefined; maximum: number | undefined; pattern: string | undefined; }[]; parent: string | null; mappings: { source: string | null; table: string | null; column: string | null; }[]; definitions: { name: string; expression: string; description: string | null; synonyms: string[]; certified: boolean; }[]; certified: boolean; }[]; relations: { from: { types: string[]; min_count: number | null; max_count: number | null; }; to: { types: string[]; min_count: number | null; max_count: number | null; }; properties: { name: string; type: "string" | "boolean" | "json" | "integer" | "float" | "datetime"; required: boolean; description: string | null; enum: readonly string[] | undefined; minimum: number | undefined; maximum: number | undefined; pattern: string | undefined; }[]; type: string; description: string | null; aliases: string[]; synonyms: string[]; certified: boolean; }[]; }): Obj
+src/index.ts version: string
+src/mcp.ts DUPLICATE_SCAN_PAIRS: 1000000
+src/mcp.ts FACTS_SCHEMA: JsonSchema
+type src/mcp.ts HttpOptions
+  .host?: string | undefined
+  .port?: string | number | undefined
+  .token?: string | null | undefined
+  .allowedHosts?: string[] | null | undefined
+  .maintenanceEvery?: string | null | undefined
+  .maintenancePrune?: string | null | undefined
+src/mcp.ts INSTRUCTIONS: string
+type src/mcp.ts MaintenanceOptions
+  .maintenanceEvery?: string | null | undefined
+  .maintenancePrune?: string | null | undefined
+src/mcp.ts READ_ONLY_INSTRUCTIONS: string
+type src/mcp.ts Schedule
+  .seconds: number
+  .prune: PruneOptions
+type src/mcp.ts SessionLimits
+  .idleMs: number
+  .maxSessions: number
+src/mcp.ts TOOLS: Tool[]
+type src/mcp.ts Tool
+  .name: string
+  .description: string
+  .input: Shape
+  .run: (graph: SelfGraph, args: Record<string, unknown>, signal?: AbortSignal | undefined) => Promise<unknown>
+  .standalone?: ((args: Record<string, unknown>) => Promise<unknown>) | undefined
+src/mcp.ts allowedHosts(given?: string[] | null | undefined): Set<string>
+src/mcp.ts boundedInsert(data: Record<string, unknown>, fullResult?: boolean): Record<string, unknown>
+src/mcp.ts boundedSync(data: Record<string, unknown>, fullResult?: boolean): Record<string, unknown>
+src/mcp.ts buildServer(name?: string): Promise<McpServerLike>
+src/mcp.ts callTool(target: string | Tool, args?: Record<string, unknown>, hinted?: Set<string>, tools?: readonly Tool[], signal?: AbortSignal | undefined, refuse?: (name: string) => ValidationError, profile?: string): Promise<{ result: unknown; isError: boolean; }>
+src/mcp.ts close(): Promise<void>
+src/mcp.ts compact(value: unknown, keep?: readonly string[]): unknown
+src/mcp.ts configure(value?: GraphSettings | null): Promise<void>
+src/mcp.ts httpOptions(options: HttpOptions): { host: string; port: number; token: string | null; }
+src/mcp.ts httpRefusal(headers: IncomingHttpHeaders, loopback: boolean, token: string | null, allowed?: ReadonlySet<string>): [number, string] | null
+src/mcp.ts isBlockedQuery(query: string): boolean
+src/mcp.ts maintenanceSchedule(checked: GraphSettings, options: MaintenanceOptions): Schedule | null
+src/mcp.ts outputSchema(tool: string): Record<string, unknown>
+src/mcp.ts runHttp(value?: GraphSettings | null, options?: HttpOptions, limits?: SessionLimits): Promise<{ url: string; close(): Promise<void>; }>
+src/mcp.ts runStdio(value?: GraphSettings | null, options?: MaintenanceOptions): Promise<void>
+src/mcp.ts servedTools(readOnly: boolean, tools?: string, pinned?: boolean): Tool[]
+src/mcp.ts startMaintenance(plan: Schedule | null): () => Promise<void>
+src/mcp.ts unknownTool(name: string, readOnly: boolean, tools: string, pinned: boolean): ValidationError
+src/testing.ts FakeLLM: class
+  new(replies?: Record<string, unknown>): FakeLLM
+  .calls: { system: string; user: string; }[]
+  .replies: Record<string, unknown>
+  .generate: <T>({ system, user, output }: { system: string; user: string; output: ZodType<T, unknown, $ZodTypeInternals<T, unknown>>; }) => Promise<T>
+type src/testing.ts StoreFactory = () => GraphStore | Promise<GraphStore>
+src/testing.ts WALL_CLOCK_FIELDS: ReadonlySet<string>
+src/testing.ts resetClock(): void
+src/testing.ts scrubTimes(value: unknown): unknown
+src/testing.ts storeContract(factory: StoreFactory): Record<string, () => Promise<void>>

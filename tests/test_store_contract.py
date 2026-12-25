@@ -1,10 +1,13 @@
+import asyncio
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 from helpers import OPEN_STORES, make_store
 
-from selfgraph.testing import store_contract
+from selfgraph import SelfGraph, SQLiteStore, _serde
+from selfgraph.testing import FakeLLM, reset_clock, scrub_times, store_contract
 
 TS_TESTING = Path(__file__).resolve().parents[1] / "typescript" / "src" / "testing.ts"
 
@@ -42,3 +45,44 @@ def test_a_store_that_breaks_the_contract_fails_it():
     broken = store_contract(lambda: Forgetful(":memory:"))
     with pytest.raises(AssertionError):
         broken["deletes_remove_only_the_named_nodes"]()
+
+
+async def _ann(**options):
+    """Create Ann on a fresh in-memory graph.
+
+    @return (Entity): the entity.
+    """
+    async with SelfGraph(SQLiteStore(":memory:"), **options) as graph:
+        return await graph.entities.create(type="Person", name="Ann")
+
+
+def test_fake_llm_feeds_prepared_replies_to_extraction():
+    llm = FakeLLM({"entities": [{"type": "Person", "name": "Ann"}]})
+
+    async def scenario():
+        async with SelfGraph(SQLiteStore(":memory:"), llm=llm) as graph:
+            return await graph.insert.text("Ann is here.")
+
+    assert [e.id for e in asyncio.run(scenario()).entities] == ["person:ann"]
+    assert len(llm.calls) == 4 and all("Ann is here." in call["user"] for call in llm.calls)
+
+
+def test_scrub_times_replaces_only_wall_clock_fields_that_have_a_value():
+    [ann] = scrub_times([asyncio.run(_ann())])
+    assert ann["created_at"] == ann["updated_at"] == "<time>"
+    assert ann["relevance_at"] is None and ann["name"] == "Ann"
+
+
+def test_reset_clock_gives_a_frozen_clock_the_same_times(monkeypatch):
+    frozen = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+    class Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return frozen
+
+    monkeypatch.setattr(_serde, "datetime", Frozen)
+    reset_clock()
+    first, second = asyncio.run(_ann()).created_at, asyncio.run(_ann()).created_at
+    reset_clock()
+    assert second > first == asyncio.run(_ann()).created_at

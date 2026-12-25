@@ -827,11 +827,12 @@ process can exit, and the next call reopens it.
 
 | Python (`selfgraph.mcp.server`) | TypeScript (`@hydradb/selfgraph/mcp`) |
 |---------------------------------|---------------------------------------|
-| `await configure(settings=None)`: sets the backend from `GraphSettings`, or the environment, and closes any open graph; its `read_only` decides the tools the next `build_server()` registers | `await configure(settings?)` |
+| `await configure(settings=None)`: sets the backend from a `GraphSettings` (`from selfgraph import GraphSettings`), or the environment, and closes any open graph; its `read_only` decides the tools the next `build_server()` registers | `await configure(settings?)` |
 | `build_server()`: returns the server | `await buildServer()` |
 | `run_stdio(settings=None, *, maintenance_every=None, maintenance_prune=None)`: configures and serves over stdio, with [background maintenance](#background-maintenance) when `maintenance_every` or `SELFGRAPH_MAINTENANCE_EVERY` is set | `await runStdio(settings?, { maintenanceEvery?, maintenancePrune? })` |
 | `run_http(settings=None, *, host="127.0.0.1", port=8765, token=None, allowed_hosts=None, maintenance_every=None, maintenance_prune=None)`: configures and serves [over HTTP](#over-http) until interrupted; `token=None` reads `SELFGRAPH_MCP_TOKEN`, else makes and prints one; `allowed_hosts=None` reads `SELFGRAPH_MCP_ALLOWED_HOSTS` | `await runHttp(settings?, { host?, port?, token?, allowedHosts?, maintenanceEvery?, maintenancePrune? })`: resolves once listening to `{ url, close() }` |
 | `await close()` | `await close()` |
+| none | `servedTools(readOnly, tools?, pinned?)`: the tools a server with those settings registers, in `TOOLS` order; `tools` is a [tool profile](#tool-profiles), default `core` |
 | `TOOLS`: the tool functions | `TOOLS`, plus `callTool(tool, args, hinted?)`, which runs one tool without a server and resolves to `{ result, isError }`; pass the same `hinted` set across calls to send each code's hint once, as a server session does |
 
 Printing or logging a Python `GraphSettings` shows `llm_api_key` and the `auth` password as
