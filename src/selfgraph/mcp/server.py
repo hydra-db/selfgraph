@@ -1481,10 +1481,23 @@ async def run_cypher(query: str, params: dict | None = None) -> dict[str, Any]:
     if not isinstance(query, str):
         raise ValidationError(f"query must be a string, got {type_name(query)}")
     check_cypher_limits(query)
+    require_read(query, "run_cypher")
+    bound = bind_params(query, params)
+    g = await _graph_handle()
+    return to_jsonable(await checked_cypher(g, query, bound))
+
+
+def require_read(query: str, surface: str) -> None:
+    """Reject a Cypher statement that is not a single read, as run_cypher and query --read-only do.
+
+    @param query (str): the raw Cypher statement.
+    @param surface (str): what refuses it, such as run_cypher, for the message.
+    @return (None): nothing; raises ValidationError with code read_only_query.
+    """
     if _is_blocked_query(query):
         raise ValidationError(
             lexical_problem(query)
-            or "run_cypher is read-only: it runs a single read that begins with MATCH, OPTIONAL MATCH, WITH, "
+            or f"{surface} is read-only: it runs a single read that begins with MATCH, OPTIONAL MATCH, WITH, "
             "UNWIND, RETURN, EXPLAIN, or PROFILE and contains no write, schema, transaction, or I/O "
             "clause (CREATE, INSERT, MERGE, SET, DELETE, DETACH, REMOVE, DROP, ALTER, RENAME, TRUNCATE, FOREACH, "
             "CALL, LOAD, COPY, IMPORT, EXPORT, INSTALL, UNINSTALL, ATTACH, USE, COMMENT, GRANT, REVOKE, DENY, and "
@@ -1493,9 +1506,6 @@ async def run_cypher(query: str, params: dict | None = None) -> dict[str, Any]:
             "resources or insert for writes.",
             code="read_only_query",
         )
-    bound = bind_params(query, params)
-    g = await _graph_handle()
-    return to_jsonable(await checked_cypher(g, query, bound))
 
 
 async def retrieve(

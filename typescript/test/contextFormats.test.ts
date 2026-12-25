@@ -327,7 +327,7 @@ it("selects the context format through the CLI and MCP", async () => {
   expect(cli(["--context-format", "json", "--context-only"])).toMatchObject({ code: 0, out: [] });
   expect(cli(["--context-format", "xml"])).toMatchObject({
     code: 2,
-    err: expect.stringContaining("context_format must be one of prompt, compact, markdown, json or a renderer"),
+    err: expect.stringContaining("--context-format got 'xml'; choose from prompt, compact, markdown, json"),
   });
   await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri: tempKuzu("sg-context-mcp-"), namespace: "context_mcp" });
   const found = await callTool("retrieve", { query: "unknown", context_format: "json" });

@@ -350,7 +350,7 @@ it("rejects a missing directory and a bad interval", () => {
     2,
     cliError(
       "invalid_argument",
-      "--watch-interval expects a positive number of seconds, got '0'",
+      "--watch-interval expects a positive number of seconds, or one with a unit such as 5s or 1m, got '0'",
       "selfgraph sync",
       "watch_interval",
     ),

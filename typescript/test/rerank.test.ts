@@ -199,5 +199,5 @@ it("rewords the rerank embedder hint for the CLI", () => {
   );
   expect(
     surfaceHint("rerank 'embeddings' needs an embedder: pass embedder= to SelfGraph to rerank by embeddings"),
-  ).toBe("rerank 'embeddings' needs an embedder: which only the SDK can take; use --rerank lexical here");
+  ).toBe("rerank 'embeddings' needs an embedder: only the SDK can take one; use --rerank lexical here");
 });

@@ -93,6 +93,11 @@ const DROPPED = {
 };
 const DELETED = { deleted_entities: 1, deleted_relation_versions: 0, warnings: [] };
 
+const NEIGHBORS = { start: ANN, neighbors: [{ distance: 1, entity: BOB }], relations: [KNOWS], truncated: true };
+const PATH = { start: ANN, end: BOB, found: true, steps: [{ direction: "in", entity: BOB, relation: KNOWS }] };
+const RETRIEVED = { query: "Ann", context: "GRAPH | Ann [Person]", subgraph: { entities: [ANN], relations: [] } };
+const EVIDENCE = { source_id: "s1", source_version: "sv:1", quote: "Ann knows Bob", chunk_id: null };
+
 describe("CLI text output", () => {
   it.each([
     [SEARCH, {}, "entity   person:ann  1.288  ann, annie\npassage  notes.md  0.063\n2 hits"],
@@ -121,7 +126,25 @@ describe("CLI text output", () => {
     [PAGE, { quiet: true }, "person:ann\nrelation:1"],
     [{ items: [], next_cursor: null }, {}, "0 items"],
     [{ ...INSERT, warnings: [] }, { verbose: 1, quiet: true }, "person:ann\nperson:bob\nperson:cy\nrelation:1"],
-    [{ active: "default", namespaces: [] }, {}, null],
+    [{ active: "default", namespaces: [] }, {}, "no namespace holds data; active: default"],
+    [
+      {
+        active: "b",
+        namespaces: [
+          { namespace: "a", entities: 1, relations: 0 },
+          { ...DROPPED, namespace: "b" },
+        ],
+      },
+      {},
+      "a  1 entity, 0 relations\nb  2 entities, 1 relation  (active)",
+    ],
+    [NEIGHBORS, {}, "1  person:bob  Bob  (Person)\n1 entity, truncated"],
+    [NEIGHBORS, { quiet: true }, "person:bob"],
+    [PATH, {}, "person:ann  Ann  (Person)\n  <-[KNOWS]- person:bob  Bob  (Person)\n1 hop"],
+    [{ ...PATH, found: false, steps: [] }, {}, "no path from person:ann to person:bob"],
+    [RETRIEVED, {}, "GRAPH | Ann [Person]\n1 entity, 0 relations"],
+    [RETRIEVED, { quiet: true }, "person:ann"],
+    [{ items: [EVIDENCE, { ...EVIDENCE, quote: null }], next_cursor: null }, {}, 's1  sv:1  "Ann knows Bob"\ns1  sv:1'],
     [[], {}, null],
     [PREF, {}, null],
     [PREF, { quiet: true }, "preference:1"],
@@ -136,7 +159,8 @@ describe("CLI text output", () => {
   });
 
   it("adds warnings when verbose and colors statuses on request", () => {
-    expect(summary(INSERT, { verbose: 1 })).toMatch(/\nwarning: basic_extraction: no LLM$/);
+    expect(summary(INSERT, { verbose: 1 })).not.toMatch(/warning:/);
+    expect(summary({ ...ANN, warnings: [{ code: "c", message: "m" }] }, { verbose: 1 })).toMatch(/\nwarning: c: m$/);
     expect(summary(SYNC, { color: true })?.startsWith("\x1b[32madded\x1b[0m a.md (120 added")).toBe(true);
   });
 

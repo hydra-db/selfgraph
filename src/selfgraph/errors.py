@@ -930,8 +930,8 @@ def setting_hint(key: str) -> str:
 
 _SURFACE_HINTS = (
     (LLM_HINT, "pass --llm-provider and --llm-model (or SELFGRAPH_LLM_*)"),
-    (RERANK_EMBEDDER_HINT, "which only the SDK can take; use --rerank lexical here"),
-    (EMBEDDER_HINT, "which only the SDK can take; use --seeds bm25 or synonyms here"),
+    (RERANK_EMBEDDER_HINT, "only the SDK can take one; use --rerank lexical here"),
+    (EMBEDDER_HINT, "only the SDK can take one; use --seeds bm25 or synonyms here"),
     (TOKEN_HINT, "pass --auth TOKEN (or SELFGRAPH_AUTH)"),
     (STORE_KUZU_HINT, "pass --store kuzu (or SELFGRAPH_STORE=kuzu)"),
     (STORE_HYDRADB_HINT, "pass --store hydradb (or SELFGRAPH_STORE=hydradb)"),

@@ -127,6 +127,18 @@ function maskCypherNames(query: string): string {
 }
 
 /**
+ * Reject a Cypher statement that is not a single read, as run_cypher and query --read-only do.
+ *
+ * @param query (string): the raw Cypher statement.
+ * @param surface (string): what refuses it, such as run_cypher, for the message.
+ */
+export function requireRead(query: string, surface: string): void {
+  if (isBlockedQuery(query)) {
+    throw new ValidationError(lexicalProblem(query) ?? `${surface} ${READ_ONLY_RULE}`, { code: "read_only_query" });
+  }
+}
+
+/**
  * Reject ambiguous tokens, Unicode escapes, non-read openers, and executable write keywords in raw MCP Cypher.
  *
  * @param query (string): the raw Cypher statement.
@@ -467,8 +479,8 @@ function present<A extends Record<string, unknown>, K extends keyof A & string>(
 }
 
 const MIN_TOKEN = 16;
-const READ_ONLY_MESSAGE =
-  "run_cypher is read-only: it runs a single read that begins with MATCH, OPTIONAL MATCH, WITH, " +
+const READ_ONLY_RULE =
+  "is read-only: it runs a single read that begins with MATCH, OPTIONAL MATCH, WITH, " +
   "UNWIND, RETURN, EXPLAIN, or PROFILE and contains no write, schema, transaction, or I/O " +
   "clause (CREATE, INSERT, MERGE, SET, DELETE, DETACH, REMOVE, DROP, ALTER, RENAME, TRUNCATE, FOREACH, " +
   "CALL, LOAD, COPY, IMPORT, EXPORT, INSTALL, UNINSTALL, ATTACH, USE, COMMENT, GRANT, REVOKE, DENY, and " +
@@ -1343,9 +1355,7 @@ export const TOOLS: Tool[] = [
     input: { query: str, params: optObj },
     run: async (g, a) => {
       checkCypherLimits(a.query);
-      if (isBlockedQuery(a.query)) {
-        throw new ValidationError(lexicalProblem(a.query) ?? READ_ONLY_MESSAGE, { code: "read_only_query" });
-      }
+      requireRead(a.query, "run_cypher");
       return checkedCypher(g, a.query, bindParams(a.query, a.params));
     },
   }),

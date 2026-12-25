@@ -17,7 +17,7 @@ import {
 } from "node:fs";
 import { devNull } from "node:os";
 import { join } from "node:path";
-
+import type { Command } from "commander";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { buildParser, main } from "../src/cli.js";
 import { buildGraph, SelfGraph } from "../src/client.js";
@@ -1425,7 +1425,7 @@ describe("CLI settings", () => {
     }
     expect(message).toBe("seeds 'embeddings' needs an embedder: pass embedder= to SelfGraph");
     expect(surfaceHint(message)).toBe(
-      "seeds 'embeddings' needs an embedder: which only the SDK can take; use --seeds bm25 or synonyms here",
+      "seeds 'embeddings' needs an embedder: only the SDK can take one; use --seeds bm25 or synonyms here",
     );
   });
 
@@ -1528,5 +1528,61 @@ describe("CLI settings", () => {
     for (const text of ["2021-03-04T10:15:00+24:00", "2021-03-04T10:15:00+05:60", "2021-03-04T10:15:00\u00a0+05:30"]) {
       expect(() => parseTime(text, "as_of"), text).toThrow("is not an ISO 8601 date or time");
     }
+  });
+});
+
+describe("CLI help, aliases, and completion", () => {
+  it("describes every command, argument, and flag, and wraps the help", () => {
+    const pages = [buildParser() as unknown as Command];
+    for (const page of pages) {
+      expect(page.description(), page.name()).not.toBe("");
+      for (const arg of page.registeredArguments) expect(arg.description, `${page.name()} ${arg.name()}`).not.toBe("");
+      for (const option of page.options) expect(option.description, `${page.name()} ${option.flags}`).not.toBe("");
+      pages.push(...page.commands);
+    }
+    const help = cli(["--help"]).out as string;
+    expect(help).toContain("examples:");
+    expect(Math.max(...help.split("\n").map((line) => line.length))).toBeLessThanOrEqual(80);
+    expect(cli(["sync", "--help"]).out).not.toContain("(default: [])");
+  });
+
+  it("suggests a command, takes the flag aliases, and refuses a write with query --read-only", () => {
+    const file = join(tempDir("sg-cli-alias-"), "graph.kuzu");
+    const kuzu = ["--store", "kuzu", "--uri", file, "--output", "json"];
+    expect(cli([...kuzu, "serch", "Ann"]).err.split("\n")[0]).toMatch(/; did you mean 'search'\?$/);
+    expect(cli([...kuzu, "upsert", "facts", "-"], { input: JSON.stringify(A_KNOWS_B) }).code).toBe(0);
+    expect(
+      (cli([...kuzu, "relation", "list", "--relation-type", "KNOWS"]).out as { items: unknown[] }).items,
+    ).toHaveLength(1);
+    expect((cli([...kuzu, "search", "a", "b", "--limit", "1"]).out as { hits: unknown[] }).hits).toHaveLength(1);
+    expect(cli([...kuzu, "diff", "--since", "1d"]).out).toHaveProperty("entities_created");
+    const write = cli([...kuzu, "query", "MATCH (n) DETACH DELETE n", "--read-only"]);
+    expect([write.code, write.err.split("\n")[0]]).toEqual([
+      2,
+      expect.stringMatching(/^error\[read_only_query\]: query is read-only: it runs a single read/),
+    ]);
+    expect(cli([...kuzu, "sync", dir, "--watch-interval", "1m"]).err).toContain("--watch-interval needs --watch");
+  });
+
+  it("prints completion scripts that complete commands and flags", () => {
+    const script = join(tempDir("sg-cli-completion-"), "c.bash");
+    writeFileSync(script, cli(["completion", "bash"]).out as string);
+    const lines = ["selfgraph ent", "selfgraph entity create --na", "selfgraph --store sqlite rel"];
+    const shell = `source ${script}; for line in ${lines.map((l) => `'${l}'`).join(" ")}; do read -ra COMP_WORDS <<<"$line"; COMP_CWORD=$((\${#COMP_WORDS[@]}-1)); _selfgraph; echo "\${COMPREPLY[*]}"; done`;
+    if (process.platform !== "win32") {
+      expect(spawnSync("bash", ["-c", shell], { encoding: "utf8" }).stdout.trim().split("\n")).toEqual([
+        "entity",
+        "--name",
+        "relation",
+      ]);
+    }
+    expect(cli(["completion", "zsh"]).out).toMatch(
+      /^autoload -U \+X bashcompinit && bashcompinit\n_selfgraph_words\(\)/,
+    );
+    expect(cli(["completion", "fish"]).out).toContain("        case 'entity create'\n");
+    const message = "shell got 'tcsh'; choose from bash, zsh, fish";
+    expect(cli(["completion", "tcsh"]).err).toBe(
+      cliError("invalid_argument", message, "selfgraph completion", "shell"),
+    );
   });
 });
