@@ -45,7 +45,7 @@ function servePreference(drop: string | null, held = true): string[] {
         is_current: true,
         subject_entity: "person:ana",
         key: "drink",
-        strength: Number((0.1 + 0.2).toPrecision(15)),
+        strength: 2.38418579101562e-7,
         created_at: "2026-01-01T00:00:00+00:00",
       };
       const r = { relationshipType: "PREFERS", properties };
@@ -100,7 +100,7 @@ it("reports what a FalkorDB delete whose reply was lost deleted", async () => {
 it("writes no new version for a strength FalkorDB returns rounded", async () => {
   const sent = servePreference(null);
   const graph = new SelfGraph(new FalkorDBStore(), { namespace: "t" });
-  expect((await graph.preferences.update("preference:1", { strength: 0.1 + 0.2 })).revision).toBe(1);
+  expect((await graph.preferences.update("preference:1", { strength: 2 ** -22 })).revision).toBe(1);
   expect(sent.some((query) => query.includes("MERGE (a)-[r:"))).toBe(false);
   await graph.close();
 });

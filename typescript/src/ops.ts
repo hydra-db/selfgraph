@@ -237,7 +237,7 @@ function requireIdMatchesType(eid: string, type: string): void {
 }
 
 /**
- * Compare two preference strengths at 15 significant digits, the most FalkorDB returns of a stored float.
+ * Compare two preference strengths, allowing for FalkorDB returning a stored float at 15 significant digits.
  *
  * @param left (number | null | undefined): the first strength.
  * @param right (number | null | undefined): the second strength.
@@ -245,7 +245,7 @@ function requireIdMatchesType(eid: string, type: string): void {
  */
 function sameStrength(left: number | null | undefined, right: number | null | undefined): boolean {
   if (left == null || right == null) return left === right;
-  return left.toPrecision(15) === right.toPrecision(15);
+  return Math.abs(left - right) <= 1e-14 * Math.max(Math.abs(left), Math.abs(right));
 }
 
 /**

@@ -229,7 +229,7 @@ def _reject_reserved_rel_type(rtype: str, given: str) -> None:
 
 
 def _same_strength(left: float | None, right: float | None) -> bool:
-    """Compare two preference strengths at 15 significant digits, the most FalkorDB returns of a stored float.
+    """Compare two preference strengths, allowing for FalkorDB returning a stored float at 15 significant digits.
 
     @param left (float | None): the first strength.
     @param right (float | None): the second strength.
@@ -237,7 +237,7 @@ def _same_strength(left: float | None, right: float | None) -> bool:
     """
     if left is None or right is None:
         return left is right
-    return left == right or f"{left:.15g}" == f"{right:.15g}"
+    return math.isclose(left, right, rel_tol=1e-14)
 
 
 def _validate_strength(strength: float | None) -> None:

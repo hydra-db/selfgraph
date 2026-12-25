@@ -231,7 +231,7 @@ class _PreferenceGraph:
                 "is_current": True,
                 "subject_entity": "person:ana",
                 "key": "drink",
-                "strength": float(f"{0.1 + 0.2:.15g}"),
+                "strength": float(f"{2**-22:.15g}"),
                 "created_at": "2026-01-01T00:00:00+00:00",
             }
             edge = types.SimpleNamespace(properties=props)
@@ -280,7 +280,7 @@ def test_a_falkordb_delete_whose_reply_was_lost_reports_what_it_deleted(monkeypa
 def test_a_strength_falkordb_returns_rounded_writes_no_new_version(monkeypatch):
     server = _PreferenceGraph()
     graph = _falkordb_graph(monkeypatch, server)
-    assert run(graph.preferences.update("preference:1", strength=0.1 + 0.2)).revision == 1
+    assert run(graph.preferences.update("preference:1", strength=2**-22)).revision == 1
     assert not any("MERGE (a)-[r:" in query for query in server.sent)
 
 
