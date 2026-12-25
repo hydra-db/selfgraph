@@ -133,6 +133,7 @@ the same distinguishing tokens (`distinct_names`). Id derivation is unaffected.
 | A dot that starts a word, read as the word `dot`, must match. | `.NET` and `NET` (but `.NET` and `Dot NET` can merge) |
 | When both names have several words, every word of the shorter one (of both, at equal length) needs a counterpart in the other. | `Katherine Zorkfuzzy` and `Katherine Zorkdefault` |
 | Without an LLM to confirm it, two one-word names, or two similar words, must differ by a misspelling, not only start alike. | `Austria` and `Australia`, `Niger` and `Nigeria`, `Bank of Austria` and `Bank of Australia` (but `Microsoft` and `Microsft` can merge) |
+| Without an LLM to confirm it, every word of the longer name also needs a counterpart in the shorter one, except initials and the corporate suffixes of [organization names](resources.md#ids). | `Windows 10 Pro` and `Windows 10`, `iPhone 15 Pro` and `iPhone 15`, `Mary Smith-Jones` and `Mary Smith`, `John Fitzgerald Kennedy` and `John Kennedy` (but `John F Kennedy` and `John Kennedy` can merge) |
 
 A counterpart is a word it starts with or that starts with it, such as `Jon` and
 `Jonathan` or the initial `J`. It can also be a word whose Jaro-Winkler
@@ -154,6 +155,11 @@ Examples:
   below the default 0.92. They merge only with a lower threshold, such as
   `DefaultResolver(fuzzy=True, threshold=0.85)`, or when an `LLMResolver`
   confirms them.
+
+Spelling alone never ties a nickname or an acronym to the full name, so `Bob Smith`
+and `Robert Smith`, or `IBM` and `International Business Machines`, stay two
+entities under `fuzzy`. Give one an alias that names the other, the same external
+id, or join them with [`entities.merge`](#merging-stored-entities-by-hand).
 
 ## LLMResolver
 

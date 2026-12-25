@@ -181,3 +181,14 @@ Ids also drop U+034F, U+115F, U+1160, U+17B4, U+17B5, U+3164, and U+FFA0. Before
 Stored names no longer keep invisible characters such as U+200B. An entity stored
 with one keeps it, and `entities.list(name=...)` does not find it, until an insert
 or `entities.update` reaches it and stores the cleaned name.
+
+Ids of organization names also drop `SAS`, `Pty`, `KK`, `BV`, `AB`, `Oy`, `SRL`, `SpA`,
+and `Pvt`, and every id drops an apostrophe inside a word. Before: `O'Reilly` was
+`person:o-reilly`. After: it is `person:oreilly`. Inserts still find an entity stored
+under the old id by its name. Find pairs with `maintenance.duplicate_entities` and fold
+them with `entities.merge`.
+
+Fuzzy matching no longer merges a name into one with an extra word. Before: with
+`resolver="fuzzy"`, `Windows 10 Pro` joined `Windows 10`. After: they stay apart, and so
+do `John Fitzgerald Kennedy` and `John Kennedy`, unless they share an alias or an
+external id.

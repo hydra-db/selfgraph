@@ -191,6 +191,19 @@ function suite(spec: StoreSpec) {
     ]);
   });
 
+  it("pairs names that derive one id at any threshold", async () => {
+    const g = open({ resolver: "exact" });
+    await g.insert.facts({
+      entities: [
+        { id: "company:a1", type: "Company", name: "Acme Corp" },
+        { id: "company:a2", type: "Company", name: "Acme Corporation" },
+        { id: "company:b1", type: "Company", name: "Bolt SAS", external_ids: { crm: "1" } },
+        { id: "company:b2", type: "Company", name: "Bolt", external_ids: { crm: "2" } },
+      ],
+    });
+    expect(await groups(g, { threshold: 1 })).toEqual([[["company:a1", "company:a2"], "alias", 0.95]]);
+  });
+
   it("refuses a similarity pass over max_comparisons", async () => {
     const g = open({ resolver: "exact" });
     await g.insert.facts(FACTS, { placeholders: true });
