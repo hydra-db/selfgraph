@@ -203,6 +203,16 @@ same ids and records as every other store.
   node table note each entity any writer adds, changes, or deletes, older
   releases included, and the next `check_answerable` updates their rows first.
   A read-only file with such notes pending reads every entity.
+- A word index (`passage_chunks_v1`, `passage_words_v1`, `passage_orders_v1`)
+  holds the word stems of each chunk, so `search` and `retrieve` without `as_of`
+  read only the words a question uses instead of every chunk. The ranking is the
+  same as a full read. Triggers note each chunk any writer adds, changes, or
+  deletes, and the next `search` or `retrieve` indexes those first, 500 chunks
+  per transaction. So the first one after a large load, or on a file made before
+  the index existed, takes longer: about a minute for 25,000 chunks. A read-only
+  file without the index, or with such notes pending, reads every chunk. The
+  index adds about 10% to the file. Deleting a chunk takes its words out in the
+  same transaction.
 - It has no Cypher engine. `run_cypher` raises
   [`unsupported_read`](errors.md#unsupported_read); read through the typed calls.
 - It expands a leading `~` and creates the file's folder if needed. `:memory:`
