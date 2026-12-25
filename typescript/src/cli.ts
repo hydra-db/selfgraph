@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import {
   closeSync,
+  constants,
   existsSync,
   fstatSync,
   lstatSync,
@@ -722,10 +723,14 @@ const sha256 = (content: Buffer) => createHash("sha256").update(content).digest(
  * @return (string | null): the sha256 of its bytes, or null when it is not a regular file or cannot be read.
  */
 function noteDigest(path: string): string | null {
+  let fd: number | null = null;
   try {
-    return lstatSync(path).isFile() ? sha256(readFileSync(path)) : null;
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    return fstatSync(fd).isFile() ? sha256(readFileSync(fd)) : null;
   } catch {
     return null;
+  } finally {
+    if (fd !== null) closeSync(fd);
   }
 }
 
