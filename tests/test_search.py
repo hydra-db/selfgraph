@@ -386,18 +386,11 @@ def test_search_and_retrieve_tokenize_each_passage_once(monkeypatch):
     retrieval._passage_docs.clear()
     first = run(g.search("charge card", kinds=["passage"]))
     cached = dict(retrieval._passage_docs)
-    tokenized, collected = [], []
-    real, collect = retrieval._token_list, retrieval._collect_passages
-
-    async def spy(*args):
-        collected.append(await collect(*args))
-        return collected[-1]
-
+    tokenized = []
+    real = retrieval._token_list
     monkeypatch.setattr(retrieval, "_token_list", lambda text: tokenized.append(text) or real(text))
-    monkeypatch.setattr(retrieval, "_collect_passages", spy)
     assert run(g.search("charge card", kinds=["passage"])) == first
     assert "Ann charges every card" in run(g.retrieve("Ann charges card")).context
-    assert [list(c) for c in collected] == [[texts[0]]]
     assert len(cached) == len(texts)
     assert all(retrieval._passage_docs[key] is doc for key, doc in cached.items())
     assert not [t for t in tokenized if any(text in t for text in texts)]

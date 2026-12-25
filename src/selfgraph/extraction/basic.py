@@ -271,11 +271,20 @@ def _name(match: re.Match[str]) -> str:
     return _clean(" ".join(words[skip:]))
 
 
+def capitalized_names(text: str) -> list[str]:
+    """List the distinct names in a text that capital letters mark, in text order.
+
+    @param text (str): the text, at most one sentence for extraction.
+    @return (list[str]): the names.
+    """
+    found = (m for line in text.splitlines() for m in _CAP.finditer(line))
+    return list(dict.fromkeys(n for n in map(_name, found) if n))
+
+
 def _regex_extract(text: str):
     entities, relations = [], []
     for sentence in _SENT.split(text):
-        found = [m for line in sentence.splitlines() for m in _CAP.finditer(line)]
-        names = list(dict.fromkeys(n for n in map(_name, found) if n))
+        names = capitalized_names(sentence)
         entities.extend(EntityInput(type=_FALLBACK_TYPE, name=name) for name in names)
         relations.extend(
             _RelOut(from_name=a, type="RELATED_TO", to_name=b) for a, b in zip(names, names[1:], strict=False)

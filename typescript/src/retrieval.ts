@@ -6,6 +6,7 @@ import { readAtCommit } from "./code/git.js";
 import { constructs, inherits, inTests } from "./code/languages.js";
 import { type ContextFormat, type ContextRenderer, fitContext, promptLine, validateContextFormat } from "./context.js";
 import { ValidationError } from "./errors.js";
+import { capitalizedNames } from "./extraction/basic.js";
 import {
   canonicalEntityId,
   contentHash,
@@ -68,6 +69,7 @@ import type {
   GraphPrimitives,
   PassageIndex,
   PassageRow,
+  PassageSource,
   Props,
 } from "./protocols.js";
 import { canonicalEntityType, entityTypeSpellings, type ParsedSchema, relationTypeForms } from "./schema.js";
@@ -201,7 +203,16 @@ const SEED_ENTRY_UNITS = 256;
 const SEED_INDEX_MAX = 200_000;
 export const SEED_LIMITS = { historyBytes: 16 << 20 };
 const NEIGHBOR_PARTS = 8;
-const MAX_PASSAGES = 6;
+const MAX_PASSAGES = 20;
+const PASSAGE_POOL = 40;
+const LINK_KEEP = 3;
+const LINK_FROM = 8;
+const LINK_NAMES = 30;
+const LINK_SHARED = 60;
+const LINK_PATHS = 80;
+const LINK_REPEAT = 0.5;
+const LINK_STEP = 0.8;
+const LINK_WEIGHT = 0.3;
 const PASSAGE_BUDGET_PERCENT = 60;
 const MAX_DIVERSE = 200;
 const BM25_K1 = 0.5;
@@ -837,10 +848,18 @@ function countPassage(section: string, text: string): PassageDoc {
  * @return ([number, Map<string, number>, Uint32Array, string[]]): the token count, stem counts, and stem ids of passageDoc, and the digests of the section with the text, of the passage as quoted, and of the text.
  */
 export function passageWords(section: string, text: string): [...PassageDoc, digests: string[]] {
-  const digests = [`${section}\n${text}`, quoted(section, text), text].map((t) =>
-    contentHash(new TextEncoder().encode(t)),
-  );
-  return [...countPassage(section, text), digests];
+  return [...countPassage(section, text), passageDigests(section, text)];
+}
+
+/**
+ * Digest a chunk for PassageRow.
+ *
+ * @param section (string): the chunk's section, or "".
+ * @param text (string): the chunk's stripped text.
+ * @return (string[]): the digests of the section with the text, of the passage as quoted, and of the text.
+ */
+function passageDigests(section: string, text: string): string[] {
+  return [`${section}\n${text}`, quoted(section, text), text].map((t) => contentHash(new TextEncoder().encode(t)));
 }
 
 /**
@@ -2425,22 +2444,19 @@ function quotable(version: Props | undefined, asOf: ops.AsOf | null): boolean {
  * @param store (GraphPrimitives): the graph store.
  * @param ns (string): the namespace.
  * @param versions (string[]): the source version ids.
- * @param held (Map<string, Array<[string, string, string]>>): chunk texts already read by version, not read again.
  * @return (Map<string, Array<[string, string, string]>>): each source version's chunk sections, texts, and chunk ids, in chunk order.
  */
 async function chunkTexts(
   store: GraphPrimitives,
   ns: string,
   versions: string[],
-  held: Map<string, Array<[string, string, string]>> = new Map(),
 ): Promise<Map<string, Array<[string, string, string]>>> {
-  const unread = versions.filter((sv) => !held.has(sv));
   const edges = await ops.edgesAt(
     store,
     ns,
     { from_label: L_SOURCE_VERSION, to_label: L_CHUNK, type: R_HAS_CHUNK },
     "from_in",
-    unread,
+    versions,
   );
   const chunks = await ops.nodesById(
     store,
@@ -2448,7 +2464,7 @@ async function chunkTexts(
     L_CHUNK,
     edges.map((edge) => edge.to_id),
   );
-  const ordered = new Map<string, Array<[number, string, string, string]>>(unread.map((sv) => [sv, []]));
+  const ordered = new Map<string, Array<[number, string, string, string]>>(versions.map((sv) => [sv, []]));
   for (const edge of edges) {
     const chunk = chunks.get(edge.to_id)!;
     const text = typeof chunk.text === "string" ? pyStrip(chunk.text) : "";
@@ -2457,7 +2473,7 @@ async function chunkTexts(
   }
   const triples = (found: Array<[number, string, string, string]>) =>
     found.sort((a, b) => a[0] - b[0]).map(([, ...p]) => p);
-  return new Map(versions.map((sv) => [sv, held.get(sv) ?? triples(ordered.get(sv)!)]));
+  return new Map(versions.map((sv) => [sv, triples(ordered.get(sv)!)]));
 }
 
 /**
@@ -2465,50 +2481,101 @@ async function chunkTexts(
  *
  * @param store (GraphPrimitives): the graph reader.
  * @param ns (string): the namespace to read.
- * @param queryTokens (Set<string>): the query tokens.
+ * @param terms (Set<string>): the query stems.
  * @param asOf (ops.AsOf | null): the point in time read, which only a scan can serve, or null for now.
  * @return (PassageIndex | null): the current chunks and the query stems each holds, or null to scan the passages.
  */
 async function passageIndex(
   store: GraphPrimitives,
   ns: string,
-  queryTokens: Set<string>,
+  terms: Set<string>,
   asOf: ops.AsOf | null,
 ): Promise<PassageIndex | null> {
   if (store.passageIndex == null || asOf !== null) return null;
-  return store.passageIndex(ns, [...stemSet(queryTokens)].sort(comparePy));
+  return store.passageIndex(ns, [...terms].sort(comparePy));
+}
+
+/** The quotable passages of a store that keeps no word index, read once and counted in memory. */
+class PassageScan implements PassageSource {
+  constructor(
+    private readonly rows: Map<number, PassageRow>,
+    private readonly docs: Map<number, PassageDoc>,
+  ) {}
+
+  async passageIndex(_ns: string, words: readonly string[]): Promise<PassageIndex> {
+    const wanted = new Set(words);
+    const held: PassageIndex[1] = new Map();
+    for (const [no, [, counts]] of this.docs) {
+      const found: Array<[number, string, number]> = [];
+      let first = 0;
+      for (const [word, n] of counts) {
+        if (wanted.has(word)) found.push([first, word, n]);
+        first += 1;
+      }
+      if (found.length) held.set(no, found);
+    }
+    return [this.rows, held];
+  }
+
+  async passageOrders(chunks: readonly number[]): Promise<Map<number, Uint32Array>> {
+    return new Map(chunks.map((no) => [no, this.docs.get(no)![2]]));
+  }
 }
 
 /**
- * Read some chunks a passage index ranked, each once per call of retrieve.
+ * Read the quotable passages and the query stems they hold, from the store's index or by reading every chunk.
  *
  * @param store (GraphPrimitives): the graph reader.
  * @param ns (string): the namespace to read.
- * @param ids (string[]): the chunk ids.
- * @param read (Map<string, Props>): the chunks already read by id, extended with the new ones.
+ * @param terms (Set<string>): the query stems.
+ * @param asOf (ops.AsOf | null): the point in time read, or null for now.
+ * @return ([PassageSource, PassageIndex]): where to read more words, and the index for the query stems.
  */
-async function readIndexed(store: GraphPrimitives, ns: string, ids: string[], read: Map<string, Props>): Promise<void> {
-  const unread = ids.filter((cid) => !read.has(cid));
-  for (const [cid, chunk] of await ops.nodesById(store, ns, L_CHUNK, unread)) read.set(cid, chunk);
+async function passageSource(
+  store: GraphPrimitives,
+  ns: string,
+  terms: Set<string>,
+  asOf: ops.AsOf | null,
+): Promise<[PassageSource, PassageIndex]> {
+  const index = await passageIndex(store, ns, terms, asOf);
+  if (index !== null) return [store as PassageSource, index];
+  const rows = new Map<number, PassageRow>();
+  const docs = new Map<number, PassageDoc>();
+  for await (const page of ops.scanNodes(store, ns, L_SOURCE_VERSION)) {
+    const versions = page.filter((v) => quotable(v, asOf)).map((v) => v.id as string);
+    for (const [version, chunks] of await chunkTexts(store, ns, versions)) {
+      for (const [section, text, id] of chunks) {
+        const no = rows.size;
+        const doc = passageDoc(section, text);
+        const [identity, quotedAs, body] = passageDigests(section, text) as [string, string, string];
+        docs.set(no, doc);
+        rows.set(no, { no, id, version, identity, quoted: quotedAs, body, length: doc[0] });
+      }
+    }
+  }
+  const scan = new PassageScan(rows, docs);
+  return [scan, await scan.passageIndex(ns, [...terms])];
 }
+
+type IndexScores = [scores: Map<number, number>, idf: Map<string, number>, avgdl: number];
 
 /**
  * Score the chunks of a passage index that hold a query stem, as passageScore scores their text.
  *
- * @param store (GraphPrimitives): the store the index was read from.
+ * @param source (PassageSource): what the index was read from.
  * @param index (PassageIndex): the chunks that make up the corpus and the query stems each holds.
  * @param terms (Set<string>): the query stems.
  * @param pairs (Array<[string, string]>): the query's adjacent stem pairs, from queryPairs.
  * @param same ((row: PassageRow) => string): the digest that chunks counted once in the corpus share.
- * @return (Map<number, number>): each such chunk's score by its number.
+ * @return (IndexScores): each such chunk's score by its number, each query stem's weight, and the average length.
  */
 async function indexedScores(
-  store: GraphPrimitives,
+  source: PassageSource,
   [rows, held]: PassageIndex,
   terms: Set<string>,
   pairs: Array<[string, string]>,
   same: (row: PassageRow) => string,
-): Promise<Map<number, number>> {
+): Promise<IndexScores> {
   const lengths = new Map([...rows.values()].map((row) => [same(row), row.length]));
   const texts = new Map([...terms].map((t) => [t, new Set<string>()]));
   const counted = new Map<number, [Map<string, number>, Map<string, number>]>();
@@ -2522,7 +2589,7 @@ async function indexedScores(
   const df = new Map([...texts].map(([t, holding]) => [t, holding.size]));
   const [idf, avgdl] = weights({ n: lengths.size, total, df });
   const paired = [...counted].filter(([, [n]]) => pairs.some(([a, b]) => n.has(a) && n.has(b))).map(([no]) => no);
-  const orders = paired.length ? await store.passageOrders!(paired) : new Map<number, Uint32Array>();
+  const orders = paired.length ? await source.passageOrders(paired) : new Map<number, Uint32Array>();
   const scores = new Map<number, number>();
   for (const [no, [counts, first]] of counted) {
     const score = bm25Counts(terms, idf, [rows.get(no)!.length, counts], avgdl);
@@ -2536,51 +2603,247 @@ async function indexedScores(
     }
     scores.set(no, next ? roundScore(score + bonus) : score);
   }
-  return scores;
+  return [scores, idf, avgdl];
 }
 
 /**
- * Pick the best passages of the reached source versions through a passage index, as collectPassages does.
+ * Rank the scored chunks, one per text at its lowest chunk id.
  *
- * @param store (GraphPrimitives): the graph reader.
- * @param ns (string): the namespace to read.
- * @param index (PassageIndex): the namespace's current chunks and the query stems each holds.
- * @param svDist (Map<string, number>): the reached source versions and their closeness rank.
+ * @param index (PassageIndex): the chunks and the query stems each holds.
+ * @param scores (Map<number, number>): their scores.
+ * @param k (number): the most chunks to keep.
+ * @return (number[]): the chunk numbers, best first, ties by chunk id.
+ */
+function bestRows([rows, held]: PassageIndex, scores: Map<number, number>, k: number): number[] {
+  const first = new Map<string, PassageRow>();
+  for (const no of held.keys()) {
+    const row = rows.get(no)!;
+    const kept = first.get(row.body);
+    if (!kept || comparePy(row.id, kept.id) < 0) first.set(row.body, row);
+  }
+  return [...first.values()]
+    .sort((a, b) => scores.get(b.no)! - scores.get(a.no)! || comparePy(a.id, b.id))
+    .slice(0, k)
+    .map((row) => row.no);
+}
+
+/**
+ * Rank the chunks of the reached source versions among themselves, one per quoted passage.
+ *
+ * @param source (PassageSource): what the index was read from.
+ * @param index (PassageIndex): the namespace's chunks and the query stems each holds.
+ * @param reached (Map<string, number>): the reached source versions and their closeness rank, from reachedVersions.
  * @param terms (Set<string>): the query stems.
  * @param pairs (Array<[string, string]>): the query's adjacent stem pairs, from queryPairs.
- * @param read (Map<string, Props>): filled with the chunks read by id, so indexedHits reads them once.
- * @return (Map<string, string>): passage texts and their chunk ids, most query-relevant first.
+ * @return (number[]): the best chunk numbers, ties by closeness and then chunk id.
  */
-async function indexedPassages(
-  store: GraphPrimitives,
-  ns: string,
+async function reachedRows(
+  source: PassageSource,
   index: PassageIndex,
-  svDist: Map<string, number>,
+  reached: Map<string, number>,
   terms: Set<string>,
   pairs: Array<[string, string]>,
-  read: Map<string, Props>,
-): Promise<Map<string, string>> {
-  const rows = new Map([...index[0]].filter(([, row]) => svDist.has(row.version)));
+): Promise<number[]> {
+  const rows = new Map([...index[0]].filter(([, row]) => reached.has(row.version)));
   const held = new Map([...index[1]].filter(([no]) => rows.has(no)));
-  const best = new Map<string, [number, number, string]>();
-  const byRank = (a: [number, number, string], b: [number, number, string]): number =>
+  const best = new Map<string, [number, number, string, number]>();
+  const byRank = (a: [number, number, string, number], b: [number, number, string, number]): number =>
     a[0] - b[0] || a[1] - b[1] || comparePy(a[2], b[2]);
-  for (const [no, score] of await indexedScores(store, [rows, held], terms, pairs, (row) => row.quoted)) {
+  const [scores] = await indexedScores(source, [rows, held], terms, pairs, (row) => row.quoted);
+  for (const [no, score] of scores) {
     const row = rows.get(no)!;
-    const key: [number, number, string] = [-score, svDist.get(row.version)!, row.id];
+    const key: [number, number, string, number] = [-score, reached.get(row.version)!, row.id, no];
     const prev = best.get(row.quoted);
     if (score > 0 && (!prev || byRank(key, prev) < 0)) best.set(row.quoted, key);
   }
-  const top = [...best.values()].sort(byRank).slice(0, MAX_PASSAGES);
-  await readIndexed(
-    store,
-    ns,
-    top.map(([, , cid]) => cid),
-    read,
-  );
+  return [...best.values()]
+    .sort(byRank)
+    .slice(0, PASSAGE_POOL)
+    .map(([, , , no]) => no);
+}
+
+/**
+ * Merge the passages behind the reached entities with the namespace's best passages by reciprocal rank fusion.
+ *
+ * @param rows (Map<number, PassageRow>): the namespace's chunks by number.
+ * @param reached (number[]): the chunks behind the reached entities, best first.
+ * @param near (number[]): the namespace's best chunks, best first.
+ * @return (number[]): the best chunk of each quoted passage, best first, ties to the reached.
+ */
+function fuseRows(rows: Map<number, PassageRow>, reached: number[], near: number[]): number[] {
+  const fused = new Map<string, number>();
+  const scores = new Map<string, number>();
+  for (const ranked of [reached, near]) {
+    ranked.forEach((no, rank) => {
+      const passage = rows.get(no)!.quoted;
+      if (!fused.has(passage)) fused.set(passage, no);
+      scores.set(passage, (scores.get(passage) ?? 0) + 1 / (RRF_K + rank + 1));
+    });
+  }
+  const best = [...fused.keys()].sort((a, b) => scores.get(b)! - scores.get(a)!).slice(0, PASSAGE_POOL);
+  return best.map((passage) => fused.get(passage)!);
+}
+
+/**
+ * Follow the names in the best passages to the other passages that hold them.
+ *
+ * A name counts when at least two and at most LINK_SHARED chunks hold all of its stems, and counts more the fewer do. A passage reached this way is ranked by the passage it was reached from, its names, and the query stems it holds, those the first passage already covers counting less.
+ *
+ * @param source (PassageSource): what the index was read from.
+ * @param ns (string): the namespace.
+ * @param index (PassageIndex): the namespace's chunks and the query stems each holds.
+ * @param names (Map<number, string[][]>): the chunks to start from and the stems of each name in them.
+ * @param terms (Set<string>): the query stems.
+ * @param scored (IndexScores): what indexedScores returned for the index.
+ * @return (number[]): the chunks of the best links, each start before what it leads to.
+ */
+async function linkedRows(
+  source: PassageSource,
+  ns: string,
+  [rows, held]: PassageIndex,
+  names: Map<number, string[][]>,
+  terms: Set<string>,
+  [scores, idf, avgdl]: IndexScores,
+): Promise<number[]> {
+  const stems = [...new Set([...names.values()].flat(2))].sort(comparePy);
+  const read = stems.length ? await source.passageIndex(ns, stems) : null;
+  const holding = new Map<string, Set<number>>();
+  for (const [no, found] of read?.[1] ?? []) {
+    for (const [, word] of found) holding.set(word, (holding.get(word) ?? new Set()).add(no));
+  }
+  let best = 0;
+  for (const score of scores.values()) best = Math.max(best, score);
+  best ||= 1;
+  const links: Array<[number, PassageRow, PassageRow]> = [];
+  for (const [start, found] of names) {
+    const covered = new Set((held.get(start) ?? []).map(([, word]) => word));
+    const rest = new Map([...idf].map(([t, weight]) => [t, weight * (covered.has(t) ? LINK_REPEAT : 1)]));
+    const shared = new Map<number, number>();
+    for (const name of found) {
+      const [least, ...others] = name
+        .map((word) => holding.get(word) ?? new Set<number>())
+        .sort((a, b) => a.size - b.size);
+      const both = [...least!].filter((no) => rows.has(no) && others.every((nos) => nos.has(no)));
+      if (both.length < 2 || both.length > LINK_SHARED) continue;
+      const rarity = naturalLog(1 + rows.size / both.length) / naturalLog(1 + rows.size / 2);
+      for (const other of both) {
+        if (other === start) continue;
+        const had = shared.get(other) ?? 0;
+        shared.set(other, Math.max(had, rarity) + 0.15 * Math.min(had, rarity));
+      }
+    }
+    for (const [other, weight] of shared) {
+      const row = rows.get(other)!;
+      const counts = new Map([...(held.get(other) ?? [])].sort((a, b) => a[0] - b[0]).map(([, word, n]) => [word, n]));
+      const own = bm25Counts(terms, rest, [row.length, counts], avgdl) / best;
+      const score = (scores.get(start) ?? 0) / best + LINK_STEP * (own + LINK_WEIGHT * weight);
+      links.push([roundScore(score), rows.get(start)!, row]);
+    }
+  }
+  links.sort((a, b) => b[0] - a[0] || comparePy(a[1].id, b[1].id) || comparePy(a[2].id, b[2].id));
+  return [...new Set(links.slice(0, LINK_PATHS).flatMap(([, start, other]) => [start.no, other.no]))];
+}
+
+/**
+ * List the stems of each name in a passage that says more than the query.
+ *
+ * @param text (string): the passage.
+ * @param terms (Set<string>): the query stems.
+ * @return (string[][]): the first LINK_NAMES names' stems, in text order.
+ */
+function nameStems(text: string, terms: Set<string>): string[][] {
+  const names = new Map<string, string[]>();
+  for (const name of capitalizedNames(text)) {
+    const stems = [...stemSet(tokens(name))].sort(comparePy);
+    if (stems.some((t) => !terms.has(t))) names.set(stems.join(" "), names.get(stems.join(" ")) ?? stems);
+  }
+  return [...names.values()].slice(0, LINK_NAMES);
+}
+
+/**
+ * Put the first passage of each source before any source's second.
+ *
+ * @param store (GraphPrimitives): the graph reader.
+ * @param ns (string): the namespace to read.
+ * @param rows (Map<number, PassageRow>): the namespace's chunks by number.
+ * @param order (number[]): the chosen chunks, best first.
+ * @return (number[]): at most MAX_PASSAGES of them.
+ */
+async function spreadSources(
+  store: GraphPrimitives,
+  ns: string,
+  rows: Map<number, PassageRow>,
+  order: number[],
+): Promise<number[]> {
+  const wanted = [...new Set(order.map((no) => rows.get(no)!.version))];
+  const versions = await ops.nodesById(store, ns, L_SOURCE_VERSION, wanted);
+  const first = new Map<unknown, number>();
+  for (const no of order) {
+    const version = rows.get(no)!.version;
+    const source = versions.get(version)?.source_id ?? version;
+    if (!first.has(source)) first.set(source, no);
+  }
+  const leading = new Set(first.values());
+  return [...leading, ...order.filter((no) => !leading.has(no))].slice(0, MAX_PASSAGES);
+}
+
+/**
+ * Choose the source passages to quote: behind the reached entities, best for the query, and linked by a name.
+ *
+ * The best LINK_KEEP stay first. After them, passages that share a rare name with one of the best alternate with the next best, and a source gets a second passage only after every other chosen source has one.
+ *
+ * @param store (GraphPrimitives): the open graph store to read.
+ * @param ns (string): the namespace to read.
+ * @param reached (Map<string, number>): the source versions behind the retrieved entities, from reachedVersions.
+ * @param query (string | null): the query, or null to rank only what the entities reached.
+ * @param queryTokens (Set<string>): the content tokens from the query.
+ * @param asOf (ops.AsOf | null): the point in time read, or null for now.
+ * @return (Map<string, string>): passage texts and their chunk ids, in the order to quote them.
+ */
+async function choosePassages(
+  store: GraphPrimitives,
+  ns: string,
+  reached: Map<string, number>,
+  query: string | null,
+  queryTokens: Set<string>,
+  asOf: ops.AsOf | null,
+): Promise<Map<string, string>> {
+  const terms = stemSet(queryTokens);
+  if (!terms.size) return new Map();
+  const pairs = query !== null ? queryPairs(query, terms) : [];
+  const [source, index] = await passageSource(store, ns, terms, asOf);
+  const [rows] = index;
+  const idOf = (no: number): string => rows.get(no)!.id;
+  let order = await reachedRows(source, index, reached, terms, pairs);
+  const texts = new Map<string, Props>();
+  if (query !== null) {
+    const scored = await indexedScores(source, index, terms, pairs, (row) => row.identity);
+    order = fuseRows(rows, order, bestRows(index, scored[0], PASSAGE_POOL));
+    const starts = order.slice(0, LINK_FROM);
+    for (const [cid, chunk] of await ops.nodesById(store, ns, L_CHUNK, starts.map(idOf))) texts.set(cid, chunk);
+    const names = new Map(
+      starts
+        .filter((no) => texts.has(idOf(no)))
+        .map((no) => [no, nameStems((texts.get(idOf(no))!.text as string) ?? "", terms)]),
+    );
+    const linked = await linkedRows(source, ns, index, names, terms, scored);
+    const kept = new Map<string, number>();
+    const keep = (nos: number[]): void => {
+      for (const no of nos) if (!kept.has(rows.get(no)!.quoted)) kept.set(rows.get(no)!.quoted, no);
+    };
+    keep(order.slice(0, LINK_KEEP));
+    for (let i = 0; i < Math.max(linked.length, order.length); i++) {
+      keep(linked.slice(i, i + 1));
+      keep(order.slice(i, i + 1));
+    }
+    order = [...kept.values()];
+  }
+  order = await spreadSources(store, ns, rows, order);
+  const unread = order.map(idOf).filter((cid) => !texts.has(cid));
+  for (const [cid, chunk] of await ops.nodesById(store, ns, L_CHUNK, unread)) texts.set(cid, chunk);
   const passages = new Map<string, string>();
-  for (const [, , cid] of top) {
-    const chunk = read.get(cid);
+  for (const cid of order.map(idOf)) {
+    const chunk = texts.get(cid);
     if (chunk) passages.set(quoted((chunk.section as string) || "", pyStrip(chunk.text as string)), cid);
   }
   return passages;
@@ -2595,7 +2858,6 @@ async function indexedPassages(
  * @param queryTokens (Set<string>): the query tokens.
  * @param k (number): the most passages to keep.
  * @param pairs (Array<[string, string]>): the query's adjacent stem pairs, from queryPairs, for the phrase bonus.
- * @param read (Map<string, Props>): the chunks this retrieve already read by id.
  * @return (SearchHit[]): the best k passage hits, ties by chunk id.
  */
 async function indexedHits(
@@ -2605,24 +2867,21 @@ async function indexedHits(
   queryTokens: Set<string>,
   k: number,
   pairs: Array<[string, string]>,
-  read: Map<string, Props>,
 ): Promise<SearchHit[]> {
   const [rows, held] = index;
-  const scores = await indexedScores(store, index, stemSet(queryTokens), pairs, (row) => row.identity);
-  const first = new Map<string, PassageRow>();
-  for (const no of held.keys()) {
-    const row = rows.get(no)!;
-    const kept = first.get(row.body);
-    if (!kept || comparePy(row.id, kept.id) < 0) first.set(row.body, row);
-  }
-  const top = [...first.values()]
-    .sort((a, b) => scores.get(b.no)! - scores.get(a.no)! || comparePy(a.id, b.id))
-    .slice(0, k);
-  await readIndexed(
+  const [scores] = await indexedScores(
+    store as PassageSource,
+    index,
+    stemSet(queryTokens),
+    pairs,
+    (row) => row.identity,
+  );
+  const top = bestRows(index, scores, k).map((no) => rows.get(no)!);
+  const read = await ops.nodesById(
     store,
     ns,
+    L_CHUNK,
     top.map((row) => row.id),
-    read,
   );
   const versions = await ops.nodesById(store, ns, L_SOURCE_VERSION, [...new Set(top.map((row) => row.version))]);
   return top.flatMap((row): SearchHit[] => {
@@ -2673,36 +2932,25 @@ function heldVersions(read: EvidenceRead, wanted: string[]): Map<string, Props> 
 }
 
 /**
- * Gather the most query-relevant source passages behind the retrieved entities.
+ * List the source versions behind the retrieved entities that may be quoted, closest first.
  *
  * @param store (GraphPrimitives): the open graph store to read.
  * @param ns (string): the namespace to read.
  * @param entities (Entity[]): the collected entities.
  * @param dist (Map<string, number>): each entity's closeness rank to the query, lower first (hops, or PageRank rank).
- * @param queryTokens (Set<string>): the content tokens from the query.
  * @param asOf (ops.AsOf | null): skip source versions that took effect after its valid time or were written after its known time.
- * @param pairs (Array<[string, string]>): the query's adjacent stem pairs, from queryPairs, for the phrase bonus.
  * @param read (EvidenceRead): filled with the evidence records read by target and the source versions read by id (null for one not stored), so evidenceSources and attachSources read them once.
- * @param textsRead (Map<string, Array<[string, string, string]>>): filled with the chunk texts read by source version, so passageHits reads them once.
- * @param index (PassageIndex | null): the store's index of the namespace's passages, or null to read their texts.
- * @param chunksRead (Map<string, Props>): filled with the chunks read by id through the index.
- * @return (Map<string, string>): passage texts and their chunk ids, most query-relevant first; a version replaced by a newer one of its source (insert.text with replace_source) by then is skipped.
+ * @return (Map<string, number>): each version's closeness rank; a version replaced by a newer one of its source (insert.text with replace_source) by then is skipped.
  */
-async function collectPassages(
+async function reachedVersions(
   store: GraphPrimitives,
   ns: string,
   entities: Entity[],
   dist: Map<string, number>,
-  queryTokens: Set<string>,
   asOf: ops.AsOf | null = null,
-  pairs: Array<[string, string]> = [],
   read: EvidenceRead = newEvidenceRead(),
-  textsRead: Map<string, Array<[string, string, string]>> = new Map(),
-  index: PassageIndex | null = null,
-  chunksRead: Map<string, Props> = new Map(),
-): Promise<Map<string, string>> {
+): Promise<Map<string, number>> {
   const distOf = distanceIn(dist);
-  const terms = stemSet(queryTokens);
   const ordered = [...entities].sort((a, b) => distOf(a.id) - distOf(b.id)).filter((e) => !e.placeholder);
   const ordinal = new Map<string, number>(ordered.map((e, i) => [e.id, i]));
   const rank = ordered.map((e) => distOf(e.id));
@@ -2735,47 +2983,7 @@ async function collectPassages(
   }
   const svDist = new Map<string, number>();
   for (const [sv, [o]] of [...earliest].sort((a, b) => a[1][0] - b[1][0] || a[1][1] - b[1][1])) svDist.set(sv, rank[o]);
-  if (index !== null) return indexedPassages(store, ns, index, svDist, terms, pairs, chunksRead);
-
-  let stats: CorpusStats | null = null;
-  const seenTexts = new Set<string>();
-  const retained: Array<Map<string, Array<[string, string, string]>>> = [];
-  for (const batch of ops.batches([...svDist.keys()])) {
-    const textsByVersion = await chunkTexts(store, ns, batch);
-    retained.push(textsByVersion);
-    for (const [sv, texts] of textsByVersion) textsRead.set(sv, texts);
-    const docs: PassageDoc[] = [];
-    for (const texts of textsByVersion.values()) {
-      for (const [section, text] of texts) {
-        const passage = quoted(section, text);
-        const digest = contentHash(new TextEncoder().encode(passage));
-        if (!seenTexts.has(digest)) {
-          docs.push(passageDoc(section, text));
-          seenTexts.add(digest);
-        }
-      }
-    }
-    stats = countStats(terms, docs, stats);
-  }
-  const [idf, avgdl] = weights(stats ?? { n: 0, total: 0, df: new Map() });
-  seenTexts.clear();
-  type Ranked = [string, [number, number, string]];
-  const byRank = (a: Ranked, b: Ranked): number =>
-    a[1][0] - b[1][0] || a[1][1] - b[1][1] || comparePy(a[1][2], b[1][2]);
-  let best = new Map<string, [number, number, string]>();
-  for (const textsByVersion of retained) {
-    for (const [sv, texts] of textsByVersion) {
-      for (const [section, text, cid] of texts) {
-        const score = passageScore(terms, pairs, idf, passageDoc(section, text), avgdl);
-        const passage = quoted(section, text);
-        const key: [number, number, string] = [-score, svDist.get(sv)!, cid];
-        const prev = best.get(passage);
-        if (score > 0 && (!prev || byRank([passage, key], [passage, prev]) < 0)) best.set(passage, key);
-      }
-    }
-    if (best.size > MAX_PASSAGES) best = new Map([...best].sort(byRank).slice(0, MAX_PASSAGES));
-  }
-  return new Map([...best].sort(byRank).map(([text, rank]) => [text, rank[2]]));
+  return svDist;
 }
 
 /**
@@ -2802,25 +3010,6 @@ function quotedStems(passage: string): Set<string> {
  */
 function quoted(section: string, text: string): string {
   return section ? `[section: ${section}]\n${text}` : text;
-}
-
-/**
- * Merge the passages behind the reached entities with the namespace's best passages by reciprocal rank fusion.
- *
- * @param reached (Map<string, string>): passage texts behind the reached entities and their chunk ids, best first.
- * @param hits (SearchHit[]): the namespace's passage hits, best first.
- * @return (Map<string, string>): at most MAX_PASSAGES passage texts and their chunk ids, best first, ties to the reached.
- */
-function fusePassages(reached: Map<string, string>, hits: readonly SearchHit[]): Map<string, string> {
-  const fused = new Map(reached);
-  const scores = new Map([...reached.keys()].map((text, rank) => [text, 1 / (RRF_K + rank + 1)]));
-  hits.forEach((hit, rank) => {
-    const text = quoted(hit.passage!.section, hit.passage!.text);
-    if (!fused.has(text)) fused.set(text, hit.id);
-    scores.set(text, (scores.get(text) ?? 0) + 1 / (RRF_K + rank + 1));
-  });
-  const best = [...fused.keys()].sort((a, b) => scores.get(b)! - scores.get(a)!).slice(0, MAX_PASSAGES);
-  return new Map(best.map((text) => [text, fused.get(text)!]));
 }
 
 async function collectPreferences(
@@ -3127,7 +3316,7 @@ async function assemble(
  * @param ns (string): the namespace to read.
  * @param ids (string[]): the entity, relation, preference, and decision ids.
  * @param asOf (AsOf | null): the point in time read, or null for now.
- * @param read (EvidenceRead): the evidence records and source versions this read already holds (see collectPassages); only the rest are read.
+ * @param read (EvidenceRead): the evidence records and source versions this read already holds (see reachedVersions); only the rest are read.
  * @return (Promise<Map<string, Set<string>>>): the source ids of each id that has such evidence.
  */
 async function evidenceSources(
@@ -3165,7 +3354,7 @@ async function evidenceSources(
  * @param ns (string): the namespace to read.
  * @param records (ContextRecord[]): the admitted records, updated in place.
  * @param sources (ReadonlyMap<string, ReadonlySet<string>>): the source ids of each fact with evidence, from evidenceSources.
- * @param read (EvidenceRead): the source versions this read already holds (see collectPassages); only the rest are read.
+ * @param read (EvidenceRead): the source versions this read already holds (see reachedVersions); only the rest are read.
  * @return (Promise<void>): the records carry source_id, source_version, and source_ids.
  */
 async function attachSources(
@@ -3486,39 +3675,9 @@ async function run(
   const capped = new Set([...stepped, ...named.map((d) => d.id)]);
   decisions = decisions.filter((d) => capped.has(d.id));
   const shown = new Map(entities.map((e) => [e.id, e]));
-  const pairs = query !== null ? queryPairs(query, stemSet(queryTokens)) : [];
   const read = newEvidenceRead();
-  const textsRead = new Map<string, Array<[string, string, string]>>();
-  const chunksRead = new Map<string, Props>();
-  const index = await passageIndex(store, ns, queryTokens, asOf);
-  let passages = await collectPassages(
-    store,
-    ns,
-    entities,
-    dist,
-    queryTokens,
-    asOf,
-    pairs,
-    read,
-    textsRead,
-    index,
-    chunksRead,
-  );
-  if (query !== null) {
-    const namespaceHits = await passageHits(
-      store,
-      ns,
-      queryTokens,
-      MAX_PASSAGES,
-      asOf,
-      false,
-      pairs,
-      textsRead,
-      index,
-      chunksRead,
-    );
-    passages = fusePassages(passages, namespaceHits);
-  }
+  const reached = await reachedVersions(store, ns, entities, dist, asOf, read);
+  const passages = await choosePassages(store, ns, reached, query, queryTokens, asOf);
   const names = new Map(entities.map((e) => [e.id, displayName(e)]));
   const mentioned = new Set<string>();
   for (const p of preferences)
@@ -3640,9 +3799,6 @@ function matched(found: Set<string>, folded: string, stems: Set<string> | Map<st
  * @param asOf (AsOf | null): read only the source versions quotable at this time, as retrieve does.
  * @param lone (boolean): also keep a chunk when it holds a lone unspaced-script query character.
  * @param pairs (Array<[string, string]>): the query's adjacent stem pairs, from queryPairs, for the phrase bonus.
- * @param held (Map<string, Array<[string, string, string]>>): chunk texts already read by version, not read again.
- * @param index (PassageIndex | null): the store's index of the passages when the caller has read it.
- * @param chunksRead (Map<string, Props>): the chunks already read by id through the index.
  * @return (SearchHit[]): the best k passage hits, ties by chunk id.
  */
 async function passageHits(
@@ -3653,20 +3809,17 @@ async function passageHits(
   asOf: ops.AsOf | null,
   lone = false,
   pairs: Array<[string, string]> = [],
-  held: Map<string, Array<[string, string, string]>> = new Map(),
-  index: PassageIndex | null = null,
-  chunksRead: Map<string, Props> = new Map(),
 ): Promise<SearchHit[]> {
-  const words = index ?? (lone ? null : await passageIndex(store, ns, queryTokens, asOf));
-  if (words !== null) return indexedHits(store, ns, words, queryTokens, k, pairs, chunksRead);
   const terms = stemSet(queryTokens);
+  const index = lone ? null : await passageIndex(store, ns, terms, asOf);
+  if (index !== null) return indexedHits(store, ns, index, queryTokens, k, pairs);
   let stats: CorpusStats | null = null;
   const found = new Map<string, [string, SearchPassage, PassageDoc]>();
   const seenTexts = new Set<string>();
   for await (const page of ops.scanNodes(store, ns, L_SOURCE_VERSION)) {
     const versions = new Map(page.filter((v) => quotable(v, asOf)).map((v) => [v.id as string, v]));
     const docs: PassageDoc[] = [];
-    for (const [sv, chunks] of await chunkTexts(store, ns, [...versions.keys()], held)) {
+    for (const [sv, chunks] of await chunkTexts(store, ns, [...versions.keys()])) {
       for (const [section, text, cid] of chunks) {
         const doc = passageDoc(section, text);
         const identity = `${section}\n${text}`;

@@ -129,6 +129,12 @@ export interface PassageRow {
 /** The indexed chunks by number, and for each chunk holding a query stem the stem's first position, the stem, and its count. */
 export type PassageIndex = [rows: Map<number, PassageRow>, held: Map<number, Array<[number, string, number]>>];
 
+/** Where the words of a namespace's passages are read from: a store that keeps a word index, or a scan. */
+export interface PassageSource {
+  passageIndex(ns: string, words: readonly string[]): Promise<PassageIndex | null>;
+  passageOrders(chunks: readonly number[]): Promise<Map<number, Uint32Array>>;
+}
+
 export interface AnswerVocabulary {
   types: Array<[string, unknown]>;
   relation_types: string[];

@@ -15,7 +15,7 @@ from contextvars import ContextVar
 from datetime import timezone
 from functools import partial, wraps
 from itertools import islice
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol, cast
 
 from . import _ops, _seedscan
 from ._context import ContextFormat, ContextRenderer, fit_context, prompt_line
@@ -243,15 +243,15 @@ _AnswerIndex = tuple[
 ]
 _NEIGHBOR_PARTS = 8
 _MAX_PASSAGES = 20
-_LINK_POOL = 40
+_PASSAGE_POOL = 40
+_LINK_KEEP = 3
 _LINK_FROM = 8
 _LINK_NAMES = 30
-_LINK_KEEP = 3
 _LINK_SHARED = 60
+_LINK_PATHS = 80
 _LINK_REPEAT = 0.5
 _LINK_STEP = 0.8
 _LINK_WEIGHT = 0.3
-_LINK_LEAD = 1.5
 _PASSAGE_BUDGET_PERCENT = 60
 _MAX_DIVERSE = 200
 _BM25_K1 = 0.5
@@ -272,9 +272,6 @@ _SPAN_MARK = "A"
 _passage_stems: dict[str, set[str]] = {}
 
 
-_LINK_NAME = re.compile(r"(?:[A-Z0-9][\w'\u2019.-]*)(?:\s+(?:(?:of|the|de|and|for|in)\s+)?[A-Z0-9][\w'\u2019.-]*)*")
-
-
 class PassageRow(NamedTuple):
     no: int
     id: str
@@ -286,6 +283,31 @@ class PassageRow(NamedTuple):
 
 
 PassageIndex = tuple[dict[int, PassageRow], dict[int, list[tuple[int, str, int]]]]
+
+
+class PassageSource(Protocol):
+    async def passage_index(self, ns: str, words: list[str]) -> PassageIndex | None: ...
+
+    async def passage_orders(self, chunks: list[int]) -> dict[int, bytes]: ...
+
+
+class _PassageScan:
+    def __init__(self, rows: dict[int, PassageRow], docs: dict[int, tuple[int, dict[str, int], bytes]]) -> None:
+        self._rows = rows
+        self._docs = docs
+
+    async def passage_index(self, ns: str, words: list[str]) -> PassageIndex:
+        wanted = set(words)
+        held: dict[int, list[tuple[int, str, int]]] = {}
+        for no, (_, counts, _) in self._docs.items():
+            if not wanted.isdisjoint(counts):
+                held[no] = [(first, word, n) for first, (word, n) in enumerate(counts.items()) if word in wanted]
+        return self._rows, held
+
+    async def passage_orders(self, chunks: list[int]) -> dict[int, bytes]:
+        return {no: self._docs[no][2] for no in chunks}
+
+
 _RRF_K = 60
 _PHRASE_BREAK = re.compile(r"[.!?;](?=[ \t\r\n]|$)|[\n\u3002\uff01\uff1f\uff1b]")
 _CASE_BREAK = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=[0-9])|(?<=[0-9])(?=[a-z])")
@@ -854,9 +876,20 @@ def passage_words(section: str, text: str) -> tuple[int, dict[str, int], bytes, 
     @return (tuple[int, dict[str, int], bytes, tuple[bytes, bytes, bytes]]): the token count, stem counts, and stem ids
         of _passage_doc, and the digests of the section with the text, of the passage as quoted, and of the text.
     """
+    return *_count_passage(section, text), _passage_digests(section, text)
+
+
+def _passage_digests(section: str, text: str) -> tuple[bytes, bytes, bytes]:
+    """Digest a chunk for PassageRow.
+
+    @param section (str): the chunk's section, or "".
+    @param text (str): the chunk's stripped text.
+    @return (tuple[bytes, bytes, bytes]): the digests of the section with the text, of the passage as quoted, and of
+        the text.
+    """
     texts = (f"{section}\n{text}", _quoted(section, text), text)
     digests = [bytes.fromhex(content_hash(t.encode())) for t in texts]
-    return *_count_passage(section, text), (digests[0], digests[1], digests[2])
+    return digests[0], digests[1], digests[2]
 
 
 def _remember(cache: dict[str, Any], key: str, value: object) -> None:
@@ -2248,70 +2281,50 @@ def _quotable(version: dict | None, as_of: AsOf | None) -> bool:
     )
 
 
-async def _chunk_texts(
-    graph: SelfGraph, ns: str, versions: list[str], held: Mapping[str, list[tuple[str, str, str]]] | None = None
-) -> dict[str, list[tuple[str, str, str]]]:
+async def _chunk_texts(graph: SelfGraph, ns: str, versions: list[str]) -> dict[str, list[tuple[str, str, str]]]:
     """Read the stripped, non-empty chunk texts of source versions in chunk order, a batch per query.
 
     @param graph (SelfGraph): the open graph to read.
     @param ns (str): the namespace to read.
     @param versions (list[str]): the source version ids.
-    @param held (Mapping[str, list[tuple[str, str, str]]] | None): chunk texts already read by version, not read again.
     @return (dict[str, list[tuple[str, str, str]]]): each source version's chunk sections, texts, and chunk ids, in
         chunk order.
     """
-    held = held or {}
-    unread = [sv for sv in versions if sv not in held]
-    edges = await _ops._edges_into(graph.store, ns, L_SOURCE_VERSION, L_CHUNK, "from_in", unread, type=R_HAS_CHUNK)
+    edges = await _ops._edges_into(graph.store, ns, L_SOURCE_VERSION, L_CHUNK, "from_in", versions, type=R_HAS_CHUNK)
     chunks = await _ops._nodes_by_id(graph.store, ns, L_CHUNK, [e["to_id"] for e in edges])
-    ordered: dict[str, list[tuple[int, str, str, str]]] = {sv: [] for sv in unread}
+    ordered: dict[str, list[tuple[int, str, str, str]]] = {sv: [] for sv in versions}
     for e in edges:
         chunk = chunks[e["to_id"]]
         text = (chunk.get("text") or "").strip()
         if text:
             ordered[e["from_id"]].append((int(chunk["index"]), chunk.get("section") or "", text, e["to_id"]))
-    return {
-        sv: held[sv] if sv in held else [(section, text, cid) for _, section, text, cid in sorted(ordered[sv])]
-        for sv in versions
-    }
+    return {sv: [(section, text, cid) for _, section, text, cid in sorted(ordered[sv])] for sv in versions}
 
 
-async def _collect_passages(
+async def _reached_versions(
     graph: SelfGraph,
     ns: str,
     entities: list[Entity],
     dist: dict[str, int],
-    query_tokens: set[str],
     as_of: AsOf | None = None,
-    pairs: Sequence[tuple[str, str]] = (),
     read: tuple[dict[str, list[dict]], dict[str, dict | None]] | None = None,
-    texts_read: dict[str, list[tuple[str, str, str]]] | None = None,
-    index: PassageIndex | None = None,
-    chunks_read: dict[str, dict] | None = None,
-) -> dict[str, str]:
-    """Gather the most query-relevant source passages behind the retrieved entities.
+) -> dict[str, int]:
+    """List the source versions behind the retrieved entities that may be quoted, closest first.
 
     @param graph (SelfGraph): the open graph to read.
     @param ns (str): the namespace to read.
     @param entities (list[Entity]): the collected entities.
     @param dist (dict[str, int]): each entity's closeness rank to the query, lower first (hops, or PageRank rank).
-    @param query_tokens (set[str]): the content tokens from the query.
     @param as_of (AsOf | None): skip source versions that took effect after its valid time or were written after its
         known time.
-    @param pairs (Sequence[tuple[str, str]]): the query's adjacent stem pairs, from _query_pairs, for the phrase bonus.
     @param read (tuple[dict[str, list[dict]], dict[str, dict | None]] | None): filled with the evidence records read
         by target and the source versions read by id (None for one not stored), so _evidence_sources and _attach_sources
         read them once.
-    @param texts_read (dict[str, list[tuple[str, str, str]]] | None): filled with the chunk texts read by source
-        version, so _passage_hits reads them once.
-    @param index (PassageIndex | None): the store's index of the namespace's passages, or None to read their texts.
-    @param chunks_read (dict[str, dict] | None): filled with the chunks read by id through the index.
-    @return (dict[str, str]): passage texts and their chunk ids, most query-relevant first; a version replaced by a
-        newer one of its source (insert.text with replace_source) by then is skipped.
+    @return (dict[str, int]): each version's closeness rank; a version replaced by a newer one of its source
+        (insert.text with replace_source) by then is skipped.
     """
     rows_of, versions_of = read if read is not None else ({}, {})
     far = len(dist) + 1
-    terms = _stems(query_tokens)
     ordered = [e for e in sorted(entities, key=lambda e: dist.get(e.id, far)) if not e.placeholder]
     ordinal = {e.id: i for i, e in enumerate(ordered)}
     rank = [dist.get(e.id, far) for e in ordered]
@@ -2340,88 +2353,67 @@ async def _collect_passages(
                 prev = earliest.get(sv)
                 if prev is None or key < prev:
                     earliest[sv] = key
-    sv_dist: dict[str, int] = {sv: rank[o] for sv, (o, _) in sorted(earliest.items(), key=lambda kv: kv[1])}
-    if index is not None:
-        return await _indexed_passages(
-            graph, ns, index, sv_dist, terms, pairs, chunks_read if chunks_read is not None else {}
-        )
-
-    stats = None
-    seen_texts: set[str] = set()
-    retained: list[dict[str, list[tuple[str, str, str]]]] = []
-    for batch in _ops._batches(list(sv_dist)):
-        texts_by_version = await _chunk_texts(graph, ns, batch)
-        retained.append(texts_by_version)
-        if texts_read is not None:
-            texts_read.update(texts_by_version)
-        docs = []
-        for texts in texts_by_version.values():
-            for section, text, _ in texts:
-                passage = _quoted(section, text)
-                digest = content_hash(passage.encode())
-                if digest not in seen_texts:
-                    docs.append(_passage_doc(section, text))
-                    seen_texts.add(digest)
-        stats = _count_stats(terms, docs, stats)
-    idf, avgdl = _weights(stats or (0, 0, {}))
-    seen_texts.clear()
-    best: dict[str, tuple[float, int, str]] = {}
-    for texts_by_version in retained:
-        for sv, texts in texts_by_version.items():
-            for section, text, cid in texts:
-                score = _passage_score(terms, pairs, idf, _passage_doc(section, text), avgdl)
-                passage = _quoted(section, text)
-                key = (-score, sv_dist[sv], cid)
-                if score > 0 and (passage not in best or key < best[passage]):
-                    best[passage] = key
-        if len(best) > _MAX_PASSAGES:
-            best = dict(heapq.nsmallest(_MAX_PASSAGES, best.items(), key=lambda item: item[1]))
-    return {text: best[text][2] for text in sorted(best, key=best.__getitem__)}
+    return {sv: rank[o] for sv, (o, _) in sorted(earliest.items(), key=lambda kv: kv[1])}
 
 
-async def _passage_index(graph: SelfGraph, ns: str, query_tokens: set[str], as_of: AsOf | None) -> PassageIndex | None:
+async def _passage_index(graph: SelfGraph, ns: str, terms: set[str], as_of: AsOf | None) -> PassageIndex | None:
     """Read the query's words from the store's index of current passages, when it keeps one.
 
     @param graph (SelfGraph): the open graph to read.
     @param ns (str): the namespace to read.
-    @param query_tokens (set[str]): the query tokens.
+    @param terms (set[str]): the query stems.
     @param as_of (AsOf | None): the point in time read, which only a scan can serve, or None for now.
     @return (PassageIndex | None): the current chunks and the query stems each holds, or None to scan the passages.
     """
     read = getattr(graph.store, "passage_index", None)
     if read is None or as_of is not None:
         return None
-    return await read(ns, sorted(_stems(query_tokens)))
+    return await read(ns, sorted(terms))
 
 
-async def _indexed_chunks(graph: SelfGraph, ns: str, ids: list[str], read: dict[str, dict]) -> dict[str, dict]:
-    """Read some chunks a passage index ranked, each once per call of retrieve.
+async def _passage_source(
+    graph: SelfGraph, ns: str, terms: set[str], as_of: AsOf | None
+) -> tuple[PassageSource, PassageIndex]:
+    """Read the quotable passages and the query stems they hold, from the store's index or by reading every chunk.
 
     @param graph (SelfGraph): the open graph to read.
     @param ns (str): the namespace to read.
-    @param ids (list[str]): the chunk ids.
-    @param read (dict[str, dict]): the chunks already read by id, extended with the new ones.
-    @return (dict[str, dict]): the chunks read so far by id.
+    @param terms (set[str]): the query stems.
+    @param as_of (AsOf | None): the point in time read, or None for now.
+    @return (tuple[PassageSource, PassageIndex]): where to read more words, and the index for the query stems.
     """
-    read.update(await _ops._nodes_by_id(graph.store, ns, L_CHUNK, [cid for cid in ids if cid not in read]))
-    return read
+    index = await _passage_index(graph, ns, terms, as_of)
+    if index is not None:
+        return cast(PassageSource, graph.store), index
+    rows: dict[int, PassageRow] = {}
+    docs: dict[int, tuple[int, dict[str, int], bytes]] = {}
+    async for page in _ops.scan_nodes(graph.store, ns, L_SOURCE_VERSION):
+        quotable = [v["id"] for v in page if _quotable(v, as_of)]
+        for sv, chunks in (await _chunk_texts(graph, ns, quotable)).items():
+            for section, text, cid in chunks:
+                no = len(rows)
+                docs[no] = _passage_doc(section, text)
+                rows[no] = PassageRow(no, cid, sv, *_passage_digests(section, text), docs[no][0])
+    scan = _PassageScan(rows, docs)
+    return scan, await scan.passage_index(ns, sorted(terms))
 
 
 async def _indexed_scores(
-    graph: SelfGraph,
+    source: PassageSource,
     index: PassageIndex,
     terms: set[str],
     pairs: Sequence[tuple[str, str]],
     same: Callable[[PassageRow], bytes],
-) -> dict[int, float]:
+) -> tuple[dict[int, float], dict[str, float], float]:
     """Score the chunks of a passage index that hold a query stem, as _passage_score scores their text.
 
-    @param graph (SelfGraph): the open graph the index was read from.
+    @param source (PassageSource): what the index was read from.
     @param index (PassageIndex): the chunks that make up the corpus and the query stems each holds.
     @param terms (set[str]): the query stems.
     @param pairs (Sequence[tuple[str, str]]): the query's adjacent stem pairs, from _query_pairs.
     @param same (Callable[[PassageRow], bytes]): the digest that chunks counted once in the corpus share.
-    @return (dict[int, float]): each such chunk's score by its number.
+    @return (tuple[dict[int, float], dict[str, float], float]): each such chunk's score by its number, each query
+        stem's weight, and the average length.
     """
     rows, held = index
     lengths = {same(row): row.length for row in rows.values()}
@@ -2432,7 +2424,7 @@ async def _indexed_scores(
             texts[word].add(same(rows[no]))
     idf, avgdl = _weights((len(lengths), sum(lengths.values()), {t: len(texts[t]) for t in texts}))
     paired = [no for no, found in counted.items() if any(a in found and b in found for a, b in pairs)]
-    orders = await cast(Any, graph.store).passage_orders(paired) if paired else {}
+    orders = await source.passage_orders(paired) if paired else {}
     scores: dict[int, float] = {}
     for no, found in counted.items():
         score = _bm25_counts(terms, idf, (rows[no].length, {w: n for w, (_, n) in found.items()}), avgdl)
@@ -2442,41 +2434,200 @@ async def _indexed_scores(
             if a in found and b in found and _follows(orders[no], found[a][0], found[b][0])
         ]
         scores[no] = round(score + _sum(next_to), _SCORE_DIGITS) if next_to else score
-    return scores
+    return scores, idf, avgdl
 
 
-async def _indexed_passages(
-    graph: SelfGraph,
-    ns: str,
+def _best_rows(index: PassageIndex, scores: dict[int, float], k: int) -> list[int]:
+    """Rank the scored chunks, one per text at its lowest chunk id.
+
+    @param index (PassageIndex): the chunks and the query stems each holds.
+    @param scores (dict[int, float]): their scores.
+    @param k (int): the most chunks to keep.
+    @return (list[int]): the chunk numbers, best first, ties by chunk id.
+    """
+    rows, held = index
+    first: dict[bytes, int] = {}
+    for no in held:
+        kept = first.get(rows[no].body)
+        if kept is None or rows[no].id < rows[kept].id:
+            first[rows[no].body] = no
+    return heapq.nsmallest(k, first.values(), key=lambda no: (-scores[no], rows[no].id))
+
+
+async def _reached_rows(
+    source: PassageSource,
     index: PassageIndex,
-    sv_dist: dict[str, int],
+    reached: dict[str, int],
     terms: set[str],
     pairs: Sequence[tuple[str, str]],
-    read: dict[str, dict],
+) -> list[int]:
+    """Rank the chunks of the reached source versions among themselves, one per quoted passage.
+
+    @param source (PassageSource): what the index was read from.
+    @param index (PassageIndex): the namespace's chunks and the query stems each holds.
+    @param reached (dict[str, int]): the reached source versions and their closeness rank, from _reached_versions.
+    @param terms (set[str]): the query stems.
+    @param pairs (Sequence[tuple[str, str]]): the query's adjacent stem pairs, from _query_pairs.
+    @return (list[int]): the best chunk numbers, ties by closeness and then chunk id.
+    """
+    rows = {no: row for no, row in index[0].items() if row.version in reached}
+    held = {no: found for no, found in index[1].items() if no in rows}
+    scores, _, _ = await _indexed_scores(source, (rows, held), terms, pairs, lambda row: row.quoted)
+    best: dict[bytes, tuple[float, int, str, int]] = {}
+    for no, score in scores.items():
+        key = (-score, reached[rows[no].version], rows[no].id, no)
+        if score > 0 and (rows[no].quoted not in best or key < best[rows[no].quoted]):
+            best[rows[no].quoted] = key
+    return [no for *_, no in heapq.nsmallest(_PASSAGE_POOL, best.values())]
+
+
+def _fuse_rows(rows: Mapping[int, PassageRow], reached: list[int], near: list[int]) -> list[int]:
+    """Merge the passages behind the reached entities with the namespace's best passages by reciprocal rank fusion.
+
+    @param rows (Mapping[int, PassageRow]): the namespace's chunks by number.
+    @param reached (list[int]): the chunks behind the reached entities, best first.
+    @param near (list[int]): the namespace's best chunks, best first.
+    @return (list[int]): the best chunk of each quoted passage, best first, ties to the reached.
+    """
+    fused: dict[bytes, int] = {}
+    scores: dict[bytes, float] = {}
+    for ranked in (reached, near):
+        for rank, no in enumerate(ranked):
+            passage = rows[no].quoted
+            fused.setdefault(passage, no)
+            scores[passage] = scores.get(passage, 0.0) + 1.0 / (_RRF_K + rank + 1)
+    return [fused[passage] for passage in sorted(fused, key=lambda passage: -scores[passage])][:_PASSAGE_POOL]
+
+
+async def _linked_rows(
+    source: PassageSource,
+    ns: str,
+    index: PassageIndex,
+    names: dict[int, list[frozenset[str]]],
+    terms: set[str],
+    scored: tuple[dict[int, float], dict[str, float], float],
+) -> list[int]:
+    """Follow the names in the best passages to the other passages that hold them.
+
+    A name counts when at least two and at most _LINK_SHARED chunks hold all of its stems, and counts more the fewer
+    do. A passage reached this way is ranked by the passage it was reached from, its names, and the query stems it
+    holds, those the first passage already covers counting less.
+
+    @param source (PassageSource): what the index was read from.
+    @param ns (str): the namespace.
+    @param index (PassageIndex): the namespace's chunks and the query stems each holds.
+    @param names (dict[int, list[frozenset[str]]]): the chunks to start from and the stems of each name in them.
+    @param terms (set[str]): the query stems.
+    @param scored (tuple[dict[int, float], dict[str, float], float]): what _indexed_scores returned for the index.
+    @return (list[int]): the chunks of the best links, each start before what it leads to.
+    """
+    rows, held = index
+    scores, idf, avgdl = scored
+    stems = sorted({word for found in names.values() for name in found for word in name})
+    read = await source.passage_index(ns, stems) if stems else None
+    holding: dict[str, set[int]] = {}
+    for no, found in (read or ({}, {}))[1].items():
+        for _, word, _ in found:
+            holding.setdefault(word, set()).add(no)
+    best = max(scores.values(), default=0.0) or 1.0
+    links: list[tuple[float, int, int]] = []
+    for start, found in names.items():
+        covered = {word for _, word, _ in held.get(start, ())}
+        rest = {t: weight * (_LINK_REPEAT if t in covered else 1) for t, weight in idf.items()}
+        shared: dict[int, float] = {}
+        for name in found:
+            both = set.intersection(*sorted((holding.get(word, set()) for word in name), key=len)) & rows.keys()
+            if 2 <= len(both) <= _LINK_SHARED:
+                rarity = _score_log(1 + len(rows) / len(both)) / _score_log(1 + len(rows) / 2)
+                for other in both - {start}:
+                    had = shared.get(other, 0.0)
+                    shared[other] = max(had, rarity) + 0.15 * min(had, rarity)
+        for other, weight in shared.items():
+            counts = {word: n for _, word, n in sorted(held.get(other, ()))}
+            own = _bm25_counts(terms, rest, (rows[other].length, counts), avgdl) / best
+            links.append((scores.get(start, 0.0) / best + _LINK_STEP * (own + _LINK_WEIGHT * weight), start, other))
+    links.sort(key=lambda link: (-round(link[0], _SCORE_DIGITS), rows[link[1]].id, rows[link[2]].id))
+    return list(dict.fromkeys(no for _, start, other in links[:_LINK_PATHS] for no in (start, other)))
+
+
+async def _choose_passages(
+    graph: SelfGraph,
+    ns: str,
+    reached: dict[str, int],
+    query: str | None,
+    query_tokens: set[str],
+    as_of: AsOf | None,
 ) -> dict[str, str]:
-    """Pick the best passages of the reached source versions through a passage index, as _collect_passages does.
+    """Choose the source passages to quote: behind the reached entities, best for the query, and linked by a name.
+
+    The best _LINK_KEEP stay first. After them, passages that share a rare name with one of the best alternate with
+    the next best, and a source gets a second passage only after every other chosen source has one.
 
     @param graph (SelfGraph): the open graph to read.
     @param ns (str): the namespace to read.
-    @param index (PassageIndex): the namespace's current chunks and the query stems each holds.
-    @param sv_dist (dict[str, int]): the reached source versions and their closeness rank.
-    @param terms (set[str]): the query stems.
-    @param pairs (Sequence[tuple[str, str]]): the query's adjacent stem pairs, from _query_pairs.
-    @param read (dict[str, dict]): filled with the chunks read by id, so _indexed_hits reads them once.
-    @return (dict[str, str]): passage texts and their chunk ids, most query-relevant first.
+    @param reached (dict[str, int]): the source versions behind the retrieved entities, from _reached_versions.
+    @param query (str | None): the query, or None to rank only what the entities reached.
+    @param query_tokens (set[str]): the content tokens from the query.
+    @param as_of (AsOf | None): the point in time read, or None for now.
+    @return (dict[str, str]): passage texts and their chunk ids, in the order to quote them.
     """
-    rows = {no: row for no, row in index[0].items() if row.version in sv_dist}
-    scores = await _indexed_scores(
-        graph, (rows, {no: h for no, h in index[1].items() if no in rows}), terms, pairs, lambda row: row.quoted
-    )
-    best: dict[bytes, tuple[float, int, str]] = {}
-    for no, score in scores.items():
-        key = (-score, sv_dist[rows[no].version], rows[no].id)
-        if score > 0 and (rows[no].quoted not in best or key < best[rows[no].quoted]):
-            best[rows[no].quoted] = key
-    top = [cid for _, _, cid in heapq.nsmallest(_LINK_POOL, best.values())]
-    chunks = await _indexed_chunks(graph, ns, top, read)
-    return {_quoted(chunks[c].get("section") or "", chunks[c]["text"].strip()): c for c in top if c in chunks}
+    terms = _stems(query_tokens)
+    if not terms:
+        return {}
+    pairs = _query_pairs(query, terms) if query is not None else []
+    source, index = await _passage_source(graph, ns, terms, as_of)
+    rows = index[0]
+    order = await _reached_rows(source, index, reached, terms, pairs)
+    texts: dict[str, dict] = {}
+    if query is not None:
+        scored = await _indexed_scores(source, index, terms, pairs, lambda row: row.identity)
+        order = _fuse_rows(rows, order, _best_rows(index, scored[0], _PASSAGE_POOL))
+        starts = order[:_LINK_FROM]
+        texts = await _ops._nodes_by_id(graph.store, ns, L_CHUNK, [rows[no].id for no in starts])
+        names = {no: _name_stems(texts[rows[no].id].get("text") or "", terms) for no in starts if rows[no].id in texts}
+        linked = await _linked_rows(source, ns, index, names, terms, scored)
+        kept = {rows[no].quoted: no for no in order[:_LINK_KEEP]}
+        for i in range(max(len(linked), len(order))):
+            for no in (*linked[i : i + 1], *order[i : i + 1]):
+                kept.setdefault(rows[no].quoted, no)
+        order = list(kept.values())
+    order = await _spread_sources(graph, ns, rows, order)
+    unread = [rows[no].id for no in order if rows[no].id not in texts]
+    texts.update(await _ops._nodes_by_id(graph.store, ns, L_CHUNK, unread))
+    chosen = [(cid, texts[cid]) for cid in (rows[no].id for no in order) if cid in texts]
+    return {_quoted(chunk.get("section") or "", chunk["text"].strip()): cid for cid, chunk in chosen}
+
+
+def _name_stems(text: str, terms: set[str]) -> list[frozenset[str]]:
+    """List the stems of each name in a passage that says more than the query.
+
+    @param text (str): the passage.
+    @param terms (set[str]): the query stems.
+    @return (list[frozenset[str]]): the first _LINK_NAMES names' stems, in text order.
+    """
+    from .extraction.basic import capitalized_names
+
+    names = dict.fromkeys(frozenset(_stems(_tokens(name))) for name in capitalized_names(text))
+    return [name for name in names if not name <= terms][:_LINK_NAMES]
+
+
+async def _spread_sources(graph: SelfGraph, ns: str, rows: Mapping[int, PassageRow], order: list[int]) -> list[int]:
+    """Put the first passage of each source before any source's second.
+
+    @param graph (SelfGraph): the open graph to read.
+    @param ns (str): the namespace to read.
+    @param rows (Mapping[int, PassageRow]): the namespace's chunks by number.
+    @param order (list[int]): the chosen chunks, best first.
+    @return (list[int]): at most _MAX_PASSAGES of them.
+    """
+    wanted = list(dict.fromkeys(rows[no].version for no in order))
+    versions = await _ops._nodes_by_id(graph.store, ns, L_SOURCE_VERSION, wanted)
+    first: dict[str, int] = {}
+    for no in order:
+        version = versions.get(rows[no].version)
+        first.setdefault(version["source_id"] if version else rows[no].version, no)
+    leading = set(first.values())
+    return [*first.values(), *(no for no in order if no not in leading)][:_MAX_PASSAGES]
 
 
 async def _indexed_hits(
@@ -2486,7 +2637,6 @@ async def _indexed_hits(
     query_tokens: set[str],
     k: int,
     pairs: Sequence[tuple[str, str]],
-    read: dict[str, dict] | None = None,
 ) -> list[SearchHit]:
     """Rank the namespace's passages through a passage index, as _passage_hits does by reading every chunk.
 
@@ -2496,18 +2646,14 @@ async def _indexed_hits(
     @param query_tokens (set[str]): the query tokens.
     @param k (int): the most passages to keep.
     @param pairs (Sequence[tuple[str, str]]): the query's adjacent stem pairs, from _query_pairs, for the phrase bonus.
-    @param read (dict[str, dict] | None): the chunks this retrieve already read by id.
     @return (list[SearchHit]): the best k passage hits, ties by chunk id.
     """
     rows, held = index
-    scores = await _indexed_scores(graph, index, _stems(query_tokens), pairs, lambda row: row.identity)
-    first: dict[bytes, int] = {}
-    for no in held:
-        kept = first.get(rows[no].body)
-        if kept is None or rows[no].id < rows[kept].id:
-            first[rows[no].body] = no
-    top = heapq.nsmallest(k, first.values(), key=lambda no: (-scores[no], rows[no].id))
-    chunks = await _indexed_chunks(graph, ns, [rows[no].id for no in top], {} if read is None else read)
+    scores, _, _ = await _indexed_scores(
+        cast(PassageSource, graph.store), index, _stems(query_tokens), pairs, lambda row: row.identity
+    )
+    top = _best_rows(index, scores, k)
+    chunks = await _ops._nodes_by_id(graph.store, ns, L_CHUNK, [rows[no].id for no in top])
     versions = await _ops._nodes_by_id(
         graph.store, ns, L_SOURCE_VERSION, list(dict.fromkeys(rows[no].version for no in top))
     )
@@ -2548,96 +2694,6 @@ def _quoted(section: str, text: str) -> str:
     @return (str): the passage.
     """
     return f"[section: {section}]\n{text}" if section else text
-
-
-async def _linked_passages(graph, ns, index, passages, query_tokens, pairs, read):
-    rows, held = index
-    terms = _stems(query_tokens)
-    ranked = (
-        [no_of for cid in passages.values() if (no_of := {r.id: n for n, r in rows.items()}.get(cid)) is not None]
-        if len(passages) < 0
-        else []
-    )
-    by_id = {row.id: no for no, row in rows.items()}
-    ranked = [by_id[cid] for cid in passages.values() if cid in by_id]
-    scores = await _indexed_scores(graph, index, terms, pairs, lambda row: row.identity)
-    lengths = {row.identity: row.length for row in rows.values()}
-    df: dict[str, set[bytes]] = {t: set() for t in terms}
-    for no, found in held.items():
-        for _, w, _ in found:
-            df[w].add(rows[no].identity)
-    idf, avgdl = _weights((len(lengths), sum(lengths.values()), {t: len(v) for t, v in df.items()}))
-    best = max(scores.values(), default=0) or 1
-    text_of = {cid: text for text, cid in passages.items()}
-    names: dict[int, list[frozenset[str]]] = {}
-    for no in ranked[:_LINK_FROM]:
-        found = dict.fromkeys(
-            frozenset(_stems(_tokens(m.group(0)))) for m in _LINK_NAME.finditer(read[rows[no].id]["text"])
-        )
-        names[no] = [n for n in found if n and not n <= terms][:_LINK_NAMES]
-    words = sorted({w for found in names.values() for n in found for w in n})
-    _, where = await graph.store.passage_index(ns, words) if words else ({}, {})
-    holds: dict[str, set[int]] = {}
-    lead: dict[int, dict[str, int]] = {}
-    for no, found in where.items():
-        lead[no] = {w: first for first, w, _ in found}
-        for _, w, _ in found:
-            holds.setdefault(w, set()).add(no)
-    total = len(rows)
-    paths = []
-    for no, found in names.items():
-        covered = {w for _, w, _ in held.get(no, ())}
-        rest = {t: v * (_LINK_REPEAT if t in covered else 1) for t, v in idf.items()}
-        shared: dict[int, float] = {}
-        for name in found:
-            sets = sorted((holds.get(w, set()) for w in name), key=len)
-            both = set.intersection(*sets) if sets else set()
-            if not 2 <= len(both) <= _LINK_SHARED:
-                continue
-            weight = math.log(1 + total / len(both)) / math.log(1 + total / 2)
-            for other in both - {no}:
-                w = weight * (_LINK_LEAD if max(lead[other][x] for x in name) < len(name) else 1)
-                had = shared.get(other, 0)
-                shared[other] = max(had, w) + 0.15 * min(had, w)
-        for other, w in shared.items():
-            own = _bm25_counts(
-                terms, rest, (rows[other].length, {x: n for _, x, n in sorted(held.get(other, ()))}), avgdl
-            )
-            paths.append((-(scores.get(no, 0) / best + _LINK_STEP * (own / best + _LINK_WEIGHT * w)), no, other))
-    linked = list(dict.fromkeys(x for _, no, other in sorted(paths)[:80] for x in (no, other)))
-    order = ranked[:_LINK_KEEP]
-    for i in range(max(len(linked), len(ranked))):
-        order += linked[i : i + 1] + ranked[i : i + 1]
-    order = list(dict.fromkeys(order))[: 4 * _MAX_PASSAGES]
-    versions = await _ops._nodes_by_id(graph.store, ns, L_SOURCE_VERSION, list({rows[n].version for n in order}))
-    seen, first, later, bodies = set(), [], [], set()
-    for no in order:
-        if rows[no].quoted in bodies:
-            continue
-        bodies.add(rows[no].quoted)
-        source = versions[rows[no].version]["source_id"]
-        (later if source in seen else first).append(no)
-        seen.add(source)
-    top = [rows[no].id for no in (first + later)[:_MAX_PASSAGES]]
-    chunks = await _indexed_chunks(graph, ns, top, read)
-    return {_quoted(chunks[c].get("section") or "", chunks[c]["text"].strip()): c for c in top}
-
-
-def _fuse_passages(reached: dict[str, str], hits: list[SearchHit]) -> dict[str, str]:
-    """Merge the passages behind the reached entities with the namespace's best passages by reciprocal rank fusion.
-
-    @param reached (dict[str, str]): passage texts behind the reached entities and their chunk ids, best first.
-    @param hits (list[SearchHit]): the namespace's passage hits, best first.
-    @return (dict[str, str]): at most _MAX_PASSAGES passage texts and their chunk ids, best first, ties to the reached.
-    """
-    fused = dict(reached)
-    scores = {text: 1.0 / (_RRF_K + rank + 1) for rank, text in enumerate(reached)}
-    for rank, hit in enumerate(hits):
-        text = _quoted(hit.passage.section, hit.passage.text)
-        fused.setdefault(text, hit.id)
-        scores[text] = scores.get(text, 0.0) + 1.0 / (_RRF_K + rank + 1)
-    best = sorted(fused, key=lambda text: -scores[text])[:_LINK_POOL]
-    return {text: fused[text] for text in best}
 
 
 async def _collect_preferences(
@@ -2935,7 +2991,7 @@ async def _evidence_sources(
     @param ids (list[str]): the entity, relation, preference, and decision ids.
     @param as_of (AsOf | None): the point in time read, or None for now.
     @param read (tuple[dict[str, list[dict]], dict[str, dict | None]] | None): the evidence records and source
-        versions this read already holds (see _collect_passages); only the rest are read.
+        versions this read already holds (see _reached_versions); only the rest are read.
     @return (dict[str, set[str]]): the source ids of each id that has such evidence.
     """
     rows_of, versions_of = read if read is not None else ({}, {})
@@ -2971,7 +3027,7 @@ async def _attach_sources(
     @param records (list[ContextRecord]): the admitted records, updated in place.
     @param sources (Mapping[str, Collection[str]]): the source ids of each fact with evidence, from _evidence_sources.
     @param read (tuple[dict[str, list[dict]], dict[str, dict | None]] | None): the source versions this read already
-        holds (see _collect_passages); only the rest are read.
+        holds (see _reached_versions); only the rest are read.
     @return (None): the records carry source_id, source_version, and source_ids.
     """
     versions_of = read[1] if read is not None else {}
@@ -3162,29 +3218,9 @@ async def retrieve(
     capped = stepped.union([d.id for d in decisions if d.id not in stepped][:max_nodes])
     decisions = [d for d in decisions if d.id in capped]
     shown = {e.id: e for e in entities}
-    pairs = _query_pairs(query, _stems(query_tokens)) if query is not None else []
     read: tuple[dict[str, list[dict]], dict[str, dict | None]] = ({}, {})
-    texts_read: dict[str, list[tuple[str, str, str]]] = {}
-    chunks_read: dict[str, dict] = {}
-    index = await _passage_index(graph, ns, query_tokens, as_of)
-    passages = await _collect_passages(
-        graph, ns, entities, dist, query_tokens, as_of, pairs, read, texts_read, index, chunks_read
-    )
-    if query is not None:
-        namespace_hits = await _passage_hits(
-            graph,
-            ns,
-            query_tokens,
-            _LINK_POOL,
-            as_of,
-            pairs=pairs,
-            held=texts_read,
-            index=index,
-            chunks_read=chunks_read,
-        )
-        passages = _fuse_passages(passages, namespace_hits)
-        if index is not None:
-            passages = await _linked_passages(graph, ns, index, passages, query_tokens, pairs, chunks_read)
+    reached = await _reached_versions(graph, ns, entities, dist, as_of, read)
+    passages = await _choose_passages(graph, ns, reached, query, query_tokens, as_of)
     names = {e.id: _display_name(e) for e in entities}
     mentioned = {e for p in preferences for e in (p.subject_entity, p.value_entity, p.about_entity) if e}
     for d in decisions:
@@ -3280,9 +3316,6 @@ async def _passage_hits(
     as_of: AsOf | None,
     lone: bool = False,
     pairs: Sequence[tuple[str, str]] = (),
-    held: Mapping[str, list[tuple[str, str, str]]] | None = None,
-    index: PassageIndex | None = None,
-    chunks_read: dict[str, dict] | None = None,
 ) -> list[SearchHit]:
     """Score every quotable chunk in the namespace by BM25 against the query, one hit per text at its lowest chunk id.
 
@@ -3293,22 +3326,18 @@ async def _passage_hits(
     @param as_of (AsOf | None): read only the source versions quotable at this time, as retrieve does.
     @param lone (bool): also keep a chunk when it holds a lone unspaced-script query character.
     @param pairs (Sequence[tuple[str, str]]): the query's adjacent stem pairs, from _query_pairs, for the phrase bonus.
-    @param held (Mapping[str, list[tuple[str, str, str]]] | None): chunk texts already read by version, not read again.
-    @param index (PassageIndex | None): the store's index of the passages when the caller has read it.
-    @param chunks_read (dict[str, dict] | None): the chunks already read by id through the index.
     @return (list[SearchHit]): the best k passage hits, ties by chunk id.
     """
-    if index is None and not lone:
-        index = await _passage_index(graph, ns, query_tokens, as_of)
-    if index is not None:
-        return await _indexed_hits(graph, ns, index, query_tokens, k, pairs, chunks_read)
     terms, stats = _stems(query_tokens), None
+    index = None if lone else await _passage_index(graph, ns, terms, as_of)
+    if index is not None:
+        return await _indexed_hits(graph, ns, index, query_tokens, k, pairs)
     found: dict[str, tuple[str, SearchPassage, tuple[int, dict[str, int], bytes]]] = {}
     seen_texts: set[str] = set()
     async for page in _ops.scan_nodes(graph.store, ns, L_SOURCE_VERSION):
         versions = {v["id"]: v for v in page if _quotable(v, as_of)}
         docs = []
-        for sv, chunks in (await _chunk_texts(graph, ns, list(versions), held)).items():
+        for sv, chunks in (await _chunk_texts(graph, ns, list(versions))).items():
             for section, text, cid in chunks:
                 doc = _passage_doc(section, text)
                 identity = f"{section}\n{text}"
