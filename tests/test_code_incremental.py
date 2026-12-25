@@ -76,6 +76,19 @@ def test_edit_rename_and_delete_retire_what_the_files_no_longer_contain(tmp_path
         run(g.code.index(str(root), remove_missing="no"))
 
 
+def test_a_file_with_conflict_markers_keeps_its_index(tmp_path):
+    root = tree(tmp_path, {"a.py": "def feat():\n    pass\n"})
+    g = fresh_graph("code-conflict")
+    run(g.code.index(str(root)))
+    (root / "a.py").write_text(
+        "<<<<<<< HEAD\ndef other():\n    pass\n=======\ndef feat():\n    pass\n>>>>>>> feat\n", encoding="utf-8"
+    )
+    result = run(g.code.index(str(root)))
+    assert [(s.path, s.reason) for s in result.skipped] == [("a.py", "conflicted")] and statuses(result) == {}
+    contains = {r.to_entity for r in run(g.relations.list(type="CONTAINS", limit=100)).items}
+    assert contains == {"function:a.py:feat"}
+
+
 def current(g, type: str) -> list[tuple[str, str]]:
     """List the endpoints of the current relations of a type.
 

@@ -254,6 +254,21 @@ describe.skipIf(!available("python"))("incremental code index", () => {
     );
   });
 
+  it("keeps the index of a file with conflict markers", async () => {
+    const root = tree(join(dir, "conflict"), { "a.py": "def feat():\n    pass\n" });
+    const g = open();
+    await g.code.index(root);
+    writeFileSync(
+      join(root, "a.py"),
+      "<<<<<<< HEAD\ndef other():\n    pass\n=======\ndef feat():\n    pass\n>>>>>>> feat\n",
+    );
+    const result = await g.code.index(root);
+    expect(result.skipped.map((s) => [s.path, s.reason])).toEqual([["a.py", "conflicted"]]);
+    expect(statuses(result)).toEqual({});
+    const contains = (await g.relations.list({ type: "CONTAINS", limit: 100 })).items.map((r) => r.to_entity);
+    expect(contains).toEqual(["function:a.py:feat"]);
+  });
+
   it("warns once per file that retired relations and totals the run", async () => {
     const root = tree(join(dir, "retired"), {
       "a.py": "def f():\n    pass\n\n\ndef g():\n    f()\n\n\ndef h():\n    g()\n",

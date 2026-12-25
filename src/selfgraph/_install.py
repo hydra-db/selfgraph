@@ -38,6 +38,8 @@ __all__ = [
     "apply_changes",
     "apply_hooks",
     "hook_line",
+    "hook_status",
+    "hooked",
     "merge_hook",
     "plan_hooks",
     "plan_install",
@@ -97,6 +99,7 @@ _HOOK_START = "# >>> selfgraph code hook >>>"
 _HOOK_END = "# <<< selfgraph code hook <<<"
 _HOOK_LOG = "selfgraph-hook.log"
 _HOOK_TREE = 'if [ "$(git rev-parse --show-toplevel)" = '
+_HOOK_DONE = '; echo "exit $?"'
 _SH_SHELLS = frozenset({"sh", "bash", "dash", "ash", "ksh", "zsh"})
 _HOOK_EXEC = re.compile(r"^[ \t]*exec[ \t]+(?![0-9]*[<>&])\S", re.M)
 _NOTES_START = "<!-- >>> selfgraph memory >>> -->"
@@ -1803,7 +1806,7 @@ def hook_line(
     run = " && ".join(" ".join(shlex.quote(part) for part in [*command, *flags, *step]) for step in steps)
     if prefix:
         run = f"cd {shlex.quote(prefix)} && {run}"
-    return f'{_hook_guard(top)}({run}) </dev/null >"$(git rev-parse --git-dir)/{_HOOK_LOG}" 2>&1 & fi\n'
+    return f'{_hook_guard(top)}({run}{_HOOK_DONE}) </dev/null >"$(git rev-parse --git-dir)/{_HOOK_LOG}" 2>&1 & fi\n'
 
 
 def merge_hook(text: str | None, line: str | None, top: str, shown: str) -> str | None:
@@ -1917,14 +1920,15 @@ def _merge_block(
     return text + ("" if text.endswith("\n") else "\n") + block
 
 
-def _git_hooks() -> tuple[str, str, str]:
-    """Find the git working tree holding the current folder and its hooks folder, honouring core.hooksPath.
+def _git_hooks() -> tuple[str, str, str, str]:
+    """Find the git working tree holding the current folder, its hooks folder, honouring core.hooksPath, and hook log.
 
-    @return (tuple[str, str, str]): the working tree root, the current folder relative to it, and the hooks folder.
+    @return (tuple[str, str, str, str]): the working tree root, the current folder relative to it, the hooks folder,
+        and the log the hooks write.
     """
     try:
         done = subprocess.run(
-            ["git", "rev-parse", "--show-toplevel", "--show-prefix", "--git-path", "hooks"],
+            ["git", "rev-parse", "--show-toplevel", "--show-prefix", "--git-path", "hooks", "--git-path", _HOOK_LOG],
             capture_output=True,
             encoding="utf-8",
             check=False,
@@ -1933,8 +1937,65 @@ def _git_hooks() -> tuple[str, str, str]:
         done = None
     if done is None or done.returncode:
         raise ValidationError("the current folder is not in a git working tree; run code hook install inside one")
-    top, prefix, hooks = done.stdout.splitlines()[:3]
-    return top, prefix.rstrip("/"), hooks
+    top, prefix, hooks, log = done.stdout.splitlines()[:4]
+    return top, prefix.rstrip("/"), hooks, log
+
+
+def _hook_runs(top: str, hooks: str) -> list[tuple[str, str, str | None]]:
+    """Read what each git hook runs for one working tree.
+
+    @param top (str): the working tree root.
+    @param hooks (str): the hooks folder.
+    @return (list[tuple[str, str, str | None]]): each hook's name, path as shown, and command, or None without a line.
+    """
+    runs = []
+    for name in _HOOKS:
+        shown = f"{hooks}/{name}"
+        text = _read(Path(shown), shown) or ""
+        found = _find_block(text, (_HOOK_START, _HOOK_END), shown)
+        block = text[found[0] : found[1]] if found else ""
+        mine = re.search(f"^{re.escape(_hook_guard(top))}\\((.*?)(?:{re.escape(_HOOK_DONE)})?\\) <", block, re.M)
+        runs.append((name, shown, mine[1] if mine else None))
+    return runs
+
+
+def hooked() -> list[str]:
+    """List the git hooks that index the working tree holding the current folder.
+
+    @return (list[str]): the hooks as shown to the user; none outside a git working tree.
+    """
+    try:
+        top, _, hooks, _ = _git_hooks()
+        return [shown for _, shown, run in _hook_runs(top, hooks) if run is not None]
+    except ValidationError:
+        return []
+
+
+def hook_status() -> list[str]:
+    """Describe what each git hook runs for this working tree and how the last run ended.
+
+    @return (list[str]): one line per hook, then one for the log.
+    """
+    top, _, hooks, log = _git_hooks()
+    lines = [
+        f"{name}: runs {run} from {shown}" if run is not None else f"{name}: not set in {shown}"
+        for name, shown, run in _hook_runs(top, hooks)
+    ]
+    try:
+        last = Path(log).read_text("utf-8", errors="replace").rstrip("\n").rpartition("\n")[2]
+    except OSError:
+        last = None
+    done = re.fullmatch(r"exit (\d+)", last or "")
+    state = (
+        "none"
+        if last is None
+        else "still running or no exit status"
+        if done is None
+        else "ok"
+        if done[1] == "0"
+        else f"failed with exit {done[1]}"
+    )
+    return [*lines, f"last run: {state}, log {log}"]
 
 
 def _hook_shell(text: str) -> str:
@@ -2003,7 +2064,7 @@ def plan_hooks(
             f"SELFGRAPH_{secret.upper()} in the environment git runs in instead",
             field=secret,
         )
-    top, prefix, hooks = _git_hooks()
+    top, prefix, hooks, _ = _git_hooks()
     if not remove:
         for directory in directories:
             if not Path(directory).is_dir():
@@ -2021,15 +2082,24 @@ def plan_hooks(
     return changes
 
 
-def apply_hooks(changes: Sequence[Change]) -> list[str]:
+def apply_hooks(changes: Sequence[Change], remove: bool = False) -> list[str]:
     """Write, make executable, or remove each changed hook, and describe every hook in one line.
 
     @param changes (Sequence[Change]): the planned changes.
+    @param remove (bool): the changes take the selfgraph lines out.
     @return (list[str]): the output lines.
     """
     lines = []
     for c in changes:
-        verb = "unchanged" if not c.changed else "removed" if c.text is None else "wrote"
+        verb = (
+            "unchanged"
+            if not c.changed
+            else "removed"
+            if c.text is None
+            else "removed the selfgraph lines from"
+            if remove
+            else "wrote"
+        )
         lines.append(f"{c.agent}: {verb} {c.shown}")
         if not c.changed:
             continue

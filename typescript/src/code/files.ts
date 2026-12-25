@@ -45,6 +45,7 @@ const IGNORE_FILES = [".gitignore", ".selfgraphignore"] as const;
 export const SKIPPED_RULES = parseRules([...SKIPPED_NAMES].join("\n"), "");
 const NESTED_CONFIGS: Record<string, string> = { "go.mod": "go", "Cargo.toml": "rust" };
 const GENERATED = /(?:\.min\.[cm]?js|\.d\.[cm]?ts|\.generated\.[jt]sx?)$/i;
+const CONFLICT = [/^<{7}(?: |$)/m, /^={7}$/m, /^>{7}(?: |$)/m];
 const IGNORE_FILE_BYTES = 65_536;
 const GIT_CONFIG_BYTES = 4 << 20;
 const LIMIT_KEYS = Object.keys(CODE_LIMITS);
@@ -527,6 +528,10 @@ export async function walk(roots: string[], prefixes: string[], options: WalkOpt
         text = normalizeSourceText(UTF8.decode(data));
       } catch {
         skip(sourceId, "not_utf8", "the file is not valid UTF-8 text");
+        continue;
+      }
+      if (CONFLICT.every((marker) => marker.test(text))) {
+        skip(sourceId, "conflicted", "the file holds git conflict markers");
         continue;
       }
       out.bytes += data.length;

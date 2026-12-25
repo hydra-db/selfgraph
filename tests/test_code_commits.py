@@ -196,7 +196,7 @@ def test_code_commits_from_the_cli(repo, capsys):
 def test_the_hook_records_commits_after_indexing_when_asked():
     assert hook_line(["selfgraph"], {}, ["src", "a b"], "/repo", "", True) == (
         'if [ "$(git rev-parse --show-toplevel)" = /repo ]; then '
-        "(selfgraph code index src 'a b' && selfgraph code commits src 'a b') </dev/null "
+        "(selfgraph code index src 'a b' && selfgraph code commits src 'a b'; echo \"exit $?\") </dev/null "
         '>"$(git rev-parse --git-dir)/selfgraph-hook.log" 2>&1 & fi\n'
     )
     assert "code commits" not in hook_line(["selfgraph"], {}, [], "/repo", "")
