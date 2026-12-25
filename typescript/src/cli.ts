@@ -62,6 +62,8 @@ import {
   ENTRY_SETTINGS,
   HYDRADB_INSTALL_WARNING,
   hookCommand,
+  hooked,
+  hookStatus,
   installedSettings,
   installServer,
   llmServerPackages,
@@ -1430,6 +1432,12 @@ async function applyInstall(
   const remote = settings.uri && storeKind(settings) === "hydradb";
   if (changes.length && !o.remove && remote && !parseAuth(settings.auth)?.[1].trim())
     process.stderr.write(`warning: ${HYDRADB_INSTALL_WARNING}\n`);
+  const left = o.remove ? hooked() : [];
+  if (left.length)
+    process.stderr.write(
+      `warning: ${left.join(", ")} still run code index in the background; ` +
+        "remove them with selfgraph code hook install --remove\n",
+    );
 }
 
 /**
@@ -3391,9 +3399,8 @@ export function buildParser(): Command<[], GlobalOptions> {
       }),
     );
 
-  codeGroup
-    .command("hook")
-    .description("keep the code graph fresh on commit, merge, and checkout")
+  const hookGroup = codeGroup.command("hook").description("keep the code graph fresh on commit, merge, and checkout");
+  hookGroup
     .command("install")
     .summary("add or remove the git hooks")
     .description(
@@ -3413,8 +3420,15 @@ export function buildParser(): Command<[], GlobalOptions> {
         command: hookCommand(process.argv[1] ?? ""),
         settings: { ...envStore(given, settings), ...given },
       });
-      const lines = applyHooks(changes);
+      const lines = applyHooks(changes, o.remove === true);
       if (lines.length) await writeOut(`${lines.join("\n")}\n`);
+    });
+  hookGroup
+    .command("status")
+    .summary("show what the git hooks run in this working tree and how the last run ended")
+    .description("show what each git hook runs in this working tree and how the last run ended")
+    .action(async () => {
+      await writeOut(`${hookStatus().join("\n")}\n`);
     });
 
   entityCommands(program);

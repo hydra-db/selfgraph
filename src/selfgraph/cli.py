@@ -35,6 +35,8 @@ from ._install import (
     _secret,
     apply_changes,
     apply_hooks,
+    hook_status,
+    hooked,
     install_llm,
     installed_settings,
     missing_server_packages,
@@ -2299,14 +2301,18 @@ def build_parser() -> argparse.ArgumentParser:
         "background with the global options given here"
     )
     hook = code.add_parser("hook", help="keep the code graph fresh on commit, merge, and checkout")
-    hi = hook.add_subparsers(dest="hook_action", required=True).add_parser(
-        "install", help="add or remove the git hooks", description=hook_help
-    )
+    hooks = hook.add_subparsers(dest="hook_action", required=True)
+    hi = hooks.add_parser("install", help="add or remove the git hooks", description=hook_help)
     hi.add_argument("directories", nargs="*", metavar="DIRECTORY", help="roots to index (default: this folder)")
     hi.add_argument("--remove", action="store_true", help="remove the selfgraph lines, and each hook left empty")
     hi.add_argument("--commits", action="store_true", help="also record the roots' commits with code commits")
     _add_globals(hi, nested=True, listed=True)
     hi.set_defaults(func=None)
+    hooks.add_parser(
+        "status",
+        help="show what the git hooks run in this working tree and how the last run ended",
+        description="show what each git hook runs in this working tree and how the last run ended",
+    ).set_defaults(func=None)
 
     ent = sub.add_parser(
         "entity", help="create/get/list/find/evidence/merges/merge/unmerge/retype/update/delete entities"
@@ -2809,6 +2815,12 @@ def _install(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
         ):
             check_server_store(server_settings({**inherited, **dict(server)}), cwd)
     _apply(args, changes, settings)
+    if args.remove and (left := hooked()):
+        print(
+            f"warning: {', '.join(left)} still run code index in the background; "
+            "remove them with selfgraph code hook install --remove",
+            file=sys.stderr,
+        )
     return 0
 
 
@@ -3122,13 +3134,16 @@ def _enable_llm(args: argparse.Namespace, settings: dict[str, str]) -> int:
 
 
 def _code_hook(args: argparse.Namespace, given: dict[str, str], settings: GraphSettings) -> int:
-    """Add or remove the git hooks that index code on commit, merge, and checkout, and print one line per hook.
+    """Add, remove, or show the git hooks that index code on commit, merge, and checkout, one line per hook.
 
-    @param args (argparse.Namespace): the parsed code hook install command.
+    @param args (argparse.Namespace): the parsed code hook install or status command.
     @param given (dict[str, str]): the settings given as flags that the store does not ignore.
     @param settings (GraphSettings): the effective settings, with the ignored ones unset.
     @return (int): the process exit code.
     """
+    if args.hook_action == "status":
+        print("\n".join(hook_status()), flush=True)
+        return 0
     command, server_args = server_command(bare=False)
     changes = plan_hooks(
         args.directories,
@@ -3137,7 +3152,7 @@ def _code_hook(args: argparse.Namespace, given: dict[str, str], settings: GraphS
         settings={**_env_store(given, settings), **given},
         commits=args.commits,
     )
-    lines = apply_hooks(changes)
+    lines = apply_hooks(changes, args.remove)
     if lines:
         print("\n".join(lines), flush=True)
     return 0

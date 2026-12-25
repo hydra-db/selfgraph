@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
@@ -23,7 +24,8 @@ import { buildCli, CLI, runCli, tempDir } from "./helpers.js";
 const HOOKS = ["post-commit", "post-merge", "post-checkout"];
 const START = "# >>> selfgraph code hook >>>\n";
 const END = "# <<< selfgraph code hook <<<\n";
-const RUN = hookLine(hookCommand(CLI), {}, [], "/repo", "").match(/then \((.*) code index \.\)/)![1]!;
+const DONE = '; echo "exit $?"';
+const RUN = hookLine(hookCommand(CLI), {}, [], "/repo", "").match(/then \((.*) code index \.;/)![1]!;
 const base = tempDir("sg-hook-");
 const ENV: Record<string, string | undefined> = {
   ...Object.fromEntries(
@@ -112,7 +114,7 @@ describe("code hook install", () => {
     const args = ["src", ".", "--store", "kuzu", "--uri", "code db.kuzu", "--namespace", "it's"];
     expect(hook(app, args).out[0]).toBe("post-commit: wrote ../.git/hooks/post-commit");
     const top = git(root, ["rev-parse", "--show-toplevel"]).stdout.trim();
-    const run = `if [ "$(git rev-parse --show-toplevel)" = ${shellQuote(top)} ]; then (cd app && ${RUN} --store kuzu --uri 'code db.kuzu' --namespace 'it'"'"'s' code index src .)`;
+    const run = `if [ "$(git rev-parse --show-toplevel)" = ${shellQuote(top)} ]; then (cd app && ${RUN} --store kuzu --uri 'code db.kuzu' --namespace 'it'"'"'s' code index src .${DONE})`;
     expect(readFileSync(join(root, ".git/hooks/post-merge"), "utf8").split("\n")[2]).toBe(
       `${run} </dev/null >"$(git rev-parse --git-dir)/selfgraph-hook.log" 2>&1 & fi`,
     );
@@ -121,10 +123,10 @@ describe("code hook install", () => {
     hook(app, ["--store", "sqlite", "--namespace", "other", "--auth", "ignored", "--start-local"]);
     const text = readFileSync(join(root, ".git/hooks/post-merge"), "utf8");
     expect(text.split("selfgraph code hook >>>")).toHaveLength(2);
-    expect(text).toContain(`(cd app && ${RUN} --store sqlite --namespace other --start-local code index .)`);
+    expect(text).toContain(`(cd app && ${RUN} --store sqlite --namespace other --start-local code index .${DONE})`);
     hook(app, ["--store", "sqlite", "--no-start-local"]);
     expect(readFileSync(join(root, ".git/hooks/post-merge"), "utf8")).toContain(
-      `(cd app && ${RUN} --store sqlite --no-start-local code index .)`,
+      `(cd app && ${RUN} --store sqlite --no-start-local code index .${DONE})`,
     );
   });
 
@@ -152,7 +154,7 @@ describe("code hook install", () => {
     expect(readFileSync(join(root, ".git/hooks/post-commit"), "utf8")).toBe(`#!/bin/sh\necho mine\n${block(root)}`);
     const removed = hook(root, ["--remove"]);
     expect(removed.out).toEqual([
-      "post-commit: wrote .git/hooks/post-commit",
+      "post-commit: removed the selfgraph lines from .git/hooks/post-commit",
       "post-merge: removed .git/hooks/post-merge",
       "post-checkout: removed .git/hooks/post-checkout",
     ]);
@@ -276,8 +278,12 @@ describe("code hook install", () => {
     expect(realpathSync(lines[0]!)).toBe(realpathSync(join(root, "lib")));
     expect(lines.slice(1, -1)).toEqual([realpathSync(CLI), "--namespace", "app", "code", "index", "."]);
     const log = join(root, ".git/selfgraph-hook.log");
-    await waitFor(() => existsSync(log) && readFileSync(log, "utf8") !== "");
-    expect(readFileSync(log, "utf8")).toBe("index failed\n");
+    await waitFor(() => existsSync(log) && readFileSync(log, "utf8").endsWith("exit 1\n"));
+    expect(readFileSync(log, "utf8")).toBe("index failed\nexit 1\n");
+    const status = runCli(["code", "hook", "status"], { cwd: root, env: ENV });
+    expect(String(status.out).trimEnd().split("\n").at(-1)).toBe(
+      "last run: failed with exit 1, log .git/selfgraph-hook.log",
+    );
   });
 
   it("passes the store set in the environment", () => {
@@ -285,7 +291,7 @@ describe("code hook install", () => {
     const env = { ...ENV, SELFGRAPH_STORE: "sqlite", SELFGRAPH_URI: "/data/code.sqlite" };
     expect(runCli(["code", "hook", "install", "--namespace", "app"], { cwd: root, env }).code).toBe(0);
     expect(readFileSync(join(root, ".git/hooks/post-commit"), "utf8").split("\n")[2]).toContain(
-      `(${RUN} --store sqlite --uri /data/code.sqlite --namespace app code index .)`,
+      `(${RUN} --store sqlite --uri /data/code.sqlite --namespace app code index .${DONE})`,
     );
   });
 
@@ -294,7 +300,39 @@ describe("code hook install", () => {
     const env = { ...ENV, SELFGRAPH_STORE: "neo4j", SELFGRAPH_URI: "bolt://neo4j:s3cret@127.0.0.1:7687" };
     expect(runCli(["code", "hook", "install"], { cwd: root, env }).code).toBe(0);
     expect(readFileSync(join(root, ".git/hooks/post-commit"), "utf8").split("\n")[2]).toContain(
-      `(${RUN} --store neo4j code index .)`,
+      `(${RUN} --store neo4j code index .${DONE})`,
+    );
+  });
+
+  it("shows what each hook runs and how the last run ended", () => {
+    const root = repo();
+    mkdirSync(join(root, "app"));
+    hook(join(root, "app"), ["--namespace", "app"]);
+    rmSync(join(root, ".git/hooks/post-merge"));
+    const status = () => String(runCli(["code", "hook", "status"], { cwd: join(root, "app"), env: ENV }).out);
+    expect(status().trimEnd().split("\n")).toEqual([
+      `post-commit: runs cd app && ${RUN} --namespace app code index . from ../.git/hooks/post-commit`,
+      "post-merge: not set in ../.git/hooks/post-merge",
+      `post-checkout: runs cd app && ${RUN} --namespace app code index . from ../.git/hooks/post-checkout`,
+      "last run: none, log ../.git/selfgraph-hook.log",
+    ]);
+    for (const [text, state] of [
+      ["indexed\nexit 0\n", "ok"],
+      ["indexing\n", "still running or no exit status"],
+    ]) {
+      writeFileSync(join(root, ".git/selfgraph-hook.log"), text!);
+      expect(status().trimEnd().split("\n").at(-1)).toMatch(new RegExp(`^last run: ${state}, log `));
+    }
+  });
+
+  it("names the hooks install --remove leaves", () => {
+    const root = repo();
+    const remove = () => runCli(["install", "claude", "--remove"], { cwd: root, env: ENV });
+    expect(remove().err).not.toContain("code hook");
+    hook(root);
+    expect(String(remove().err).trimEnd().split("\n").at(-1)).toBe(
+      "warning: .git/hooks/post-commit, .git/hooks/post-merge, .git/hooks/post-checkout still run code index in " +
+        "the background; remove them with selfgraph code hook install --remove",
     );
   });
 

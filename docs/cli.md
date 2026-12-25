@@ -170,6 +170,7 @@ such as `curl URL | selfgraph insert facts -` gets the whole input.
 | `code index DIR...` | Indexes source code into the graph, writing only the files that changed, once or with `--watch` until interrupted. See [`code index`](#code-index). |
 | `code commits [DIR...]` | Records the commits of git folders as sources linked to the code they change. See [`code commits`](#code-commits). |
 | `code hook install [DIR...]` | Writes git hooks that index the code again after each commit, merge, and checkout. See [`code hook install`](#code-hook-install). |
+| `code hook status` | Shows what each git hook runs in this working tree and how the last run ended. See [`code hook status`](#code-hook-status). |
 | `code impact ID` | Follows calls from a code entity, or with `--diff [RANGE]` from what a git range changes, transitively. See [`code impact`](#code-impact). |
 | `entity` | `create`, `get`, `list`, `find`, `evidence`, `merges`, `unmerge`, `retype ID TYPE`, `update`, `delete`. `list --placeholder` lists only placeholders. |
 | `relation` | `create`, `get`, `list`, `versions`, `evidence`, `update`, `certify ID --by NAME`, `uncertify`, `delete`. |
@@ -218,7 +219,7 @@ instructions file.
 | `AGENT` | `claude`, `cursor`, `vscode`, `gemini`, `windsurf`, or `codex`. Default: every agent whose config folder exists in the scope; in a project with none, the one agent set up in the home folder. |
 | `--global` | Write the user-level file instead of the project's. `vscode` has none. |
 | `--dry-run` | Print what would change and write nothing. |
-| `--remove` | Delete the `selfgraph` entry, the Claude Code skill, and the memory block, keeping the rest. A file left with nothing else is deleted, unless it is a symlink. Only the skill files install wrote are deleted, then the skill folder and `.claude/skills/` if left empty. |
+| `--remove` | Delete the `selfgraph` entry, the Claude Code skill, and the memory block, keeping the rest. A file left with nothing else is deleted, unless it is a symlink. Only the skill files install wrote are deleted, then the skill folder and `.claude/skills/` if left empty. Git hooks that [`code hook install`](#code-hook-install) wrote for the current working tree stay; a warning names them and the command that removes them. |
 | `--tools PROFILE` | Serve `core`, `write`, `admin`, or `all`. Default: the profile a `--global` entry already has, else `core`. |
 | `--read-only` | Serve only the read tools. A `--global` entry that already is stays read-only on a rerun. |
 | `--force` | Overwrite Claude Code skill files you edited since install wrote them. Without it, a rerun keeps them. |
@@ -559,8 +560,14 @@ from its own environment. It calls this install by its absolute path, so it runs
 or git client that lacks your virtual environment on `PATH`. It runs in the
 background, so a commit never waits for it and never fails because of it; its
 output goes to `selfgraph-hook.log` in the git folder, such as
-`.git/selfgraph-hook.log`, replaced on each run.
+`.git/selfgraph-hook.log`, replaced on each run and ending with `exit N`, the run's exit status.
 It prints one line per hook, such as `post-commit: wrote .git/hooks/post-commit`.
+
+Some git commands change files without running any of these hooks:
+`git reset --hard`, `git stash pop`, and `git rebase --abort`. The graph keeps
+the old code until the next commit, merge, or checkout, so run `code index`
+after them. While a merge or rebase stops on a conflict, a file with conflict
+markers is skipped as `conflicted` and keeps what was indexed for it before.
 
 The index runs only for the working tree you ran install in. Repositories that
 share a `core.hooksPath` folder, and the linked worktrees of one repository,
@@ -587,7 +594,8 @@ repository, run install again.
 - `--commits` also runs `code commits` on the same roots once `code index` is done.
 - `--remove` takes this working tree's line out, the block with its last line,
   and deletes a hook only when nothing but a shebang is left. Run it before you
-  delete a worktree.
+  delete a worktree. A hook that keeps other lines prints
+  `post-commit: removed the selfgraph lines from .git/hooks/post-commit`.
 - Outside a git working tree, with a `DIR` that is not a directory, or with a
   credential (`--auth`, `--llm-api-key`, or a URI with a user or password), it
   fails with exit code 2 before writing anything. Set the credential as a
@@ -596,6 +604,19 @@ repository, run install again.
   TypeScript writes the absolute paths of the Node and the `selfgraph` script
   that ran the install, so it runs that copy with its grammars, never downloads
   one, and never runs a copy that a checked out branch puts in `node_modules`.
+
+### `code hook status`
+
+```bash
+selfgraph code hook status
+```
+
+Prints one line per hook with the command it runs for this working tree, such as
+`post-commit: runs selfgraph code index . from .git/hooks/post-commit`, or
+`post-commit: not set in .git/hooks/post-commit`, then how the last run ended
+and where its log is: `last run: ok, log .git/selfgraph-hook.log`,
+`failed with exit N`, `still running or no exit status`, or `none`. Outside a
+git working tree it fails with exit code 2.
 
 ### `query`
 

@@ -679,6 +679,7 @@ indexed with its `reason`:
 | `too_large` | The file is larger than `file_bytes`. |
 | `binary` | The file holds a NUL byte. |
 | `not_utf8` | The file is not valid UTF-8. |
+| `conflicted` | The file holds git conflict markers: lines starting with `<<<<<<<`, `=======`, and `>>>>>>>`. |
 | `unreadable` | The file cannot be read. |
 | `unparsable` | The parser could not read the file. |
 | `source_taken` | Another insert, such as `insert.text`, stored a source under the file's path. [Retire it](resources.md#sources) or store it under another id. |
@@ -705,8 +706,8 @@ Run `graph.code.index` again after an edit and only what changed is written:
   `removed`: its source is retired like a replaced source with no facts. Its
   entities stay, but no current relation reaches them through it, and `search`,
   `retrieve`, and `entities.find` leave out one that nothing else still states.
-- A file this run skipped as `not_selected`, `no_grammar`, `grammar_missing`, or
-  `unreadable`, or any file under a directory that raised `unreadable_directory`,
+- A file this run skipped as `not_selected`, `no_grammar`, `grammar_missing`,
+  `conflicted`, or `unreadable`, or any file under a directory that raised `unreadable_directory`,
   keeps what an earlier run indexed for it.
 - A file whose path is the id of a source another insert wrote, such as a note, is
   skipped as `source_taken`. The run neither replaces nor retires that source, and
@@ -732,7 +733,8 @@ From the command line, `selfgraph code index DIR --watch` indexes again each tim
 a file changes, including an ignore file above the root
 ([CLI](cli.md#code-index)), and `selfgraph code hook install`
 writes git hooks that index this working tree again after each commit, merge, and checkout
-([CLI](cli.md#code-hook-install)). The MCP `index_code` tool runs the same
+([CLI](cli.md#code-hook-install)). `git reset --hard`, `git stash pop`, and
+`git rebase --abort` run none of those hooks, so run `code index` after them. The MCP `index_code` tool runs the same
 index on local directories inside the server's working directory or, when the server is started with
 `--allow-remote-code`, remote git URLs ([MCP](mcp.md#indexing-code)).
 
