@@ -10,9 +10,9 @@ import {
   storedDataError,
   TransientError,
 } from "../errors.js";
-import { comparePy, pyFloatRepr, pyJsonDumps, pyRepr, pyStr } from "../internal/py.js";
+import { comparePy, pyFloatRepr, pyJsonDumps, pyRepr, pyStr, pyStrip } from "../internal/py.js";
 import { sleep } from "../internal/time.js";
-import { L_ENTITY } from "../labels.js";
+import { L_CHUNK, L_ENTITY, L_SOURCE_VERSION, R_HAS_CHUNK } from "../labels.js";
 import type { CypherResult, CypherRow } from "../models.js";
 import {
   type AnswerVocabulary,
@@ -25,11 +25,12 @@ import {
   type MatchEdgesOptions,
   type MatchNodesOptions,
   type NodeRow,
+  type PassageIndex,
   type Props,
   type StorePlan,
   type UpsertNodeOptions,
 } from "../protocols.js";
-import { answerKeys, holdsSpelling } from "../retrieval.js";
+import { answerKeys, holdsSpelling, passageWords } from "../retrieval.js";
 import { checkOptions } from "../validate.js";
 import {
   AutoCommitStore,
@@ -39,7 +40,7 @@ import {
   requireKeys,
   sortedEntries,
 } from "./cypherPrimitives.js";
-import { docs, edgeRow, firstDoc, mergedCurrentEdge } from "./docRows.js";
+import { docs, edgeRow, firstDoc, mergedCurrentEdge, parseDoc } from "./docRows.js";
 import { databasePath } from "./kuzu.js";
 import { type PlanOps, renderPlan } from "./plans.js";
 
@@ -86,6 +87,45 @@ const TERM_NAMES = [
   "entity_terms_v4_update",
   "entity_terms_v4_delete",
 ];
+const changed = (row: string, id = "id"): string =>
+  `INSERT INTO passage_chunks_v1_dirty(ns, id) SELECT ${row}.ns, ${row}.${id} WHERE NOT EXISTS ` +
+  `(SELECT 1 FROM passage_chunks_v1_dirty WHERE ns = ${row}.ns AND id = ${row}.${id});`;
+const wordDrops = (listed: string): string[] => [
+  "DELETE FROM passage_words_v1 WHERE (word, chunk) IN (SELECT w.value, o.chunk FROM passage_orders_v1 o, " +
+    `json_each(o.words) w WHERE o.chunk IN (SELECT no FROM passage_chunks_v1 WHERE ${listed}))`,
+  `DELETE FROM passage_orders_v1 WHERE chunk IN (SELECT no FROM passage_chunks_v1 WHERE ${listed})`,
+  `DELETE FROM passage_chunks_v1 WHERE ${listed}`,
+  `DELETE FROM passage_chunks_v1_dirty WHERE ${listed}`,
+];
+const LIVE_VERSION = `label = '${L_SOURCE_VERSION}' AND json_extract(doc, '$.replaced_at') IS NULL`;
+const WORDS = [
+  `CREATE INDEX passage_versions_v1 ON nodes(ns, id) WHERE ${LIVE_VERSION}`,
+  "CREATE TABLE passage_chunks_v1(no INTEGER PRIMARY KEY, ns TEXT NOT NULL, id TEXT NOT NULL, version TEXT, " +
+    "identity BLOB NOT NULL, quoted BLOB NOT NULL, body BLOB NOT NULL, length INTEGER NOT NULL, UNIQUE(ns, id))",
+  "CREATE TABLE passage_words_v1(word TEXT NOT NULL, chunk INTEGER NOT NULL, n INTEGER NOT NULL, " +
+    "first INTEGER NOT NULL, PRIMARY KEY(word, chunk)) WITHOUT ROWID",
+  "CREATE TABLE passage_orders_v1(chunk INTEGER PRIMARY KEY, words TEXT NOT NULL, stems BLOB NOT NULL)",
+  "CREATE TABLE passage_chunks_v1_dirty(ns TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(ns, id)) WITHOUT ROWID",
+  `CREATE TRIGGER passage_chunks_v1_insert AFTER INSERT ON nodes WHEN NEW.label = '${L_CHUNK}' ` +
+    `BEGIN ${changed("NEW")} END`,
+  `CREATE TRIGGER passage_chunks_v1_update AFTER UPDATE ON nodes WHEN '${L_CHUNK}' IN (OLD.label, NEW.label) AND ` +
+    "(OLD.ns, OLD.id, OLD.label, OLD.doc) <> (NEW.ns, NEW.id, NEW.label, NEW.doc) " +
+    `BEGIN ${changed("OLD")} ${changed("NEW")} END`,
+  `CREATE TRIGGER passage_chunks_v1_delete AFTER DELETE ON nodes WHEN OLD.label = '${L_CHUNK}' ` +
+    `BEGIN ${wordDrops("ns = OLD.ns AND id = OLD.id").join("; ")}; END`,
+  `CREATE TRIGGER passage_chunks_v1_link AFTER INSERT ON edges WHEN NEW.etype = '${R_HAS_CHUNK}' ` +
+    `BEGIN ${changed("NEW", "to_id")} END`,
+  `CREATE TRIGGER passage_chunks_v1_unlink AFTER DELETE ON edges WHEN OLD.etype = '${R_HAS_CHUNK}' ` +
+    `BEGIN ${changed("OLD", "to_id")} END`,
+  "CREATE TRIGGER passage_chunks_v1_relink AFTER UPDATE OF ns, etype, from_id, to_id ON edges " +
+    `WHEN '${R_HAS_CHUNK}' IN (OLD.etype, NEW.etype) ` +
+    `BEGIN ${changed("OLD", "to_id")} ${changed("NEW", "to_id")} END`,
+  `INSERT INTO passage_chunks_v1_dirty(ns, id) SELECT ns, id FROM nodes WHERE label = '${L_CHUNK}'`,
+];
+const WORD_NAMES = Array.from(
+  WORDS.join(" ").matchAll(/CREATE (TABLE|INDEX|TRIGGER) (\w+)/g),
+  (m) => [m[1]!, m[2]!] as const,
+);
 const keysOf = (columns: string, from: string): string =>
   `SELECT DISTINCT ${columns} j.key AS key FROM (${from}) s LEFT JOIN json_each(CASE WHEN s.p <> '{}' AND json_valid(s.p) ` +
   "AND json_type(s.p) = 'object' THEN s.p ELSE '{}' END) j ON 1";
@@ -240,6 +280,7 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
   private indexed: ReadonlySet<string> = new Set();
   private keyed = false;
   private termed = false;
+  private worded = false;
   private vocabulary?: { namespace: string; revision: CypherRow; rows: [CypherRow[], CypherRow[]] };
 
   /**
@@ -435,22 +476,33 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
+   * Run an optional schema write, which a read-only file goes without.
+   *
+   * @param write (() => unknown): the write.
+   */
+  private unlessReadOnly(write: () => unknown): void {
+    try {
+      write();
+    } catch (exc) {
+      if (!(exc instanceof StoreError && exc.code === "read_only_store")) throw exc;
+    }
+  }
+
+  /**
    * Create any missing tables and indexes, skipping optional ones on a read-only file, and key earlier entities.
    *
    * @return (Set<unknown>): the table and index names, read without the write lock when none is missing.
    */
   private ensureSchema(): Set<unknown> {
     const names = this.schemaNames();
-    if ([...SCHEMA_NAMES, ...TERM_NAMES].every((name) => names.has(name))) return names;
+    if ([...SCHEMA_NAMES, ...TERM_NAMES, ...WORD_NAMES.map(([, name]) => name)].every((name) => names.has(name))) {
+      return names;
+    }
     this.db.exec("BEGIN IMMEDIATE");
     try {
       for (const stmt of SCHEMA) this.write(stmt);
       for (const stmt of [...PROPERTY_INDEXES, ...KEY_SCHEMA]) {
-        try {
-          this.write(stmt);
-        } catch (exc) {
-          if (!(exc instanceof StoreError && exc.code === "read_only_store")) throw exc;
-        }
+        this.unlessReadOnly(() => this.write(stmt));
       }
       if (!names.has("entity_keys") && this.schemaNames().has("nodes_drop_keys")) {
         for (const row of this.rows("SELECT ns, id, doc FROM nodes WHERE label = ?", [L_ENTITY])) {
@@ -464,11 +516,13 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
         }
       }
       if (!TERM_NAMES.every((name) => this.schemaNames().has(name))) {
-        try {
-          this.createTerms();
-        } catch (exc) {
-          if (!(exc instanceof StoreError && exc.code === "read_only_store")) throw exc;
-        }
+        this.unlessReadOnly(() => this.createTerms());
+      }
+      if (!WORD_NAMES.every(([, name]) => this.schemaNames().has(name))) {
+        this.unlessReadOnly(() => {
+          for (const [kind, name] of WORD_NAMES) this.write(`DROP ${kind} IF EXISTS ${name}`);
+          for (const stmt of WORDS) this.write(stmt);
+        });
       }
       this.db.exec("COMMIT");
     } catch (exc) {
@@ -500,6 +554,7 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
     this.indexed = new Set(INDEXED.filter((key) => names.has(`nodes_${key}`)));
     this.keyed = names.has("nodes_drop_keys");
     this.termed = TERM_NAMES.every((name) => names.has(name));
+    this.worded = WORD_NAMES.every(([, name]) => names.has(name));
   }
 
   /**
@@ -575,6 +630,136 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
       throw exc;
     }
     return true;
+  }
+
+  /**
+   * Take some chunks and their words out of the word index and its table of changed chunks.
+   *
+   * @param ns (string): namespace.
+   * @param ids (string[]): chunk ids, at most one batch.
+   */
+  private dropWords(ns: string, ids: string[]): void {
+    for (const stmt of wordDrops(`ns = ? AND id IN (${marks(ids)})`)) this.write(stmt, [ns, ...ids]);
+  }
+
+  /**
+   * Index the words of a namespace's new and changed chunks, a batch per transaction so writers get their turn.
+   *
+   * @param ns (string): namespace.
+   * @return (Promise<boolean>): false when changed chunks remain because the file is read-only or locked.
+   */
+  private async refreshWords(ns: string): Promise<boolean> {
+    const sql =
+      "SELECT d.id AS id, n.doc AS doc, (SELECT e.from_id FROM edges e WHERE e.ns = d.ns AND e.to_id = d.id AND " +
+      "e.etype = ? LIMIT 1) AS version FROM (SELECT ns, id FROM passage_chunks_v1_dirty WHERE ns = ? LIMIT ?) d " +
+      "LEFT JOIN nodes n ON n.ns = d.ns AND n.id = d.id AND n.label = ?";
+    try {
+      while ((await this.read("SELECT 1 AS x FROM passage_chunks_v1_dirty WHERE ns = ? LIMIT 1", [ns])).length) {
+        await this.atomic(() => {
+          const rows = this.rows(sql, [R_HAS_CHUNK, ns, BATCH, L_CHUNK]);
+          this.dropWords(
+            ns,
+            rows.map((r) => r.id as string),
+          );
+          for (const row of rows) if (row.doc != null) this.writeWords(ns, row);
+        });
+      }
+    } catch (exc) {
+      if (exc instanceof TransientError || (exc instanceof StoreError && exc.code === "read_only_store")) return false;
+      throw exc;
+    }
+    return true;
+  }
+
+  /**
+   * Add one chunk to the word index.
+   *
+   * @param ns (string): namespace.
+   * @param row (CypherRow): the chunk's id, source version id, and stored document.
+   */
+  private writeWords(ns: string, row: CypherRow): void {
+    const props = parseDoc({ doc: row.doc, stored_id: row.id, stored_ns: ns });
+    const text = typeof props.text === "string" ? pyStrip(props.text) : "";
+    if (!text) return;
+    const section = typeof props.section === "string" ? props.section : "";
+    const [length, counts, order, digests] = passageWords(section, text);
+    this.write(
+      "INSERT INTO passage_chunks_v1(ns, id, version, identity, quoted, body, length) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      [ns, row.id, row.version, ...digests.map((d) => Buffer.from(d, "hex")), length],
+    );
+    const no = this.rows("SELECT last_insert_rowid() AS no")[0]!.no as number;
+    let first = 0;
+    for (const [word, n] of counts) {
+      this.write("INSERT INTO passage_words_v1 VALUES (?, ?, ?, ?)", [word, no, n, first]);
+      first += 1;
+    }
+    this.write("INSERT INTO passage_orders_v1 VALUES (?, ?, ?)", [
+      no,
+      jv([...counts.keys()]),
+      new Uint8Array(order.buffer),
+    ]);
+  }
+
+  /**
+   * Read the chunks of the source versions no newer one replaced, and where some word stems stand in them.
+   *
+   * @param ns (string): namespace.
+   * @param words (readonly string[]): the word stems.
+   * @return (Promise<PassageIndex | null>): the chunks and the counts, or null when the word index is missing or stale.
+   */
+  async passageIndex(ns: string, words: readonly string[]): Promise<PassageIndex | null> {
+    if (!this.worded || !(await this.refreshWords(ns))) return null;
+    const hex = (value: unknown): string => Buffer.from(value as Uint8Array).toString("hex");
+    const live = `SELECT id FROM nodes INDEXED BY passage_versions_v1 WHERE ns = ? AND ${LIVE_VERSION}`;
+    const here = `FROM passage_chunks_v1 WHERE ns = ? AND version IN (${live})`;
+    const index: PassageIndex = [new Map(), new Map()];
+    for (const r of await this.read(`SELECT * FROM passage_chunks_v1 WHERE ns = ? AND version IN (${live})`, [
+      ns,
+      ns,
+    ])) {
+      const no = r.no as number;
+      index[0].set(no, {
+        no,
+        id: r.id as string,
+        version: r.version as string,
+        identity: hex(r.identity),
+        quoted: hex(r.quoted),
+        body: hex(r.body),
+        length: r.length as number,
+      });
+    }
+    for (let i = 0; i < words.length; i += BATCH) {
+      const batch = words.slice(i, i + BATCH);
+      const sql =
+        `SELECT word, chunk, n, first FROM passage_words_v1 WHERE word IN (${marks(batch)}) ` +
+        `AND +chunk IN (SELECT no ${here})`;
+      for (const r of await this.read(sql, [...batch, ns, ns])) {
+        const no = r.chunk as number;
+        if (!index[0].has(no)) continue;
+        const held = index[1].get(no) ?? [];
+        held.push([r.first as number, r.word as string, r.n as number]);
+        index[1].set(no, held);
+      }
+    }
+    return index;
+  }
+
+  /**
+   * Read the stem order of some chunks of the word index.
+   *
+   * @param chunks (readonly number[]): the chunk numbers, from passageIndex.
+   * @return (Promise<Map<number, Uint32Array>>): each chunk's stem ids in text order, as passageWords gives them.
+   */
+  async passageOrders(chunks: readonly number[]): Promise<Map<number, Uint32Array>> {
+    const found = new Map<number, Uint32Array>();
+    for (let i = 0; i < chunks.length; i += BATCH) {
+      const batch = chunks.slice(i, i + BATCH);
+      const sql = `SELECT chunk, stems FROM passage_orders_v1 WHERE chunk IN (${marks(batch)})`;
+      for (const r of await this.read(sql, batch)) {
+        found.set(r.chunk as number, new Uint32Array(Uint8Array.from(r.stems as unknown as Uint8Array).buffer));
+      }
+    }
+    return found;
   }
 
   async close(): Promise<void> {

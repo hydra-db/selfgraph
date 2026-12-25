@@ -15,7 +15,7 @@ from contextvars import ContextVar
 from datetime import timezone
 from functools import partial, wraps
 from itertools import islice
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
 
 from . import _ops, _seedscan
 from ._context import ContextFormat, ContextRenderer, fit_context, prompt_line
@@ -262,6 +262,21 @@ _passage_docs: dict[str, tuple[int, dict[str, int], bytes]] = {}
 _SPAN_END = 0xFFFFFFFF
 _SPAN_MARK = "A"
 _passage_stems: dict[str, set[str]] = {}
+
+
+class PassageRow(NamedTuple):
+    no: int
+    id: str
+    version: str
+    identity: bytes
+    quoted: bytes
+    body: bytes
+    length: int
+
+
+PassageIndex = tuple[dict[int, PassageRow], dict[int, list[tuple[int, str, int]]]]
+
+
 _RRF_K = 60
 _PHRASE_BREAK = re.compile(r"[.!?;](?=[ \t\r\n]|$)|[\n\u3002\uff01\uff1f\uff1b]")
 _CASE_BREAK = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=[0-9])|(?<=[0-9])(?=[a-z])")
@@ -781,35 +796,69 @@ def _passage_doc(section: str, text: str) -> tuple[int, dict[str, int], bytes]:
         each camelCase word also counted whole as _code_words gives it, and the stem ids (positions in the counts) in
         text order as unsigned 32-bit integers, _SPAN_END between sentences, lines, and the section and the text.
     """
-    identity = f"{section}\n{text}"
-    key = content_hash(identity.encode())
+    key = content_hash(f"{section}\n{text}".encode())
     doc = _passage_docs.get(key)
     if doc is None:
-        plain = _FORMAT.sub("", identity.replace("\u200b", " "))
-        split = _CASE_BREAK.sub(" ", plain)
-        marked = f" {_SPAN_MARK} ".join(_PHRASE_BREAK.split(_fold(split)))
-        counts: dict[str, int] = {}
-        ids: dict[str, int] = {}
-        stems: dict[str, str] = {}
-        seq = array("I")
-        for word in (g for run in _plain_runs(marked) for g in _grams(run)):
-            if word == _SPAN_MARK:
-                seq.append(_SPAN_END)
-                continue
-            token = stems.get(word) or stems.setdefault(word, sys.intern(stem(word)))
-            counts[token] = counts.get(token, 0) + 1
-            seq.append(ids.setdefault(token, len(ids)))
-        length = len(seq) - seq.count(_SPAN_END)
-        wholes: dict[str, int] = {}
-        for whole in (w for w in _word_runs(identity) if _CASE_BREAK.search(w)) if split != plain else ():
-            wholes[whole] = wholes.get(whole, 0) + 1
-        for whole, times in wholes.items():
-            for token in map(stem, _token_list(whole)):
-                counts[token] = counts.get(token, 0) + times
-                length += times
-        doc = length, counts, seq.tobytes()
+        doc = _count_passage(section, text)
         _remember(_passage_docs, key, doc)
     return doc
+
+
+def _count_passage(section: str, text: str) -> tuple[int, dict[str, int], bytes]:
+    """Tokenize a chunk for _passage_doc.
+
+    @param section (str): the chunk's section, or "".
+    @param text (str): the chunk's stripped text.
+    @return (tuple[int, dict[str, int], bytes]): the chunk's token count, stem counts, and stem ids.
+    """
+    identity = f"{section}\n{text}"
+    plain = _FORMAT.sub("", identity.replace("\u200b", " "))
+    split = _CASE_BREAK.sub(" ", plain)
+    marked = f" {_SPAN_MARK} ".join(_PHRASE_BREAK.split(_fold(split)))
+    counts: dict[str, int] = {}
+    ids: dict[str, int] = {}
+    stems: dict[str, str] = {}
+    seq = array("I")
+    for word in (g for run in _plain_runs(marked) for g in _grams(run)):
+        if word == _SPAN_MARK:
+            seq.append(_SPAN_END)
+            continue
+        token = stems.get(word) or stems.setdefault(word, sys.intern(stem(word)))
+        counts[token] = counts.get(token, 0) + 1
+        seq.append(ids.setdefault(token, len(ids)))
+    length = len(seq) - seq.count(_SPAN_END)
+    wholes: dict[str, int] = {}
+    for whole in (w for w in _word_runs(identity) if _CASE_BREAK.search(w)) if split != plain else ():
+        wholes[whole] = wholes.get(whole, 0) + 1
+    for whole, times in wholes.items():
+        for token in map(stem, _token_list(whole)):
+            counts[token] = counts.get(token, 0) + times
+            length += times
+    return length, counts, seq.tobytes()
+
+
+def passage_words(section: str, text: str) -> tuple[int, dict[str, int], bytes, tuple[bytes, bytes, bytes]]:
+    """Count a chunk's words for a store that keeps them in an index, as passage_index reads them back.
+
+    @param section (str): the chunk's section, or "".
+    @param text (str): the chunk's stripped text, not empty.
+    @return (tuple[int, dict[str, int], bytes, tuple[bytes, bytes, bytes]]): the token count, stem counts, and stem ids
+        of _passage_doc, and the digests of the section with the text, of the passage as quoted, and of the text.
+    """
+    return *_count_passage(section, text), _passage_digests(section, text)
+
+
+def _passage_digests(section: str, text: str) -> tuple[bytes, bytes, bytes]:
+    """Digest a chunk for PassageRow.
+
+    @param section (str): the chunk's section, or "".
+    @param text (str): the chunk's stripped text.
+    @return (tuple[bytes, bytes, bytes]): the digests of the section with the text, of the passage as quoted, and of
+        the text.
+    """
+    texts = (f"{section}\n{text}", _quoted(section, text), text)
+    digests = [bytes.fromhex(content_hash(t.encode())) for t in texts]
+    return digests[0], digests[1], digests[2]
 
 
 def _remember(cache: dict[str, Any], key: str, value: object) -> None:
