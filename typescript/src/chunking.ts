@@ -32,6 +32,8 @@ const FENCE = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/;
 const FENCE_END = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 const LIST = /^( {0,3})(?:[-*+]|\d{1,9}[.)])(?=[ \t]|$)/;
 
+export { CLOSING, FENCE, FENCE_END, HEADING, LIST };
+
 let encoder: Encoder | null | undefined;
 let loading: Promise<void> | null = null;
 

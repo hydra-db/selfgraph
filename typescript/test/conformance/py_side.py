@@ -5331,6 +5331,25 @@ async def write(graph):
         (await named_type.retrieve("Which package manager does Atlas use?", max_nodes=n)).context for n in (2, 200)
     ]
     out["vault_names"] = await vault_names(graph)
+    linked = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_links")
+    vault = {
+        "Quoted.md": "- Example\n\t> ~~~\n\t> - USES [[Fake]]\n\t> ~~~\n\n- Parent\n  > ~~~\n  > code\n  > ~~~\n    See [[Real]].",
+        "Lists.md": "- Storage\n\n\tUses [[DB]].\n\n<!-- a ` b --> [[Shown]] `x`\n[[Second]]",
+        "Hand.md": '---\nid: "note:hand"\ntype: "Note"\ntags: [dev]\n---\n# Project [[B]]\n\n- Parent\n\t- Child\n\t~~~\n\t- USES [[Fake]]\n\t~~~\n\n[[Real]]\n\n- Parent\n    - Child\n        ~~~\n        code\n        ~~~\n    See [[Real]].\n\n## Properties\n- Owner: [[Alice]]',
+        "Report.md": "<!--\n[[Draft]]\n\n- [[Other]]\n-->\n%% [[Private]] %%\n\n    [[Code]]\n\n~~~md\n> ~~~\n~~~\n\n[[Visible]].\n- Example\n\t~~~\n\t- USES [[InCode]]\n\t\t~~~\n\t~~~\n\tSee [[Real]].\n\t~~~\n\t- [[Fake]]\n\t~~~\n\n[[After]].\n- ~~~js\n\t- [[Fake]]\n\t~~~\n\n📘 Skirta žmonėms. [[B]] veikia.\n\n`%%` \\# [[Real]]",
+        "Data.md": '---\nid: "note:data"\ntype: "Note"\naliases: ["Alt"]\ntags: [dev]\n---\n# Data\n\n## Properties\n- memo: "[[Hidden]]"\n\n## Links\n- USES [[B]] {"hint":"\u2028[[Ghost]]"}\n\n## Decisions\n- [[decisions/Join]]\n',
+        "Missing.md": "[[archive/DB]] [[Archive DB]] [[archive/db.md]] [[a b]] [[a-b]]",
+        "Guide.md": "---\ntags: [ops, 'on call']\n---\nSee [[DB#Setup|setup]]. More.\n- USES [[Dr. Lee]]",
+        "DB.md": "---\nid: database:db\ntype: Database\naliases:\n  - Dr. Lee\n---\n# Server",
+        "Cafe\u0301/DB.md": "---\ntype: Database\naliases: [O'Brien, 'A, L']\n---\n# DB",
+        "Guide.md.md": "# Literal",
+        "A.md": "- Storage\n\t- USES [[DB]]\n    - USES [[Guide.md]]\n- 連結 [[Café/DB]]\n\n| [[DB\\|Data]] |",
+        "Archive DB.md": "# Archive DB",
+        "team/R.md": "📚 ``[[literal]]``. Ask Dr. [[../DB]]. Ask Dr. [[../DB]].\n- USES [[./A]]\n- See [[archive/DB]]",
+        "team/A.md": "# A local",
+    }
+    await linked.insert.sync(vault, links=True)
+    out["wiki_links"] = to_jsonable(await linked.export_facts())
     out["export_facts"] = await export_round_trip(graph)
     out["snapshot"] = await snapshot_case(graph)
     out["source_evidence"] = source_evidence_case()

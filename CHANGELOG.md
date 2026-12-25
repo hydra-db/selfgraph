@@ -10,6 +10,10 @@ under Unreleased here.
 
 ## Unreleased
 
+### Added
+
+- `sync --links` and `upsert text --links` read [Markdown wiki links and front matter](docs/inserting.md#wiki-links) without an LLM. Both SDKs and the MCP tools `sync_folder` and `insert_text` accept `links` (#1672).
+
 ### Changed
 
 - The Ossie export uses the keys of the published schema: `concepts` instead of `ontology`, and each concept's `name` instead of `concept` (#1942).

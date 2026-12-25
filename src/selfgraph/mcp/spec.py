@@ -69,6 +69,7 @@ OPTIONS: dict[str, str] = {
     "known_at": f"Read only what the graph held at this time, {_TIME}.",
     "languages": "Language ids to index; default every supported one.",
     "limit": "Most items on one page.",
+    "links": "Read Markdown wiki links and front matter as facts without requiring an LLM.",
     "max_comparisons": "Most name pairs to compare before the call fails; null for no bound.",
     "max_delete": "Fail and remove nothing when the plan lists more entities and relations than this.",
     "max_depth": "Most hops to follow.",

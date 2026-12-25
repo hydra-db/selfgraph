@@ -1785,7 +1785,7 @@ class SelfGraph:
         extraction: str | None = None,
         replace_source: bool = False,
         placeholders: bool = False,
-        restated: bool = False,
+        restated: bool | None = False,
         chunking: Chunking = "tokens",
         fingerprint: str | None = None,
         held: frozenset[str] | None = None,
@@ -1810,7 +1810,7 @@ class SelfGraph:
         @param extraction (str | None): the extraction tier that ran, named in the result's tiers.
         @param replace_source (bool): retire what earlier versions of the source stated and this one does not.
         @param placeholders (bool): store a placeholder for each entity reference the graph does not hold yet.
-        @param restated (bool): set by a writer that restates the whole source, so when the text's version is already
+        @param restated (bool | None): None detects link imports. True restates the whole source, so when the version is
             stored replace_source retires what it no longer yields.
         @param chunking (Chunking): how the source text is split into chunks, "tokens" or "markdown".
         @param fingerprint (str | None): the extraction settings that produced the facts, stored on the source version.
@@ -1907,7 +1907,9 @@ class SelfGraph:
             if source_id is not None:
                 version = text_version_id(source_id, parsed_text or "", sizes)
                 before = await tx.get_node(ns, L_SOURCE_VERSION, version)
-            restates = restated and before is not None
+            previous = before.get("extraction_fingerprint") if before else None
+            linked = str(previous).startswith("links:") or (fingerprint or "").startswith("links:")
+            restates = before is not None and (linked if restated is None else restated)
 
             incomplete = any(w.code == "extraction_partial_failure" and w.chunk_id is not None for w in warnings)
             completes = not incomplete and before is not None and bool(before.get("incomplete"))

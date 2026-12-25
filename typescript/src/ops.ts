@@ -9670,3 +9670,5 @@ export async function listNamespaces(runner: Runner): Promise<NamespaceInfo[]> {
     .sort(comparePy)
     .map((ns) => ({ namespace: ns, entities: entities.get(ns) ?? 0, relations: relations.get(ns) ?? 0 }));
 }
+
+export { placeholderIdentity, requireIdMatchesType };
