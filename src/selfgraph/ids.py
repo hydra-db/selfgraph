@@ -267,6 +267,11 @@ _PUNCT = LazyPattern(rf"[^{WORD_CLASS}\s{MARK_CLASS}{SYMBOL_CLASS}]+")
 _SYMBOL = LazyPattern(f"[{SYMBOL_CLASS}]+")
 _HIDDEN = re.compile("[\u00ad\u17b4\u17b5\u200b\u2060\u3164\ufeff\uffa0]")
 _TRADE_MARKS = re.compile("[\u00a9\u00ae\u2120\u2122]")
+_HAN_KANA = (
+    "\u3005\u3007\u3021-\u3029\u3038-\u303b\u3041-\u30ff\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff"
+    "\U00020000-\U000323af"
+)
+_HAN_KANA_GAP = re.compile(f"(?<=[{_HAN_KANA}])\\s+(?=[{_HAN_KANA}])")
 _NON_IDENT = LazyPattern(rf"[^{WORD_CLASS}{MARK_CLASS}]+")
 _ASCII_GAP = re.compile(r"[^0-9A-Za-z\x80-\U0010ffff]+")
 _DOTTED = LazyPattern(
@@ -472,10 +477,11 @@ def _canonical_name(type: str, name: str) -> str:
     @param type (str): the entity type, which scopes suffix and article stripping.
     @param name (str): the raw entity name.
     @return (str): the canonical hyphenated form; a spelled word-leading dot stays one word with the word after it,
-        so suffix stripping keeps .Co as dot-co.
+        so suffix stripping keeps .Co as dot-co. The Arabic tatweel, which only stretches a word, and spaces between
+        Han or kana characters are dropped, so Japanese and Chinese names written with and without one share an id.
     """
     name = _FORMAT.sub("", name)
-    folded = _fold_name(_TRADE_MARKS.sub("", name).strip())
+    folded = _HAN_KANA_GAP.sub("", _fold_name(_TRADE_MARKS.sub("", name).replace("\u0640", "").strip()))
     if _is_org_type(type):
         folded = _DOTTED.sub(_undot_suffix, folded)
     words: list[str] = []

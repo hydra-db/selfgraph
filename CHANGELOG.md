@@ -12,6 +12,7 @@ under Unreleased here.
 
 ### Changed
 
+- Derived ids drop the Arabic tatweel and spaces between Japanese or Chinese characters. Names with the same words in another order score at most 0.92 in fuzzy matching. Of aliases that differ only in case, one is stored. `entities.unmerge` brings back a certification the merge ended (#1989).
 - The Ossie export uses the keys of the published schema: `concepts` instead of `ontology`, and each concept's `name` instead of `concept` (#1942).
 - Derived ids drop seven more invisible characters, such as the Hangul filler U+3164, so a name holding one gets a new id. Stored names and aliases drop invisible characters too, and fuzzy matching no longer pairs words that only start alike, such as Austria and Australia (#1913).
 - An MCP token with a character outside ASCII fails at startup. A certification whose `until` is in the future or before its `at` fails with `invalid_argument`. In TypeScript, an unknown option to `SQLiteStore`, `Neo4jStore`, `CypherStore`, or `HydraDBStore` throws `unknown_key` (#1922).

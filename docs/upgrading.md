@@ -160,6 +160,8 @@ real path. Symlinks to a folder are not affected.
   in a value was in `missing`, and the verdict was `partial` or `not_answerable`. After: its
   status is `value`, and the verdict can be `answerable` or `uncertain`. To treat it as before,
   look for the status `value` in `terms`.
+- Fuzzy similarity of names that do not fold alike is at most 0.92. Before: `Wei Li` and `Li Wei`
+  scored 1.0. After: they still merge at the default threshold, but not above it.
 
 ## Changed ids
 
@@ -181,3 +183,7 @@ Ids also drop U+034F, U+115F, U+1160, U+17B4, U+17B5, U+3164, and U+FFA0. Before
 Stored names no longer keep invisible characters such as U+200B. An entity stored
 with one keeps it, and `entities.list(name=...)` does not find it, until an insert
 or `entities.update` reaches it and stores the cleaned name.
+
+Ids also drop the Arabic tatweel and spaces between Japanese or Chinese characters.
+Before: `山田 太郎` was `person:山田-太郎`. After: it is `person:山田太郎`. Inserts still
+find an entity stored under the old id by its name.

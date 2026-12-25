@@ -201,9 +201,9 @@ export class Entities extends Resource {
   }
 
   /**
-   * List the merge records of entities that entity resolution folded into this one.
+   * List the merge records of entities folded into this one, or of the merges that absorbed it when it is gone.
    *
-   * @param id (string): the surviving entity id.
+   * @param id (string): the surviving entity id, or the id of an absorbed entity.
    * @param options (PageOptions): the cursor and page size.
    * @return (Page<MergeRecord>): records ordered by merge id; throws NotFoundError for an unknown entity.
    */

@@ -132,6 +132,14 @@ def test_default_resolver_decisions():
     assert DefaultResolver(fuzzy=True).decide(candidate, other_type).target_id is None
 
 
+def test_fuzzy_scores_the_same_words_in_another_order_below_an_exact_match():
+    assert name_similarity("Wei Li", "Li Wei") == 0.92
+    fuzzy = DefaultResolver(fuzzy=True).decide(
+        EntityInput(type="Person", name="Wei Li"), [_entity("person:li-wei", "Person", "Li Wei")]
+    )
+    assert (fuzzy.target_id, fuzzy.confidence) == ("person:li-wei", 0.92)
+
+
 def test_resolver_arguments_are_validated():
     with pytest.raises(ValidationError):
         DefaultResolver(threshold=0)
@@ -1166,9 +1174,9 @@ def test_id_derivation_merges_and_the_name_never_repeats_as_an_alias():
     names.append({"type": "Company", "name": "Acme", "aliases": ["acme inc", "Acme Inc ", "Acme Corp"]})
     run(g.insert.facts({"entities": names}))
     [acme] = run(g.entities.list()).items
-    assert (acme.id, acme.name, acme.aliases) == ("company:acme", "Acme Inc", ["Acme Corp", "ACME", "Acme"])
+    assert (acme.id, acme.name, acme.aliases) == ("company:acme", "Acme Inc", ["Acme Corp", "ACME"])
     updated = run(g.entities.update(acme.id, name="Acme Corp", aliases=["ACME INC"]))
-    assert updated.aliases == ["ACME", "Acme", "ACME INC"]
+    assert updated.aliases == ["ACME", "ACME INC"]
     created = run(g.entities.create("Globex", "Company", aliases=["globex", "Globex Ltd"]))
     assert created.aliases == ["Globex Ltd"]
 

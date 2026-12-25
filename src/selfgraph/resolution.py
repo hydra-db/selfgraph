@@ -228,10 +228,13 @@ def _scored(a: _Surface, b: _Surface, floor: float) -> float:
     @param a (_Surface): the first name's surface (see _surface).
     @param b (_Surface): the second name's surface.
     @param floor (float): the similarity that matters; a pair that cannot reach it may score lower than its similarity.
-    @return (float): the similarity, exact whenever it reaches the floor.
+    @return (float): the similarity, exact whenever it reaches the floor. Token overlap ignores word order, so for names
+        that do not fold alike it counts at most the default threshold, below an exact match.
     """
     (fa, _, ha, ta), (fb, _, hb, tb) = a, b
     jaccard = len(ta & tb) / len(ta | tb) if ta and tb else 0.0
+    if fa != fb:
+        jaccard = min(jaccard, _DEFAULT_THRESHOLD)
     need = 0 if fa == fb else _overlap_needed(len(fa), len(fb), floor)
     if need is None or len(ha & hb) < need:
         return jaccard
@@ -2082,6 +2085,7 @@ async def save_merges(
 ) -> list[MergeRecord]:
     """Write one record per merge, folding a repeat of the same merge into its live record so inserts stay idempotent.
 
+    A reverted record of the same pair moves to an id of its own first, so the earlier merge and its undo stay listed.
     A dropped relation has no stored evidence to carry back, so its rewrite keeps the evidence it would have recorded.
 
     @param runner (GraphPrimitives): graph runner.
@@ -2100,7 +2104,7 @@ async def save_merges(
     keyed = [(_ids.entity_merge_id(m.survivor_id, m.absorbed_id), m) for m in resolution.merges]
     stored = await _ops._nodes_by_id(runner, ns, L_MERGE, [mid for mid, _ in keyed])
     entries = await _load_entries(runner, ns, list(stored.values()))
-    records = []
+    records, archived = [], []
     for mid, merge in keyed:
         absorbed = _dump(merge.candidate)
         absorbed["id"] = merge.absorbed_id
@@ -2131,8 +2135,10 @@ async def save_merges(
                     "rewrites": _fold_rewrites(prev.rewrites, merge.rewrites),
                 }
             )
+        elif prev is not None:
+            archived.append(prev.model_copy(update={"id": _ids.entity_merge_id(mid, stored[mid]["created_at"])}))
         records.append(rec)
-    await _write_merges(runner, ns, records, entries)
+    await _write_merges(runner, ns, [*archived, *records], entries)
     return records
 
 
@@ -2389,11 +2395,12 @@ async def merge_entities(
             tid=tid,
             step_rel_ids=list(d.steps),
             status=d.status or "completed",
-            created_at=at,
+            created_at=old.created_at,
+            updated_at=at,
             **d.model_dump(include={"title", "actor_entity", "summary", "rationale", "outcome_entity", "event_time"}),
             alternative_entities=list(d.alternative_entities),
         )
-        for tid, d in zip(dids, rewritten.decisions, strict=True)
+        for tid, d, old in zip(dids, rewritten.decisions, traces, strict=True)
     ]
     await _move_evidence(runner, ns, moved)
     for tid in sorted(tids):
@@ -3146,20 +3153,23 @@ def fold_bridges(result: InsertResult, bridged: Sequence[InsertResult]) -> Inser
 
 
 async def list_merges(runner: GraphPrimitives, ns: str, entity_id: str, *, skip: int, limit: int) -> list[MergeRecord]:
-    """List the merge records whose survivor is an entity, ordered by merge id.
+    """List the merge records whose survivor is an entity, or that absorbed it when it is gone, ordered by merge id.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
-    @param entity_id (str): the surviving entity id.
+    @param entity_id (str): the surviving entity id, or the id of an absorbed entity.
     @param skip (int): rows to skip.
     @param limit (int): maximum rows.
     @return (list[MergeRecord]): the records; raises NotFoundError for an unknown entity with no records.
     """
     entity_id = _ids.canonical_entity_id(entity_id)
-    rows = await runner.match_nodes(
-        ns, L_MERGE, equals={"survivor_id": entity_id}, order_by="id", skip=skip, limit=limit
-    )
-    if not rows and skip == 0 and not await runner.node_exists(ns, L_ENTITY, entity_id):
+    side = "survivor_id"
+    if not await runner.node_exists(ns, L_ENTITY, entity_id) and not await runner.match_nodes(
+        ns, L_MERGE, equals={side: entity_id}, limit=1
+    ):
+        side = "absorbed_id"
+    rows = await runner.match_nodes(ns, L_MERGE, equals={side: entity_id}, order_by="id", skip=skip, limit=limit)
+    if not rows and skip == 0 and side == "absorbed_id":
         raise await _ops.missing_entity(runner, ns, entity_id)
     return await decode_merges(runner, ns, rows)
 
@@ -3365,10 +3375,11 @@ async def _undo_revision(runner: GraphPrimitives, ns: str, rec: MergeRecord, rw:
     """Put a relation that existed before the merge back to the version it had, when only the merge wrote after it.
 
     The versions the merge insert wrote carry its created_at. They are removed, and the version before them takes the
-    place of the newest one, current or retired as it was, only when nothing wrote after them, nothing certified the
-    relation, and the newest one is what the rewrites of every merge of that insert, reverted ones included, would have
-    made of the version before, in some order. A version before them that was already retired stays retired as it was.
-    Otherwise a direct statement or a later write shaped the relation, and it stays as it is.
+    place of the newest one, current or retired as it was, with any certification it had, only when nothing wrote after
+    them, nothing certified their newest version, and the newest one is what the rewrites of every merge of that insert,
+    reverted ones included, would have made of the version before, in some order. A version before them that was
+    already retired stays retired as it was. Otherwise a direct statement or a later write shaped the relation, and it
+    stays as it is.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
@@ -3390,12 +3401,17 @@ async def _undo_revision(runner: GraphPrimitives, ns: str, rec: MergeRecord, rw:
         for r in m.rewrites
         if (r.kind, r.id) == (rw.kind, rw.id) and r.existed and not r.dropped
     ]
-    if before.certifications or newest.certifications or not _explained(before, stated, newest):
+    if newest.certifications or not _explained(before, stated, newest):
         return None
     kept = [(e["type"], e["from_id"], e["to_id"], e["props"]) for e in edges[: first - 1]]
     last, ended = edges[first - 1], edges[-1]["props"]
     ends = () if before.invalidated_at else ("is_current", "invalidated_at", "invalidated_by", "invalidated_known_at")
     ending = {k: ended.get(k) for k in ends}
+    marks = before.certifications
+    if marks and marks[-1].until == rec.created_at:
+        history = [{"by": c.by, "at": to_iso(c.at), "until": to_iso(c.until)} for c in marks[:-1]]
+        history.append({"by": marks[-1].by, "at": to_iso(marks[-1].at), "until": None})
+        ending.update(certified_at=history[-1]["at"], certified_by=marks[-1].by, certifications_json=_dumps(history))
     kept.append((last["type"], last["from_id"], last["to_id"], {**last["props"], **ending}))
     await runner.delete_edges(ns, rw.id)
     await runner.create_edges(ns, L_ENTITY, L_ENTITY, kept)
@@ -3713,7 +3729,12 @@ async def unmerge(
     await runner.lock_node(ns, L_MERGE, merge_id)
     props = await runner.get_node(ns, L_MERGE, merge_id)
     if props is None:
-        raise NotFoundError("EntityMerge", merge_id, namespace=ns)
+        raise NotFoundError(
+            "EntityMerge",
+            merge_id,
+            f"EntityMerge {merge_id!r} does not exist in namespace {ns!r}; "
+            "unmerge takes a merge id (entitymerge:...), which entities.merges lists",
+        )
     entries = (await _load_entries(runner, ns, [props]))[merge_id]
     rec = _decode_merge(props, entries)
     if rec.reverted_at is not None:
@@ -4113,7 +4134,8 @@ async def unmerge(
             alternative_entities=back.alternative_entities,
             status=back.status or "completed",
             event_time=back.event_time,
-            created_at=at,
+            created_at=current.created_at if current is not None and not rw.existed else at,
+            updated_at=at,
         )
         decisions.append(trace)
         moved.append((rw, _moved_to(rw, trace.id, _dump(back), existed)))
