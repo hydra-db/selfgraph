@@ -268,6 +268,7 @@ class _ConnectionOptions(TypedDict, total=False):
     start_local: bool | str | None
     redact: bool | str | Sequence[str] | None
     sqlite_busy_timeout: float | str | None
+    kuzu_busy_timeout: float | str | None
     telemetry: bool | str | None
     telemetry_url: str | None
 

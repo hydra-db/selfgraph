@@ -33,6 +33,7 @@ import { answerKeys, holdsSpelling } from "../retrieval.js";
 import { checkOptions } from "../validate.js";
 import {
   AutoCommitStore,
+  checkBusyTimeout,
   entityKeys,
   quoteLabel,
   requireIdentifier,
@@ -140,6 +141,24 @@ function loadSqlite(): typeof import("node:sqlite") {
   }
   if (sqlite === undefined) throw new StoreError(NO_SQLITE, { code: "missing_package" });
   return sqlite;
+}
+
+/**
+ * Whether a SQLite file holds a graph; one that cannot be read counts as holding one.
+ *
+ * @param file (string): the existing file.
+ * @return (boolean): false when it has no nodes table or no node.
+ */
+export function holdsNodes(file: string): boolean {
+  let db: DatabaseSync | undefined;
+  try {
+    db = new (loadSqlite().DatabaseSync)(file);
+    return Object.values(db.prepare("SELECT EXISTS(SELECT 1 FROM nodes)").get() ?? {})[0] !== 0;
+  } catch (exc) {
+    return !errorMessage(exc).includes("no such table");
+  } finally {
+    db?.close();
+  }
 }
 
 /**
@@ -252,15 +271,8 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
   constructor(file = "selfgraph.sqlite", options: SQLiteStoreOptions = {}) {
     super();
     checkOptions("SQLiteStore", options, ["read_only", "busyTimeout"]);
-    const busyGiven = options.busyTimeout === undefined ? 5 : options.busyTimeout;
-    if (typeof busyGiven !== "number" || !Number.isFinite(busyGiven) || busyGiven < 0) {
-      throw new StoreError(`busy_timeout must be a non-negative number of seconds, got ${pyRepr(busyGiven)}`, {
-        code: "invalid_setting",
-        field: "busy_timeout",
-      });
-    }
-    this.busyTimeout = busyGiven;
-    this.busyMs = busyGiven > 2_147_483.647 ? 2_147_483_647 : Math.round(busyGiven * 1000);
+    this.busyTimeout = checkBusyTimeout(options.busyTimeout === undefined ? 5 : options.busyTimeout);
+    this.busyMs = Math.min(Math.round(this.busyTimeout * 1000), 2_147_483_647);
     if (splitScheme(file)[0]) {
       throw new StoreError(
         `SQLiteStore takes a local path, not the server URI ${pyRepr(maskUri(file))}; pass a file path for SQLite`,

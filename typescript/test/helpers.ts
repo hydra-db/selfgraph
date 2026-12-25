@@ -54,7 +54,7 @@ const kuzu = mod.default ?? mod;
 const db = new kuzu.Database(process.env.KUZU_HOLD, 0, true, process.env.KUZU_HOLD_READ_ONLY === "1");
 await new kuzu.Connection(db).init();
 console.log("ready");
-setInterval(() => {}, 1000);
+setInterval(() => db, 1000);
 `;
 
 /**

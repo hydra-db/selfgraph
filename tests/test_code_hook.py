@@ -228,6 +228,25 @@ def test_never_writes_through_a_symlinked_hook(capsys, repo, dangling):
     assert (script.read_text() if script.exists() else None) == (None if dangling else "#!/bin/sh\necho team\n")
 
 
+def test_hook_and_install_say_when_code_and_notes_share_the_default_namespace(capsys, repo, monkeypatch):
+    monkeypatch.setattr("selfgraph.cli.check_server_store", lambda *_: None)
+    monkeypatch.setattr("selfgraph.cli.missing_server_packages", lambda stores: None)
+
+    def notes(*argv):
+        assert main(list(argv)) == 0
+        return capsys.readouterr().err.count(f"note: {_install.SHARED_NAMESPACE}\n")
+
+    install = ("--store", "sqlite", "install", "claude")
+    assert notes(*install) == 0
+    assert notes("code", "hook", "install") == 1
+    assert notes(*install) == 1
+    assert notes("--namespace", "notes", *install) == 0
+    assert notes("-q", "code", "hook", "install") == 0
+    assert notes("--namespace", "code", "code", "hook", "install") == 0
+    assert notes(*install) == 0
+    assert notes("code", "hook", "install", "--remove") == 0
+
+
 def test_refuses_outside_a_git_repository(capsys, repo, tmp_path):
     os.chdir(tmp_path)
     code, _, err = hook(capsys)

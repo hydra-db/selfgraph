@@ -736,6 +736,23 @@ writes git hooks that index this working tree again after each commit, merge, an
 index on local directories inside the server's working directory or, when the server is started with
 `--allow-remote-code`, remote git URLs ([MCP](mcp.md#indexing-code)).
 
+## Code and notes in one store
+
+The git hooks and the MCP server both use the namespace `default` unless told
+otherwise, so indexed code and saved notes share one graph. `retrieve` ranks both
+together, and code that matches the question's words can push a note out of the
+context. Give the code its own namespace in the same store:
+
+```bash
+selfgraph --namespace code code hook install      # commits index into "code"
+selfgraph install claude                          # notes stay in "default"
+selfgraph --namespace code retrieve "who calls parse_config"
+```
+
+An agent reads the code graph after `use_namespace("code")` and returns to its notes with
+`use_namespace("default")`. Code that was indexed into `default` before stays there. To
+retire it, run `code index` on an empty folder, which removes the files it no longer finds.
+
 ## Several roots
 
 `roots` can name up to eight directories that form one graph, such as a service

@@ -149,6 +149,27 @@ it("surfaces an unsupported HydraDB version through the API, CLI, and MCP", asyn
   }
 });
 
+it("prints a server's masked address and version on init", async () => {
+  const driver = stubHydraDB({ agent: "Neo4j/5.26.0 compatible - SlateDBGraph/0.6.1" });
+  const chunks: string[] = [];
+  const stdout = vi.spyOn(process.stdout, "write").mockImplementation((chunk: unknown, ...rest: unknown[]) => {
+    chunks.push(String(chunk));
+    (rest.find((r) => typeof r === "function") as (() => void) | undefined)?.();
+    return true;
+  });
+  try {
+    const uri = "bolt://neo4j:s3cret@127.0.0.1:1";
+    expect(await main(["--store", "hydradb", "--uri", uri, "--auth", HYDRA_SETTINGS.auth, "init"])).toBe(0);
+    expect(JSON.parse(chunks.join(""))).toMatchObject({
+      uri: "bolt://***@127.0.0.1:1",
+      server_version: "HydraDB/0.6.1",
+    });
+  } finally {
+    stdout.mockRestore();
+    driver.mockRestore();
+  }
+});
+
 it("runs the HydraDB quickstart TypeScript snippet", async () => {
   const quickstart = readFileSync(new URL("../../docs/quickstart.md", import.meta.url), "utf8");
   const snippet = quickstart.split("## Run HydraDB locally")[1]!.split("```javascript\n")[1]!.split("```")[0]!;
@@ -728,7 +749,7 @@ it("gives actionable repair guidance for common coded errors", () => {
     ],
     [
       "store_locked",
-      "Another process has the embedded database open. Stop the process holding that database, or use a different database path, then open the store again. Do not delete database files to release the lock.",
+      "Another process has the embedded database open. On Linux and macOS, `lsof` with the file's path lists that process's id. Stop it, set `kuzu_busy_timeout` to wait for it, or use a different database path, then open the store again. Do not delete database files to release the lock.",
     ],
     [
       "store_auth_failed",

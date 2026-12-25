@@ -913,7 +913,7 @@ def test_install_keeps_the_code_of_an_error_the_store_raises_on_read(capsys, dir
     monkeypatch.setattr(SelfGraph, "namespaces", refused)
     code, out, err = install(capsys, "claude", "--store", "sqlite")
     assert (code, out) == (1, [])
-    assert err[0] == (
+    assert err[1] == (
         "error[invalid_stored_data]: nothing was installed: the MCP server cannot open its sqlite store: "
         "stored document 'x' in namespace 'default' is malformed"
     )

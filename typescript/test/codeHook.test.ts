@@ -13,9 +13,9 @@ import {
 import { devNull } from "node:os";
 import { join } from "node:path";
 
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 
-import { hookCommand, hookLine } from "../src/install.js";
+import { hookCommand, hookLine, hookSharesDefault, SHARED_NAMESPACE } from "../src/install.js";
 import { shellQuote } from "../src/internal/py.js";
 import { SETTING_KEYS } from "../src/runtime.js";
 import { buildCli, CLI, runCli, tempDir } from "./helpers.js";
@@ -103,6 +103,30 @@ describe("code hook install", () => {
     }
     expect(hook(root).out).toEqual(HOOKS.map((name) => `${name}: unchanged .git/hooks/${name}`));
     expect(hookCommand(CLI)).toEqual([process.execPath, realpathSync(CLI)]);
+  });
+
+  it("says when the hook's code and the MCP server's notes share the default namespace", () => {
+    const root = repo();
+    const notes = (...args: string[]) => {
+      const res = runCli(args, { cwd: root, env: ENV });
+      expect([res.code, res.err]).toEqual([0, expect.any(String)]);
+      return res.err.split(`note: ${SHARED_NAMESPACE}\n`).length - 1;
+    };
+    expect(notes("code", "hook", "install")).toBe(1);
+    expect(notes("-q", "code", "hook", "install")).toBe(0);
+    vi.stubEnv("GIT_CEILING_DIRECTORIES", base);
+    const cwd = process.cwd();
+    try {
+      process.chdir(root);
+      expect(hookSharesDefault()).toBe(true);
+      expect(notes("--namespace", "code", "code", "hook", "install")).toBe(0);
+      expect(hookSharesDefault()).toBe(false);
+      expect(notes("code", "hook", "install", "--remove")).toBe(0);
+      expect(hookSharesDefault()).toBe(false);
+    } finally {
+      process.chdir(cwd);
+      vi.unstubAllEnvs();
+    }
   });
 
   it("passes flags, roots and folder, and replaces its block on reinstall", () => {

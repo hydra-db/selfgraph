@@ -533,7 +533,8 @@ describe("built CLI against Kuzu", () => {
   it("prints init, the version, and help, warning only about flags kuzu ignores", () => {
     const ok = cli(["--store", "kuzu", "init"], { env: { HOME: join(dir, "home") } });
     expect(ok.code).toBe(0);
-    expect(ok.out).toEqual({ ok: true, store: "kuzu", namespace: "default" });
+    const path = expect.stringMatching(/\.selfgraph.+\.kuzu$/);
+    expect(ok.out).toEqual({ ok: true, store: "kuzu", namespace: "default", path });
     for (const flag of ["--version", "-V"]) {
       const res = cli([flag]);
       expect([res.code, String(res.out).trim()]).toEqual([0, String(version)]);
@@ -542,6 +543,7 @@ describe("built CLI against Kuzu", () => {
     expect(help.out).toContain("--store");
     expect(help.out).toContain("--schema");
     expect(help.out).toContain("--sqlite-busy-timeout");
+    expect(help.out).toContain("--kuzu-busy-timeout");
     expect(String(help.out).replaceAll(/\s+/g, " ")).toContain("default: server default");
     expect(cli(["schema", "--help"]).out).toContain("null\nschema import");
     const init = cli([...kuzu, "--database", "x", "--auth", "u:p", "--resolver", "fuzzy", "init"]);

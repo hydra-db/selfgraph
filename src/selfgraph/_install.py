@@ -85,6 +85,7 @@ _PROJECT_ENV = frozenset(
         "LLM_CONCURRENCY",
         "LLM_MAX_TOKENS",
         "SQLITE_BUSY_TIMEOUT",
+        "KUZU_BUSY_TIMEOUT",
         "OUTPUT",
         "MAINTENANCE_EVERY",
         "TELEMETRY",
@@ -98,6 +99,7 @@ _HOOK_END = "# <<< selfgraph code hook <<<"
 _HOOK_LOG = "selfgraph-hook.log"
 _HOOK_TREE = 'if [ "$(git rev-parse --show-toplevel)" = '
 _SH_SHELLS = frozenset({"sh", "bash", "dash", "ash", "ksh", "zsh"})
+_OWN_NAMESPACE = re.compile(r" --namespace (?!default )")
 _HOOK_EXEC = re.compile(r"^[ \t]*exec[ \t]+(?![0-9]*[<>&])\S", re.M)
 _NOTES_START = "<!-- >>> selfgraph memory >>> -->"
 _NOTES_END = "<!-- <<< selfgraph memory <<< -->"
@@ -2019,6 +2021,27 @@ def plan_hooks(
         if old is not None or new is not None:
             changes.append(Change(name, Path(shown), shown, new, new != old))
     return changes
+
+
+SHARED_NAMESPACE = (
+    "the git hooks and the agents' MCP server both use the namespace 'default', so indexed code and saved notes share "
+    "one graph, and code can push a note out of retrieve; to keep them apart, run selfgraph --namespace code code hook "
+    "install"
+)
+
+
+def hook_shares_default() -> bool:
+    """Whether this working tree's git hook indexes code into the namespace default.
+
+    @return (bool): False outside a git working tree and without the hook.
+    """
+    try:
+        top, _, hooks = _git_hooks()
+    except ValidationError:
+        return False
+    shown = f"{hooks}/post-commit"
+    lines = (_read(Path(shown), shown) or "").splitlines()
+    return any(line.startswith(_hook_guard(top)) and not _OWN_NAMESPACE.search(line) for line in lines)
 
 
 def apply_hooks(changes: Sequence[Change]) -> list[str]:

@@ -447,6 +447,49 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     }
   });
 
+  it("does not let an empty SQLite file hide the Kuzu graph, and names the stores of same-named folders", async () => {
+    const home = join(dir, "hidden");
+    const [app, moved] = [join(home, "a", "shop"), join(home, "b", "shop")];
+    for (const folder of [app, moved]) mkdirSync(join(folder, ".git"), { recursive: true });
+    for (const key of ["HOME", "USERPROFILE"]) vi.stubEnv(key, home);
+    for (const key of ["SELFGRAPH_STORE", "SELFGRAPH_URI"]) vi.stubEnv(key, undefined);
+    const chunks: string[] = [];
+    const write = (chunk: unknown, ...rest: unknown[]) => {
+      chunks.push(String(chunk));
+      (rest.find((r) => typeof r === "function") as (() => void) | undefined)?.();
+      return true;
+    };
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue(app);
+    const streams = [process.stdout, process.stderr].map((s) => vi.spyOn(s, "write").mockImplementation(write));
+    const run = async (...args: string[]) => {
+      chunks.length = 0;
+      return [await main(args), chunks.join("")] as const;
+    };
+    const create = ["entity", "create", "--type", "Person", "--name"];
+    try {
+      const [kuzu, sqlite] = [defaultStorePath(), defaultStorePath("sqlite")];
+      const [, first] = await run("--store", "kuzu", ...create, "Ann");
+      expect(first).toContain(`selfgraph: this folder has no default kuzu store yet, so SelfGraph creates '${kuzu}'\n`);
+      expect((await run("--store", "sqlite", "entity", "list"))[0]).toBe(0);
+      expect(existsSync(sqlite)).toBe(true);
+      const [code, refused] = await run("entity", "list");
+      expect([code, refused.includes("error[store_migration_required]")]).toEqual([2, true]);
+      const [, migrated] = await run("migrate", "--to", join(home, "copy.sqlite"));
+      expect(JSON.parse(migrated)).toMatchObject({ from: kuzu, namespaces: [{ namespace: "default" }] });
+      await run("--store", "sqlite", ...create, "Zed");
+      expect((await run("entity", "list"))[1]).toContain('"Zed"');
+      cwd.mockReturnValue(moved);
+      const [, named] = await run("--store", "sqlite", "entity", "list");
+      expect(named).toContain(
+        `creates '${defaultStorePath("sqlite")}'; stores of folders named 'shop' exist: '${kuzu}', '${sqlite}'; a moved ` +
+          "project or another worktree does not find its earlier graph, so to open one of the files, set the store and the uri to it\n",
+      );
+    } finally {
+      for (const stream of [...streams, cwd]) stream.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("finds the shared Kuzu file of earlier releases from any project", async () => {
     const home = join(dir, "shared");
     const app = join(home, "app");
@@ -638,7 +681,12 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
       chunks.out.length = 0;
       chunks.err.length = 0;
       expect(await main(["--database", "other", "init"])).toBe(0);
-      expect(JSON.parse(chunks.out.join(""))).toEqual({ ok: true, store: "sqlite", namespace: "default" });
+      expect(JSON.parse(chunks.out.join(""))).toEqual({
+        ok: true,
+        store: "sqlite",
+        namespace: "default",
+        path: defaultStorePath("sqlite"),
+      });
       const warned = chunks.err.join("");
       expect([
         warned.startsWith("warning: --database is ignored by store sqlite\n"),
