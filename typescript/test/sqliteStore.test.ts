@@ -105,6 +105,27 @@ it("does not make a home folder that is a git repo every folder's project", () =
 });
 
 describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
+  it("reads only the entities whose values hold a term on checkAnswerable", async () => {
+    const store = new SQLiteStore(join(dir, "values.sqlite"));
+    const graph = new SelfGraph(store, { namespace: "sq" });
+    await graph.initialize();
+    try {
+      const notes = ["Café Noir", "张伟在东京", "thé vert"];
+      const entities = notes.map((note, i) => ({ type: "Person", name: `P${i}`, properties: { note } }));
+      await graph.insert.facts({ entities });
+      const held = async (spellings: string[][]) => (await store.valueCandidates("sq", spellings)).map((e) => e.id);
+      expect(await held([["cafe"]])).toEqual(["person:p0"]);
+      expect(await held([["absent"], ["张伟"]])).toEqual(["person:p1"]);
+      expect(await held([["x"]])).toEqual([]);
+      expect((await graph.checkAnswerable("x".repeat(60_000))).verdict).toBe("not_answerable");
+      Object.assign(store, { valueCandidates: undefined });
+      const report = await graph.checkAnswerable("x", { terms: ["cafe noir"] });
+      expect([report.verdict, report.terms[0]!.status]).toEqual(["answerable", "value"]);
+    } finally {
+      await graph.close();
+    }
+  });
+
   it("reuses vocabulary on checkAnswerable until the database changes", async () => {
     const path = join(dir, "vocabulary.sqlite");
     const store = new SQLiteStore(path);

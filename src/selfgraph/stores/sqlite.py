@@ -20,7 +20,7 @@ from .._serde import L_ENTITY
 from ..errors import StoreError, TransientError, mask_uri, split_scheme, stored_data_error
 from ..ids import quote_label, require_identifier
 from ..models import CypherResult, JsonValue
-from ..retrieval import answer_keys
+from ..retrieval import answer_keys, holds_spelling
 from ._cypher import AutoCommitStore, entity_keys, require_keys
 from ._docrows import docs, edge_row, first_doc, merged_current_edge
 
@@ -829,19 +829,20 @@ class SQLiteStore(AutoCommitStore):
         return found
 
     async def value_candidates(self, ns: str, spellings: list[list[str]]) -> list[dict]:
-        """Read the entities whose properties hold every spelling of some list, or any text that is not ASCII.
+        """Read the entities whose properties hold every spelling of some list, folding each row's text inside SQLite.
 
         @param ns (str): namespace.
         @param spellings (list[list[str]]): lists of folded word starts.
         @return (list[dict]): the entities' properties.
         """
         held = "json_extract(n.doc, '$.properties_json')"
-        sql = (
-            f"{_NODES} FROM nodes n WHERE n.ns = ? AND n.label = ? AND {held} <> '{{}}' AND ({held} LIKE '%\\u%' OR "
-            f"EXISTS (SELECT 1 FROM json_each(?) t WHERE NOT EXISTS "
-            f"(SELECT 1 FROM json_each(t.value) w WHERE {held} NOT LIKE '%' || w.value || '%')))"
-        )
-        return docs(await self._rows(sql, [ns, L_ENTITY, _jv(spellings)]))
+        sql = f"{_NODES} FROM nodes n WHERE n.ns = ? AND n.label = ? AND {held} <> '{{}}' AND holds_spelling({held})"
+
+        def read() -> list[dict]:
+            self._sqlite(self._conn.create_function, "holds_spelling", 1, partial(holds_spelling, spellings))
+            return self._fetch(sql, [ns, L_ENTITY])
+
+        return docs(await self._off(read))
 
     async def answer_vocabulary(self, ns: str) -> dict[str, list]:
         """Read the distinct entity types, current relation types, and property keys of a namespace in SQL.

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import heapq
+import json
 import logging
 import math
 import re
@@ -4035,6 +4036,20 @@ def _spellings(terms: list[str], explicit: bool) -> list[list[str]]:
     return [[_word_start(w) for w in words] for words, exact, _ in parts if words and not exact]
 
 
+def holds_spelling(spellings: list[list[str]], held: str) -> bool:
+    """Report whether an entity's stored properties hold every spelling of some list.
+
+    @param spellings (list[list[str]]): the word starts of each term, from _spellings.
+    @param held (str): the properties as stored JSON.
+    @return (bool): True when they may hold a term, or do not parse; the caller checks the words.
+    """
+    try:
+        text = _plain(json.dumps(json.loads(held), ensure_ascii=False)) if "\\u" in held else held.lower()
+    except ValueError:
+        return True
+    return any(all(s in text for s in words) for words in spellings)
+
+
 def _ambiguity(term: str, folded: str, entities: list[Entity]) -> TermAmbiguity | None:
     """List the entities a term could mean, when no single one bears it as its whole name or alias.
 
@@ -4336,11 +4351,13 @@ async def _answer_index(graph: SelfGraph, ns: str) -> _AnswerIndex | None:
             return list(map(decode_entity, await store.answer_candidates(ns, keys, every)))
 
         async def stored_holders(spellings: list[list[str]]) -> list[Entity]:
-            """Read the entities whose properties may hold every spelling of some list from the store.
+            """Read the entities whose properties may hold every spelling of some list, or every entity.
 
             @param spellings (list[list[str]]): the word starts of each term, from _spellings.
             @return (list[Entity]): the entities.
             """
+            if getattr(store, "value_candidates", None) is None:
+                return await scan_entities(store, ns)
             return list(map(decode_entity, await store.value_candidates(ns, spellings)))
 
         return stored, partial(store.answer_vocabulary, ns), stored_holders

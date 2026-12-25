@@ -4817,6 +4817,22 @@ function spellingsOf(terms: string[], explicit: boolean): string[][] {
 }
 
 /**
+ * Report whether an entity's stored properties hold every spelling of some list.
+ *
+ * @param spellings (string[][]): the word starts of each term, from spellingsOf.
+ * @param held (string): the properties as stored JSON.
+ * @return (boolean): true when they may hold a term, or do not parse; the caller checks the words.
+ */
+export function holdsSpelling(spellings: string[][], held: string): boolean {
+  try {
+    const text = held.includes("\\u") ? plain(JSON.stringify(JSON.parse(held))) : held.toLowerCase();
+    return spellings.some((words) => words.every((s) => text.includes(s)));
+  } catch {
+    return true;
+  }
+}
+
+/**
  * List the entities a term could mean, when no single one bears it as its whole name or alias.
  *
  * @param term (string): the term.
@@ -5139,11 +5155,11 @@ async function answerIndex(graph: GraphAccess, store: GraphPrimitives, ns: strin
   if (store.answerCandidates != null) {
     const candidates = store.answerCandidates.bind(store);
     const vocabulary = store.answerVocabulary!.bind(store);
-    const holders = store.valueCandidates!.bind(store);
+    const holders = store.valueCandidates?.bind(store);
     return [
       async (keys, every) => (await candidates(ns, keys, every)).map(decodeEntity),
       () => vocabulary(ns),
-      async (spellings) => (await holders(ns, spellings)).map(decodeEntity),
+      async (spellings) => (holders ? (await holders(ns, spellings)).map(decodeEntity) : await scanEntities(store, ns)),
     ];
   }
   const entries = await seedIndex(store, ns, graph.seedIndex);

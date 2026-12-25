@@ -85,6 +85,11 @@ details. Do not delete the Kuzu file before the migration finishes.
   time to read them.
 - A `provider=` reranker runs only where reranking would run `embeddings`, such as
   `level="max"` or `rerank="embeddings"`, not at the default level ([tiers](tiers.md#rules)).
+- `check_answerable` also looks for a term in string property values
+  ([what covers a term](trust.md#what-covers-a-term)). Before: a term stored only
+  in a value was in `missing`, and the verdict was `partial` or `not_answerable`. After: its
+  status is `value`, and the verdict can be `answerable` or `uncertain`. To treat it as before,
+  look for the status `value` in `terms`.
 
 ## Changed ids
 

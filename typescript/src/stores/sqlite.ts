@@ -28,7 +28,7 @@ import {
   type Props,
   type UpsertNodeOptions,
 } from "../protocols.js";
-import { answerKeys } from "../retrieval.js";
+import { answerKeys, holdsSpelling } from "../retrieval.js";
 import {
   AutoCommitStore,
   entityKeys,
@@ -771,7 +771,7 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
-   * Read the entities whose properties hold every spelling of some list, or any text that is not ASCII.
+   * Read the entities whose properties hold every spelling of some list, folding each row's text inside SQLite.
    *
    * @param ns (string): namespace.
    * @param spellings (string[][]): lists of folded word starts.
@@ -779,11 +779,12 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
    */
   async valueCandidates(ns: string, spellings: string[][]): Promise<Props[]> {
     const held = "json_extract(n.doc, '$.properties_json')";
-    const sql =
-      `${NODES} FROM nodes n WHERE n.ns = ? AND n.label = ? AND ${held} <> '{}' AND (${held} LIKE '%\\u%' OR ` +
-      `EXISTS (SELECT 1 FROM json_each(?) t WHERE NOT EXISTS ` +
-      `(SELECT 1 FROM json_each(t.value) w WHERE ${held} NOT LIKE '%' || w.value || '%')))`;
-    return docs(await this.read(sql, [ns, L_ENTITY, JSON.stringify(spellings)]));
+    const sql = `${NODES} FROM nodes n WHERE n.ns = ? AND n.label = ? AND ${held} <> '{}' AND holds_spelling(${held})`;
+    const found = await this.retry(() => {
+      this.db.function("holds_spelling", (text) => Number(holdsSpelling(spellings, String(text))));
+      return this.rows(sql, [ns, L_ENTITY]);
+    });
+    return docs(found);
   }
 
   /**

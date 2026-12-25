@@ -296,7 +296,8 @@ export interface GraphPrimitives {
    */
   answerVocabulary?(ns: string): Promise<AnswerVocabulary>;
   /**
-   * Read the entities whose properties may hold every spelling of some list, for a store that has answerCandidates.
+   * Read the entities whose properties may hold every spelling of some list, for a store that has
+   * answerCandidates. Without it every entity is read.
    *
    * @param ns (string): the namespace.
    * @param spellings (string[][]): lists of folded word starts.

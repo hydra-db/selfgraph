@@ -10,6 +10,10 @@ under Unreleased here.
 
 ## Unreleased
 
+### Changed
+
+- `check_answerable` counts a term as covered when a string property value holds it, so its verdict can change (#1956).
+
 ## 0.4.0
 
 ### Added
