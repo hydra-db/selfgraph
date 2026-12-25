@@ -150,6 +150,32 @@ describe("built CLI against Kuzu", () => {
     expect([out.merges[0]!.reason, out.entities[0]!.id]).toEqual(["manual", "company:acme"]);
   });
 
+  it("previews entity merge and entity retype with --dry-run and keeps a merge note and actor", () => {
+    const ns = ["--namespace", "cli_merge_dry"];
+    const facts = JSON.stringify({
+      entities: [
+        { type: "Company", name: "Acme" },
+        { type: "Company", name: "Acme Widgets" },
+      ],
+    });
+    expect(cli([...kuzu, ...ns, "insert", "facts", "-", "--resolver", "exact"], { input: facts }).code).toBe(0);
+    const merge = [...kuzu, ...ns, "entity", "merge", "company:acme", "company:acme-widgets"];
+    const plan = cli([...merge, "--dry-run"]).out as { merges: Array<{ id: string }> };
+    const retype = cli([...kuzu, ...ns, "entity", "retype", "company:acme-widgets", "Firm", "--dry-run"]).out as {
+      entity: { id: string };
+      new_ids: Record<string, string>;
+    };
+    expect([retype.entity.id, retype.new_ids]).toEqual(["firm:acme-widgets", {}]);
+    const done = cli([...merge, "--note", "dup", "--actor", "ops"]).out as {
+      merges: Array<{ id: string; note: string; actor: string }>;
+    };
+    expect([done.merges[0]!.id, done.merges[0]!.note, done.merges[0]!.actor]).toEqual([
+      plan.merges[0]!.id,
+      "dup",
+      "ops",
+    ]);
+  });
+
   it("lists the namespaces that hold data, with counts and the active one", () => {
     seed(["--namespace", "cli_ns_a"], "Ann", "Bob");
     seed(["--namespace", "cli_ns_b"], "Cy");

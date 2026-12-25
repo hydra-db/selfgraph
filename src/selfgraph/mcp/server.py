@@ -1061,12 +1061,19 @@ async def entity_merges(id: str, limit: PageLimit = DEFAULT_PAGE_LIMIT, cursor: 
     return to_jsonable(await g.entities.merges(id, limit=limit, cursor=cursor))
 
 
-async def merge_entities(survivor_id: str, absorbed_id: str) -> dict[str, Any]:
+async def merge_entities(
+    survivor_id: str,
+    absorbed_id: str,
+    dry_run: StrictBool = False,
+    note: str | None = None,
+    actor: str | None = None,
+) -> dict[str, Any]:
     """Merge a stored entity into another as entity resolution would: the survivor keeps its id, name, type, and
     values; the absorbed entity's names become aliases and its relations, preferences, decisions, and evidence move
-    over. Recorded with reason manual, so unmerge_entity reverses it."""
+    over. Recorded with reason manual, so unmerge_entity reverses it. dry_run returns the unstored merge record,
+    whose rewrites list what would move, and writes nothing."""
     g = await _graph_handle()
-    return to_jsonable(await g.entities.merge(survivor_id, absorbed_id))
+    return to_jsonable(await g.entities.merge(survivor_id, absorbed_id, dry_run=dry_run, note=note, actor=actor))
 
 
 async def unmerge_entity(merge_id: str) -> dict[str, Any]:
@@ -1076,12 +1083,12 @@ async def unmerge_entity(merge_id: str) -> dict[str, Any]:
     return to_jsonable(await g.entities.unmerge(merge_id))
 
 
-async def retype_entity(id: str, type: str) -> dict[str, Any]:
+async def retype_entity(id: str, type: str, dry_run: StrictBool = False) -> dict[str, Any]:
     """Give one entity a new type and the id type:<name part>: its relations move with every version, and its
-    evidence, preferences, and decisions follow. Returns the entity, old_id, and old_type; retype_entity with the
-    new id and old_type undoes it."""
+    evidence, preferences, and decisions follow. Returns the entity, old_id, old_type, and new_ids, each moved
+    relation, preference, and decision id to its new id; retype_entity with the new id and old_type undoes it."""
     g = await _graph_handle()
-    return to_jsonable(await g.entities.retype(id, type))
+    return to_jsonable(await g.entities.retype(id, type, dry_run=dry_run))
 
 
 async def update_entity(

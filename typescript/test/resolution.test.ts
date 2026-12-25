@@ -1680,6 +1680,28 @@ function suite(spec: StoreSpec) {
     ]);
   });
 
+  it("says in the merge record which names or external id matched", async () => {
+    let g = open({ resolver: "default" });
+    await seed(g, { type: "Company", name: "International Business Machines", aliases: ["IBM", "Big Blue"] });
+    await seed(g, { type: "Company", name: "Globex", external_ids: { crm: "42" } });
+    const res = await g.insert.facts({ entities: [{ type: "Company", name: "Big Blue", aliases: ["IBM"] }] });
+    expect(res.merges.map((m) => [m.reason, m.confidence, m.matched])).toEqual([
+      ["alias", 0.95, ["Big Blue", "Big Blue"]],
+    ]);
+    const stored = (await g.entities.merges(res.merges[0]!.survivor_id)).items[0]!;
+    expect(stored.matched).toEqual(["Big Blue", "Big Blue"]);
+    const ext = await g.insert.facts({
+      entities: [{ type: "Company", name: "Initrode", external_ids: { crm: "42" } }],
+    });
+    expect(ext.merges.map((m) => [m.reason, m.matched])).toEqual([["external_id", ["crm=42"]]]);
+    g = open({ resolver: "fuzzy" });
+    await seed(g, { type: "Person", name: "Jonathan Smith" });
+    const fuzzy = await g.insert.facts({ entities: [{ type: "Person", name: "Jonathon Smith" }] });
+    expect(fuzzy.merges.map((m) => [m.reason, m.matched])).toEqual([
+      ["similarity", ["Jonathon Smith", "Jonathan Smith"]],
+    ]);
+  });
+
   it("merges on an alias keeping the survivor's type, and lets a per-call resolver override the graph", async () => {
     let g = open({ resolver: "default" });
     await seed(g, { type: "Person", name: "Robert Smith", aliases: ["Bob Smith", "Bob"] });

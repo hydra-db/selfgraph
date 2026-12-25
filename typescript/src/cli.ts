@@ -1796,7 +1796,18 @@ function entityCommands(program: Command<[], GlobalOptions>): void {
   ent
     .command("merge <survivor> <absorbed>")
     .description("merge ABSORBED into SURVIVOR as entity resolution would")
-    .action((survivor, absorbed, _o, cmd) => emit(cmd, (g) => g.entities.merge(survivor, absorbed)));
+    .option("--dry-run", "print what would move and write nothing")
+    .option("--note <text>", "why the entities are merged, kept on the merge record")
+    .option("--actor <name>", "who merges them, kept on the merge record")
+    .action((survivor, absorbed, o, cmd) =>
+      emit(cmd, (g) =>
+        g.entities.merge(survivor, absorbed, {
+          dry_run: Boolean(o.dryRun),
+          note: o.note ?? null,
+          actor: o.actor ?? null,
+        }),
+      ),
+    );
   ent
     .command("unmerge <id>")
     .description("reverse a merge by merge id")
@@ -1804,7 +1815,8 @@ function entityCommands(program: Command<[], GlobalOptions>): void {
   ent
     .command("retype <id> <type>")
     .description("give one entity a new type and id, keeping its relations and history")
-    .action((id, type, _o, cmd) => emit(cmd, (g) => g.entities.retype(id, type)));
+    .option("--dry-run", "print what would move and write nothing")
+    .action((id, type, o, cmd) => emit(cmd, (g) => g.entities.retype(id, type, { dry_run: Boolean(o.dryRun) })));
   ent
     .command("update <id>")
     .description("change an entity's name, type, aliases, external ids, or properties")

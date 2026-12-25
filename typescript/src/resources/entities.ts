@@ -18,7 +18,7 @@ import type {
 } from "../models.js";
 import { insertWarning } from "../models.js";
 import * as ops from "../ops.js";
-import { findEntities, listMerges, mergeEntities, unmerge } from "../resolution.js";
+import { findEntities, listMerges, type ManualMerge, mergeEntities, unmerge } from "../resolution.js";
 import { entityAt } from "../retrieval.js";
 import { aliasRefs, canonicalEntityRef, canonicalEntityType, entityTypeSpellings } from "../schema.js";
 import {
@@ -217,15 +217,20 @@ export class Entities extends Resource {
    *
    * @param survivorId (string): the entity that keeps its id, name, type, and values.
    * @param absorbedId (string): the entity whose names, references, and evidence move to the survivor.
+   * @param options (ManualMerge): dry_run writes nothing and returns the survivor as it would be and the unstored merge record, whose rewrites list every relation, preference, and decision that would move; note and actor say why and by whom, kept on the merge record.
    * @return (InsertResult): the survivor, the moved relations, preferences, and decisions, the merge record, and the entity_merged, merge_self_loop, and contradiction warnings.
    */
-  async merge(survivorId: string, absorbedId: string): Promise<InsertResult> {
+  async merge(survivorId: string, absorbedId: string, options: ManualMerge = {}): Promise<InsertResult> {
+    checkOptions("entities.merge", options, ["dry_run", "note", "actor"]);
+    requireBool("dry_run", options.dry_run ?? false);
+    requireOptionalText("note", options.note, true);
+    requireOptionalText("actor", options.actor);
     const mode = this.graph.contradiction === "llm" ? "warn" : this.graph.contradiction;
-    return this.graph.write(async (tx, ns) => {
+    const merge = async (runner: Parameters<typeof mergeEntities>[0], ns: string): Promise<InsertResult> => {
       const since = upcoming();
       return ops.insertOutcomes(
         await mergeEntities(
-          tx,
+          runner,
           ns,
           survivorId,
           absorbedId,
@@ -234,11 +239,13 @@ export class Entities extends Resource {
           null,
           mode,
           this.graph.caps(),
+          options,
         ),
         [],
         since,
       );
-    });
+    };
+    return options.dry_run ? this.graph.read(merge) : this.graph.write(merge);
   }
 
   /**
@@ -258,10 +265,14 @@ export class Entities extends Resource {
    *
    * @param id (string): the entity id.
    * @param type (string): the new type.
-   * @return (RetypeResult): the entity under its new id, its old id and type, the relations, preferences, and decisions that moved, and schema warnings.
+   * @param options (object): dry_run writes nothing and returns the entity as it would be and what would move, or throws the same error.
+   * @return (RetypeResult): the entity under its new id, its old id and type, the relations, preferences, and decisions that moved, each of their ids mapped to its new id, and schema warnings.
    */
-  async retype(id: string, type: string): Promise<RetypeResult> {
+  async retype(id: string, type: string, options: { dry_run?: boolean } = {}): Promise<RetypeResult> {
+    checkOptions("entities.retype", options, ["dry_run"]);
     requireStr("type", type);
+    const dryRun = options.dry_run ?? false;
+    requireBool("dry_run", dryRun);
     await this.graph.ensureReady();
     const { schema } = this.graph;
     const renamed = canonicalEntityType(ops.cleanText(type), schema);
@@ -269,7 +280,9 @@ export class Entities extends Resource {
     const declared = schema === null || schema.entities.some((t) => t.name === renamed);
     const warnings = this.typeWarnings("entity", renamed, declared, "type");
     const check = schema !== null && declared ? this.graph.schemaCheck : undefined;
-    const result = await this.graph.write((tx, ns) => retypeEntity(tx, ns, id, renamed, check));
+    const result = dryRun
+      ? await this.graph.read((store, ns) => retypeEntity(store, ns, id, renamed, check, false))
+      : await this.graph.write((tx, ns) => retypeEntity(tx, ns, id, renamed, check));
     return { ...result, warnings: [...warnings, ...result.warnings] };
   }
 

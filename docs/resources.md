@@ -264,15 +264,18 @@ preference, and decision ids are derived again, and its evidence, profile,
 decision links, and the merge records it survived follow. Other entities of the
 old type stay as they are.
 
-The result holds the moved `entity`, its `old_id` and `old_type`, and how many
-`relations`, `preferences`, and `decisions` moved. Retyping the new id back to
+The result holds the moved `entity`, its `old_id` and `old_type`, how many
+`relations`, `preferences`, and `decisions` moved, and `new_ids`, which maps
+each of their ids to the id it has now, so ids saved elsewhere can follow.
+`dry_run=True` writes nothing and returns the same result, or raises the same
+error. Retyping the new id back to
 `old_type` undoes it and restores every id. A new id that is already stored
 raises `ConflictError` before anything is written. With a schema, an alias
 becomes its type name, and an undeclared type gives an `unknown_entity_type`
 warning, or fails in strict mode. The entity is checked against its new type's
 properties as `create` checks it, so a missing required property or a wrong
 property type fails in strict mode. Like `rename_type`, a retype
-[rewrites history](maintenance.md#rename_type). The CLI is `selfgraph entity retype ID TYPE`
+[rewrites history](maintenance.md#rename_type). The CLI is `selfgraph entity retype ID TYPE [--dry-run]`
 and the MCP tool is `retype_entity`.
 
 ```python

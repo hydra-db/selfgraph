@@ -624,6 +624,46 @@ function suite(spec: StoreSpec) {
     expect([kept.value_entity, kept.is_current]).toEqual([GLOBEX, true]);
   });
 
+  it("names the schema route when one name is stored under two types", async () => {
+    const g = open({});
+    await g.insert.facts({
+      entities: [
+        { type: "Company", name: "Acme" },
+        { type: "Organization", name: "Acme" },
+      ],
+    });
+    await expect(g.entities.merge(ACME, "organization:acme")).rejects.toThrow(
+      "declare one type as a parent or alias of the other in the schema",
+    );
+  });
+
+  it("writes nothing on a dry run and lists what would move", async () => {
+    const g = await graph();
+    const before = await state(g);
+    const plan = await g.entities.merge(ACME, ACME_W, { dry_run: true });
+    expect(await state(g)).toEqual(before);
+    expect((await g.entities.merges(ACME)).items).toEqual([]);
+    const done = await g.entities.merge(ACME, ACME_W);
+    const moved = (r: typeof done) => r.merges[0]!.rewrites.map((rw) => [rw.kind, rw.id]);
+    expect(moved(plan)).toEqual(moved(done));
+    expect([...plan.entities[0]!.aliases].sort()).toEqual([...done.entities[0]!.aliases].sort());
+    expect(plan.warnings.map((w) => w.code)).toEqual(["entity_merged", "merge_self_loop"]);
+    await expect(g.entities.merge(ACME, ACME_W, { dry_run: true })).rejects.toThrow(NotFoundError);
+  });
+
+  it("keeps its note and actor on the merge record", async () => {
+    const g = await graph();
+    const start = new Date(Date.now() - 1);
+    const done = await g.entities.merge(ACME, ACME_W, { note: "same company", actor: "ops" });
+    const rec = done.merges[0]!;
+    expect([rec.note, rec.actor, rec.matched]).toEqual(["same company", "ops", []]);
+    const listed = (await g.entities.merges(ACME)).items.map((m) => [m.note, m.actor]);
+    expect(listed).toEqual([["same company", "ops"]]);
+    const diffed = (await g.diff(start)).entities_merged.map((m) => [m.note, m.actor]);
+    expect(diffed).toEqual([["same company", "ops"]]);
+    await expect(g.entities.merge(ACME, GLOBEX, { nope: 1 } as never)).rejects.toThrow(/unknown option 'nope'/);
+  });
+
   it("follows schema type compatibility", async () => {
     const schema = { entities: [{ name: "Org" }, { name: "Company", parent: "Org" }, { name: "Person" }] };
     const g = open({ schema });

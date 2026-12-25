@@ -5052,8 +5052,8 @@ async def write(graph):
         [h.id for h in (await mixed_schema.search("acme", types=["Organization"])).hits],
     ]
     out["mixed_case_merges"] = [
-        [(m.absorbed_id, m.survivor_id, m.reason) for m in mixed_fuzzy.merges],
-        [(m.absorbed_id, m.survivor_id, m.reason) for m in mixed_org.merges],
+        [(m.absorbed_id, m.survivor_id, m.reason, m.matched) for m in mixed_fuzzy.merges],
+        [(m.absorbed_id, m.survivor_id, m.reason, m.matched) for m in mixed_org.merges],
     ]
     batch_names = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_batch_names", resolver="default")
     merged_names = await batch_names.insert.facts(
