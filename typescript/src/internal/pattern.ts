@@ -47,6 +47,7 @@ export function patternAtoms(pattern: string): Atom[] | null {
  * @return (boolean): true when it matches from start to end.
  */
 export function matchesPattern(pattern: string, text: string): boolean {
+  if (text.length > 2 * MAX_TEXT) return false;
   const chars = [...text];
   const size = chars.length;
   if (size > MAX_TEXT) return false;
