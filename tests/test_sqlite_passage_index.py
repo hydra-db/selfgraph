@@ -104,7 +104,9 @@ def test_a_file_without_the_passage_index_gets_one_on_open(tmp_path):
     before = answers(g)
     run(g.close())
     conn = sqlite3.connect(path)
-    names = conn.execute("SELECT type, name FROM sqlite_master WHERE name GLOB 'passage_*_v1*'").fetchall()
+    names = conn.execute(
+        "SELECT type, name FROM sqlite_master WHERE name GLOB 'passage_*_v1*' AND type <> 'index'"
+    ).fetchall()
     for kind, name in sorted(names, reverse=True):
         conn.execute(f"DROP {kind} IF EXISTS {name}")
     conn.close()

@@ -89,7 +89,9 @@ _WORD_DIRTY = (
     "INSERT INTO passage_chunks_v1_dirty(ns, id) SELECT {0}.ns, {0}.{1} WHERE NOT EXISTS "
     "(SELECT 1 FROM passage_chunks_v1_dirty WHERE ns = {0}.ns AND id = {0}.{1});"
 )
+_LIVE_VERSION = f"label = '{L_SOURCE_VERSION}' AND json_extract(doc, '$.replaced_at') IS NULL"
 _WORDS = (
+    f"CREATE INDEX passage_versions_v1 ON nodes(ns, id) WHERE {_LIVE_VERSION}",
     "CREATE TABLE passage_chunks_v1(no INTEGER PRIMARY KEY, ns TEXT NOT NULL, id TEXT NOT NULL, version TEXT, "
     "identity BLOB NOT NULL, quoted BLOB NOT NULL, body BLOB NOT NULL, length INTEGER NOT NULL, UNIQUE(ns, id))",
     "CREATE TABLE passage_words_v1(word TEXT NOT NULL, chunk INTEGER NOT NULL, n INTEGER NOT NULL, "
@@ -106,8 +108,11 @@ _WORDS = (
     f"BEGIN {_WORD_DIRTY.format('NEW', 'to_id')} END",
     f"INSERT INTO passage_chunks_v1_dirty(ns, id) SELECT ns, id FROM nodes WHERE label = '{L_CHUNK}'",
 )
-_WORD_TABLES = frozenset(re.findall(r"CREATE TABLE (\w+)", " ".join(_WORDS)))
-_WORD_NAMES = _WORD_TABLES | frozenset(re.findall(r"CREATE TRIGGER (\w+)", " ".join(_WORDS)))
+_WORD_DROPS = tuple(
+    f"DROP {kind} IF EXISTS {name}"
+    for kind, name in re.findall(r"CREATE (TABLE|INDEX|TRIGGER) (\w+)", " ".join(_WORDS))
+)
+_WORD_NAMES = frozenset(re.findall(r"CREATE (?:TABLE|INDEX|TRIGGER) (\w+)", " ".join(_WORDS)))
 _KEYS_OF = (
     "SELECT DISTINCT {} j.key AS key FROM ({}) s LEFT JOIN json_each(CASE WHEN s.p <> '{{}}' AND json_valid(s.p) "
     "AND json_type(s.p) = 'object' THEN s.p ELSE '{{}}' END) j ON 1"
@@ -515,10 +520,7 @@ class SQLiteStore(AutoCommitStore):
                         raise
             if _WORD_NAMES - self._schema_names():
                 try:
-                    for name in sorted(_WORD_NAMES):
-                        kind = "TABLE" if name in _WORD_TABLES else "TRIGGER"
-                        self._execute(f"DROP {kind} IF EXISTS {name}")
-                    for stmt in _WORDS:
+                    for stmt in (*_WORD_DROPS, *_WORDS):
                         self._execute(stmt)
                 except StoreError as exc:
                     if exc.code != "read_only_store":
@@ -688,10 +690,7 @@ class SQLiteStore(AutoCommitStore):
         @param words (list[str]): the word stems.
         @return (PassageIndex | None): the chunks and the counts, or None when the word index is missing or stale.
         """
-        live = (
-            f"SELECT v.id FROM nodes v WHERE v.label = '{L_SOURCE_VERSION}' AND v.ns = ? "
-            "AND json_extract(v.doc, '$.replaced_at') IS NULL"
-        )
+        live = f"SELECT id FROM nodes INDEXED BY passage_versions_v1 WHERE ns = ? AND {_LIVE_VERSION}"
 
         def read() -> PassageIndex | None:
             if not self._worded or not self._refresh_words(ns):

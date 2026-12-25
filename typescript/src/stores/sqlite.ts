@@ -90,7 +90,9 @@ const TERM_NAMES = [
 const changed = (row: string, id = "id"): string =>
   `INSERT INTO passage_chunks_v1_dirty(ns, id) SELECT ${row}.ns, ${row}.${id} WHERE NOT EXISTS ` +
   `(SELECT 1 FROM passage_chunks_v1_dirty WHERE ns = ${row}.ns AND id = ${row}.${id});`;
+const LIVE_VERSION = `label = '${L_SOURCE_VERSION}' AND json_extract(doc, '$.replaced_at') IS NULL`;
 const WORDS = [
+  `CREATE INDEX passage_versions_v1 ON nodes(ns, id) WHERE ${LIVE_VERSION}`,
   "CREATE TABLE passage_chunks_v1(no INTEGER PRIMARY KEY, ns TEXT NOT NULL, id TEXT NOT NULL, version TEXT, " +
     "identity BLOB NOT NULL, quoted BLOB NOT NULL, body BLOB NOT NULL, length INTEGER NOT NULL, UNIQUE(ns, id))",
   "CREATE TABLE passage_words_v1(word TEXT NOT NULL, chunk INTEGER NOT NULL, n INTEGER NOT NULL, " +
@@ -108,7 +110,7 @@ const WORDS = [
   `INSERT INTO passage_chunks_v1_dirty(ns, id) SELECT ns, id FROM nodes WHERE label = '${L_CHUNK}'`,
 ];
 const WORD_NAMES = Array.from(
-  WORDS.join(" ").matchAll(/CREATE (TABLE|TRIGGER) (\w+)/g),
+  WORDS.join(" ").matchAll(/CREATE (TABLE|INDEX|TRIGGER) (\w+)/g),
   (m) => [m[1]!, m[2]!] as const,
 );
 const keysOf = (columns: string, from: string): string =>
@@ -707,9 +709,7 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
   async passageIndex(ns: string, words: readonly string[]): Promise<PassageIndex | null> {
     if (!this.worded || !(await this.refreshWords(ns))) return null;
     const hex = (value: unknown): string => Buffer.from(value as Uint8Array).toString("hex");
-    const live =
-      `SELECT v.id FROM nodes v WHERE v.label = '${L_SOURCE_VERSION}' AND v.ns = ? ` +
-      "AND json_extract(v.doc, '$.replaced_at') IS NULL";
+    const live = `SELECT id FROM nodes INDEXED BY passage_versions_v1 WHERE ns = ? AND ${LIVE_VERSION}`;
     const index: PassageIndex = [new Map(), new Map()];
     for (const r of await this.read(`SELECT * FROM passage_chunks_v1 WHERE ns = ? AND version IN (${live})`, [
       ns,
