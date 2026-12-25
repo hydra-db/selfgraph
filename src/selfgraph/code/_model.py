@@ -88,6 +88,8 @@ class Route:
 class Request:
     method: str
     path: str
+    client: str
+    host: bool
     at: int
     span: Span
     excerpt: str

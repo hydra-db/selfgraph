@@ -429,6 +429,16 @@ function fits(request: Request, method: string, template: string[]): boolean {
 }
 
 /**
+ * Pick the best settled of the ways a caller's client calls reached one endpoint.
+ *
+ * @param kinds (Set<string>): the resolution kinds, at least one.
+ * @return (string): the kind to record.
+ */
+function strongest(kinds: Set<string>): string {
+  return ["route", "host", "method", "name"].find((kind) => kinds.has(kind))!;
+}
+
+/**
  * Write a qualified name with dots between its segments.
  *
  * @param name (string): the name, with ".", "::", or a backslash between segments.
@@ -2868,6 +2878,27 @@ class Resolver {
   }
 
   /**
+   * Say how well a client call settles the endpoint it matches, by the weakest thing it leaves open.
+   *
+   * @param f (File): the file.
+   * @param request (Request): the client call.
+   * @return (string): "name" when the client is a parameter, variable, or indexed declaration that only shares the
+   *   library's name, "method" when the method is unknown, "host" when the URL names a host, or "route".
+   */
+  requested(f: File, request: Request): string {
+    let scope: Scope | null = this.scopeAt(f, request.at);
+    while (
+      scope !== null &&
+      (!scope.names.has(request.client) || (scope.decl !== null && TYPE_KINDS.has(scope.decl.kind)))
+    )
+      scope = scope.parent;
+    const entries = request.client && scope !== null ? scope.names.get(request.client)! : [];
+    if (entries.length && !entries.some(([kind, b]) => kind === "import" && this.importOf(f, b as Binding) === null))
+      return "name";
+    return !request.method ? "method" : request.host ? "host" : "route";
+  }
+
+  /**
    * Resolve every import, base, call, function reference, route handler, and client call of the project.
    *
    * @return (ResolvedEdge[]): the edges, file by file in path order, each in document order.
@@ -3027,20 +3058,28 @@ class Resolver {
           resolution: how,
         });
       }
+      const settled = new Map<string, Set<string>>();
+      const requested: [string, string, Request][] = [];
       for (const request of model.requests) {
         const reached = new Set(
           [...endpoints.values()].filter(([, m, segs]) => fits(request, m, segs)).map(([id]) => id),
         );
         if (reached.size !== 1) continue;
-        const caller = this.declAt(f, request.at);
+        const source = this.declAt(f, request.at)?.id ?? model.id;
+        const target = [...reached][0]!;
+        const key = `${source}\0${target}`;
+        settled.set(key, (settled.get(key) ?? new Set<string>()).add(this.requested(f, request)));
+        requested.push([source, target, request]);
+      }
+      for (const [source, target, request] of requested) {
         out.push({
           source_id: f.sid,
-          from_id: caller !== null ? caller.id : model.id,
+          from_id: source,
           type: "REQUESTS",
-          to_id: [...reached][0]!,
+          to_id: target,
           span: request.span,
           excerpt: request.excerpt,
-          resolution: "",
+          resolution: strongest(settled.get(`${source}\0${target}`)!),
         });
       }
     }

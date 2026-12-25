@@ -1244,7 +1244,8 @@ function routesOf(
 }
 
 /**
- * Turn the client call captures of a file into requests, keeping those whose URL is a literal with a path.
+ * Turn the client call captures of a file into requests, keeping those whose URL is a literal with a path that nothing else in
+ * the call can change.
  *
  * @param found (Map<number, Map<string, Node>>): the client call captures, by the start of their verb.
  * @param text (Text): the file text.
@@ -1257,7 +1258,7 @@ function requestsOf(found: Map<number, Map<string, Node>>, text: Text): Request[
     const origin = ORIGIN.exec(url ?? "");
     let path = UNTIL_QUERY.exec(origin && url !== null ? url.slice(origin[0].length) : (url ?? ""))![0];
     if (origin && !path) path = "/";
-    if (url === null || !path.startsWith("/")) continue;
+    if (url === null || !path.startsWith("/") || caps.has("request.dynamic")) continue;
     const verb = caps.get("request.verb")!;
     let method = HTTP.verbs[text.node(verb)]!;
     if (caps.has("request.method")) {
@@ -1266,7 +1267,15 @@ function requestsOf(found: Map<number, Map<string, Node>>, text: Text): Request[
     }
     const [line, quote] = lineOf(text, verb);
     const at = text.span(verb).start;
-    out.push({ method: caps.has("request.unknown") ? "" : method, path, at, span: line, excerpt: quote });
+    out.push({
+      method: caps.has("request.unknown") ? "" : method,
+      path,
+      client: caps.has("request.client") ? text.node(caps.get("request.client")!) : "",
+      host: origin !== null || caps.has("request.opaque"),
+      at,
+      span: line,
+      excerpt: quote,
+    });
   }
   return out;
 }

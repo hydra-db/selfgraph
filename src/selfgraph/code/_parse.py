@@ -957,7 +957,8 @@ def _same(a: Node | None, b: Node | None) -> bool:
 
 
 def _requests(found: dict[int, dict[str, Any]], text: _Text) -> list[Request]:
-    """Turn the client call captures of a file into requests, keeping those whose URL is a literal with a path.
+    """Turn the client call captures of a file into requests, keeping those whose URL is a literal with a path that
+    nothing else in the call can change.
 
     @param found (dict[int, dict[str, Any]]): the client call captures, by the start of their verb.
     @param text (_Text): the file text.
@@ -970,7 +971,7 @@ def _requests(found: dict[int, dict[str, Any]], text: _Text) -> list[Request]:
         path = cast(re.Match[str], _UNTIL_QUERY.match(url[origin.end() :] if origin and url else url or ""))[0]
         if origin and not path:
             path = "/"
-        if url is None or not path.startswith("/"):
+        if url is None or not path.startswith("/") or "request.dynamic" in caps:
             continue
         method = _HTTP["verbs"][text.node(caps["request.verb"])]
         if "request.method" in caps:
@@ -978,7 +979,9 @@ def _requests(found: dict[int, dict[str, Any]], text: _Text) -> list[Request]:
             method = listed[0] if listed is not None and len(listed) == 1 else ""
         line, quote = _line(text, caps["request.verb"])
         at = text.span(caps["request.verb"]).start
-        out.append(Request("" if "request.unknown" in caps else method, path, at, line, quote))
+        client = text.node(caps["request.client"]) if "request.client" in caps else ""
+        host = origin is not None or "request.opaque" in caps
+        out.append(Request("" if "request.unknown" in caps else method, path, client, host, at, line, quote))
     return out
 
 

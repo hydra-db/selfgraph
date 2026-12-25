@@ -61,6 +61,8 @@ export interface Route {
 export interface Request {
   method: string;
   path: string;
+  client: string;
+  host: boolean;
   at: number;
   span: Span;
   excerpt: string;

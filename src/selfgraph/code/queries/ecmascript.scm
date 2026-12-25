@@ -64,29 +64,89 @@
 ((variable_declarator name: (identifier) @route.app
   value: (call_expression function: (member_expression object: (identifier) @route.factory property: (property_identifier) @_router)))
   (#eq? @_router "Router"))
-((call_expression function: (identifier) @request.verb arguments: (arguments . [(string) (template_string)] @request.url))
-  (#eq? @request.verb "fetch"))
+((call_expression function: (identifier) @request.verb @request.client
+  arguments: (arguments . [(string) (template_string)] @request.url))
+  (#any-of? @request.verb "fetch" "axios"))
 ((call_expression function: (identifier) @request.verb
   arguments: (arguments . [(string) (template_string)]
     . (object (pair key: [(property_identifier) @_key (string (string_fragment) @_key)] value: (_) @request.method))))
-  (#eq? @request.verb "fetch")
+  (#any-of? @request.verb "fetch" "axios")
   (#eq? @_key "method"))
 ((call_expression function: (identifier) @request.verb
   arguments: (arguments . [(string) (template_string)] . (_) @request.unknown))
-  (#eq? @request.verb "fetch")
+  (#any-of? @request.verb "fetch" "axios")
   (#not-match? @request.unknown "^[{]"))
 ((call_expression function: (identifier) @request.verb
   arguments: (arguments . [(string) (template_string)] . (object (spread_element) @request.unknown)))
-  (#eq? @request.verb "fetch"))
+  (#any-of? @request.verb "fetch" "axios"))
 ((call_expression function: (identifier) @request.verb
   arguments: (arguments . [(string) (template_string)]
     . (object (pair key: [(computed_property_name) (string (escape_sequence))] @request.unknown))))
-  (#eq? @request.verb "fetch"))
+  (#any-of? @request.verb "fetch" "axios"))
 ((call_expression function: (identifier) @request.verb
   arguments: (arguments . [(string) (template_string)] . (object (shorthand_property_identifier) @request.unknown)))
-  (#eq? @request.verb "fetch")
+  (#any-of? @request.verb "fetch" "axios")
   (#eq? @request.unknown "method"))
-((call_expression function: (member_expression object: (identifier) @_axios property: (property_identifier) @request.verb)
+((call_expression function: (member_expression object: (identifier) @request.client property: (property_identifier) @request.verb)
   arguments: (arguments . [(string) (template_string)] @request.url))
-  (#eq? @_axios "axios")
+  (#eq? @request.client "axios")
   (#any-of? @request.verb "get" "post" "put" "patch" "delete"))
+((call_expression
+  function: [
+    (identifier) @request.verb @request.client
+    (member_expression object: (identifier) @request.verb @request.client property: (property_identifier) @_request)]
+  arguments: (arguments . (object (pair key: [(property_identifier) @_key (string (string_fragment) @_key)] value: [(string) (template_string)] @request.url))))
+  (#eq? @request.verb "axios")
+  (#eq? @_request "request")
+  (#eq? @_key "url"))
+((call_expression
+  function: [(identifier) @request.verb (member_expression object: (identifier) @request.verb property: (property_identifier) @_request)]
+  arguments: (arguments . (object (pair key: [(property_identifier) @_key (string (string_fragment) @_key)] value: (_) @request.method))))
+  (#eq? @request.verb "axios")
+  (#eq? @_request "request")
+  (#eq? @_key "method"))
+((call_expression
+  function: [(identifier) @request.verb (member_expression object: (identifier) @request.verb property: (property_identifier) @_request)]
+  arguments: (arguments . (object (shorthand_property_identifier) @request.unknown)))
+  (#eq? @request.verb "axios")
+  (#eq? @_request "request")
+  (#eq? @request.unknown "method"))
+((call_expression
+  function: [(identifier) @request.verb (member_expression object: (identifier) @request.verb property: (property_identifier) @_request)]
+  arguments: (arguments . (object [(spread_element) (pair key: [(computed_property_name) (string (escape_sequence))])] @request.dynamic)))
+  (#eq? @request.verb "axios")
+  (#eq? @_request "request"))
+((call_expression
+  function: [(identifier) @request.verb (member_expression object: (identifier) @request.verb property: (property_identifier) @_request)]
+  arguments: (arguments (object [(shorthand_property_identifier) @_key (pair key: [(property_identifier) @_key (string (string_fragment) @_key)])] @request.dynamic)))
+  (#eq? @request.verb "axios")
+  (#eq? @_request "request")
+  (#eq? @_key "baseURL"))
+((call_expression function: (member_expression object: (identifier) @request.client property: (property_identifier) @request.verb)
+  arguments: (arguments . (_) . (object [(shorthand_property_identifier) @_key (pair key: [(property_identifier) @_key (string (string_fragment) @_key)])] @request.dynamic)))
+  (#eq? @request.client "axios")
+  (#any-of? @request.verb "get" "delete")
+  (#eq? @_key "baseURL"))
+((call_expression function: (member_expression object: (identifier) @request.client property: (property_identifier) @request.verb)
+  arguments: (arguments . (_) . (object [(spread_element) (pair key: [(computed_property_name) (string (escape_sequence))])] @request.opaque)))
+  (#eq? @request.client "axios")
+  (#any-of? @request.verb "get" "delete"))
+((call_expression function: (member_expression object: (identifier) @request.client property: (property_identifier) @request.verb)
+  arguments: (arguments . (_) . (_) @request.opaque))
+  (#eq? @request.client "axios")
+  (#any-of? @request.verb "get" "delete")
+  (#not-match? @request.opaque "^([{]|null$|undefined$)"))
+((call_expression function: (member_expression object: (identifier) @request.client property: (property_identifier) @request.verb)
+  arguments: (arguments . (_) . (_) . (object [(shorthand_property_identifier) @_key (pair key: [(property_identifier) @_key (string (string_fragment) @_key)])] @request.dynamic)))
+  (#eq? @request.client "axios")
+  (#any-of? @request.verb "post" "put" "patch")
+  (#eq? @_key "baseURL"))
+((call_expression function: (member_expression object: (identifier) @request.client property: (property_identifier) @request.verb)
+  arguments: (arguments . (_) . (_) . (object [(spread_element) (pair key: [(computed_property_name) (string (escape_sequence))])] @request.opaque)))
+  (#eq? @request.client "axios")
+  (#any-of? @request.verb "post" "put" "patch"))
+((call_expression function: (member_expression object: (identifier) @request.client property: (property_identifier) @request.verb)
+  arguments: (arguments . (_) . (_) . (_) @request.opaque))
+  (#eq? @request.client "axios")
+  (#any-of? @request.verb "post" "put" "patch")
+  (#not-match? @request.opaque "^([{]|null$|undefined$)"))

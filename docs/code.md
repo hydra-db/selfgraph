@@ -154,7 +154,7 @@ what the parser recovered, and each error line is reported as a notice.
 | `READS`, `WRITES` | a function or method | a table reached through a recognized model surface | `lines`, `resolution` (`member`) |
 | `IMPLEMENTS` | a type that is not an interface | an indexed interface it names as a base | `lines`, `resolution` |
 | `EXPOSES` | the handler of an HTTP route, see [Endpoints](#endpoints) | the endpoint | `lines`, and `resolution` for a handler passed by name |
-| `REQUESTS` | the caller of an HTTP client call, as for `CALL_SITE` | the one endpoint its literal path matches | `lines` |
+| `REQUESTS` | the caller of an HTTP client call, as for `CALL_SITE` | the one endpoint its literal path matches | `lines`, and `resolution`, see [Client calls](#client-calls) |
 
 A method defined outside its type, such as a Go method, a Rust `impl` method, a
 C++ `Type::method` definition, or a Kotlin extension function, is qualified by
@@ -168,7 +168,7 @@ language `javascript`, and C and C++ share `c`.
 
 Resolution never guesses: a call or import is linked only when what the source
 and the project files say settles its target, and `resolution` records how
-(`scope`, `import`, `member`, or `path`). Anything else stays a call site or a
+(`scope`, `import`, `member`, or `path`; client calls have [their own](#client-calls)). Anything else stays a call site or a
 module. Nothing is matched by a name's spelling alone.
 
 ### Imports
@@ -567,13 +567,15 @@ leaves the declaration around the registration, or the file for top-level code,
 as the one that exposes the endpoint. Routes in several files with the same
 method and path share one endpoint.
 
+### Client calls
+
 A client call whose URL is a string literal links its caller to an endpoint with
 `REQUESTS`:
 
 | Language | Client calls | Method |
 |----------|--------------|--------|
-| JavaScript, TypeScript | `fetch("/p")`, `fetch("/p", { method: "POST" })`, `axios.get("/p")` and `post`, `put`, `patch`, `delete` | the `method` key, plain or quoted as in `{ "method": "POST" }`, and `GET` for `fetch` without one; unknown when the options are not an object literal, spread another object, have a computed key, or give `method` as shorthand or a non-literal |
-| Python | `requests.get("/p")` and `httpx.get`, and `post`, `put`, `patch`, `delete` | the function name |
+| JavaScript, TypeScript | `fetch("/p")`, `fetch("/p", { method: "POST" })`, `axios.get("/p")` and `post`, `put`, `patch`, `delete`, `axios("/p", { method: "POST" })`, `axios({ url: "/p" })` and `axios.request({ url: "/p" })` | the `axios` function name, or the `method` key, plain or quoted as in `{ "method": "POST" }`, and `GET` without one; unknown when the options are not an object literal, spread another object, have a computed key, or give `method` as shorthand or a non-literal |
+| Python | `requests.get("/p")` and `httpx.get`, and `post`, `put`, `patch`, `delete`, `requests.request("POST", "/p")` and `httpx.request`; the URL may be given as `url=` | the function name, or the `method` argument of `request`, unknown when it is not a literal |
 | Java | `RestTemplate` `getForObject`, `getForEntity`, `postForObject`, `postForEntity`, `postForLocation`, `patchForObject`, and `WebClient` `.get().uri("/p")` and the other methods | the method name |
 
 An absolute URL matches on its path, and a query or fragment is dropped, so
@@ -584,7 +586,22 @@ same or `ANY`; when it is unknown, any method matches. The call is linked only
 when exactly one endpoint in the graph matches, so `GET /users/me` with both
 `/users/me` and `/users/{id}` declared, or a path served by two services under
 different methods, stays unlinked. A template literal with `${...}`, a
-concatenation, or a variable is never read as a URL.
+concatenation, or a variable is never read as a URL. An `axios` call whose config
+sets `baseURL`, or whose `url` sits in a config with a spread or computed key, is
+not linked, since its path may differ. The config is the last argument each `axios`
+function takes: a `baseURL` in the body of `post`, `put`, or `patch` is data.
+
+`resolution` says how well the call settles the endpoint, best first:
+
+| `resolution` | The call |
+|--------------|----------|
+| `route` | gives the method and a path without a host |
+| `host` | gives an absolute URL, whose host is not checked, so it may be another service, or passes `axios.get` and the other methods a config that may set `baseURL`: one that is not an object literal, spreads another object, or has a computed key |
+| `method` | leaves the method unknown |
+| `name` | is made on a parameter, a variable, or an indexed declaration that is only named like the client, such as `fetch` in `load({ fetch })` |
+
+A call gets the lowest that applies. When a caller reaches one endpoint with several
+calls, the relation has the best of them.
 
 ## Table mappings
 
