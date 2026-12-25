@@ -855,7 +855,7 @@ describe("built CLI against Kuzu", () => {
       [["entity", "create"], "the following arguments are required: --name, --type", "entity create"],
       [["entity", "get", "--bogus"], "the following arguments are required: id", "entity get"],
       [["relation", "certify"], "the following arguments are required: id, --by", "relation certify"],
-      [["check-answerable"], "the following arguments are required: question", "check-answerable"],
+      [["check-answerable"], "question must be a non-empty string", "check-answerable"],
       [["code", "index"], "the following arguments are required: DIRECTORY", "code index"],
       [["entity", "list", "--limit"], "expected one argument", "entity list", "limit"],
       [["entity", "create", "--name", "--type", "T"], "expected one argument", "entity create", "name"],

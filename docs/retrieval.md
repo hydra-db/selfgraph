@@ -306,7 +306,7 @@ Only records that fit the budget are numbered. A whole number such as
 `numbered=7` starts the numbering there, to continue it across calls. Without
 `numbered`, the context is unchanged and the result has no `evidence`.
 
-Ask the model to cite records as `[n]` or `[n, m]`, then check its answer:
+Ask the model to cite records as `[n]`, `[n, m]`, or `[n-m]`, then check its answer:
 
 ```python
 result = await graph.retrieve("who runs Acme", numbered=True)
@@ -321,12 +321,15 @@ report = await graph.check_citations(answer, result)  # or check_citations(answe
 |-------|-------|
 | `ok` | True when the answer has words and the other three lists are empty. |
 | `unknown` | Cited numbers that are not in the evidence, sorted. |
-| `uncited` | Sentences with no `[n]`. |
-| `unsupported` | Sentences citing a record in the evidence with a term that none of their cited records hold, as `{sentence, cited, missing}`. A sentence whose cited numbers are all unknown is left out. |
+| `uncited` | Sentences with no citation. A sentence with a negation and no other words than common ones and words such as `graph`, `context`, `information`, or `say`, as in "I don't know." or "The graph does not say.", declines to answer and is not listed. |
+| `unsupported` | Sentences citing a record in the evidence with a term that none of their cited records hold, as `{sentence, cited, missing, closest}`, where `closest` is the cited record holding the most of the sentence's terms (the first on a tie), or `None` when none holds any. A sentence whose cited numbers are all unknown is left out. |
 
 - Evidence with no numbered records, such as the result of a retrieve without
   `numbered`, raises a `ValidationError` on `evidence`, and so does evidence
   with two records under one number.
+- `[n]`, `[n, m]`, `[^n]`, and `【n】` are citations. A range `[n-m]` or `[n–m]`
+  with up to three digits on each end cites `n`, `m`, and the numbers between
+  them that the evidence holds, so `[2021-2022]` is no citation.
 - Sentences end at a line break, or after `.`, `!`, or `?` and any markers
   that follow it and then a space. A line of only markers is no sentence.
 - The terms checked are every word other than common ones such as `the`,

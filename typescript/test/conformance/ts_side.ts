@@ -7353,6 +7353,7 @@ async function citations(graph: SelfGraph): Promise<unknown> {
     "Zoë rides Via to Århus in 2021 [1].",
     "Bob asked “Why?” Zoë lives in Århus [2].",
     "U.S. schools expanded (for now.) Zoë lives in Århus [2].",
+    "I don't know. Zoë lives in Århus [1-2]. She moved in 2021 [^1]. Oslo hosts 9 schools 【1, 3–4】。",
   ];
   const figures = [
     { n: 1, kind: "passage", id: "p1", text: "Sales rose 3.5% to $1.2 billion with 1,250 staff, -0.4%." },
@@ -8590,6 +8591,7 @@ export async function dump(graph: SelfGraph, ns: string): Promise<unknown> {
     "Where does Smith live?",
     "Where does Smith work?",
     "who lives here",
+    "Wo ist Smiht, and does Tim ever live in Berlin?",
   ]) {
     answerable.push(await nearby.checkAnswerable(question));
   }

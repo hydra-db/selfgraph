@@ -1835,7 +1835,7 @@ def build_parser() -> argparse.ArgumentParser:
     ca = sub.add_parser(
         "check-answerable", help="judge whether the graph holds what a question asks about; words join into one"
     )
-    ca.add_argument("question", nargs="+")
+    ca.add_argument("question", nargs="*")
     ca.add_argument(
         "--term", action="append", help="a key phrase to check instead of the question's words (repeatable)"
     )
@@ -1844,7 +1844,7 @@ def build_parser() -> argparse.ArgumentParser:
     ca.add_argument("--depth", type=int, default=3, help="most hops between matched entities (default 3)")
     ca.set_defaults(
         func=lambda g, a: g.check_answerable(
-            " ".join(a.question), terms=a.term, as_of=a.as_of, known_at=a.known_at, depth=a.depth
+            " ".join(a.question or a.term or []), terms=a.term, as_of=a.as_of, known_at=a.known_at, depth=a.depth
         )
     )
     ex = sub.add_parser("export", help="export the graph").add_subparsers(dest="target", required=True)
