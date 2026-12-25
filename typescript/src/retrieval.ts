@@ -3624,7 +3624,7 @@ async function firstStored(
     const batch = eids.slice(position, position + count - stored.length);
     position += batch.length;
     await load(store, ns, known, batch);
-    stored.push(...batch.filter((eid) => known.has(eid)));
+    for (const eid of batch) if (known.has(eid)) stored.push(eid);
   }
   return stored;
 }

@@ -12,8 +12,8 @@ from typing import TYPE_CHECKING, Any
 from .. import _ops
 from .._serde import L_ENTITY, L_SOURCE_VERSION, decode_entity
 from ..errors import ValidationError, mask_uri
-from ..ids import canonical_entity_id, content_hash, normalize_source_text, source_version_id, type_name
-from ._changes import Changes, _locate, diff_changes
+from ..ids import canonical_entity_id, content_hash, type_name
+from ._changes import Changes, _locate, diff_changes, file_version
 from ._git import git_bytes, git_output
 
 if TYPE_CHECKING:
@@ -188,13 +188,7 @@ def _worktree_blobs(root: str, prefix: str, paths: list[str], current: dict[str,
     files: dict[str, str] = {}
     for path in paths:
         name = os.path.join(root, path[len(prefix) :])
-        try:
-            with open(name, "rb") as handle:
-                data = handle.read()
-        except OSError:
-            continue
-        text = normalize_source_text(data.decode("utf-8", "replace"))
-        if source_version_id(path, content_hash(text.encode("utf-8"))) == current[path]:
+        if file_version(name, path) == current[path]:
             files[path] = name
     if not files:
         return {}

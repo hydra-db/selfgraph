@@ -1,10 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { realpathSync, writeFileSync } from "node:fs";
+import { realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { diffChanges, gitDiff } from "../src/code/changes.js";
+import { available } from "../src/code/parse.js";
 import {
   type ChangeImpactResult,
   DEFAULT_SETTINGS,
@@ -289,6 +290,36 @@ describe("change impact from the CLI and MCP", () => {
     const bad = cli(["code", "impact", "--since", "nope"]);
     expect(bad.code).toBe(2);
     expect(bad.err).toMatch(/git diff .* failed: /);
+  });
+
+  it.runIf(available("python"))("names the files whose present text is not indexed on a work tree diff", () => {
+    const repo = tempDir("sg-change-stale-");
+    const kuzu = ["--store", "kuzu", "--uri", join(tempDir("sg-change-stale-db-"), "cli.kuzu")];
+    const cli = (...args: string[]) => runCli([...kuzu, "code", ...args], { cwd: repo }).out as ChangeImpactResult;
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-c", "user.email=dev@example.com", "-c", "user.name=dev", ...args], { cwd: repo });
+    const text = "def beta():\n    return 2\n\n\ndef gamma():\n    return 3\n";
+    git("init", "-q", "-b", "main");
+    writeFileSync(join(repo, "m.py"), text);
+    writeFileSync(join(repo, "gone.py"), "def old():\n    pass\n");
+    git("add", ".");
+    git("commit", "-qm", "init");
+    cli("index", ".");
+    writeFileSync(join(repo, "m.py"), `def new():\n    pass\n\n\n${text.replace("3", "30")}`);
+    unlinkSync(join(repo, "gone.py"));
+    const stale = cli("impact", "--diff");
+    expect(notices(stale).slice(0, 2)).toEqual([
+      ["gone.py", null, "stale_index"],
+      ["m.py", null, "stale_index"],
+    ]);
+    expect(stale.notices[0]?.message).toBe(
+      "the index does not have this file's present text, so lines may map wrong; run code index first",
+    );
+    expect(notices(cli("impact", "--since", "HEAD")).map((n) => n[2])).not.toContain("stale_index");
+    cli("index", ".");
+    const fresh = cli("impact", "--diff");
+    expect(ids(fresh.changed)).toEqual(["function:m.py:gamma", "function:m.py:new"]);
+    expect(notices(fresh).map((n) => n[2])).not.toContain("stale_index");
   });
 
   it("takes changes on code_impact", async () => {

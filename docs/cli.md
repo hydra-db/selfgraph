@@ -468,7 +468,7 @@ declarations the range changes. Give one of an id, `--diff`, or `--since`.
 
 | Flag | Default | Meaning |
 |------|---------|---------|
-| `--diff [RANGE]` | `HEAD` | Start from the declarations `git diff RANGE` changes, such as `main...HEAD`. Without `RANGE`, from what is not committed yet. |
+| `--diff [RANGE]` | `HEAD` | Start from the declarations `git diff RANGE` changes, such as `main...HEAD`. Without `RANGE`, from what is not committed yet: run `code index` first, or a file whose present text is not indexed gives a `stale_index` notice. |
 | `--since REF` | | Short for `--diff REF...HEAD`. |
 | `--out` | | Follow what the entity reaches instead of what reaches it. |
 | `--tests` | | Print only what is in test code. See [Tests that reach a symbol](code.md#tests-that-reach-a-symbol). |

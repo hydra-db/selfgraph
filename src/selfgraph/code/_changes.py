@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 import sys
 from collections.abc import Callable, Mapping
@@ -10,7 +11,7 @@ from .. import _ops
 from .._ops import AsOf
 from .._serde import L_ENTITY, L_EVIDENCE, decode_entity
 from ..errors import ValidationError
-from ..ids import type_name
+from ..ids import content_hash, normalize_source_text, source_version_id, type_name
 from ..models import ChangeImpactResult, CodeNotice, Entity, ImpactedEntity
 from ..retrieval import _flags_partial, _neighbors, _walk
 from ._git import git_output
@@ -18,7 +19,7 @@ from ._git import git_output
 if TYPE_CHECKING:
     from ..client import SelfGraph
 
-__all__ = ["Changes", "change_impact", "diff_changes", "git_diff", "read_changes"]
+__all__ = ["Changes", "change_impact", "diff_changes", "file_version", "git_diff", "read_changes", "stale_files"]
 
 _HUNK = re.compile(r"^@@ -([0-9]+)(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@")
 _QUOTED = re.compile(r'"((?:[^"\\]|\\.)*)"')
@@ -233,6 +234,39 @@ def git_diff(revisions: str, field: str, cwd: str | None = None) -> str:
         "--",
     ]
     return git_output(args, field, cwd)
+
+
+def file_version(name: str, path: str) -> str | None:
+    """Read the version id code.index gives a file's present text.
+
+    @param name (str): the file to read.
+    @param path (str): its indexed path.
+    @return (str | None): the version id, or None when the file cannot be read.
+    """
+    try:
+        with open(name, "rb") as handle:
+            text = normalize_source_text(handle.read().decode("utf-8", "replace"))
+    except OSError:
+        return None
+    return source_version_id(path, content_hash(text.encode("utf-8")))
+
+
+async def stale_files(graph: SelfGraph, diff: str) -> list[CodeNotice]:
+    """List the indexed files a work tree diff changes whose present text is not the indexed one.
+
+    @param graph (SelfGraph): the open graph.
+    @param diff (str): what git_diff printed for the current directory.
+    @return (list[CodeNotice]): a stale_index notice per file, by path.
+    """
+    changes = diff_changes(diff)
+    notices: list[CodeNotice] = []
+    for path in sorted({*changes.lines, *changes.gaps, *changes.removed}):
+        info = await graph.sources.get(path)
+        if info is None or info.source_version in (None, file_version(os.path.join(os.curdir, path), path)):
+            continue
+        message = "the index does not have this file's present text, so lines may map wrong; run code index first"
+        notices.append(CodeNotice(path=path, code="stale_index", message=message))
+    return notices
 
 
 def _span(entity: Entity) -> tuple[int, int] | None:

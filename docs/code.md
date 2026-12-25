@@ -389,7 +389,10 @@ From the CLI, `selfgraph code impact --diff main...HEAD` runs
 `git diff --unified=0` on the range, and `--since REF` is short for
 `--diff REF...HEAD`, so it compares committed changes only and leaves out
 uncommitted ones. `--diff` alone compares the work tree with `HEAD`, so it reads
-what is staged or edited but not committed, without untracked files. Add
+what is staged or edited but not committed, without untracked files. Run
+`code index` before it: the git hook indexes only what is committed, and line
+numbers read against an older text can point at the wrong declaration. A changed
+file whose present text is not indexed gives a `stale_index` notice. Add
 `--tests` for the tests that reach the change; a test the diff itself touches is
 in `changed`. Run it from the folder you indexed, so the diff's paths
 match the indexed ones. An index of several roots, such as

@@ -24,7 +24,7 @@ import { Command as CommanderCommand, CommanderError, Option as CommanderOption 
 import { CHUNKINGS, type Chunking } from "./chunking.js";
 import { checkCitations } from "./citations.js";
 import { SelfGraph } from "./client.js";
-import { gitDiff } from "./code/changes.js";
+import { gitDiff, staleFiles } from "./code/changes.js";
 import { checkRoots, ignoreRules, outerRules, SKIPPED_RULES } from "./code/files.js";
 import { ignored, parseRules, type Rule } from "./code/ignore.js";
 import { inside, remoteName } from "./code/remote.js";
@@ -3038,7 +3038,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     )
     .option(
       "--diff [RANGE]",
-      "start from the declarations git diff RANGE changes, such as main...HEAD (default HEAD: what is not committed yet)",
+      "start from the declarations git diff RANGE changes, such as main...HEAD (default HEAD: what is not committed yet; run code index first)",
     )
     .option("--since <REF>", "start from the declarations changed since REF: --diff REF...HEAD")
     .option("--out", "follow what it reaches instead of what reaches it")
@@ -3051,7 +3051,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option("--known-at <iso>", `walk only what the graph held at this time (${ISO})`, timeArg("known_at"))
     .option("--at-commit <SHA>", AT_COMMIT)
     .action((id: string | undefined, o, cmd) =>
-      emit(cmd, (g) => {
+      emit(cmd, async (g) => {
         if ([id, o.diff, o.since].filter((v) => v === undefined).length !== 2) {
           throw new ValidationError("code impact takes an id, --diff, or --since, exactly one of them", {
             field: "id",
@@ -3070,7 +3070,10 @@ export function buildParser(): Command<[], GlobalOptions> {
         if (id !== undefined) return g.code.impact(id, options);
         const range = o.diff === true ? "HEAD" : o.diff!;
         const [revisions, field] = o.since === undefined ? [range, "diff"] : [`${o.since}...HEAD`, "since"];
-        return g.code.changeImpact(gitDiff(revisions, field), options);
+        const diff = gitDiff(revisions, field);
+        const result = await g.code.changeImpact(diff, options);
+        if (!revisions.includes("..")) result.notices.unshift(...(await staleFiles(g, diff)));
+        return result;
       }),
     );
 

@@ -40,7 +40,7 @@ from ._install import (
 )
 from ._telemetry import set_entrypoint
 from .citations import CitationEvidence, check_citations
-from .code._changes import git_diff
+from .code._changes import git_diff, stale_files
 from .code._files import SKIPPED_RULES, check_roots, ignore_rules, is_directory, outer_rules
 from .code._ignore import ignored, parse_rules
 from .code._remote import _inside, remote_name
@@ -1242,12 +1242,13 @@ async def _code_watch(graph, args) -> AsyncIterator[str]:
         await asyncio.sleep(args.watch_interval or 2.0)
 
 
-def _code_impact(graph, args):
+async def _code_impact(graph, args):
     """Follow calls from one code entity, or from the declarations a git range changes.
 
     @param graph (SelfGraph): the open graph.
     @param args (argparse.Namespace): the code impact arguments.
-    @return (Awaitable): the impact, or the change impact for --diff and --since.
+    @return (ImpactResult | ChangeImpactResult): the impact, or the change impact for --diff and --since, with a notice
+        per file whose indexed text is not the one a work tree diff reads.
     """
     if [args.id, args.diff, args.since].count(None) != 2:
         raise ValidationError("code impact takes an id, --diff, or --since, exactly one of them", field="id")
@@ -1262,9 +1263,13 @@ def _code_impact(graph, args):
         "tests": args.tests,
     }
     if args.id is not None:
-        return graph.code.impact(args.id, **options)
+        return await graph.code.impact(args.id, **options)
     revisions, field = (args.diff, "diff") if args.since is None else (f"{args.since}...HEAD", "since")
-    return graph.code.change_impact(git_diff(revisions, field), **options)
+    diff = git_diff(revisions, field)
+    result = await graph.code.change_impact(diff, **options)
+    if ".." not in revisions:
+        result.notices[:0] = await stale_files(graph, diff)
+    return result
 
 
 async def _code_commits(graph, args):
@@ -2178,7 +2183,7 @@ def build_parser() -> argparse.ArgumentParser:
         const="HEAD",
         metavar="RANGE",
         help="start from the declarations git diff RANGE changes, such as main...HEAD (default HEAD: what is not "
-        "committed yet)",
+        "committed yet; run code index first)",
     )
     cm.add_argument("--since", metavar="REF", help="start from the declarations changed since REF: --diff REF...HEAD")
     cm.add_argument("--out", action="store_true", help="follow what it reaches instead of what reaches it")
