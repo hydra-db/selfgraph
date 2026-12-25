@@ -2414,7 +2414,7 @@ async def _passage_index(graph: SelfGraph, ns: str, terms: set[str], as_of: AsOf
 
 
 async def _passage_source(
-    graph: SelfGraph, ns: str, terms: set[str], as_of: AsOf | None
+    graph: SelfGraph, ns: str, terms: set[str], as_of: AsOf | None, only: Collection[str] | None = None
 ) -> tuple[PassageSource, PassageIndex]:
     """Read the quotable passages and the query stems they hold, from the store's index or by reading every chunk.
 
@@ -2422,20 +2422,28 @@ async def _passage_source(
     @param ns (str): the namespace to read.
     @param terms (set[str]): the query stems.
     @param as_of (AsOf | None): the point in time read, or None for now.
+    @param only (Collection[str] | None): read just the chunks of these quotable source versions, or None for all.
     @return (tuple[PassageSource, PassageIndex]): where to read more words, and the index for the query stems.
     """
-    index = await _passage_index(graph, ns, terms, as_of)
+    index = await _passage_index(graph, ns, terms, as_of) if only is None else None
     if index is not None:
         return cast(PassageSource, graph.store), index
     rows: dict[int, PassageRow] = {}
     docs: dict[int, tuple[int, dict[str, int], bytes]] = {}
-    async for page in _ops.scan_nodes(graph.store, ns, L_SOURCE_VERSION):
-        quotable = [v["id"] for v in page if _quotable(v, as_of)]
-        for sv, chunks in (await _chunk_texts(graph, ns, quotable)).items():
+
+    async def add(versions: list[str]) -> None:
+        for sv, chunks in (await _chunk_texts(graph, ns, versions)).items():
             for section, text, cid in chunks:
                 no = len(rows)
                 docs[no] = _passage_doc(section, text)
                 rows[no] = PassageRow(no, cid, sv, *_passage_digests(section, text), docs[no][0])
+
+    if only is None:
+        async for page in _ops.scan_nodes(graph.store, ns, L_SOURCE_VERSION):
+            await add([v["id"] for v in page if _quotable(v, as_of)])
+    else:
+        for batch in _ops._batches(list(only)):
+            await add(batch)
     scan = _PassageScan(rows, docs)
     return scan, await scan.passage_index(ns, sorted(terms))
 
@@ -2596,7 +2604,7 @@ async def _choose_passages(
     if not terms:
         return {}
     pairs = _query_pairs(query, terms) if query is not None else []
-    source, index = await _passage_source(graph, ns, terms, as_of)
+    source, index = await _passage_source(graph, ns, terms, as_of, reached if query is None else None)
     rows = index[0]
     texts: dict[str, dict] = {}
     if query is None:

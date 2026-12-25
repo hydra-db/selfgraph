@@ -2578,6 +2578,7 @@ class PassageScan implements PassageSource {
  * @param ns (string): the namespace to read.
  * @param terms (Set<string>): the query stems.
  * @param asOf (ops.AsOf | null): the point in time read, or null for now.
+ * @param only (Iterable<string> | null): read just the chunks of these quotable source versions, or null for all.
  * @return ([PassageSource, PassageIndex]): where to read more words, and the index for the query stems.
  */
 async function passageSource(
@@ -2585,13 +2586,13 @@ async function passageSource(
   ns: string,
   terms: Set<string>,
   asOf: ops.AsOf | null,
+  only: Iterable<string> | null = null,
 ): Promise<[PassageSource, PassageIndex]> {
-  const index = await passageIndex(store, ns, terms, asOf);
+  const index = only === null ? await passageIndex(store, ns, terms, asOf) : null;
   if (index !== null) return [store as PassageSource, index];
   const rows = new Map<number, PassageRow>();
   const docs = new Map<number, PassageDoc>();
-  for await (const page of ops.scanNodes(store, ns, L_SOURCE_VERSION)) {
-    const versions = page.filter((v) => quotable(v, asOf)).map((v) => v.id as string);
+  const add = async (versions: string[]): Promise<void> => {
     for (const [version, chunks] of await chunkTexts(store, ns, versions)) {
       for (const [section, text, id] of chunks) {
         const no = rows.size;
@@ -2600,6 +2601,12 @@ async function passageSource(
         docs.set(no, doc);
         rows.set(no, { no, id, version, identity, quoted: quotedAs, body, length: doc[0] });
       }
+    }
+  };
+  if (only !== null) for (const batch of ops.batches([...only])) await add(batch);
+  else {
+    for await (const page of ops.scanNodes(store, ns, L_SOURCE_VERSION)) {
+      await add(page.filter((v) => quotable(v, asOf)).map((v) => v.id as string));
     }
   }
   const scan = new PassageScan(rows, docs);
@@ -2835,7 +2842,7 @@ async function choosePassages(
   const terms = stemSet(queryTokens);
   if (!terms.size) return new Map();
   const pairs = query !== null ? queryPairs(query, terms) : [];
-  const [source, index] = await passageSource(store, ns, terms, asOf);
+  const [source, index] = await passageSource(store, ns, terms, asOf, query === null ? reached.keys() : null);
   const [rows] = index;
   const idOf = (no: number): string => rows.get(no)!.id;
   let order: number[];

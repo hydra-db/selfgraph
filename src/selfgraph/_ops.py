@@ -5791,21 +5791,34 @@ def _pick_as_of(edges: list[dict], decode: Callable[[dict], Any], as_of: AsOf, r
 
 
 def _retired_as_of(versions: list[_Version], as_of: AsOf) -> _Version | None:
-    """The newest version of a relation or preference retired by a point in time, as the graph knew it then.
+    """The effective version, or newest known if none started, with its first known retirement at or after it.
 
     @param versions (list[Relation | Preference]): every version of one relation or preference.
     @param as_of (AsOf): the valid time, and the time the graph knew it by.
-    @return (Relation | Preference | None): the newest version written by as_of.known, when its invalidation was
-        also written by then and happened at or before as_of.valid; None otherwise.
+    @return (Relation | Preference | None): the picked version with retirement metadata, if retired by as_of.
     """
-    known = [v for v in versions if _known_by(v.created_at, as_of.known)]
-    if not known:
+    ordered = sorted(
+        (_as_known(v, as_of.known) for v in versions if _known_by(v.created_at, as_of.known)),
+        key=lambda v: v.revision,
+    )
+    if not ordered:
         return None
-    newest = max(known, key=lambda v: v.revision)
-    ended = newest.invalidated_at
-    if not ended or not _known_by(newest.invalidated_known_at, as_of.known) or aware(ended) > as_of.valid:
-        return None
-    return _as_known(newest, as_of.known)
+    picked = next((v for v in reversed(ordered) if effective_time(v) <= as_of.valid), ordered[-1])
+    for version in ordered:
+        ended = version.invalidated_at
+        if version.revision < picked.revision or not ended or not _known_by(version.invalidated_known_at, as_of.known):
+            continue
+        if aware(ended) > as_of.valid:
+            return None
+        return picked.model_copy(
+            update={
+                "is_current": False,
+                "invalidated_at": ended,
+                "invalidated_by": version.invalidated_by,
+                "invalidated_known_at": version.invalidated_known_at,
+            }
+        )
+    return None
 
 
 async def relations_as_of(

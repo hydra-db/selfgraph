@@ -9378,6 +9378,35 @@ export async function supersede(graph: SelfGraph): Promise<Record<string, unknow
     }
   }
   const ended_evidence = (await fixing.relations.evidence(advises.id)).items.map((e) => [e.source_id, e.quote]);
+  await fixing.relations.create("person:ann", "ADVISES", "company:acme", { event_time: "2023-01-01" });
+  const gap = await fixing.relations.list({ type: "ADVISES", as_of: "2022-01-01", include_invalidated: true });
+  for (const [source, year] of [
+    ["retirement:one", 2020],
+    ["retirement:two", 2035],
+  ] as const) {
+    const fact = {
+      from_entity: "person:ann",
+      type: "CONSULTS",
+      to_entity: "company:acme",
+      event_time: `${year}-01-01`,
+      properties: { role: source },
+    };
+    await fixing.insert.facts({ relations: [fact] }, { source_id: source });
+  }
+  for (const source of ["retirement:one", "retirement:two"]) {
+    await fixing.sources.retire(source, { at: "2024-01-01" });
+  }
+  const retired = await fixing.relations.list({ type: "CONSULTS", as_of: "2030-01-01", include_invalidated: true });
+  await fixing.insert.facts(
+    {
+      relations: [
+        { from_entity: "person:ann", type: "CONTRACTS", to_entity: "company:acme", event_time: "2090-01-01" },
+      ],
+    },
+    { source_id: "retirement:future" },
+  );
+  await fixing.sources.retire("retirement:future", { at: "2024-01-01" });
+  const future = await fixing.relations.list({ type: "CONTRACTS", as_of: "2030-01-01", include_invalidated: true });
   const prefArgs = ["person:ann", "employer", "company:acme"] as const;
   const earlierPref = await fixing.preferences.create(...prefArgs, {
     id: "preference:z-survey",
@@ -9423,6 +9452,19 @@ export async function supersede(graph: SelfGraph): Promise<Record<string, unknow
     corrected_too_late,
     ended,
     ended_evidence,
+    retired_before_reassertion: gap.items.map((r) => [r.revision, jsonIso(r.invalidated_at!)]),
+    retired_on_future_revision: retired.items.map((r) => [
+      r.revision,
+      r.properties,
+      jsonIso(r.invalidated_at!),
+      r.is_current,
+    ]),
+    retired_before_start: future.items.map((r) => [
+      r.revision,
+      jsonIso(r.event_time!),
+      jsonIso(r.invalidated_at!),
+      r.is_current,
+    ]),
     custom_preference_correction: customPreferenceCorrection,
   };
 }
