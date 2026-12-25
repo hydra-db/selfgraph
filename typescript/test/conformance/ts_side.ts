@@ -4395,7 +4395,141 @@ async function sourcesRetire(graph: SelfGraph): Promise<object> {
     () => null,
     (exc: NotFoundError) => [exc.code, exc.message.replace(g.namespace, "NS")],
   );
+  const scheduled = new SelfGraph(graph.store, {
+    namespace: `${graph.namespace}_scheduled_source`,
+    schema: {
+      entities: [{ name: "Person" }, { name: "Company" }],
+      relations: [{ type: "WORKS_AT", from: { types: ["Person"], max_count: 1 } }],
+    },
+    contradiction: "supersede",
+  });
+  const liked = {
+    subject_entity: "person:ann",
+    key: "company",
+    value_entity: "company:acme",
+    event_time: "2020-01-01",
+  };
+  const first = await scheduled.insert.facts(
+    {
+      entities: [...people, { type: "Company", name: "Globex" }],
+      relations: [{ ...works, event_time: "2020-01-01" }],
+      preferences: [liked],
+    },
+    { source_id: "crm" },
+  );
+  const later = await scheduled.relations.create("person:ann", "WORKS_AT", "company:globex", {
+    event_time: "2099-01-01",
+  });
+  const opposite = await scheduled.preferences.create("person:ann", "company", "company:acme", {
+    stance: "disinterest",
+    event_time: "2099-01-01",
+  });
+  const removed = await scheduled.sources.retire("crm", { at: "2024-01-01" });
+  const rid = first.relations[0]!.id;
+  const pid = first.preferences[0]!.id;
+  const latestRel = (await scheduled.relations.versions(rid))[0]!;
+  const latestPref = (await scheduled.preferences.versions(pid))[0]!;
+  const timed = {
+    retired: removed.source_diff.retired,
+    warnings: removed.warnings.map((w) => w.code),
+    now: [(await scheduled.relations.get(rid)) === null, (await scheduled.preferences.get(pid)) === null],
+    past: [
+      (await scheduled.relations.get(rid, { as_of: "2023-01-01" }))!.id,
+      (await scheduled.preferences.get(pid, { as_of: "2023-01-01" }))!.id,
+    ],
+    before_known: [
+      (await scheduled.relations.get(rid, { as_of: "2025-01-01", known_at: opposite.created_at }))!.id,
+      (await scheduled.preferences.get(pid, { as_of: "2025-01-01", known_at: opposite.created_at }))!.id,
+    ],
+    later: [
+      (await scheduled.relations.get(later.id, { as_of: "2099-01-01" }))!.id,
+      (await scheduled.preferences.get(opposite.id, { as_of: "2099-01-01" }))!.id,
+    ],
+    ended: [
+      [latestRel.revision, latestRel.invalidated_at ? jsonIso(latestRel.invalidated_at) : null],
+      [latestPref.revision, latestPref.invalidated_at ? jsonIso(latestPref.invalidated_at) : null],
+    ],
+  };
+  const previous = await scheduled.insert.facts(
+    {
+      entities: [
+        { type: "Person", name: "Bob" },
+        { type: "Company", name: "Initech" },
+      ],
+      relations: [{ ...works, from_entity: "person:bob", event_time: "2020-01-01" }],
+    },
+    { source_id: "previous" },
+  );
+  await scheduled.insert.facts(
+    {
+      relations: [{ ...works, from_entity: "person:bob", to_entity: "company:globex", event_time: "2022-01-01" }],
+    },
+    { source_id: "middle" },
+  );
+  const successor = await scheduled.relations.create("person:bob", "WORKS_AT", "company:initech", {
+    event_time: "2099-01-01",
+  });
+  const retiredMiddle = await scheduled.sources.retire("middle", { at: "2024-01-01" });
+  const restored = await scheduled.relations.versions(previous.relations[0]!.id);
+  const related = async (as_of: string, known_at?: Date) =>
+    (await scheduled.retrieve(null, { entity_ids: ["person:bob"], as_of, known_at })).subgraph.relations
+      .map((r) => r.id)
+      .sort();
+  const bounded = {
+    retired: retiredMiddle.source_diff.retired,
+    before: await related("2023-01-01"),
+    during: await related("2024-01-01"),
+    end: await related("2099-01-01"),
+    before_known: await related("2025-01-01", successor.created_at),
+    versions: restored.map((r) => [
+      r.revision,
+      r.event_time ? jsonIso(r.event_time) : null,
+      r.invalidated_at ? jsonIso(r.invalidated_at) : null,
+      r.invalidated_by,
+    ]),
+  };
+  const judged = new SelfGraph(graph.store, {
+    namespace: `${graph.namespace}_judged_scheduled`,
+    schema: {
+      entities: [{ name: "Person" }, { name: "Company" }],
+      relations: [{ type: "WORKS_AT", from: { types: ["Person"], max_count: 1 } }, { type: "LEFT" }],
+    },
+    contradiction: "llm",
+    llm: { generate: async (args) => args.output.parse({ retired: [1] }) },
+    extraction: "regex",
+  });
+  const original = await judged.insert.facts(
+    { entities: [...people, { type: "Company", name: "Initech" }], relations: [works] },
+    { source_id: "wiki", event_time: "2020-01-01" },
+  );
+  await judged.insert.text("Ann left Acme.", {
+    source_id: "crm",
+    facts: { relations: [{ ...works, type: "LEFT" }] },
+    event_time: "2022-01-01",
+  });
+  const future = await judged.relations.create("person:ann", "WORKS_AT", "company:initech", {
+    event_time: "2099-01-01",
+  });
+  const withdrawn = await judged.sources.retire("crm", { at: "2024-01-01" });
+  const judgedAt = async (as_of: string, known_at?: Date) =>
+    (await judged.retrieve(null, { entity_ids: ["person:ann"], as_of, known_at })).subgraph.relations
+      .map((r) => r.id)
+      .sort();
+  const timeline = [];
+  for (const t of ["2021-01-01", "2023-01-01", "2024-01-01", "2099-01-01"]) timeline.push(await judgedAt(t));
+  const judgedRestore = {
+    retired: withdrawn.source_diff.retired,
+    timeline,
+    before_known: await judgedAt("2025-01-01", future.created_at),
+    versions: (await judged.relations.versions(original.relations[0]!.id)).map((r) => [
+      r.revision,
+      r.event_time ? jsonIso(r.event_time) : null,
+      r.invalidated_at ? jsonIso(r.invalidated_at) : null,
+      r.invalidated_by,
+    ]),
+  };
   return {
+    scheduled: { ...timed, bounded_restore: bounded, judged_restore: judgedRestore },
     listed,
     retired: result.source_diff.retired,
     warnings: result.warnings.map((w) => [w.code, w.source_id, w.message]),

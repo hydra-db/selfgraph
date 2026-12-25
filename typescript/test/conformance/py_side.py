@@ -3229,7 +3229,137 @@ async def sources_retire(graph):
         await g.sources.retire("nope")
     except NotFoundError as exc:
         error = [exc.code, str(exc).replace(g.namespace, "NS")]
+    scheduled = SelfGraph(
+        store=graph.store,
+        namespace=f"{graph.namespace}_scheduled_source",
+        schema={
+            "entities": [{"name": "Person"}, {"name": "Company"}],
+            "relations": [{"type": "WORKS_AT", "from": {"types": ["Person"], "max_count": 1}}],
+        },
+        contradiction="supersede",
+    )
+    liked = {
+        "subject_entity": "person:ann",
+        "key": "company",
+        "value_entity": "company:acme",
+        "event_time": "2020-01-01",
+    }
+    first = await scheduled.insert.facts(
+        {
+            "entities": [*people, {"type": "Company", "name": "Globex"}],
+            "relations": [{**works, "event_time": "2020-01-01"}],
+            "preferences": [liked],
+        },
+        source_id="crm",
+    )
+    later = await scheduled.relations.create("person:ann", "WORKS_AT", "company:globex", event_time="2099-01-01")
+    opposite = await scheduled.preferences.create(
+        "person:ann", "company", "company:acme", stance="disinterest", event_time="2099-01-01"
+    )
+    removed = await scheduled.sources.retire("crm", at="2024-01-01")
+    rid, pid = first.relations[0].id, first.preferences[0].id
+    latest_rel = (await scheduled.relations.versions(rid))[0]
+    latest_pref = (await scheduled.preferences.versions(pid))[0]
+    timed = {
+        "retired": removed.source_diff.retired,
+        "warnings": [w.code for w in removed.warnings],
+        "now": [(await scheduled.relations.get(rid)) is None, (await scheduled.preferences.get(pid)) is None],
+        "past": [
+            (await scheduled.relations.get(rid, as_of="2023-01-01")).id,
+            (await scheduled.preferences.get(pid, as_of="2023-01-01")).id,
+        ],
+        "before_known": [
+            (await scheduled.relations.get(rid, as_of="2025-01-01", known_at=opposite.created_at)).id,
+            (await scheduled.preferences.get(pid, as_of="2025-01-01", known_at=opposite.created_at)).id,
+        ],
+        "later": [
+            (await scheduled.relations.get(later.id, as_of="2099-01-01")).id,
+            (await scheduled.preferences.get(opposite.id, as_of="2099-01-01")).id,
+        ],
+        "ended": [
+            [latest_rel.revision, json_iso(latest_rel.invalidated_at)],
+            [latest_pref.revision, json_iso(latest_pref.invalidated_at)],
+        ],
+    }
+    previous = await scheduled.insert.facts(
+        {
+            "entities": [{"type": "Person", "name": "Bob"}, {"type": "Company", "name": "Initech"}],
+            "relations": [{**works, "from_entity": "person:bob", "event_time": "2020-01-01"}],
+        },
+        source_id="previous",
+    )
+    await scheduled.insert.facts(
+        {
+            "relations": [
+                {**works, "from_entity": "person:bob", "to_entity": "company:globex", "event_time": "2022-01-01"}
+            ]
+        },
+        source_id="middle",
+    )
+    successor = await scheduled.relations.create("person:bob", "WORKS_AT", "company:initech", event_time="2099-01-01")
+    retired_middle = await scheduled.sources.retire("middle", at="2024-01-01")
+    earlier = previous.relations[0]
+    restored = await scheduled.relations.versions(earlier.id)
+
+    async def related(as_of, **when):
+        result = await scheduled.retrieve(entity_ids=["person:bob"], as_of=as_of, **when)
+        return sorted(rel.id for rel in result.subgraph.relations)
+
+    timed["bounded_restore"] = {
+        "retired": retired_middle.source_diff.retired,
+        "before": await related("2023-01-01"),
+        "during": await related("2024-01-01"),
+        "end": await related("2099-01-01"),
+        "before_known": await related("2025-01-01", known_at=successor.created_at),
+        "versions": [
+            [r.revision, json_iso(r.event_time), json_iso(r.invalidated_at), r.invalidated_by] for r in restored
+        ],
+    }
+
+    class Judge:
+        async def generate(self, *, system, user, output):
+            return output(retired=[1])
+
+    judged = SelfGraph(
+        store=graph.store,
+        namespace=f"{graph.namespace}_judged_scheduled",
+        schema={
+            "entities": [{"name": "Person"}, {"name": "Company"}],
+            "relations": [{"type": "WORKS_AT", "from": {"types": ["Person"], "max_count": 1}}, {"type": "LEFT"}],
+        },
+        contradiction="llm",
+        llm=Judge(),
+        extraction="regex",
+    )
+    first = await judged.insert.facts(
+        {"entities": [*people, {"type": "Company", "name": "Initech"}], "relations": [works]},
+        source_id="wiki",
+        event_time="2020-01-01",
+    )
+    await judged.insert.text(
+        "Ann left Acme.", source_id="crm", facts={"relations": [{**works, "type": "LEFT"}]}, event_time="2022-01-01"
+    )
+    later = await judged.relations.create("person:ann", "WORKS_AT", "company:initech", event_time="2099-01-01")
+    withdrawn = await judged.sources.retire("crm", at="2024-01-01")
+    timed["judged_restore"] = {
+        "retired": withdrawn.source_diff.retired,
+        "timeline": [
+            sorted(r.id for r in (await judged.retrieve(entity_ids=["person:ann"], as_of=t)).subgraph.relations)
+            for t in ("2021-01-01", "2023-01-01", "2024-01-01", "2099-01-01")
+        ],
+        "before_known": sorted(
+            r.id
+            for r in (
+                await judged.retrieve(entity_ids=["person:ann"], as_of="2025-01-01", known_at=later.created_at)
+            ).subgraph.relations
+        ),
+        "versions": [
+            [r.revision, json_iso(r.event_time), json_iso(r.invalidated_at), r.invalidated_by]
+            for r in await judged.relations.versions(first.relations[0].id)
+        ],
+    }
     return {
+        "scheduled": timed,
         "listed": listed,
         "retired": result.source_diff.retired,
         "warnings": [[w.code, w.source_id, w.message] for w in result.warnings],

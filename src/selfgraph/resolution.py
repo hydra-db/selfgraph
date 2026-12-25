@@ -4134,6 +4134,8 @@ async def unmerge(
         if e["props"].get("invalidated_known_at") == to_iso(rec.created_at)
     ]
     await _ops.resettle_endpoints(runner, ns, gone, caps, at, in_place=True, back=judged)
+    recounted = _ops._dedup_list([absorbed_id, rec.survivor_id, *restored.values(), *restored])
+    entity.source_count = (await _ops.recount_sources(runner, ns, recounted))[absorbed_id]
     if moved:
         await _forward_siblings(runner, ns, rec.id, moved, deleted, handed, live=live_merges, entries=live_entries)
     newest = [

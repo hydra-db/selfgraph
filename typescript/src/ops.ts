@@ -4173,11 +4173,11 @@ export async function requireMaxCount(
 }
 
 /**
- * Mark a relation version as no longer current because a newer relation superseded it.
+ * Mark a relation or preference version as no longer current.
  *
  * @param edge (EdgeRow): the edge row, current or already retired.
- * @param by (string | null): the id of the relation that superseded it, or null when relations.end ended it.
- * @param at (Date): the superseding relation's effective time.
+ * @param by (string | null): the relation, preference, or source version that superseded it, or null for an explicit end.
+ * @param at (Date): when the version ceased to be valid.
  * @param known (Date): when the retirement is written, for reads with known_at.
  * @param inPlace (boolean): rewrite an already retired version under its own revision instead of adding one.
  * @return (EdgeRow): the edge row with its version retired.
@@ -4334,7 +4334,7 @@ export async function retireRelations(
 /**
  * Settle again each max_count endpoint a deleted or moved relation sat at, as supersede would settle it now.
  *
- * A relation that comes back is a new current revision. With inPlace the retired version becomes current again under its own revision, and one another relation still retires keeps its revision with the new pointer. A relation only turns away no longer displaces the others, unless keep names it. With kept, the moved relations stay as retired versions, so one that comes back starts no earlier than the latest end of a moved relation at its slot, or of the moved relation its invalidated_by names.
+ * A relation that comes back is a new revision, with a bounded interval when a future rival still displaces it. With inPlace the retired version becomes current again under its own revision, and one another relation still retires keeps its revision with the new pointer. A relation only turns away no longer displaces the others, unless keep names it. With kept, the moved relations stay as retired versions, so one that comes back starts no earlier than the latest end of a moved relation at its slot, or of the moved relation its invalidated_by names.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
@@ -4448,13 +4448,15 @@ export async function resettleEndpoints(
     }
   }
   const rows: EdgeWrite[] = [];
+  const starts = new Map<string, Date>();
   for (const edge of stale) {
-    if (ended.has(idOf(edge.props))) continue;
     const rel = relationOf(edge);
     const start = [
       endsAt.get(edge.props.invalidated_by as string),
       ...slotsOf(edge).map(([slot]) => until.get(JSON.stringify(slot))),
     ].reduce<Date>((a, b) => (b && b > a ? b : a), effectiveTime(rel));
+    starts.set(rel.id, start);
+    if (ended.has(rel.id)) continue;
     const props = inPlace
       ? { ...edge.props, is_current: true, invalidated_at: null, invalidated_by: null, invalidated_known_at: null }
       : encodeRelationProps({
@@ -4469,12 +4471,19 @@ export async function resettleEndpoints(
         });
     rows.push([edge.type, edge.from_id, edge.to_id, props]);
   }
-  const restored = rows.length;
+  let restored = rows.length;
   rows.push(...older.values());
   for (const [rid, [by, when]] of ended) {
     const edge = read.get(rid)!;
     if (by === edge.props.invalidated_by && toIso(when) === edge.props.invalidated_at) continue;
     const gone = retiredEdge(edge, by, when, at, inPlace);
+    const start = starts.get(rid);
+    const previousEnd = fromIso(edge.props.invalidated_at);
+    if (kept && !inPlace && start !== undefined && previousEnd !== null && previousEnd <= start) {
+      if (when <= start) continue;
+      gone.props.event_time = toIso(start);
+      restored++;
+    }
     rows.push([gone.type, gone.from_id, gone.to_id, gone.props]);
   }
   precheckEdges(runner, ns, L_ENTITY, L_ENTITY, rows);
@@ -8282,36 +8291,45 @@ async function supersedeSource(
       }
       continue;
     }
-    const edge = await runner.getCurrentEdge(ns, rid);
-    if (edge !== null && isPreferenceType(edge.type)) {
-      await schedule(runner, ns, [{ id: rid, ...ended }]);
-      await runner.updateCurrentEdge(ns, rid, { is_current: false, ...ended });
-      warnings.push(insertWarning("fact_retired_by_source", `preference ${rid} was retired: ${reason}`));
-      stances.push(edge);
-      continue;
-    }
-    if (edge === null) {
-      const lower = rid.toLowerCase();
-      if (lower.startsWith("relation:") || lower.startsWith("preference:")) {
-        const newest = newestEdge(
-          await typedEdgeVersions(runner, ns, rid, (t) => isRelationType(t) || isPreferenceType(t)),
-        );
-        if (newest !== null && !newest.props.is_current && newest.props.invalidated_by === by) {
-          if (restated && wasCurrent) {
-            if (!isRelationType(newest.type)) continue;
-            const displaced = await retiredBy(runner, ns, [newest], new Set([rid]));
-            const ids = displaced.map((rival) => idOf(rival.props));
-            if (ids.length === 0 || (await statedElsewhere(runner, ns, sourceId, ids)).size === 0) continue;
-          }
-          if (isPreferenceType(newest.type)) {
-            warnings.push(insertWarning("fact_retired_by_source", `preference ${rid} was retired: ${reason}`));
-            stances.push(newest);
-          } else {
-            retired.push(rid);
-            warnings.push(insertWarning("fact_retired_by_source", `relation ${rid} was retired: ${reason}`));
-          }
+    let edge = await runner.getCurrentEdge(ns, rid);
+    const lower = rid.toLowerCase();
+    if (edge === null && (lower.startsWith("relation:") || lower.startsWith("preference:"))) {
+      const newest = newestEdge(
+        await typedEdgeVersions(runner, ns, rid, (t) => isRelationType(t) || isPreferenceType(t)),
+      );
+      const end = fromIso(newest?.props.invalidated_at);
+      if (newest !== null && !newest.props.is_current && end !== null && epochMicros(end) > epochMicros(at)) {
+        edge = newest;
+      } else if (newest !== null && !newest.props.is_current && newest.props.invalidated_by === by) {
+        if (restated && wasCurrent) {
+          if (!isRelationType(newest.type)) continue;
+          const displaced = await retiredBy(runner, ns, [newest], new Set([rid]));
+          const ids = displaced.map((rival) => idOf(rival.props));
+          if (ids.length === 0 || (await statedElsewhere(runner, ns, sourceId, ids)).size === 0) continue;
+        }
+        if (isPreferenceType(newest.type)) {
+          warnings.push(insertWarning("fact_retired_by_source", `preference ${rid} was retired: ${reason}`));
+          stances.push(newest);
+        } else {
+          retired.push(rid);
+          warnings.push(insertWarning("fact_retired_by_source", `relation ${rid} was retired: ${reason}`));
         }
       }
+    }
+    if (edge === null) continue;
+    if (isPreferenceType(edge.type)) {
+      const gone = retiredEdge(edge, by, at, known);
+      if (edge.props.is_current) {
+        await schedule(runner, ns, [{ id: rid, ...ended }]);
+        await runner.updateCurrentEdge(ns, rid, { is_current: false, ...ended });
+      } else {
+        const rows: EdgeWrite[] = [[gone.type, gone.from_id, gone.to_id, gone.props]];
+        precheckEdges(runner, ns, L_PROFILE, L_ENTITY, rows);
+        await schedule(runner, ns, [gone.props]);
+        await runner.createEdges(ns, L_PROFILE, L_ENTITY, rows);
+      }
+      warnings.push(insertWarning("fact_retired_by_source", `preference ${rid} was retired: ${reason}`));
+      stances.push(gone);
       continue;
     }
     if (!isRelationType(edge.type)) continue;
@@ -8371,6 +8389,27 @@ async function supersedeSource(
   }
   await writeSourceCounts(runner, ns, counts);
   return [retired, warnings, marks];
+}
+
+/**
+ * Count the live sources of entities and relations from their stored evidence, and store what changed.
+ *
+ * A retired relation keeps the count it was retired with.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param targets (readonly string[]): the entity and relation ids.
+ * @return (Promise<Map<string, number>>): the live source count of each id.
+ */
+export async function recountSources(
+  runner: Runner,
+  ns: string,
+  targets: readonly string[],
+): Promise<Map<string, number>> {
+  const live = await liveSources(runner, ns, await nodesWhere(runner, ns, L_EVIDENCE, "target_id", targets));
+  const counts = new Map(targets.map((target) => [target, live.get(target)?.size ?? 0]));
+  await writeSourceCounts(runner, ns, counts);
+  return counts;
 }
 
 /**
