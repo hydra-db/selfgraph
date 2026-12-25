@@ -214,6 +214,7 @@ const LINK_REPEAT = 0.5;
 const LINK_STEP = 0.8;
 const LINK_WEIGHT = 0.3;
 const PASSAGE_BUDGET_PERCENT = 60;
+const BARE_RELATION = "RELATED_TO";
 const MAX_DIVERSE = 200;
 const BM25_K1 = 0.5;
 const BM25_B = 0.65;
@@ -3231,6 +3232,31 @@ async function rerankRecords(
 }
 
 /**
+ * Work out the tokens passages may take: their share, and what the facts do not need of the rest. Each fact is counted with a separator and the highest citation number, so it never needs more than is kept for it.
+ *
+ * @param facts (ContextRecord[]): the graph records that say more than that two entities are related.
+ * @param number (number | null): the highest citation number a fact can get, or null when records are not numbered.
+ * @param budgetTokens (number): the context's token budget.
+ * @param countTokens ((text: string) => number): the token counter.
+ * @return (number): the most tokens for passages.
+ */
+function passageCap(
+  facts: ContextRecord[],
+  number: number | null,
+  budgetTokens: number,
+  countTokens: (text: string) => number,
+): number {
+  const share = budgetTokens - Math.floor((budgetTokens * PASSAGE_BUDGET_PERCENT) / 100);
+  let wanted = 0;
+  for (const fact of facts) {
+    if (wanted >= share) break;
+    const line = promptLine(fact, number);
+    wanted += Math.max(countTokens(line) + 1, countTokens(`${line}\n`));
+  }
+  return budgetTokens - Math.min(share, wanted);
+}
+
+/**
  * Select ordered context records under the prompt token budget.
  *
  * @param passages (Iterable<string>): the ranked source passages.
@@ -3285,7 +3311,7 @@ async function assemble(
     const plain = countTokens(line);
     const cost = plain + boundary;
     if (used + cost > cap) {
-      full = cap >= budgetTokens;
+      full = record.kind !== "passage";
       return false;
     }
     lines.push(line);
@@ -3297,7 +3323,6 @@ async function assemble(
     return true;
   };
 
-  const passageCap = Math.floor((budgetTokens * PASSAGE_BUDGET_PERCENT) / 100);
   const record = (
     kind: ContextRecord["kind"],
     id: string,
@@ -3306,6 +3331,7 @@ async function assemble(
   ): ContextRecord => ({ kind, id, text, labels, n: null, source_id: null, source_version: null, source_ids: [] });
   let records = Array.from(passages, ([text, id]) => record("passage", id, text));
   const last: ContextRecord[] = [];
+  const bare: ContextRecord[] = [];
 
   const distOf = distanceIn(dist);
   const seedRank = new Map(seedIds.map((id, i) => [id, i]));
@@ -3333,7 +3359,8 @@ async function assemble(
     if (conflicted.has(r.id)) labels.push("conflict");
     if (unsourced.has(r.id)) labels.push("unsourced");
     if (hubs.has(r.from_entity) || hubs.has(r.to_entity)) labels.push("via_hub");
-    const group = late.has(r.from_entity) || late.has(r.to_entity) ? last : records;
+    let group = late.has(r.from_entity) || late.has(r.to_entity) ? last : records;
+    if (r.type === BARE_RELATION && !props && r.certified_at === null && !conflicted.has(r.id)) group = bare;
     group.push(record("relation", r.id, line, labels));
   }
 
@@ -3374,17 +3401,14 @@ async function assemble(
   const shown = entities.filter((e) => !e.placeholder).sort((a, b) => distOf(a.id) - distOf(b.id));
   const nodes = shown.map((e) => record("entity", e.id, entityLine(e)));
   const lead = nodes.filter((r, i) => r.id === seedIds[0] && r.text !== `${shown[i].name} [${shown[i].type}]`);
-  records = [
-    ...records.slice(0, passages.size),
-    ...lead,
-    ...records.slice(passages.size),
-    ...last,
-    ...nodes.filter((r) => !lead.includes(r)),
-  ];
+  const facts = [...lead, ...records.slice(passages.size), ...last];
+  const number = start ? start + passages.size + facts.length - 1 : null;
+  const cap = passageCap(facts, number, budgetTokens, countTokens);
+  records = [...records.slice(0, passages.size), ...facts, ...bare, ...nodes.filter((r) => !lead.includes(r))];
   if (rerank !== null && records.length) records = await rerank(records);
   let cut = false;
   for (const item of records) {
-    if (item.kind === "passage") cut = cut || !add(item, passageCap);
+    if (item.kind === "passage") cut = cut || !add(item, cap);
     else if (!add(item, budgetTokens)) break;
   }
 

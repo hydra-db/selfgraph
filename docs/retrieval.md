@@ -438,7 +438,8 @@ graph = SelfGraph(store=store, reranker=MyReranker())  # tiers["rerank"] is "cus
 await graph.retrieve("where does Ann live", rerank="lexical")
 ```
 
-- Passages stay before graph records and keep their 60% share. Passages are
+- Passages stay before graph records and keep their 60% share, plus what the
+  facts do not need of the rest. Passages are
   reordered among themselves, and relations, preferences, decisions, and
   entities among themselves. Ties keep their current order.
 - `subgraph` and `seeds` do not change. `result.tiers["rerank"]` names the tier.

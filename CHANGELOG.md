@@ -22,6 +22,7 @@ under Unreleased here.
 
 - `check_citations` reads a number with a superscript, subscript, or fraction as one number: `10²` is held by `10²`, and not by `102` or by a `10` and a `2` apart, and `1½` not by `11/2` (#1864).
 - `retrieve` quotes different passages: the best three for the query, then passages that share a rare name with one of the best. Each source is quoted once before any is quoted twice. Up to 20 are quoted instead of 6, within the same share of `budget_tokens` (#2053).
+- In `retrieve`, passages also take the part of `budget_tokens` that facts do not need. A `RELATED_TO` relation with no properties no longer counts as one and comes last (#2090).
 
 ## 0.4.0
 

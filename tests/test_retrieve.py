@@ -694,12 +694,27 @@ def test_fallback_rounding_and_unicode_do_not_exceed_budget(monkeypatch, names):
 
 def test_rejected_passages_do_not_consume_budget_and_global_overflow_stops(monkeypatch):
     monkeypatch.setattr("selfgraph.retrieval.count_tokens", lambda text: max(1, len(text) // 4))
-    assert _budget_context(passages=["Ann\n\n[][]"], entities=[_budget_entity("A")], budget=12) == "GRAPH | A [P]"
+    assert _budget_context(passages=["Ann\n\n[][]"], entities=[_budget_entity("A")], budget=7) == "GRAPH | A [P]"
+    context = _budget_context(passages=["Ann\n\n[][]"], entities=[_budget_entity("A")], budget=12)
+    assert context == "SOURCE | Ann\nSOURCE | \nSOURCE | [][]"
     assert _budget_context(passages=["Ann " * 100], entities=[_budget_entity("A")], budget=4) == "GRAPH | A [P]"
     context = _budget_context(
         entities=[_budget_entity("A", 0), _budget_entity("long " * 100, 1), _budget_entity("B", 2)], budget=7
     )
     assert context == "GRAPH | A [P]"
+
+
+@pytest.mark.parametrize(("start", "most"), [(0, 14), (1, 13)])
+def test_passages_leave_a_fact_the_space_it_needs(monkeypatch, start, most):
+    monkeypatch.setattr("selfgraph.retrieval.count_tokens", lambda text: max(1, len(text) // 4))
+    knows = Relation(
+        id="r", revision=1, from_entity="p:a", type="KNOWS", to_entity="p:b", created_at=_BUDGET_NOW, is_current=True
+    )
+    head = len("SOURCE #1 | " if start else "SOURCE | ")
+    for tokens in range(4, 20):
+        passage = "x" * (tokens * 4 - head)
+        _, records = run(_assemble({passage: "c"}, [], [knows], [], [], {"p:a": "A", "p:b": "B"}, {}, 20, start=start))
+        assert [r.kind for r in records] == ["passage", "relation"][tokens > most :]
 
 
 def test_real_tokenizer_punctuation_boundaries_fit_the_budget():

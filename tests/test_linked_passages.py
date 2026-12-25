@@ -97,3 +97,30 @@ def test_the_word_index_reads_a_common_name_only_up_to_the_limit(tmp_path):
     acme, ilse, nobody = run(g.store.passage_holders("here", [["acme"], ["brandt", "ilse"], ["acme", "ilse"]], 5))
     assert (len(acme), len(ilse), nobody) == (6, 1, set())
     run(g.close())
+
+
+def test_passages_take_the_space_of_relations_that_only_say_two_things_are_related():
+    people = [{"type": "Person", "name": f"Person Number {i}"} for i in range(60)]
+    ids = [f"person:person-number-{i}" for i in range(60)]
+    for relation, properties, says_more in [
+        ("RELATED_TO", {}, False),
+        ("KNOWS", {}, True),
+        ("RELATED_TO", {"since": 2020}, True),
+    ]:
+        g = fresh_graph("space")
+        links = [
+            {"from_entity": ids[0], "type": relation, "to_entity": other, "properties": properties} for other in ids[1:]
+        ]
+        run(g.insert.facts({"entities": people, "relations": links}))
+        for i in range(12):
+            run(g.insert.text(f"Person Number 0 wrote note {i}. {FILLER * 3}", source_id=f"note-{i}", facts={}))
+        records = run(g.retrieve("Person Number 0 note", budget_tokens=1000)).context_records
+        kinds = [r.kind for r in records]
+        passages = kinds.count("passage")
+        assert kinds[:passages] == ["passage"] * passages
+        if says_more:
+            assert kinds.count("relation") >= 10
+            assert passages <= 8
+        else:
+            assert passages >= 10
+        run(g.close())
