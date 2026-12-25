@@ -5472,7 +5472,10 @@ export async function listRelations(
       (filter.to_in === null || filter.to_in.includes(r.to_entity));
     return scheduledPage(fetch, relationOf, args.at, "relation", keep, args);
   }
-  if (args.at) return pickAsOf(await every(), relationOf, args.at, all).slice(args.skip, args.skip + args.limit);
+  if (args.at) {
+    const page = pickAsOf(await every(), relationOf, args.at, all).slice(args.skip, args.skip + args.limit);
+    return withKnownSources(runner, ns, page, args.at.known);
+  }
   if (!all) return (await fetch(args.skip, args.limit)).map(relationOf);
   const newest = new Map<string, EdgeRow>();
   for (const edge of await every()) keepNewest(newest, edge);
