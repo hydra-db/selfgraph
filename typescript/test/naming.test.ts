@@ -121,7 +121,7 @@ it("checks extraction prompt names against output fields", async () => {
   expect(Object.keys(entities.item.properties).sort()).toEqual(entityKeys);
   const relations = seen.get("relations")!;
   expect(keys(relations.user)).toEqual(edgeKeys);
-  expect(edgeKeys).toEqual(expect.arrayContaining(keys(relations.system)));
+  expect(keys(relations.system)).toEqual(["from_entity", "to_entity"]);
   fields(relations.item.properties, edgeKeys);
   const decisions = seen.get("decisions")!;
   expect(keys(decisions.prompt.match(/\(([^()]*)\) step triples/)![1]!)).toEqual(edgeKeys);

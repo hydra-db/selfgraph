@@ -113,7 +113,7 @@ def test_extraction_prompt_names_match_output_fields():
     assert set(keys(system + user)) == set(entity_keys) == set(shape["properties"])
     system, user, shape = seen["relations"]
     assert keys(user) == edge_keys
-    assert set(keys(system)) <= set(edge_keys)
+    assert keys(system) == ["from_entity", "to_entity"]
     assert set(edge_keys) <= shape["properties"].keys()
     system, user, shape = seen["decisions"]
     assert keys(re.search(r"\(([^()]*)\) step triples", system + user)[1]) == edge_keys
