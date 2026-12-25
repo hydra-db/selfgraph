@@ -284,35 +284,39 @@ function suite(spec: StoreSpec): void {
   });
 }
 
-it.skipIf(sqlite === undefined)("walks past more callers than one function call takes arguments", async () => {
-  const store = new SQLiteStore(":memory:");
-  const g = new SelfGraph(store, { namespace: uniqueNs("wide") });
-  await g.insert.facts({
-    entities: [
-      { id: "function:hub", type: "Function", name: "hub" },
-      { id: "function:c", type: "Function", name: "c" },
-    ],
-    relations: [{ from_entity: "function:c", type: "CALLS", to_entity: "function:hub" }],
-  });
-  const { matchEdges, matchNodes } = store;
-  store.matchEdges = async (ns, options) => {
-    const [row] = await matchEdges.call(store, ns, { ...options, skip: 0 });
-    const { skip = 0, limit = 150_000 } = options;
-    return Array.from({ length: Math.min(limit, 150_000 - skip) }, (_, i) => ({
-      ...row!,
-      from_id: `function:c${skip + i}`,
-      props: { ...row!.props, id: `relation:${skip + i}` },
-    }));
-  };
-  store.matchNodes = async (ns, label, options) => {
-    const wanted = (options?.any_of?.id ?? []) as string[];
-    const stored = await matchNodes.call(store, ns, label, { any_of: { id: ["function:c", "function:hub"] } });
-    return wanted.map((id) => ({ ...stored.find((n) => n.id === id || n.id === "function:c")!, id }));
-  };
-  const found = await g.code.impact("function:hub", { tests: true, limit: 1, max_depth: 1 });
-  expect([found.reached, found.truncated]).toEqual([[], false]);
-  await g.close();
-}, 60_000);
+it.skipIf(sqlite === undefined)(
+  "walks past more callers than one function call takes arguments",
+  async () => {
+    const store = new SQLiteStore(":memory:");
+    const g = new SelfGraph(store, { namespace: uniqueNs("wide") });
+    await g.insert.facts({
+      entities: [
+        { id: "function:hub", type: "Function", name: "hub" },
+        { id: "function:c", type: "Function", name: "c" },
+      ],
+      relations: [{ from_entity: "function:c", type: "CALLS", to_entity: "function:hub" }],
+    });
+    const { matchEdges, matchNodes } = store;
+    store.matchEdges = async (ns, options) => {
+      const [row] = await matchEdges.call(store, ns, { ...options, skip: 0 });
+      const { skip = 0, limit = 150_000 } = options;
+      return Array.from({ length: Math.min(limit, 150_000 - skip) }, (_, i) => ({
+        ...row!,
+        from_id: `function:c${skip + i}`,
+        props: { ...row!.props, id: `relation:${skip + i}` },
+      }));
+    };
+    store.matchNodes = async (ns, label, options) => {
+      const wanted = (options?.any_of?.id ?? []) as string[];
+      const stored = await matchNodes.call(store, ns, label, { any_of: { id: ["function:c", "function:hub"] } });
+      return wanted.map((id) => ({ ...stored.find((n) => n.id === id || n.id === "function:c")!, id }));
+    };
+    const found = await g.code.impact("function:hub", { tests: true, limit: 1, max_depth: 1 });
+    expect([found.reached, found.truncated]).toEqual([[], false]);
+    await g.close();
+  },
+  60_000,
+);
 
 it("tells test code by its path or Rust module", () => {
   for (const [path, language, name, expected] of [
