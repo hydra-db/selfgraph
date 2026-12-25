@@ -91,6 +91,7 @@ from .models import (
     Evidence,
     EvidenceInput,
     Extraction,
+    HeldFact,
     InsertResult,
     InsertWarning,
     NamespaceInfo,
@@ -150,6 +151,7 @@ DECISION_CLEARABLE = (
 _MAX_ID_BYTES = 1024
 _PAGE = 500
 _BATCH = 1000
+_MAX_PAGE = 8000
 _TYPE_PREFIXES = 64
 _RELATION_ID_BATCH = 256
 _EXISTS_BATCH = 256
@@ -658,6 +660,7 @@ def evidence_from_inputs(
                 start_offset=ev.start_offset,
                 end_offset=ev.end_offset,
                 confidence=ev.confidence,
+                alignment=ev.alignment,
             )
         )
     return out
@@ -680,7 +683,7 @@ def relation_evidence(
 
 
 def _clean_text(value: _T) -> _T:
-    return cast(_T, _ids.normalize_text(value).strip()) if isinstance(value, str) else value
+    return cast(_T, _ids.clean_name(value)) if isinstance(value, str) else value
 
 
 def entity_type_key(etype: str, canonical: Callable[[str], str] | None = None) -> str:
@@ -766,21 +769,36 @@ def _alias_list(name: str, items: Iterable[str]) -> list[str]:
     return [a for a in aliases if not isinstance(a, str) or (a and casefold(a) != own)]
 
 
-async def _paged(fetch: Callable[..., Any], cap: int | None = None, page: int = _PAGE) -> list:
-    """Call a skip/limit list function page by page until it runs dry or reaches the cap.
+async def _paged(fetch: Callable[..., Any], page: int = _PAGE) -> list:
+    """Call a skip/limit list function page by page until it runs dry.
 
     @param fetch (Callable[..., Awaitable[list]]): the list call, given skip and limit as keywords.
-    @param cap (int | None): the most rows to read, or None for all.
-    @param page (int): the rows to read per call.
+    @param page (int): the rows to read in the first call; see _pages.
     @return (list): every row read, in store order.
     """
-    out: list = []
-    while cap is None or len(out) < cap:
-        batch = await fetch(skip=len(out), limit=page)
-        out.extend(batch)
-        if len(batch) < page:
-            break
-    return out
+    return [row async for rows in _pages(fetch, page) for row in rows]
+
+
+async def _pages(fetch: Callable[..., Any], page: int = _PAGE) -> AsyncIterator[list]:
+    """Yield the pages of a skip/limit list function, each twice as long as the last up to _MAX_PAGE.
+
+    A store sorts every match again for each page, so growing pages keep a long read from repeating that sort for
+    every few hundred rows. Only a page shorter than the first ends the read, as a server may cap a longer one.
+
+    @param fetch (Callable[..., Awaitable[list]]): the list call, given skip and limit as keywords.
+    @param page (int): the rows to read in the first call.
+    @return (AsyncIterator[list]): each non-empty page, in store order.
+    """
+    skip = 0
+    limit = page
+    while True:
+        rows = await fetch(skip=skip, limit=limit)
+        if rows:
+            yield rows
+        if len(rows) < page:
+            return
+        skip += len(rows)
+        limit = max(page, min(limit * 2, _MAX_PAGE))
 
 
 async def _keyset(fetch: Callable[[str | None, int], Awaitable[list]], page: int = _PAGE) -> AsyncIterator[list]:
@@ -1828,11 +1846,13 @@ async def upsert_entities(
         else:
             if etype not in schema_types:
                 etype = prev.type
-            merged_aliases = _alias_list(prev.name, [*prev.aliases, *ent.aliases, ename])
+            name = _clean_text(prev.name) or ename
+            merged_aliases = _alias_list(name, [*prev.aliases, *ent.aliases, ename])
             merged_external = {**prev.external_ids, **ent.external_ids}
             merged_properties = _merge_props(prev.properties, ent.properties)
             if (
                 etype == prev.type
+                and name == prev.name
                 and merged_aliases == prev.aliases
                 and merged_external == prev.external_ids
                 and _json_equal(merged_properties, prev.properties)
@@ -1844,7 +1864,7 @@ async def upsert_entities(
                 ns=ns,
                 id=eid,
                 type=etype,
-                name=prev.name,
+                name=name,
                 aliases=merged_aliases,
                 external_ids=merged_external,
                 properties=merged_properties,
@@ -2156,13 +2176,14 @@ async def update_entities(
             )
         if new_type not in schema_types:
             new_type = old.type
-        new_name = _clean_text(fields["name"]) if "name" in fields else old.name
+        old_name = _clean_text(old.name)
+        new_name = _clean_text(fields["name"]) if "name" in fields else old_name
         _validate_entity_identity(eid, new_type, new_name)
-        if not old.placeholder and _ids.slug(new_name) != _ids.slug(old.name):
+        if not old.placeholder and _ids.slug(new_name) != _ids.slug(old_name):
             renamed[eid] = new_name
         removed = {_clean_text(a) for a in fields.get("remove_aliases", ())}
         given = {casefold(_clean_text(a)) for a in (*old.aliases, *fields.get("aliases", ())) if isinstance(a, str)}
-        kept = [old.name] if eid in renamed and casefold(_clean_text(old.name)) not in given else []
+        kept = [old_name] if eid in renamed and casefold(old_name) not in given else []
         aliases = [
             a for a in _alias_list(new_name, [*old.aliases, *fields.get("aliases", ()), *kept]) if a not in removed
         ]
@@ -6623,16 +6644,35 @@ async def replace_source(
     return await _supersede_source(runner, ns, source_id, version, version, stale, at, known, restated, was_current)
 
 
-async def held_targets(runner: GraphPrimitives, ns: str, ids: Iterable[str], names: frozenset[str]) -> set[str]:
+async def restated_by_held(runner: GraphPrimitives, ns: str, ids: Iterable[str], facts: Sequence[HeldFact]) -> set[str]:
+    """List the relations, preferences, and decisions among some ids that link the same entities as a held fact.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param ids (Iterable[str]): the candidate ids.
+    @param facts (Sequence[HeldFact]): the held facts; each step of a held decision counts as one.
+    @return (set[str]): the candidates whose ends are all named by one held fact.
+    """
+    keys = ("from_entity", "to_entity", "subject_entity", "value_entity", "actor_entity", "outcome_entity")
+    held_rows = cast("list[dict[str, Any]]", [held.fact for held in facts])
+    rows = [row for fact in held_rows for row in (fact, *(fact.get("steps") or []))]
+    ends = {frozenset(row[key] for key in keys if (row.get(key) or "").strip()) for row in rows}
+    return await held_targets(runner, ns, ids, ends, every=True)
+
+
+async def held_targets(
+    runner: GraphPrimitives, ns: str, ids: Iterable[str], groups: Collection[frozenset[str]], every: bool = False
+) -> set[str]:
     """List the relations, preferences, and decisions among some ids that touch an entity with one of some names.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param ids (Iterable[str]): the candidate ids.
-    @param names (frozenset[str]): the entity names or aliases to look for, matched by canonical name.
+    @param groups (Collection[frozenset[str]]): sets of entity names or aliases to look for, matched by canonical name.
+    @param every (bool): list only the candidates whose every end has a name of one set.
     @return (set[str]): the candidates with an endpoint, subject, value, actor, or outcome of such a name.
     """
-    candidates = sorted(set(ids)) if names else []
+    candidates = sorted(set(ids)) if any(groups) else []
     traces = await _nodes_by_id(runner, ns, L_TRACE, candidates)
     ends: dict[str, set[str]] = {}
     for rid in candidates:
@@ -6641,13 +6681,17 @@ async def held_targets(runner: GraphPrimitives, ns: str, ids: Iterable[str], nam
         elif (edge := await runner.get_current_edge(ns, rid)) is not None:
             ends[rid] = {edge["props"].get("subject_entity") or edge["from_id"], edge["to_id"]}
     rows = await _nodes_by_id(runner, ns, L_ENTITY, sorted({e for held in ends.values() for e in held}))
-    held: dict[str, set[str]] = {}
-    named = set()
-    for eid, row in rows.items():
-        wanted = held.setdefault(row["type"], {_ids._canonical_name(row["type"], n) for n in names})
-        if any(_ids._canonical_name(row["type"], n) in wanted for n in [row["name"], *(row.get("aliases") or [])]):
-            named.add(eid)
-    return {rid for rid, held in ends.items() if held & named}
+    called = {
+        eid: {(row["type"], _ids._canonical_name(row["type"], n)) for n in [row["name"], *(row.get("aliases") or [])]}
+        for eid, row in rows.items()
+    }
+    types = {row["type"] for row in rows.values()}
+    found: set[str] = set()
+    for names in groups:
+        wanted = {(etype, _ids._canonical_name(etype, n)) for etype in types for n in names}
+        named = {eid for eid, own in called.items() if own & wanted}
+        found.update(rid for rid, held in ends.items() if held & named and (not every or held <= named))
+    return found
 
 
 async def remove_source(
@@ -6824,7 +6868,7 @@ async def _unstate(
         values = evidence_values(row)
         for key, value in values.get("properties", {}).items():
             kept.setdefault(row["target_id"], {}).setdefault(key, []).append(value)
-        named.setdefault(row["target_id"], set()).update(casefold(a) for a in values.get("aliases", []))
+        named.setdefault(row["target_id"], set()).update(casefold(_clean_text(a)) for a in values.get("aliases", []))
     gone = {t: v for t, v in gone.items() if v}
     rids = [t for t in gone if lower(t.partition(":")[0]) == "relation"]
     rows = []
@@ -6841,12 +6885,12 @@ async def _unstate(
     by_type: dict[str, list[tuple[str, dict]]] = {}
     for eid, node in (await _nodes_by_id(runner, ns, L_ENTITY, [t for t in gone if t not in rids])).items():
         said, also = gone[eid], kept.get(eid, {})
-        dropped = {casefold(a) for a in said.get("aliases", [])} - named.get(eid, set())
+        dropped = {casefold(_clean_text(a)) for a in said.get("aliases", [])} - named.get(eid, set())
         old = _stored_json(node, "properties_json", {}, dict)
         history = _stored_json(node, "history_json", [], list)
         props = {
             **node,
-            "aliases": [a for a in node.get("aliases") or [] if casefold(a) not in dropped],
+            "aliases": [a for a in node.get("aliases") or [] if casefold(_clean_text(a)) not in dropped],
             "properties_json": _dumps(_unstated(old, said.get("properties", {}), also, True)),
         }
         if history:

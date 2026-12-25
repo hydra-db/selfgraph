@@ -18,7 +18,7 @@ from ._serde import (
 )
 from ._unicode import casefold
 from .extraction.chunking import Chunking, chunk_by
-from .models import Evidence, EvidenceInput, Extraction, InsertWarning, QuoteCheck, QuoteDrift
+from .models import Evidence, EvidenceInput, Extraction, InsertWarning, QuoteAlignment, QuoteCheck, QuoteDrift
 from .protocols import GraphPrimitives
 
 
@@ -208,6 +208,22 @@ def _find_quote(folded: str, at: list[int], quote: str, start: int | None, end: 
     return best
 
 
+def locate_quote(text: str, quote: str) -> tuple[int, int, QuoteAlignment] | None:
+    """Find a quote in a text, word for word first, then ignoring case and runs of whitespace.
+
+    @param text (str): the text.
+    @param quote (str): the quote as given.
+    @return (tuple[int, int, QuoteAlignment] | None): the start and end offsets and how it matched, or None when the
+        text does not hold it.
+    """
+    wanted = quote.strip()
+    start = text.find(wanted)
+    if start >= 0:
+        return start, start + len(wanted), "exact"
+    found = _find_quote(*_folded(text), wanted, None, None)
+    return None if found is None else (*found, "normalized")
+
+
 def _quote_drift(text: str, folded: str, at: list[int], relation_id: str, ev: Evidence) -> QuoteDrift | None:
     """Tell how a stored quote drifted from the current text of its source.
 
@@ -289,7 +305,9 @@ def check_quotes(
                 f"quote {ev.quote!r} is not in the text of source {source_id!r}; the relation was stored without it"
             )
             warnings.append(InsertWarning(code="quote_not_in_source", message=message, source_id=source_id))
-            return ev.model_copy(update={"quote": None, "chunk_id": None, "start_offset": None, "end_offset": None})
+            return ev.model_copy(
+                update={"quote": None, "chunk_id": None, "start_offset": None, "end_offset": None, "alignment": None}
+            )
         start, end = found
         chunk = next((c for c in chunks if c.start_offset <= start and end <= c.end_offset), None)
         return ev.model_copy(
@@ -298,6 +316,7 @@ def check_quotes(
                 "chunk_id": None if chunk is None else _ids.chunk_id(version, chunk.index),
                 "start_offset": start,
                 "end_offset": end,
+                "alignment": (ev.alignment or "exact") if text[start:end] == ev.quote else "normalized",
             }
         )
 

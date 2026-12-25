@@ -114,9 +114,39 @@ the keys for each surface.
 `datetime`, or `json`. A `datetime` is ISO 8601 text, parsed like the CLI time
 flags but without the relative form, so `2021` and `2021-03` are valid too.
 
+**Property rules.** A property can limit its values. A value of the right type
+that breaks a rule gives a `property_rule_violation`.
+
+| Key | On | A value must |
+|-----|----|--------------|
+| `enum` | `string` | be one of the listed strings, case included |
+| `minimum`, `maximum` | `integer`, `float` | be at least, or at most, this number |
+| `pattern` | `string` | match the pattern from start to end |
+
+```json
+{"name": "Order", "properties": [
+    {"name": "status", "enum": ["open", "shipped"]},
+    {"name": "quantity", "type": "integer", "minimum": 1, "maximum": 100},
+    {"name": "sku", "pattern": "[A-Z]{3}-\\d+"}
+]}
+```
+
+A pattern is a small part of regular expressions that both SDKs read the same
+way: plain characters, `.` (any character, line breaks included), `\d` (`0` to
+`9`), `\w` (ASCII letters, digits, and `_`), classes such as `[A-Z_]` and
+`[^@]`, and the repeats `*`, `+`, `?`, `{n}`, `{n,}`, and `{n,m}`. Put `\`
+before a special character to match it, and before a `-` inside a class. Groups,
+`|`, `^`, and `$` are rejected. A pattern has at most 100 parts, each one character,
+escape, or class with its repeat, and a value over 10,000 characters never
+matches, so a check cannot hold up a write.
+
+The extraction prompt lists the rules of relation properties. The extractor
+returns no entity properties, so entity rules check what you write yourself.
+
 **Parents.** An entity type may name a `parent`. A child inherits its parent's
 properties, including required ones. A child may declare an inherited property
-again, for example to make it required, but only with the same `type`. Endpoint checks follow the parent chain, so
+again, for example to make it required, but only with the same `type`. It keeps
+each rule it does not set again. Endpoint checks follow the parent chain, so
 a `Manager` satisfies an endpoint that wants a `Person`. The entity type filters of `entities.list`,
 `entities.iterate`, `entities.find`, and `search` follow it too, so `type="Person"` also returns managers.
 
@@ -174,6 +204,11 @@ first problem by its path:
 | A `parent` chain that loops back | `entities[0].parent: parent cycle 'A' -> 'B' -> 'A'` |
 | Two properties with the same name on one entity or relation type | `entities[0].properties[1].name: duplicate property 'age'` |
 | A property declared with another type than its parent type gives it | `entities[1].properties[0].type: property 'age' is 'string' in parent type 'Person', got 'integer'` |
+| An `enum` with no values | `entities[0].properties[0].enum: must list at least one value` |
+| A rule on a property type it does not apply to | `entities[0].properties[0].minimum: needs a property of type 'integer' or 'float', got 'string'` |
+| A `minimum` above the `maximum`, inherited ones included | `entities[0].properties[0]: minimum 5 is greater than maximum 1` |
+| A `minimum` or `maximum` beyond 2^53 - 1 either way | `entities[0].properties[0].maximum: must be <= 9007199254740991` |
+| A `pattern` with other syntax | `entities[0].properties[0].pattern: unsupported pattern '^a$'; it matches the whole value and takes ...` |
 | An endpoint type that is no entity type name or alias, in a schema with entities | `relations[0].to.types[1]: unknown type 'B'` |
 | Two relation types equal after normalization | `relations[1].type: duplicate relation type 'works at'` |
 | `max_count` below 1 | `relations[0].from.max_count: must be >= 1` |
@@ -245,7 +280,7 @@ result full of `dropped_off_schema` warnings.
 
 | Warning | `schema_mode` | `contradiction` |
 |---------|---------------|-----------------|
-| `unknown_entity_type`, `unknown_relation_type`, `endpoint_type_violation`, `missing_required_property`, `property_type_mismatch`, `dropped_off_schema` | `off` skips, `warn` reports, `strict` raises (`insert.text` drops) | no effect |
+| `unknown_entity_type`, `unknown_relation_type`, `endpoint_type_violation`, `missing_required_property`, `property_type_mismatch`, `property_rule_violation`, `dropped_off_schema` | `off` skips, `warn` reports, `strict` raises (`insert.text` drops) | no effect |
 | `cardinality_violation` below `min_count` | `off` skips, `warn` reports, `strict` raises | no effect |
 | Over `max_count`, within one insert or against the graph (`contradiction`, `contradiction_out_of_order`, `relation_superseded`) | no effect, except that `strict` turns a `warn` conflict, and an in-insert `supersede` conflict, into a `ValidationError` with nothing written | `off` skips every `max_count` check, `warn` reports, `supersede` retires the older relation |
 
@@ -256,6 +291,7 @@ result full of `dropped_off_schema` warnings.
 | `unknown_entity_type` | An entity's type is not in the schema, and the schema lists at least one entity type. |
 | `missing_required_property` | A required property is absent or `None` (`null`). |
 | `property_type_mismatch` | A property value does not match its declared type. |
+| `property_rule_violation` | A property value breaks its `enum`, `minimum`, `maximum`, or `pattern`. |
 | `unknown_relation_type` | A relation's type is not in the schema, and the schema lists at least one relation type. |
 | `endpoint_type_violation` | A relation endpoint is not one of the allowed types. |
 | `cardinality_violation` | An entity that is an endpoint of at least one relation of that type in this insert has fewer than `min_count` such relations in the insert. Over `max_count` is a [contradiction](#contradictions); in strict mode it raises as a cardinality violation unless `contradiction` is `off`. |
@@ -577,12 +613,13 @@ Within the mapped subset above, a round trip is lossless. Outside it:
 
 - Import drops what SelfGraph does not model: `UNIQUENESS` constraints, the
   uniqueness half of `KEY`, the `additional_*` flags, indexes, and any other key.
-- Export warns about `name`, `version`, `parent`, cardinality, `json`
-  properties, `synonyms`, `mappings`, `definitions`, the `certified` flag, and
+- Export warns about `name`, `version`, `parent`, cardinality, `enum`,
+  `minimum`, `maximum`, `pattern`, `json` properties, `synonyms`, `mappings`, `definitions`, the `certified` flag, and
   an endpoint constrained on one side only.
 - Neo4j to SelfGraph to Neo4j turns `DATE` and `LOCAL_DATETIME` into
   `ZONED_DATETIME`.
 - SelfGraph to Neo4j to SelfGraph loses `parent`, `min_count`, `max_count`,
+  the property rules (`enum`, `minimum`, `maximum`, `pattern`),
   `synonyms`, `mappings`, `definitions`, and each type's `certified` flag.
 
 Each direction names every loss in one warning on the `selfgraph` logger. The
@@ -599,14 +636,15 @@ and the MCP `get_schema` tool takes `format: "ossie"`.
 |-----------|-------|
 | Entity type | An `EntityType` entry of `concepts`, with its `name` and `extends: [parent]`. |
 | Property | A `ManyToOne` relationship to the built-in value type (`json` becomes `String`). |
+| `minimum`, `maximum` | `requires` expressions on that relationship, such as `Integer >= 1`. |
 | Relation type | A relationship under each `from` type, one per `to` type (`Any` when none), named by the type, plus the `to` type when there are several. |
 | `from.max_count: 1` | `ManyToOne`, or `OneToOne` when `to.max_count` is 1 too. |
 | `from.max_count != 1` and `to.max_count: 1` | The unsupported `OneToMany` multiplicity is left out and logged. |
 | A relation between two entities of one type | The second role is named `other`, as in `{Person} knows {Person:other}`. |
 
 Export leaves out, with a warning on the `selfgraph` logger, a relation type with
-no `from` types and the properties of relation types; Ossie has no place for
-either. A schema with no entity types raises `ValidationError`.
+no `from` types, the properties of relation types, and each `enum` and
+`pattern`; Ossie has no place for them. A schema with no entity types raises `ValidationError`.
 
 `Schema.from_ossie(document)` (TypeScript `fromOssie(document)`) is the inverse. It
 takes the parsed document and returns the schema with a `warnings` list that

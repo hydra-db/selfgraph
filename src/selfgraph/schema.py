@@ -1,16 +1,18 @@
 import logging
 import math
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Any, ClassVar, Literal, NamedTuple, TypeVar, cast, get_args
 
 from pydantic import (
     BaseModel,
     Field,
     ModelWrapValidatorHandler,
+    SerializerFunctionWrapHandler,
     StrictBool,
     ValidationInfo,
     field_validator,
+    model_serializer,
     model_validator,
 )
 from pydantic import ValidationError as PydanticValidationError
@@ -18,6 +20,7 @@ from pydantic_core import InitErrorDetails, PydanticCustomError
 
 from . import _ops
 from ._execution import _WRITE_WARNINGS
+from ._pattern import matches_pattern, pattern_atoms
 from ._serde import L_ENTITY, decode_entity
 from ._unicode import casefold
 from .errors import ValidationError
@@ -82,8 +85,36 @@ class PropertySpec(InputModel):
     type: PropertyType = "string"
     required: StrictBool = False
     description: str | None = None
+    enum: list[str] | None = None
+    minimum: int | float | None = None
+    maximum: int | float | None = None
+    pattern: str | None = None
 
     _non_blank = field_validator("name")(_non_blank_name)
+
+    @field_validator("minimum", "maximum", mode="before")
+    @classmethod
+    def _finite_bound(cls, value: object) -> object:
+        """Accept a finite number, reading a float with no fractional part as an int as JavaScript does.
+
+        @param value (object): the raw bound.
+        @return (object): the bound, or None.
+        """
+        if value is None:
+            return value
+        whole = isinstance(value, int) and not isinstance(value, bool)
+        if not whole and not (isinstance(value, float) and math.isfinite(value)):
+            raise ValueError("expected number")
+        return int(value) if isinstance(value, float) and value.is_integer() else value
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_rules(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Serialize the property, leaving out the value rules it does not set.
+
+        @param handler (SerializerFunctionWrapHandler): pydantic's default serializer.
+        @return (dict[str, Any]): the serialized property.
+        """
+        return {k: v for k, v in handler(self).items() if v is not None or k not in _RULE_TYPES}
 
 
 class TermMapping(InputModel):
@@ -209,28 +240,79 @@ def _consistency_error(path: tuple[str | int, ...], message: str) -> PydanticVal
     )
 
 
+_RULE_TYPES: dict[str, tuple[PropertyType, ...]] = {
+    "enum": ("string",),
+    "minimum": ("integer", "float"),
+    "maximum": ("integer", "float"),
+    "pattern": ("string",),
+}
+
+
+def _inherit_rules(spec: PropertySpec, parent: PropertySpec | None) -> PropertySpec:
+    """Fill the value rules a property leaves unset with those of the same property on a parent type.
+
+    @param spec (PropertySpec): the property.
+    @param parent (PropertySpec | None): the parent type's property of that name, or None.
+    @return (PropertySpec): the property with every rule that applies to it.
+    """
+    if parent is None:
+        return spec
+    return spec.model_copy(update={f: getattr(parent, f) for f in _RULE_TYPES if getattr(spec, f) is None})
+
+
+def _check_rules(path: tuple[str | int, ...], spec: PropertySpec, inherited: PropertySpec | None) -> None:
+    """Reject a value rule its property's type cannot have, or that no value or no SDK can apply.
+
+    @param path (tuple[str | int, ...]): the property's location.
+    @param spec (PropertySpec): the property as declared.
+    @param inherited (PropertySpec | None): the parent type's property of that name, or None.
+    """
+    for field, types in _RULE_TYPES.items():
+        value = getattr(spec, field)
+        if value is None:
+            continue
+        if spec.type not in types:
+            wanted = " or ".join(repr(t) for t in types)
+            raise _consistency_error((*path, field), f"needs a property of type {wanted}, got {spec.type!r}")
+        if field == "enum" and not value:
+            raise _consistency_error((*path, field), "must list at least one value")
+        if field == "pattern" and pattern_atoms(value) is None:
+            raise _consistency_error(
+                (*path, field),
+                f"unsupported pattern {value!r}; it matches the whole value and takes characters, ., \\d, \\w, "
+                "[...] classes, and the repeats *, +, ?, {n}, {n,}, and {n,m}, in at most 100 parts",
+            )
+        if field in ("minimum", "maximum") and abs(value) > MAX_SAFE_INTEGER:
+            limit = f"<= {MAX_SAFE_INTEGER}" if value > 0 else f">= {-MAX_SAFE_INTEGER}"
+            raise _consistency_error((*path, field), f"must be {limit}")
+    spec = _inherit_rules(spec, inherited)
+    if spec.minimum is not None and spec.maximum is not None and spec.minimum > spec.maximum:
+        raise _consistency_error(path, f"minimum {spec.minimum} is greater than maximum {spec.maximum}")
+
+
 def _check_property_specs(
     path: tuple[str | int, ...], specs: list[PropertySpec], inherited: list[PropertySpec], parent: str | None
 ) -> None:
-    """Reject a property declared twice on one type, or declared with another type than its parent type gives it.
+    """Reject a property declared twice, declared with another type than its parent type gives it, or with a bad rule.
 
     @param path (tuple[str | int, ...]): the type's location.
     @param specs (list[PropertySpec]): the type's own property specs.
     @param inherited (list[PropertySpec]): the parent type's property specs, own and inherited.
     @param parent (str | None): the parent type name, or None.
     """
-    given = {spec.name: spec.type for spec in inherited}
+    given = {spec.name: spec for spec in inherited}
     seen: set[str] = set()
     for j, spec in enumerate(specs):
         if spec.name in seen:
             raise _consistency_error((*path, "properties", j, "name"), f"duplicate property {spec.name!r}")
         seen.add(spec.name)
-        expected = given.get(spec.name, spec.type)
+        expected = given.get(spec.name, spec).type
         if expected != spec.type:
             raise _consistency_error(
                 (*path, "properties", j, "type"),
                 f"property {spec.name!r} is {expected!r} in parent type {parent!r}, got {spec.type!r}",
             )
+        _check_rules((*path, "properties", j), spec, given.get(spec.name))
 
 
 def _check_aliases_not_blank(types: Sequence[EntityType | RelationType], kind: str) -> None:
@@ -290,8 +372,8 @@ class Schema(TopInputModel):
         """Reject a schema whose types contradict each other, naming the first problem by its path.
 
         @return (Schema): the schema; raises ValueError on a duplicate name or property, a blank alias, an alias or
-            synonym of another type, an unknown or cyclic parent, a property retyped from its parent type, an endpoint
-            type that is no entity type name or alias, or an impossible endpoint count.
+            synonym of another type, an unknown or cyclic parent, a property retyped from its parent type, a value rule
+            that cannot apply, an endpoint type that is no entity type name or alias, or an impossible endpoint count.
         """
         names: set[str] = set()
         for i, entity in enumerate(self.entities):
@@ -427,8 +509,8 @@ class Schema(TopInputModel):
         """Render this schema as a Neo4j graph schema JSON object, the format neo4j-graphrag reads.
 
         Required properties become EXISTENCE constraints and endpoint types become every source and target
-        pattern. Fields with no Neo4j counterpart (name, version, parent, cardinality, json types, one-sided
-        endpoints) are listed in one warning on the selfgraph logger.
+        pattern. Fields with no Neo4j counterpart (name, version, parent, cardinality, value rules, json types,
+        one-sided endpoints) are listed in one warning on the selfgraph logger.
 
         @return (dict[str, Any]): node_types, relationship_types, patterns, and constraints.
         """
@@ -889,7 +971,7 @@ def _lineage(entity: EntityType, index: dict[str, EntityType]) -> Iterator[Entit
 
 
 def _property_specs(entity: EntityType, index: dict[str, EntityType]) -> list[PropertySpec]:
-    """Collect an entity type's property specs with those inherited through parents, the nearest declaration winning.
+    """Collect an entity type's property specs, its own and its parents', the nearest declaration of each rule winning.
 
     @param entity (EntityType): the type.
     @param index (dict[str, EntityType]): the entity type index.
@@ -898,7 +980,8 @@ def _property_specs(entity: EntityType, index: dict[str, EntityType]) -> list[Pr
     specs: dict[str, PropertySpec] = {}
     for current in _lineage(entity, index):
         for spec in current.properties:
-            specs.setdefault(spec.name, spec)
+            own = specs.get(spec.name)
+            specs[spec.name] = spec if own is None else _inherit_rules(own, spec)
     return list(specs.values())
 
 
@@ -939,6 +1022,25 @@ def _is_iso_time(text: str) -> bool:
     return True
 
 
+def _property_rules(spec: PropertySpec) -> list[tuple[str, Callable[[Any], bool]]]:
+    """List the value rules a property declares, each as the text a warning and a prompt share and its check.
+
+    @param spec (PropertySpec): the property.
+    @return (list[tuple[str, Callable[[Any], bool]]]): each rule's text with a check of a value of the declared type.
+    """
+    enum, low, high, pattern = spec.enum, spec.minimum, spec.maximum, spec.pattern
+    rules: list[tuple[str, Callable[[Any], bool]]] = []
+    if enum is not None:
+        rules.append((f"one of {enum}", lambda value: value in enum))
+    if low is not None:
+        rules.append((f">= {low}", lambda value: value >= low))
+    if high is not None:
+        rules.append((f"<= {high}", lambda value: value <= high))
+    if pattern is not None:
+        rules.append((f"text matching {pattern!r}", lambda value: matches_pattern(pattern, value)))
+    return rules
+
+
 def _check_properties(
     kind: str, ref: str, properties: Mapping[str, object], specs: list[PropertySpec]
 ) -> list[InsertWarning]:
@@ -960,13 +1062,24 @@ def _check_properties(
                 )
             )
     for spec in specs:
-        if spec.name in properties and not _type_ok(properties[spec.name], spec.type):
+        value = properties.get(spec.name)
+        if value is None:
+            continue
+        if not _type_ok(value, spec.type):
             warnings.append(
                 InsertWarning(
                     code="property_type_mismatch",
                     message=f"{kind} {ref} property {spec.name!r} should be {spec.type}",
                 )
             )
+            continue
+        warnings.extend(
+            InsertWarning(
+                code="property_rule_violation", message=f"{kind} {ref} property {spec.name!r} should be {text}"
+            )
+            for text, holds in _property_rules(spec)
+            if not holds(value)
+        )
     return warnings
 
 
@@ -1072,15 +1185,16 @@ def schema_violations(
     @param entities (Sequence[Entity]): every entity; placeholders are left out.
     @param relations (Sequence[Relation]): every current relation.
     @param schema (Schema): the schema.
-    @return (dict[str, list[str]]): missing_required_property, property_type_mismatch, endpoint_type_violation, and
-        cardinality_violation, each with the entity or relation ids that break it; for cardinality, the entities over
-        a max_count.
+    @return (dict[str, list[str]]): missing_required_property, property_type_mismatch, property_rule_violation,
+        endpoint_type_violation, and cardinality_violation, each with the entity or relation ids that break it; for
+        cardinality, the entities over a max_count.
     """
     index = _entity_index(schema)
     declared = _relation_index(schema)
     found: dict[str, list[str]] = {
         "missing_required_property": [],
         "property_type_mismatch": [],
+        "property_rule_violation": [],
         "endpoint_type_violation": [],
         "cardinality_violation": [],
     }
@@ -1321,7 +1435,13 @@ def render_schema_catalog(schema: Schema) -> tuple[str, str]:
     for relation in schema.relations:
         froms = "/".join(relation.from_.types) or "any"
         tos = "/".join(relation.to.types) or "any"
-        relation_lines.append(f"- {normalize_rel_type(relation.type)} ({froms} -> {tos})")
+        ruled = [
+            f"{spec.name} ({spec.type}, {', '.join(text for text, _ in rules)})"
+            for spec in relation.properties
+            if (rules := _property_rules(spec))
+        ]
+        suffix = f". properties: {'; '.join(ruled)}" if ruled else ""
+        relation_lines.append(f"- {normalize_rel_type(relation.type)} ({froms} -> {tos}){suffix}")
     entity_block = ""
     if entity_lines:
         entity_block = "Extract entities using these known types where they fit:\n" + "\n".join(entity_lines)

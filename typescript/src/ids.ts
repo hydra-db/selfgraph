@@ -57,6 +57,7 @@ const MARK = new RegExp(`^[${MARK_CLASS}]$`, "u");
 export const FORMAT = new RegExp(`[${FORMAT_CLASS}]`, "gu");
 const PUNCT = new RegExp(`[^${WORD_CLASS}${PY_WS_CLASS}${MARK_CLASS}${SYMBOL_CLASS}]+`, "gu");
 const SYMBOL = new RegExp(`[${SYMBOL_CLASS}]+`, "gu");
+const HIDDEN = /[\u00ad\u200b\u2060\u3164\ufeff\uffa0]|\u17b4|\u17b5/gu;
 export const TRADE_MARKS = /[\u00a9\u00ae\u2120\u2122]/gu;
 const NON_IDENT = new RegExp(`[^${WORD_CLASS}${MARK_CLASS}]+`, "gu");
 const DOTTED = new RegExp(
@@ -165,6 +166,16 @@ export function wordRuns(text: string): string[] {
  */
 export function normalizeText(value: string): string {
   return value.normalize("NFC");
+}
+
+/**
+ * Drop the invisible characters that never change how a name reads, then NFC-normalize and strip it.
+ *
+ * @param value (string): the name, alias, or type as given.
+ * @return (string): the text as stored; joiners, direction marks, and variation selectors stay, since they shape text.
+ */
+export function cleanName(value: string): string {
+  return pyStrip(normalizeText(value.replace(HIDDEN, "")));
 }
 
 /**
@@ -298,7 +309,7 @@ export function entityId(type: string, name: string): string {
     requireStr("entity type", type);
     requireStr("entity name", name);
     rejectTypeColon(type);
-    const t = normalizeText(type);
+    const t = cleanName(type);
     return `${slug(t)}:${canonicalName(t, name)}`;
   });
 }

@@ -1261,6 +1261,32 @@ def test_fuzzy_mode_keeps_distinct_names_apart():
     assert "person:bobby-tables-jr" in [e.id for e in res.entities]
 
 
+def test_fuzzy_mode_keeps_names_that_only_start_alike_apart():
+    g = fresh_graph("res", resolver="fuzzy")
+    names = ["Austria", "Australia", "Niger", "Nigeria", "Bank of Austria", "Bank of Australia"]
+    typos = ["Microsoft", "Microsft", "Tchaikovsky", "Tchaikovskii"]
+    res = run(g.insert.facts({"entities": [{"type": "Place", "name": n} for n in names + typos]}))
+    assert sorted((m.absorbed_id, m.survivor_id) for m in res.merges) == [
+        ("place:microsft", "place:microsoft"),
+        ("place:tchaikovskii", "place:tchaikovsky"),
+    ]
+    low = DefaultResolver(fuzzy=True, threshold=0.87)
+    assert low.score(EntityInput(type="Place", name="Australia"), run(g.entities.get("place:austria"))) is not None
+    assert not distinct_names("Kathryn Smith", "Katherine Smith", 0.8)
+
+
+def test_an_alias_with_an_invisible_character_merges_no_more_than_the_plain_one():
+    g = fresh_graph("res", resolver="default")
+    run(g.insert.facts({"entities": [{"type": "Person", "name": n} for n in ("The Manager", "Bob Stone")]}))
+    for name, alias, merged in (
+        ("Alice", "The Manager", []),
+        ("Carol", "The\u200b Manager", []),
+        ("Dan", "Bob\u200b Stone", ["person:bob-stone"]),
+    ):
+        res = run(g.insert.facts({"entities": [{"type": "Person", "name": name, "aliases": [alias]}]}))
+        assert [m.survivor_id for m in res.merges] == merged
+
+
 def test_a_thing_merges_into_a_typed_entity_by_name_but_never_the_reverse():
     g = fresh_graph("res", resolver="default")
     things = {"entities": [{"type": "Thing", "name": "Robert Johnson"}, {"type": "Person", "name": "Robert Johnson"}]}

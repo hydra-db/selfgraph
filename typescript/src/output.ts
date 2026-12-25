@@ -203,6 +203,7 @@ function insertLines(data: Json, quiet: boolean, color: boolean): string[] {
       lines.push(`${key}: ${tally(changes(items, data.created_at), CHANGES, color) || "none"}`);
     }
   }
+  if (data.held?.length) lines.push(`held: ${count(data.held.length, "fact")} whose quote failed the check`);
   const retired: unknown[] = data.source_diff?.retired ?? [];
   return retired.length ? [...lines, `retired: ${count(retired.length, "relation")}`] : lines;
 }

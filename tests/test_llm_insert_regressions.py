@@ -1,7 +1,8 @@
 import pytest
 from helpers import FakeLLM, fresh_graph, run
 
-from selfgraph import ExtractionError, relation_id
+from selfgraph import ExtractionError, HeldFact, relation_id
+from selfgraph._ops import restated_by_held
 from selfgraph.errors import HINTS
 
 
@@ -296,3 +297,103 @@ def test_1556_extracted_rows_that_clash_through_schema_aliases_name_the_stored_i
         "person:cy": ("WORKS_AT", "organization:acme", {"a": 1, "b": 2}),
     }
     assert stored["person:bob"].event_time.isoformat() == "2024-01-01T00:00:00.000002+00:00"
+
+
+QUOTED = {name: {"quotes": True} for name in ("relations", "preferences", "decisions")}
+
+
+def quoted_graph(name, relations=(), preferences=(), decisions=()):
+    replies = {
+        "_QuotedRelationsOut": {"relations": list(relations)},
+        "_QuotedPreferencesOut": {"preferences": list(preferences)},
+        "_QuotedDecisionsOut": {"decisions": list(decisions)},
+    }
+    return fresh_graph(name, llm=FakeLLM(replies), llm_tasks=QUOTED)
+
+
+def stated(from_entity, type_, to_entity, quote):
+    return {"from_entity": from_entity, "type": type_, "to_entity": to_entity, "quote": quote}
+
+
+def test_a_quoted_pass_stores_the_quotes_it_finds_and_holds_the_other_facts():
+    text = "Ann works at Acme.\nBob   leads Globex, and Bob likes tea."
+    g = quoted_graph(
+        "quotes-held",
+        [
+            stated("Ann", "WORKS_AT", "Acme", "Ann works at Acme"),
+            stated("Bob", "LEADS", "Globex", "bob leads globex"),
+            stated("Ann", "OWNS", "Mars", "Ann owns Mars"),
+            stated("Ann", "KNOWS", "Bob", " at "),
+            stated("Ann", "KNOWS", "Bob", None),
+        ],
+        [
+            {"subject_entity": "Bob", "key": "drink", "value_entity": "tea", "quote": "Bob likes tea"},
+            {"subject_entity": "Bob", "key": "drink", "value_entity": "rum", "quote": "Bob likes rum"},
+        ],
+        [{"title": "Move", "steps": [{"from_entity": "Ann", "type": "LEFT", "to_entity": "Acme"}], "quote": "we move"}],
+    )
+    result = run(g.insert.text(text, source_id="note"))
+    found = {}
+    for rel in result.relations:
+        [ev] = run(g.relations.evidence(rel.id)).items
+        assert text[ev.start_offset : ev.end_offset] == ev.quote and ev.chunk_id is not None
+        found[rel.type] = (ev.quote, ev.alignment)
+    assert found == {"WORKS_AT": ("Ann works at Acme", "exact"), "LEADS": ("Bob   leads Globex", "normalized")}
+    assert [(h.kind, h.reason, h.quote, h.fact.get("type"), h.source_id) for h in result.held] == [
+        ("relation", "quote_not_found", "Ann owns Mars", "OWNS", "note"),
+        ("relation", "quote_too_short", " at ", "KNOWS", "note"),
+        ("relation", "quote_missing", None, "KNOWS", "note"),
+        ("preference", "quote_not_found", "Bob likes rum", None, "note"),
+        ("decision", "quote_not_found", "we move", None, "note"),
+    ]
+    assert len(result.preferences) == 1 and result.decisions == [] and result.warnings == []
+    assert run(g.entities.get("thing:mars")) is None
+
+
+def test_a_pass_without_quotes_keeps_its_prompt_and_output_model():
+    g = fresh_graph("quotes-off", llm=FakeLLM(), llm_tasks={"relations": {"quotes": True}})
+    run(g.insert.text("Ann works at Acme."))
+    asked = {name: "`quote`" in user for name, _, user in g._llm.calls}
+    assert asked == {
+        "_EntitiesOut": False,
+        "_QuotedRelationsOut": True,
+        "_PreferencesOut": False,
+        "_DecisionsOut": False,
+    }
+
+
+def test_a_quote_from_a_continued_table_keeps_its_place_in_the_text():
+    text = "| Name | Team |\n|---|---|\n" + "".join(f"| Person{i} | Team{i} |\n" for i in range(40))
+    row = "| Person39 | Team39 |"
+    facts = [stated("Ann", "LEADS", "Acme", row), stated("Ann", "OWNS", "Acme", f"|---|---|\n{row}")]
+    g = quoted_graph("quotes-table", facts)
+    given = run(g.insert.extract(text, source_id="note", chunking="markdown", chunk_size=80, chunk_overlap=0))
+    cited = [(rel.type, ev.quote, ev.start_offset, ev.end_offset) for rel in given.relations for ev in rel.evidence]
+    assert cited == [("LEADS", row, text.index(row), text.index(row) + len(row))]
+
+
+def test_held_facts_read_the_older_facts_once(monkeypatch):
+    facts = [stated("Hub", "KNOWS", f"P{i}", f"Hub knows P{i}") for i in range(12)]
+    g = quoted_graph("quotes-reads", facts)
+    ids = {r.id for r in run(g.insert.text(". ".join(f["quote"] for f in facts), source_id="note")).relations}
+    read, reads = g.store.get_current_edge, []
+    monkeypatch.setattr(g.store, "get_current_edge", lambda ns, rid: reads.append(rid) or read(ns, rid))
+    held = [HeldFact(kind="relation", reason="quote_missing", fact=f) for f in facts[1:]]
+    first = relation_id("thing:hub", "KNOWS", "thing:p0")
+    assert run(restated_by_held(g.store, g.namespace, ids, held)) == ids - {first}
+    assert len(reads) == 12
+
+
+def test_a_held_fact_does_not_retire_the_same_fact_an_older_version_stated():
+    works, leads = (
+        stated("Ann", "WORKS_AT", "Acme", "Ann works at Acme"),
+        stated("Ann", "LEADS", "Globex", "Ann leads Globex"),
+    )
+    g = quoted_graph("quotes-replace", [works, leads])
+    first = run(g.insert.text("Ann works at Acme. Ann leads Globex.", source_id="note"))
+    kept, gone = (next(r.id for r in first.relations if r.type == t) for t in ("WORKS_AT", "LEADS"))
+    g._llm.responses["_QuotedRelationsOut"] = {"relations": [{**works, "quote": "Ann is employed by Acme"}]}
+    second = run(g.insert.text("Ann works at Acme.", source_id="note", replace_source=True))
+    assert [h.reason for h in second.held] == ["quote_not_found"]
+    assert second.source_diff.retired == [gone]
+    assert [r.id for r in run(g.relations.list()).items] == [kept]

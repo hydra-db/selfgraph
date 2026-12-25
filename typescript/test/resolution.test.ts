@@ -352,7 +352,7 @@ function suite(spec: StoreSpec) {
       "carried",
     ]);
     expect(rewrite!.evidence.map((ev) => Object.keys(ev))).toEqual([
-      ["source_id", "source_version", "chunk_id", "quote", "start_offset", "end_offset", "confidence"],
+      ["source_id", "source_version", "chunk_id", "quote", "start_offset", "end_offset", "confidence", "alignment"],
     ]);
   });
 
@@ -588,6 +588,34 @@ function suite(spec: StoreSpec) {
     const res = await g.insert.facts({ entities: names.map((name) => ({ type: "Person", name })) });
     expect(res.merges).toEqual([]);
     expect(await ids(g)).toHaveLength(names.length);
+  });
+
+  it("keeps names that only start alike apart when fuzzy", async () => {
+    const names = ["Austria", "Australia", "Niger", "Nigeria", "Bank of Austria", "Bank of Australia"];
+    const typos = ["Microsoft", "Microsft", "Tchaikovsky", "Tchaikovskii"];
+    const g = open({ resolver: "fuzzy" });
+    const res = await g.insert.facts({ entities: [...names, ...typos].map((name) => ({ type: "Place", name })) });
+    expect(res.merges.map((m) => [m.absorbed_id, m.survivor_id]).sort()).toEqual([
+      ["place:microsft", "place:microsoft"],
+      ["place:tchaikovskii", "place:tchaikovsky"],
+    ]);
+    expect(distinctNames("Kathryn Smith", "Katherine Smith", 0.8)).toBe(false);
+  });
+
+  it("merges on an alias with an invisible character no more than on the plain one", async () => {
+    const g = open({ resolver: "default" });
+    await g.insert.facts({ entities: ["The Manager", "Bob Stone"].map((name) => ({ type: "Person", name })) });
+    for (const [name, alias, merged] of [
+      ["Alice", "The Manager", []],
+      ["Carol", "The\u200b Manager", []],
+      ["Dan", "Bob\u200b Stone", ["person:bob-stone"]],
+    ] as const) {
+      const res = await g.insert.facts({ entities: [{ type: "Person", name, aliases: [alias] }] });
+      expect(
+        res.merges.map((m) => m.survivor_id),
+        name,
+      ).toEqual(merged);
+    }
   });
 
   it("keeps names ending in different capitals apart", () => {

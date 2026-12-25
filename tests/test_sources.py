@@ -262,6 +262,17 @@ def test_sources_erase_takes_back_the_values_only_that_source_wrote():
     assert secret not in run(g.diff("2000-01-01")).model_dump_json()
 
 
+def test_sources_erase_keeps_an_alias_another_source_spells_with_an_invisible_character():
+    g = fresh_graph("sources-erase-alias")
+    run(g.entities.create("Acme", "Company"))
+    for source, alias in (("plain", "Zeta"), ("hidden", "Ze\u200bta")):
+        run(g.insert.facts({"entities": [{"type": "Company", "name": "Acme", "aliases": [alias]}]}, source_id=source))
+    run(g.sources.erase("plain"))
+    assert run(g.entities.get("company:acme")).aliases == ["Zeta"]
+    run(g.sources.erase("hidden"))
+    assert run(g.entities.get("company:acme")).aliases == []
+
+
 def test_sources_erase_keeps_a_created_entity_and_drops_the_merges_that_moved_the_source():
     g = fresh_graph("sources-erase-created")
     run(g.entities.create("Ann", "Person"))

@@ -281,7 +281,7 @@ const SCHEMA_ARGS =
   " supersede or llm above the server's, and schema cannot set a max_count while the mode in effect retires relations.";
 const INSERT_REPLY =
   " The reply lists the ids of the first 50 entities, relations, preferences, decisions, and merges, the first 50" +
-  " warnings with at least one of each code, and the first 50 of source_diff's kept, added, and retired, counts every" +
+  " held facts, the first 50 warnings with at least one of each code, and the first 50 of source_diff's kept, added, and retired, counts every" +
   " list in counts, and sets truncated when a list was cut; full_result returns every full record.";
 /**
  * Refuse write arguments that would loosen the server's policy under its tool profile.
@@ -379,15 +379,16 @@ function cutDiff(diff: Record<string, string[]>): Record<string, number> {
  * @param data (Record<string, unknown>): the insert result as JSON.
  * @param fullResult (boolean): return the result as is.
  * @return (Record<string, unknown>): the result with the first DEFAULT_PAGE_LIMIT ids of each record list, the first
- *   warnings (one per code), counts of each full list, and truncated true when a list was cut.
+ *   held facts, the first warnings (one per code), counts of each full list, and truncated true when a list was cut.
  */
 export function boundedInsert(data: Record<string, unknown>, fullResult = false): Record<string, unknown> {
   if (fullResult) return data;
   const counts: Record<string, unknown> = {};
   let truncated = false;
-  for (const key of [...INSERT_RECORDS, "warnings"] as const) {
+  for (const key of [...INSERT_RECORDS, "held", "warnings"] as const) {
     const list = data[key] as JsonList;
-    const kept = key === "warnings" ? firstWarnings(list) : list.slice(0, DEFAULT_PAGE_LIMIT).map((r) => r.id);
+    const page = list.slice(0, DEFAULT_PAGE_LIMIT);
+    const kept = key === "warnings" ? firstWarnings(list) : key === "held" ? page : page.map((r) => r.id);
     counts[key] = list.length;
     truncated ||= kept.length < list.length;
     data[key] = kept;

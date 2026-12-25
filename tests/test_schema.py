@@ -593,6 +593,119 @@ def test_validation_messages(spec, facts, expected):
     assert [w.message for w in warnings(spec, facts)] == expected
 
 
+RULES_SPEC = {
+    "entities": [
+        {
+            "name": "Item",
+            "properties": [
+                {"name": "status", "enum": ["open", "it's done"]},
+                {"name": "qty", "type": "integer", "minimum": 1.0, "maximum": 10},
+                {"name": "ratio", "type": "float", "minimum": -0.5, "maximum": 1e-7},
+                {"name": "sku", "pattern": r"[A-Z]{2,3}-\d+"},
+            ],
+        },
+        {"name": "Part", "parent": "Item", "properties": [{"name": "qty", "type": "integer", "maximum": 5}]},
+    ],
+    "relations": [{"type": "HOLDS", "properties": [{"name": "since", "type": "integer", "minimum": 1900}]}],
+}
+
+
+def test_property_rules_check_values_and_reach_subtypes():
+    def check(etype, **properties):
+        return [
+            (w.code, w.message.partition(" property ")[2])
+            for w in warnings(RULES_SPEC, {"entities": [{"type": etype, "name": "X", "properties": properties}]})
+        ]
+
+    broken = "property_rule_violation"
+    assert check("Item", status="it's done", qty=10, ratio=0, sku="AB-12") == []
+    assert check("Item", status=None, qty=None, ratio=None, sku=None) == []
+    assert check("Item", status="shut", qty=0, ratio=0.1, sku="AB-12\n") == [
+        (broken, """'status' should be one of ['open', "it's done"]"""),
+        (broken, "'qty' should be >= 1"),
+        (broken, "'ratio' should be <= 1e-07"),
+        (broken, r"'sku' should be text matching '[A-Z]{2,3}-\\d+'"),
+    ]
+    assert check("Item", qty="0", status=1) == [
+        ("property_type_mismatch", "'status' should be string"),
+        ("property_type_mismatch", "'qty' should be integer"),
+    ]
+    assert check("Part", qty=6) == [(broken, "'qty' should be <= 5")]
+    assert [text for _, text in check("Part", qty=0)] == ["'qty' should be >= 1"]
+
+
+@pytest.mark.parametrize(
+    ("pattern", "good", "bad"),
+    [
+        (".", ["a", "\n", "\r", "\u2028", "💥"], ["", "ab"]),
+        (r"\d+", ["0", "123"], ["", "٣", "1a", "1\n"]),
+        ("[^a-c]{2}", ["dé", "💥💥"], ["da", "d"]),
+        (r"[^@]+@[^@]+\.\w{2,}", ["a@b.co"], ["a@b", "a@@b.co"]),
+        (".*.*.*.*.*.*!", ["a!"], ["a" * 5000]),
+        (".*" * 100, ["", "a" * 10_000], ["a" * 10_001]),
+    ],
+)
+def test_patterns_match_the_whole_value(pattern, good, bad):
+    spec = {"entities": [{"name": "T", "properties": [{"name": "p", "pattern": pattern}]}]}
+
+    def ok(value):
+        return not codes(spec, {"entities": [{"type": "T", "name": "x", "properties": {"p": value}}]})
+
+    assert [v for v in good if not ok(v)] == []
+    assert [v for v in bad if ok(v)] == []
+
+
+@pytest.mark.parametrize(
+    ("prop", "message"),
+    [
+        ({"enum": []}, ".enum: must list at least one value"),
+        ({"type": "integer", "enum": ["1"]}, ".enum: needs a property of type 'string', got 'integer'"),
+        ({"minimum": 1}, ".minimum: needs a property of type 'integer' or 'float', got 'string'"),
+        ({"type": "json", "pattern": "a"}, ".pattern: needs a property of type 'string', got 'json'"),
+        ({"type": "integer", "minimum": 2, "maximum": 1.5}, ": minimum 2 is greater than maximum 1.5"),
+        ({"type": "float", "maximum": 1e300}, ".maximum: must be <= 9007199254740991"),
+        ({"type": "float", "minimum": -(2**53)}, ".minimum: must be >= -9007199254740991"),
+        ({"type": "float", "minimum": True}, ".minimum: expected number"),
+        ({"pattern": "^a$"}, ".pattern: unsupported pattern '^a$'; it matches the whole value"),
+        ({"pattern": "[z-a]"}, ".pattern: unsupported pattern '[z-a]'; it matches the whole value"),
+        ({"type": "float", "minimum": float("nan")}, ".minimum: expected number"),
+        ({"pattern": "a" * 101}, f".pattern: unsupported pattern '{'a' * 101}'; it matches the whole value"),
+    ],
+)
+def test_property_rules_that_cannot_apply_are_rejected(prop, message):
+    with pytest.raises(ValidationError) as err:
+        as_schema({"entities": [{"name": "T", "properties": [{"name": "p", **prop}]}]})
+    assert str(err.value).startswith(f"invalid schema: entities[0].properties[0]{message}")
+
+
+def test_a_subtype_rule_must_fit_the_inherited_one():
+    child = {"name": "Part", "parent": "Item", "properties": [{"name": "qty", "type": "integer", "minimum": 11}]}
+    with pytest.raises(ValidationError, match=r"entities\[1\].properties\[0\]: minimum 11 is greater than maximum 10"):
+        as_schema({"entities": [RULES_SPEC["entities"][0], child]})
+
+
+def test_strict_mode_stores_nothing_that_breaks_a_property_rule():
+    graph = fresh_graph("rules", schema=RULES_SPEC, schema_mode="strict")
+
+    async def go():
+        with pytest.raises(ValidationError, match="'qty' should be <= 10") as err:
+            await graph.entities.create("Bolt", "Item", properties={"qty": 11})
+        assert err.value.code == "schema_violation"
+        assert await graph.entities.get("item:bolt") is None
+        await graph.entities.create("Bolt", "Item", properties={"qty": 10})
+        with pytest.raises(ValidationError, match="'since' should be >= 1900"):
+            await graph.relations.create("item:bolt", "HOLDS", "item:bolt", properties={"since": 1899})
+
+    run(go())
+    assert new_graph(store=graph.store, namespace=graph.namespace).schema == Schema.model_validate(RULES_SPEC)
+
+
+def test_the_extraction_prompt_lists_relation_property_rules():
+    assert render_schema_catalog(Schema.model_validate(RULES_SPEC))[1].endswith(
+        "- HOLDS (any -> any). properties: since (integer, >= 1900)"
+    )
+
+
 def test_datetime_properties_must_be_iso_8601():
     spec = {"entities": [{"name": "Event", "properties": [{"name": "at", "type": "datetime"}]}]}
 

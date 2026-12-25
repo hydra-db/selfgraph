@@ -369,6 +369,14 @@ def test_phrase_bonus_needs_the_words_next_to_each_other_in_one_sentence_as_writ
     assert [(h.passage.source_id, h.matched) for h in found] == [("soft", ["alpha", "beta"])]
 
 
+def test_a_full_passage_cache_drops_every_eighth_entry(monkeypatch):
+    monkeypatch.setattr(retrieval, "_PASSAGE_CACHE", 16)
+    cache = {}
+    for i in range(17):
+        retrieval._remember(cache, str(i), i)
+    assert list(cache.values()) == [i for i in range(17) if i not in (0, 8)]
+
+
 def test_search_and_retrieve_tokenize_each_passage_once(monkeypatch):
     g = fresh_graph("search")
     g.store.passage_index = None

@@ -131,12 +131,19 @@ describe("ids match Python byte for byte", () => {
       "Ac\ufeffme",
       "Ac\u180bme",
       "Acme\u180f",
+      "Ac\u034fme",
+      "Ac\u115fme",
+      "Acme\u1160",
+      "Acme\u17b4",
+      "Acme\u3164",
+      "Acme\uffa0",
     ])
       expect(entityId("Person", name), JSON.stringify(name)).toBe("person:acme");
+    expect(entityId("Comp\u200bany\u3164", "Acme Inc")).toBe("company:acme");
   });
 
   it("treats a name made only of format characters as empty", () => {
-    for (const name of ["\u200b", "\u2060", "\ufeff", " \u200b ", "\u200b\u2060", "\u00ad", "\u180b"])
+    for (const name of ["\u200b", "\u2060", "\ufeff", " \u200b ", "\u200b\u2060", "\u00ad", "\u180b", "\u3164"])
       expect(() => entityId("Person", name), JSON.stringify(name)).toThrow(/entity name cannot be empty/);
   });
 
@@ -501,6 +508,8 @@ describe("entity resolution scores and decisions match Python", () => {
     for (const [a, b, expected] of fxr.name_similarity) expect(nameSimilarity(a, b), `${a} / ${b}`).toBe(expected);
     for (const [a, b, expected] of fxr.distinct) expect(distinctNames(a, b), `${a} / ${b}`).toBe(expected);
     for (const [a, b, expected] of fxr.distinct_low) expect(distinctNames(a, b, 0.8), `${a} / ${b}`).toBe(expected);
+    for (const [a, b, expected] of fxr.distinct_strict)
+      expect(distinctNames(a, b, 0.92, true), `${a} / ${b}`).toBe(expected);
     for (const [s, a, expected] of fxr.merge_id) expect(entityMergeId(s, a)).toBe(expected);
   });
 
