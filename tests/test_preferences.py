@@ -461,6 +461,66 @@ def test_an_insert_supersedes_an_opposite_stance_and_warns_once():
     assert run(g.insert.facts(flipped)).warnings == []
 
 
+def state_stance(g, source, stance="preference", **fields):
+    pref = {"subject_entity": "person:soham", "key": "database", "value_entity": "company:neo4j", "stance": stance}
+    return run(g.insert.facts({"preferences": [{**pref, **fields}]}, source_id=source))
+
+
+def test_a_new_source_that_states_a_retired_stance_makes_it_current_and_an_old_one_does_not():
+    g = new_graph()
+    seed(g)
+    liked = state_stance(g, "mon").preferences[0]
+    avoided = state_stance(g, "tue", "disinterest").preferences[0]
+    replayed = state_stance(g, "mon")
+    assert replayed.warnings == [] and not replayed.preferences[0].is_current
+    again = state_stance(g, "wed")
+    assert [w.code for w in again.warnings] == ["preference_superseded"]
+    assert again.preferences[0].id == liked.id and again.preferences[0].revision == 2
+    for source, stance in (("mon", "preference"), ("tue", "disinterest"), ("wed", "preference")):
+        assert state_stance(g, source, stance).warnings == []
+    assert run(g.preferences.list("person:soham")).items == [as_read(again.preferences[0])]
+    assert [p.revision for p in run(g.preferences.versions(avoided.id))] == [1]
+    later = state_stance(g, "mon", key="ide").preferences[0]
+    state_stance(g, "tue", "disinterest", key="ide", event_time="2999-01-01")
+    assert state_stance(g, "wed", key="ide").warnings == []
+    assert len(run(g.preferences.versions(later.id))) == 1
+
+
+def test_deleting_a_preference_brings_back_the_opposite_stance_still_stated_from_its_own_start():
+    g = new_graph()
+    seed(g)
+    liked = state_stance(g, "a", event_time="2020-01-01").preferences[0]
+    avoided = state_stance(g, "b", "disinterest", event_time="2022-01-01").preferences[0]
+    assert run(g.preferences.delete(avoided.id)).deleted_preference_versions == 1
+    [back] = run(g.preferences.list("person:soham")).items
+    assert (back.id, back.revision, back.event_time) == (liked.id, 2, liked.event_time)
+    assert "prefers Neo4j" in run(g.retrieve("Soham", as_of="2023-01-01")).context
+    first = state_stance(g, "b", "disinterest", event_time="2022-01-01").preferences[0]
+    second = state_stance(g, "c", "disinterest", id="preference:other", event_time="2023-01-01").preferences[0]
+    run(g.preferences.delete(first.id))
+    assert [p.id for p in run(g.preferences.list("person:soham")).items] == [second.id]
+    run(g.preferences.delete(second.id))
+    assert [p.id for p in run(g.preferences.list("person:soham")).items] == [liked.id]
+    made = run(g.preferences.create("person:soham", "ide", "company:neo4j"))
+    flipped = run(g.preferences.create("person:soham", "ide", "company:neo4j", stance="disinterest"))
+    run(g.preferences.delete(flipped.id))
+    assert run(g.preferences.get(made.id)).is_current
+
+
+@pytest.mark.parametrize("event_time", [None, "2021-01-01"])
+def test_a_stance_whose_rival_was_deleted_is_current_once_a_note_states_it(event_time):
+    g = new_graph()
+    seed(g)
+    liked = state_stance(g, "a").preferences[0]
+    avoided = state_stance(g, "b", "disinterest").preferences[0]
+    run(g.sources.retire("a"))
+    run(g.preferences.delete(avoided.id))
+    assert run(g.preferences.list("person:soham")).items == []
+    stated = state_stance(g, "c", event_time=event_time)
+    assert stated.warnings == [] and stated.preferences[0].id == liked.id
+    assert run(g.preferences.list("person:soham")).items == [as_read(stated.preferences[0])]
+
+
 def test_a_changed_insert_reasserts_a_superseded_preference_from_now_not_its_old_event_time():
     g = new_graph()
     seed(g)

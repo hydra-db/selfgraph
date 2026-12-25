@@ -5402,6 +5402,27 @@ async function sourceRestoreBoundaries(graph: SelfGraph): Promise<unknown[]> {
   return result;
 }
 
+async function restatedStance(graph: SelfGraph): Promise<unknown[]> {
+  const pref = { subject_entity: "person:robert", key: "shell", value_entity: "tool:c" };
+  const out: unknown[] = [];
+  let last = "";
+  for (const [source_id, stance] of [
+    ["a", "preference"],
+    ["b", "disinterest"],
+    ["a", "preference"],
+    ["c", "preference"],
+    ["d", "disinterest"],
+  ] as const) {
+    const stated = await graph.insert.facts({ preferences: [{ ...pref, stance }] }, { source_id });
+    out.push(stated.preferences.map((p) => [p.id, p.revision, p.is_current]));
+    out.push(stated.warnings.map((w) => w.code));
+    last = stated.preferences[0]!.id;
+  }
+  await graph.preferences.delete(last);
+  const listed = (await graph.preferences.list("person:robert", { key: "shell" })).items;
+  return [...out, listed.map((p) => [p.id, p.revision])];
+}
+
 export async function write(graph: SelfGraph): Promise<Record<string, unknown>> {
   const out: Record<string, unknown> = {};
   const storedErrors: unknown[] = [];
@@ -5910,6 +5931,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   });
   const left = await joined.entities.merge("person:robert", "person:rob");
   out.merge_conflicts = left.warnings.map((w) => [w.code, w.message]);
+  out.restated_stance = await restatedStance(joined);
   const keeps = new SelfGraph(graph.store, {
     namespace: `${graph.namespace}_merge_retired`,
     resolver: "exact",

@@ -4360,6 +4360,29 @@ async def _source_restore_boundaries(graph):
     return result
 
 
+async def restated_stance(graph):
+    """State a stance, its opposite, and the stance again from an old and a new source, then delete the opposite one.
+
+    @param graph (SelfGraph): a graph that holds person:robert and tool:c.
+    @return (list): the preferences and warning codes of each insert, then the preferences current after the delete.
+    """
+    pref = {"subject_entity": "person:robert", "key": "shell", "value_entity": "tool:c"}
+    out = []
+    for source, stance in (
+        ("a", "preference"),
+        ("b", "disinterest"),
+        ("a", "preference"),
+        ("c", "preference"),
+        ("d", "disinterest"),
+    ):
+        stated = await graph.insert.facts({"preferences": [{**pref, "stance": stance}]}, source_id=source)
+        out.append([[p.id, p.revision, p.is_current] for p in stated.preferences])
+        out.append([w.code for w in stated.warnings])
+    await graph.preferences.delete(stated.preferences[0].id)
+    listed = (await graph.preferences.list("person:robert", key="shell")).items
+    return [*out, [[p.id, p.revision] for p in listed]]
+
+
 async def write(graph):
     from selfgraph.models import CypherResult
 
@@ -4841,6 +4864,7 @@ async def write(graph):
     )
     left = await joined.entities.merge("person:robert", "person:rob")
     out["merge_conflicts"] = [[w.code, w.message] for w in left.warnings]
+    out["restated_stance"] = await restated_stance(joined)
     keeps = SelfGraph(
         store=graph.store,
         namespace=f"{graph.namespace}_merge_retired",

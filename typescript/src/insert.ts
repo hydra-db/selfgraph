@@ -702,6 +702,7 @@ export class Insert {
         found,
         true,
         returned,
+        source.source_id,
       );
       const preferences = await reviseRestated(tx, ns, source.source_id, written, createdAt);
 

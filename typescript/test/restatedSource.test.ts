@@ -120,7 +120,7 @@ function suite(spec: StoreSpec): void {
       ["company:globex", "disinterest"],
       ["company:initech", "preference"],
     ];
-    expect(seen).toEqual([globex, initech, globex, initech, initech]);
+    expect(seen).toEqual([globex, initech, globex, initech, ["company:initech", "disinterest"]]);
   });
 
   it("1605 starts a returned fact again when its stored start is too early", async () => {

@@ -1986,6 +1986,7 @@ class SelfGraph:
                 created_at=created_at,
                 warnings=found,
                 returned=returned,
+                source_id=source_id,
             )
             preferences = await revise_restated(tx, ns, source_id, preferences, created_at)
 

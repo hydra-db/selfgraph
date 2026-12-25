@@ -7198,28 +7198,29 @@ async def _restore_stances(
     ns: str,
     retired: list[dict],
     support: Callable[[list[str]], Awaitable[tuple[dict[str, list[dict]], Callable[[dict], bool]]]],
-    at: datetime,
+    at: datetime | None,
     known: datetime,
-) -> None:
-    """Bring back the opposite stances some source-retired preferences had superseded that are still stated.
+) -> list[str]:
+    """Bring back the opposite stances some retired or deleted preferences had superseded that are still stated.
 
-    One comes back as a new current revision that starts when the preference that superseded it was retired.
+    One comes back as a new current revision that starts when the preference that superseded it was retired, or at its
+    own start when that preference was deleted.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
-    @param retired (list[dict]): the edge rows of the preferences the source retired, read before.
+    @param retired (list[dict]): the edge rows of the retired or deleted preferences, read before.
     @param support (Callable): given ids, reads their evidence rows and whether a row still counts.
-    @param at (datetime): when the preferences were retired.
+    @param at (datetime | None): when the preferences were retired, or None when they were deleted.
     @param known (datetime): the timestamp of the write.
-    @return (None): nothing.
+    @return (list[str]): the ids of the preferences that came back.
     """
     stale = await _stale_stances(runner, ns, retired)
     if not stale:
-        return
+        return []
     ids = [edge["props"]["id"] for edge in stale]
     rows, active = await support(ids)
     hand = await _written_by_hand(runner, ns, ids, rows)
-    retired_at = {e["props"]["id"]: from_iso(e["props"].get("invalidated_at")) or at for e in retired}
+    ends = {e["props"]["id"]: from_iso(e["props"].get("invalidated_at")) or at for e in retired} if at else {}
     restored = [
         (
             edge["type"],
@@ -7229,7 +7230,7 @@ async def _restore_stances(
                 **edge["props"],
                 "revision": _revision(edge) + 1,
                 "event_time": to_iso(
-                    max(effective_time(_preference_of(edge)), retired_at.get(edge["props"].get("invalidated_by"), at))
+                    max(effective_time(_preference_of(edge)), ends.get(edge["props"].get("invalidated_by"), _NEVER))
                 ),
                 "created_at": to_iso(known),
                 "is_current": True,
@@ -7245,6 +7246,7 @@ async def _restore_stances(
     if restored:
         await schedule(runner, ns, [props for *_, props in restored])
         await runner.create_edges(ns, L_PROFILE, L_ENTITY, restored)
+    return [props["id"] for *_, props in restored]
 
 
 def _source_version_start(row: dict, history: list[dict[str, Any]]) -> datetime:
@@ -7811,6 +7813,22 @@ async def require_preference_identities(runner: GraphPrimitives, ns: str, prefer
         _require_same_preference(pid, identities[pid], given)
 
 
+async def _stands_again(runner: GraphPrimitives, ns: str, pref: Preference, source_id: str | None) -> bool:
+    """Tell whether an unchanged statement of a preference its opposite stance retired makes it current again.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param pref (Preference): the retired preference.
+    @param source_id (str | None): the source of an undated statement written after the retirement, or None.
+    @return (bool): True when the source never stated it before, or the preference that retired it was deleted.
+    """
+    if source_id is not None:
+        stated = {"target_id": pref.id, "source_id": source_id}
+        if not await runner.match_nodes(ns, L_EVIDENCE, equals=stated, limit=1):
+            return True
+    return pref.invalidated_by is not None and not await preference_exists(runner, ns, pref.invalidated_by)
+
+
 async def upsert_preference(
     runner: GraphPrimitives,
     ns: str,
@@ -7821,12 +7839,14 @@ async def upsert_preference(
     warnings: list[InsertWarning] | None = None,
     settle: bool = True,
     returned: Collection[str] = frozenset(),
+    source_id: str | None = None,
 ) -> Preference:
     """Insert-semantics upsert of a preference: merge properties, versioning on change.
 
     A preference an interrupted update left with no current version is written again from its newest version. One an
-    opposite stance retired stays retired unless the write changes it or names an event time after its retirement,
-    one a replaced source retired is current again, and a reasserted one does not inherit the retired event time.
+    opposite stance retired stays retired unless the write changes it, names an event time after its retirement, or,
+    with settle, is an undated statement from a source that never stated it or finds the opposite stance deleted. One
+    a replaced source retired is current again, and a reasserted one does not inherit the retired event time.
     One given a start a correction replaced keeps the corrected one (see correct_preference).
     With settle, a preference that becomes current settles with its opposite stance by effective time (see
     _settle_preference).
@@ -7840,6 +7860,7 @@ async def upsert_preference(
     @param settle (bool): retire the opposite stance and warn on other values; merges and unmerges turn it off.
     @param returned (Collection[str]): the ids the source states again after its current text dropped them, which come
         back even when unchanged (see returned_targets).
+    @param source_id (str | None): the source that states it, or None without one.
     @return (Preference): the stored version, still retired when the write left a retired one unchanged.
     """
     _validate_strength(pref.strength)
@@ -7891,12 +7912,16 @@ async def upsert_preference(
     )
     if same and current is not None and to_iso(current.event_time) == to_iso(event_time):
         return current
+    ended = base.invalidated_at if base is not None else None
+    undated = source_id if named is None and ended is not None and created_at >= ended else None
     if (
-        same
-        and base.invalidated_at is not None
+        base is not None
+        and same
+        and ended is not None
         and not (named is None and pid in returned)
         and not _by_source(base.invalidated_by)
-        and (named is None or aware(named) <= base.invalidated_at)
+        and (named is None or aware(named) <= ended)
+        and not (settle and await _stands_again(runner, ns, base, undated))
     ):
         return base
     written = await _write_preference_version(
@@ -7919,6 +7944,7 @@ async def upsert_preferences(
     warnings: list[InsertWarning] | None = None,
     settle: bool = True,
     returned: Collection[str] = frozenset(),
+    source_id: str | None = None,
 ) -> list[Preference]:
     """Insert-semantics upsert of many preferences, folding the inputs that share an id into one write.
 
@@ -7935,6 +7961,7 @@ async def upsert_preferences(
     @param warnings (list[InsertWarning] | None): receives the stance and value warnings.
     @param settle (bool): passed to upsert_preference, and drops inputs a later opposite stance overrides.
     @param returned (Collection[str]): passed to upsert_preference.
+    @param source_id (str | None): passed to upsert_preference.
     @return (list[Preference]): each written input's stored version, in input order.
     """
     folded: dict[str, PreferenceInput] = {}
@@ -7967,6 +7994,7 @@ async def upsert_preferences(
             warnings=warnings,
             settle=settle,
             returned=returned,
+            source_id=source_id,
         )
         for pid, pref in folded.items()
         if not settle or last[(pref.subject_entity, _ids.preference_key(pref.key), pref.value_entity)] == pref.stance
@@ -8237,7 +8265,7 @@ async def list_preferences(
 
 
 async def delete_preference(runner: GraphPrimitives, ns: str, pid: str) -> dict[str, int]:
-    """Delete a preference and all of its versions.
+    """Delete a preference and all of its versions, and bring back the opposite stance it retired when still stated.
 
     The count leaves out a version an entity delete wrote only to drop a deleted about_entity.
 
@@ -8250,8 +8278,14 @@ async def delete_preference(runner: GraphPrimitives, ns: str, pid: str) -> dict[
     versions = await _typed_edge_versions(runner, ns, pid, _is_preference_type)
     if not versions:
         raise NotFoundError("Preference", pid, namespace=ns)
+    await runner.lock_node(ns, L_PROFILE, versions[0]["from_id"])
     await _delete_evidence(runner, ns, pid)
     await runner.delete_edges(ns, pid)
+    support = partial(_source_support, runner, ns, "", None)
+    for back in await _restore_stances(runner, ns, versions, support, None, now()):
+        pref = await get_preference(runner, ns, back)
+        if pref is not None:
+            await _settle_preference(runner, ns, pref)
     return {**_NO_DELETES, "deleted_preference_versions": _authored_versions(versions)}
 
 
