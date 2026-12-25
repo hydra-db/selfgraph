@@ -97,7 +97,7 @@ const WORDS = [
     "identity BLOB NOT NULL, quoted BLOB NOT NULL, body BLOB NOT NULL, length INTEGER NOT NULL, UNIQUE(ns, id))",
   "CREATE TABLE passage_words_v1(word TEXT NOT NULL, chunk INTEGER NOT NULL, n INTEGER NOT NULL, " +
     "first INTEGER NOT NULL, PRIMARY KEY(word, chunk)) WITHOUT ROWID",
-  "CREATE TABLE passage_orders_v1(chunk INTEGER PRIMARY KEY, stems BLOB NOT NULL)",
+  "CREATE TABLE passage_orders_v1(chunk INTEGER PRIMARY KEY, words TEXT NOT NULL, stems BLOB NOT NULL)",
   "CREATE TABLE passage_chunks_v1_dirty(ns TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(ns, id)) WITHOUT ROWID",
   `CREATE TRIGGER passage_chunks_v1_insert AFTER INSERT ON nodes WHEN NEW.label = '${L_CHUNK}' ` +
     `BEGIN ${changed("NEW")} END`,
@@ -107,6 +107,11 @@ const WORDS = [
     `BEGIN ${changed("OLD")} END`,
   `CREATE TRIGGER passage_chunks_v1_link AFTER INSERT ON edges WHEN NEW.etype = '${R_HAS_CHUNK}' ` +
     `BEGIN ${changed("NEW", "to_id")} END`,
+  `CREATE TRIGGER passage_chunks_v1_unlink AFTER DELETE ON edges WHEN OLD.etype = '${R_HAS_CHUNK}' ` +
+    `BEGIN ${changed("OLD", "to_id")} END`,
+  "CREATE TRIGGER passage_chunks_v1_relink AFTER UPDATE OF ns, etype, from_id, to_id ON edges " +
+    `WHEN '${R_HAS_CHUNK}' IN (OLD.etype, NEW.etype) ` +
+    `BEGIN ${changed("OLD", "to_id")} ${changed("NEW", "to_id")} END`,
   `INSERT INTO passage_chunks_v1_dirty(ns, id) SELECT ns, id FROM nodes WHERE label = '${L_CHUNK}'`,
 ];
 const WORD_NAMES = Array.from(
@@ -620,24 +625,22 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
-   * Take some chunks out of the word index and its table of changed chunks; sweepWords then drops their words.
+   * Take some chunks and their words out of the word index and its table of changed chunks.
    *
    * @param ns (string): namespace.
    * @param ids (string[]): chunk ids, at most one batch.
-   * @return (boolean): whether the index held one of them.
    */
-  private dropWords(ns: string, ids: string[]): boolean {
+  private dropWords(ns: string, ids: string[]): void {
     const listed = `ns = ? AND id IN (${marks(ids)})`;
-    this.write(`DELETE FROM passage_chunks_v1_dirty WHERE ${listed}`, [ns, ...ids]);
-    return this.write(`DELETE FROM passage_chunks_v1 WHERE ${listed}`, [ns, ...ids]) > 0;
-  }
-
-  /**
-   * Delete the words of the chunks no longer in the word index, so no erased text stays in it.
-   */
-  private sweepWords(): void {
-    for (const table of ["passage_words_v1", "passage_orders_v1"]) {
-      this.write(`DELETE FROM ${table} WHERE chunk NOT IN (SELECT no FROM passage_chunks_v1)`);
+    const held = `SELECT no FROM passage_chunks_v1 WHERE ${listed}`;
+    this.write(
+      "DELETE FROM passage_words_v1 WHERE (word, chunk) IN (SELECT w.value, o.chunk FROM passage_orders_v1 o, " +
+        `json_each(o.words) w WHERE o.chunk IN (${held}))`,
+      [ns, ...ids],
+    );
+    this.write(`DELETE FROM passage_orders_v1 WHERE chunk IN (${held})`, [ns, ...ids]);
+    for (const table of ["passage_chunks_v1", "passage_chunks_v1_dirty"]) {
+      this.write(`DELETE FROM ${table} WHERE ${listed}`, [ns, ...ids]);
     }
   }
 
@@ -656,14 +659,10 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
       while ((await this.read("SELECT 1 AS x FROM passage_chunks_v1_dirty WHERE ns = ? LIMIT 1", [ns])).length) {
         await this.atomic(() => {
           const rows = this.rows(sql, [R_HAS_CHUNK, ns, BATCH, L_CHUNK]);
-          if (
-            this.dropWords(
-              ns,
-              rows.map((r) => r.id as string),
-            )
-          ) {
-            this.sweepWords();
-          }
+          this.dropWords(
+            ns,
+            rows.map((r) => r.id as string),
+          );
           for (const row of rows) if (row.doc != null) this.writeWords(ns, row);
         });
       }
@@ -696,7 +695,11 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
       this.write("INSERT INTO passage_words_v1 VALUES (?, ?, ?, ?)", [word, no, n, first]);
       first += 1;
     }
-    this.write("INSERT INTO passage_orders_v1 VALUES (?, ?)", [no, new Uint8Array(order.buffer)]);
+    this.write("INSERT INTO passage_orders_v1 VALUES (?, ?, ?)", [
+      no,
+      jv([...counts.keys()]),
+      new Uint8Array(order.buffer),
+    ]);
   }
 
   /**
@@ -710,6 +713,7 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
     if (!this.worded || !(await this.refreshWords(ns))) return null;
     const hex = (value: unknown): string => Buffer.from(value as Uint8Array).toString("hex");
     const live = `SELECT id FROM nodes INDEXED BY passage_versions_v1 WHERE ns = ? AND ${LIVE_VERSION}`;
+    const here = `FROM passage_chunks_v1 WHERE ns = ? AND version IN (${live})`;
     const index: PassageIndex = [new Map(), new Map()];
     for (const r of await this.read(`SELECT * FROM passage_chunks_v1 WHERE ns = ? AND version IN (${live})`, [
       ns,
@@ -726,12 +730,16 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
         length: r.length as number,
       });
     }
-    for (const word of words) {
-      for (const r of await this.read("SELECT chunk, n, first FROM passage_words_v1 WHERE word = ?", [word])) {
+    for (let i = 0; i < words.length; i += BATCH) {
+      const batch = words.slice(i, i + BATCH);
+      const sql =
+        `SELECT word, chunk, n, first FROM passage_words_v1 WHERE word IN (${marks(batch)}) ` +
+        `AND +chunk IN (SELECT no ${here})`;
+      for (const r of await this.read(sql, [...batch, ns, ns])) {
         const no = r.chunk as number;
         if (!index[0].has(no)) continue;
         const held = index[1].get(no) ?? [];
-        held.push([r.first as number, word, r.n as number]);
+        held.push([r.first as number, r.word as string, r.n as number]);
         index[1].set(no, held);
       }
     }
@@ -748,7 +756,7 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
     const found = new Map<number, Uint32Array>();
     for (let i = 0; i < chunks.length; i += BATCH) {
       const batch = chunks.slice(i, i + BATCH);
-      const sql = `SELECT * FROM passage_orders_v1 WHERE chunk IN (${marks(batch)})`;
+      const sql = `SELECT chunk, stems FROM passage_orders_v1 WHERE chunk IN (${marks(batch)})`;
       for (const r of await this.read(sql, batch)) {
         found.set(r.chunk as number, new Uint32Array(Uint8Array.from(r.stems as unknown as Uint8Array).buffer));
       }
@@ -1095,7 +1103,6 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
 
   async deleteNodes(ns: string, label: string, ids: readonly string[]): Promise<void> {
     await this.atomic(() => {
-      let swept = false;
       for (let i = 0; i < ids.length; i += BATCH) {
         const batch = ids.slice(i, i + BATCH);
         const m = marks(batch);
@@ -1106,9 +1113,8 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
         ]);
         this.write(`DELETE FROM nodes WHERE ns = ? AND id IN (${m})`, [ns, ...batch]);
         if (this.termed) this.dropTerms(ns, batch);
-        if (this.worded && label === L_CHUNK) swept = this.dropWords(ns, batch) || swept;
+        if (this.worded && label === L_CHUNK) this.dropWords(ns, batch);
       }
-      if (swept) this.sweepWords();
     });
   }
 

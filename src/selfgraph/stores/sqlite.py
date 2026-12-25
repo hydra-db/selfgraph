@@ -96,7 +96,7 @@ _WORDS = (
     "identity BLOB NOT NULL, quoted BLOB NOT NULL, body BLOB NOT NULL, length INTEGER NOT NULL, UNIQUE(ns, id))",
     "CREATE TABLE passage_words_v1(word TEXT NOT NULL, chunk INTEGER NOT NULL, n INTEGER NOT NULL, "
     "first INTEGER NOT NULL, PRIMARY KEY(word, chunk)) WITHOUT ROWID",
-    "CREATE TABLE passage_orders_v1(chunk INTEGER PRIMARY KEY, stems BLOB NOT NULL)",
+    "CREATE TABLE passage_orders_v1(chunk INTEGER PRIMARY KEY, words TEXT NOT NULL, stems BLOB NOT NULL)",
     "CREATE TABLE passage_chunks_v1_dirty(ns TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(ns, id)) WITHOUT ROWID",
     f"CREATE TRIGGER passage_chunks_v1_insert AFTER INSERT ON nodes WHEN NEW.label = '{L_CHUNK}' "
     f"BEGIN {_WORD_DIRTY.format('NEW', 'id')} END",
@@ -106,6 +106,11 @@ _WORDS = (
     f"BEGIN {_WORD_DIRTY.format('OLD', 'id')} END",
     f"CREATE TRIGGER passage_chunks_v1_link AFTER INSERT ON edges WHEN NEW.etype = '{R_HAS_CHUNK}' "
     f"BEGIN {_WORD_DIRTY.format('NEW', 'to_id')} END",
+    f"CREATE TRIGGER passage_chunks_v1_unlink AFTER DELETE ON edges WHEN OLD.etype = '{R_HAS_CHUNK}' "
+    f"BEGIN {_WORD_DIRTY.format('OLD', 'to_id')} END",
+    "CREATE TRIGGER passage_chunks_v1_relink AFTER UPDATE OF ns, etype, from_id, to_id ON edges "
+    f"WHEN '{R_HAS_CHUNK}' IN (OLD.etype, NEW.etype) "
+    f"BEGIN {_WORD_DIRTY.format('OLD', 'to_id')} {_WORD_DIRTY.format('NEW', 'to_id')} END",
     f"INSERT INTO passage_chunks_v1_dirty(ns, id) SELECT ns, id FROM nodes WHERE label = '{L_CHUNK}'",
 )
 _WORD_DROPS = tuple(
@@ -617,21 +622,23 @@ class SQLiteStore(AutoCommitStore):
             raise
         return True
 
-    def _drop_words(self, ns: str, ids: list[str]) -> bool:
-        """Take some chunks out of the word index and its table of changed chunks; _sweep_words then drops their words.
+    def _drop_words(self, ns: str, ids: list[str]) -> None:
+        """Take some chunks and their words out of the word index and its table of changed chunks.
 
         @param ns (str): namespace.
         @param ids (list[str]): chunk ids, at most one batch.
-        @return (bool): whether the index held one of them.
+        @return (None): nothing.
         """
         listed = f"ns = ? AND id IN ({_marks(ids)})"
-        self._execute(f"DELETE FROM passage_chunks_v1_dirty WHERE {listed}", [ns, *ids])
-        return self._execute(f"DELETE FROM passage_chunks_v1 WHERE {listed}", [ns, *ids]).rowcount > 0
-
-    def _sweep_words(self) -> None:
-        """Delete the words of the chunks no longer in the word index, so no erased text stays in it."""
-        for table in ("passage_words_v1", "passage_orders_v1"):
-            self._execute(f"DELETE FROM {table} WHERE chunk NOT IN (SELECT no FROM passage_chunks_v1)")
+        held = f"SELECT no FROM passage_chunks_v1 WHERE {listed}"
+        self._execute(
+            "DELETE FROM passage_words_v1 WHERE (word, chunk) IN (SELECT w.value, o.chunk FROM passage_orders_v1 o, "
+            f"json_each(o.words) w WHERE o.chunk IN ({held}))",
+            [ns, *ids],
+        )
+        self._execute(f"DELETE FROM passage_orders_v1 WHERE chunk IN ({held})", [ns, *ids])
+        for table in ("passage_chunks_v1", "passage_chunks_v1_dirty"):
+            self._execute(f"DELETE FROM {table} WHERE {listed}", [ns, *ids])
 
     def _refresh_words(self, ns: str) -> bool:
         """Index the words of a namespace's new and changed chunks, a batch per transaction so writers get their turn.
@@ -649,8 +656,7 @@ class SQLiteStore(AutoCommitStore):
             while self._fetch(dirty, (ns,)):
                 with self._atomic():
                     rows = self._fetch(sql, (R_HAS_CHUNK, ns, _BATCH, L_CHUNK))
-                    if self._drop_words(ns, [r["id"] for r in rows]):
-                        self._sweep_words()
+                    self._drop_words(ns, [r["id"] for r in rows])
                     self._write_words(ns, [(r["id"], r["version"], r["doc"]) for r in rows if r["doc"] is not None])
         except StoreError as exc:
             if isinstance(exc, TransientError) or exc.code == "read_only_store":
@@ -666,7 +672,7 @@ class SQLiteStore(AutoCommitStore):
         @return (None): nothing.
         """
         words: list[tuple[str, int, int, int]] = []
-        orders: list[tuple[int, bytes]] = []
+        orders: list[tuple[int, str, bytes]] = []
         for id, version, doc in rows:
             props = parse_doc({"doc": doc, "stored_id": id, "stored_ns": ns})
             text = (props.get("text") or "").strip()
@@ -680,9 +686,9 @@ class SQLiteStore(AutoCommitStore):
             )
             no = cast(int, row.lastrowid)
             words += ((word, no, n, first) for first, (word, n) in enumerate(counts.items()))
-            orders.append((no, order))
+            orders.append((no, _jv(list(counts)), order))
         self._sqlite(self._conn.executemany, "INSERT INTO passage_words_v1 VALUES (?, ?, ?, ?)", sorted(words))
-        self._sqlite(self._conn.executemany, "INSERT INTO passage_orders_v1 VALUES (?, ?)", orders)
+        self._sqlite(self._conn.executemany, "INSERT INTO passage_orders_v1 VALUES (?, ?, ?)", orders)
 
     async def passage_index(self, ns: str, words: list[str]) -> PassageIndex | None:
         """Read the chunks of the source versions no newer one replaced, and where some word stems stand in them.
@@ -696,15 +702,21 @@ class SQLiteStore(AutoCommitStore):
         def read() -> PassageIndex | None:
             if not self._worded or not self._refresh_words(ns):
                 return None
+            here = f"FROM passage_chunks_v1 WHERE ns = ? AND version IN ({live})"
             chunks = {
                 r["no"]: PassageRow(r["no"], r["id"], r["version"], r["identity"], r["quoted"], r["body"], r["length"])
-                for r in self._fetch(f"SELECT * FROM passage_chunks_v1 WHERE ns = ? AND version IN ({live})", (ns, ns))
+                for r in self._fetch(f"SELECT * {here}", (ns, ns))
             }
             held: dict[int, list[tuple[int, str, int]]] = {}
-            for word in words:
-                for r in self._fetch("SELECT chunk, n, first FROM passage_words_v1 WHERE word = ?", (word,)):
+            for i in range(0, len(words), _BATCH):
+                batch = words[i : i + _BATCH]
+                sql = (
+                    f"SELECT word, chunk, n, first FROM passage_words_v1 WHERE word IN ({_marks(batch)}) "
+                    f"AND +chunk IN (SELECT no {here})"
+                )
+                for r in self._fetch(sql, [*batch, ns, ns]):
                     if r["chunk"] in chunks:
-                        held.setdefault(r["chunk"], []).append((r["first"], word, r["n"]))
+                        held.setdefault(r["chunk"], []).append((r["first"], r["word"], r["n"]))
             return chunks, held
 
         return await self._off(read)
@@ -738,7 +750,9 @@ class SQLiteStore(AutoCommitStore):
         found: dict[int, bytes] = {}
         for i in range(0, len(chunks), _BATCH):
             batch = chunks[i : i + _BATCH]
-            rows = await self._rows(f"SELECT * FROM passage_orders_v1 WHERE chunk IN ({_marks(batch)})", batch)
+            rows = await self._rows(
+                f"SELECT chunk, stems FROM passage_orders_v1 WHERE chunk IN ({_marks(batch)})", batch
+            )
             found.update((r["chunk"], r["stems"]) for r in rows)
         return found
 
@@ -1142,7 +1156,6 @@ class SQLiteStore(AutoCommitStore):
 
     async def delete_nodes(self, ns: str, label: str, ids: list[str]) -> None:
         def delete() -> None:
-            swept = False
             with self._atomic():
                 for i in range(0, len(ids), _BATCH):
                     batch = ids[i : i + _BATCH]
@@ -1155,9 +1168,7 @@ class SQLiteStore(AutoCommitStore):
                     if self._termed:
                         self._drop_terms(ns, batch)
                     if self._worded and label == L_CHUNK:
-                        swept = self._drop_words(ns, batch) or swept
-                if swept:
-                    self._sweep_words()
+                        self._drop_words(ns, batch)
 
         await self._off(delete)
 

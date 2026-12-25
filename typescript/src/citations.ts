@@ -157,6 +157,29 @@ function isCommon(word: string, first: boolean): boolean {
 }
 
 /**
+ * The mark that keeps the digits before a superscript, subscript, or fraction apart from it.
+ *
+ * @param _ (string): the empty RAISED match.
+ * @param superscript (string | undefined): the superscript that follows.
+ * @param subscript (string | undefined): the subscript that follows.
+ * @return (string): ^ before a superscript, ~ before a subscript, and a space before a fraction.
+ */
+const joint = (_: string, superscript?: string, subscript?: string): string =>
+  superscript ? "^" : subscript ? "~" : " ";
+
+/**
+ * Fold an evidence text, with a mark before a superscript, subscript, or fraction that follows a digit.
+ *
+ * @param text (string): the evidence text.
+ * @return (string): the folded text, where 10² reads as 10^2 and not as 102, and 1½ as 1 1/2.
+ */
+function foldEvidence(text: string): string {
+  return fold(text.replace(RAISED, joint));
+}
+
+const plain = (text: string): string => text.replace(DASHES, "-").replaceAll("\u2044", "/");
+
+/**
  * Fold a sentence like the evidence, and keep where each folded character was written.
  *
  * @param text (string): the sentence.
@@ -165,8 +188,9 @@ function isCommon(word: string, first: boolean): boolean {
 function foldedSpans(text: string): [string, Array<[number, number]>] {
   let folded = "";
   const spans: Array<[number, number]> = [];
+  const raised = new Map([...text.matchAll(RAISED)].map((m) => [m.index, joint(m[0], m[1], m[2])]));
   for (const m of text.matchAll(CLUSTER)) {
-    const piece = fold(m[0]);
+    const piece = (raised.get(m.index) ?? "") + fold(m[0]);
     folded += piece;
     for (let i = 0; i < piece.length; i++) spans.push([m.index, m.index + m[0].length]);
   }
@@ -187,7 +211,7 @@ function blank(match: string): string {
  * The words of a sentence a citation must support: every word that is not a common word, and every number. A currency code or percent word that a number carries is checked with the number, not as a word. Terms are read from the text folded like the evidence, so a full-width digit, separator, sign, or mark counts as its plain form.
  *
  * @param sentence (string): the sentence, markers included.
- * @return (Term[]): the distinct terms, each as written with its key: a word and its folded stem, then a folded digit group such as a date or a time, then a number's sign and marks.
+ * @return (Term[]): the distinct terms, each as written with its key: a word and its folded stem, then a folded digit group such as a date or a time, then a number with a superscript, subscript, or fraction as one folded term, then a number's sign and marks.
  */
 function terms(sentence: string): Term[] {
   const text = normalizeText(sentence.replace(MARKERS, " "));
@@ -206,6 +230,7 @@ function terms(sentence: string): Term[] {
   for (const m of folded.replace(DASHES, "-").matchAll(DIGIT_GROUP)) {
     add(written(m.index, m.index + m[0].length), m[0]);
   }
+  for (const [run] of text.matchAll(RAISED_NUMBER)) add(run, plain(foldEvidence(run)));
   for (const [start, end, number] of numberSpans(folded)) add(written(start, end), number);
   return [...found.values()];
 }
@@ -221,6 +246,17 @@ function wholeWord(stretch: string): RegExp {
   return new RegExp(`(?<![0-9A-Za-z])${escaped}(?![0-9A-Za-z])`, "u");
 }
 
+const SUPERSCRIPT = "\\xb2\\xb3\\xb9\\u2070-\\u207f";
+const SUBSCRIPT = "\\u2080-\\u208e";
+const FRACTION = "\\xbc-\\xbe\\u2150-\\u215f\\u2189";
+const SEPARATOR = ".,\\ufe50\\ufe52\\uff0c\\uff0e";
+const RAISED = new RegExp(`(?<=[${DECIMAL_CLASS}])(?=([${SUPERSCRIPT}])|([${SUBSCRIPT}])|[${FRACTION}])`, "gu");
+const RAISED_NUMBER = new RegExp(
+  `(?<![${DECIMAL_CLASS}${SUPERSCRIPT}${SUBSCRIPT}${FRACTION}])[${DECIMAL_CLASS}]+(?:[${SEPARATOR}][${DECIMAL_CLASS}]+)*` +
+    `[${SUPERSCRIPT}${SUBSCRIPT}${FRACTION}]+(?![${DECIMAL_CLASS}${SUPERSCRIPT}${SUBSCRIPT}${FRACTION}])`,
+  "gu",
+);
+const JOINT = /[ ^~]/;
 const CLUSTER = new RegExp(`[\\s\\S][${MARK_CLASS}\\uff9e\\uff9f]*`, "gu");
 const ATOM = new RegExp(`${UNSPACED.source}[${MARK_CLASS}]*|[^${UNSPACED.source.slice(1, -1)}]+`, "gu");
 
@@ -271,7 +307,7 @@ function pieces(run: string, texts: readonly string[]): boolean {
 }
 
 /**
- * List the terms that cited records do not hold: a digit group as written, a word by its stem, an unspaced run by its pieces, a number by its sign and marks.
+ * List the terms that cited records do not hold: a digit group or a number with a superscript, subscript, or fraction as written, a word by its stem, an unspaced run by its pieces, a number by its sign and marks.
  *
  * @param keyed (readonly Term[]): each term as written, and its folded stem, its folded digit group, or its number with sign and marks.
  * @param pool (readonly { words: ReadonlySet<string>; text: string; numbers: readonly NumberMarks[] }[]): the cited records in scope.
@@ -286,7 +322,7 @@ function missingTerms(
   return keyed.filter(({ key }) =>
     typeof key !== "string"
       ? !pool.some((r) => holdsNumbers(r.numbers, [key]))
-      : digitGroups(key)[0] === key
+      : JOINT.test(key) || digitGroups(key)[0] === key
         ? !texts.some((text) => groupSearch(key).test(text))
         : !words.has(key) && !(UNSPACED.test(key) && pieces(key, texts)),
   );
@@ -325,9 +361,9 @@ export function checkCitations(answer: string, evidence: RetrievalResult | unkno
         ? [
             {
               entity: record[0],
-              words: new Set(figureRuns(fold(record[1]).replace(ELISION, "").replace(CLITIC, "")).map(stem)),
-              text: fold(record[1]).replace(DASHES, "-"),
-              numbers: textNumbers(fold(record[1])),
+              words: new Set(figureRuns(foldEvidence(record[1]).replace(ELISION, "").replace(CLITIC, "")).map(stem)),
+              text: plain(foldEvidence(record[1])),
+              numbers: textNumbers(foldEvidence(record[1])),
             },
           ]
         : [];

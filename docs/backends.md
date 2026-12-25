@@ -211,7 +211,7 @@ same ids and records as every other store.
   per transaction. So the first one after a large load, or on a file made before
   the index existed, takes longer: about a minute for 25,000 chunks. A read-only
   file without the index, or with such notes pending, reads every chunk. The
-  index adds about 10% to the file. Deleting a chunk takes its words out in the
+  index adds about 16% to the file. Deleting a chunk takes its words out in the
   same transaction.
 - It has no Cypher engine. `run_cypher` raises
   [`unsupported_read`](errors.md#unsupported_read); read through the typed calls.
