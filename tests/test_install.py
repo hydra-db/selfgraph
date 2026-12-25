@@ -549,6 +549,22 @@ def test_memory_without_an_llm_saves_decisions_and_preferences_from_its_example(
             assert [saved["counts"]["preferences"], saved["counts"]["decisions"]] == [2, 1]
 
 
+@pytest.mark.parametrize("profile", ["core", "write"])
+def test_memory_checks_the_extraction_tier_before_the_first_save(capsys, dirs, profile):
+    project, _ = dirs
+    assert install(capsys, "codex", "--tools", profile)[0] == 0
+    block = (project / "AGENTS.md").read_text(encoding="utf-8")
+    assert "Call `check_readiness` at the start of a task" in block
+    assert "on every save, from the first one" in block and "When a reply's" not in block
+    [example] = re.findall(r"`(\{.*?\})`", block)
+    facts = json.loads(example)
+    with mcp_session("memory-first-save", tools=profile) as server:
+        assert run(server.check_readiness())["tiers"]["extraction"] != "llm"
+        run(server.insert_text("Ana's correction: billing uses Postgres.", source_id="note:billing", facts=facts))
+        stored = [e["id"] for e in run(server.list_entities())["items"]]
+    assert sorted(stored) == sorted(e["id"] for e in facts["entities"])
+
+
 def test_project_install_takes_tools_and_read_only_only_when_given(capsys, dirs):
     project, _ = dirs
     path = project / ".mcp.json"

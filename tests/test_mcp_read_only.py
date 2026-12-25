@@ -73,7 +73,8 @@ def test_read_only_server_lists_only_reads_and_refuses_writes():
                 t.annotations.model_dump(by_alias=True)["readOnlyHint"] or t.name == "use_namespace" for t in listed
             )
             assert server.instructions == srv.READ_ONLY_INSTRUCTIONS != srv.INSTRUCTIONS
-            assert server.instructions.startswith(srv.INSTRUCTIONS) and "read-only" in server.instructions
+            assert "check_answerable" in server.instructions and "read-only" in server.instructions
+            assert "insert_text" in srv.INSTRUCTIONS and "insert_text" not in server.instructions
             for name in ("insert_facts", "delete_entity", "maintenance_prune"):
                 result = run(server.call_tool(name, {}))
                 assert result.is_error

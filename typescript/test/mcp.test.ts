@@ -22,7 +22,9 @@ import {
   close,
   compact,
   configure as configureServer,
+  INSTRUCTIONS,
   isBlockedQuery,
+  READ_ONLY_INSTRUCTIONS,
   runStdio,
   TOOLS,
 } from "../src/mcp.js";
@@ -124,6 +126,17 @@ type InsertReply = {
   truncated: boolean;
   warning_hints?: Record<string, string>;
 };
+
+it("the extraction tier is known before the first write", async () => {
+  await configure({ namespace: uniqueNs("mcp_tier") });
+  expect(await mcpOk("check_readiness", {})).toMatchObject({ ready: false, tiers: { extraction: "regex" } });
+  expect(mcpTool("check_readiness").description).toContain("tiers.extraction is not llm");
+  const told =
+    "Before the first insert_text, read tiers.extraction from check_readiness; when it is not llm, pass facts on " +
+    "every insert_text.";
+  expect(INSTRUCTIONS.endsWith(told)).toBe(true);
+  expect(READ_ONLY_INSTRUCTIONS).not.toContain("insert_text");
+});
 
 it("use_namespace leaves the namespace of the worktree", async () => {
   const root = mkdtempSync(join(tmpdir(), "repo-"));

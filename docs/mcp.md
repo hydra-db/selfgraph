@@ -64,9 +64,10 @@ project. They name only tools the entry's server serves:
 | `--tools write` or larger | Retire the old fact with `replace_source`. |
 | `--read-only` | The server cannot save. They name no write tool and no `use_namespace`. |
 
-Once a reply's `tiers.extraction` is not `llm`, they tell the agent to write the facts
-itself, with an example, and pass them as `facts` to `insert_text` or alone to
-`insert_facts`, since only an LLM turns a summary into decisions and preferences.
+They tell the agent to call `check_readiness` at the start of a task. When its
+`tiers.extraction` is not `llm`, the agent writes the facts itself from the first save,
+with an example, and passes them as `facts` to `insert_text` or alone to `insert_facts`,
+since only an LLM turns a summary into decisions and preferences.
 
 **Edited skill files are kept.** Install records a hash of each file in
 `.selfgraph-install.json`. On a rerun it keeps a file you changed and names it;
@@ -367,8 +368,10 @@ Only marks before the first ` | ` count. `SOURCE` lines and everything after tha
 separator are data, even when they copy a mark. See the
 [context format](retrieval.md#context-format).
 
-In [read-only mode](#read-only-mode) the block ends with a sentence saying the server is
-read-only.
+The block ends by telling the agent to read `tiers.extraction` from `check_readiness`
+before the first `insert_text`, and to pass `facts` on every one when it is not `llm`. In
+[read-only mode](#read-only-mode) it ends with a sentence saying the server is read-only
+instead.
 
 ## Tool profiles
 

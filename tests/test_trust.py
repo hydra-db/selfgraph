@@ -587,11 +587,20 @@ def test_readiness_lints_stored_facts_that_break_a_schema_added_later():
     assert [i.code for i in run(g.readiness()).lint] == ["unresolved_placeholder"]
 
 
+def test_readiness_reports_the_tiers_of_the_graph():
+    plain = fresh_graph("ready-tiers")
+    judged = fresh_graph("ready-tiers-llm", llm=Judge())
+    assert run(plain.readiness()).tiers == plain.tiers
+    assert plain.tiers["extraction"] in ("regex", "spacy")
+    assert run(judged.readiness()).tiers["extraction"] == "llm"
+
+
 def test_readiness_reports_an_unreachable_store():
     g = SelfGraph(Neo4jStore("bolt://127.0.0.1:1", auth=("neo4j", "x")))
     report = run(g.readiness())
     assert (report.ready, report.reachable, report.store) == (False, False, "Neo4jStore")
     assert "127.0.0.1:1" in report.error
+    assert report.tiers == g.tiers
     run(g.close())
 
 

@@ -1861,6 +1861,7 @@ class Readiness(BaseModel):
     reachable: bool
     error: str | None = None
     has_schema: bool
+    tiers: dict[str, str]
     counts: dict[str, int | dict[str, int]] = Field(default_factory=dict)
     lint: list[LintIssue] = Field(default_factory=list)
 

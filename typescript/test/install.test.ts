@@ -1397,6 +1397,17 @@ describe("selfgraph install", () => {
     });
   }
 
+  it("tells the agent to check the extraction tier before the first save", () => {
+    for (const tools of ["core", "write"]) {
+      const where = dirs();
+      expect(install(where, ["codex", "--tools", tools]).code).toBe(0);
+      const block = readFileSync(join(where.project, "AGENTS.md"), "utf8");
+      expect(block).toContain("Call `check_readiness` at the start of a task");
+      expect(block).toContain("on every save, from the first one");
+      expect(block).not.toContain("When a reply's");
+    }
+  });
+
   it("puts the Claude Code memory block in CLAUDE.md", () => {
     const where = dirs();
     const path = join(where.project, "CLAUDE.md");
