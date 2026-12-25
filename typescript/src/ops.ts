@@ -69,6 +69,7 @@ import {
   type JsonObject,
   type NamespaceInfo,
   type Outcome,
+  type ParsedDecisionTraceInput,
   type ParsedEntityInput,
   type ParsedEvidenceInput,
   type ParsedExtraction,
@@ -2612,7 +2613,7 @@ async function requireRenamesUncertified(
   if (edge === undefined) return;
   const eid = renamed.has(edge.from_id) ? edge.from_id : edge.to_id;
   throw new ValidationError(
-    `relation ${String(edge.props.id)} is certified, and renaming ${pyRepr(eid)} to ${pyRepr(renamed.get(eid))} would change it`,
+    `relation ${String(edge.props.id)} is certified by ${pyRepr(edge.props.certified_by)}, and renaming ${pyRepr(eid)} to ${pyRepr(renamed.get(eid))} would change it`,
     { code: "relation_certified", field: "name" },
   );
 }
@@ -5601,6 +5602,35 @@ export async function listRelations(
     .map(relationOf);
 }
 
+/**
+ * List relations as listRelations does, keeping only the certified ones, or only the others.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param certified (boolean | null): whether a listed version is certified, or null for both.
+ * @param args (object): the filters and page window of listRelations.
+ * @return (Relation[]): the relations, in id order.
+ */
+export async function listCertified(
+  runner: Runner,
+  ns: string,
+  certified: boolean | null,
+  args: Parameters<typeof listRelations>[2],
+): Promise<Relation[]> {
+  if (certified === null) return listRelations(runner, ns, args);
+  const readsAll = args.include_invalidated === true || explicit(args.at) !== null;
+  const kept: Relation[] = [];
+  const pages = keyset(
+    (last, limit) => listRelations(runner, ns, { ...args, skip: 0, limit, after: last ?? args.after }),
+    readsAll ? Number.MAX_SAFE_INTEGER : PAGE,
+  );
+  for await (const rows of pages) {
+    for (const r of rows) if ((r.certified_at !== null) === certified) kept.push(r);
+    if (kept.length >= args.skip + args.limit) break;
+  }
+  return kept.slice(args.skip, args.skip + args.limit);
+}
+
 export interface Window {
   start: Date | null;
   end: Date | null;
@@ -6449,12 +6479,18 @@ function certifiedDeleted(edges: Iterable<EdgeRow>): InsertWarning[] {
  * @param rel (Relation): the stored version.
  * @param at (Date): when the open certification ends, and the new one starts.
  * @param by (string | null): who certifies the version from then on, or null to leave it uncertified.
+ * @param note (string | null): the reason stored with the new certification.
  * @return (Props): the version's certified_at, certified_by, and certifications_json, or none when no certification is open and none starts.
  */
-function certifications(rel: Relation, at: Date, by: string | null = null): Props {
+function certifications(rel: Relation, at: Date, by: string | null = null, note: string | null = null): Props {
   if (rel.certified_at === null && by === null) return {};
-  const history = rel.certifications.map((c) => ({ by: c.by, at: toIso(c.at), until: toIso(c.until ?? at) }));
-  if (by !== null) history.push({ by, at: toIso(at), until: null });
+  const history = rel.certifications.map((c) => ({
+    by: c.by,
+    at: toIso(c.at),
+    until: toIso(c.until ?? at),
+    note: c.note,
+  }));
+  if (by !== null) history.push({ by, at: toIso(at), until: null, note });
   return { certified_at: by === null ? null : toIso(at), certified_by: by, certifications_json: dumps(history) };
 }
 
@@ -6469,7 +6505,7 @@ function insertedCertifications(rel: ParsedRelationInput): Props {
   const last = given.at(-1);
   if (last === undefined) return {};
   const held = last.until === null;
-  const history = given.map((c) => ({ by: c.by, at: toIso(c.at), until: toIso(c.until) }));
+  const history = given.map((c) => ({ by: c.by, at: toIso(c.at), until: toIso(c.until), note: c.note }));
   return {
     certified_at: held ? toIso(last.at) : null,
     certified_by: held ? last.by : null,
@@ -6477,18 +6513,6 @@ function insertedCertifications(rel: ParsedRelationInput): Props {
   };
 }
 
-/**
- * Mark the current version of a relation as verified by someone, in place, or clear the mark when by is null.
- *
- * @param runner (Runner): the graph runner.
- * @param ns (string): the namespace.
- * @param rid (string): the relation id.
- * @param by (string | null): who verified it, or null to remove the certification.
- * @param at (Date): when it was certified.
- * @param mode (string): the endpoint contradiction mode.
- * @param caps (ReadonlyMap<string, RelationCap> | null | undefined): schema endpoint limits.
- * @return (Relation): the stored version after certification and settlement.
- */
 /**
  * Read the version a certification marks: the current one, else the newest while its retirement is ahead.
  *
@@ -6524,6 +6548,19 @@ async function validNow(runner: Runner, ns: string, current: Relation | Preferen
   return edges.find((e) => revisionOf(e) === shown.revision)!;
 }
 
+/**
+ * Mark the current version of a relation as verified by someone, in place, or clear the mark when by is null.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param rid (string): the relation id.
+ * @param by (string | null): who verified it, or null to remove the certification.
+ * @param at (Date): when it was certified.
+ * @param mode (string): the endpoint contradiction mode.
+ * @param caps (ReadonlyMap<string, RelationCap> | null | undefined): schema endpoint limits.
+ * @param note (string | null): the reason stored with the certification.
+ * @return (Relation): the stored version after certification and settlement.
+ */
 export async function certifyRelation(
   runner: Runner,
   ns: string,
@@ -6532,13 +6569,20 @@ export async function certifyRelation(
   at: Date,
   mode: string = "off",
   caps?: ReadonlyMap<string, RelationCap> | null,
+  note: string | null = null,
 ): Promise<Relation> {
   requireStr("relation id", rid);
   if (by !== null && (typeof by !== "string" || !pyStrip(by))) {
-    throw new ValidationError("certified_by must be a non-empty string");
+    throw new ValidationError("by must be a non-empty string", { field: "by" });
   }
   if (by !== null && hasSurrogate(by)) {
-    throw new ValidationError("certified_by cannot contain unpaired surrogate characters", { field: "by" });
+    throw new ValidationError("by cannot contain unpaired surrogate characters", { field: "by" });
+  }
+  if (note !== null && (typeof note !== "string" || !pyStrip(note))) {
+    throw new ValidationError("note must be a non-empty string", { field: "note" });
+  }
+  if (note !== null && hasControl(note, true)) {
+    throw new ValidationError("note cannot contain control or surrogate characters", { field: "note" });
   }
   let edge = await certifiable(runner, ns, rid);
   if (edge !== null) {
@@ -6558,8 +6602,8 @@ export async function certifyRelation(
   const rows: EdgeWrite[] = [];
   for (const row of shown === null ? [edge] : [edge, shown]) {
     const was = relationOf(row);
-    if (was.certified_by === by) continue;
-    row.props = { ...row.props, ...certifications(was, at, by) };
+    if (was.certified_by === by && (note === null || note === was.certifications.at(-1)!.note)) continue;
+    row.props = { ...row.props, ...certifications(was, at, by, note) };
     rows.push([row.type, row.from_id, row.to_id, row.props]);
   }
   if (rows.length) {
@@ -7958,6 +8002,50 @@ async function writtenByHand(
     if (!stated) hand.add(tid);
   }
   return hand;
+}
+
+/**
+ * Keep every stored value of a decision written by hand over the ones a source states.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param sourceId (string): the source that states the decision.
+ * @param dec (ParsedDecisionTraceInput): the decision as the source states it.
+ * @param stored (DecisionTrace): the stored trace with the same id.
+ * @return ([ParsedDecisionTraceInput & { status: Status }, InsertWarning[]] | null): the decision to write, with a "stored_kept" warning when the source gives another value, or null when the stored one was not written by hand.
+ */
+export async function keepHandWritten(
+  runner: Runner,
+  ns: string,
+  sourceId: string,
+  dec: ParsedDecisionTraceInput,
+  stored: DecisionTrace,
+): Promise<[ParsedDecisionTraceInput & { status: Status }, InsertWarning[]] | null> {
+  const support = new Map([[stored.id, await nodesWhere(runner, ns, L_EVIDENCE, "target_id", [stored.id])]]);
+  if (!(await writtenByHand(runner, ns, [stored.id], support)).size) return null;
+  const steps = stored.steps.map((s) => s.relation_id);
+  const alternatives = dedupList(dec.alternative_entities);
+  const given: Array<[string, unknown, unknown]> = [
+    ["title", ids.normalizeText(dec.title), stored.title],
+    ["steps", dec.steps.length ? dec.steps : null, steps],
+    ["actor_entity", dec.actor_entity, stored.actor_entity],
+    ["summary", dec.summary, stored.summary],
+    ["rationale", dec.rationale, stored.rationale],
+    ["outcome_entity", dec.outcome_entity, stored.outcome_entity],
+    ["alternative_entities", alternatives.length ? alternatives : null, stored.alternative_entities],
+    ["status", dec.status, stored.status],
+    ["event_time", toIso(dec.event_time ?? null), toIso(stored.event_time)],
+  ];
+  const kept = given.filter(([, value, was]) => value != null && dumps(value) !== dumps(was)).map(([name]) => name);
+  const message = `decision ${stored.id} was written by hand, so it keeps its stored ${kept.join(", ")} over what source ${sourceId} states`;
+  const { title, actor_entity, summary, rationale, outcome_entity, alternative_entities, status, event_time } = stored;
+  return [
+    {
+      ...{ id: stored.id, title, steps, actor_entity, summary, rationale },
+      ...{ outcome_entity, alternative_entities, status, event_time },
+    },
+    kept.length ? [insertWarning("stored_kept", message)] : [],
+  ];
 }
 
 /**

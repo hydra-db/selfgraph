@@ -5,6 +5,7 @@ import logging
 import math
 import re
 import secrets
+import sys
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
@@ -2271,7 +2272,8 @@ async def _require_renames_uncertified(runner: GraphPrimitives, ns: str, renamed
         edge = min(edges, key=lambda e: e["props"]["id"])
         eid = edge["from_id"] if edge["from_id"] in renamed else edge["to_id"]
         raise ValidationError(
-            f"relation {edge['props']['id']} is certified, and renaming {eid!r} to {renamed[eid]!r} would change it",
+            f"relation {edge['props']['id']} is certified by {edge['props']['certified_by']!r}, and renaming {eid!r} "
+            f"to {renamed[eid]!r} would change it",
             code="relation_certified",
             field="name",
         )
@@ -5314,6 +5316,45 @@ async def list_relations(
     return [_relation_of(r) for r in rows[skip : skip + limit]]
 
 
+async def list_certified(
+    runner: GraphPrimitives,
+    ns: str,
+    *,
+    certified: bool | None,
+    skip: int,
+    limit: int,
+    after: str | None = None,
+    include_invalidated: bool = False,
+    at: AsOf | None = None,
+    **filters: Any,
+) -> list[Relation]:
+    """List relations as list_relations does, keeping only the certified ones, or only the others.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param certified (bool | None): whether a listed version is certified, or None for both.
+    @param skip (int): rows to skip.
+    @param limit (int): maximum rows.
+    @param after (str | None): list only relations whose id sorts after this one, for keyset paging.
+    @param include_invalidated (bool): also list invalidated relations.
+    @param at (AsOf | None): list the versions valid at this time instead of the current ones.
+    @param filters (Any): the endpoint and type filters of list_relations.
+    @return (list[Relation]): the relations, in id order.
+    """
+    read = partial(list_relations, runner, ns, include_invalidated=include_invalidated, at=at, **filters)
+    if certified is None:
+        return await read(skip=skip, limit=limit, after=after)
+    reads_all = include_invalidated or explicit(at) is not None
+    kept: list[Relation] = []
+    async for rows in _keyset(
+        lambda last, size: read(skip=0, limit=size, after=last or after), sys.maxsize if reads_all else _PAGE
+    ):
+        kept += [r for r in rows if (r.certified_at is not None) is certified]
+        if len(kept) >= skip + limit:
+            break
+    return kept[skip : skip + limit]
+
+
 class Window(NamedTuple):
     start: datetime | None
     end: datetime | None
@@ -6045,20 +6086,23 @@ def _certified_deleted(edges: Iterable[dict]) -> list[InsertWarning]:
     ]
 
 
-def _certifications(rel: Relation, at: datetime, by: str | None = None) -> dict:
+def _certifications(rel: Relation, at: datetime, by: str | None = None, note: str | None = None) -> dict:
     """Encode a relation version's certifications with the open one ended at a time, and a new one from then by someone.
 
     @param rel (Relation): the stored version.
     @param at (datetime): when the open certification ends, and the new one starts.
     @param by (str | None): who certifies the version from then on, or None to leave it uncertified.
+    @param note (str | None): the reason stored with the new certification.
     @return (dict): the version's certified_at, certified_by, and certifications_json, or none when no certification
         is open and none starts.
     """
     if rel.certified_at is None and by is None:
         return {}
-    history = [{"by": c.by, "at": to_iso(c.at), "until": to_iso(c.until or at)} for c in rel.certifications]
+    history = [
+        {"by": c.by, "at": to_iso(c.at), "until": to_iso(c.until or at), "note": c.note} for c in rel.certifications
+    ]
     if by is not None:
-        history.append({"by": by, "at": to_iso(at), "until": None})
+        history.append({"by": by, "at": to_iso(at), "until": None, "note": note})
     return {
         "certified_at": None if by is None else to_iso(at),
         "certified_by": by,
@@ -6076,7 +6120,7 @@ def _inserted_certifications(rel: RelationInput) -> dict:
         return {}
     last = rel.certifications[-1]
     held = last.until is None
-    history = [{"by": c.by, "at": to_iso(c.at), "until": to_iso(c.until)} for c in rel.certifications]
+    history = [{"by": c.by, "at": to_iso(c.at), "until": to_iso(c.until), "note": c.note} for c in rel.certifications]
     return {
         "certified_at": to_iso(last.at) if held else None,
         "certified_by": last.by if held else None,
@@ -6127,6 +6171,7 @@ async def certify_relation(
     at: datetime,
     mode: str = "off",
     caps: Mapping[str, RelationCap] | None = None,
+    note: str | None = None,
 ) -> Relation:
     """Mark the current version of a relation as verified by someone, in place, or clear the mark when by is None.
 
@@ -6137,13 +6182,18 @@ async def certify_relation(
     @param at (datetime): when it was certified.
     @param mode (str): the endpoint contradiction mode.
     @param caps (Mapping[str, RelationCap] | None): schema endpoint limits.
+    @param note (str | None): the reason stored with the certification.
     @return (Relation): the stored version after certification and settlement, updated when the mark changed.
     """
     _ids._require_str("relation id", rid)
     if by is not None and (not isinstance(by, str) or not by.strip()):
-        raise ValidationError("certified_by must be a non-empty string")
+        raise ValidationError("by must be a non-empty string", field="by")
     if by is not None and _ids._has_surrogate(by):
-        raise ValidationError("certified_by cannot contain unpaired surrogate characters", field="by")
+        raise ValidationError("by cannot contain unpaired surrogate characters", field="by")
+    if note is not None and (not isinstance(note, str) or not note.strip()):
+        raise ValidationError("note must be a non-empty string", field="note")
+    if note is not None and _has_control(note, lines=True):
+        raise ValidationError("note cannot contain control or surrogate characters", field="note")
     edge = await _certifiable(runner, ns, rid)
     if edge is not None:
         for eid in _relation_lock_ids(caps, [(edge["type"], edge["from_id"], edge["to_id"])]):
@@ -6161,8 +6211,8 @@ async def certify_relation(
     rows = []
     for row in filter(None, (edge, shown)):
         was = _relation_of(row)
-        if was.certified_by != by:
-            row["props"] = {**row["props"], **_certifications(was, at, by)}
+        if was.certified_by != by or (note is not None and note != was.certifications[-1].note):
+            row["props"] = {**row["props"], **_certifications(was, at, by, note)}
             rows.append((row["type"], row["from_id"], row["to_id"], row["props"]))
     if rows:
         await _precheck_edges(runner, ns, L_ENTITY, L_ENTITY, rows)
@@ -7300,6 +7350,39 @@ async def _written_by_hand(
             for r in support.get(tid, [])
         )
     }
+
+
+async def keep_hand_written(
+    runner: GraphPrimitives, ns: str, source_id: str, dec: DecisionTraceInput, stored: DecisionTrace
+) -> tuple[DecisionTraceInput, list[InsertWarning]] | None:
+    """Keep every stored value of a decision written by hand over the ones a source states.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param source_id (str): the source that states the decision.
+    @param dec (DecisionTraceInput): the decision as the source states it.
+    @param stored (DecisionTrace): the stored trace with the same id.
+    @return (tuple[DecisionTraceInput, list[InsertWarning]] | None): the decision to write, with a "stored_kept"
+        warning when the source gives another value, or None when the stored one was not written by hand.
+    """
+    support = {stored.id: await _nodes_where(runner, ns, L_EVIDENCE, "target_id", [stored.id])}
+    if not await _written_by_hand(runner, ns, [stored.id], support):
+        return None
+    held = {name: getattr(stored, name) for name in type(dec).model_fields}
+    held["steps"] = [step.relation_id for step in stored.steps]
+    given = {
+        **dict(dec),
+        "title": _ids.normalize_text(dec.title),
+        "alternative_entities": _dedup_list(dec.alternative_entities),
+        "event_time": dec.event_time and aware(dec.event_time),
+    }
+    kept = [name for name in held if name != "id" and given[name] not in (None, [], held[name])]
+    message = (
+        f"decision {stored.id} was written by hand, so it keeps its stored {', '.join(kept)} over what source "
+        f"{source_id} states"
+    )
+    warnings = [InsertWarning(code="stored_kept", message=message)] if kept else []
+    return dec.model_copy(update=held), warnings
 
 
 async def _stale_stances(runner: GraphPrimitives, ns: str, retired: list[dict]) -> list[dict]:

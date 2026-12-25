@@ -1871,6 +1871,8 @@ function relationCommands(program: Command<[], GlobalOptions>): void {
       .option("--from <id>")
       .option("--type <type>")
       .option("--to <id>")
+      .option("--certified", "list only certified relations")
+      .option("--no-certified", "list only relations that are not certified")
       .option("--include-invalidated", "also list relations a contradiction retired")
       .option("--as-of <iso>", `list the relations valid at this time (${ISO})`, timeArg("as_of"))
       .option("--known-at <iso>", `list only what the graph held at this time (${ISO})`, timeArg("known_at"))
@@ -1885,6 +1887,7 @@ function relationCommands(program: Command<[], GlobalOptions>): void {
         to_entity: o.to,
         cursor: o.cursor,
         limit: o.limit,
+        certified: o.certified,
         include_invalidated: o.includeInvalidated === true,
         as_of: o.asOf,
         known_at: o.knownAt,
@@ -1944,10 +1947,13 @@ function relationCommands(program: Command<[], GlobalOptions>): void {
     .command("certify <id>")
     .description("mark a current relation as verified, so nothing retires it automatically")
     .requiredOption("--by <name>", "who verified it")
-    .action((id, o, cmd) => emit(cmd, (g) => g.relations.certify(id, { by: o.by })));
+    .option("--note <text>", "why, kept with the certification")
+    .action((id, o, cmd) => emit(cmd, (g) => g.relations.certify(id, { by: o.by, note: o.note })));
   rel
     .command("uncertify <id>")
-    .description("remove a relation's certification")
+    .description(
+      "remove a relation's certification; under supersede this retires it when newer facts fill its max_count",
+    )
     .action((id, _o, cmd) => emit(cmd, (g) => g.relations.uncertify(id)));
   rel
     .command("delete <id>")

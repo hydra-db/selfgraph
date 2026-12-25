@@ -160,6 +160,11 @@ real path. Symlinks to a folder are not affected.
   in a value was in `missing`, and the verdict was `partial` or `not_answerable`. After: its
   status is `value`, and the verdict can be `answerable` or `uncertain`. To treat it as before,
   look for the status `value` in `terms`.
+- A note no longer changes a decision you wrote by hand. Before: `insert.text` with a `source_id`
+  replaced its status and rationale. After: the decision stays as written and the insert warns
+  `stored_kept`, so call `decisions.update` when the note is right.
+- A blank `by` in `relations.certify` says `by must be a non-empty string`, with `field` `by`.
+  Before: `certified_by must be a non-empty string`, with no `field`.
 
 ## Changed ids
 

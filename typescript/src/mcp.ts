@@ -1026,8 +1026,8 @@ export const TOOLS: Tool[] = [
   tool({
     name: "list_relations",
     description:
-      "List current relationships, optionally filtered by endpoints and/or type. include_invalidated also lists " +
-      "relationships a contradiction retired, with invalidated_at and invalidated_by set. as_of lists the versions valid " +
+      "List current relationships, optionally filtered by endpoints and/or type. certified true lists only those a " +
+      "person verified, false only the others. include_invalidated also lists relationships a contradiction retired, with invalidated_at and invalidated_by set. as_of lists the versions valid " +
       "at that time, and known_at only what the graph held then, as in retrieve. valid_from (inclusive) and " +
       "valid_to (exclusive), ISO 8601 or relative such as 7d, list instead the versions valid at some time in that " +
       "event-time range; valid_mode starts keeps only those that took effect in it.",
@@ -1037,6 +1037,7 @@ export const TOOLS: Tool[] = [
       to_entity: optStr,
       limit,
       cursor,
+      certified: z.boolean().nullish(),
       include_invalidated: z.boolean().default(false),
       as_of: optStr,
       known_at: optStr,
@@ -1051,6 +1052,7 @@ export const TOOLS: Tool[] = [
         to_entity: a.to_entity,
         limit: a.limit,
         cursor: a.cursor,
+        certified: a.certified,
         include_invalidated: a.include_invalidated,
         as_of: a.as_of,
         known_at: a.known_at,
@@ -1118,14 +1120,16 @@ export const TOOLS: Tool[] = [
   tool({
     name: "certify_relation",
     description:
-      "Mark a current relation as verified by someone (by). A certified relation is not retired by a supersede " +
-      "contradiction or a replaced source, and retrieval lists it first, marked [certified].",
-    input: { id: str, by: str },
-    run: (g, a) => g.relations.certify(a.id, { by: a.by }),
+      "Mark a current relation as verified by someone (by), with an optional reason (note). A certified relation is " +
+      "not retired by a supersede contradiction or a replaced source, and retrieval lists it first, marked [certified].",
+    input: { id: str, by: str, note: optStr },
+    run: (g, a) => g.relations.certify(a.id, { by: a.by, note: a.note }),
   }),
   tool({
     name: "uncertify_relation",
-    description: "Remove the certification of a relation.",
+    description:
+      "Remove the certification of a relation. In supersede or llm contradiction mode this retires the relation at " +
+      "once when newer facts fill its max_count endpoint.",
     input: { id: str },
     run: (g, a) => g.relations.uncertify(a.id),
   }),

@@ -75,7 +75,7 @@ const ends = (from: string, type: string, to: string) => ({ from_entity: from, t
 async function fill(g: SelfGraph): Promise<SelfGraph> {
   await g.insert.facts(FIRST, { source_id: "hr", placeholders: true });
   await g.relations.certify(ANN_ACME, { by: "alice" });
-  await g.relations.certify(ANN_ACME, { by: "bob" });
+  await g.relations.certify(ANN_ACME, { by: "bob", note: "Read the contract." });
   await g.insert.facts(LATER);
   return g;
 }
@@ -96,7 +96,7 @@ function suite(spec: StoreSpec) {
         evidence: [QUOTE, hr],
         certifications: [
           { by: "alice", at: jsonIso(alice!.at), until: jsonIso(alice!.until!) },
-          { by: "bob", at: jsonIso(bob!.at) },
+          { by: "bob", at: jsonIso(bob!.at), note: "Read the contract." },
         ],
       },
       [ANN_GLOBEX]: { ...ends("person:ann", "WORKS_AT", "company:globex"), event_time: "2021-01-01T00:00:00Z" },

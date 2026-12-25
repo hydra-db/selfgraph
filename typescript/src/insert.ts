@@ -10,7 +10,7 @@ import * as ids from "./ids.js";
 import { log } from "./internal/log.js";
 import { comparePy, isPlainObject, pyJsonDumps, pyRepr, pyStrip, utf8 } from "./internal/py.js";
 import { countMethods } from "./internal/telemetry.js";
-import { now } from "./internal/time.js";
+import { epochMicros, now } from "./internal/time.js";
 import { insertAttributes, syncAttributes, traced } from "./internal/tracing.js";
 import { L_ENTITY, L_SOURCE_VERSION, L_TRACE } from "./labels.js";
 import { summarizeError } from "./llm/index.js";
@@ -339,6 +339,36 @@ function settingsChanged(
   const was = [...known, ...(stored.some((digest) => !digests.has(digest)) ? ["other chunking or LLM settings"] : [])];
   const message = `extracted ${stored.length} source(s) with unchanged text again because they were last extracted with ${was.join(" or ")} and this sync runs tier ${pyRepr(tier)}; hosts that sync one graph with different extraction settings extract it all again on every sync`;
   return insertWarning("extraction_settings_changed", message);
+}
+
+/**
+ * Merge an inserted decision over the stored one, keeping one written by hand as it is when a source states it.
+ *
+ * @param tx (GraphPrimitives): the transaction.
+ * @param ns (string): the namespace.
+ * @param tid (string): the decision id.
+ * @param dec (ParsedDecisionTraceInput): the decision as inserted.
+ * @param sourceId (string | null): the insert's source, or null.
+ * @param defaultEventTime (Date | null): the insert's event_time, for a decision that names none.
+ * @param createdAt (Date): the insert's timestamp, which a decision this insert created carries.
+ * @return ([ParsedDecisionTraceInput & { status: Status }, InsertWarning[]]): the decision to write, and its warnings.
+ */
+async function overStored(
+  tx: GraphPrimitives,
+  ns: string,
+  tid: string,
+  dec: ParsedDecisionTraceInput,
+  sourceId: string | null,
+  defaultEventTime: Date | null,
+  createdAt: Date,
+): Promise<[ParsedDecisionTraceInput & { status: Status }, InsertWarning[]]> {
+  const stored = await ops.getTrace(tx, ns, tid);
+  if (sourceId !== null && stored !== null && epochMicros(stored.created_at) !== epochMicros(createdAt)) {
+    const kept = await ops.keepHandWritten(tx, ns, sourceId, dec, stored);
+    if (kept !== null) return kept;
+  }
+  const revived = stored !== null && (await ops.reversedBySource(tx, ns, stored));
+  return [restated(dec, stored, defaultEventTime, revived), []];
 }
 
 /**
@@ -709,9 +739,16 @@ export class Insert {
       for (const given of resolved.decisions) {
         const tid = given.id || ids.decisionId(given.actor_entity, given.title);
         await tx.lockNode(ns, L_TRACE, tid);
-        const stored = await ops.getTrace(tx, ns, tid);
-        const revived = stored !== null && (await ops.reversedBySource(tx, ns, stored));
-        const dec = restated(given, stored, source.default_event_time, revived);
+        const [dec, notes] = await overStored(
+          tx,
+          ns,
+          tid,
+          given,
+          source.source_id,
+          source.default_event_time,
+          createdAt,
+        );
+        found.push(...notes);
         decisions.push(
           await ops.upsertTrace(tx, ns, {
             tid,
