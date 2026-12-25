@@ -5713,6 +5713,12 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
       { type: "org", name: "Big Blue", aliases: ["IBM"] },
     ],
   });
+  await mixedSchema.entities.create("Acme", "Company");
+  out.subtype_filters = [
+    (await mixedSchema.entities.list({ type: "org" })).items.map((e) => e.id),
+    (await mixedSchema.entities.find("acme inc", { type: "Organization" })).map((m) => m.entity.id),
+    (await mixedSchema.search("acme", { types: ["Organization"] })).hits.map((h) => h.id),
+  ];
   out.mixed_case_merges = [
     mixedFuzzy.merges.map((m) => [m.absorbed_id, m.survivor_id, m.reason]),
     mixedOrg.merges.map((m) => [m.absorbed_id, m.survivor_id, m.reason]),
@@ -7992,6 +7998,7 @@ export async function dump(graph: SelfGraph, ns: string): Promise<unknown> {
   }
   const cutoff = sourceVersions.find((s) => s.source_id === "spec")!.created_at as string;
   const historical = await graph.retrieve("database", { known_at: cutoff, k: 1, depth: 1 });
+  const listed = await graph.relations.list({ type: "USES", known_at: cutoff });
   const retrieval = await graph.retrieve("what did Grace Hopper write about COBOL and Jane", { depth: 2 });
   const defaults = await graph.retrieve("what did Grace Hopper write about COBOL and Jane", {
     depth: undefined,
@@ -8230,6 +8237,7 @@ export async function dump(graph: SelfGraph, ns: string): Promise<unknown> {
     known_at_sources: {
       seeds: historical.seeds.map((s) => s.id),
       counts: Object.fromEntries(historical.subgraph.entities.map((e) => [e.id, e.source_count])),
+      listed: Object.fromEntries(listed.items.map((r) => [r.id, r.source_count])),
     },
     retrieval_seeded: seeded,
     retrieval_boundary: boundaryResults,

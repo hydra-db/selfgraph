@@ -87,7 +87,9 @@ To erase every row of a namespace, tombstones included, use
 
 `entities.list(name=...)` is an exact, case-sensitive match on the current name.
 To find an entity from a variant, use `entities.get(entity_id(type, name))`. The
-`type` filter ignores case and, with a schema, follows aliases.
+`type` filter ignores case and, with a schema, follows aliases and includes
+subtypes: with `Manager` under `Person`, `type="Person"` lists managers too. Check
+`entity.type` to tell them apart.
 
 An entity carries `placeholder`, true when it was stored for a reference before
 any source described it (see

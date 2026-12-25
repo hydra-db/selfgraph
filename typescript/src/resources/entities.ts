@@ -107,7 +107,7 @@ export class Entities extends Resource {
   /**
    * List entities, optionally filtered by type, exact name, and placeholder mark.
    *
-   * @param options (EntityListOptions): the type filter, which ignores letter case and, with a schema, matches an alias's type; the exact name filter; placeholder, true for placeholders still waiting for their entity and false for the rest; the cursor and page size.
+   * @param options (EntityListOptions): the type filter, which ignores letter case and, with a schema, matches an alias's type and a type's subtypes; the exact name filter; placeholder, true for placeholders still waiting for their entity and false for the rest; the cursor and page size.
    * @return (Page<Entity>): entities ordered by id.
    */
   async list(options: EntityListOptions = {}): Promise<Page<Entity>> {
@@ -141,7 +141,7 @@ export class Entities extends Resource {
    * See also graph.search for ranked relevance across entities and passages; this resolves identity by name, alias, or external id.
    *
    * @param name (string | null): the name or alias, matched ignoring letter case, then accents, or by the id it derives; null to look up options.external_id.
-   * @param options (EntityFindOptions): external_id, one {system: id} pair matched exactly in place of a name; the type to keep, which ignores letter case and, with a schema, matches an alias's type; fuzzy, to also return names whose similarity reaches the default resolver threshold; the most matches to return, default 10.
+   * @param options (EntityFindOptions): external_id, one {system: id} pair matched exactly in place of a name; the type to keep, which ignores letter case and, with a schema, matches an alias's type and a type's subtypes; fuzzy, to also return names whose similarity reaches the default resolver threshold; the most matches to return, default 10.
    * @return (EntityMatch[]): each entity with its score and whether its name, an alias, a similar name, or the external id matched; highest score first, then by id. An entity only removed or replaced sources state, with no current relation, is left out.
    */
   async find(name: string | null = null, options: EntityFindOptions = {}): Promise<EntityMatch[]> {
@@ -180,6 +180,7 @@ export class Entities extends Resource {
         fuzzy,
         limit,
         canonical: (type) => canonicalEntityType(type, schema),
+        spellings: (type) => entityTypeSpellings(type, schema),
         external_id: pair,
       }),
     );
