@@ -3232,19 +3232,26 @@ async function rerankRecords(
 }
 
 /**
- * Work out the tokens passages may take: their share, and what the facts do not need of the rest.
+ * Work out the tokens passages may take: their share, and what the facts do not need of the rest. Each fact is counted with a separator and the highest citation number, so it never needs more than is kept for it.
  *
  * @param facts (ContextRecord[]): the graph records that say more than that two entities are related.
+ * @param number (number | null): the highest citation number a fact can get, or null when records are not numbered.
  * @param budgetTokens (number): the context's token budget.
  * @param countTokens ((text: string) => number): the token counter.
  * @return (number): the most tokens for passages.
  */
-function passageCap(facts: ContextRecord[], budgetTokens: number, countTokens: (text: string) => number): number {
+function passageCap(
+  facts: ContextRecord[],
+  number: number | null,
+  budgetTokens: number,
+  countTokens: (text: string) => number,
+): number {
   const share = budgetTokens - Math.floor((budgetTokens * PASSAGE_BUDGET_PERCENT) / 100);
   let wanted = 0;
   for (const fact of facts) {
     if (wanted >= share) break;
-    wanted += countTokens(`${promptLine(fact, null)}\n`);
+    const line = promptLine(fact, number);
+    wanted += Math.max(countTokens(line) + 1, countTokens(`${line}\n`));
   }
   return budgetTokens - Math.min(share, wanted);
 }
@@ -3395,7 +3402,8 @@ async function assemble(
   const nodes = shown.map((e) => record("entity", e.id, entityLine(e)));
   const lead = nodes.filter((r, i) => r.id === seedIds[0] && r.text !== `${shown[i].name} [${shown[i].type}]`);
   const facts = [...lead, ...records.slice(passages.size), ...last];
-  const cap = passageCap(facts, budgetTokens, countTokens);
+  const number = start ? start + passages.size + facts.length - 1 : null;
+  const cap = passageCap(facts, number, budgetTokens, countTokens);
   records = [...records.slice(0, passages.size), ...facts, ...bare, ...nodes.filter((r) => !lead.includes(r))];
   if (rerank !== null && records.length) records = await rerank(records);
   let cut = false;

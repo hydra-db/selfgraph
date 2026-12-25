@@ -2906,10 +2906,15 @@ def _decision_line(d: DecisionTrace, names: Mapping[str, str]) -> str:
     return "; ".join(parts)
 
 
-def _passage_cap(facts: list[ContextRecord], budget_tokens: int, count_tokens: Callable[[str], int]) -> int:
+def _passage_cap(
+    facts: list[ContextRecord], number: int | None, budget_tokens: int, count_tokens: Callable[[str], int]
+) -> int:
     """Work out the tokens passages may take: their share, and what the facts do not need of the rest.
 
+    Each fact is counted with a separator and the highest citation number, so it never needs more than is kept for it.
+
     @param facts (list[ContextRecord]): the graph records that say more than that two entities are related.
+    @param number (int | None): the highest citation number a fact can get, or None when records are not numbered.
     @param budget_tokens (int): the context's token budget.
     @param count_tokens (Callable[[str], int]): the token counter.
     @return (int): the most tokens for passages.
@@ -2919,7 +2924,8 @@ def _passage_cap(facts: list[ContextRecord], budget_tokens: int, count_tokens: C
     for fact in facts:
         if wanted >= share:
             break
-        wanted += count_tokens(prompt_line(fact, None) + "\n")
+        line = prompt_line(fact, number)
+        wanted += max(count_tokens(line) + 1, count_tokens(line + "\n"))
     return budget_tokens - min(share, wanted)
 
 
@@ -3075,7 +3081,8 @@ async def _assemble(
     best = seed_ids[0] if seed_ids else None
     lead = [r for e, r in zip(entities, nodes, strict=True) if e.id == best and r.text != f"{e.name} [{e.type}]"]
     facts = [*lead, *records[len(passages) :], *last]
-    passage_cap = _passage_cap(facts, budget_tokens, count_tokens)
+    number = start + len(passages) + len(facts) - 1 if start else None
+    passage_cap = _passage_cap(facts, number, budget_tokens, count_tokens)
     records = [*records[: len(passages)], *facts, *bare, *(r for r in nodes if r not in lead)]
     if rerank is not None and records:
         records = await rerank(records)
