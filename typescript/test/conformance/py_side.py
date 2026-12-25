@@ -7556,6 +7556,7 @@ async def dump(graph, ns):
     }
     cutoff = next(s["created_at"] for s in source_versions if s["source_id"] == "spec")
     historical = await graph.retrieve("database", known_at=cutoff, k=1, depth=1)
+    listed = await graph.relations.list(type="USES", known_at=cutoff)
     retrieval = await graph.retrieve("what did Grace Hopper write about COBOL and Jane", depth=2)
     defaults = await graph.retrieve("what did Grace Hopper write about COBOL and Jane")
     ppr = await graph.retrieve("what did Grace Hopper write about COBOL and Jane", strategy="ppr", depth=3, max_nodes=4)
@@ -7767,6 +7768,7 @@ async def dump(graph, ns):
             "known_at_sources": {
                 "seeds": [s.id for s in historical.seeds],
                 "counts": {e.id: e.source_count for e in historical.subgraph.entities},
+                "listed": {r.id: r.source_count for r in listed.items},
             },
             "retrieval_seeded": {tier: {"seeds": r.seeds, "tiers": r.tiers} for tier, r in seeded.items()},
             "retrieval_boundary": boundary_results,
