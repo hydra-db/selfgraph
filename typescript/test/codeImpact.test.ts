@@ -19,6 +19,7 @@ import { comparePy } from "../src/internal/py.js";
 import { buildServer, callTool, close, configure } from "../src/mcp.js";
 import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempDir, tempKuzu, uniqueNs } from "./helpers.js";
 
+const sqlite = process.getBuiltinModule?.("node:sqlite");
 const FIXTURE = fileURLToPath(new URL("../../tests/fixtures/code", import.meta.url));
 const CALLS = [
   ["a", "b", "CALLS"],
@@ -283,7 +284,7 @@ function suite(spec: StoreSpec): void {
   });
 }
 
-it("walks past more callers than one function call takes arguments", async () => {
+it.skipIf(sqlite === undefined)("walks past more callers than one function call takes arguments", async () => {
   const store = new SQLiteStore(":memory:");
   const g = new SelfGraph(store, { namespace: uniqueNs("wide") });
   await g.insert.facts({
