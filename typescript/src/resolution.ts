@@ -576,8 +576,8 @@ function requireUnit(name: string, value: unknown, openLow: boolean): asserts va
 }
 
 export interface DefaultResolverOptions {
-  fuzzy?: boolean;
-  threshold?: number;
+  fuzzy?: boolean | undefined;
+  threshold?: number | undefined;
 }
 
 export class DefaultResolver implements EntityResolver {
@@ -711,8 +711,8 @@ export class DefaultResolver implements EntityResolver {
 }
 
 export interface LLMResolverOptions {
-  band?: readonly [number, number];
-  max_questions?: number;
+  band?: readonly [number, number] | undefined;
+  max_questions?: number | undefined;
 }
 
 /**

@@ -79,25 +79,25 @@ interface FalkorConnection {
 }
 
 export interface FalkorDBSocketOptions {
-  host?: string;
-  port?: number;
-  tls?: boolean;
-  connectTimeout?: number;
+  host?: string | undefined;
+  port?: number | undefined;
+  tls?: boolean | undefined;
+  connectTimeout?: number | undefined;
   [option: string]: unknown;
 }
 
 export interface FalkorDBStoreOptions {
-  graph?: string;
-  read_only?: boolean;
-  read_timeout?: number | null;
-  username?: string;
-  password?: string;
-  socket?: FalkorDBSocketOptions;
-  name?: string;
-  pingInterval?: number;
-  disableClientInfo?: boolean;
-  clientInfoTag?: string;
-  retryWritesOnConnectionLoss?: boolean;
+  graph?: string | undefined;
+  read_only?: boolean | undefined;
+  read_timeout?: number | null | undefined;
+  username?: string | undefined;
+  password?: string | undefined;
+  socket?: FalkorDBSocketOptions | undefined;
+  name?: string | undefined;
+  pingInterval?: number | undefined;
+  disableClientInfo?: boolean | undefined;
+  clientInfoTag?: string | undefined;
+  retryWritesOnConnectionLoss?: boolean | undefined;
 }
 
 const OPTION_KEYS = keysOf<FalkorDBStoreOptions>({

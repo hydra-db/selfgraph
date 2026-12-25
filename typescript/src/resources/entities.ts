@@ -34,29 +34,29 @@ import {
 import { GET_KEYS, type GetOptions, PAGE_KEYS, type PageOptions, paginate, Resource } from "./common.js";
 
 export interface EntityCreateOptions {
-  id?: string | null;
-  aliases?: readonly string[] | null;
-  external_ids?: Record<string, string> | null;
-  properties?: JsonObject | null;
+  id?: string | null | undefined;
+  aliases?: readonly string[] | null | undefined;
+  external_ids?: Record<string, string> | null | undefined;
+  properties?: JsonObject | null | undefined;
 }
 
 export interface EntityListOptions {
-  type?: string | null;
-  name?: string | null;
-  cursor?: string | null;
-  limit?: number;
-  placeholder?: boolean | null;
+  type?: string | null | undefined;
+  name?: string | null | undefined;
+  cursor?: string | null | undefined;
+  limit?: number | undefined;
+  placeholder?: boolean | null | undefined;
 }
 
 export interface EntityFindOptions {
   /** One external system and id pair. Use with a null name. */
-  external_id?: Record<string, string> | null;
+  external_id?: Record<string, string> | null | undefined;
   /** Restrict matches to this type or schema alias. */
-  type?: string | null;
+  type?: string | null | undefined;
   /** Include similar names as well as exact matches. */
-  fuzzy?: boolean;
+  fuzzy?: boolean | undefined;
   /** Maximum number of matches, ranked by score. */
-  limit?: number;
+  limit?: number | undefined;
 }
 
 export type EntityUpdateFields = ops.UpdateEntityFields;
@@ -67,7 +67,7 @@ const FIND_KEYS = keysOf<EntityFindOptions>({ external_id: true, type: true, fuz
 
 export class Entities extends Resource {
   /**
-   * Create one entity; fail if its id exists, except a placeholder is filled. Use content.upsert_facts for idempotent upserts.
+   * Create one entity; fail if its id exists, except a placeholder is filled. Use content.upsertFacts for idempotent upserts.
    *
    * A placeholder with the same id becomes this entity, keeping its relations.
    *

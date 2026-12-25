@@ -82,7 +82,7 @@ await forEachStore("maintenance.migrateAttributes", (spec) => {
       ["Person", "default", { key: "x", dry_run: "false" }],
       ["Person", "default", { key: "x", unknown: 1 }],
     ] as const) {
-      await expect(g.maintenance.migrateAttributes(type, action, options as never)).rejects.toBeInstanceOf(
+      await expect(g.maintenance.migrateAttributes(type, action as never, options as never)).rejects.toBeInstanceOf(
         ValidationError,
       );
     }

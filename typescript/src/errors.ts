@@ -267,7 +267,7 @@ function agentGuideFile(): string {
   return agentGuide;
 }
 
-type ErrorFields = {
+export type ErrorFields = {
   error: string;
   error_type: string;
   code: ErrorCode;
@@ -353,7 +353,7 @@ export class SelfGraphError extends Error {
 
 export class ValidationError extends SelfGraphError {}
 
-class ObjectError extends SelfGraphError {
+export class ObjectError extends SelfGraphError {
   /**
    * An error about one stored object, naming its type and id.
    *

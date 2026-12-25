@@ -94,11 +94,11 @@ function totalsOf(files: readonly CodeFile[], skipped: readonly CodeSkip[]): Cod
 }
 
 export interface CodeIndexOptions {
-  ref?: string | null;
-  languages?: readonly string[] | null;
-  ignore?: readonly string[] | null;
-  limits?: Partial<CodeLimits> | null;
-  remove_missing?: boolean;
+  ref?: string | null | undefined;
+  languages?: readonly string[] | null | undefined;
+  ignore?: readonly string[] | null | undefined;
+  limits?: Partial<CodeLimits> | null | undefined;
+  remove_missing?: boolean | undefined;
 }
 
 export interface CodeCommitsOptions {

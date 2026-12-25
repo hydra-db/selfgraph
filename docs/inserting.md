@@ -1020,8 +1020,8 @@ unknown key 'nmae' in facts.entities[0]; did you mean 'name'?
 Triple names from other tools get the matching key: `subject`, `predicate`, and
 `object` on a relation suggest `from_entity`, `type`, and `to_entity`.
 
-Use `graph.content.upsert_text(text)` to extract and upsert text and
-`graph.content.upsert_facts(facts)` for idempotent ready-fact upserts in either SDK.
+Use `graph.content.upsert_text(text)` (`upsertText` in TypeScript) to extract and upsert text and
+`graph.content.upsert_facts(facts)` (`upsertFacts`) for idempotent ready-fact upserts.
 `graph.insert.text` and `graph.insert.facts` remain compatibility aliases.
 The CLI uses `selfgraph upsert text` and `selfgraph upsert facts`, with `insert`
 as a compatibility alias. MCP serves `insert_text` and `insert_facts` in every

@@ -9,6 +9,7 @@ import {
   type Embedder,
   type Entity,
   type Extractor,
+  type FactsInput,
   KuzuStore,
   type LLMClient,
   Neo4jStore,
@@ -691,7 +692,7 @@ function suite(spec: StoreSpec): void {
 
   it("lints stored facts that break a schema added later", async () => {
     const g = open();
-    const facts = {
+    const facts: FactsInput = {
       entities: [
         { type: "Person", name: "Ann", properties: { age: "unknown" } },
         { type: "Person", name: "Bob" },

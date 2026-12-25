@@ -7,6 +7,7 @@ import { comparePy, pyRepr, pyStrip } from "./internal/py.js";
 import { L_ENTITY } from "./labels.js";
 import {
   asInput,
+  type DeepReadonly,
   type Entity,
   type InsertWarning,
   insertWarning,
@@ -152,7 +153,7 @@ export const Schema = SchemaObject.superRefine((schema, ctx) => {
   if (problem !== null) ctx.addIssue({ code: "custom", path: problem[0], message: problem[1] });
 });
 
-export type Schema = z.input<typeof Schema>;
+export type Schema = DeepReadonly<z.input<typeof Schema>>;
 export type ParsedSchema = z.output<typeof Schema>;
 type ParsedEntityType = z.output<typeof EntityType>;
 type ParsedRelationType = z.output<typeof RelationType>;

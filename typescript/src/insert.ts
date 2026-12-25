@@ -84,58 +84,58 @@ import {
 
 export interface InsertTextOptions {
   /** Stable id of the source text belongs to. */
-  source_id?: string | null;
+  source_id?: string | null | undefined;
   /** Default event time for the extracted facts. */
-  event_time?: DateTimeInput | null;
+  event_time?: DateTimeInput | null | undefined;
   /** Extra properties to store on the source. */
-  metadata?: JsonObject | null;
+  metadata?: JsonObject | null | undefined;
   /** Domain guidance for this extraction. Defaults to the graph guidance. */
-  instructions?: ExtractionInstructions | null;
+  instructions?: ExtractionInstructions | null | undefined;
   /** Template overrides for this extraction. Defaults to the graph templates. */
-  prompts?: ExtractionPrompts | null;
+  prompts?: ExtractionPrompts | null | undefined;
   /** Schema for this insert. Defaults to the graph schema. */
-  schema?: Schema | ParsedSchema | null;
+  schema?: Schema | ParsedSchema | null | undefined;
   /** How to handle facts outside the schema. Defaults to the graph mode. */
-  schema_mode?: SchemaMode | null;
+  schema_mode?: SchemaMode | null | undefined;
   /** Entity matching policy for this insert. Defaults to the graph policy. */
-  resolver?: EntityResolver | ResolverMode | null;
+  resolver?: EntityResolver | ResolverMode | null | undefined;
   /** Conflict handling policy for this insert. Defaults to the graph policy. */
-  contradiction?: ContradictionMode | null;
+  contradiction?: ContradictionMode | null | undefined;
   /** Retire facts that were stated only by earlier versions of this source. */
-  replace_source?: boolean;
+  replace_source?: boolean | undefined;
   /** Split by token count or by heading. */
-  chunking?: Chunking;
+  chunking?: Chunking | undefined;
   /** The maximum tokens per chunk, null for 512. A size other than the default makes the text a version of its own, next to the one chunked another way; with replace_source it retires that one. */
-  chunk_size?: number | null;
+  chunk_size?: number | null | undefined;
   /** The tokens consecutive chunks share, null for min(64, chunk_size / 4) rounded down. */
-  chunk_overlap?: number | null;
+  chunk_overlap?: number | null | undefined;
   /** Entities, relations, preferences, and decisions to store with the text instead of extracting them; evidence without a source_id cites source_id. Facts whose extraction_fingerprint matches this call's extraction settings are stored as an extraction of the text, so a later insert.text or sync of the same text finds it unchanged. */
-  facts?: FactsInput | null;
+  facts?: FactsInput | null | undefined;
   /** Mask private blocks and secrets in the text and evidence quotes: true for the shared patterns, false for none, or extra regular expressions. Defaults to the graph's setting. */
-  redact?: Redact | null;
+  redact?: Redact | null | undefined;
   /** Extract the text again even when source_id already holds it with the same event_time, metadata, and extraction settings. */
-  force?: boolean;
+  force?: boolean | undefined;
   /** False on the last call of a version whose facts are written over several calls with the same text, so replace_source retires only what older versions stated and keeps what the earlier calls wrote; needs replace_source and facts. */
-  restate?: boolean;
+  restate?: boolean | undefined;
 }
 
 export interface InsertExtractOptions {
   /** The source the text will be stored under; defaults to text:<digest of the text>, as in insert.text. */
-  source_id?: string | null;
+  source_id?: string | null | undefined;
   /** Domain guidance for this extraction. Defaults to the graph guidance. */
-  instructions?: ExtractionInstructions | null;
+  instructions?: ExtractionInstructions | null | undefined;
   /** Template overrides for this extraction. Defaults to the graph templates. */
-  prompts?: ExtractionPrompts | null;
+  prompts?: ExtractionPrompts | null | undefined;
   /** Schema for this extraction. Defaults to the graph schema. */
-  schema?: Schema | ParsedSchema | null;
+  schema?: Schema | ParsedSchema | null | undefined;
   /** Split by token count or by heading, as insert.text will store it. */
-  chunking?: Chunking;
+  chunking?: Chunking | undefined;
   /** The maximum tokens per chunk, as insert.text takes it. */
-  chunk_size?: number | null;
+  chunk_size?: number | null | undefined;
   /** The tokens consecutive chunks share, as insert.text takes it. */
-  chunk_overlap?: number | null;
+  chunk_overlap?: number | null | undefined;
   /** Mask private blocks and secrets in the text before extraction, as insert.text takes it. */
-  redact?: Redact | null;
+  redact?: Redact | null | undefined;
 }
 
 const EXTRACT_KEYS = keysOf<InsertExtractOptions>({
@@ -150,15 +150,15 @@ const EXTRACT_KEYS = keysOf<InsertExtractOptions>({
 });
 
 export interface InsertFactsOptions {
-  source_id?: string | null;
-  event_time?: DateTimeInput | null;
-  schema?: Schema | ParsedSchema | null;
-  schema_mode?: SchemaMode | null;
-  resolver?: EntityResolver | ResolverMode | null;
-  contradiction?: ContradictionMode | null;
-  placeholders?: boolean;
+  source_id?: string | null | undefined;
+  event_time?: DateTimeInput | null | undefined;
+  schema?: Schema | ParsedSchema | null | undefined;
+  schema_mode?: SchemaMode | null | undefined;
+  resolver?: EntityResolver | ResolverMode | null | undefined;
+  contradiction?: ContradictionMode | null | undefined;
+  placeholders?: boolean | undefined;
   /** How relation evidence quotes are masked before they are stored, as insert.text takes it. */
-  redact?: Redact | null;
+  redact?: Redact | null | undefined;
 }
 
 const FACTS_KEYS = keysOf<InsertFactsOptions>({
@@ -192,25 +192,25 @@ const TEXT_KEYS = keysOf<InsertTextOptions>({
 });
 
 export interface SyncOptions {
-  remove_missing?: boolean;
-  folder?: string | null;
+  remove_missing?: boolean | undefined;
+  folder?: string | null | undefined;
   /** The directory the sources were read from, stored on each source to tell two folders apart. */
-  path?: string | null;
-  instructions?: ExtractionInstructions | null;
-  prompts?: ExtractionPrompts | null;
-  schema?: Schema | ParsedSchema | null;
-  schema_mode?: SchemaMode | null;
-  resolver?: EntityResolver | ResolverMode | null;
-  contradiction?: ContradictionMode | null;
-  chunking?: Chunking;
+  path?: string | null | undefined;
+  instructions?: ExtractionInstructions | null | undefined;
+  prompts?: ExtractionPrompts | null | undefined;
+  schema?: Schema | ParsedSchema | null | undefined;
+  schema_mode?: SchemaMode | null | undefined;
+  resolver?: EntityResolver | ResolverMode | null | undefined;
+  contradiction?: ContradictionMode | null | undefined;
+  chunking?: Chunking | undefined;
   /** The maximum tokens per chunk of a changed source, as insert.text takes it. */
-  chunk_size?: number | null;
+  chunk_size?: number | null | undefined;
   /** The tokens consecutive chunks share, as insert.text takes it. */
-  chunk_overlap?: number | null;
+  chunk_overlap?: number | null | undefined;
   /** Extract every given source again, even when its text and extraction settings are unchanged. */
-  force?: boolean;
+  force?: boolean | undefined;
   /** How each text is masked before it is hashed, stored, or sent to the LLM, as insert.text takes it. */
-  redact?: Redact | null;
+  redact?: Redact | null | undefined;
 }
 
 const STOPS_SYNC = new Set(["llm_auth_failed", "llm_model_not_found", "missing_package"]);
@@ -475,8 +475,8 @@ async function finishSourceReplacement(
 }
 
 export class Insert {
-  readonly upsert_text = this.text.bind(this);
-  readonly upsert_facts = this.facts.bind(this);
+  readonly upsertText = this.text.bind(this);
+  readonly upsertFacts = this.facts.bind(this);
   private readonly extractionLogged = new Set<string>();
   constructor(
     private readonly graph: GraphAccess,
@@ -869,7 +869,7 @@ export class Insert {
   }
 
   /**
-   * Extract and upsert text facts; content.upsert_text is the noun path and insert.text its compatibility alias.
+   * Extract and upsert text facts; content.upsertText is the noun path and insert.text its compatibility alias.
    *
    * With replace_source, the text is the new content of source_id: every current relation that only older versions of
    * the source stated, and that this text no longer yields, is retired (invalidated_at set, nothing deleted, still

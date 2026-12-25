@@ -151,15 +151,15 @@ export const PAGE_KEYS = keysOf<PageOptions>({ cursor: true, limit: true });
 export const VERSIONS_KEYS = ["newest_first"];
 
 export interface GetOptions {
-  as_of?: DateTimeInput | null;
-  known_at?: DateTimeInput | null;
+  as_of?: DateTimeInput | null | undefined;
+  known_at?: DateTimeInput | null | undefined;
 }
 
 export const GET_KEYS = keysOf<GetOptions>({ as_of: true, known_at: true });
 
 export interface CorrectOptions {
   event_time: DateTimeInput;
-  revision?: number | null;
+  revision?: number | null | undefined;
 }
 
 export const CORRECT_KEYS = keysOf<CorrectOptions>({ event_time: true, revision: true });

@@ -12,6 +12,7 @@ under Unreleased here.
 
 ### Changed
 
+- TypeScript `insert.upsert_text` and `insert.upsert_facts` are renamed to `upsertText` and `upsertFacts`. Input types refuse calls that fail at run time, such as an entity with neither `type` nor `id`, or a `Date` in fact properties (#2024).
 - The Ossie export uses the keys of the published schema: `concepts` instead of `ontology`, and each concept's `name` instead of `concept` (#1942).
 - Derived ids drop seven more invisible characters, such as the Hangul filler U+3164, so a name holding one gets a new id. Stored names and aliases drop invisible characters too, and fuzzy matching no longer pairs words that only start alike, such as Austria and Australia (#1913).
 - An MCP token with a character outside ASCII fails at startup. A certification whose `until` is in the future or before its `at` fails with `invalid_argument`. In TypeScript, an unknown option to `SQLiteStore`, `Neo4jStore`, `CypherStore`, or `HydraDBStore` throws `unknown_key` (#1922).

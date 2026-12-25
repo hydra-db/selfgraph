@@ -1,9 +1,9 @@
 # TypeScript
 
 `@hydradb/selfgraph` on npm is a pure TypeScript port of the Python SDK. It needs
-Node 20+ and ships ESM and CommonJS. The examples use top-level `await`, which
-needs an ES module: set `"type": "module"` in `package.json` or name the file
-`.mts`.
+Node 20+ and ships ESM and CommonJS. It runs on servers only, not in a browser.
+The examples use top-level `await`, which needs an ES module: set
+`"type": "module"` in `package.json` or name the file `.mts`.
 
 Both SDKs derive the same ids, store the same properties in the same encoding,
 and version the same way. Either SDK can read and extend a graph the other wrote.
@@ -62,7 +62,8 @@ or to use `await using` in your code, use `@types/node` 20 or newer, or add
 Method names are camelCase, and options go in a trailing object. Model fields and
 option keys keep their Python names (`from_entity`, `event_time`, `next_cursor`,
 `budget_tokens`). So facts JSON, MCP payloads, and these docs carry over
-unchanged.
+unchanged. The exception is the server options of `runStdio` and `runHttp`
+(`maintenanceEvery`, `maintenancePrune`, `allowedHosts`), which are camelCase.
 
 | Python | TypeScript |
 |--------|------------|

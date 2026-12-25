@@ -83,11 +83,11 @@ const WALK =
 
 export interface PgHydraDBStoreOptions {
   graph: string;
-  names?: Record<string, string>;
-  statementTimeout?: number;
-  seedLimit?: number;
-  poolSize?: number;
-  namespace?: string;
+  names?: Record<string, string> | undefined;
+  statementTimeout?: number | undefined;
+  seedLimit?: number | undefined;
+  poolSize?: number | undefined;
+  namespace?: string | undefined;
 }
 
 const OPTION_KEYS = keysOf<PgHydraDBStoreOptions>({
