@@ -379,31 +379,25 @@ def test_a_full_passage_cache_drops_every_eighth_entry(monkeypatch):
 
 def test_search_and_retrieve_tokenize_each_passage_once(monkeypatch):
     g = fresh_graph("search")
-    asked = []
-
-    async def no_index(ns, words):
-        asked.append(words)
-
-    g.store.passage_index = no_index
+    g.store.passage_index = None
     texts = ["Ann charges every card on Monday.", "Bob paints murals in Zurich on Fridays."]
     for i, text in enumerate(texts):
         run(g.insert.text(text, source_id=f"s{i}"))
     retrieval._passage_docs.clear()
     first = run(g.search("charge card", kinds=["passage"]))
     cached = dict(retrieval._passage_docs)
-    tokenized, collected = [], []
-    real, collect = retrieval._token_list, retrieval._collect_passages
+    tokenized, chosen = [], []
+    real, choose = retrieval._token_list, retrieval._choose_passages
 
     async def spy(*args):
-        collected.append(await collect(*args))
-        return collected[-1]
+        chosen.append(await choose(*args))
+        return chosen[-1]
 
     monkeypatch.setattr(retrieval, "_token_list", lambda text: tokenized.append(text) or real(text))
-    monkeypatch.setattr(retrieval, "_collect_passages", spy)
+    monkeypatch.setattr(retrieval, "_choose_passages", spy)
     assert run(g.search("charge card", kinds=["passage"])) == first
-    assert asked == [["card", "charge"]] * 2
     assert "Ann charges every card" in run(g.retrieve("Ann charges card")).context
-    assert [list(c) for c in collected] == [[texts[0]]]
+    assert [list(c) for c in chosen] == [[texts[0]]]
     assert len(cached) == len(texts)
     assert all(retrieval._passage_docs[key] is doc for key, doc in cached.items())
     assert not [t for t in tokenized if any(text in t for text in texts)]

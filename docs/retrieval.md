@@ -730,7 +730,9 @@ cursor carries the range as given, so pass the same range on every page.
    decisions only they reach come after all the others in the context. PageRank
    ranking gives them almost no restart weight.
 3. **Assemble.** Order source passages by relevance and graph records by
-   distance from the seeds or by rank.
+   distance from the seeds or by rank. Passages that share a rare name with one
+   of the most relevant are quoted too, and each source is quoted once before
+   any is quoted twice.
    Among equally close relations, those of the best-ranked seed come
    first, then certified ones, then sourced ones, then those whose type a
    query word names, then the newest. The token
