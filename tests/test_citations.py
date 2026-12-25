@@ -5,7 +5,7 @@ import time
 import pytest
 from helpers import cli, fresh_graph, mcp_session, run, unique_ns
 
-from selfgraph import ValidationError, check_citations
+from selfgraph import SelfGraph, ValidationError, check_citations
 
 FACTS = {
     "entities": [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": "Acme"}],
@@ -116,6 +116,37 @@ def test_concurrent_mcp_retrieves_in_one_session_never_share_a_number():
         cited = [next(r["n"] for r in held if "CEO_OF" in r["text"]) for held in (first, second)]
         report = run(srv.check_citations(f"Ann is CEO of Acme [{cited[0]}]. Ann runs Acme [{cited[1]}]."))
         assert (report["unknown"], [u["missing"] for u in report["unsupported"]]) == ([], [["runs"]])
+
+
+def test_mcp_retrieves_overtaken_by_a_namespace_switch_leave_no_evidence(monkeypatch):
+    with mcp_session(prefix="cite") as srv:
+        run(srv.insert_facts(FACTS))
+        first = run(srv.list_namespaces())["active"]
+        retrieve = SelfGraph.retrieve
+
+        async def overtaken():
+            started, release = asyncio.Event(), asyncio.Event()
+
+            async def slow(graph, *args, **kwargs):
+                started.set()
+                await release.wait()
+                return await retrieve(graph, *args, **kwargs)
+
+            monkeypatch.setattr(SelfGraph, "retrieve", slow)
+            calls = asyncio.gather(srv.retrieve("Ann", numbered=True), srv.retrieve("Acme", numbered=True))
+            await started.wait()
+            await srv.use_namespace(unique_ns("cite-other"))
+            await srv.use_namespace(first)
+            release.set()
+            return await calls
+
+        assert all(result["evidence"] for result in run(overtaken()))
+        with pytest.raises(ValidationError, match="no numbered retrieve in this session"):
+            run(srv.check_citations("Ann is CEO of Acme [1]."))
+        fresh = run(srv.retrieve("Ann", numbered=True))["evidence"]
+        assert fresh[0]["n"] == 1
+        cited = next(r["n"] for r in fresh if "CEO_OF" in r["text"])
+        assert run(srv.check_citations(f"Ann is CEO of Acme [{cited}]."))["ok"] is True
 
 
 def test_check_citations_rejects_two_evidence_records_with_one_number_in_either_order():

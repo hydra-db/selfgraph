@@ -7,7 +7,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 
 import type { LLMClient, SelfGraph, SyncResult } from "../src/index.js";
 import { ValidationError } from "../src/index.js";
-import { hookBlock } from "../src/install.js";
+import { hookLine } from "../src/install.js";
 import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempDir, tempKuzu } from "./helpers.js";
 
 const V1 = "def total(xs):\n    return sum(xs)\n\n\ndef avg(xs):\n    return total(xs) / len(xs)\n";
@@ -446,11 +446,12 @@ describe("code commits from the CLI and the hook", () => {
   });
 
   it("records commits after indexing when asked", () => {
-    expect(hookBlock(["selfgraph"], {}, ["src", "a b"], "", true).split("\n")[1]).toBe(
-      "(selfgraph code index src 'a b' && selfgraph code commits src 'a b') </dev/null " +
-        '>"$(git rev-parse --git-dir)/selfgraph-hook.log" 2>&1 &',
+    expect(hookLine(["selfgraph"], {}, ["src", "a b"], "/repo", "", true)).toBe(
+      'if [ "$(git rev-parse --show-toplevel)" = /repo ]; then ' +
+        "(selfgraph code index src 'a b' && selfgraph code commits src 'a b') </dev/null " +
+        '>"$(git rev-parse --git-dir)/selfgraph-hook.log" 2>&1 & fi\n',
     );
-    expect(hookBlock(["selfgraph"], {}, [], "")).not.toContain("code commits");
+    expect(hookLine(["selfgraph"], {}, [], "/repo", "")).not.toContain("code commits");
   });
 });
 

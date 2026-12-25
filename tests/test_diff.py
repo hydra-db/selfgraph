@@ -155,8 +155,9 @@ def test_diff_cli_and_mcp(capsys):
         flags = ["diff", "--since", start.isoformat(), "--until", end.isoformat()]
         assert cli(g, [*flags, "--json"], capsys) == expected
         run(dispatch(g, build_parser().parse_args(flags)))
-        summary = capsys.readouterr().out
-        assert "Note: Entity edits are not visible." in summary
+        summary, notes = capsys.readouterr()
+        assert notes == "note: Entity edits are not visible.\nnote: Event time corrections are not visible.\n"
+        assert "not visible" not in summary
         assert "+ entity person:ann" in summary
         assert f"* certified relation {rel.id} revision 1" in summary
         assert f"+ preference {pref.id} revision 1: person:ann tool -> tool:anvil" in summary
@@ -693,8 +694,7 @@ def test_timeline_on_the_cli_and_mcp(capsys):
         assert cli(g, [*flags, "--timeline", "--json"], capsys) == to_jsonable(d.timeline())
         run(dispatch(g, build_parser().parse_args([*flags, "--timeline"])))
         lines = capsys.readouterr().out.splitlines()
-        assert lines[1:3] == ["Note: Entity edits are not visible.", "Note: Event time corrections are not visible."]
-        assert lines[3:] == [
+        assert lines[1:] == [
             f"{d.entities_created[0].created_at.isoformat()} entity_created tool:anvil",
             f"{rel.created_at.isoformat()} relation_added {rel.id} revision 1",
         ]

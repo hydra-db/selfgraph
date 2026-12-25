@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import math
 import os
@@ -300,7 +301,13 @@ class SQLiteStore(AutoCommitStore):
                     ).result()
             except (OSError, sqlite3.Error) as exc:
                 worker.shutdown(wait=False)
-                raise StoreError(f"could not open SQLite database {self.path!r}", code="store_unreachable") from exc
+                reason = str(exc)
+                if isinstance(exc, OSError):
+                    failed = errno.errorcode.get(exc.errno or 0, type(exc).__name__)
+                    reason = f"cannot create directory {os.path.dirname(self.path)!r} ({failed})"
+                raise StoreError(
+                    f"could not open SQLite database {self.path!r}: {reason}", code="store_unreachable"
+                ) from exc
             self._worker = worker
         return self._worker
 

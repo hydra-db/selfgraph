@@ -43,7 +43,7 @@ from selfgraph import (
 from selfgraph._cypher_guard import lexical_problem
 from selfgraph._diagram import subgraph_dot, subgraph_mermaid
 from selfgraph._human import summary
-from selfgraph._install import _merge_toml, apply_changes, hook_block, merge_hook, plan_install
+from selfgraph._install import _merge_toml, apply_changes, hook_line, merge_hook, plan_install
 from selfgraph._ops import parse_interval, parse_time, store_schema, stored_schema
 from selfgraph._serde import json_iso
 from selfgraph._telemetry import (
@@ -802,6 +802,7 @@ def mcp_read_only():
                 "run_cypher",
                 "upsert_facts",
                 "get_entity",
+                "retreive",
                 "nope",
             )
             for read_only in (False, True)
@@ -1658,7 +1659,7 @@ SYNC_GLOB_CASES = [
 CODE_LANGUAGE_NAMES = ["a.PY", "t.d.ts", "V.TSX", "k.cu", "m.Rb", "x.swift", "a.tar.gz", ".py", "Makefile", "s.css"]
 
 
-HOOK_SETTINGS = {"store": "kuzu", "uri": "code db.kuzu", "namespace": "it's", "level": ""}
+HOOK_SETTINGS = {"store": "kuzu", "uri": "code db.kuzu", "namespace": "it's\ntwo", "level": ""}
 HOOK_TEXTS = [
     None,
     "",
@@ -1670,23 +1671,25 @@ HOOK_TEXTS = [
 
 
 def code_hooks():
-    """Render code hook blocks and merge them into and out of hook scripts.
+    """Render code hook lines and merge them into and out of hook scripts.
 
-    @return (dict): the blocks per argument set, and each script merged with a block, a new block, and none.
+    @return (dict): the lines per argument set, and each script merged with a line, a new line, another working tree's line, and none.
     """
-    blocks = [
-        hook_block(["selfgraph"], {}, [], ""),
-        hook_block(["npx", "--no", "@hydradb/selfgraph"], HOOK_SETTINGS, ["src", "a b", "-x", "caf\u00e9"], "app/sub"),
-        hook_block(["/opt/my python/bin/python", "-m", "selfgraph"], {"namespace": "x"}, ["."], "it's"),
-        hook_block(["selfgraph"], {}, ["src", "a b"], "app", True),
+    hooks = [
+        hook_line(["selfgraph"], {}, [], "/a b", ""),
+        hook_line(
+            ["npx", "--no", "@hydradb/selfgraph"], HOOK_SETTINGS, ["src", "a b", "-x", "caf\u00e9"], "/a b", "app/sub"
+        ),
+        hook_line(["/opt/my python/bin/python", "-m", "selfgraph"], {"namespace": "x"}, ["."], "/a", "it's"),
+        hook_line(["selfgraph"], {}, ["src", "a b"], "/it's", "app", True),
     ]
     merged = []
     for text in HOOK_TEXTS:
-        first = merge_hook(text, blocks[0], "hook")
-        second = merge_hook(first, blocks[1], "hook")
-        merged.append(
-            [first, second, *(merge_hook(t, b, "hook") for t, b in ((second, blocks[1]), (second, None), (text, None)))]
-        )
+        first = merge_hook(text, hooks[0], "/a b", "hook")
+        second = merge_hook(first, hooks[1], "/a b", "hook")
+        both = merge_hook(second, hooks[2], "/a", "hook")
+        rest = ((second, hooks[1]), (both, hooks[0]), (both, None), (second, None), (text, None))
+        merged.append([first, second, both, *(merge_hook(t, new, "/a b", "hook") for t, new in rest)])
     import tempfile
 
     with tempfile.TemporaryDirectory() as temp:
@@ -1827,7 +1830,7 @@ def code_hooks():
         install["private_rerun_logs"] = captured_logs(lambda: apply_changes(changes, dry_run=False))[1]
         rels = (".claude.json", ".codex/config.toml")
         install["private_modes"] = {rel: (home / rel).stat().st_mode & 0o777 for rel in rels}
-    return {"blocks": blocks, "merged": merged, "skill": skill, "install": install}
+    return {"lines": hooks, "merged": merged, "skill": skill, "install": install}
 
 
 def code_ignore():

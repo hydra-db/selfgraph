@@ -39,7 +39,7 @@ from ..errors import SelfGraphError, ValidationError, install_command, internal_
 from ..extraction.chunking import Chunking
 from ..ids import MAX_SAFE_INTEGER, _has_control, _has_surrogate, _require_namespace, type_name
 from ..llm.base import summarize_error
-from ..models import ContextEvidence, Stance, Status, check_options, validation_error
+from ..models import ContextEvidence, Stance, Status, check_options, did_you_mean, suggest_key, validation_error
 from ..resolution import ResolverMode
 from ..resources._common import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT
 from ..retrieval import MAX_DEPTH, MAX_TERM_CHARS, MAX_TERMS
@@ -92,9 +92,11 @@ __all__ = ["configure", "close", "build_server", "run_stdio", "run_http", "TOOLS
 
 class _Evidence(list[ContextEvidence]):
     def __init__(self) -> None:
-        """A session's numbered evidence, with the lock that keeps its numbered retrieves one at a time."""
+        """A session's numbered evidence, the graph it last switched to, and the lock that runs its numbered retrieves
+        one at a time."""
         super().__init__()
         self.lock = asyncio.Lock()
+        self.graph: SelfGraph | None = None
 
 
 @dataclass
@@ -437,6 +439,7 @@ async def close() -> None:
     """
     graph, _state.graph = _state.graph, None
     opening, _state.opening = _state.opening, None
+    _state.evidence.graph = None
     if opening is not None:
         if not opening.done():
             opening.cancel()
@@ -550,7 +553,9 @@ async def use_namespace(namespace: str) -> dict[str, Any]:
         _state.graph, _state.settings = switched, settings
     else:
         selected[0] = switched
-    _session_evidence.get(_state.evidence).clear()
+    evidence = _session_evidence.get(_state.evidence)
+    evidence.clear()
+    evidence.graph = switched
     listed = await switched.namespaces()
     held = {n.namespace: n for n in listed}.get(namespace)
     similar = similar_namespaces(namespace, listed)
@@ -1545,7 +1550,8 @@ async def retrieve(
             rerank=rerank,
             context_format=context_format,
         )
-        held.extend(result.evidence or ())
+        if held.graph is None or held.graph is g:
+            held.extend(result.evidence or ())
     if _pinned_namespace(_state.settings or settings_from_env()):
         result.similar = []
     data = to_jsonable(result)
@@ -2088,7 +2094,8 @@ def _unknown_tool(name: str, read_only: bool, tools: str, pinned: bool) -> Valid
                 code="tool_not_served",
                 field="read_only",
             )
-    return ValidationError(f"unknown tool {name!r}")
+    served = sorted(fn.__name__ for fn in _served_tools(read_only, tools, pinned))
+    return ValidationError(f"unknown tool {name!r}{did_you_mean(suggest_key(name, served))}")
 
 
 def _server_class():
