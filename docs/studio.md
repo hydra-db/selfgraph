@@ -61,27 +61,40 @@ each of them.
 
 ## Code
 
-This tab appears once you [index code](code.md). It opens
-one level at a time: folders, then files, then functions. Each arrow points at
-what a node uses.
+This tab appears once you [index code](code.md). It opens on a map of topics:
+groups of files, functions, and classes that call and import each other. Each topic
+is named after its most linked file. Code that fits no topic sits in "loose ends".
+
+| Do this | You see |
+|---------|---------|
+| Click a topic, or scroll into it | Its files and declarations as dots, with the topics it links to around them. |
+| Click a dot | Its source beside the map, and what it links to. Click a marked line to go to what that line calls. |
+| Double-click a dot, or "Open details" | Its own page. |
+| Search | The matches lit up on the map. Enter picks the most linked one. |
+| Press Esc, or scroll out | The way back: Esc first clears the dot you picked, then returns to all topics. |
+
+An open topic also shows two measures:
+
+| In the panel | Meaning |
+|--------------|---------|
+| Holds together | The share of its calls and imports that stay inside the topic. |
+| Coupled with | The topics it links to, with how many calls and imports cross and the pairs that cross most. |
+
+Each piece of code has its own page. Its graph shows:
 
 | You open | The graph shows |
 |----------|-----------------|
-| The tab | The folders of the index. An index of 20 files or fewer shows its files. |
-| A folder | Its 12 most linked files, or all of them up to 20. "Show 12 more" adds the next ones. |
 | A function or class | Its callers on the left, what it calls on the right. |
 | A file | The files that use it, its own functions, and the files it uses. |
 | A commit or endpoint | What the commit changed, or who requests and handles the endpoint. |
 | An arrow | The source lines behind it. |
 | Trace a path to | The shortest way between two pieces of code, with the line behind each step. |
 
-The graph draws the strongest links. Point at a node to see all of its links. Click to
-open it, drag to move, scroll to zoom. Searching lights up the matches on the
-graph, and Enter opens the first one.
+Point at a node to see all of its links. Click to open it, drag to move, scroll to zoom.
 
-The list beside the graph has everything that reaches the code you opened,
-nearest first. "Copy prompt" turns it into a prompt to check before a change.
-Raw call sites are left out.
+"Can break" lists everything that reaches the code you opened, nearest first.
+"Copy prompt" turns it into a prompt to check before a change. Raw call sites are
+left out.
 
 ## Read the past
 
@@ -122,7 +135,8 @@ Studio stops asking about that pair in this browser.
 ## Changes
 
 Every stored write as a git graph, newest first. Pick one to see its diff: the
-facts it added and removed, its decisions, and its source. Arrow keys move
+facts it added and removed, its decisions, its source, and how many facts and open
+conflicts the graph held right after it. Arrow keys move
 through the log. "Copy prompt" copies the diff with its ids.
 
 | On the graph | Meaning |

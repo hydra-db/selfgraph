@@ -104,6 +104,7 @@ from selfgraph.extraction.prompts import DEFAULT_PROMPTS
 from selfgraph.extraction.prompts import render as render_prompt
 from selfgraph.llm.base import model_shorthand
 from selfgraph.mcp import server as mcp_server
+from selfgraph.mcp.spec import output_schema, tool_options
 from selfgraph.models import (
     EntityMatch,
     Neighbor,
@@ -929,12 +930,14 @@ def neo4j_export_warnings():
 
 
 def ossie_export():
-    """Export a schema with aliases and OneToMany multiplicity to Ossie, and return the document and warnings.
+    """Export a schema with aliases and OneToMany multiplicity to Ossie, then import it and a foreign document.
 
-    @return (dict): the Ossie document and the logged warning lines joined by newlines.
+    @return (dict): the Ossie document, the logged warning lines joined by newlines, and each imported schema.
     """
     doc, warnings = captured_logs(lambda: Schema.model_validate(OSSIE_SPEC).to_ossie())
-    return {"doc": to_jsonable(doc), "warnings": warnings}
+    fixture = json.loads((Path(__file__).parents[3] / "tests" / "fixtures" / "ossie.json").read_text())
+    imported = [Schema.from_ossie(source)._asdict() for source in (doc, fixture["document"], fixture["joins"])]
+    return {"doc": to_jsonable(doc), "warnings": warnings, "imported": to_jsonable(imported)}
 
 
 JSON_INPUTS = ["NaN", "Infinity", "-Infinity", "1.5", "[1]", "nope"]
@@ -1402,6 +1405,10 @@ def schema_warnings():
         "llm_task_settings": llm_task_settings(),
         "mcp_read_only": mcp_read_only(),
         "mcp_tool_bounds": mcp_tool_bounds(),
+        "mcp_tool_options": {
+            fn.__name__: tool_options(fn.__name__, inspect.signature(fn).parameters) for fn in mcp_server.TOOLS
+        },
+        "mcp_output_schemas": {fn.__name__: output_schema(fn.__name__) for fn in mcp_server.TOOLS},
         "mcp_facts_schema": mcp_server.FACTS_SCHEMA,
         "mcp_warning_hints": {profile: mcp_warning_hints(profile) for profile in TOOL_PROFILES},
         "telemetry_settings": telemetry_settings(),
@@ -2976,6 +2983,37 @@ async def unmerged_by_hand(graph):
     return out
 
 
+async def merge_counts(graph):
+    """Merge under supersede where the absorbed entity's relation at a max_count moves, is dropped, or joins another.
+
+    @param graph (SelfGraph): the graph whose store holds the isolated cases.
+    @return (list): per case, the current relations and warnings after the merge, and the relations after unmerge.
+    """
+    out = []
+    for case, side, stated in (
+        ("moved", "to", [("bob", "carl", 2020), ("annie", "carl", 2022)]),
+        ("loop", "from", [("ann", "bob", 2020), ("annie", "carl", 2021), ("ann", "annie", 2022)]),
+        ("joined", "to", [("bob", "carl", 2015), ("ann", "carl", 2017), ("annie", "carl", 2019)]),
+    ):
+        schema = {"relations": [{"type": "KNOWS", side: {"types": ["Person"], "max_count": 2}}]}
+        g = SelfGraph(
+            store=graph.store,
+            namespace=f"{graph.namespace}_merge_counts_{case}",
+            schema=schema,
+            contradiction="supersede",
+        )
+        for name in ("Ann", "Annie", "Bob", "Carl"):
+            await g.entities.create(name, "Person")
+        for source, target, year in stated:
+            await g.relations.create(f"person:{source}", "KNOWS", f"person:{target}", event_time=f"{year}-01-01")
+        merged = await g.entities.merge("person:ann", "person:annie")
+        after = sorted([r.from_entity, r.to_entity] for r in (await g.relations.list()).items)
+        await g.entities.unmerge(merged.merges[0].id)
+        undone = sorted([r.from_entity, r.to_entity] for r in (await g.relations.list()).items)
+        out.append([after, [[w.code, w.message] for w in merged.warnings], undone])
+    return out
+
+
 async def merge_key_order(graph):
     """Read back a merge whose rewrite carries evidence and list the keys in the order each SDK prints them.
 
@@ -3105,6 +3143,41 @@ async def sources_retire(graph):
         "after": info(await g.sources.get("crm")),
         "error": error,
     }
+
+
+async def sources_check_quotes(graph):
+    """Check the quotes of one source against changed texts, as the TypeScript side does.
+
+    @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+    @return (dict): each check as JSON, and the errors.
+    """
+    g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_quotes")
+    people = [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": "Acme"}]
+    quotes = ["\U0001f600 Ann", "Stra\u00dfe 5", "met  Acme", "left Acme", "sued Acme"]
+    relations = [
+        {
+            "from_entity": "person:ann",
+            "type": f"R{i}",
+            "to_entity": "company:acme",
+            "evidence": [{"source_id": "memo", "quote": quote}],
+        }
+        for i, quote in enumerate(quotes)
+    ]
+    facts = {"entities": people, "relations": relations}
+    text = "\U0001f600 Ann of Stra\u00dfe 5 met Acme, left Acme, then sued Acme"
+    await g.insert.text(text, source_id="memo", facts=facts)
+    by_hand = [{"source_id": "call", "quote": "Ann", "start_offset": 4}, {"source_id": "call", "quote": " Acme"}]
+    await g.insert.facts({"entities": people, "relations": [{**relations[0], "type": "CALLED", "evidence": by_hand}]})
+    texts = [text, "\U0001f600\U0001f600 Ann, STRASSE 5\r\nmet Acme met Acme", ""]
+    checks = [await g.sources.check_quotes("memo", t) for t in texts]
+    checks += [await g.sources.check_quotes("call", t) for t in ("Hey Ann at Acme", "Ann", "Acme, Acme")]
+    errors = []
+    for source_id, value in (("nope", "x"), ("memo", None), (" ", "x")):
+        try:
+            await g.sources.check_quotes(source_id, value)
+        except SelfGraphError as exc:
+            errors.append([exc.code, str(exc).replace(g.namespace, "NS")])
+    return {"checks": [c.model_dump(mode="json") for c in checks], "errors": errors}
 
 
 async def sources_erase(graph):
@@ -3366,7 +3439,7 @@ async def kuzu_open_errors():
     import subprocess
     import tempfile
 
-    root = tempfile.mkdtemp(prefix="sg-conf-open-")
+    root = os.path.realpath(tempfile.mkdtemp(prefix="sg-conf-open-"))
 
     async def opened(path, **options):
         try:
@@ -4345,8 +4418,10 @@ async def write(graph):
     out["failed_entities_retry"] = await failed_entities_retry(graph)
     out["line_ending_sync"] = await line_ending_sync(graph)
     out["sources_retire"] = await sources_retire(graph)
+    out["sources_check_quotes"] = await sources_check_quotes(graph)
     out["sources_erase"] = await sources_erase(graph)
     out["unmerged_by_hand"] = await unmerged_by_hand(graph)
+    out["merge_counts"] = await merge_counts(graph)
     out["merge_key_order"] = await merge_key_order(graph)
     out["external_id_errors"] = []
     for bad in ({"crm": ""}, {"crm": " \t"}):
@@ -4625,6 +4700,25 @@ async def write(graph):
         r.id: [[v.revision, v.is_current, v.invalidated_by] for v in await unmerged.relations.versions(r.id)]
         for r in (await unmerged.relations.list(include_invalidated=True, limit=100)).items
     }
+    joined = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_merge_conflicts", schema=USES_SPEC)
+    pair = [{"type": "Person", "name": n} for n in ("Robert", "Rob")]
+    await joined.insert.facts(
+        {
+            "entities": [*pair, *({"type": "Tool", "name": n} for n in "abc")],
+            "relations": [
+                {"from_entity": "person:robert", "type": "USES", "to_entity": "tool:a"},
+                {"from_entity": "person:rob", "type": "USES", "to_entity": "tool:b"},
+                {"from_entity": "person:rob", "type": "USES", "to_entity": "tool:c"},
+            ],
+            "preferences": [
+                {"subject_entity": "person:robert", "key": "editor", "value_entity": "tool:a"},
+                {"subject_entity": "person:rob", "key": "editor", "value_entity": "tool:a", "stance": "disinterest"},
+                {"subject_entity": "person:rob", "key": "editor", "value_entity": "tool:b"},
+            ],
+        }
+    )
+    left = await joined.entities.merge("person:robert", "person:rob")
+    out["merge_conflicts"] = [[w.code, w.message] for w in left.warnings]
     keeps = SelfGraph(
         store=graph.store,
         namespace=f"{graph.namespace}_merge_retired",
@@ -4699,6 +4793,12 @@ async def write(graph):
             ]
         }
     )
+    await mixed_schema.entities.create("Acme", "Company")
+    out["subtype_filters"] = [
+        [e.id for e in (await mixed_schema.entities.list(type="org")).items],
+        [m.entity.id for m in await mixed_schema.entities.find("acme inc", type="Organization")],
+        [h.id for h in (await mixed_schema.search("acme", types=["Organization"])).hits],
+    ]
     out["mixed_case_merges"] = [
         [(m.absorbed_id, m.survivor_id, m.reason) for m in mixed_fuzzy.merges],
         [(m.absorbed_id, m.survivor_id, m.reason) for m in mixed_org.merges],
@@ -6758,8 +6858,12 @@ async def code_impact(graph):
                 {"type": "Class", "name": "Service", "properties": java},
                 {"type": "Method", "name": "Service.Service", "properties": java},
                 {"type": "Method", "name": "Service.run", "properties": java},
+                {"type": "Class", "name": "Sub", "properties": java},
+                {"type": "Function", "name": "m"},
             ],
             "relations": [
+                {"id": "relation:ss", "from_entity": "class:sub", "type": "EXTENDS", "to_entity": "class:service"},
+                {"id": "relation:ms", "from_entity": "function:m", "type": "CONSTRUCTS", "to_entity": "class:sub"},
                 {"id": "relation:hs", "from_entity": "function:h", "type": "CONSTRUCTS", "to_entity": "class:service"},
                 {
                     "id": "relation:sc",
@@ -6797,6 +6901,7 @@ async def code_impact(graph):
                 walk(await g.code.impact("function:a", direction="out", as_of="2025-01-01")),
                 walk(await g.code.impact("function:h", direction="out")),
                 walk(await g.code.impact("function:k")),
+                walk(await g.code.impact("function:m", direction="out")),
                 walk(await g.code.impact("method:service-service", types=["CALLS"])),
             ],
             "full": await g.code.impact("Function:E", max_depth=1),
@@ -7551,6 +7656,7 @@ async def dump(graph, ns):
     }
     cutoff = next(s["created_at"] for s in source_versions if s["source_id"] == "spec")
     historical = await graph.retrieve("database", known_at=cutoff, k=1, depth=1)
+    listed = await graph.relations.list(type="USES", known_at=cutoff)
     retrieval = await graph.retrieve("what did Grace Hopper write about COBOL and Jane", depth=2)
     defaults = await graph.retrieve("what did Grace Hopper write about COBOL and Jane")
     ppr = await graph.retrieve("what did Grace Hopper write about COBOL and Jane", strategy="ppr", depth=3, max_nodes=4)
@@ -7762,6 +7868,7 @@ async def dump(graph, ns):
             "known_at_sources": {
                 "seeds": [s.id for s in historical.seeds],
                 "counts": {e.id: e.source_count for e in historical.subgraph.entities},
+                "listed": {r.id: r.source_count for r in listed.items},
             },
             "retrieval_seeded": {tier: {"seeds": r.seeds, "tiers": r.tiers} for tier, r in seeded.items()},
             "retrieval_boundary": boundary_results,
@@ -8316,6 +8423,7 @@ async def determinism():
         pref = await graph.preferences.create("person:ada", "choice", "machine:engine", strength=0.5)
         decision = await graph.decisions.create("Pick", summary="kept")
         kept = [
+            (await graph.preferences.update(pref.id, strength=0.5000000000000001)).revision,
             (await graph.preferences.update(pref.id, strength=None, properties={"x": 1})).strength,
             (await graph.relations.update(relation.id, event_time=None, set_properties={"x": 1})).properties["x"],
             (await graph.decisions.update(decision.id, summary=None, title="Picked")).summary,

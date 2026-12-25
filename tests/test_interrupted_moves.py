@@ -1,8 +1,11 @@
+from contextlib import nullcontext
+
 import pytest
-from helpers import HYDRADB, fresh_graph, run
+from helpers import AUTO_COMMIT, HYDRADB, FakeLLM, fresh_graph, run
 
 from selfgraph import ConflictError
 from selfgraph._serde import L_WRITE_GENERATION
+from selfgraph.extraction.extractor import _EntitiesOut, _EntityOut
 
 ACME, WIDGETS, ADA, GLOBEX = "company:acme", "company:acme-widgets", "person:ada", "company:globex"
 WRITES = [
@@ -22,11 +25,13 @@ OPS = {
     "merge": lambda g: g.entities.merge(ACME, WIDGETS),
     "retype": lambda g: g.entities.retype(WIDGETS, "Vendor"),
     "rename_type": lambda g: g.maintenance.rename_type("PARTNER_OF", "ALLIED_WITH", kind="relation", dry_run=False),
+    "bridge": lambda g: g.insert.text("Zeta is Acme, or Acme Widgets.", source_id="s4", resolver="fuzzy"),
 }
 
 
 def _graph():
-    g = fresh_graph("moves")
+    zeta = _EntityOut(type="Company", name="Zeta", aliases=["Acme", "Acme Widgets"])
+    g = fresh_graph("moves", llm=FakeLLM({"_EntitiesOut": _EntitiesOut(entities=[zeta])}))
     entities = [
         {"type": t, "name": n} for t, n in (("Company", "Acme"), ("Company", "Acme Widgets"), ("Person", "Ada"))
     ]
@@ -115,6 +120,33 @@ def test_a_move_cut_off_at_any_write_is_finished_by_running_it_again(op, monkeyp
                     continue
         run(OPS[op](g))
         assert _state(g) == want, f"cut at write {k} of {writes[0]}"
+
+
+@pytest.mark.skipif(not AUTO_COMMIT, reason="only an auto-commit store keeps the writes before a cut")
+@pytest.mark.skipif(HYDRADB, reason="HydraDB runs independent writes concurrently, so a cut has no fixed place")
+@pytest.mark.parametrize("ended", [False, True])
+def test_a_merge_run_again_does_not_count_a_relation_it_already_moved(monkeypatch, ended):
+    def merged(k):
+        schema = {"relations": [{"type": "KNOWS", "to": {"types": ["Person"], "max_count": 2}}]}
+        g = fresh_graph("moves", schema=schema, contradiction="supersede")
+        for name in ("Ann", "Annie", "Bob", "Carl"):
+            run(g.entities.create(name, "Person"))
+        if ended:
+            run(g.relations.create("person:ann", "KNOWS", "person:carl", event_time="2017-01-01"))
+        run(g.relations.create("person:bob", "KNOWS", "person:carl", event_time="2020-01-01"))
+        run(g.relations.create("person:annie", "KNOWS", "person:carl", event_time="2022-01-01"))
+        with monkeypatch.context() as m:
+            writes = _cut_at(g, m, k)
+            with pytest.raises(RuntimeError, match="connection lost") if k else nullcontext():
+                run(g.entities.merge("person:ann", "person:annie"))
+        if k:
+            run(g.entities.merge("person:ann", "person:annie"))
+        return writes[0], sorted(r.from_entity for r in run(g.relations.list()).items)
+
+    writes, kept = merged(0)
+    assert kept == ["person:ann", "person:bob"]
+    for k in range(1, writes + 1):
+        assert merged(k)[1] == kept, f"cut at write {k} of {writes}"
 
 
 def _people():

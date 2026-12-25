@@ -14636,9 +14636,9 @@
    {
     "version": "0.3.0.dev0",
     "name": "hr",
-    "ontology": [
+    "concepts": [
      {
-      "concept": "Person",
+      "name": "Person",
       "type": "EntityType",
       "description": "a human",
       "relationships": [
@@ -14693,7 +14693,7 @@
       ]
      },
      {
-      "concept": "Employee",
+      "name": "Employee",
       "type": "EntityType",
       "extends": [
        "Person"
@@ -14736,7 +14736,7 @@
       ]
      },
      {
-      "concept": "Company",
+      "name": "Company",
       "type": "EntityType",
       "relationships": [
        {
@@ -14778,7 +14778,7 @@
       ]
      },
      {
-      "concept": "Division",
+      "name": "Division",
       "type": "EntityType",
       "relationships": [
        {
@@ -14808,9 +14808,9 @@
    {
     "version": "0.3.0.dev0",
     "name": "selfgraph",
-    "ontology": [
+    "concepts": [
      {
-      "concept": "Thing",
+      "name": "Thing",
       "type": "EntityType"
      }
     ]

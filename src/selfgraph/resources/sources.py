@@ -6,9 +6,13 @@ from functools import partial
 from typing_extensions import Unpack
 
 from .. import _ops
+from .._redact import Redact, redactor
 from .._serde import now
+from ..errors import ValidationError
+from ..ids import normalize_source_text, type_name
 from ..models import (
     Page,
+    QuoteCheck,
     SourceDiff,
     SourceEraseResult,
     SourceInfo,
@@ -16,6 +20,7 @@ from ..models import (
     _NoOptions,
     check_options,
 )
+from ..provenance import quote_check
 from ._common import DEFAULT_PAGE_LIMIT, Resource
 from .maintenance import _require_not_future
 
@@ -44,6 +49,29 @@ class Sources(Resource):
         check_options("sources.get", options, [])
         _ops._require_text("source_id", source_id)
         return await _ops.get_source(await self._c._reader(), self._c.namespace, source_id)
+
+    async def check_quotes(
+        self, source_id: str, text: str, *, redact: Redact | None = None, **options: Unpack[_NoOptions]
+    ) -> QuoteCheck:
+        """Compare the evidence quotes stored for a source with its current text, writing nothing.
+
+        @param source_id (str): the source id.
+        @param text (str): the source's text as it reads now.
+        @param redact (Redact | None): how the text is masked before it is compared, as insert.text takes it; None
+            for the graph's.
+        @return (QuoteCheck): how many quotes are intact, and each one that moved, is ambiguous, changed, or is gone.
+        """
+        check_options("sources.check_quotes", options, ["redact"])
+        _ops._require_text("source_id", source_id)
+        if not isinstance(text, str):
+            raise ValidationError(f"text must be a string, got {type_name(text)}")
+        rules = self._c._redact if redact is None else redactor(redact)
+        text = normalize_source_text(text)
+        if rules is not None:
+            text = rules.mask(text)[0]
+        at = await self._c._read_at()
+        cited = await _ops.source_quotes(await self._c._reader(), self._c.namespace, source_id, at)
+        return quote_check(source_id, text, cited)
 
     async def retire(
         self, source_id: str, *, at: date | str | None = None, **options: Unpack[_NoOptions]

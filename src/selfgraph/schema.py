@@ -2,7 +2,7 @@ import logging
 import math
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from typing import Any, ClassVar, Literal, TypeVar, cast, get_args
+from typing import Any, ClassVar, Literal, NamedTuple, TypeVar, cast, get_args
 
 from pydantic import Field, ModelWrapValidatorHandler, StrictBool, ValidationInfo, field_validator, model_validator
 from pydantic import ValidationError as PydanticValidationError
@@ -26,6 +26,7 @@ __all__ = [
     "RelationEndpoint",
     "RelationType",
     "Schema",
+    "SchemaImport",
     "SchemaMode",
     "ContradictionMode",
     "as_schema",
@@ -432,6 +433,27 @@ class Schema(TopInputModel):
 
         return to_ossie(self)
 
+    @classmethod
+    def from_ossie(cls, data: Mapping[str, Any]) -> "SchemaImport":
+        """Build a schema from an Apache Ossie ontology document (spec 0.3.0.dev0), the inverse of to_ossie.
+
+        Entity types and their first supertype become entity types, relationships to a value type become
+        properties, and relationships to an entity type become relation types. It reads the published concepts
+        and name keys and the ontology and concept keys that to_ossie writes.
+
+        @param data (Mapping[str, Any]): the parsed Ossie document.
+        @return (SchemaImport): the schema, and a warning for each thing it could not keep.
+        """
+        from ._schema_import import from_ossie
+
+        fields, warnings = from_ossie(data)
+        return SchemaImport(cast(Schema, as_input(cls, fields, "schema")), warnings)
+
+
+class SchemaImport(NamedTuple):
+    schema: Schema
+    warnings: list[str]
+
 
 def as_schema(value: "Schema | Mapping | None") -> "Schema | None":
     """Coerce a schema argument: a Schema passes through, a mapping is validated, None stays None.
@@ -608,19 +630,20 @@ def canonical_entity_type(etype: str, schema: Schema | None) -> str:
 
 
 def entity_type_spellings(etype: str, schema: Schema | None) -> list[str]:
-    """Every type a stored entity can carry and still match a type filter: the type, and its schema type's names.
+    """Every type a stored entity can carry and still match a type filter: the type, and its schema and subtype names.
 
-    A stored type matches when it names the same schema type, through its name or an alias in any letter case, or
-    when no schema type claims it and it equals the filter ignoring case.
+    A stored type matches when it names the same schema type or a subtype of it, through its name or an alias in any
+    letter case, or when no schema type claims it and it equals the filter ignoring case.
 
     @param etype (str): the cleaned entity type.
     @param schema (Schema | None): the active schema.
-    @return (list[str]): the type, then each schema type name and alias that canonicalizes alike.
+    @return (list[str]): the type, then each name and alias of its schema type and that type's subtypes.
     """
     if schema is None:
         return [etype]
     key = casefold(canonical_entity_type(etype, schema))
-    return [etype, *(name for name, entity in _entity_index(schema).items() if casefold(entity.name) == key)]
+    index = _entity_index(schema)
+    return [etype, *(n for n, entity in index.items() if any(casefold(t.name) == key for t in _lineage(entity, index)))]
 
 
 def canonical_entity_ref(eid: _T, etype: str, schema: Schema | None) -> _T:

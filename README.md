@@ -33,6 +33,7 @@ Or run it yourself in the project folder, then restart the agent:
 ```bash
 uv tool install "selfgraph[mcp]"   # or: pipx install "selfgraph[mcp]"
 selfgraph install claude           # or cursor, codex, vscode, gemini, windsurf
+selfgraph analyze claude           # or: install it and index the code and docs in one go
 selfgraph studio                   # watch what it saves
 ```
 

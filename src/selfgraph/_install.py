@@ -42,6 +42,7 @@ __all__ = [
     "plan_hooks",
     "plan_install",
     "install_llm",
+    "installed_settings",
     "missing_server_packages",
     "missing_store_package",
     "server_command",
@@ -1467,6 +1468,19 @@ def plan_install(
     if sqlite:
         write_stderr(f"note: {NO_NODE_LAUNCHER}")
     return changes
+
+
+def installed_settings(changes: Sequence[Change]) -> list[tuple[dict[str, str], str | None]]:
+    """Read the settings and working folder each planned server entry starts with.
+
+    @param changes (Sequence[Change]): the planned changes.
+    @return (list[tuple[dict[str, str], str | None]]): the settings and the cwd, or None, of each entry written.
+    """
+    found = []
+    for text, key in ((c.text, _AGENTS[c.agent].key) for c in changes if c.store and c.text):
+        cwd = entry_value(text, key, "cwd")
+        found.append((entry_settings(text, key), cwd if isinstance(cwd, str) and cwd else None))
+    return found
 
 
 def _diff(change: Change) -> list[str]:
