@@ -784,7 +784,10 @@ describe("MCP tools over Kuzu", () => {
       const tools = Object.fromEntries(
         (await client.listTools()).tools.map((t) => [t.name, t.inputSchema.properties as { facts: unknown }]),
       );
-      expect(tools.insert_text!.facts).toEqual({ anyOf: [tools.insert_facts!.facts, { type: "null" }] });
+      expect(tools.insert_text!.facts).toEqual({
+        description: expect.any(String),
+        anyOf: [tools.insert_facts!.facts, { type: "null" }],
+      });
     } finally {
       await client.close();
     }

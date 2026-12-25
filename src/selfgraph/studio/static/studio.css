@@ -718,12 +718,6 @@ dialog .source {
     gap: 12px;
   }
 }
-/* The project name opens "About this graph"; keep it until the header truly runs out of room. */
-@media (max-width: 980px) {
-  #project {
-    display: none;
-  }
-}
 .files,
 .fact .sources {
   display: flex;
@@ -2403,6 +2397,9 @@ textarea {
 header {
   gap: 6px;
 }
+header .brand {
+  flex: none;
+}
 header .sep {
   color: #c4c4c0;
   font-size: 18px;
@@ -2421,9 +2418,23 @@ header .sep {
   font-size: 14px;
   font-weight: 500;
   color: #3d3d3a;
+  white-space: nowrap;
   transition: background-color 0.12s ease;
 }
+#project {
+  flex-shrink: 9999;
+  min-width: 64px;
+}
+#agents {
+  min-width: 0;
+}
+#project span,
+#agents > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 #project svg {
+  flex: none;
   color: var(--faint);
 }
 #project:hover,

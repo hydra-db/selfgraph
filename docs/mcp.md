@@ -435,6 +435,9 @@ With `--no-pin-namespace` it also serves `use_namespace` and `run_cypher`.
 Arguments keep the library's names.
 Optional ones are in brackets.
 
+The tool list gives a description for every argument, and an
+[output schema](#output-schemas) for the insert and record tools.
+
 `list_*`, the evidence tools, and `entity_merges` also take `[limit]` (1 to 1000,
 default 50) and `[cursor]`.
 
@@ -541,6 +544,16 @@ the most data return a bounded result by default.
 The SDK and the CLI still return the full result, except `selfgraph sync`,
 which bounds each insert result as `sync_folder` does unless `--full-result`
 is given.
+
+### Output schemas
+
+Both servers list the same `outputSchema` for each tool. For the insert tools
+and the `get_*`, `list_*`, `find_entities`, `*_versions`, evidence, and merge
+record tools of entities, relations, preferences, and decisions, it describes
+every field of the result, and the error result, so a client can check
+`structuredContent` against it. A list, or a record that may be null, is in the
+`result` field. A field that can be null or empty is never required, since the
+reply leaves it out. The other tools list a plain object.
 
 ### Citations
 

@@ -2,7 +2,9 @@ import asyncio
 import json
 import re
 import shlex
+import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -272,3 +274,46 @@ def test_studio_follows_a_switch_to_another_namespace(store):
         )
         assert http.post("/api/meta").json()["namespace"] == "team"
         assert [e["id"] for e in http.post("/api/records").json()["entities"]] == ["person:bo"]
+
+
+STATIC = Path(studio.__file__).parent / "static"
+TAB_WALK = """
+const [source, visits] = JSON.parse(require("fs").readFileSync(0, "utf8"));
+const element = () => ({ classList: { toggle() {} }, setAttribute() {}, replaceChildren() {}, dataset: {} });
+const elements = {};
+const $ = (id) => (elements[id] ??= element());
+const [A, B, div, ib, icon, queueMarks, sub] = Array(7).fill(() => "");
+const [nav, trail, paper] = [{ children: [] }, element(), element()];
+const panelTabs = ["review", "browse", "writes", "code"].map((key) => [key, "", key]);
+const S = { tasks: [] };
+let activeTab = "review", lastRoute = "#/review", detailReturn = null, projectInfo;
+eval(source + ";globalThis.workspace = workspace");
+const seen = visits.map(([page, scope]) => {
+  S.scope = scope;
+  workspace(page, "#/" + page);
+  return [activeTab, detailReturn];
+});
+console.log(JSON.stringify(seen));
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_studio_highlights_the_tab_of_the_page_on_show():
+    app = (STATIC / "app.js").read_text(encoding="utf-8")
+    source = app[app.index("function workspace(") : app.index("function defaultId(")]
+
+    def walk(*visits):
+        call = json.dumps([source, visits])
+        done = subprocess.run(["node", "-e", TAB_WALK], input=call, capture_output=True, text=True, check=True)
+        return json.loads(done.stdout)
+
+    person, function = ("entity", "memory"), ("entity", "code")
+    assert walk(("code", "code"), function, person, person, function) == [
+        ["code", None],
+        ["code", "#/code"],
+        ["browse", "#/browse"],
+        ["browse", "#/browse"],
+        ["code", "#/code"],
+    ]
+    assert walk(("decisions", "memory"), person, function)[1:] == [["browse", "#/decisions"], ["code", "#/code"]]
+    assert walk(("review", "memory"), person)[1] == ["review", "#/review"]

@@ -75,6 +75,7 @@ from ..runtime import (
 )
 from ..schema import ContradictionMode, Schema, SchemaMode, as_schema, contradiction_caps
 from ..tiers import RerankTier, SeedTier
+from .spec import output_schema, tool_options
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer
@@ -1008,8 +1009,8 @@ async def list_entities(
     placeholder: StrictBool | None = None,
 ) -> dict[str, Any]:
     """List entities, optionally filtered by type and/or name (an exact, case-sensitive match on the current name).
-    placeholder true lists only the placeholders still waiting for their entity, false only the rest. Paged via
-    next_cursor."""
+    With a schema, type also lists its subtypes. placeholder true lists only the placeholders still waiting for their
+    entity, false only the rest. Paged via next_cursor."""
     g = await _graph_handle()
     return to_jsonable(await g.entities.list(type=type, name=name, limit=limit, cursor=cursor, placeholder=placeholder))
 
@@ -1024,7 +1025,8 @@ async def find_entities(
     """Look up the entities a name could mean, by the rules entity resolution merges with: a name or alias match
     ignoring case scores 1, and with fuzzy a similar name scores its similarity. Returns {entity, score, matched}
     items, best first, then by id. Use it to get an id for neighbors or find_path. Pass external_id
-    ({system: id}, one pair) instead of name to match an external id exactly."""
+    ({system: id}, one pair) instead of name to match an external id exactly. With a schema, type also keeps its
+    subtypes."""
     g = await _graph_handle()
     return to_jsonable(await g.entities.find(name, external_id=external_id, type=type, fuzzy=fuzzy, limit=limit))
 
@@ -1580,10 +1582,10 @@ async def search(
 ) -> dict[str, Any]:
     """Rank the entities and source passages matching a query, best first, without walking the graph or building
     context. Each hit has kind (entity or passage), id, score, matched (the query words it holds), and the entity or
-    passage. kinds limits the hit kinds and types the entity types. seeds and rerank are tiers as in retrieve. Use it
-    to find ids for neighbors, find_path, or retrieve with entity_ids. Decisions, preferences, and relations are not
-    hits, so no hits does not mean the graph holds nothing on the topic: call retrieve for them. as_of, known_at,
-    valid_from, valid_to, and valid_mode work as in retrieve."""
+    passage. kinds limits the hit kinds and types the entity types, with their schema subtypes. seeds and rerank are
+    tiers as in retrieve. Use it to find ids for neighbors, find_path, or retrieve with entity_ids. Decisions,
+    preferences, and relations are not hits, so no hits does not mean the graph holds nothing on the topic: call
+    retrieve for them. as_of, known_at, valid_from, valid_to, and valid_mode work as in retrieve."""
     g = await _graph_handle()
     return to_jsonable(
         await g.search(
@@ -2111,6 +2113,18 @@ def _server_class():
         ) from exc
 
 
+def _describe(tool: Tool) -> None:
+    """Advertise the description of each option of a registered tool, and the shape of its result.
+
+    @param tool (Tool): the registered tool, changed in place.
+    @return (None): nothing.
+    """
+    properties = tool.parameters["properties"]
+    for option, text in tool_options(tool.name, properties).items():
+        properties[option]["description"] = text
+    tool.fn_metadata.output_schema, tool.fn_metadata.output_model = output_schema(tool.name), None
+
+
 def _check_arguments(server: MCPServer, name: str, hinted: set[str]) -> None:
     """Make a registered tool reject undeclared argument names and return bad arguments as a structured error result.
 
@@ -2120,6 +2134,7 @@ def _check_arguments(server: MCPServer, name: str, hinted: set[str]) -> None:
     @return (None): nothing; the tool's argument model and run method are replaced in place.
     """
     tool = cast("Tool", server._tool_manager.get_tool(name))
+    _describe(tool)
     model = tool.fn_metadata.arg_model
     allowed = [field.alias or key for key, field in model.model_fields.items()]
     execute = cast(Callable[..., Awaitable[Any]], tool.run)

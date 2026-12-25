@@ -265,25 +265,41 @@ def test_a_cancelled_duplicate_scan_stops_and_the_next_call_does_not_wait(monkey
 
 
 def test_overlapping_duplicate_scans_share_two_scoring_threads(monkeypatch):
-    scored = _slow_scores(monkeypatch)
     g = fresh_graph("dupes_slots", resolver="exact")
     run(g.insert.facts({"entities": ANAGRAMS}))
+    scored = []
+    two_scoring, third_refused, resume = threading.Event(), threading.Event(), threading.Event()
+    acquire = resolution._SCAN_SLOTS.acquire
+
+    def held(self, candidate, ent):
+        scored.append(threading.get_ident())
+        if len(set(scored)) == 2:
+            two_scoring.set()
+        resume.wait(60)
+
+    def watched(blocking=True):
+        got = acquire(blocking=blocking)
+        if not got:
+            third_refused.set()
+        return got
+
+    monkeypatch.setattr(DefaultResolver, "score", held)
+    monkeypatch.setattr(resolution._SCAN_SLOTS, "acquire", watched)
 
     async def overlap():
         scans = [asyncio.create_task(g.maintenance.duplicate_entities()) for _ in range(3)]
-        await asyncio.sleep(0.5)
-        running = set(scored)
-        for scan in scans:
-            scan.cancel()
-        await asyncio.gather(*scans, return_exceptions=True)
-        started = time.monotonic()
-        assert await g.maintenance.duplicate_entities(type="Place") == []
-        return running, set(scored), time.monotonic() - started
+        try:
+            assert await asyncio.to_thread(third_refused.wait, 30)
+            assert await asyncio.to_thread(two_scoring.wait, 30)
+            for scan in scans:
+                scan.cancel()
+            await asyncio.gather(*scans, return_exceptions=True)
+        finally:
+            resume.set()
+        return await asyncio.wait_for(g.maintenance.duplicate_entities(type="Place"), 30)
 
-    running, every, waited = run(overlap())
-    assert len(running) == 2
-    assert every == running
-    assert waited < 1
+    assert run(overlap()) == []
+    assert len(scored) == len(set(scored)) == 2
 
 
 def test_a_running_duplicate_scan_does_not_hold_the_process_open(tmp_path):
