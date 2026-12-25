@@ -1199,7 +1199,7 @@ describe("MCP tools over Kuzu", () => {
           errorLinks("invalid_argument"),
         ],
         ["create_entity", { name: "a" }, "invalid arguments: type: field required", { field: "type" }, {}],
-        ["list_entitys", {}, "unknown tool 'list_entitys'", {}, {}],
+        ["list_entitys", {}, "unknown tool 'list_entitys'; did you mean 'list_entities'?", {}, {}],
       ] as const) {
         const res = await client.callTool({ name: tool, arguments: args });
         expect(res.isError).toBe(true);

@@ -97,6 +97,8 @@ The first of these that the graph holds covers the term:
 4. A relation type.
 5. A property or preference key.
 6. A source passage `retrieve` can quote, at `as_of` when set.
+7. A string property value of an entity that holds every word of the term, on whole
+   words, as in `badge: "Zeta 7"`.
 
 - Matching is lexical and ignores a plain plural ending. Kinds 2 to 5 also match part
   of a word, from three letters, as in [seeding](retrieval.md#how-it-works).
@@ -138,12 +140,36 @@ gives `张伟` and `工作`, and "田中太郎はどこで働いていますか�
 
 | Verdict | When |
 |---------|------|
-| `answerable` | Every term is covered, and the entities matched by different terms connect within `depth` hops. |
+| `answerable` | Every term is covered, and the entities matched by different terms, or holding their values, connect within `depth` hops. |
 | `partial` | Some terms are covered and some are not; `missing` lists them. |
 | `uncertain` | Every term is covered, but matched entities do not connect, or connect only through a hub (`hub_only`), or no one passage covers every term that passages cover. |
 | `not_answerable` | No term is covered, by the graph or by any stored passage. |
 
 Passages connect terms only when one passage covers them all.
+
+### What is missing, and what is ambiguous
+
+The report says why a question falls short, so an agent can tell the user or ask back:
+
+- `missing_information` lists `{reason, terms}`. It is empty when the verdict is
+  `answerable`, and never empty otherwise.
+
+  | `reason` | Means |
+  |----------|-------|
+  | `not_stored` | Nothing the check reads holds the term. |
+  | `schema_only` | The schema declares the term, but the graph holds nothing of it. |
+  | `not_connected` | Both terms are stored, but no path within `depth` hops joins them. |
+  | `hub_only` | Only a path through a hub joins the two terms. |
+  | `no_shared_passage` | Passages cover these terms, but no one passage covers them all. |
+  | `no_terms` | The question has only stopwords and dates. |
+
+- `ambiguities` lists `{term, count, entities}` for a term that several entities match,
+  when no single one has it as its whole name or alias. `entities` holds the first 10 as
+  `{id, name, type}`. An ambiguity does not change the verdict.
+- `matched_values` lists `{term, entity_id, property, value}`, up to 10 per term, for the
+  terms that kinds 1 to 5 do not cover. `value` is cut to 200 characters. Numbers, lists,
+  and relation properties are not read. Only the first 200 values of a term count
+  toward connecting it.
 
 ### The report
 

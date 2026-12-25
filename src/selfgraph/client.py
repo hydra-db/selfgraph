@@ -1115,10 +1115,12 @@ class SelfGraph:
          See also search for ranked relevance; this checks term coverage and connectivity rather than ranking hits.
 
          Each term of the question (or each given term) is matched against entity names and aliases, then entity
-         types, definitions, relation types, and property and preference keys, then the quotable source passages; a
+         types, definitions, relation types, and property and preference keys, then the quotable source passages, then
+         the string property values of entities; a
         schema term covers a word only when the graph holds something of it, and once a term matches an entity only a
-         passage that names a matched entity covers a term. Entities matched by different terms must connect within
-         depth hops, and not only through a hub, and the terms passages cover must share one passage. The verdict is
+         passage that names a matched entity covers a term. Entities that different terms match, or
+         whose values hold them, must connect within depth hops, and not only through a hub, and the terms passages
+         cover must share one passage. The verdict is
          answerable, partial (some terms missing), uncertain (all covered but not connected, only through a hub, or
          over passages that share none), or not_answerable (no term covered by the graph or a passage). With
          embedding seeds, a report with missing terms carries a note that the check is lexical.
@@ -1132,7 +1134,8 @@ class SelfGraph:
              depth: the most hops between matched entities.
 
          Returns:
-             the verdict, each term's coverage, the missing terms, and the hub-only pairs.
+             the verdict, each term's coverage, the missing terms, the hub-only pairs, the matched stored values,
+             what is missing and why, and the terms several entities match.
         """
         check_options("check_answerable", options, ["terms", "as_of", "known_at", "depth"])
         if not isinstance(question, str) or not question.strip():
