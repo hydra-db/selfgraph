@@ -32,6 +32,52 @@ HydraDBCloudStore("<database>", api_key="<api key>")
 
 Neo4j and Memgraph are tested on Bolt.
 
+### What each store supports
+
+| Store | Kind | Raw Cypher | Opens read-only | All-or-nothing writes | Several writer processes | Python | TypeScript |
+|-------|------|------------|-----------------|-----------------------|--------------------------|--------|------------|
+| Neo4j | server | yes | yes | yes | yes | yes | yes |
+| Memgraph (`CypherStore`) | server | yes | yes | yes | yes | yes | yes |
+| FalkorDB | server | yes | yes | no | yes, one write at a time per graph | yes | yes |
+| HydraDB, local node or server | server | yes | no | no | yes, one write at a time per database | yes | yes |
+| Hosted HydraDB | hosted | yes, FalkorDB dialect | no | no | yes, one write at a time per database | yes | yes |
+| Kuzu | embedded | yes, Kuzu dialect | yes | no | no, one writing process per file | yes | yes |
+| LadybugDB | embedded | yes, Kuzu dialect | yes | no | no, one writing process per file | yes, Python 3.11+ | yes |
+| SQLite | embedded | no | yes | yes | yes, one write at a time per file | yes | yes, Node 22.13+ |
+| Postgres tables | server | no | always | no writes | no writes | yes | yes |
+
+- **Raw Cypher** is [`run_cypher`](#raw-cypher). Its dialect follows the store.
+- **Opens read-only** means the `read_only` setting opens the store so that every
+  write raises `read_only_store`. On a store without it, the MCP
+  [read-only mode](mcp.md#read-only-mode) still serves only the read tools.
+- **All-or-nothing writes** means a failed batch rolls back as one unit. The
+  others commit each statement, and running the same insert again completes it
+  ([concurrency](#concurrency)).
+- **Several writer processes** means separate processes, or machines, can write
+  the same graph at once ([concurrency](#concurrency)).
+
+### Running a server store
+
+Each of these starts a server for local testing. CI tests Neo4j 5.26, HydraDB
+0.6.0, and the latest Memgraph and FalkorDB images.
+
+```bash
+# Neo4j 5.26: --store neo4j --uri bolt://localhost:7687 --auth neo4j:<password>
+docker run -d --name neo4j -p 7687:7687 -e NEO4J_AUTH=neo4j/<password> neo4j:5.26
+
+# Memgraph: --store memgraph --uri bolt://localhost:7688
+docker run -d --name memgraph -p 7688:7687 memgraph/memgraph:latest
+
+# FalkorDB: --store falkordb --uri localhost:6379
+docker run -d --name falkordb -p 6379:6379 falkordb/falkordb:latest
+```
+
+For HydraDB, see [the local HydraDB node](#the-local-hydradb-node), which
+SelfGraph starts for you, and [Run HydraDB locally](quickstart.md#run-hydradb-locally).
+In production, give the server a real password, keep its port off the public
+network, and back it up with the server's own tools or
+[`selfgraph export snapshot`](retrieval.md#snapshot-backup-and-restore).
+
 `SelfGraph.close()`, or leaving `async with`, closes the store you passed in
 once no other open `SelfGraph` uses it. Several graphs, one per namespace, can
 share one store; it stays open until the last of them closes. A closed store

@@ -59,12 +59,16 @@ _SECRETS = ("auth", "llm_api_key")
 _CONNECTION_ENV = (
     "SELFGRAPH_URI",
     "SELFGRAPH_AUTH",
+    "SELFGRAPH_AUTH_ENV",
     "SELFGRAPH_DATABASE",
     "SELFGRAPH_TENANT",
     "SELFGRAPH_SUB_TENANT",
     "SELFGRAPH_START_LOCAL",
 )
 _TOML_TABLE = ("mcp_servers", _SERVER)
+_TOKEN_ENV = "SELFGRAPH_MCP_TOKEN"
+_STDIO_KEYS = ("type", "command", "args", "env", "cwd", "envFile")
+_REMOTE_KEYS = ("url", "httpUrl", "serverUrl", "headers", "bearer_token_env_var")
 _PROJECT_KEYS = ("enabled",)
 _WIDENING_ENV = ("SELFGRAPH_TOOLS", "SELFGRAPH_ALLOW_REMOTE_CODE")
 _SAFE_ENV = re.compile(r"SELFGRAPH_[A-Z0-9_]+")
@@ -113,6 +117,7 @@ class _Agent:
     key: str | None
     stdio: bool = False
     notes: Mapping[str, str] = field(default_factory=dict)
+    remote: tuple[str, str, str | None] = ("url", "${env:" + _TOKEN_ENV + "}", None)
 
 
 _AGENTS = {
@@ -122,6 +127,7 @@ _AGENTS = {
         "mcpServers",
         stdio=True,
         notes={"project": "CLAUDE.md", "user": ".claude/CLAUDE.md"},
+        remote=("url", "${" + _TOKEN_ENV + "}", "http"),
     ),
     "cursor": _Agent(
         ".cursor",
@@ -136,18 +142,21 @@ _AGENTS = {
         "servers",
         stdio=True,
         notes={"project": ".github/copilot-instructions.md"},
+        remote=("url", "${env:" + _TOKEN_ENV + "}", "http"),
     ),
     "gemini": _Agent(
         ".gemini",
         {"project": ".gemini/settings.json", "user": ".gemini/settings.json"},
         "mcpServers",
         notes={"project": "GEMINI.md", "user": ".gemini/GEMINI.md"},
+        remote=("httpUrl", "${" + _TOKEN_ENV + "}", None),
     ),
     "windsurf": _Agent(
         ".codeium/windsurf",
         {"user": ".codeium/windsurf/mcp_config.json"},
         "mcpServers",
         notes={"user": ".codeium/windsurf/memories/global_rules.md"},
+        remote=("serverUrl", "${env:" + _TOKEN_ENV + "}", None),
     ),
     "codex": _Agent(
         ".codex",
@@ -580,6 +589,50 @@ def server_command(bare: bool = True) -> tuple[str, list[str]]:
     return sys.executable, ["-P" if sys.version_info >= (3, 11) else "-I", "-m", "selfgraph", "mcp"]
 
 
+def _check_url(url: str | None) -> None:
+    """Check that the address install --url connects to is an http:// or https:// URL.
+
+    @param url (str | None): the address, or None when --url is not given.
+    @return (None): nothing; raises ValidationError when the address is not one.
+    """
+    if url is not None and not re.match(r"https?://[^/?#\s]", url, re.I):
+        raise ValidationError(f"--url must be an http:// or https:// address, got {_masked(url)!r}", field="url")
+
+
+def _server_entry(
+    agent: _Agent, url: str | None, command: str, args: Sequence[str], settings: Mapping[str, str]
+) -> dict[str, Any]:
+    """The entry install writes: one that starts the server with the settings in its env, or one for a running server.
+
+    @param agent (_Agent): the agent.
+    @param url (str | None): the address of a running server, or None to start one.
+    @param command (str): the command that starts the server.
+    @param args (Sequence[str]): its arguments.
+    @param settings (Mapping[str, str]): the settings given as flags, written to the env as SELFGRAPH_*.
+    @return (dict[str, Any]): the entry.
+    """
+    if url:
+        return _remote_entry(agent, url)
+    entry: dict[str, Any] = {"type": "stdio"} if agent.stdio else {}
+    entry.update(command=command, args=list(args))
+    if settings:
+        entry["env"] = {f"SELFGRAPH_{key.upper()}": value for key, value in settings.items()}
+    return entry
+
+
+def _remote_entry(agent: _Agent, url: str) -> dict[str, Any]:
+    """The entry that connects an agent to a running HTTP server, reading the bearer token from the agent's environment.
+
+    @param agent (_Agent): the agent.
+    @param url (str): the server's address.
+    @return (dict[str, Any]): the entry, which holds a reference to SELFGRAPH_MCP_TOKEN and never the token itself.
+    """
+    if agent.key is None:
+        return {"url": url, "bearer_token_env_var": _TOKEN_ENV}
+    key, token, kind = agent.remote
+    return {**({"type": kind} if kind else {}), key: url, "headers": {"Authorization": f"Bearer {token}"}}
+
+
 def _secret(settings: Mapping[str, str]) -> str | None:
     """Find the first setting that holds a credential.
 
@@ -915,10 +968,12 @@ def _merge(
             previous = {}
         if not isinstance(previous, dict) or not isinstance(previous.get("env", {}), dict):
             raise ValidationError(f"cannot update {shown!r}: selfgraph and its env must be objects")
-        env = {k: v for k, v in previous.get("env", {}).items() if _kept_env(k, project)}
+        remote = "command" not in entry
+        env = {} if remote else {k: v for k, v in previous.get("env", {}).items() if _kept_env(k, project)}
         if project is not False:
             previous = {k: v for k, v in previous.items() if k in _PROJECT_KEYS}
-        merged = {**previous, **entry}
+        other = _STDIO_KEYS if remote else _REMOTE_KEYS
+        merged = {**{k: v for k, v in previous.items() if k not in other or k in entry}, **entry}
         env = {k: v for k, v in {**env, **entry.get("env", {})}.items() if v is not None}
         if env:
             merged["env"] = env
@@ -939,8 +994,12 @@ def _toml_block(entry: Mapping[str, Any], kept: Sequence[str] = ()) -> str:
     @param kept (Sequence[str]): the existing table's other lines, placed after args.
     @return (str): the table text, ending in a newline.
     """
-    args = ", ".join(_toml_string(a) for a in entry["args"])
-    lines = [f"[{'.'.join(_TOML_TABLE)}]", f"command = {_toml_string(entry['command'])}", f"args = [{args}]"]
+    lines = [f"[{'.'.join(_TOML_TABLE)}]"]
+    if "command" in entry:
+        args = ", ".join(_toml_string(a) for a in entry["args"])
+        lines += [f"command = {_toml_string(entry['command'])}", f"args = [{args}]"]
+    else:
+        lines += [f"{k} = {_toml_string(v)}" for k, v in entry.items()]
     lines += ["".join(kept).rstrip("\n")] if kept else []
     if any(value is not None for value in entry.get("env", {}).values()):
         lines += ["", f"[{'.'.join(_TOML_TABLE)}.env]"]
@@ -1158,8 +1217,9 @@ def _kept_lines(
     """
     kept: list[str] = []
     env: list[str] = []
+    other = _STDIO_KEYS if "url" in entry else ()
     for index, (first, parts) in enumerate(headers):
-        if parts not in (list(_TOML_TABLE), [*_TOML_TABLE, "env"]):
+        if parts not in (list(_TOML_TABLE), [*_TOML_TABLE, "env"]) or (parts[2:3] == ["env"] and other):
             continue
         inside = index + 1 < len(headers) and tuple(headers[index + 1][1][:2]) == _TOML_TABLE
         end = headers[index + 1][0] if index + 1 < len(headers) else len(lines)
@@ -1181,10 +1241,13 @@ def _kept_lines(
             given = entry.get("env", {})
             if key is None:
                 (env if len(parts) == 3 else kept).append(text)
+            elif names[0] in other:
+                continue
             elif names[0] != "env":
                 kept += (
                     []
-                    if names[0] in ("command", "args") or (project is not False and names[0] not in _PROJECT_KEYS)
+                    if names[0] in ("command", "args", *_REMOTE_KEYS)
+                    or (project is not False and names[0] not in _PROJECT_KEYS)
                     else [text]
                 )
             elif len(names) == 1:
@@ -1338,6 +1401,7 @@ def plan_install(
     tools: str | None = None,
     read_only: bool = False,
     force: bool = False,
+    url: str | None = None,
 ) -> list[Change]:
     """Work out every file install would write or remove, reading them all before anything is written.
 
@@ -1353,10 +1417,12 @@ def plan_install(
     @param tools (str | None): the tool profile to serve, or None to keep the entry's.
     @param read_only (bool): serve read-only; a user entry that already is stays read-only.
     @param force (bool): overwrite skill files edited since install wrote them.
+    @param url (str | None): the address of a running HTTP server to connect to, instead of a command that starts one.
     @return (list[Change]): one change per file, in output order.
     """
     settings = _absolute_uri(settings, cwd) if user else settings
-    secret = _secret(settings)
+    _check_url(url)
+    secret = _secret({**settings, **({"url": url} if url else {})})
     roots = {"project": cwd, "user": home}
     changes: list[Change] = []
     sqlite = False
@@ -1386,12 +1452,7 @@ def plan_install(
                 code="credential_in_project",
                 field=secret,
             )
-        entry: dict[str, Any] | None = None
-        if not remove:
-            entry = {"type": "stdio"} if agent.stdio else {}
-            entry.update(command=command, args=list(args))
-            if settings:
-                entry["env"] = {f"SELFGRAPH_{key.upper()}": value for key, value in settings.items()}
+        entry = None if remove else _server_entry(agent, url, command, args, settings)
         notes = agent.notes.get(scope)
         memory = _MEMORY
         started: dict[str, str] = {}
@@ -1411,6 +1472,10 @@ def plan_install(
                 block = None if remove else f"{_NOTES_START}\n{_installed_skill(memory)[_MEMORY]}{_NOTES_END}\n"
                 head = _MDC_HEAD if rel.endswith(".mdc") else ""
                 new = _merge_block(old, block, (_NOTES_START, _NOTES_END), head, shown, drop, fenced=True)
+            elif rel != _SKILL and url and entry is not None:
+                new = _merge_entry(old, agent.key, entry, shown, drop, mode)
+                digest = _env_digest(new, agent.key) if project else None
+                trust = None if digest is None else (_trust_key(path), digest)
             elif rel != _SKILL:
                 if entry is not None:
                     previous = _previous_args(old, agent.key, shown)

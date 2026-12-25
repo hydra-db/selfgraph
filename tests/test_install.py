@@ -31,6 +31,7 @@ SKILL = (ROOT / ("skill/SKILL.md" if (ROOT / "skill/SKILL.md").is_file() else "S
 MEMORY = (ROOT / ("skill/" if (ROOT / "skill").is_dir() else "") / "references/memory.md").read_text(encoding="utf-8")
 READ_ONLY_MEMORY = (ROOT / "skill/references/memory-read-only.md").read_text(encoding="utf-8")
 SKILL_FILES = [f".claude/skills/selfgraph/{rel}" for rel in _install._installed_skill()]
+URL = "https://graph.example.com/mcp"
 CODEX = 'model = "o3"\n\n[mcp_servers.other]\ncommand = "other"\nargs = []\n'
 
 
@@ -761,6 +762,58 @@ def install(capsys, *argv):
 
 def snapshot(*roots):
     return {str(p): p.read_bytes() for root in roots for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+@pytest.mark.parametrize(
+    ("agent", "rel", "entry"),
+    [
+        (
+            "claude",
+            ".mcp.json",
+            {"type": "http", "url": URL, "headers": {"Authorization": "Bearer ${SELFGRAPH_MCP_TOKEN}"}},
+        ),
+        ("cursor", ".cursor/mcp.json", {"url": URL, "headers": {"Authorization": "Bearer ${env:SELFGRAPH_MCP_TOKEN}"}}),
+        (
+            "gemini",
+            ".gemini/settings.json",
+            {"httpUrl": URL, "headers": {"Authorization": "Bearer ${SELFGRAPH_MCP_TOKEN}"}},
+        ),
+        ("codex", ".codex/config.toml", None),
+    ],
+)
+def test_install_url_connects_to_a_running_server_without_writing_the_token(
+    capsys, dirs, monkeypatch, agent, rel, entry
+):
+    project, home = dirs
+    monkeypatch.setenv("SELFGRAPH_MCP_TOKEN", "a-long-random-secret")
+    assert install(capsys, agent, "--url", URL)[0] == 0
+    text = (project / rel).read_text()
+    assert "a-long-random-secret" not in text
+    if entry is None:
+        assert text == f'[mcp_servers.selfgraph]\nurl = "{URL}"\nbearer_token_env_var = "SELFGRAPH_MCP_TOKEN"\n'
+    else:
+        assert json.loads(text)["mcpServers"]["selfgraph"] == entry
+    user = home / (".claude.json" if agent == "claude" else rel)
+    assert install(capsys, agent, "--global", *NEO4J)[0] == 0
+    assert install(capsys, agent, "--global", "--url", URL)[0] == 0
+    text = user.read_text()
+    assert "command" not in text and "SELFGRAPH_URI" not in text and URL in text
+    assert install(capsys, agent, "--global", *NEO4J)[0] == 0
+    text = user.read_text()
+    assert URL not in text and "SELFGRAPH_URI" in text
+    code, _, err = install(capsys, agent, "--url", URL, "--store", "sqlite")
+    assert (code, err[0]) == (
+        2,
+        "error[invalid_argument]: --url connects to a running server, which reads its own settings; drop --store",
+    )
+    code, _, err = install(capsys, agent, "--url", "https://user:private-pw@graph.example.com/mcp")
+    assert code == 2 and err[0].startswith("error[credential_in_project]: --url holds a credential")
+    assert "private-pw" not in "\n".join(err)
+    code, _, err = install(capsys, agent, "--url", "graph.example.com")
+    assert (code, err[0]) == (
+        2,
+        "error[invalid_argument]: --url must be an http:// or https:// address, got 'graph.example.com'",
+    )
 
 
 def test_warns_for_hydradb_without_a_token(capsys, dirs, monkeypatch):

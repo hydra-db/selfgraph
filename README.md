@@ -253,6 +253,8 @@ selfgraph --store neo4j --uri bolt://localhost:7687 retrieve "who runs Acme" --c
 }
 ```
 
+An entry that holds `SELFGRAPH_AUTH` belongs in your user config, such as `~/.claude.json`, never in a project file that is committed. To keep the login out of the file, set `SELFGRAPH_AUTH_ENV` to the name of a variable that holds it ([credentials](https://github.com/hydra-db/selfgraph/blob/main/docs/mcp.md#credentials-in-the-client-config)). For a shared server over HTTP, see [running in production](https://github.com/hydra-db/selfgraph/blob/main/docs/production.md).
+
 ## Upgrading from 0.3
 
 SelfGraph 0.3 kept every project's graph in one Kuzu file, `~/.selfgraph/default.kuzu`. Now each project has its own HydraDB node, and a project refuses to open with `store_migration_required` until you copy the graph into it. In each project where your agent uses SelfGraph, run:
