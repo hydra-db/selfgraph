@@ -35,7 +35,7 @@ tier per capability. See [the preset and ceiling tables](tiers.md).
 | Concept | Names |
 |---------|-------|
 | Level | `light`, `balanced`, `max` |
-| Extraction | `regex`, `spacy`, `llm` |
+| Extraction | `off`, `regex`, `spacy`, `llm` |
 | Resolution | `exact`, `default`, `fuzzy`, `llm` |
 | Contradictions | `off`, `warn`, `supersede`, `llm` |
 | Retrieval seeds | `bm25`, `synonyms`, `embeddings` |

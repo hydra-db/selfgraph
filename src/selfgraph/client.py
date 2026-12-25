@@ -1708,7 +1708,7 @@ class SelfGraph:
         chunking: Chunking = "tokens",
         sizes: tuple[int, int] | None = None,
     ) -> Extractor:
-        """Choose the extractor for one insert: custom, then LLM when the extraction tier is llm, then the fallback.
+        """Choose the extractor for one insert: custom, then the one of the extraction tier, then the fallback.
 
         @param call_instructions (ExtractionInstructions | None): per-call extraction instructions.
         @param call_prompts (ExtractionPrompts | None): per-call prompt overrides.
@@ -1721,8 +1721,10 @@ class SelfGraph:
         if self._extractor is not None:
             return self._extractor
         if self._extraction != "llm":
-            from .extraction.basic import NERExtractor
+            from .extraction.basic import NERExtractor, NoExtractor
 
+            if self._extraction == "off":
+                return NoExtractor()
             return NERExtractor(engine=self._extraction or "spacy", logged=self._extraction_logged)
         return LLMExtractor(
             self._llm,

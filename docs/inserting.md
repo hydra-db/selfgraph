@@ -75,7 +75,8 @@ Which extractor runs depends on what you configure:
 | Neither | The built-in regex pass. |
 
 `extraction=` on the graph pins the choice: `"regex"` or `"spacy"` keeps the LLM
-out of extraction even when `llm=` is set, and `"llm"` requires one. The result's
+out of extraction even when `llm=` is set, `"llm"` requires one, and `"off"`
+[extracts nothing](#without-extraction). The result's
 `tiers["extraction"]` names the engine that ran. See [tiers](tiers.md).
 
 ### Inserting the same text again
@@ -278,7 +279,7 @@ Each source gets one status:
 - `sync` also takes `instructions`, `prompts`, `schema`, `schema_mode`,
   `resolver`, and `contradiction`, passed to each `insert.text`.
 - Each extracted source version stores `extraction_fingerprint`, a digest of the
-  extraction settings: the tier (`regex`, `spacy`, `llm`, or `custom`), the
+  extraction settings: the tier (`off`, `regex`, `spacy`, `llm`, or `custom`), the
   chunking, and with an LLM each pass's model id and its prompts with the
   instructions and schema catalog filled in. Changing any of them, such as
   moving from `regex` to an LLM, makes the next sync extract an unchanged text
@@ -597,6 +598,25 @@ graph = SelfGraph(
 
 Pass `prompts` and `instructions` to `SelfGraph(...)` or to one `insert.text`
 call. The call wins.
+
+### Without extraction
+
+`extraction="off"` stores a text with its source and passages and extracts
+nothing. `search` and `retrieve` still find and quote the passages. Use it to
+load many documents fast when you only need to find and quote text: without an
+LLM, the regex pass is most of the work of an insert and of the stored data.
+
+```python
+graph = SelfGraph(store=store, extraction="off")
+graph.insert.text("Jane works at Acme.", source_id="note")
+```
+
+The graph then holds no entities or relations from the text, so
+`entities.find`, `neighbors`, `find_path`, and the facts in `retrieve` have
+nothing to read. Facts passed with `facts=` are stored as always. To extract
+later, sync the same sources from a graph with another `extraction`: the
+settings changed, so each text is extracted. The other way round, a sync with
+`"off"` retires the facts that only those texts gave.
 
 ### Without an LLM
 

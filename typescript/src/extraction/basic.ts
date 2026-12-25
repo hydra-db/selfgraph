@@ -126,6 +126,15 @@ function caselessWarning(): InsertWarning {
   return insertWarning("caseless_script", message);
 }
 
+/** The extractor of extraction "off": a text is stored with its source and passages only. */
+export class NoExtractor implements Extractor {
+  readonly tier = "off";
+
+  async extract(_document: ParsedDocument): Promise<ParsedExtraction> {
+    return assembleExtraction([], [], [], [], []);
+  }
+}
+
 export class NERExtractor extends WarningSink implements Extractor {
   readonly tier = "regex";
 

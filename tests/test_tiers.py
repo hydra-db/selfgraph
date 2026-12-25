@@ -17,7 +17,7 @@ from helpers import (
     works_at,
 )
 
-from selfgraph import ExtractionError, LLMConfig, Schema, StoreError, ValidationError, ids
+from selfgraph import ExtractionError, LLMConfig, Schema, SelfGraph, StoreError, ValidationError, ids
 from selfgraph._embedding_cache import EmbeddingCache
 from selfgraph.contradiction import _line
 from selfgraph.retrieval import _format_props
@@ -265,6 +265,25 @@ def test_max_tier_caps_graph_and_per_call_options(monkeypatch):
     assert (quiet.tiers["resolution"], quiet.tiers["contradiction"]) == ("fuzzy", "supersede")
     capped = fresh_graph("tier", max_tier="light")
     assert (capped.tiers["resolution"], capped.tiers["seeds"]) == ("exact", "bm25")
+
+
+def test_extraction_off_stores_passages_only_and_a_sync_can_extract_them_later():
+    texts = {"a": "Ann works at Acme in Paris.", "b": "The invoice retry policy changed."}
+    g = fresh_graph("tier", llm=Judge(), extraction="off")
+    assert g.tiers["extraction"] == "off"
+    results = [run(g.insert.text(text, source_id=source)) for source, text in texts.items()]
+    assert [(r.tiers["extraction"], r.entities, r.relations, r.warnings) for r in results] == [("off", [], [], [])] * 2
+    assert run(g.entities.list()).items == []
+    assert [h.passage.source_id for h in run(g.search("Ann Paris")).hits] == ["a"]
+    assert "invoice retry policy" in run(g.retrieve("What is the retry policy?")).context
+    given = {"entities": [{"type": "Person", "name": "Bob"}]}
+    assert [e.id for e in run(g.insert.text("Bob is here.", source_id="c", facts=given)).entities] == ["person:bob"]
+    assert [s.status for s in run(g.insert.sync(texts)).sources] == ["unchanged", "unchanged"]
+    later = SelfGraph(store=g.store, namespace=g.namespace, extraction="regex")
+    synced = run(later.insert.sync(texts))
+    assert [s.status for s in synced.sources] == ["updated", "updated"]
+    assert "tier 'off'" in next(w.message for w in synced.warnings if w.code == "extraction_settings_changed")
+    assert {"Ann", "Acme"} <= {e.name for e in run(later.entities.list()).items}
 
 
 def test_balanced_merges_by_alias_and_results_name_their_tiers():

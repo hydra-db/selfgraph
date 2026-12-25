@@ -108,6 +108,31 @@ const numberedLines = (prompt: string): string[] => pySplitLines(prompt).filter(
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "tier");
 
+  it("extraction off stores passages only and a sync can extract them later", async () => {
+    const texts = { a: "Ann works at Acme in Paris.", b: "The invoice retry policy changed." };
+    const g = open({ llm: new Judge(), extraction: "off" });
+    expect(g.tiers.extraction).toBe("off");
+    for (const [source_id, text] of Object.entries(texts)) {
+      const result = await g.insert.text(text, { source_id });
+      expect(result.tiers?.extraction).toBe("off");
+      expect([result.entities, result.relations, result.warnings]).toEqual([[], [], []]);
+    }
+    expect((await g.entities.list()).items).toEqual([]);
+    expect((await g.search("Ann Paris")).hits.map((h) => h.passage?.source_id)).toEqual(["a"]);
+    expect((await g.retrieve("What is the retry policy?")).context).toContain("invoice retry policy");
+    const facts = { entities: [{ type: "Person", name: "Bob" }] };
+    const given = await g.insert.text("Bob is here.", { source_id: "c", facts });
+    expect(given.entities.map((e) => e.id)).toEqual(["person:bob"]);
+    expect((await g.insert.sync(texts)).sources.map((s) => s.status)).toEqual(["unchanged", "unchanged"]);
+    const later = new SelfGraph(g.store, { namespace: g.namespace, extraction: "regex" });
+    const synced = await later.insert.sync(texts);
+    expect(synced.sources.map((s) => s.status)).toEqual(["updated", "updated"]);
+    const changed = synced.warnings.find((w) => w.code === "extraction_settings_changed");
+    expect(changed?.message).toContain("tier 'off'");
+    const names = (await later.entities.list()).items.map((e) => e.name);
+    expect(names).toEqual(expect.arrayContaining(["Ann", "Acme"]));
+  });
+
   it("routes enabled extraction passes and skips disabled passes", async () => {
     const generate =
       (reply: object): LLMClient["generate"] =>
@@ -314,7 +339,7 @@ function suite(spec: StoreSpec): void {
     expect(() => open({ level: "max" })).toThrow(/level 'max' needs an LLM/);
     expect(() => open({ contradiction: "llm" })).toThrow(/contradiction 'llm' needs an LLM/);
     expect(() => open({ extraction: "llm" })).toThrow(/extraction 'llm' needs an LLM/);
-    expect(() => open({ extraction: "ner" as never })).toThrow(/extraction must be one of regex, spacy, llm/);
+    expect(() => open({ extraction: "ner" as never })).toThrow(/extraction must be one of off, regex, spacy, llm/);
     expect(() => open({ seeds: "embeddings" })).toThrow(/seeds 'embeddings' needs an embedder/);
     expect(() => open({ seeds: "vector" as never })).toThrow(/seeds must be one of bm25, synonyms, embeddings/);
     expect(() => open({ level: "heavy" as never })).toThrow(ValidationError);
