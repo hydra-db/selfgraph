@@ -160,6 +160,8 @@ real path. Symlinks to a folder are not affected.
   in a value was in `missing`, and the verdict was `partial` or `not_answerable`. After: its
   status is `value`, and the verdict can be `answerable` or `uncertain`. To treat it as before,
   look for the status `value` in `terms`.
+- An empty `SELFGRAPH_START_LOCAL` counts as unset. Before: it turned the local HydraDB node off.
+  After: the default applies, which is on, so set it to `0`.
 
 ## Changed ids
 

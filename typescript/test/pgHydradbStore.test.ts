@@ -121,6 +121,31 @@ it("a host that accepts the connection but never answers fails initialize at the
   }
 });
 
+it("a connect timeout option sets how long initialize waits and the error says so", async () => {
+  const silent = createServer(() => {});
+  await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve));
+  const port = (silent.address() as { port: number }).port;
+  await loadOptional("pg", "pg is a dev dependency", StoreError);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const where = `postgresql://reader:pw@127.0.0.1:${port}/db`;
+    const store = new PgHydraDBStore(where, { graph: "work", connectTimeout: 2.5 });
+    const started = store.initialize().catch((exc: StoreError) => exc);
+    await vi.advanceTimersByTimeAsync(3_000);
+    const failed = (await started) as StoreError;
+    expect([failed.code, failed.message]).toEqual([
+      "store_unreachable",
+      `cannot reach Postgres at 'postgresql://***@127.0.0.1:${port}/db': no answer in 2.5 seconds`,
+    ]);
+  } finally {
+    vi.useRealTimers();
+    silent.close();
+  }
+  expect(() => new PgHydraDBStore("postgresql://reader:pw@h/db", { graph: "work", connectTimeout: 0 })).toThrow(
+    expect.objectContaining({ field: "connect_timeout" }),
+  );
+});
+
 it("the postgres store needs a postgresql uri and a graph name", () => {
   const fail = (settings: Record<string, string>): ValidationError => {
     try {

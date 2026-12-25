@@ -28,6 +28,7 @@ import {
   NotFoundError,
   needsLlm,
   requireEncodedUserinfo,
+  SelfGraphError,
   STORE_HYDRADB_HINT,
   STORE_KUZU_HINT,
   STORE_SQLITE_HINT,
@@ -612,7 +613,7 @@ export async function maintain(graph: SelfGraph, prune: PruneOptions): Promise<s
 }
 
 /**
- * Read GraphSettings from SELFGRAPH_* environment variables; overrides win when set, and a given LLM key skips both key vars.
+ * Read GraphSettings from SELFGRAPH_* environment variables; overrides win when set, a given LLM key skips both key vars, and an empty variable other than SELFGRAPH_URI and SELFGRAPH_NAMESPACE counts as unset.
  *
  * @param overrides (Partial<GraphSettings>): field values that take precedence over the environment.
  * @param env (Record<string, string | undefined>): the environment to read, defaulting to process.env.
@@ -626,8 +627,8 @@ export function settingsFromEnv(
   const keyed = KEY_SETTINGS.some((key) => overrides[key] != null);
   const out: GraphSettings = { ...DEFAULT_SETTINGS };
   for (const key of SETTING_KEYS as Array<keyof GraphSettings>) {
-    const value =
-      overrides[key] ?? (keyed && KEY_SETTINGS.includes(key) ? null : env[`SELFGRAPH_${key.toUpperCase()}`]);
+    const fromEnv = keyed && KEY_SETTINGS.includes(key) ? null : env[`SELFGRAPH_${key.toUpperCase()}`];
+    const value = overrides[key] ?? (fromEnv === "" && key !== "uri" && key !== "namespace" ? null : fromEnv);
     if (value != null) Object.assign(out, { [key]: value });
   }
   return out;
@@ -1731,7 +1732,27 @@ export function reporting(settings: GraphSettings): Reporting {
   return { telemetry, telemetry_url: settings.telemetry_url };
 }
 
+/**
+ * Validate every setting, naming the SELFGRAPH_* variable a bad value came from.
+ *
+ * @param settings (GraphSettings): the resolved settings.
+ * @return (GraphSettings): the settings with the schema, instructions, and prompts parsed.
+ */
 export function checkSettings(settings: GraphSettings): GraphSettings {
+  try {
+    return checkEachSetting(settings);
+  } catch (error) {
+    const field = error instanceof SelfGraphError && SETTING_KEYS.includes(error.field ?? "") ? error.field : null;
+    const name = field ? `SELFGRAPH_${field.toUpperCase()}` : "";
+    const value = field ? settings[field as keyof GraphSettings] : null;
+    if (typeof value === "string" && process.env[name] === value && !(error as Error).message.includes(name)) {
+      (error as Error).message = `${(error as Error).message} (from ${name})`;
+    }
+    throw error;
+  }
+}
+
+function checkEachSetting(settings: GraphSettings): GraphSettings {
   requireNamespace(settings.namespace ?? DEFAULT_SETTINGS.namespace);
   if (settings.uri != null && !pyStrip(settings.uri)) {
     throw new ValidationError(`uri cannot be empty; omit ${settingHint("uri")} to use the default store`, {

@@ -229,7 +229,8 @@ _KEY_SETTINGS = ("llm_api_key", "llm_api_key_env")
 
 
 def settings_from_env(**overrides: object) -> GraphSettings:
-    """Read GraphSettings from SELFGRAPH_* env vars; overrides win when set, and a given LLM key skips both key vars.
+    """Read GraphSettings from SELFGRAPH_* env vars; overrides win when set, a given LLM key skips both key vars, and an
+    empty variable other than SELFGRAPH_URI and SELFGRAPH_NAMESPACE counts as unset.
 
     @param overrides (object): field values that take precedence over the environment.
     @return (GraphSettings): the resolved settings.
@@ -241,6 +242,8 @@ def settings_from_env(**overrides: object) -> GraphSettings:
         value = overrides.get(key)
         if value is None and not (keyed and key in _KEY_SETTINGS):
             value = os.environ.get(f"SELFGRAPH_{key.upper()}")
+            if value == "" and key not in ("uri", "namespace"):
+                value = None
         values[key] = value
     if values["namespace"] is None:
         values["namespace"] = "default"
@@ -1283,8 +1286,8 @@ async def migrate_graph(
         uri = into.uri or getattr(store, "uri", None)
         to = to or (mask_uri(uri) if uri else f"bolt://127.0.0.1:{getattr(store, 'port', '')}")
         hint = (
-            "drop each there with selfgraph drop-namespace --yes and the same --store and --namespace, or copy into "
-            "another store"
+            "drop each there with selfgraph drop-namespace --yes and the same --store and --namespace, copy into "
+            "another store, or copy one into a new namespace with selfgraph export snapshot and import snapshot"
         )
         copied = await _copy_graph(reader, store, to, hint, only, shared=True, options=options)
         return {"from": source, "to": to, "namespaces": copied}
@@ -1590,6 +1593,23 @@ def _reporting(settings: GraphSettings) -> dict[str, Any]:
 
 
 def check_settings(settings: GraphSettings) -> GraphSettings:
+    """Validate every setting, naming the SELFGRAPH_* variable a bad value came from.
+
+    @param settings (GraphSettings): the resolved settings.
+    @return (GraphSettings): the settings with the schema, instructions, and prompts parsed.
+    """
+    try:
+        return _check_settings(settings)
+    except SelfGraphError as exc:
+        field = exc.field if exc.field in SETTING_KEYS else None
+        name = f"SELFGRAPH_{field.upper()}" if field else ""
+        value = getattr(settings, field) if field else None
+        if isinstance(value, str) and os.environ.get(name) == value and name not in str(exc):
+            exc.args = (f"{exc} (from {name})",)
+        raise
+
+
+def _check_settings(settings: GraphSettings) -> GraphSettings:
     """Validate every setting without a store or LLM call, so a bad one fails before any command runs.
 
     The schema, instructions, and prompts are read (inline JSON, a file, or '-' for stdin) and validated here,
