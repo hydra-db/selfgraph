@@ -1635,13 +1635,16 @@ def check_settings(settings: GraphSettings) -> GraphSettings:
         from .stores.hydradb import tenant_database
 
         tenant_database(settings.database, settings.tenant, settings.sub_tenant)
-    require_schema_mode(settings.schema_mode or "warn")
-    require_level("level", settings.level or "balanced")
-    require_level("max_tier", settings.max_tier or "max")
-    if settings.contradiction is not None:
-        require_contradiction_mode(settings.contradiction)
-    if settings.resolver is not None:
-        require_resolver(settings.resolver)
+    try:
+        require_schema_mode(settings.schema_mode or "warn")
+        require_level("level", settings.level or "balanced")
+        require_level("max_tier", settings.max_tier or "max")
+        if settings.contradiction is not None:
+            require_contradiction_mode(settings.contradiction)
+        if settings.resolver is not None:
+            require_resolver(settings.resolver)
+    except ValidationError as exc:
+        raise ValidationError(str(exc), code="invalid_setting", field=exc.field) from None
     _llm_timeout(settings.llm_timeout)
     _llm_concurrency(settings.llm_concurrency)
     _llm_max_tokens(settings.llm_max_tokens)

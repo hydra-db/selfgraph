@@ -1116,9 +1116,10 @@ def validate_against_schema(
         raw_type_of_id[eid] = ent.type
         if matched is None:
             if entities:
-                warnings.append(
-                    InsertWarning(code="unknown_entity_type", message=f"entity {ref} has unknown type {ent.type!r}")
-                )
+                message = f"entity {ref} has unknown type {ent.type!r}"
+                if canonical_entity_type(ent.name, schema) in entities:
+                    message += f"; its name {ent.name!r} is a schema type, so name and type look swapped"
+                warnings.append(InsertWarning(code="unknown_entity_type", message=message))
         else:
             type_of_id[eid] = matched
             warnings.extend(_check_properties("entity", ref, ent.properties, _property_specs(matched, entities)))

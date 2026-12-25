@@ -181,7 +181,7 @@ def test_embeddings_and_a_custom_reranker_order_the_records():
 def test_cli_rerank_embeddings_points_at_the_sdk(tmp_path, capsys):
     assert kuzu_main(tmp_path, "retrieve", "--rerank", "embeddings", "Ada") == 2
     err = capsys.readouterr().err
-    assert "rerank 'embeddings' needs an embedder: which only the SDK can take; use --rerank lexical here" in err
+    assert "rerank 'embeddings' needs an embedder: the CLI cannot take one; use --rerank lexical" in err
 
 
 def test_lexical_retrieve_ranks_code_parts_above_a_partial_match():

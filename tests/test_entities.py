@@ -234,7 +234,9 @@ def test_entity_types_and_ids_are_validated():
     )
     for call in calls:
         with pytest.raises(
-            ValidationError, match=r"^entity id must be 'type:name', e.g. 'person:jane', got 'nocolon'$"
+            ValidationError,
+            match=r"^entity id must be 'type:name', e.g. 'person:jane', got 'nocolon'; to look one up by name, "
+            r"use entities.find$",
         ):
             run(call("nocolon"))
 

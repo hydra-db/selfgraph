@@ -1029,3 +1029,132 @@ def test_the_install_command_outside_a_tool_installs_into_the_running_interprete
     monkeypatch.setattr(sys, "executable", "/venv/bin/python")
     monkeypatch.setattr("selfgraph.errors.on_path", lambda name: uv if name == "uv" else None)
     assert install_command("kuzu") == expected
+
+
+def test_identity_hints_name_retype_and_merge():
+    g = new_graph()
+    run(g.insert.facts({"entities": [{"name": "Ann", "type": "Person"}, {"name": "Ann", "type": "Tool"}]}))
+    with pytest.raises(ValidationError) as changed:
+        run(g.entities.update("person:ann", type="Tool"))
+    assert "Change an entity's type with `entities.retype`" in changed.value.hint
+    with pytest.raises(SelfGraphError) as taken:
+        run(g.entities.retype("person:ann", "Tool"))
+    assert taken.value.code == "already_exists"
+    assert "merge the two entities, or pick another type or name" in taken.value.hint
+
+
+def test_cli_and_mcp_name_their_own_fix():
+    from selfgraph.errors import EMBEDDER_HINT, RERANK_EMBEDDER_HINT, RETYPE_HINT, surface_hint
+
+    seeds = f"seeds 'embeddings' needs an embedder: {EMBEDDER_HINT}"
+    rerank = f"rerank 'embeddings' needs an embedder: {RERANK_EMBEDDER_HINT}"
+    assert surface_hint(seeds, mcp=True).endswith("the MCP server cannot take one; set seeds to bm25 or synonyms")
+    assert surface_hint(rerank, mcp=True).endswith("the MCP server cannot take one; set rerank to lexical")
+    assert surface_hint(RETYPE_HINT) == "run selfgraph entity retype ID TYPE to change its type"
+    with pytest.raises(ValidationError) as raised:
+        run(new_graph().entities.get("Acme"))
+    assert str(raised.value).endswith("; to look one up by name, use entities.find")
+    assert surface_hint(str(raised.value)).endswith("run selfgraph entity find NAME")
+    assert surface_hint(str(raised.value), mcp=True).endswith("call find_entities")
+
+
+def test_graph_errors_say_what_reads_the_llm_variables_and_that_a_store_is_needed(monkeypatch):
+    from selfgraph import SyncSelfGraph
+
+    monkeypatch.setenv("SELFGRAPH_LLM_PROVIDER", "openai")
+    monkeypatch.setenv("SELFGRAPH_LLM_MODEL", "gpt-x")
+    with pytest.raises(ValidationError, match=r"and use SelfGraph\.from_env\)$"):
+        SelfGraph(new_graph().store, level="max")
+    for make in (SelfGraph, SyncSelfGraph):
+        with pytest.raises(ValidationError, match="use SelfGraph.from_env") as raised:
+            make()
+        assert raised.value.field == "store"
+
+
+def test_input_errors_suggest_the_meant_key_and_list_every_unknown_one():
+    g = new_graph()
+    with pytest.raises(ValidationError, match=r"did you mean 'max_nodes' or 'k'\?$"):
+        run(g.retrieve("Ann", limit=5))
+    facts = {
+        "relations": [{"source": "person:ann", "type": "KNOWS", "target": "tool:ann"}],
+        "entities": [{"kind": "x", "type": "P", "name": "q"}],
+    }
+    with pytest.raises(ValidationError) as raised:
+        run(g.insert.facts(facts))
+    assert str(raised.value).startswith("unknown key 'kind' in facts.entities[0]")
+    assert str(raised.value).endswith("; also unknown: relations[0].source, relations[0].target")
+    assert raised.value.field == "entities[0].kind"
+    with pytest.raises(ValidationError, match="did you mean 'from_entity'"):
+        run(g.insert.facts({"relations": facts["relations"]}))
+
+
+def test_facts_errors_give_the_input_path_and_the_fix():
+    g = new_graph()
+    when = {"e": [1, {"dict": datetime(2024, 1, 1, tzinfo=timezone.utc)}]}
+    with pytest.raises(ValidationError) as raised:
+        run(g.insert.facts({"entities": [{"type": "P", "name": "q", "properties": when}]}))
+    assert str(raised.value) == (
+        "invalid facts: entities[0].properties.e[1].dict: cannot hold Date values; use an ISO 8601 string"
+    )
+    assert raised.value.field == "entities[0].properties.e[1].dict"
+    with pytest.raises(ValidationError, match=r"^invalid facts: expected object, got a string; parse the JSON first$"):
+        run(g.insert.facts('{"entities": []}'))
+
+
+def test_a_preference_names_every_unknown_entity():
+    g = new_graph()
+    with pytest.raises(ValidationError) as raised:
+        run(g.preferences.create("person:ann", "editor", "tool:vim", about_entity="project:x"))
+    assert str(raised.value) == (
+        "preference references unknown entity 'tool:vim'; preference about_entity references unknown entity 'project:x'"
+    )
+    assert (raised.value.code, raised.value.field) == ("unknown_reference", "value_entity")
+
+
+def test_bad_choices_name_the_argument_at_fault():
+    from selfgraph import DefaultResolver
+
+    g = new_graph()
+    run(g.entities.create("Ann", "Person"))
+    calls = {
+        "seeds": lambda: SelfGraph(g.store, seeds="foo"),
+        "extraction": lambda: SelfGraph(g.store, extraction="foo"),
+        "rerank": lambda: run(g.retrieve("Ann", rerank="foo")),
+        "strategy": lambda: run(g.retrieve("Ann", strategy="foo")),
+        "stance": lambda: run(g.preferences.create("person:ann", "k", "person:ann", stance="love")),
+        "threshold": lambda: DefaultResolver(threshold=2),
+    }
+    for field, call in calls.items():
+        with pytest.raises(ValidationError) as raised:
+            call()
+        assert raised.value.field == field, field
+
+
+def test_bad_level_and_schema_mode_variables_are_invalid_settings(monkeypatch):
+    for name in ("SELFGRAPH_LEVEL", "SELFGRAPH_SCHEMA_MODE"):
+        monkeypatch.setenv(name, "foo")
+        with pytest.raises(ValidationError) as raised:
+            check_settings(settings_from_env())
+        assert raised.value.code == "invalid_setting", name
+        monkeypatch.delenv(name)
+
+
+def test_swapped_entity_name_and_type_are_named_in_the_warning():
+    g = new_graph(schema={"entities": [{"name": "Person"}]})
+    created = run(g.entities.create("Person", "Bob Smith"))
+    assert [w.message for w in created.warnings if w.code == "unknown_entity_type"] == [
+        "entity bob-smith:person has unknown type 'Bob Smith'; its name 'Person' is a schema type, so name and type "
+        "look swapped"
+    ]
+
+
+def test_regex_extraction_without_spacy_names_the_install_command(monkeypatch):
+    from selfgraph.errors import install_command
+    from selfgraph.extraction import basic
+    from selfgraph.models import ParsedDocument
+
+    monkeypatch.setattr(basic, "_nlp", lambda: None)
+    monkeypatch.setattr(basic._SPACY, "has_lib", False)
+    extractor = basic.NERExtractor(engine="spacy")
+    run(extractor.extract(ParsedDocument(text="Ann met Bob.", media_type="text/plain")))
+    assert f"heuristic regex; run {install_command('ner')} for spaCy NER" in extractor._warnings[0].message

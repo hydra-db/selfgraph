@@ -333,9 +333,9 @@ function suite(spec: StoreSpec) {
   });
 
   it.each([
-    [{ threshold: 0 }, undefined],
-    [{ threshold: 1.5 }, undefined],
-    [{ threshold: true as unknown as number }, undefined],
+    [{ threshold: 0 }, "threshold"],
+    [{ threshold: 1.5 }, "threshold"],
+    [{ threshold: true as unknown as number }, "threshold"],
     [{ limit: 0 }, "limit"],
   ])("rejects %j", async (options, field) => {
     const err = await open()

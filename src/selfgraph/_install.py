@@ -1380,9 +1380,10 @@ def plan_install(
             if not present:
                 continue
         if secret and scope == "project" and not remove:
+            key_env = ", or --llm-api-key-env NAME to write only the name of the variable that holds it"
             raise ValidationError(
                 f"--{secret.replace('_', '-')} holds a credential and {agent.files[scope]} may be committed; pass "
-                "--global to write the user config, or keep the credential in the agent's environment",
+                f"--global to write it to the user config{key_env if secret == 'llm_api_key' else ''}",
                 code="credential_in_project",
                 field=secret,
             )

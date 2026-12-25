@@ -10,6 +10,7 @@ import {
   escapeControls,
   missingStore,
   StoreError,
+  selfgraphCommand,
   TransientError,
 } from "../errors.js";
 import { type CypherLimits, cypherTimeoutError, timeoutMs } from "../internal/cypherGuard.js";
@@ -163,7 +164,7 @@ export class FalkorDBStore extends autoCommit(CypherPrimitives) implements Graph
   private readonly connection = new Lazy<FalkorConnection>(async () => {
     const mod = await loadOptional<{ FalkorDB?: typeof FalkorDB; default?: { FalkorDB?: typeof FalkorDB } }>(
       "falkordb",
-      "the 'falkordb' package is required for FalkorDBStore; npm install falkordb, or rerun selfgraph install",
+      `the 'falkordb' package is required for FalkorDBStore; npm install falkordb, or rerun ${selfgraphCommand()} install`,
       StoreError,
     );
     const Client = (mod.FalkorDB ?? mod.default?.FalkorDB ?? mod.default) as typeof FalkorDB;

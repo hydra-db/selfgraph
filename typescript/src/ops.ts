@@ -261,6 +261,7 @@ export function validateEntityIdentity(eid: unknown, type: unknown, name: unknow
   if (typeof type !== "string" || typeof name !== "string" || !pyStrip(type) || !pyStrip(name)) {
     throw new ValidationError(
       "entity type and name cannot be empty; an entity needs both, e.g. type='Person', name='Jane Doe'",
+      { field: typeof type !== "string" || !pyStrip(type) ? "type" : "name" },
     );
   }
   if (RESERVED_LABELS.has(lower(pyStrip(type)))) {
@@ -362,7 +363,7 @@ export function requireChoice<T extends string>(
 ): asserts value is T {
   if (typeof value !== "string" || !(choices as readonly string[]).includes(value)) {
     throw new ValidationError(`${field} must be one of ${pyRepr(choices)}, got ${pyRepr(value)}`, {
-      field: attach ? field : undefined,
+      field: attach ? field.split(" ").pop() : undefined,
     });
   }
 }
@@ -1399,8 +1400,21 @@ async function requirePreferenceRefs(
   known?: Set<string>,
   missing?: string[],
 ): Promise<void> {
-  await requireEntity(runner, ns, pref.value_entity, "preference", known, missing);
-  await requireEntity(runner, ns, pref.about_entity, "preference about_entity", known, missing);
+  const unknown: [string, string][] = [];
+  for (const [field, context, eid] of [
+    ["value_entity", "preference", pref.value_entity],
+    ["about_entity", "preference about_entity", pref.about_entity],
+  ] as const) {
+    if (eid != null && !(await entityKnown(runner, ns, eid, known ?? new Set(), missing))) {
+      unknown.push([field, `${context} references unknown entity ${pyRepr(eid)}`]);
+    }
+  }
+  if (unknown.length) {
+    throw new ValidationError(unknown.map(([, text]) => text).join("; "), {
+      code: "unknown_reference",
+      field: unknown[0]![0],
+    });
+  }
 }
 
 async function requireTraceRefs(
@@ -1550,7 +1564,7 @@ export async function validateFacts(
   for (const pref of facts.preferences) {
     validateOwnId("preference", pref.id);
     requireDatetime("preference event_time", pref.event_time);
-    requireChoice("preference stance", pref.stance, STANCES);
+    requireChoice("preference stance", pref.stance, STANCES, true);
     requireStr("preference key", pref.key);
     validateStrength(pref.strength);
     if (!(await entityKnown(runner, ns, pref.subject_entity, entities, placeholders))) {
@@ -8918,7 +8932,7 @@ export async function createPreference(
   given: CreatePreferenceArgs,
   warnings: InsertWarning[] | null = null,
 ): Promise<Preference> {
-  requireChoice("preference stance", given.stance, STANCES);
+  requireChoice("preference stance", given.stance, STANCES, true);
   validateStrength(given.strength);
   requireStr("preference subject_entity", given.subject_entity);
   requireStr("preference key", given.key);
@@ -9101,7 +9115,7 @@ export async function listPreferences(
 ): Promise<Preference[]> {
   requireOptionalText("subject_entity filter", args.subject_entity);
   requireOptionalText("key filter", args.key);
-  if (args.stance != null) requireChoice("preference stance", args.stance, STANCES);
+  if (args.stance != null) requireChoice("preference stance", args.stance, STANCES, true);
   const equals: Props = {};
   if (args.subject_entity != null) equals.subject_entity = ids.canonicalId(args.subject_entity);
   if (args.key != null) equals.key = ids.preferenceKey(args.key);

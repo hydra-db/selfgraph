@@ -195,9 +195,14 @@ it("passes diversity from the CLI and MCP", async () => {
 
 it("rewords the rerank embedder hint for the CLI", () => {
   expect(() => rerankTier("embeddings", null, "max")).toThrow(
-    "rerank 'embeddings' needs an embedder: pass embedder= to SelfGraph to rerank by embeddings",
+    "rerank 'embeddings' needs an embedder: pass embedder in the SelfGraph options to rerank by embeddings",
   );
-  expect(
-    surfaceHint("rerank 'embeddings' needs an embedder: pass embedder= to SelfGraph to rerank by embeddings"),
-  ).toBe("rerank 'embeddings' needs an embedder: which only the SDK can take; use --rerank lexical here");
+  const message =
+    "rerank 'embeddings' needs an embedder: pass embedder in the SelfGraph options to rerank by embeddings";
+  expect(surfaceHint(message)).toBe(
+    "rerank 'embeddings' needs an embedder: the CLI cannot take one; use --rerank lexical",
+  );
+  expect(surfaceHint(message, true)).toBe(
+    "rerank 'embeddings' needs an embedder: the MCP server cannot take one; set rerank to lexical",
+  );
 });

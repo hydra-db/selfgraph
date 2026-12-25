@@ -568,10 +568,12 @@ const noMatch = (): ResolutionDecision => ({ target_id: null, confidence: 0, rea
  */
 function requireUnit(name: string, value: unknown, openLow: boolean): asserts value is number {
   if (typeof value !== "number" || !Number.isFinite(value)) {
-    throw new ValidationError(`${name} must be a number, got ${typeName(value)}`);
+    throw new ValidationError(`${name} must be a number, got ${typeName(value)}`, { field: name.split(" ")[0] });
   }
   if (value > 1 || value < 0 || (openLow && value === 0)) {
-    throw new ValidationError(`${name} must be in ${openLow ? "(0, 1]" : "[0, 1]"}, got ${pyFloatRepr(value)}`);
+    throw new ValidationError(`${name} must be in ${openLow ? "(0, 1]" : "[0, 1]"}, got ${pyFloatRepr(value)}`, {
+      field: name.split(" ")[0],
+    });
   }
 }
 

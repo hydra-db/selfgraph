@@ -446,7 +446,9 @@ function suite(spec: StoreSpec) {
     await g.entities.create("X", "T", { id: "t:x" });
     await g.entities.create("Y", "T", { id: "t:y" });
     const rel = await g.relations.create("t:x", "KNOWS", "t:y");
-    const stance = new ValidationError("preference stance must be one of ['disinterest', 'preference'], got 'meh'");
+    const stance = new ValidationError("preference stance must be one of ['disinterest', 'preference'], got 'meh'", {
+      field: "stance",
+    });
     await expect(g.preferences.create("t:x", "likes", "t:y", { stance: "meh" as never })).rejects.toThrow(stance);
     await expect(g.preferences.list({ stance: "meh" as never })).rejects.toThrow(stance);
     const status = new ValidationError(
@@ -3328,7 +3330,7 @@ describe("property values", () => {
     ];
     for (const call of calls) {
       await expect(call("nocolon")).rejects.toThrow(
-        /^entity id must be 'type:name', e\.g\. 'person:jane', got 'nocolon'$/,
+        /^entity id must be 'type:name', e\.g\. 'person:jane', got 'nocolon'; to look one up by name, /,
       );
     }
     for (const bad of ["jane", "person:", "person: ", ":x"]) {

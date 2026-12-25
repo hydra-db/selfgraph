@@ -316,8 +316,7 @@ def test_only_a_language_or_grammar_skip_keeps_its_index_and_a_run_without_gramm
         (
             "grammar_missing",
             "no file was parsed because no grammar is installed for Python; install them with "
-            f"{install_command('code')} in Python, or npm install web-tree-sitter and the grammar packages of your "
-            "languages in TypeScript",
+            f"{install_command('code')} in Python, or npm install web-tree-sitter tree-sitter-python in TypeScript",
         )
     ]
     monkeypatch.undo()

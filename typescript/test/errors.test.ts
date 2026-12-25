@@ -192,6 +192,142 @@ it.each(["list", "map"])("reports result depth as a coded error for %s", async (
   );
 });
 
+describe("error text", () => {
+  const open = freshGraphs(KUZU_SPEC, "text");
+  const failure = async (call: () => unknown): Promise<SelfGraphError> => {
+    try {
+      await call();
+    } catch (error) {
+      return error as SelfGraphError;
+    }
+    throw new Error("no error");
+  };
+
+  it("names retype and merge in the identity hints", async () => {
+    const g = open();
+    await g.insert.facts({
+      entities: [
+        { name: "Ann", type: "Person" },
+        { name: "Ann", type: "Tool" },
+      ],
+    });
+    const changed = await failure(() => g.entities.update("person:ann", { type: "Tool" }));
+    expect(changed.hint).toContain("Change an entity's type with `entities.retype`");
+    const taken = await failure(() => g.entities.retype("person:ann", "Tool"));
+    expect(taken.code).toBe("already_exists");
+    expect(taken.hint).toContain("merge the two entities, or pick another type or name");
+  });
+
+  it("names the fix each surface has", async () => {
+    const { EMBEDDER_HINT, RERANK_EMBEDDER_HINT, RETYPE_HINT, selfgraphCommand, surfaceHint } = await import(
+      "../src/errors.js"
+    );
+    expect(surfaceHint(`seeds 'embeddings' needs an embedder: ${EMBEDDER_HINT}`, true)).toMatch(
+      /the MCP server cannot take one; set seeds to bm25 or synonyms$/,
+    );
+    expect(surfaceHint(`rerank 'embeddings' needs an embedder: ${RERANK_EMBEDDER_HINT}`, true)).toMatch(
+      /the MCP server cannot take one; set rerank to lexical$/,
+    );
+    expect(surfaceHint(RETYPE_HINT)).toBe("run selfgraph entity retype ID TYPE to change its type");
+    const bad = await failure(() => open().entities.get("Acme"));
+    expect(bad.message).toMatch(/; to look one up by name, use entities\.find$/);
+    expect(surfaceHint(bad.message, true)).toMatch(/call find_entities$/);
+    const script = process.argv[1];
+    vi.stubEnv("npm_command", "exec");
+    try {
+      expect(selfgraphCommand()).toBe("selfgraph");
+      process.argv[1] = "/home/u/.npm/_npx/0a1b/node_modules/.bin/selfgraph";
+      expect(selfgraphCommand()).toBe("npx @hydradb/selfgraph");
+    } finally {
+      process.argv[1] = script!;
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("says what reads the LLM variables and that a store is needed", async () => {
+    const g = open();
+    expect((await failure(() => new SelfGraph(g.store, { level: "max" }))).message).toMatch(
+      /and use SelfGraph\.fromEnv\)$/,
+    );
+    const none = await failure(() => new SelfGraph(undefined as never));
+    expect([none.field, none.message]).toEqual([
+      "store",
+      "SelfGraph needs a store; use SelfGraph.fromEnv() to open the project's local graph",
+    ]);
+  });
+
+  it("suggests the meant key and lists every unknown one", async () => {
+    const g = open();
+    expect((await failure(() => g.retrieve("Ann", { limit: 5 } as never))).message).toMatch(
+      /did you mean 'max_nodes' or 'k'\?$/,
+    );
+    const relations = [{ source: "person:ann", type: "KNOWS", target: "tool:ann" }];
+    const facts = { relations, entities: [{ kind: "x", type: "P", name: "q" }] };
+    const error = await failure(() => g.insert.facts(facts as never));
+    expect(error.message).toMatch(/^unknown key 'kind' in facts\.entities\[0\]/);
+    expect(error.message).toMatch(/; also unknown: relations\[0\]\.source, relations\[0\]\.target$/);
+    expect(error.field).toBe("entities[0].kind");
+    expect((await failure(() => g.insert.facts({ relations } as never))).message).toContain(
+      "did you mean 'from_entity'",
+    );
+  });
+
+  it("gives the input path and the fix for bad facts", async () => {
+    const g = open();
+    const properties = { e: [1, { dict: new Date(0) }] };
+    const dated = await failure(() => g.insert.facts({ entities: [{ type: "P", name: "q", properties }] } as never));
+    expect([dated.message, dated.field]).toEqual([
+      "invalid facts: entities[0].properties.e[1].dict: cannot hold Date values; use an ISO 8601 string",
+      "entities[0].properties.e[1].dict",
+    ]);
+    expect((await failure(() => g.insert.facts('{"entities": []}' as never))).message).toBe(
+      "invalid facts: expected object, got a string; parse the JSON first",
+    );
+  });
+
+  it("names every unknown entity of a preference", async () => {
+    const error = await failure(() =>
+      open().preferences.create("person:ann", "editor", "tool:vim", { about_entity: "project:x" }),
+    );
+    expect([error.message, error.code, error.field]).toEqual([
+      "preference references unknown entity 'tool:vim'; preference about_entity references unknown entity 'project:x'",
+      "unknown_reference",
+      "value_entity",
+    ]);
+  });
+
+  it("names the argument at fault for a bad choice", async () => {
+    const { DefaultResolver } = await import("../src/index.js");
+    const g = open();
+    await g.entities.create("Ann", "Person");
+    const calls: [string, () => unknown][] = [
+      ["seeds", () => new SelfGraph(g.store, { seeds: "foo" as never })],
+      ["extraction", () => new SelfGraph(g.store, { extraction: "foo" as never })],
+      ["rerank", () => g.retrieve("Ann", { rerank: "foo" as never })],
+      ["strategy", () => g.retrieve("Ann", { strategy: "foo" as never })],
+      ["stance", () => g.preferences.create("person:ann", "k", "person:ann", { stance: "love" as never })],
+      ["threshold", () => new DefaultResolver({ threshold: 2 })],
+    ];
+    for (const [field, call] of calls) expect([field, (await failure(call)).field]).toEqual([field, field]);
+  });
+
+  it("raises invalid_setting for a bad level or schema mode variable", () => {
+    for (const name of ["SELFGRAPH_LEVEL", "SELFGRAPH_SCHEMA_MODE"]) {
+      expect(() => checkSettings(settingsFromEnv({}, { [name]: "foo" }))).toThrow(
+        expect.objectContaining({ code: "invalid_setting" }),
+      );
+    }
+  });
+
+  it("says when an entity's name and type look swapped", async () => {
+    const g = open({ schema: { entities: [{ name: "Person" }] } });
+    const created = await g.entities.create("Person", "Bob Smith");
+    expect(created.warnings.filter((w) => w.code === "unknown_entity_type").map((w) => w.message)).toEqual([
+      "entity bob-smith:person has unknown type 'Bob Smith'; its name 'Person' is a schema type, so name and type look swapped",
+    ]);
+  });
+});
+
 describe("error codes", () => {
   const open = freshGraphs(KUZU_SPEC, "codes");
 
