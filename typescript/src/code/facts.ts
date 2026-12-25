@@ -113,13 +113,24 @@ function packageModules(project: ProjectModel): void {
 }
 
 /**
+ * The path a file's declaration and call site ids take: its source id, with the "#2" of a file id numbered apart.
+ *
+ * @param model (FileModel): the parsed file, with its file id assigned.
+ * @return (string): the path.
+ */
+function idPath(model: FileModel): string {
+  const path = model.source.source_id;
+  return model.id === unique([`file:${path}`])[0] ? path : `${path}#${model.id.slice(model.id.lastIndexOf("#") + 1)}`;
+}
+
+/**
  * Give a file's declarations their ids, numbering stubs such as @overload signatures after the others of a name.
  *
  * @param model (FileModel): the parsed file.
  * @return (string[]): the ids, in declaration order.
  */
 function declarationIds(model: FileModel): string[] {
-  const path = model.source.source_id;
+  const path = idPath(model);
   const decls = model.declarations;
   const order = decls.map((_, i) => i).sort((a, b) => Number(decls[a]!.stub) - Number(decls[b]!.stub) || a - b);
   const raw = unique(order.map((i) => `${DATA.types[decls[i]!.kind]!.toLowerCase()}:${path}:${decls[i]!.qualified}`));
@@ -134,7 +145,7 @@ function declarationIds(model: FileModel): string[] {
  * Give every file, declaration, module reference, call site, and endpoint of a project its "<type>:<path>[:<name>]"
  * or "endpoint:<METHOD> <path>" id.
  *
- * @param project (ProjectModel): the parsed project; ids are set in place, and a later name that collides by case or spacing, in document or path order, gets a "#2" suffix.
+ * @param project (ProjectModel): the parsed project; ids are set in place, and a later name that collides by case or spacing, in document or path order, gets a "#2" suffix, which a file passes on to the ids of its contents.
  */
 export function assignIds(project: ProjectModel): void {
   packageModules(project);
@@ -157,7 +168,7 @@ export function assignIds(project: ProjectModel): void {
   const endpointIds = unique(endpoints.map(([, [method, path]]) => `endpoint:${method} ${path}`));
   const endpointId = new Map(endpoints.map(([key], i) => [key, endpointIds[i]!]));
   for (const model of project.files) {
-    const path = model.source.source_id;
+    const path = idPath(model);
     const declIds = declarationIds(model);
     model.declarations.forEach((decl, i) => {
       decl.id = declIds[i]!;

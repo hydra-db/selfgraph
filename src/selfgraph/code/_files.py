@@ -56,6 +56,7 @@ IGNORE_FILES = (".gitignore", ".selfgraphignore")
 SKIPPED_RULES = parse_rules("\n".join(SKIPPED_NAMES), "")
 _NESTED_CONFIGS = {"go.mod": "go", "Cargo.toml": "rust"}
 _GENERATED = re.compile(r"(?:\.min\.[cm]?js|\.d\.[cm]?ts|\.generated\.[jt]sx?)$", re.IGNORECASE)
+_CONFLICT = (re.compile(r"^<{7}(?: |$)", re.M), re.compile(r"^={7}$", re.M), re.compile(r"^>{7}(?: |$)", re.M))
 _IGNORE_FILE_BYTES = 65_536
 _GIT_CONFIG_BYTES = 4 << 20
 _LIMIT_KEYS = tuple(CodeLimits.model_fields)
@@ -325,6 +326,42 @@ def outer_rules(folder: str) -> tuple[str, list[Rule], bool, list[str], list[str
     return lead, rules, False, failed, depends
 
 
+def _conflict_line(text: str) -> int | None:
+    """Find the merge conflict markers git leaves in a file: <<<<<<<, then =======, then >>>>>>>, each at a line start.
+
+    @param text (str): the file text, with LF line endings.
+    @return (int | None): the line of the first <<<<<<< marker, or None when the file holds no conflict.
+    """
+    at = 0
+    first = None
+    for marker in _CONFLICT:
+        found = marker.search(text, at)
+        if found is None:
+            return None
+        at = found.end()
+        first = first if first is not None else found.start()
+    return text.count("\n", 0, first) + 1
+
+
+def _decoded(data: bytes) -> tuple[str | None, str, str]:
+    """Read a source file as text, or tell why it is skipped.
+
+    @param data (bytes): the file's bytes.
+    @return (tuple[str | None, str, str]): the text with LF line endings and no BOM, or None with the skip reason
+        and message.
+    """
+    if b"\x00" in data:
+        return None, "binary", "binary file"
+    try:
+        text = normalize_source_text(data.decode("utf-8"))
+    except UnicodeDecodeError:
+        return None, "not_utf8", "the file is not valid UTF-8 text"
+    line = _conflict_line(text)
+    if line is not None:
+        return None, "merge_conflict", f"line {line} starts a merge conflict; resolve it and index again"
+    return text, "", ""
+
+
 def _skip(out: Walk, path: str, reason: str, message: str) -> None:
     """Record a file that is not indexed.
 
@@ -489,13 +526,9 @@ def walk(
             if data is None:
                 _skip(out, source_id, "too_large", f"the file is larger than {limits.file_bytes} bytes")
                 continue
-            if b"\x00" in data:
-                _skip(out, source_id, "binary", "binary file")
-                continue
-            try:
-                text = normalize_source_text(data.decode("utf-8"))
-            except UnicodeDecodeError:
-                _skip(out, source_id, "not_utf8", "the file is not valid UTF-8 text")
+            text, reason, message = _decoded(data)
+            if text is None:
+                _skip(out, source_id, reason, message)
                 continue
             out.bytes += len(data)
             if out.bytes > limits.total_bytes:

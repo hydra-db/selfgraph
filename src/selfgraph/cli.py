@@ -130,6 +130,7 @@ __all__ = ["main", "build_parser"]
 _JSON_VALUE = "; KEY=VALUE, VALUE parsed as JSON when valid (so 12345 is a number), else kept as text"
 _ISO = "ISO 8601 such as 2021, 2021-06, or 2021-06-01T09:00, no offset means UTC, or relative such as 7d"
 _AT_COMMIT = "read the code graph as indexed at this git commit, or at its nearest indexed ancestor"
+_MERMAID_EDGES = 500
 _QUERY_EXAMPLES = """examples, scoped to one namespace (stored property names differ per backend):
   Neo4j, Memgraph, FalkorDB:
     selfgraph query 'MATCH (n:Entity {ns: $ns}) RETURN n.id, n.name LIMIT 5' --param ns=default
@@ -443,17 +444,37 @@ async def _retrieve(graph, args):
     return _Text(result.context) if args.context_only else result
 
 
-async def _drawn(walk, fmt: str):
+def _mermaid_note(args: argparse.Namespace, text: str, flag: str) -> str:
+    """Note on stderr when a Mermaid diagram holds more edges than Mermaid draws by default.
+
+    @param args (argparse.Namespace): the parsed command.
+    @param text (str): the flowchart text.
+    @param flag (str): the flag that bounds the diagram.
+    @return (str): the text.
+    """
+    edges = text.count(" -->|")
+    if edges > _MERMAID_EDGES:
+        _note(
+            args,
+            f"the diagram has {edges} edges and Mermaid draws at most {_MERMAID_EDGES} by default; "
+            f"use --format dot or a lower {flag}",
+        )
+    return text
+
+
+async def _drawn(walk, args: argparse.Namespace):
     """Await a neighbors or path walk and render it as --format asks: the result as JSON, or a diagram's text.
 
     @param walk (Awaitable[NeighborsResult | PathResult]): the walk.
-    @param fmt (str): json, mermaid, or dot.
+    @param args (argparse.Namespace): the parsed command, whose format is json, mermaid, or dot.
     @return (NeighborsResult | PathResult | _Text): the result, or its diagram.
     """
     result = await walk
-    if fmt == "json":
+    if args.format == "json":
         return result
-    return _Text(neighbors_mermaid(result) if fmt == "mermaid" else neighbors_dot(result))
+    if args.format == "mermaid":
+        return _Text(_mermaid_note(args, neighbors_mermaid(result), "--limit"))
+    return _Text(neighbors_dot(result))
 
 
 def _timeline_line(event: TimelineEvent) -> str:
@@ -844,7 +865,11 @@ async def _diagram_export(graph, args):
             )
         ).subgraph
     )
-    text = subgraph_mermaid(subgraph) if args.format == "mermaid" else subgraph_dot(subgraph)
+    text = (
+        _mermaid_note(args, subgraph_mermaid(subgraph), "--max-nodes")
+        if args.format == "mermaid"
+        else subgraph_dot(subgraph)
+    )
     if args.file in (None, "-"):
         return _Text(text)
     _write_cli_file(args.file, text + "\n", "diagram", "file")
@@ -1986,7 +2011,7 @@ def build_parser() -> argparse.ArgumentParser:
                 **_window(a),
                 at_commit=a.at_commit,
             ),
-            a.format,
+            a,
         )
     )
     pt = sub.add_parser("path", help="find one shortest path between two entities")
@@ -2007,7 +2032,7 @@ def build_parser() -> argparse.ArgumentParser:
                 as_of=a.as_of,
                 known_at=a.known_at,
             ),
-            a.format,
+            a,
         )
     )
 

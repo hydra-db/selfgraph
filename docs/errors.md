@@ -876,6 +876,15 @@ or `web-tree-sitter` and the grammar packages of your languages in TypeScript.
 The files are listed in `skipped` with the reason `grammar_missing` and keep what
 an earlier run indexed for them.
 
+#### `code_root_changed`
+
+`code.index` retired every file an earlier run indexed, as happens when the same
+code is indexed from a subfolder or as a `file://` URL, since paths are relative
+to the root. Index the root the earlier run used. Nothing to fix if the old files
+are gone on purpose.
+
+The run still retires them. Pass `remove_missing=False` to keep the earlier files.
+
 #### `credential_file_readable`
 
 A user config file that holds a credential can be read by other users on this
