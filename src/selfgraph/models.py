@@ -121,6 +121,10 @@ __all__ = [
     "SourceRetireResult",
     "Tombstone",
     "TermCoverage",
+    "MatchedValue",
+    "MissingInformation",
+    "AmbiguousEntity",
+    "TermAmbiguity",
     "AnswerabilityReport",
     "LintIssue",
     "Readiness",
@@ -1699,9 +1703,35 @@ class PathResult(BaseModel):
 
 class TermCoverage(BaseModel):
     term: str
-    status: Literal["entity", "type", "definition", "relation", "property", "passage", "schema_only", "missing"]
+    status: Literal[
+        "entity", "type", "definition", "relation", "property", "passage", "value", "schema_only", "missing"
+    ]
     matches: list[str] = Field(default_factory=list)
     certified: bool = False
+
+
+class MatchedValue(BaseModel):
+    term: str
+    entity_id: str
+    property: str
+    value: str
+
+
+class MissingInformation(BaseModel):
+    reason: Literal["no_terms", "not_stored", "schema_only", "not_connected", "hub_only", "no_shared_passage"]
+    terms: list[str] = Field(default_factory=list)
+
+
+class AmbiguousEntity(BaseModel):
+    id: str
+    name: str
+    type: str
+
+
+class TermAmbiguity(BaseModel):
+    term: str
+    count: int
+    entities: list[AmbiguousEntity] = Field(default_factory=list)
 
 
 class AnswerabilityReport(BaseModel):
@@ -1711,6 +1741,9 @@ class AnswerabilityReport(BaseModel):
     missing: list[str] = Field(default_factory=list)
     connected: bool
     hub_only: list[list[str]] = Field(default_factory=list)
+    matched_values: list[MatchedValue] = Field(default_factory=list)
+    missing_information: list[MissingInformation] = Field(default_factory=list)
+    ambiguities: list[TermAmbiguity] = Field(default_factory=list)
     note: str | None = None
     truncated: bool = False
 

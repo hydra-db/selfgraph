@@ -491,7 +491,7 @@ def test_a_parent_is_stored_as_the_schema_type_name():
         ]
     }
     schema = as_schema(spec)
-    assert schema.to_ossie()["ontology"][1]["extends"] == ["Person"]
+    assert schema.to_ossie()["concepts"][1]["extends"] == ["Person"]
     facts = Extraction.model_validate({"entities": [{"type": "Manager", "name": "M"}]})
     assert [w.message for w in validate_against_schema(facts, schema)] == [
         "entity manager:m is missing required property 'age'"
@@ -1173,8 +1173,8 @@ def test_endpoint_types_resolve_like_entity_types_and_are_only_checked_with_enti
         (["Person"], ["Company"]),
         (["Person"], ["Person"]),
     ]
-    assert [c["concept"] for c in parsed.to_ossie()["ontology"]] == ["Person", "Company"]
-    assert parsed.to_ossie()["ontology"][0]["relationships"][1]["roles"] == [{"concept": "Person", "name": "other"}]
+    assert [c["name"] for c in parsed.to_ossie()["concepts"]] == ["Person", "Company"]
+    assert parsed.to_ossie()["concepts"][0]["relationships"][1]["roles"] == [{"concept": "Person", "name": "other"}]
     assert parsed.to_neo4j_ontology()["patterns"] == [["Person", "WORKS_AT", "Company"], ["Person", "KNOWS", "Person"]]
     assert as_schema({"relations": [{"type": "R", "to": {"types": ["Anything"]}}]}).entities == []
     with pytest.raises(ValidationError, match="entities\\[2\\].aliases\\[0\\]"):

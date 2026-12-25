@@ -541,6 +541,7 @@ export class Insert {
    * @param extracted (boolean): the facts came from extraction, so strict mode drops what is off schema instead of throwing.
    * @param extraction (string | null): the extraction tier that ran, named in the result's tiers, or null when nothing was extracted.
    * @param placeholders (boolean): store a placeholder for each entity reference the graph does not hold yet.
+   * @param guard ((tx: GraphPrimitives) => Promise<void>): run in the transaction before replace_source replaces anything; what it throws cancels the write.
    * @return (InsertResult): the insert result.
    */
   async apply(
@@ -553,6 +554,7 @@ export class Insert {
     extracted = false,
     extraction: string | null = null,
     placeholders = false,
+    guard?: (tx: GraphPrimitives) => Promise<void>,
   ): Promise<InsertResult> {
     await this.graph.ensureReady();
     const activeSchema = schema ?? this.graph.schema;
@@ -572,6 +574,7 @@ export class Insert {
       const createdAt = now();
       if (source.replace_source && source.source_id !== null) {
         await ops.lockKeys(tx, ns, [ids.sourceNodeId(source.source_id)]);
+        await guard?.(tx);
       }
       const missing: string[] | undefined = placeholders ? [] : undefined;
       const canonical = await ops.validateFacts(

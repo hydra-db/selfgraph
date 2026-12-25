@@ -296,6 +296,15 @@ export interface GraphPrimitives {
    */
   answerVocabulary?(ns: string): Promise<AnswerVocabulary>;
   /**
+   * Read the entities whose properties may hold every spelling of some list, for a store that has
+   * answerCandidates. Without it every entity is read.
+   *
+   * @param ns (string): the namespace.
+   * @param spellings (string[][]): lists of folded word starts.
+   * @return (Props[]): the entities' properties.
+   */
+  valueCandidates?(ns: string, spellings: string[][]): Promise<Props[]>;
+  /**
    * List the CREATE INDEX that each display column a name lookup reads needs, for a store whose lookups scan without one.
    *
    * @return (string[]): one statement per column that lacks the index.

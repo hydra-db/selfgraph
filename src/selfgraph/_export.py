@@ -86,7 +86,7 @@ def to_ossie(schema: Schema) -> dict[str, Any]:
         raise ValidationError("an Ossie ontology needs at least one concept; the schema declares no entity types")
     concepts: dict[str, dict[str, Any]] = {}
     for entity in schema.entities:
-        concept: dict[str, Any] = {"concept": entity.name, "type": "EntityType"}
+        concept: dict[str, Any] = {"name": entity.name, "type": "EntityType"}
         if entity.description:
             concept["description"] = entity.description
         if entity.parent:
@@ -146,7 +146,7 @@ def to_ossie(schema: Schema) -> dict[str, Any]:
                 if target == source:
                     role["name"] = "other"
                     placeholder = f"{target}:other"
-                concepts.setdefault(source, {"concept": source, "type": "EntityType", "relationships": []})
+                concepts.setdefault(source, {"name": source, "type": "EntityType", "relationships": []})
                 concepts[source]["relationships"].append(
                     {
                         "name": rtype if len(targets) == 1 else f"{rtype}_{target}",
@@ -156,12 +156,12 @@ def to_ossie(schema: Schema) -> dict[str, Any]:
                         "verbalizes": [f"{{{source}}} {words} {{{placeholder}}}"],
                     }
                 )
-    ontology = []
+    components = []
     for concept in concepts.values():
         if not concept["relationships"]:
             del concept["relationships"]
-        ontology.append(concept)
-    return {"version": OSSIE_VERSION, "name": schema.name or "selfgraph", "ontology": ontology}
+        components.append(concept)
+    return {"version": OSSIE_VERSION, "name": schema.name or "selfgraph", "concepts": components}
 
 
 def _stem(text: str) -> str:

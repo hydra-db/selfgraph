@@ -1312,7 +1312,12 @@ async def migrate_attributes(
     if not apply:
         return result
     if result.conflicts:
-        raise ConflictError("Entity", result.conflicts[0])
+        taken = result.conflicts[0]
+        raise ConflictError(
+            "Entity",
+            taken,
+            f"cannot rename property {from_key!r} to {to_key!r}: entity {taken!r} already has {to_key!r}",
+        )
     await _ops._precheck_nodes(runner, ns, L_ENTITY, [(eid, encoded) for eid, _, _, encoded, _ in planned])
     for eid, updates, removes, encoded, etype in planned:
         await _ops.preserve_entity_writes(runner, ns, [(eid, {"properties": updates, "remove_properties": removes})])

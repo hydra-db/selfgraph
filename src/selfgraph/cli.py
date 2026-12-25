@@ -10,8 +10,10 @@ import logging
 import math
 import os
 import re
+import shlex
 import sys
 import time
+from collections import Counter
 from collections.abc import AsyncIterator, Callable, Collection, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from operator import attrgetter
@@ -22,7 +24,7 @@ from . import _ops
 from ._context import CONTEXT_FORMATS
 from ._diagram import DIAGRAM_FORMATS, graph_html, neighbors_dot, neighbors_mermaid, subgraph_dot, subgraph_mermaid
 from ._diff import timeline_view
-from ._human import COLORS, OUTPUTS, color_on, output_mode, paint, summary
+from ._human import COLORS, OUTPUTS, color_on, output_mode, paint, summary, write_note
 from ._install import (
     _ARG_SETTINGS,
     AGENTS,
@@ -32,6 +34,7 @@ from ._install import (
     apply_changes,
     apply_hooks,
     install_llm,
+    installed_settings,
     missing_server_packages,
     missing_store_package,
     plan_hooks,
@@ -52,6 +55,7 @@ from .errors import (
     ValidationError,
     internal_error,
     redact_uris,
+    split_scheme,
     surface_hint,
 )
 from .extraction.chunking import CHUNKINGS
@@ -75,6 +79,7 @@ from .resolution import ResolverMode
 from .resources._common import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT
 from .retrieval import DIRECTIONS, KINDS, MAX_DEPTH, STRATEGIES
 from .runtime import (
+    _FILE_STORES,
     DECISION_CLEARABLE,
     PREFERENCE_CLEARABLE,
     SETTING_KEYS,
@@ -383,6 +388,17 @@ def _installed_version() -> str:
     return selfgraph.__version__
 
 
+def _note(args: argparse.Namespace, text: str) -> None:
+    """Print a note on stderr about a command that succeeded, unless -q is given.
+
+    @param args (argparse.Namespace): the parsed command.
+    @param text (str): the note.
+    @return (None): nothing.
+    """
+    if not args.quiet:
+        write_note(text)
+
+
 async def _version(graph, args):
     return {"selfgraph": _installed_version()}
 
@@ -395,7 +411,7 @@ async def _schema(graph, args):
     if graph.schema is None:
         await graph.initialize()
     if graph.schema is None:
-        print(f"note: {_NO_SCHEMA}", file=sys.stderr)
+        write_note(_NO_SCHEMA)
     return graph.schema
 
 
@@ -418,6 +434,8 @@ async def _retrieve(graph, args):
         rerank=args.rerank,
         context_format=args.context_format,
     )
+    if result.reason is not None:
+        _note(args, f"retrieve found no context: {result.reason}")
     return _Text(result.context) if args.context_only else result
 
 
@@ -452,8 +470,9 @@ async def _diff(graph, args):
         return timeline_view(result)
     if args.json:
         return result if events is None else events
+    for limitation in result.limitations:
+        _note(args, limitation)
     lines = [f"Changes ({result.since.isoformat()}, {result.until.isoformat()}]"]
-    lines += [f"Note: {limitation}" for limitation in result.limitations]
     more = [] if result.next_cursor is None else [f"Next cursor: {result.next_cursor}"]
     if events is not None:
         lines += [_timeline_line(e) for e in events]
@@ -923,7 +942,10 @@ async def _drop_namespace(graph, args):
     if not args.dry_run and confirm is None and sys.stdin.isatty():
         print(f"type the namespace name to drop {graph.namespace!r}: ", end="", file=sys.stderr, flush=True)
         confirm = sys.stdin.readline().strip()
-    return await graph.drop_namespace(dry_run=args.dry_run, confirm=confirm)
+    result = await graph.drop_namespace(dry_run=args.dry_run, confirm=confirm)
+    if result.nodes == 0:
+        _note(args, f"namespace {result.namespace!r} holds nothing; selfgraph namespaces lists the ones that hold data")
+    return result
 
 
 async def _get_source(graph, args):
@@ -1247,12 +1269,12 @@ async def _code_watch(graph, args) -> AsyncIterator[str]:
         await asyncio.sleep(args.watch_interval or 2.0)
 
 
-def _code_impact(graph, args):
+async def _code_impact(graph, args):
     """Follow calls from one code entity, or from the declarations a git range changes.
 
     @param graph (SelfGraph): the open graph.
     @param args (argparse.Namespace): the code impact arguments.
-    @return (Awaitable): the impact, or the change impact for --diff and --since.
+    @return (ImpactResult | ChangeImpactResult): the impact, or the change impact for --diff and --since.
     """
     if [args.id, args.diff, args.since].count(None) != 2:
         raise ValidationError("code impact takes an id, --diff, or --since, exactly one of them", field="id")
@@ -1266,9 +1288,16 @@ def _code_impact(graph, args):
         "at_commit": args.at_commit,
     }
     if args.id is not None:
-        return graph.code.impact(args.id, **options)
+        result = await graph.code.impact(args.id, **options)
+        if options["types"] is None and result.start.type == "File" and not result.reached:
+            _note(
+                args,
+                f"{result.start.id!r} is a file, and impact found no calls to follow from it; pass --relation-type "
+                "IMPORTS, or the id of a declaration in it",
+            )
+        return result
     revisions, field = (args.diff, "diff") if args.since is None else (f"{args.since}...HEAD", "since")
-    return graph.code.change_impact(git_diff(revisions, field), **options)
+    return await graph.code.change_impact(git_diff(revisions, field), **options)
 
 
 async def _code_commits(graph, args):
@@ -1297,7 +1326,10 @@ async def _code_index(graph, args):
     if args.watch and any(remote_name(root) is not None for root in args.directories):
         raise ValidationError("watch requires local code roots", field="watch")
     if not args.watch:
-        return _inserted(await graph.code.index(args.directories, **_code_options(args)))
+        result = _inserted(await graph.code.index(args.directories, **_code_options(args)))
+        if not result.files:
+            _note(args, "code index found no file it can index")
+        return result
     async for line in _code_watch(graph, args):
         print(line, flush=True)
 
@@ -1472,8 +1504,8 @@ def _add_globals(p: argparse.ArgumentParser, *, nested: bool = False, listed: bo
             "--store",
             {
                 "choices": STORES,
-                "help": "backend: hydradb, hydradb-cloud, neo4j, cypher, memgraph, falkordb, kuzu, ladybug, or sqlite "
-                "(default $SELFGRAPH_STORE, else hydradb: this project's local node, or the server at --uri)",
+                "help": "backend: hydradb, hydradb-cloud, neo4j, cypher, memgraph, falkordb, postgres, kuzu, ladybug, "
+                "or sqlite (default $SELFGRAPH_STORE, else hydradb: this project's local node, or the server at --uri)",
             },
         ),
         (
@@ -1659,6 +1691,15 @@ def build_parser() -> argparse.ArgumentParser:
     ins.add_argument("--read-only", action="store_true", default=None, help=_INSTALL_READ_ONLY_HELP)
     _add_globals(ins, nested=True, listed=True)
     ins.set_defaults(func=None)
+    analyze_help = "index this folder's code and docs, set up an agent to read the graph, and print a first query"
+    an = sub.add_parser(
+        "analyze",
+        help=analyze_help,
+        description=f"{analyze_help}; it calls no LLM and uses the store install writes to the agent's config",
+    )
+    an.add_argument("agents", nargs="*", metavar="AGENT", help=agents_help)
+    _add_globals(an, nested=True, listed=True)
+    an.set_defaults(func=None, user=False, remove=False, dry_run=False, force=False)
     llm = sub.add_parser("llm", help="configure LLM extraction").add_subparsers(dest="llm_action", required=True)
     enable = llm.add_parser("enable", help="install the LLM extra and merge settings into existing agent entries")
     enable.add_argument("model", help="provider/model")
@@ -2043,6 +2084,12 @@ def build_parser() -> argparse.ArgumentParser:
     _add_call_overrides(it)
 
     async def insert_text(g, a):
+        if a.text != "-" and os.path.isfile(a.text):
+            _note(
+                a,
+                f"{a.text!r} is a file, and only its name is stored as the text; to store what the file holds, pass "
+                "'-' and send it on stdin",
+            )
         return _inserted(
             await g.insert.text(
                 read_text("-") if a.text == "-" else a.text,
@@ -2668,13 +2715,13 @@ def error_text(exc: SelfGraphError, command: str, color: bool = False) -> str:
     return "\n".join(lines)
 
 
-def _install(args: argparse.Namespace, given: dict[str, str], settings: GraphSettings) -> int:
-    """Add or remove the MCP server in each agent's config and print one line per file.
+def _planned(args: argparse.Namespace, given: dict[str, str], settings: GraphSettings) -> list[Change]:
+    """Plan the MCP server's files for each agent and check that the server can start, writing nothing.
 
-    @param args (argparse.Namespace): the parsed install command.
+    @param args (argparse.Namespace): the parsed install or analyze command.
     @param given (dict[str, str]): the settings given as flags that the store does not ignore.
     @param settings (GraphSettings): the effective settings, including inherited environment variables.
-    @return (int): the process exit code.
+    @return (list[Change]): the planned changes.
     """
     command, server_args = server_command()
     changes = plan_install(
@@ -2689,25 +2736,161 @@ def _install(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
         },
         cwd=Path.cwd(),
         home=Path.home(),
-        tools=settings.tools if args.tools is not None else None,
-        read_only=args.read_only is True,
+        tools=settings.tools if getattr(args, "tools", None) is not None else None,
+        read_only=getattr(args, "read_only", None) is True,
         force=args.force,
     )
     missing = None if args.remove else missing_server_packages([c.store for c in changes if c.store])
     if missing:
         raise ValidationError(missing, code="missing_package")
+    return changes
+
+
+def _install(args: argparse.Namespace, given: dict[str, str], settings: GraphSettings) -> int:
+    """Add or remove the MCP server in each agent's config and print one line per file.
+
+    @param args (argparse.Namespace): the parsed install command.
+    @param given (dict[str, str]): the settings given as flags that the store does not ignore.
+    @param settings (GraphSettings): the effective settings, including inherited environment variables.
+    @return (int): the process exit code.
+    """
+    changes = _planned(args, given, settings)
     if not args.remove and not args.dry_run:
         inherited = {k: v for k in _INHERITED_KEYS if (v := os.environ.get(f"SELFGRAPH_{k.upper()}")) is not None}
         for server, cwd in dict.fromkeys(
             (tuple(sorted(c.settings.items())), c.cwd) for c in changes if c.settings is not None
         ):
             check_server_store(server_settings({**inherited, **dict(server)}), cwd)
+    _apply(args, changes, settings)
+    return 0
+
+
+def _apply(args: argparse.Namespace, changes: list[Change], settings: GraphSettings) -> None:
+    """Write the planned files and print one line per file.
+
+    @param args (argparse.Namespace): the parsed install or analyze command.
+    @param changes (list[Change]): the planned changes.
+    @param settings (GraphSettings): the effective settings.
+    @return (None): nothing.
+    """
     print("\n".join(apply_changes(changes, dry_run=args.dry_run)), flush=True)
     if changes and not args.remove and settings.uri and store_kind(settings) == "hydradb":
         auth = parse_auth(settings.auth)
         if auth is None or not auth[1].strip():
             print(f"warning: {HYDRADB_INSTALL_WARNING}", file=sys.stderr)
-    return 0
+
+
+async def _build_first_graph(settings: GraphSettings, cwd: str | None) -> tuple[list[str], str | None, bool]:
+    """Index the current folder's code, sync its docs folder when it has one, and find who calls its most called code.
+
+    @param settings (GraphSettings): the store settings.
+    @param cwd (str | None): the working folder the agent's entry sets, where its store opens.
+    @return (tuple[list[str], str | None, bool]): the lines to print, the id queried or None when no call resolved,
+        and whether every docs file synced.
+    """
+    with _entry_folder(cwd, store_kind(settings)):
+        graph = build_graph(settings)
+    try:
+        totals = _inserted(await graph.code.index(["."], remove_missing=False)).totals
+        count = sum(n for status, n in totals.files.items() if status != "removed")
+        lines = [f"code: {count} files, {totals.entities} entities, {totals.relations} relations"]
+        synced = True
+        docs = Path("docs")
+        if docs.is_dir():
+            scan = scan_folder(docs, [sync_glob(pattern) for pattern in SYNC_GLOBS])
+            options = build_parser().parse_args(["sync", "docs"])
+            result = await _sync_files(graph, options, docs, scan, scan.found.keys())
+            synced = all(source.status != "failed" for source in result.sources)
+            lines.append(f"docs: {len(result.sources)} files")
+        calls = await graph.relations.list(type="CALLS", limit=MAX_PAGE_LIMIT)
+        counts = Counter(r.to_entity for r in calls.items if r.to_entity != r.from_entity)
+        if not counts:
+            return lines, None, synced
+        top = min(counts, key=lambda id: (-counts[id], id))
+        impact = await graph.code.impact(top, max_depth=1, limit=5)
+        lines.append(f"what calls {impact.start.name}:")
+        lines += [f"  {hit.entity.name} ({hit.entity.id})" for hit in impact.reached]
+        return lines, top, synced
+    finally:
+        await graph.close()
+
+
+_ANALYZE_KEYS = (
+    *_ARG_SETTINGS,
+    "auth",
+    "start_local",
+    "schema",
+    "schema_mode",
+    "redact",
+    "sqlite_busy_timeout",
+    "telemetry",
+    "telemetry_url",
+)
+
+
+def _opened(settings: GraphSettings, cwd: str | None) -> tuple[GraphSettings, tuple[str | None, ...]]:
+    """Resolve an agent entry's store file in the folder its server starts in.
+
+    @param settings (GraphSettings): the settings the entry's server starts with.
+    @param cwd (str | None): the working folder the entry sets.
+    @return (tuple[GraphSettings, tuple[str | None, ...]]): the settings to open, and what names their graph, equal
+        for entries that open the same one.
+    """
+    kind, uri = store_kind(settings), settings.uri
+    embedded = kind in _FILE_STORES
+    if embedded and uri == ":memory:":
+        raise ValidationError(
+            "analyze cannot build an in-memory graph, which is gone when the command ends; pass a file path as --uri",
+            field="uri",
+        )
+    with _entry_folder(cwd, kind):
+        if embedded and uri and not split_scheme(uri)[0]:
+            uri = os.path.abspath(os.path.expanduser(uri))
+        where = uri or _default_store_path(kind)
+    names = (settings.database, settings.tenant, settings.sub_tenant, settings.namespace or "default")
+    return dataclasses.replace(settings, uri=uri), (kind, where, *names)
+
+
+def _analyze(args: argparse.Namespace, given: dict[str, str], settings: GraphSettings) -> int:
+    """Build a first graph of the current folder in the store the agents' MCP server opens, then set the agents up.
+
+    @param args (argparse.Namespace): the parsed analyze command.
+    @param given (dict[str, str]): the settings given as flags that the store does not ignore.
+    @param settings (GraphSettings): the effective settings, including inherited environment variables.
+    @return (int): the process exit code, 1 when a docs file failed to sync.
+    """
+    changes = _planned(args, given, settings)
+    entries = installed_settings(changes)
+    servers = [
+        _opened(
+            GraphSettings(
+                read_only=settings.read_only,
+                **{key: entry.get(key) or getattr(settings, key) for key in _ANALYZE_KEYS},
+            ),
+            cwd,
+        )
+        for entry, cwd in entries
+    ]
+    if len({graph for _, graph in servers}) > 1:
+        raise ValidationError(
+            "the agents' selfgraph entries open different stores or namespaces; name one agent, or pass --store, "
+            "--uri, and --namespace",
+            field="agents",
+        )
+    entry, cwd = entries[0]
+    lines, top, synced = asyncio.run(_build_first_graph(servers[0][0], cwd))
+    _apply(args, changes, settings)
+    print("\n".join(lines))
+    flags = [
+        part
+        for key in _ARG_SETTINGS
+        if (value := entry.get(key)) and _secret({key: value}) is None
+        for part in (f"--{key.replace('_', '-')}", value)
+    ]
+    query = ["code", "impact", top, "--depth", "1"] if top else ["namespaces"]
+    folder = f"cd {shlex.quote(os.path.expanduser(cwd))} && " if cwd else ""
+    print(f"next: {folder}{shlex.join(['selfgraph', *flags, *query])}", flush=True)
+    return 0 if synced else 1
 
 
 _CHECKED_STORES = ("sqlite", "kuzu")
@@ -2753,6 +2936,30 @@ def server_settings(entry: Mapping[str, str]) -> GraphSettings:
     )
 
 
+@contextlib.contextmanager
+def _entry_folder(cwd: str | Path | None, kind: str) -> Iterator[None]:
+    """Run a block in the working folder an agent's entry sets, where its server resolves its store.
+
+    @param cwd (str | Path | None): the folder, or None to stay in this one.
+    @param kind (str): the store kind an error names.
+    @return (Iterator[None]): the block's scope; raises StoreError when the folder does not open.
+    """
+    here = os.getcwd()
+    if cwd is not None:
+        try:
+            os.chdir(os.path.expanduser(str(cwd)))
+        except OSError as exc:
+            raise StoreError(
+                f"nothing was installed: the MCP server cannot open its {kind} store: its cwd {cwd!r} is not a folder",
+                code="store_unreachable",
+                field="cwd",
+            ) from exc
+    try:
+        yield
+    finally:
+        os.chdir(here)
+
+
 def check_server_store(settings: GraphSettings, cwd: str | Path | None = None) -> None:
     """Open the embedded store an installed MCP server will use and read it once, so install fails before writing.
 
@@ -2792,29 +2999,22 @@ def check_server_store(settings: GraphSettings, cwd: str | Path | None = None) -
         raise StoreError(f"{head}: {exc}", code=exc.code, field=exc.field) from exc
     if server and not default:
         return
-    here = os.getcwd()
-    if cwd is not None:
+    with _entry_folder(cwd, kind):
         try:
-            os.chdir(Path(os.path.expanduser(str(cwd))))
-        except OSError as exc:
-            raise StoreError(f"{head}: its cwd {cwd!r} is not a folder", code="store_unreachable", field="cwd") from exc
-    try:
-        if default:
-            legacy = _legacy_file(settings)
-            if legacy is None:
+            if default:
+                legacy = _legacy_file(settings)
+                if legacy is None:
+                    return
+                kind = legacy
+                head = f"nothing was installed: the MCP server cannot open its {kind} store"
+            path = os.path.expanduser(settings.uri or _default_store_path(kind))
+            if path != ":memory:" and os.path.exists(path) and (os.path.isdir(path) or os.path.getsize(path) > 0):
+                settings = dataclasses.replace(settings, read_only=True)
+            asyncio.run(_open_and_read(settings))
+        except SelfGraphError as exc:
+            if exc.code == "store_locked":
                 return
-            kind = legacy
-            head = f"nothing was installed: the MCP server cannot open its {kind} store"
-        path = os.path.expanduser(settings.uri or _default_store_path(kind))
-        if path != ":memory:" and os.path.exists(path) and (os.path.isdir(path) or os.path.getsize(path) > 0):
-            settings = dataclasses.replace(settings, read_only=True)
-        asyncio.run(_open_and_read(settings))
-    except SelfGraphError as exc:
-        if exc.code == "store_locked":
-            return
-        raise StoreError(f"{head}: {exc}", code=exc.code, field=exc.field) from exc
-    finally:
-        os.chdir(here)
+            raise StoreError(f"{head}: {exc}", code=exc.code, field=exc.field) from exc
 
 
 async def _open_and_read(settings: GraphSettings) -> None:
@@ -3028,9 +3228,11 @@ def main(argv: list[str] | None = None) -> int:
             for key, v in flags.items()
             if v is not None and key not in ignored
         }
-        if args.command in ("llm", "install"):
+        if args.command in ("llm", "install", "analyze"):
             with _diagnostics(args):
-                return _enable_llm(args, given) if args.command == "llm" else _install(args, given, settings)
+                if args.command == "llm":
+                    return _enable_llm(args, given)
+                return (_analyze if args.command == "analyze" else _install)(args, given, settings)
         if args.command == "code" and args.action == "hook":
             return _code_hook(args, given, settings)
         return asyncio.run(_run_with_diagnostics(args, settings))

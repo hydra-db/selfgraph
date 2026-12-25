@@ -219,6 +219,52 @@ def test_check_answerable_reads_the_graph_now_and_as_of():
         run(g.check_answerable("  "))
 
 
+def _gap_graph():
+    g = fresh_graph("gaps", schema=Schema.model_validate({"entities": [{"name": "Person"}, {"name": "Invoice"}]}))
+    people = [
+        {"name": "Ann Lee", "type": "Person", "properties": {"badge": "Zeta 7", "desk": "north wing"}},
+        {"name": "Ann Wu", "type": "Person", "properties": {"desk": "south wing"}},
+        {"name": "Bob", "type": "Person", "aliases": ["Bobby"], "properties": {"notes": "x" * 300 + " quarterly"}},
+        {"name": "Bob Ray", "type": "Person"},
+    ]
+    run(g.insert.facts({"entities": people}, schema_mode="off"))
+    run(g.relations.create("person:ann-lee", "KNOWS", "person:bob"))
+    return g
+
+
+def test_check_answerable_finds_a_term_in_a_stored_property_value():
+    g = _gap_graph()
+    report = run(g.check_answerable("who has badge zeta"))
+    assert [(t.term, t.status, t.matches) for t in report.terms][-1] == ("zeta", "value", ["person:ann-lee"])
+    assert report.verdict == "answerable" and report.missing_information == []
+    assert [v.model_dump() for v in report.matched_values] == [
+        {"term": "zeta", "entity_id": "person:ann-lee", "property": "badge", "value": "Zeta 7"}
+    ]
+    assert run(g.check_answerable("x", terms=["Bob", "Zeta 7"])).verdict == "answerable"
+    assert run(g.check_answerable("x", terms=["zeta 8"])).verdict == "not_answerable"
+    [long] = run(g.check_answerable("x", terms=["quarterly"])).matched_values
+    assert long.value == "x" * 200
+    apart = run(g.check_answerable("x", terms=["zeta", "south wing"]))
+    assert apart.verdict == "uncertain"
+    assert [m.model_dump() for m in apart.missing_information] == [
+        {"reason": "not_connected", "terms": ["zeta", "south wing"]}
+    ]
+    run(g.entities.update("person:ann-lee", properties={"badge": "Omega"}))
+    assert run(g.check_answerable("x", terms=["zeta"])).verdict == "not_answerable"
+
+
+def test_check_answerable_says_what_is_missing_and_which_names_are_ambiguous():
+    g = _gap_graph()
+    report = run(g.check_answerable("x", terms=["Ann", "Bob", "Invoice", "churn"]))
+    assert [(m.reason, m.terms) for m in report.missing_information] == [
+        ("schema_only", ["Invoice"]),
+        ("not_stored", ["churn"]),
+    ]
+    [ann] = report.ambiguities
+    assert (ann.term, ann.count, [e.id for e in ann.entities]) == ("Ann", 2, ["person:ann-lee", "person:ann-wu"])
+    assert [m.reason for m in run(g.check_answerable("where is the")).missing_information] == ["no_terms"]
+
+
 def test_check_answerable_does_not_report_dates_in_a_question_as_missing():
     g = employment_graph("trust")
     run(g.insert.facts({"relations": [works_at("acme", 2024)]}))
@@ -583,9 +629,10 @@ def test_ossie_export_maps_types_properties_and_relations():
     )
     doc = schema.to_ossie()
     assert (doc["version"], doc["name"]) == ("0.3.0.dev0", "hr")
-    person, employee, company = doc["ontology"]
-    assert employee == {"concept": "Employee", "type": "EntityType", "extends": ["Person"]}
-    assert company == {"concept": "Company", "type": "EntityType"}
+    assert set(doc) == {"version", "name", "concepts"}
+    person, employee, company = doc["concepts"]
+    assert employee == {"name": "Employee", "type": "EntityType", "extends": ["Person"]}
+    assert company == {"name": "Company", "type": "EntityType"}
     assert person["description"] == "a human"
     assert [r["name"] for r in person["relationships"]] == ["age", "WORKS_AT", "KNOWS_Person", "KNOWS_Company"]
     age, works, knows_person, _ = person["relationships"]
@@ -814,7 +861,7 @@ def test_cli_surfaces(tmp_path, capsys):
     assert cli(g, ["check-answerable", "x", "--term", "Ann", "--term", "churn"], capsys)["missing"] == ["churn"]
     assert cli(g, ["relation", "certify", rel.id, "--by", "hr"], capsys)["certified_by"] == "hr"
     assert cli(g, ["relation", "uncertify", rel.id], capsys)["certified_by"] is None
-    assert cli(g, ["schema", "export", "--to", "ossie"], capsys)["ontology"][0]["concept"] == "Person"
+    assert cli(g, ["schema", "export", "--to", "ossie"], capsys)["concepts"][0]["name"] == "Person"
     assert cli(g, ["retrieve", "Ann", "--skip-hubs"], capsys)["hubs"] == []
     inserted = cli(g, ["insert", "text", "ann KNOWS bob", "--source-id", "s", "--replace-source"], capsys)
     assert inserted["source_diff"]["added"]
@@ -1174,7 +1221,7 @@ def test_ossie_export_leaves_out_and_logs_a_one_to_many_multiplicity(caplog):
     )
     with caplog.at_level(logging.WARNING, logger="selfgraph"):
         doc = schema.to_ossie()
-    assert "multiplicity" not in doc["ontology"][0]["relationships"][0]
+    assert "multiplicity" not in doc["concepts"][0]["relationships"][0]
     assert [r.getMessage() for r in caplog.records] == [
         "ossie export: the OneToMany multiplicity of relation LEADS are left out"
     ]
@@ -1198,7 +1245,7 @@ def test_ossie_export_logs_every_field_it_leaves_out(caplog):
         }
     )
     with caplog.at_level(logging.WARNING, logger="selfgraph"):
-        size, age, _ = schema.to_ossie()["ontology"][0]["relationships"]
+        size, age, _ = schema.to_ossie()["concepts"][0]["relationships"]
     assert ("requires" in size, age["requires"]) == (False, ["Integer >= 0", "Integer <= 9"])
     assert [r.getMessage() for r in caplog.records] == [
         "ossie export: the aliases, certified flag, enums, patterns of entity type Company are left out",

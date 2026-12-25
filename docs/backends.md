@@ -196,7 +196,8 @@ same ids and records as every other store.
   `as_of` reads through it only the entities a question can name, the
   relations within `depth - 1` hops of the ones it names, and the distinct
   entity types, relation types, and property keys, which SQLite collects
-  without returning every record. The report is the same as a full read.
+  without returning every record. A term nothing else covers is then looked for in
+  the stored property values, inside SQLite. The report is the same as a full read.
   Opening a file made before the table existed, or with the older
   `entity_terms` table, fills it once from the stored entities; a read-only file without it reads every entity. Triggers on the
   node table note each entity any writer adds, changes, or deletes, older

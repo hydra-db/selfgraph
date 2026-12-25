@@ -45,6 +45,8 @@ import {
   maskUri,
   NotFoundError,
   SelfGraphError,
+  StoreError,
+  splitScheme,
   surfaceHint,
   ValidationError,
   WARNING_HINTS,
@@ -54,9 +56,11 @@ import {
   AGENTS,
   applyChanges,
   applyHooks,
+  type Change,
   ENTRY_SETTINGS,
   HYDRADB_INSTALL_WARNING,
   hookCommand,
+  installedSettings,
   installServer,
   llmServerPackages,
   planHooks,
@@ -65,7 +69,7 @@ import {
   serverCommand,
 } from "./install.js";
 import { log, setLogger } from "./internal/log.js";
-import { comparePy, isPlainObject, pyJsonDumps, pyRepr } from "./internal/py.js";
+import { comparePy, isPlainObject, pyJsonDumps, pyRepr, shellQuote } from "./internal/py.js";
 import { setEntrypoint } from "./internal/telemetry.js";
 import { sleep, toIso } from "./internal/time.js";
 import { flushSpans } from "./internal/tracing.js";
@@ -153,7 +157,7 @@ import {
 import { CONTRADICTION_MODES, type ContradictionMode, SCHEMA_MODES, type Schema } from "./schema.js";
 import { generateSchemaTypes } from "./schemaCodegen.js";
 import { fromOssie } from "./schemaImport.js";
-import { holdsRows, ImportReceipt, migrationReceipt } from "./snapshot.js";
+import { holdsRows, ImportReceipt, migrationReceipt, withSourceEvidence } from "./snapshot.js";
 import { parseAuth } from "./stores/bolt.js";
 import { databasePath, KuzuStore } from "./stores/kuzu.js";
 import { LadybugStore } from "./stores/ladybug.js";
@@ -240,6 +244,7 @@ const formatOption = () =>
     .argParser(choiceArg("--format", DIAGRAM_FORMATS))
     .default("json" as const);
 
+const ANALYZE_HELP = "index this folder's code and docs, set up an agent to read the graph, and print a first query";
 type GlobalOptions = {
   store?: string;
   uri?: string;
@@ -581,6 +586,27 @@ function checked<T>(result: T, passed: boolean): T {
   return result;
 }
 
+/**
+ * Write a note on stderr, skipping a stderr that cannot be written so the command still ends as it would.
+ *
+ * @param text (string): the note, without its "note:" label.
+ */
+function writeNote(text: string): void {
+  try {
+    process.stderr.write(`note: ${text}\n`);
+  } catch {}
+}
+
+/**
+ * Print a note on stderr about a command that succeeded, unless -q is given.
+ *
+ * @param cmd (Command): the command being run.
+ * @param text (string): the note.
+ */
+function note(cmd: { optsWithGlobals(): GlobalOptions }, text: string): void {
+  if (cmd.optsWithGlobals().quiet !== true) writeNote(text);
+}
+
 const flag = (key: string) => key.replace(/_(\w)/g, (_, c: string) => c.toUpperCase());
 
 function settingsOf(cmd: { optsWithGlobals(): GlobalOptions }): GraphSettings {
@@ -806,11 +832,13 @@ async function emit(cmd: { optsWithGlobals(): GlobalOptions }, call: (graph: Sel
 /**
  * Drop the active namespace, or count what it holds with --dry-run, asking for its name on a terminal.
  *
+ * @param cmd (Command): the command being run.
  * @param graph (SelfGraph): the open graph.
  * @param opts ({ yes?: true; dryRun?: true; confirm?: string }): the command's options.
  * @return (Promise<DropNamespaceResult>): the namespace and what was deleted, or would be.
  */
 async function dropNamespace(
+  cmd: { optsWithGlobals(): GlobalOptions },
   graph: SelfGraph,
   opts: { yes?: true; dryRun?: true; confirm?: string },
 ): Promise<DropNamespaceResult> {
@@ -831,7 +859,14 @@ async function dropNamespace(
       prompt.close();
     }
   }
-  return graph.dropNamespace({ dry_run: dryRun, confirm });
+  const result = await graph.dropNamespace({ dry_run: dryRun, confirm });
+  if (result.nodes === 0) {
+    note(
+      cmd,
+      `namespace ${pyRepr(result.namespace)} holds nothing; selfgraph namespaces lists the ones that hold data`,
+    );
+  }
+  return result;
 }
 
 /**
@@ -934,7 +969,7 @@ export async function copyGraph(
       deleted = deleted.filter((ns) => ns === only);
     }
     for (const ns of deleted.sort(comparePy)) {
-      process.stderr.write(`note: namespace ${pyRepr(ns)} holds only deletion records, so migrate skips it\n`);
+      writeNote(`namespace ${pyRepr(ns)} holds only deletion records, so migrate skips it`);
     }
     const held = new Set(
       (await writer.namespaces()).map((info) => info.namespace).filter((ns) => !shared || names.includes(ns)),
@@ -959,7 +994,7 @@ export async function copyGraph(
     try {
       for (const ns of names) {
         if (signal) break;
-        const rows = await inNamespace(source, ns, options, (g) => g.exportSnapshot());
+        const rows = withSourceEvidence(await inNamespace(source, ns, options, (g) => g.exportSnapshot()));
         const receipt = new ImportReceipt();
         written.set(ns, receipt);
         const counts = await migrationReceipt.run(receipt, () =>
@@ -1295,6 +1330,196 @@ async function syncCommand(cmd: { optsWithGlobals(): GlobalOptions }, directory:
   }
 }
 
+const ANALYZE_KEYS = [
+  ...ENTRY_SETTINGS,
+  "auth",
+  "start_local",
+  "schema",
+  "schema_mode",
+  "redact",
+  "sqlite_busy_timeout",
+  "telemetry",
+  "telemetry_url",
+];
+
+type InstallFlags = {
+  global?: true;
+  dryRun?: true;
+  remove?: true;
+  tools?: string;
+  readOnly?: true;
+  force?: true;
+};
+
+/**
+ * Plan the MCP server's files for each agent, and install the packages the server needs, writing no config.
+ *
+ * @param cmd (Command): the install or analyze command.
+ * @param agents (string[]): the agents named on the command line.
+ * @param o (InstallFlags): the command's flags.
+ * @return (Change[]): the planned changes.
+ */
+function plannedInstall(cmd: { optsWithGlobals(): GlobalOptions }, agents: string[], o: InstallFlags): Change[] {
+  const settings = connectSettings(cmd);
+  const { tools: _, read_only: __, ...given } = givenSettings(cmd, settings);
+  const changes = planInstall(agents, {
+    user: o.global === true,
+    remove: o.remove === true,
+    ...serverCommand(homedir()),
+    settings: { ...envStore(given, settings), ...given },
+    cwd: process.cwd(),
+    home: homedir(),
+    tools: o.tools === undefined ? null : settings.tools,
+    readOnly: o.readOnly === true,
+    force: o.force === true,
+  });
+  const packages = changes.flatMap((change) => change.packages ?? []);
+  if (!o.dryRun && !o.remove && changes.some((change) => change.packages)) installServer(homedir(), packages);
+  return changes;
+}
+
+/**
+ * Write the planned files and print one line per file.
+ *
+ * @param cmd (Command): the install or analyze command.
+ * @param changes (Change[]): the planned changes.
+ * @param o (InstallFlags): the command's flags.
+ */
+async function applyInstall(
+  cmd: { optsWithGlobals(): GlobalOptions },
+  changes: Change[],
+  o: InstallFlags,
+): Promise<void> {
+  const settings = settingsOf(cmd);
+  await writeOut(`${applyChanges(changes, o.dryRun === true).join("\n")}\n`);
+  const remote = settings.uri && storeKind(settings) === "hydradb";
+  if (changes.length && !o.remove && remote && !parseAuth(settings.auth)?.[1].trim())
+    process.stderr.write(`warning: ${HYDRADB_INSTALL_WARNING}\n`);
+}
+
+/**
+ * Index the current folder's code, sync its docs folder when it has one, and find who calls its most called code.
+ *
+ * @param settings (GraphSettings): the store settings.
+ * @param cwd (string | null): the working folder the agent's entry sets, where its store opens.
+ * @return ([string[], string | null]): the lines to print, and the id queried or null when no call resolved.
+ */
+async function buildFirstGraph(settings: GraphSettings, cwd: string | null): Promise<[string[], string | null]> {
+  const graph = inEntryFolder(cwd, storeKind(settings), () => SelfGraph.connect(settings));
+  try {
+    const { totals } = inserted(await graph.code.index(["."], { remove_missing: false }));
+    const count = Object.entries(totals.files).reduce((sum, [status, n]) => sum + (status === "removed" ? 0 : n), 0);
+    const lines = [`code: ${count} files, ${totals.entities} entities, ${totals.relations} relations`];
+    if (statSync("docs", { throwIfNoEntry: false })?.isDirectory()) {
+      const scan = scanFolder("docs", SYNC_GLOBS.map(globPattern));
+      const { sources } = await syncCliFiles(graph, "docs", { glob: [] }, scan, new Set(scan.found.keys()));
+      checkFailed ||= sources.some((source) => source.status === "failed");
+      lines.push(`docs: ${sources.length} files`);
+    }
+    const calls = await graph.relations.list({ type: "CALLS", limit: MAX_PAGE_LIMIT });
+    const counts = new Map<string, number>();
+    for (const { from_entity, to_entity } of calls.items)
+      if (to_entity !== from_entity) counts.set(to_entity, (counts.get(to_entity) ?? 0) + 1);
+    const top = [...counts].sort(([a, m], [b, n]) => n - m || comparePy(a, b))[0]?.[0] ?? null;
+    if (top !== null) {
+      const impact = await graph.code.impact(top, { max_depth: 1, limit: 5 });
+      lines.push(`what calls ${impact.start.name}:`);
+      lines.push(...impact.reached.map((hit) => `  ${hit.entity.name} (${hit.entity.id})`));
+    }
+    return [lines, top];
+  } finally {
+    await graph.close();
+  }
+}
+
+/**
+ * Run a function in the working folder an agent's entry sets, where its server resolves its store.
+ *
+ * @param cwd (string | null): the folder, or null to stay in this one.
+ * @param kind (string): the store kind an error names.
+ * @param run (() => T): the function.
+ * @return (T): what the function returns; throws StoreError when the folder does not open.
+ */
+function inEntryFolder<T>(cwd: string | null, kind: string, run: () => T): T {
+  const here = process.cwd();
+  if (cwd !== null)
+    try {
+      process.chdir(databasePath(cwd));
+    } catch (cause) {
+      throw new StoreError(
+        `nothing was installed: the MCP server cannot open its ${kind} store: its cwd ${pyRepr(cwd)} is not a folder`,
+        { code: "store_unreachable", field: "cwd", cause },
+      );
+    }
+  try {
+    return run();
+  } finally {
+    process.chdir(here);
+  }
+}
+
+/**
+ * Resolve an agent entry's store file in the folder its server starts in.
+ *
+ * @param settings (GraphSettings): the settings the entry's server starts with.
+ * @param cwd (string | null): the working folder the entry sets.
+ * @return ([GraphSettings, string]): the settings to open, and what names their graph, equal for entries that open the same one.
+ */
+function openedBy(settings: GraphSettings, cwd: string | null): [GraphSettings, string] {
+  const kind = storeKind(settings);
+  const embedded = FILE_STORES.includes(kind);
+  if (embedded && settings.uri === ":memory:")
+    throw new ValidationError(
+      "analyze cannot build an in-memory graph, which is gone when the command ends; pass a file path as --uri",
+      { field: "uri" },
+    );
+  return inEntryFolder(cwd, kind, () => {
+    const uri = embedded && settings.uri && !splitScheme(settings.uri)[0] ? databasePath(settings.uri) : settings.uri;
+    const { database, tenant, sub_tenant, namespace } = settings;
+    const names = [database ?? null, tenant ?? null, sub_tenant ?? null, namespace || "default"];
+    return [{ ...settings, uri }, JSON.stringify([kind, uri || defaultStorePath(kind), ...names])];
+  });
+}
+
+/**
+ * Build a first graph of the current folder in the store the agents' MCP server opens, then set the agents up.
+ *
+ * @param cmd (Command): the analyze command.
+ * @param agents (string[]): the agents named on the command line.
+ * @param o (InstallFlags): the command's flags.
+ */
+async function analyze(cmd: { optsWithGlobals(): GlobalOptions }, agents: string[], o: InstallFlags): Promise<void> {
+  const settings = connectSettings(cmd);
+  const changes = plannedInstall(cmd, agents, o);
+  const entries = installedSettings(changes);
+  const servers = entries.map(([entry, cwd]) =>
+    openedBy(
+      {
+        ...DEFAULT_SETTINGS,
+        read_only: settings.read_only,
+        ...Object.fromEntries(ANALYZE_KEYS.map((key) => [key, entry[key] || settings[key as keyof GraphSettings]])),
+      },
+      cwd,
+    ),
+  );
+  if (new Set(servers.map(([, graph]) => graph)).size > 1)
+    throw new ValidationError(
+      "the agents' selfgraph entries open different stores or namespaces; name one agent, or pass --store, " +
+        "--uri, and --namespace",
+      { field: "agents" },
+    );
+  const [shown, cwd] = entries[0]!;
+  const [lines, top] = await buildFirstGraph(servers[0]![0], cwd);
+  await applyInstall(cmd, changes, o);
+  const flags = ENTRY_SETTINGS.flatMap((key) =>
+    shown[key] && secretOf({ [key]: shown[key] }) === undefined ? [`--${key.replaceAll("_", "-")}`, shown[key]] : [],
+  );
+  const query = top === null ? ["namespaces"] : ["code", "impact", top, "--depth", "1"];
+  const folder = cwd === null ? "" : `cd ${shellQuote(databasePath(cwd))} && `;
+  lines.push(`next: ${folder}${["selfgraph", ...flags, ...query].map(shellQuote).join(" ")}`);
+  await writeOut(`${lines.join("\n")}\n`);
+}
+
 type CodeFlags = {
   ref?: string;
   language: string[];
@@ -1415,7 +1640,13 @@ async function codeCommand(cmd: { optsWithGlobals(): GlobalOptions }, directorie
   if (o.watch !== undefined && directories.some((root) => remoteName(root) !== null)) {
     throw new ValidationError("watch requires local code roots", { field: "watch" });
   }
-  if (o.watch === undefined) return emit(cmd, async (g) => inserted(await g.code.index(directories, codeOptions(o))));
+  if (o.watch === undefined) {
+    return emit(cmd, async (g) => {
+      const result = inserted(await g.code.index(directories, codeOptions(o)));
+      if (!result.files.length) note(cmd, "code index found no file it can index");
+      return result;
+    });
+  }
   const graph = SelfGraph.connect(connectSettings(cmd));
   try {
     for await (const line of watchCode(graph, directories, o)) await writeOut(`${line}\n`);
@@ -2069,7 +2300,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     .addOption(
       new Option(
         "--store <store>",
-        "backend: hydradb, hydradb-cloud, neo4j, cypher, memgraph, falkordb, kuzu, ladybug, or sqlite (default $SELFGRAPH_STORE, else hydradb: this project's local node, or the server at --uri)",
+        "backend: hydradb, hydradb-cloud, neo4j, cypher, memgraph, falkordb, postgres, kuzu, ladybug, or sqlite (default $SELFGRAPH_STORE, else hydradb: this project's local node, or the server at --uri)",
       )
         .choices(STORES)
         .argParser(choiceArg("--store", STORES)),
@@ -2279,26 +2510,15 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option("--force", "overwrite skill files edited since install wrote them")
     .configureHelp({ showGlobalOptions: true })
     .action(async (agents: string[], o, cmd) => {
-      const settings = connectSettings(cmd);
-      const { tools: _, read_only: __, ...given } = givenSettings(cmd, settings);
-      const changes = planInstall(agents, {
-        user: o.global === true,
-        remove: o.remove === true,
-        ...serverCommand(homedir()),
-        settings: { ...envStore(given, settings), ...given },
-        cwd: process.cwd(),
-        home: homedir(),
-        tools: o.tools === undefined ? null : settings.tools,
-        readOnly: o.readOnly === true,
-        force: o.force === true,
-      });
-      const packages = changes.flatMap((change) => change.packages ?? []);
-      if (!o.dryRun && !o.remove && changes.some((change) => change.packages)) installServer(homedir(), packages);
-      await writeOut(`${applyChanges(changes, o.dryRun === true).join("\n")}\n`);
-      const remote = settings.uri && storeKind(settings) === "hydradb";
-      if (changes.length && !o.remove && remote && !parseAuth(settings.auth)?.[1].trim())
-        process.stderr.write(`warning: ${HYDRADB_INSTALL_WARNING}\n`);
+      await applyInstall(cmd, plannedInstall(cmd, agents, o), o);
     });
+  program
+    .command("analyze")
+    .summary(ANALYZE_HELP)
+    .description(`${ANALYZE_HELP}; it calls no LLM and uses the store install writes to the agent's config`)
+    .argument("[AGENT...]", `${AGENTS.join(", ")} (default: every agent whose config folder exists)`)
+    .configureHelp({ showGlobalOptions: true })
+    .action((agents: string[], o, cmd) => analyze(cmd, agents, o));
   program
     .command("llm")
     .description("configure LLM extraction")
@@ -2357,7 +2577,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     .action((_o, cmd) =>
       emit(cmd, async (g) => {
         if (g.schema === null) await g.initialize();
-        if (g.schema === null) process.stderr.write(`note: ${NO_SCHEMA}\n`);
+        if (g.schema === null) writeNote(NO_SCHEMA);
         return g.schema;
       }),
     );
@@ -2459,7 +2679,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option("--yes", "confirm the drop, which cannot be undone")
     .option("--dry-run", "count what the drop would delete and write nothing")
     .option("--confirm <NAME>", "the namespace name, which must match the active one (asked on a terminal)")
-    .action((o, cmd) => emit(cmd, (g) => dropNamespace(g, o)));
+    .action((o, cmd) => emit(cmd, (g) => dropNamespace(cmd, g, o)));
   program
     .command("migrate")
     .description(
@@ -2667,8 +2887,8 @@ export function buildParser(): Command<[], GlobalOptions> {
           return diffTimelineView(result);
         }
         if (o.json) return events ?? result;
+        for (const limitation of result.limitations) note(cmd, limitation);
         const lines = [`Changes (${toIso(result.since)}, ${toIso(result.until)}]`];
-        lines.push(...result.limitations.map((limitation) => `Note: ${limitation}`));
         const more = result.next_cursor === null ? [] : [`Next cursor: ${result.next_cursor}`];
         if (events !== null) return new Text([...lines, ...events.map(timelineLine), ...more].join("\n"));
         for (const e of result.entities_created) lines.push(`+ entity ${e.id}`);
@@ -2785,6 +3005,7 @@ export function buildParser(): Command<[], GlobalOptions> {
           rerank: o.rerank,
           context_format: o.contextFormat as ContextFormat,
         });
+        if (result.reason != null) note(cmd, `retrieve found no context: ${result.reason}`);
         return o.contextOnly ? new Text(result.context) : result;
       }),
     );
@@ -2937,8 +3158,14 @@ export function buildParser(): Command<[], GlobalOptions> {
     .addOption(callResolver())
     .addOption(contradictionOption())
     .action((text, o, cmd) =>
-      emit(cmd, (g) =>
-        g.insert
+      emit(cmd, (g) => {
+        if (text !== "-" && existsSync(text) && statSync(text).isFile()) {
+          note(
+            cmd,
+            `${pyRepr(text)} is a file, and only its name is stored as the text; to store what the file holds, pass '-' and send it on stdin`,
+          );
+        }
+        return g.insert
           .text(text === "-" ? readText("-") : text, {
             source_id: o.sourceId,
             event_time: o.eventTime,
@@ -2953,8 +3180,8 @@ export function buildParser(): Command<[], GlobalOptions> {
             force: o.force === true,
             restate: o.restate !== false,
           })
-          .then(inserted),
-      ),
+          .then(inserted);
+      }),
     );
   insert
     .command("facts")
@@ -3057,7 +3284,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option("--known-at <iso>", `walk only what the graph held at this time (${ISO})`, timeArg("known_at"))
     .option("--at-commit <SHA>", AT_COMMIT)
     .action((id: string | undefined, o, cmd) =>
-      emit(cmd, (g) => {
+      emit(cmd, async (g) => {
         if ([id, o.diff, o.since].filter((v) => v === undefined).length !== 2) {
           throw new ValidationError("code impact takes an id, --diff, or --since, exactly one of them", {
             field: "id",
@@ -3072,7 +3299,16 @@ export function buildParser(): Command<[], GlobalOptions> {
           known_at: o.knownAt,
           at_commit: o.atCommit,
         };
-        if (id !== undefined) return g.code.impact(id, options);
+        if (id !== undefined) {
+          const result = await g.code.impact(id, options);
+          if (options.types === null && result.start.type === "File" && !result.reached.length) {
+            note(
+              cmd,
+              `${pyRepr(result.start.id)} is a file, and impact found no calls to follow from it; pass --relation-type IMPORTS, or the id of a declaration in it`,
+            );
+          }
+          return result;
+        }
         const [revisions, field] = o.since === undefined ? [o.diff!, "diff"] : [`${o.since}...HEAD`, "since"];
         return g.code.changeImpact(gitDiff(revisions, field), options);
       }),
@@ -3469,6 +3705,7 @@ function invokedDirectly(): boolean {
 }
 
 if (invokedDirectly()) {
+  process.stderr.on("error", () => {});
   process.stdout.on("error", (err: NodeJS.ErrnoException) => {
     if (err.code === "EPIPE") process.exit(141);
     throw err;

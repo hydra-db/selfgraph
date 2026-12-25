@@ -196,12 +196,9 @@ describe("endpoint types", () => {
       [["Person"], ["Company"]],
       [["Person"], ["Person"]],
     ]);
-    expect((toOssie(parsed).ontology as Array<{ concept: string }>).map((c) => c.concept)).toEqual([
-      "Person",
-      "Company",
-    ]);
+    expect((toOssie(parsed).concepts as Array<{ name: string }>).map((c) => c.name)).toEqual(["Person", "Company"]);
     expect(
-      (toOssie(parsed).ontology as Array<{ relationships: Array<{ roles: unknown }> }>)[0]!.relationships[1]!.roles,
+      (toOssie(parsed).concepts as Array<{ relationships: Array<{ roles: unknown }> }>)[0]!.relationships[1]!.roles,
     ).toEqual([{ concept: "Person", name: "other" }]);
     expect(toNeo4jOntology(parsed).patterns).toEqual([
       ["Person", "WORKS_AT", "Company"],
@@ -389,7 +386,7 @@ describe("Schema.parse and asSchema", () => {
       ],
     };
     const schema = asSchema(spec);
-    expect((toOssie(schema!).ontology as { extends?: string[] }[])[1]).toMatchObject({ extends: ["Person"] });
+    expect((toOssie(schema!).concepts as { extends?: string[] }[])[1]).toMatchObject({ extends: ["Person"] });
     expect(check(spec, { entities: [{ type: "Manager", name: "M" }] }).map((w) => w.message)).toEqual([
       "entity manager:m is missing required property 'age'",
     ]);

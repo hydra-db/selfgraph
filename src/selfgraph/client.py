@@ -1080,10 +1080,12 @@ class SelfGraph:
          See also search for ranked relevance; this checks term coverage and connectivity rather than ranking hits.
 
          Each term of the question (or each given term) is matched against entity names and aliases, then entity
-         types, definitions, relation types, and property and preference keys, then the quotable source passages; a
+         types, definitions, relation types, and property and preference keys, then the quotable source passages, then
+         the string property values of entities; a
         schema term covers a word only when the graph holds something of it, and once a term matches an entity only a
-         passage that names a matched entity covers a term. Entities matched by different terms must connect within
-         depth hops, and not only through a hub, and the terms passages cover must share one passage. The verdict is
+         passage that names a matched entity covers a term. Entities that different terms match, or
+         whose values hold them, must connect within depth hops, and not only through a hub, and the terms passages
+         cover must share one passage. The verdict is
          answerable, partial (some terms missing), uncertain (all covered but not connected, only through a hub, or
          over passages that share none), or not_answerable (no term covered by the graph or a passage). With
          embedding seeds, a report with missing terms carries a note that the check is lexical.
@@ -1097,7 +1099,8 @@ class SelfGraph:
              depth: the most hops between matched entities.
 
          Returns:
-             the verdict, each term's coverage, the missing terms, and the hub-only pairs.
+             the verdict, each term's coverage, the missing terms, the hub-only pairs, the matched stored values,
+             what is missing and why, and the terms several entities match.
         """
         check_options("check_answerable", options, ["terms", "as_of", "known_at", "depth"])
         if not isinstance(question, str) or not question.strip():
@@ -1677,6 +1680,20 @@ class SelfGraph:
                 continue
         return found
 
+    async def _lock_source(
+        self, tx: GraphPrimitives, source_id: str, guard: Callable[[GraphPrimitives], Awaitable[None]] | None
+    ) -> None:
+        """Lock a source for the rest of a transaction, then run the guard of the write.
+
+        @param tx (GraphPrimitives): the transaction.
+        @param source_id (str): the source id.
+        @param guard (Callable[[GraphPrimitives], Awaitable[None]] | None): the check, or None.
+        @return (None): nothing; what the guard raises cancels the write.
+        """
+        await _ops.lock_keys(tx, self.namespace, [source_node_id(source_id)])
+        if guard is not None:
+            await guard(tx)
+
     async def _apply_facts(
         self,
         facts: Extraction,
@@ -1700,6 +1717,7 @@ class SelfGraph:
         fingerprint: str | None = None,
         held: frozenset[str] | None = None,
         sizes: tuple[int, int] | None = None,
+        guard: Callable[[GraphPrimitives], Awaitable[None]] | None = None,
     ) -> InsertResult:
         """Validate and write facts, with optional source provenance, in one store transaction.
 
@@ -1725,6 +1743,8 @@ class SelfGraph:
         @param held (frozenset[str] | None): the lowercased names an item dropped from extraction named, whose facts an
             incomplete version keeps; None keeps every fact of an incomplete version.
         @param sizes (tuple[int, int] | None): the chunk size and overlap from chunk_sizes, or None for the defaults.
+        @param guard (Callable[[GraphPrimitives], Awaitable[None]] | None): run in the transaction before
+            replace_source replaces anything; what it raises cancels the write.
         @return (InsertResult): the insert result.
         """
         await self._ensure_ready()
@@ -1749,7 +1769,7 @@ class SelfGraph:
             created_at = now()
             _ops._require_datetime("event_time", default_event_time)
             if replace_source and source_id is not None:
-                await _ops.lock_keys(tx, ns, [source_node_id(source_id)])
+                await self._lock_source(tx, source_id, guard)
             missing: list[str] | None = [] if placeholders else None
             canonical = await _ops.validate_facts(
                 tx,

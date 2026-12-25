@@ -125,6 +125,32 @@ function suite(spec: StoreSpec): void {
     await expect(g.checkAnswerable("  ")).rejects.toThrow("question must be a non-empty string");
   });
 
+  it("finds a term in a stored property value, and says what is missing and ambiguous", async () => {
+    const g = open({ schema: { entities: [{ name: "Person" }, { name: "Invoice" }] } });
+    await g.insert.facts({
+      entities: [
+        { name: "Ann Lee", type: "Person", properties: { badge: "Zeta 7" } },
+        { name: "Ann Wu", type: "Person", properties: { desk: "south wing" } },
+      ],
+    });
+    const held = await g.checkAnswerable("x", { terms: ["zeta 7"] });
+    expect([held.verdict, held.terms[0]!.status, held.missing_information]).toEqual(["answerable", "value", []]);
+    expect(held.matched_values).toEqual([
+      { term: "zeta 7", entity_id: "person:ann-lee", property: "badge", value: "Zeta 7" },
+    ]);
+    const apart = await g.checkAnswerable("x", { terms: ["zeta", "south wing"] });
+    expect(apart.verdict).toBe("uncertain");
+    expect(apart.missing_information).toEqual([{ reason: "not_connected", terms: ["zeta", "south wing"] }]);
+    const report = await g.checkAnswerable("x", { terms: ["Ann", "Invoice", "churn"] });
+    expect(report.missing_information).toEqual([
+      { reason: "schema_only", terms: ["Invoice"] },
+      { reason: "not_stored", terms: ["churn"] },
+    ]);
+    expect(report.ambiguities.map((a) => [a.term, a.count, a.entities.map((e) => e.name)])).toEqual([
+      ["Ann", 2, ["Ann Lee", "Ann Wu"]],
+    ]);
+  });
+
   it("keeps a number with a decimal or group separator whole", async () => {
     const g = open();
     const none = { entities: [], relations: [] };
@@ -1304,7 +1330,7 @@ describe("trust rules without a store", () => {
       relations: [{ type: "OWNS", from: { types: ["Company"], min_count: 1 }, synonyms: ["holds"] }],
     };
     const { result, logged } = await captureLog(() => toOssie(schema));
-    const [size, age] = (result.ontology as Array<{ relationships: Array<{ requires?: string[] }> }>)[0]!.relationships;
+    const [size, age] = (result.concepts as Array<{ relationships: Array<{ requires?: string[] }> }>)[0]!.relationships;
     expect([size!.requires, age!.requires]).toEqual([undefined, ["Integer >= 0", "Integer <= 9"]]);
     expect(logged.map((line) => line.slice(line.indexOf(": ") + 2))).toEqual([
       "ossie export: the aliases, certified flag, enums, patterns of entity type Company are left out",
@@ -1374,8 +1400,8 @@ describe("agent trust over the CLI and MCP", () => {
       "hr",
     );
     expect((cli(["relation", "uncertify", rel.id]).out as { certified_by: null }).certified_by).toBeNull();
-    const ossie = cli(["schema", "export", "--to", "ossie"]).out as { ontology: Array<{ concept: string }> };
-    expect(ossie.ontology[0]!.concept).toBe("Person");
+    const ossie = cli(["schema", "export", "--to", "ossie"]).out as { concepts: Array<{ name: string }> };
+    expect(ossie.concepts[0]!.name).toBe("Person");
     expect((cli(["retrieve", "Ann", "--skip-hubs"]).out as { hubs: string[] }).hubs).toEqual([]);
     const past = ["--known-at", "2000-01-01"];
     expect((cli(["retrieve", "Ann", ...past]).out as { subgraph: { entities: [] } }).subgraph.entities).toEqual([]);
