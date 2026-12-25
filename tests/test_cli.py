@@ -870,6 +870,30 @@ def test_export_obsidian_force_keeps_and_names_an_edited_note_whose_entity_is_go
     assert (vault / "Bob.md").read_text() == edited
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="pipes and file modes are POSIX")
+def test_export_obsidian_force_keeps_a_stale_note_it_cannot_read_or_that_is_now_a_link_or_pipe(capsys, tmp_path):
+    g = fresh_graph("export-replaced")
+    names = ("Ann", "Bob", "Cy", "Dee", "Eve")
+    for name in names:
+        run(g.entities.create(name, "Person"))
+    vault = tmp_path / "vault"
+    cli(g, ["export", "obsidian", str(vault)], capsys)
+    for name in ("Ann", "Cy", "Dee"):
+        (vault / f"{name}.md").unlink()
+    (vault / "Ann.md").symlink_to("Bob.md")
+    (vault / "Cy.md").symlink_to("missing.md")
+    os.mkfifo(vault / "Dee.md")
+    (vault / "Eve.md").chmod(0)
+    for name in names:
+        run(g.entities.delete(f"person:{name.lower()}"))
+
+    kept = ["Ann.md", "Cy.md", "Dee.md", *(["Eve.md"] if os.geteuid() else [])]
+    result = {"directory": str(vault), "notes": 0, "removed": 5 - len(kept), "kept": kept}
+    assert cli(g, ["export", "obsidian", str(vault), "--force"], capsys) == result
+    assert sorted(p.name for p in vault.iterdir()) == [".selfgraph-export.json", *kept]
+    assert cli(g, ["export", "obsidian", str(vault), "--force"], capsys) == {**result, "removed": 0, "kept": []}
+
+
 def test_export_obsidian_creates_a_missing_directory_for_an_empty_namespace(capsys, tmp_path):
     vault = tmp_path / "new" / "vault"
 

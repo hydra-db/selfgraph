@@ -11,6 +11,7 @@ import logging
 import math
 import os
 import re
+import stat
 import sys
 import time
 from collections.abc import AsyncIterator, Callable, Collection, Iterator, Mapping, Sequence
@@ -971,6 +972,18 @@ def _exported_notes(folder: Path) -> dict[str, str]:
     }
 
 
+def _note_digest(path: Path) -> str | None:
+    """Hash a note, without following a link or opening a device or pipe put in its place.
+
+    @param path (Path): the note's path.
+    @return (str | None): the sha256 of its bytes, or None when it is not a regular file or cannot be read.
+    """
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest() if stat.S_ISREG(path.lstat().st_mode) else None
+    except OSError:
+        return None
+
+
 async def _export_obsidian(graph, args):
     """Write the namespace as an Obsidian vault, removing the unedited notes only an earlier export wrote.
 
@@ -982,7 +995,7 @@ async def _export_obsidian(graph, args):
     folder = Path(args.directory)
     notes = {path: text.encode() for path, text in (await graph.export_obsidian()).items()}
     removed = 0
-    edited: dict[str, bytes] = {}
+    edited: dict[str, str | None] = {}
     try:
         if not args.force and folder.is_dir() and any(folder.iterdir()):
             raise ValidationError(
@@ -999,13 +1012,13 @@ async def _export_obsidian(graph, args):
         recorded = _exported_notes(folder)
         for path in sorted(recorded.keys() - notes.keys()):
             target = folder / path
-            if not _inside(os.path.realpath(target.parent), root):
+            if not _inside(os.path.realpath(target.parent), root) or not os.path.lexists(target):
+                continue
+            digest = _note_digest(target)
+            if digest is None or digest != recorded[path]:
+                edited[path] = digest
                 continue
             with contextlib.suppress(FileNotFoundError):
-                content = target.read_bytes()
-                if hashlib.sha256(content).hexdigest() != recorded[path]:
-                    edited[path] = content
-                    continue
                 target.unlink()
                 removed += 1
         for path, content in notes.items():
@@ -1014,7 +1027,7 @@ async def _export_obsidian(graph, args):
             target.write_bytes(content)
         digests = {path: hashlib.sha256(notes[path]).hexdigest() for path in sorted(notes)}
         (folder / _VAULT_MANIFEST).write_text(f"{dumps({'notes': digests})}\n", encoding="utf-8")
-        kept = [path for path, content in edited.items() if (folder / path).read_bytes() == content]
+        kept = [path for path, digest in edited.items() if _note_digest(folder / path) == digest]
     except OSError as exc:
         code = exc.errno
         if code == errno.EEXIST and exc.filename is not None and Path(exc.filename) != folder:

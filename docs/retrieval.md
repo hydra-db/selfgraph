@@ -842,8 +842,8 @@ replaces a hand-written note by accident. With `--force` it writes into it,
 overwriting notes of the same name, edited or not. It records the notes it wrote
 and a hash of each in `DIR/.selfgraph-export.json`, and the next export removes
 the recorded notes it no longer writes, such as those of deleted or merged
-entities. If you edited such a note, the export keeps it, lists it under `kept`,
-and no longer tracks it. Notes it did not write are left alone, and so is a
+entities. If you edited such a note, put a link in its place, or made it
+unreadable, the export keeps it, lists it under `kept`, and no longer tracks it. Notes it did not write are left alone, and so is a
 recorded note whose folder resolves outside `DIR`, such as one behind a symlink.
 It refuses to write at all, with `invalid_argument` and `field="directory"`,
 when a note or the record would resolve outside `DIR` through a symlink. A

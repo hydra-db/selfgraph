@@ -1,6 +1,16 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 
 import { beforeAll, describe, expect, it, vi } from "vitest";
@@ -362,6 +372,30 @@ describe("built CLI against Kuzu", () => {
     expect(again.out).toEqual({ ...result, removed: 0, kept: [] });
     expect(readFileSync(join(vault, "Bob.md"), "utf8")).toBe(edited);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "keeps a stale note it cannot read or that is now a link or pipe when forced",
+    () => {
+      const ns = ["--namespace", "cli_export_replaced"];
+      const names = ["Ann", "Bob", "Cy", "Dee", "Eve"];
+      seed(ns, ...names);
+      const vault = join(dir, "replaced-vault");
+      cli([...kuzu, ...ns, "export", "obsidian", vault]);
+      for (const name of ["Ann", "Cy", "Dee"]) unlinkSync(join(vault, `${name}.md`));
+      symlinkSync("Bob.md", join(vault, "Ann.md"));
+      symlinkSync("missing.md", join(vault, "Cy.md"));
+      spawnSync("mkfifo", [join(vault, "Dee.md")]);
+      chmodSync(join(vault, "Eve.md"), 0);
+      for (const name of names) cli([...kuzu, ...ns, "entity", "delete", `t:${name.toLowerCase()}`]);
+
+      const kept = ["Ann.md", "Cy.md", "Dee.md", ...(process.geteuid?.() ? ["Eve.md"] : [])];
+      const result = { directory: vault, notes: 0, removed: 5 - kept.length, kept };
+      expect(cli([...kuzu, ...ns, "export", "obsidian", vault, "--force"]).out).toEqual(result);
+      expect(readdirSync(vault).sort()).toEqual([".selfgraph-export.json", ...kept]);
+      const again = cli([...kuzu, ...ns, "export", "obsidian", vault, "--force"]);
+      expect(again.out).toEqual({ ...result, removed: 0, kept: [] });
+    },
+  );
 
   it("creates a missing export directory for an empty namespace", () => {
     const vault = join(dir, "new", "vault");
