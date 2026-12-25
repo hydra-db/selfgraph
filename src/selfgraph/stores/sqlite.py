@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager, suppress
 from functools import partial
-from typing import Any, TypeVar
+from typing import Any, TypeVar, cast
 
 from .._serde import L_CHUNK, L_ENTITY, L_SOURCE_VERSION, R_HAS_CHUNK
 from ..errors import StoreError, TransientError, mask_uri, split_scheme, stored_data_error
@@ -673,11 +673,12 @@ class SQLiteStore(AutoCommitStore):
             if not text:
                 continue
             length, counts, order, digests = passage_words(props.get("section") or "", text)
-            no = self._execute(
+            row = self._execute(
                 "INSERT INTO passage_chunks_v1(ns, id, version, identity, quoted, body, length) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (ns, id, version, *digests, length),
-            ).lastrowid
+            )
+            no = cast(int, row.lastrowid)
             words += ((word, no, n, first) for first, (word, n) in enumerate(counts.items()))
             orders.append((no, order))
         self._sqlite(self._conn.executemany, "INSERT INTO passage_words_v1 VALUES (?, ?, ?, ?)", sorted(words))

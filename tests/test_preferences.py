@@ -564,6 +564,59 @@ def test_correct_moves_a_preference_start_and_resettles_the_opposite_stance():
     assert err.value.code == "preference_invalidated"
 
 
+def test_correct_resettles_an_opposite_stance_with_custom_ids():
+    g = new_graph()
+    seed(g)
+    args = ("person:soham", "database", "company:neo4j")
+    liked = run(g.preferences.create(*args, id="preference:survey", event_time="2020-01-01"))
+    avoided = run(g.preferences.create(*args, id="preference:review", stance="disinterest", event_time="2022-01-01"))
+    later = run(g.preferences.correct(avoided.id, event_time="2025-01-01"))
+    assert later.changed == [liked.id]
+    repeated = run(g.preferences.correct(avoided.id, event_time="2025-01-01"))
+    assert repeated.changed == [] and repeated.preference == later.preference
+    assert "prefers Neo4j" in run(g.retrieve("Soham", as_of="2023-06-01")).context
+    early = run(g.preferences.correct(avoided.id, event_time="2019-01-01"))
+    assert early.changed == sorted([liked.id, avoided.id])
+    assert early.preference.invalidated_by == liked.id
+    assert early.preference.invalidated_at.year == 2020
+    assert run(g.preferences.get(liked.id)).is_current
+    assert run(g.preferences.get(avoided.id)) is None
+
+
+def test_correct_resettles_all_matching_rivals_without_reviving_other_preferences():
+    g = new_graph()
+    seed(g)
+    args = ("person:soham", "database", "company:neo4j")
+    sourced = {
+        "id": "preference:withdrawn",
+        "subject_entity": args[0],
+        "key": args[1],
+        "value_entity": args[2],
+        "event_time": "2018-01-01",
+    }
+    run(g.insert.facts({"preferences": [sourced]}, source_id="old-survey"))
+    run(g.sources.retire("old-survey", at="2019-01-01"))
+    withdrawn = run(g.preferences.versions(sourced["id"]))[0]
+    first = run(g.preferences.create(*args, id="preference:z-first", event_time="2020-01-01"))
+    second = run(g.preferences.create(*args, event_time="2021-01-01"))
+    third = run(g.preferences.create(*args, id="preference:a-later", event_time="2021-06-01"))
+    other_key = run(g.preferences.create(args[0], "editor", args[2], event_time="2020-01-01"))
+    other_value = run(g.preferences.create(args[0], args[1], "company:hydradb", event_time="2020-01-01"))
+    run(g.entities.create("Ann", "Person"))
+    other_subject = run(g.preferences.create("person:ann", args[1], args[2], event_time="2020-01-01"))
+    avoided = run(g.preferences.create(*args, stance="disinterest", event_time="2022-01-01"))
+
+    fixed = run(g.preferences.correct(avoided.id, event_time="2019-06-01"))
+    assert fixed.changed == sorted([first.id, second.id, third.id, avoided.id])
+    assert (fixed.preference.invalidated_by, fixed.preference.invalidated_at.year) == (first.id, 2020)
+    assert run(g.preferences.get(avoided.id)) is None
+    for item in (first, second, third, other_key, other_value, other_subject):
+        assert run(g.preferences.get(item.id)).is_current
+    assert run(g.preferences.versions(withdrawn.id))[0] == withdrawn
+    context = run(g.retrieve("Soham", as_of="2023-01-01")).context
+    assert "prefers Neo4j" in context and "avoids Neo4j" not in context
+
+
 def test_an_insert_that_restates_a_corrected_preference_start_keeps_the_correction():
     g = new_graph()
     seed(g)
@@ -608,6 +661,40 @@ def test_correct_again_with_the_same_time_finishes_a_preference_cut_after_retiri
     assert (retry.preference.is_current, retry.changed) == (False, sorted([liked.id, avoided.id]))
     assert run(g.preferences.get(liked.id)).is_current
     assert "prefers Neo4j" in run(g.retrieve("Soham", as_of="2023-06-01")).context
+
+
+@pytest.mark.skipif(not AUTO_COMMIT, reason="only an auto-commit store leaves the gap between retiring and reviving")
+def test_correct_same_time_finishes_an_interrupted_multi_rival_correction(monkeypatch):
+    g = new_graph()
+    seed(g)
+    args = ("person:soham", "database", "company:neo4j")
+    first = run(g.preferences.create(*args, id="preference:first", event_time="2020-01-01"))
+    second = run(g.preferences.create(*args, id="preference:second", event_time="2021-01-01"))
+    avoided = run(g.preferences.create(*args, stance="disinterest", event_time="2022-01-01"))
+    original, calls = g.store.create_edges, []
+
+    async def retire_and_revive_first(ns, from_label, to_label, rows):
+        calls.append(rows)
+        if len(calls) == 2:
+            await original(
+                ns, from_label, to_label, [r for r in rows if r[3].get("is_current") is False or r[3]["id"] == first.id]
+            )
+            raise ConnectionError("dropped")
+        return await original(ns, from_label, to_label, rows)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(g.store, "create_edges", retire_and_revive_first)
+        with pytest.raises(ConnectionError):
+            run(g.preferences.correct(avoided.id, event_time="2019-01-01"))
+    assert run(g.preferences.get(first.id)).is_current
+    assert run(g.preferences.get(second.id)) is None
+    with pytest.raises(ValidationError):
+        run(g.preferences.correct(avoided.id, event_time="2018-01-01"))
+    retry = run(g.preferences.correct(avoided.id, event_time="2019-01-01"))
+    assert retry.changed == [second.id]
+    assert retry.preference.invalidated_by == first.id
+    assert run(g.preferences.get(second.id)).is_current
+    assert len(run(g.preferences.versions(first.id))) == 2
 
 
 def test_correct_sets_a_decision_time_and_needs_one():

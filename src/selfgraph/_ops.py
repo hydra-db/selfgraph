@@ -6177,9 +6177,14 @@ async def _revision_to_correct(
             raise
         newest = version_of(edge)
         by = newest.invalidated_by and await _newest_edge(runner, ns, newest.invalidated_by, keep)
-        if not by or version_of(by).invalidated_by != oid:
+        if not by:
             raise
         await runner.lock_node(ns, *lock_on(newest))
+        if version_of(by).invalidated_by != oid and not (
+            kind == "preference"
+            and await _pending_preference_correction(runner, ns, cast(Preference, newest), when, revision)
+        ):
+            raise
         current = newest
     target = current.revision if revision is None else int(revision)
     edges = {_revision(e): e for e in await _typed_edge_versions(runner, ns, oid, keep)}
@@ -6334,42 +6339,134 @@ async def correct_preference(
     when, _, edge, was = await _revision_to_correct(runner, ns, pid, "preference", event_time, revision)
     same = to_iso(was.event_time) == to_iso(when)
     at = now() if same else await _write_correction(runner, ns, edge, was, when, L_PROFILE)
-    opposite = next(s for s in _STANCES if s != was.stance)
-    rival_id = _ids.preference_id(was.subject_entity, opposite, was.key, was.value_entity)
-    rivals = await _typed_edge_versions(runner, ns, rival_id, _is_preference_type)
-    mine = _preference_of(edge)
-    if not rivals:
-        return CorrectedPreference(preference=mine)
-    rival_edge = max(rivals, key=_revision)
-    rival = _preference_of(rival_edge)
+    groups = await _opposite_preference_versions(runner, ns, was)
+    if not groups:
+        return CorrectedPreference(preference=_preference_of(edge))
     versions = await _typed_edge_versions(runner, ns, pid, _is_preference_type)
     newest = max(versions, key=_revision)
     start = _run_start([_preference_of(e) for e in versions])
-    if rival.is_current:
-        revived = any(_revision(e) == rival.revision - 1 and e["props"].get("invalidated_by") == pid for e in rivals)
-        if not (revived and newest["props"]["is_current"] and start <= effective_time(rival)):
-            return CorrectedPreference(preference=mine)
-        rows = [_retired(newest, rival_id, effective_time(rival), at)]
-        changed = [pid]
-    elif rival.invalidated_by != pid:
-        return CorrectedPreference(preference=mine)
-    elif start > effective_time(rival):
-        if rival.invalidated_at is not None and aware(rival.invalidated_at) == start:
-            return CorrectedPreference(preference=mine)
-        rows = [_retired(rival_edge, pid, start, at)]
-        changed = [rival_id]
-    else:
-        ended = {"invalidated_at": None, "invalidated_by": None, "invalidated_known_at": None}
-        back = {**rival_edge["props"], **ended, "is_current": True, "revision": rival.revision + 1}
-        back.update(created_at=to_iso(at), event_time=to_iso(effective_time(rival)))
-        rows = [{**rival_edge, "props": back}, _retired(newest, rival_id, effective_time(rival), at)]
-        changed = sorted([pid, rival_id])
+    rows = _preference_correction_rows(groups, newest, start, at)
+    if not rows:
+        return CorrectedPreference(preference=_preference_of(edge))
+    changed = sorted({e["props"]["id"] for e in rows})
     written = [(e["type"], e["from_id"], e["to_id"], e["props"]) for e in rows]
     await _precheck_edges(runner, ns, L_PROFILE, L_ENTITY, written)
     await schedule(runner, ns, [props for *_, props in written])
     await runner.create_edges(ns, L_PROFILE, L_ENTITY, written)
     shown = next((e for e in rows if e["props"]["id"] == pid and _revision(e) == was.revision), edge)
     return CorrectedPreference(preference=_preference_of(shown), changed=changed)
+
+
+async def _opposite_preference_versions(runner: GraphPrimitives, ns: str, pref: Preference) -> dict[str, list[dict]]:
+    """Find versions of the opposite stance of the same subject, key and value, regardless of id.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param pref (Preference): the corrected preference.
+    @return (dict[str, list[dict]]): opposite preference versions grouped by stored id.
+    """
+    opposite = next(s for s in _STANCES if s != pref.stance)
+    fetch = partial(
+        runner.match_edges,
+        ns,
+        from_label=L_PROFILE,
+        to_label=L_ENTITY,
+        type=preference_edge_type(opposite),
+        from_id=pref.profile_id,
+        to_id=pref.value_entity,
+        equals={"subject_entity": pref.subject_entity, "key": pref.key},
+        order_by="id",
+    )
+    groups: dict[str, list[dict]] = {}
+    for rival_edge in await _paged(fetch):
+        groups.setdefault(rival_edge["props"]["id"], []).append(rival_edge)
+    return groups
+
+
+async def _pending_preference_correction(
+    runner: GraphPrimitives, ns: str, pref: Preference, when: datetime, revision: int | None
+) -> bool:
+    """Check whether the same correction still needs to settle an opposite preference after an interrupted write.
+
+    @param runner (GraphPrimitives): graph runner, with the preference's profile locked.
+    @param ns (str): namespace.
+    @param pref (Preference): the newest, already retired preference.
+    @param when (datetime): the requested event time.
+    @param revision (int | None): the revision to correct or None for the newest.
+    @return (bool): True only if the requested time is already written and further settlement is needed.
+    """
+    versions = await _typed_edge_versions(runner, ns, pref.id, _is_preference_type)
+    target = next((e for e in versions if _revision(e) == (pref.revision if revision is None else revision)), None)
+    if target is None or to_iso(_preference_of(target).event_time) != to_iso(when):
+        return False
+    groups = await _opposite_preference_versions(runner, ns, pref)
+    invalidator = groups.get(pref.invalidated_by or "")
+    if not invalidator:
+        return False
+    rival = _preference_of(max(invalidator, key=_revision))
+    if not (
+        rival.is_current
+        and rival.created_at == pref.invalidated_known_at
+        and any(_revision(e) == rival.revision - 1 and e["props"].get("invalidated_by") == pref.id for e in invalidator)
+    ):
+        return False
+    newest = max(versions, key=_revision)
+    start = _run_start([_preference_of(e) for e in versions])
+    return bool(_preference_correction_rows(groups, newest, start, now()))
+
+
+def _preference_correction_rows(
+    groups: dict[str, list[dict]], newest: dict, start: datetime, at: datetime
+) -> list[dict]:
+    """Resettle the opposite preferences affected by a corrected start, using their stored ids.
+
+    @param groups (dict[str, list[dict]]): opposite preference versions grouped by stored id.
+    @param newest (dict): newest edge of the corrected preference.
+    @param start (datetime): start of its current stretch.
+    @param at (datetime): when the correction was written.
+    @return (list[dict]): changed edge rows, with the corrected preference retired at most once.
+    """
+    pid = newest["props"]["id"]
+    rows = []
+    resumed: list[tuple[datetime, str]] = []
+    restored = False
+    for rival_id, rivals in sorted(groups.items()):
+        rival_edge = max(rivals, key=_revision)
+        rival = _preference_of(rival_edge)
+        effective = effective_time(rival)
+        if rival.is_current:
+            revived = any(
+                _revision(e) == rival.revision - 1 and e["props"].get("invalidated_by") == pid for e in rivals
+            )
+            if revived and start <= effective:
+                resumed.append((effective, rival_id))
+        elif rival.invalidated_by == pid:
+            if start > effective:
+                if rival.invalidated_at is None or aware(rival.invalidated_at) != start:
+                    rows.append(_retired(rival_edge, pid, start, at))
+            else:
+                back = {
+                    **rival_edge["props"],
+                    "invalidated_at": None,
+                    "invalidated_by": None,
+                    "invalidated_known_at": None,
+                    "is_current": True,
+                    "revision": rival.revision + 1,
+                    "created_at": to_iso(at),
+                    "event_time": to_iso(effective),
+                }
+                rows.append({**rival_edge, "props": back})
+                resumed.append((effective, rival_id))
+                restored = True
+    if resumed and (restored or newest["props"]["is_current"]):
+        effective, rival_id = min(resumed)
+        if not (
+            newest["props"].get("invalidated_by") == rival_id
+            and from_iso(newest["props"].get("invalidated_at")) == effective
+            and _preference_of(max(groups[rival_id], key=_revision)).is_current
+        ):
+            rows.append(_retired(newest, rival_id, effective, at))
+    return rows
 
 
 async def _versions(runner: GraphPrimitives, ns: str, source_id: str) -> list[dict]:

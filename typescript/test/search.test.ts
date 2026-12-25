@@ -12,7 +12,7 @@ import {
   type SelfGraphOptions,
 } from "../src/index.js";
 import { comparePy } from "../src/internal/py.js";
-import { passageDocs, remember } from "../src/retrieval.js";
+import { passageDocs, passageWords, remember } from "../src/retrieval.js";
 import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempDir } from "./helpers.js";
 
 const SIGNATURE = { signature: "def chargeCard(card)", path: "billing/cards.py" };
@@ -439,6 +439,7 @@ function suite(spec: StoreSpec): void {
     expect(await g.search("charge card", { kinds: ["passage"] })).toEqual(first);
     expect((await g.retrieve("Ann charges card")).context).toContain("Ann charges every card");
     expect(writes).not.toHaveBeenCalled();
+    expect(cached.get(ann)).toEqual(passageWords("", texts[0]!).slice(0, 3));
     expect(cached.size).toBe(texts.length);
     expect([...cached].every(([key, doc]) => passageDocs.get(key) === doc)).toBe(true);
     vi.restoreAllMocks();
