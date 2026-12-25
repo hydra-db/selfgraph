@@ -3358,9 +3358,24 @@ async def sources_retire(graph):
             for r in await judged.relations.versions(first.relations[0].id)
         ],
     }
+    beth = {"type": "Person", "name": "Beth"}
+    held = []
+    for source, team, note in (("wiki", "blue", "x"), ("crm", "red", "y")):
+        facts = {
+            "entities": [{**beth, "properties": {"team": team, source: 1}}, people[1]],
+            "relations": [{**works, "from_entity": "person:beth", "properties": {"note": note, source: 1}}],
+        }
+        await g.insert.facts(facts, source_id=source)
+    await g.sources.retire("crm")
+    for row in await g.store.match_nodes(g.namespace, "Entity", equals={"id": "person:beth"}):
+        history = [h["properties"] for h in json.loads(row["history_json"])]
+        held.append([json.loads(row["properties_json"]), history])
+    for version in await g.relations.versions(ids.relation_id("person:beth", "WORKS_AT", "company:acme")):
+        held.append([version.revision, version.properties, version.is_current, version.event_time is None])
     return {
         "scheduled": timed,
         "listed": listed,
+        "values": held,
         "retired": result.source_diff.retired,
         "warnings": [[w.code, w.source_id, w.message] for w in result.warnings],
         "after": info(await g.sources.get("crm")),

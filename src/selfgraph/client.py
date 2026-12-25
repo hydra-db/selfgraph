@@ -2040,10 +2040,9 @@ class SelfGraph:
                 stale = prior - produced - stated
                 if stale and not replace_source and not self._finishes_incomplete:
                     withheld = bool(stale - (await _ops._nodes_by_id(tx, ns, L_ENTITY, sorted(stale))).keys())
-                kept = await _ops.held_targets(tx, ns, stale, [held]) if incomplete and held is not None else set()
-                kept |= await _ops.restated_by_held(tx, ns, stale, held_facts)
-                if kept:
-                    await _ops.record_evidence(tx, ns, kept, base_evidence, created_at)
+                kept = await _ops.held_targets(tx, ns, prior, [held]) if incomplete and held is not None else set()
+                kept |= await _ops.restated_by_held(tx, ns, prior, held_facts)
+                kept = await _ops.keep_held(tx, ns, source_id, source_version, kept, stale, base_evidence, created_at)
                 retired, notes, marks = (
                     ([], [], [])
                     if withheld or (incomplete and held is None)
@@ -2064,6 +2063,10 @@ class SelfGraph:
                     relations = await _ops.restore_stated(tx, ns, source_id, retired, relations, caps, created_at)
                 if replace_source:
                     if marks:
+                        changed, notes = await _ops.withdraw_values(tx, ns, source_id, marks, created_at)
+                        entities = [changed.get(e.id, e) for e in entities]
+                        relations = [changed.get(r.id, r) for r in relations]
+                        found.extend(notes)
                         await tx.upsert_nodes(ns, L_SOURCE_VERSION, marks)
                     diff = SourceDiff(kept=sorted(produced & prior), added=sorted(produced - prior), retired=retired)
 

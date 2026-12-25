@@ -3,11 +3,12 @@ import { readFileSync } from "node:fs";
 import type { SelfGraph } from "../client.js";
 import { ValidationError } from "../errors.js";
 import { contentHash, normalizeSourceText, sourceVersionId } from "../ids.js";
+import { loadsStored } from "../internal/json.js";
 import { comparePy, pyRepr, utf8 } from "../internal/py.js";
 import { L_ENTITY, L_EVIDENCE } from "../labels.js";
 import type { CodeNotice, Entity, Relation } from "../models.js";
 import * as ops from "../ops.js";
-import type { GraphPrimitives } from "../protocols.js";
+import type { GraphPrimitives, Props } from "../protocols.js";
 import { decodeEntity } from "../serde.js";
 import { typeName } from "../validate.js";
 import { gitOutput } from "./git.js";
@@ -364,6 +365,20 @@ function touched(
 }
 
 /**
+ * Give a declaration whose file no longer states its place the last properties that did.
+ *
+ * @param entity (Entity): an entity of an indexed file.
+ * @param row (Props): the entity as stored.
+ * @return (Entity): the entity, with its last properties that have a path when it has none now.
+ */
+function placed(entity: Entity, row: Props): Entity {
+  if ("path" in entity.properties) return entity;
+  const history = loadsStored<ops.PropertyVersion[]>(row, "history_json", [], "array");
+  const last = history.reverse().find((h) => "path" in h.properties);
+  return last === undefined ? entity : { ...entity, properties: last.properties };
+}
+
+/**
  * Map changed lines to the innermost current declarations, or the file, and removed lines to retired ones.
  *
  * @param store (GraphPrimitives): the graph reader.
@@ -385,12 +400,10 @@ export async function locate(
   const rows = await ops.nodesWhere(store, ns, L_EVIDENCE, "source_id", paths);
   const targets = [...new Set(rows.map((r) => r.target_id as string))];
   const stored = await ops.nodesById(store, ns, L_ENTITY, targets);
-  let found = [...stored.values()]
-    .map(decodeEntity)
-    .sort((a, b) => comparePy(a.id, b.id))
-    .filter((e) => paths.includes(e.properties.path as string));
+  let found = [...stored.values()].map(decodeEntity).sort((a, b) => comparePy(a.id, b.id));
   const asked = ops.explicit(asOf);
   if (asked !== null) found = await ops.entitiesAsOf(store, ns, found, asked);
+  found = found.map((e) => placed(e, stored.get(e.id)!)).filter((e) => paths.includes(e.properties.path as string));
   const decls = found.flatMap((e): Declaration[] => {
     const s = span(e);
     return s === null ? [] : [[e, s]];

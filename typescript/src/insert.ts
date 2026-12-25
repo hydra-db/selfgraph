@@ -20,6 +20,7 @@ import {
   type DateTimeInput,
   DEFAULT_STATUS,
   type DecisionTrace,
+  type Entity,
   type Evidence,
   Extraction,
   ExtractionInstructions,
@@ -410,8 +411,8 @@ export interface Provenance {
  *
  * @param tx (GraphPrimitives): the active write runner.
  * @param ns (string): the namespace.
- * @param args (object): source, version, whether it replaces the other versions, whether the graph may finish an incomplete version, prior targets, relations, stated ids, flags, caps, and timestamps.
- * @return (Promise<[Relation[], SourceDiff, InsertWarning[], boolean]>): the updated relations, source diff, warnings, and whether stale facts were kept because the graph may not finish the version.
+ * @param args (object): source, version, whether it replaces the other versions, whether the graph may finish an incomplete version, prior targets, entities, relations, stated ids, flags, caps, and timestamps.
+ * @return (Promise<[Entity[], Relation[], SourceDiff, InsertWarning[], boolean]>): the updated entities and relations, source diff, warnings, and whether stale facts were kept because the graph may not finish the version.
  */
 async function finishSourceReplacement(
   tx: GraphPrimitives,
@@ -422,6 +423,7 @@ async function finishSourceReplacement(
     replace: boolean;
     finishes: boolean;
     prior: ReadonlySet<string>;
+    entities: Entity[];
     relations: Relation[];
     stated: ReadonlySet<string>;
     base_evidence: readonly Evidence[];
@@ -435,17 +437,18 @@ async function finishSourceReplacement(
     conflicts: string;
     caps: Parameters<typeof ops.restoreStated>[5];
   },
-): Promise<[Relation[], SourceDiff, InsertWarning[], boolean]> {
+): Promise<[Entity[], Relation[], SourceDiff, InsertWarning[], boolean]> {
   const produced = new Set(args.relations.map((r) => r.id));
   const at = args.default_event_time ?? args.created_at;
   const stale = [...args.prior].filter((id) => !produced.has(id) && !args.stated.has(id));
-  const entities =
+  const known =
     stale.length > 0 && !args.replace && !args.finishes ? await ops.nodesById(tx, ns, L_ENTITY, stale) : null;
-  const withheld = entities !== null && stale.some((id) => !entities.has(id));
-  const kept =
-    args.incomplete && args.held !== null ? await ops.heldTargets(tx, ns, stale, [args.held]) : new Set<string>();
-  for (const id of await ops.restatedByHeld(tx, ns, stale, args.held_facts)) kept.add(id);
-  if (kept.size) await ops.recordEvidence(tx, ns, kept, args.base_evidence, args.created_at);
+  const withheld = known !== null && stale.some((id) => !known.has(id));
+  const held =
+    args.incomplete && args.held !== null ? await ops.heldTargets(tx, ns, args.prior, [args.held]) : new Set<string>();
+  for (const id of await ops.restatedByHeld(tx, ns, args.prior, args.held_facts)) held.add(id);
+  const { source_id, source_version, base_evidence, created_at } = args;
+  const kept = await ops.keepHeld(tx, ns, source_id, source_version, held, new Set(stale), base_evidence, created_at);
   const [retired, notes, marks] =
     withheld || (args.incomplete && args.held === null)
       ? [[], [], []]
@@ -460,13 +463,21 @@ async function finishSourceReplacement(
           args.restates,
           args.was_current,
         );
-  const relations =
+  let entities = args.entities;
+  let relations =
     args.conflicts === "supersede" && retired.length
       ? await ops.restoreStated(tx, ns, args.source_id, retired, args.relations, args.caps, args.created_at)
       : args.relations;
-  if (args.replace && marks.length) await tx.upsertNodes(ns, L_SOURCE_VERSION, marks);
+  if (args.replace && marks.length) {
+    const [trimmed, revised, certified] = await ops.withdrawValues(tx, ns, args.source_id, marks, args.created_at);
+    entities = entities.map((e) => trimmed.get(e.id) ?? e);
+    relations = relations.map((r) => revised.get(r.id) ?? r);
+    notes.push(...certified);
+    await tx.upsertNodes(ns, L_SOURCE_VERSION, marks);
+  }
   const sorted = (keep: (id: string) => boolean) => [...produced].filter(keep).sort(comparePy);
   return [
+    entities,
     relations,
     { kept: sorted((id) => args.prior.has(id)), added: sorted((id) => !args.prior.has(id)), retired },
     notes,
@@ -666,7 +677,7 @@ export class Insert {
             ] as const,
         ),
       );
-      const entities = await ops.upsertEntities(
+      let entities = await ops.upsertEntities(
         tx,
         ns,
         resolved.entities,
@@ -745,12 +756,13 @@ export class Insert {
       if ((source.replace_source || completes) && source.source_id !== null && sourceVersion !== null) {
         let notes: InsertWarning[];
         let restatedDiff: SourceDiff;
-        [relations, restatedDiff, notes, withheld] = await finishSourceReplacement(tx, ns, {
+        [entities, relations, restatedDiff, notes, withheld] = await finishSourceReplacement(tx, ns, {
           source_id: source.source_id,
           source_version: sourceVersion,
           replace: source.replace_source === true,
           finishes: this.graph.finishes_incomplete,
           prior: source.replace_source ? prior : await ops.sourceTargets(tx, ns, source.source_id, sourceVersion),
+          entities,
           relations,
           stated,
           base_evidence: baseEvidence,
