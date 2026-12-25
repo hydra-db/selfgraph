@@ -296,8 +296,8 @@ jobs:
           - { store: hydradb, shard: 5, shards: 6, workers: 3, databases: 3 }
           - { store: hydradb, shard: 6, shards: 6, workers: 3, databases: 3 }
           - { store: sqlite, shard: 1, shards: 1, workers: auto }
-          - { store: ladybug, shard: 1, shards: 2, workers: auto }
-          - { store: ladybug, shard: 2, shards: 2, workers: auto }
+          - { store: ladybug, shard: 1, shards: 2, workers: 3 }
+          - { store: ladybug, shard: 2, shards: 2, workers: 3 }
     env:
       HYDRADB_PORT: "17687"
       SELFGRAPH_TEST_DATABASES: ${{ matrix.databases }}
