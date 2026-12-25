@@ -2657,7 +2657,7 @@ async function moveRetired(
  * @param schema (ParsedSchema | null): active schema.
  * @param decision ([number, string]): confidence and reason.
  * @param sourceId (string | null): source of the merge.
- * @param contradiction (string): contradiction handling mode.
+ * @param contradiction (string): "supersede" settles contradictions on moved facts, "warn" keeps both and reports them, and "off" skips the check.
  * @param caps (ReadonlyMap<string, ops.RelationCap> | null): relation limits.
  * @return (Promise<InsertResult>): merged facts, warnings, and merge record.
  */
@@ -2878,15 +2878,37 @@ export async function mergeEntities(
     if (ridOf(items[i]![0]) === rid) await runner.deleteEdges(ns, rid);
   }
   for (const pid of oldPids) if (moved.get(pid) === pid) await runner.deleteEdges(ns, pid);
+  const settle = contradiction === "supersede";
   const settlementWarnings: InsertWarning[] = [];
+  const targets = new Set([...rewritten.relations.map(ridOf), ...retired.map(([rw]) => rw.original.id as string)]);
+  const left = rids.filter((rid) => !targets.has(rid));
+  const started = merges[0]!.created_at.getTime() >= absorbed.created_at.getTime() ? merges[0]!.rewrites : [];
+  const begun = started.filter((rw) => rw.kind === "relation");
+  const versions = await ops.relationVersions(runner, ns, [
+    ...new Set(begun.filter((rw) => rw.existed).map((rw) => rw.id)),
+  ]);
+  const since = toIso(merges[0]!.created_at)!;
+  const wasCurrent = new Set(
+    [...versions].flatMap(([rid, edges]) => {
+      const before = edges.filter((e) => (e.props.created_at as string) < since);
+      before.sort((a, b) => ops.revisionOf(b) - ops.revisionOf(a));
+      return before.length && before[0]!.props.invalidated_at == null ? [rid] : [];
+    }),
+  );
+  const fresh = new Set(
+    begun
+      .filter((rw) => !wasCurrent.has(rw.id))
+      .map((rw) => ridOf(parseOrThrow(RelationInput, rw.original, "relation"))),
+  );
   const relations = await ops.upsertRelations(runner, ns, items, null, at, {
-    contradiction,
-    caps,
+    contradiction: settle ? "supersede" : "off",
+    caps: settle ? caps : null,
     warnings: settlementWarnings,
     via: [...raw.values()].map((rows, i) =>
       rows.map((row) => ops.movedVia(row, statementsOf(resolution, items[i]![0]))),
     ),
     values: [...raw.values()].map((rows) => rows.map(ops.evidenceValues)),
+    replaces: new Map(left.map((rid) => [rid, fresh.has(rid) ? undefined : liveIds.get(rid)])),
   });
   const preferences = await ops.upsertPreferences(
     runner,
@@ -2900,7 +2922,7 @@ export async function mergeEntities(
   const renamed = new Map([...[...evidence.keys()].map((rid, i) => [rid, ridOf(items[i]![0])] as const), ...moved]);
   const ended = [...current, ...prefs.values()].filter((v) => !v.is_current);
   await ops.retireMoved(runner, ns, ended, renamed, at);
-  if (contradiction === "supersede") {
+  if (settle) {
     for (const pref of preferences) {
       const current = await ops.getPreference(runner, ns, pref.id);
       if (current) {
@@ -2929,15 +2951,14 @@ export async function mergeEntities(
   for (const tid of [...tids].sort(comparePy))
     if (moved.get(tid) !== tid) await ops.deleteMovedTrace(runner, ns, tid, touching.get(tid));
   for (const pid of oldPids) if (moved.get(pid) !== pid) await runner.deleteEdges(ns, pid);
-  const targets = new Set([...rewritten.relations.map(ridOf), ...retired.map(([rw]) => rw.original.id as string)]);
-  for (const rid of rids.filter((r) => !targets.has(r))) {
+  for (const rid of left) {
     await ops.deleteEvidence(runner, ns, rid);
     await runner.deleteEdges(ns, rid);
   }
   await runner.deleteNodes(ns, L_PROFILE, [profile]);
   await ops.deleteEvidence(runner, ns, absorbedId);
   await ops.deleteEntityNodes(runner, ns, [absorbedId]);
-  return {
+  const result: InsertResult = {
     source_id: null,
     source_version: null,
     created_at: at,
@@ -2947,8 +2968,7 @@ export async function mergeEntities(
     decisions,
     warnings: [
       ...mergeWarnings(merges),
-      ...settlementWarnings,
-      ...resolution.warnings.map((w) => ({ ...w, source_id: sourceId })),
+      ...[...settlementWarnings, ...resolution.warnings].map((w) => ({ ...w, source_id: sourceId })),
     ],
     merges,
     tiers: {},
@@ -2956,6 +2976,37 @@ export async function mergeEntities(
     status: "unchanged",
     outcomes: noOutcomes(),
   };
+  if (contradiction === "warn") await warnConflicts(runner, ns, [result], sourceId, caps);
+  return result;
+}
+
+/**
+ * Add to the last of some merges a warning for each conflict the facts they moved are left in once all are done.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param results (readonly InsertResult[]): what each merge returned, in order.
+ * @param sourceId (string | null): the insert that made the merges, which the warnings name.
+ * @param caps (ReadonlyMap<string, ops.RelationCap> | null): the schema's relation limits.
+ * @return (Promise<void>): nothing.
+ */
+async function warnConflicts(
+  runner: Runner,
+  ns: string,
+  results: readonly InsertResult[],
+  sourceId: string | null,
+  caps: ReadonlyMap<string, ops.RelationCap> | null,
+): Promise<void> {
+  const written = (record: Relation | Preference, res: InsertResult) =>
+    epochMicros(record.created_at) === epochMicros(res.created_at);
+  const relations = results.flatMap((res) => res.relations.filter((r) => written(r, res)));
+  const preferences = results.flatMap((res) => {
+    const survivor = res.merges[0]!.survivor_id;
+    return res.preferences.filter((p) => written(p, res) && [p.subject_entity, p.value_entity].includes(survivor));
+  });
+  const [moved, stated] = [ops.uniqueById(relations), ops.uniqueById(preferences)];
+  const found = await ops.movedConflicts(runner, ns, moved, stated, caps);
+  results.at(-1)!.warnings.push(...found.map((w) => ({ ...w, source_id: sourceId })));
 }
 
 /**
@@ -3337,6 +3388,8 @@ async function tagEvidence(
  * @param bridges (ReadonlyArray<[string, string, string, number, string]>): each candidate, its target, another entity it matched, and that match's confidence and reason.
  * @param schema (ParsedSchema | null): the active schema, for type compatibility.
  * @param sourceId (string | null): the inserted source, if any.
+ * @param contradiction (string): "warn" reports the contradictions the merges leave, "off" skips the check.
+ * @param caps (ReadonlyMap<string, ops.RelationCap> | null): the schema's relation limits.
  * @return (InsertResult[]): one result per merge made.
  */
 export async function mergeBridges(
@@ -3345,6 +3398,8 @@ export async function mergeBridges(
   bridges: ReadonlyArray<[string, string, string, number, string]>,
   schema: ParsedSchema | null,
   sourceId: string | null,
+  contradiction = "off",
+  caps: ReadonlyMap<string, ops.RelationCap> | null = null,
 ): Promise<InsertResult[]> {
   const parent = new Map<string, string>();
   const results: InsertResult[] = [];
@@ -3360,13 +3415,15 @@ export async function mergeBridges(
       continue;
     }
     try {
-      results.push(await mergeEntities(runner, ns, survivor, absorbed, schema, [confidence, reason], sourceId));
+      const decision: [number, string] = [confidence, reason];
+      results.push(await mergeEntities(runner, ns, survivor, absorbed, schema, decision, sourceId));
     } catch (err) {
       if (!(err instanceof ValidationError) || err.code !== "relation_certified") throw err;
       continue;
     }
     parent.set(absorbed, survivor);
   }
+  if (contradiction === "warn" && results.length) await warnConflicts(runner, ns, results, sourceId, caps);
   return results;
 }
 

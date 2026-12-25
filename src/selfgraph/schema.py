@@ -2,7 +2,7 @@ import logging
 import math
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from typing import Any, ClassVar, Literal, TypeVar, cast, get_args
+from typing import Any, ClassVar, Literal, NamedTuple, TypeVar, cast, get_args
 
 from pydantic import (
     Field,
@@ -36,6 +36,7 @@ __all__ = [
     "RelationEndpoint",
     "RelationType",
     "Schema",
+    "SchemaImport",
     "SchemaMode",
     "ContradictionMode",
     "as_schema",
@@ -520,6 +521,27 @@ class Schema(TopInputModel):
         from ._export import to_ossie
 
         return to_ossie(self)
+
+    @classmethod
+    def from_ossie(cls, data: Mapping[str, Any]) -> "SchemaImport":
+        """Build a schema from an Apache Ossie ontology document (spec 0.3.0.dev0), the inverse of to_ossie.
+
+        Entity types and their first supertype become entity types, relationships to a value type become
+        properties, and relationships to an entity type become relation types. It reads the published concepts
+        and name keys and the ontology and concept keys that to_ossie writes.
+
+        @param data (Mapping[str, Any]): the parsed Ossie document.
+        @return (SchemaImport): the schema, and a warning for each thing it could not keep.
+        """
+        from ._schema_import import from_ossie
+
+        fields, warnings = from_ossie(data)
+        return SchemaImport(cast(Schema, as_input(cls, fields, "schema")), warnings)
+
+
+class SchemaImport(NamedTuple):
+    schema: Schema
+    warnings: list[str]
 
 
 def as_schema(value: "Schema | Mapping | None") -> "Schema | None":

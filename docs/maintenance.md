@@ -118,6 +118,10 @@ its endpoints, so a [scheduled](retrieval.md#scheduled-facts) relation and the
 one it displaces stay. A preference version that takes effect, or is retired,
 later than now keeps its subject, value, and `about_entity`.
 
+An applied prune checks `orphaned` and the scheduled versions again under its
+locks. An entity that gained a relation, preference, decision, merge, or evidence
+record since the scan is not orphaned, so it stays.
+
 `retired_before` compacts relation history and needs no other criterion.
 `min_relevance`, `older_than`, and `orphaned` do not apply to it, and
 `relation_types` narrows it as it narrows current relations. A time more than

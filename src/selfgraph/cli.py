@@ -163,7 +163,7 @@ _NEO4J_KEYS = ("node_types", "relationship_types", "patterns", "constraints", "n
 _LOGGED_WARNINGS = ("basic_extraction", "ner_extraction", "caseless_script", "extraction_partial_failure")
 _HOLD_LOGGED: ContextVar[bool] = ContextVar("selfgraph_hold_logged", default=False)
 _SCHEMA_HELP = """schema: print the active schema (--schema FILE), or null
-schema import [--from neo4j] FILE: convert a Neo4j graph schema
+schema import [--from neo4j|ossie] FILE: convert a Neo4j graph schema or an Apache Ossie ontology
 schema codegen FILE: generate Python models from schema JSON
 schema from-tables FILE: draft a schema from table metadata without reading rows or opening a connection
 schema export [--to neo4j|ossie]: print the active schema as a Neo4j graph schema or an Apache Ossie ontology
@@ -652,6 +652,11 @@ async def _schema_from_tables(graph, args):
 
 async def _schema_import(graph, args):
     data = read_json(args.path, "path")
+    if args.source == "ossie":
+        schema, warnings = Schema.from_ossie(cast(dict[str, Any], data))
+        for warning in warnings:
+            logging.getLogger("selfgraph").warning("schema import: %s", warning)
+        return schema
     if isinstance(data, dict) and {"entities", "relations"} & data.keys() and not set(_NEO4J_KEYS) & data.keys():
         raise ValidationError(
             f"{args.path!r} looks like a SelfGraph schema, not a Neo4j one; pass it as --schema instead"
@@ -1667,7 +1672,7 @@ def build_parser() -> argparse.ArgumentParser:
     enable.set_defaults(func=None)
     sc = sub.add_parser(
         "schema",
-        help="print the active schema, or import or export a Neo4j graph schema",
+        help="print the active schema, or import or export a Neo4j or Ossie one",
         description=_SCHEMA_HELP,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -1679,9 +1684,11 @@ def build_parser() -> argparse.ArgumentParser:
     st = sca.add_parser("from-tables", help="draft a schema from table metadata JSON, or '-' for stdin")
     st.add_argument("path")
     st.set_defaults(func=_schema_from_tables)
-    si = sca.add_parser("import", help="convert a Neo4j graph schema JSON file, or '-' for stdin, and print it")
+    si = sca.add_parser(
+        "import", help="convert a Neo4j graph schema or Ossie ontology JSON file, or '-' for stdin, and print it"
+    )
     si.add_argument("path")
-    si.add_argument("--from", dest="source", choices=["neo4j"], default="neo4j", help="the source format (neo4j)")
+    si.add_argument("--from", dest="source", choices=["neo4j", "ossie"], default="neo4j", help="the source format")
     si.set_defaults(func=_schema_import)
     se = sca.add_parser("export", help="print the active schema (--schema) as a Neo4j graph schema or Ossie ontology")
     se.add_argument("--to", dest="target", choices=["neo4j", "ossie"], default="neo4j", help="the target format")
@@ -2453,7 +2460,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_versions(pref, "preferences", "preference")
     _id_command(pref, "preferences", "delete", help="delete a preference and its versions")
 
-    src = sub.add_parser("source", help="list/get/retire/erase what one source wrote").add_subparsers(
+    src = sub.add_parser("source", help="list/get/check/retire/erase what one source wrote").add_subparsers(
         dest="action", required=True
     )
     sl = src.add_parser("list", help="list stored sources with their versions and counts of what each backs")
@@ -2462,6 +2469,10 @@ def build_parser() -> argparse.ArgumentParser:
     sg = src.add_parser("get", help="print one source")
     sg.add_argument("id")
     sg.set_defaults(func=_get_source)
+    sq = src.add_parser("check", help="list the evidence quotes that drifted from a source's current text")
+    sq.add_argument("id")
+    sq.add_argument("file", help="the source's current text, or - for stdin")
+    sq.set_defaults(func=lambda g, a: g.sources.check_quotes(a.id, read_text(a.file)))
     sr = src.add_parser("retire", help="retire a source: what only it states stops counting, history is kept")
     sr.add_argument("id")
     sr.add_argument("--at", type=_time("at"), help=f"when the source stopped stating its facts (default now; {_ISO})")

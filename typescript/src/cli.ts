@@ -152,6 +152,7 @@ import {
 } from "./runtime.js";
 import { CONTRADICTION_MODES, type ContradictionMode, SCHEMA_MODES, type Schema } from "./schema.js";
 import { generateSchemaTypes } from "./schemaCodegen.js";
+import { fromOssie } from "./schemaImport.js";
 import { holdsRows, ImportReceipt, migrationReceipt } from "./snapshot.js";
 import { parseAuth } from "./stores/bolt.js";
 import { databasePath, KuzuStore } from "./stores/kuzu.js";
@@ -1782,7 +1783,7 @@ function eraseSource(graph: SelfGraph, id: string, opts: { yes?: true; dryRun?: 
 }
 
 function sourceCommands(program: Command<[], GlobalOptions>): void {
-  const src = program.command("source").description("list/get/retire/erase what one source wrote");
+  const src = program.command("source").description("list/get/check/retire/erase what one source wrote");
   paging(
     src.command("list").description("list stored sources with their versions and counts of what each backs"),
   ).action((o, cmd) => emit(cmd, (g) => g.sources.list({ cursor: o.cursor, limit: o.limit })));
@@ -1790,6 +1791,10 @@ function sourceCommands(program: Command<[], GlobalOptions>): void {
     .command("get <id>")
     .description("print one source")
     .action((id, _o, cmd) => emit(cmd, (g) => g.sources.get(id).then(found(g, "Source", id))));
+  src
+    .command("check <id> <file>")
+    .description("list the evidence quotes that drifted from a source's current text; - reads stdin")
+    .action((id, file, _o, cmd) => emit(cmd, (g) => g.sources.checkQuotes(id, readText(file))));
   src
     .command("retire <id>")
     .description("retire a source: what only it states stops counting, history is kept")
@@ -2340,10 +2345,10 @@ export function buildParser(): Command<[], GlobalOptions> {
     });
   const schema = program
     .command("schema")
-    .summary("print the active schema, or import or export a Neo4j graph schema")
+    .summary("print the active schema, or import or export a Neo4j or Ossie one")
     .description(
       "schema: print the active schema (--schema FILE), or null\n" +
-        "schema import [--from neo4j] FILE: convert a Neo4j graph schema\n" +
+        "schema import [--from neo4j|ossie] FILE: convert a Neo4j graph schema or an Apache Ossie ontology\n" +
         "schema codegen FILE: generate TypeScript models from schema JSON\n" +
         "schema from-tables FILE: draft a schema from table metadata without reading rows or opening a connection\n" +
         "schema export [--to neo4j|ossie]: print the active schema as a Neo4j graph schema or an Apache Ossie ontology\n" +
@@ -2372,16 +2377,21 @@ export function buildParser(): Command<[], GlobalOptions> {
     });
   schema
     .command("import <path>")
-    .description("convert a Neo4j graph schema JSON file, or '-' for stdin, and print it")
+    .description("convert a Neo4j graph schema or Ossie ontology JSON file, or '-' for stdin, and print it")
     .addOption(
       new Option("--from <format>", "the source format")
-        .choices(["neo4j"])
-        .argParser(choiceArg("--from", ["neo4j"]))
+        .choices(["neo4j", "ossie"])
+        .argParser(choiceArg("--from", ["neo4j", "ossie"]))
         .default("neo4j"),
     )
-    .action((path, _o, cmd) =>
+    .action((path, o, cmd) =>
       emit(cmd, async () => {
         const data = readJson(path);
+        if (o.from === "ossie") {
+          const { schema: converted, warnings } = fromOssie(data);
+          for (const warning of warnings) log(`schema import: ${warning}`);
+          return converted;
+        }
         if (
           isPlainObject(data) &&
           ("entities" in data || "relations" in data) &&

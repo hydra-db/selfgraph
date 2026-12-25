@@ -270,14 +270,14 @@ class Entities(Resource):
         @param survivor_id (str): the entity that keeps its id, name, type, and values.
         @param absorbed_id (str): the entity whose names, references, and evidence move to the survivor.
         @return (InsertResult): the survivor, the moved relations, preferences, and decisions, the merge record, and
-            the entity_merged and merge_self_loop warnings.
+            the entity_merged, merge_self_loop, and contradiction warnings.
         """
         check_options("entities.merge", options, [])
         await self._c._ensure_ready()
         schema = self._c.schema
         contradiction, caps = self._c._contradiction_for(None, schema)
-        if contradiction != "supersede":
-            contradiction, caps = "off", None
+        if contradiction == "llm":
+            contradiction = "warn"
 
         async def merge(tx: GraphPrimitives, ns: str) -> InsertResult:
             """Merge, then stamp its writes. @param tx (GraphPrimitives): writer. @return (InsertResult): result."""

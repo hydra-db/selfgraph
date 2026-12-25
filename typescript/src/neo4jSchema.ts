@@ -44,6 +44,18 @@ const CAMEL_KEYS: Readonly<Record<string, string>> = {
 };
 
 /**
+ * Require a JSON object.
+ *
+ * @param value (unknown): the value.
+ * @param where (string): its location, for the error message.
+ * @return (Obj): the value unchanged.
+ */
+export function object(value: unknown, where: string): Obj {
+  if (!isPlainObject(value)) throw new ValidationError(`${where} must be an object, got ${typeName(value)}`);
+  return value;
+}
+
+/**
  * Require a JSON object, reading each camelCase key as its snake_case form; the snake_case key wins a clash.
  *
  * @param value (unknown): the value.
@@ -51,10 +63,10 @@ const CAMEL_KEYS: Readonly<Record<string, string>> = {
  * @return (Obj): the value with snake_case keys.
  */
 function mapping(value: unknown, where: string): Obj {
-  if (!isPlainObject(value)) throw new ValidationError(`${where} must be an object, got ${typeName(value)}`);
+  const entries = Object.entries(object(value, where));
   const out: Obj = {};
-  for (const [key, item] of Object.entries(value)) if (Object.hasOwn(CAMEL_KEYS, key)) out[CAMEL_KEYS[key]!] = item;
-  for (const [key, item] of Object.entries(value)) if (!Object.hasOwn(CAMEL_KEYS, key)) out[key] = item;
+  for (const [key, item] of entries) if (Object.hasOwn(CAMEL_KEYS, key)) out[CAMEL_KEYS[key]!] = item;
+  for (const [key, item] of entries) if (!Object.hasOwn(CAMEL_KEYS, key)) out[key] = item;
   return out;
 }
 
@@ -66,7 +78,7 @@ function mapping(value: unknown, where: string): Obj {
  * @param where (string): the object's location, for the error message.
  * @return (unknown[]): the items, empty when the key is absent or null.
  */
-function items(data: Obj, key: string, where: string): unknown[] {
+export function items(data: Obj, key: string, where: string): unknown[] {
   const value = data[key];
   if (value === undefined || value === null) return [];
   if (!Array.isArray(value))
@@ -81,7 +93,7 @@ function items(data: Obj, key: string, where: string): unknown[] {
  * @param where (string): its location, for the error message.
  * @return (string): the string.
  */
-function text(value: unknown, where: string): string {
+export function text(value: unknown, where: string): string {
   if (typeof value !== "string" || !pyStrip(value)) {
     throw new ValidationError(`${where} must be a non-empty string, got ${pyRepr(value ?? null)}`);
   }

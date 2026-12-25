@@ -10,8 +10,8 @@ import { asSchema, type ParsedPropertySpec, type ParsedSchema, type Schema } fro
 
 type Obj = Record<string, unknown>;
 
-const OSSIE_VERSION = "0.3.0.dev0";
-const OSSIE_TYPES: Record<string, string> = {
+export const OSSIE_VERSION = "0.3.0.dev0";
+export const OSSIE_TYPES: Record<string, string> = {
   string: "String",
   integer: "Integer",
   float: "Float",

@@ -494,6 +494,9 @@ cluster-only option that a standalone server rejects. `read_only=True` (both
 SDKs) opens an existing graph only: `initialize()` writes nothing and fails with
 [`database_not_found`](errors.md#database_not_found) when the graph does not
 exist, and every query runs as `GRAPH.RO_QUERY`, so the server refuses writes.
+FalkorDB stores a float exactly but returns it with 15 significant digits, so a
+preference `strength` of 0.30000000000000004 reads back as 0.3. On every store,
+strengths that agree to 15 digits count as the same and write no new version.
 
 Connecting to FalkorDB gives up after 10 seconds, whatever the read timeout
 (`socket_timeout`) is. In Python, set `socket_connect_timeout` in seconds to
@@ -505,7 +508,8 @@ the whole connect, including the client's own retries.
 - It expands a leading `~` and creates the file's folder if needed.
 - With no path, it opens `selfgraph_kuzu` in the current directory.
 - An empty path or `:memory:` opens a separate in-memory database for each store.
-  Stores opened on the same file path share that file's database instead.
+  Stores opened on the same file share that file's database instead, whether by
+  its real path or through a symlink. The log sits next to the real file.
   A store that passes different database options (such as `max_db_size` or
   `buffer_pool_size`) than the database already open on that path raises
   `ValidationError`; omitted options join the open database.
