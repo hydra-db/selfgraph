@@ -709,6 +709,26 @@ class SQLiteStore(AutoCommitStore):
 
         return await self._off(read)
 
+    async def passage_holders(self, names: list[list[str]]) -> list[set[int]]:
+        """Find the chunks of the word index that hold every word of a name, reading only its rarest word's rows.
+
+        @param names (list[list[str]]): each name's word stems, at least one.
+        @return (list[set[int]]): the chunk numbers per name, of every namespace and source version.
+        """
+
+        def read() -> list[set[int]]:
+            count = "SELECT count(*) AS n FROM passage_words_v1 WHERE word = ?"
+            held = {word: self._fetch(count, (word,))[0]["n"] for word in {w for name in names for w in name}}
+            found = []
+            for name in names:
+                rarest, *others = sorted(name, key=lambda word: (held[word], word))
+                also = " AND EXISTS (SELECT 1 FROM passage_words_v1 o WHERE o.word = ? AND o.chunk = w.chunk)"
+                sql = f"SELECT w.chunk AS chunk FROM passage_words_v1 w WHERE w.word = ?{also * len(others)}"
+                found.append({r["chunk"] for r in self._fetch(sql, (rarest, *others))})
+            return found
+
+        return await self._off(read)
+
     async def passage_orders(self, chunks: list[int]) -> dict[int, bytes]:
         """Read the stem order of some chunks of the word index.
 
