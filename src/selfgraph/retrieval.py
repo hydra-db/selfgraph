@@ -10,7 +10,7 @@ import sys
 import unicodedata
 from array import array
 from collections import deque
-from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from datetime import timezone
 from functools import partial, wraps
@@ -291,48 +291,87 @@ class PassageSource(Protocol):
 
     async def passage_orders(self, chunks: list[int]) -> dict[int, bytes]: ...
 
-    async def passage_holders(self, ns: str, names: list[list[str]]) -> list[set[int]]: ...
+    async def passage_holders(self, ns: str, names: list[list[str]], most: int) -> list[set[int]]: ...
 
 
 class _PassageScan:
-    def __init__(self, rows: dict[int, PassageRow], docs: dict[int, tuple[int, dict[str, int], bytes]]) -> None:
-        self._rows = rows
-        self._docs = docs
+    def __init__(self, graph: SelfGraph, ns: str, as_of: AsOf | None, only: Collection[str] | None) -> None:
+        self._graph, self._ns, self._as_of, self._only = graph, ns, as_of, only
+        self._nos: dict[str, int] = {}
+        self._docs: dict[int, tuple[int, dict[str, int], bytes]] = {}
+        self._orders: dict[int, bytes] = {}
+
+    async def _read(self) -> AsyncIterator[tuple[str, str, str, str]]:
+        """Read every quotable chunk, or those of the wanted source versions, a page of versions at a time.
+
+        @return (AsyncIterator[tuple[str, str, str, str]]): each chunk's source version id, section, text, and id.
+        """
+
+        async def pages() -> AsyncIterator[list[str]]:
+            if self._only is not None:
+                for batch in _ops._batches(list(self._only)):
+                    yield batch
+                return
+            async for page in _ops.scan_nodes(self._graph.store, self._ns, L_SOURCE_VERSION):
+                yield [v["id"] for v in page if _quotable(v, self._as_of)]
+
+        async for versions in pages():
+            for sv, chunks in (await _chunk_texts(self._graph, self._ns, versions)).items():
+                for section, text, cid in chunks:
+                    yield sv, section, text, cid
 
     async def passage_index(self, ns: str, words: list[str]) -> PassageIndex:
-        """List the scanned chunks and where some word stems stand in them, as a store's word index does.
+        """Read the chunks and where some word stems stand in them, as a store's word index does.
 
-        @param ns (str): the namespace, the one that was scanned.
+        The words of at most _PASSAGE_CACHE chunks are kept for passage_holders, which reads a larger corpus again.
+
+        @param ns (str): the namespace, the one this scan is for.
         @param words (list[str]): the word stems.
         @return (PassageIndex): the chunks and the counts.
         """
         wanted = set(words)
+        rows: dict[int, PassageRow] = {}
         held: dict[int, list[tuple[int, str, int]]] = {}
-        for no, (_, counts, _) in self._docs.items():
-            if not wanted.isdisjoint(counts):
-                held[no] = [(first, word, n) for first, (word, n) in enumerate(counts.items()) if word in wanted]
-        return self._rows, held
+        async for sv, section, text, cid in self._read():
+            no = self._nos[cid] = len(rows)
+            doc = _passage_doc(section, text)
+            rows[no] = PassageRow(no, cid, sv, *_passage_digests(section, text), doc[0])
+            if len(rows) <= _PASSAGE_CACHE:
+                self._docs[no] = doc
+            else:
+                self._docs.clear()
+            if not wanted.isdisjoint(doc[1]):
+                held[no] = [(first, word, n) for first, (word, n) in enumerate(doc[1].items()) if word in wanted]
+                self._orders[no] = doc[2]
+        return rows, held
 
     async def passage_orders(self, chunks: list[int]) -> dict[int, bytes]:
-        """Give the stem order of some chunks.
+        """Give the stem order of some chunks that hold a word passage_index asked for.
 
         @param chunks (list[int]): the chunk numbers, from passage_index.
         @return (dict[int, bytes]): each chunk's stem ids in text order.
         """
-        return {no: self._docs[no][2] for no in chunks}
+        return {no: self._orders[no] for no in chunks}
 
-    async def passage_holders(self, ns: str, names: list[list[str]]) -> list[set[int]]:
-        """Find the scanned chunks that hold every word of a name.
+    async def passage_holders(self, ns: str, names: list[list[str]], most: int) -> list[set[int]]:
+        """Find the chunks passage_index read that hold every word of a name.
 
-        @param ns (str): the namespace, the one that was scanned.
+        @param ns (str): the namespace, the one this scan is for.
         @param names (list[list[str]]): each name's word stems, at least one.
+        @param most (int): the chunks past which a name's count no longer matters.
         @return (list[set[int]]): the chunk numbers per name.
         """
         wanted = {word for name in names for word in name}
         holding: dict[str, set[int]] = {word: set() for word in wanted}
-        for no, (_, counts, _) in self._docs.items():
-            for word in wanted & counts.keys():
-                holding[word].add(no)
+        if self._docs or not self._nos:
+            for no, (_, counts, _) in self._docs.items():
+                for word in wanted & counts.keys():
+                    holding[word].add(no)
+        else:
+            async for _, section, text, cid in self._read():
+                if cid in self._nos:
+                    for word in wanted & _passage_doc(section, text)[1].keys():
+                        holding[word].add(self._nos[cid])
         return [set.intersection(*(holding[word] for word in name)) for name in names]
 
 
@@ -2445,23 +2484,7 @@ async def _passage_source(
     index = await _passage_index(graph, ns, terms, as_of) if only is None else None
     if index is not None:
         return cast(PassageSource, graph.store), index
-    rows: dict[int, PassageRow] = {}
-    docs: dict[int, tuple[int, dict[str, int], bytes]] = {}
-
-    async def add(versions: list[str]) -> None:
-        for sv, chunks in (await _chunk_texts(graph, ns, versions)).items():
-            for section, text, cid in chunks:
-                no = len(rows)
-                docs[no] = _passage_doc(section, text)
-                rows[no] = PassageRow(no, cid, sv, *_passage_digests(section, text), docs[no][0])
-
-    if only is None:
-        async for page in _ops.scan_nodes(graph.store, ns, L_SOURCE_VERSION):
-            await add([v["id"] for v in page if _quotable(v, as_of)])
-    else:
-        for batch in _ops._batches(list(only)):
-            await add(batch)
-    scan = _PassageScan(rows, docs)
+    scan = _PassageScan(graph, ns, as_of, only)
     return scan, await scan.passage_index(ns, sorted(terms))
 
 
@@ -2573,7 +2596,9 @@ async def _linked_rows(
     rows, held = index
     scores, idf, avgdl = scored
     distinct = list(dict.fromkeys(name for found in names.values() for name in found))
-    holding = dict(zip(distinct, await source.passage_holders(ns, [sorted(name) for name in distinct]), strict=True))
+    holding = dict(
+        zip(distinct, await source.passage_holders(ns, [sorted(name) for name in distinct], _LINK_SHARED), strict=True)
+    )
     best = max(scores.values(), default=0.0) or 1.0
     links: list[tuple[float, int, int]] = []
     for start, found in names.items():

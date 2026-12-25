@@ -133,7 +133,7 @@ export type PassageIndex = [rows: Map<number, PassageRow>, held: Map<number, Arr
 export interface PassageSource {
   passageIndex(ns: string, words: readonly string[]): Promise<PassageIndex | null>;
   passageOrders(chunks: readonly number[]): Promise<Map<number, Uint32Array>>;
-  passageHolders(ns: string, names: readonly string[][]): Promise<Array<Set<number>>>;
+  passageHolders(ns: string, names: readonly string[][], most: number): Promise<Array<Set<number>>>;
 }
 
 export interface AnswerVocabulary {
@@ -345,9 +345,10 @@ export interface GraphPrimitives {
    *
    * @param ns (string): the namespace.
    * @param names (readonly string[][]): each name's word stems, at least one.
-   * @return (Set<number>[]): the chunk numbers per name, replaced source versions included.
+   * @param most (number): a name's chunks may be cut after one more than this.
+   * @return (Set<number>[]): the current chunk numbers per name.
    */
-  passageHolders?(ns: string, names: readonly string[][]): Promise<Array<Set<number>>>;
+  passageHolders?(ns: string, names: readonly string[][], most: number): Promise<Array<Set<number>>>;
   /**
    * Read the distinct entity types, current relation types, and property keys of a namespace, for a store that has answerCandidates.
    *

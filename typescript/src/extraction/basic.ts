@@ -95,13 +95,14 @@ function nameOf(match: RegExpMatchArray): string {
 }
 
 /**
- * List the distinct names in a text that capital letters mark, in text order.
+ * List the distinct names in a text that capital letters mark, in text order; none runs over a sentence end.
  *
- * @param text (string): the text, at most one sentence for extraction.
+ * @param text (string): the text.
  * @return (string[]): the names.
  */
 export function capitalizedNames(text: string): string[] {
-  const found = pySplitLines(text).flatMap((line) => Array.from(line.matchAll(CAP)));
+  const lines = text.split(SENT).flatMap((part) => pySplitLines(part));
+  const found = lines.flatMap((line) => Array.from(line.matchAll(CAP)));
   return [...new Set(found.map(nameOf).filter((n) => n))];
 }
 

@@ -720,26 +720,29 @@ class SQLiteStore(AutoCommitStore):
 
         return await self._off(read)
 
-    async def passage_holders(self, ns: str, names: list[list[str]]) -> list[set[int]]:
-        """Find the chunks of the word index that hold every word of a name, reading only its rarest word's rows.
+    async def passage_holders(self, ns: str, names: list[list[str]], most: int) -> list[set[int]]:
+        """Find the current chunks of the word index that hold every word of a name, from its rarest word's rows.
 
         @param ns (str): namespace.
         @param names (list[list[str]]): each name's word stems, at least one.
-        @return (list[set[int]]): the chunk numbers per name, replaced source versions included.
+        @param most (int): stop reading a name's chunks after one more than this.
+        @return (list[set[int]]): the chunk numbers per name.
         """
+        counted = "SELECT count(*) AS n FROM (SELECT 1 FROM passage_words_v1 WHERE word = ? LIMIT 1000)"
+        current = (
+            "SELECT w.chunk AS chunk FROM passage_words_v1 w CROSS JOIN passage_chunks_v1 c ON c.no = w.chunk "
+            "WHERE w.word = ? AND c.ns = ? AND EXISTS (SELECT 1 FROM nodes INDEXED BY passage_versions_v1 "
+            f"WHERE ns = c.ns AND id = c.version AND {_LIVE_VERSION})"
+        )
+        also = " AND EXISTS (SELECT 1 FROM passage_words_v1 o WHERE o.word = ? AND o.chunk = w.chunk)"
 
         def read() -> list[set[int]]:
-            count = "SELECT count(*) AS n FROM passage_words_v1 WHERE word = ?"
-            held = {word: self._fetch(count, (word,))[0]["n"] for word in {w for name in names for w in name}}
+            held = {word: self._fetch(counted, (word,))[0]["n"] for word in {w for name in names for w in name}}
             found = []
             for name in names:
                 rarest, *others = sorted(name, key=lambda word: (held[word], word))
-                also = " AND EXISTS (SELECT 1 FROM passage_words_v1 o WHERE o.word = ? AND o.chunk = w.chunk)"
-                sql = (
-                    "SELECT w.chunk AS chunk FROM passage_words_v1 w CROSS JOIN passage_chunks_v1 c ON c.no = w.chunk "
-                    f"WHERE w.word = ? AND c.ns = ?{also * len(others)}"
-                )
-                found.append({r["chunk"] for r in self._fetch(sql, (rarest, ns, *others))})
+                sql = f"{current}{also * len(others)} LIMIT ?"
+                found.append({r["chunk"] for r in self._fetch(sql, (rarest, ns, *others, most + 1))})
             return found
 
         return await self._off(read)

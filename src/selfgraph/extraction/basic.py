@@ -272,12 +272,12 @@ def _name(match: re.Match[str]) -> str:
 
 
 def capitalized_names(text: str) -> list[str]:
-    """List the distinct names in a text that capital letters mark, in text order.
+    """List the distinct names in a text that capital letters mark, in text order; none runs over a sentence end.
 
-    @param text (str): the text, at most one sentence for extraction.
+    @param text (str): the text.
     @return (list[str]): the names.
     """
-    found = (m for line in text.splitlines() for m in _CAP.finditer(line))
+    found = (m for part in _SENT.split(text) for line in part.splitlines() for m in _CAP.finditer(line))
     return list(dict.fromkeys(n for n in map(_name, found) if n))
 
 

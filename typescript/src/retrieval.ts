@@ -2535,35 +2535,92 @@ async function passageIndex(
   return store.passageIndex(ns, [...terms].sort(comparePy));
 }
 
-/** The quotable passages of a store that keeps no word index, read once and counted in memory. */
+/** The quotable passages of a store that keeps no word index, read and counted for one retrieve. */
 class PassageScan implements PassageSource {
+  private readonly nos = new Map<string, number>();
+  private readonly docs = new Map<number, PassageDoc>();
+  private readonly orders = new Map<number, Uint32Array>();
+
   constructor(
-    private readonly rows: Map<number, PassageRow>,
-    private readonly docs: Map<number, PassageDoc>,
+    private readonly store: GraphPrimitives,
+    private readonly ns: string,
+    private readonly asOf: ops.AsOf | null,
+    private readonly only: readonly string[] | null,
   ) {}
 
+  /**
+   * Read every quotable chunk, or those of the wanted source versions, a page of versions at a time.
+   *
+   * @return (AsyncGenerator<[string, string, string, string]>): each chunk's source version id, section, text, and id.
+   */
+  private async *read(): AsyncGenerator<[string, string, string, string]> {
+    for await (const versions of this.pages()) {
+      for (const [version, chunks] of await chunkTexts(this.store, this.ns, versions)) {
+        for (const chunk of chunks) yield [version, ...chunk];
+      }
+    }
+  }
+
+  /**
+   * List the source versions to read, a page at a time.
+   *
+   * @return (AsyncGenerator<string[]>): each page of source version ids.
+   */
+  private async *pages(): AsyncGenerator<string[]> {
+    if (this.only !== null) {
+      yield* ops.batches(this.only);
+      return;
+    }
+    for await (const page of ops.scanNodes(this.store, this.ns, L_SOURCE_VERSION)) {
+      yield page.filter((v) => quotable(v, this.asOf)).map((v) => v.id as string);
+    }
+  }
+
+  /**
+   * Read the chunks and where some word stems stand in them, as a store's word index does. The words of at most PASSAGE_CACHE chunks are kept for passageHolders, which reads a larger corpus again.
+   *
+   * @param _ns (string): the namespace, the one this scan is for.
+   * @param words (readonly string[]): the word stems.
+   * @return (Promise<PassageIndex>): the chunks and the counts.
+   */
   async passageIndex(_ns: string, words: readonly string[]): Promise<PassageIndex> {
     const wanted = new Set(words);
+    const rows: PassageIndex[0] = new Map();
     const held: PassageIndex[1] = new Map();
-    for (const [no, [, counts]] of this.docs) {
-      const found: Array<[number, string, number]> = [];
-      let first = 0;
-      for (const [word, n] of counts) {
-        if (wanted.has(word)) found.push([first, word, n]);
-        first += 1;
-      }
-      if (found.length) held.set(no, found);
+    for await (const [version, section, text, id] of this.read()) {
+      const no = rows.size;
+      const doc = passageDoc(section, text);
+      const [identity, quotedAs, body] = passageDigests(section, text) as [string, string, string];
+      this.nos.set(id, no);
+      rows.set(no, { no, id, version, identity, quoted: quotedAs, body, length: doc[0] });
+      if (rows.size <= PASSAGE_CACHE) this.docs.set(no, doc);
+      else this.docs.clear();
+      const found = [...doc[1]].flatMap(
+        ([word, n], first): Array<[number, string, number]> => (wanted.has(word) ? [[first, word, n]] : []),
+      );
+      if (!found.length) continue;
+      held.set(no, found);
+      this.orders.set(no, doc[2]);
     }
-    return [this.rows, held];
+    return [rows, held];
   }
 
   async passageOrders(chunks: readonly number[]): Promise<Map<number, Uint32Array>> {
-    return new Map(chunks.map((no) => [no, this.docs.get(no)![2]]));
+    return new Map(chunks.map((no) => [no, this.orders.get(no)!]));
   }
 
-  async passageHolders(_ns: string, names: readonly string[][]): Promise<Array<Set<number>>> {
+  async passageHolders(_ns: string, names: readonly string[][], _most: number): Promise<Array<Set<number>>> {
     const holding = new Map(names.flat().map((word) => [word, new Set<number>()]));
-    for (const [no, [, counts]] of this.docs) for (const word of counts.keys()) holding.get(word)?.add(no);
+    const add = (no: number, counts: Map<string, number>): void => {
+      for (const [word, nos] of holding) if (counts.has(word)) nos.add(no);
+    };
+    if (this.docs.size || !this.nos.size) for (const [no, [, counts]] of this.docs) add(no, counts);
+    else {
+      for await (const [, section, text, id] of this.read()) {
+        const no = this.nos.get(id);
+        if (no !== undefined) add(no, passageDoc(section, text)[1]);
+      }
+    }
     return names.map(([first, ...others]) => {
       const rest = others.map((word) => holding.get(word)!);
       return new Set([...holding.get(first!)!].filter((no) => rest.every((nos) => nos.has(no))));
@@ -2590,26 +2647,7 @@ async function passageSource(
 ): Promise<[PassageSource, PassageIndex]> {
   const index = only === null ? await passageIndex(store, ns, terms, asOf) : null;
   if (index !== null) return [store as PassageSource, index];
-  const rows = new Map<number, PassageRow>();
-  const docs = new Map<number, PassageDoc>();
-  const add = async (versions: string[]): Promise<void> => {
-    for (const [version, chunks] of await chunkTexts(store, ns, versions)) {
-      for (const [section, text, id] of chunks) {
-        const no = rows.size;
-        const doc = passageDoc(section, text);
-        const [identity, quotedAs, body] = passageDigests(section, text) as [string, string, string];
-        docs.set(no, doc);
-        rows.set(no, { no, id, version, identity, quoted: quotedAs, body, length: doc[0] });
-      }
-    }
-  };
-  if (only !== null) for (const batch of ops.batches([...only])) await add(batch);
-  else {
-    for await (const page of ops.scanNodes(store, ns, L_SOURCE_VERSION)) {
-      await add(page.filter((v) => quotable(v, asOf)).map((v) => v.id as string));
-    }
-  }
-  const scan = new PassageScan(rows, docs);
+  const scan = new PassageScan(store, ns, asOf, only === null ? null : [...only]);
   return [scan, await scan.passageIndex(ns, [...terms])];
 }
 
@@ -2743,6 +2781,7 @@ async function linkedRows(
   const holders = await source.passageHolders(
     ns,
     distinct.map(([, name]) => name),
+    LINK_SHARED,
   );
   const holding = new Map(distinct.map(([key], i) => [key, holders[i]!]));
   let best = 0;
