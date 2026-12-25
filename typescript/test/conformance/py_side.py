@@ -7039,20 +7039,24 @@ async def renamed_types(graph):
     await g.relations.update(first.id, set_properties={"role": "dev"})
     await g.relations.create("person:ann", "WORKS_AT", "company:globex", event_time="2024-01-01T00:00:00Z")
     await g.preferences.create("person:ann", "employer", "company:globex", about_entity="company:acme")
-    await g.decisions.create(
-        "Join", steps=[first.id], actor_entity="company:acme", alternative_entities=["company:globex"]
+    join = await g.decisions.create(
+        "Join", steps=[first.id], actor_entity="company:acme", alternative_entities=["company:globex"], status="active"
     )
     await g.entities.create("Acme Corp", "Company", id="company:acme-corp")
     await g.entities.merge("company:acme", "company:acme-corp")
     await g.entities.create("Ann", "Employer")
+    await g.decisions.update(join.id, status="completed")
     plan = await g.maintenance.rename_type("company", "Employer")
     done = await g.maintenance.rename_type("company", "Employer", dry_run=False)
+    moved = await g.decisions.get(ids.decision_id("employer:acme", "Join"))
+    earlier = await g.decisions.get(moved.id, known_at=join.created_at)
     relation_noop = await g.maintenance.rename_type("works at", "WORKS_AT", kind="relation", dry_run=False)
     relation = await g.maintenance.rename_type("works at", "employed_by", kind="relation", dry_run=False)
     return to_jsonable(
         {
             "plan": plan,
             "done": done,
+            "decision": [moved.status, [c.status for c in moved.status_history], earlier.status],
             "relation": relation,
             "relation_noop": relation_noop,
             "edges": [

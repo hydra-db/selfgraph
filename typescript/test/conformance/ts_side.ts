@@ -8179,16 +8179,20 @@ async function renamedTypes(graph: SelfGraph): Promise<unknown> {
   await g.relations.update(first.id, { set_properties: { role: "dev" } });
   await g.relations.create("person:ann", "WORKS_AT", "company:globex", { event_time: "2024-01-01T00:00:00Z" });
   await g.preferences.create("person:ann", "employer", "company:globex", { about_entity: "company:acme" });
-  await g.decisions.create("Join", {
+  const join = await g.decisions.create("Join", {
     steps: [first.id],
     actor_entity: "company:acme",
     alternative_entities: ["company:globex"],
+    status: "active",
   });
   await g.entities.create("Acme Corp", "Company", { id: "company:acme-corp" });
   await g.entities.merge("company:acme", "company:acme-corp");
   await g.entities.create("Ann", "Employer");
+  await g.decisions.update(join.id, { status: "completed" });
   const plan = await g.maintenance.renameType("company", "Employer");
   const done = await g.maintenance.renameType("company", "Employer", { dry_run: false });
+  const moved = (await g.decisions.get(ids.decisionId("employer:acme", "Join")))!;
+  const earlier = (await g.decisions.get(moved.id, { known_at: join.created_at }))!;
   const relation_noop = await g.maintenance.renameType("works at", "WORKS_AT", { kind: "relation", dry_run: false });
   const relation = await g.maintenance.renameType("works at", "employed_by", { kind: "relation", dry_run: false });
   const edges = [];
@@ -8200,6 +8204,7 @@ async function renamedTypes(graph: SelfGraph): Promise<unknown> {
   return toJsonable({
     plan,
     done,
+    decision: [moved.status, moved.status_history.map((c) => c.status), earlier.status],
     relation,
     relation_noop,
     edges,
