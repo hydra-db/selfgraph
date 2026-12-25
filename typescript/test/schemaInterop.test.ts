@@ -314,9 +314,15 @@ describe("Neo4j graph schema interop", () => {
 const OSSIE = JSON.parse(readFileSync(new URL("../../tests/fixtures/ossie.json", import.meta.url), "utf8"));
 
 describe("Ossie import", () => {
-  it("is the inverse of the export", () => {
-    const schema = Schema.parse(OSSIE.round_trip);
+  it.each(["round_trip", "built_in_names"])("is the inverse of the export for %s", (name) => {
+    const schema = Schema.parse(OSSIE[name]);
     expect(fromOssie(toOssie(schema))).toEqual({ schema, warnings: [] });
+  });
+
+  it("drops a joined max_count stricter than the document", () => {
+    const { schema, warnings } = fromOssie(OSSIE.joins);
+    expect(schema.relations).toEqual(Schema.parse({ relations: OSSIE.joined.relations }).relations);
+    expect(warnings).toEqual(OSSIE.joined.warnings);
   });
 
   it("reads a published document and lists what it drops", () => {

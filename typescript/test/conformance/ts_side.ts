@@ -1003,7 +1003,8 @@ export function neo4jExportWarnings(): string {
 export function ossieExport(): { doc: unknown; warnings: string; imported: unknown } {
   const { result, logs } = capturedLogs(() => toJsonable(toOssie(Schema.parse(OSSIE_SPEC))));
   const fixture = JSON.parse(readFileSync(new URL("../../../tests/fixtures/ossie.json", import.meta.url), "utf8"));
-  return { doc: result, warnings: logs, imported: toJsonable([fromOssie(result), fromOssie(fixture.document)]) };
+  const imported = [result, fixture.document, fixture.joins].map((source) => fromOssie(source));
+  return { doc: result, warnings: logs, imported: toJsonable(imported) };
 }
 
 const JSON_INPUTS = ["NaN", "Infinity", "-Infinity", "1.5", "[1]", "nope"];

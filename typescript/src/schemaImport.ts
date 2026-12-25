@@ -1,7 +1,7 @@
 import { ValidationError } from "./errors.js";
 import { OSSIE_TYPES, OSSIE_VERSION } from "./export.js";
 import { normalizeRelType } from "./ids.js";
-import { pyStr } from "./internal/py.js";
+import { pyRepr, pyStr } from "./internal/py.js";
 import { asInput } from "./models.js";
 import { items, object, text } from "./neo4jSchema.js";
 import { type ParsedSchema, Schema } from "./schema.js";
@@ -74,16 +74,31 @@ function described(raw: Obj, where: string): string | null {
 }
 
 /**
+ * Collect a concept and every concept it extends, directly or not.
+ *
+ * @param name (string): the concept.
+ * @param bases (Map<string, string[]>): what each concept extends.
+ * @return (Set<string>): the names.
+ */
+function lineage(name: string, bases: Map<string, string[]>): Set<string> {
+  const line = new Set([name]);
+  for (const current of line) for (const base of bases.get(current) ?? []) line.add(base);
+  return line;
+}
+
+/**
  * Join the links of one relation type into one relation, dropping a max_count they do not share.
  *
- * A max_count is also dropped when the join would make it stricter: a cap on the to side counts every from type together, and two links of one from type would share its cap.
+ * A max_count is also dropped when the join would make it stricter: a cap on the to side counts every from type together, and two links that one entity type has, its own or inherited, would share its cap. Only a document read without loss, whose links are all as the export writes them, keeps the caps it joins.
  *
  * @param rtype (string): the normalized relation type.
  * @param group (Link[]): its links.
+ * @param lines (Set<string>[]): each entity type with every type it extends.
+ * @param lossless (boolean): the document was read without a warning.
  * @param warnings (string[]): the running warnings, extended in place.
  * @return (Obj): the relation, ready to validate.
  */
-function joined(rtype: string, group: Link[], warnings: string[]): Obj {
+function joined(rtype: string, group: Link[], lines: Set<string>[], lossless: boolean, warnings: string[]): Obj {
   const labels = group.map((link) => link.label).join(", ");
   const bySource = new Map<string, Set<string>>();
   for (const link of group) {
@@ -91,8 +106,13 @@ function joined(rtype: string, group: Link[], warnings: string[]): Obj {
     bySource.set(link.source, new Set([...(bySource.get(link.source) ?? []), ...reached]));
   }
   const reach = [...bySource.values()].map((targets) => JSON.stringify([...targets].sort()));
-  const exported = group.every((link) => link.exported);
-  const repeated = bySource.size < group.length && !exported;
+  const written = [...bySource].flatMap(([source, targets]) =>
+    [...targets].map((target) => `${source}.${rtype}${targets.size > 1 ? `_${target}` : ""}`),
+  );
+  const named = written.length === group.length && group.every((link) => link.exported && written.includes(link.label));
+  const alike = new Set(group.map(({ caps }) => `${caps.from} ${caps.to}`)).size === 1;
+  const exported = lossless && new Set(reach).size === 1 && named && alike;
+  const repeated = !exported && lines.some((line) => group.filter((link) => line.has(link.source)).length > 1);
   if (repeated || new Set(reach).size > 1) {
     warnings.push(`relation ${rtype}: joins ${labels}, so each from type allows every to type`);
   }
@@ -233,8 +253,13 @@ export function fromOssie(document: unknown): SchemaImport {
   if (data.version != null && data.version !== OSSIE_VERSION) {
     warnings.push(`ontology: version ${pyStr(data.version)} is read as ${OSSIE_VERSION}`);
   }
+  const seen = new Set<string>();
   const concepts = raws.map((raw, i) => {
     const name = text(Object.hasOwn(raw, "name") ? raw.name : raw.concept, `${key}[${i}].name`);
+    if (seen.has(name)) {
+      throw new ValidationError(`${key}[${i}].name ${pyRepr(name)} is declared twice`, { field: `${key}[${i}].name` });
+    }
+    seen.add(name);
     if (raw.type !== "EntityType" && raw.type !== "ValueType") {
       throw new ValidationError(`${key}[${i}].type must be 'EntityType' or 'ValueType'`, {
         field: `${key}[${i}].type`,
@@ -253,6 +278,9 @@ export function fromOssie(document: unknown): SchemaImport {
     addLost(`value type ${name}`, others(raw, VALUE_KEYS), warnings);
   }
   const links = new Map<string, Link[]>();
+  const extending = new Map<string, string[]>();
+  const related = new Set([...entityNames, "Any"].filter((name) => !values.has(name)));
+  const writtenValues = new Set<string>(Object.values(OSSIE_TYPES));
   const read = (owner: string, item: unknown, i: number): Obj[] => {
     const relationship = object(item, `${owner}.relationships[${i}]`);
     const name = text(relationship.name, `${owner}.relationships[${i}].name`);
@@ -269,9 +297,13 @@ export function fromOssie(document: unknown): SchemaImport {
     const lost = others(relationship, RELATIONSHIP_KEYS);
     for (const role of roles) lost.push(...others(role, ["concept", "name"]).map((k) => `role ${k}`));
     const properties: Obj[] = [];
-    if (entityNames.has(target) || (target === "Any" && !values.has(target))) {
+    const isValue =
+      !roles.length || (writtenValues.has(target) && verbalizedAs(relationship, `{${owner}} has ${name} {${target}}`));
+    if (!isValue && related.has(target)) {
       const [rtype, link] = ossieLink(owner, name, target, relationship, lost);
-      links.set(rtype, [...(links.get(rtype) ?? []), link]);
+      const group = links.get(rtype) ?? [];
+      group.push({ ...link, targets: [target].filter((concept) => entityNames.has(concept)) });
+      links.set(rtype, group);
     } else if (values.has(target) || OSSIE_VALUES.has(target)) {
       properties.push(ossieProperty(owner, name, target, relationship, values, lost, warnings));
     } else {
@@ -283,12 +315,15 @@ export function fromOssie(document: unknown): SchemaImport {
   };
   const entities = entityConcepts.map(([owner, raw]) => {
     const bases = extended(owner, raw).filter((base) => base !== "Any" || entityNames.has("Any"));
+    extending.set(owner, bases);
     const parent = bases.find((base) => entityNames.has(base)) ?? null;
     const dropped = bases.filter((base) => base !== parent).map((base) => `extends ${base}`);
     addLost(owner, [...others(raw, ENTITY_KEYS), ...dropped], warnings);
     const properties = items(raw, "relationships", owner).flatMap((item, i) => read(owner, item, i));
     return { name: owner, description: described(raw, owner), parent, properties };
   });
-  const relations = [...links].map(([rtype, group]) => joined(rtype, group, warnings));
+  const lines = [...extending.keys()].map((name) => lineage(name, extending));
+  const lossless = !warnings.length;
+  const relations = [...links].map(([rtype, group]) => joined(rtype, group, lines, lossless, warnings));
   return { schema: asInput(Schema, { name: data.name ?? null, entities, relations }, "schema")!, warnings };
 }

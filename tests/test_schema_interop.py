@@ -366,9 +366,16 @@ def test_constraint_property_names_must_be_a_list():
 OSSIE = json.loads((Path(__file__).parent / "fixtures" / "ossie.json").read_text())
 
 
-def test_ossie_import_is_the_inverse_of_the_export():
-    schema = Schema.model_validate(OSSIE["round_trip"])
+@pytest.mark.parametrize("name", ["round_trip", "built_in_names"])
+def test_ossie_import_is_the_inverse_of_the_export(name):
+    schema = Schema.model_validate(OSSIE[name])
     assert Schema.from_ossie(schema.to_ossie()) == (schema, [])
+
+
+def test_ossie_import_drops_a_joined_max_count_stricter_than_the_document():
+    schema, warnings = Schema.from_ossie(OSSIE["joins"])
+    assert schema.relations == Schema.model_validate({"relations": OSSIE["joined"]["relations"]}).relations
+    assert warnings == OSSIE["joined"]["warnings"]
 
 
 def test_ossie_import_reads_a_published_document_and_lists_what_it_drops():

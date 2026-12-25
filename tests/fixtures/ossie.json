@@ -27,6 +27,37 @@
       }
     ]
   },
+  "built_in_names": {"name": "names",
+    "entities": [{"name": "Any"}, {"name": "String"}, {"name": "Person", "properties": [{"name": "email"}]}],
+    "relations": [
+      {"type": "OWNS", "from": {"types": ["Person"]}, "to": {"types": ["Any"]}},
+      {"type": "HAS_EMAIL", "from": {"types": ["Person"]}, "to": {"types": ["String"]}}
+    ]
+  },
+  "joins": {"concepts": [
+      {"name": "Agent", "type": "EntityType", "relationships": [
+        {"name": "owns", "roles": [{"concept": "Car"}], "multiplicity": "ManyToOne"},
+        {"name": "rents", "roles": [{"concept": "Car"}], "multiplicity": "ManyToOne"}
+      ]},
+      {"name": "Payee", "type": "EntityType", "relationships": [{"name": "Rents", "roles": [{"concept": "House"}], "multiplicity": "ManyToOne"}]},
+      {"name": "Employee", "type": "EntityType", "extends": ["Agent", "Payee"], "relationships": [{"name": "Owns", "roles": [{"concept": "House"}], "multiplicity": "ManyToOne"}]},
+      {"name": "Car", "type": "EntityType", "relationships": [{"name": "HOLDS", "roles": [{"concept": "Agent"}], "multiplicity": "OneToOne", "verbalizes": ["{Car} holds {Agent}"]}]},
+      {"name": "House", "type": "EntityType", "relationships": [{"name": "HOLDS", "roles": [{"concept": "Agent"}], "multiplicity": "OneToOne", "verbalizes": ["{House} holds {Agent}"]}]}
+  ]},
+  "joined": {"relations": [
+      {"type": "OWNS", "from": {"types": ["Agent", "Employee"]}, "to": {"types": ["Car", "House"]}},
+      {"type": "RENTS", "from": {"types": ["Agent", "Payee"]}, "to": {"types": ["Car", "House"]}},
+      {"type": "HOLDS", "from": {"types": ["Car", "House"], "max_count": 1}, "to": {"types": ["Agent"]}}
+    ],
+    "warnings": [
+      "Employee: left out extends Payee",
+      "relation OWNS: joins Agent.owns, Employee.Owns, so each from type allows every to type",
+      "relation OWNS: left out from.max_count, as it does not hold for Agent.owns, Employee.Owns together",
+      "relation RENTS: joins Agent.rents, Payee.Rents, so each from type allows every to type",
+      "relation RENTS: left out from.max_count, as it does not hold for Agent.rents, Payee.Rents together",
+      "relation HOLDS: left out to.max_count, as it does not hold for Car.HOLDS, House.HOLDS together"
+    ]
+  },
   "document": {
     "version": "0.2.0",
     "name": "people",
@@ -51,6 +82,7 @@
         ]
       },
       {"name": "Agent", "type": "EntityType"},
+      {"name": "Boolean", "type": "EntityType"},
       {
         "name": "Payee",
         "type": "EntityType",
@@ -70,6 +102,7 @@
         "properties": [{"name": "nr", "type": "integer"}, {"name": "phone", "type": "json"}, {"name": "retired", "type": "boolean"}]
       },
       {"name": "Agent"},
+      {"name": "Boolean"},
       {"name": "Payee"}
     ],
     "relations": [
@@ -105,6 +138,7 @@
     [[], "ossie ontology must be an object, got array"],
     [{"entities": []}, "an Ossie ontology needs at least one concept in concepts"],
     [{"concepts": [{"type": "EntityType"}]}, "concepts[0].name must be a non-empty string, got None"],
+    [{"concepts": [{"name": "A", "type": "ValueType"}, {"name": "A"}]}, "concepts[1].name 'A' is declared twice"],
     [{"concepts": [{"name": "A", "type": "Thing"}]}, "concepts[0].type must be 'EntityType' or 'ValueType'"],
     [
       {"concepts": [{"name": "A", "type": "EntityType", "relationships": [{"name": "r", "multiplicity": "1"}]}]},

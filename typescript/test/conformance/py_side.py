@@ -935,7 +935,7 @@ def ossie_export():
     """
     doc, warnings = captured_logs(lambda: Schema.model_validate(OSSIE_SPEC).to_ossie())
     fixture = json.loads((Path(__file__).parents[3] / "tests" / "fixtures" / "ossie.json").read_text())
-    imported = [Schema.from_ossie(source)._asdict() for source in (doc, fixture["document"])]
+    imported = [Schema.from_ossie(source)._asdict() for source in (doc, fixture["document"], fixture["joins"])]
     return {"doc": to_jsonable(doc), "warnings": warnings, "imported": to_jsonable(imported)}
 
 
