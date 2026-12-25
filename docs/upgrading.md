@@ -93,6 +93,9 @@ details. Do not delete the Kuzu file before the migration finishes.
   `unknown_key`, so write `read_only: true`.
 - An MCP token must be ASCII. Before: the server started with a token such as `töken`.
   After: it stops with `invalid_setting`, so make one with `openssl rand -hex 32`.
+- With a schema that gives `Manager` the parent `Person`, a type filter now includes
+  subtypes. Before: `entities.list(type="Person")` left managers out. After: it returns
+  them too, so check `entity.type == "Person"` where you want only that type.
 
 ## Changed ids
 

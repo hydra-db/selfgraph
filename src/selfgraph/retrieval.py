@@ -64,7 +64,7 @@ from .models import (
     Subgraph,
     TermCoverage,
 )
-from .schema import canonical_entity_type, contradiction_caps, relation_type_forms
+from .schema import canonical_entity_type, contradiction_caps, entity_type_spellings, relation_type_forms
 from .terms import definition_index, expand_tokens, grounded_terms, relation_phrases, schema_forms, spells, stem
 
 _log = logging.getLogger("selfgraph")
@@ -2991,7 +2991,8 @@ async def search(
 
     @param graph (SelfGraph): the open graph.
     @param query (str): the query.
-    @param types (list[str] | None): the entity types to keep; a schema alias matches its type. None keeps all.
+    @param types (list[str] | None): the entity types to keep; a schema alias matches its type, and a type its
+        subtypes. None keeps all.
     @param kinds (tuple[str, ...]): "entity", "passage", or both.
     @param k (int): the most hits to return.
     @param seeds (str): the seeding tier for entities.
@@ -3004,8 +3005,10 @@ async def search(
         asked = _ops.explicit(as_of)
         valid = None if asked is None else await _ops.preferences_as_of(graph.store, ns, asked)
         key = partial(_ops.entity_type_key, canonical=partial(canonical_entity_type, schema=graph.schema))
-        wanted = None if types is None else {key(t) for t in types}
-        keep = None if wanted is None else _seedscan.TypeKeep(key, wanted)
+        keep = None
+        if types is not None:
+            spelled = (s for t in types for s in entity_type_spellings(_ops._clean_text(t), graph.schema))
+            keep = _seedscan.TypeKeep(key, {key(s) for s in spelled})
         scored, tier, tokens = await _seed(graph, ns, query, k, seeds, asked, valid, keep, code=True)
         for e, score in scored:
             folded, doc = _entity_doc(e)

@@ -178,6 +178,17 @@ def test_search_ranks_entities_and_passages_with_code_aware_words():
     assert [h.kind for h in run(g.search("charge card", kinds=["passage"])).hits] == ["passage"]
 
 
+def test_search_types_include_schema_subtypes():
+    schema = {"entities": [{"name": "Person"}, {"name": "Manager", "parent": "Person"}, {"name": "Place"}]}
+    g = fresh_graph("search", schema=schema)
+    run(g.insert.facts({"entities": [{"type": t, "name": f"Ann {t}"} for t in ("Person", "Manager", "Place")]}))
+    for types, expected in (
+        (["person"], ["manager:ann-manager", "person:ann-person"]),
+        (["Manager"], ["manager:ann-manager"]),
+    ):
+        assert sorted(h.id for h in run(g.search("ann", types=types)).hits) == expected
+
+
 def test_search_reranks_the_hits_on_one_scale():
     g = code_graph(reranker=Reranker())
     custom = run(g.search("charge card"))

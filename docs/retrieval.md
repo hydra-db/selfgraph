@@ -485,8 +485,8 @@ found.hits[0].id  # "function:billing.chargecard"
 | `tiers` | `seeds` and `rerank`, the tiers that ran. |
 
 - Entities come from the [seeding tiers](#seeding-tiers), with their seed
-  score. `types` keeps only those types, ignoring case, a schema alias matching
-  its type. `kinds` takes `entity`, `passage`, or both (the default).
+  score. `types` keeps only those types and their schema subtypes, ignoring
+  case, a schema alias matching its type. `kinds` takes `entity`, `passage`, or both (the default).
 - Passages are the chunks of every source version `retrieve` could quote,
   scored by BM25 against the chunk text. A passage that holds two query words
   next to each other, in the query's order, gets a bonus for each such pair, so

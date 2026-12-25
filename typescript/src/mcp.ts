@@ -870,8 +870,8 @@ export const TOOLS: Tool[] = [
     name: "list_entities",
     description:
       "List entities, optionally filtered by type and/or name (an exact, case-sensitive match on the current " +
-      "name). placeholder true lists only the placeholders still waiting for their entity, false only the rest. " +
-      "Paged via next_cursor.",
+      "name). With a schema, type also lists its subtypes. placeholder true lists only the placeholders still waiting " +
+      "for their entity, false only the rest. Paged via next_cursor.",
     input: { type: optStr, name: optStr, limit, cursor, placeholder: z.boolean().nullish() },
     run: (g, a) =>
       g.entities.list({ type: a.type, name: a.name, limit: a.limit, cursor: a.cursor, placeholder: a.placeholder }),
@@ -882,7 +882,8 @@ export const TOOLS: Tool[] = [
       "Look up the entities a name could mean, by the rules entity resolution merges with: a name or alias match " +
       "ignoring case scores 1, and with fuzzy a similar name scores its similarity. Returns {entity, score, matched} " +
       "items, best first, then by id. Use it to get an id for neighbors or find_path. Pass external_id " +
-      "({system: id}, one pair) instead of name to match an external id exactly.",
+      "({system: id}, one pair) instead of name to match an external id exactly. With a schema, type also keeps its " +
+      "subtypes.",
     input: {
       name: optStr,
       external_id: z.record(z.string(), z.string()).nullish(),
@@ -1451,10 +1452,10 @@ export const TOOLS: Tool[] = [
     description:
       "Rank the entities and source passages matching a query, best first, without walking the graph or building " +
       "context. Each hit has kind (entity or passage), id, score, matched (the query words it holds), and the entity " +
-      "or passage. kinds limits the hit kinds and types the entity types. seeds and rerank are tiers as in retrieve. " +
-      "Use it to find ids for neighbors, find_path, or retrieve with entity_ids. Decisions, preferences, and relations " +
-      "are not hits, so no hits does not mean the graph holds nothing on the topic: call retrieve for them. as_of, " +
-      "known_at, valid_from, valid_to, and valid_mode work as in retrieve.",
+      "or passage. kinds limits the hit kinds and types the entity types, with their schema subtypes. seeds and " +
+      "rerank are tiers as in retrieve. Use it to find ids for neighbors, find_path, or retrieve with entity_ids. " +
+      "Decisions, preferences, and relations are not hits, so no hits does not mean the graph holds nothing on the " +
+      "topic: call retrieve for them. as_of, known_at, valid_from, valid_to, and valid_mode work as in retrieve.",
     input: {
       query: str,
       types: optList,
