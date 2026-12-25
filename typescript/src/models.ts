@@ -1243,6 +1243,7 @@ export interface UnsupportedSentence {
   sentence: string;
   cited: number[];
   missing: string[];
+  closest: number | null;
 }
 
 export interface CitationReport {
@@ -1336,6 +1337,7 @@ export interface TermCoverage {
   status: "entity" | "type" | "definition" | "relation" | "property" | "passage" | "value" | "schema_only" | "missing";
   matches: string[];
   certified: boolean;
+  matched: "name" | "alias" | null;
 }
 
 export interface MatchedValue {
@@ -1346,8 +1348,16 @@ export interface MatchedValue {
 }
 
 export interface MissingInformation {
-  reason: "no_terms" | "not_stored" | "schema_only" | "not_connected" | "hub_only" | "no_shared_passage";
+  reason:
+    | "no_terms"
+    | "not_stored"
+    | "schema_only"
+    | "not_connected"
+    | "hub_only"
+    | "no_shared_passage"
+    | "empty_graph";
   terms: string[];
+  suggestion: string | null;
 }
 
 export interface AmbiguousEntity {
@@ -1368,6 +1378,7 @@ export interface AnswerabilityReport {
   terms: TermCoverage[];
   missing: string[];
   connected: boolean;
+  hops: number | null;
   hub_only: string[][];
   matched_values: MatchedValue[];
   missing_information: MissingInformation[];

@@ -37,7 +37,7 @@ from ._serde import (
     from_iso,
     preference_edge_type,
 )
-from ._unicode import DECIMAL_CLASS, WORD_CLASS, LazyPattern, lower
+from ._unicode import DECIMAL_CLASS, LETTER_CLASS, WORD_CLASS, LazyPattern, lower
 from .errors import StoreError, ValidationError
 from .extraction.chunking import count_tokens
 from .ids import _FORMAT, _TRADE_MARKS, _fold_name, _word_runs, content_hash, embedding_key, normalize_text, profile_id
@@ -162,6 +162,34 @@ _FILLER = frozenset(
         "your",
     }
 )
+_FUNCTION = (
+    frozenset({"also", "am", "been", "being", "both", "but", "each", "he", "her", "here", "him", "his", "if"})
+    | frozenset({"may", "might", "must", "no", "nor", "not", "only", "she", "so", "than", "then", "these", "this"})
+    | frozenset({"those", "too", "us", "very", "yes", "yet"})
+)
+_FOREIGN_WORDS = (
+    frozenset({"le", "la", "les", "un", "une", "des", "du", "de", "au", "aux", "et", "ou", "en", "dans", "sur"})
+    | frozenset({"est", "sont", "été", "être", "ce", "cet", "cette", "ces", "qui", "que", "ne", "pas", "se", "sa"})
+    | frozenset({"ses", "leur", "leurs", "il", "elle", "ils", "elles", "nous", "vous", "je", "y", "avec", "sans"})
+    | frozenset({"sous", "entre", "aussi", "mais", "donc", "dont", "où", "lui", "ont", "el", "los", "las", "una"})
+    | frozenset({"unos", "unas", "del", "al", "es", "fue", "ser", "su", "sus", "lo", "por", "para", "como", "más"})
+    | frozenset({"pero", "este", "esta", "estos", "estas", "gli", "di", "della", "dei", "degli", "delle", "dello"})
+    | frozenset({"alla", "agli", "alle", "nel", "nella", "nei", "negli", "ed", "è", "sono", "che", "da", "dal"})
+    | frozenset({"dalla", "sul", "sulla", "tra", "fra", "non", "anche", "più", "os", "um", "uma", "umas", "do"})
+    | frozenset({"dos", "das", "na", "nas", "em", "ao", "aos", "é", "são", "foi", "seu", "sua", "com", "não", "pelo"})
+    | frozenset({"pela", "der", "dem", "ein", "eine", "einer", "eines", "und", "oder", "ist", "sind", "wird"})
+    | frozenset({"werden", "wurde", "zu", "zum", "zur", "im", "vom", "bei", "aus", "von", "sich", "nicht", "auch"})
+    | frozenset({"auf", "nach", "wie", "dass", "sie", "à", "par", "pour", "notre", "nos", "votre", "vos", "per"})
+    | frozenset({"für", "mit", "einen", "einem", "durch", "über", "unter", "aber", "er", "wir", "ihr", "ihre", "vor"})
+    | frozenset({"bis"})
+)
+_ASKING = (
+    frozenset({"ever", "else", "still", "now", "before", "wer", "wen", "wem", "wessen", "wo", "wohin", "woher"})
+    | frozenset({"wann", "warum", "welche", "welcher", "welches", "welchen", "quoi", "quand", "comment", "pourquoi"})
+    | frozenset({"quel", "quelle", "quels", "quelles", "combien", "quién", "quiénes", "dónde", "qué", "cuándo"})
+    | frozenset({"cómo", "cuál", "cuáles", "cuánto", "chi", "dove", "cosa", "quale", "quali", "perché", "quanto"})
+    | frozenset({"quem", "onde", "qual", "quais"})
+)
 _IRREGULAR = LazyPattern(rf"(?<![{WORD_CLASS}])(?:won|can)['’ʼ]t(?![{WORD_CLASS}])")
 _CLITIC = LazyPattern(
     rf"n(?<=[{WORD_CLASS}]n)['’ʼ]t(?![{WORD_CLASS}])|['’ʼ](?<=[{WORD_CLASS}]['’ʼ])(?:s|ll|re|ve|d|m)(?![{WORD_CLASS}])"
@@ -272,6 +300,7 @@ _MAX_MATCHES = 10
 _VALUE_POOL = 200
 _MAX_VALUE_CHARS = 200
 _DECISION_TERMS = frozenset({"decide", "decided", "decision"})
+_TYPE_PLURALS = {"people": "person"}
 DIRECTIONS = ("out", "in", "both")
 MAX_DEPTH = 4
 MAX_TERMS = 1000
@@ -327,6 +356,9 @@ def _plain(text: str) -> str:
     @return (str): the folded text without accents on its Latin letters.
     """
     return normalize_text(_ACCENT.sub(r"\1", unicodedata.normalize("NFD", _fold(text))))
+
+
+_SOFT = frozenset(map(_plain, _FUNCTION | _FOREIGN_WORDS | _ASKING))
 
 
 def _runs(folded: str) -> list[str]:
@@ -4078,6 +4110,20 @@ def _question_words(question: str, names: Iterable[str], figures: bool = False) 
     return [s for w in split(question) for s in _segments(w, inside, reach) if s not in _FILLER]
 
 
+def _soft_words(question: str) -> set[str]:
+    """Find the function words of a question, which count as terms only when they spell a stored name.
+
+    A word counts in lowercase, or capitalized as the first word, so May and US in mid-sentence stay terms, also when
+    the question holds the word in lowercase too.
+
+    @param question (str): the question.
+    @return (set[str]): the accent-free function words.
+    """
+    runs = _word_runs(normalize_text(question))
+    named = {_plain(w) for i, w in enumerate(runs) if w != w.lower() and (i > 0 or w[1:] != w[1:].lower())}
+    return {w for w in map(_plain, runs) if w in _SOFT and w not in named}
+
+
 def _heads(word: str) -> list[str]:
     """List the character pairs an unspaced-script name inside a word can start with, the start of every name of two or
     more characters that _segments can find there.
@@ -4149,16 +4195,17 @@ def _term_parts(term: str, explicit: bool) -> tuple[list[str], bool, str]:
     return words, explicit and (len(folded) == 1 or (bool(runs) and not words)), folded
 
 
-def _names_match(entity: Entity, words: list[str], exact: bool, folded: str) -> bool:
+def _names_match(entity: Entity, words: list[str], exact: bool, folded: str, aliases: bool = True) -> bool:
     """Report whether an entity's name or an alias matches a term split by _term_parts.
 
     @param entity (Entity): the entity.
     @param words (list[str]): the term's words.
     @param exact (bool): match the folded name exactly instead of by its words.
     @param folded (str): the folded term.
+    @param aliases (bool): also match the aliases.
     @return (bool): True when a name matches.
     """
-    names = (entity.name, *entity.aliases)
+    names = (entity.name, *entity.aliases) if aliases else (entity.name,)
     if exact:
         return any(_plain(n).strip() == folded for n in names)
     figures = _figures(folded)
@@ -4440,18 +4487,18 @@ def _reaches(
     return False
 
 
-def _reach_set(start: set[str], adjacency: dict[str, set[str]], depth: int, hubs: Collection[str]) -> set[str]:
+def _reach_set(start: set[str], adjacency: dict[str, set[str]], depth: int, hubs: Collection[str]) -> dict[str, int]:
     """Collect the entities at most depth hops from a set of entities, without passing through a hub.
 
     @param start (set[str]): the entities to walk from.
     @param adjacency (dict[str, set[str]]): the undirected neighbours of each entity.
     @param depth (int): the most hops.
     @param hubs (Collection[str]): entities the walk may end at but not pass through.
-    @return (set[str]): the start entities and every entity reached.
+    @return (dict[str, int]): the start entities and every entity reached, each with its fewest hops.
     """
-    seen = set(start)
+    seen = dict.fromkeys(start, 0)
     level = list(start)
-    for _ in range(depth):
+    for hop in range(1, depth + 1):
         if not level:
             break
         following = []
@@ -4460,7 +4507,7 @@ def _reach_set(start: set[str], adjacency: dict[str, set[str]], depth: int, hubs
                 continue
             for other in adjacency.get(node, ()):
                 if other not in seen:
-                    seen.add(other)
+                    seen[other] = hop
                     following.append(other)
         level = following
     return seen
@@ -4468,21 +4515,22 @@ def _reach_set(start: set[str], adjacency: dict[str, set[str]], depth: int, hubs
 
 def _term_links(
     linked: dict[str, set[str]], adjacency: dict[str, set[str]], depth: int, hubs: Collection[str]
-) -> tuple[list[list[str]], list[list[str]]]:
+) -> tuple[list[list[str]], list[list[str]], int | None]:
     """List the pairs of terms whose entities do not connect within depth hops, and the pairs only a hub joins.
 
     @param linked (dict[str, set[str]]): each term's matched entities.
     @param adjacency (dict[str, set[str]]): the undirected neighbours of each entity.
     @param depth (int): the most hops.
     @param hubs (Collection[str]): entities a path may end at but not pass through.
-    @return (tuple[list[list[str]], list[list[str]]]): the pairs not joined, and the pairs joined only through a hub.
+    @return (tuple[list[list[str]], list[list[str]], int | None]): the pairs not joined, the pairs joined only through
+        a hub, and the most hops between the entities of two joined terms, or None when no two terms join.
     """
     names = list(linked)
     if len(names) < 2:
-        return [], []
-    free: dict[str, set[str]] = {}
-    guarded: dict[str, set[str]] = {}
-    reached: dict[tuple[frozenset[str], bool], set[str]] = {}
+        return [], [], None
+    free: dict[str, dict[str, int]] = {}
+    guarded: dict[str, dict[str, int]] = {}
+    reached: dict[tuple[frozenset[str], bool], dict[str, int]] = {}
     for term in names:
         key = frozenset(linked[term])
         free_key = (key, False)
@@ -4496,14 +4544,16 @@ def _term_links(
             guarded[term] = reached[guarded_key]
     hub_only: list[list[str]] = []
     apart: list[list[str]] = []
+    hops: int | None = None
     for index, a in enumerate(names):
         for b in names[index + 1 :]:
-            if linked[b] & free[a]:
-                if hubs and not linked[b] & guarded[a]:
+            if linked[b] & free[a].keys():
+                hops = max(hops or 0, min(free[a][eid] for eid in linked[b] if eid in free[a]))
+                if hubs and not linked[b] & guarded[a].keys():
                     hub_only.append([a, b])
             else:
                 apart.append([a, b])
-    return apart, hub_only
+    return apart, hub_only, hops
 
 
 def _stored_values(terms: list[str], explicit: bool, entities: Iterable[Entity]) -> dict[str, list[MatchedValue]]:
@@ -4658,6 +4708,7 @@ def answerability(
     if terms is None:
         terms = _graph_terms(question, entities, forms)
     dates = set() if explicit else _date_words(question)
+    soft = set() if explicit else _soft_words(question)
     entity_types, relation_types = types or ({e.type for e in entities}, {r.type for r in relations})
     held = grounded_terms(schema, entity_types, relation_types)
     type_names = set(entity_types) | {e.name for e in (schema.entities if schema is not None else ())}
@@ -4669,11 +4720,13 @@ def answerability(
     )
     matched: dict[str, tuple[list[str], bool, set[str]]] = {}
     linked: dict[str, set[str]] = {}
+    by_name: dict[str, bool] = {}
     ambiguities: list[TermAmbiguity] = []
     for term in terms:
         words, exact, folded = _term_parts(term, explicit)
         named_by = [e for e in entities if _names_match(e, words, exact, folded)]
         found = {e.id for e in named_by}
+        by_name[term] = any(_names_match(e, words, exact, folded, aliases=False) for e in named_by)
         ambiguity = _ambiguity(term, folded, named_by)
         if ambiguity is not None:
             ambiguities.append(ambiguity)
@@ -4703,6 +4756,8 @@ def answerability(
     owners_of: dict[str, set[str]] = {}
     for term in terms:
         words, exact, found = matched[term]
+        if not found and term in soft:
+            continue
         groups = _digit_groups(_plain(term))
         status, certified = "entity" if found else "missing", False
         if not found and not exact:
@@ -4712,7 +4767,9 @@ def answerability(
             stems = _stems(_tokens(question) | _tokens(term))
             need = _stems(g for w in words for g in _grams(w))
             heard = (spoken, _phrase(term))
+            typed = [_TYPE_PLURALS.get(w, w) for w in words]
             for kind, named in kinds:
+                spoken_as = [words, typed] if kind == "type" and typed != words else [words]
                 if kind == "passage" and has_decisions and len(words) == 1 and stem(words[0]) in _DECISION_TERMS:
                     status, found = "type", {"Decision"}
                     break
@@ -4726,10 +4783,11 @@ def answerability(
                         and _holds_groups(_plain(form), groups)
                         and _holds_numbers(_numbers(_plain(form)), numbers)
                         if kind == "passage"
-                        else _covers(words, form, True, figures, groups, numbers)
+                        else any(_covers(ws, form, True, figures, groups, numbers) for ws in spoken_as)
                         and (kind != "relation" or _says(form, phrases, heard))
                         if kind != "type" or form in type_names
-                        else _covers(words, form, False, figures, groups, numbers) and spells(form, stems, _tokens)
+                        else any(_covers(ws, form, False, figures, groups, numbers) for ws in spoken_as)
+                        and spells(form, stems, _tokens)
                     )
                 ]
                 hits = [hit for form in covered for hit in named[form]]
@@ -4755,11 +4813,14 @@ def answerability(
             continue
         if status == "passage":
             quoted.append(found)
+        named = ("name" if by_name[term] else "alias") if status == "entity" else None
         coverage.append(
-            TermCoverage(term=term, status=status, matches=sorted(found)[:_MAX_MATCHES], certified=certified)
+            TermCoverage(
+                term=term, status=status, matches=sorted(found)[:_MAX_MATCHES], certified=certified, matched=named
+            )
         )
     joining = {term: linked.get(term) or owners_of[term] for term in terms if term in linked or term in owners_of}
-    apart, hub_only = _term_links(joining, adjacency, depth, hubs)
+    apart, hub_only, hops = _term_links(joining, adjacency, depth, hubs)
     missing = [c.term for c in coverage if c.status in ("schema_only", "missing")]
     shared = not quoted or bool(set.intersection(*quoted))
     connected = not apart and shared
@@ -4777,6 +4838,7 @@ def answerability(
         terms=coverage,
         missing=missing,
         connected=connected,
+        hops=hops,
         hub_only=hub_only,
         matched_values=[v for term in terms for v in values.get(term, [])[:_MAX_MATCHES]],
         missing_information=_missing_information(coverage, apart, hub_only, shared),
@@ -4950,6 +5012,26 @@ async def _answer_keys_of(
     return owners, vocabulary
 
 
+_MAX_TYPO_WORD = 40
+_LETTER = LazyPattern(f"[{LETTER_CLASS}]")
+
+
+def _edits(word: str) -> set[str]:
+    """The stems of the words one deleted, swapped, changed, or added letter away from a word, trying the letters of its
+    own alphabet.
+
+    @param word (str): the folded word.
+    @return (set[str]): the stems, the word's own left out.
+    """
+    letters = set("abcdefghijklmnopqrstuvwxyz") | set(word)
+    for start in {ord(c) & ~127 for c in word if not c.isascii() and not _UNSPACED.match(c)}:
+        letters.update(c for c in map(chr, range(start, start + 128)) if _LETTER.match(c) and _plain(c) == c)
+    splits = [(word[:i], word[i:]) for i in range(len(word) + 1)]
+    words = {a + b[1:] for a, b in splits if b} | {a + b[1] + b[0] + b[2:] for a, b in splits if len(b) > 1}
+    words |= {a + c + b[1:] for a, b in splits if b for c in letters} | {a + c + b for a, b in splits for c in letters}
+    return {stem(w) for w in words} - {stem(word)}
+
+
 async def check_answerable(
     graph: SelfGraph, question: str, *, terms: list[str] | None, as_of: AsOf | None, depth: int
 ) -> AnswerabilityReport:
@@ -5028,5 +5110,27 @@ async def check_answerable(
             has_decisions=bool(decisions),
             values=values,
         )
+    if (
+        report.verdict == "not_answerable"
+        and report.missing
+        and await _empty_reason(graph.store, ns, "") == "empty_graph"
+    ):
+        report.missing_information = [MissingInformation(reason="empty_graph", terms=report.missing)]
+    close = {
+        info.terms[0]: _edits(_plain(info.terms[0]))
+        for info in report.missing_information
+        if info.reason == "not_stored" and not seeded and 2 < len(info.terms[0]) <= _MAX_TYPO_WORD
+        if all(map(_LETTER.match, info.terms[0]))
+    }
+    if close:
+        near = set().union(*close.values())
+        held = entities if index is None else await index[0](sorted(f"word:{w}" for w in near), False)
+        named: dict[str, tuple[str, str]] = {}
+        for e in held:
+            for w in () if e.placeholder else map(stem, _plain_runs(_fold(e.name))):
+                named[w] = min(named.get(w, (e.id, e.name)), (e.id, e.name))
+        for info in report.missing_information:
+            if info.reason == "not_stored" and info.terms[0] in close:
+                info.suggestion = min((named[w] for w in close[info.terms[0]] if w in named), default=("", None))[1]
     report.truncated = seeded
     return report

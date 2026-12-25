@@ -21,7 +21,7 @@ import { loads, loadsStored } from "./internal/json.js";
 import { MARK_CLASS } from "./internal/marks.js";
 import { comparePy, cpLen, NON_ASCII, pyFloatRepr, pyRepr, pyStrip } from "./internal/py.js";
 import { epochMicros, fromIso, toIso } from "./internal/time.js";
-import { DECIMAL_CLASS, lower, WORD_CLASS } from "./internal/unicode.js";
+import { DECIMAL_CLASS, LETTER_CLASS, lower, WORD_CLASS } from "./internal/unicode.js";
 import {
   L_CHUNK,
   L_ENTITY,
@@ -119,6 +119,30 @@ export const FILLER = new Set(
   (
     "about all any can could describe does explain find give i know list many me much my our please should show " +
     "tell there we where whom whose would you your"
+  ).split(" "),
+);
+export const FUNCTION = new Set(
+  (
+    "also am been being both but each he her here him his if may might must no nor not only she so than then these " +
+    "this those too us very yes yet"
+  ).split(" "),
+);
+export const FOREIGN_WORDS = new Set(
+  (
+    "le la les un une des du de au aux et ou en dans sur est sont été être ce cet cette ces qui que ne pas se sa ses " +
+    "leur leurs il elle ils elles nous vous je y avec sans sous entre aussi mais donc dont où lui ont el los las una " +
+    "unos unas del al es fue ser su sus lo por para como más pero este esta estos estas gli di della dei degli delle " +
+    "dello alla agli alle nel nella nei negli ed è sono che da dal dalla sul sulla tra fra non anche più os um uma " +
+    "umas do dos das na nas em ao aos é são foi seu sua com não pelo pela der dem ein eine einer eines und oder ist " +
+    "sind wird werden wurde zu zum zur im vom bei aus von sich nicht auch auf nach wie dass sie à par pour notre nos " +
+    "votre vos per für mit einen einem durch über unter aber er wir ihr ihre vor bis"
+  ).split(" "),
+);
+const ASKING = new Set(
+  (
+    "ever else still now before wer wen wem wessen wo wohin woher wann warum welche welcher welches welchen quoi " +
+    "quand comment pourquoi quel quelle quels quelles combien quién quiénes dónde qué cuándo cómo cuál cuáles cuánto " +
+    "chi dove cosa quale quali perché quanto quem onde qual quais"
   ).split(" "),
 );
 
@@ -239,6 +263,8 @@ const MAX_MATCHES = 10;
 const VALUE_POOL = 200;
 const MAX_VALUE_CHARS = 200;
 const DECISION_TERMS = new Set(["decide", "decided", "decision"]);
+const LETTER = new RegExp(`^[${LETTER_CLASS}]$`, "u");
+const TYPE_PLURALS = new Map([["people", "person"]]);
 
 export const STRATEGIES = ["bfs", "dfs", "ppr"] as const;
 
@@ -263,6 +289,8 @@ export function fold(text: string): string {
 export function plain(text: string): string {
   return normalizeText(fold(text).normalize("NFD").replace(ACCENT, "$1"));
 }
+
+const SOFT = new Set([...FUNCTION, ...FOREIGN_WORDS, ...ASKING].map(plain));
 
 /**
  * Split folded text into its letter and digit runs in order, dropping stopwords and endings other than n't.
@@ -4867,6 +4895,21 @@ function questionWords(question: string, names: Iterable<string>, figures = fals
 }
 
 /**
+ * Find the function words of a question, which count as terms only when they spell a stored name.
+ *
+ * A word counts in lowercase, or capitalized as the first word, so May and US in mid-sentence stay terms, also when the question holds the word in lowercase too.
+ *
+ * @param question (string): the question.
+ * @return (Set<string>): the accent-free function words.
+ */
+function softWords(question: string): Set<string> {
+  const runs = wordRuns(normalizeText(question));
+  const isLower = (w: string): boolean => w === w.toLowerCase();
+  const named = new Set(runs.filter((w, i) => !isLower(w) && (i > 0 || !isLower(w.slice(1)))).map(plain));
+  return new Set(runs.map(plain).filter((w) => SOFT.has(w) && !named.has(w)));
+}
+
+/**
  * List the character pairs an unspaced-script name inside a word can start with, the start of every name of two or more characters that segments can find there.
  *
  * @param word (string): one accent-free word, or a name's words joined.
@@ -4958,10 +5001,11 @@ function termParts(term: string, explicit: boolean): [string[], boolean, string]
  * @param words (string[]): the term's words.
  * @param exact (boolean): match the folded name exactly instead of by its words.
  * @param folded (string): the folded term.
+ * @param aliases (boolean): also match the aliases.
  * @return (boolean): true when a name matches.
  */
-function namesMatch(entity: Entity, words: string[], exact: boolean, folded: string): boolean {
-  const names = [entity.name, ...entity.aliases];
+function namesMatch(entity: Entity, words: string[], exact: boolean, folded: string, aliases = true): boolean {
+  const names = aliases ? [entity.name, ...entity.aliases] : [entity.name];
   if (exact) return names.some((n) => pyStrip(plain(n)) === folded);
   const figs = figures(folded);
   const groups = digitGroups(folded);
@@ -5286,24 +5330,24 @@ function reaches(
  * @param adjacency (Map<string, Set<string>>): the undirected neighbours of each entity.
  * @param depth (number): the most hops.
  * @param hubs (ReadonlySet<string>): entities the walk may end at but not pass through.
- * @return (Set<string>): the start entities and every entity reached.
+ * @return (Map<string, number>): the start entities and every entity reached, each with its fewest hops.
  */
 function reachSet(
   start: Set<string>,
   adjacency: Map<string, Set<string>>,
   depth: number,
   hubs: ReadonlySet<string>,
-): Set<string> {
-  const seen = new Set(start);
+): Map<string, number> {
+  const seen = new Map([...start].map((eid) => [eid, 0]));
   let level = [...start];
-  for (let hop = 0; hop < depth; hop++) {
+  for (let hop = 1; hop <= depth; hop++) {
     if (!level.length) break;
     const following: string[] = [];
     for (const node of level) {
       if (hubs.has(node) && !start.has(node)) continue;
       for (const other of adjacency.get(node) ?? []) {
         if (!seen.has(other)) {
-          seen.add(other);
+          seen.set(other, hop);
           following.push(other);
         }
       }
@@ -5320,19 +5364,19 @@ function reachSet(
  * @param adjacency (Map<string, Set<string>>): the undirected neighbours of each entity.
  * @param depth (number): the most hops.
  * @param hubs (ReadonlySet<string>): entities a path may end at but not pass through.
- * @return ({ apart: [string, string][], hubOnly: [string, string][] }): the pairs not joined, and the pairs joined only through a hub.
+ * @return ({ apart: [string, string][], hubOnly: [string, string][], hops: number | null }): the pairs not joined, the pairs joined only through a hub, and the most hops between the entities of two joined terms, or null when no two terms join.
  */
 function termLinks(
   linked: Map<string, Set<string>>,
   adjacency: Map<string, Set<string>>,
   depth: number,
   hubs: ReadonlySet<string>,
-): { apart: [string, string][]; hubOnly: [string, string][] } {
+): { apart: [string, string][]; hubOnly: [string, string][]; hops: number | null } {
   const named = [...linked.keys()];
-  if (named.length < 2) return { apart: [], hubOnly: [] };
+  if (named.length < 2) return { apart: [], hubOnly: [], hops: null };
   const none = new Set<string>();
-  const reached = new Map<string, Set<string>>();
-  const withinCached = (ids: Set<string>, useHubs: boolean): Set<string> => {
+  const reached = new Map<string, Map<string, number>>();
+  const withinCached = (ids: Set<string>, useHubs: boolean): Map<string, number> => {
     const key = `${useHubs ? "h" : "f"}:${JSON.stringify([...ids].sort(comparePy))}`;
     let set = reached.get(key);
     if (!set) {
@@ -5345,17 +5389,20 @@ function termLinks(
   const guarded = hubs.size ? new Map(named.map((term) => [term, withinCached(linked.get(term)!, true)])) : free;
   const hubOnly: [string, string][] = [];
   const apart: [string, string][] = [];
+  let hops: number | null = null;
   named.forEach((a, i) => {
     for (const b of named.slice(i + 1)) {
       const goal = linked.get(b)!;
-      if ([...goal].some((id) => free.get(a)!.has(id))) {
+      const reach = free.get(a)!;
+      if ([...goal].some((id) => reach.has(id))) {
+        hops = Math.max(hops ?? 0, Math.min(...[...goal].flatMap((id) => reach.get(id) ?? [])));
         if (hubs.size && ![...goal].some((id) => guarded.get(a)!.has(id))) hubOnly.push([a, b]);
       } else {
         apart.push([a, b]);
       }
     }
   });
-  return { apart, hubOnly };
+  return { apart, hubOnly, hops };
 }
 
 /**
@@ -5470,19 +5517,51 @@ function missingInformation(
   hubOnly: [string, string][],
   shared: boolean,
 ): MissingInformation[] {
-  if (!coverage.length) return [{ reason: "no_terms", terms: [] }];
+  if (!coverage.length) return [{ reason: "no_terms", terms: [], suggestion: null }];
   const out: MissingInformation[] = [];
   for (const { status, term } of coverage) {
-    if (status === "missing") out.push({ reason: "not_stored", terms: [term] });
-    if (status === "schema_only") out.push({ reason: "schema_only", terms: [term] });
+    if (status === "missing") out.push({ reason: "not_stored", terms: [term], suggestion: null });
+    if (status === "schema_only") out.push({ reason: "schema_only", terms: [term], suggestion: null });
   }
-  for (const terms of apart) out.push({ reason: "not_connected", terms });
-  for (const terms of hubOnly) out.push({ reason: "hub_only", terms });
+  for (const terms of apart) out.push({ reason: "not_connected", terms, suggestion: null });
+  for (const terms of hubOnly) out.push({ reason: "hub_only", terms, suggestion: null });
   if (!shared) {
     const terms = coverage.filter((c) => c.status === "passage").map((c) => c.term);
-    out.push({ reason: "no_shared_passage", terms });
+    out.push({ reason: "no_shared_passage", terms, suggestion: null });
   }
   return out;
+}
+
+/**
+ * Index the relations both ways between their endpoints, and find the hubs among them.
+ *
+ * @param relations (Relation[]): the relations.
+ * @return ([Map<string, Set<string>>, Set<string>]): each entity's neighbours, and the ids with HUB_DEGREE relations or more.
+ */
+function relationGraph(relations: Relation[]): [Map<string, Set<string>>, Set<string>] {
+  const adjacency = new Map<string, Set<string>>();
+  const degree = new Map<string, number>();
+  const link = (a: string, b: string) => adjacency.set(a, (adjacency.get(a) ?? new Set<string>()).add(b));
+  for (const r of relations) {
+    link(r.from_entity, r.to_entity);
+    link(r.to_entity, r.from_entity);
+    for (const eid of new Set([r.from_entity, r.to_entity])) degree.set(eid, (degree.get(eid) ?? 0) + 1);
+  }
+  return [adjacency, new Set([...degree].filter(([, n]) => n >= HUB_DEGREE).map(([eid]) => eid))];
+}
+
+/**
+ * The verdict for a question's coverage.
+ *
+ * @param missing (number): how many terms nothing stored covers.
+ * @param total (number): how many terms were checked.
+ * @param joined (boolean): whether the covered terms connect without a hub.
+ * @return (AnswerabilityReport["verdict"]): the verdict.
+ */
+function verdictOf(missing: number, total: number, joined: boolean): AnswerabilityReport["verdict"] {
+  if (missing === total) return "not_answerable";
+  if (missing) return "partial";
+  return joined ? "answerable" : "uncertain";
 }
 
 /**
@@ -5522,6 +5601,7 @@ export function answerability(
   const explicit = terms !== null;
   const asked = terms ?? graphTerms(question, entities, found);
   const dates = explicit ? new Set<string>() : dateWords(question);
+  const soft = explicit ? new Set<string>() : softWords(question);
   const entityTypes = new Set(types?.[0] ?? entities.map((e) => e.type));
   const relationTypes = new Set(types?.[1] ?? relations.map((r) => r.type));
   const held = groundedTerms(schema, entityTypes, relationTypes);
@@ -5538,11 +5618,16 @@ export function answerability(
   ];
   const matches = new Map<string, readonly [string[], boolean, string[]]>();
   const linked = new Map<string, Set<string>>();
+  const byName = new Map<string, boolean>();
   const ambiguities: TermAmbiguity[] = [];
   for (const term of asked) {
     const [words, exact, folded] = termParts(term, explicit);
     const namedBy = entities.filter((e) => namesMatch(e, words, exact, folded));
     const matched = namedBy.map((e) => e.id);
+    byName.set(
+      term,
+      namedBy.some((e) => namesMatch(e, words, exact, folded, false)),
+    );
     const ambiguity = ambiguityOf(term, folded, namedBy);
     if (ambiguity !== null) ambiguities.push(ambiguity);
     matches.set(term, [words, exact, matched]);
@@ -5555,15 +5640,7 @@ export function answerability(
       .filter(([text, stems]) => !anchors.length || anchors.some((a) => holds(a, stems, text))),
   );
   kinds.push(["passage", new Map([...said.keys()].map((text) => [text, [[passages.get(text)!, false] as const]]))]);
-  const adjacency = new Map<string, Set<string>>();
-  const degree = new Map<string, number>();
-  const link = (a: string, b: string) => adjacency.set(a, (adjacency.get(a) ?? new Set<string>()).add(b));
-  for (const r of relations) {
-    link(r.from_entity, r.to_entity);
-    link(r.to_entity, r.from_entity);
-    for (const eid of new Set([r.from_entity, r.to_entity])) degree.set(eid, (degree.get(eid) ?? 0) + 1);
-  }
-  const hubs = new Set([...degree].filter(([, n]) => n >= HUB_DEGREE).map(([eid]) => eid));
+  const [adjacency, hubs] = relationGraph(relations);
   const stored = held.relation;
   if (linked.size) {
     const around = near(new Set([...linked.values()].flatMap((ids) => [...ids])), adjacency, depth - 1);
@@ -5575,6 +5652,7 @@ export function answerability(
   const joining = new Map<string, Set<string>>();
   for (const term of asked) {
     const [words, exact, entityIds] = matches.get(term)!;
+    if (!entityIds.length && soft.has(term)) continue;
     const groups = digitGroups(plain(term));
     let matched = entityIds;
     let status: TermCoverage["status"] = matched.length ? "entity" : "missing";
@@ -5586,6 +5664,10 @@ export function answerability(
       const stems = stemSet([...tokens(question), ...tokens(term)]);
       const need = stemSet(words.flatMap(grams));
       const heard = [spoken, phrase(term)];
+      const typed = words.map((w) => TYPE_PLURALS.get(w) ?? w);
+      const coversAs = (kind: TermCoverage["status"], form: string, substring: boolean): boolean =>
+        covers(words, form, substring, figs, groups, wanted) ||
+        (kind === "type" && covers(typed, form, substring, figs, groups, wanted));
       const names = (kind: TermCoverage["status"], form: string): boolean =>
         kind === "passage"
           ? holds(need, said.get(form)!, form) &&
@@ -5593,8 +5675,8 @@ export function answerability(
             holdsGroups(plain(form), groups) &&
             holdsNumbers(numbers(plain(form)), wanted)
           : kind !== "type" || typeNames.has(form)
-            ? covers(words, form, true, figs, groups, wanted) && (kind !== "relation" || says(form, phrases, heard))
-            : covers(words, form, false, figs, groups, wanted) && spells(form, stems, tokens);
+            ? coversAs(kind, form, true) && (kind !== "relation" || says(form, phrases, heard))
+            : coversAs(kind, form, false) && spells(form, stems, tokens);
       for (const [kind, named] of kinds) {
         if (kind === "passage" && hasDecisions && words.length === 1 && DECISION_TERMS.has(stem(words[0]!))) {
           status = "type";
@@ -5634,22 +5716,25 @@ export function answerability(
     if (status === "missing" && dates.has(term)) continue;
     if (status === "passage") quoted.push(new Set(matched));
     if (status === "entity" || status === "value") joining.set(term, new Set(matched));
-    coverage.push({ term, status, matches: [...new Set(matched)].sort(comparePy).slice(0, MAX_MATCHES), certified });
+    coverage.push({
+      term,
+      status,
+      matches: [...new Set(matched)].sort(comparePy).slice(0, MAX_MATCHES),
+      certified,
+      matched: status === "entity" ? (byName.get(term) ? "name" : "alias") : null,
+    });
   }
-  const { apart, hubOnly } = termLinks(joining, adjacency, depth, hubs);
+  const { apart, hubOnly, hops } = termLinks(joining, adjacency, depth, hubs);
   const missing = coverage.filter((c) => c.status === "schema_only" || c.status === "missing").map((c) => c.term);
   const shared = !quoted.length || [...quoted[0]!].some((cid) => quoted.every((cids) => cids.has(cid)));
   const connected = !apart.length && shared;
-  let verdict: AnswerabilityReport["verdict"] = "answerable";
-  if (missing.length === coverage.length) verdict = "not_answerable";
-  else if (missing.length) verdict = "partial";
-  else if (!connected || hubOnly.length) verdict = "uncertain";
   return {
     question,
-    verdict,
+    verdict: verdictOf(missing.length, coverage.length, connected && !hubOnly.length),
     terms: coverage,
     missing,
     connected,
+    hops,
     hub_only: hubOnly,
     matched_values: asked.flatMap((term) => (values.get(term) ?? []).slice(0, MAX_MATCHES)),
     missing_information: missingInformation(coverage, apart, hubOnly, shared),
@@ -5827,6 +5912,40 @@ async function answerKeysOf(store: GraphPrimitives, ns: string, entities: Entity
   return [owners, vocabulary];
 }
 
+const MAX_TYPO_WORD = 40;
+
+/**
+ * The stems of the words one deleted, swapped, changed, or added letter away from a word, trying the letters of its own alphabet.
+ *
+ * @param word (string): the folded word.
+ * @return (Set<string>): the stems, the word's own left out.
+ */
+function edits(word: string): Set<string> {
+  const chars = [...word];
+  const letters = new Set([..."abcdefghijklmnopqrstuvwxyz", ...chars]);
+  for (const c of chars) {
+    const start = c.codePointAt(0)! & ~127;
+    if (start === 0 || UNSPACED.test(c)) continue;
+    for (let at = start; at < start + 128; at++) {
+      const other = String.fromCodePoint(at);
+      if (LETTER.test(other) && plain(other) === other) letters.add(other);
+    }
+  }
+  const words = new Set<string>();
+  for (let i = 0; i <= chars.length; i++) {
+    const [a, b] = [chars.slice(0, i).join(""), chars.slice(i)];
+    if (b.length) words.add(a + b.slice(1).join(""));
+    if (b.length > 1) words.add(a + b[1] + b[0] + b.slice(2).join(""));
+    for (const c of letters) {
+      if (b.length) words.add(a + c + b.slice(1).join(""));
+      words.add(a + c + b.join(""));
+    }
+  }
+  const out = new Set([...words].map(stem));
+  out.delete(stem(word));
+  return out;
+}
+
 /**
  * Read the namespace and judge whether it holds what a question asks about; see answerability. A store with a seedCandidates read is judged, when asOf is null, over the entities the question names and those within depth hops of them, and the report has truncated set to true. Any other store is judged, when asOf is null, from what answerReads reads through answerIndex, for the same report as a full read. A term no graph record covers is then looked for in the quotable source passages, as retrieve quotes them, and in the title, summary, and rationale of each decision retrieve can show, which counts as a passage with the decision's id, and last in the string property values of the entities: all of them, or those already read on a store with a seedCandidates read.
  *
@@ -5914,6 +6033,35 @@ export async function checkAnswerable(
       decisions.length > 0,
       values,
     );
+  }
+  if (
+    report.verdict === "not_answerable" &&
+    report.missing.length &&
+    (await emptyReason(store, ns, "")) === "empty_graph"
+  ) {
+    report.missing_information = [{ reason: "empty_graph", terms: report.missing, suggestion: null }];
+  }
+  const close = new Map<string, Set<string>>();
+  for (const { reason, terms: held } of report.missing_information) {
+    const word = held[0] ?? "";
+    if (reason !== "not_stored" || seeded || cpLen(word) < 3 || cpLen(word) > MAX_TYPO_WORD) continue;
+    if ([...word].every((c) => LETTER.test(c))) close.set(word, edits(plain(word)));
+  }
+  if (close.size) {
+    const near = [...new Set([...close.values()].flatMap((words) => [...words]))].sort(comparePy);
+    const keys = near.map((w) => `word:${w}`);
+    const held = index === null ? entities : await index[0](keys, false);
+    const named = new Map<string, Entity>();
+    for (const e of [...held].sort((a, b) => comparePy(a.id, b.id))) {
+      if (e.placeholder) continue;
+      for (const w of plainRuns(fold(e.name)).map(stem)) if (!named.has(w)) named.set(w, e);
+    }
+    for (const info of report.missing_information) {
+      const words = info.reason === "not_stored" ? close.get(info.terms[0]!) : undefined;
+      if (words === undefined) continue;
+      const found = [...words].flatMap((w) => named.get(w) ?? []);
+      info.suggestion = found.sort((a, b) => comparePy(a.id, b.id))[0]?.name ?? null;
+    }
   }
   if (seeded) report.truncated = true;
   return report;
