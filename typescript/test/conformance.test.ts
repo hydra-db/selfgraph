@@ -276,7 +276,7 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
   it("counts tokens and splits chunks the same around a NEL or a byte order mark in both languages", async () => {
     const result = await tokenChunks();
     expect(result).toEqual(py("token_chunks", "-", "-"));
-    expect(result[2]).toEqual({ tokens: 2, chunks: [[0, 3]] });
+    expect(result[2]).toEqual({ tokens: 2, estimate: 2, chunks: [[0, 3]] });
   });
 
   it("decides ignore patterns and file languages the same in both languages", () => {

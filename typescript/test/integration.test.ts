@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { getEncoding } from "js-tiktoken";
 import neo4j from "neo4j-driver";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as chunking from "../src/chunking.js";
@@ -1812,6 +1813,110 @@ function suite(spec: StoreSpec) {
     }
   });
 
+  it("cuts a long property value in the context and keeps it in the subgraph", async () => {
+    const g = fresh();
+    await g.entities.create("Ann", "Person", { properties: { bio: "She likes tea. ".repeat(1000) } });
+    await g.entities.create("Acme", "Company");
+    await g.relations.create("person:ann", "WORKS_AT", "company:acme");
+    const result = await g.retrieve("where does Ann work");
+    expect(result.context).toContain("Ann -[WORKS_AT]-> Acme");
+    expect(result.context).toContain(`{bio=${"She likes tea. ".repeat(14).slice(0, 200)}...}`);
+    const ann = result.subgraph.entities.find((e) => e.id === "person:ann");
+    expect(ann?.properties.bio).toBe("She likes tea. ".repeat(1000));
+  });
+
+  it("holds the budget without a tokenizer and says what it left out", async () => {
+    const encoding = getEncoding("cl100k_base");
+    const g = fresh();
+    const people = Array.from({ length: 120 }, (_, i) => ({ type: "Person", name: `Person ${i}` }));
+    const jobs = people.map((_, i) => ({
+      from_entity: `person:person-${i}`,
+      type: "WORKS_AT",
+      to_entity: "company:acme",
+    }));
+    await g.insert.facts({ entities: [...people, { type: "Company", name: "Acme" }], relations: jobs });
+    chunking.setTokenizer(null);
+    try {
+      for (const budget of [50, 200, 500]) {
+        const result = await g.retrieve(null, { entity_ids: ["company:acme"], budget_tokens: budget });
+        expect(encoding.encode(result.context).length).toBeLessThanOrEqual(result.context_tokens);
+        expect(result.context_tokens).toBeLessThanOrEqual(budget);
+        expect(result.omitted_records).toBe(241 - result.context_records.length);
+        expect(result.omitted_records).toBeGreaterThan(0);
+      }
+      const full = await g.retrieve(null, { entity_ids: ["company:acme"], budget_tokens: 100_000 });
+      expect([full.omitted_records, full.context_records.length]).toEqual([0, 241]);
+    } finally {
+      chunking.setTokenizer(encoding);
+    }
+  });
+
+  it("says when max_nodes stopped the walk", async () => {
+    const g = fresh();
+    const people = Array.from({ length: 5 }, (_, i) => ({ id: `person:p${i}`, type: "Person", name: `P${i}` }));
+    const jobs = people.map((p) => ({ from_entity: p.id, type: "WORKS_AT", to_entity: "company:acme" }));
+    await g.insert.facts({ entities: people });
+    await g.insert.facts({ entities: [{ type: "Company", name: "Acme" }], relations: jobs });
+    for (const strategy of ["bfs", "dfs", "ppr"] as const) {
+      const cut = await g.retrieve(null, { entity_ids: ["company:acme"], max_nodes: 3, strategy });
+      const whole = await g.retrieve(null, { entity_ids: ["company:acme"], max_nodes: 6, strategy });
+      expect([cut.subgraph.entities.length, cut.max_nodes_reached]).toEqual([3, true]);
+      expect([whole.subgraph.entities.length, "max_nodes_reached" in whole]).toEqual([6, false]);
+    }
+  });
+
+  it("caps the quoted passages with max_passages", async () => {
+    const g = fresh();
+    await g.entities.create("Ann", "Person");
+    for (let i = 0; i < 3; i++) {
+      await g.insert.text(`Ann note ${i} about tea.`, { source_id: `note-${i}`, facts: { entities: [] } });
+    }
+    const counts = [];
+    for (const n of [0, 1, 6]) {
+      const result = await g.retrieve("Ann tea", { max_passages: n });
+      counts.push(result.context_records.filter((r) => r.kind === "passage").length);
+    }
+    expect(counts).toEqual([0, 1, 3]);
+    await expect(g.retrieve("Ann", { max_passages: -1 })).rejects.toThrow("max_passages must be >= 0, got -1");
+  });
+
+  it("keeps only the given types, relation types, and sources", async () => {
+    const g = fresh();
+    await g.entities.create("Ann", "Person");
+    await g.entities.create("Acme", "Company");
+    await g.relations.create("person:ann", "WORKS_AT", "company:acme");
+    const facts = {
+      entities: [{ type: "City", name: "Lisbon" }],
+      relations: [{ from_entity: "person:ann", type: "LIVES_IN", to_entity: "city:lisbon" }],
+    };
+    await g.insert.text("Ann moved to Lisbon.", { source_id: "turn-1", facts });
+    await g.insert.text("Ann likes Acme.", { source_id: "turn-2", facts: { entities: [] } });
+    const shape = (result: { subgraph: { entities: { id: string }[]; relations: { type: string }[] } }) => [
+      result.subgraph.entities.map((e) => e.id).sort(),
+      result.subgraph.relations.map((r) => r.type).sort(),
+    ];
+    expect(shape(await g.retrieve("Ann", { types: ["person", "City"] }))).toEqual([
+      ["city:lisbon", "person:ann"],
+      ["LIVES_IN"],
+    ]);
+    expect(shape(await g.retrieve("Ann", { relation_types: ["works at"] }))).toEqual([
+      ["company:acme", "person:ann"],
+      ["WORKS_AT"],
+    ]);
+    const sourced = await g.retrieve("Ann Lisbon Acme", { source_ids: ["turn-1"] });
+    expect(shape(sourced)).toEqual([["city:lisbon", "person:ann"], ["LIVES_IN"]]);
+    expect(new Set(sourced.context_records.filter((r) => r.kind === "passage").map((r) => r.source_id))).toEqual(
+      new Set(["turn-1"]),
+    );
+    expect(shape(await g.retrieve(null, { entity_ids: ["company:acme"], types: ["City"] }))).toEqual([
+      ["city:lisbon", "company:acme"],
+      [],
+    ]);
+    await expect(g.retrieve("Ann", { relation_types: [] })).rejects.toThrow(
+      "relation_types must name at least one relation type",
+    );
+  });
+
   describe("retrieval context", () => {
     const ENTITIES = [
       { type: "Person", name: "Ann" },
@@ -1835,6 +1940,7 @@ function suite(spec: StoreSpec) {
     const counter = (countTokens: (text: string) => number): void => {
       vi.spyOn(chunking, "loadTokenizer").mockResolvedValue({
         countTokens,
+        contextTokens: countTokens,
         chunkText: chunking.chunkText,
         exact: true,
       });

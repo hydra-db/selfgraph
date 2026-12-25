@@ -36,6 +36,7 @@ _CLOSING = re.compile(r"(?:^|[ \t]+)#+$")
 _FENCE = re.compile(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})")
 _FENCE_END = re.compile(r" {0,3}(`{3,}|~{3,})[ \t]*")
 _LIST = re.compile(r"( {0,3})(?:[-*+]|[0-9]{1,9}[.)])(?=[ \t]|$)")
+_RUN = re.compile(r"([A-Za-z]+)|([0-9]+)|([\x80-\U0010ffff]+)|(\n)|[!-/:-@\[-`{-~]+")
 
 
 def _encoder() -> Encoding | None:
@@ -70,6 +71,39 @@ def count_tokens(text: str) -> int:
     if enc is None:
         return max(1, len(text) // 4)
     return len(_encode(enc, text))
+
+
+def context_tokens(text: str) -> int:
+    """Count tokens with tiktoken when installed, else by estimate_tokens, as retrieve's budget counts them.
+
+    @param text (str): the text to measure.
+    @return (int): the token count, 0 for empty text.
+    """
+    enc = _encoder()
+    return estimate_tokens(text) if enc is None else len(_encode(enc, text))
+
+
+def estimate_tokens(text: str) -> int:
+    """Estimate tokens per run of text so the count stays above tiktoken's on most text.
+
+    A run of ASCII letters counts one token per 4 letters, digits one per 3, punctuation one per 2, a newline one,
+    and other characters one per 2 UTF-8 bytes, an emoji 3.
+
+    @param text (str): the text to measure.
+    @return (int): the estimate, 0 for empty text.
+    """
+    total = 0
+    for m in _RUN.finditer(text):
+        letters, digits, wide, newline = m.groups()
+        if letters:
+            total += ceil(len(letters) / 4)
+        elif digits:
+            total += ceil(len(digits) / 3)
+        elif wide:
+            total += ceil(sum(2 if ord(c) < 0x800 else 3 if ord(c) < 0x10000 else 6 for c in wide) / 2)
+        else:
+            total += 1 if newline else ceil(len(m.group()) / 2)
+    return total
 
 
 def _encode(enc: Encoding, text: str) -> list[int]:

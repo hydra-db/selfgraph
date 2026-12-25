@@ -91,7 +91,7 @@ from selfgraph.errors import (
     surface_hint,
     unsupported_read,
 )
-from selfgraph.extraction.chunking import chunk_markdown, chunk_text, count_tokens
+from selfgraph.extraction.chunking import chunk_markdown, chunk_text, count_tokens, estimate_tokens
 from selfgraph.extraction.extractor import (
     LLMExtractor,
     _DecOut,
@@ -904,6 +904,7 @@ TOKEN_CHUNK_TEXTS = [
     "rocket \U0001f680 \x85\U0001f680 \ufeff\U0001f680 end",
     "\x85",
     "\ufeff",
+    "José Müller 12345 [Person] -[WORKS_AT]-> 東京 \U0001f600!\nok",
 ]
 
 
@@ -928,13 +929,14 @@ def node_port_order(folder):
 
 
 def token_chunks():
-    """Count tokens and split chunks of texts with a NEL or a byte order mark.
+    """Count and estimate tokens and split chunks of texts with a NEL or a byte order mark.
 
-    @return (list): each text's token count and chunk offsets.
+    @return (list): each text's token count, token estimate, and chunk offsets.
     """
     return [
         {
             "tokens": count_tokens(text),
+            "estimate": estimate_tokens(text),
             "chunks": [[c.start_offset, c.end_offset] for c in chunk_text(text, max_tokens=3, overlap_tokens=0)],
         }
         for text in TOKEN_CHUNK_TEXTS

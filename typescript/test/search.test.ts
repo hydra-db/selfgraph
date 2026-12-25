@@ -486,6 +486,19 @@ function suite(spec: StoreSpec): void {
     expect(chain.verdict).toBe("uncertain");
   });
 
+  it("search keeps only the passages and entities of the given sources", async () => {
+    const g = open();
+    await g.insert.text("Ann moved to Lisbon.", {
+      source_id: "turn-1",
+      facts: { entities: [{ type: "City", name: "Lisbon" }] },
+    });
+    await g.insert.text("Lisbon trams are yellow.", { source_id: "turn-2", facts: { entities: [] } });
+    const ids = (result: SearchResult) => result.hits.map((h) => h.passage?.source_id ?? h.id).sort(comparePy);
+    expect(ids(await g.search("Lisbon", { source_ids: ["turn-2"] }))).toEqual(["turn-2"]);
+    expect(ids(await g.search("Lisbon", { source_ids: ["turn-1"] }))).toEqual(["city:lisbon", "turn-1"]);
+    await expect(g.search("a", { source_ids: [] })).rejects.toThrow("source_ids must name at least one source id");
+  });
+
   it("search validates its arguments", async () => {
     const g = open();
     const cases: Array<[string, object, string]> = [

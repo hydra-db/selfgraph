@@ -216,6 +216,20 @@ function suite(spec: StoreSpec): void {
     }
   });
 
+  it("quotes evidence that does not name the entity", async () => {
+    const g = open();
+    await g.entities.create("Ann", "Person");
+    const facts = {
+      entities: [{ type: "City", name: "Lisbon" }],
+      relations: [{ from_entity: "person:ann", type: "LIVES_IN", to_entity: "city:lisbon" }],
+    };
+    await g.insert.text("I moved to Lisbon last spring.", { source_id: "turn-1", facts });
+    const result = await g.retrieve(null, { entity_ids: ["person:ann"], depth: 1 });
+    expect(result.context_records.filter((r) => r.kind === "passage").map((r) => r.text)).toEqual([
+      "I moved to Lisbon last spring.",
+    ]);
+  });
+
   it("takes a query or entity_ids and rejects a missing id", async () => {
     const g = await graph();
     for (const [call, message] of [
@@ -243,6 +257,45 @@ const cli = (args: string[], input?: string) =>
 
 beforeAll(buildCli);
 afterAll(close);
+
+it("takes the passage and filter options on the CLI and MCP", async () => {
+  const facts = {
+    entities: [
+      { type: "Person", name: "Ann" },
+      { type: "Company", name: "Acme" },
+    ],
+    relations: [{ from_entity: "person:ann", type: "WORKS_AT", to_entity: "company:acme" }],
+  };
+  const shell = (args: string[], input?: string) =>
+    runCli(["--store", "kuzu", "--uri", join(dir, "filters.kuzu"), "--namespace", "cli_filters", ...args], {
+      input,
+      env: { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined },
+    });
+  expect(shell(["insert", "facts", "-"], JSON.stringify(facts)).code).toBe(0);
+  const args = ["retrieve", "Ann", "--type", "Person", "--relation-type", "WORKS_AT", "--max-passages", "0"];
+  const out = shell(args).out as { subgraph: { entities: { id: string }[] }; omitted_records: number };
+  expect([out.subgraph.entities.map((e) => e.id), out.omitted_records]).toEqual([["person:ann"], 0]);
+  expect((shell(["retrieve", "Ann", "--source-id", "none"]).out as { context: string }).context).toBe("");
+  expect((shell(["search", "Ann", "--source-id", "none"]).out as { hits: unknown[] }).hits).toEqual([]);
+
+  await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri: tempKuzu("sg-filters-mcp-"), namespace: "mcp_filters" });
+  expect((await callTool("insert_facts", { facts })).isError).toBe(false);
+  await callTool("insert_text", { text: "Ann works at Acme.", source_id: "note", facts: { entities: [] } });
+  const found = await callTool("retrieve", {
+    query: "Ann Acme",
+    max_passages: 0,
+    types: ["Person"],
+    include_subgraph: true,
+  });
+  const result = found.result as { subgraph: { entities: { id: string }[] }; context_records: { kind: string }[] };
+  expect(result.subgraph.entities.map((e) => e.id)).toEqual(["person:ann"]);
+  expect(result.context_records.some((r) => r.kind === "passage")).toBe(false);
+  const sourced = await callTool("retrieve", { query: "Ann Acme", relation_types: ["WORKS_AT"], source_ids: ["note"] });
+  expect(sourced.result).toMatchObject({ omitted_records: 0, context_tokens: expect.any(Number) });
+  expect((sourced.result as { context: string }).context).not.toContain("WORKS_AT");
+  const hits = await callTool("search", { query: "Ann", source_ids: ["note"] });
+  expect((hits.result as { hits: { kind: string }[] }).hits.map((h) => h.kind)).toEqual(["passage"]);
+});
 
 it("retrieves from --entity on the CLI and entity_ids on MCP", async () => {
   expect(cli(["insert", "facts", "-"], JSON.stringify(FACTS)).code).toBe(0);

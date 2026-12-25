@@ -1192,6 +1192,12 @@ export interface RetrievalResult {
   conflicts: RelationConflict[];
   truncated?: boolean;
   similar?: string[];
+  /** Tokens in context, by the same count as budget_tokens. */
+  context_tokens: number;
+  /** Context records the budget left out. */
+  omitted_records: number;
+  /** True when max_nodes stopped the walk with more entities to reach. */
+  max_nodes_reached?: boolean;
 }
 
 export interface UnsupportedSentence {

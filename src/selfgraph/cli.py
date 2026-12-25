@@ -437,6 +437,10 @@ async def _retrieve(graph, args):
         rerank=args.rerank,
         diversity=args.diversity,
         context_format=args.context_format,
+        max_passages=args.max_passages,
+        types=args.type,
+        relation_types=args.relation_type,
+        source_ids=args.source_id,
     )
     if result.reason is not None:
         _note(args, f"retrieve found no context: {result.reason}")
@@ -1925,6 +1929,10 @@ def build_parser() -> argparse.ArgumentParser:
     rt.add_argument("--k", type=int, default=20, help="seed count (default 20)")
     rt.add_argument("--max-nodes", type=int, default=200, help="entity cap (default 200)")
     rt.add_argument("--budget-tokens", type=int, default=3000, help="context budget (default 3000)")
+    rt.add_argument("--max-passages", type=int, default=6, help="most source passages, 0 for none (default 6)")
+    rt.add_argument("--type", action="append", help="keep only entities of this type and its subtypes (repeatable)")
+    rt.add_argument("--relation-type", action="append", help="walk and keep only this relation type (repeatable)")
+    rt.add_argument("--source-id", action="append", help="keep only what this source supports (repeatable)")
     rt.add_argument("--as-of", type=_time("as_of"), help=f"read the graph as of this time ({_ISO})")
     rt.add_argument("--known-at", type=_time("known_at"), help=f"read only what the graph held at this time ({_ISO})")
     _add_window(rt)
@@ -1946,6 +1954,7 @@ def build_parser() -> argparse.ArgumentParser:
     se.add_argument("query", nargs="+")
     se.add_argument("--type", action="append", help="keep only entities of this type and its subtypes (repeatable)")
     se.add_argument("--kind", choices=KINDS, default=None, help="return only entities or only passages")
+    se.add_argument("--source-id", action="append", help="keep only what this source supports (repeatable)")
     se.add_argument("--k", type=int, default=20, help="most hits (default 20)")
     se.add_argument("--seeds", choices=LADDERS["seeds"], default=None, help="seeding tier (default: the level's)")
     se.add_argument("--rerank", choices=LADDERS["rerank"], default=None, help="reranking tier (default: the level's)")
@@ -1963,6 +1972,7 @@ def build_parser() -> argparse.ArgumentParser:
             as_of=a.as_of,
             known_at=a.known_at,
             **_window(a),
+            source_ids=a.source_id,
         )
     )
 

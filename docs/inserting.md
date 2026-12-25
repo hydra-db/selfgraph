@@ -917,6 +917,57 @@ One call reads all its relative times against the same now, so
 relative `since` or `until` from the cursor ([pages](retrieval.md#pages)). The `event_time` inside
 facts, schema `datetime` properties, and extracted times take ISO 8601 only.
 
+## Chat memory
+
+Store each chat message as its own source, with a `source_id` that names the
+conversation and the turn, so `retrieve` can quote the message behind a fact
+and `source_ids` can narrow a read to one conversation.
+
+**Who "I" is.** A message says "I", and the graph needs a name. With an LLM,
+tell extraction who is speaking:
+
+```python
+await graph.insert.text(
+    "I moved to Lisbon last spring.",
+    source_id="chat-1:turn-1",
+    instructions={"entities": "The speaker, I, is Ann (person:ann). Write facts about I as facts about Ann."},
+)
+```
+
+Without an LLM, pass the facts with the message, naming the speaker:
+
+```python
+facts = {
+    "entities": [{"type": "Person", "name": "Ann"}, {"type": "City", "name": "Lisbon"}],
+    "relations": [{"from_entity": "person:ann", "type": "LIVES_IN", "to_entity": "city:lisbon"}],
+}
+await graph.insert.text("I moved to Lisbon last spring.", source_id="chat-1:turn-1", facts=facts)
+```
+
+`retrieve(entity_ids=["person:ann"])` then quotes "I moved to Lisbon last
+spring." with the `LIVES_IN` fact, though the message never says "Ann".
+
+**Facts that replace each other.** By default every fact stays current. When
+Ann later says "I live in Porto now", both `LIVES_IN` relations stay current
+and `conflicts` is empty, since nothing says a person has one home. Say so in
+the schema with `max_count`, and let the newer fact retire the older with
+`contradiction="supersede"`:
+
+```python
+schema = {
+    "entities": [{"name": "Person"}, {"name": "City"}],
+    "relations": [{"type": "LIVES_IN", "from": {"types": ["Person"], "max_count": 1}, "to": {"types": ["City"]}}],
+}
+graph = SelfGraph(store=store, schema=schema, contradiction="supersede")
+```
+
+The Porto message now retires the Lisbon relation with a
+[`relation_superseded`](errors.md#relation_superseded) warning, and `retrieve`
+shows only `Ann -[LIVES_IN]-> Porto`. The Lisbon version stays in history, so
+`as_of` still reads it. With `contradiction="warn"`, both stay current and
+`conflicts` lists them for the model to weigh. See
+[contradictions](schema.md#contradictions).
+
 ## Property values
 
 Properties and metadata hold JSON values.

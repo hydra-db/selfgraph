@@ -3,7 +3,18 @@ from datetime import datetime, timezone
 from functools import partial
 
 import pytest
-from helpers import KUZU, create_entities, extracting_llm, fresh_graph, instant, new_graph, run, utc
+from helpers import (
+    KUZU,
+    cli,
+    create_entities,
+    extracting_llm,
+    fresh_graph,
+    instant,
+    mcp_session,
+    new_graph,
+    run,
+    utc,
+)
 
 from selfgraph import Entity, EntityInput, Extraction, Relation, ValidationError, _ops
 from selfgraph.extraction.chunking import count_tokens
@@ -435,7 +446,7 @@ def test_tiny_budgets_cut_to_fit_and_one_letter_names_seed():
 
 
 def test_a_line_that_overflows_the_budget_ends_the_context(monkeypatch):
-    monkeypatch.setattr("selfgraph.retrieval.count_tokens", lambda text: max(1, len(text) // 4))
+    monkeypatch.setattr("selfgraph.retrieval.context_tokens", lambda text: max(1, len(text) // 4))
     g = fresh_graph("overflow")
     run(g.entities.create("Ann", "Person", id="person:ann"))
     run(g.entities.create("Bob", "Person", id="person:bob"))
@@ -679,7 +690,7 @@ def _budget_context(*, passages=(), entities=(), relations=(), names=None, budge
 
 @pytest.mark.parametrize("names", [("A", "B", "C"), ("😀", "🚀", "🦉")])
 def test_fallback_rounding_and_unicode_do_not_exceed_budget(monkeypatch, names):
-    monkeypatch.setattr("selfgraph.retrieval.count_tokens", lambda text: max(1, len(text) // 4))
+    monkeypatch.setattr("selfgraph.retrieval.context_tokens", lambda text: max(1, len(text) // 4))
     entities = [_budget_entity(name, i) for i, name in enumerate(names)]
     full = _budget_context(entities=entities)
     assert len(full) == 41
@@ -693,7 +704,7 @@ def test_fallback_rounding_and_unicode_do_not_exceed_budget(monkeypatch, names):
 
 
 def test_rejected_passages_do_not_consume_budget_and_global_overflow_stops(monkeypatch):
-    monkeypatch.setattr("selfgraph.retrieval.count_tokens", lambda text: max(1, len(text) // 4))
+    monkeypatch.setattr("selfgraph.retrieval.context_tokens", lambda text: max(1, len(text) // 4))
     assert _budget_context(passages=["Ann\n\n[][]"], entities=[_budget_entity("A")], budget=12) == "GRAPH | A [P]"
     assert _budget_context(passages=["Ann " * 100], entities=[_budget_entity("A")], budget=4) == "GRAPH | A [P]"
     context = _budget_context(
@@ -1116,3 +1127,113 @@ def test_collect_passages_reads_each_version_batch_once(monkeypatch):
     assert calls == [1]
     assert passages
     run(g.close())
+
+
+def test_a_long_property_value_is_cut_in_the_context_and_kept_in_the_subgraph():
+    g = fresh_graph("longprop")
+    run(g.entities.create("Ann", "Person", properties={"bio": "She likes tea. " * 1000}))
+    run(g.entities.create("Acme", "Company"))
+    run(g.relations.create("person:ann", "WORKS_AT", "company:acme"))
+    result = run(g.retrieve("where does Ann work"))
+    assert "Ann -[WORKS_AT]-> Acme" in result.context
+    assert f"{{bio={('She likes tea. ' * 14)[:200]}...}}" in result.context
+    assert (
+        next(e for e in result.subgraph.entities if e.id == "person:ann").properties["bio"] == "She likes tea. " * 1000
+    )
+
+
+def test_the_budget_holds_without_a_tokenizer_and_the_result_says_what_it_left_out(monkeypatch):
+    tiktoken = pytest.importorskip("tiktoken")
+    encoding = tiktoken.get_encoding("cl100k_base")
+    monkeypatch.setattr("selfgraph.extraction.chunking._encoder", lambda: None)
+    g = fresh_graph("estimate")
+    people = [{"type": "Person", "name": f"Person {i}"} for i in range(120)]
+    jobs = [{"from_entity": f"person:person-{i}", "type": "WORKS_AT", "to_entity": "company:acme"} for i in range(120)]
+    run(g.insert.facts({"entities": [*people, {"type": "Company", "name": "Acme"}], "relations": jobs}))
+    for budget in (50, 200, 500):
+        result = run(g.retrieve(entity_ids=["company:acme"], budget_tokens=budget))
+        assert len(encoding.encode(result.context)) <= result.context_tokens <= budget
+        assert result.omitted_records == 241 - len(result.context_records) > 0
+    full = run(g.retrieve(entity_ids=["company:acme"], budget_tokens=100_000))
+    assert (full.omitted_records, len(full.context_records)) == (0, 241)
+
+
+def test_retrieve_says_when_max_nodes_stopped_the_walk():
+    g = fresh_graph("maxnodes")
+    jobs = [{"from_entity": f"person:p{i}", "type": "WORKS_AT", "to_entity": "company:acme"} for i in range(5)]
+    run(g.insert.facts({"entities": [{"id": f"person:p{i}", "type": "Person", "name": f"P{i}"} for i in range(5)]}))
+    run(g.insert.facts({"entities": [{"type": "Company", "name": "Acme"}], "relations": jobs}))
+    for strategy in ("bfs", "dfs", "ppr"):
+        cut = run(g.retrieve(entity_ids=["company:acme"], max_nodes=3, strategy=strategy))
+        whole = run(g.retrieve(entity_ids=["company:acme"], max_nodes=6, strategy=strategy))
+        assert (len(cut.subgraph.entities), cut.max_nodes_reached) == (3, True), strategy
+        assert (len(whole.subgraph.entities), whole.max_nodes_reached) == (6, False), strategy
+        assert "max_nodes_reached" not in whole.model_dump()
+
+
+def test_max_passages_caps_the_quoted_passages():
+    g = fresh_graph("maxpassages")
+    run(g.entities.create("Ann", "Person"))
+    for i in range(3):
+        run(g.insert.text(f"Ann note {i} about tea.", source_id=f"note-{i}", facts={"entities": []}))
+    passages = [
+        sum(r.kind == "passage" for r in run(g.retrieve("Ann tea", max_passages=n)).context_records) for n in (0, 1, 6)
+    ]
+    assert passages == [0, 1, 3]
+    with pytest.raises(ValidationError, match="max_passages must be >= 0, got -1"):
+        run(g.retrieve("Ann", max_passages=-1))
+
+
+def test_retrieve_keeps_only_the_given_types_relation_types_and_sources(capsys):
+    g = fresh_graph("filters")
+    run(g.entities.create("Ann", "Person"))
+    run(g.entities.create("Acme", "Company"))
+    run(g.relations.create("person:ann", "WORKS_AT", "company:acme"))
+    facts = {
+        "entities": [{"type": "City", "name": "Lisbon"}],
+        "relations": [{"from_entity": "person:ann", "type": "LIVES_IN", "to_entity": "city:lisbon"}],
+    }
+    run(g.insert.text("Ann moved to Lisbon.", source_id="turn-1", facts=facts))
+    run(g.insert.text("Ann likes Acme.", source_id="turn-2", facts={"entities": []}))
+
+    def shape(result):
+        return sorted(e.id for e in result.subgraph.entities), sorted(r.type for r in result.subgraph.relations)
+
+    typed = run(g.retrieve("Ann", types=["person", "City"]))
+    assert shape(typed) == (["city:lisbon", "person:ann"], ["LIVES_IN"])
+    assert shape(run(g.retrieve("Ann", relation_types=["works at"]))) == (["company:acme", "person:ann"], ["WORKS_AT"])
+    sourced = run(g.retrieve("Ann Lisbon Acme", source_ids=["turn-1"]))
+    assert shape(sourced) == (["city:lisbon", "person:ann"], ["LIVES_IN"])
+    assert {r.source_id for r in sourced.context_records if r.kind == "passage"} == {"turn-1"}
+    assert shape(run(g.retrieve(entity_ids=["company:acme"], types=["City"]))) == (["city:lisbon", "company:acme"], [])
+    out = cli(g, ["retrieve", "Ann", "--type", "Person", "--type", "City", "--relation-type", "LIVES_IN"], capsys)
+    assert sorted(r["type"] for r in out["subgraph"]["relations"]) == ["LIVES_IN"]
+    out = cli(g, ["retrieve", "Ann", "Lisbon", "--source-id", "turn-1", "--max-passages", "0"], capsys)
+    assert [r["kind"] for r in out["context_records"] if r["kind"] == "passage"] == []
+    with pytest.raises(ValidationError, match="relation_types must name at least one relation type"):
+        run(g.retrieve("Ann", relation_types=[]))
+
+
+def test_mcp_retrieve_takes_the_passage_and_filter_options():
+    pytest.importorskip("mcp")
+    with mcp_session("filters") as srv:
+        run(srv.insert_facts({"entities": [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": "Acme"}]}))
+        run(srv.create_relation("person:ann", "WORKS_AT", "company:acme"))
+        run(srv.insert_text("Ann works at Acme.", source_id="note", facts={"entities": []}))
+        out = run(srv.retrieve("Ann Acme", max_passages=0, types=["Person"], include_subgraph=True))
+        assert [e["id"] for e in out["subgraph"]["entities"]] == ["person:ann"]
+        assert not any(r["kind"] == "passage" for r in out["context_records"])
+        out = run(srv.retrieve("Ann Acme", relation_types=["WORKS_AT"], source_ids=["note"]))
+        assert out["omitted_records"] == 0 and out["context_tokens"] > 0 and "WORKS_AT" not in out["context"]
+
+
+def test_entity_ids_quote_evidence_that_does_not_name_the_entity():
+    g = fresh_graph("evidence")
+    run(g.entities.create("Ann", "Person"))
+    facts = {
+        "entities": [{"type": "City", "name": "Lisbon"}],
+        "relations": [{"from_entity": "person:ann", "type": "LIVES_IN", "to_entity": "city:lisbon"}],
+    }
+    run(g.insert.text("I moved to Lisbon last spring.", source_id="turn-1", facts=facts))
+    result = run(g.retrieve(entity_ids=["person:ann"], depth=1))
+    assert [r.text for r in result.context_records if r.kind == "passage"] == ["I moved to Lisbon last spring."]
