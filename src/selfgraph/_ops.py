@@ -90,6 +90,7 @@ from .models import (
     EntityInput,
     Evidence,
     EvidenceInput,
+    EvidenceRecord,
     Extraction,
     HeldFact,
     InsertResult,
@@ -1273,7 +1274,7 @@ async def _write_evidence(runner: GraphPrimitives, ns: str, records: list[tuple[
 
 async def list_evidence(
     runner: GraphPrimitives, ns: str, target_id: str, *, kind: str, skip: int, limit: int
-) -> list[Evidence]:
+) -> list[EvidenceRecord]:
     """List the evidence records supporting one entity or relation, ordered by evidence id.
 
     @param runner (GraphPrimitives): graph runner.
@@ -1282,7 +1283,8 @@ async def list_evidence(
     @param kind (str): "entity" or "relation", for validation and the not-found error.
     @param skip (int): rows to skip.
     @param limit (int): maximum rows.
-    @return (list[Evidence]): the evidence; raises NotFoundError when the target is unknown, whatever the cursor.
+    @return (list[EvidenceRecord]): the evidence, marked by whether its source still states it; raises NotFoundError
+        when the target is unknown, whatever the cursor.
     """
     if kind == "entity":
         target_id = _ids.canonical_entity_id(target_id)
@@ -1297,7 +1299,13 @@ async def list_evidence(
                 raise await missing_entity(runner, ns, target_id)
         elif not await relation_exists(runner, ns, target_id):
             raise NotFoundError("Relation", target_id, namespace=ns)
-    return [decode_evidence(r) for r in rows]
+    versions = await _evidence_versions(runner, ns, rows)
+    return [
+        EvidenceRecord(
+            **dict(decode_evidence(r)), is_current=not versions.get(r["source_version"], {}).get("replaced_by")
+        )
+        for r in rows
+    ]
 
 
 async def _delete_evidence(runner: GraphPrimitives, ns: str, target_id: str) -> None:
@@ -6652,9 +6660,10 @@ async def held_targets(
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param ids (Iterable[str]): the candidate ids.
-    @param groups (Collection[frozenset[str]]): sets of entity names or aliases to look for, matched by canonical name.
+    @param groups (Collection[frozenset[str]]): sets of entity names or aliases to look for, matched by canonical name,
+        and, unless every is set, of decision titles.
     @param every (bool): list only the candidates whose every end has a name of one set.
-    @return (set[str]): the candidates with an endpoint, subject, value, actor, or outcome of such a name.
+    @return (set[str]): the candidates with an endpoint, subject, value, actor, outcome, or title of such a name.
     """
     candidates = sorted(set(ids)) if any(groups) else []
     traces = await _nodes_by_id(runner, ns, L_TRACE, candidates)
@@ -6670,7 +6679,8 @@ async def held_targets(
         for eid, row in rows.items()
     }
     types = {row["type"] for row in rows.values()}
-    found: set[str] = set()
+    titles = set() if every else {_ids._fold_name(name) for names in groups for name in names}
+    found = {rid for rid, row in traces.items() if _ids._fold_name(row["title"].strip()) in titles}
     for names in groups:
         wanted = {(etype, _ids._canonical_name(etype, n)) for etype in types for n in names}
         named = {eid for eid, own in called.items() if own & wanted}
@@ -8568,6 +8578,22 @@ async def upsert_trace(
     return decode_trace(props, steps)
 
 
+def _require_unchosen(outcome_entity: str | None, alternative_entities: Iterable[str]) -> None:
+    """Refuse a decision that lists its outcome among the alternatives it passed over.
+
+    @param outcome_entity (str | None): the outcome entity id.
+    @param alternative_entities (Iterable[str]): the alternative entity ids.
+    @return (None): nothing; raises ValidationError when the outcome is also an alternative.
+    """
+    _require_list("alternative_entities", alternative_entities)
+    outcome = _ids._canonical_id(outcome_entity)
+    if outcome is not None and outcome in map(_ids._canonical_id, alternative_entities):
+        raise ValidationError(
+            f"alternative_entities lists the outcome_entity {outcome!r}; list only the entities not chosen",
+            field="alternative_entities",
+        )
+
+
 async def create_trace(
     runner: GraphPrimitives,
     ns: str,
@@ -8603,6 +8629,7 @@ async def create_trace(
     if actor_entity is not None:
         _require_text("decision actor_entity", actor_entity)
     _validate_own_id("decision", id)
+    _require_unchosen(outcome_entity, alternative_entities)
     return await upsert_trace(
         runner,
         ns,
@@ -8643,6 +8670,10 @@ async def update_trace(
     existing = await get_trace(runner, ns, tid)
     if existing is None:
         raise NotFoundError("DecisionTrace", tid, namespace=ns)
+    outcome_entity = given.get("outcome_entity", existing.outcome_entity)
+    alternative_entities = given.get("alternative_entities", existing.alternative_entities)
+    if given.keys() & {"outcome_entity", "alternative_entities"}:
+        _require_unchosen(outcome_entity, alternative_entities)
     return await upsert_trace(
         runner,
         ns,
@@ -8652,8 +8683,8 @@ async def update_trace(
         actor_entity=given.get("actor_entity", existing.actor_entity),
         summary=given.get("summary", existing.summary),
         rationale=given.get("rationale", existing.rationale),
-        outcome_entity=given.get("outcome_entity", existing.outcome_entity),
-        alternative_entities=given.get("alternative_entities", existing.alternative_entities),
+        outcome_entity=outcome_entity,
+        alternative_entities=alternative_entities,
         status=given.get("status", existing.status),
         event_time=given.get("event_time", existing.event_time),
         created_at=now(),

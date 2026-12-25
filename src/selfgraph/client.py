@@ -235,6 +235,26 @@ def _restated(
     return dec.model_copy(update={k: v for k, v in kept.items() if getattr(dec, k) in (None, [])})
 
 
+def _drop_chosen(dec: DecisionTraceInput, tid: str, warnings: list[InsertWarning]) -> DecisionTraceInput:
+    """Take a decision's outcome out of the alternatives it passed over, with an outcome_in_alternatives warning.
+
+    @param dec (DecisionTraceInput): the decision to write.
+    @param tid (str): its id, which the warning names.
+    @param warnings (list[InsertWarning]): receives the warning.
+    @return (DecisionTraceInput): the decision, whose alternatives leave out its outcome.
+    """
+    outcome = dec.outcome_entity
+    if outcome is None or outcome not in dec.alternative_entities:
+        return dec
+    warnings.append(
+        InsertWarning(
+            code="outcome_in_alternatives",
+            message=f"decision {tid} listed its outcome {outcome} as an alternative, so that alternative was dropped",
+        )
+    )
+    return dec.model_copy(update={"alternative_entities": [a for a in dec.alternative_entities if a != outcome]})
+
+
 class _ConnectionOptions(TypedDict, total=False):
     store: str | None
     uri: str | None
@@ -1995,7 +2015,7 @@ class SelfGraph:
                 await tx.lock_node(ns, L_TRACE, tid)
                 stored = await _ops.get_trace(tx, ns, tid)
                 revived = stored is not None and await _ops.reversed_by_source(tx, ns, stored)
-                dec = _restated(dec, stored, default_event_time, revived)
+                dec = _drop_chosen(_restated(dec, stored, default_event_time, revived), tid, found)
                 decisions.append(
                     await _ops.upsert_trace(
                         tx,
@@ -2097,7 +2117,7 @@ class SelfGraph:
                         *warnings,
                         *dropped,
                         *checked,
-                        *merge_warnings(merges),
+                        *merge_warnings([rec for rec in merges if rec.created_at == created_at]),
                         *(resolution.warnings if resolution is not None else []),
                         *found,
                     )

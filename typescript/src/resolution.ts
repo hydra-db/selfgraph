@@ -4083,6 +4083,22 @@ async function staysRetired(runner: Runner, ns: string, latest: Relation): Promi
 }
 
 /**
+ * Whether a decision's alternatives changed since a merge wrote it, other than by leaving out its outcome.
+ *
+ * @param current (DecisionTrace): the stored decision.
+ * @param rewritten (object): the outcome and alternatives the merge recorded.
+ * @return (boolean): true when a later write set other alternatives.
+ */
+function alternativesEdited(
+  current: DecisionTrace,
+  rewritten: { outcome_entity: string | null; alternative_entities: string[] },
+): boolean {
+  if (deepEqual(current.alternative_entities, rewritten.alternative_entities)) return false;
+  const unchosen = rewritten.alternative_entities.filter((a) => a !== rewritten.outcome_entity);
+  return current.outcome_entity !== rewritten.outcome_entity || !deepEqual(current.alternative_entities, unchosen);
+}
+
+/**
  * Reverse one merge: recreate the absorbed entity, drop what it added to the survivor, and move references back.
  *
  * The record is replayed exactly: the absorbed entity gets back the created_at of the merge and the evidence the merge wrote on the survivor, which restores its source_count and leaves the survivor the evidence it had without the merge, a relation the merge dropped as a self-loop is restored with the evidence its rewrite recorded, and a relation the merge created on the survivor is removed with all its
@@ -4466,7 +4482,7 @@ export async function unmerge(
       const alternative = await end(o, rewritten.alternative_entities[i] ?? null);
       if (await exists(alternative)) alternatives.push(alternative);
     }
-    if (current !== null && !rw.existed && !deepEqual(current.alternative_entities, rewritten.alternative_entities)) {
+    if (current !== null && !rw.existed && alternativesEdited(current, rewritten)) {
       alternatives.splice(0, alternatives.length, ...current.alternative_entities);
     }
     const restoredSteps: string[] = [];

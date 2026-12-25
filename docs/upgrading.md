@@ -160,6 +160,13 @@ real path. Symlinks to a folder are not affected.
   in a value was in `missing`, and the verdict was `partial` or `not_answerable`. After: its
   status is `value`, and the verdict can be `answerable` or `uncertain`. To treat it as before,
   look for the status `value` in `terms`.
+- `llm_tasks` cannot disable all four extraction passes. Before: `insert.text` stored nothing and
+  the next sync retired the source's facts. After: the graph fails to open with `invalid_setting`,
+  so set `extraction="regex"` or enable a pass.
+- A decision's outcome cannot also be an alternative. Before: `decisions.create` stored both.
+  After: it raises `ValidationError`, so list only the entities not chosen.
+- `selfgraph diff` prints times with `Z` instead of `+00:00`, and `diff --timeline` ends a relation
+  line with its endpoints and type. Adjust a script that parses these lines.
 
 ## Changed ids
 

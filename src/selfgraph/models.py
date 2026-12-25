@@ -42,6 +42,7 @@ from .ids import (
 __all__ = [
     "JsonValue",
     "Evidence",
+    "EvidenceRecord",
     "Entity",
     "Certification",
     "Correction",
@@ -537,6 +538,12 @@ class Evidence(BaseModel):
         default=None,
         description="How the quote matched the source text: exact, normalized when only case or whitespace differed, "
         "or null when it was not checked.",
+    )
+
+
+class EvidenceRecord(Evidence):
+    is_current: bool = Field(
+        description="False once the source was retired or its text replaced, so it no longer states the fact."
     )
 
 

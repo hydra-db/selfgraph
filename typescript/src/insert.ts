@@ -10,7 +10,7 @@ import * as ids from "./ids.js";
 import { log } from "./internal/log.js";
 import { comparePy, isPlainObject, pyJsonDumps, pyRepr, pyStrip, utf8 } from "./internal/py.js";
 import { countMethods } from "./internal/telemetry.js";
-import { now } from "./internal/time.js";
+import { epochMicros, now } from "./internal/time.js";
 import { insertAttributes, syncAttributes, traced } from "./internal/tracing.js";
 import { L_ENTITY, L_SOURCE_VERSION, L_TRACE } from "./labels.js";
 import { summarizeError } from "./llm/index.js";
@@ -375,6 +375,26 @@ function restated(
   };
 }
 
+/**
+ * Take a decision's outcome out of the alternatives it passed over, with an outcome_in_alternatives warning.
+ *
+ * @param dec (ParsedDecisionTraceInput & { status: Status }): the decision to write.
+ * @param tid (string): its id, which the warning names.
+ * @param warnings (InsertWarning[]): receives the warning.
+ * @return (ParsedDecisionTraceInput & { status: Status }): the decision, whose alternatives leave out its outcome.
+ */
+function dropChosen(
+  dec: ParsedDecisionTraceInput & { status: Status },
+  tid: string,
+  warnings: InsertWarning[],
+): ParsedDecisionTraceInput & { status: Status } {
+  const outcome = dec.outcome_entity;
+  if (outcome == null || !dec.alternative_entities.includes(outcome)) return dec;
+  const message = `decision ${tid} listed its outcome ${outcome} as an alternative, so that alternative was dropped`;
+  warnings.push(insertWarning("outcome_in_alternatives", message));
+  return { ...dec, alternative_entities: dec.alternative_entities.filter((a) => a !== outcome) };
+}
+
 export interface ExtractionSetup {
   llm: LLMClient | null;
   passes?: ExtractionTasks;
@@ -711,7 +731,7 @@ export class Insert {
         await tx.lockNode(ns, L_TRACE, tid);
         const stored = await ops.getTrace(tx, ns, tid);
         const revived = stored !== null && (await ops.reversedBySource(tx, ns, stored));
-        const dec = restated(given, stored, source.default_event_time, revived);
+        const dec = dropChosen(restated(given, stored, source.default_event_time, revived), tid, found);
         decisions.push(
           await ops.upsertTrace(tx, ns, {
             tid,
@@ -785,7 +805,7 @@ export class Insert {
           ...source.warnings,
           ...dropped,
           ...checked,
-          ...mergeWarnings(merges),
+          ...mergeWarnings(merges.filter((rec) => epochMicros(rec.created_at) === epochMicros(createdAt))),
           ...(resolution?.warnings ?? []),
           ...found,
         ].map((w) => (w.source_id == null ? { ...w, source_id: source.source_id } : w)),

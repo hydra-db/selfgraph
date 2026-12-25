@@ -414,6 +414,10 @@ WARNING_HINTS: dict[str, str] = {
         "A replaced source no longer states a relation, preference, or decision, so it was retired, or marked "
         "reversed for a decision. Nothing to fix if the source changed on purpose."
     ),
+    "outcome_in_alternatives": (
+        "A decision listed its outcome among its alternatives, so that alternative was dropped. List only the "
+        "entities not chosen in `alternative_entities`."
+    ),
     "placeholder_created": (
         "With `placeholders`, a reference named an entity the graph did not hold, so a placeholder was stored under "
         "that id. Insert or create the entity with that id to fill it in."

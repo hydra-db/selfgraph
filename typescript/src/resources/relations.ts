@@ -12,6 +12,7 @@ import type {
   DeleteResult,
   Evidence,
   EvidenceInput,
+  EvidenceRecord,
   InsertWarning,
   JsonObject,
   Page,
@@ -318,9 +319,9 @@ export class Relations extends Resource {
    *
    * @param id (string): the relation id.
    * @param options (PageOptions): the cursor and page size.
-   * @return (Page<Evidence>): evidence ordered by evidence id; throws NotFoundError for an unknown relation.
+   * @return (Page<EvidenceRecord>): evidence ordered by evidence id; throws NotFoundError for an unknown relation.
    */
-  async evidence(id: string, options: PageOptions = {}): Promise<Page<Evidence>> {
+  async evidence(id: string, options: PageOptions = {}): Promise<Page<EvidenceRecord>> {
     checkOptions("relations.evidence", options, PAGE_KEYS);
     ops.validateOwnId("relation", id);
     return this.page(options, (store, ns, window) =>

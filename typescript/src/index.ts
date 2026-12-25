@@ -102,6 +102,7 @@ export {
   type EntityMatch,
   type Evidence,
   EvidenceInput,
+  type EvidenceRecord,
   type ExportFacts,
   Extraction,
   ExtractionInstructions,

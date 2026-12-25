@@ -791,7 +791,7 @@ One line per change, then a count of each kind:
 |------|------|
 | `--since`, `--until` | Set the known-time window `(since, until]`. `until` defaults to now. |
 | `--entity ID` | Keeps only changes that involve [that entity](retrieval.md#one-entity). |
-| `--timeline` | Prints `AT CHANGE ID` in [time order](retrieval.md#timeline) instead of grouped lines. |
+| `--timeline` | Prints `AT CHANGE ID`, with the endpoints and type of a relation, in [time order](retrieval.md#timeline) instead of grouped lines. |
 | `--limit N`, `--cursor C` | Print one [page](retrieval.md#pages), then `Next cursor: CURSOR` while more follow. Keep `--since` and `--entity` the same. |
 | `--json` | Prints the typed result, with `limitations` and `next_cursor`. With `--timeline` it prints `events`. |
 

@@ -6,7 +6,17 @@ from typing import Any, cast
 
 from pydantic import BaseModel, Field, TypeAdapter, create_model
 
-from ..models import DecisionTrace, Entity, EntityMatch, Evidence, InsertResult, MergeRecord, Page, Preference, Relation
+from ..models import (
+    DecisionTrace,
+    Entity,
+    EntityMatch,
+    EvidenceRecord,
+    InsertResult,
+    MergeRecord,
+    Page,
+    Preference,
+    Relation,
+)
 
 _TIME = "ISO 8601 or relative such as 7d"
 _RECORDS = {
@@ -256,12 +266,12 @@ TOOL_RESULTS: dict[str, Any] = {
     "get_entity": Entity | None,
     "list_entities": Page[Entity],
     "find_entities": list[EntityMatch],
-    "entity_evidence": Page[Evidence],
+    "entity_evidence": Page[EvidenceRecord],
     "entity_merges": Page[MergeRecord],
     "get_relation": Relation | None,
     "list_relations": Page[Relation],
     "relation_versions": list[Relation],
-    "relation_evidence": Page[Evidence],
+    "relation_evidence": Page[EvidenceRecord],
     "get_preference": Preference | None,
     "list_preferences": Page[Preference],
     "preference_versions": list[Preference],

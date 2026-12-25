@@ -73,7 +73,7 @@ import {
 import { log, setLogger } from "./internal/log.js";
 import { comparePy, isPlainObject, pyJsonDumps, pyRepr, shellQuote } from "./internal/py.js";
 import { setEntrypoint } from "./internal/telemetry.js";
-import { sleep, toIso } from "./internal/time.js";
+import { jsonIso, sleep } from "./internal/time.js";
 import { flushSpans } from "./internal/tracing.js";
 import { L_TOMBSTONE } from "./labels.js";
 import { summarizeError } from "./llm/index.js";
@@ -99,6 +99,7 @@ import {
   type Subgraph,
   type SyncResult,
   type TimelineEvent,
+  type Tombstone,
 } from "./models.js";
 import { fromNeo4jOntology, toNeo4jOntology } from "./neo4jSchema.js";
 import { DECISION_CLEARABLE, missingEntity, PREFERENCE_CLEARABLE, requireChanges, VALID_MODES } from "./ops.js";
@@ -303,14 +304,16 @@ function drawn(result: NeighborsResult | PathResult, format: DiagramFormat): Nei
 }
 
 /**
- * One timeline event as a CLI line: its known time, change kind, record id, and revision when it has one.
+ * One timeline event as a CLI line: its known time, change kind, record id, revision when it has one, and a relation's endpoints and type.
  *
  * @param event (TimelineEvent): the event.
  * @return (string): the line.
  */
 function timelineLine(event: TimelineEvent): string {
-  const tail = "revision" in event.record ? ` revision ${event.record.revision}` : "";
-  return `${toIso(event.at)} ${event.change} ${event.record.id}${tail}`;
+  const revision = "revision" in event.record ? ` revision ${event.record.revision}` : "";
+  const { from_entity, type, to_entity } = event.record as Partial<Tombstone>;
+  const ends = event.change.startsWith("relation_") ? `: ${from_entity} -[${type}]-> ${to_entity}` : "";
+  return `${jsonIso(event.at)} ${event.change} ${event.record.id}${revision}${ends}`;
 }
 
 /**
@@ -2933,7 +2936,7 @@ export function buildParser(): Command<[], GlobalOptions> {
         }
         if (o.json) return events ?? result;
         for (const limitation of result.limitations) note(cmd, limitation);
-        const lines = [`Changes (${toIso(result.since)}, ${toIso(result.until)}]`];
+        const lines = [`Changes (${jsonIso(result.since)}, ${jsonIso(result.until)}]`];
         const more = result.next_cursor === null ? [] : [`Next cursor: ${result.next_cursor}`];
         if (events !== null) return new Text([...lines, ...events.map(timelineLine), ...more].join("\n"));
         for (const e of result.entities_created) lines.push(`+ entity ${e.id}`);
