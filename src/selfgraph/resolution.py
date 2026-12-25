@@ -2304,7 +2304,7 @@ async def merge_entities(
     since = to_iso(records[0].created_at)
     before = {rid: [e for e in found if e["props"]["created_at"] < since] for rid, found in versions.items()}
     was_current = {
-        rid for rid, old in before.items() if old and not max(old, key=_ops._revision)["props"]["invalidated_at"]
+        rid for rid, old in before.items() if old and not max(old, key=_ops._revision)["props"].get("invalidated_at")
     }
     fresh = {_rid_of(RelationInput.model_validate(rw.original)) for rw in begun if rw.id not in was_current}
     relations = await _ops.upsert_relations(
