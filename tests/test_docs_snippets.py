@@ -17,8 +17,16 @@ BLOCK = re.compile(r"^( *)```python\n(.*?)^\1```", re.M | re.S)
 FENCE = re.compile(r"^( *)```.*?^\1```", re.M | re.S)
 
 
+QUICKSTART_CONTEXT = [
+    "GRAPH [unsourced] | Jane Doe -[WORKS_AT]-> Acme",
+    "GRAPH | Acme [Company]",
+    "GRAPH | Jane Doe [Person]",
+]
 EXPECTED = {
     "README.md#facts-that-change": ["company:globex", "company:acme"],
+    "README.md#quickstart": QUICKSTART_CONTEXT,
+    "docs/inserting.md#client-protocol-models": ["person:ann"],
+    "docs/quickstart.md#quickstart": ["Jane Doe Person", "Acme", *QUICKSTART_CONTEXT],
     "docs/retrieval.md#raw-cypher": ["[{'n': 1}]"],
 }
 

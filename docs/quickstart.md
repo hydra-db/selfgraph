@@ -29,7 +29,8 @@ async def main() -> None:
         })
 
         jane = await graph.entities.get("person:jane-doe")
-        print(jane.name, jane.type)
+        if jane is not None:
+            print(jane.name, jane.type)
 
         async for company in graph.entities.iterate(type="Company"):
             print(company.name)
@@ -40,6 +41,21 @@ async def main() -> None:
 
 asyncio.run(main())
 ```
+
+It prints:
+
+```text
+Jane Doe Person
+Acme
+GRAPH [unsourced] | Jane Doe -[WORKS_AT]-> Acme
+GRAPH | Acme [Company]
+GRAPH | Jane Doe [Person]
+```
+
+`retrieve` returns context to pass to a model, not an answer. `GRAPH` lines are
+entities and relations; `SOURCE` lines quote the passages they came from, so
+facts inserted without text show only `GRAPH` lines, marked `[unsourced]`. See
+[context format](retrieval.md#context-format).
 
 These entities derive the ids `person:jane-doe` and `company:acme` from their
 `type` and `name`. See [Ids](resources.md#ids) for the id contract and explicit ids.

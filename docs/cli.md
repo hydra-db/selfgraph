@@ -454,7 +454,7 @@ in [Code](code.md#table-mappings). No extra flags are needed.
 
 ```bash
 selfgraph --store kuzu --uri code.kuzu --namespace myapp code index ./myapp
-selfgraph --store kuzu --uri code.kuzu --namespace myapp code index ./api ./lib --language python --watch
+selfgraph --store kuzu --uri code.kuzu --namespace backend code index ./api ./lib --language python --watch
 ```
 
 Runs [`graph.code.index`](code.md) on one directory or remote git URL, or up to

@@ -318,6 +318,11 @@ The API key comes from one of:
   (`--llm-api-key` on the command line);
 - the provider's own variable, such as `GEMINI_API_KEY`.
 
+For `anthropic`, `openai`, `gemini`, `google`, `mistral`, `xai`, `deepseek`, and
+`groq` without a `base_url`, building the graph with none of these set logs one
+warning with the `llm_auth_failed` text. The graph still opens, and the first LLM
+call raises `llm_auth_failed`.
+
 `LLMConfig` holds `api_key` as a `SecretStr`, so printing, dumping, or logging the
 config shows `**********`. Read the key in clear with `config.api_key.get_secret_value()`
 (`config.api_key.getSecretValue()` on a parsed config in TypeScript).
@@ -514,6 +519,8 @@ async def main():
 
 asyncio.run(main())
 ```
+
+It prints `person:ann`: the extractor resolves the name `Ann` to its id.
 
 The same local example in TypeScript uses the generic client signature:
 

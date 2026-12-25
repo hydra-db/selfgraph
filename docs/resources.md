@@ -466,10 +466,10 @@ It has an optional `strength` from 0 to 1. Preferences are versioned like
 relations.
 
 ```python
-await graph.preferences.create("person:jane", "database", "company:acme", stance="preference", strength=0.9)
+pref = await graph.preferences.create("person:jane", "database", "company:acme", stance="preference", strength=0.9)
 await graph.preferences.list("person:jane")   # one subject; no argument lists every subject
-await graph.preferences.update("pref-id", strength=0.5)
-await graph.preferences.update("pref-id", clear=["strength", "about_entity"])
+await graph.preferences.update(pref.id, strength=0.5)
+await graph.preferences.update(pref.id, clear=["strength", "about_entity"])
 ```
 
 **Keys.** A key is NFKC-normalized and casefolded like an entity name, with `İ`

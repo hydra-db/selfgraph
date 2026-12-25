@@ -6,7 +6,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 EMBEDDED_EXAMPLES = sorted(
-    p for p in (ROOT / "examples").glob("*.py") if "Neo4jStore(" not in p.read_text(encoding="utf-8")
+    p for p in (ROOT / "examples").glob("*.py") if "LLMConfig(" not in p.read_text(encoding="utf-8")
 )
 WITHOUT_KUZU = "import runpy, sys; sys.modules['kuzu'] = None; sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')"
 

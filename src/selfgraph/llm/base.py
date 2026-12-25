@@ -4,6 +4,7 @@ import asyncio
 import email.utils
 import importlib.util
 import logging
+import os
 import re
 import sys
 import time
@@ -46,7 +47,17 @@ _JSON_MODE_PROVIDERS = frozenset({"gemini", "vertex_ai"})
 _KEY_HINT = f"check the API key, set by {KEY_SOURCES}"
 _KEY_VAR = re.compile(r"\b(?!SELFGRAPH_)[A-Z][A-Z0-9_]*_API_KEY\b")
 _MISSING_KEY = re.compile(r"missing .*api key|api_key client option must be set|missing credentials", re.IGNORECASE)
-_KEY_ENV = {"gemini": "GEMINI_API_KEY or GOOGLE_API_KEY", "google": "GEMINI_API_KEY or GOOGLE_API_KEY"}
+_GOOGLE_KEYS = ("GEMINI_API_KEY", "GOOGLE_API_KEY")
+_PROVIDER_KEYS = {
+    "anthropic": ("ANTHROPIC_API_KEY",),
+    "deepseek": ("DEEPSEEK_API_KEY",),
+    "gemini": _GOOGLE_KEYS,
+    "google": _GOOGLE_KEYS,
+    "groq": ("GROQ_API_KEY",),
+    "mistral": ("MISTRAL_API_KEY",),
+    "openai": ("OPENAI_API_KEY",),
+    "xai": ("XAI_API_KEY",),
+}
 _RERAISED = ("API call failed on attempt", "Max retries exceeded")
 _SUMMARY_LIMIT = 300
 _RETRY_DELAY = 2.0
@@ -207,6 +218,31 @@ def summarize_error(exc: BaseException, base_url: str | None = None) -> str:
     return text if len(text) <= _SUMMARY_LIMIT else text[: _SUMMARY_LIMIT - 3] + "..."
 
 
+def _no_key(provider: str, names: tuple[str, ...]) -> ExtractionError:
+    """Build the error for a provider that got no API key.
+
+    @param provider (str): the configured provider.
+    @param names (tuple[str, ...]): the provider's own key variables, or none when unknown.
+    @return (ExtractionError): the llm_auth_failed error.
+    """
+    own = f"the provider's {' or '.join(names)} variable" if names else "the provider's own key variable"
+    return ExtractionError(
+        f"no API key for LLM provider {provider}: pass {KEY_SOURCES}, or set {own}", code="llm_auth_failed"
+    )
+
+
+def _warn_missing_key(config: LLMConfig) -> None:
+    """Warn when a provider that needs a key has none passed or set in its own variables; a base_url is not checked.
+
+    @param config (LLMConfig): the LLM settings.
+    @return (None): nothing; logs the llm_auth_failed text the first call would raise.
+    """
+    names = _PROVIDER_KEYS.get(config.provider.lower(), ())
+    unset = all(not (os.environ.get(name) or "").strip() for name in names)
+    if names and unset and config.api_key is None and config.base_url is None:
+        _log.warning("%s", _no_key(config.provider, names))
+
+
 def _fatal(exc: BaseException, config: LLMConfig, model: str) -> ExtractionError | None:
     """Map an error no retry can fix (missing or bad key, denied access, unknown model, no structured output).
 
@@ -228,11 +264,8 @@ def _fatal(exc: BaseException, config: LLMConfig, model: str) -> ExtractionError
                 code="invalid_llm_output",
             )
         if _MISSING_KEY.search(text):
-            var = _KEY_ENV.get(provider.lower()) or (found.group(0) if (found := _KEY_VAR.search(text)) else None)
-            own = f"the provider's {var} variable" if var else "the provider's own key variable"
-            return ExtractionError(
-                f"no API key for LLM provider {provider}: pass {KEY_SOURCES}, or set {own}", code="llm_auth_failed"
-            )
+            found = _KEY_VAR.search(text)
+            return _no_key(provider, _PROVIDER_KEYS.get(provider.lower()) or ((found.group(0),) if found else ()))
         if name == "AuthenticationError" or status == 401:
             return ExtractionError(
                 f"LLM authentication failed for provider {provider}: {_KEY_HINT}", code="llm_auth_failed"
@@ -338,6 +371,7 @@ class _UnifiedLLMClient:
         if any(importlib.util.find_spec(name) is None for name in ("instructor", "litellm")):
             raise SetupError(_MISSING_LLM_PACKAGE.format(install_command("llm")), code="missing_package")
         check_llm_config(config)
+        _warn_missing_key(config)
         self._config = config
         self.concurrency = config.concurrency
         self.max_tokens = config.max_tokens

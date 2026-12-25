@@ -21,7 +21,8 @@ try {
   for await (const company of graph.entities.iterate({ type: "Company" })) console.log(" -", company.name);
 
   const result = await graph.retrieve("who runs Acme and what did they acquire");
-  console.log("\ncontext:\n", result.context);
+  console.log("\ncontext:");
+  console.log(result.context);
 } finally {
   await graph.close();
 }
