@@ -110,8 +110,8 @@ export function uniqueLabels(rows: Record<string, unknown>[]): Set<string> {
 }
 
 export interface CypherStoreOptions extends BoltStoreOptions {
-  read_only?: boolean;
-  read_timeout?: number | null;
+  read_only?: boolean | undefined;
+  read_timeout?: number | null | undefined;
 }
 
 class CypherWriter extends CypherPrimitives {

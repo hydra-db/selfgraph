@@ -5009,10 +5009,11 @@ async function choiceErrors(graph: SelfGraph): Promise<Record<string, object | s
     ),
     mcp_allowed_hosts: await Promise.all(ALLOWED_NAMES.map((name) => errorOf(async () => allowedHosts([name])))),
     proto_value_type: await errorOf(() =>
-      graph.content.upsert_facts({
+      graph.content.upsertFacts({
         entities: [{ type: "Person", name: "Proto", external_ids: JSON.parse('{"__proto__":1}') }],
       }),
     ),
+    entity_without_type_or_id: await errorOf(() => graph.insert.facts({ entities: [{ name: "Proto" } as never] })),
     proto_nested_value_type: await errorOf(() =>
       graph.insert.facts({
         entities: [{ type: "Person", name: "Proto", external_ids: JSON.parse('{"nested":[{"__proto__":1}]}') }],
@@ -5268,7 +5269,7 @@ async function repeatedIdReplays(graph: SelfGraph): Promise<unknown[]> {
   });
   const rel = { from_entity: "person:ann", type: "LIKES", to_entity: "food:pasta" };
   const pref = { subject_entity: "person:ann", key: "food", value_entity: "food:pizza" };
-  const facts = {
+  const facts: FactsInput = {
     relations: [
       { ...rel, properties: { w: 2, v: 1 }, event_time: "2020-01-01T00:00:00Z" },
       { ...rel, properties: { w: null, u: 3 } },
@@ -7749,7 +7750,7 @@ const CHANGE_DIFF =
 async function codeChangeImpact(graph: SelfGraph): Promise<unknown> {
   const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_change` });
   for (const path of ["s.py", "a.py", "tests/a.py"]) {
-    const entities: Array<{ id: string; type: string; name: string; properties: Record<string, unknown> }> = [
+    const entities: Array<{ id: string; type: string; name: string; properties: JsonObject }> = [
       { id: `file:${path}`, type: "File", name: path, properties: { path } },
     ];
     const relations: Array<{ id?: string; from_entity: string; type: string; to_entity: string }> = [];
@@ -7805,7 +7806,7 @@ const COMMIT_LOG: Array<[string, string, string]> = [
  */
 async function codeCommits(graph: SelfGraph): Promise<unknown> {
   const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_commits` });
-  const entities: Array<{ id: string; type: string; name: string; properties: Record<string, unknown> }> = [
+  const entities: Array<{ id: string; type: string; name: string; properties: JsonObject }> = [
     { id: "file:s.py", type: "File", name: "s.py", properties: { path: "s.py", digest: "d" } },
   ];
   for (const [name, line, end] of [
@@ -8117,7 +8118,7 @@ async function statedAgain(graph: SelfGraph): Promise<unknown> {
   ] as const) {
     const job = { from_entity: "person:ann", type: "WORKS_AT", to_entity: `company:${company}` };
     const vendor = { subject_entity: "person:ann", key: "vendor", value_entity: "company:globex" };
-    const facts = {
+    const facts: FactsInput = {
       entities: [
         { type: "Person", name: "Ann" },
         { type: "Company", name: "Globex" },

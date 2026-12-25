@@ -35,34 +35,34 @@ import {
 } from "./common.js";
 
 export interface RelationCreateOptions {
-  id?: string | null;
-  properties?: JsonObject | null;
-  event_time?: DateTimeInput | null;
-  evidence?: readonly EvidenceInput[];
-  contradiction?: ContradictionMode | null;
-  placeholders?: boolean;
+  id?: string | null | undefined;
+  properties?: JsonObject | null | undefined;
+  event_time?: DateTimeInput | null | undefined;
+  evidence?: readonly EvidenceInput[] | undefined;
+  contradiction?: ContradictionMode | null | undefined;
+  placeholders?: boolean | undefined;
 }
 
 export interface RelationListOptions {
-  from_entity?: string | null;
-  type?: string | null;
-  to_entity?: string | null;
-  cursor?: string | null;
-  limit?: number;
-  include_invalidated?: boolean;
-  as_of?: DateTimeInput | null;
-  known_at?: DateTimeInput | null;
-  valid_from?: DateTimeInput | null;
-  valid_to?: DateTimeInput | null;
-  valid_mode?: ops.ValidMode;
+  from_entity?: string | null | undefined;
+  type?: string | null | undefined;
+  to_entity?: string | null | undefined;
+  cursor?: string | null | undefined;
+  limit?: number | undefined;
+  include_invalidated?: boolean | undefined;
+  as_of?: DateTimeInput | null | undefined;
+  known_at?: DateTimeInput | null | undefined;
+  valid_from?: DateTimeInput | null | undefined;
+  valid_to?: DateTimeInput | null | undefined;
+  valid_mode?: ops.ValidMode | undefined;
 }
 
 export interface RelationUpdateOptions {
-  set_properties?: JsonObject | null;
-  remove_properties?: readonly string[];
-  clear?: readonly string[];
-  event_time?: DateTimeInput | null;
-  evidence?: readonly EvidenceInput[] | null;
+  set_properties?: JsonObject | null | undefined;
+  remove_properties?: readonly string[] | undefined;
+  clear?: readonly string[] | undefined;
+  event_time?: DateTimeInput | null | undefined;
+  evidence?: readonly EvidenceInput[] | null | undefined;
 }
 
 const CREATE_KEYS = keysOf<RelationCreateOptions>({
@@ -97,9 +97,9 @@ const CERTIFY_KEYS = keysOf<{ by: string }>({ by: true });
 
 export interface EndOptions {
   /** When the relation stopped being true; defaults to now. */
-  at?: DateTimeInput | null;
+  at?: DateTimeInput | null | undefined;
   /** Evidence for the end, such as the quote saying it ended, recorded with the relation's evidence. */
-  evidence?: readonly EvidenceInput[] | null;
+  evidence?: readonly EvidenceInput[] | null | undefined;
 }
 const END_KEYS = keysOf<EndOptions>({ at: true, evidence: true });
 
@@ -118,7 +118,7 @@ export class Relations extends Resource {
   }
 
   /**
-   * Create a relation; fail if its current id exists, except a retired relation is reasserted. Use content.upsert_facts for idempotent upserts.
+   * Create a relation; fail if its current id exists, except a retired relation is reasserted. Use content.upsertFacts for idempotent upserts.
    *
    * A reassertion carries exactly the given properties and emits a "relation_reasserted" warning naming the retired revision. With placeholders, an endpoint the graph does not hold is stored as a placeholder entity and reported as a "placeholder_created" warning, instead of failing.
    *

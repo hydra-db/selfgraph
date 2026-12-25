@@ -103,11 +103,11 @@ export interface KuzuConnection {
 
 export interface KuzuStoreOptions {
   /** Buffer pool size in bytes; 0 lets Kuzu pick. */
-  buffer_pool_size?: number;
+  buffer_pool_size?: number | undefined;
   /** Largest size the database may grow to in bytes; set it to open many databases at once, since each reserves this much virtual memory (8 TB by default). */
-  max_db_size?: number;
-  compression?: boolean;
-  read_only?: boolean;
+  max_db_size?: number | undefined;
+  compression?: boolean | undefined;
+  read_only?: boolean | undefined;
 }
 
 const OPTION_KEYS = keysOf<KuzuStoreOptions>({

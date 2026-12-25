@@ -223,9 +223,9 @@ const WRITE_QUEUES = new Map<string, object>();
 
 export interface SQLiteStoreOptions {
   /** Open an existing file read-only, so every write raises read_only_store. */
-  read_only?: boolean;
+  read_only?: boolean | undefined;
   /** Seconds a statement waits for another writer's lock before write_conflict; 0 waits not at all. Default 5. */
-  busyTimeout?: number;
+  busyTimeout?: number | undefined;
 }
 
 export class SQLiteStore extends AutoCommitStore implements GraphStore {

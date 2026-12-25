@@ -338,7 +338,7 @@ describe("error codes", () => {
       llm_auth_failed: () => callProvider(401),
       llm_model_not_found: () => callProvider(404),
       invalid_llm_output: () =>
-        new SelfGraph(g.store, { llm: { generate: async () => ({ nothing: 1 }) } }).insert.text("Ada."),
+        new SelfGraph(g.store, { llm: { generate: async () => ({ nothing: 1 }) } as never }).insert.text("Ada."),
       invalid_prompt_template: () =>
         new SelfGraph(g.store, { prompts: { entities: { version: "v1", system: "s", user: "no placeholder" } } }),
       invalid_stored_data: () => decodeEntity({ id: "person:broken", ns: "codes" }),

@@ -4053,6 +4053,7 @@ async def choice_errors(graph):
         "proto_value_type": await error_of(
             graph.insert.facts({"entities": [{"type": "Person", "name": "Proto", "external_ids": {"__proto__": 1}}]})
         ),
+        "entity_without_type_or_id": await error_of(graph.insert.facts({"entities": [{"name": "Proto"}]})),
         "proto_nested_value_type": await error_of(
             graph.insert.facts(
                 {"entities": [{"type": "Person", "name": "Proto", "external_ids": {"nested": [{"__proto__": 1}]}}]}

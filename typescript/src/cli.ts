@@ -2279,7 +2279,7 @@ function maintenanceCommands(program: Command<[], GlobalOptions>): void {
     .option("--apply", "apply the migration", false)
     .action((type, action, o, cmd) =>
       emit(cmd, (g) =>
-        g.maintenance.migrateAttributes(type, action, {
+        g.maintenance.migrateAttributes(type, action as "rename" | "drop" | "default", {
           from_key: o.fromKey,
           to_key: o.toKey,
           key: o.key,

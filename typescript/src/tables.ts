@@ -30,7 +30,7 @@ const TYPES: ReadonlyArray<readonly [RegExp, string]> = [
 const WORD = new RegExp(`[${ALNUM_CLASS}]+`, "gu");
 
 export interface FromTablesOptions {
-  name?: string | null;
+  name?: string | null | undefined;
 }
 
 interface DraftRelation {

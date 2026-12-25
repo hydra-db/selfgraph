@@ -407,7 +407,7 @@ export async function interruptWrite(
   const spy = vi.spyOn(store, method).mockImplementation(async (...args: unknown[]) => {
     if (spy.mock.calls.length > 1) return original(...args);
     if (method === "createEdges") {
-      const rows = args.at(-1) as Array<readonly [string, string, string, Record<string, unknown>]>;
+      const rows = args.at(-1) as Array<readonly [string, string, string, JsonObject]>;
       await original(
         ...args.slice(0, -1),
         rows.filter((row) => row[3].is_current === false),
@@ -479,15 +479,15 @@ export async function countStoreWrites(g: SelfGraph, cut: number | null, body: (
  * @param from (string): the person id.
  * @param to (string): the company id.
  * @param year (number | undefined): the event year.
- * @param properties (Record<string, unknown> | undefined): the relation properties.
- * @return ({ from_entity: string; type: string; to_entity: string; event_time?: string; properties?: Record<string, unknown> }): the relation input.
+ * @param properties (JsonObject | undefined): the relation properties.
+ * @return ({ from_entity: string; type: string; to_entity: string; event_time?: string; properties?: JsonObject }): the relation input.
  */
 export function worksAt(
   from: string,
   to: string,
   year?: number,
-  properties?: Record<string, unknown>,
-): { from_entity: string; type: string; to_entity: string; event_time?: string; properties?: Record<string, unknown> } {
+  properties?: JsonObject,
+): { from_entity: string; type: string; to_entity: string; event_time?: string; properties?: JsonObject } {
   return {
     from_entity: from,
     type: "WORKS_AT",

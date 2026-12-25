@@ -150,26 +150,26 @@ import {
 } from "./validate.js";
 
 export interface CheckAnswerableOptions {
-  terms?: readonly string[] | null;
-  as_of?: DateTimeInput | null;
-  known_at?: DateTimeInput | null;
-  depth?: number;
+  terms?: readonly string[] | null | undefined;
+  as_of?: DateTimeInput | null | undefined;
+  known_at?: DateTimeInput | null | undefined;
+  depth?: number | undefined;
 }
 
 const LEXICAL_NOTE = "the check is lexical; embedding seeds may still find what the missing terms ask about";
 export interface DiffOptions {
-  entity?: string | null;
-  cursor?: string | null;
-  limit?: number | null;
+  entity?: string | null | undefined;
+  cursor?: string | null | undefined;
+  limit?: number | null | undefined;
 }
 
 const DIFF_KEYS = keysOf<DiffOptions>({ entity: true, cursor: true, limit: true });
 const ANSWERABLE_KEYS = keysOf<CheckAnswerableOptions>({ terms: true, as_of: true, known_at: true, depth: true });
 
 export interface SuggestSchemaOptions {
-  extend?: boolean;
-  min_count?: number;
-  counts?: false;
+  extend?: boolean | undefined;
+  min_count?: number | undefined;
+  counts?: false | undefined;
 }
 
 export type SuggestSchemaCountsOptions = Omit<SuggestSchemaOptions, "counts"> & { counts: true };
@@ -177,37 +177,37 @@ export type SuggestSchemaCountsOptions = Omit<SuggestSchemaOptions, "counts"> & 
 const SUGGEST_KEYS = keysOf<SuggestSchemaOptions>({ extend: true, min_count: true, counts: true });
 
 export interface DropNamespaceOptions {
-  dry_run?: boolean;
-  confirm?: string | null;
+  dry_run?: boolean | undefined;
+  confirm?: string | null | undefined;
 }
 
 const DROP_KEYS = keysOf<DropNamespaceOptions>({ dry_run: true, confirm: true });
 
 export interface SelfGraphOptions {
-  telemetry?: boolean | null;
-  telemetry_url?: string | null;
+  telemetry?: boolean | null | undefined;
+  telemetry_url?: string | null | undefined;
   llm?: LLMArg;
-  llm_tasks?: LLMTasks | null;
-  instructions?: ExtractionInstructions | null;
-  prompts?: ExtractionPrompts | null;
-  extractor?: Extractor | null;
-  namespace?: string;
-  schema?: Schema | ParsedSchema | null;
-  schema_mode?: SchemaMode;
-  resolver?: EntityResolver | ResolverMode | null;
-  contradiction?: ContradictionMode | null;
-  level?: Level;
-  max_tier?: Level;
-  extraction?: ExtractionTier | null;
-  seeds?: SeedTier | null;
-  embedder?: EmbedderArg | null;
-  rerank?: RerankTier | null;
-  reranker?: Reranker | null;
-  provider?: Provider | null;
-  cypher_timeout?: number;
-  cypher_max_rows?: number;
+  llm_tasks?: LLMTasks | null | undefined;
+  instructions?: ExtractionInstructions | null | undefined;
+  prompts?: ExtractionPrompts | null | undefined;
+  extractor?: Extractor | null | undefined;
+  namespace?: string | undefined;
+  schema?: Schema | ParsedSchema | null | undefined;
+  schema_mode?: SchemaMode | undefined;
+  resolver?: EntityResolver | ResolverMode | null | undefined;
+  contradiction?: ContradictionMode | null | undefined;
+  level?: Level | undefined;
+  max_tier?: Level | undefined;
+  extraction?: ExtractionTier | null | undefined;
+  seeds?: SeedTier | null | undefined;
+  embedder?: EmbedderArg | null | undefined;
+  rerank?: RerankTier | null | undefined;
+  reranker?: Reranker | null | undefined;
+  provider?: Provider | null | undefined;
+  cypher_timeout?: number | undefined;
+  cypher_max_rows?: number | undefined;
   /** Mask private blocks and secrets in inserted text and evidence quotes before they are stored or sent to the LLM: true for the shared patterns (the default), false for none, or extra regular expressions. */
-  redact?: Redact;
+  redact?: Redact | undefined;
 }
 
 const OPTION_KEYS = keysOf<SelfGraphOptions>({

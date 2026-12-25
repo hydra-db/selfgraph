@@ -147,6 +147,9 @@ real path. Symlinks to a folder are not affected.
 - A certification in `insert_facts` whose `until` is in the future or before its `at` fails
   with `invalid_argument`. Before: the relation was stored as not certified. After: fix or
   drop that `until` first, also in an old export.
+- TypeScript `insert.upsert_text` and `insert.upsert_facts` are now `upsertText` and
+  `upsertFacts`, also on `graph.content`. Before: `graph.content.upsert_text(text)`. After:
+  `graph.content.upsertText(text)`.
 - TypeScript store constructors refuse unknown options. Before:
   `new SQLiteStore(path, { readonly: true })` opened a writable store. After: it throws
   `unknown_key`, so write `read_only: true`.
@@ -160,6 +163,10 @@ real path. Symlinks to a folder are not affected.
   in a value was in `missing`, and the verdict was `partial` or `not_answerable`. After: its
   status is `value`, and the verdict can be `answerable` or `uncertain`. To treat it as before,
   look for the status `value` in `terms`.
+- TypeScript input types refuse values that fail at run time: an entity input with neither `type`
+  nor `id`, a `migrateAttributes` action typed `string`, and fact `properties` typed
+  `Record<string, unknown>` or holding a `Date`. Type the properties as `JsonObject`, and pass dates
+  as ISO text.
 
 ## Changed ids
 
