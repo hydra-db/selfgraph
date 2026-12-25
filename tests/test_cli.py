@@ -304,6 +304,7 @@ def test_closed_stdout_pipe_exits_141(capsys, tmp_path):
 @pytest.mark.parametrize("closed", [False, True])
 @pytest.mark.parametrize("unbuffered", ["", "1"])
 def test_a_note_stderr_cannot_take_leaves_the_result_and_exit_code(tmp_path, closed, unbuffered):
+    pytest.importorskip("kuzu")
     base = [sys.executable, "-m", "selfgraph.cli", "--store", "kuzu", "--uri", str(tmp_path / "cli.kuzu")]
     src = os.path.dirname(os.path.dirname(os.path.abspath(selfgraph.__file__)))
     env = {**os.environ, "PYTHONPATH": src, "PYTHONUNBUFFERED": unbuffered}
