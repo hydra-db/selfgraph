@@ -4528,9 +4528,29 @@ async function sourcesRetire(graph: SelfGraph): Promise<object> {
       r.invalidated_by,
     ]),
   };
+  const beth = { type: "Person", name: "Beth" };
+  const held: unknown[] = [];
+  for (const [source, team, note] of [
+    ["wiki", "blue", "x"],
+    ["crm", "red", "y"],
+  ] as const) {
+    const facts = {
+      entities: [{ ...beth, properties: { team, [source]: 1 } }, people[1]!],
+      relations: [{ ...works, from_entity: "person:beth", properties: { note, [source]: 1 } }],
+    };
+    await g.insert.facts(facts, { source_id: source });
+  }
+  await g.sources.retire("crm");
+  for (const row of await g.store.matchNodes(g.namespace, "Entity", { equals: { id: "person:beth" } })) {
+    const history = JSON.parse(row.history_json as string).map((h: { properties: object }) => h.properties);
+    held.push([JSON.parse(row.properties_json as string), history]);
+  }
+  for (const version of await g.relations.versions(ids.relationId("person:beth", "WORKS_AT", "company:acme")))
+    held.push([version.revision, version.properties, version.is_current, version.event_time === null]);
   return {
     scheduled: { ...timed, bounded_restore: bounded, judged_restore: judgedRestore },
     listed,
+    values: held,
     retired: result.source_diff.retired,
     warnings: result.warnings.map((w) => [w.code, w.source_id, w.message]),
     after: info((await g.sources.get("crm"))!),

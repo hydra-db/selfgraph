@@ -229,7 +229,8 @@ person reviewed. A certified relation:
   the `llm` contradiction tier would retire it, with a `certified_kept` warning
   instead of `relation_superseded`;
 - stays current when a [replaced source](inserting.md#replacing-a-source) no
-  longer states it, with a `certified_kept` warning;
+  longer states it, and keeps the property values that source gave, with a
+  `certified_kept` warning;
 - is kept by [prune](maintenance.md#prune), with the entities it connects,
   unless `include_certified` is set;
 - holds its group back from [dedupe_relations](maintenance.md#dedupe_relations),

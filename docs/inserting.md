@@ -133,6 +133,14 @@ print(result.source_diff)  # kept, added, and retired relation ids
   counts. So a fact two sources stated is retired once both are replaced without
   it. A [certified](trust.md#certification) relation stays current too, with a
   `certified_kept` warning.
+- A property value only the older versions stated stops being current on an
+  entity, and on a relation that stays current. It goes back to the newest value
+  a current source or a hand write gives, or is dropped when there is none. The
+  entity keeps the old value in its history and the relation gets a new revision
+  that starts at the new version's effective time, so `as_of` before the change
+  still reads it. A certified relation keeps its values, with a `certified_kept`
+  warning. A value written by hand that the source already stated goes with the
+  source.
 - The older versions are marked replaced, so retrieval stops quoting their
   passages, except when reading `as_of` a time before the replacement.
 - A version whose `event_time` is before a version already stored is a
@@ -256,7 +264,8 @@ Each source gets one status:
   nothing. When items were only dropped, the version keeps each fact that
   touches an entity a dropped relation, preference, or decision named (matched
   by canonical name or alias; a decision names its actor, its outcome, and the
-  endpoints of its steps) and retires the rest as usual, so a line deleted
+  endpoints of its steps), with the property values of such an entity or
+  relation, and retires the rest as usual, so a line deleted
   from the note is retired even while another line keeps a dropped item. A
   dropped item none of whose names resolved keeps every fact. The next sync
   extracts the whole text again, so the failed chunks are retried, and a run
