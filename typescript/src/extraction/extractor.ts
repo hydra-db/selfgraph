@@ -8,7 +8,7 @@ import { epochMicros, parseIso, toIso } from "../internal/time.js";
 import { traced } from "../internal/tracing.js";
 import { LETTER_CLASS, lower } from "../internal/unicode.js";
 import { EDGE_TYPES, preferenceStanceOf } from "../labels.js";
-import { resolveLlm, summarizeError } from "../llm/index.js";
+import { rateLimited, resolveLlm, summarizeError } from "../llm/index.js";
 import { checkLlmTasks, extractionTasks, type LLMTask, QUOTED_PASSES } from "../llm/tasks.js";
 import {
   Extraction,
@@ -1079,9 +1079,11 @@ export class LLMExtractor extends WarningSink implements Extractor {
     this.held = whole ? null : new Set(lost.flat().map(norm));
     const { entities, relations, preferences, decisions } = facts;
     if (failed && !(entities.length || relations.length || preferences.length || decisions.length)) {
+      const busy = outcomes.every((outcome) => "apply" in outcome || rateLimited(outcome.error));
       throw new ExtractionError(
         `extraction failed for the whole input (${failed} of ${calls.length} LLM calls failed); ` +
           `first: ${this.warnings[0]!.message}`,
+        busy ? { code: "llm_rate_limited" } : undefined,
       );
     }
     logPartialFailures(this.warnings);

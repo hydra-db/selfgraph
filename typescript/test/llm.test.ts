@@ -1549,6 +1549,132 @@ it("issue 363 discards out of range extracted time", async () => {
   }
 });
 
+it("reaches the same endpoint as Python for one base_url, with the schema, extras, and no AI SDK warning", async () => {
+  const warnings: unknown[] = [];
+  const sent: unknown[] = [];
+  vi.stubGlobal("AI_SDK_LOG_WARNINGS", (options: { warnings: unknown[] }) => warnings.push(...options.warnings));
+  vi.stubGlobal("fetch", async (url: unknown, init: RequestInit) => {
+    const body = JSON.parse(String(init.body)) as Record<string, unknown> & {
+      model: string;
+      tools?: { name: string }[];
+    };
+    const format = body.response_format as { type?: string; json_schema?: unknown } | undefined;
+    const headers = new Headers(init.headers);
+    sent.push([
+      String(url),
+      format?.type,
+      JSON.stringify(format ?? {}).includes("from_entity"),
+      headers.get("x-tenant"),
+      body.route,
+    ]);
+    const text = JSON.stringify(REPLIES.relations);
+    if (String(url).endsWith("/messages")) {
+      const content = body.tools
+        ? [{ type: "tool_use", id: "t1", name: body.tools[0]!.name, input: REPLIES.relations }]
+        : [{ type: "text", text }];
+      const usage = { input_tokens: 1, output_tokens: 1 };
+      return Response.json({
+        id: "m1",
+        type: "message",
+        role: "assistant",
+        model: body.model,
+        content,
+        stop_reason: body.tools ? "tool_use" : "end_turn",
+        usage,
+      });
+    }
+    if (String(url).endsWith("/responses")) {
+      const content = [{ type: "output_text", text, annotations: [] }];
+      const output = [{ type: "message", id: "o1", role: "assistant", status: "completed", content }];
+      return Response.json({
+        id: "r1",
+        created_at: 0,
+        model: body.model,
+        object: "response",
+        status: "completed",
+        output,
+        usage: { input_tokens: 1, output_tokens: 1 },
+      });
+    }
+    const choices = [{ index: 0, message: { role: "assistant", content: text }, finish_reason: "stop" }];
+    return Response.json({
+      id: "c1",
+      object: "chat.completion",
+      created: 0,
+      model: body.model,
+      choices,
+      usage: { prompt_tokens: 1, completion_tokens: 1 },
+    });
+  });
+  const extras = { extra_headers: { "x-tenant": "acme" }, extra_body: { route: "eu" } };
+  try {
+    for (const [provider, model, base_url] of [
+      ["ollama", "llama3.1", "http://box.test:11434"],
+      ["anthropic", "claude-3-haiku-20240307", "http://gw.test/"],
+      ["acme", "llama", "http://gw.test/v1"],
+      ["openai", "gpt-4o", "http://gw.test/v1"],
+      ["openai", "o3", null],
+    ] as const) {
+      const llm = buildLlmClient({ provider, model, base_url, api_key: "k", max_retries: 0, ...extras });
+      expect(await llm.generate({ system: "s", user: "u", output: RelationsOut })).toEqual(
+        RelationsOut.parse(REPLIES.relations),
+      );
+    }
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  expect(sent).toEqual([
+    ["http://box.test:11434/v1/chat/completions", "json_schema", true, "acme", "eu"],
+    ["http://gw.test/v1/messages", undefined, false, "acme", "eu"],
+    ["http://gw.test/v1/chat/completions", "json_schema", true, "acme", "eu"],
+    ["http://gw.test/v1/chat/completions", "json_schema", true, "acme", "eu"],
+    ["https://api.openai.com/v1/responses", undefined, false, "acme", "eu"],
+  ]);
+  expect(warnings).toEqual([]);
+});
+
+it("reports a rate limited or overloaded provider as retryable", async () => {
+  const failing = (error: unknown): LLMClient => ({ generate: () => Promise.reject(error) });
+  const busy = (statusCode: number) => Object.assign(new Error(`provider answered ${statusCode}`), { statusCode });
+  for (const [error, code, retryable] of [
+    [busy(429), "llm_rate_limited", true],
+    [Object.assign(new Error("retries"), { name: "AI_RetryError", lastError: busy(503) }), "llm_rate_limited", true],
+    [busy(500), "extraction_failed", false],
+  ] as const) {
+    const caught = await open({ llm: failing(error) })
+      .insert.text("Ann works at Acme.")
+      .catch((exc: unknown) => exc);
+    expect(caught).toBeInstanceOf(ExtractionError);
+    expect([(caught as ExtractionError).code, (caught as ExtractionError).retryable]).toEqual([code, retryable]);
+    expect((caught as ExtractionError).message).toMatch(
+      /^extraction failed for the whole input \(4 of 4 LLM calls failed\)/,
+    );
+  }
+});
+
+it("starts at most requests_per_minute requests a minute from one client", async () => {
+  vi.stubGlobal("fetch", async (_url: unknown, init: RequestInit) => {
+    const body = JSON.parse(String(init.body)) as { model: string };
+    const choices = [
+      { index: 0, message: { role: "assistant", content: JSON.stringify(REPLIES.relations) }, finish_reason: "stop" },
+    ];
+    return Response.json({ id: "c1", object: "chat.completion", created: 0, model: body.model, choices });
+  });
+  try {
+    const llm = buildLlmClient({
+      provider: "acme",
+      model: "m",
+      base_url: "http://gw.test/v1",
+      requests_per_minute: 600,
+    });
+    const start = Date.now();
+    for (let i = 0; i < 3; i++) await llm.generate({ system: "s", user: "u", output: RelationsOut });
+    expect(Date.now() - start).toBeGreaterThanOrEqual(195);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("sends max_tokens on every LLM call and a cut off reply names it", async () => {
   const sent: unknown[] = [];
   vi.stubGlobal("fetch", async (_url: unknown, init: RequestInit) => {

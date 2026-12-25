@@ -41,7 +41,7 @@ breaking change.
   (TypeScript `undefined`).
 - `hint`: how to repair the code, the first paragraph of its section below.
 - `retryable`: whether the same call can succeed when run again unchanged;
-  true only for a `TransientError`.
+  true for a `TransientError` and for `llm_rate_limited`.
 - `docs`: a link to the code's section below, at the installed release (tag
   `v<version>` for Python, `ts-v<version>` for TypeScript).
 - `agent_guide`: the absolute path of the same section in the copy of this page
@@ -340,6 +340,16 @@ whose target is one of the offered entities, with a confidence and a reason.
 
 LLM extraction failed. The message carries the first failure. Check the LLM
 settings and the provider, then run the insert again.
+
+#### `llm_rate_limited`
+
+The LLM provider rate limited the calls or was overloaded, so every call
+failed. Wait a minute and run the same call again. If it keeps happening, lower
+the LLM `concurrency` or set `requests_per_minute`.
+
+`retryable` is true. It is raised only when every LLM call of the insert got a
+429, 503 or 529 reply after its retries; when some calls succeed, the failed
+ones are `extraction_partial_failure` warnings.
 
 #### `llm_auth_failed`
 

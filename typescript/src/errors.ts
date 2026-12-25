@@ -70,6 +70,8 @@ export const HINTS = {
   already_exists: "An object with this id already exists. Update it, or insert it, which upserts.",
   extraction_failed:
     "LLM extraction failed. The message carries the first failure. Check the LLM settings and the provider, then run the insert again.",
+  llm_rate_limited:
+    "The LLM provider rate limited the calls or was overloaded, so every call failed. Wait a minute and run the same call again. If it keeps happening, lower the LLM `concurrency` or set `requests_per_minute`.",
   llm_auth_failed:
     "The LLM provider got no API key, or rejected it. Pass `api_key` in the LLM config, or set `SELFGRAPH_LLM_API_KEY` or the provider's own variable. Do not write the key into source code.",
   llm_model_not_found: "The provider does not know the model. Check the model name and the provider.",
@@ -308,10 +310,10 @@ export class SelfGraphError extends Error {
   /**
    * Whether the same call can succeed when run again unchanged.
    *
-   * @return (boolean): true for a TransientError.
+   * @return (boolean): true for a TransientError or a rate limited LLM provider.
    */
   get retryable(): boolean {
-    return this instanceof TransientError;
+    return this instanceof TransientError || this.code === "llm_rate_limited";
   }
 
   /**

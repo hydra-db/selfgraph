@@ -27,7 +27,7 @@ from .._serde import EDGE_TYPES, preference_stance_of
 from .._tracing import traced
 from .._unicode import LETTER_CLASS, LazyPattern, lower
 from ..errors import ExtractionError, SetupError, ValidationError
-from ..llm.base import resolve_llm, summarize_error
+from ..llm.base import rate_limited, resolve_llm, summarize_error
 from ..llm.tasks import LLMTasks, check_llm_tasks, extraction_models
 from ..models import (
     LLM_CONCURRENCY,
@@ -533,6 +533,8 @@ class LLMExtractor(_WarningSink):
         gate = asyncio.Semaphore(chunks_at_once * len(kinds))
         version = None if self._source_id is None else _ids.text_version_id(self._source_id, document.text, self._sizes)
 
+        busy = []
+
         def chunk_id(chunk) -> str | None:
             return None if version is None else _ids.chunk_id(version, chunk.index)
 
@@ -554,6 +556,7 @@ class LLMExtractor(_WarningSink):
                 except (ExtractionError, SetupError):
                     raise
                 except Exception as exc:  # noqa: BLE001
+                    busy.append(rate_limited(exc))
                     return InsertWarning(
                         code="extraction_partial_failure",
                         message=(
@@ -599,7 +602,8 @@ class LLMExtractor(_WarningSink):
         if failed and not (facts.entities or facts.relations or facts.preferences or facts.decisions):
             raise ExtractionError(
                 f"extraction failed for the whole input ({failed} of {len(tasks)} LLM calls failed); "
-                f"first: {self._warnings[0].message}"
+                f"first: {self._warnings[0].message}",
+                code="llm_rate_limited" if all(busy) else None,
             )
         log_partial_failures(self._warnings)
         if self.held_facts:

@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 from pydantic import SecretStr
 
+from .._tracing import add_usage
 from ..errors import (
     _DANGLING,
     KEY_SOURCES,
@@ -32,7 +33,7 @@ from ..ids import type_name
 from ..models import _KNOWN_PROVIDERS, LLM_MAX_TOKENS, LLMConfig, as_input, did_you_mean, suggest_key
 from ..protocols import Embedder, LLMClient, Provider, Reranker
 
-__all__ = ["build_embedder", "build_llm_client", "build_provider", "resolve_llm", "summarize_error"]
+__all__ = ["build_embedder", "build_llm_client", "build_provider", "rate_limited", "resolve_llm", "summarize_error"]
 
 LLMArg = LLMConfig | Mapping | LLMClient | str
 EmbedderArg = LLMConfig | Mapping | Embedder | str
@@ -43,6 +44,8 @@ _log = logging.getLogger("selfgraph")
 
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _JSON_MODE_PROVIDERS = frozenset({"gemini", "vertex_ai"})
+_ROOT_URL_PROVIDERS = frozenset({"anthropic", "ollama"})
+_BUSY = frozenset({429, 503, 529})
 _KEY_HINT = f"check the API key, set by {KEY_SOURCES}"
 _KEY_VAR = re.compile(r"\b(?!SELFGRAPH_)[A-Z][A-Z0-9_]*_API_KEY\b")
 _MISSING_KEY = re.compile(r"missing .*api key|api_key client option must be set|missing credentials", re.IGNORECASE)
@@ -153,6 +156,39 @@ def _forget_key(exc: BaseException, key: SecretStr | None) -> None:
                 request.url = type(request.url)(str(request.url).replace(secret, "***"))
 
 
+def _throttled(acompletion: Callable[..., Awaitable[T]], per_minute: int) -> Callable[..., Awaitable[T]]:
+    """Wrap litellm's acompletion so that its requests start at most per_minute times a minute.
+
+    @param acompletion (Callable[..., Awaitable[T]]): litellm's acompletion function.
+    @param per_minute (int): the most requests to start in a minute.
+    @return (Callable[..., Awaitable[T]]): a function that waits for its turn before each request.
+    """
+    gap = 60 / per_minute
+    turn = [0.0]
+
+    async def call(*args: object, **kwargs: object) -> T:
+        now = time.monotonic()
+        start = turn[0] = max(now, turn[0])
+        turn[0] += gap
+        if start > now:
+            await asyncio.sleep(start - now)
+        return await acompletion(*args, **kwargs)
+
+    return call
+
+
+def _api_base(provider: str, base_url: str | None) -> str | None:
+    """The base_url litellm takes: the server root for Anthropic and Ollama, whose paths litellm adds after it.
+
+    @param provider (str): the configured provider.
+    @param base_url (str | None): the configured base_url.
+    @return (str | None): the base_url without a trailing /v1 for those providers, else unchanged.
+    """
+    if base_url is None or provider.lower() not in _ROOT_URL_PROVIDERS:
+        return base_url
+    return base_url.rstrip("/").removesuffix("/v1")
+
+
 def _causes(exc: BaseException) -> Iterator[BaseException]:
     """Yield an error, the last attempt of a retry wrapper, and its cause chain.
 
@@ -167,6 +203,15 @@ def _causes(exc: BaseException) -> Iterator[BaseException]:
         attempts = getattr(current, "failed_attempts", None) or []
         last = getattr(attempts[-1], "exception", None) if attempts else None
         current = last if isinstance(last, BaseException) else current.__cause__
+
+
+def rate_limited(exc: BaseException) -> bool:
+    """Report whether the provider rate limited the call or was overloaded: a 429, 503 or 529 reply.
+
+    @param exc (BaseException): the raised error.
+    @return (bool): True for such a reply anywhere in the error or the errors behind it.
+    """
+    return any(getattr(err, "status_code", None) in _BUSY for err in _causes(exc))
 
 
 def _address(base_url: str | None) -> str:
@@ -346,6 +391,8 @@ class _UnifiedLLMClient:
         self._model = config.model if prefixed else f"{config.provider}/{config.model}"
         self.model_id = self._model
         self._built = None
+        self._call_model = self._model
+        self._json_schema = False
 
     def _instructor(self) -> object:
         """Build the client on first use, so commands that never call the LLM do not import instructor or litellm.
@@ -367,10 +414,19 @@ class _UnifiedLLMClient:
             retry_logger.addFilter(_drop_reraised)
         family = self._model.split("/", 1)[0].lower()
         mode = instructor.Mode.JSON if family in _JSON_MODE_PROVIDERS else instructor.Mode.TOOLS
+        routed = {str(getattr(p, "value", p)) for p in litellm.provider_list}
+        if self._config.base_url is not None and family not in routed:
+            self._call_model = f"hosted_vllm/{self._model.split('/', 1)[1]}"
+            mode = instructor.Mode.JSON_SCHEMA
+        elif self._config.base_url is not None and family == "openai":
+            mode = instructor.Mode.JSON_SCHEMA
         if mode is instructor.Mode.TOOLS and _rejects_forced_tools(self._model):
             acompletion = _auto_tool_choice(acompletion)
         if self._config.api_key is not None:
             acompletion = _with_key(acompletion, self._config.api_key)
+        if self._config.requests_per_minute is not None:
+            acompletion = _throttled(acompletion, self._config.requests_per_minute)
+        self._json_schema = mode is instructor.Mode.JSON_SCHEMA
         self._built = instructor.from_litellm(acompletion, mode=mode)
         return self._built
 
@@ -395,14 +451,20 @@ class _UnifiedLLMClient:
         if _sends_temperature(self._model):
             kwargs["temperature"] = self._config.temperature
         if self._config.base_url is not None:
-            kwargs["api_base"] = self._config.base_url
+            kwargs["api_base"] = _api_base(self._config.provider, self._config.base_url)
         if self._config.timeout is not None:
             kwargs["timeout"] = self._config.timeout
+        if self._config.extra_headers:
+            kwargs["extra_headers"] = self._config.extra_headers
+        if self._config.extra_body:
+            kwargs["extra_body"] = self._config.extra_body
         client = self._instructor()
+        if self._json_schema:
+            kwargs["strict"] = False
         for attempt in range(self._config.max_retries + 1):
             try:
-                return await client.chat.completions.create(
-                    model=self._model, messages=messages, response_model=output, **kwargs
+                result, completion = await client.chat.completions.create_with_completion(
+                    model=self._call_model, messages=messages, response_model=output, **kwargs
                 )
             except Exception as exc:
                 _forget_key(exc, self._config.api_key)
@@ -412,6 +474,10 @@ class _UnifiedLLMClient:
                 if attempt == self._config.max_retries or (delay := _retry_delay(exc, attempt)) is None:
                     raise
                 await asyncio.sleep(delay)
+                continue
+            usage = getattr(completion, "usage", None)
+            add_usage(getattr(usage, "prompt_tokens", None), getattr(usage, "completion_tokens", None))
+            return result
 
 
 def model_shorthand(value: str) -> LLMConfig:
@@ -450,7 +516,11 @@ class _LibraryEmbedder:
         model = config.model if config.model.lower().startswith(prefix.lower()) else f"{prefix}{config.model}"
         try:
             response = await aembedding(
-                model=model, input=texts, api_key=key, api_base=config.base_url, timeout=config.timeout
+                model=model,
+                input=texts,
+                api_key=key,
+                api_base=_api_base(config.provider, config.base_url),
+                timeout=config.timeout,
             )
             return [item["embedding"] for item in sorted(response.data, key=lambda item: item["index"])]
         except Exception as exc:  # noqa: BLE001

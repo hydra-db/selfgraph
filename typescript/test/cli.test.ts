@@ -699,6 +699,30 @@ describe("built CLI against Kuzu", () => {
     expect(buildLlm(settings)?.concurrency).toBe(count);
   });
 
+  it("reads the llm_max_retries and llm_requests_per_minute settings", () => {
+    const settings = {
+      ...DEFAULT_SETTINGS,
+      llm_model: "openai/m",
+      llm_max_retries: "0",
+      llm_requests_per_minute: " 30 ",
+    };
+    expect(() => checkSettings(settings)).not.toThrow();
+    expect([buildLlm(settings)?.max_retries, buildLlm(settings)?.requests_per_minute]).toEqual([0, 30]);
+    expect(buildLlm({ ...DEFAULT_SETTINGS, llm_model: "openai/m" })?.max_retries).toBe(3);
+    for (const [name, value, kind] of [
+      ["llm_max_retries", "-1", "non-negative"],
+      ["llm_requests_per_minute", "0", "positive"],
+    ] as const) {
+      expect(() => checkSettings({ ...DEFAULT_SETTINGS, [name]: value })).toThrow(
+        expect.objectContaining({
+          message: `${name} must be a ${kind} integer, got ${pyRepr(value)}`,
+          code: "invalid_setting",
+          field: name,
+        }),
+      );
+    }
+  });
+
   it.each([
     ...[
       "1_0",

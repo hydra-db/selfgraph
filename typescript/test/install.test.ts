@@ -334,6 +334,8 @@ it("enables the LLM with a key reference and preserves it on rerun", () => {
   const result = runCli(argv, { cwd: where.project, env });
   expect(result.code).toBe(0);
   expect(result.out).toContain("+++ b/.cursor/mcp.json");
+  expect(result.out).toContain("cursor: wrote .cursor/mcp.json");
+  expect(result.out).not.toContain("would");
   expect(result.out).not.toContain("private-key");
   const saved = JSON.parse(readFileSync(join(where.project, ".cursor/mcp.json"), "utf8")).mcpServers.selfgraph;
   expect(saved.env).toEqual({

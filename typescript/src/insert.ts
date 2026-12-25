@@ -315,6 +315,7 @@ function unchanged(sourceId: string, version: string, diff: SourceDiff | null): 
     source_diff: diff,
     status: "unchanged",
     outcomes: noOutcomes(),
+    usage: null,
   };
 }
 
@@ -795,6 +796,7 @@ export class Insert {
         source_diff: diff,
         status: "unchanged",
         outcomes: noOutcomes(),
+        usage: null,
       };
       return ops.insertOutcomes(foldBridges(result, bridged), had, createdAt);
     });

@@ -34,6 +34,10 @@ only the first reports them created. Resource writes such as `entities.create` a
 `relations.update` set `outcome` too. Deletes and `sources.retire` return counts and ids
 instead.
 
+`usage` holds `input_tokens` and `output_tokens`, summed over the insert's LLM calls
+(extraction, resolution, and the contradiction judge) that the provider reported
+tokens for, and is null when none did, such as without an LLM or with your own client.
+
 Property and external-id maps reject the key `__proto__` at any nesting depth,
 including inside arrays, with a `ValidationError` in both SDKs. This also applies
 to CLI, MCP, and custom extractor inputs.
@@ -329,10 +333,13 @@ including its chained cause.
 | `LLMConfig` option | Default | CLI and MCP |
 |--------------------|---------|-------------|
 | `temperature` | 0 | |
-| `max_retries` | 3 retries of a reply that does not parse or lacks the pass's array (such as `entities`), and of a 408, 409, 429 or 5xx response for every provider. A 408 is retried only when the server sent it; reaching `timeout` is not retried. A retry waits for the provider's `retry-after-ms` or `Retry-After` when it asks for under 60 seconds, else backs off 2, 4, 8 seconds and so on. | |
+| `max_retries` | 3 retries of a reply that does not parse or lacks the pass's array (such as `entities`), and of a 408, 409, 429 or 5xx response for every provider. A 408 is retried only when the server sent it; reaching `timeout` is not retried. A retry waits for the provider's `retry-after-ms` or `Retry-After` when it asks for under 60 seconds, else backs off 2, 4, 8 seconds and so on. | `--llm-max-retries` |
 | `timeout` | 120 seconds per LLM call. `None` waits indefinitely. | `--llm-timeout` |
 | `concurrency` | 4 chunks at once, each running four calls. | `--llm-concurrency` |
 | `max_tokens` | 8192 output tokens per LLM call. Both SDKs send it on every provider call, so a reply is cut at the same length in either. A reply that stops at the limit raises `ExtractionError` with `invalid_llm_output`, naming `max_tokens`. | `--llm-max-tokens` |
+| `requests_per_minute` | No limit. Set, each client built from the config starts at most this many requests to the provider a minute, retries included, and waits for its turn. | `--llm-requests-per-minute` |
+| `extra_headers` | None. Headers to send with every LLM call. | |
+| `extra_body` | None. Fields to add to every LLM request body. | |
 
 The CLI options also read their `SELFGRAPH_*` variables. Gemini models extract in
 JSON mode and are sent no `temperature`. Anthropic models that reject a forced tool call, such
@@ -344,7 +351,7 @@ The config is checked when it is built. These raise `ValidationError`:
 - an unknown provider, or an unknown key such as `apikey` (with a did-you-mean
   suggestion);
 - a missing model;
-- a `timeout` or `concurrency` that is not positive, or a `max_tokens` that is not a positive integer;
+- a `timeout` or `concurrency` that is not positive, or a `max_tokens` or `requests_per_minute` that is not a positive integer;
 - a first-party provider with another provider's model prefix
   (`provider="anthropic", model="gemini/x"`).
 

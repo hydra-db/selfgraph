@@ -44,6 +44,9 @@ Cheapest tier first.
 | Traversal | `bfs` | `bfs` | `ppr` |
 | Reranking | `off` | `off` | `embeddings` with an `embedder=`, else `lexical` |
 
+With `llm=` set, extraction uses the LLM at every level, `light` and `balanced`
+included; pass `extraction="regex"` or `"spacy"` to keep it off (see [Rules](#rules)).
+
 `level="max"` needs an LLM and raises `ValidationError` without one. So do
 `resolver="llm"`, `contradiction="llm"`, and `extraction="llm"`.
 `seeds="embeddings"` and `rerank="embeddings"` need an `embedder=`.

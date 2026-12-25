@@ -15,6 +15,8 @@ import {
 import { Lazy } from "../internal/lazy.js";
 import { isMissing, loadOptional, packageRequire } from "../internal/optional.js";
 import { pyRepr } from "../internal/py.js";
+import { sleep } from "../internal/time.js";
+import { addUsage } from "../internal/tracing.js";
 import { LLM_DEFAULTS, LLMConfig, type ParsedLLMConfig, parseOrThrow } from "../models.js";
 import type { Embedder, LLMClient, Provider, Reranker } from "../protocols.js";
 import { typeName } from "../validate.js";
@@ -56,6 +58,9 @@ const PROVIDERS: Record<string, ProviderEntry> = {
 };
 
 const COMPATIBLE: ProviderEntry = ["@ai-sdk/openai-compatible", "createOpenAICompatible"];
+const VERSIONED_URL_PROVIDERS = new Set(["anthropic", "ollama"]);
+const QUIET_FEATURES = new Set(["temperature", "maxOutputTokens", "responseFormat", "toolChoice"]);
+const BUSY = new Set([429, 503, 529]);
 const OLLAMA_BASE_URL = "http://localhost:11434/v1";
 const GOOGLE_KEY_ENV = ["GOOGLE_GENERATIVE_AI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"];
 // biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI escape codes start with the ESC control character.
@@ -107,6 +112,24 @@ const sendsTemperature = (modelId: string): boolean => !modelId.toLowerCase().in
 function lastAttempt(exc: unknown): unknown {
   const wrapper = exc as { name?: unknown; lastError?: unknown } | null;
   return wrapper?.name === "AI_RetryError" && wrapper.lastError !== undefined ? wrapper.lastError : exc;
+}
+
+/**
+ * Report whether the provider rate limited the call or was overloaded: a 429, 503 or 529 reply.
+ *
+ * @param exc (unknown): the thrown value.
+ * @return (boolean): true for such a reply in the error, its last attempt, or their causes.
+ */
+export function rateLimited(exc: unknown): boolean {
+  const seen = new Set<unknown>();
+  let err = lastAttempt(exc);
+  while (typeof err === "object" && err !== null && !seen.has(err)) {
+    seen.add(err);
+    const { statusCode, status_code, cause } = err as { statusCode?: unknown; status_code?: unknown; cause?: unknown };
+    if (BUSY.has(Number(statusCode ?? status_code))) return true;
+    err = lastAttempt(cause);
+  }
+  return false;
 }
 
 /**
@@ -214,13 +237,26 @@ const usesCompatible = (config: ParsedLLMConfig): boolean =>
   (PROVIDERS[config.provider.toLowerCase()] === undefined && config.base_url != null);
 
 /**
- * Wrap fetch to report each call's connection failure, or null on a response, so an error the AI SDK replaces (an abort during a retry delay) can still name its root cause.
+ * Wrap fetch to report each call's connection failure, or null on a response, so an error the AI SDK replaces (an abort during a retry delay) can still name its root cause; with LLM settings, it also starts at most requests_per_minute requests a minute and adds extra_body to each JSON body.
  *
  * @param record ((error: unknown) => void): receives the connection error of a failed call, or null.
+ * @param config (ParsedLLMConfig | null): the LLM settings, or null for an embedding model.
  * @return (typeof fetch): the wrapped fetch.
  */
-function recordingFetch(record: (error: unknown) => void): typeof fetch {
+function recordingFetch(record: (error: unknown) => void, config: ParsedLLMConfig | null): typeof fetch {
+  const gap = config?.requests_per_minute ? 60_000 / config.requests_per_minute : 0;
+  const extra = config?.extra_body;
+  let turn = 0;
   return async (input, init) => {
+    if (gap) {
+      const now = Date.now();
+      const start = Math.max(now, turn);
+      turn = start + gap;
+      if (start > now) await sleep(start - now);
+    }
+    if (extra && typeof init?.body === "string") {
+      init = { ...init, body: JSON.stringify({ ...JSON.parse(init.body), ...extra }) };
+    }
     try {
       const response = await fetch(input, init);
       record(null);
@@ -247,7 +283,8 @@ async function resolveModel(
   const provider = config.provider.toLowerCase();
   const prefix = `${config.provider}/`;
   const modelId = config.model.startsWith(prefix) ? config.model.slice(prefix.length) : config.model;
-  const settings: Record<string, unknown> = { fetch: recordingFetch(record) };
+  const settings: Record<string, unknown> = { fetch: recordingFetch(record, embedding ? null : config) };
+  if (!embedding && config.extra_headers) settings.headers = config.extra_headers;
   if (config.api_key != null) settings.apiKey = config.api_key.getSecretValue();
   else if (provider === "google" || provider === "gemini") {
     const fallback = GOOGLE_KEY_ENV.map((name) => process.env[name]).find(Boolean);
@@ -255,11 +292,13 @@ async function resolveModel(
   }
 
   const [pkg, factoryName] = providerEntry(config);
+  const baseUrl = versionedBaseUrl(provider, config.base_url);
   if (usesCompatible(config)) {
     settings.name = provider;
-    settings.baseURL = config.base_url ?? OLLAMA_BASE_URL;
-  } else if (config.base_url != null) {
-    settings.baseURL = config.base_url;
+    settings.baseURL = baseUrl ?? OLLAMA_BASE_URL;
+    settings.supportsStructuredOutputs = true;
+  } else if (baseUrl != null) {
+    settings.baseURL = baseUrl;
   }
   const mod = await loadOptional<Record<string, unknown>>(
     pkg,
@@ -278,41 +317,67 @@ async function resolveModel(
     }
     return instance.embeddingModel(modelId);
   }
-  if (provider === "openai" && config.base_url != null && typeof instance.chat === "function") {
-    return instance.chat(modelId);
-  }
-  return provider === "anthropic" ? withoutRejectedParams(instance(modelId), modelId) : instance(modelId);
+  const model =
+    provider === "openai" && config.base_url != null && typeof instance.chat === "function"
+      ? instance.chat(modelId)
+      : instance(modelId);
+  return withoutRejectedParams(model, provider === "anthropic" ? modelId : null);
 }
 
-type AnthropicCapabilities = { rejectsSamplingParameters: boolean; rejectsForcedToolUse: boolean };
+/**
+ * The base_url the AI SDK takes: for Anthropic and Ollama, whose AI SDK paths start after /v1, the server root gets /v1 added, so one base_url reaches the same address as in Python.
+ *
+ * @param provider (string): the provider, in lower case.
+ * @param baseUrl (string | null): the configured base_url.
+ * @return (string | null): the base_url to use.
+ */
+function versionedBaseUrl(provider: string, baseUrl: string | null): string | null {
+  if (baseUrl == null || !VERSIONED_URL_PROVIDERS.has(provider)) return baseUrl;
+  let end = baseUrl.length;
+  while (baseUrl[end - 1] === "/") end -= 1;
+  const root = baseUrl.slice(0, end);
+  return root.endsWith("/v1") ? root : `${root}/v1`;
+}
+
+type AnthropicCapabilities = { rejectsSamplingParameters: boolean };
 
 type ModelWarning = { type: string; feature?: string };
 
 /**
- * Wrap an Anthropic model so that it is not sent what it rejects: no temperature when it takes no sampling parameters, and no warning when the provider sends a forced tool call as "auto", the only tool choice such a model takes.
+ * Report whether a provider warning is about a setting SelfGraph sends on every call or the output schema it asks for.
+ *
+ * @param warning (ModelWarning): the warning.
+ * @return (boolean): true for such a warning.
+ */
+const isQuiet = ({ type, feature = "" }: ModelWarning): boolean =>
+  (type === "unsupported" && QUIET_FEATURES.has(feature)) ||
+  (type === "compatibility" && feature.startsWith("JSON Schema"));
+
+/**
+ * Wrap a model so that it is not sent what it rejects and warns about none of the settings SelfGraph sends on every call (temperature, maxOutputTokens, the output schema, a forced tool), which the provider drops or adjusts; an Anthropic model that takes no sampling parameters gets no temperature.
  *
  * @param model (unknown): the AI SDK language model.
- * @param modelId (string): the Anthropic model id.
- * @return (Promise<unknown>): the wrapped model, or the same model when it rejects neither or this AI SDK has no capability table.
+ * @param anthropicId (string | null): the Anthropic model id, or null for another provider.
+ * @return (Promise<unknown>): the wrapped model, or the same model when this AI SDK cannot wrap it.
  */
-async function withoutRejectedParams(model: unknown, modelId: string): Promise<unknown> {
-  let capabilities: AnthropicCapabilities;
+async function withoutRejectedParams(model: unknown, anthropicId: string | null): Promise<unknown> {
+  let rejectsSamplingParameters = false;
   let wrapLanguageModel: (options: { model: unknown; middleware: object }) => unknown;
   try {
-    const internal = await loadOptional<{ getModelCapabilities?: (id: string) => AnthropicCapabilities }>(
-      "@ai-sdk/anthropic/internal",
-      "",
-      SetupError,
-    );
     const ai = await loadOptional<{ wrapLanguageModel?: typeof wrapLanguageModel }>("ai", "", SetupError);
-    if (typeof internal.getModelCapabilities !== "function" || typeof ai.wrapLanguageModel !== "function") return model;
-    capabilities = internal.getModelCapabilities(modelId);
+    if (typeof ai.wrapLanguageModel !== "function") return model;
     wrapLanguageModel = ai.wrapLanguageModel;
+    if (anthropicId !== null) {
+      const internal = await loadOptional<{ getModelCapabilities?: (id: string) => AnthropicCapabilities }>(
+        "@ai-sdk/anthropic/internal",
+        "",
+        SetupError,
+      );
+      rejectsSamplingParameters = internal.getModelCapabilities?.(anthropicId).rejectsSamplingParameters === true;
+    }
   } catch {
     return model;
   }
-  const { rejectsSamplingParameters, rejectsForcedToolUse } = capabilities;
-  if (!rejectsSamplingParameters && !rejectsForcedToolUse) return model;
   return wrapLanguageModel({
     model,
     middleware: {
@@ -323,8 +388,8 @@ async function withoutRejectedParams(model: unknown, modelId: string): Promise<u
       },
       wrapGenerate: async ({ doGenerate }: { doGenerate: () => Promise<{ warnings?: ModelWarning[] }> }) => {
         const result = await doGenerate();
-        if (!rejectsForcedToolUse || result.warnings === undefined) return result;
-        const kept = result.warnings.filter((w) => !(w.type === "unsupported" && w.feature === "toolChoice"));
+        if (result.warnings === undefined) return result;
+        const kept = result.warnings.filter((w) => !isQuiet(w));
         return { ...result, warnings: kept };
       },
     },
@@ -418,7 +483,9 @@ class AISDKClient implements LLMClient {
       throw new ValidationError("output must be a zod schema");
     }
     const ai = await loadOptional<{
-      generateText: (options: Record<string, unknown>) => Promise<{ output: unknown }>;
+      generateText: (
+        options: Record<string, unknown>,
+      ) => Promise<{ output: unknown; usage?: { inputTokens?: number; outputTokens?: number } }>;
       Output: { object: (options: { schema: unknown }) => unknown };
     }>(
       "ai",
@@ -444,7 +511,9 @@ class AISDKClient implements LLMClient {
           maxRetries: this.maxRetries,
           abortSignal: this.timeout === null ? undefined : AbortSignal.timeout(this.timeout * 1000),
         });
-        return args.output.parse(result.output);
+        const parsed = args.output.parse(result.output);
+        addUsage(result.usage?.inputTokens, result.usage?.outputTokens);
+        return parsed;
       } catch (exc) {
         const cause = this.rootCause(exc);
         const fatal = fatalError(cause, config);

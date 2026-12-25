@@ -160,6 +160,13 @@ real path. Symlinks to a folder are not affected.
   in a value was in `missing`, and the verdict was `partial` or `not_answerable`. After: its
   status is `value`, and the verdict can be `answerable` or `uncertain`. To treat it as before,
   look for the status `value` in `terms`.
+- Python sends `openai` with a `base_url` a `json_schema` response format. Before: a forced tool
+  call. After: a gateway that supports only tool calls fails, as it did in TypeScript, so use one
+  that takes `json_schema`.
+- TypeScript adds `/v1` to an Anthropic `base_url` that does not end in it. Before:
+  `http://gw/messages`. After: `http://gw/v1/messages`, as in Python.
+- The entities prompt asks to keep names in the language of the text. With an LLM, the next insert
+  or sync of a stored source extracts it again, so upgrade every host that syncs one graph together.
 
 ## Changed ids
 

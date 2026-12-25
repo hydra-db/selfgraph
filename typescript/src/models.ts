@@ -586,6 +586,8 @@ export interface InsertResult {
   status: Outcome;
   /** Per record kind, how many records were created, updated, or unchanged. */
   outcomes: Record<string, Record<Outcome, number>>;
+  /** The input_tokens and output_tokens of the LLM calls, when the provider reported them. */
+  usage: Record<string, number> | null;
 }
 
 export type SyncStatus = "unchanged" | "added" | "updated" | "removed" | "failed";
@@ -1085,6 +1087,9 @@ export const LLMConfig = z
     timeout: z.number().positive().nullable().default(LLM_DEFAULTS.timeout),
     concurrency: z.number().int().min(1).default(LLM_DEFAULTS.concurrency),
     max_tokens: z.number().int().min(1).nullable().default(null),
+    requests_per_minute: z.number().int().min(1).nullable().default(null),
+    extra_headers: z.record(z.string(), z.string()).nullable().default(null),
+    extra_body: z.record(z.string(), z.unknown()).nullable().default(null),
   })
   .superRefine((config) => {
     requireMatchingPrefix(config.provider, config.model, config.base_url);

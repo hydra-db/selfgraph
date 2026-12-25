@@ -87,6 +87,8 @@ const PROJECT_ENV = new Set(
     "LLM_TIMEOUT",
     "LLM_CONCURRENCY",
     "LLM_MAX_TOKENS",
+    "LLM_MAX_RETRIES",
+    "LLM_REQUESTS_PER_MINUTE",
     "SQLITE_BUSY_TIMEOUT",
     "OUTPUT",
     "MAINTENANCE_EVERY",
@@ -1570,9 +1572,10 @@ function writeSkill(folder: string, files: Record<string, string>, writes: Array
  *
  * @param changes (Change[]): the planned changes.
  * @param dryRun (boolean): describe the changes without writing anything.
+ * @param diffs (boolean): print the diffs of the changed files, by default only for a dry run.
  * @return (string[]): the output lines.
  */
-export function applyChanges(changes: Change[], dryRun: boolean): string[] {
+export function applyChanges(changes: Change[], dryRun: boolean, diffs = dryRun): string[] {
   checkWritable(changes);
   const lines: string[] = [];
   for (const c of changes) {
@@ -1584,7 +1587,7 @@ export function applyChanges(changes: Change[], dryRun: boolean): string[] {
     const targets = writes.map(([rel, text]) => ({ ...c, path: join(dirname(c.path), rel), shown: base + rel, text }));
     for (const t of targets.length || kept.length ? targets : [c]) {
       lines.push(`${c.agent}: ${verb} ${t.shown}`);
-      if (dryRun && c.changed) lines.push(...diff(t));
+      if (diffs && c.changed) lines.push(...diff(t));
     }
     const keep = dryRun ? "would keep" : "kept";
     for (const rel of kept)

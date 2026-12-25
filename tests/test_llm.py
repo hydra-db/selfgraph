@@ -866,8 +866,13 @@ def test_models_that_reject_a_forced_tool_get_auto_tool_choice_without_a_litellm
     litellm = pytest.importorskip("litellm")
 
     async def acompletion(**kwargs):
+        reply = json.dumps({"relations": [relation]})
+        if kwargs["model"].startswith("openai/"):
+            assert kwargs["response_format"]["type"] == "json_schema" and "tools" not in kwargs
+            message = {"role": "assistant", "content": reply}
+            return litellm.ModelResponse(choices=[{"index": 0, "message": message, "finish_reason": "stop"}])
         assert kwargs["tool_choice"] == {"type": "function", "function": {"name": "RelationsOut"}}
-        function = {"name": "RelationsOut", "arguments": json.dumps({"relations": [relation]})}
+        function = {"name": "RelationsOut", "arguments": reply}
         message = {"role": "assistant", "tool_calls": [{"id": "t1", "type": "function", "function": function}]}
         return litellm.ModelResponse(choices=[{"index": 0, "message": message, "finish_reason": "tool_calls"}])
 
@@ -966,3 +971,100 @@ def test_promoted_preference_keeps_endpoint_type_disambiguation():
     assert untyped_result.relations == []
     assert untyped_result.preferences == []
     assert [w.code for w in untyped_result.warnings] == ["extraction_partial_failure"] * 4
+
+
+def test_one_base_url_reaches_the_same_endpoint_as_typescript_with_the_schema_and_extras(monkeypatch):
+    pytest.importorskip("instructor")
+    litellm = pytest.importorskip("litellm")
+    sent = []
+
+    async def acompletion(**kwargs):
+        sent.append(kwargs)
+        raise RuntimeError("stop")
+
+    monkeypatch.setattr(litellm, "acompletion", acompletion)
+    extras = {"extra_headers": {"x-tenant": "acme"}, "extra_body": {"route": "eu"}}
+    for provider, model, base_url in (
+        ("ollama", "llama3.1", "http://box.test:11434/v1"),
+        ("anthropic", "claude-sonnet-4-5", "http://gw.test/v1/"),
+        ("openai", "gpt-4o", "http://gw.test/v1"),
+        ("acme", "llama", "http://gw.test/v1"),
+    ):
+        config = LLMConfig(provider=provider, model=model, base_url=base_url, api_key="k", max_retries=0, **extras)
+        with pytest.raises(Exception, match="stop"):
+            run(resolve_llm(config).generate(system="s", user="u", output=_RelationsOut))
+    assert [
+        (s["model"], s["api_base"], s.get("response_format", {}).get("type"), s["extra_headers"], s["extra_body"])
+        for s in sent
+    ] == [
+        ("ollama/llama3.1", "http://box.test:11434", None, {"x-tenant": "acme"}, {"route": "eu"}),
+        ("anthropic/claude-sonnet-4-5", "http://gw.test", None, {"x-tenant": "acme"}, {"route": "eu"}),
+        ("openai/gpt-4o", "http://gw.test/v1", "json_schema", {"x-tenant": "acme"}, {"route": "eu"}),
+        ("hosted_vllm/llama", "http://gw.test/v1", "json_schema", {"x-tenant": "acme"}, {"route": "eu"}),
+    ]
+    assert "from_entity" in json.dumps(sent[3]["response_format"])
+
+
+def test_a_rate_limited_or_overloaded_provider_is_retryable():
+    class Busy(Exception):
+        def __init__(self, status_code: int) -> None:
+            """A provider error with an HTTP status.
+
+            @param status_code (int): the status.
+            """
+            super().__init__(f"provider answered {status_code}")
+            self.status_code = status_code
+
+    class LLM:
+        def __init__(self, error: Exception) -> None:
+            """A client whose every call fails.
+
+            @param error (Exception): the error each call raises.
+            """
+            self.error = error
+
+        async def generate(self, *, system, user, output):
+            raise self.error
+
+    for error, code, retryable in (
+        (Busy(429), "llm_rate_limited", True),
+        (InstructorRetryException(Busy(503)), "llm_rate_limited", True),
+        (Busy(500), "extraction_failed", False),
+    ):
+        with pytest.raises(ExtractionError) as caught:
+            run(fresh_graph("busy", llm=LLM(error)).insert.text("Ann works at Acme."))
+        assert (caught.value.code, caught.value.retryable) == (code, retryable)
+        assert str(caught.value).startswith("extraction failed for the whole input (4 of 4 LLM calls failed)")
+
+
+def test_requests_per_minute_spaces_out_the_requests_of_a_client(monkeypatch):
+    pytest.importorskip("instructor")
+    litellm = pytest.importorskip("litellm")
+    waits = []
+
+    async def acompletion(**kwargs):
+        function = {"name": "RelationsOut", "arguments": '{"relations": []}'}
+        message = {"role": "assistant", "tool_calls": [{"id": "t1", "type": "function", "function": function}]}
+        return litellm.ModelResponse(choices=[{"index": 0, "message": message, "finish_reason": "tool_calls"}])
+
+    async def sleep(seconds):
+        waits.append(seconds)
+
+    monkeypatch.setattr(litellm, "acompletion", acompletion)
+    monkeypatch.setattr(llm_base.time, "monotonic", lambda: 100.0)
+    monkeypatch.setattr(llm_base.asyncio, "sleep", sleep)
+    llm = resolve_llm(_build_llm(GraphSettings(llm_model="openai/gpt-4o-mini", llm_requests_per_minute="30")))
+    for _ in range(3):
+        run(llm.generate(system="s", user="u", output=_RelationsOut))
+    assert waits == [2.0, 4.0]
+
+
+def test_max_retries_and_requests_per_minute_are_settings():
+    config = _build_llm(GraphSettings(llm_model="openai/m", llm_max_retries="0", llm_requests_per_minute=" 30 "))
+    assert (config.max_retries, config.requests_per_minute) == (0, 30)
+    assert _build_llm(GraphSettings(llm_model="openai/m")).max_retries == 3
+    for name, value, kind in (("llm_max_retries", "-1", "non-negative"), ("llm_requests_per_minute", "0", "positive")):
+        with pytest.raises(ValidationError) as caught:
+            check_settings(GraphSettings(**{name: value}))
+        assert str(caught.value) == f"{name} must be a {kind} integer, got {value!r}"
+        assert (caught.value.code, caught.value.field) == ("invalid_setting", name)

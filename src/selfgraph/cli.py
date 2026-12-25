@@ -90,6 +90,7 @@ from .runtime import (
     SYNC_GLOBS,
     FolderScan,
     GraphSettings,
+    _build_llm,
     _default_store_path,
     _legacy_file,
     bind_params,
@@ -1588,6 +1589,8 @@ def _add_globals(p: argparse.ArgumentParser, *, nested: bool = False, listed: bo
         ("--llm-timeout", {"help": "seconds to wait for each LLM call (default 120)"}),
         ("--llm-concurrency", {"help": "chunks to extract at once, each running the enabled LLM passes (default 4)"}),
         ("--llm-max-tokens", {"help": "most output tokens per LLM call (default 8192)"}),
+        ("--llm-max-retries", {"help": "times to retry a failed LLM call (default 3)"}),
+        ("--llm-requests-per-minute", {"help": "most LLM requests to start in a minute (default no limit)"}),
         (
             "--schema",
             {
@@ -3098,6 +3101,7 @@ def _enable_llm(args: argparse.Namespace, settings: dict[str, str]) -> int:
     settings = {**settings, "llm_provider": provider, "llm_model": model}
     if args.api_key_env is not None:
         settings["llm_api_key_env"] = args.api_key_env
+    _build_llm(settings_from_env(**settings))
     command, server_args = server_command()
     changes = plan_install(
         args.agents,
@@ -3112,11 +3116,9 @@ def _enable_llm(args: argparse.Namespace, settings: dict[str, str]) -> int:
     )
     if not changes:
         raise ValidationError("no existing selfgraph entry; run selfgraph install AGENT first", field="agents")
-    preview = apply_changes(changes, dry_run=True)
-    print("\n".join(preview if args.dry_run else preview[:-1]), flush=True)
     if not args.dry_run:
         install_llm()
-        print("\n".join(apply_changes(changes, dry_run=False)), flush=True)
+    print("\n".join(apply_changes(changes, dry_run=args.dry_run, diffs=True)), flush=True)
     _warn_missing_store_packages(changes)
     return 0
 

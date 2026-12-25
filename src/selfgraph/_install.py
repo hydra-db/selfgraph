@@ -84,6 +84,8 @@ _PROJECT_ENV = frozenset(
         "LLM_TIMEOUT",
         "LLM_CONCURRENCY",
         "LLM_MAX_TOKENS",
+        "LLM_MAX_RETRIES",
+        "LLM_REQUESTS_PER_MINUTE",
         "SQLITE_BUSY_TIMEOUT",
         "OUTPUT",
         "MAINTENANCE_EVERY",
@@ -1696,11 +1698,12 @@ def _write_skill(folder: Path, files: Mapping[str, str], writes: Mapping[str, st
         (folder / _RECORD).write_bytes(record)
 
 
-def apply_changes(changes: Sequence[Change], *, dry_run: bool) -> list[str]:
+def apply_changes(changes: Sequence[Change], *, dry_run: bool, diffs: bool | None = None) -> list[str]:
     """Write changed files, or print redacted unified diffs for a dry run.
 
     @param changes (Sequence[Change]): the planned changes.
     @param dry_run (bool): describe the changes without writing anything.
+    @param diffs (bool | None): print the diffs of the changed files, or None to print them only for a dry run.
     @return (list[str]): the output lines.
     """
     _check_writable(changes)
@@ -1714,7 +1717,7 @@ def apply_changes(changes: Sequence[Change], *, dry_run: bool) -> list[str]:
         targets = [replace(c, path=c.path.parent / rel, shown=base + rel, text=text) for rel, text in writes.items()]
         for t in targets or ([] if c.kept else [c]):
             lines.append(f"{c.agent}: {verb} {t.shown}")
-            if dry_run and c.changed:
+            if (dry_run if diffs is None else diffs) and c.changed:
                 lines.extend(_diff(t))
         keep = "would keep" if dry_run else "kept"
         hint = "edited since install; pass --force to overwrite it"
