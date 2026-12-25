@@ -1,7 +1,7 @@
 import pytest
 from helpers import FakeLLM, fresh_graph, run
 
-from selfgraph import SelfGraph, preference_id, relation_id
+from selfgraph import SelfGraph, _ops, preference_id, relation_id
 
 
 @pytest.mark.parametrize("survivor", ["person:ann", "person:annie"])
@@ -174,6 +174,29 @@ def test_merge_warns_about_a_changed_value_and_not_about_facts_it_only_repointed
     run(g.preferences.create("person:annie", "employer", "company:globex"))
     merged = run(g.entities.merge("person:ann", "person:annie"))
     assert [w.code for w in merged.warnings] == ["entity_merged", "preference_value_changed"]
+
+
+def test_merge_reads_for_conflicts_do_not_grow_with_the_facts_it_moves(monkeypatch):
+    schema = {"relations": [{"type": "USES", "from": {"types": ["Person"], "max_count": 1}, "to": {"types": ["Tool"]}}]}
+    reads = []
+    for count in (2, 6):
+        g = fresh_graph("merge-reads", schema=schema)
+        people = [f"person:p{i}" for i in range(count)]
+        entities = [{"type": "Person", "name": f"P{i}"} for i in range(count)]
+        tools = [{"type": "Tool", "name": name} for name in ("Vim", "Emacs")]
+        ends = [{"from_entity": person, "type": "USES", "to_entity": "tool:emacs"} for person in people]
+        prefs = [{"subject_entity": person, "key": "editor", "value_entity": "tool:emacs"} for person in people]
+        run(g.insert.facts({"entities": [*entities, *tools], "relations": ends, "preferences": prefs}))
+        merged = run(g.entities.merge("tool:vim", "tool:emacs"))
+        assert (len(merged.relations), len(merged.preferences)) == (count, count)
+        read, calls = g.store.match_edges, []
+        monkeypatch.setattr(
+            g.store, "match_edges", lambda *a, read=read, calls=calls, **k: calls.append(k) or read(*a, **k)
+        )
+        _, caps = g._contradiction_for(None, g.schema)
+        assert run(_ops.moved_conflicts(g.store, g.namespace, merged.relations, merged.preferences, caps)) == []
+        reads.append(len(calls))
+    assert reads == [2, 2]
 
 
 def stance_graph(name, stated):

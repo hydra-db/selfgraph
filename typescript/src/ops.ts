@@ -8258,19 +8258,48 @@ export async function movedConflicts(
   caps: ReadonlyMap<string, RelationCap> | null,
 ): Promise<InsertWarning[]> {
   const limits = caps ?? new Map<string, RelationCap>();
-  const ends = relations.map((r) => [r.type, r.from_entity, r.to_entity] as const);
-  const found = await endpointEdges(runner, ns, limits, ends);
-  const current = new Map([...found].filter(([, e]) => e.props.is_current).map(([rid, e]) => [rid, relationOf(e)]));
+  const ends = new Map<string, Set<string>>();
+  for (const rel of relations) {
+    const cap = limits.get(rel.type);
+    for (const [side] of cap?.limits ?? []) {
+      for (const stored of cap!.types) {
+        const key = JSON.stringify([side, stored]);
+        ends.set(key, (ends.get(key) ?? new Set()).add(side === "from" ? rel.from_entity : rel.to_entity));
+      }
+    }
+  }
+  const rows: EdgeRow[] = [];
+  for (const [key, eids] of ends) {
+    const [side, type] = JSON.parse(key) as ["from" | "to", string];
+    const filter = { from_label: L_ENTITY, to_label: L_ENTITY, type, current_only: true };
+    rows.push(...(await edgesAt(runner, ns, filter, `${side}_in`, [...eids])));
+  }
+  const byId = (a: { id: string }, b: { id: string }) => comparePy(a.id, b.id);
+  const current = new Map(
+    rows
+      .map(relationOf)
+      .sort(byId)
+      .map((r) => [r.id, r]),
+  );
   const moved = relations.flatMap((r) => current.get(r.id) ?? []);
   for (const r of moved) current.delete(r.id);
   const tracker = new Contradictions(limits, "warn", [...current.values()]);
   const warnings = moved.flatMap((r) =>
     tracker.admit(r.id, r.type, r.from_entity, r.to_entity, tracker.rank(r), effectiveTime(r)),
   );
+  const profiles = dedupList(preferences.map((p) => p.profile_id));
+  const edges = await edgesAt(runner, ns, { from_label: L_PROFILE, current_only: true }, "from_in", profiles);
+  const held = edges.filter((e) => isPreferenceType(e.type)).map(preferenceOf);
+  const keyed = new Map<string, Preference[]>();
+  for (const old of held.sort(byId)) {
+    const key = JSON.stringify([old.subject_entity, old.key]);
+    keyed.set(key, [...(keyed.get(key) ?? []), old]);
+  }
   const pending = new Set(preferences.map((p) => p.id));
   for (const pref of preferences) {
     pending.delete(pref.id);
-    const rivals = (await keyRivals(runner, ns, pref)).filter((old) => !pending.has(old.id));
+    const group = keyed.get(JSON.stringify([pref.subject_entity, pref.key])) ?? [];
+    const rivals = group.filter((old) => !pending.has(old.id));
     if (!rivals.some((old) => old.id === pref.id)) continue;
     for (const old of rivals) {
       if (old.value_entity !== pref.value_entity || old.stance === pref.stance) continue;

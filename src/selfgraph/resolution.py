@@ -2361,15 +2361,7 @@ async def merge_entities(
     await runner.delete_nodes(ns, L_PROFILE, [profile])
     await _ops._delete_evidence(runner, ns, absorbed_id)
     await _ops.delete_entity_nodes(runner, ns, [absorbed_id])
-    if contradiction == "warn":
-        written = [r for r in _ops.unique_by_id(relations) if r.created_at == at]
-        stated = [
-            p
-            for p in _ops.unique_by_id(preferences)
-            if p.created_at == at and survivor_id in (p.subject_entity, p.value_entity)
-        ]
-        settlement_warnings.extend(await _ops.moved_conflicts(runner, ns, written, stated, caps))
-    return InsertResult(
+    result = InsertResult(
         created_at=at,
         entities=[entity],
         relations=_ops.unique_by_id(relations),
@@ -2381,6 +2373,36 @@ async def merge_entities(
         ],
         merges=records,
     )
+    if contradiction == "warn":
+        await _warn_conflicts(runner, ns, [result], source_id, caps)
+    return result
+
+
+async def _warn_conflicts(
+    runner: GraphPrimitives,
+    ns: str,
+    results: Sequence[InsertResult],
+    source_id: str | None,
+    caps: Mapping[str, _ops.RelationCap] | None,
+) -> None:
+    """Add to the last of some merges a warning for each conflict the facts they moved are left in once all are done.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param results (Sequence[InsertResult]): what each merge returned, in order.
+    @param source_id (str | None): the insert that made the merges, which the warnings name.
+    @param caps (Mapping[str, RelationCap] | None): the schema's relation limits.
+    @return (None): nothing.
+    """
+    relations = _ops.unique_by_id(r for res in results for r in res.relations if r.created_at == res.created_at)
+    preferences = _ops.unique_by_id(
+        p
+        for res in results
+        for p in res.preferences
+        if p.created_at == res.created_at and res.merges[0].survivor_id in (p.subject_entity, p.value_entity)
+    )
+    for warning in await _ops.moved_conflicts(runner, ns, relations, preferences, caps):
+        results[-1].warnings.append(warning.model_copy(update={"source_id": source_id}))
 
 
 async def _retired_moves(
@@ -3014,7 +3036,7 @@ async def merge_bridges(
         matched, and that match's confidence and reason.
     @param schema (Schema | None): the active schema, for type compatibility.
     @param source_id (str | None): the inserted source, if any.
-    @param contradiction (str): "warn" reports the contradictions a merge leaves, "off" skips the check.
+    @param contradiction (str): "warn" reports the contradictions the merges leave, "off" skips the check.
     @param caps (Mapping[str, RelationCap] | None): the schema's relation limits.
     @return (list[InsertResult]): one result per merge made.
     """
@@ -3031,15 +3053,15 @@ async def merge_bridges(
             continue
         try:
             results.append(
-                await merge_entities(
-                    runner, ns, survivor, absorbed, schema, (confidence, reason), source_id, contradiction, caps
-                )
+                await merge_entities(runner, ns, survivor, absorbed, schema, (confidence, reason), source_id)
             )
         except ValidationError as exc:
             if exc.code != "relation_certified":
                 raise
             continue
         parent[absorbed] = survivor
+    if contradiction == "warn" and results:
+        await _warn_conflicts(runner, ns, results, source_id, caps)
     return results
 
 

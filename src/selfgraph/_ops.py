@@ -7556,14 +7556,28 @@ async def moved_conflicts(
         opposite stance is current, and the "preference_value_changed" warnings.
     """
     caps, relations, pending = caps or {}, list(relations), {p.id: p for p in preferences}
-    found = await _endpoint_edges(runner, ns, caps, [(r.type, r.from_entity, r.to_entity) for r in relations])
-    current = {rid: _relation_of(e) for rid, e in found.items() if e["props"]["is_current"]}
+    ends: dict[tuple[str, str], list[str]] = {}
+    for rel in relations:
+        cap = caps.get(rel.type)
+        for side, _ in cap.limits if cap else ():
+            for stored in cap.types:
+                ends.setdefault((side, stored), []).append(rel.from_entity if side == "from" else rel.to_entity)
+    rows: list[dict] = []
+    for (side, stored), eids in ends.items():
+        filters = {"type": stored, "current_only": True}
+        rows += await _edges_into(runner, ns, L_ENTITY, L_ENTITY, f"{side}_in", _dedup_list(eids), **filters)
+    current = {rel.id: rel for rel in sorted(map(_relation_of, rows), key=lambda r: r.id)}
     moved = [current.pop(rel.id) for rel in relations if rel.id in current]
     tracker = Contradictions(caps, "warn", current.values())
     warnings = [w for r in moved for w in tracker.admit(r.id, r.type, r.from_entity, r.to_entity, tracker.rank(r))]
+    profiles = _dedup_list(p.profile_id for p in pending.values())
+    edges = await _edges_into(runner, ns, L_PROFILE, None, "from_in", profiles, current_only=True)
+    keyed: dict[tuple[str, str], list[Preference]] = {}
+    for held in sorted((_preference_of(e) for e in edges if _is_preference_type(e["type"])), key=lambda p: p.id):
+        keyed.setdefault((held.subject_entity, held.key), []).append(held)
     for pid, pref in list(pending.items()):
         del pending[pid]
-        rivals = [old for old in await _key_rivals(runner, ns, pref) if old.id not in pending]
+        rivals = [old for old in keyed.get((pref.subject_entity, pref.key), []) if old.id not in pending]
         if all(old.id != pid for old in rivals):
             continue
         for old in rivals:

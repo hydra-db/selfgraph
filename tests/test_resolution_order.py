@@ -92,6 +92,23 @@ def test_bridging_merge_reports_opposite_stances_it_left_current():
     assert left == {"off": [], "warn": ["s1"], "supersede": ["s1"]}
 
 
+def test_chained_bridging_merges_warn_only_about_preferences_that_are_left():
+    g = fresh_graph("order", resolver="fuzzy")
+    seed = [{"type": "Company", "name": name} for name in ("Alpha", "Bravo", "Charlie")]
+    run(g.insert.facts({"entities": [*seed, {"type": "Database", "name": "HydraDB"}]}, resolver="exact"))
+    for company, stance in (("bravo", "preference"), ("charlie", "disinterest")):
+        run(g.preferences.create(f"company:{company}", "database", "database:hydradb", stance=stance))
+    joiners = [("Yankee", ["Bravo", "Charlie"]), ("Zulu", ["Alpha", "Bravo"])]
+    entities = [{"type": "Company", "name": name, "aliases": aliases} for name, aliases in joiners]
+    result = run(g.insert.facts({"entities": entities}))
+    assert [m.absorbed_id for m in result.merges[2:]] == ["company:charlie", "company:bravo"]
+    first, second = (p.id for p in result.preferences)
+    assert {p.id for p in run(g.preferences.list("company:alpha")).items} == {first, second}
+    assert [w.message for w in result.warnings if w.code == "contradiction"] == [
+        f"preference {second} contradicts current preference {first}, its opposite stance on the same value"
+    ]
+
+
 def test_931_dotted_corporate_suffixes_fold_like_undotted_ones():
     for dotted, plain in [
         ("Repsol S.A.", "Repsol SA"),

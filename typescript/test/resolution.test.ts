@@ -20,7 +20,9 @@ import {
   ValidationError,
 } from "../src/index.js";
 import { comparePy, pySplitLines } from "../src/internal/py.js";
+import { movedConflicts } from "../src/ops.js";
 import { distinctNames, lookupKeys, nameSimilarity } from "../src/resolution.js";
+import { contradictionCaps, Schema } from "../src/schema.js";
 import { CypherPrimitives } from "../src/stores/cypherPrimitives.js";
 import { surrogateKey } from "../src/stores/hydradb.js";
 import {
@@ -1960,6 +1962,54 @@ function suite(spec: StoreSpec) {
     await g.preferences.create("person:annie", "employer", "company:globex");
     const merged = await g.entities.merge("person:ann", "person:annie");
     expect(merged.warnings.map((w) => w.code)).toEqual(["entity_merged", "preference_value_changed"]);
+  });
+
+  it("reports only the moved value when the survivor changed within the millisecond of the merge", async () => {
+    const g = open();
+    const people = ["Ann", "Annie"].map((name) => ({ type: "Person", name }));
+    await seed(g, ...people, ...["Acme", "Globex", "Initech"].map((name) => ({ type: "Company", name })));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      for (const [person, company] of [
+        ["ann", "globex"],
+        ["ann", "acme"],
+        ["annie", "acme"],
+        ["annie", "initech"],
+      ])
+        await g.preferences.create(`person:${person}`, "employer", `company:${company}`);
+      const merged = await g.entities.merge("person:ann", "person:annie");
+      expect(merged.warnings.map((w) => w.code)).toEqual(["entity_merged", "preference_value_changed"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reads for conflicts as often when a merge moves more facts", async () => {
+    const schema = {
+      relations: [{ type: "USES", from: { types: ["Person"], max_count: 1 }, to: { types: ["Tool"] } }],
+    };
+    const reads = [];
+    for (const count of [2, 6]) {
+      const g = open({ schema });
+      const people = Array.from({ length: count }, (_, i) => `P${i}`);
+      const at = (name: string) => `person:${name.toLowerCase()}`;
+      await g.insert.facts({
+        entities: [
+          ...people.map((name) => ({ type: "Person", name })),
+          ...["Vim", "Emacs"].map((name) => ({ type: "Tool", name })),
+        ],
+        relations: people.map((name) => ({ from_entity: at(name), type: "USES", to_entity: "tool:emacs" })),
+        preferences: people.map((name) => ({ subject_entity: at(name), key: "editor", value_entity: "tool:emacs" })),
+      });
+      const { relations, preferences } = await g.entities.merge("tool:vim", "tool:emacs");
+      expect([relations.length, preferences.length]).toEqual([count, count]);
+      const matchEdges = vi.spyOn(g.store, "matchEdges");
+      const caps = contradictionCaps(Schema.parse(schema));
+      expect(await movedConflicts(g.store, g.namespace, relations, preferences, caps)).toEqual([]);
+      reads.push(matchEdges.mock.calls.length);
+      matchEdges.mockRestore();
+    }
+    expect(reads).toEqual([2, 2]);
   });
 
   const stanceGraph = async (stated: ReadonlyArray<readonly [string, string, "preference" | "disinterest"]>) => {
