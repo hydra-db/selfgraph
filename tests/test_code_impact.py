@@ -180,6 +180,92 @@ def test_impact_walks_from_a_constructed_class_into_its_constructor(
     assert run(g.code.impact(ctor, types=["CALLS"])).reached == []
 
 
+INHERITED = {
+    "app.py": (
+        "class Base:\n"
+        "    def __init__(self):\n"
+        "        self.x = 1\n"
+        "\n"
+        "\n"
+        "class Mid(Base):\n"
+        "    pass\n"
+        "\n"
+        "\n"
+        "class Leaf(Mid):\n"
+        "    pass\n"
+        "\n"
+        "\n"
+        "class Own(Base):\n"
+        "    def __init__(self):\n"
+        "        self.y = 2\n"
+        "\n"
+        "\n"
+        "def get_leaf():\n"
+        "    return Leaf()\n"
+        "\n"
+        "\n"
+        "def get_own():\n"
+        "    return Own()\n"
+    ),
+    "app.ts": (
+        "class Base {\n"
+        "  constructor(readonly x = 1) {}\n"
+        "}\n"
+        "class Leaf extends Base {}\n"
+        "class Own extends Base {\n"
+        "  y: number;\n"
+        "  constructor() {\n"
+        "    this.y = 2;\n"
+        "  }\n"
+        "}\n"
+        "export function getLeaf() {\n"
+        "  return new Leaf();\n"
+        "}\n"
+        "export function getOwn() {\n"
+        "  return new Own();\n"
+        "}\n"
+    ),
+}
+
+
+def test_impact_walks_between_a_base_constructor_and_the_subclasses_that_inherit_it(tmp_path):
+    pytest.importorskip(LANGUAGES["python"]["grammar"]["module"])
+    pytest.importorskip(LANGUAGES["typescript"]["grammar"]["module"])
+    for path, text in INHERITED.items():
+        (tmp_path / path).write_text(text)
+    g = fresh_graph("impact-inherit")
+    run(g.code.index(str(tmp_path), languages=["python", "typescript"]))
+
+    def walked(result):
+        return [(r.entity.id, r.distance, r.via.type) for r in result.reached]
+
+    inherited = [
+        ("class:app.py:mid", 1, "EXTENDS"),
+        ("class:app.py:leaf", 2, "EXTENDS"),
+        ("function:app.py:get_leaf", 3, "CONSTRUCTS"),
+    ]
+    assert walked(run(g.code.impact("method:app.py:base.__init__"))) == [
+        ("class:app.py:base", 1, "CONTAINS"),
+        *((eid, distance + 1, via) for eid, distance, via in inherited),
+    ]
+    assert walked(run(g.code.change_impact({"app.py": [[1, 1], [3, 3]]}))) == inherited
+    assert walked(run(g.code.impact("function:app.py:get_leaf", direction="out"))) == [
+        ("class:app.py:leaf", 1, "CONSTRUCTS"),
+        ("class:app.py:mid", 2, "EXTENDS"),
+        ("class:app.py:base", 3, "EXTENDS"),
+        ("method:app.py:base.__init__", 4, "CONTAINS"),
+    ]
+    assert walked(run(g.code.impact("function:app.py:get_own", direction="out"))) == [
+        ("class:app.py:own", 1, "CONSTRUCTS"),
+        ("method:app.py:own.__init__", 2, "CONTAINS"),
+    ]
+    assert walked(run(g.code.impact("method:app.ts:base.constructor"))) == [
+        ("class:app.ts:base", 1, "CONTAINS"),
+        ("class:app.ts:leaf", 2, "EXTENDS"),
+        ("function:app.ts:getleaf", 3, "CONSTRUCTS"),
+    ]
+
+
 PASSED = {
     "app.py": (
         "import asyncio\nimport functools\n\n\ndef helper(x):\n    return x + 1\n\n\ndef direct():\n"

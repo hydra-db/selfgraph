@@ -61,6 +61,16 @@ const CONSTRUCTED = [
     "class:svc.java:repo",
   ],
 ] as const;
+const INHERITED = [
+  [
+    "app.py",
+    "class Base:\n    def __init__(self):\n        self.x = 1\n\n\nclass Mid(Base):\n    pass\n\n\nclass Leaf(Mid):\n    pass\n\n\nclass Own(Base):\n    def __init__(self):\n        self.y = 2\n\n\ndef get_leaf():\n    return Leaf()\n\n\ndef get_own():\n    return Own()\n",
+  ],
+  [
+    "app.ts",
+    "class Base {\n  constructor(readonly x = 1) {}\n}\nclass Leaf extends Base {}\nclass Own extends Base {\n  y: number;\n  constructor() {\n    this.y = 2;\n  }\n}\nexport function getLeaf() {\n  return new Leaf();\n}\nexport function getOwn() {\n  return new Own();\n}\n",
+  ],
+] as const;
 const PYTHON = available("python");
 const TESTED = [
   ["src/stats.py", "def total(xs):\n    return sum(xs)\n\n\ndef avg(xs):\n    return total(xs) / len(xs)\n"],
@@ -110,6 +120,47 @@ function suite(spec: StoreSpec): void {
       ]);
       expect((await g.code.impact(ctor, { types: ["CALLS"] })).reached).toEqual([]);
     }
+  });
+
+  it.runIf(PASSED_GRAMMARS)("walks between a base constructor and the subclasses that inherit it", async () => {
+    const dir = mkdtempSync(join(CTOR_BASE, "inherited"));
+    for (const [path, text] of INHERITED) writeFileSync(join(dir, path), text);
+    const g = open();
+    await g.code.index(dir, { languages: ["python", "typescript"] });
+    const walked = (result: Pick<ImpactResult, "reached">) =>
+      result.reached.map((r) => [r.entity.id, r.distance, r.via.type]);
+    expect(walked(await g.code.impact("method:app.py:base.__init__"))).toEqual([
+      ["class:app.py:base", 1, "CONTAINS"],
+      ["class:app.py:mid", 2, "EXTENDS"],
+      ["class:app.py:leaf", 3, "EXTENDS"],
+      ["function:app.py:get_leaf", 4, "CONSTRUCTS"],
+    ]);
+    const ranges = {
+      "app.py": [
+        [1, 1],
+        [3, 3],
+      ],
+    };
+    expect(walked(await g.code.changeImpact(ranges))).toEqual([
+      ["class:app.py:mid", 1, "EXTENDS"],
+      ["class:app.py:leaf", 2, "EXTENDS"],
+      ["function:app.py:get_leaf", 3, "CONSTRUCTS"],
+    ]);
+    expect(walked(await g.code.impact("function:app.py:get_leaf", { direction: "out" }))).toEqual([
+      ["class:app.py:leaf", 1, "CONSTRUCTS"],
+      ["class:app.py:mid", 2, "EXTENDS"],
+      ["class:app.py:base", 3, "EXTENDS"],
+      ["method:app.py:base.__init__", 4, "CONTAINS"],
+    ]);
+    expect(walked(await g.code.impact("function:app.py:get_own", { direction: "out" }))).toEqual([
+      ["class:app.py:own", 1, "CONSTRUCTS"],
+      ["method:app.py:own.__init__", 2, "CONTAINS"],
+    ]);
+    expect(walked(await g.code.impact("method:app.ts:base.constructor"))).toEqual([
+      ["class:app.ts:base", 1, "CONTAINS"],
+      ["class:app.ts:leaf", 2, "EXTENDS"],
+      ["function:app.ts:getleaf", 3, "CONSTRUCTS"],
+    ]);
   });
 
   it.runIf(PASSED_GRAMMARS)("reaches callers that pass a function as a value", async () => {

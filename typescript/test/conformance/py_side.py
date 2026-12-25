@@ -4699,6 +4699,12 @@ async def write(graph):
             ]
         }
     )
+    await mixed_schema.entities.create("Acme", "Company")
+    out["subtype_filters"] = [
+        [e.id for e in (await mixed_schema.entities.list(type="org")).items],
+        [m.entity.id for m in await mixed_schema.entities.find("acme inc", type="Organization")],
+        [h.id for h in (await mixed_schema.search("acme", types=["Organization"])).hits],
+    ]
     out["mixed_case_merges"] = [
         [(m.absorbed_id, m.survivor_id, m.reason) for m in mixed_fuzzy.merges],
         [(m.absorbed_id, m.survivor_id, m.reason) for m in mixed_org.merges],
@@ -6762,8 +6768,12 @@ async def code_impact(graph):
                 {"type": "Class", "name": "Service", "properties": java},
                 {"type": "Method", "name": "Service.Service", "properties": java},
                 {"type": "Method", "name": "Service.run", "properties": java},
+                {"type": "Class", "name": "Sub", "properties": java},
+                {"type": "Function", "name": "m"},
             ],
             "relations": [
+                {"id": "relation:ss", "from_entity": "class:sub", "type": "EXTENDS", "to_entity": "class:service"},
+                {"id": "relation:ms", "from_entity": "function:m", "type": "CONSTRUCTS", "to_entity": "class:sub"},
                 {"id": "relation:hs", "from_entity": "function:h", "type": "CONSTRUCTS", "to_entity": "class:service"},
                 {
                     "id": "relation:sc",
@@ -6801,6 +6811,7 @@ async def code_impact(graph):
                 walk(await g.code.impact("function:a", direction="out", as_of="2025-01-01")),
                 walk(await g.code.impact("function:h", direction="out")),
                 walk(await g.code.impact("function:k")),
+                walk(await g.code.impact("function:m", direction="out")),
                 walk(await g.code.impact("method:service-service", types=["CALLS"])),
             ],
             "full": await g.code.impact("Function:E", max_depth=1),
@@ -7554,6 +7565,7 @@ async def dump(graph, ns):
     }
     cutoff = next(s["created_at"] for s in source_versions if s["source_id"] == "spec")
     historical = await graph.retrieve("database", known_at=cutoff, k=1, depth=1)
+    listed = await graph.relations.list(type="USES", known_at=cutoff)
     retrieval = await graph.retrieve("what did Grace Hopper write about COBOL and Jane", depth=2)
     defaults = await graph.retrieve("what did Grace Hopper write about COBOL and Jane")
     ppr = await graph.retrieve("what did Grace Hopper write about COBOL and Jane", strategy="ppr", depth=3, max_nodes=4)
@@ -7765,6 +7777,7 @@ async def dump(graph, ns):
             "known_at_sources": {
                 "seeds": [s.id for s in historical.seeds],
                 "counts": {e.id: e.source_count for e in historical.subgraph.entities},
+                "listed": {r.id: r.source_count for r in listed.items},
             },
             "retrieval_seeded": {tier: {"seeds": r.seeds, "tiers": r.tiers} for tier, r in seeded.items()},
             "retrieval_boundary": boundary_results,

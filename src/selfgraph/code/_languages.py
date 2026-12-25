@@ -9,12 +9,13 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from ..models import Entity
 
-__all__ = ["DATA", "LANGUAGES", "constructs", "in_tests", "language_for", "tables"]
+__all__ = ["CONSTRUCTION", "DATA", "LANGUAGES", "constructs", "in_tests", "inherits", "language_for", "tables"]
 
 DATA: dict[str, Any] = json.loads(resources.files(__package__).joinpath("languages.json").read_text("utf-8"))
 LANGUAGES: dict[str, dict[str, Any]] = {lang["id"]: lang for lang in DATA["languages"]}
 _BY_EXTENSION = {ext: lang for lang in DATA["languages"] for ext in lang["extensions"]}
 _OWNERS = frozenset(DATA["types"][kind] for kind in DATA["method_owners"])
+_CONSTRUCTED = frozenset((DATA["types"]["class"], DATA["types"]["struct"]))
 _TEST_PATH = re.compile(DATA["tests"]["path"])
 _TEST_NAMES = {language: re.compile(pattern) for language, pattern in DATA["tests"]["names"].items()}
 
@@ -60,6 +61,23 @@ def constructs(owner: Entity, member: Entity) -> bool:
     return name in rules.get("initializers", ()) or (
         rules.get("named_initializers", False) and name == owner.name.rsplit(".", 1)[-1]
     )
+
+
+def inherits(sub: Entity, base: Entity) -> bool:
+    """Tell whether a type without a constructor of its own is constructed through its base's.
+
+    @param sub (Entity): the type that extends the base.
+    @param base (Entity): the type it extends.
+    @return (bool): True when both are classes or structs of a language whose constructors the index knows.
+    """
+    language = sub.properties.get("language")
+    if not {sub.type, base.type} <= _CONSTRUCTED or not isinstance(language, str) or language not in LANGUAGES:
+        return False
+    rules = tables(language).get("resolve", {})
+    return "initializers" in rules or rules.get("named_initializers", False)
+
+
+CONSTRUCTION = ("CONTAINS", constructs, "EXTENDS", inherits)
 
 
 def in_tests(entity: Entity) -> bool:

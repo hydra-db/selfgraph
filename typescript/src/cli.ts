@@ -1507,7 +1507,7 @@ function entityCommands(program: Command<[], GlobalOptions>): void {
     .command("find [name]")
     .description("look up the entities a name, an alias, or an external id could mean")
     .option("--external-id <SYSTEM=ID>", "match this external id instead", collect, [])
-    .option("--type <type>", "keep only this type")
+    .option("--type <type>", "keep only this type and its subtypes")
     .option("--fuzzy", "also match similar names, as a fuzzy merge would")
     .option("--limit <n>", "most matches to return (default 10)", intArg("--limit"))
     .action((name, o, cmd) =>
@@ -2501,7 +2501,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     exporter
       .command(`${format} [file]`)
       .description(`write a namespace or subgraph as ${format}`)
-      .option("--type <type>", "include entities of this type and their depth-hop neighbors")
+      .option("--type <type>", "include entities of this type and its subtypes, and their depth-hop neighbors")
       .option("--query <query>", "retrieve a subgraph for this question")
       .option("--depth <n>", "most hops", intArg("--depth"), 1)
       .option("--max-nodes <n>", "most nodes (default 200)", intArg("--max-nodes"), 200)
@@ -2791,7 +2791,7 @@ export function buildParser(): Command<[], GlobalOptions> {
   program
     .command("search <query...>")
     .description("rank the entities and passages matching a query; unquoted words join")
-    .option("--type <type>", "keep only entities of this type (repeatable)", collect, [])
+    .option("--type <type>", "keep only entities of this type and its subtypes (repeatable)", collect, [])
     .addOption(
       new Option("--kind <kind>", "return only entities or only passages")
         .choices(KINDS)
