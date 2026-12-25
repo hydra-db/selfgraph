@@ -146,6 +146,10 @@ _PIN_HELP = (
     "keep every session in --namespace: list only it and drop use_namespace and run_cypher (default "
     "$SELFGRAPH_PIN_NAMESPACE, else on with --read-only)"
 )
+_STDIO_NOTE = (
+    "selfgraph mcp: serving MCP over stdio, waiting for a client on stdin; run `selfgraph install` to set up an agent "
+    "that starts it"
+)
 _REMOTE_CODE_HELP = "let index_code fetch remote git URLs as the server user (default $SELFGRAPH_ALLOW_REMOTE_CODE)"
 _MAINTENANCE_EVERY_HELP = (
     "prune in the background now and then every INTERVAL, from 1m to 2w, such as 6h (default "
@@ -158,6 +162,10 @@ _MAINTENANCE_PRUNE_HELP = (
 _TOOLS_HELP = "tool profile to serve: core, write, admin, or all (default $SELFGRAPH_TOOLS, else core)"
 _INSTALL_TOOLS_HELP = "tool profile the server serves: core, write, admin, or all (default: a global entry's or core)"
 _INSTALL_READ_ONLY_HELP = "serve only the read tools; a global entry that already is stays read-only"
+_INSTALL_PIN_HELP = (
+    "keep every session in --namespace, or with --no-pin-namespace let a read-only server switch; written to the "
+    "entry's env as SELFGRAPH_PIN_NAMESPACE"
+)
 _NO_SCHEMA = "no schema set; pass --schema FILE or SELFGRAPH_SCHEMA"
 _OBJECT_TYPES = {
     "entities": "Entity",
@@ -1722,12 +1730,13 @@ def build_parser() -> argparse.ArgumentParser:
     ins.add_argument(
         "--remove",
         action="store_true",
-        help="remove the selfgraph server, the Claude Code skill, and the memory instructions, "
+        help="remove the selfgraph server, the skill, and the memory instructions, "
         "and each file and skill folder left empty",
     )
     ins.add_argument("--force", action="store_true", help="overwrite skill files edited since install wrote them")
     ins.add_argument("--tools", help=_INSTALL_TOOLS_HELP)
     ins.add_argument("--read-only", action="store_true", default=None, help=_INSTALL_READ_ONLY_HELP)
+    ins.add_argument("--pin-namespace", action=argparse.BooleanOptionalAction, default=None, help=_INSTALL_PIN_HELP)
     _add_globals(ins, nested=True, listed=True)
     ins.set_defaults(func=None)
     analyze_help = "index this folder's code and docs, set up an agent to read the graph, and print a first query"
@@ -2790,6 +2799,13 @@ def _planned(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
     missing = None if args.remove else missing_server_packages([c.store for c in changes if c.store])
     if missing:
         raise ValidationError(missing, code="missing_package")
+    for c in changes if os.path.isabs(command) else ():
+        if c.store is not None and c.changed and not c.private:
+            print(
+                f"note: {c.shown!r} starts the server by its absolute path, so it works only on this machine; each "
+                "teammate runs selfgraph install",
+                file=sys.stderr,
+            )
     return changes
 
 
@@ -3263,6 +3279,8 @@ def main(argv: list[str] | None = None) -> int:
                     **schedule,
                 )
             else:
+                if sys.stdin.isatty():
+                    print(_STDIO_NOTE, file=sys.stderr, flush=True)
                 run_stdio(settings, **schedule)
             return 0
         if args.command == "studio":

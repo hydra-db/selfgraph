@@ -209,7 +209,7 @@ rather than library settings ([errors](errors.md#messages)).
 
 ### `install`
 
-`install [AGENT ...] [--global] [--dry-run] [--remove] [--tools PROFILE] [--read-only] [--force]` writes the `selfgraph`
+`install [AGENT ...] [--global] [--dry-run] [--remove] [--tools PROFILE] [--read-only] [--[no-]pin-namespace] [--force]` writes the `selfgraph`
 server entry into each agent's MCP config, and a memory block into its
 instructions file.
 
@@ -218,10 +218,11 @@ instructions file.
 | `AGENT` | `claude`, `cursor`, `vscode`, `gemini`, `windsurf`, or `codex`. Default: every agent whose config folder exists in the scope; in a project with none, the one agent set up in the home folder. |
 | `--global` | Write the user-level file instead of the project's. `vscode` has none. |
 | `--dry-run` | Print what would change and write nothing. |
-| `--remove` | Delete the `selfgraph` entry, the Claude Code skill, and the memory block, keeping the rest. A file left with nothing else is deleted, unless it is a symlink. Only the skill files install wrote are deleted, then the skill folder and `.claude/skills/` if left empty. |
+| `--remove` | Delete the `selfgraph` entry, the skill, and the memory block, keeping the rest. A file left with nothing else is deleted, unless it is a symlink. Only the skill files install wrote are deleted, then the skill folder and its `skills/` folder if left empty. |
 | `--tools PROFILE` | Serve `core`, `write`, `admin`, or `all`. Default: the profile a `--global` entry already has, else `core`. |
 | `--read-only` | Serve only the read tools. A `--global` entry that already is stays read-only on a rerun. |
-| `--force` | Overwrite Claude Code skill files you edited since install wrote them. Without it, a rerun keeps them. |
+| `--pin-namespace`, `--no-pin-namespace` | Write `SELFGRAPH_PIN_NAMESPACE=1` or `0` into the entry's `env`, to keep every session in `--namespace` or let a read-only server switch ([pinning](mcp.md#pinning-the-namespace)). |
+| `--force` | Overwrite skill files you edited since install wrote them. Without it, a rerun keeps them. |
 
 Install prints one line per file, such as `claude: wrote .mcp.json`, then a reminder to
 restart the agent. It writes nothing when it fails:
@@ -240,7 +241,7 @@ Connection flags go into the entry's `env` as `SELFGRAPH_*` variables, with
 the shell go into the entry too; a flag wins over its variable. A variable that holds a
 credential, such as a `SELFGRAPH_URI` with a password in it, is left out and stays in the
 environment. With `--global`, a relative SQLite, Kuzu, or Ladybug `--uri` is written as an absolute path, resolved against the folder
-install ran in, so every project opens the same file. The Claude Code skill's
+install ran in, so every project opens the same file. The skill's
 `scripts/readiness.sh` exports the entry's store, uri, database, tenant, sub-tenant, namespace, and namespace source, so it checks
 the store the server opens. A value that holds a credential is never written there; the
 script reads it from the environment it runs in.

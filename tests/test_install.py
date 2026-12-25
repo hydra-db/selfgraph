@@ -432,7 +432,8 @@ def test_dry_run_reports_a_missing_final_newline(capsys, dirs):
     install(capsys, "cursor")
     path = project / ".cursor/mcp.json"
     path.write_text(path.read_text().rstrip("\n"))
-    assert "\\ No newline at end of file" in install(capsys, "cursor", "--dry-run")[1]
+    assert install(capsys, "cursor")[1][0] == "cursor: unchanged .cursor/mcp.json"
+    assert "\\ No newline at end of file" in install(capsys, "cursor", "--remove", "--dry-run")[1]
 
 
 def test_skill_directory_is_installed_repaired_and_removed(capsys, dirs):
@@ -1107,6 +1108,7 @@ def test_writes_each_agents_file_shape(capsys, dirs):
         "windsurf: wrote ~/.codeium/windsurf/mcp_config.json",
         "windsurf: wrote ~/.codeium/windsurf/memories/global_rules.md",
         "codex: wrote .codex/config.toml",
+        *[f"codex: wrote {f.replace('.claude/', '.agents/')}" for f in SKILL_FILES],
         "codex: wrote AGENTS.md",
         "Restart or reload the agent to pick up the change.",
     ]
@@ -1133,7 +1135,7 @@ def test_global_writes_user_files(capsys, dirs):
     assert out[:2] == ["claude: wrote ~/.claude.json", "claude: wrote ~/.claude/skills/selfgraph/SKILL.md"]
     assert out[-2] == "claude: wrote ~/.claude/CLAUDE.md"
     assert json.loads((home / ".claude.json").read_text())["mcpServers"]["selfgraph"]["command"] == "selfgraph"
-    assert (home / ".claude/CLAUDE.md").read_text() == f"{NOTES[0]}\n{MEMORY}{NOTES[1]}\n"
+    assert (home / ".claude/CLAUDE.md").read_text() == f"{NOTES[0]}\n{KEEP}\n{MEMORY}{NOTES[1]}\n"
     assert not list(project.iterdir())
 
 
@@ -1168,6 +1170,7 @@ def test_merges_with_other_servers_idempotently_and_removes(capsys, dirs):
         "cursor: unchanged .cursor/mcp.json",
         "cursor: unchanged .cursor/rules/selfgraph.mdc",
         "codex: unchanged .codex/config.toml",
+        "codex: unchanged .agents/skills/selfgraph/SKILL.md",
         "codex: unchanged AGENTS.md",
     ]
     assert install(capsys, "--store", "kuzu")[1] == unchanged
@@ -1177,12 +1180,14 @@ def test_merges_with_other_servers_idempotently_and_removes(capsys, dirs):
         "cursor: wrote .cursor/mcp.json",
         "cursor: removed .cursor/rules/selfgraph.mdc",
         "codex: wrote .codex/config.toml",
+        "codex: removed .agents/skills/selfgraph/SKILL.md",
+        *[f"codex: removed {f.replace('.claude/', '.agents/')}" for f in [*SKILL_FOLDERS, ".claude/skills/"]],
         "codex: removed AGENTS.md",
         "Restart or reload the agent to pick up the change.",
     ]
     assert json.loads((project / ".cursor/mcp.json").read_text()) == cursor
     assert (project / ".codex/config.toml").read_bytes() == CODEX.encode()
-    assert install(capsys, "--remove")[1] == unchanged[::2]
+    assert install(capsys, "--remove")[1] == unchanged[:3:2]
 
 
 def test_remove_drops_the_skill(capsys, dirs):
@@ -1212,15 +1217,17 @@ def test_remove_deletes_files_and_only_the_skill_folders_left_empty(capsys, dirs
     before = tree(project)
     code, out, _ = install(capsys, "--remove", "--dry-run")
     assert code == 0 and [line for line in out if line.endswith("/")] == [
-        f"claude: would remove {f}" for f in [*SKILL_FOLDERS, ".claude/skills/"]
+        *[f"claude: would remove {f}" for f in [*SKILL_FOLDERS, ".claude/skills/"]],
+        *[f"codex: would remove {f.replace('.claude/', '.agents/')}" for f in [*SKILL_FOLDERS, ".claude/skills/"]],
     ]
     assert tree(project) == before
     code, out, _ = install(capsys, "--remove")
     assert code == 0 and [line for line in out if line.endswith("/")] == [
-        f"claude: removed {f}" for f in [*SKILL_FOLDERS, ".claude/skills/"]
+        *[f"claude: removed {f}" for f in [*SKILL_FOLDERS, ".claude/skills/"]],
+        *[f"codex: removed {f.replace('.claude/', '.agents/')}" for f in [*SKILL_FOLDERS, ".claude/skills/"]],
     ]
     assert install(capsys, "windsurf", "--global", "--remove")[0] == 0
-    kept = [".claude", ".codex", ".cursor", ".cursor/rules", ".gemini", ".github", ".github/workflows"]
+    kept = [".agents", ".claude", ".codex", ".cursor", ".cursor/rules", ".gemini", ".github", ".github/workflows"]
     assert tree(project) == [*kept, ".github/workflows/ci.yml", ".vscode"]
     assert tree(home) == [
         ".codeium",
@@ -1303,6 +1310,7 @@ def test_memory_block_with_crlf_line_endings_is_found(capsys, dirs, agent, rel, 
 
 
 NOTES = ("<!-- >>> selfgraph memory >>> -->", "<!-- <<< selfgraph memory <<< -->")
+KEEP = "<!-- selfgraph install rewrites this block; keep your own notes outside it -->"
 
 
 @pytest.mark.parametrize(
@@ -1379,7 +1387,7 @@ def test_memory_block_behind_an_unclosed_fence_or_a_bom_is_found(capsys, dirs, t
 )
 def test_memory_instructions_keep_the_users_text(capsys, dirs, agent, rel, head):
     project, _ = dirs
-    block = f"<!-- >>> selfgraph memory >>> -->\n{MEMORY}<!-- <<< selfgraph memory <<< -->\n"
+    block = f"<!-- >>> selfgraph memory >>> -->\n{KEEP}\n{MEMORY}<!-- <<< selfgraph memory <<< -->\n"
     assert install(capsys, agent)[0] == 0
     assert (project / rel).read_text() == head + block
     assert install(capsys, agent, "--remove")[0] == 0
@@ -1390,7 +1398,7 @@ def test_memory_instructions_keep_the_users_text(capsys, dirs, agent, rel, head)
     assert install(capsys, agent)[0] == 0
     assert (project / rel).read_text() == mine + "\nMore rules.\n" + block
     (project / rel).write_text(mine + block.replace("selfgraph`", "old`") + "\nMore rules.\n")
-    assert install(capsys, agent)[1][1] == f"{agent}: wrote {rel}"
+    assert install(capsys, agent)[1][-2] == f"{agent}: wrote {rel}"
     assert (project / rel).read_text() == mine + block + "\nMore rules.\n"
     assert install(capsys, agent, "--remove")[0] == 0
     assert (project / rel).read_text() == mine + "\nMore rules.\n"
@@ -1402,10 +1410,10 @@ def test_claude_memory_block_goes_in_claude_md(capsys, dirs):
     mine = "# Rules\n\nUse tabs.\n"
     path.write_text(mine)
     assert install(capsys, "claude")[0] == 0
-    assert path.read_text() == f"{mine}{NOTES[0]}\n{MEMORY}{NOTES[1]}\n"
+    assert path.read_text() == f"{mine}{NOTES[0]}\n{KEEP}\n{MEMORY}{NOTES[1]}\n"
     assert "claude: unchanged CLAUDE.md" in install(capsys, "claude")[1]
     assert install(capsys, "claude", "--read-only")[0] == 0
-    assert path.read_text() == f"{mine}{NOTES[0]}\n{READ_ONLY_MEMORY}{NOTES[1]}\n"
+    assert path.read_text() == f"{mine}{NOTES[0]}\n{KEEP}\n{READ_ONLY_MEMORY}{NOTES[1]}\n"
     assert install(capsys, "claude", "--remove")[0] == 0
     assert path.read_text() == mine
 
@@ -1632,7 +1640,12 @@ def test_global_closes_a_config_with_a_kept_credential_in_a_multi_line_toml_stri
 @pytest.mark.parametrize(
     ("rel", "text", "message"),
     [
-        (".cursor/mcp.json", "{nope", "cannot update '.cursor/mcp.json': not valid JSON"),
+        (
+            ".cursor/mcp.json",
+            '{\n  "mcpServers": {,}\n}\n',
+            "cannot update '.cursor/mcp.json': not valid JSON at line 2, column 18: Expecting property name enclosed in "
+            "double quotes",
+        ),
         (".cursor/mcp.json", "[]", "cannot update '.cursor/mcp.json': not a JSON object"),
         (".cursor/mcp.json", '{"mcpServers": []}', "cannot update '.cursor/mcp.json': mcpServers is not an object"),
         (".codex/config.toml", 'a = "x\n', "cannot update '.codex/config.toml': not valid TOML at line 1"),
@@ -1662,9 +1675,80 @@ def test_unreadable_file_fails(capsys, dirs):
     (project / ".gemini/settings.json").write_text("{}", encoding="utf-8")
     (project / ".gemini/settings.json").chmod(0)
     try:
-        assert install(capsys, "gemini")[2][0] == "error[invalid_argument]: cannot read '.gemini/settings.json'"
+        err = install(capsys, "gemini")[2][0]
+        assert err == "error[invalid_argument]: cannot read '.gemini/settings.json': permission denied"
     finally:
         (project / ".gemini/settings.json").chmod(0o600)
+    (project / ".gemini/settings.json").write_bytes(b'{"a": "\xff"}')
+    err = install(capsys, "gemini")[2][0]
+    assert err == "error[invalid_argument]: cannot read '.gemini/settings.json': not valid UTF-8"
+
+
+def test_install_rewrites_only_the_selfgraph_entry_of_a_json_config(capsys, dirs):
+    project, _ = dirs
+    path = project / ".mcp.json"
+    flat = '{"mcpServers": {"other": {"command": "x", "args": ["a", "b"]}}}\n'
+    tabbed = '{\n\t"theme": "dark",\n\t"list": [1, 2, 3]\n}\n'
+    for text in (flat, tabbed):
+        path.write_text(text)
+        assert install(capsys, "claude")[0] == 0
+        new = path.read_text()
+        entry = {"type": "stdio", "command": "selfgraph", "args": ["mcp"], "env": {"SELFGRAPH_START_LOCAL": "1"}}
+        assert json.loads(new)["mcpServers"]["selfgraph"] == entry
+        if text == flat:
+            assert len(new.splitlines()) == 1
+        else:
+            assert new.startswith(text[:-3] + ',\n\t"mcpServers": {\n\t\t"selfgraph": {\n\t\t\t"type": "stdio",\n')
+        assert install(capsys, "claude", "--namespace", "x")[0] == 0
+        assert install(capsys, "claude", "--remove")[0] == 0
+        assert path.read_text() == (flat if text == flat else text[:-3] + ',\n\t"mcpServers": {}\n}\n')
+
+
+def test_install_pins_the_namespace_of_the_server_it_writes(capsys, dirs):
+    project, _ = dirs
+
+    def env():
+        return json.loads((project / ".mcp.json").read_text())["mcpServers"]["selfgraph"]["env"]
+
+    assert install(capsys, "claude", "--namespace", "team", "--pin-namespace")[0] == 0
+    assert env()["SELFGRAPH_PIN_NAMESPACE"] == "1"
+    assert install(capsys, "claude", "--namespace", "team")[2] == [] and env()["SELFGRAPH_PIN_NAMESPACE"] == "1"
+    assert install(capsys, "claude", "--read-only", "--no-pin-namespace")[0] == 0
+    assert env()["SELFGRAPH_PIN_NAMESPACE"] == "0"
+
+
+def test_read_only_skill_says_the_server_cannot_write(capsys, dirs):
+    project, _ = dirs
+    skill = project / ".claude/skills/selfgraph/SKILL.md"
+    assert install(capsys, "claude", "--read-only")[0] == 0
+    head, rest = skill.read_text(encoding="utf-8").split("\n---\n", 1)
+    assert rest.startswith("\n**The `selfgraph` MCP server here is read-only.**") and "# SelfGraph" in rest
+    assert install(capsys, "claude", "--remove")[0] == 0
+    assert install(capsys, "claude")[0] == 0
+    assert skill.read_text(encoding="utf-8") == SKILL
+
+
+def test_codex_gets_the_skill_where_codex_reads_skills(capsys, dirs):
+    project, home = dirs
+    skill = [f".agents/skills/selfgraph/{rel}" for rel in _install._installed_skill()]
+    for root, flags in ((project, ()), (home, ("--global",))):
+        assert install(capsys, "codex", *flags)[0] == 0
+        assert (root / ".agents/skills/selfgraph/SKILL.md").read_text(encoding="utf-8") == SKILL
+        assert all((root / rel).is_file() for rel in skill)
+        assert install(capsys, "codex", *flags, "--remove")[0] == 0
+        assert not (root / ".agents/skills").exists()
+
+
+def test_project_install_notes_an_absolute_server_command(capsys, dirs, monkeypatch):
+    project, _ = dirs
+    command = str(project / ".venv/bin/selfgraph")
+    monkeypatch.setattr("selfgraph.cli.server_command", lambda: (command, ["mcp"]))
+    assert install(capsys, "claude")[2] == [
+        "note: '.mcp.json' starts the server by its absolute path, so it works only on this machine; each teammate "
+        "runs selfgraph install"
+    ]
+    assert install(capsys, "claude")[2] == []
+    assert install(capsys, "claude", "--global")[2] == []
 
 
 def test_settings_given_as_flags_go_to_env(capsys, dirs, monkeypatch):

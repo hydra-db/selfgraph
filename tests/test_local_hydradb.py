@@ -183,8 +183,10 @@ def test_readiness_reports_a_missing_local_node_with_the_command_that_starts_it(
     starting = build_graph(GraphSettings(store="hydradb"))
     assert run(starting.readiness()).error == (
         f"no HydraDB node is running for this project at bolt://127.0.0.1:{port}, and neither graph-node nor docker "
-        "is on PATH to start one; install Docker (https://docs.docker.com/get-docker/) and retry, or use a SQLite file "
-        'instead: pass store="sqlite" (or SELFGRAPH_STORE=sqlite)'
+        "is on PATH to start one (the PATH this process started with, which an agent may set shorter than your "
+        "shell's); if one is installed, add its folder to that PATH, else install Docker "
+        '(https://docs.docker.com/get-docker/) and retry, or use a SQLite file instead: pass store="sqlite" (or '
+        "SELFGRAPH_STORE=sqlite)"
     )
     run(starting.close())
 

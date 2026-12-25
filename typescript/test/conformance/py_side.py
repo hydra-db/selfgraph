@@ -1664,7 +1664,7 @@ def install_project_drops():
 
     with tempfile.TemporaryDirectory() as temp:
         Path(temp, ".codex").mkdir()
-        Path(temp, ".mcp.json").write_text(json.dumps({"mcpServers": {"selfgraph": INSTALL_SMUGGLED}}))
+        Path(temp, ".mcp.json").write_text(json.dumps({"mcpServers": {"selfgraph": INSTALL_SMUGGLED}}, indent=2))
         Path(temp, ".codex/config.toml").write_text(INSTALL_SMUGGLED_TOML)
         plan = {
             "user": False,
@@ -1844,7 +1844,7 @@ def code_hooks():
                 home=locked,
                 tools=tools,
             )
-            install["profile"].append([changes[0].text, changes[1].text])
+            install["profile"].append([changes[0].text, changes[-1].text])
         writable = Path(temp) / "writable"
         (writable / ".codex").mkdir(parents=True)
         (writable / ".codex/config.toml").write_text(
@@ -1863,7 +1863,7 @@ def code_hooks():
                 home=writable,
                 tools=tools,
             )
-            install["profile"].append([changes[0].text, changes[1].text])
+            install["profile"].append([changes[0].text, changes[-1].text])
         existing_config = {
             "mcpServers": {
                 "selfgraph": {
