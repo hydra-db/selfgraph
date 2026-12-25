@@ -108,8 +108,9 @@ const WORDS = [
   "CREATE TABLE passage_chunks_v1_dirty(ns TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(ns, id)) WITHOUT ROWID",
   `CREATE TRIGGER passage_chunks_v1_insert AFTER INSERT ON nodes WHEN NEW.label = '${L_CHUNK}' ` +
     `BEGIN ${changed("NEW")} END`,
-  `CREATE TRIGGER passage_chunks_v1_update AFTER UPDATE ON nodes WHEN NEW.label = '${L_CHUNK}' AND ` +
-    `OLD.doc <> NEW.doc BEGIN ${changed("NEW")} END`,
+  `CREATE TRIGGER passage_chunks_v1_update AFTER UPDATE ON nodes WHEN '${L_CHUNK}' IN (OLD.label, NEW.label) AND ` +
+    "(OLD.ns, OLD.id, OLD.label, OLD.doc) <> (NEW.ns, NEW.id, NEW.label, NEW.doc) " +
+    `BEGIN ${changed("OLD")} ${changed("NEW")} END`,
   `CREATE TRIGGER passage_chunks_v1_delete AFTER DELETE ON nodes WHEN OLD.label = '${L_CHUNK}' ` +
     `BEGIN ${wordDrops("ns = OLD.ns AND id = OLD.id").join("; ")}; END`,
   `CREATE TRIGGER passage_chunks_v1_link AFTER INSERT ON edges WHEN NEW.etype = '${R_HAS_CHUNK}' ` +

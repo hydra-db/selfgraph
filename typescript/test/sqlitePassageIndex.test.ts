@@ -100,6 +100,22 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
     expect(bytes.includes("invoice")).toBe(true);
   });
 
+  it("follows a node that stops or starts being a chunk", async () => {
+    const [g, store] = open("relabelled.sqlite");
+    await g.insert.text("the invoice retry policy", { source_id: "kept" });
+    const before = await snapshot(store);
+    const db = new sqlite!.DatabaseSync(join(dir, "relabelled.sqlite"));
+    const marked: unknown[] = [];
+    for (const label of ["Chunk", "Other", "Chunk"]) {
+      db.prepare("UPDATE nodes SET label = ? WHERE id = ?").run(label, [...before.keys()][0]!);
+      marked.push(db.prepare("SELECT count(*) AS n FROM passage_chunks_v1_dirty").get()!.n);
+      expect(await snapshot(store)).toEqual(label === "Chunk" ? before : new Map());
+    }
+    db.close();
+    expect(marked).toEqual([0, 1, 1]);
+    await g.close();
+  });
+
   it("drops a passage whose link is deleted", async () => {
     const [g, store] = open("unlinked.sqlite");
     const { source_version: from_id } = await g.insert.text("the invoice retry policy", { source_id: "kept" });

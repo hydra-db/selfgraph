@@ -107,8 +107,9 @@ _WORDS = (
     "CREATE TABLE passage_chunks_v1_dirty(ns TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(ns, id)) WITHOUT ROWID",
     f"CREATE TRIGGER passage_chunks_v1_insert AFTER INSERT ON nodes WHEN NEW.label = '{L_CHUNK}' "
     f"BEGIN {_WORD_DIRTY.format('NEW', 'id')} END",
-    f"CREATE TRIGGER passage_chunks_v1_update AFTER UPDATE ON nodes WHEN NEW.label = '{L_CHUNK}' AND "
-    f"OLD.doc <> NEW.doc BEGIN {_WORD_DIRTY.format('NEW', 'id')} END",
+    f"CREATE TRIGGER passage_chunks_v1_update AFTER UPDATE ON nodes WHEN '{L_CHUNK}' IN (OLD.label, NEW.label) AND "
+    "(OLD.ns, OLD.id, OLD.label, OLD.doc) <> (NEW.ns, NEW.id, NEW.label, NEW.doc) "
+    f"BEGIN {_WORD_DIRTY.format('OLD', 'id')} {_WORD_DIRTY.format('NEW', 'id')} END",
     f"CREATE TRIGGER passage_chunks_v1_delete AFTER DELETE ON nodes WHEN OLD.label = '{L_CHUNK}' "
     f"BEGIN {'; '.join(_WORD_DROP).format('ns = OLD.ns AND id = OLD.id')}; END",
     f"CREATE TRIGGER passage_chunks_v1_link AFTER INSERT ON edges WHEN NEW.etype = '{R_HAS_CHUNK}' "

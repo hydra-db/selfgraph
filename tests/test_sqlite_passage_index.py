@@ -125,6 +125,23 @@ def test_a_passage_whose_link_is_deleted_leaves_the_index(tmp_path):
     run(g.close())
 
 
+def test_a_node_that_stops_or_starts_being_a_chunk_is_indexed_so(tmp_path):
+    path = tmp_path / "g.sqlite"
+    g = open_graph(path)
+    run(g.insert.text("the invoice retry policy", source_id="kept"))
+    before = snapshot(g)
+    conn = sqlite3.connect(path)
+    marked = []
+    for label in ("Chunk", "Other", "Chunk"):
+        with conn:
+            conn.execute("UPDATE nodes SET label = ? WHERE id = ?", (label, *before))
+        marked.append(conn.execute("SELECT count(*) FROM passage_chunks_v1_dirty").fetchone()[0])
+        assert snapshot(g) == (before if label == "Chunk" else {})
+    conn.close()
+    assert marked == [0, 1, 1]
+    run(g.close())
+
+
 def test_a_chunk_deleted_by_an_older_release_takes_its_words_along(tmp_path):
     path = tmp_path / "g.sqlite"
     g = open_graph(path)
