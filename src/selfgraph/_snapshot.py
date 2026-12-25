@@ -124,7 +124,8 @@ def with_source_evidence(rows: Sequence[SnapshotRow | dict[str, Any]]) -> list[d
 
     0.3.0 stamped a source version and all it stated with one created_at, so a fact is matched to the one version
     with its stamp, and to the current version of that source when it names the same entities. A preference that the
-    current version of another source may also state is left as it is.
+    current version of another source may also state is left as it is. A decision is also recorded under each later
+    current version that names the same entities, so it stays until none of them may state it.
 
     @param rows (Sequence[SnapshotRow | dict[str, Any]]): a namespace's snapshot rows.
     @return (list[dict[str, Any]]): the rows with the missing evidence rows, and the end row's count, added.
@@ -145,7 +146,7 @@ def with_source_evidence(rows: Sequence[SnapshotRow | dict[str, Any]]) -> list[d
         elif row.get("label") == L_TRACE:
             decisions.add(props["id"])
             named = {props.get("actor_entity"), props.get("outcome_entity")} - {None}
-            facts[props["id"]] = ({props.get("created_at")}, named)
+            facts[props["id"]] = ({props.get("created_at"), props.get("updated_at")} - {None}, named)
         elif row.get("from_label") == L_PROFILE and preference_stance_of(row["type"]):
             named = {props.get("subject_entity"), row["to_id"]}
             facts.setdefault(props["id"], (set(), named))[0].add(props.get("created_at"))
@@ -159,10 +160,11 @@ def with_source_evidence(rows: Sequence[SnapshotRow | dict[str, Any]]) -> list[d
             continue
         sources = {versions[vid]["source_id"] for vid in stating}
         naming = current.intersection(*(citing.get(eid, set()) for eid in named)) - held if named else set()
-        same = {vid for vid in naming if versions[vid]["source_id"] in sources}
-        if naming != same and target not in decisions:
+        if target in decisions:
+            naming = {vid for vid in naming if versions[vid]["created_at"] > min(stamps)}
+        elif any(versions[vid]["source_id"] not in sources for vid in naming):
             continue
-        for vid in sorted(stating | same):
+        for vid in sorted(stating | naming):
             evidence = Evidence(source_id=versions[vid]["source_id"], source_version=vid)
             eid = evidence_id(target, evidence.source_id, vid, None, None, None, None)
             props = _local(encode_evidence_props(ns="", id=eid, target_id=target, evidence=evidence))

@@ -742,6 +742,39 @@ it.skipIf(sqlite === undefined)("migrate records the evidence 0.3.0 left out", a
   await moved.close();
 });
 
+it.skipIf(sqlite === undefined)("keeps a migrated decision until no current note may state it", async () => {
+  const [source, target] = [join(dir, "shared.sqlite"), join(dir, "shared-new.sqlite")];
+  const g = new SelfGraph(new SQLiteStore(source));
+  const vim = stated("Ann", "Vim", "Use Vim");
+  const tabs = (status: "active" | "completed") => ({
+    ...vim,
+    decisions: [...vim.decisions, { title: "Use tabs", status }],
+  });
+  for (const [source_id, facts] of [
+    ["old.md", { entities: vim.entities }],
+    ["ann.md", tabs("active")],
+    ["b.md", tabs("completed")],
+  ] as const) {
+    await g.insert.text(`Note ${source_id}`, { source_id, facts, replace_source: true });
+  }
+  const ids = (await g.decisions.list()).items.map((d) => d.id);
+  for (const target_id of ids) await g.store.deleteNodesBy("default", L_EVIDENCE, { target_id });
+  await g.close();
+
+  await copyGraph(new SQLiteStore(source), new SQLiteStore(target), target, "hint");
+  const moved = new SelfGraph(new SQLiteStore(target));
+  const left = [];
+  for (const source_id of ["ann.md", "b.md"]) {
+    await moved.insert.text("Nothing now", { source_id, facts: {}, replace_source: true });
+    left.push(await Promise.all(ids.map(async (id) => (await moved.decisions.get(id))?.status)));
+  }
+  expect(left).toEqual([
+    ["completed", "completed"],
+    ["reversed", "reversed"],
+  ]);
+  await moved.close();
+});
+
 it.skipIf(sqlite === undefined)("migrates a Kuzu graph with its history into a new SQLite file", async () => {
   const kuzu = join(dir, "migrate.kuzu");
   const target = join(dir, "migrate.sqlite");

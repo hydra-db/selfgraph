@@ -616,6 +616,33 @@ def test_migrate_records_the_evidence_0_3_0_left_out_so_an_edited_note_retires_w
     run(g.close())
 
 
+def test_migrated_decision_stays_until_no_current_note_may_state_it(capsys, tmp_path):
+    source, target = str(tmp_path / "old.sqlite"), str(tmp_path / "new.sqlite")
+    g = SelfGraph(store=SQLiteStore(source))
+    vim = _stated("Ann", "Vim", "Use Vim")
+    shared = {"decisions": [{"title": "Use tabs", "status": "active"}]}
+    changed = {"decisions": [{"title": "Use tabs", "status": "completed"}]}
+    notes = [
+        ("old.md", {"entities": vim["entities"]}),
+        ("ann.md", {**vim, "decisions": [*vim["decisions"], *shared["decisions"]]}),
+    ]
+    for source_id, facts in (*notes, ("b.md", {**vim, "decisions": [*vim["decisions"], *changed["decisions"]]})):
+        run(g.insert.text(f"Note {source_id}", source_id=source_id, facts=facts, replace_source=True))
+    decisions = [d.id for d in run(g.decisions.list()).items]
+    for fact in decisions:
+        run(g.store.delete_nodes_by("default", L_EVIDENCE, equals={"target_id": fact}))
+    run(g.close())
+
+    assert main(["migrate", "--from", source, "--to", target]) == 0
+    g = SelfGraph(store=SQLiteStore(target))
+    left = []
+    for source_id in ("ann.md", "b.md"):
+        run(g.insert.text("Nothing now", source_id=source_id, facts={}, replace_source=True))
+        left.append({run(g.decisions.get(fact)).status for fact in decisions})
+    assert left == [{"completed"}, {"reversed"}]
+    run(g.close())
+
+
 def test_migrate_names_a_kuzu_file_another_process_holds_as_locked(capsys, monkeypatch, tmp_path):
     from selfgraph import KuzuStore, runtime
 

@@ -153,7 +153,8 @@ function statedFacts(rows: readonly SnapshotRow[]): StatedFacts {
         citing.set(target, (citing.get(target) ?? new Set()).add(props.source_version as string));
       } else if (row.label === L_TRACE) {
         const named = [props.actor_entity, props.outcome_entity].filter((e) => typeof e === "string");
-        facts.set(id, { stamps: new Set([stamp]), named: new Set(named), decision: true });
+        const stamps = [stamp, props.updated_at as string].filter((at) => at != null);
+        facts.set(id, { stamps: new Set(stamps), named: new Set(named), decision: true });
       }
     } else if (row.kind === "edge" && row.from_label === L_PROFILE && preferenceStanceOf(row.type)) {
       const id = row.props.id as string;
@@ -172,7 +173,8 @@ function statedFacts(rows: readonly SnapshotRow[]): StatedFacts {
  *
  * 0.3.0 stamped a source version and all it stated with one created_at, so a fact is matched to the one version with
  * its stamp, and to the current version of that source when it names the same entities. A preference that the current
- * version of another source may also state is left as it is.
+ * version of another source may also state is left as it is. A decision is also recorded under each later
+ * current version that names the same entities, so it stays until none of them may state it.
  *
  * @param rows (readonly SnapshotRow[]): a namespace's snapshot rows.
  * @return (SnapshotRow[]): the rows with the missing evidence rows, and the end row's count, added.
@@ -190,12 +192,14 @@ export function withSourceEvidence(rows: readonly SnapshotRow[]): SnapshotRow[] 
     if (!stating.length) continue;
     const sources = new Set(stating.map(sourceOf));
     const [first, ...rest] = [...named].map((id) => citing.get(id) ?? new Set<string>());
-    const naming = [...(first ?? [])].filter(
+    let naming = [...(first ?? [])].filter(
       (v) => versions.has(v) && versions.get(v)!.replaced_by == null && !held.has(v) && rest.every((ids) => ids.has(v)),
     );
-    const same = naming.filter((v) => sources.has(sourceOf(v)));
-    if (same.length !== naming.length && !decision) continue;
-    for (const version of [...new Set([...stating, ...same])].sort()) {
+    if (decision) {
+      const [stated] = [...stamps].sort();
+      naming = naming.filter((v) => (versions.get(v)!.created_at as string) > stated!);
+    } else if (naming.some((v) => !sources.has(sourceOf(v)))) continue;
+    for (const version of [...new Set([...stating, ...naming])].sort()) {
       const evidence: Evidence = {
         source_id: sourceOf(version),
         source_version: version,

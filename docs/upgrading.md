@@ -46,6 +46,9 @@ selfgraph --store kuzu --uri new.kuzu migrate --from ~/.selfgraph/default.kuzu
 A preference that another current source may also state gets no record, and
 neither does one the stored timestamps do not match. Those stay current until
 you delete them, and so does one its note had already dropped under 0.3.0.
+A decision is also recorded for every later note that names the same actor and
+outcome, so it is reversed once you have edited or retired all of them. One with
+neither is recorded only for the notes whose timestamps match it.
 `migrate` reads files only, so a 0.3.0 graph in a server store such as Neo4j
 gets no records either.
 
@@ -69,9 +72,10 @@ from selfgraph import SelfGraph
 
 
 async def retire_old_sources(graph: SelfGraph, folder: Path) -> None:
-    for file in folder.rglob("*.md"):
-        old = file.relative_to(folder).as_posix()
-        if await graph.sources.get(old) and await graph.sources.get(f"{folder.name}/{old}"):
+    files = [file.relative_to(folder).as_posix() for file in folder.rglob("*.md")]
+    synced = {f"{folder.name}/{file}" for file in files}
+    for old in files:
+        if old not in synced and await graph.sources.get(old) and await graph.sources.get(f"{folder.name}/{old}"):
             await graph.sources.retire(old)
 ```
 

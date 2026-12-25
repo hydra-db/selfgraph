@@ -7315,6 +7315,8 @@ def source_evidence_case():
     node("Evidence", id="evidence:ann3", target_id="person:ann", source_version="sv:3")
     for did, actor, at in (("decision:1", "person:ann", "t1"), ("decision:2", None, "t1"), ("decision:3", None, "t4")):
         node("DecisionTrace", id=did, actor_entity=actor, outcome_entity=None, created_at=at)
+    node("DecisionTrace", id="decision:4", actor_entity=None, outcome_entity=None, created_at="t1", updated_at="t3")
+    node("DecisionTrace", id="decision:5", actor_entity="person:ann", outcome_entity=None, created_at="t3")
     for pid, value, at in (("vim", "vim", "t1"), ("nano", "nano", "t1"), ("hand", "vim", "t9")):
         props = {"id": f"preference:{pid}", "subject_entity": "person:ann", "created_at": at}
         ends = {

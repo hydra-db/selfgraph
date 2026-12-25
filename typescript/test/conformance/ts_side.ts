@@ -7837,6 +7837,9 @@ function sourceEvidenceCase(): SnapshotRow[] {
   ]) {
     node("DecisionTrace", { id, actor_entity, outcome_entity: null, created_at });
   }
+  const bare = { actor_entity: null, outcome_entity: null };
+  node("DecisionTrace", { ...bare, id: "decision:4", created_at: "t1", updated_at: "t3" });
+  node("DecisionTrace", { ...bare, id: "decision:5", actor_entity: "person:ann", created_at: "t3" });
   for (const [id, value, created_at] of [
     ["vim", "vim", "t1"],
     ["nano", "nano", "t1"],
