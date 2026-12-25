@@ -291,7 +291,7 @@ class PassageSource(Protocol):
 
     async def passage_orders(self, chunks: list[int]) -> dict[int, bytes]: ...
 
-    async def passage_holders(self, names: list[list[str]]) -> list[set[int]]: ...
+    async def passage_holders(self, ns: str, names: list[list[str]]) -> list[set[int]]: ...
 
 
 class _PassageScan:
@@ -310,7 +310,7 @@ class _PassageScan:
     async def passage_orders(self, chunks: list[int]) -> dict[int, bytes]:
         return {no: self._docs[no][2] for no in chunks}
 
-    async def passage_holders(self, names: list[list[str]]) -> list[set[int]]:
+    async def passage_holders(self, ns: str, names: list[list[str]]) -> list[set[int]]:
         wanted = {word for name in names for word in name}
         holding: dict[str, set[int]] = {word: set() for word in wanted}
         for no, (_, counts, _) in self._docs.items():
@@ -2548,7 +2548,7 @@ async def _linked_rows(
     rows, held = index
     scores, idf, avgdl = scored
     distinct = list(dict.fromkeys(name for found in names.values() for name in found))
-    holding = dict(zip(distinct, await source.passage_holders([sorted(name) for name in distinct]), strict=True))
+    holding = dict(zip(distinct, await source.passage_holders(ns, [sorted(name) for name in distinct]), strict=True))
     best = max(scores.values(), default=0.0) or 1.0
     links: list[tuple[float, int, int]] = []
     for start, found in names.items():

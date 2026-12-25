@@ -48,11 +48,12 @@ See the [retrieval reference](../retrieval.md#how-it-works) for API behavior.
 3. **Assemble.** Passages, relations, preferences, decisions, and entities are
    written nearest or highest-ranked first. A decision is as near as the
    nearest of its actor, outcome, alternatives, and step endpoints, ties going
-   to the lower id. Passages are scored across every
-   source behind the collected entities: a chunk ranks by BM25 over its text
-   and section, ignoring a plain plural ending and splitting code words, then
-   by the nearest entity that cites its
-   source and the chunk id. Passages that share the same section and text count
+   to the lower id. With a query, every quotable
+   chunk of the namespace is scored, as `search` scores passages: a chunk ranks
+   by BM25 over its text and section, ignoring a plain plural ending and
+   splitting code words, then by the chunk id. With `entity_ids`, only the
+   sources behind the collected entities are scored, by their names, ties going
+   to the source of the nearest entity. Passages that share the same section and text count
    once in the corpus; the same text under a different section counts separately.
    A passage score also adds a phrase bonus: for each pair of query words next
    to each other in the query that are also next to each other in the passage,
@@ -65,10 +66,7 @@ See the [retrieval reference](../retrieval.md#how-it-works) for API behavior.
    add this bonus.
    A query's camelCase words also count as their parts for passage scores, as
    `search` reads them.
-   With a query, every quotable chunk in the namespace is also scored by BM25,
-   as `search` scores passages, and its best 40 are fused with the 40 behind
-   the collected entities by reciprocal rank (`k=60`), ties going to the
-   collected ones. This quotes a fact held only in passage text.
+   With a query, the best 40 passages are considered.
    The first three of these stay first. Then the names in the best eight (runs
    of capitalized words, as extraction without an LLM reads them, at most 30 per
    passage) are looked up in the other chunks. A name that 2 to 60 chunks hold

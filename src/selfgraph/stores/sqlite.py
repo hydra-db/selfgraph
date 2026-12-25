@@ -721,11 +721,12 @@ class SQLiteStore(AutoCommitStore):
 
         return await self._off(read)
 
-    async def passage_holders(self, names: list[list[str]]) -> list[set[int]]:
+    async def passage_holders(self, ns: str, names: list[list[str]]) -> list[set[int]]:
         """Find the chunks of the word index that hold every word of a name, reading only its rarest word's rows.
 
+        @param ns (str): namespace.
         @param names (list[list[str]]): each name's word stems, at least one.
-        @return (list[set[int]]): the chunk numbers per name, of every namespace and source version.
+        @return (list[set[int]]): the chunk numbers per name, replaced source versions included.
         """
 
         def read() -> list[set[int]]:
@@ -735,8 +736,11 @@ class SQLiteStore(AutoCommitStore):
             for name in names:
                 rarest, *others = sorted(name, key=lambda word: (held[word], word))
                 also = " AND EXISTS (SELECT 1 FROM passage_words_v1 o WHERE o.word = ? AND o.chunk = w.chunk)"
-                sql = f"SELECT w.chunk AS chunk FROM passage_words_v1 w WHERE w.word = ?{also * len(others)}"
-                found.append({r["chunk"] for r in self._fetch(sql, (rarest, *others))})
+                sql = (
+                    "SELECT w.chunk AS chunk FROM passage_words_v1 w CROSS JOIN passage_chunks_v1 c ON c.no = w.chunk "
+                    f"WHERE w.word = ? AND c.ns = ?{also * len(others)}"
+                )
+                found.append({r["chunk"] for r in self._fetch(sql, (rarest, ns, *others))})
             return found
 
         return await self._off(read)

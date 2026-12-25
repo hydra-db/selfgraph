@@ -2560,6 +2560,15 @@ class PassageScan implements PassageSource {
   async passageOrders(chunks: readonly number[]): Promise<Map<number, Uint32Array>> {
     return new Map(chunks.map((no) => [no, this.docs.get(no)![2]]));
   }
+
+  async passageHolders(_ns: string, names: readonly string[][]): Promise<Array<Set<number>>> {
+    const holding = new Map(names.flat().map((word) => [word, new Set<number>()]));
+    for (const [no, [, counts]] of this.docs) for (const word of counts.keys()) holding.get(word)?.add(no);
+    return names.map(([first, ...others]) => {
+      const rest = others.map((word) => holding.get(word)!);
+      return new Set([...holding.get(first!)!].filter((no) => rest.every((nos) => nos.has(no))));
+    });
+  }
 }
 
 /**
@@ -2703,28 +2712,6 @@ async function reachedRows(
 }
 
 /**
- * Merge the passages behind the reached entities with the namespace's best passages by reciprocal rank fusion.
- *
- * @param rows (Map<number, PassageRow>): the namespace's chunks by number.
- * @param reached (number[]): the chunks behind the reached entities, best first.
- * @param near (number[]): the namespace's best chunks, best first.
- * @return (number[]): the best chunk of each quoted passage, best first, ties to the reached.
- */
-function fuseRows(rows: Map<number, PassageRow>, reached: number[], near: number[]): number[] {
-  const fused = new Map<string, number>();
-  const scores = new Map<string, number>();
-  for (const ranked of [reached, near]) {
-    ranked.forEach((no, rank) => {
-      const passage = rows.get(no)!.quoted;
-      if (!fused.has(passage)) fused.set(passage, no);
-      scores.set(passage, (scores.get(passage) ?? 0) + 1 / (RRF_K + rank + 1));
-    });
-  }
-  const best = [...fused.keys()].sort((a, b) => scores.get(b)! - scores.get(a)!).slice(0, PASSAGE_POOL);
-  return best.map((passage) => fused.get(passage)!);
-}
-
-/**
  * Follow the names in the best passages to the other passages that hold them.
  *
  * A name counts when at least two and at most LINK_SHARED chunks hold all of its stems, and counts more the fewer do. A passage reached this way is ranked by the passage it was reached from, its names, and the query stems it holds, those the first passage already covers counting less.
@@ -2745,12 +2732,12 @@ async function linkedRows(
   terms: Set<string>,
   [scores, idf, avgdl]: IndexScores,
 ): Promise<number[]> {
-  const stems = [...new Set([...names.values()].flat(2))].sort(comparePy);
-  const read = stems.length ? await source.passageIndex(ns, stems) : null;
-  const holding = new Map<string, Set<number>>();
-  for (const [no, found] of read?.[1] ?? []) {
-    for (const [, word] of found) holding.set(word, (holding.get(word) ?? new Set()).add(no));
-  }
+  const distinct = [...new Map([...names.values()].flat().map((name) => [name.join(" "), name])).entries()];
+  const holders = await source.passageHolders(
+    ns,
+    distinct.map(([, name]) => name),
+  );
+  const holding = new Map(distinct.map(([key], i) => [key, holders[i]!]));
   let best = 0;
   for (const score of scores.values()) best = Math.max(best, score);
   best ||= 1;
@@ -2760,10 +2747,7 @@ async function linkedRows(
     const rest = new Map([...idf].map(([t, weight]) => [t, weight * (covered.has(t) ? LINK_REPEAT : 1)]));
     const shared = new Map<number, number>();
     for (const name of found) {
-      const [least, ...others] = name
-        .map((word) => holding.get(word) ?? new Set<number>())
-        .sort((a, b) => a.size - b.size);
-      const both = [...least!].filter((no) => rows.has(no) && others.every((nos) => nos.has(no)));
+      const both = [...holding.get(name.join(" "))!].filter((no) => rows.has(no));
       if (both.length < 2 || both.length > LINK_SHARED) continue;
       const rarity = naturalLog(1 + rows.size / both.length) / naturalLog(1 + rows.size / 2);
       for (const other of both) {
@@ -2828,14 +2812,14 @@ async function spreadSources(
 }
 
 /**
- * Choose the source passages to quote: behind the reached entities, best for the query, and linked by a name.
+ * Choose the source passages to quote: the best for the query and those a name links to them.
  *
  * The best LINK_KEEP stay first. After them, passages that share a rare name with one of the best alternate with the next best, and a source gets a second passage only after every other chosen source has one.
  *
  * @param store (GraphPrimitives): the open graph store to read.
  * @param ns (string): the namespace to read.
- * @param reached (Map<string, number>): the source versions behind the retrieved entities, from reachedVersions.
- * @param query (string | null): the query, or null to rank only what the entities reached.
+ * @param reached (Map<string, number>): without a query, the source versions behind the retrieved entities, from reachedVersions, whose passages alone are ranked.
+ * @param query (string | null): the query, or null.
  * @param queryTokens (Set<string>): the content tokens from the query.
  * @param asOf (ops.AsOf | null): the point in time read, or null for now.
  * @return (Map<string, string>): passage texts and their chunk ids, in the order to quote them.
@@ -2854,11 +2838,13 @@ async function choosePassages(
   const [source, index] = await passageSource(store, ns, terms, asOf);
   const [rows] = index;
   const idOf = (no: number): string => rows.get(no)!.id;
-  let order = await reachedRows(source, index, reached, terms, pairs);
+  let order: number[];
   const texts = new Map<string, Props>();
-  if (query !== null) {
+  if (query === null) {
+    order = await reachedRows(source, index, reached, terms, pairs);
+  } else {
     const scored = await indexedScores(source, index, terms, pairs, (row) => row.identity);
-    order = fuseRows(rows, order, bestRows(index, scored[0], PASSAGE_POOL));
+    order = bestRows(index, scored[0], PASSAGE_POOL);
     const starts = order.slice(0, LINK_FROM);
     for (const [cid, chunk] of await ops.nodesById(store, ns, L_CHUNK, starts.map(idOf))) texts.set(cid, chunk);
     const names = new Map(
@@ -3731,7 +3717,7 @@ async function run(
   decisions = decisions.filter((d) => capped.has(d.id));
   const shown = new Map(entities.map((e) => [e.id, e]));
   const read = newEvidenceRead();
-  const reached = await reachedVersions(store, ns, entities, dist, asOf, read);
+  const reached = query === null ? await reachedVersions(store, ns, entities, dist, asOf, read) : new Map();
   const passages = await choosePassages(store, ns, reached, query, queryTokens, asOf);
   const names = new Map(entities.map((e) => [e.id, displayName(e)]));
   const mentioned = new Set<string>();
@@ -3757,7 +3743,7 @@ async function run(
     rerank === "off" && !diversity
       ? null
       : (records: ContextRecord[]) => rerankRecords(graph, rerank, diversity, topic, records);
-  const facts = [...entities, ...relations, ...preferences, ...decisions].map((x) => x.id);
+  const facts = [...relations, ...preferences, ...decisions].map((x) => x.id);
   const [stored, sources] = await Promise.all([
     conflictsAt(store, ns, graph.caps(), relations, asOf),
     evidenceSources(store, ns, facts, asOf, read),
@@ -3779,6 +3765,8 @@ async function run(
     terms,
     late,
   );
+  const shownEntities = admitted.filter((r) => r.kind === "entity").map((r) => r.id);
+  for (const [id, found] of await evidenceSources(store, ns, shownEntities, asOf, read)) sources.set(id, found);
   await attachSources(store, ns, admitted, sources, read);
   const [context, records] = fitContext(format, { subgraph, records: admitted }, prompt, budgetTokens, countTokens);
   const evidence = records.flatMap(({ labels: _, n, ...rest }) => (n === null ? [] : [{ n, ...rest }]));

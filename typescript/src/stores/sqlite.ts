@@ -747,6 +747,32 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
+   * Find the chunks of the word index that hold every word of a name, reading only its rarest word's rows.
+   *
+   * @param ns (string): namespace.
+   * @param names (readonly string[][]): each name's word stems, at least one.
+   * @return (Promise<Set<number>[]>): the chunk numbers per name, replaced source versions included.
+   */
+  async passageHolders(ns: string, names: readonly string[][]): Promise<Array<Set<number>>> {
+    const held = new Map<string, number>();
+    for (const word of new Set(names.flat())) {
+      const [row] = await this.read("SELECT count(*) AS n FROM passage_words_v1 WHERE word = ?", [word]);
+      held.set(word, row!.n as number);
+    }
+    const found: Array<Set<number>> = [];
+    for (const name of names) {
+      const words = [...name].sort((a, b) => held.get(a)! - held.get(b)! || comparePy(a, b));
+      const also = " AND EXISTS (SELECT 1 FROM passage_words_v1 o WHERE o.word = ? AND o.chunk = w.chunk)";
+      const sql =
+        "SELECT w.chunk AS chunk FROM passage_words_v1 w CROSS JOIN passage_chunks_v1 c ON c.no = w.chunk " +
+        `WHERE w.word = ? AND c.ns = ?${also.repeat(words.length - 1)}`;
+      const rows = await this.read(sql, [words[0], ns, ...words.slice(1)]);
+      found.push(new Set(rows.map((r) => r.chunk as number)));
+    }
+    return found;
+  }
+
+  /**
    * Read the stem order of some chunks of the word index.
    *
    * @param chunks (readonly number[]): the chunk numbers, from passageIndex.

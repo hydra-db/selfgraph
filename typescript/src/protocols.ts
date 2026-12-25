@@ -133,6 +133,7 @@ export type PassageIndex = [rows: Map<number, PassageRow>, held: Map<number, Arr
 export interface PassageSource {
   passageIndex(ns: string, words: readonly string[]): Promise<PassageIndex | null>;
   passageOrders(chunks: readonly number[]): Promise<Map<number, Uint32Array>>;
+  passageHolders(ns: string, names: readonly string[][]): Promise<Array<Set<number>>>;
 }
 
 export interface AnswerVocabulary {
@@ -339,6 +340,14 @@ export interface GraphPrimitives {
    * @return (Map<number, Uint32Array>): each chunk's stem ids in text order, as passageWords gives them.
    */
   passageOrders?(chunks: readonly number[]): Promise<Map<number, Uint32Array>>;
+  /**
+   * Find the chunks that hold every word of a name, for a store that has passageIndex.
+   *
+   * @param ns (string): the namespace.
+   * @param names (readonly string[][]): each name's word stems, at least one.
+   * @return (Set<number>[]): the chunk numbers per name, replaced source versions included.
+   */
+  passageHolders?(ns: string, names: readonly string[][]): Promise<Array<Set<number>>>;
   /**
    * Read the distinct entity types, current relation types, and property keys of a namespace, for a store that has answerCandidates.
    *
