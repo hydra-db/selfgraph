@@ -221,6 +221,33 @@ function findQuote(
 }
 
 /**
+ * Look for a stored quote until its places settle how it drifted.
+ *
+ * @param text (string): the folded text.
+ * @param at (number[]): the source offset of each folded UTF-16 unit.
+ * @param quote (string): the quote.
+ * @param start (number | null): the stored start offset.
+ * @param end (number | null): the stored end offset.
+ * @return (Array<[number, number]> | null): up to two places that hold the quote, or null when the stored one does.
+ */
+function quotePlaces(
+  text: string,
+  at: number[],
+  quote: string,
+  start: number | null,
+  end: number | null,
+): Array<[number, number]> | null {
+  const placed = start !== null || end !== null;
+  const spots: Array<[number, number]> = [];
+  for (const spot of quoteSpots(text, at, quote)) {
+    if (placed && (start ?? spot[0]) === spot[0] && (end ?? spot[1]) === spot[1]) return null;
+    if (spots.length < 2) spots.push(spot);
+    if (spots.length === 2 && (start === null ? spot[1] > (end ?? 0) : spot[0] > start)) break;
+  }
+  return spots;
+}
+
+/**
  * Tell how a stored quote drifted from the current text of its source.
  *
  * @param cps (readonly string[]): the code points of the current text.
@@ -240,9 +267,9 @@ function quoteDrift(
   const { start_offset: start, end_offset: end } = evidence;
   const quote = evidence.quote ?? "";
   if (start !== null && end !== null && foldedQuote(cps.slice(start, end).join("")) === foldedQuote(quote)) return null;
-  const spots = [...quoteSpots(text, at, quote)];
   const placed = start !== null || end !== null;
-  if (placed && spots.some((spot) => (start ?? spot[0]) === spot[0] && (end ?? spot[1]) === spot[1])) return null;
+  const spots = quotePlaces(text, at, quote, start, end);
+  if (spots === null) return null;
   const drift = (status: QuoteDrift["status"], spot: [number, number] | null = null): QuoteDrift => ({
     relation_id: relationId,
     status,
@@ -252,8 +279,8 @@ function quoteDrift(
   });
   if (spots.length === 1) return placed ? drift("moved", spots[0]) : null;
   if (spots.length > 1) return drift("ambiguous");
-  const place = start ?? (end === null ? null : end - 1);
-  return drift(place !== null && place < cps.length ? "changed" : "gone");
+  const place = start ?? (end ?? 0) - 1;
+  return drift(place >= 0 && place < cps.length ? "changed" : "gone");
 }
 
 /**

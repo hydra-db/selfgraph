@@ -69,7 +69,8 @@ class Sources(Resource):
         text = normalize_source_text(text)
         if rules is not None:
             text = rules.mask(text)[0]
-        cited = await _ops.source_quotes(await self._c._reader(), self._c.namespace, source_id)
+        at = await self._c._read_at()
+        cited = await _ops.source_quotes(await self._c._reader(), self._c.namespace, source_id, at)
         return quote_check(source_id, text, cited)
 
     async def retire(

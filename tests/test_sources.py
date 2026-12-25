@@ -4,7 +4,16 @@ import pytest
 from helpers import AUTO_COMMIT, WORKS_AT_SPEC, fresh_graph, run
 
 import selfgraph.resources.sources as sources_mod
-from selfgraph import NotFoundError, ValidationError, _ops, decision_id, preference_id, relation_id
+from selfgraph import (
+    Evidence,
+    NotFoundError,
+    ValidationError,
+    _ops,
+    decision_id,
+    preference_id,
+    provenance,
+    relation_id,
+)
 
 PEOPLE = [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": "Acme"}, {"type": "Company", "name": "Globex"}]
 WORKS = {"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": "company:acme"}
@@ -76,6 +85,10 @@ QUOTES = {
 }
 
 
+def _cited(quote, start, end):
+    return Evidence(source_id="memo", source_version="", quote=quote, start_offset=start, end_offset=end)
+
+
 def _quoting(quotes, source_id="memo"):
     relations = [
         {**WORKS, "type": rtype, "evidence": [{"source_id": source_id, "quote": quote}]}
@@ -137,6 +150,45 @@ def test_check_quotes_reads_only_what_the_source_still_states():
         run(g.sources.check_quotes("nope", "text"))
     with pytest.raises(ValidationError, match="text must be a string, got number"):
         run(g.sources.check_quotes("memo", 3))
+
+
+def test_check_quotes_covers_a_relation_until_its_scheduled_end():
+    g = fresh_graph("sources-quotes-scheduled")
+    run(g.insert.text(FIRST_DRAFT, source_id="memo", facts=_quoting(QUOTES)))
+    rid = relation_id("person:ann", "LEFT", "company:acme")
+    run(g.relations.end(rid, at=datetime.now(timezone.utc) + timedelta(days=1)))
+    assert run(g.relations.get(rid)) is not None
+    assert run(g.sources.check_quotes("memo", FIRST_DRAFT)).intact == 5
+
+
+def test_check_quotes_stops_looking_once_repeats_settle_the_answer(monkeypatch):
+    looked = []
+    spots = provenance._quote_spots
+
+    def counted(*args):
+        for spot in spots(*args):
+            looked.append(spot)
+            yield spot
+
+    monkeypatch.setattr(provenance, "_quote_spots", counted)
+    text = "ab " * 1000
+    for start, end, status, most in (
+        (None, None, "ambiguous", 2),
+        (31, 33, "ambiguous", 12),
+        (None, 31, "ambiguous", 11),
+        (30, None, None, 11),
+        (None, 62, None, 21),
+    ):
+        looked.clear()
+        found = provenance.quote_check("memo", text, [("relation:a", _cited("ab", start, end))])
+        assert ([d.status for d in found.drifted] or [None]) == [status]
+        assert len(looked) <= most
+
+
+def test_check_quotes_reads_an_end_offset_of_zero_as_no_place():
+    for text in ("", "Bob called."):
+        found = provenance.quote_check("memo", text, [("relation:a", _cited("Ann", None, 0))])
+        assert [d.status for d in found.drifted] == ["gone"]
 
 
 def test_sources_erase_removes_what_only_one_source_backs():

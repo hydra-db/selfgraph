@@ -8,6 +8,7 @@ import {
   relationId,
   ValidationError,
 } from "../src/index.js";
+import { quoteCheck } from "../src/provenance.js";
 import { forEachStore, freshGraphs, SINGLE_EMPLOYER, type StoreSpec } from "./helpers.js";
 
 const PEOPLE = [
@@ -32,6 +33,34 @@ const QUOTES = {
 const quoting = (quotes: Record<string, string>, source_id = "memo") => ({
   entities: PEOPLE.slice(0, 2),
   relations: Object.entries(quotes).map(([type, quote]) => ({ ...WORKS, type, evidence: [{ source_id, quote }] })),
+});
+
+const drifts = (text: string, quote: string, start_offset: number | null, end_offset: number | null) => {
+  const evidence = { source_id: "memo", source_version: "", chunk_id: null, quote, start_offset, end_offset };
+  const found = quoteCheck("memo", text, [["relation:a", { ...evidence, confidence: null }]]);
+  return found.drifted.map((d) => d.status);
+};
+
+it("stops looking for a quote once its repeats settle the answer", () => {
+  const text = "ab ".repeat(1000);
+  for (const [start, end, statuses, most] of [
+    [null, null, ["ambiguous"], 2],
+    [31, 33, ["ambiguous"], 12],
+    [null, 31, ["ambiguous"], 11],
+    [30, null, [], 11],
+    [null, 62, [], 21],
+  ] as const) {
+    const search = vi.spyOn(String.prototype, "indexOf");
+    const found = drifts(text, "ab", start, end);
+    const looked = search.mock.calls.filter(([wanted]) => wanted === "ab").length;
+    search.mockRestore();
+    expect(found).toEqual(statuses);
+    expect(looked).toBeLessThanOrEqual(most);
+  }
+});
+
+it("reads an end offset of zero as no place", () => {
+  for (const text of ["", "Bob called."]) expect(drifts(text, "Ann", null, 0)).toEqual(["gone"]);
 });
 
 function suite(spec: StoreSpec): void {
@@ -125,6 +154,15 @@ function suite(spec: StoreSpec): void {
 
     await expect(g.sources.checkQuotes("nope", "text")).rejects.toThrow("Source 'nope' does not exist");
     await expect(g.sources.checkQuotes("memo", 3 as never)).rejects.toThrow("text must be a string, got number");
+  });
+
+  it("checks a relation's quotes until its scheduled end", async () => {
+    const g = open();
+    await g.insert.text(FIRST_DRAFT, { source_id: "memo", facts: quoting(QUOTES) });
+    const id = relationId("person:ann", "LEFT", "company:acme");
+    await g.relations.end(id, { at: new Date(Date.now() + 86_400_000) });
+    expect(await g.relations.get(id)).not.toBeNull();
+    expect((await g.sources.checkQuotes("memo", FIRST_DRAFT)).intact).toBe(5);
   });
 
   it("erases what only one source backs, with a dry run first", async () => {

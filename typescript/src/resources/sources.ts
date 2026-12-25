@@ -84,7 +84,9 @@ export class Sources extends Resource {
     const rules = options.redact == null ? this.redact : redactor(options.redact);
     const normalized = normalizeSourceText(text);
     const current = rules === null ? normalized : rules.mask(normalized)[0];
-    const cited = await this.graph.read((store, ns) => ops.sourceQuotes(store, ns, sourceId));
+    const cited = await this.graph.read(async (store, ns) =>
+      ops.sourceQuotes(store, ns, sourceId, await ops.readAtHeld(store, ns, null, this.graph.heldSchedule())),
+    );
     return quoteCheck(sourceId, current, cited);
   }
 

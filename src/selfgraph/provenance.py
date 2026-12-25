@@ -221,10 +221,15 @@ def _quote_drift(text: str, folded: str, at: list[int], relation_id: str, ev: Ev
     quote, start, end = ev.quote or "", ev.start_offset, ev.end_offset
     if start is not None and end is not None and _folded(text[start:end])[0].strip() == _folded(quote)[0].strip():
         return None
-    spots = list(_quote_spots(folded, at, quote))
     placed = start is not None or end is not None
-    if placed and any(start in (None, spot[0]) and end in (None, spot[1]) for spot in spots):
-        return None
+    spots: list[tuple[int, int]] = []
+    for spot in _quote_spots(folded, at, quote):
+        if placed and start in (None, spot[0]) and end in (None, spot[1]):
+            return None
+        if len(spots) < 2:
+            spots.append(spot)
+        if len(spots) == 2 and (spot[1] > (end or 0) if start is None else spot[0] > start):
+            break
     if len(spots) == 1:
         if not placed:
             return None
@@ -234,8 +239,8 @@ def _quote_drift(text: str, folded: str, at: list[int], relation_id: str, ev: Ev
         )
     if spots:
         return QuoteDrift(relation_id=relation_id, status="ambiguous", evidence=ev)
-    place = start if start is not None else None if end is None else end - 1
-    held = place is not None and place < len(text)
+    place = start if start is not None else (end or 0) - 1
+    held = 0 <= place < len(text)
     return QuoteDrift(relation_id=relation_id, status="changed" if held else "gone", evidence=ev)
 
 

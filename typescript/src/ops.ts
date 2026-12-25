@@ -7521,9 +7521,15 @@ export async function getSource(runner: Runner, ns: string, sourceId: string): P
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
  * @param sourceId (string): the source id.
+ * @param at (AsOf | null): the default read's time (see readAt), whose scheduled versions decide what is current.
  * @return (Array<[string, Evidence]>): each relation id with its evidence, by evidence id; throws NotFoundError when the source is not stored and no evidence cites it.
  */
-export async function sourceQuotes(runner: Runner, ns: string, sourceId: string): Promise<Array<[string, Evidence]>> {
+export async function sourceQuotes(
+  runner: Runner,
+  ns: string,
+  sourceId: string,
+  at: AsOf | null,
+): Promise<Array<[string, Evidence]>> {
   const rows = await scan(nodeListing(runner, ns, L_EVIDENCE, { equals: { source_id: sourceId } }), Infinity, BATCH);
   if (!rows.length && (await runner.getNode(ns, L_SOURCE, ids.sourceNodeId(sourceId))) === null) {
     throw new NotFoundError("Source", sourceId, undefined, { namespace: ns });
@@ -7532,8 +7538,12 @@ export async function sourceQuotes(runner: Runner, ns: string, sourceId: string)
   const versions = await evidenceVersions(runner, ns, quoted);
   const live = quoted.filter((row) => !versions.get(row.source_version as string)?.replaced_by);
   const edges = await relationVersions(runner, ns, dedupList(live.map((row) => row.target_id as string)));
+  const current = (rid: string): boolean =>
+    at?.scheduled?.has(rid)
+      ? at.scheduled.get(rid) !== null
+      : (edges.get(rid)?.some((edge) => Boolean(edge.props.is_current)) ?? false);
   return live
-    .filter((row) => edges.get(row.target_id as string)?.some((edge) => Boolean(edge.props.is_current)))
+    .filter((row) => current(row.target_id as string))
     .map((row) => [row.target_id as string, decodeEvidence(row)]);
 }
 

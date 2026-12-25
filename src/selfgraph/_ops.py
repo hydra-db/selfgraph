@@ -6902,12 +6902,15 @@ async def get_source(runner: GraphPrimitives, ns: str, source_id: str) -> Source
     return None if row is None else await _source_info(runner, ns, row)
 
 
-async def source_quotes(runner: GraphPrimitives, ns: str, source_id: str) -> list[tuple[str, Evidence]]:
+async def source_quotes(
+    runner: GraphPrimitives, ns: str, source_id: str, at: AsOf | None
+) -> list[tuple[str, Evidence]]:
     """List the evidence that quotes a source for a current relation, leaving out records from replaced versions.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param source_id (str): the source id.
+    @param at (AsOf | None): the default read's time (see read_at), whose scheduled versions decide what is current.
     @return (list[tuple[str, Evidence]]): each relation id with its evidence, by evidence id; raises NotFoundError
         when the source is not stored and no evidence cites it.
     """
@@ -6920,6 +6923,8 @@ async def source_quotes(runner: GraphPrimitives, ns: str, source_id: str) -> lis
     live = [row for row in quoted if not versions.get(row["source_version"], {}).get("replaced_by")]
     edges = await _relation_versions(runner, ns, _dedup_list(row["target_id"] for row in live))
     current = {rid for rid, found in edges.items() if any(edge["props"]["is_current"] for edge in found)}
+    for rid, version in ((at.scheduled if at is not None else None) or {}).items():
+        (current.discard if version is None else current.add)(rid)
     return [(row["target_id"], decode_evidence(row)) for row in live if row["target_id"] in current]
 
 
