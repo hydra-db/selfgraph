@@ -125,6 +125,32 @@ function suite(spec: StoreSpec): void {
     await expect(g.checkAnswerable("  ")).rejects.toThrow("question must be a non-empty string");
   });
 
+  it("finds a term in a stored property value, and says what is missing and ambiguous", async () => {
+    const g = open({ schema: { entities: [{ name: "Person" }, { name: "Invoice" }] } });
+    await g.insert.facts({
+      entities: [
+        { name: "Ann Lee", type: "Person", properties: { badge: "Zeta 7" } },
+        { name: "Ann Wu", type: "Person", properties: { desk: "south wing" } },
+      ],
+    });
+    const held = await g.checkAnswerable("x", { terms: ["zeta 7"] });
+    expect([held.verdict, held.terms[0]!.status, held.missing_information]).toEqual(["answerable", "value", []]);
+    expect(held.matched_values).toEqual([
+      { term: "zeta 7", entity_id: "person:ann-lee", property: "badge", value: "Zeta 7" },
+    ]);
+    const apart = await g.checkAnswerable("x", { terms: ["zeta", "south wing"] });
+    expect(apart.verdict).toBe("uncertain");
+    expect(apart.missing_information).toEqual([{ reason: "not_connected", terms: ["zeta", "south wing"] }]);
+    const report = await g.checkAnswerable("x", { terms: ["Ann", "Invoice", "churn"] });
+    expect(report.missing_information).toEqual([
+      { reason: "schema_only", terms: ["Invoice"] },
+      { reason: "not_stored", terms: ["churn"] },
+    ]);
+    expect(report.ambiguities.map((a) => [a.term, a.count, a.entities.map((e) => e.name)])).toEqual([
+      ["Ann", 2, ["Ann Lee", "Ann Wu"]],
+    ]);
+  });
+
   it("keeps a number with a decimal or group separator whole", async () => {
     const g = open();
     const none = { entities: [], relations: [] };

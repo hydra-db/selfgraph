@@ -486,7 +486,7 @@ default 50) and `[cursor]`.
 | `list_sources` | none ([sources](resources.md#sources)) |
 | `get_source` | `source_id` |
 | `forget_source` | `source_id`, `mode` (`retire` or `erase`), `[dry_run]` (default false, `erase` only) ([sources](resources.md#sources)) |
-| `retrieve` | `[query]` or `[entity_ids]` (one of them; see [from entity ids](retrieval.md#from-entity-ids)), `[strategy]` (`bfs`, `dfs`, or `ppr`), `[depth]`, `[k]`, `[max_nodes]`, `[budget_tokens]`, `[as_of]`, `[known_at]`, `[valid_from]`, `[valid_to]`, `[valid_mode]`, `[at_commit]` (a git commit, [reading at a commit](code.md#reading-at-a-commit)), `[seeds]`, `[skip_hubs]`, `[numbered]` ([citations](#citations)), `[rerank]`, `[include_subgraph]` (default false; [result size](#result-size)), `[format]` (`json` or `mermaid`, default `json`) |
+| `retrieve` | `[query]` or `[entity_ids]` (one of them; see [from entity ids](retrieval.md#from-entity-ids)), `[strategy]` (`bfs`, `dfs`, or `ppr`), `[depth]`, `[k]`, `[max_nodes]`, `[budget_tokens]`, `[as_of]`, `[known_at]`, `[valid_from]`, `[valid_to]`, `[valid_mode]`, `[at_commit]` (a git commit, [reading at a commit](code.md#reading-at-a-commit)), `[seeds]`, `[skip_hubs]`, `[numbered]` ([citations](#citations)), `[rerank]`, `[diversity]` (0 to 1, default 0; [diversity](retrieval.md#diversity)), `[include_subgraph]` (default false; [result size](#result-size)), `[format]` (`json` or `mermaid`, default `json`) |
 | `check_citations` | `answer` ([citations](#citations)) |
 | `search` | `query`, `[types]`, `[kinds]` (`entity`, `passage`), `[k]` (default 20), `[seeds]`, `[rerank]`, `[as_of]`, `[known_at]`, `[valid_from]`, `[valid_to]`, `[valid_mode]` ([search](retrieval.md#search)) |
 | `neighbors` | `entity_id`, `[depth]` (1 to 4, default 1), `[direction]` (`out`, `in`, or `both`), `[types]`, `[limit]` (default 100), `[as_of]`, `[known_at]`, `[valid_from]`, `[valid_to]`, `[valid_mode]`, `[at_commit]`, `[format]` (`json` or `mermaid`, default `json`) ([navigating](retrieval.md#navigating-the-graph)) |
@@ -566,6 +566,8 @@ get distinct numbers.
 `check_citations` checks an answer against all the evidence numbered
 `retrieve` calls returned in the session. Each client session, over stdio or
 [HTTP](#over-http), keeps its own. `use_namespace` and `configure()` clear it.
+A numbered `retrieve` still running when `use_namespace` switches returns its
+records, but `check_citations` does not accept them in the new namespace.
 With no numbered evidence in the session, `check_citations` fails with
 `invalid_argument` and no `field`.
 
@@ -889,7 +891,8 @@ code.
 - An unknown argument names the closest one, and lists the tool's arguments when
   there are at most eight.
 - An unknown tool name fails as the result above, a `ValidationError` with code
-  `invalid_argument` (`unknown tool 'list_entitys'`).
+  `invalid_argument`, and names the closest tool the server has
+  (`unknown tool 'list_entitys'; did you mean 'list_entities'?`).
 - Over stdio, the Python server answers a request whose JSON holds an unpaired
   surrogate escape, such as `"\ud800"`, with a JSON-RPC error for its id: code
   `-32602`, message `request cannot contain unpaired surrogate characters`, and the

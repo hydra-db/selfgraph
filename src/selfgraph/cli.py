@@ -24,7 +24,7 @@ from . import _ops
 from ._context import CONTEXT_FORMATS
 from ._diagram import DIAGRAM_FORMATS, graph_html, neighbors_dot, neighbors_mermaid, subgraph_dot, subgraph_mermaid
 from ._diff import timeline_view
-from ._human import COLORS, OUTPUTS, color_on, output_mode, paint, summary
+from ._human import COLORS, OUTPUTS, color_on, output_mode, paint, summary, write_note
 from ._install import (
     _ARG_SETTINGS,
     AGENTS,
@@ -388,6 +388,17 @@ def _installed_version() -> str:
     return selfgraph.__version__
 
 
+def _note(args: argparse.Namespace, text: str) -> None:
+    """Print a note on stderr about a command that succeeded, unless -q is given.
+
+    @param args (argparse.Namespace): the parsed command.
+    @param text (str): the note.
+    @return (None): nothing.
+    """
+    if not args.quiet:
+        write_note(text)
+
+
 async def _version(graph, args):
     return {"selfgraph": _installed_version()}
 
@@ -400,7 +411,7 @@ async def _schema(graph, args):
     if graph.schema is None:
         await graph.initialize()
     if graph.schema is None:
-        print(f"note: {_NO_SCHEMA}", file=sys.stderr)
+        write_note(_NO_SCHEMA)
     return graph.schema
 
 
@@ -421,8 +432,11 @@ async def _retrieve(graph, args):
         skip_hubs=args.skip_hubs,
         numbered=args.numbered,
         rerank=args.rerank,
+        diversity=args.diversity,
         context_format=args.context_format,
     )
+    if result.reason is not None:
+        _note(args, f"retrieve found no context: {result.reason}")
     return _Text(result.context) if args.context_only else result
 
 
@@ -457,8 +471,9 @@ async def _diff(graph, args):
         return timeline_view(result)
     if args.json:
         return result if events is None else events
+    for limitation in result.limitations:
+        _note(args, limitation)
     lines = [f"Changes ({result.since.isoformat()}, {result.until.isoformat()}]"]
-    lines += [f"Note: {limitation}" for limitation in result.limitations]
     more = [] if result.next_cursor is None else [f"Next cursor: {result.next_cursor}"]
     if events is not None:
         lines += [_timeline_line(e) for e in events]
@@ -928,7 +943,10 @@ async def _drop_namespace(graph, args):
     if not args.dry_run and confirm is None and sys.stdin.isatty():
         print(f"type the namespace name to drop {graph.namespace!r}: ", end="", file=sys.stderr, flush=True)
         confirm = sys.stdin.readline().strip()
-    return await graph.drop_namespace(dry_run=args.dry_run, confirm=confirm)
+    result = await graph.drop_namespace(dry_run=args.dry_run, confirm=confirm)
+    if result.nodes == 0:
+        _note(args, f"namespace {result.namespace!r} holds nothing; selfgraph namespaces lists the ones that hold data")
+    return result
 
 
 async def _get_source(graph, args):
@@ -1252,12 +1270,12 @@ async def _code_watch(graph, args) -> AsyncIterator[str]:
         await asyncio.sleep(args.watch_interval or 2.0)
 
 
-def _code_impact(graph, args):
+async def _code_impact(graph, args):
     """Follow calls from one code entity, or from the declarations a git range changes.
 
     @param graph (SelfGraph): the open graph.
     @param args (argparse.Namespace): the code impact arguments.
-    @return (Awaitable): the impact, or the change impact for --diff and --since.
+    @return (ImpactResult | ChangeImpactResult): the impact, or the change impact for --diff and --since.
     """
     if [args.id, args.diff, args.since].count(None) != 2:
         raise ValidationError("code impact takes an id, --diff, or --since, exactly one of them", field="id")
@@ -1271,9 +1289,16 @@ def _code_impact(graph, args):
         "at_commit": args.at_commit,
     }
     if args.id is not None:
-        return graph.code.impact(args.id, **options)
+        result = await graph.code.impact(args.id, **options)
+        if options["types"] is None and result.start.type == "File" and not result.reached:
+            _note(
+                args,
+                f"{result.start.id!r} is a file, and impact found no calls to follow from it; pass --relation-type "
+                "IMPORTS, or the id of a declaration in it",
+            )
+        return result
     revisions, field = (args.diff, "diff") if args.since is None else (f"{args.since}...HEAD", "since")
-    return graph.code.change_impact(git_diff(revisions, field), **options)
+    return await graph.code.change_impact(git_diff(revisions, field), **options)
 
 
 async def _code_commits(graph, args):
@@ -1302,7 +1327,10 @@ async def _code_index(graph, args):
     if args.watch and any(remote_name(root) is not None for root in args.directories):
         raise ValidationError("watch requires local code roots", field="watch")
     if not args.watch:
-        return _inserted(await graph.code.index(args.directories, **_code_options(args)))
+        result = _inserted(await graph.code.index(args.directories, **_code_options(args)))
+        if not result.files:
+            _note(args, "code index found no file it can index")
+        return result
     async for line in _code_watch(graph, args):
         print(line, flush=True)
 
@@ -1477,8 +1505,8 @@ def _add_globals(p: argparse.ArgumentParser, *, nested: bool = False, listed: bo
             "--store",
             {
                 "choices": STORES,
-                "help": "backend: hydradb, hydradb-cloud, neo4j, cypher, memgraph, falkordb, kuzu, ladybug, or sqlite "
-                "(default $SELFGRAPH_STORE, else hydradb: this project's local node, or the server at --uri)",
+                "help": "backend: hydradb, hydradb-cloud, neo4j, cypher, memgraph, falkordb, postgres, kuzu, ladybug, "
+                "or sqlite (default $SELFGRAPH_STORE, else hydradb: this project's local node, or the server at --uri)",
             },
         ),
         (
@@ -1853,6 +1881,7 @@ def build_parser() -> argparse.ArgumentParser:
     rt.add_argument("--strategy", choices=STRATEGIES, default=None, help="traversal order, or ppr for PageRank ranking")
     rt.add_argument("--seeds", choices=LADDERS["seeds"], default=None, help="seeding tier (default: the level's)")
     rt.add_argument("--rerank", choices=LADDERS["rerank"], default=None, help="reranking tier (default: the level's)")
+    rt.add_argument("--diversity", type=float, default=0, help="move repeated records down, 0 to 1 (default 0)")
     rt.add_argument("--depth", type=int, default=3, help="traversal hops (default 3)")
     rt.add_argument("--k", type=int, default=20, help="seed count (default 20)")
     rt.add_argument("--max-nodes", type=int, default=200, help="entity cap (default 200)")
@@ -2057,6 +2086,12 @@ def build_parser() -> argparse.ArgumentParser:
     _add_call_overrides(it)
 
     async def insert_text(g, a):
+        if a.text != "-" and os.path.isfile(a.text):
+            _note(
+                a,
+                f"{a.text!r} is a file, and only its name is stored as the text; to store what the file holds, pass "
+                "'-' and send it on stdin",
+            )
         return _inserted(
             await g.insert.text(
                 read_text("-") if a.text == "-" else a.text,

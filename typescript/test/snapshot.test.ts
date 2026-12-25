@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkS
 import { dirname, join } from "node:path";
 
 import { beforeAll, expect, it, vi } from "vitest";
-import { main } from "../src/cli.js";
+import { copyGraph, main } from "../src/cli.js";
 
 import { KuzuStore, relationId, SelfGraph, SQLiteStore, ValidationError } from "../src/index.js";
 import {
@@ -43,6 +43,18 @@ const sqlite = process.getBuiltinModule?.("node:sqlite");
 const END = { kind: "end", nodes: 0, edges: 0 };
 const CUT =
   "snapshot has no end row with kind 'end' and its node and edge counts, so it may be cut off; nothing was written";
+
+const stated = (person: string, value: string, ...titles: string[]) => {
+  const [subject_entity, value_entity] = [`person:${person.toLowerCase()}`, `tool:${value.toLowerCase()}`];
+  return {
+    entities: [
+      { type: "Person", name: person },
+      { type: "Tool", name: value },
+    ],
+    preferences: [{ subject_entity, stance: "preference" as const, key: "editor", value_entity }],
+    decisions: titles.map((title) => ({ title, actor_entity: subject_entity })),
+  };
+};
 
 vi.mock("../src/stores/localHydradb.js", async (importOriginal) => {
   const { SQLiteStore } = await import("../src/stores/sqlite.js");
@@ -689,6 +701,78 @@ it.skipIf(sqlite === undefined)("refuses to copy the store file into itself", as
   const message = `error[invalid_argument]: cannot migrate '${path}' into itself; pass --uri with another store, or --from with the file to copy`;
   expect(err.split("\n").filter((line) => line === message)).toHaveLength(2);
   expect(err.match(/field: uri/g)).toHaveLength(2);
+});
+
+it.skipIf(sqlite === undefined)("migrate records the evidence 0.3.0 left out", async () => {
+  const [source, target] = [join(dir, "old.sqlite"), join(dir, "new.sqlite")];
+  const g = new SelfGraph(new SQLiteStore(source));
+  for (const text of ["Ann picked Vim", "Ann picked Vim today"]) {
+    await g.insert.text(text, { source_id: "ann.md", facts: stated("Ann", "Vim", "Use Vim"), replace_source: true });
+  }
+  await g.insert.text("Bob likes Vim", { source_id: "bob.md", facts: stated("Bob", "Vim") });
+  const { entities } = stated("Bob", "Vim");
+  await g.insert.text("Bob on Vim", { source_id: "talk.md", facts: { entities } });
+  await g.entities.create("Nano", "Tool");
+  await g.preferences.create("person:ann", "editor", "tool:nano");
+  const kept = (await g.preferences.list()).items;
+  const decision = (await g.decisions.list()).items[0]!.id;
+  const ids = [...kept.map((p) => p.id), decision];
+  for (const target_id of ids) await g.store.deleteNodesBy("default", L_EVIDENCE, { target_id });
+  await g.close();
+
+  await copyGraph(new SQLiteStore(source), new SQLiteStore(target), target, "hint");
+  const moved = new SelfGraph(new SQLiteStore(target));
+  const recorded: Record<string, unknown[]> = {};
+  for (const row of await moved.exportSnapshot()) {
+    if (row.kind !== "node" || row.label !== L_EVIDENCE || !ids.includes(row.props.target_id as string)) continue;
+    const id = row.props.target_id as string;
+    recorded[id] = [...(recorded[id] ?? []), row.props.source_id];
+  }
+  const vim = kept.find((p) => p.subject_entity === "person:ann" && p.value_entity === "tool:vim")!.id;
+  expect(recorded).toEqual({ [vim]: ["ann.md", "ann.md"], [decision]: ["ann.md", "ann.md"] });
+  for (const source_id of ["ann.md", "bob.md"]) {
+    await moved.insert.text("Nothing now", { source_id, facts: {}, replace_source: true });
+  }
+  const left = (await moved.preferences.list()).items.map((p) => [p.subject_entity, p.value_entity]).sort();
+  expect(left).toEqual([
+    ["person:ann", "tool:nano"],
+    ["person:bob", "tool:vim"],
+  ]);
+  expect((await moved.decisions.get(decision))?.status).toBe("reversed");
+  await moved.close();
+});
+
+it.skipIf(sqlite === undefined)("keeps a migrated decision until no current note may state it", async () => {
+  const [source, target] = [join(dir, "shared.sqlite"), join(dir, "shared-new.sqlite")];
+  const g = new SelfGraph(new SQLiteStore(source));
+  const vim = stated("Ann", "Vim", "Use Vim");
+  const tabs = (status: "active" | "completed") => ({
+    ...vim,
+    decisions: [...vim.decisions, { title: "Use tabs", status }],
+  });
+  for (const [source_id, facts] of [
+    ["old.md", { entities: vim.entities }],
+    ["ann.md", tabs("active")],
+    ["b.md", tabs("completed")],
+  ] as const) {
+    await g.insert.text(`Note ${source_id}`, { source_id, facts, replace_source: true });
+  }
+  const ids = (await g.decisions.list()).items.map((d) => d.id);
+  for (const target_id of ids) await g.store.deleteNodesBy("default", L_EVIDENCE, { target_id });
+  await g.close();
+
+  await copyGraph(new SQLiteStore(source), new SQLiteStore(target), target, "hint");
+  const moved = new SelfGraph(new SQLiteStore(target));
+  const left = [];
+  for (const source_id of ["ann.md", "b.md"]) {
+    await moved.insert.text("Nothing now", { source_id, facts: {}, replace_source: true });
+    left.push(await Promise.all(ids.map(async (id) => (await moved.decisions.get(id))?.status)));
+  }
+  expect(left).toEqual([
+    ["completed", "completed"],
+    ["reversed", "reversed"],
+  ]);
+  await moved.close();
 });
 
 it.skipIf(sqlite === undefined)("migrates a Kuzu graph with its history into a new SQLite file", async () => {

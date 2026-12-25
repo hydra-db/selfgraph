@@ -350,11 +350,13 @@ export function requireInt(field: string, value: unknown): asserts value is numb
  * @param label (string): the field name for the error message.
  * @param value (unknown): the value.
  * @param finite (boolean): reject NaN and infinity with their own message before the range check.
+ * @param field (string | undefined): the argument at fault, for the error's field.
  */
-export function requireUnit(label: string, value: unknown, finite = false): void {
-  if (typeof value !== "number") throw new ValidationError(`${label} must be a number, got ${typeName(value)}`);
-  if (finite && !Number.isFinite(value)) throw new ValidationError(`${label} must be a finite number`);
-  if (!(value >= 0 && value <= 1)) throw new ValidationError(`${label} must be between 0 and 1, got ${pyRepr(value)}`);
+export function requireUnit(label: string, value: unknown, finite = false, field?: string): void {
+  const fail = (problem: string) => new ValidationError(`${label} must be ${problem}`, { field });
+  if (typeof value !== "number") throw fail(`a number, got ${typeName(value)}`);
+  if (finite && !Number.isFinite(value)) throw fail("a finite number");
+  if (!(value >= 0 && value <= 1)) throw fail(`between 0 and 1, got ${pyRepr(value)}`);
 }
 
 /**

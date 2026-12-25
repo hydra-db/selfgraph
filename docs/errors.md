@@ -526,7 +526,7 @@ name a value's type as JSON does (`string`, `number`, `boolean`, `null`, `array`
 |-----------|---------|
 | Bad `LLMConfig` value | `invalid llm config: timeout: must be > 0` |
 | First-party provider with another provider's model prefix (`provider="anthropic", model="gemini/x"`) | `provider 'anthropic' conflicts with model prefix 'gemini'`, in the library, the CLI, and `connect` |
-| Unknown provider | `unknown LLM provider 'x'`, when settings are checked, so every CLI command and MCP startup fails before any work. In Python this needs litellm installed; without it, building the client reports the missing package. |
+| Unknown provider | `unknown LLM provider 'x'` with a few supported ones, when settings are checked, so every CLI command and MCP startup fails before any work. In Python this needs litellm installed; without it, building the client reports the missing package. |
 | Prompt template `user` without `{text}`, or with a placeholder other than `{text}` and `{instructions}` | `PromptTemplateError` listing the allowed variables, when the graph or extractor is built |
 | Custom `LLMClient` reply that does not match the pass's output model ([custom clients](inserting.md#with-an-llm)) | `ExtractionError: LLM client returned an invalid result for the relations pass: relations: field required` |
 | Refused or reset LLM connection | The root cause, such as `connection refused 127.0.0.1:11434`, for every provider, even when the call timed out during a retry delay |

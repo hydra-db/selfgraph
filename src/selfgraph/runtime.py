@@ -23,7 +23,7 @@ from pydantic import BaseModel
 from ._cypher_guard import blank_lexical_tokens
 from ._glob import ANY, DIRS, NAME_STAR, PATH_STAR, Glob, Token
 from ._glob import literal as glob_literal
-from ._human import write_stderr
+from ._human import write_note
 from ._maintenance import scan_entities, scan_relations
 from ._ops import (
     DECISION_CLEARABLE,
@@ -37,7 +37,7 @@ from ._ops import (
 )
 from ._redact import redactor
 from ._serde import EDGE_TYPES, L_TOMBSTONE, LABELS, PREFERENCE_EDGE_TYPES, json_iso
-from ._snapshot import ImportReceipt, holds_rows, migration_receipt
+from ._snapshot import ImportReceipt, holds_rows, migration_receipt, with_source_evidence
 from ._telemetry import telemetry_enabled, telemetry_url
 from ._unicode import casefold
 from .client import SelfGraph
@@ -1138,7 +1138,7 @@ async def _copy_graph(
                 )
             names, skipped = [ns for ns in names if ns == only], [ns for ns in skipped if ns == only]
         for ns in skipped:
-            write_stderr(f"note: namespace {ns!r} holds only deletion records, so migrate skips it")
+            write_note(f"namespace {ns!r} holds only deletion records, so migrate skips it")
         held = {info.namespace for info in await writer.namespaces() if not shared or info.namespace in names}
         held.update([ns for ns in names if await holds_rows(target, ns)])
         if held:
@@ -1150,7 +1150,7 @@ async def _copy_graph(
         written: dict[str, ImportReceipt] = {}
         try:
             for ns in names:
-                rows = await export(ns)
+                rows = with_source_evidence(await export(ns))
                 written[ns] = ImportReceipt()
                 token = migration_receipt.set(written[ns])
                 try:

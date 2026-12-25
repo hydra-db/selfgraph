@@ -39,7 +39,7 @@ from ..errors import SelfGraphError, ValidationError, install_command, internal_
 from ..extraction.chunking import Chunking
 from ..ids import MAX_SAFE_INTEGER, _has_control, _has_surrogate, _require_namespace, type_name
 from ..llm.base import summarize_error
-from ..models import ContextEvidence, Stance, Status, check_options, validation_error
+from ..models import ContextEvidence, Stance, Status, check_options, did_you_mean, suggest_key, validation_error
 from ..resolution import ResolverMode
 from ..resources._common import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT
 from ..retrieval import MAX_DEPTH, MAX_TERM_CHARS, MAX_TERMS
@@ -92,9 +92,11 @@ __all__ = ["configure", "close", "build_server", "run_stdio", "run_http", "TOOLS
 
 class _Evidence(list[ContextEvidence]):
     def __init__(self) -> None:
-        """A session's numbered evidence, with the lock that keeps its numbered retrieves one at a time."""
+        """A session's numbered evidence, the graph it last switched to, and the lock that runs its numbered retrieves
+        one at a time."""
         super().__init__()
         self.lock = asyncio.Lock()
+        self.graph: SelfGraph | None = None
 
 
 @dataclass
@@ -437,6 +439,7 @@ async def close() -> None:
     """
     graph, _state.graph = _state.graph, None
     opening, _state.opening = _state.opening, None
+    _state.evidence.graph = None
     if opening is not None:
         if not opening.done():
             opening.cancel()
@@ -550,7 +553,9 @@ async def use_namespace(namespace: str) -> dict[str, Any]:
         _state.graph, _state.settings = switched, settings
     else:
         selected[0] = switched
-    _session_evidence.get(_state.evidence).clear()
+    evidence = _session_evidence.get(_state.evidence)
+    evidence.clear()
+    evidence.graph = switched
     listed = await switched.namespaces()
     held = {n.namespace: n for n in listed}.get(namespace)
     similar = similar_namespaces(namespace, listed)
@@ -585,13 +590,14 @@ async def check_answerable(
 ) -> dict[str, Any]:
     """Check whether the graph holds what a question asks about before retrieving or answering. terms are the
     key phrases of the question (names, types, attributes); pass them when you can, else they are read from the
-    question. Each term is matched to entities, types, definitions, relation types, property keys, or a quotable
-    source passage holding all its words; a schema term with nothing stored for it is schema_only and counts as
-    missing. verdict is answerable, partial (missing lists what the graph lacks), uncertain (matched entities are
-    not connected within depth hops, or only through a hub, or the terms passages cover share no passage), or
-    not_answerable. A note means the check is lexical and embedding seeds may still find the missing terms, so try
-    retrieve before concluding. truncated true means the store judged only the rows the question names and those
-    within depth hops, so a missing term may still be stored.
+    question. Each term is matched to entities, types, definitions, relation types, property keys, a quotable source
+    passage holding all its words, or a stored property value (matched_values); a schema term with nothing stored for it
+    is schema_only and counts as missing. verdict is answerable, partial (missing lists what the graph lacks), uncertain
+    (matched entities are not connected within depth hops, or only through a hub, or the terms passages cover share no
+    passage), or not_answerable. missing_information gives the reason for each gap, and ambiguities the terms several
+    entities match, so ask which one is meant. A note means the check is lexical and embedding seeds may still find the
+    missing terms, so try retrieve before concluding. truncated true means the store judged only the rows the question
+    names and those within depth hops, so a missing term may still be stored.
     as_of (ISO 8601 or relative such as 7d) judges the graph as it stood then; known_at judges only what the graph
     held at that time, leaving out facts and corrections written later."""
     g = await _graph_handle()
@@ -1500,6 +1506,7 @@ async def retrieve(
     skip_hubs: StrictBool = False,
     numbered: StrictBool = False,
     rerank: RerankTier | None = None,
+    diversity: Fraction = 0,
     context_format: ContextFormat = "prompt",
     include_subgraph: StrictBool = False,
     format: Literal["json", "mermaid"] = "json",
@@ -1513,8 +1520,9 @@ async def retrieve(
     only the versions that took effect in it. at_commit (a git commit SHA, or a unique prefix) reads the code graph as
     indexed at that commit, or at its nearest indexed ancestor, by setting known_at. strategy, seeds (bm25, synonyms,
     embeddings), and rerank (off, lexical, embeddings), which reorders passages and graph records by relevance before
-    the budget, default to the server's level. hubs lists entities with 50 or more relations the walk reached; context
-    lines through one are marked (via hub), as weak links. skip_hubs stops the walk at hubs. Pass entity_ids (from
+    the budget, default to the server's level. diversity (0 to 1, default 0) moves records that repeat the words of a
+    higher one down before the budget. hubs lists entities with 50 or more relations the walk reached; context lines
+    through one are marked (via hub), as weak links. skip_hubs stops the walk at hubs. Pass entity_ids (from
     find_entities) instead of query to start from those entities as the seeds.
     context_format can be prompt (default), compact, markdown, or json.
     numbered numbers each context record in its header (GRAPH #3 | ...) and lists it in evidence as {n, kind, id,
@@ -1544,9 +1552,11 @@ async def retrieve(
             skip_hubs=skip_hubs,
             numbered=len(held) + 1 if numbered else False,
             rerank=rerank,
+            diversity=diversity,
             context_format=context_format,
         )
-        held.extend(result.evidence or ())
+        if held.graph is None or held.graph is g:
+            held.extend(result.evidence or ())
     if _pinned_namespace(_state.settings or settings_from_env()):
         result.similar = []
     data = to_jsonable(result)
@@ -2089,7 +2099,8 @@ def _unknown_tool(name: str, read_only: bool, tools: str, pinned: bool) -> Valid
                 code="tool_not_served",
                 field="read_only",
             )
-    return ValidationError(f"unknown tool {name!r}")
+    served = sorted(fn.__name__ for fn in _served_tools(read_only, tools, pinned))
+    return ValidationError(f"unknown tool {name!r}{did_you_mean(suggest_key(name, served))}")
 
 
 def _server_class():

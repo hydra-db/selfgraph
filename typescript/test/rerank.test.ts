@@ -1,9 +1,12 @@
+import { join } from "node:path";
 import { expect, it } from "vitest";
 
 import { rerankTier } from "../src/access.js";
 import { surfaceHint } from "../src/errors.js";
 import type { Embedder, LLMClient, Reranker, SelfGraph, SelfGraphOptions } from "../src/index.js";
-import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
+import { callTool, close, configure } from "../src/mcp.js";
+import { DEFAULT_SETTINGS } from "../src/runtime.js";
+import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempDir, tempKuzu } from "./helpers.js";
 
 const LINKS = [
   ["WORKS_AT", "company:acme"],
@@ -25,6 +28,14 @@ const LEXICAL = [
   "GRAPH | Acme [Company]",
   "GRAPH | Mango [Fruit]",
 ];
+
+const NOTES = [
+  "Ann leads the Paris office.",
+  "Ann leads the Paris office now.",
+  "Today Ann leads the Paris office.",
+  "Ann joined from Oslo in May.",
+];
+const VARIED = [NOTES[0], NOTES[3], NOTES[1], NOTES[2]];
 
 const judge: LLMClient = { generate: async <T>(args: { output: { parse(v: unknown): T } }) => args.output.parse({}) };
 
@@ -93,6 +104,54 @@ function suite(spec: StoreSpec): void {
     expect((await g.retrieve("Ann Paris", { budget_tokens: 22 })).context).not.toContain("GRAPH | Paris [City]");
   });
 
+  it.each(["off", "lexical"] as const)("diversity moves repeats down before the budget: %s", async (rerank) => {
+    const g = open({ rerank, extractor: { extract: async () => ({ entities: [] }) } });
+    for (const [i, text] of NOTES.entries()) await g.insert.text(text, { source_id: `note${i}` });
+    const plain = await g.retrieve("Ann Paris office");
+    expect(plain.context_records.map((r) => r.text)).toEqual(NOTES);
+    const varied = await g.retrieve("Ann Paris office", { diversity: 0.8, numbered: true });
+    expect(varied.evidence!.map((e) => e.text)).toEqual(VARIED);
+    expect(varied.evidence!.map((e) => e.n)).toEqual([1, 2, 3, 4]);
+    expect(varied.tiers).toEqual(plain.tiers);
+    for (const [diversity, order] of [
+      [0, NOTES],
+      [0.8, VARIED],
+    ] as const) {
+      const tight = (await g.retrieve("Ann Paris office", { budget_tokens: 40, diversity })).context_records;
+      expect(tight.map((r) => r.text).slice(0, 2)).toEqual(order.slice(0, 2));
+      expect(tight.length).toBeLessThan(NOTES.length);
+    }
+  });
+
+  it("diversity scales reranker scores too far apart to subtract", async () => {
+    const extractor = { extract: async () => ({ entities: [] }) };
+    const g = open({ extractor, reranker: reranker([1e308, 9e307, 8e307, -1e308]) });
+    for (const [i, text] of NOTES.entries()) await g.insert.text(text, { source_id: `note${i}` });
+    const varied = await g.retrieve("Ann Paris office", { diversity: 0.8 });
+    expect(varied.context_records.map((r) => r.text)).toEqual(VARIED);
+  });
+
+  it("diversity reorders graph records and keeps the subgraph", async () => {
+    const g = await places();
+    const plain = await g.retrieve("Ann Paris", { rerank: "lexical" });
+    const varied = await g.retrieve("Ann Paris", { rerank: "lexical", diversity: 1 });
+    expect(varied.context.split("\n").slice(0, 3)).toEqual([LEXICAL[0], LEXICAL[5], LEXICAL[6]]);
+    expect(varied.context.split("\n").sort()).toEqual([...LEXICAL].sort());
+    expect([varied.seeds, varied.subgraph]).toEqual([plain.seeds, plain.subgraph]);
+  });
+
+  it.each([
+    [1.5, "between 0 and 1, got 1.5"],
+    [-0.1, "between 0 and 1, got -0.1"],
+    [Number.NaN, "a finite number"],
+    [true, "a number, got bool"],
+  ])("rejects a diversity of %s", async (diversity, problem) => {
+    await expect(open().retrieve("Ann", { diversity: diversity as number })).rejects.toMatchObject({
+      message: expect.stringContaining(`diversity must be ${problem}`),
+      field: "diversity",
+    });
+  });
+
   it("embeddings and a custom reranker order the records", async () => {
     const embedder = new FakeEmbedder();
     const g = await places({ embedder });
@@ -112,6 +171,27 @@ function suite(spec: StoreSpec): void {
 }
 
 await forEachStore("rerank", suite);
+
+it("passes diversity from the CLI and MCP", async () => {
+  buildCli();
+  const uri = join(tempDir("sg-diversity-"), "graph.kuzu");
+  const cli = (...args: string[]) =>
+    runCli(["--store", "kuzu", "--uri", uri, ...args], { env: { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined } });
+  const passages = (found: unknown): string[] =>
+    (found as { context_records: Array<{ kind: string; text: string }> }).context_records
+      .filter((r) => r.kind === "passage")
+      .map((r) => r.text);
+  for (const [i, text] of NOTES.entries()) cli("insert", "text", text, "--source-id", `note${i}`);
+  expect(passages(cli("retrieve", "Ann Paris office", "--diversity", "0.8").out)).toEqual(VARIED);
+  await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri: tempKuzu("sg-diversity-mcp-") });
+  try {
+    for (const [i, text] of NOTES.entries()) await callTool("insert_text", { text, source_id: `note${i}` });
+    const args = { query: "Ann Paris office", diversity: 0.8, include_subgraph: true };
+    expect(passages((await callTool("retrieve", args)).result)).toEqual(VARIED);
+  } finally {
+    await close();
+  }
+}, 120_000);
 
 it("rewords the rerank embedder hint for the CLI", () => {
   expect(() => rerankTier("embeddings", null, "max")).toThrow(

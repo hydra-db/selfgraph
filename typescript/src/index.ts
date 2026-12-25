@@ -63,6 +63,7 @@ export { type Logger, type LogLevel, setLogger } from "./internal/log.js";
 export { buildEmbedder, buildLlmClient, buildProvider, type EmbedderArg, type LLMArg } from "./llm/index.js";
 export type { EmbeddingTask, LLMTask, LLMTasks } from "./llm/tasks.js";
 export {
+  type AmbiguousEntity,
   type AnswerabilityReport,
   type Certification,
   CertificationInput,
@@ -115,9 +116,11 @@ export {
   JsonValue,
   type LintIssue,
   LLMConfig,
+  type MatchedValue,
   type MergeRecord,
   type MergeRewrite,
   type MigrateAttributesResult,
+  type MissingInformation,
   type NamespaceInfo,
   type Neighbor,
   type NeighborsResult,
@@ -164,6 +167,7 @@ export {
   type SyncedSource,
   type SyncResult,
   type SyncStatus,
+  type TermAmbiguity,
   type TermCoverage,
   TIMELINE_CHANGES,
   type TimelineChange,

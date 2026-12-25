@@ -697,7 +697,7 @@ Index the same root each time, since paths are relative to it. After indexing
 From the command line, `selfgraph code index DIR --watch` indexes again each time
 a file changes, including an ignore file above the root
 ([CLI](cli.md#code-index)), and `selfgraph code hook install`
-writes git hooks that index again after each commit, merge, and checkout
+writes git hooks that index this working tree again after each commit, merge, and checkout
 ([CLI](cli.md#code-hook-install)). The MCP `index_code` tool runs the same
 index on local directories inside the server's working directory or, when the server is started with
 `--allow-remote-code`, remote git URLs ([MCP](mcp.md#indexing-code)).

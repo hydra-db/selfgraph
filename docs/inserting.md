@@ -164,6 +164,10 @@ print(result.source_diff)  # kept, added, and retired relation ids
   history, so the one that comes back starts where the last retired one at
   that endpoint ended, and `as_of` never reads two values at a `max_count`
   endpoint.
+- Under `contradiction="llm"` or `"supersede"`, a relation the
+  [LLM judge](schema.md#llm-judged-contradictions) had retired for a relation
+  retired this way comes back the same way, if another source or a hand write
+  still states it. It starts where the relation that contradicted it ended.
 
 - A preference or decision that only older versions stated is retired the same way, with
   a `fact_retired_by_source` warning. A preference stops being current, and a decision is

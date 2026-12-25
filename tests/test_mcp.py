@@ -767,7 +767,7 @@ def test_937_graph_diff_timeline_returns_json_through_the_server(server):
 @needs_mcp
 def test_unknown_tool_is_a_structured_invalid_argument_error(server):
     assert tool_failure(server, "list_entitys", {}) == {
-        "error": "unknown tool 'list_entitys'",
+        "error": "unknown tool 'list_entitys'; did you mean 'list_entities'?",
         "error_type": "ValidationError",
         "code": "invalid_argument",
         "retryable": False,

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sys
 from collections.abc import Mapping
 from decimal import ROUND_HALF_UP, Decimal
@@ -33,6 +34,18 @@ def write_stderr(line: str) -> None:
     if sys.stderr is not None:
         sys.stderr.write(f"{line}\n")
         sys.stderr.flush()
+
+
+def write_note(text: str) -> None:
+    """Write a note on stderr, turning off a stderr that cannot be written so the command still ends as it would.
+
+    @param text (str): the note, without its "note:" label.
+    @return (None): nothing.
+    """
+    try:
+        write_stderr(f"note: {text}")
+    except (OSError, ValueError):
+        sys.stderr = open(os.devnull, "w", encoding="utf-8", errors="backslashreplace")  # noqa: SIM115
 
 
 def output_mode(flag: str | None, env: str | None, tty: bool) -> str:

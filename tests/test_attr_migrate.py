@@ -19,7 +19,9 @@ def test_migrate_attributes_preserves_values_clashes_scope_and_idempotence():
     plan = run(g.maintenance.migrate_attributes("person", "rename", **args))
     assert plan.model_dump() == {"dry_run": True, "entities": 1, "conflicts": ["person:b"]}
     assert run(g.entities.get("person:a")) == before
-    with pytest.raises(ConflictError):
+    with pytest.raises(
+        ConflictError, match="^cannot rename property 'old' to 'new': entity 'person:b' already has 'new'$"
+    ):
         run(g.maintenance.migrate_attributes("Person", "rename", **args, dry_run=False))
     assert run(g.entities.get("person:a")) == before
     assert run(g.entities.get("person:b")).properties == {"old": 1, "new": False}

@@ -38,6 +38,7 @@ from .ids import decision_id, entity_id, normalize_rel_type, preference_id, prof
 from .llm import build_embedder, build_llm_client, build_provider
 from .llm.tasks import EmbeddingTask, LLMTask, LLMTasks
 from .models import (
+    AmbiguousEntity,
     AnswerabilityReport,
     Certification,
     CertificationInput,
@@ -83,9 +84,11 @@ from .models import (
     InsertWarning,
     LintIssue,
     LLMConfig,
+    MatchedValue,
     MergeRecord,
     MergeRewrite,
     MigrateAttributesResult,
+    MissingInformation,
     NamespaceInfo,
     Neighbor,
     NeighborsResult,
@@ -125,6 +128,7 @@ from .models import (
     Subgraph,
     SyncedSource,
     SyncResult,
+    TermAmbiguity,
     TermCoverage,
     TimelineEvent,
     Tombstone,
@@ -283,6 +287,10 @@ __all__ = [
     "neighbors_dot",
     "AnswerabilityReport",
     "TermCoverage",
+    "MatchedValue",
+    "MissingInformation",
+    "AmbiguousEntity",
+    "TermAmbiguity",
     "ContextData",
     "ContextEvidence",
     "ContextFormat",

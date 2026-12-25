@@ -97,7 +97,7 @@ These flags also go before or after the subcommand.
 |------|---------|
 | `--output` | `auto` (default), `json`, or `text`. `auto` prints text when stdout is a terminal and JSON when it is piped or redirected, so scripts get the same JSON as before. Default: `$SELFGRAPH_OUTPUT`, else `auto`; any other value fails with `invalid_setting`. |
 | `--color` | `auto` (default), `always`, or `never`, for text and for the `error[CODE]` prefix of an error on stderr. `auto` colors a terminal, unless `NO_COLOR` is set and not empty or `TERM` is `dumb`; a `FORCE_COLOR` other than `0` colors a pipe or a `dumb` terminal too. The flag also applies to an error in the command line itself, such as a missing argument. |
-| `-q`, `--quiet` | In text mode print only the ids a result holds (the written records, hits, or changed sources), or nothing. In both modes hide the library's progress and warning lines on stderr. Errors still print. |
+| `-q`, `--quiet` | In text mode print only the ids a result holds (the written records, hits, or changed sources), or nothing. In both modes hide the library's progress and warning lines and the notes below on stderr. Errors still print. |
 | `-v`, `--verbose` | In text mode add the result's warnings, its tiers, and a `took 0.12s` line. `-vv` also prints debug messages on stderr (Python only; TypeScript logs none). |
 
 Text mode summarizes these results, the same way in both CLIs:
@@ -113,6 +113,19 @@ Text mode summarizes these results, the same way in both CLIs:
 
 Any other result, and every result in `json` mode, prints the JSON. Errors print
 the same structured lines on stderr in both modes ([exit codes](#exit-codes)).
+
+**Notes.** A command that succeeds but did nothing, or likely not what you meant,
+says so on stderr in a line that starts with `note:`. The exit code stays 0,
+stdout does not change, and `-q` hides the line.
+
+| Command | Prints a note when |
+|---------|--------------------|
+| `retrieve` | Nothing reached the context. It gives the result's [`reason`](retrieval.md). |
+| `code index` | It found no file it can index. |
+| `code impact ID` | `ID` is a file and no call was followed from it. |
+| `drop-namespace` | The namespace holds nothing, as when its name is misspelt. |
+| `insert text TEXT` | `TEXT` is the path of a file, since only the path is stored as text. |
+| `diff` without `--json` | Always, one for each kind of change it cannot show. |
 
 Output is always UTF-8. An argument that is not valid UTF-8 fails with
 `invalid_argument` in Python; the TypeScript CLI reads such bytes as U+FFFD.
@@ -268,6 +281,7 @@ than one, and pass no query with it. See [Retrieval](retrieval.md) and
 | `--strategy` | by level | `bfs`, `dfs`, or `ppr`. |
 | `--seeds` | by level | `bm25` or `synonyms`. See [seeding tiers](retrieval.md#seeding-tiers). |
 | `--rerank` | by level | `off` or `lexical`. See [reranking](retrieval.md#reranking). |
+| `--diversity` | 0 | Move records that repeat a higher one down, from 0 to 1. See [diversity](retrieval.md#diversity). |
 | `--depth` | 3 | Hops from each seed. |
 | `--k` | 20 | Seed entities. |
 | `--max-nodes` | 200 | Entity cap. |
@@ -544,6 +558,12 @@ output goes to `selfgraph-hook.log` in the git folder, such as
 `.git/selfgraph-hook.log`, replaced on each run.
 It prints one line per hook, such as `post-commit: wrote .git/hooks/post-commit`.
 
+The index runs only for the working tree you ran install in. Repositories that
+share a `core.hooksPath` folder, and the linked worktrees of one repository,
+share the hook files, so run install in each one you want indexed, with its own
+flags. A line names its working tree by absolute path: after you move the
+repository, run install again.
+
 - The SelfGraph lines sit between `# >>> selfgraph code hook >>>` and
   `# <<< selfgraph code hook <<<`. A hook that already exists keeps its other
   lines and gets the block at its end; a hook that does not gets `#!/bin/sh`
@@ -557,11 +577,13 @@ It prints one line per hook, such as `post-commit: wrote .git/hooks/post-commit`
   script by hand, or replace the link with a file. Install and `--remove` also
   refuse, naming the hook and line, when a marker has lost its partner, rather
   than guess where the block ends.
-- Installing again replaces the block, so the latest flags and roots win, and
-  prints `unchanged` when nothing differs.
+- Installing again replaces this working tree's line in the block, so the latest
+  flags and roots win, and prints `unchanged` when nothing differs. The lines of
+  other working trees stay.
 - `--commits` also runs `code commits` on the same roots once `code index` is done.
-- `--remove` takes the block out, and deletes a hook only when nothing but a
-  shebang is left.
+- `--remove` takes this working tree's line out, the block with its last line,
+  and deletes a hook only when nothing but a shebang is left. Run it before you
+  delete a worktree.
 - Outside a git working tree, with a `DIR` that is not a directory, or with a
   credential (`--auth`, `--llm-api-key`, or a URI with a user or password), it
   fails with exit code 2 before writing anything. Set the credential as a

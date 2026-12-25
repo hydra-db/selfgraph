@@ -28,7 +28,7 @@ import {
   type Props,
   type UpsertNodeOptions,
 } from "../protocols.js";
-import { answerKeys } from "../retrieval.js";
+import { answerKeys, holdsSpelling } from "../retrieval.js";
 import {
   AutoCommitStore,
   entityKeys,
@@ -269,7 +269,10 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
       }
       this.db.exec("PRAGMA busy_timeout = 0");
     } catch (exc) {
-      throw new StoreError(`could not open SQLite database ${pyRepr(this.path)}`, {
+      const { code, message, syscall } = exc as NodeJS.ErrnoException;
+      const reason =
+        syscall === undefined ? message : `cannot create directory ${pyRepr(dirname(this.path))} (${code})`;
+      throw new StoreError(`could not open SQLite database ${pyRepr(this.path)}: ${reason}`, {
         code: "store_unreachable",
         cause: exc,
       });
@@ -768,6 +771,23 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
       found.push(...docs(await this.read(sql, [ns, L_ENTITY, ns, ...batch])));
     }
     return found;
+  }
+
+  /**
+   * Read the entities whose properties hold every spelling of some list, folding each row's text inside SQLite.
+   *
+   * @param ns (string): namespace.
+   * @param spellings (string[][]): lists of folded word starts.
+   * @return (Promise<Props[]>): the entities' properties.
+   */
+  async valueCandidates(ns: string, spellings: string[][]): Promise<Props[]> {
+    const held = "json_extract(n.doc, '$.properties_json')";
+    const sql = `${NODES} FROM nodes n WHERE n.ns = ? AND n.label = ? AND ${held} <> '{}' AND holds_spelling(${held})`;
+    const found = await this.retry(() => {
+      this.db.function("holds_spelling", (text) => Number(holdsSpelling(spellings, String(text))));
+      return this.rows(sql, [ns, L_ENTITY]);
+    });
+    return docs(found);
   }
 
   /**

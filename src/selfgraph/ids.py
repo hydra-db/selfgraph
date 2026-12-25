@@ -220,20 +220,21 @@ def _require_str(label: str, value: object) -> None:
     _require_no_control(label, value)
 
 
-def _require_unit(label: str, value: object, *, finite: bool = False) -> None:
+def _require_unit(label: str, value: object, *, finite: bool = False, field: str | None = None) -> None:
     """Validate a value is a real number in the unit interval.
 
     @param label (str): the field name for the error message.
     @param value (object): the value to check.
     @param finite (bool): reject NaN and infinity with their own message before the range check.
+    @param field (str | None): the argument at fault, for the error's field.
     @return (None): nothing; raises ValidationError when non-numeric or out of range.
     """
     if isinstance(value, bool) or not isinstance(value, int | float):
-        raise ValidationError(f"{label} must be a number, got {type_name(value)}")
+        raise ValidationError(f"{label} must be a number, got {type_name(value)}", field=field)
     if finite and not math.isfinite(value):
-        raise ValidationError(f"{label} must be a finite number")
+        raise ValidationError(f"{label} must be a finite number", field=field)
     if not 0.0 <= value <= 1.0:
-        raise ValidationError(f"{label} must be between 0 and 1, got {number_text(value)}")
+        raise ValidationError(f"{label} must be between 0 and 1, got {number_text(value)}", field=field)
 
 
 def _require_namespace(value: object) -> None:

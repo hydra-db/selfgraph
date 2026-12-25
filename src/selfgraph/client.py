@@ -53,6 +53,7 @@ from .extraction.extractor import LLMExtractor
 from .extraction.prompts import check_prompts
 from .ids import (
     _require_namespace,
+    _require_unit,
     canonical_entity_id,
     decision_id,
     entity_id,
@@ -308,6 +309,7 @@ class _RetrieveOptions(TypedDict, total=False):
     skip_hubs: bool
     numbered: bool | int
     rerank: tiers.RerankTier | None
+    diversity: float
     context_format: ContextFormat | ContextRenderer
 
 
@@ -869,6 +871,7 @@ class SelfGraph:
         skip_hubs: bool = False,
         numbered: bool | int = False,
         rerank: tiers.RerankTier | None = None,
+        diversity: float = 0.0,
         context_format: ContextFormat | ContextRenderer = "prompt",
         **options: Unpack[_NoOptions],
     ) -> RetrievalResult:
@@ -903,6 +906,8 @@ class SelfGraph:
                 evidence, or a whole number to start the numbering from.
             rerank: reorder the context records before the budget: "off", "lexical" for BM25,
                 "embeddings" for embedder similarity, or None for the graph's tier.
+            diversity: how far to move a context record that repeats the words of a higher one down before the
+                budget, from 0 for not at all to 1 for word overlap alone.
             context_format: a named or caller-supplied renderer.
 
         Returns:
@@ -928,6 +933,7 @@ class SelfGraph:
                 "skip_hubs",
                 "numbered",
                 "rerank",
+                "diversity",
                 "context_format",
             ],
         )
@@ -956,6 +962,7 @@ class SelfGraph:
         max_nodes = int(max_nodes)
         budget_tokens = int(budget_tokens)
         _ops._require_bool("skip_hubs", skip_hubs)
+        _require_unit("diversity", diversity, finite=True, field="diversity")
         first = first_number(numbered)
         validate_context_format(context_format)
         as_of = await self._read_at(as_of, known_at, valid_from, valid_to, valid_mode, at_commit)
@@ -973,6 +980,7 @@ class SelfGraph:
             skip_hubs=skip_hubs,
             numbered=first,
             rerank=rerank_tier,
+            diversity=diversity,
             context_format=context_format,
         )
 
@@ -1081,10 +1089,12 @@ class SelfGraph:
          See also search for ranked relevance; this checks term coverage and connectivity rather than ranking hits.
 
          Each term of the question (or each given term) is matched against entity names and aliases, then entity
-         types, definitions, relation types, and property and preference keys, then the quotable source passages; a
+         types, definitions, relation types, and property and preference keys, then the quotable source passages, then
+         the string property values of entities; a
         schema term covers a word only when the graph holds something of it, and once a term matches an entity only a
-         passage that names a matched entity covers a term. Entities matched by different terms must connect within
-         depth hops, and not only through a hub, and the terms passages cover must share one passage. The verdict is
+         passage that names a matched entity covers a term. Entities that different terms match, or
+         whose values hold them, must connect within depth hops, and not only through a hub, and the terms passages
+         cover must share one passage. The verdict is
          answerable, partial (some terms missing), uncertain (all covered but not connected, only through a hub, or
          over passages that share none), or not_answerable (no term covered by the graph or a passage). With
          embedding seeds, a report with missing terms carries a note that the check is lexical.
@@ -1098,7 +1108,8 @@ class SelfGraph:
              depth: the most hops between matched entities.
 
          Returns:
-             the verdict, each term's coverage, the missing terms, and the hub-only pairs.
+             the verdict, each term's coverage, the missing terms, the hub-only pairs, the matched stored values,
+             what is missing and why, and the terms several entities match.
         """
         check_options("check_answerable", options, ["terms", "as_of", "known_at", "depth"])
         if not isinstance(question, str) or not question.strip():
@@ -1985,7 +1996,7 @@ class SelfGraph:
                     )
                 )
                 found[:] = [*await _ops.recheck_value_changes(tx, ns, preferences, found), *notes]
-                if conflicts == "supersede" and caps:
+                if conflicts == "supersede" and retired:
                     relations = await _ops.restore_stated(tx, ns, source_id, retired, relations, caps, created_at)
                 if replace_source:
                     if marks:

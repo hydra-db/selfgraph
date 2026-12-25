@@ -24,7 +24,10 @@ await forEachStore("maintenance.migrateAttributes", (spec) => {
     expect(await g.entities.get("person:a")).toEqual(before);
     await expect(
       g.maintenance.migrateAttributes("Person", "rename", { ...args, dry_run: false }),
-    ).rejects.toBeInstanceOf(ConflictError);
+    ).rejects.toMatchObject({
+      name: ConflictError.name,
+      message: "cannot rename property 'old' to 'new': entity 'person:b' already has 'new'",
+    });
     expect(await g.entities.get("person:a")).toEqual(before);
     expect((await g.entities.get("person:b"))!.properties).toEqual({ old: 1, new: false });
     expect((await g.maintenance.migrateAttributes("Person", "drop", { key: "new", dry_run: false })).entities).toBe(2);
