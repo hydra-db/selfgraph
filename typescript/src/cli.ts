@@ -1,5 +1,7 @@
+import { createHash } from "node:crypto";
 import {
   closeSync,
+  constants,
   existsSync,
   fstatSync,
   lstatSync,
@@ -133,6 +135,7 @@ import {
   maintain,
   misspeltEnv,
   misspeltEnvText,
+  NAMESPACE_SOURCES,
   namespaceListing,
   parseJson,
   privateDefault,
@@ -253,6 +256,7 @@ type GlobalOptions = {
   tenant?: string;
   subTenant?: string;
   namespace?: string;
+  namespaceFrom?: string;
   llmProvider?: string;
   llmModel?: string;
   llmApiKey?: string;
@@ -699,25 +703,23 @@ function writeError(exc: unknown): string {
 const VAULT_MANIFEST = ".selfgraph-export.json";
 
 /**
- * Read the note paths an earlier export recorded in the vault, keeping only Markdown paths inside it.
+ * Read the notes an earlier export recorded in the vault, keeping only Markdown paths inside it.
  *
  * @param directory (string): the vault folder.
- * @return (Set<string>): the recorded paths, or none when the record is missing or unreadable.
+ * @return (Map<string, unknown>): the sha256 of each recorded path, or none when the record is missing or unreadable.
  */
-function exportedNotes(directory: string): Set<string> {
+function exportedNotes(directory: string): Map<string, unknown> {
   let recorded: unknown;
   try {
     recorded = JSON.parse(readFileSync(join(directory, VAULT_MANIFEST), "utf8"));
   } catch {
-    return new Set();
+    return new Map();
   }
   const notes = isPlainObject(recorded) ? recorded.notes : undefined;
-  return new Set(
-    (Array.isArray(notes) ? notes : []).filter(
-      (path): path is string =>
-        typeof path === "string" &&
-        path.endsWith(".md") &&
-        path.split("/").every((part) => !["", ".", ".."].includes(part) && !/[\\:]/.test(part)),
+  return new Map(
+    Object.entries(isPlainObject(notes) ? notes : {}).filter(
+      ([path]) =>
+        path.endsWith(".md") && path.split("/").every((part) => !["", ".", ".."].includes(part) && !/[\\:]/.test(part)),
     ),
   );
 }
@@ -741,17 +743,38 @@ function realTarget(path: string): string {
   return parent === path ? path : join(realTarget(parent), basename(path));
 }
 
+const sha256 = (content: Buffer) => createHash("sha256").update(content).digest("hex");
+
 /**
- * Write the namespace as an Obsidian vault, removing the notes an earlier export wrote that this one does not.
+ * Hash a note, without following a link or opening a device or pipe put in its place.
+ *
+ * @param path (string): the note's path.
+ * @return (string | null): the sha256 of its bytes, or null when it is not a regular file or cannot be read.
+ */
+function noteDigest(path: string): string | null {
+  let fd: number | null = null;
+  try {
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    return lstatSync(path).isFile() && fstatSync(fd).isFile() ? sha256(readFileSync(fd)) : null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) closeSync(fd);
+  }
+}
+
+/**
+ * Write the namespace as an Obsidian vault, removing the unedited notes only an earlier export wrote.
  *
  * @param g (SelfGraph): the open graph.
  * @param directory (string): the vault folder.
  * @param force (boolean): whether to write into a non-empty folder.
- * @return (Promise<object>): the directory, the count of notes written, and the count of stale notes removed.
+ * @return (Promise<object>): the directory, the counts of notes written and stale notes removed, and the edited stale notes kept.
  */
 async function exportObsidian(g: SelfGraph, directory: string, force: boolean) {
-  const notes = await g.exportObsidian();
+  const notes = new Map(Object.entries(await g.exportObsidian()).map(([path, text]) => [path, Buffer.from(text)]));
   let removed = 0;
+  let kept: string[] = [];
   try {
     if (!force && statSync(directory, { throwIfNoEntry: false })?.isDirectory() && readdirSync(directory).length) {
       throw new ValidationError(
@@ -761,7 +784,7 @@ async function exportObsidian(g: SelfGraph, directory: string, force: boolean) {
     }
     mkdirSync(directory, { recursive: true });
     const root = realpathSync(directory);
-    for (const path of [...Object.keys(notes), VAULT_MANIFEST]) {
+    for (const path of [...notes.keys(), VAULT_MANIFEST]) {
       if (!inside(realTarget(join(directory, path)), root)) {
         throw new ValidationError(
           `cannot write the vault to ${pyRepr(directory)}: ${pyRepr(path)} resolves outside it`,
@@ -769,22 +792,33 @@ async function exportObsidian(g: SelfGraph, directory: string, force: boolean) {
         );
       }
     }
-    for (const path of [...exportedNotes(directory)].filter((p) => !Object.hasOwn(notes, p)).sort(comparePy)) {
+    const recorded = exportedNotes(directory);
+    const edited = new Map<string, string | null>();
+    for (const path of [...recorded.keys()].filter((p) => !notes.has(p)).sort(comparePy)) {
       const target = join(directory, path);
       try {
-        if (!inside(realpathSync(dirname(target)), root)) continue;
+        if (!inside(realpathSync(dirname(target)), root) || !lstatSync(target, { throwIfNoEntry: false })) continue;
+        const digest = noteDigest(target);
+        if (digest === null || digest !== recorded.get(path)) {
+          edited.set(path, digest);
+          continue;
+        }
         unlinkSync(target);
         removed++;
       } catch (exc) {
         if ((exc as NodeJS.ErrnoException).code !== "ENOENT") throw exc;
       }
     }
-    for (const [path, text] of Object.entries(notes)) {
+    for (const [path, content] of notes) {
       const target = join(directory, path);
       mkdirSync(dirname(target), { recursive: true });
-      writeFileSync(target, text, "utf8");
+      writeFileSync(target, content);
     }
-    writeFileSync(join(directory, VAULT_MANIFEST), `${dumps({ notes: Object.keys(notes).sort(comparePy) })}\n`, "utf8");
+    const digests = Object.fromEntries(
+      [...notes].sort(([a], [b]) => comparePy(a, b)).map(([path, content]) => [path, sha256(content)]),
+    );
+    writeFileSync(join(directory, VAULT_MANIFEST), `${dumps({ notes: digests })}\n`, "utf8");
+    kept = [...edited].filter(([path, digest]) => noteDigest(join(directory, path)) === digest).map(([path]) => path);
   } catch (exc) {
     if (exc instanceof SelfGraphError) throw exc;
     throw new ValidationError(`cannot write the vault to ${pyRepr(directory)}: ${writeError(exc)}`, {
@@ -793,8 +827,9 @@ async function exportObsidian(g: SelfGraph, directory: string, force: boolean) {
   }
   return {
     directory: normalize(directory).replace(/(.)\/+$/, "$1"),
-    notes: Object.keys(notes).length,
+    notes: notes.size,
     removed,
+    kept,
   };
 }
 
@@ -2320,6 +2355,14 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option("--tenant <tenant>", "HydraDB tenant that scopes the database; ignored by every other store")
     .option("--sub-tenant <subTenant>", "HydraDB sub-tenant within --tenant; ignored by every other store")
     .option("--namespace <ns>", `graph namespace (default '${DEFAULT_SETTINGS.namespace}')`)
+    .addOption(
+      new Option(
+        "--namespace-from <source>",
+        "keep a graph per git branch or work tree, in the namespace NAMESPACE:branch:NAME or NAMESPACE:worktree:FOLDER-HASH (default off)",
+      )
+        .choices(NAMESPACE_SOURCES)
+        .argParser(choiceArg("--namespace-from", NAMESPACE_SOURCES)),
+    )
     .option(
       "--telemetry <boolean>",
       "send anonymous usage counts (on by default; false turns them off); see docs/telemetry.md",
@@ -2414,7 +2457,7 @@ export function buildParser(): Command<[], GlobalOptions> {
       emit(cmd, async (g) => {
         await g.initialize();
         const s = settingsOf(cmd);
-        return { ok: true, store: resolvedKind(s), namespace: s.namespace };
+        return { ok: true, store: resolvedKind(s), namespace: g.namespace };
       }),
     );
   program
@@ -2646,6 +2689,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     .description("suggest a schema from the types, properties, and endpoints stored")
     .option("--extend", "print only what the active schema (--schema) lacks")
     .option("--min-count <n>", "fewest items a type or property needs (default 1)", intArg("--min-count"), 1)
+    .option("--counts", "also print how many stored items back each suggestion")
     .addOption(
       new Option("--format <format>", "the output format")
         .choices(["selfgraph", "neo4j"])
@@ -2654,8 +2698,9 @@ export function buildParser(): Command<[], GlobalOptions> {
     )
     .action((o, cmd) =>
       emit(cmd, async (g) => {
-        const suggested = await g.suggestSchema({ extend: o.extend === true, min_count: o.minCount });
-        return o.format === "neo4j" ? toNeo4jOntology(suggested) : suggested;
+        const found = await g.suggestSchema({ extend: o.extend === true, min_count: o.minCount, counts: true });
+        const draft = o.format === "neo4j" ? toNeo4jOntology(found.draft) : found.draft;
+        return o.counts === true ? { draft, counts: found.counts } : draft;
       }),
     );
   program
@@ -2970,6 +3015,7 @@ export function buildParser(): Command<[], GlobalOptions> {
         .choices(RERANK_TIERS)
         .argParser(choiceArg("--rerank", RERANK_TIERS)),
     )
+    .option("--diversity <n>", "move repeated records down, 0 to 1", floatArg("--diversity"), 0)
     .option("--depth <n>", "traversal hops", intArg("--depth"), RETRIEVE_DEFAULTS.depth)
     .option("--k <n>", "seed count", intArg("--k"), RETRIEVE_DEFAULTS.k)
     .option("--max-nodes <n>", "entity cap", intArg("--max-nodes"), RETRIEVE_DEFAULTS.max_nodes)
@@ -3003,6 +3049,7 @@ export function buildParser(): Command<[], GlobalOptions> {
           skip_hubs: o.skipHubs === true,
           numbered: o.numbered === true,
           rerank: o.rerank,
+          diversity: o.diversity,
           context_format: o.contextFormat as ContextFormat,
         });
         if (result.reason != null) note(cmd, `retrieve found no context: ${result.reason}`);

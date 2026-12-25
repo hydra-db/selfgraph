@@ -899,16 +899,64 @@ def test_export_obsidian_refuses_a_non_empty_directory_and_force_removes_only_it
         "directory": str(vault),
         "notes": 2,
         "removed": 0,
+        "kept": [],
     }
-    assert json.loads((vault / ".selfgraph-export.json").read_text()) == {"notes": ["Ann.md", "Bob.md"]}
+    recorded = {name: hashlib.sha256((vault / name).read_bytes()).hexdigest() for name in ("Ann.md", "Bob.md")}
+    assert json.loads((vault / ".selfgraph-export.json").read_text()) == {"notes": recorded}
     (vault / "Mine.md").write_text("hand written")
     (tmp_path / "outside.md").write_text("outside")
-    (vault / ".selfgraph-export.json").write_text('{"notes": ["Ann.md", "Bob.md", "Mine2.md", "../outside.md"]}')
+    recorded |= {"Mine2.md": "", "../outside.md": hashlib.sha256(b"outside").hexdigest()}
+    (vault / ".selfgraph-export.json").write_text(json.dumps({"notes": recorded}))
     run(g.entities.delete("person:bob"))
 
     assert cli(g, ["export", "obsidian", str(vault), "--force"], capsys)["removed"] == 1
     assert sorted(p.name for p in vault.iterdir()) == [".selfgraph-export.json", "Ann.md", "Mine.md"]
     assert (tmp_path / "outside.md").read_text() == "outside"
+
+
+def test_export_obsidian_force_keeps_and_names_an_edited_note_whose_entity_is_gone(capsys, tmp_path):
+    g = fresh_graph("export-edited")
+    run(g.entities.create("Ann", "Person"))
+    run(g.entities.create("Bob", "Person"))
+    vault = tmp_path / "vault"
+    cli(g, ["export", "obsidian", str(vault)], capsys)
+    with (vault / "Bob.md").open("a") as note:
+        note.write("my own line\n")
+    edited = (vault / "Bob.md").read_text()
+    run(g.entities.delete("person:ann"))
+    run(g.entities.delete("person:bob"))
+
+    result = {"directory": str(vault), "notes": 0, "removed": 1, "kept": ["Bob.md"]}
+    assert cli(g, ["export", "obsidian", str(vault), "--force"], capsys) == result
+    assert sorted(p.name for p in vault.iterdir()) == [".selfgraph-export.json", "Bob.md"]
+    assert (vault / "Bob.md").read_text() == edited
+
+    assert cli(g, ["export", "obsidian", str(vault), "--force"], capsys) == {**result, "removed": 0, "kept": []}
+    assert (vault / "Bob.md").read_text() == edited
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="pipes and file modes are POSIX")
+def test_export_obsidian_force_keeps_a_stale_note_it_cannot_read_or_that_is_now_a_link_or_pipe(capsys, tmp_path):
+    g = fresh_graph("export-replaced")
+    names = ("Ann", "Bob", "Cy", "Dee", "Eve")
+    for name in names:
+        run(g.entities.create(name, "Person"))
+    vault = tmp_path / "vault"
+    cli(g, ["export", "obsidian", str(vault)], capsys)
+    for name in ("Ann", "Cy", "Dee"):
+        (vault / f"{name}.md").unlink()
+    (vault / "Ann.md").symlink_to("Bob.md")
+    (vault / "Cy.md").symlink_to("missing.md")
+    os.mkfifo(vault / "Dee.md")
+    (vault / "Eve.md").chmod(0)
+    for name in names:
+        run(g.entities.delete(f"person:{name.lower()}"))
+
+    kept = ["Ann.md", "Cy.md", "Dee.md", *(["Eve.md"] if os.geteuid() else [])]
+    result = {"directory": str(vault), "notes": 0, "removed": 5 - len(kept), "kept": kept}
+    assert cli(g, ["export", "obsidian", str(vault), "--force"], capsys) == result
+    assert sorted(p.name for p in vault.iterdir()) == [".selfgraph-export.json", *kept]
+    assert cli(g, ["export", "obsidian", str(vault), "--force"], capsys) == {**result, "removed": 0, "kept": []}
 
 
 def test_export_obsidian_creates_a_missing_directory_for_an_empty_namespace(capsys, tmp_path):
@@ -918,8 +966,9 @@ def test_export_obsidian_creates_a_missing_directory_for_an_empty_namespace(caps
         "directory": str(vault),
         "notes": 0,
         "removed": 0,
+        "kept": [],
     }
-    assert json.loads((vault / ".selfgraph-export.json").read_text()) == {"notes": []}
+    assert json.loads((vault / ".selfgraph-export.json").read_text()) == {"notes": {}}
 
 
 def test_export_obsidian_force_skips_recorded_notes_behind_a_symlinked_folder(capsys, tmp_path):
@@ -929,9 +978,11 @@ def test_export_obsidian_force_skips_recorded_notes_behind_a_symlinked_folder(ca
     vault = tmp_path / "vault"
     vault.mkdir()
     (vault / "link").symlink_to(outside, target_is_directory=True)
-    (vault / ".selfgraph-export.json").write_text('{"notes": ["link/secret.md"]}')
+    digest = hashlib.sha256(b"secret").hexdigest()
+    (vault / ".selfgraph-export.json").write_text(json.dumps({"notes": {"link/secret.md": digest}}))
 
-    assert cli(fresh_graph("export-symlink"), ["export", "obsidian", str(vault), "--force"], capsys)["removed"] == 0
+    result = cli(fresh_graph("export-symlink"), ["export", "obsidian", str(vault), "--force"], capsys)
+    assert result == {"directory": str(vault), "notes": 0, "removed": 0, "kept": []}
     assert (outside / "secret.md").read_text() == "secret"
 
 

@@ -568,15 +568,18 @@ export const TOOLS: Tool[] = [
       "Suggest a schema from what the namespace stores: each entity type with its property names, inferred types, " +
       "and required flags, and each relation type with the from and to types seen. Placeholders are left out. extend " +
       "returns only what the active schema does not declare yet (new types, relation types, endpoint types, properties). " +
-      'min_count drops types and properties seen on fewer items. format "neo4j" renders it as a Neo4j graph schema.',
+      "min_count drops types and properties seen on fewer items. counts returns the schema as draft beside how many " +
+      'stored items back each type, property, and endpoint type. format "neo4j" renders it as a Neo4j graph schema.',
     input: {
       extend: z.boolean().default(false),
       min_count: safeInt().min(1).default(1),
+      counts: z.boolean().default(false),
       format: z.enum(["selfgraph", "neo4j"]).default("selfgraph"),
     },
     run: async (g, a) => {
-      const suggested = await g.suggestSchema({ extend: a.extend, min_count: a.min_count });
-      return a.format === "neo4j" ? toNeo4jOntology(suggested) : suggested;
+      const found = await g.suggestSchema({ extend: a.extend, min_count: a.min_count, counts: true });
+      const draft = a.format === "neo4j" ? toNeo4jOntology(found.draft) : found.draft;
+      return a.counts ? { draft, counts: found.counts } : draft;
     },
   }),
   tool({
@@ -598,7 +601,7 @@ export const TOOLS: Tool[] = [
     input: { namespace: str },
     run: async (g, a) => {
       requireNamespace(a.namespace);
-      const next = { ...(settings ?? settingsFromEnv()), namespace: a.namespace };
+      const next = { ...(settings ?? settingsFromEnv()), namespace: a.namespace, namespace_from: null };
       const switched = buildGraph(next, g.store);
       telemetryOwners.get(switched)!.telemetry = telemetryOwners.get(g)!.telemetry;
       telemetryOwners.get(switched)!.finishes_incomplete = toolsSetting(next.tools) !== "core";
@@ -1375,7 +1378,8 @@ export const TOOLS: Tool[] = [
       "versions that took effect in it. at_commit (a git commit SHA, or a unique prefix) reads the code graph as " +
       "indexed at that commit, or at its nearest indexed ancestor, by setting known_at. strategy, " +
       "seeds (bm25, synonyms, embeddings), and rerank (off, lexical, embeddings), which reorders passages and graph " +
-      "records by relevance before the budget, default to the server's level. hubs lists entities with 50 or more " +
+      "records by relevance before the budget, default to the server's level. diversity (0 to 1, default 0) moves " +
+      "records that repeat the words of a higher one down before the budget. hubs lists entities with 50 or more " +
       "relations the walk reached; context lines through one are marked (via hub), as weak links. skip_hubs stops the " +
       "walk at hubs. Pass entity_ids (from find_entities) instead of query to start from those entities as the seeds. " +
       "context_format can be prompt (default), compact, markdown, or json. " +
@@ -1402,6 +1406,7 @@ export const TOOLS: Tool[] = [
       skip_hubs: z.boolean().default(false),
       numbered: z.boolean().default(false),
       rerank,
+      diversity: fraction.default(0),
       context_format: z.enum(CONTEXT_FORMATS).default("prompt"),
       include_subgraph: z.boolean().default(false),
       format: z.enum(["json", "mermaid"]).default("json"),
@@ -1427,6 +1432,7 @@ export const TOOLS: Tool[] = [
           seeds: a.seeds,
           numbered: a.numbered ? held.length + 1 : false,
           rerank: a.rerank,
+          diversity: a.diversity,
           context_format: a.context_format,
         });
         if ((evidenceGraphs.get(held) ?? g) === g) held.push(...(result.evidence ?? []));

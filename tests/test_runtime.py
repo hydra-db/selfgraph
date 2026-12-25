@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import traceback
@@ -1032,3 +1033,61 @@ def test_default_store_leaves_an_existing_selfgraph_folder_alone(monkeypatch, tm
         assert oct((home / ".selfgraph" / "projects").stat().st_mode & 0o777) == oct(0o700)
     finally:
         os.umask(old)
+
+
+def test_namespace_from_keeps_one_graph_per_branch_or_worktree(monkeypatch, capsys, tmp_path):
+    from selfgraph.cli import main
+
+    for key in [k for k in os.environ if k.startswith(("GIT_", "SELFGRAPH_"))]:
+        monkeypatch.delenv(key)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    repo, linked = tmp_path / "repo", tmp_path / "linked"
+    (repo / "docs").mkdir(parents=True)
+    monkeypatch.chdir(repo / "docs")
+
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True, capture_output=True)
+
+    def cli(*args):
+        code = main(["--store", "sqlite", "--uri", str(tmp_path / "g.sqlite"), *args])
+        out, err = capsys.readouterr()
+        return json.loads(out) if code == 0 else (code, err.splitlines()[0], "field: namespace_from" in err)
+
+    monkeypatch.setenv("SELFGRAPH_NAMESPACE_FROM", "branch")
+    assert "selfgraph" in cli("version")
+    code, message, field = cli("init")
+    assert (code, field) == (2, True) and "not a git repository" in message
+    git("init", "-q", "-b", "main", str(repo))
+    assert cli("entity", "create", "--name", "Ann", "--type", "Person")["id"]
+    git("commit", "-q", "--allow-empty", "-m", "one")
+    git("switch", "-q", "-c", "fix/a@b")
+    assert cli("init")["namespace"] == "default:branch:fix/a@b"
+    assert cli("entity", "list")["items"] == []
+    assert cli("entity", "create", "--name", "Bob", "--type", "Person")["id"]
+    listed = cli("--namespace", "team", "namespaces")
+    assert listed["active"] == "team:branch:fix/a@b"
+    assert [n["namespace"] for n in listed["namespaces"]] == ["default:branch:fix/a@b", "default:branch:main"]
+
+    git("worktree", "add", "-q", "--detach", str(linked))
+    monkeypatch.chdir(linked)
+    code, message, field = cli("entity", "create", "--name", "Cy", "--type", "Person")
+    assert (code, field) == (2, True) and "HEAD is detached" in message
+    name = cli("--namespace-from", "worktree", "init")["namespace"]
+    assert re.fullmatch(r"default:worktree:linked-[0-9a-f]{12}", name)
+    monkeypatch.chdir(repo / "docs")
+    other = cli("--namespace-from", "worktree", "init")["namespace"]
+    assert re.fullmatch(r"default:worktree:repo-[0-9a-f]{12}", other)
+
+    git("switch", "-q", "main")
+    gone = "default:branch:fix/a@b"
+    drop = ("drop-namespace", "--yes", "--confirm", gone)
+    assert cli("--namespace-from", "off", "--namespace", gone, *drop)["entities"] == 1
+    assert [n["namespace"] for n in cli("namespaces")["namespaces"]] == ["default:branch:main"]
+    assert [e["name"] for e in cli("entity", "list")["items"]] == ["Ann"]
+    (repo / ".git/HEAD").write_bytes(b"ref: refs/heads/a\xff\n")
+    code, message, field = cli("init")
+    assert (code, field) == (2, True) and "branch's name is not valid UTF-8" in message
+    monkeypatch.setenv("SELFGRAPH_NAMESPACE_FROM", "tag")
+    assert cli("version")[1] == "error[invalid_setting]: namespace_from must be one of branch, worktree, off, got 'tag'"

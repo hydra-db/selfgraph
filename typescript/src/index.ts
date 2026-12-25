@@ -17,6 +17,7 @@ export {
   type DropNamespaceOptions,
   SelfGraph,
   type SelfGraphOptions,
+  type SuggestSchemaCountsOptions,
   type SuggestSchemaOptions,
 } from "./client.js";
 export type { Code, CodeIndexOptions } from "./code/index.js";
@@ -245,13 +246,17 @@ export {
   type ContradictionMode,
   Definition,
   EntityType,
+  type EntityTypeCount,
   type ParsedSchema,
   PropertySpec,
   type PropertyType,
   RelationEndpoint,
   RelationType,
+  type RelationTypeCount,
   Schema,
+  type SchemaCounts,
   type SchemaMode,
+  type SchemaSuggestion,
   TermMapping,
 } from "./schema.js";
 export { checkGeneratedProperties, generateSchemaTypes } from "./schemaCodegen.js";

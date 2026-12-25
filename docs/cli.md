@@ -38,6 +38,7 @@ When both forms come from the same place, `--llm-api-key-env` wins.
 | `--database` | Bolt: database name (default: the server default). FalkorDB: graph name (default `selfgraph`). Postgres: the pg_hydradb graph name, required. Hosted HydraDB: the database name, required. |
 | `--tenant`, `--sub-tenant` | HydraDB only: the [tenant scope](backends.md#store-options) the store connects to inside `--database`. `--sub-tenant` needs `--tenant`. |
 | `--namespace` | Graph namespace, default `default`. |
+| `--namespace-from` | `branch`, `worktree`, or `off` (default). Keeps [a graph per Git branch or worktree](backends.md#a-graph-per-branch-or-worktree), in a namespace named after it. |
 | `--telemetry`, `--telemetry-url` | [Anonymous usage reporting](telemetry.md), on by default. `--telemetry false` turns it off; `--telemetry-url` picks another receiver. |
 | `--llm-provider`, `--llm-model`, `--llm-api-key`, `--llm-base-url` | LLM settings for `insert text`. A provider-prefixed model such as `openai/gpt-4o-mini` needs no `--llm-provider`. Routers such as `openrouter`, and any `--llm-base-url`, take vendor-prefixed models. |
 | `--llm-timeout` | Seconds to wait for each LLM call, default 120. A positive decimal or exponent number in ASCII digits, such as `30`, `1.5`, or `1e1`; no underscores, no `0x` prefix. |
@@ -71,6 +72,7 @@ first command that opens the graph. `version` and `mcp` still start.
 |-----------|-------|
 | `--uri` empty | An error, not the default store. |
 | `--uri` scheme-less and ending in `.kuzu`, `.sqlite`, or `.db`, equal to `:memory:`, or containing a path separator, with a server store (`--uri graph.kuzu version`) | A hint to pass `--store kuzu` for a `.kuzu` path, else `--store sqlite`. |
+| `--namespace-from branch` outside a Git repository or on a detached HEAD, or `worktree` outside a work tree | An error when a command opens the graph. `version` and `install` still run. |
 | `--namespace` empty, with a control character, or with leading or trailing whitespace | An error. |
 | `--llm-provider` without `--llm-model` | `pass --llm-model` |
 | Unknown LLM provider, or a first-party provider with another provider's prefix (`--llm-provider anthropic --llm-model gemini/x`) | See [errors](errors.md#messages). Python checks the provider only when litellm is installed. |
@@ -145,11 +147,11 @@ such as `curl URL | selfgraph insert facts -` gets the whole input.
 | `analyze` | Indexes this folder's code and docs, sets up an agent, and prints a first query. See [`analyze`](#analyze). |
 | `schema codegen FILE` | Emits [typed models](schema.md#generating-typed-models) in the CLI's SDK language. `-` reads schema JSON from stdin. |
 | `schema from-tables FILE` | Drafts schema JSON from table metadata, reading no rows and opening no connection. `-` reads stdin. |
-| `schema` | Prints the active schema, `--schema` or else the namespace's stored one, or `null` with a hint on stderr. `schema import FILE` and `schema export` convert from and to a [Neo4j graph schema](schema.md#neo4j-graph-schema-interop); `schema export --to ossie` prints an [Apache Ossie ontology](schema.md#apache-ossie-export-and-import), and `schema import --from ossie FILE` reads one. `schema suggest` [suggests a schema](schema.md#suggesting-a-schema-from-the-graph) from the stored types, with `--extend`, `--min-count N`, and `--format selfgraph` or `neo4j`. Importing a file that is already a SelfGraph schema fails with a hint to pass it as `--schema`. |
+| `schema` | Prints the active schema, `--schema` or else the namespace's stored one, or `null` with a hint on stderr. `schema import FILE` and `schema export` convert from and to a [Neo4j graph schema](schema.md#neo4j-graph-schema-interop); `schema export --to ossie` prints an [Apache Ossie ontology](schema.md#apache-ossie-export-and-import), and `schema import --from ossie FILE` reads one. `schema suggest` [suggests a schema](schema.md#suggesting-a-schema-from-the-graph) from the stored types, with `--extend`, `--min-count N`, `--counts`, and `--format selfgraph` or `neo4j`. Importing a file that is already a SelfGraph schema fails with a hint to pass it as `--schema`. |
 | `readiness` | Prints whether the store is reachable and the namespace holds data, with counts (also by entity and relation type) and lint ([readiness](trust.md#readiness)). Exits 1 when not ready. |
 | `namespaces` | Prints `active`, the `--namespace` in use, and `namespaces`: each namespace in the store that holds entities, sources, or decisions, with its entity and current relation counts. The MCP `list_namespaces` tool prints the same ([several graphs](mcp.md#several-graphs)). |
 | `check-answerable` | Judges whether the graph holds what a question asks about. Unquoted words join into one question; `--term` (repeatable) checks given phrases instead, with `--as-of`, `--known-at`, and `--depth` ([check_answerable](trust.md#check_answerable)). |
-| `export obsidian DIR` | Writes the namespace into `DIR` as an Obsidian vault and prints the directory, the notes written, and the stale notes removed ([Export to Obsidian](retrieval.md#export-to-obsidian)). It refuses a non-empty `DIR` unless `--force` is given. |
+| `export obsidian DIR` | Writes the namespace into `DIR` as an Obsidian vault and prints the directory, the number of notes written, the number of stale notes removed, and the edited stale notes kept ([Export to Obsidian](retrieval.md#export-to-obsidian)). It refuses a non-empty `DIR` unless `--force` is given. |
 | `export mermaid [FILE]`, `export dot [FILE]` | Writes a bounded namespace diagram, or a subgraph selected by `--type` and `--depth` or `--query`, to `FILE` or stdout. `--max-nodes` caps graph size (default 200). |
 | `view --out FILE` | Writes a self-contained HTML graph view that runs offline. `--query` or `--entity` selects a subgraph; `--as-of` and `--known-at` select a historical read. Click a record to inspect its properties, marks, evidence quotes, source ids, and timestamps. `--max-nodes` caps graph size (default 200). |
 | `export facts [FILE]` | Writes the namespace's current state as facts that `insert facts` reads back, to `FILE`, or to stdout without one or for `-` ([Export as facts](retrieval.md#export-as-facts)). With `FILE`, it prints the file and the count of each list. |
@@ -234,12 +236,12 @@ Connection flags go into the entry's `env` as `SELFGRAPH_*` variables, with
 `--start-local` as `SELFGRAPH_START_LOCAL=1` and `--no-start-local` as `0`. See
 [MCP quick setup](mcp.md#quick-setup) for file locations and credentials.
 
-`SELFGRAPH_STORE`, `SELFGRAPH_URI`, `SELFGRAPH_DATABASE`, `SELFGRAPH_TENANT`, `SELFGRAPH_SUB_TENANT`, and `SELFGRAPH_NAMESPACE` set in
+`SELFGRAPH_STORE`, `SELFGRAPH_URI`, `SELFGRAPH_DATABASE`, `SELFGRAPH_TENANT`, `SELFGRAPH_SUB_TENANT`, `SELFGRAPH_NAMESPACE`, and `SELFGRAPH_NAMESPACE_FROM` set in
 the shell go into the entry too; a flag wins over its variable. A variable that holds a
 credential, such as a `SELFGRAPH_URI` with a password in it, is left out and stays in the
 environment. With `--global`, a relative SQLite, Kuzu, or Ladybug `--uri` is written as an absolute path, resolved against the folder
 install ran in, so every project opens the same file. The Claude Code skill's
-`scripts/readiness.sh` exports the entry's store, uri, database, tenant, sub-tenant, and namespace, so it checks
+`scripts/readiness.sh` exports the entry's store, uri, database, tenant, sub-tenant, namespace, and namespace source, so it checks
 the store the server opens. A value that holds a credential is never written there; the
 script reads it from the environment it runs in.
 
@@ -281,6 +283,7 @@ than one, and pass no query with it. See [Retrieval](retrieval.md) and
 | `--strategy` | by level | `bfs`, `dfs`, or `ppr`. |
 | `--seeds` | by level | `bm25` or `synonyms`. See [seeding tiers](retrieval.md#seeding-tiers). |
 | `--rerank` | by level | `off` or `lexical`. See [reranking](retrieval.md#reranking). |
+| `--diversity` | 0 | Move records that repeat a higher one down, from 0 to 1. See [diversity](retrieval.md#diversity). |
 | `--depth` | 3 | Hops from each seed. |
 | `--k` | 20 | Seed entities. |
 | `--max-nodes` | 200 | Entity cap. |

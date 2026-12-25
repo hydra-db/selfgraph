@@ -782,6 +782,8 @@ export class Code {
    */
   private async remove(paths: string[], { files, warnings, skipped }: RunOutput): Promise<void> {
     const versions = await this.graph.read((store, ns) => currentVersions(store, ns, paths));
+    const { contradiction, caps } = this.graph.contradictionFor(null, this.graph.schema);
+    const settle = contradiction === "supersede" ? caps : null;
     for (const path of paths) {
       if (!versions.has(path)) continue;
       const at = now();
@@ -791,7 +793,7 @@ export class Code {
         this.graph.write(async (tx, ns) => {
           await ops.lockKeys(tx, ns, [sourceNodeId(path)]);
           await requireOwn(tx, ns, path);
-          return ops.removeSource(tx, ns, path, at, at, this.graph.caps());
+          return ops.removeSource(tx, ns, path, at, at, settle);
         }),
       );
       if (removed === null) continue;

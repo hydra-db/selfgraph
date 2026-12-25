@@ -156,6 +156,7 @@ import { dumps, summary } from "../../src/output.js";
 import type { EdgeRow, EdgeWrite, GraphPrimitives, NodeRow, Props } from "../../src/protocols.js";
 import { answerKeys, tokenList, tokens } from "../../src/retrieval.js";
 import {
+  activeNamespace,
   buildLlm,
   checkSettings,
   codeRoots,
@@ -922,7 +923,7 @@ function mcpToolBounds(): Record<string, Record<string, Record<string, unknown>>
 /**
  * Parse the MCP switches, tools, and start_local settings, list each profile's tools, pinned or not, and refuse remote roots.
  *
- * @return ({ settings: unknown[]; tools: string[]; remote: unknown[]; profiles: unknown[]; pinned: unknown[]; profile_settings: unknown[]; start_local_settings: unknown[]; refused: unknown[] }): each value's parsed setting or error, the sorted tool names, each remote root's outcome, and each hidden tool's refusal.
+ * @return ({ settings: unknown[]; tools: string[]; remote: unknown[]; profiles: unknown[]; pinned: unknown[]; profile_settings: unknown[]; namespaces: unknown[]; start_local_settings: unknown[]; refused: unknown[] }): each value's parsed setting or error, the sorted tool names, each remote root's outcome, and each hidden tool's refusal.
  */
 function mcpReadOnly(): {
   settings: unknown[];
@@ -931,6 +932,7 @@ function mcpReadOnly(): {
   profiles: unknown[];
   pinned: unknown[];
   profile_settings: unknown[];
+  namespaces: unknown[];
   start_local_settings: unknown[];
   refused: unknown[];
 } {
@@ -979,6 +981,10 @@ function mcpReadOnly(): {
       "\u0131",
       3 as unknown as string,
     ]),
+    namespaces: parsed(
+      (source) => activeNamespace(checkSettings({ ...DEFAULT_SETTINGS, namespace_from: source })),
+      [null, "", "off", "branch", "worktree", "tag"],
+    ),
     start_local_settings: parsed(startLocalSetting, [
       null,
       true,
@@ -1395,6 +1401,7 @@ export function schemaWarnings(): {
     remote: unknown[];
     profiles: unknown[];
     profile_settings: unknown[];
+    namespaces: unknown[];
     start_local_settings: unknown[];
   };
   mcp_tool_bounds: Record<string, Record<string, Record<string, unknown>>>;
@@ -7082,9 +7089,23 @@ async function rerankTiers(graph: SelfGraph): Promise<unknown> {
   out.custom = (await custom.retrieve("Ann Paris")).context;
   const cited = await g.retrieve("Ann Paris", { rerank: "lexical", numbered: 3 });
   out.numbered = { context: cited.context, evidence: cited.evidence };
+  const diverse: Record<string, string> = {};
+  for (const tier of ["off", "lexical", "embeddings"] as const) {
+    for (const [weight, b] of [
+      [0.3, 3000],
+      [0.7, 3000],
+      [1, 40],
+    ] as const) {
+      const found = await g.retrieve("Ann Paris", { rerank: tier, diversity: weight, budget_tokens: b });
+      diverse[`${tier} ${weight}`] = found.context;
+    }
+  }
+  out.diverse = diverse;
   out.errors = [
     await errorOf(() => custom.retrieve("Ann", { rerank: "embeddings" })),
     await errorOf(() => custom.retrieve("Ann", { rerank: "best" as "off" })),
+    await errorOf(() => custom.retrieve("Ann", { diversity: 1.5 })),
+    await errorOf(() => custom.retrieve("Ann", { diversity: "high" as unknown as number })),
   ];
   return out;
 }
@@ -8186,12 +8207,15 @@ async function suggestedSchemas(graph: SelfGraph): Promise<Record<string, unknow
     plain: await g.suggestSchema(),
     min_count: await g.suggestSchema({ min_count: 2 }),
     extend: await extended.suggestSchema({ extend: true }),
+    counts: await g.suggestSchema({ counts: true }),
+    extend_counts: await extended.suggestSchema({ extend: true, counts: true }),
     neo4j: toNeo4jOntology(await extended.suggestSchema()),
     errors: [
       await errorOf(() => g.suggestSchema({ extend: true })),
       await errorOf(() => g.suggestSchema({ min_count: 0 })),
       await errorOf(() => g.suggestSchema({ min_count: "2" as never })),
       await errorOf(() => g.suggestSchema({ extend: "yes" as never })),
+      await errorOf(() => g.suggestSchema({ counts: "yes" as never })),
     ],
   };
 }

@@ -5,12 +5,14 @@ import asyncio
 import contextlib
 import dataclasses
 import errno
+import hashlib
 import json
 import logging
 import math
 import os
 import re
 import shlex
+import stat
 import sys
 import time
 from collections import Counter
@@ -81,6 +83,7 @@ from .retrieval import DIRECTIONS, KINDS, MAX_DEPTH, STRATEGIES
 from .runtime import (
     _FILE_STORES,
     DECISION_CLEARABLE,
+    NAMESPACE_SOURCES,
     PREFERENCE_CLEARABLE,
     SETTING_KEYS,
     STORES,
@@ -379,7 +382,7 @@ def _kv(pairs: list[str] | None, flag: str, *, text: bool = False) -> dict[str, 
 
 async def _init(graph, args):
     await graph.initialize()
-    return {"ok": True, "store": args.store, "namespace": args.namespace}
+    return {"ok": True, "store": args.store, "namespace": graph.namespace}
 
 
 def _installed_version() -> str:
@@ -432,6 +435,7 @@ async def _retrieve(graph, args):
         skip_hubs=args.skip_hubs,
         numbered=args.numbered,
         rerank=args.rerank,
+        diversity=args.diversity,
         context_format=args.context_format,
     )
     if result.reason is not None:
@@ -695,11 +699,12 @@ async def _schema_suggest(graph, args):
     """Suggest a schema from the stored types, as SelfGraph or Neo4j graph schema JSON.
 
     @param graph (SelfGraph): the graph.
-    @param args (argparse.Namespace): extend, min_count, and format.
-    @return (Schema | dict): the suggested schema, or its Neo4j rendering.
+    @param args (argparse.Namespace): extend, min_count, counts, and format.
+    @return (Schema | dict): the suggested schema or its Neo4j rendering, under draft beside the counts with counts.
     """
-    schema = await graph.suggest_schema(extend=args.extend, min_count=args.min_count)
-    return schema.to_neo4j_ontology() if args.format == "neo4j" else schema
+    found = await graph.suggest_schema(extend=args.extend, min_count=args.min_count, counts=True)
+    draft = found.draft.to_neo4j_ontology() if args.format == "neo4j" else found.draft
+    return {"draft": draft, "counts": found.counts} if args.counts else draft
 
 
 _WRITE_ERRORS = {
@@ -978,36 +983,49 @@ async def _erase_source(graph, args):
 _VAULT_MANIFEST = ".selfgraph-export.json"
 
 
-def _exported_notes(folder: Path) -> set[str]:
-    """Read the note paths an earlier export recorded in the vault, keeping only Markdown paths inside it.
+def _exported_notes(folder: Path) -> dict[str, str]:
+    """Read the notes an earlier export recorded in the vault, keeping only Markdown paths inside it.
 
     @param folder (Path): the vault folder.
-    @return (set[str]): the recorded paths, or none when the record is missing or unreadable.
+    @return (dict[str, str]): the sha256 of each recorded path, or none when the record is missing or unreadable.
     """
     try:
         recorded = json.loads((folder / _VAULT_MANIFEST).read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return set()
+        return {}
     notes = recorded.get("notes") if isinstance(recorded, dict) else None
     return {
-        path
-        for path in (notes if isinstance(notes, list) else [])
-        if isinstance(path, str)
-        and path.endswith(".md")
+        path: digest
+        for path, digest in (notes if isinstance(notes, dict) else {}).items()
+        if path.endswith(".md")
         and all(part not in ("", ".", "..") and not {"\\", ":"} & set(part) for part in path.split("/"))
     }
 
 
+def _note_digest(path: Path) -> str | None:
+    """Hash a note, without following a link or opening a device or pipe put in its place.
+
+    @param path (Path): the note's path.
+    @return (str | None): the sha256 of its bytes, or None when it is not a regular file or cannot be read.
+    """
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest() if stat.S_ISREG(path.lstat().st_mode) else None
+    except OSError:
+        return None
+
+
 async def _export_obsidian(graph, args):
-    """Write the namespace as an Obsidian vault, removing the notes an earlier export wrote that this one does not.
+    """Write the namespace as an Obsidian vault, removing the unedited notes only an earlier export wrote.
 
     @param graph (SelfGraph): the open graph.
     @param args (argparse.Namespace): the parsed command, with directory and force.
-    @return (dict[str, Any]): the directory, the count of notes written, and the count of stale notes removed.
+    @return (dict[str, Any]): the directory, the counts of notes written and stale notes removed, and the edited stale
+        notes kept.
     """
     folder = Path(args.directory)
-    notes = await graph.export_obsidian()
+    notes = {path: text.encode() for path, text in (await graph.export_obsidian()).items()}
     removed = 0
+    edited: dict[str, str | None] = {}
     try:
         if not args.force and folder.is_dir() and any(folder.iterdir()):
             raise ValidationError(
@@ -1021,18 +1039,25 @@ async def _export_obsidian(graph, args):
                 raise ValidationError(
                     f"cannot write the vault to {str(folder)!r}: {path!r} resolves outside it", field="directory"
                 )
-        for path in sorted(_exported_notes(folder) - notes.keys()):
+        recorded = _exported_notes(folder)
+        for path in sorted(recorded.keys() - notes.keys()):
             target = folder / path
-            if not _inside(os.path.realpath(target.parent), root):
+            if not _inside(os.path.realpath(target.parent), root) or not os.path.lexists(target):
+                continue
+            digest = _note_digest(target)
+            if digest is None or digest != recorded[path]:
+                edited[path] = digest
                 continue
             with contextlib.suppress(FileNotFoundError):
                 target.unlink()
                 removed += 1
-        for path, text in notes.items():
+        for path, content in notes.items():
             target = folder / path
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(text, encoding="utf-8")
-        (folder / _VAULT_MANIFEST).write_text(f"{dumps({'notes': sorted(notes)})}\n", encoding="utf-8")
+            target.write_bytes(content)
+        digests = {path: hashlib.sha256(notes[path]).hexdigest() for path in sorted(notes)}
+        (folder / _VAULT_MANIFEST).write_text(f"{dumps({'notes': digests})}\n", encoding="utf-8")
+        kept = [path for path, digest in edited.items() if _note_digest(folder / path) == digest]
     except OSError as exc:
         code = exc.errno
         if code == errno.EEXIST and exc.filename is not None and Path(exc.filename) != folder:
@@ -1041,7 +1066,7 @@ async def _export_obsidian(graph, args):
         raise ValidationError(
             f"cannot write the vault to {str(folder)!r}: {kind or exc.strerror or exc}", field="directory"
         ) from exc
-    return {"directory": str(folder), "notes": len(notes), "removed": removed}
+    return {"directory": str(folder), "notes": len(notes), "removed": removed, "kept": kept}
 
 
 def _seconds(value: str) -> float:
@@ -1533,6 +1558,14 @@ def _add_globals(p: argparse.ArgumentParser, *, nested: bool = False, listed: bo
         ("--sub-tenant", {"help": "HydraDB sub-tenant within --tenant; ignored by every other store"}),
         ("--namespace", {"help": "graph namespace (default 'default')"}),
         (
+            "--namespace-from",
+            {
+                "choices": NAMESPACE_SOURCES,
+                "help": "keep a graph per git branch or work tree, in the namespace NAMESPACE:branch:NAME or "
+                "NAMESPACE:worktree:FOLDER-HASH (default off)",
+            },
+        ),
+        (
             "--telemetry",
             {
                 "choices": ("true", "false"),
@@ -1737,6 +1770,7 @@ def build_parser() -> argparse.ArgumentParser:
     ss = sca.add_parser("suggest", help="suggest a schema from the types, properties, and endpoints stored")
     ss.add_argument("--extend", action="store_true", help="print only what the active schema (--schema) lacks")
     ss.add_argument("--min-count", type=int, default=1, help="fewest items a type or property needs (default 1)")
+    ss.add_argument("--counts", action="store_true", help="also print how many stored items back each suggestion")
     ss.add_argument("--format", choices=["selfgraph", "neo4j"], default="selfgraph", help="the output format")
     ss.set_defaults(func=_schema_suggest)
 
@@ -1880,6 +1914,7 @@ def build_parser() -> argparse.ArgumentParser:
     rt.add_argument("--strategy", choices=STRATEGIES, default=None, help="traversal order, or ppr for PageRank ranking")
     rt.add_argument("--seeds", choices=LADDERS["seeds"], default=None, help="seeding tier (default: the level's)")
     rt.add_argument("--rerank", choices=LADDERS["rerank"], default=None, help="reranking tier (default: the level's)")
+    rt.add_argument("--diversity", type=float, default=0, help="move repeated records down, 0 to 1 (default 0)")
     rt.add_argument("--depth", type=int, default=3, help="traversal hops (default 3)")
     rt.add_argument("--k", type=int, default=20, help="seed count (default 20)")
     rt.add_argument("--max-nodes", type=int, default=200, help="entity cap (default 200)")
@@ -3181,7 +3216,7 @@ def main(argv: list[str] | None = None) -> int:
     flags = {key: getattr(args, key, None) for key in SETTING_KEYS}
     settings = settings_from_env(**flags)
     args.settings, args.only_namespace = settings, flags["namespace"] or os.environ.get("SELFGRAPH_NAMESPACE")
-    args.store, args.namespace = resolved_kind(settings), settings.namespace
+    args.store = resolved_kind(settings)
     ignored = ignored_settings(settings) if args.command not in ("version", "migrate") else []
     for key in ignored:
         if getattr(args, key, None) is not None:

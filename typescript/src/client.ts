@@ -92,6 +92,7 @@ import {
   search,
 } from "./retrieval.js";
 import {
+  activeNamespace,
   buildLlm,
   buildStore,
   checkSettings,
@@ -109,6 +110,7 @@ import {
   requireSchemaMode,
   type Schema,
   type SchemaMode,
+  type SchemaSuggestion,
   suggestFromGraph,
 } from "./schema.js";
 import { decodeEvidence } from "./serde.js";
@@ -163,9 +165,12 @@ const ANSWERABLE_KEYS = keysOf<CheckAnswerableOptions>({ terms: true, as_of: tru
 export interface SuggestSchemaOptions {
   extend?: boolean;
   min_count?: number;
+  counts?: false;
 }
 
-const SUGGEST_KEYS = keysOf<SuggestSchemaOptions>({ extend: true, min_count: true });
+export type SuggestSchemaCountsOptions = Omit<SuggestSchemaOptions, "counts"> & { counts: true };
+
+const SUGGEST_KEYS = keysOf<SuggestSchemaOptions>({ extend: true, min_count: true, counts: true });
 
 export interface DropNamespaceOptions {
   dry_run?: boolean;
@@ -739,21 +744,30 @@ export class SelfGraph {
    *
    * Each entity type gets its property names, each typed integer, float, boolean, datetime, string, or json as its values need, and required when every entity of the type holds it. Each relation type gets the from and to types seen. Placeholders are left out. Nothing is written.
    *
-   * @param options (SuggestSchemaOptions): extend returns only what the graph schema does not declare yet (new types, relation types, endpoint types, and properties) and needs a graph schema; min_count, at least 1, is the fewest entities, relations, or values a type or property needs.
-   * @return (ParsedSchema): the suggested schema, every list in name order.
+   * @param options (SuggestSchemaOptions | SuggestSchemaCountsOptions): extend returns only what the graph schema does not declare yet (new types, relation types, endpoint types, and properties) and needs a graph schema; min_count, at least 1, is the fewest entities, relations, or values a type or property needs; counts also counts the stored items behind each type, property, and endpoint type suggested.
+   * @return (ParsedSchema | SchemaSuggestion): the suggested schema, every list in name order; with counts, that schema as draft beside its counts.
    */
-  async suggestSchema(options: SuggestSchemaOptions = {}): Promise<ParsedSchema> {
+  async suggestSchema(options: SuggestSchemaCountsOptions): Promise<SchemaSuggestion>;
+  async suggestSchema(options?: SuggestSchemaOptions): Promise<ParsedSchema>;
+  async suggestSchema(
+    options: SuggestSchemaOptions | SuggestSchemaCountsOptions,
+  ): Promise<ParsedSchema | SchemaSuggestion>;
+  async suggestSchema(
+    options: SuggestSchemaOptions | SuggestSchemaCountsOptions = {},
+  ): Promise<ParsedSchema | SchemaSuggestion> {
     checkOptions("suggest_schema", options, SUGGEST_KEYS);
     const extend = options.extend ?? false;
     const minCount = options.min_count ?? 1;
+    const counts = options.counts === undefined ? false : options.counts;
     requireBool("extend", extend);
+    requireBool("counts", counts);
     requireInt("min_count", minCount);
     if (minCount < 1) throw new ValidationError(`min_count must be >= 1, got ${minCount}`, { field: "min_count" });
     await this.graph.ensureReady();
     if (extend && this.schema === null) {
       throw new ValidationError("extend needs a graph schema to compare against", { code: "schema_required" });
     }
-    return this.graph.read(async (store, ns) =>
+    const found = await this.graph.read(async (store, ns) =>
       suggestFromGraph(
         await scanEntities(store, ns),
         await scanRelations(store, ns, await ops.readAtHeld(store, ns, null, this.graph.heldSchedule())),
@@ -762,6 +776,7 @@ export class SelfGraph {
         minCount,
       ),
     );
+    return counts ? found : found.draft;
   }
 
   /**
@@ -884,8 +899,8 @@ export class SelfGraph {
  * @return (SelfGraph): the constructed graph.
  */
 export function buildGraph(value: GraphSettings, reuse: GraphStore | null = null): SelfGraph {
-  const settings = checkSettings(value);
-  const namespace = settings.namespace ?? DEFAULT_SETTINGS.namespace;
+  const checked = checkSettings(value);
+  const settings = { ...checked, namespace: activeNamespace(checked), namespace_from: null };
   const store = reuse ?? buildStore(settings);
   try {
     return new SelfGraph(store, {
@@ -893,7 +908,7 @@ export function buildGraph(value: GraphSettings, reuse: GraphStore | null = null
       llm_tasks: settings.llm_tasks as LLMTasks,
       instructions: settings.instructions as ExtractionInstructions | null,
       prompts: settings.prompts as ExtractionPrompts | null,
-      namespace,
+      namespace: settings.namespace,
       schema: settings.schema as ParsedSchema | null,
       schema_mode: (settings.schema_mode || "warn") as SchemaMode,
       resolver: (settings.resolver || null) as ResolverMode | null,

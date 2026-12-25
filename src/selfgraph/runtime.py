@@ -42,6 +42,7 @@ from ._telemetry import telemetry_enabled, telemetry_url
 from ._unicode import casefold
 from .client import SelfGraph
 from .code._files import ignore_rules, is_directory, outer_rules
+from .code._git import git_bytes
 from .code._ignore import Rule, ignored
 from .code._remote import checked_source, remote_name
 from .errors import (
@@ -158,6 +159,7 @@ _READ_ONLY_WORDS = {
     **dict.fromkeys(("1", "true", "yes", "on"), True),
     **dict.fromkeys(("", "0", "false", "no", "off"), False),
 }
+NAMESPACE_SOURCES = ("branch", "worktree", "off")
 TOOL_PROFILES = ("core", "write", "admin", "all")
 SCHEDULED_PRUNE = {"orphaned": True, "retired_before": "30d"}
 _PRUNE_CRITERIA = ("min_relevance", "older_than", "orphaned", "retired_before")
@@ -174,6 +176,7 @@ class GraphSettings:
     tenant: str | None = None
     sub_tenant: str | None = None
     namespace: str = "default"
+    namespace_from: str | None = None
     llm_provider: str | None = None
     llm_model: str | None = None
     llm_tasks: LLMTasks | str | None = None
@@ -791,6 +794,61 @@ def _cloud_store(settings: GraphSettings) -> GraphStore:
     return HydraDBCloudStore(settings.database or "", api_key=key, uri=settings.uri or CLOUD_URI)
 
 
+def _work_tree() -> str | None:
+    """The nearest folder below home holding .git, from this one up. @return (str | None): its real path, or None."""
+    top = os.path.realpath(os.path.expanduser("~"))
+    root = os.path.realpath(os.getcwd())
+    while not os.path.exists(os.path.join(root, ".git")) and root != top and os.path.dirname(root) != root:
+        root = os.path.dirname(root)
+    return root if root != top and os.path.exists(os.path.join(root, ".git")) else None
+
+
+def _folder_id(root: str) -> str:
+    """Name a folder uniquely. @param root (str): its real path. @return (str): <folder name>-<hash of its path>."""
+    digest = hashlib.sha256(root.encode("utf-8", "surrogateescape")).hexdigest()[:12]
+    return f"{os.path.basename(root)}-{digest}"
+
+
+def _active_namespace(settings: GraphSettings) -> str:
+    """The namespace a graph opens: the one set, or with namespace_from the current git branch's or work tree's own.
+
+    @param settings (GraphSettings): the checked settings.
+    @return (str): <namespace>, <namespace>:branch:<branch>, or <namespace>:worktree:<folder name>-<hash of its path>;
+        a branch name cannot hold ":", so no two branches share one.
+    """
+    base = "default" if settings.namespace is None else settings.namespace
+    if settings.namespace_from in (None, "", "off"):
+        return base
+    if settings.namespace_from == "worktree":
+        root = _work_tree()
+        if root is None:
+            raise ValidationError(
+                "the current folder is in no git work tree below the home folder to name the namespace after; run "
+                f"inside one, or set {setting_hint('namespace_from')} to off",
+                code="invalid_setting",
+                field="namespace_from",
+            )
+        name = _folder_id(root)
+    else:
+        try:
+            name = git_bytes(["branch", "--show-current"], "namespace_from").decode("utf-8").removesuffix("\n")
+        except UnicodeDecodeError as exc:
+            raise ValidationError(
+                "the current branch's name is not valid UTF-8, so the namespace cannot be named after it; rename the "
+                f"branch, or set {setting_hint('namespace_from')} to worktree or off",
+                code="invalid_setting",
+                field="namespace_from",
+            ) from exc
+        if not name:
+            raise ValidationError(
+                "HEAD is detached, so there is no branch to name the namespace after; check out a branch, or set "
+                f"{setting_hint('namespace_from')} to worktree or off",
+                code="invalid_setting",
+                field="namespace_from",
+            )
+    return f"{base}:{settings.namespace_from}:{name}"
+
+
 def _default_store_path(kind: str = "kuzu") -> str:
     """The default store path: one per project, the nearest folder below home holding .git, else this folder.
 
@@ -799,16 +857,10 @@ def _default_store_path(kind: str = "kuzu") -> str:
         the project is the home folder or the filesystem root.
     """
     home = os.path.expanduser("~")
-    top = os.path.realpath(home)
-    root = here = os.path.realpath(os.getcwd())
-    while not os.path.exists(os.path.join(root, ".git")) and root != top and os.path.dirname(root) != root:
-        root = os.path.dirname(root)
-    if root == top or not os.path.exists(os.path.join(root, ".git")):
-        root = here
-    if root == top or os.path.dirname(root) == root:
+    root = _work_tree() or os.path.realpath(os.getcwd())
+    if root == os.path.realpath(home) or os.path.dirname(root) == root:
         return os.path.join(home, ".selfgraph", f"default.{kind}")
-    digest = hashlib.sha256(root.encode("utf-8", "surrogateescape")).hexdigest()[:12]
-    return os.path.join(home, ".selfgraph", "projects", f"{os.path.basename(root)}-{digest}.{kind}")
+    return os.path.join(home, ".selfgraph", "projects", f"{_folder_id(root)}.{kind}")
 
 
 def _kuzu_file() -> str:
@@ -1553,6 +1605,12 @@ def check_settings(settings: GraphSettings) -> GraphSettings:
             code="invalid_setting",
             field="uri",
         )
+    if settings.namespace_from and settings.namespace_from not in NAMESPACE_SOURCES:
+        raise ValidationError(
+            f"namespace_from must be one of {', '.join(NAMESPACE_SOURCES)}, got {settings.namespace_from!r}",
+            code="invalid_setting",
+            field="namespace_from",
+        )
     kind = store_kind(settings)
     if kind not in STORES:
         raise ValidationError(
@@ -1638,7 +1696,7 @@ def build_graph(settings: GraphSettings, store: GraphStore | None = None) -> Sel
     @return (SelfGraph): the constructed graph.
     """
     settings = check_settings(settings)
-    namespace = "default" if settings.namespace is None else settings.namespace
+    settings = replace(settings, namespace=_active_namespace(settings), namespace_from=None)
     owned = store is None
     store = _build_store(settings) if store is None else store
     try:
@@ -1648,7 +1706,7 @@ def build_graph(settings: GraphSettings, store: GraphStore | None = None) -> Sel
             llm_tasks=settings.llm_tasks,
             instructions=settings.instructions,
             prompts=settings.prompts,
-            namespace=namespace,
+            namespace=settings.namespace,
             schema=settings.schema,
             schema_mode=settings.schema_mode or "warn",
             resolver=settings.resolver,

@@ -146,11 +146,15 @@ from .resolution import DefaultResolver, EntityResolver, LLMResolver, Resolution
 from .schema import (
     Definition,
     EntityType,
+    EntityTypeCount,
     PropertySpec,
     RelationEndpoint,
     RelationType,
+    RelationTypeCount,
     Schema,
+    SchemaCounts,
     SchemaImport,
+    SchemaSuggestion,
     TermMapping,
 )
 from .sync import SyncSelfGraph
@@ -255,6 +259,10 @@ __all__ = [
     "Extraction",
     "ExportFacts",
     "Schema",
+    "SchemaSuggestion",
+    "SchemaCounts",
+    "EntityTypeCount",
+    "RelationTypeCount",
     "SchemaImport",
     "EntityType",
     "RelationType",

@@ -53,6 +53,7 @@ from .extraction.extractor import LLMExtractor
 from .extraction.prompts import check_prompts
 from .ids import (
     _require_namespace,
+    _require_unit,
     canonical_entity_id,
     decision_id,
     entity_id,
@@ -120,6 +121,7 @@ from .schema import (
     ContradictionMode,
     Schema,
     SchemaMode,
+    SchemaSuggestion,
     as_schema,
     canonicalize_stored_types,
     contradiction_caps,
@@ -237,6 +239,7 @@ class _ConnectionOptions(TypedDict, total=False):
     tenant: str | None
     sub_tenant: str | None
     namespace: str
+    namespace_from: Literal["branch", "worktree", "off"] | None
     llm_provider: str | None
     llm_model: str | None
     llm_tasks: LLMTasks | str | None
@@ -307,6 +310,7 @@ class _RetrieveOptions(TypedDict, total=False):
     skip_hubs: bool
     numbered: bool | int
     rerank: tiers.RerankTier | None
+    diversity: float
     context_format: ContextFormat | ContextRenderer
 
 
@@ -868,6 +872,7 @@ class SelfGraph:
         skip_hubs: bool = False,
         numbered: bool | int = False,
         rerank: tiers.RerankTier | None = None,
+        diversity: float = 0.0,
         context_format: ContextFormat | ContextRenderer = "prompt",
         **options: Unpack[_NoOptions],
     ) -> RetrievalResult:
@@ -902,6 +907,8 @@ class SelfGraph:
                 evidence, or a whole number to start the numbering from.
             rerank: reorder the context records before the budget: "off", "lexical" for BM25,
                 "embeddings" for embedder similarity, or None for the graph's tier.
+            diversity: how far to move a context record that repeats the words of a higher one down before the
+                budget, from 0 for not at all to 1 for word overlap alone.
             context_format: a named or caller-supplied renderer.
 
         Returns:
@@ -927,6 +934,7 @@ class SelfGraph:
                 "skip_hubs",
                 "numbered",
                 "rerank",
+                "diversity",
                 "context_format",
             ],
         )
@@ -955,6 +963,7 @@ class SelfGraph:
         max_nodes = int(max_nodes)
         budget_tokens = int(budget_tokens)
         _ops._require_bool("skip_hubs", skip_hubs)
+        _require_unit("diversity", diversity, finite=True, field="diversity")
         first = first_number(numbered)
         validate_context_format(context_format)
         as_of = await self._read_at(as_of, known_at, valid_from, valid_to, valid_mode, at_commit)
@@ -972,6 +981,7 @@ class SelfGraph:
             skip_hubs=skip_hubs,
             numbered=first,
             rerank=rerank_tier,
+            diversity=diversity,
             context_format=context_format,
         )
 
@@ -1311,11 +1321,21 @@ class SelfGraph:
         lint = [*issues, *indexes, *similar]
         return Readiness(ready=counts["entities"] > 0, reachable=True, counts=counts, lint=lint, **fields)
 
+    @overload
+    async def suggest_schema(
+        self, *, extend: bool = False, min_count: int = 1, counts: Literal[False] = False
+    ) -> Schema: ...
+
+    @overload
+    async def suggest_schema(
+        self, *, extend: bool = False, min_count: int = 1, counts: Literal[True]
+    ) -> SchemaSuggestion: ...
+
     @_store_call
     @counted("suggest_schema")
     async def suggest_schema(
-        self, *, extend: bool = False, min_count: int = 1, **options: Unpack[_NoOptions]
-    ) -> Schema:
+        self, *, extend: bool = False, min_count: int = 1, counts: bool = False, **options: Unpack[_NoOptions]
+    ) -> Schema | SchemaSuggestion:
         """Suggest a schema from what the namespace stores, reading every entity and current relation a page at a time.
 
         Each entity type gets its property names, each typed integer, float, boolean, datetime, string, or json as
@@ -1325,10 +1345,13 @@ class SelfGraph:
         @param extend (bool): return only what the graph schema does not declare yet: new types, relation types,
             endpoint types, and properties. Needs a graph schema.
         @param min_count (int): the fewest entities, relations, or values a type or property needs, at least 1.
-        @return (Schema): the suggested schema, every list in name order.
+        @param counts (bool): also count the stored items behind each type, property, and endpoint type suggested.
+        @return (Schema | SchemaSuggestion): the suggested schema, every list in name order; with counts, that
+            schema as draft beside its counts.
         """
-        check_options("suggest_schema", options, ["extend", "min_count"])
+        check_options("suggest_schema", options, ["extend", "min_count", "counts"])
         _ops._require_bool("extend", extend)
+        _ops._require_bool("counts", counts)
         _ops._require_int("min_count", min_count)
         if min_count < 1:
             raise ValidationError(f"min_count must be >= 1, got {min_count}", field="min_count")
@@ -1337,7 +1360,8 @@ class SelfGraph:
             raise ValidationError("extend needs a graph schema to compare against", code="schema_required")
         entities = await scan_entities(reader, self.namespace)
         relations = await scan_relations(reader, self.namespace, await self._read_at())
-        return suggest_from_graph(entities, relations, self._schema, extend=extend, min_count=int(min_count))
+        found = suggest_from_graph(entities, relations, self._schema, extend=extend, min_count=int(min_count))
+        return found if counts else found.draft
 
     @_store_call
     @counted("namespaces")
@@ -1983,7 +2007,7 @@ class SelfGraph:
                     )
                 )
                 found[:] = [*await _ops.recheck_value_changes(tx, ns, preferences, found), *notes]
-                if conflicts == "supersede" and caps:
+                if conflicts == "supersede" and retired:
                     relations = await _ops.restore_stated(tx, ns, source_id, retired, relations, caps, created_at)
                 if replace_source:
                     if marks:

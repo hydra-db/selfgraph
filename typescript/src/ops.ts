@@ -4313,7 +4313,7 @@ export async function retireRelations(
 /**
  * Settle again each max_count endpoint a deleted or moved relation sat at, as supersede would settle it now.
  *
- * A relation that comes back is a new current revision. With inPlace the retired version becomes current again under its own revision, and one another relation still retires keeps its revision with the new pointer. A relation only turns away no longer displaces the others, unless keep names it. With kept, the moved relations stay as retired versions, so one that comes back starts no earlier than the latest end of a moved relation at its slot.
+ * A relation that comes back is a new current revision. With inPlace the retired version becomes current again under its own revision, and one another relation still retires keeps its revision with the new pointer. A relation only turns away no longer displaces the others, unless keep names it. With kept, the moved relations stay as retired versions, so one that comes back starts no earlier than the latest end of a moved relation at its slot, or of the moved relation its invalidated_by names.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
@@ -4342,7 +4342,11 @@ export async function resettleEndpoints(
   const limits = caps ?? new Map<string, RelationCap>();
   const slotsOf = (edge: EdgeRow) => capSlots(limits, edge.type, edge.from_id, edge.to_id);
   const endsOf = (edges: readonly EdgeRow[]) => edges.map((e) => [e.type, e.from_id, e.to_id] as const);
-  const moved = [...given].filter((edge) => slotsOf(edge).length);
+  const all = [...given];
+  const endsAt = new Map(
+    (kept ? all : []).map((e) => [idOf(e.props), fromIso(e.props.invalidated_at as string | null)]),
+  );
+  const moved = all.filter((edge) => slotsOf(edge).length);
   if (!moved.length && !back.length) return 0;
   for (const eid of dedupList([...moved, ...back].flatMap((edge) => [edge.from_id, edge.to_id]))) {
     await runner.lockNode(ns, L_ENTITY, eid);
@@ -4426,9 +4430,10 @@ export async function resettleEndpoints(
   for (const edge of stale) {
     if (ended.has(idOf(edge.props))) continue;
     const rel = relationOf(edge);
-    const start = slotsOf(edge)
-      .map(([slot]) => until.get(JSON.stringify(slot)))
-      .reduce<Date>((a, b) => (b !== undefined && b > a ? b : a), effectiveTime(rel));
+    const start = [
+      endsAt.get(edge.props.invalidated_by as string),
+      ...slotsOf(edge).map(([slot]) => until.get(JSON.stringify(slot))),
+    ].reduce<Date>((a, b) => (b && b > a ? b : a), effectiveTime(rel));
     const props = inPlace
       ? { ...edge.props, is_current: true, invalidated_at: null, invalidated_by: null, invalidated_known_at: null }
       : encodeRelationProps({
@@ -4498,12 +4503,12 @@ export async function restoreStated(
 }
 
 /**
- * Settle again the max_count endpoints of some retired relations, read by id (see resettleEndpoints).
+ * Settle again the max_count endpoints of some retired relations, read by id (see resettleEndpoints), and bring back what they had retired outside those endpoints, as the LLM judge does.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
  * @param retired (readonly string[]): the retired relation ids.
- * @param caps (ReadonlyMap<string, RelationCap> | null | undefined): the schema's max_count limits, or null without a schema.
+ * @param caps (ReadonlyMap<string, RelationCap> | null | undefined): the schema's max_count limits, or null to settle nothing.
  * @param at (Date): the write's timestamp, the created_at of each restored revision.
  * @param only ((ids: string[]) => Promise<ReadonlySet<string>>): given the ids that would come back, reads those that may.
  * @param keep (ReadonlySet<string>): the ids only turns away that a source still states.
@@ -4518,11 +4523,70 @@ async function resettleRetired(
   only: (ids: string[]) => Promise<ReadonlySet<string>>,
   keep: ReadonlySet<string> = new Set(),
 ): Promise<number> {
-  if (!caps?.size) return 0;
-  const edges = [];
-  for (const rid of retired) edges.push(newestEdge(await typedEdgeVersions(runner, ns, rid, isRelationType)));
-  const live = edges.filter((edge): edge is EdgeRow => edge !== null);
-  return resettleEndpoints(runner, ns, live, caps, at, false, only, keep, true);
+  if (!caps) return 0;
+  const edges = [...(await relationVersions(runner, ns, retired)).values()].map((found) => newestEdge(found)!);
+  for (const eid of [...new Set(edges.map((e) => e.from_id))].sort(comparePy)) {
+    await runner.lockNode(ns, L_ENTITY, eid);
+  }
+  const back = await freedBy(runner, ns, edges, only);
+  return resettleEndpoints(runner, ns, edges, caps, at, false, only, keep, true, back);
+}
+
+/**
+ * Find the relations some withdrawn relations had retired. One that may not come back is withdrawn too, so those it had retired are looked at next, named as retired by the relation withdrawn first.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param withdrawn (readonly EdgeRow[]): the edge rows of the withdrawn relations.
+ * @param only ((ids: string[]) => Promise<ReadonlySet<string>>): given the ids that would come back, reads those that may.
+ * @return (EdgeRow[]): the newest edge rows of the retired relations, with those that may not come back.
+ */
+async function freedBy(
+  runner: Runner,
+  ns: string,
+  withdrawn: readonly EdgeRow[],
+  only: (ids: string[]) => Promise<ReadonlySet<string>>,
+): Promise<EdgeRow[]> {
+  const roots = new Map(withdrawn.map((e) => [idOf(e.props), idOf(e.props)]));
+  const back: EdgeRow[] = [];
+  let gone = withdrawn;
+  while (gone.length) {
+    const found: EdgeRow[] = [];
+    for (const edge of await retiredBy(runner, ns, gone, new Set(gone.map((e) => idOf(e.props))))) {
+      if (roots.has(idOf(edge.props))) continue;
+      const root = roots.get(edge.props.invalidated_by as string)!;
+      roots.set(idOf(edge.props), root);
+      found.push({ ...edge, props: { ...edge.props, invalidated_by: root } });
+    }
+    const allowed = found.length ? await only(found.map((e) => idOf(e.props))) : new Set<string>();
+    back.push(...found);
+    gone = found.filter((e) => !allowed.has(idOf(e.props)));
+  }
+  return back;
+}
+
+/**
+ * Tell what stands in for each relation about to be deleted in the retirements that name it.
+ *
+ * @param edges (readonly EdgeRow[]): the newest edge rows of the relations.
+ * @return (Map<string, string | null>): each relation id to the kept relation that retired it, directly or through other deleted ones, or null when it was withdrawn. One that relations.end ended is left out.
+ */
+function successors(edges: readonly EdgeRow[]): Map<string, string | null> {
+  const byId = new Map(edges.map((e) => [idOf(e.props), e.props]));
+  const out = new Map<string, string | null>();
+  for (const [rid, props] of byId) {
+    const by = (props.invalidated_by ?? null) as string | null;
+    if (props.is_current || bySource(by)) out.set(rid, null);
+    else if (by && !byId.has(by)) out.set(rid, by);
+  }
+  for (let size = -1; size !== out.size; ) {
+    size = out.size;
+    for (const [rid, props] of byId) {
+      const by = props.invalidated_by as string;
+      if (!out.has(rid) && out.has(by)) out.set(rid, out.get(by)!);
+    }
+  }
+  return out;
 }
 
 /**
@@ -7133,8 +7197,9 @@ export async function heldTargets(
 /**
  * Retire a source that is gone, as replaceSource retires what a new version no longer states: every current version,
  * linked or not, is marked replaced by the newest of them, which each retired relation stores as invalidated_by.
- * The versions are marked last, so on an auto-commit store a retry after a failed attempt still finds the source
- * current and finishes the counts.
+ * The retired relations' max_count endpoints are then settled again, bringing back a relation they had displaced, by
+ * max_count or the LLM judge, that another source still states. The versions are marked last, so on an auto-commit
+ * store a retry after a failed attempt still finds the source current and finishes the counts.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
@@ -7398,9 +7463,9 @@ async function unstate(
 
 /**
  * Erase a stored source for good: retire it, delete the facts no other source backs and the merges that moved its
- * evidence, settle the max_count endpoints only after those deletes so a fact they displaced comes back from its own
- * start, take the values only it stated off the facts that stay, then delete its evidence, passages, versions, and
- * node. An entity that entities.create made or that a kept fact still references is kept.
+ * evidence, settle the max_count endpoints and what the LLM judge retired only after those deletes so a fact they
+ * displaced comes back from its own start, take the values only it stated off the facts that stay, then delete its
+ * evidence, passages, versions, and node. An entity that entities.create made or that a kept fact still references is kept.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
@@ -7465,10 +7530,33 @@ export async function eraseSource(
   if (dryRun) return counts;
   const known = now();
   const retired = await removeSource(runner, ns, sourceId, known, known);
+  const versionsOf = await relationVersions(runner, ns, kinds.get("relation")!);
+  const newest = [...versionsOf.values()].map((edges) => newestEdge(edges)!);
+  for (const eid of [...new Set(newest.map((e) => e.from_id))].sort(comparePy)) {
+    await runner.lockNode(ns, L_ENTITY, eid);
+  }
   const deleted = [await deleteRelations(runner, ns, kinds.get("relation")!, caps, "delete", false)];
   const kept = (retired?.[0] ?? []).filter((rid) => !gone.has(rid));
   const stated = (ids: string[]) => statedElsewhere(runner, ns, sourceId, ids);
+  const heirs = successors(newest);
+  const moved = new Map([...heirs].filter((heir): heir is [string, string] => heir[1] !== null));
+  const repointed = newest.filter((e) => moved.has(idOf(e.props)));
+  await repointRetired(runner, ns, repointed, moved);
   counts.restored_relations += await resettleRetired(runner, ns, kept, caps, known, stated);
+  const withdrawn = newest.filter((e) => heirs.get(idOf(e.props)) === null);
+  const back = await freedBy(runner, ns, withdrawn, stated);
+  counts.restored_relations += await resettleEndpoints(
+    runner,
+    ns,
+    [],
+    caps,
+    known,
+    false,
+    stated,
+    new Set(),
+    false,
+    back,
+  );
   for (const pid of kinds.get("preference")!) {
     if ((await typedEdgeVersions(runner, ns, pid, isPreferenceType)).length) {
       deleted.push(await deletePreference(runner, ns, pid));
