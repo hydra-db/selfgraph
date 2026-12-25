@@ -44,7 +44,7 @@ class Decisions(Resource):
         event_time: date | str | None = None,
         **options: Unpack[_NoOptions],
     ) -> DecisionTrace:
-        """Create a decision trace; fail if its id exists. Use content.upsert_facts for idempotent upserts.
+        """Create a decision trace; fail if its id exists. Use insert.facts for idempotent upserts.
 
         @param title (str): the decision title.
         @param steps (Iterable[str]): ids of relations that already exist, in order, default none; they are not checked

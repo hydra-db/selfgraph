@@ -155,3 +155,12 @@ def test_doc_link_check_flags_missing_pages_and_headings():
 def test_docs_drift_reads_nested_docs_folders():
     pages = {path.as_posix() for path in doc_pages()}
     assert {"docs/tutorial/index.md", "docs/reference/index.md", "docs/maintainers/retrieval.md"} <= pages
+
+
+def test_every_exported_name_is_on_a_docs_page():
+    import selfgraph
+
+    pages = doc_pages()
+    shown = {name for path, text in pages.items() if path.parts[0] == "docs" for name in re.findall(r"\w+", text)}
+    shown |= {name for page in ("README.md", "typescript/README.md") for name in re.findall(r"\w+", read(page))}
+    assert sorted(set(selfgraph.__all__) - shown) == []

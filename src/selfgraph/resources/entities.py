@@ -58,7 +58,7 @@ class Entities(Resource):
         **options: Unpack[_NoOptions],
     ) -> Entity:
         """Create one entity; fail if its id exists, except a placeholder is filled. Use
-        content.upsert_facts for idempotent upserts.
+        insert.facts for idempotent upserts.
 
         A placeholder with the same id becomes this entity, keeping its relations.
 

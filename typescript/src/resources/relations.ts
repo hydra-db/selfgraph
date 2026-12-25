@@ -118,7 +118,7 @@ export class Relations extends Resource {
   }
 
   /**
-   * Create a relation; fail if its current id exists, except a retired relation is reasserted. Use content.upsert_facts for idempotent upserts.
+   * Create a relation; fail if its current id exists, except a retired relation is reasserted. Use insert.facts for idempotent upserts.
    *
    * A reassertion carries exactly the given properties and emits a "relation_reasserted" warning naming the retired revision. With placeholders, an endpoint the graph does not hold is stored as a placeholder entity and reported as a "placeholder_created" warning, instead of failing.
    *

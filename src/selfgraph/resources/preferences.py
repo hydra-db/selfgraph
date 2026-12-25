@@ -46,7 +46,7 @@ class Preferences(Resource):
 
         The preference retires its current opposite stance on the same subject, key, and value with a
         "preference_superseded" warning, and gets a "preference_value_changed" warning when the subject's key holds
-        other values with the same stance. Use content.upsert_facts for idempotent upserts.
+        other values with the same stance. Use insert.facts for idempotent upserts.
 
         @param options (Any): extra option names to reject.
         @return (Preference): the created preference.
