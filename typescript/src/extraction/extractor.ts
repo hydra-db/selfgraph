@@ -893,7 +893,7 @@ export class LLMExtractor extends WarningSink implements Extractor {
    *
    * @param kind (HeldFact["kind"]): the kind of fact.
    * @param items (T[]): the extracted items, each with the quote the model gave when the pass asks for one.
-   * @param placed (Placed): the chunk the model read, and the evidence that cites it.
+   * @param placed (Placed): the chunk the model read, without a repeated table header, and the evidence that cites it.
    * @return (Array<T & { evidence: ChunkEvidence | null }>): the items to store with their evidence.
    */
   private grounded<T extends object>(
@@ -1041,13 +1041,14 @@ export class LLMExtractor extends WarningSink implements Extractor {
     if (fatal !== null) throw fatal;
 
     const version = this.sourceId === null ? null : ids.textVersionId(this.sourceId, document.text, this.sizes);
+    const cps = this.quoted.size ? Array.from(document.text) : [];
     calls.forEach(({ chunk, kind, model }, i) => {
       const baseUrl = (model as { base_url?: string | null }).base_url ?? null;
       const outcome = outcomes[i]!;
       const chunkId = version === null ? null : ids.chunkId(version, chunk.index);
       if ("apply" in outcome) {
         outcome.apply({
-          chunk,
+          chunk: { ...chunk, text: cps.slice(chunk.start_offset, chunk.end_offset).join("") },
           evidence: chunkId === null ? null : { source_id: this.sourceId!, chunk_id: chunkId },
         });
       } else {

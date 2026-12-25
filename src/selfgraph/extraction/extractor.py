@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Awaitable, Callable, Iterator, Mapping
+from dataclasses import replace
 from datetime import datetime
 from itertools import combinations
 from typing import Any, Literal
@@ -456,7 +457,7 @@ class LLMExtractor(_WarningSink):
 
         @param items (list[Any]): the extracted items, each with the quote the model gave.
         @param kind (str): the extraction pass.
-        @param chunk (Chunk): the chunk the model read.
+        @param chunk (Chunk): the chunk the model read, without a repeated table header.
         @param chunk_id (str | None): the chunk's id, or None without a source.
         @return (list[Any]): the items to store.
         """
@@ -579,7 +580,8 @@ class LLMExtractor(_WarningSink):
                     self._warnings.append(outcome)
                     continue
                 if kind in self._quoted:
-                    outcome = self._grounded(outcome, kind, chunk, cid)
+                    span = document.text[chunk.start_offset : chunk.end_offset]
+                    outcome = self._grounded(outcome, kind, replace(chunk, text=span), cid)
                 elif cid is not None:
                     outcome = [item.model_copy() for item in outcome]
                     for item in outcome:

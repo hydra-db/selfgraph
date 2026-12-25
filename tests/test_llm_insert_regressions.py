@@ -1,7 +1,8 @@
 import pytest
 from helpers import FakeLLM, fresh_graph, run
 
-from selfgraph import ExtractionError, relation_id
+from selfgraph import ExtractionError, HeldFact, relation_id
+from selfgraph._ops import restated_by_held
 from selfgraph.errors import HINTS
 
 
@@ -359,6 +360,28 @@ def test_a_pass_without_quotes_keeps_its_prompt_and_output_model():
         "_PreferencesOut": False,
         "_DecisionsOut": False,
     }
+
+
+def test_a_quote_from_a_continued_table_keeps_its_place_in_the_text():
+    text = "| Name | Team |\n|---|---|\n" + "".join(f"| Person{i} | Team{i} |\n" for i in range(40))
+    row = "| Person39 | Team39 |"
+    facts = [stated("Ann", "LEADS", "Acme", row), stated("Ann", "OWNS", "Acme", f"|---|---|\n{row}")]
+    g = quoted_graph("quotes-table", facts)
+    given = run(g.insert.extract(text, source_id="note", chunking="markdown", chunk_size=80, chunk_overlap=0))
+    cited = [(rel.type, ev.quote, ev.start_offset, ev.end_offset) for rel in given.relations for ev in rel.evidence]
+    assert cited == [("LEADS", row, text.index(row), text.index(row) + len(row))]
+
+
+def test_held_facts_read_the_older_facts_once(monkeypatch):
+    facts = [stated("Hub", "KNOWS", f"P{i}", f"Hub knows P{i}") for i in range(12)]
+    g = quoted_graph("quotes-reads", facts)
+    ids = {r.id for r in run(g.insert.text(". ".join(f["quote"] for f in facts), source_id="note")).relations}
+    read, reads = g.store.get_current_edge, []
+    monkeypatch.setattr(g.store, "get_current_edge", lambda ns, rid: reads.append(rid) or read(ns, rid))
+    held = [HeldFact(kind="relation", reason="quote_missing", fact=f) for f in facts[1:]]
+    first = relation_id("thing:hub", "KNOWS", "thing:p0")
+    assert run(restated_by_held(g.store, g.namespace, ids, held)) == ids - {first}
+    assert len(reads) == 12
 
 
 def test_a_held_fact_does_not_retire_the_same_fact_an_older_version_stated():

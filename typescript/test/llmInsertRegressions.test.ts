@@ -5,13 +5,16 @@ import {
   EntitiesOut,
   ExtractionError,
   type Extractor,
+  type HeldFact,
   ids,
   type LLMClient,
   PreferencesOut,
   RelationsOut,
+  relationId,
 } from "../src/index.js";
 import { setLogger } from "../src/internal/log.js";
 import { toIso } from "../src/internal/time.js";
+import { restatedByHeld } from "../src/ops.js";
 import { freshGraphs, KUZU_SPEC } from "./helpers.js";
 
 const graph = freshGraphs(KUZU_SPEC, "llm_regression");
@@ -141,6 +144,31 @@ it("a pass without quotes keeps its prompt and output model", async () => {
     preferences: [true, false],
     decisions: [true, false],
   });
+});
+
+it("a quote from a continued table keeps its place in the text", async () => {
+  const rows = Array.from({ length: 40 }, (_, i) => `| Person${i} | Team${i} |\n`).join("");
+  const text = `| Name | Team |\n|---|---|\n${rows}`;
+  const row = "| Person39 | Team39 |";
+  const relations = [stated("Ann", "LEADS", "Acme", row), stated("Ann", "OWNS", "Acme", `|---|---|\n${row}`)];
+  const g = graph({ llm: quoting({ relations }), llm_tasks: QUOTED });
+  const sizes = { chunking: "markdown", chunk_size: 80, chunk_overlap: 0 } as const;
+  const given = await g.insert.extract(text, { source_id: "note", ...sizes });
+  const cited = given.relations.flatMap((r) => r.evidence.map((e) => [r.type, e.quote, e.start_offset, e.end_offset]));
+  expect(cited).toEqual([["LEADS", row, text.indexOf(row), text.indexOf(row) + row.length]]);
+});
+
+it("held facts read the older facts once", async () => {
+  const facts = Array.from({ length: 12 }, (_, i) => stated("Hub", "KNOWS", `P${i}`, `Hub knows P${i}`));
+  const g = graph({ llm: quoting({ relations: facts }), llm_tasks: QUOTED });
+  const first = await g.insert.text(facts.map((f) => f.quote).join(". "), { source_id: "note" });
+  const found = first.relations.map((r) => r.id);
+  const read = vi.spyOn(g.store, "getCurrentEdge");
+  const held = facts.slice(1).map((fact) => ({ fact }) as unknown as HeldFact);
+  const left = found.filter((id) => id !== relationId("thing:hub", "KNOWS", "thing:p0"));
+  expect(await restatedByHeld(g.store, g.namespace, found, held)).toEqual(new Set(left));
+  expect(read).toHaveBeenCalledTimes(12);
+  read.mockRestore();
 });
 
 it("a held fact does not retire the same fact an older version stated", async () => {

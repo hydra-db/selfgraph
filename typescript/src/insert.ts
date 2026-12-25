@@ -443,7 +443,7 @@ async function finishSourceReplacement(
     stale.length > 0 && !args.replace && !args.finishes ? await ops.nodesById(tx, ns, L_ENTITY, stale) : null;
   const withheld = entities !== null && stale.some((id) => !entities.has(id));
   const kept =
-    args.incomplete && args.held !== null ? await ops.heldTargets(tx, ns, stale, args.held) : new Set<string>();
+    args.incomplete && args.held !== null ? await ops.heldTargets(tx, ns, stale, [args.held]) : new Set<string>();
   for (const id of await ops.restatedByHeld(tx, ns, stale, args.held_facts)) kept.add(id);
   if (kept.size) await ops.recordEvidence(tx, ns, kept, args.base_evidence, args.created_at);
   const [retired, notes, marks] =

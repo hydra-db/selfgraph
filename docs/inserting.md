@@ -416,7 +416,7 @@ model gave, the `source_id` and `chunk_id`, and a `reason`:
 |----------|---------|
 | `quote_missing` | The model gave no quote. |
 | `quote_too_short` | The quote has fewer than 3 characters. |
-| `quote_not_found` | The chunk does not hold the quote. |
+| `quote_not_found` | The chunk does not hold the quote outside a [repeated table header](#markdown). |
 
 - The check shows that the words are in the text, not that they state the fact.
 - Entities are not checked, so an entity can be stored with every fact about it held.
@@ -425,7 +425,9 @@ model gave, the `source_id` and `chunk_id`, and a `reason`:
 - `held` is not stored. The number of held facts is logged at WARNING, which is all
   `insert.extract` reports.
 - With `replace_source`, a held fact does not retire what older versions stated
-  between the same two entities.
+  between the same two entities. `insert.extract` does not return the held facts,
+  so storing its result with `insert.text(facts=..., replace_source=True)` can
+  still retire one an older version stated.
 - Turning `quotes` on or off changes the extraction settings, so the next
   `insert.text` or `sync` of a stored text extracts it again.
 

@@ -6552,27 +6552,23 @@ async def restated_by_held(runner: GraphPrimitives, ns: str, ids: Iterable[str],
     keys = ("from_entity", "to_entity", "subject_entity", "value_entity", "actor_entity", "outcome_entity")
     held_rows = cast("list[dict[str, Any]]", [held.fact for held in facts])
     rows = [row for fact in held_rows for row in (fact, *(fact.get("steps") or []))]
-    ends = [frozenset(row[key] for key in keys if (row.get(key) or "").strip()) for row in rows]
-    near = await held_targets(runner, ns, ids, frozenset().union(*ends))
-    found: set[str] = set()
-    for names in ends if near else ():
-        found |= await held_targets(runner, ns, near, names, every=True)
-    return found
+    ends = {frozenset(row[key] for key in keys if (row.get(key) or "").strip()) for row in rows}
+    return await held_targets(runner, ns, ids, ends, every=True)
 
 
 async def held_targets(
-    runner: GraphPrimitives, ns: str, ids: Iterable[str], names: frozenset[str], every: bool = False
+    runner: GraphPrimitives, ns: str, ids: Iterable[str], groups: Collection[frozenset[str]], every: bool = False
 ) -> set[str]:
     """List the relations, preferences, and decisions among some ids that touch an entity with one of some names.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param ids (Iterable[str]): the candidate ids.
-    @param names (frozenset[str]): the entity names or aliases to look for, matched by canonical name.
-    @param every (bool): list only the candidates whose every end has such a name.
+    @param groups (Collection[frozenset[str]]): sets of entity names or aliases to look for, matched by canonical name.
+    @param every (bool): list only the candidates whose every end has a name of one set.
     @return (set[str]): the candidates with an endpoint, subject, value, actor, or outcome of such a name.
     """
-    candidates = sorted(set(ids)) if names else []
+    candidates = sorted(set(ids)) if any(groups) else []
     traces = await _nodes_by_id(runner, ns, L_TRACE, candidates)
     ends: dict[str, set[str]] = {}
     for rid in candidates:
@@ -6581,13 +6577,17 @@ async def held_targets(
         elif (edge := await runner.get_current_edge(ns, rid)) is not None:
             ends[rid] = {edge["props"].get("subject_entity") or edge["from_id"], edge["to_id"]}
     rows = await _nodes_by_id(runner, ns, L_ENTITY, sorted({e for held in ends.values() for e in held}))
-    held: dict[str, set[str]] = {}
-    named = set()
-    for eid, row in rows.items():
-        wanted = held.setdefault(row["type"], {_ids._canonical_name(row["type"], n) for n in names})
-        if any(_ids._canonical_name(row["type"], n) in wanted for n in [row["name"], *(row.get("aliases") or [])]):
-            named.add(eid)
-    return {rid for rid, held in ends.items() if held & named and (not every or held <= named)}
+    called = {
+        eid: {(row["type"], _ids._canonical_name(row["type"], n)) for n in [row["name"], *(row.get("aliases") or [])]}
+        for eid, row in rows.items()
+    }
+    types = {row["type"] for row in rows.values()}
+    found: set[str] = set()
+    for names in groups:
+        wanted = {(etype, _ids._canonical_name(etype, n)) for etype in types for n in names}
+        named = {eid for eid, own in called.items() if own & wanted}
+        found.update(rid for rid, held in ends.items() if held & named and (not every or held <= named))
+    return found
 
 
 async def remove_source(

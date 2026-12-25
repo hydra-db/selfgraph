@@ -1948,7 +1948,7 @@ class SelfGraph:
                 stale = prior - produced - stated
                 if stale and not replace_source and not self._finishes_incomplete:
                     withheld = bool(stale - (await _ops._nodes_by_id(tx, ns, L_ENTITY, sorted(stale))).keys())
-                kept = await _ops.held_targets(tx, ns, stale, held) if incomplete and held is not None else set()
+                kept = await _ops.held_targets(tx, ns, stale, [held]) if incomplete and held is not None else set()
                 kept |= await _ops.restated_by_held(tx, ns, stale, held_facts)
                 if kept:
                     await _ops.record_evidence(tx, ns, kept, base_evidence, created_at)
