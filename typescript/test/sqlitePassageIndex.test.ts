@@ -68,11 +68,12 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
   });
 
   it("takes the words of an erased source out of the file", async () => {
-    const [g] = open("erased.sqlite");
+    const [g, store] = open("erased.sqlite");
     await g.insert.text("the passphrase is xylophonequartz", { source_id: "secret" });
     await g.insert.text("the invoice retry policy", { source_id: "kept" });
-    await g.search("passphrase", { kinds: ["passage"] });
+    expect((await store.passageIndex("words", ["xylophonequartz"]))![1].size).toBe(1);
     await g.sources.erase("secret");
+    expect((await store.passageIndex("words", ["xylophonequartz"]))![1].size).toBe(0);
     await g.close();
     const files = readdirSync(dir).filter((f) => f.startsWith("erased.sqlite"));
     const bytes = Buffer.concat(files.map((f) => readFileSync(join(dir, f))));
