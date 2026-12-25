@@ -13,6 +13,7 @@ import {
   ValidationError,
 } from "../errors.js";
 import { Lazy } from "../internal/lazy.js";
+import { log } from "../internal/log.js";
 import { isMissing, loadOptional, packageRequire } from "../internal/optional.js";
 import { pyRepr } from "../internal/py.js";
 import { LLM_DEFAULTS, LLMConfig, type ParsedLLMConfig, parseOrThrow } from "../models.js";
@@ -58,6 +59,16 @@ const PROVIDERS: Record<string, ProviderEntry> = {
 const COMPATIBLE: ProviderEntry = ["@ai-sdk/openai-compatible", "createOpenAICompatible"];
 const OLLAMA_BASE_URL = "http://localhost:11434/v1";
 const GOOGLE_KEY_ENV = ["GOOGLE_GENERATIVE_AI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"];
+const PROVIDER_KEYS: Record<string, string[]> = {
+  anthropic: ["ANTHROPIC_API_KEY"],
+  deepseek: ["DEEPSEEK_API_KEY"],
+  gemini: GOOGLE_KEY_ENV,
+  google: GOOGLE_KEY_ENV,
+  groq: ["GROQ_API_KEY"],
+  mistral: ["MISTRAL_API_KEY"],
+  openai: ["OPENAI_API_KEY"],
+  xai: ["XAI_API_KEY"],
+};
 // biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI escape codes start with the ESC control character.
 const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
 const KEY_HINT = `check the API key, set by ${KEY_SOURCES}`;
@@ -168,13 +179,7 @@ export function fatalError(exc: unknown, config: ErrorContext): ExtractionError 
         { cause: exc, code: "llm_auth_failed" },
       );
     }
-    const google = ["google", "gemini"].includes(provider.toLowerCase());
-    const keyVar = google ? `${GOOGLE_KEY_ENV.slice(0, -1).join(", ")}, or ${GOOGLE_KEY_ENV.at(-1)}` : envVar;
-    const own = keyVar ? `the provider's ${keyVar} variable` : "the provider's own key variable";
-    return new ExtractionError(`no API key for LLM provider ${provider}: pass ${KEY_SOURCES}, or set ${own}`, {
-      cause: exc,
-      code: "llm_auth_failed",
-    });
+    return noKey(provider, PROVIDER_KEYS[provider.toLowerCase()] ?? (envVar ? [envVar] : []), exc);
   }
   if (name === "GatewayAuthenticationError" || status === 401) {
     return new ExtractionError(`LLM authentication failed for provider ${provider}: ${KEY_HINT}`, {
@@ -197,6 +202,35 @@ export function fatalError(exc: unknown, config: ErrorContext): ExtractionError 
     );
   }
   return null;
+}
+
+/**
+ * Build the error for a provider that got no API key.
+ *
+ * @param provider (string): the configured provider.
+ * @param names (string[]): the provider's own key variables, or none when unknown.
+ * @param cause (unknown): the error behind it, if any.
+ * @return (ExtractionError): the llm_auth_failed error.
+ */
+function noKey(provider: string, names: string[], cause?: unknown): ExtractionError {
+  const list = names.length > 2 ? `${names.slice(0, -1).join(", ")}, or ${names.at(-1)}` : names.join(" or ");
+  const own = list ? `the provider's ${list} variable` : "the provider's own key variable";
+  return new ExtractionError(`no API key for LLM provider ${provider}: pass ${KEY_SOURCES}, or set ${own}`, {
+    cause,
+    code: "llm_auth_failed",
+  });
+}
+
+/**
+ * Warn when a provider that needs a key has none passed or set in its own variables; a base_url is not checked.
+ *
+ * @param config (ParsedLLMConfig): the parsed LLM settings.
+ * @return (void): nothing; logs the llm_auth_failed text the first call would throw.
+ */
+function warnMissingKey(config: ParsedLLMConfig): void {
+  const names = PROVIDER_KEYS[config.provider.toLowerCase()];
+  if (!names || config.api_key != null || config.base_url != null) return;
+  if (!names.some((name) => process.env[name]?.trim())) log(noKey(config.provider, names).message);
 }
 
 /**
@@ -523,7 +557,7 @@ export function buildEmbedder(model: EmbedderArg): Embedder {
  */
 export function buildLlmClient(config: LLMConfig | string): LLMClient {
   const parsed = checkLlmConfig(typeof config === "string" ? modelShorthand(config) : config);
-  return new AISDKClient(
+  const client = new AISDKClient(
     { config: parsed },
     parsed.temperature,
     parsed.max_retries,
@@ -531,6 +565,8 @@ export function buildLlmClient(config: LLMConfig | string): LLMClient {
     parsed.concurrency,
     parsed.max_tokens,
   );
+  warnMissingKey(parsed);
+  return client;
 }
 
 /**

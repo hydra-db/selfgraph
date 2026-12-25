@@ -505,7 +505,7 @@ context to answer from.
 
 ```python
 found = await graph.search("charge card", types=["Function"], k=5)
-found.hits[0].id  # "function:billing.chargecard"
+found.hits[0].id  # "function:src/billing.py:charge_card"
 ```
 
 | Field | Holds |

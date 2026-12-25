@@ -97,6 +97,19 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
+It prints:
+
+```text
+GRAPH [unsourced] | Jane Doe -[WORKS_AT]-> Acme
+GRAPH | Acme [Company]
+GRAPH | Jane Doe [Person]
+```
+
+`retrieve` returns context to pass to a model, not an answer. `GRAPH` lines are
+entities and relations; `SOURCE` lines quote the passages they came from, so
+facts inserted without text show only `GRAPH` lines, marked `[unsourced]`. See
+[context format](https://github.com/hydra-db/selfgraph/blob/main/docs/retrieval.md#context-format).
+
 These entities derive the ids `person:jane-doe` and `company:acme` from their
 `type` and `name`. See [Ids](https://github.com/hydra-db/selfgraph/blob/main/docs/resources.md#ids) for the id contract and explicit ids.
 
@@ -228,10 +241,11 @@ See [backends](https://github.com/hydra-db/selfgraph/blob/main/docs/backends.md)
 ## CLI and MCP
 
 ```bash
-export SELFGRAPH_AUTH=neo4j:password
-selfgraph --store neo4j --uri bolt://localhost:7687 insert text "Jane runs Acme." --source-id notes
-selfgraph --store neo4j --uri bolt://localhost:7687 retrieve "who runs Acme" --context-only
+selfgraph --store sqlite insert text "Jane runs Acme." --source-id notes
+selfgraph --store sqlite retrieve "who runs Acme" --context-only
 ```
+
+To keep a folder of notes in the graph, run `selfgraph sync notes/ --watch`. See [`sync`](https://github.com/hydra-db/selfgraph/blob/main/docs/cli.md#sync).
 
 [`selfgraph studio`](https://github.com/hydra-db/selfgraph/blob/main/docs/studio.md) opens the graph in a local web app. It needs the `mcp` extra.
 
@@ -270,7 +284,7 @@ Then restart the agent. In a virtual environment, use `pip install -U "selfgraph
 
 ## Documentation
 
-[Agent guide](https://github.com/hydra-db/selfgraph/blob/main/docs/agents.md), [quickstart](https://github.com/hydra-db/selfgraph/blob/main/docs/quickstart.md), [tutorial](https://github.com/hydra-db/selfgraph/blob/main/docs/tutorial/index.md), and [reference](https://github.com/hydra-db/selfgraph/blob/main/docs/reference/index.md).
+[Agent guide](https://github.com/hydra-db/selfgraph/blob/main/docs/agents.md), [quickstart](https://github.com/hydra-db/selfgraph/blob/main/docs/quickstart.md), [tutorial](https://github.com/hydra-db/selfgraph/blob/main/docs/tutorial/index.md), [CLI](https://github.com/hydra-db/selfgraph/blob/main/docs/cli.md), [answering safely](https://github.com/hydra-db/selfgraph/blob/main/docs/trust.md), [errors](https://github.com/hydra-db/selfgraph/blob/main/docs/errors.md), [code](https://github.com/hydra-db/selfgraph/blob/main/docs/code.md), [preferences](https://github.com/hydra-db/selfgraph/blob/main/docs/resources.md#preferences), and [reference](https://github.com/hydra-db/selfgraph/blob/main/docs/reference/index.md).
 
 ## Telemetry
 

@@ -43,9 +43,12 @@ expression or connect to a mapped table.
 ## Grounding a question
 
 [`check_answerable`](trust.md#check_answerable) matches a question against these
-terms before an agent answers:
+terms before an agent answers. The graph needs the `schema` from above:
 
 ```python
+from selfgraph import SelfGraph, SQLiteStore
+
+graph = SelfGraph(store=SQLiteStore(":memory:"), schema=schema)
 await graph.insert.facts({"entities": [{"name": "Acme", "type": "Company"}]})
 report = await graph.check_answerable("What is the staff size of the firm Acme by ad spend?")
 report.terms    # staff size -> headcount (definition), firm -> Company (type, certified), acme -> company:acme
