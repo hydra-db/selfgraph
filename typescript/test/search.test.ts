@@ -429,6 +429,12 @@ function suite(spec: StoreSpec): void {
 
   it("search and retrieve tokenize each passage once", async () => {
     const g = open();
+    const asked: unknown[] = [];
+    const noIndex = async (_ns: string, words: readonly string[]): Promise<null> => {
+      asked.push(words);
+      return null;
+    };
+    Object.defineProperty(g.store, "passageIndex", { value: noIndex });
     const texts = ["Ann charges every card on Monday.", "Bob paints murals in Zurich on Fridays."];
     for (const [i, text] of texts.entries()) await g.insert.text(text, { source_id: `s${i}` });
     passageDocs.clear();
@@ -437,6 +443,10 @@ function suite(spec: StoreSpec): void {
     const reads = vi.spyOn(passageDocs, "get");
     const writes = vi.spyOn(passageDocs, "set");
     expect(await g.search("charge card", { kinds: ["passage"] })).toEqual(first);
+    expect(asked).toEqual([
+      ["card", "charge"],
+      ["card", "charge"],
+    ]);
     expect((await g.retrieve("Ann charges card")).context).toContain("Ann charges every card");
     const [ann, bob] = texts.map((text) => ids.contentHash(new TextEncoder().encode(`\n${text}`)));
     const read = (key: string): number => reads.mock.calls.filter(([k]) => k === key).length;

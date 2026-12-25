@@ -379,6 +379,12 @@ def test_a_full_passage_cache_drops_every_eighth_entry(monkeypatch):
 
 def test_search_and_retrieve_tokenize_each_passage_once(monkeypatch):
     g = fresh_graph("search")
+    asked = []
+
+    async def no_index(ns, words):
+        asked.append(words)
+
+    g.store.passage_index = no_index
     texts = ["Ann charges every card on Monday.", "Bob paints murals in Zurich on Fridays."]
     for i, text in enumerate(texts):
         run(g.insert.text(text, source_id=f"s{i}"))
@@ -395,6 +401,7 @@ def test_search_and_retrieve_tokenize_each_passage_once(monkeypatch):
     monkeypatch.setattr(retrieval, "_token_list", lambda text: tokenized.append(text) or real(text))
     monkeypatch.setattr(retrieval, "_collect_passages", spy)
     assert run(g.search("charge card", kinds=["passage"])) == first
+    assert asked == [["card", "charge"]] * 2
     assert "Ann charges every card" in run(g.retrieve("Ann charges card")).context
     assert [list(c) for c in collected] == [[texts[0]]]
     assert len(cached) == len(texts)

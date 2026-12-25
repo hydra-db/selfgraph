@@ -721,6 +721,33 @@ class SQLiteStore(AutoCommitStore):
 
         return await self._off(read)
 
+    async def passage_holders(self, ns: str, names: list[list[str]], most: int) -> list[set[int]]:
+        """Find the current chunks of the word index that hold every word of a name, from its rarest word's rows.
+
+        @param ns (str): namespace.
+        @param names (list[list[str]]): each name's word stems, at least one.
+        @param most (int): stop reading a name's chunks after one more than this.
+        @return (list[set[int]]): the chunk numbers per name.
+        """
+        counted = "SELECT count(*) AS n FROM (SELECT 1 FROM passage_words_v1 WHERE word = ? LIMIT 1000)"
+        current = (
+            "SELECT w.chunk AS chunk FROM passage_words_v1 w CROSS JOIN passage_chunks_v1 c ON c.no = w.chunk "
+            "WHERE w.word = ? AND c.ns = ? AND EXISTS (SELECT 1 FROM nodes INDEXED BY passage_versions_v1 "
+            f"WHERE ns = c.ns AND id = c.version AND {_LIVE_VERSION})"
+        )
+        also = " AND EXISTS (SELECT 1 FROM passage_words_v1 o WHERE o.word = ? AND o.chunk = w.chunk)"
+
+        def read() -> list[set[int]]:
+            held = {word: self._fetch(counted, (word,))[0]["n"] for word in {w for name in names for w in name}}
+            found = []
+            for name in names:
+                rarest, *others = sorted(name, key=lambda word: (held[word], word))
+                sql = f"{current}{also * len(others)} LIMIT ?"
+                found.append({r["chunk"] for r in self._fetch(sql, (rarest, ns, *others, most + 1))})
+            return found
+
+        return await self._off(read)
+
     async def passage_orders(self, chunks: list[int]) -> dict[int, bytes]:
         """Read the stem order of some chunks of the word index.
 
