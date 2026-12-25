@@ -148,6 +148,7 @@ from selfgraph.schema import (
     as_schema,
     render_schema_catalog,
     require_schema_not_older,
+    schema_changes,
     validate_against_schema,
 )
 from selfgraph.schema_codegen import check_generated_properties
@@ -386,6 +387,25 @@ RULES_CASES = [
     ["Part", {"status": "shut", "qty": 6}],
     ["Part", {"qty": 0}],
 ]
+
+CLOSED_SPEC = {
+    "entities": [
+        {"name": "Item", "closed": True, "properties": [{"name": "qty", "type": "integer"}]},
+        {"name": "Part", "parent": "Item"},
+    ],
+    "relations": [{"type": "HOLDS", "closed": True}],
+}
+
+CLOSED_CASE = {
+    "entities": [
+        {"type": "Part", "name": "x", "properties": {"qty": 1, "color": "red", "gone": None}},
+        {"type": "items", "name": "y"},
+    ],
+    "relations": [
+        {"from_entity": "part:x", "type": "HOLD", "to_entity": "part:x"},
+        {"from_entity": "part:x", "type": "HOLDS", "to_entity": "part:x", "properties": {"since": 1}},
+    ],
+}
 
 BAD_RULES = [
     {"enum": []},
@@ -1232,7 +1252,7 @@ def generated_property_outcome(properties):
 def property_rules():
     """Check the value rules a schema property declares.
 
-    @return (dict): the parsed schema, the warnings per case, the prompt, the exports with what they drop, the error per invalid rule, and what each pattern accepts.
+    @return (dict): the parsed schema, the warnings per case, the prompt, the exports with what they drop, the error per invalid rule, what each pattern accepts, and the closed type warnings with the change from the rules schema.
     """
 
     def rule_warnings(schema, etype, properties):
@@ -1260,6 +1280,13 @@ def property_rules():
             for rule in BAD_RULES
         ],
         "patterns": [pattern_outcome(pattern) for pattern in PATTERNS.split(" ")],
+        "closed": [
+            [
+                {"code": w.code, "message": w.message}
+                for w in validate_against_schema(Extraction.model_validate(CLOSED_CASE), as_schema(CLOSED_SPEC))
+            ],
+            schema_changes(schema, as_schema(CLOSED_SPEC)),
+        ],
     }
 
 

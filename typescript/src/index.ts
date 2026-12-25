@@ -158,6 +158,7 @@ export {
   type RetrievalResult,
   type RetrievalSeed,
   type RetypeResult,
+  type SchemaViolation,
   type SearchHit,
   type SearchPassage,
   type SearchResult,

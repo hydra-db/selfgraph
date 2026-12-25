@@ -1020,6 +1020,16 @@ def test_a_non_utf8_input_file_reports_a_coded_error(capsys, tmp_path):
     assert "Traceback" not in err
 
 
+def test_a_yaml_schema_file_says_the_schema_must_be_json(capsys, tmp_path):
+    pytest.importorskip("kuzu")
+    bad = tmp_path / "schema.yaml"
+    bad.write_text("entities: []\n")
+
+    assert main(["--schema", str(bad), "entity", "list"]) == 2
+    err = capsys.readouterr().err
+    assert f"invalid JSON in {str(bad)!r} (the schema file must be JSON): Expecting value" in err
+
+
 def test_a_non_utf8_stdin_schema_reports_a_coded_error_under_surrogateescape():
     pytest.importorskip("kuzu")
     import selfgraph

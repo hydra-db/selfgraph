@@ -284,6 +284,7 @@ def _export_type(
         ("mappings", getattr(spec, "mappings", None)),
         ("definitions", getattr(spec, "definitions", None)),
         ("certified flag", spec.certified),
+        ("closed flag", spec.closed),
     ):
         if value:
             dropped.append(f"{label}.{field}")

@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { version } from "../package.json";
 import { moduleUrl } from "./internal/optional.js";
 import { pyRepr } from "./internal/py.js";
+import type { SchemaViolation } from "./models.js";
 
 export const HINTS = {
   invalid_argument:
@@ -132,6 +133,8 @@ export const WARNING_HINTS: Readonly<Record<string, string>> = {
   property_type_mismatch: "A property value does not match its declared type. Write the value as the declared type.",
   property_rule_violation:
     "A property value breaks a rule its schema declares: `enum`, `minimum`, `maximum`, or `pattern`. Write a value the message allows, or ask the user to change the rule.",
+  undeclared_property:
+    "A property is not declared on a type the schema marks `closed`. Use a declared property name, or ask the user to declare the property.",
   cardinality_violation:
     "An entity has fewer relations of a type in this insert than the schema's `min_count`. Add the missing relations, or check the schema with the user.",
   contradiction:
@@ -351,7 +354,23 @@ export class SelfGraphError extends Error {
   }
 }
 
-export class ValidationError extends SelfGraphError {}
+export class ValidationError extends SelfGraphError {
+  readonly violations: SchemaViolation[];
+
+  /**
+   * An error for input that fails validation, listing each schema violation of a strict write.
+   *
+   * @param message (string | undefined): what happened, with the fix when one applies.
+   * @param options ({ cause?: unknown; code?: ErrorCode; field?: string; violations?: SchemaViolation[] } | undefined): the cause, the code when not the class default, the argument at fault, and for schema_violation each violation found.
+   */
+  constructor(
+    message?: string,
+    options?: { cause?: unknown; code?: ErrorCode; field?: string; violations?: SchemaViolation[] },
+  ) {
+    super(message, options);
+    this.violations = options?.violations ?? [];
+  }
+}
 
 class ObjectError extends SelfGraphError {
   /**

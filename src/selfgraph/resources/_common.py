@@ -13,6 +13,7 @@ from .._unicode import lower
 from ..errors import ValidationError
 from ..ids import _has_control, type_name
 from ..models import InsertWarning, Page
+from ..schema import unknown_type_hint
 
 if TYPE_CHECKING:
     from ..client import SelfGraph
@@ -175,7 +176,7 @@ class Resource:
         """
         if declared or self._c._schema_mode == "off":
             return []
-        message = f"{kind} type {new!r} is not in the schema"
+        message = f"{kind} type {new!r} is not in the schema{unknown_type_hint(kind, new, self._c.schema)}"
         if self._c._schema_mode == "strict":
             raise ValidationError(message, code="schema_violation", field=field)
         return [InsertWarning(code=f"unknown_{kind}_type", message=message)]

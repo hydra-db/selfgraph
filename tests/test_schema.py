@@ -754,6 +754,84 @@ def test_strict_rejects_writes_before_touching_the_graph():
     assert [r.revision for r in run(g.relations.versions(rel.id))] == [1]
 
 
+CLOSED_SPEC = {
+    "entities": [
+        {"name": "Person", "closed": True, "properties": [{"name": "age", "type": "integer"}]},
+        {"name": "Manager", "parent": "Person", "properties": [{"name": "team"}]},
+        {"name": "Note"},
+    ],
+    "relations": [{"type": "WORKS_AT", "closed": True}],
+}
+
+
+def test_closed_types_report_undeclared_properties_and_unknown_types_name_the_closest():
+    g = fresh_graph("schema-closed", schema=CLOSED_SPEC)
+    result = run(
+        g.insert.facts(
+            {
+                "entities": [
+                    {"type": "Person", "name": "Ann", "properties": {"agee": 41}},
+                    {"type": "Manager", "name": "Bo", "properties": {"age": 5, "team": "x", "boss": "y"}},
+                    {"type": "Note", "name": "N", "properties": {"any": 1}},
+                    {"type": "Persons", "name": "Cy"},
+                ],
+                "relations": [
+                    {
+                        "from_entity": "person:ann",
+                        "type": "WORKS_AT",
+                        "to_entity": "note:n",
+                        "properties": {"since": 1},
+                    },
+                    {"from_entity": "person:ann", "type": "WORKS_ATT", "to_entity": "note:n"},
+                ],
+            }
+        )
+    )
+    assert [w.message for w in result.warnings] == [
+        "entity person:ann property 'agee' is not declared",
+        "entity manager:bo property 'boss' is not declared",
+        "entity persons:cy has unknown type 'Persons'; did you mean 'Person'?",
+        "relation person:ann -WORKS_AT-> note:n property 'since' is not declared",
+        "relation person:ann -WORKS_ATT-> note:n has unknown type 'WORKS_ATT'; did you mean 'WORKS_AT'?",
+    ]
+
+
+def test_a_strict_schema_violation_lists_each_violation():
+    g = fresh_graph("schema-violations", schema=CLOSED_SPEC, schema_mode="strict")
+    facts = {
+        "entities": [
+            {"type": "Robot", "name": "R2"},
+            {"type": "Person", "name": "Ann", "properties": {"age": "old", "agee": 41}},
+        ]
+    }
+    with pytest.raises(ValidationError) as exc:
+        run(g.insert.facts(facts))
+    assert exc.value.code == "schema_violation"
+    assert [v.model_dump() for v in exc.value.violations] == [
+        {
+            "code": "unknown_entity_type",
+            "message": "entity robot:r2 has unknown type 'Robot'",
+            "item": "robot:r2",
+            "property": None,
+            "value": "Robot",
+        },
+        {
+            "code": "property_type_mismatch",
+            "message": "entity person:ann property 'age' should be integer",
+            "item": "person:ann",
+            "property": "age",
+            "value": "old",
+        },
+        {
+            "code": "undeclared_property",
+            "message": "entity person:ann property 'agee' is not declared",
+            "item": "person:ann",
+            "property": "agee",
+            "value": 41,
+        },
+    ]
+
+
 def test_warn_mode_writes_and_logs_each_violation_and_off_mode_is_silent(caplog):
     g = schema_graph("warn")
     run(g.entities.create("Acme", "Company"))
