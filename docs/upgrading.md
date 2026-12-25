@@ -160,6 +160,11 @@ real path. Symlinks to a folder are not affected.
   in a value was in `missing`, and the verdict was `partial` or `not_answerable`. After: its
   status is `value`, and the verdict can be `answerable` or `uncertain`. To treat it as before,
   look for the status `value` in `terms`.
+- `retrieve` shows at most 200 characters of a property value in a context line. Before: one long
+  value could fill the budget and leave no facts. After: the line ends in `...`, and `subgraph`
+  keeps the whole value.
+- Without the `tokenizer` extra, `retrieve` counts tokens more strictly, so the same
+  `budget_tokens` holds fewer records. Raise the budget, or install the extra for exact counts.
 
 ## Changed ids
 

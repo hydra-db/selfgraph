@@ -288,6 +288,10 @@ than one, and pass no query with it. See [Retrieval](retrieval.md) and
 | `--k` | 20 | Seed entities. |
 | `--max-nodes` | 200 | Entity cap. |
 | `--budget-tokens` | 3000 | Context budget. |
+| `--max-passages` | 6 | Most source passages, 0 for graph records only. |
+| `--type` | | Keep only entities of this type and its subtypes, and the relations among them (repeatable). |
+| `--relation-type` | | Walk and keep only relations of this type (repeatable). |
+| `--source-id` | | Keep only the passages of this source and the facts it supports (repeatable). See [parameters](retrieval.md#parameters). |
 | `--as-of` | | Read the graph at this time. |
 | `--known-at` | | Read only what the graph held at this time. See [As the graph knew it](retrieval.md#as-the-graph-knew-it). |
 | `--valid-from`, `--valid-to`, `--valid-mode` | `overlaps` | Read over a range of event time instead. See [Over a range of event time](retrieval.md#over-a-range-of-event-time). |
@@ -306,6 +310,7 @@ the hits as JSON, best first, with no walk and no context. See
 |------|---------|---------|
 | `--type` | | Keep only entities of this type and its subtypes (repeatable). |
 | `--kind` | both | `entity` or `passage`. |
+| `--source-id` | | Keep only the passages of this source and the entities with evidence from it (repeatable). |
 | `--k` | 20 | Most hits. |
 | `--seeds` | by level | `bm25` or `synonyms`. |
 | `--rerank` | by level | `off` or `lexical`. |

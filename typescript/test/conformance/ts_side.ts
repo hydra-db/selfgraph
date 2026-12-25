@@ -19,7 +19,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import type { Driver } from "neo4j-driver";
 import { z } from "zod";
-import { type Chunking, chunkMarkdown, loadTokenizer } from "../../src/chunking.js";
+import { type Chunking, chunkMarkdown, estimateTokens, loadTokenizer } from "../../src/chunking.js";
 import { main as cliMain, exitCodeFor, kv } from "../../src/cli.js";
 import { assignIds, type FileFacts, fileFacts } from "../../src/code/facts.js";
 import { checkRoots, limitsOf, type Walk, walk } from "../../src/code/files.js";
@@ -3930,6 +3930,7 @@ const TOKEN_CHUNK_TEXTS = [
   "rocket \u{1f680} \x85\u{1f680} \ufeff\u{1f680} end",
   "\x85",
   "\ufeff",
+  "José Müller 12345 [Person] -[WORKS_AT]-> 東京 \u{1f600}!\nok",
 ];
 
 /**
@@ -3953,14 +3954,15 @@ export function nodePortOrder(folder: string): Record<string, unknown> {
 }
 
 /**
- * Count tokens and split chunks of texts with a NEL or a byte order mark.
+ * Count and estimate tokens and split chunks of texts with a NEL or a byte order mark.
  *
- * @return (Promise<unknown[]>): each text's token count and chunk offsets.
+ * @return (Promise<unknown[]>): each text's token count, token estimate, and chunk offsets.
  */
 export async function tokenChunks(): Promise<unknown[]> {
   const { countTokens, chunkText } = await loadTokenizer();
   return TOKEN_CHUNK_TEXTS.map((text) => ({
     tokens: countTokens(text),
+    estimate: estimateTokens(text),
     chunks: chunkText(text, { max_tokens: 3, overlap_tokens: 0 }).map((c) => [c.start_offset, c.end_offset]),
   }));
 }

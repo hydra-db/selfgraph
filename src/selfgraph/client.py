@@ -133,6 +133,7 @@ from .schema import (
     enforce_schema,
     log_schema_warnings,
     outdated_schema,
+    relation_type_forms,
     require_contradiction_mode,
     require_schema_for_mode,
     require_schema_mode,
@@ -206,6 +207,19 @@ def _warn_unisolated(store: GraphStore) -> None:
         "through one store object (docs/backends.md#concurrency)",
         type(store).__name__,
     )
+
+
+def _require_filters(**filters: object) -> None:
+    """Validate each filter list given to search or retrieve: a list of strings that names at least one.
+
+    @param filters (object): each filter by its option name, None when not given.
+    @return (None): nothing; raises ValidationError for the first bad one.
+    """
+    for name, given in filters.items():
+        if given is not None:
+            _ops._require_list(name, given)
+            if not given:
+                raise ValidationError(f"{name} must name at least one {name[:-1].replace('_', ' ')}", field=name)
 
 
 def _restated(
@@ -316,6 +330,10 @@ class _RetrieveOptions(TypedDict, total=False):
     rerank: tiers.RerankTier | None
     diversity: float
     context_format: ContextFormat | ContextRenderer
+    max_passages: int
+    types: list[str] | None
+    relation_types: list[str] | None
+    source_ids: list[str] | None
 
 
 class SelfGraph:
@@ -918,6 +936,10 @@ class SelfGraph:
         rerank: tiers.RerankTier | None = None,
         diversity: float = 0.0,
         context_format: ContextFormat | ContextRenderer = "prompt",
+        max_passages: int = 6,
+        types: list[str] | None = None,
+        relation_types: list[str] | None = None,
+        source_ids: list[str] | None = None,
         **options: Unpack[_NoOptions],
     ) -> RetrievalResult:
         """Retrieve graph context for a query via keyword seeds, or from given entities, and bounded traversal.
@@ -954,9 +976,16 @@ class SelfGraph:
             diversity: how far to move a context record that repeats the words of a higher one down before the
                 budget, from 0 for not at all to 1 for word overlap alone.
             context_format: a named or caller-supplied renderer.
+            max_passages: the most source passages to quote, 0 for graph records only.
+            types: keep only entities of these types and the relations among them; the walk still passes through
+                others, and entity_ids are always kept. A schema alias matches its type, and a type its subtypes.
+            relation_types: walk and keep only relations of these types; with a schema, an alias matches its type.
+            source_ids: keep only the passages of these sources, and the facts and entities with evidence from them
+                or that a kept fact names.
 
         Returns:
-            the seeds, the collected subgraph, the assembled context, and the hubs reached.
+            the seeds, the collected subgraph, the assembled context, and the hubs reached, with
+            context_tokens, omitted_records (the records the budget left out), and max_nodes_reached.
         """
         check_options(
             "retrieve",
@@ -980,6 +1009,10 @@ class SelfGraph:
                 "rerank",
                 "diversity",
                 "context_format",
+                "max_passages",
+                "types",
+                "relation_types",
+                "source_ids",
             ],
         )
         if query is None and entity_ids is None:
@@ -1000,12 +1033,19 @@ class SelfGraph:
         rerank_tier = self._rerank if rerank is None else self._rerank_tier(rerank)
         if not isinstance(walk_strategy, str):
             raise ValidationError(f"strategy must be a string, got {type_name(walk_strategy)}")
-        for name, value in (("depth", depth), ("k", k), ("max_nodes", max_nodes), ("budget_tokens", budget_tokens)):
+        for name, value in (
+            ("depth", depth),
+            ("k", k),
+            ("max_nodes", max_nodes),
+            ("budget_tokens", budget_tokens),
+            ("max_passages", max_passages),
+        ):
             _ops._require_int(name, value)
         depth = int(depth)
         k = int(k)
         max_nodes = int(max_nodes)
         budget_tokens = int(budget_tokens)
+        _require_filters(types=types, relation_types=relation_types, source_ids=source_ids)
         _ops._require_bool("skip_hubs", skip_hubs)
         _require_unit("diversity", diversity, finite=True, field="diversity")
         first = first_number(numbered)
@@ -1027,6 +1067,12 @@ class SelfGraph:
             rerank=rerank_tier,
             diversity=diversity,
             context_format=context_format,
+            max_passages=int(max_passages),
+            types=types,
+            relation_types=None
+            if relation_types is None
+            else frozenset(form for t in relation_types for form in relation_type_forms(t, self.schema)),
+            source_ids=source_ids,
         )
 
     @counted("check_citations")
@@ -1061,6 +1107,7 @@ class SelfGraph:
         valid_from: date | str | None = None,
         valid_to: date | str | None = None,
         valid_mode: Literal["overlaps", "starts"] = "overlaps",
+        source_ids: list[str] | None = None,
         **options: Unpack[_NoOptions],
     ) -> SearchResult:
         """Rank the entities and source passages that match a query, without walking the graph or building context.
@@ -1079,6 +1126,7 @@ class SelfGraph:
             valid_from: read the graph over a range of event time from here, as retrieve does.
             valid_to: the exclusive end of that range.
             valid_mode: "overlaps" or "starts", as retrieve takes it.
+            source_ids: keep only the passages of these sources and the entities with evidence from them.
 
         Returns:
             the hits as {kind, id, score, matched, entity or passage}, best first, ties by id, and
@@ -1087,17 +1135,25 @@ class SelfGraph:
         check_options(
             "search",
             options,
-            ["types", "kinds", "k", "seeds", "rerank", "as_of", "known_at", "valid_from", "valid_to", "valid_mode"],
+            [
+                "types",
+                "kinds",
+                "k",
+                "seeds",
+                "rerank",
+                "as_of",
+                "known_at",
+                "valid_from",
+                "valid_to",
+                "valid_mode",
+                "source_ids",
+            ],
         )
         if not isinstance(query, str):
             raise ValidationError(f"query must be a string, got {type_name(query)}")
         if not query.strip():
             raise ValidationError("query cannot be empty")
-        for name, given in (("types", types), ("kinds", kinds)):
-            if given is not None:
-                _ops._require_list(name, given)
-                if not given:
-                    raise ValidationError(f"{name} must name at least one {name[:-1]}", field=name)
+        _require_filters(types=types, kinds=kinds, source_ids=source_ids)
         wrong = next((kind for kind in kinds or () if kind not in KINDS), None)
         if wrong is not None:
             raise ValidationError(f"kinds must be entity or passage, got {wrong!r}", field="kinds")
@@ -1116,6 +1172,7 @@ class SelfGraph:
             seeds=seed_tier,
             rerank=rerank_tier,
             as_of=at,
+            source_ids=source_ids,
         )
 
     @_store_call

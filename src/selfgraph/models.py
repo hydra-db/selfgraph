@@ -1657,11 +1657,14 @@ class RetrievalResult(BaseModel):
     conflicts: list[RelationConflict] = Field(default_factory=list)
     truncated: bool = False
     similar: list[str] = Field(default_factory=list)
+    context_tokens: int = 0
+    omitted_records: int = 0
+    max_nodes_reached: bool = False
 
     @model_serializer(mode="wrap")
     def _omit_unnumbered(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        """Serialize the result, leaving out evidence when the context was not numbered, truncated when false, and
-        similar when empty.
+        """Serialize the result, leaving out evidence when the context was not numbered, truncated and
+        max_nodes_reached when false, and similar when empty.
 
         @param handler (SerializerFunctionWrapHandler): pydantic's default serializer.
         @return (dict[str, Any]): the serialized result.
@@ -1671,6 +1674,8 @@ class RetrievalResult(BaseModel):
             data.pop("evidence", None)
         if not self.truncated:
             data.pop("truncated", None)
+        if not self.max_nodes_reached:
+            data.pop("max_nodes_reached", None)
         if not self.similar:
             data.pop("similar", None)
         return data

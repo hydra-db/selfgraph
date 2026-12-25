@@ -23,6 +23,9 @@ print(result.context)
 | `conflicts` | Each endpoint of a collected relation that holds more relations of a type than the schema's `max_count` allows, as `{endpoint, side, type, relations}`, with every such relation id, collected or not, and each subject of collected preferences whose key holds more than one value with the same stance. See [conflicting facts](#conflicting-facts). |
 | `evidence` | Only with `numbered`: each numbered record as `{n, kind, id, text, source_id, source_version, source_ids}`. See [citing the context](#citing-the-context). |
 | `similar` | Only with `reason="empty_graph"` and a match: the namespaces holding data whose names differ from this one only by case or by `-`, `_`, `.`, and spaces, in name order. |
+| `context_tokens` | The tokens in `context`, counted as `budget_tokens` counts them. |
+| `omitted_records` | The collected records the budget left out of `context`: passages, relations, preferences, decisions, and entities. |
+| `max_nodes_reached` | Only when true: `max_nodes` stopped the walk with more entities to reach. Raise `max_nodes` or `depth` limits to see them. |
 
 Passages come only from `insert.text` calls made with a `source_id`. A graph
 built with `insert.facts` returns relation and entity lines but no passages.
@@ -156,9 +159,17 @@ structured `subgraph` values, IDs, and certification state are unchanged. It is
 a separation of data from SDK trust labels, not a general prompt-injection
 defense. Headers, escaping, and line separators count toward `budget_tokens`.
 Records are counted incrementally, including their joining newlines. Without
-the optional tokenizer, conservative rounding can leave part of the budget
-unused. A tiny budget may return only an incomplete prefix, which carries no
-metadata.
+the optional `tokenizer` extra, tokens are estimated per run of text: one per 4
+ASCII letters, 3 digits, or 2 punctuation marks, one per newline, and one per
+2 UTF-8 bytes of other text, 3 per emoji. The estimate stays above the real
+count on English, names with digits, accented names, and Chinese or Japanese
+text, so it leaves 10 to 40% of the budget unused there. `count_tokens` keeps
+its plain length estimate for chunking. A tiny budget may return only an
+incomplete prefix, which carries no metadata.
+
+A property value longer than 200 characters is cut to its first 200 in its
+context line and ends in `...`, so one long value cannot fill the budget and
+push out the facts behind it. `subgraph` keeps the whole value.
 
 ### Conflicting facts
 
@@ -242,13 +253,61 @@ await graph.retrieve(
     numbered=False,      # True, or the first number, to number the records for citing
     rerank=None,         # "off", "lexical", or "embeddings"; default by level
     diversity=0.0,       # 0 to 1: move records that repeat a higher one down
+    max_passages=6,      # source passages to quote, 0 for graph records only
+    types=None,          # keep only entities of these types
+    relation_types=None, # walk and keep only these relation types
+    source_ids=None,     # keep only what these sources support
 )
 ```
 
 `query` and `entity_ids` are mutually exclusive. Supply exactly one.
 Passing both or neither raises `ValidationError`, as does an empty `query`
-(`query cannot be empty`), a negative `depth`, a `k`, `max_nodes`, or
-`budget_tokens` below 1, or a `diversity` outside 0 to 1.
+(`query cannot be empty`), a negative `depth` or `max_passages`, a `k`,
+`max_nodes`, or `budget_tokens` below 1, a `diversity` outside 0 to 1, or an
+empty `types`, `relation_types`, or `source_ids`.
+
+- `max_passages` caps the source passages, which come before the graph records
+  and take at most 60% of the budget.
+- `types` keeps the entities of those types, with their schema subtypes and
+  aliases, and the relations among them. The walk still passes through other
+  entities, so two people who work at one company are both kept with
+  `types=["Person"]`, without the relations through the company. The
+  `entity_ids` you pass are always kept.
+- `relation_types` walks and keeps only relations of those types, a schema
+  alias matching its type. Preferences and decisions are not relations and are
+  kept.
+- `source_ids` keeps the passages of those sources, and the relations,
+  preferences, decisions, and entities whose evidence comes from one of them,
+  with the entities those relations and preferences name. A fact with no
+  evidence, such as one written with `relations.create`, is left out.
+- With none of them set, the context is the same as before they existed.
+
+CLI: `--max-passages`, `--type`, `--relation-type`, `--source-id` (the last
+three repeatable). MCP: `retrieve` with the same names.
+
+## Choosing the settings
+
+The defaults suit a question about a few entities in a small graph. Change one
+setting at a time and read `context_tokens`, `omitted_records`, and
+`max_nodes_reached` to see what it did.
+
+- `k`: lower it, to 5 or so, when the question names one thing and unrelated
+  entities that share a word with it crowd the context. Raise it when the
+  question names many things, or `seeds` misses one you expected.
+- `budget_tokens`: raise it when `omitted_records` is high and the answer is
+  missing; lower it when the model gets lost in a long context or costs too
+  much. A budget does not change what is collected, only what is shown.
+- `rerank="lexical"`: turn it on when a tight budget cuts the records that
+  hold the query's words in favor of nearer ones. It reorders by word match
+  instead of graph distance, so it helps keyword questions and can hurt
+  questions about how things connect.
+- `diversity`: set it to 0.5 to 0.7 when several passages or records say the
+  same thing and push out the one that differs, such as notes repeated across
+  chat turns. Leave it at 0 for a single source.
+- `max_nodes` and `depth`: raise them when `max_nodes_reached` is true and the
+  answer is further out; lower `depth` to 1 for facts about one entity only.
+- `max_passages`: set 0 to answer from graph facts alone, or raise it when the
+  answer is in text no fact holds.
 
 ## Which one do I want: neighbors or retrieve from entity ids?
 
@@ -280,7 +339,9 @@ await graph.retrieve(null, { entity_ids: ["service:auth"], depth: 2, budget_toke
   `ValidationError`.
 - `result.query` is `""` and `result.tiers["seeds"]` is `entity_ids`.
 - Passages rank by the names and aliases of the given entities, in place of
-  query words.
+  query words. A passage behind a reached entity that names none of them, such
+  as a chat turn that says "I", still comes after those that do, so the text
+  behind a returned fact is quoted.
 - `strategy`, `depth`, `max_nodes`, `skip_hubs`, `as_of`, `known_at`, the
   context format, and its trust marks work as they do for a query.
 
@@ -516,6 +577,8 @@ found.hits[0].id  # "function:billing.chargecard"
 - Entities come from the [seeding tiers](#seeding-tiers), with their seed
   score. `types` keeps only those types and their schema subtypes, ignoring
   case, a schema alias matching its type. `kinds` takes `entity`, `passage`, or both (the default).
+  `source_ids` keeps only the passages of those sources and the entities with
+  evidence from one of them.
 - Passages are the chunks of every source version `retrieve` could quote,
   scored by BM25 against the chunk text. A passage that holds two query words
   next to each other, in the query's order, gets a bonus for each such pair, so
@@ -539,7 +602,7 @@ found.hits[0].id  # "function:billing.chargecard"
   are kept. With `rerank` off, entity and passage scores are on their own
   scales; a [rerank](#reranking) tier rescores every hit on one.
 - Placeholders are found like any entity, a deleted entity never. `as_of` and
-  `known_at` read as in `retrieve`. An empty `query`, `types`, or `kinds`, an
+  `known_at` read as in `retrieve`. An empty `query`, `types`, `kinds`, or `source_ids`, an
   unknown kind, or a `k` below 1 raises `ValidationError`.
 
 **Cost.** Entities cost what seeding costs. Passages read every chunk of the

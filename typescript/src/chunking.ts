@@ -31,12 +31,14 @@ const CLOSING = /(?:^|[ \t]+)#+$/;
 const FENCE = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/;
 const FENCE_END = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 const LIST = /^( {0,3})(?:[-*+]|\d{1,9}[.)])(?=[ \t]|$)/;
+const RUN = /([A-Za-z]+)|([0-9]+)|([\x80-\u{10ffff}]+)|(\n)|[!-/:-@[-`{-~]+/gu;
 
 let encoder: Encoder | null | undefined;
 let loading: Promise<void> | null = null;
 
 export interface Tokenizer {
   countTokens: typeof countTokens;
+  contextTokens: typeof contextTokens;
   chunkText: typeof chunkText;
   /** False when counts and chunks use the character estimate in place of a tokenizer. */
   exact: boolean;
@@ -179,7 +181,7 @@ export async function loadTokenizer(): Promise<Tokenizer> {
     );
     await loading;
   }
-  return { countTokens, chunkText, exact: Boolean(encoder) };
+  return { countTokens, contextTokens, chunkText, exact: Boolean(encoder) };
 }
 
 /**
@@ -212,6 +214,39 @@ function encode(enc: Encoder, text: string): number[] {
 export function countTokens(text: string): number {
   if (!encoder) return Math.max(1, Math.floor(cpLen(text) / CHARS_PER_TOKEN));
   return encode(encoder, text).length;
+}
+
+/**
+ * Count tokens with the tokenizer when loaded, else by estimateTokens, as retrieve's budget counts them.
+ *
+ * @param text (string): the text to measure.
+ * @return (number): the token count, 0 for empty text.
+ */
+export function contextTokens(text: string): number {
+  return encoder ? encode(encoder, text).length : estimateTokens(text);
+}
+
+/**
+ * Estimate tokens per run of text so the count stays above the tokenizer's on most text: a run of ASCII letters counts one token per 4 letters, digits one per 3, punctuation one per 2, a newline one, and other characters one per 2 UTF-8 bytes, an emoji 3.
+ *
+ * @param text (string): the text to measure.
+ * @return (number): the estimate, 0 for empty text.
+ */
+export function estimateTokens(text: string): number {
+  let total = 0;
+  for (const [run, letters, digits, wide, newline] of text.matchAll(RUN)) {
+    if (letters) total += Math.ceil(letters.length / 4);
+    else if (digits) total += Math.ceil(digits.length / 3);
+    else if (wide) {
+      let units = 0;
+      for (const c of wide) {
+        const cp = c.codePointAt(0)!;
+        units += cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 6;
+      }
+      total += Math.ceil(units / 2);
+    } else total += newline ? 1 : Math.ceil(run.length / 2);
+  }
+  return total;
 }
 
 /**

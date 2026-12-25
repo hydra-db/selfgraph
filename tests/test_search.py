@@ -213,6 +213,22 @@ def test_search_reads_the_graph_as_of_a_time_and_skips_replaced_passages():
     assert "style:mural-painting" in [h.id for h in run(g.search("murals")).hits]
 
 
+def test_search_keeps_only_the_passages_and_entities_of_the_given_sources():
+    facts = {"entities": [{"type": "City", "name": "Lisbon"}]}
+    with mcp_session("search") as srv:
+        g = run(srv._graph_handle())
+        run(g.insert.text("Ann moved to Lisbon.", source_id="turn-1", facts=facts))
+        run(g.insert.text("Lisbon trams are yellow.", source_id="turn-2", facts={"entities": []}))
+        hits = run(g.search("Lisbon", source_ids=["turn-2"])).hits
+        assert [(h.kind, h.passage.source_id if h.passage else h.id) for h in hits] == [("passage", "turn-2")]
+        hits = run(g.search("Lisbon", source_ids=["turn-1"])).hits
+        assert sorted(h.passage.source_id if h.passage else h.id for h in hits) == ["city:lisbon", "turn-1"]
+        out = run(srv.search("Lisbon", source_ids=["turn-2"]))
+        assert [h["passage"]["source_id"] for h in out["hits"]] == ["turn-2"]
+    with pytest.raises(ValidationError, match="source_ids must name at least one source id"):
+        run(fresh_graph("search").search("a", source_ids=[]))
+
+
 @pytest.mark.parametrize(
     ("kwargs", "message"),
     [
