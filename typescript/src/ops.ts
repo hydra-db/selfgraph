@@ -6045,9 +6045,25 @@ export async function scheduledVersions(
     }
   }
   const ids = [...held].filter((oid) => relations || lower(oid.split(":", 1)[0]!) !== "relation").sort(comparePy);
+  return factVersions(runner, ns, ids);
+}
+
+/**
+ * Read every version of many relations and preferences.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param ids (string[]): relation and preference ids.
+ * @return (Promise<Map<string, (Relation | Preference)[]>>): the versions of each stored one by id.
+ */
+async function factVersions(
+  runner: Runner,
+  ns: string,
+  ids: string[],
+): Promise<Map<string, (Relation | Preference)[]>> {
+  const rids = ids.filter((oid) => lower(oid.split(":", 1)[0]!) === "relation");
   const found = new Map<string, (Relation | Preference)[]>();
-  for (const [rid, edges] of await relationVersions(runner, ns, relations ? ids : []))
-    found.set(rid, edges.map(relationOf));
+  for (const [rid, edges] of await relationVersions(runner, ns, rids)) found.set(rid, edges.map(relationOf));
   for (const batch of batches(
     ids.filter((pid) => !found.has(pid)),
     RELATION_ID_BATCH,
@@ -6066,6 +6082,28 @@ export async function scheduledVersions(
     }
   }
   return found;
+}
+
+/**
+ * Keep the relations and preferences that were valid once and no longer are at a time.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param ids (string[]): relation and preference ids.
+ * @param asOf (AsOf | null): the time to judge at, or null for now.
+ * @return (Promise<Set<string>>): the ids whose versions had begun by then with none valid then.
+ */
+export async function supersededFacts(
+  runner: Runner,
+  ns: string,
+  ids: string[],
+  asOf: AsOf | null,
+): Promise<Set<string>> {
+  const at = asOf ?? { valid: now(), known: null };
+  const begun = (v: Relation | Preference): boolean =>
+    knownBy(v.created_at, at.known) && epochMicros(effectiveTime(asKnown(v, at.known))) <= epochMicros(at.valid);
+  const versions = [...(await factVersions(runner, ns, ids))];
+  return new Set(versions.filter(([, vs]) => versionAsOf(vs, at) === null && vs.some(begun)).map(([oid]) => oid));
 }
 
 export type ScheduleHeld = Map<string, readonly [string, Map<string, (Relation | Preference)[]> | null]>;

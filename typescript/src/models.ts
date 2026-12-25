@@ -1153,7 +1153,7 @@ export type CitationEvidence =
 
 type CitationRecord = Pick<ContextEvidence, "n" | "text"> & Partial<Pick<ContextEvidence, "kind" | "id">>;
 
-export type ContextLabel = "certified" | "conflict" | "unsourced" | "via_hub" | "reversed";
+export type ContextLabel = "certified" | "conflict" | "unsourced" | "via_hub" | "reversed" | "superseded";
 
 export interface ContextRecord {
   kind: ContextEvidence["kind"];

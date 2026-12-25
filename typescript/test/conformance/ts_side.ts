@@ -67,6 +67,7 @@ import type {
   QuoteCheck,
   Relation,
   RetrievalResult,
+  RetrieveOptions,
   SearchOptions,
   SnapshotNode,
   SourceEraseResult,
@@ -6272,6 +6273,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   out.retrieval_passage_ranking = await passageRanking(graph);
   out.retrieval_phrase_ranking = await phraseRanking(graph);
   out.retrieval_rerank = await rerankTiers(graph);
+  out.retrieval_superseded = await supersededContext(graph);
   out.retrieval_plural_seeds = await pluralSeeds(graph);
   out.retrieval_weak_seeds = await weakSeeds(graph);
   out.search = await searchHits(graph);
@@ -7096,6 +7098,44 @@ async function phraseRanking(
  * @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
  * @return (Promise<unknown>): each tier's reported tiers and contexts, and the errors.
  */
+async function supersededContext(graph: SelfGraph): Promise<unknown> {
+  const livesIn = { type: "LIVES_IN", from: { types: ["Person"], max_count: 1 }, to: { types: ["City"] } };
+  const g = new SelfGraph(graph.store, {
+    namespace: `${graph.namespace}_superseded`,
+    schema: { relations: [livesIn] },
+    contradiction: "supersede",
+  });
+  const cities = ["Hamburg", "Berlin", "Paris", "Oslo", "Rome", "Madrid", "Lisbon", "Munich"];
+  for (const [i, city] of cities.entries()) {
+    const event_time = `${2010 + i}-03-01`;
+    const facts = {
+      entities: [
+        { type: "Person", name: "Ann" },
+        { type: "City", name: city },
+      ],
+      relations: [{ from_entity: "person:ann", type: "LIVES_IN", to_entity: `city:${city.toLowerCase()}`, event_time }],
+    };
+    await g.insert.text(`Ann lives in ${city}.`, { source_id: city, event_time, facts });
+  }
+  for (const [i, status] of (["reversed", "reversed", "active"] as const).entries()) {
+    const fields = { id: `decision:${i}`, outcome_entity: "person:ann", status };
+    await g.decisions.create(`Where Ann lives, take ${i}`, fields);
+  }
+  const out: unknown[] = [];
+  const reads: RetrieveOptions[] = [
+    {},
+    { budget_tokens: 60 },
+    { rerank: "lexical", diversity: 0.5 },
+    { as_of: "2012-06-01" },
+    { context_format: "compact", numbered: true },
+  ];
+  for (const options of reads) {
+    const found = await g.retrieve("Where does Ann live?", options);
+    out.push([found.context, found.context_records.map((r) => [r.id, r.labels])]);
+  }
+  return out;
+}
+
 async function rerankTiers(graph: SelfGraph): Promise<unknown> {
   const people = {
     entities: [

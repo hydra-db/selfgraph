@@ -5521,10 +5521,22 @@ async def scheduled_versions(
     held = {oid for oid, day in _loads(node.get("ids"), {}).items() if day >= today}
     for bucket in (await _nodes_by_id(runner, ns, L_SCHEDULE, _schedule_buckets(counts, months))).values():
         held.update(oid for oid, day in _loads(bucket["ids"], {}).items() if day >= today)
-    ids = sorted(oid for oid in held if relations or lower(oid.partition(":")[0]) != "relation")
+    return await _fact_versions(
+        runner, ns, sorted(oid for oid in held if relations or lower(oid.partition(":")[0]) != "relation")
+    )
+
+
+async def _fact_versions(runner: GraphPrimitives, ns: str, ids: list[str]) -> dict[str, list[Any]]:
+    """Read every version of many relations and preferences.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param ids (list[str]): relation and preference ids.
+    @return (dict[str, list[Any]]): the versions of each stored one by id.
+    """
+    rids = [oid for oid in ids if lower(oid.partition(":")[0]) == "relation"]
     found: dict[str, list[Any]] = {
-        rid: [_relation_of(e) for e in edges]
-        for rid, edges in (await _relation_versions(runner, ns, ids if relations else [])).items()
+        rid: [_relation_of(e) for e in edges] for rid, edges in (await _relation_versions(runner, ns, rids)).items()
     }
     by_id = getattr(runner, "edge_versions", None)
     for batch in _batches([pid for pid in ids if pid not in found], _RELATION_ID_BATCH):
@@ -5535,6 +5547,26 @@ async def scheduled_versions(
             if _is_preference_type(edge["type"]):
                 found.setdefault(edge["props"]["id"], []).append(_preference_of(edge))
     return found
+
+
+async def superseded_facts(runner: GraphPrimitives, ns: str, ids: list[str], as_of: AsOf | None) -> set[str]:
+    """Keep the relations and preferences that were valid once and no longer are at a time.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param ids (list[str]): relation and preference ids.
+    @param as_of (AsOf | None): the time to judge at, or None for now.
+    @return (set[str]): the ids whose versions had begun by then with none valid then.
+    """
+    at = as_of or AsOf(now())
+    return {
+        oid
+        for oid, versions in (await _fact_versions(runner, ns, ids)).items()
+        if version_as_of(versions, at) is None
+        and any(
+            _known_by(v.created_at, at.known) and effective_time(_as_known(v, at.known)) <= at.valid for v in versions
+        )
+    }
 
 
 async def _scheduled_held(
