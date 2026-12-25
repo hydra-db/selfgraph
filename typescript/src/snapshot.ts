@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { StoreError, ValidationError } from "./errors.js";
+import { evidenceId } from "./ids.js";
 import { isPlainObject, pyRepr } from "./internal/py.js";
 import {
   L_CHUNK,
@@ -20,10 +21,17 @@ import {
   preferenceStanceOf,
   R_HAS_PROFILE,
 } from "./labels.js";
-import type { DropNamespaceResult } from "./models.js";
+import type { DropNamespaceResult, Evidence } from "./models.js";
 import * as ops from "./ops.js";
 import type { EdgeRow, EdgeWrite, GraphPrimitives, NodeRow, Props } from "./protocols.js";
-import { decodeEntity, decodeEvidence, decodeSourceVersion, decodeTombstone, decodeTrace } from "./serde.js";
+import {
+  decodeEntity,
+  decodeEvidence,
+  decodeSourceVersion,
+  decodeTombstone,
+  decodeTrace,
+  encodeEvidenceProps,
+} from "./serde.js";
 import { typeName } from "./validate.js";
 
 const SNAPSHOT_VERSION = 1;
@@ -112,6 +120,102 @@ export async function snapshotRows(reader: GraphPrimitives, ns: string): Promise
   }
   const count = (kind: string) => rows.filter((row) => row.kind === kind).length;
   return [...rows, { kind: "end", nodes: count("node"), edges: count("edge") }];
+}
+
+interface StatedFacts {
+  versions: Map<string, Props>;
+  stamped: Map<string, string[]>;
+  citing: Map<string, Set<string>>;
+  facts: Map<string, { stamps: Set<string>; named: Set<string>; decision: boolean }>;
+}
+
+/**
+ * Index the source versions, evidence, preferences, and decisions of a snapshot.
+ *
+ * @param rows (readonly SnapshotRow[]): a namespace's snapshot rows.
+ * @return (StatedFacts): the versions by id, their ids by created_at, the versions citing each target, and each preference or decision with its created_at stamps and the entities it names.
+ */
+function statedFacts(rows: readonly SnapshotRow[]): StatedFacts {
+  const versions = new Map<string, Props>();
+  const stamped = new Map<string, string[]>();
+  const citing = new Map<string, Set<string>>();
+  const facts: StatedFacts["facts"] = new Map();
+  for (const row of rows) {
+    if (row.kind === "node") {
+      const props = row.props;
+      const id = props.id as string;
+      const stamp = props.created_at as string;
+      if (row.label === L_SOURCE_VERSION && props.source_id && stamp) {
+        versions.set(id, props);
+        stamped.set(stamp, [...(stamped.get(stamp) ?? []), id]);
+      } else if (row.label === L_EVIDENCE) {
+        const target = props.target_id as string;
+        citing.set(target, (citing.get(target) ?? new Set()).add(props.source_version as string));
+      } else if (row.label === L_TRACE) {
+        const named = [props.actor_entity, props.outcome_entity].filter((e) => typeof e === "string");
+        const stamps = [stamp, props.updated_at as string].filter((at) => at != null);
+        facts.set(id, { stamps: new Set(stamps), named: new Set(named), decision: true });
+      }
+    } else if (row.kind === "edge" && row.from_label === L_PROFILE && preferenceStanceOf(row.type)) {
+      const id = row.props.id as string;
+      const named = new Set([row.props.subject_entity as string, row.to_id]);
+      const fact = facts.get(id) ?? { stamps: new Set(), named, decision: false };
+      fact.stamps.add(row.props.created_at as string);
+      facts.set(id, fact);
+    }
+  }
+  return { versions, stamped, citing, facts };
+}
+
+/**
+ * Add the evidence 0.3.0 did not store for the preferences and decisions a source stated, so that editing or retiring
+ * the source retires them.
+ *
+ * 0.3.0 stamped a source version and all it stated with one created_at, so a fact is matched to the one version with
+ * its stamp, and to the current version of that source when it names the same entities. A preference that the current
+ * version of another source may also state is left as it is. A decision is also recorded under each later
+ * current version that names the same entities, so it stays until none of them may state it.
+ *
+ * @param rows (readonly SnapshotRow[]): a namespace's snapshot rows.
+ * @return (SnapshotRow[]): the rows with the missing evidence rows, and the end row's count, added.
+ */
+export function withSourceEvidence(rows: readonly SnapshotRow[]): SnapshotRow[] {
+  const { versions, stamped, citing, facts } = statedFacts(rows);
+  const sourceOf = (version: string) => versions.get(version)!.source_id as string;
+  const added: SnapshotNode[] = [];
+  for (const [target, { stamps, named, decision }] of facts) {
+    const held = citing.get(target) ?? new Set();
+    const stating = [...stamps]
+      .map((stamp) => stamped.get(stamp) ?? [])
+      .filter((ids) => ids.length === 1 && !held.has(ids[0]!))
+      .map((ids) => ids[0]!);
+    if (!stating.length) continue;
+    const sources = new Set(stating.map(sourceOf));
+    const [first, ...rest] = [...named].map((id) => citing.get(id) ?? new Set<string>());
+    let naming = [...(first ?? [])].filter(
+      (v) => versions.has(v) && versions.get(v)!.replaced_by == null && !held.has(v) && rest.every((ids) => ids.has(v)),
+    );
+    if (decision) {
+      const [stated] = [...stamps].sort();
+      naming = naming.filter((v) => (versions.get(v)!.created_at as string) > stated!);
+    } else if (naming.some((v) => !sources.has(sourceOf(v)))) continue;
+    for (const version of [...new Set([...stating, ...naming])].sort()) {
+      const evidence: Evidence = {
+        source_id: sourceOf(version),
+        source_version: version,
+        chunk_id: null,
+        quote: null,
+        start_offset: null,
+        end_offset: null,
+        confidence: null,
+      };
+      const props = encodeEvidenceProps({ ns: "", id: evidenceId(target, evidence), target_id: target, evidence });
+      const created_at = versions.get(version)!.created_at;
+      added.push({ kind: "node", label: L_EVIDENCE, props: { ...local(props), created_at } });
+    }
+  }
+  const end = rows.at(-1) as SnapshotEnd;
+  return [...rows.slice(0, -1), ...added, { ...end, nodes: end.nodes + added.length }];
 }
 
 /**

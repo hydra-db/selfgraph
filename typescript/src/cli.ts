@@ -157,7 +157,7 @@ import {
 import { CONTRADICTION_MODES, type ContradictionMode, SCHEMA_MODES, type Schema } from "./schema.js";
 import { generateSchemaTypes } from "./schemaCodegen.js";
 import { fromOssie } from "./schemaImport.js";
-import { holdsRows, ImportReceipt, migrationReceipt } from "./snapshot.js";
+import { holdsRows, ImportReceipt, migrationReceipt, withSourceEvidence } from "./snapshot.js";
 import { parseAuth } from "./stores/bolt.js";
 import { databasePath, KuzuStore } from "./stores/kuzu.js";
 import { LadybugStore } from "./stores/ladybug.js";
@@ -994,7 +994,7 @@ export async function copyGraph(
     try {
       for (const ns of names) {
         if (signal) break;
-        const rows = await inNamespace(source, ns, options, (g) => g.exportSnapshot());
+        const rows = withSourceEvidence(await inNamespace(source, ns, options, (g) => g.exportSnapshot()));
         const receipt = new ImportReceipt();
         written.set(ns, receipt);
         const counts = await migrationReceipt.run(receipt, () =>

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextvars import ContextVar
 from functools import partial
 from hashlib import sha256
@@ -32,11 +32,12 @@ from ._serde import (
     decode_source_version,
     decode_tombstone,
     decode_trace,
+    encode_evidence_props,
     preference_stance_of,
 )
 from .errors import StoreError, ValidationError
-from .ids import type_name
-from .models import SnapshotEdge, SnapshotEnd, SnapshotHeader, SnapshotImport, SnapshotNode, SnapshotRow
+from .ids import evidence_id, type_name
+from .models import Evidence, SnapshotEdge, SnapshotEnd, SnapshotHeader, SnapshotImport, SnapshotNode, SnapshotRow
 from .protocols import GraphPrimitives
 
 SNAPSHOT_VERSION = 1
@@ -115,6 +116,61 @@ async def snapshot_rows(reader: GraphPrimitives, ns: str) -> list[SnapshotRow]:
             )
     kinds = [row.kind for row in rows]
     return [*rows, SnapshotEnd(nodes=kinds.count("node"), edges=kinds.count("edge"))]
+
+
+def with_source_evidence(rows: Sequence[SnapshotRow | dict[str, Any]]) -> list[dict[str, Any]]:
+    """Add the evidence 0.3.0 did not store for the preferences and decisions a source stated, so that editing or
+    retiring the source retires them.
+
+    0.3.0 stamped a source version and all it stated with one created_at, so a fact is matched to the one version
+    with its stamp, and to the current version of that source when it names the same entities. A preference that the
+    current version of another source may also state is left as it is. A decision is also recorded under each later
+    current version that names the same entities, so it stays until none of them may state it.
+
+    @param rows (Sequence[SnapshotRow | dict[str, Any]]): a namespace's snapshot rows.
+    @return (list[dict[str, Any]]): the rows with the missing evidence rows, and the end row's count, added.
+    """
+    out = [row.model_dump() if isinstance(row, BaseModel) else row for row in rows]
+    versions: dict[str, dict[str, Any]] = {}
+    stamped: dict[str | None, list[str]] = {}
+    citing: dict[str | None, set[str | None]] = {}
+    facts: dict[str, tuple[set[str | None], set[str | None]]] = {}
+    decisions: set[str] = set()
+    for row in out:
+        props = row.get("props", {})
+        if row.get("label") == L_SOURCE_VERSION and props.get("source_id") and props.get("created_at"):
+            versions[props["id"]] = props
+            stamped.setdefault(props["created_at"], []).append(props["id"])
+        elif row.get("label") == L_EVIDENCE:
+            citing.setdefault(props.get("target_id"), set()).add(props.get("source_version"))
+        elif row.get("label") == L_TRACE:
+            decisions.add(props["id"])
+            named = {props.get("actor_entity"), props.get("outcome_entity")} - {None}
+            facts[props["id"]] = ({props.get("created_at"), props.get("updated_at")} - {None}, named)
+        elif row.get("from_label") == L_PROFILE and preference_stance_of(row["type"]):
+            named = {props.get("subject_entity"), row["to_id"]}
+            facts.setdefault(props["id"], (set(), named))[0].add(props.get("created_at"))
+    current = {vid for vid, version in versions.items() if version.get("replaced_by") is None}
+    added = []
+    for target, (stamps, named) in facts.items():
+        held = citing.get(target, set())
+        found = [stamped[stamp][0] for stamp in stamps if len(stamped.get(stamp, ())) == 1]
+        stating = set(found) - held
+        if not stating:
+            continue
+        sources = {versions[vid]["source_id"] for vid in stating}
+        naming = current.intersection(*(citing.get(eid, set()) for eid in named)) - held if named else set()
+        if target in decisions:
+            naming = {vid for vid in naming if versions[vid]["created_at"] > min(filter(None, stamps))}
+        elif any(versions[vid]["source_id"] not in sources for vid in naming):
+            continue
+        for vid in sorted(stating | naming):
+            evidence = Evidence(source_id=versions[vid]["source_id"], source_version=vid)
+            eid = evidence_id(target, evidence.source_id, vid, None, None, None, None)
+            props = _local(encode_evidence_props(ns="", id=eid, target_id=target, evidence=evidence))
+            props["created_at"] = versions[vid]["created_at"]
+            added.append({"kind": "node", "label": L_EVIDENCE, "props": props})
+    return [*out[:-1], *added, {**out[-1], "nodes": out[-1]["nodes"] + len(added)}]
 
 
 def _valid_row(row: object) -> bool:

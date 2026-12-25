@@ -180,6 +180,7 @@ import {
 } from "../../src/runtime.js";
 import { asSchema, type ParsedSchema, requireSchemaNotOlder, Schema, validateAgainstSchema } from "../../src/schema.js";
 import { decodeEntity } from "../../src/serde.js";
+import { type SnapshotRow, withSourceEvidence } from "../../src/snapshot.js";
 import { requireIdentifier } from "../../src/stores/cypherPrimitives.js";
 import { parseDoc } from "../../src/stores/docRows.js";
 import { scopedDatabase } from "../../src/stores/hydradb.js";
@@ -6095,6 +6096,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
     { source_id: "follow-up" },
   );
   out.retrieval_overflow = await overflow(graph);
+  out.answer_gaps = await answerGaps(graph);
   out.retrieval_ppr_ties = await pprTies(graph);
   out.retrieval_seed_rank = await seedRank(graph);
   out.navigation = await navigation(graph);
@@ -6178,6 +6180,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   out.vault_names = await vaultNames(graph);
   out.export_facts = await exportRoundTrip(graph);
   out.snapshot = await snapshotCase(graph);
+  out.source_evidence = sourceEvidenceCase();
   out.suggest_schema = await suggestedSchemas(graph);
   try {
     await graph.insert.facts(
@@ -6828,6 +6831,33 @@ async function overflow(graph: SelfGraph): Promise<{ tight: string; full: string
   const tight = await g.retrieve("Ann", { k: 1, depth: 2, budget_tokens: 12 });
   const full = await g.retrieve("Ann", { k: 1, depth: 2 });
   return { tight: tight.context, full: full.context };
+}
+
+/**
+ * Check questions over stored values, shared names, and terms the graph lacks.
+ *
+ * @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+ * @return (Promise<object[]>): the reports.
+ */
+async function answerGaps(graph: SelfGraph): Promise<object[]> {
+  const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_gaps` });
+  const properties = {
+    desk: "Café north wing",
+    bio: `${"🚀".repeat(300)} pilot`,
+    motto: 'won\'t stop: 3.5% "analyses"',
+  };
+  await g.entities.create("Ann Lee", "Person", { properties });
+  await g.entities.create("Ann Wu", "Person", { properties: { desk: "south wing", floor: 3 } });
+  const reports: object[] = [];
+  for (const q of [
+    "Which Ann has the cafe desk?",
+    "Which pilot sits in the south?",
+    "who is the",
+    "Is the analysis 3.5%?",
+  ])
+    reports.push(await g.checkAnswerable(q));
+  reports.push(await g.checkAnswerable("x", { terms: ["ann", "3", "churn", "wing"] }));
+  return reports;
 }
 
 /**
@@ -7949,6 +7979,64 @@ async function exportRoundTrip(graph: SelfGraph): Promise<{ first: Extraction; s
   const first = await g.exportFacts();
   await back.insert.facts(first, { placeholders: true });
   return { first, second: await back.exportFacts() };
+}
+
+/**
+ * Add the evidence of 0.3.0 rows: an edited source, a value another source names, and a stamp two versions share.
+ *
+ * @return (SnapshotRow[]): the rows after the given ones.
+ */
+function sourceEvidenceCase(): SnapshotRow[] {
+  const rows: SnapshotRow[] = [{ kind: "snapshot", version: 1, namespace: "default" }];
+  const node = (label: string, props: Record<string, unknown>) => rows.push({ kind: "node", label, props });
+  for (const [id, source_id, created_at, replaced_by] of [
+    ["sv:1", "a", "t1", "sv:2"],
+    ["sv:2", "a", "t2", null],
+    ["sv:3", "b", "t3", null],
+    ["sv:4", "c", "t4", null],
+    ["sv:5", "d", "t4", null],
+  ]) {
+    node("SourceVersion", { id, source_id, created_at, replaced_by });
+  }
+  for (const [target_id, version] of [
+    ["person:ann", 1],
+    ["tool:vim", 1],
+    ["person:ann", 2],
+    ["tool:vim", 2],
+    ["person:bob", 3],
+    ["tool:nano", 2],
+    ["tool:nano", 3],
+    ["person:ann", 3],
+  ]) {
+    node("Evidence", { id: `evidence:${target_id}${version}`, target_id, source_version: `sv:${version}` });
+  }
+  for (const [id, actor_entity, created_at] of [
+    ["decision:1", "person:ann", "t1"],
+    ["decision:2", null, "t1"],
+    ["decision:3", null, "t4"],
+  ]) {
+    node("DecisionTrace", { id, actor_entity, outcome_entity: null, created_at });
+  }
+  const bare = { actor_entity: null, outcome_entity: null };
+  node("DecisionTrace", { ...bare, id: "decision:4", created_at: "t1", updated_at: "t3" });
+  node("DecisionTrace", { ...bare, id: "decision:5", actor_entity: "person:ann", created_at: "t3" });
+  for (const [id, value, created_at] of [
+    ["vim", "vim", "t1"],
+    ["nano", "nano", "t1"],
+    ["hand", "vim", "t9"],
+  ]) {
+    rows.push({
+      kind: "edge",
+      type: "PREFERS",
+      from_label: "Profile",
+      from_id: "profile:person:ann",
+      to_label: "Entity",
+      to_id: `tool:${value}`,
+      props: { id: `preference:${id}`, subject_entity: "person:ann", created_at },
+    });
+  }
+  const nodes = rows.filter((row) => row.kind === "node").length;
+  return withSourceEvidence([...rows, { kind: "end", nodes, edges: 3 }]).slice(rows.length);
 }
 
 /**
