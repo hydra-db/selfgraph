@@ -2596,6 +2596,8 @@ async def _linked_rows(
     rows, held = index
     scores, idf, avgdl = scored
     distinct = list(dict.fromkeys(name for found in names.values() for name in found))
+    if not distinct:
+        return []
     holding = dict(
         zip(distinct, await source.passage_holders(ns, [sorted(name) for name in distinct], _LINK_SHARED), strict=True)
     )

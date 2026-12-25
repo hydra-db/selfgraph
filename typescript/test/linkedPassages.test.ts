@@ -1,5 +1,6 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { SelfGraph } from "../src/index.js";
+import { PassageScan } from "../src/retrieval.js";
 import { forEachStore, freshGraphs } from "./helpers.js";
 
 const FILLER = "The committee met to discuss budgets, parking, lunch menus, and a long list of other small matters.";
@@ -41,5 +42,20 @@ await forEachStore("linked passages", (spec) => {
     await g.insert.text("Ilse Brandt grew up near the coast.", { source_id: "director" });
     await g.insert.text(FILLER, { source_id: "other" });
     expect(await quotedSources(g, "Night Harbor")).toEqual(["film", "director"]);
+  });
+
+  it("a query that leads to no names looks none up", async () => {
+    const g = open();
+    await g.insert.text("The film Night Harbor was directed by Ilse Brandt.", { source_id: "film" });
+    g.store.passageIndex = undefined;
+    const holders = vi.spyOn(PassageScan.prototype, "passageHolders");
+    try {
+      await g.retrieve("zebra quilt");
+      expect(holders).not.toHaveBeenCalled();
+      await g.retrieve("Night Harbor");
+      expect(holders).toHaveBeenCalledOnce();
+    } finally {
+      holders.mockRestore();
+    }
   });
 });

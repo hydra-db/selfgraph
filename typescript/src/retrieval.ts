@@ -2781,6 +2781,7 @@ async function linkedRows(
   [scores, idf, avgdl]: IndexScores,
 ): Promise<number[]> {
   const distinct = [...new Map([...names.values()].flat().map((name) => [name.join(" "), name])).entries()];
+  if (!distinct.length) return [];
   const holders = await source.passageHolders(
     ns,
     distinct.map(([, name]) => name),

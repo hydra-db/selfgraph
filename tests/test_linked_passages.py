@@ -72,6 +72,16 @@ def test_a_corpus_over_the_passage_cache_is_read_again_for_the_same_answer(libra
     assert len(retrieval._passage_docs) <= 5
 
 
+def test_a_query_that_leads_to_no_names_reads_a_large_corpus_once(library, monkeypatch):
+    library.store.passage_index = None
+    monkeypatch.setattr(retrieval, "_PASSAGE_CACHE", 5)
+    reads = []
+    read = retrieval._PassageScan._read
+    monkeypatch.setattr(retrieval._PassageScan, "_read", lambda scan: reads.append(scan) or read(scan))
+    run(library.retrieve("zebra quilt"))
+    assert len(reads) == 1
+
+
 def test_the_word_index_reads_a_common_name_only_up_to_the_limit(tmp_path):
     path = str(tmp_path / "g.sqlite")
     other = SelfGraph(store=SQLiteStore(path), namespace="other")
