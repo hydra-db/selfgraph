@@ -69,6 +69,8 @@ class Walk:
     ignored: int = 0
     entries: int = 0
     bytes: int = 0
+    context: int = 0
+    context_bytes: int = 0
 
 
 def check_roots(roots: list[str]) -> tuple[list[str], list[str]]:
@@ -334,6 +336,35 @@ def _skip(out: Walk, path: str, reason: str, message: str) -> None:
     out.skipped.append(CodeSkip(path=path, reason=reason, message=message))
 
 
+def _add_context(out: Walk, path: str, source: SourceFile, limits: CodeLimits, wanted: bool) -> None:
+    """Read a wanted file that only resolves the edges of others into a walk, unless it is not readable source text.
+
+    @param out (Walk): the walk.
+    @param path (str): the file path.
+    @param source (SourceFile): the file, without its text.
+    @param limits (CodeLimits): the bounds.
+    @param wanted (bool): an earlier run indexed the file and its grammar is installed.
+    @return (None): nothing; raises ValidationError past the files or total_bytes limit, counted for these files alone.
+    """
+    try:
+        data = _read(path, limits.file_bytes) if wanted else None
+        if data is None or b"\x00" in data:
+            return
+        source.text = normalize_source_text(data.decode("utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return
+    source.context = True
+    out.context += 1
+    out.context_bytes += len(data)
+    for name, count in (("files", out.context), ("total_bytes", out.context_bytes)):
+        if count > getattr(limits, name):
+            raise ValidationError(
+                f"the indexed files of languages not selected exceed the {name} limit of {getattr(limits, name)}; "
+                "index a narrower folder, add .selfgraphignore rules, or raise the limit"
+            )
+    out.files.append(source)
+
+
 def walk(
     roots: list[str],
     prefixes: list[str],
@@ -342,6 +373,7 @@ def walk(
     patterns: list[str],
     limits: CodeLimits,
     available: Callable[[str], bool],
+    indexed: Collection[str] = (),
 ) -> Walk:
     """Find and read the source files under each root, skipping what the ignore rules, bounds, and languages exclude.
 
@@ -351,6 +383,8 @@ def walk(
     @param patterns (list[str]): extra ignore patterns, applied at each root after its ignore files.
     @param limits (CodeLimits): the bounds; exceeding files, entries, or total bytes raises ValidationError.
     @param available (Callable[[str], bool]): reports whether a language's grammar is installed.
+    @param indexed (Collection[str]): the source ids an earlier run indexed; one of a language not selected is read as
+        context, which the files and total_bytes limits count apart.
     @return (Walk): the files in path order, the skipped files with reasons, the notices, and the ignored count.
     """
     out = Walk()
@@ -427,6 +461,8 @@ def walk(
                 continue
             if languages is not None and lang["id"] not in languages and lang.get("tables") not in languages:
                 _skip(out, source_id, "not_selected", f"{lang['name']} is not among the selected languages")
+                wanted = source_id in indexed and available(lang["id"])
+                _add_context(out, path, SourceFile(index, child, source_id, lang["id"], ""), limits, wanted)
                 continue
             if lang["grammar"] is None:
                 _skip(
@@ -440,7 +476,7 @@ def walk(
             if not available(lang["id"]):
                 _skip(out, source_id, "grammar_missing", f"the {lang['name']} grammar is not installed")
                 continue
-            if len(out.files) >= limits.files:
+            if len(out.files) - out.context >= limits.files:
                 raise ValidationError(
                     f"code index exceeds {limits.files} source files; index a narrower folder, "
                     "add .selfgraphignore rules, or raise the files limit"

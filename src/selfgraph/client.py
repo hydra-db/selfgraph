@@ -1677,6 +1677,20 @@ class SelfGraph:
                 continue
         return found
 
+    async def _lock_source(
+        self, tx: GraphPrimitives, source_id: str, guard: Callable[[GraphPrimitives], Awaitable[None]] | None
+    ) -> None:
+        """Lock a source for the rest of a transaction, then run the guard of the write.
+
+        @param tx (GraphPrimitives): the transaction.
+        @param source_id (str): the source id.
+        @param guard (Callable[[GraphPrimitives], Awaitable[None]] | None): the check, or None.
+        @return (None): nothing; what the guard raises cancels the write.
+        """
+        await _ops.lock_keys(tx, self.namespace, [source_node_id(source_id)])
+        if guard is not None:
+            await guard(tx)
+
     async def _apply_facts(
         self,
         facts: Extraction,
@@ -1700,6 +1714,7 @@ class SelfGraph:
         fingerprint: str | None = None,
         held: frozenset[str] | None = None,
         sizes: tuple[int, int] | None = None,
+        guard: Callable[[GraphPrimitives], Awaitable[None]] | None = None,
     ) -> InsertResult:
         """Validate and write facts, with optional source provenance, in one store transaction.
 
@@ -1725,6 +1740,8 @@ class SelfGraph:
         @param held (frozenset[str] | None): the lowercased names an item dropped from extraction named, whose facts an
             incomplete version keeps; None keeps every fact of an incomplete version.
         @param sizes (tuple[int, int] | None): the chunk size and overlap from chunk_sizes, or None for the defaults.
+        @param guard (Callable[[GraphPrimitives], Awaitable[None]] | None): run in the transaction before
+            replace_source replaces anything; what it raises cancels the write.
         @return (InsertResult): the insert result.
         """
         await self._ensure_ready()
@@ -1749,7 +1766,7 @@ class SelfGraph:
             created_at = now()
             _ops._require_datetime("event_time", default_event_time)
             if replace_source and source_id is not None:
-                await _ops.lock_keys(tx, ns, [source_node_id(source_id)])
+                await self._lock_source(tx, source_id, guard)
             missing: list[str] | None = [] if placeholders else None
             canonical = await _ops.validate_facts(
                 tx,
@@ -1970,8 +1987,11 @@ class SelfGraph:
                         await tx.upsert_nodes(ns, L_SOURCE_VERSION, marks)
                     diff = SourceDiff(kept=sorted(produced & prior), added=sorted(produced - prior), retired=retired)
 
+            left = "off" if conflicts == "off" else "warn"
             bridged = (
-                [] if resolution is None else await merge_bridges(tx, ns, resolution.bridges, active_schema, source_id)
+                []
+                if resolution is None
+                else await merge_bridges(tx, ns, resolution.bridges, active_schema, source_id, left, caps)
             )
             if source_id is not None and source_version is not None:
                 await link_version(tx, ns, source_id, source_version, fingerprint, incomplete or withheld)

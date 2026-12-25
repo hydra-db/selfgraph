@@ -7659,6 +7659,61 @@ def _value_changed(pref: Preference, rivals: Iterable[Preference]) -> InsertWarn
     return InsertWarning(code="preference_value_changed", message=message)
 
 
+async def moved_conflicts(
+    runner: GraphPrimitives,
+    ns: str,
+    relations: Iterable[Relation],
+    preferences: Iterable[Preference],
+    caps: Mapping[str, RelationCap] | None,
+) -> list[InsertWarning]:
+    """Report the conflicts that relations and preferences a merge moved are left in, retiring none of them.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param relations (Iterable[Relation]): the relations the merge wrote; one that is not current is skipped.
+    @param preferences (Iterable[Preference]): the preferences the merge wrote; one that is not current is skipped.
+    @param caps (Mapping[str, RelationCap] | None): the schema's max_count limits, or None without a schema.
+    @return (list[InsertWarning]): a "contradiction" warning per relation over a max_count and per preference whose
+        opposite stance is current, and the "preference_value_changed" warnings.
+    """
+    caps, relations, pending = caps or {}, list(relations), {p.id: p for p in preferences}
+    ends: dict[tuple[str, str], list[str]] = {}
+    for rel in relations:
+        cap = caps.get(rel.type)
+        if cap is None:
+            continue
+        for side, _ in cap.limits:
+            for stored in cap.types:
+                ends.setdefault((side, stored), []).append(rel.from_entity if side == "from" else rel.to_entity)
+    rows: list[dict] = []
+    for (side, stored), eids in ends.items():
+        filters = {"type": stored, "current_only": True}
+        rows += await _edges_into(runner, ns, L_ENTITY, L_ENTITY, f"{side}_in", _dedup_list(eids), **filters)
+    current = {rel.id: rel for rel in sorted(map(_relation_of, rows), key=lambda r: r.id)}
+    moved = [current.pop(rel.id) for rel in relations if rel.id in current]
+    tracker = Contradictions(caps, "warn", current.values())
+    warnings = [w for r in moved for w in tracker.admit(r.id, r.type, r.from_entity, r.to_entity, tracker.rank(r))]
+    profiles = _dedup_list(p.profile_id for p in pending.values())
+    edges = await _edges_into(runner, ns, L_PROFILE, None, "from_in", profiles, current_only=True)
+    keyed: dict[tuple[str, str], list[Preference]] = {}
+    for held in sorted((_preference_of(e) for e in edges if _is_preference_type(e["type"])), key=lambda p: p.id):
+        keyed.setdefault((held.subject_entity, held.key), []).append(held)
+    for pid, pref in list(pending.items()):
+        del pending[pid]
+        rivals = [old for old in keyed.get((pref.subject_entity, pref.key), []) if old.id not in pending]
+        if all(old.id != pid for old in rivals):
+            continue
+        for old in rivals:
+            if old.value_entity == pref.value_entity and old.stance != pref.stance:
+                message = (
+                    f"preference {pid} contradicts current preference {old.id}, its opposite stance on the same value"
+                )
+                warnings.append(InsertWarning(code="contradiction", message=message))
+        changed = _value_changed(pref, rivals)
+        warnings.extend([changed] if changed is not None else [])
+    return warnings
+
+
 async def recheck_value_changes(
     runner: GraphPrimitives, ns: str, preferences: Iterable[Preference], warnings: list[InsertWarning]
 ) -> list[InsertWarning]:

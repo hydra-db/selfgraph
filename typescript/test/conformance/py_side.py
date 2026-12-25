@@ -930,12 +930,14 @@ def neo4j_export_warnings():
 
 
 def ossie_export():
-    """Export a schema with aliases and OneToMany multiplicity to Ossie, and return the document and warnings.
+    """Export a schema with aliases and OneToMany multiplicity to Ossie, then import it and a foreign document.
 
-    @return (dict): the Ossie document and the logged warning lines joined by newlines.
+    @return (dict): the Ossie document, the logged warning lines joined by newlines, and each imported schema.
     """
     doc, warnings = captured_logs(lambda: Schema.model_validate(OSSIE_SPEC).to_ossie())
-    return {"doc": to_jsonable(doc), "warnings": warnings}
+    fixture = json.loads((Path(__file__).parents[3] / "tests" / "fixtures" / "ossie.json").read_text())
+    imported = [Schema.from_ossie(source)._asdict() for source in (doc, fixture["document"], fixture["joins"])]
+    return {"doc": to_jsonable(doc), "warnings": warnings, "imported": to_jsonable(imported)}
 
 
 JSON_INPUTS = ["NaN", "Infinity", "-Infinity", "1.5", "[1]", "nope"]
@@ -4698,6 +4700,25 @@ async def write(graph):
         r.id: [[v.revision, v.is_current, v.invalidated_by] for v in await unmerged.relations.versions(r.id)]
         for r in (await unmerged.relations.list(include_invalidated=True, limit=100)).items
     }
+    joined = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_merge_conflicts", schema=USES_SPEC)
+    pair = [{"type": "Person", "name": n} for n in ("Robert", "Rob")]
+    await joined.insert.facts(
+        {
+            "entities": [*pair, *({"type": "Tool", "name": n} for n in "abc")],
+            "relations": [
+                {"from_entity": "person:robert", "type": "USES", "to_entity": "tool:a"},
+                {"from_entity": "person:rob", "type": "USES", "to_entity": "tool:b"},
+                {"from_entity": "person:rob", "type": "USES", "to_entity": "tool:c"},
+            ],
+            "preferences": [
+                {"subject_entity": "person:robert", "key": "editor", "value_entity": "tool:a"},
+                {"subject_entity": "person:rob", "key": "editor", "value_entity": "tool:a", "stance": "disinterest"},
+                {"subject_entity": "person:rob", "key": "editor", "value_entity": "tool:b"},
+            ],
+        }
+    )
+    left = await joined.entities.merge("person:robert", "person:rob")
+    out["merge_conflicts"] = [[w.code, w.message] for w in left.warnings]
     keeps = SelfGraph(
         store=graph.store,
         namespace=f"{graph.namespace}_merge_retired",
