@@ -134,6 +134,8 @@ export {
   PreferenceInput,
   PromptTemplate,
   type PruneResult,
+  type QuoteCheck,
+  type QuoteDrift,
   type Readiness,
   type ReadinessCounts,
   type Relation,
@@ -219,6 +221,7 @@ export type {
   RelationCreateOptions,
   RelationListOptions,
   RelationUpdateOptions,
+  SourceCheckQuotesOptions,
   SourceEraseOptions,
   SourceListOptions,
   SourceRetireOptions,
@@ -253,6 +256,7 @@ export {
   TermMapping,
 } from "./schema.js";
 export { checkGeneratedProperties, generateSchemaTypes } from "./schemaCodegen.js";
+export { fromOssie, type SchemaImport } from "./schemaImport.js";
 export type {
   SnapshotEdge,
   SnapshotEnd,

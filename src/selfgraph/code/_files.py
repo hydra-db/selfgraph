@@ -148,13 +148,13 @@ def is_directory(entry: os.DirEntry[str]) -> bool:
 
 
 def _read(path: str, limit: int) -> bytes | None:
-    """Read a regular file without following a link, or None when it is larger than the limit.
+    """Read a regular file without following a link or waiting on a pipe, or None when it is larger than the limit.
 
     @param path (str): the file path.
     @param limit (int): the most bytes to read.
     @return (bytes | None): the content, or None when the file holds more than limit bytes.
     """
-    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0))
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):

@@ -131,7 +131,7 @@ such as `curl URL | selfgraph insert facts -` gets the whole input.
 | `install` | Adds the MCP server to an agent's config. See [`install`](#install). |
 | `schema codegen FILE` | Emits [typed models](schema.md#generating-typed-models) in the CLI's SDK language. `-` reads schema JSON from stdin. |
 | `schema from-tables FILE` | Drafts schema JSON from table metadata, reading no rows and opening no connection. `-` reads stdin. |
-| `schema` | Prints the active schema, `--schema` or else the namespace's stored one, or `null` with a hint on stderr. `schema import FILE` and `schema export` convert from and to a [Neo4j graph schema](schema.md#neo4j-graph-schema-interop); `schema export --to ossie` prints an [Apache Ossie ontology](schema.md#apache-ossie-export). `schema suggest` [suggests a schema](schema.md#suggesting-a-schema-from-the-graph) from the stored types, with `--extend`, `--min-count N`, `--counts`, and `--format selfgraph` or `neo4j`. Importing a file that is already a SelfGraph schema fails with a hint to pass it as `--schema`. |
+| `schema` | Prints the active schema, `--schema` or else the namespace's stored one, or `null` with a hint on stderr. `schema import FILE` and `schema export` convert from and to a [Neo4j graph schema](schema.md#neo4j-graph-schema-interop); `schema export --to ossie` prints an [Apache Ossie ontology](schema.md#apache-ossie-export-and-import), and `schema import --from ossie FILE` reads one. `schema suggest` [suggests a schema](schema.md#suggesting-a-schema-from-the-graph) from the stored types, with `--extend`, `--min-count N`, `--counts`, and `--format selfgraph` or `neo4j`. Importing a file that is already a SelfGraph schema fails with a hint to pass it as `--schema`. |
 | `readiness` | Prints whether the store is reachable and the namespace holds data, with counts (also by entity and relation type) and lint ([readiness](trust.md#readiness)). Exits 1 when not ready. |
 | `namespaces` | Prints `active`, the `--namespace` in use, and `namespaces`: each namespace in the store that holds entities, sources, or decisions, with its entity and current relation counts. The MCP `list_namespaces` tool prints the same ([several graphs](mcp.md#several-graphs)). |
 | `check-answerable` | Judges whether the graph holds what a question asks about. Unquoted words join into one question; `--term` (repeatable) checks given phrases instead, with `--as-of`, `--known-at`, and `--depth` ([check_answerable](trust.md#check_answerable)). |
@@ -158,7 +158,7 @@ such as `curl URL | selfgraph insert facts -` gets the whole input.
 | `entity` | `create`, `get`, `list`, `find`, `evidence`, `merges`, `unmerge`, `retype ID TYPE`, `update`, `delete`. `list --placeholder` lists only placeholders. |
 | `relation` | `create`, `get`, `list`, `versions`, `evidence`, `update`, `certify ID --by NAME`, `uncertify`, `delete`. |
 | `preference` | `create`, `get`, `list`, `versions`, `update`, `delete`. |
-| `source` | `list`, `get ID`, `retire ID [--at TIME]`, `erase ID --yes` ([Sources](resources.md#sources)). `erase` needs `--yes`, or `--dry-run` to print what it would delete and write nothing. |
+| `source` | `list`, `get ID`, `check ID FILE`, `retire ID [--at TIME]`, `erase ID --yes` ([Sources](resources.md#sources)). `erase` needs `--yes`, or `--dry-run` to print what it would delete and write nothing. `check` compares the stored evidence quotes with the text in `FILE`, or `-` for stdin, and prints the ones that drifted. |
 | `decision` | `create`, `get`, `list`, `update`, `delete`. `create` without `--step` records no steps. |
 | `maintenance` | `decay`, `prune`, `run --every INTERVAL` ([prune on a schedule](maintenance.md#schedule)), `dedupe-relations`, `migrate-attributes TYPE ACTION [--from-key KEY --to-key KEY] [--key KEY --value LITERAL]`, `rename-type OLD NEW [--relation]`, `duplicate-entities`. The five write operations print the plan or scores, and write only with `--apply`. A plan has no `deleted` counts. A prune `note` appears only in the JSON. `prune` and `run` also take `--max-delete N`, which fails an apply with `delete_limit` when the plan lists more than N entities and relations. `duplicate-entities` takes `--type`, `--threshold`, and `--limit` and never writes. See [Maintenance](maintenance.md). |
 
@@ -262,7 +262,7 @@ the hits as JSON, best first, with no walk and no context. See
 
 | Flag | Default | Meaning |
 |------|---------|---------|
-| `--type` | | Keep only entities of this type (repeatable). |
+| `--type` | | Keep only entities of this type and its subtypes (repeatable). |
 | `--kind` | both | `entity` or `passage`. |
 | `--k` | 20 | Most hits. |
 | `--seeds` | by level | `bm25` or `synonyms`. |

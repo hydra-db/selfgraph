@@ -13,7 +13,7 @@ const ladybug = await import("@ladybugdb/core").then(
   (mod) => mod.default ?? mod,
   () => undefined,
 );
-const dir = tempDir("selfgraph-ladybug-");
+const dir = realpathSync.native(tempDir("selfgraph-ladybug-"));
 const WRITE = `const lb = require("@ladybugdb/core");
 (async () => {
   const db = new lb.Database(process.argv[1]);

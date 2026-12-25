@@ -64,7 +64,7 @@ from .models import (
     Subgraph,
     TermCoverage,
 )
-from .schema import canonical_entity_type, contradiction_caps, relation_type_forms
+from .schema import canonical_entity_type, contradiction_caps, entity_type_spellings, relation_type_forms
 from .terms import definition_index, expand_tokens, grounded_terms, relation_phrases, schema_forms, spells, stem
 
 _log = logging.getLogger("selfgraph")
@@ -221,6 +221,7 @@ _DAY_NAME = re.compile(
     "|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|mon(?:day)?|tue(?:s(?:day)?)?"
     "|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?"
 )
+Bridge = tuple[str, Callable[[Entity, Entity], bool], str, Callable[[Entity, Entity], bool]]
 _PAGE = 500
 _MAX_POOL = 5000
 _SEED_PAGE = 5000
@@ -2990,7 +2991,8 @@ async def search(
 
     @param graph (SelfGraph): the open graph.
     @param query (str): the query.
-    @param types (list[str] | None): the entity types to keep; a schema alias matches its type. None keeps all.
+    @param types (list[str] | None): the entity types to keep; a schema alias matches its type, and a type its
+        subtypes. None keeps all.
     @param kinds (tuple[str, ...]): "entity", "passage", or both.
     @param k (int): the most hits to return.
     @param seeds (str): the seeding tier for entities.
@@ -3003,8 +3005,10 @@ async def search(
         asked = _ops.explicit(as_of)
         valid = None if asked is None else await _ops.preferences_as_of(graph.store, ns, asked)
         key = partial(_ops.entity_type_key, canonical=partial(canonical_entity_type, schema=graph.schema))
-        wanted = None if types is None else {key(t) for t in types}
-        keep = None if wanted is None else _seedscan.TypeKeep(key, wanted)
+        keep = None
+        if types is not None:
+            spelled = (s for t in types for s in entity_type_spellings(_ops._clean_text(t), graph.schema))
+            keep = _seedscan.TypeKeep(key, {key(s) for s in spelled})
         scored, tier, tokens = await _seed(graph, ns, query, k, seeds, asked, valid, keep, code=True)
         for e, score in scored:
             folded, doc = _entity_doc(e)
@@ -3116,6 +3120,56 @@ async def _first_stored(graph: SelfGraph, ns: str, known: dict[str, Entity], ids
     return stored
 
 
+async def _bridged(
+    graph: SelfGraph,
+    ns: str,
+    level: list[str],
+    adjacency: dict[str, list[Relation]],
+    known: dict[str, Entity],
+    dist: dict[str, int],
+    direction: str,
+    as_of: AsOf | None,
+    bridge: Bridge,
+) -> list[tuple[Relation, str]]:
+    """Find the steps between a type and its constructor, and between a type with none of its own and its base.
+
+    @param graph (SelfGraph): the open graph.
+    @param ns (str): the namespace to read.
+    @param level (list[str]): the entity ids to step from.
+    @param adjacency (dict[str, list[Relation]]): their adjacent relations, read in the walk's direction.
+    @param known (dict[str, Entity]): the entities loaded so far, by id, updated in place.
+    @param dist (dict[str, int]): the entities already reached, which are skipped.
+    @param direction (str): "in" or "out".
+    @param as_of (AsOf | None): the time to read the graph at, or None for now.
+    @param bridge (Bridge): the relations to step over.
+    @return (list[tuple[Relation, str]]): each relation to follow and the entity it leads to.
+    """
+    holds, constructs, extends, inherits = bridge
+    links = [
+        (rel, other)
+        for node in level
+        for rel, other, _ in _steps(adjacency[node], node, direction, frozenset((holds, extends)))
+        if other not in dist
+    ]
+    await _load(graph, ns, known, [other for _, other in links])
+    links = [
+        (rel, other)
+        for rel, other in links
+        if other in known
+        and (constructs if rel.type == holds else inherits)(known[rel.from_entity], known[rel.to_entity])
+    ]
+    subs = sorted({rel.from_entity for rel, _ in links if rel.type == extends})
+    members = adjacency if direction == "out" else await _neighbors(graph, ns, subs, as_of, "out")
+    held = [rel for sub in subs for rel in members[sub] if rel.type == holds]
+    await _load(graph, ns, known, [rel.to_entity for rel in held])
+    own = {
+        rel.from_entity
+        for rel in held
+        if rel.to_entity in known and constructs(known[rel.from_entity], known[rel.to_entity])
+    }
+    return [(rel, other) for rel, other in links if rel.type == holds or rel.from_entity not in own]
+
+
 async def _walk(
     graph: SelfGraph,
     starts: list[Entity],
@@ -3124,7 +3178,7 @@ async def _walk(
     types: frozenset[str] | None,
     limit: int,
     as_of: AsOf | None,
-    bridge: tuple[str, Callable[[Entity, Entity], bool]] | None = None,
+    bridge: Bridge | None = None,
 ) -> tuple[list[Entity], dict[str, int], dict[str, Relation], dict[str, Relation], bool]:
     """Walk breadth first from some entities with one batched adjacency read per hop, keeping the nearest, then by id.
 
@@ -3135,8 +3189,7 @@ async def _walk(
     @param types (frozenset[str] | None): the relation types to follow, or None for every type.
     @param limit (int): the most entities to reach, not counting the starts.
     @param as_of (AsOf | None): the valid time to read the graph at, and the time it knew it by, or None for now.
-    @param bridge (tuple[str, Callable[[Entity, Entity], bool]] | None): a relation type also followed between an
-        owner and a member when the check on (owner, member) holds, or None for none.
+    @param bridge (Bridge | None): the relations that lead through a constructor, also followed, or None for none.
     @return (tuple[list[Entity], dict[str, int], dict[str, Relation], dict[str, Relation], bool]): the starts and the
         entities reached in order, each one's distance, every relation walked by id, the lowest id relation that
         first reached each entity, and whether limit cut the walk.
@@ -3159,18 +3212,7 @@ async def _walk(
                 if other not in dist and (other not in first or rel.id < first[other].id):
                     first[other] = rel
         if bridge is not None:
-            kind, check = bridge
-            linked = [
-                (node, rel, other)
-                for node in level
-                for rel, other, _ in _steps(adjacency[node], node, direction, frozenset((kind,)))
-                if other not in dist
-            ]
-            await _load(graph, ns, known, [other for _, _, other in linked])
-            for node, rel, other in linked:
-                owner, member = (node, other) if direction == "out" else (other, node)
-                if other not in known or not check(known[owner], known[member]):
-                    continue
+            for rel, other in await _bridged(graph, ns, level, adjacency, known, dist, direction, as_of, bridge):
                 walked[rel.id] = rel
                 if other not in first or rel.id < first[other].id:
                     first[other] = rel
@@ -3235,7 +3277,7 @@ async def impact(
     max_depth: int | None,
     limit: int,
     as_of: AsOf | None = None,
-    bridge: tuple[str, Callable[[Entity, Entity], bool]] | None = None,
+    bridge: Bridge | None = None,
 ) -> ImpactResult:
     """Follow relations of the given types from one entity, one way, until nothing new is reached or max_depth.
 
@@ -3246,8 +3288,7 @@ async def impact(
     @param max_depth (int | None): the most hops, or None for no bound.
     @param limit (int): the most entities to return, not counting the start.
     @param as_of (AsOf | None): the valid time to read the graph at, and the time it knew it by, or None for now.
-    @param bridge (tuple[str, Callable[[Entity, Entity], bool]] | None): a relation type also followed between an
-        owner and a member when the check on (owner, member) holds, or None for none.
+    @param bridge (Bridge | None): the relations that lead through a constructor, also followed, or None for none.
     @return (ImpactResult): the start, each entity reached with its distance and the relation that first reached it,
         and whether limit cut the list; raises NotFoundError when the start does not exist.
     """

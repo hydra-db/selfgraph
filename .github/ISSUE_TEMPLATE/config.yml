@@ -3,3 +3,6 @@ contact_links:
   - name: Discord
     url: https://discord.gg/HcBKJHXmnu
     about: Ask a question or discuss a change in #pr-discussion before opening an issue.
+  - name: Report a vulnerability
+    url: https://github.com/hydra-db/selfgraph/security/advisories/new
+    about: Report it privately here. Do not open a public issue for it.

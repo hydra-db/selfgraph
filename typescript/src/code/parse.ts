@@ -551,6 +551,21 @@ function arity(t: LanguageSpec, node: Node): number {
 }
 
 /**
+ * List the paths of the grouped imports a module name is nested in, such as a in Rust's use a::{b::c}.
+ *
+ * @param node (Node): the module name.
+ * @return (Node[]): each enclosing group's path, outermost first.
+ */
+function groupPaths(node: Node): Node[] {
+  const paths: Node[] = [];
+  for (let group = node.parent; group !== null; group = group.parent) {
+    const path = group.type === "scoped_use_list" ? group.childForFieldName("path") : null;
+    if (path !== null && path.endIndex <= node.startIndex) paths.unshift(path);
+  }
+  return paths;
+}
+
+/**
  * Read a module specifier out of its source text, dropping matching quotes or angle brackets.
  *
  * @param raw (string): the specifier as written.
@@ -1356,9 +1371,10 @@ async function resolution(language: string, t: LanguageSpec, root: Node, text: T
       const local = one("local.definition.import") ?? one("import.default");
       const name = one("import.name");
       const member = one("import.default") !== null ? "default" : name !== null ? text.node(name) : "";
-      const prefix = one("import.prefix");
       const sep = t.resolve!.modules!.separator!;
-      const head = prefix !== null ? text.node(prefix) + sep : "";
+      const head = groupPaths(module)
+        .map((path) => text.node(path) + sep)
+        .join("");
       const written = caps.has("import.module")
         ? specifier(text.node(module))
         : module

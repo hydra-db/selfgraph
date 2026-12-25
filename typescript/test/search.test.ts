@@ -382,6 +382,16 @@ function suite(spec: StoreSpec): void {
     expect((await g.search("charge card", { kinds: ["passage"] })).hits.map((h) => h.kind)).toEqual(["passage"]);
   });
 
+  it("search types include schema subtypes", async () => {
+    const g = open({
+      schema: { entities: [{ name: "Person" }, { name: "Manager", parent: "Person" }, { name: "Place" }] },
+    });
+    await g.insert.facts({ entities: ["Person", "Manager", "Place"].map((type) => ({ type, name: `Ann ${type}` })) });
+    const ids = async (type: string) => (await g.search("ann", { types: [type] })).hits.map((h) => h.id).sort();
+    expect(await ids("person")).toEqual(["manager:ann-manager", "person:ann-person"]);
+    expect(await ids("Manager")).toEqual(["manager:ann-manager"]);
+  });
+
   it("search reranks the hits on one scale", async () => {
     const g = await codeGraph({ reranker });
     const custom = await g.search("charge card");

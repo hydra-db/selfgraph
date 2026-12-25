@@ -117,7 +117,8 @@ flags but without the relative form, so `2021` and `2021-03` are valid too.
 **Parents.** An entity type may name a `parent`. A child inherits its parent's
 properties, including required ones. A child may declare an inherited property
 again, for example to make it required, but only with the same `type`. Endpoint checks follow the parent chain, so
-a `Manager` satisfies an endpoint that wants a `Person`.
+a `Manager` satisfies an endpoint that wants a `Person`. The entity type filters of `entities.list`,
+`entities.iterate`, `entities.find`, and `search` follow it too, so `type="Person"` also returns managers.
 
 **Type aliases.** A type alias is rewritten to the schema name before the ID
 is derived. This applies on insert and in `entities.create` and
@@ -258,7 +259,7 @@ result full of `dropped_off_schema` warnings.
 | `unknown_relation_type` | A relation's type is not in the schema, and the schema lists at least one relation type. |
 | `endpoint_type_violation` | A relation endpoint is not one of the allowed types. |
 | `cardinality_violation` | An entity that is an endpoint of at least one relation of that type in this insert has fewer than `min_count` such relations in the insert. Over `max_count` is a [contradiction](#contradictions); in strict mode it raises as a cardinality violation unless `contradiction` is `off`. |
-| `contradiction`, `contradiction_out_of_order` | A relation breaks `max_count` across the graph or within one insert. See [Contradictions](#contradictions). |
+| `contradiction`, `contradiction_out_of_order` | A relation breaks `max_count` across the graph or within one insert. `contradiction` also reports opposite preference stances a [merge](resolution.md#merging-stored-entities-by-hand) left current. See [Contradictions](#contradictions). |
 | `relation_superseded` | In `supersede` mode, a newer relation retired this one. The message names both ids. |
 | `relation_reasserted` | `relations.create` recreated a relation a contradiction retired, as its next revision. Logged on the `selfgraph` logger. |
 | `dropped_off_schema` | In strict mode, `insert.text` dropped an extracted item that breaks the schema or references a dropped one. |
@@ -585,7 +586,7 @@ Within the mapped subset above, a round trip is lossless. Outside it:
 Each direction names every loss in one warning on the `selfgraph` logger. The
 CLI and TypeScript print it on stderr.
 
-## Apache Ossie export
+## Apache Ossie export and import
 
 `schema.to_ossie()` renders the schema as an
 [Apache Ossie](https://ossie.apache.org/) ontology document (spec 0.3.0.dev0). JSON is valid YAML, so the result can
@@ -604,6 +605,38 @@ and the MCP `get_schema` tool takes `format: "ossie"`.
 Export leaves out, with a warning on the `selfgraph` logger, a relation type with
 no `from` types and the properties of relation types; Ossie has no place for
 either. A schema with no entity types raises `ValidationError`.
+
+`Schema.from_ossie(document)` (TypeScript `fromOssie(document)`) is the inverse. It
+takes the parsed document and returns the schema with a `warnings` list that
+names each thing it could not keep:
+
+```python
+import json
+
+from selfgraph import Schema
+
+schema, warnings = Schema.from_ossie(json.load(open("people.ontology.json")))
+```
+
+The CLI is `selfgraph schema import --from ossie FILE`. It prints the schema and
+writes the warnings to stderr. The file must be JSON, so convert a YAML document first.
+
+| Ossie | SelfGraph |
+|-------|-----------|
+| `EntityType` concept | Entity type. The first declared concept in `extends` is its `parent`. |
+| `ValueType` concept | No type of its own. A property that uses it gets the type of the built-in value type it extends. |
+| Relationship to a value type | Property. `Date` and `DateTime` become `datetime`, `Decimal` becomes `float`. Without a `multiplicity` it may hold several values, so it becomes `json`. |
+| Relationship with no other role | `boolean` property. |
+| Relationship to an entity type | Relation type with the normalized name. `ManyToOne` sets `from.max_count` to 1, and `OneToOne` sets both sides. |
+| Relationship with more than two roles | Left out. |
+
+Relationships that share a normalized name become one relation type. It keeps a
+`max_count` only when that is no stricter than the document, and a warning says when
+one is dropped. Import reads the `concepts` and `name` keys of the published
+spec, and the `ontology` and `concept` keys that `to_ossie` in 0.4.0 writes.
+
+A round trip keeps what export writes. Relation types come back in upper snake case and
+may change order, and a `json` property comes back as `string`.
 
 ## TypeScript
 

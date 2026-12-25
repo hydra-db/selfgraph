@@ -20,7 +20,7 @@ from helpers import (
     works_at,
 )
 
-from selfgraph import EntityType, EvidenceInput, RelationType, Schema, SyncSelfGraph, ValidationError
+from selfgraph import EntityType, EvidenceInput, RelationType, Schema, SyncSelfGraph, ValidationError, _ops
 from selfgraph import _maintenance as _m
 from selfgraph._maintenance import relevance_score
 
@@ -608,6 +608,61 @@ def test_applied_prune_keeps_the_endpoints_of_a_relation_made_since_the_scan(mon
     done = run(g.maintenance.prune(older_than=cutoff, dry_run=False))
     assert (done.entity_ids, done.relation_ids) == (["t:c"], [])
     assert run(g.relations.get(fresh.id)) is not None
+
+
+def _write_after_the_scan(monkeypatch, g, late):
+    real = g._write
+
+    async def write(*args, **kwargs):
+        monkeypatch.setattr(g, "_write", real)
+        await late()
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(g, "_write", write)
+
+
+def test_applied_orphan_prune_keeps_entities_referenced_since_the_scan(monkeypatch):
+    g = fresh_graph("mt")
+    t_entities(g, "subject", "value", "about", "actor", "outcome", "option", "survivor", "absorbed", "lonely")
+
+    async def late():
+        await g.preferences.create("t:subject", "tool", "t:value", about_entity="t:about")
+        await g.decisions.create(
+            "Pick", steps=[], actor_entity="t:actor", outcome_entity="t:outcome", alternative_entities=["t:option"]
+        )
+        await g.entities.merge("t:survivor", "t:absorbed")
+
+    _write_after_the_scan(monkeypatch, g, late)
+    done = run(g.maintenance.prune(orphaned=True, dry_run=False))
+    assert (done.entity_ids, done.merge_ids) == (["t:lonely"], [])
+    assert (done.deleted.deleted_preference_versions, done.deleted.deleted_decisions) == (0, 0)
+    assert run(g.preferences.list("t:subject")).items[0].about_entity == "t:about"
+    assert run(g.decisions.list()).items[0].alternative_entities == ["t:option"]
+
+
+def test_applied_prune_keeps_the_entities_of_a_preference_scheduled_since_the_scan(monkeypatch):
+    g = fresh_graph("mt")
+    t_entities(g, "a", "b", "c")
+    _write_after_the_scan(monkeypatch, g, lambda: g.preferences.create("t:a", "tool", "t:b", event_time=_later(30)))
+    done = run(g.maintenance.prune(older_than=_later(0.0005), dry_run=False))
+    assert (done.entity_ids, done.deleted.deleted_preference_versions) == (["t:c"], 0)
+
+
+def test_applied_prune_does_not_read_the_history_of_unrelated_scheduled_relations(monkeypatch):
+    g = fresh_graph("mt")
+    t_entities(g, "a", "b", "c", "d", "e", "lonely")
+    ahead = run(g.relations.create("t:a", "KNOWS", "t:b", event_time=_later(30)))
+    run(g.preferences.create("t:c", "tool", "t:d", about_entity="t:e", event_time=_later(30)))
+    real, read = _ops._relation_versions, []
+
+    async def versions(runner, ns, rids):
+        read.extend(rids)
+        return await real(runner, ns, rids)
+
+    monkeypatch.setattr(_ops, "_relation_versions", versions)
+    done = run(g.maintenance.prune(orphaned=True, dry_run=False))
+    assert done.entity_ids == ["t:lonely"]
+    assert ahead.id not in read
 
 
 @pytest.mark.parametrize("since_scan", [False, True])

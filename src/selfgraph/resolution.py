@@ -651,14 +651,14 @@ def _lookup_score(name: str, form: str, plain: str, ent: Entity, fuzzy: bool) ->
     return None
 
 
-def _lookup_index(name: str, type: str | None) -> list[str]:
+def _lookup_index(name: str, types: list[str] | None) -> list[str]:
     """The index keys a name lookup reads: the folded and accent-free name, and the id names it derives.
 
     @param name (str): the cleaned name looked up.
-    @param type (str | None): the schema type it derives ids under, or None for the plain and organisation rules.
+    @param types (list[str] | None): the types it derives ids under, or None for the plain and organisation rules.
     @return (list[str]): the keys.
     """
-    slugs = {_ids._canonical_name(t, name) for t in (("", "company") if type is None else (type,))}
+    slugs = {_ids._canonical_name(t, name) for t in (("", "company") if types is None else types)}
     return sorted({f"form:{_fold(name)}", *(f"plain:{_plain(s)}" for s in (name, *slugs))})
 
 
@@ -671,6 +671,7 @@ async def find_entities(
     fuzzy: bool,
     limit: int,
     canonical: Callable[[str], str] | None = None,
+    spellings: Callable[[str], list[str]] | None = None,
     external_id: tuple[str, str] | None = None,
 ) -> list[EntityMatch]:
     """Rank the entities a name or an external id could mean, by the rules entity resolution merges with.
@@ -685,9 +686,14 @@ async def find_entities(
     @param fuzzy (bool): also return names whose similarity reaches the default resolver threshold.
     @param limit (int): the most matches to return.
     @param canonical (Callable[[str], str] | None): maps a type to its schema type name, or None for no schema.
+    @param spellings (Callable[[str], list[str]] | None): maps a type to every type a stored entity can carry and
+        still match it, or None for the type alone.
     @param external_id (tuple[str, str] | None): the system and id to match exactly, when name is None.
     @return (list[EntityMatch]): the matches, highest score first, then by id.
     """
+    types = None
+    if type is not None:
+        types = [(canonical or str)(type)] if spellings is None else spellings(_ops._clean_text(type))
     if external_id is not None:
         system, value = external_id
         index = [f"xid:{_dumps([system, value])}"]
@@ -698,13 +704,13 @@ async def find_entities(
         raise ValidationError("pass a name or external_id", field="name")
     else:
         form, plain = _fold(name), _plain(name)
-        index = _lookup_index(name, None if type is None else (canonical or str)(type))
+        index = _lookup_index(name, types)
 
         def score(ent: Entity) -> tuple[float, str] | None:
             return _lookup_score(name, form, plain, ent, fuzzy)
 
     key = partial(_ops.entity_type_key, canonical=canonical)
-    wanted = None if type is None else key(type)
+    wanted = None if types is None else {key(t) for t in types}
 
     async def candidates() -> AsyncIterator[list[dict[str, Any]]]:
         lookup = getattr(runner, "entities_matching", None)
@@ -717,7 +723,7 @@ async def find_entities(
     found: list[EntityMatch] = []
     async for rows in candidates():
         for ent in map(decode_entity, rows):
-            hit = None if wanted is not None and key(ent.type) != wanted else score(ent)
+            hit = None if wanted is not None and key(ent.type) not in wanted else score(ent)
             if hit is not None:
                 found.append(EntityMatch(entity=ent, score=hit[0], matched=hit[1]))
     found.sort(key=lambda m: (-m.score, m.entity.id))
@@ -2143,7 +2149,8 @@ async def merge_entities(
     @param schema (Schema | None): the active schema, for type compatibility.
     @param decision (tuple[float, str]): the confidence and reason the merge record keeps.
     @param source_id (str | None): the insert that made the merge, which its record and warnings name.
-    @param contradiction (str): whether to settle contradictions on moved facts.
+    @param contradiction (str): "supersede" settles contradictions on moved facts, "warn" keeps both and reports them,
+        and "off" skips the check.
     @param caps (Mapping[str, RelationCap] | None): the schema's relation limits.
     @return (InsertResult): the survivor, what moved onto it, the merge record, and its warnings.
     """
@@ -2296,21 +2303,33 @@ async def merge_entities(
     for pid in sorted(prefs):
         if moved[pid] == pid:
             await runner.delete_edges(ns, pid)
+    settle = contradiction == "supersede"
     settlement_warnings: list[InsertWarning] = []
+    kept = {_rid_of(rel) for rel in rewritten.relations} | {str(rw.original["id"]) for rw, _ in retired}
+    left = [rid for rid in rids if rid not in kept]
+    begun = [rw for rw in records[0].rewrites if rw.kind == "relation" and records[0].created_at >= absorbed.created_at]
+    versions = await _ops._relation_versions(runner, ns, _ops._dedup_list(rw.id for rw in begun if rw.existed))
+    since = to_iso(records[0].created_at)
+    before = {rid: [e for e in found if e["props"]["created_at"] < since] for rid, found in versions.items()}
+    was_current = {
+        rid for rid, old in before.items() if old and not max(old, key=_ops._revision)["props"].get("invalidated_at")
+    }
+    fresh = {_rid_of(RelationInput.model_validate(rw.original)) for rw in begun if rw.id not in was_current}
     relations = await _ops.upsert_relations(
         runner,
         ns,
         items,
         default_event_time=None,
         created_at=at,
-        contradiction=contradiction,
-        caps=caps,
+        contradiction="supersede" if settle else "off",
+        caps=caps if settle else None,
         warnings=settlement_warnings,
         via=[
             [_ops.moved_via(row, resolution.statements(rel)) for row in raw[rid]]
             for rid, (rel, _) in zip(raw, items, strict=True)
         ],
         values=[[_ops.evidence_values(row) for row in raw[rid]] for rid in raw],
+        replaces={rid: None if rid in fresh else live_ids.get(rid) for rid in left},
     )
     preferences = await _ops.upsert_preferences(
         runner,
@@ -2324,7 +2343,7 @@ async def merge_entities(
     renamed = {**{rid: _rid_of(rel) for rid, (rel, _) in zip(evidence, items, strict=True)}, **moved}
     ended = [*(r for r in current if not r.is_current), *(p for p in prefs.values() if not p.is_current)]
     await _ops.retire_moved(runner, ns, ended, renamed, at)
-    if contradiction == "supersede":
+    if settle:
         for pref in preferences:
             current_pref = await _ops.get_preference(runner, ns, pref.id)
             if current_pref is not None:
@@ -2352,14 +2371,13 @@ async def merge_entities(
     for pid in sorted(prefs):
         if moved[pid] != pid:
             await runner.delete_edges(ns, pid)
-    kept = {_rid_of(rel) for rel in rewritten.relations} | {str(rw.original["id"]) for rw, _ in retired}
-    for rid in (rid for rid in rids if rid not in kept):
+    for rid in left:
         await _ops._delete_evidence(runner, ns, rid)
         await runner.delete_edges(ns, rid)
     await runner.delete_nodes(ns, L_PROFILE, [profile])
     await _ops._delete_evidence(runner, ns, absorbed_id)
     await _ops.delete_entity_nodes(runner, ns, [absorbed_id])
-    return InsertResult(
+    result = InsertResult(
         created_at=at,
         entities=[entity],
         relations=_ops.unique_by_id(relations),
@@ -2367,11 +2385,40 @@ async def merge_entities(
         decisions=decisions,
         warnings=[
             *merge_warnings(records),
-            *settlement_warnings,
-            *(w.model_copy(update={"source_id": source_id}) for w in resolution.warnings),
+            *(w.model_copy(update={"source_id": source_id}) for w in (*settlement_warnings, *resolution.warnings)),
         ],
         merges=records,
     )
+    if contradiction == "warn":
+        await _warn_conflicts(runner, ns, [result], source_id, caps)
+    return result
+
+
+async def _warn_conflicts(
+    runner: GraphPrimitives,
+    ns: str,
+    results: Sequence[InsertResult],
+    source_id: str | None,
+    caps: Mapping[str, _ops.RelationCap] | None,
+) -> None:
+    """Add to the last of some merges a warning for each conflict the facts they moved are left in once all are done.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param results (Sequence[InsertResult]): what each merge returned, in order.
+    @param source_id (str | None): the insert that made the merges, which the warnings name.
+    @param caps (Mapping[str, RelationCap] | None): the schema's relation limits.
+    @return (None): nothing.
+    """
+    relations = _ops.unique_by_id(r for res in results for r in res.relations if r.created_at == res.created_at)
+    preferences = _ops.unique_by_id(
+        p
+        for res in results
+        for p in res.preferences
+        if p.created_at == res.created_at and res.merges[0].survivor_id in (p.subject_entity, p.value_entity)
+    )
+    for warning in await _ops.moved_conflicts(runner, ns, relations, preferences, caps):
+        results[-1].warnings.append(warning.model_copy(update={"source_id": source_id}))
 
 
 async def _retired_moves(
@@ -2991,6 +3038,8 @@ async def merge_bridges(
     bridges: Sequence[tuple[str, str, str, float, str]],
     schema: Schema | None,
     source_id: str | None,
+    contradiction: str = "off",
+    caps: Mapping[str, _ops.RelationCap] | None = None,
 ) -> list[InsertResult]:
     """Merge the entities a fuzzy candidate also matched into its target, so clusters do not depend on insert order.
 
@@ -3003,6 +3052,8 @@ async def merge_bridges(
         matched, and that match's confidence and reason.
     @param schema (Schema | None): the active schema, for type compatibility.
     @param source_id (str | None): the inserted source, if any.
+    @param contradiction (str): "warn" reports the contradictions the merges leave, "off" skips the check.
+    @param caps (Mapping[str, RelationCap] | None): the schema's relation limits.
     @return (list[InsertResult]): one result per merge made.
     """
     parent: dict[str, str] = {}
@@ -3025,6 +3076,8 @@ async def merge_bridges(
                 raise
             continue
         parent[absorbed] = survivor
+    if contradiction == "warn" and results:
+        await _warn_conflicts(runner, ns, results, source_id, caps)
     return results
 
 

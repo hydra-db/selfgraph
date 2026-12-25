@@ -553,22 +553,21 @@ export function canonicalEntityType(etype: string, schema: ParsedSchema | null):
 }
 
 /**
- * Every type a stored entity can carry and still match a type filter: the type, and its schema type's names.
+ * Every type a stored entity can carry and still match a type filter: the type, and its schema and subtype names.
  *
- * A stored type matches when it names the same schema type, through its name or an alias in any letter case, or when
- * no schema type claims it and it equals the filter ignoring case.
+ * A stored type matches when it names the same schema type or a subtype of it, through its name or an alias in any
+ * letter case, or when no schema type claims it and it equals the filter ignoring case.
  *
  * @param etype (string): the cleaned entity type.
  * @param schema (ParsedSchema | null): the active schema.
- * @return (string[]): the type, then each schema type name and alias that canonicalizes alike.
+ * @return (string[]): the type, then each name and alias of its schema type and that type's subtypes.
  */
 export function entityTypeSpellings(etype: string, schema: ParsedSchema | null): string[] {
   if (schema === null) return [etype];
   const key = casefold(canonicalEntityType(etype, schema));
-  return [
-    etype,
-    ...[...entityIndex(schema)].filter(([, entity]) => casefold(entity.name) === key).map(([name]) => name),
-  ];
+  const index = entityIndex(schema);
+  const names = [...index].filter(([, entity]) => [...lineage(entity, index)].some((t) => casefold(t.name) === key));
+  return [etype, ...names.map(([name]) => name)];
 }
 
 /**

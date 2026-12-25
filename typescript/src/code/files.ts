@@ -127,14 +127,14 @@ export function limitsOf(value: unknown): CodeLimits {
 }
 
 /**
- * Read a regular file without following a link, or null when it is larger than the limit.
+ * Read a regular file without following a link or waiting on a pipe, or null when it is larger than the limit.
  *
  * @param path (string): the file path.
  * @param limit (number): the most bytes to read.
  * @return (Uint8Array | null): the content, or null when the file holds more than limit bytes.
  */
 function readBounded(path: string, limit: number): Uint8Array | null {
-  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0));
   try {
     const info = fstatSync(fd);
     if (!info.isFile()) throw new Error("not a regular file");
