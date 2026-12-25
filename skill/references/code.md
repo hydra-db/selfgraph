@@ -19,10 +19,11 @@ clean up after indexing. MCP resolves file URLs before fetching and rejects sour
 directory, including symlink and `.git` pointer escapes. SDK and CLI file URLs remain user controlled. Local
 roots never fetch; `--watch` requires local roots. Walk it with `neighbors` and `find_path`. For the impact of
 a change, `graph.code.impact(id)` follows `CALLS`, `CONSTRUCTS`, and `REFERENCES` inward to a fixpoint, past the 4 hop cap
-(`direction="out"` for callees, `types`, `max_depth`, `limit` 500, `as_of`, `known_at`); `reached` lists
+(`direction="out"` for callees, `types`, `max_depth`, `limit` 500, `as_of`, `known_at`, `tests=True` for only the tests that reach it); `reached` lists
 `{entity, distance, via}` nearest first, then by id. `graph.code.change_impact(diff_or_ranges)` starts from every
 declaration a unified diff or `{path: [[start, end]]}` touches and adds `changed`, `deleted`, and `notices`.
-CLI `selfgraph code impact ID [--out] [--depth N]`, or `--diff main...HEAD` / `--since REF`. An index run in a git
+CLI `selfgraph code impact ID [--out] [--tests] [--depth N]`, or `--diff main...HEAD` / `--since REF`; `--diff` alone
+reads what is not committed yet, so run `code index` first (a `stale_index` notice names each file it lacks). An index run in a git
 work tree with no uncommitted changes records its HEAD commit as source `git-commit:<sha>`; `at_commit=SHA` on
 `code.impact`, `neighbors`, and `retrieve` (CLI `--at-commit`) reads the graph as indexed at that commit or its
 nearest indexed ancestor. See `docs/code.md`.

@@ -1,6 +1,9 @@
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
+  appendFileSync,
+  chmodSync,
   closeSync,
   existsSync,
   mkdirSync,
@@ -9,6 +12,7 @@ import {
   readdirSync,
   readFileSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { devNull } from "node:os";
@@ -44,6 +48,8 @@ import {
 } from "./helpers.js";
 
 const dir = tempDir("sg-cli-");
+
+const sha256 = (content: string | Buffer) => createHash("sha256").update(content).digest("hex");
 
 const ENV = { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined, SELFGRAPH_NAMESPACE: "default" };
 
@@ -400,11 +406,15 @@ describe("built CLI against Kuzu", () => {
     expect(refused.err).toContain("field: directory");
     expect(readFileSync(join(vault, "Ann.md"), "utf8")).toBe("my notes");
     const forced = cli([...kuzu, ...ns, "export", "obsidian", vault, "--force"]);
-    expect(forced.out).toEqual({ directory: vault, notes: 2, removed: 0 });
-    expect(JSON.parse(readFileSync(manifest, "utf8"))).toEqual({ notes: ["Ann.md", "Bob.md"] });
+    expect(forced.out).toEqual({ directory: vault, notes: 2, removed: 0, kept: [] });
+    const recorded = Object.fromEntries(
+      ["Ann.md", "Bob.md"].map((name) => [name, sha256(readFileSync(join(vault, name)))]),
+    );
+    expect(JSON.parse(readFileSync(manifest, "utf8"))).toEqual({ notes: recorded });
     writeFileSync(join(vault, "Mine.md"), "hand written");
     writeFileSync(join(dir, "outside.md"), "outside");
-    writeFileSync(manifest, '{"notes": ["Ann.md", "Bob.md", "Mine2.md", "../outside.md"]}');
+    const planted = { ...recorded, "Mine2.md": "", "../outside.md": sha256("outside") };
+    writeFileSync(manifest, JSON.stringify({ notes: planted }));
     cli([...kuzu, ...ns, "entity", "delete", "t:bob"]);
 
     expect(cli([...kuzu, ...ns, "export", "obsidian", vault, "--force"]).out).toMatchObject({ removed: 1 });
@@ -412,13 +422,57 @@ describe("built CLI against Kuzu", () => {
     expect(readFileSync(join(dir, "outside.md"), "utf8")).toBe("outside");
   });
 
+  it("keeps and names an edited note whose entity is gone when forced", () => {
+    const ns = ["--namespace", "cli_export_edited"];
+    seed(ns, "Ann", "Bob");
+    const vault = join(dir, "edited-vault");
+    cli([...kuzu, ...ns, "export", "obsidian", vault]);
+    appendFileSync(join(vault, "Bob.md"), "my own line\n");
+    const edited = readFileSync(join(vault, "Bob.md"), "utf8");
+    cli([...kuzu, ...ns, "entity", "delete", "t:ann"]);
+    cli([...kuzu, ...ns, "entity", "delete", "t:bob"]);
+
+    const result = { directory: vault, notes: 0, removed: 1, kept: ["Bob.md"] };
+    expect(cli([...kuzu, ...ns, "export", "obsidian", vault, "--force"]).out).toEqual(result);
+    expect(readdirSync(vault).sort()).toEqual([".selfgraph-export.json", "Bob.md"]);
+    expect(readFileSync(join(vault, "Bob.md"), "utf8")).toBe(edited);
+
+    const again = cli([...kuzu, ...ns, "export", "obsidian", vault, "--force"]);
+    expect(again.out).toEqual({ ...result, removed: 0, kept: [] });
+    expect(readFileSync(join(vault, "Bob.md"), "utf8")).toBe(edited);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "keeps a stale note it cannot read or that is now a link or pipe when forced",
+    () => {
+      const ns = ["--namespace", "cli_export_replaced"];
+      const names = ["Ann", "Bob", "Cy", "Dee", "Eve"];
+      seed(ns, ...names);
+      const vault = join(dir, "replaced-vault");
+      cli([...kuzu, ...ns, "export", "obsidian", vault]);
+      for (const name of ["Ann", "Cy", "Dee"]) unlinkSync(join(vault, `${name}.md`));
+      symlinkSync("Bob.md", join(vault, "Ann.md"));
+      symlinkSync("missing.md", join(vault, "Cy.md"));
+      spawnSync("mkfifo", [join(vault, "Dee.md")]);
+      chmodSync(join(vault, "Eve.md"), 0);
+      for (const name of names) cli([...kuzu, ...ns, "entity", "delete", `t:${name.toLowerCase()}`]);
+
+      const kept = ["Ann.md", "Cy.md", "Dee.md", ...(process.geteuid?.() ? ["Eve.md"] : [])];
+      const result = { directory: vault, notes: 0, removed: 5 - kept.length, kept };
+      expect(cli([...kuzu, ...ns, "export", "obsidian", vault, "--force"]).out).toEqual(result);
+      expect(readdirSync(vault).sort()).toEqual([".selfgraph-export.json", ...kept]);
+      const again = cli([...kuzu, ...ns, "export", "obsidian", vault, "--force"]);
+      expect(again.out).toEqual({ ...result, removed: 0, kept: [] });
+    },
+  );
+
   it("creates a missing export directory for an empty namespace", () => {
     const vault = join(dir, "new", "vault");
 
     const result = cli([...kuzu, "--namespace", "cli_export_empty", "export", "obsidian", vault]);
 
-    expect(result.out).toEqual({ directory: vault, notes: 0, removed: 0 });
-    expect(JSON.parse(readFileSync(join(vault, ".selfgraph-export.json"), "utf8"))).toEqual({ notes: [] });
+    expect(result.out).toEqual({ directory: vault, notes: 0, removed: 0, kept: [] });
+    expect(JSON.parse(readFileSync(join(vault, ".selfgraph-export.json"), "utf8"))).toEqual({ notes: {} });
   });
 
   it("skips recorded notes behind a symlinked folder when forced", () => {
@@ -428,11 +482,14 @@ describe("built CLI against Kuzu", () => {
     writeFileSync(join(outside, "secret.md"), "secret");
     mkdirSync(vault);
     symlinkSync(outside, join(vault, "link"), "dir");
-    writeFileSync(join(vault, ".selfgraph-export.json"), '{"notes": ["link/secret.md"]}');
+    writeFileSync(
+      join(vault, ".selfgraph-export.json"),
+      JSON.stringify({ notes: { "link/secret.md": sha256("secret") } }),
+    );
 
     const result = cli([...kuzu, "--namespace", "cli_export_symlink", "export", "obsidian", vault, "--force"]);
 
-    expect(result.out).toMatchObject({ removed: 0 });
+    expect(result.out).toEqual({ directory: vault, notes: 0, removed: 0, kept: [] });
     expect(readFileSync(join(outside, "secret.md"), "utf8")).toBe("secret");
   });
 

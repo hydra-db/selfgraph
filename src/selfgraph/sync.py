@@ -265,6 +265,7 @@ class SyncSelfGraph:
                     self._loop.close()
 
     run_cypher = _sync(SelfGraph.run_cypher)
+    query = _sync(SelfGraph.query)
     retrieve = _sync(SelfGraph.retrieve)
     check_citations = _sync(SelfGraph.check_citations)
     search = _sync(SelfGraph.search)

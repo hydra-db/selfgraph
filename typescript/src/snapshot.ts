@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { StoreError, ValidationError } from "./errors.js";
 import { evidenceId } from "./ids.js";
+import { loadsStored } from "./internal/json.js";
 import { isPlainObject, pyRepr } from "./internal/py.js";
 import {
   L_CHUNK,
@@ -24,6 +25,7 @@ import {
 import type { DropNamespaceResult, Evidence } from "./models.js";
 import * as ops from "./ops.js";
 import type { EdgeRow, EdgeWrite, GraphPrimitives, NodeRow, Props } from "./protocols.js";
+import { asSchema, type ParsedSchema } from "./schema.js";
 import {
   decodeEntity,
   decodeEvidence,
@@ -42,6 +44,7 @@ const SNAPSHOT_LABELS = LABELS.filter(
 const NODE_DECODERS: Readonly<Record<string, (props: Props) => unknown>> = {
   [L_ENTITY]: decodeEntity,
   [L_EVIDENCE]: decodeEvidence,
+  [L_SCHEMA]: decodeSchema,
   [L_SOURCE_VERSION]: decodeSourceVersion,
   [L_TOMBSTONE]: decodeTombstone,
   [L_TRACE]: (props) => decodeTrace(props, []),
@@ -284,6 +287,27 @@ function validRow(row: unknown): boolean {
 }
 
 /**
+ * Decode a schema node.
+ *
+ * @param props (Props): the node's props.
+ * @return (ParsedSchema | null): the schema, or null when the node holds no document.
+ */
+function decodeSchema(props: Props): ParsedSchema | null {
+  return asSchema(loadsStored<ParsedSchema | null>(props, "schema_json", null, "object"));
+}
+
+/**
+ * The schema a graph reads once the snapshot is restored.
+ *
+ * @param rows ((SnapshotNode | SnapshotEdge)[]): the node and edge rows from checkSnapshot.
+ * @return (ParsedSchema | null): the schema, or null when the snapshot holds none.
+ */
+export function snapshotSchema(rows: (SnapshotNode | SnapshotEdge)[]): ParsedSchema | null {
+  const held = rows.find((row) => row.kind === "node" && row.label === L_SCHEMA && row.props.id === L_SCHEMA);
+  return held ? decodeSchema(held.props) : null;
+}
+
+/**
  * The decoder a read applies to a node or edge row, or null for a row no typed read decodes.
  *
  * @param row (SnapshotNode | SnapshotEdge): a node or edge row.
@@ -315,7 +339,7 @@ function checkDecodes(i: number, row: SnapshotNode | SnapshotEdge): void {
   try {
     rowDecoder(row)?.(row);
   } catch (err) {
-    if (!(err instanceof StoreError)) throw err;
+    if (!(err instanceof StoreError || err instanceof ValidationError)) throw err;
     const what = row.kind === "node" ? `${row.label} node` : `${row.type} edge`;
     throw new ValidationError(
       `snapshot row ${i} holds a malformed ${what} ${pyRepr(row.props.id)} that reads would reject; nothing was written`,

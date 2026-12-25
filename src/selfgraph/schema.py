@@ -4,7 +4,15 @@ from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Any, ClassVar, Literal, NamedTuple, TypeVar, cast, get_args
 
-from pydantic import Field, ModelWrapValidatorHandler, StrictBool, ValidationInfo, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    ModelWrapValidatorHandler,
+    StrictBool,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 from pydantic import ValidationError as PydanticValidationError
 from pydantic_core import InitErrorDetails, PydanticCustomError
 
@@ -26,6 +34,10 @@ __all__ = [
     "RelationEndpoint",
     "RelationType",
     "Schema",
+    "SchemaSuggestion",
+    "SchemaCounts",
+    "EntityTypeCount",
+    "RelationTypeCount",
     "SchemaImport",
     "SchemaMode",
     "ContradictionMode",
@@ -453,6 +465,28 @@ class Schema(TopInputModel):
 class SchemaImport(NamedTuple):
     schema: Schema
     warnings: list[str]
+
+
+class EntityTypeCount(BaseModel):
+    count: int
+    properties: dict[str, int]
+
+
+class RelationTypeCount(BaseModel):
+    count: int
+    from_types: dict[str, int]
+    to_types: dict[str, int]
+    properties: dict[str, int]
+
+
+class SchemaCounts(BaseModel):
+    entities: dict[str, EntityTypeCount]
+    relations: dict[str, RelationTypeCount]
+
+
+class SchemaSuggestion(BaseModel):
+    draft: Schema
+    counts: SchemaCounts
 
 
 def as_schema(value: "Schema | Mapping | None") -> "Schema | None":
@@ -1345,6 +1379,49 @@ def _suggest_properties(items: list[dict[str, Any]], min_count: int) -> list[dic
     ]
 
 
+def _held(items: Iterable[Entity | Relation], specs: Iterable[PropertySpec]) -> dict[str, int]:
+    """Count the items that hold a non-null value for each suggested property.
+
+    @param items (Iterable[Entity | Relation]): the items of one type.
+    @param specs (Iterable[PropertySpec]): the properties suggested for the type.
+    @return (dict[str, int]): each property name with its count, in the order given.
+    """
+    held = Counter(key for item in items for key, value in item.properties.items() if value is not None)
+    return {spec.name: held[spec.name] for spec in specs}
+
+
+def _suggestion_counts(
+    draft: Schema, entities: dict[str, list[Entity]], relations: dict[str, list[Relation]], type_of: dict[str, str]
+) -> SchemaCounts:
+    """Count the stored items behind each type, property, and endpoint type a suggested schema lists.
+
+    @param draft (Schema): the suggested schema.
+    @param entities (dict[str, list[Entity]]): the entities of each type by suggested name.
+    @param relations (dict[str, list[Relation]]): the current relations of each type.
+    @param type_of (dict[str, str]): the suggested type name of each entity id.
+    @return (SchemaCounts): the counts, in the order the schema lists them.
+    """
+    by_type = {normalize_rel_type(rtype): members for rtype, members in relations.items()}
+    counted: dict[str, RelationTypeCount] = {}
+    for rel in draft.relations:
+        members = by_type[normalize_rel_type(rel.type)]
+        starts = Counter(type_of.get(r.from_entity) for r in members)
+        ends = Counter(type_of.get(r.to_entity) for r in members)
+        counted[rel.type] = RelationTypeCount(
+            count=len(members),
+            from_types={t: starts[t] for t in rel.from_.types},
+            to_types={t: ends[t] for t in rel.to.types},
+            properties=_held(members, rel.properties),
+        )
+    return SchemaCounts(
+        entities={
+            e.name: EntityTypeCount(count=len(entities[e.name]), properties=_held(entities[e.name], e.properties))
+            for e in draft.entities
+        },
+        relations=counted,
+    )
+
+
 def _undeclared(
     schema: Schema, entities: dict[str, dict[str, Any]], relations: dict[str, dict[str, Any]]
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -1394,7 +1471,7 @@ def _undeclared(
 
 def suggest_from_graph(
     entities: list[Entity], relations: list[Relation], schema: Schema | None, *, extend: bool, min_count: int
-) -> Schema:
+) -> SchemaSuggestion:
     """Suggest a schema from stored entities and current relations, or with extend only what the schema lacks.
 
     Entity types that differ only in letter case are one type, named by the spelling most entities use.
@@ -1404,7 +1481,7 @@ def suggest_from_graph(
     @param schema (Schema | None): the graph schema; with extend, stored types are first renamed as it names them.
     @param extend (bool): return only the types, endpoint types, and properties the schema does not declare.
     @param min_count (int): the fewest items a type or property needs to be suggested.
-    @return (Schema): the suggested schema, every list in name order.
+    @return (SchemaSuggestion): the suggested schema, every list in name order, with its counts.
     """
     rename = schema if extend else None
     groups: dict[str, list[tuple[str, Entity]]] = {}
@@ -1414,13 +1491,15 @@ def suggest_from_graph(
             groups.setdefault(casefold(etype), []).append((etype, ent))
     type_of: dict[str, str] = {}
     found: dict[str, dict[str, Any]] = {}
+    named: dict[str, list[Entity]] = {}
     for members in groups.values():
         if len(members) < min_count:
             continue
         spellings = Counter(etype for etype, _ in members)
         name = min(spellings, key=lambda t: (-spellings[t], t))
         type_of.update((ent.id, name) for _, ent in members)
-        found[name] = {"name": name, "properties": _suggest_properties([e.properties for _, e in members], min_count)}
+        named[name] = [ent for _, ent in members]
+        found[name] = {"name": name, "properties": _suggest_properties([e.properties for e in named[name]], min_count)}
     by_type: dict[str, list[Relation]] = {}
     for rel in relations:
         by_type.setdefault(canonical_relation_type(rel.type, rename), []).append(rel)
@@ -1438,4 +1517,5 @@ def suggest_from_graph(
         ents, rels = _undeclared(schema, found, found_relations)
     else:
         ents, rels = [found[k] for k in sorted(found)], [found_relations[k] for k in sorted(found_relations)]
-    return as_input(Schema, {"entities": ents, "relations": rels}, "schema")
+    draft = cast(Schema, as_input(Schema, {"entities": ents, "relations": rels}, "schema"))
+    return SchemaSuggestion(draft=draft, counts=_suggestion_counts(draft, named, by_type, type_of))

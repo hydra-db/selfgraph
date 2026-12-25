@@ -217,6 +217,19 @@ def test_import_snapshot_refuses_a_row_a_read_would_reject_before_writing():
     assert _rows(back)[1:] == rows[1:]
 
 
+def test_import_snapshot_refuses_a_schema_a_read_would_reject_before_writing():
+    g, _ = _filled()
+    rows = _rows(g)
+    at = next(i for i, row in enumerate(rows) if row.get("label") == L_SCHEMA)
+    back = fresh_graph()
+    for document in ("{", "[]", '{"entities": 5}'):
+        bad = [*rows[:at], {**rows[at], "props": {"id": L_SCHEMA, "schema_json": document}}, *rows[at + 1 :]]
+        with pytest.raises(ValidationError, match=f"row {at} holds a malformed GraphSchema node 'GraphSchema'") as err:
+            run(back.import_snapshot(bad))
+        assert (err.value.code, err.value.field) == ("invalid_argument", "snapshot")
+    assert _rows(back)[1:] == [END]
+
+
 def test_cli_import_snapshot_fails_on_a_file_cut_at_a_line(capsys, tmp_path):
     g, _ = _filled()
     path = tmp_path / "graph.jsonl"
@@ -361,6 +374,29 @@ def test_drop_namespace_confirm_must_name_the_active_namespace(capsys, monkeypat
     monkeypatch.setattr("sys.stdin", Terminal(f"{g.namespace}\n"))
     assert cli(g, ["drop-namespace", "--yes"], capsys)["entities"] == 2
     assert run(_stored(g.store, g.namespace)) == {}
+
+
+def test_a_strict_graph_without_a_schema_takes_the_one_in_the_snapshot():
+    g, _ = _filled()
+    rows = _rows(g)
+    strict = SelfGraph(store=g.store, namespace=f"{g.namespace}-strict", schema_mode="strict")
+    bare = [row for row in rows if row.get("label") != L_SCHEMA]
+    bare[-1] = {**bare[-1], "nodes": bare[-1]["nodes"] - 1}
+    with pytest.raises(ValidationError) as caught:
+        run(strict.import_snapshot(bare))
+    assert caught.value.code == "schema_required"
+    at = next(i for i, row in enumerate(rows) if row.get("label") == L_SCHEMA)
+    held = rows[at]["props"]
+    for props in ({"id": L_SCHEMA}, {**held, "schema_json": None}, {**held, "id": "other"}):
+        with pytest.raises(ValidationError) as caught:
+            run(strict.import_snapshot([*rows[:at], {**rows[at], "props": props}, *rows[at + 1 :]]))
+        assert caught.value.code == "schema_required"
+    assert _rows(SelfGraph(store=g.store, namespace=strict.namespace))[1:] == [END]
+    run(strict.import_snapshot(rows))
+    assert strict.schema == g.schema
+    with pytest.raises(ValidationError) as caught:
+        run(strict.insert.facts({"entities": [{"type": "Planet", "name": "Mars"}]}))
+    assert caught.value.code == "schema_violation"
 
 
 def test_a_graph_stores_its_schema_again_after_another_graph_drops_the_namespace():

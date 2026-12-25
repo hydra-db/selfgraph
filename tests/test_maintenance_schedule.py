@@ -106,6 +106,13 @@ def test_server_schedule_reads_flags_then_environment(monkeypatch):
         with pytest.raises(ValidationError) as bad:
             srv._schedule(GraphSettings(read_only=True), "1h", prune)
         assert (bad.value.field, str(bad.value).splitlines()[0].partition(" (valid")[0]) == (field, message)
+    for prune, message in (
+        ('{"min_relevance": 5}', "min_relevance must be"),
+        ('{"older_than": "2s"}', "invalid older_than: '2s'"),
+        ('{"orphaned": true, "max_delete": -1}', "max_delete must be >= 0, got -1"),
+    ):
+        with pytest.raises(ValidationError, match=message):
+            srv._schedule(settings, "1h", prune)
     with pytest.raises(ValidationError, match="invalid maintenance_every: '0m'"):
         srv._schedule(settings, "0m", None)
 

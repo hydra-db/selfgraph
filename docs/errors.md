@@ -161,6 +161,17 @@ A pre-release of 0.11.3 or later passes, and so does a version string that the
 check cannot read.
 `LadybugStore` does the same for a ladybug package older than 0.23.1.
 
+#### `unbound_variable`
+
+The query plan uses a variable that its `nodes` and `relations` do not declare.
+Declare it there, or use one of the variables the message lists.
+
+#### `unsupported_plan`
+
+A query plan reads one node, or one relation between two different nodes, and
+only the fields the message lists. Reshape the plan, or use `neighbors`,
+`find_path`, or `retrieve` for a longer path.
+
 #### `read_only_query`
 
 `run_cypher` runs a single read. Write through the typed tools instead. Do not

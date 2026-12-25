@@ -315,6 +315,7 @@ const callees = await graph.code.impact("function:src/app/main.py:main", { direc
 | `limit` | 500 | The most entities to return. `truncated` is true when more were reachable. |
 | `as_of`, `known_at` | now | Walk the relations valid then, or only what the graph held then, as `neighbors` does. |
 | `at_commit` | none | Walk the graph as indexed at a git commit; see [Reading at a commit](#reading-at-a-commit). |
+| `tests` | `false` | List only what is in test code; see [Tests that reach a symbol](#tests-that-reach-a-symbol). |
 
 The result has `start`, `reached`, and `truncated`. Each entry in `reached` is
 `{entity, distance, via}`: `distance` counts hops from the start, and `via` is
@@ -326,6 +327,33 @@ skips deleted entities. A missing start raises `NotFoundError`.
 
 From the CLI, run `selfgraph code impact ID`, with `--out` for callees
 ([CLI](cli.md#code-impact)). The MCP tool is the read-only `code_impact`.
+
+### Tests that reach a symbol
+
+`tests=True` on `impact` or `change_impact` lists in `reached` only what is in
+test code. The walk still goes through everything else, and only the tests
+count toward `limit`. `distance` is 1 when a test uses the symbol itself, and
+more when it gets there through other code.
+
+```python
+hits = await graph.code.impact("function:src/stats.py:total", tests=True)
+files = sorted({hit.entity.properties["path"] for hit in hits.reached})
+```
+
+```ts
+const hits = await graph.code.impact("function:src/stats.py:total", { tests: true });
+```
+
+Test code is told by its indexed path: a folder named `test`, `tests`, or
+`__tests__`, or ending in `Test` or `Tests`, such as `commonTest` or
+`App.Tests`; or a file named like `test_x.py`, `x_test.go`, `x.test.ts`,
+`x.spec.ts`, `x_spec.rb`, `XTest.java`, `X.t.sol`, `tests.py`, or `conftest.py`. In
+Rust, a declaration in a module named `test` or `tests` counts too. Helpers and
+fixtures in those files are listed as well: a pytest test that only names a
+fixture as a parameter has no call to it, so the fixture stands for it. Calls
+in a callback, such as `it("...", () => ...)`, belong to the file, so the test
+`File` is listed. Only calls the index resolved are followed, so an empty list
+does not prove that no test covers the symbol.
 
 ### Impact of a change
 
@@ -363,7 +391,13 @@ first, with `code index` or the git hook; the diff itself is not indexed.
 From the CLI, `selfgraph code impact --diff main...HEAD` runs
 `git diff --unified=0` on the range, and `--since REF` is short for
 `--diff REF...HEAD`, so it compares committed changes only and leaves out
-uncommitted ones. Run it from the folder you indexed, so the diff's paths
+uncommitted ones. `--diff` alone compares the work tree with `HEAD`, so it reads
+what is staged or edited but not committed, without untracked files. Run
+`code index` before it: the git hook indexes only what is committed, and line
+numbers read against an older text can point at the wrong declaration. A changed
+file whose present text is not indexed gives a `stale_index` notice. Add
+`--tests` for the tests that reach the change; a test the diff itself touches is
+in `changed`. Run it from the folder you indexed, so the diff's paths
 match the indexed ones. An index of several roots, such as
 `code index packages/api packages/web`, can't be matched from one folder.
 `code_impact` takes the diff or the ranges as `changes`.

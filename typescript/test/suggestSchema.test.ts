@@ -92,6 +92,27 @@ function suite(store: StoreSpec) {
     await expect(checked.insert.facts({ entities: [words] })).rejects.toThrow("property 'opened' should be datetime");
   });
 
+  it("counts what backs each suggested type, property, and endpoint", async () => {
+    const g = open({ schema: SCHEMA });
+    await g.insert.facts(FACTS, { placeholders: true });
+    const found = await g.suggestSchema({ counts: true });
+    expect(found.draft).toEqual(await g.suggestSchema());
+    expect(found.counts).toEqual({
+      entities: {
+        Company: { count: 1, properties: { founded: 1 } },
+        Person: { count: 3, properties: { active: 1, age: 3, born: 3, tags: 1 } },
+      },
+      relations: {
+        KNOWS: { count: 1, from_types: { Person: 1 }, to_types: {}, properties: {} },
+        WORKS_AT: { count: 1, from_types: { Person: 1 }, to_types: { Company: 1 }, properties: { since: 1 } },
+      },
+    });
+    const missing = await g.suggestSchema({ extend: true, counts: true });
+    expect(missing.draft).toEqual(await g.suggestSchema({ extend: true }));
+    expect(missing.counts.entities.Person).toEqual({ count: 3, properties: { active: 1, tags: 1 } });
+    expect(missing.counts.relations.WORKS_AT?.from_types).toEqual({});
+  });
+
   it("extends a schema with only what it does not declare", async () => {
     const g = open({ schema: SCHEMA });
     await g.insert.facts(FACTS, { placeholders: true });
@@ -110,6 +131,7 @@ function suite(store: StoreSpec) {
     await expect(missing).rejects.toThrow(ValidationError);
     await expect(missing).rejects.toMatchObject({ code: "schema_required" });
     await expect(bare.suggestSchema({ min_count: 0 })).rejects.toThrow("min_count must be >= 1, got 0");
+    await expect(bare.suggestSchema({ counts: null as unknown as boolean })).rejects.toMatchObject({ field: "counts" });
   });
 }
 
@@ -130,6 +152,11 @@ it("prints the suggestion or a Neo4j graph schema from the CLI", () => {
   const neo = cli(["schema", "suggest", "--format", "neo4j"]).out as { node_types: { label: string }[]; patterns: [] };
   expect(neo.node_types.map((t) => t.label)).toEqual(["Company", "Person"]);
   expect(neo.patterns).toContainEqual(["Person", "WORKS_AT", "Company"]);
+  const counted = cli(["schema", "suggest", "--counts", "--format", "neo4j"]).out;
+  expect(counted).toMatchObject({
+    draft: neo,
+    counts: { entities: { Company: { count: 1, properties: { founded: 1 } } } },
+  });
 });
 
 const uri = tempKuzu("selfgraph-suggest-mcp-");
@@ -140,6 +167,10 @@ it("serves suggest_schema as an MCP tool", async () => {
   expect((await callTool("insert_facts", { facts: FACTS, placeholders: true })).isError).toBe(false);
   const { result } = await callTool("suggest_schema", { min_count: 2 });
   expect((result as ParsedSchema).entities.map((e) => e.name)).toEqual(["Person"]);
+  expect((await callTool("suggest_schema", { min_count: 2, counts: true })).result).toEqual({
+    draft: result,
+    counts: { entities: { Person: { count: 3, properties: { age: 3, born: 3 } } }, relations: {} },
+  });
   const neo = (await callTool("suggest_schema", { format: "neo4j" })).result as { node_types: { label: string }[] };
   expect(neo.node_types[0]!.label).toBe("Company");
 });

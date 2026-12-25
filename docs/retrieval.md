@@ -197,6 +197,9 @@ GRAPH [conflict] | Ana prefers bun (package_manager, since 2026-12-01)
 GRAPH [conflict] | Ana prefers pnpm (package_manager, since 2026-11-01)
 ```
 
+A preference with an `about_entity` names it after the key, such as
+`Ana prefers bun (package_manager, about Atlas)`.
+
 `conflicts` is sorted by endpoint, type, then side, and each `relations` list
 by id. Nothing is stored, so a later `supersede` write, a delete, or a source
 withdrawal that brings the endpoint back within its cap clears the mark. With
@@ -801,7 +804,8 @@ path of four hops reads at most four levels.
 
 To draw a walk, `neighbors_mermaid(result)` and `neighbors_dot(result)`
 (TypeScript `neighborsMermaid`, `neighborsDot`) render a neighbors or a path
-result as Mermaid or Graphviz DOT text, the same in both SDKs:
+result as Mermaid or Graphviz DOT text, the same in both SDKs. Any other value,
+such as a `retrieve` result, raises `ValidationError`:
 
 ```python
 from selfgraph import neighbors_dot, neighbors_mermaid
@@ -814,6 +818,41 @@ From the CLI, run `selfgraph neighbors ID` and `selfgraph path FROM TO`, with
 `--format mermaid` or `--format dot` for a diagram (see
 [CLI](cli.md#neighbors-and-path)). The MCP tools are `neighbors` and
 `find_path`.
+
+## Query plans
+
+`graph.query` takes a typed plan instead of a Cypher string. The same plan runs on
+every store except Postgres, SQLite included, and reads only the graph's namespace.
+It is checked before it runs and has no way to write.
+
+```python
+result = await graph.query({
+    "nodes": [{"var": "p", "type": "Person"}, {"var": "c", "type": "Company"}],
+    "relations": [{"var": "w", "type": "WORKS_AT", "from_node": "p", "to_node": "c"}],
+    "where": [{"field": "c.name", "op": "starts_with", "value": "Ac"}],
+    "select": ["p.id", "p.name", "c.name"],
+    "order_by": [{"field": "p.name"}],
+    "limit": 20,
+})
+result.rows    # [{"p.id": "person:ann", "p.name": "Ann", "c.name": "Acme"}]
+result.query   # the statement the store ran, in its own dialect
+result.params  # the values bound to it
+```
+
+- A plan reads one node, or one relation between two different nodes. A relation is
+  read in its current version, even one whose `event_time` is still ahead.
+- A node has the fields `id`, `type`, `name`, `created_at`, and `updated_at`. A
+  relation has `id`, `type`, and `created_at`.
+- `op` is `eq` (the default), `ne`, `lt`, `lte`, `gt`, `gte`, `in` (with a list), or
+  `starts_with`. Every filter must hold. A time is ISO 8601 text or relative (`7d`).
+  A prefix keeps its case and spaces: ids are stored in lower case (`person:ann`).
+- `limit` is 1 to 1000, 50 by default. Ties, and a plan with no `order_by`, come in id
+  order. A result with `limit` rows may have left some out.
+- An optional `type` also matches by schema alias. An entity type the schema does not
+  declare matches only in the letter case it is stored in.
+
+A mistake in the plan raises [`unbound_variable`](errors.md#unbound_variable),
+[`unsupported_plan`](errors.md#unsupported_plan), or `invalid_argument`.
 
 ## Raw Cypher
 
@@ -868,14 +907,15 @@ the notes into a folder you can open as a vault.
 
 `selfgraph export obsidian DIR` refuses a `DIR` that is not empty, so it never
 replaces a hand-written note by accident. With `--force` it writes into it,
-overwriting notes of the same name. It records the notes it wrote in
-`DIR/.selfgraph-export.json`, and the next export removes the recorded notes it
-no longer writes, such as those of deleted or merged entities. Notes it did not
-write are left alone, and so is a recorded note whose folder resolves outside
-`DIR`, such as one behind a symlink. It refuses to write at all, with
-`invalid_argument` and `field="directory"`, when a note or the record would
-resolve outside `DIR` through a symlink. A missing `DIR` is created, even for an
-empty namespace.
+overwriting notes of the same name, edited or not. It records the notes it wrote
+and a hash of each in `DIR/.selfgraph-export.json`, and the next export removes
+the recorded notes it no longer writes, such as those of deleted or merged
+entities. If you edited such a note, put a link in its place, or made it
+unreadable, the export keeps it, lists it under `kept`, and no longer tracks it. Notes it did not write are left alone, and so is a
+recorded note whose folder resolves outside `DIR`, such as one behind a symlink.
+It refuses to write at all, with `invalid_argument` and `field="directory"`,
+when a note or the record would resolve outside `DIR` through a symlink. A
+missing `DIR` is created, even for an empty namespace.
 
 ## Export as facts
 

@@ -27,6 +27,7 @@ from ._serde import (
     L_WRITE_GENERATION,
     LABELS,
     R_HAS_PROFILE,
+    _stored_json,
     decode_entity,
     decode_evidence,
     decode_source_version,
@@ -39,13 +40,26 @@ from .errors import StoreError, ValidationError
 from .ids import evidence_id, type_name
 from .models import Evidence, SnapshotEdge, SnapshotEnd, SnapshotHeader, SnapshotImport, SnapshotNode, SnapshotRow
 from .protocols import GraphPrimitives
+from .schema import Schema, as_schema
 
 SNAPSHOT_VERSION = 1
 _DERIVED_LABELS = (L_WRITE_GENERATION, L_SOURCE_COUNT)
 _SNAPSHOT_LABELS = tuple(label for label in LABELS if label not in (L_EDGE_KEY, L_ENTITY_KEY, *_DERIVED_LABELS))
+
+
+def _decode_schema(props: dict[str, Any]) -> Schema | None:
+    """Decode a schema node.
+
+    @param props (dict[str, Any]): the node's props.
+    @return (Schema | None): the schema, or None when the node holds no document.
+    """
+    return as_schema(_stored_json(props, "schema_json", None, dict))
+
+
 _NODE_DECODERS = {
     L_ENTITY: decode_entity,
     L_EVIDENCE: decode_evidence,
+    L_SCHEMA: _decode_schema,
     L_SOURCE_VERSION: decode_source_version,
     L_TOMBSTONE: decode_tombstone,
     L_TRACE: partial(decode_trace, steps=[]),
@@ -221,7 +235,7 @@ def _check_decodes(i: int, row: dict) -> None:
     try:
         if decode is not None:
             decode(row)
-    except StoreError:
+    except (StoreError, ValidationError):
         what = f"{row['label']} node" if row["kind"] == "node" else f"{row['type']} edge"
         raise ValidationError(
             f"snapshot row {i} holds a malformed {what} {row['props'].get('id')!r} that reads would reject; "
@@ -285,6 +299,16 @@ def check_snapshot(rows: object) -> list[dict[str, Any]]:
                 )
         _check_decodes(i, row)
     return list(rows[1:-1])
+
+
+def snapshot_schema(rows: list[dict[str, Any]]) -> Schema | None:
+    """The schema a graph reads once the snapshot is restored.
+
+    @param rows (list[dict[str, Any]]): node and edge rows from check_snapshot.
+    @return (Schema | None): the schema, or None when the snapshot holds none.
+    """
+    held = (row["props"] for row in rows if row.get("label") == L_SCHEMA and row["props"]["id"] == L_SCHEMA)
+    return next(map(_decode_schema, held), None)
 
 
 async def holds_rows(runner: GraphPrimitives, ns: str) -> bool:

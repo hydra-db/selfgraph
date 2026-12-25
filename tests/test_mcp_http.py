@@ -212,6 +212,17 @@ def test_http_options_refuse_a_token_no_client_can_send(monkeypatch, token):
     assert srv._http_options("127.0.0.1", 8765, "fake token") == ("127.0.0.1", 8765, "fake token")
 
 
+def test_http_options_refuse_a_token_outside_ascii():
+    with pytest.raises(ValidationError) as caught:
+        srv._http_options("127.0.0.1", 8765, "fake-t\u00f6ken-0123456789")
+    assert (caught.value.code, caught.value.field, str(caught.value).splitlines()[0]) == (
+        "invalid_setting",
+        "token",
+        "the token has a character outside ASCII, which HTTP clients refuse or encode differently; "
+        "pass a random one, such as the output of openssl rand -hex 32",
+    )
+
+
 def test_http_refusal_takes_the_bearer_scheme_in_any_case():
     for sent in ("Bearer fake-token", "bearer fake-token", "BEARER fake-token"):
         assert srv._http_refusal({"authorization": sent}, False, "fake-token") is None

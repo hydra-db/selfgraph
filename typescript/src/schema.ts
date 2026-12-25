@@ -1233,6 +1233,28 @@ export function renderSchemaCatalog(schema: ParsedSchema): [string, string] {
   return [entityBlock, relationBlock];
 }
 
+export interface EntityTypeCount {
+  count: number;
+  properties: Record<string, number>;
+}
+
+export interface RelationTypeCount {
+  count: number;
+  from_types: Record<string, number>;
+  to_types: Record<string, number>;
+  properties: Record<string, number>;
+}
+
+export interface SchemaCounts {
+  entities: Record<string, EntityTypeCount>;
+  relations: Record<string, RelationTypeCount>;
+}
+
+export interface SchemaSuggestion {
+  draft: ParsedSchema;
+  counts: SchemaCounts;
+}
+
 type SuggestedProperty = { name: string; type: PropertyType; required: boolean };
 type SuggestedEntity = { name: string; properties: SuggestedProperty[] };
 type SuggestedRelation = {
@@ -1287,6 +1309,87 @@ function suggestProperties(items: readonly JsonObject[], minCount: number): Sugg
       const type = found.length === 1 ? found[0]! : (WIDER.get(found.join(",")) ?? "json");
       return { name: key, type, required: held.get(key) === items.length };
     });
+}
+
+/**
+ * Count the items that hold a non-null value for each suggested property.
+ *
+ * @param items (readonly { properties: JsonObject }[]): the items of one type.
+ * @param specs (readonly { name: string }[]): the properties suggested for the type.
+ * @return (Record<string, number>): each property name with its count, in the order given.
+ */
+function heldCounts(
+  items: readonly { properties: JsonObject }[],
+  specs: readonly { name: string }[],
+): Record<string, number> {
+  const held = tally(
+    items.flatMap((i) => Object.keys(i.properties).filter((key) => (i.properties[key] ?? null) !== null)),
+  );
+  return pick(
+    held,
+    specs.map((s) => s.name),
+  );
+}
+
+/**
+ * Count how often each value appears.
+ *
+ * @param values (readonly (string | undefined)[]): the values; undefined is skipped.
+ * @return (Map<string, number>): each value with its count.
+ */
+function tally(values: readonly (string | undefined)[]): Map<string, number> {
+  const found = new Map<string, number>();
+  for (const value of values) if (value !== undefined) found.set(value, (found.get(value) ?? 0) + 1);
+  return found;
+}
+
+/**
+ * Read the counts of the given names, in their order.
+ *
+ * @param found (Map<string, number>): the counts.
+ * @param names (readonly string[]): the names to keep.
+ * @return (Record<string, number>): each name with its count.
+ */
+function pick(found: Map<string, number>, names: readonly string[]): Record<string, number> {
+  return Object.fromEntries(names.map((name) => [name, found.get(name) ?? 0]));
+}
+
+/**
+ * Count the stored items behind each type, property, and endpoint type a suggested schema lists.
+ *
+ * @param draft (ParsedSchema): the suggested schema.
+ * @param entities (Map<string, Entity[]>): the entities of each type by suggested name.
+ * @param relations (Map<string, Relation[]>): the current relations of each type.
+ * @param typeOf (Map<string, string>): the suggested type name of each entity id.
+ * @return (SchemaCounts): the counts, in the order the schema lists them.
+ */
+function suggestionCounts(
+  draft: ParsedSchema,
+  entities: Map<string, Entity[]>,
+  relations: Map<string, Relation[]>,
+  typeOf: Map<string, string>,
+): SchemaCounts {
+  const byType = new Map([...relations].map(([rtype, members]) => [normalizeRelType(rtype), members]));
+  return {
+    entities: Object.fromEntries(
+      draft.entities.map((e) => {
+        const members = entities.get(e.name)!;
+        return [e.name, { count: members.length, properties: heldCounts(members, e.properties) }];
+      }),
+    ),
+    relations: Object.fromEntries(
+      draft.relations.map((rel) => {
+        const members = byType.get(normalizeRelType(rel.type))!;
+        const counted: RelationTypeCount = {
+          count: members.length,
+          from_types: pick(tally(members.map((r) => typeOf.get(r.from_entity))), rel.from.types),
+          to_types: pick(tally(members.map((r) => typeOf.get(r.to_entity))), rel.to.types),
+          properties: heldCounts(members, rel.properties),
+        };
+        return [rel.type, counted];
+      }),
+    ),
+  };
 }
 
 /**
@@ -1350,7 +1453,7 @@ function undeclared(
  * @param schema (ParsedSchema | null): the graph schema; with extend, stored types are first renamed as it names them.
  * @param extend (boolean): return only the types, endpoint types, and properties the schema does not declare.
  * @param minCount (number): the fewest items a type or property needs to be suggested.
- * @return (ParsedSchema): the suggested schema, every list in name order.
+ * @return (SchemaSuggestion): the suggested schema, every list in name order, with its counts.
  */
 export function suggestFromGraph(
   entities: readonly Entity[],
@@ -1358,7 +1461,7 @@ export function suggestFromGraph(
   schema: ParsedSchema | null,
   extend: boolean,
   minCount: number,
-): ParsedSchema {
+): SchemaSuggestion {
   const rename = extend ? schema : null;
   const groups = new Map<string, Array<[string, Entity]>>();
   for (const ent of entities) {
@@ -1371,12 +1474,16 @@ export function suggestFromGraph(
   }
   const typeOf = new Map<string, string>();
   const found = new Map<string, SuggestedEntity>();
+  const named = new Map<string, Entity[]>();
   for (const members of groups.values()) {
     if (members.length < minCount) continue;
-    const spellings = new Map<string, number>();
-    for (const [etype] of members) spellings.set(etype, (spellings.get(etype) ?? 0) + 1);
+    const spellings = tally(members.map(([etype]) => etype));
     const name = [...spellings.keys()].sort((a, b) => spellings.get(b)! - spellings.get(a)! || comparePy(a, b))[0]!;
     for (const [, ent] of members) typeOf.set(ent.id, name);
+    named.set(
+      name,
+      members.map(([, ent]) => ent),
+    );
     found.set(name, {
       name,
       properties: suggestProperties(
@@ -1411,5 +1518,6 @@ export function suggestFromGraph(
   const sorted = <T>(map: Map<string, T>): T[] => [...map.keys()].sort(comparePy).map((k) => map.get(k)!);
   const [ents, rels] =
     schema !== null && extend ? undeclared(schema, found, foundRelations) : [sorted(found), sorted(foundRelations)];
-  return asSchema({ entities: ents, relations: rels })!;
+  const draft = asSchema({ entities: ents, relations: rels })!;
+  return { draft, counts: suggestionCounts(draft, named, byType, typeOf) };
 }

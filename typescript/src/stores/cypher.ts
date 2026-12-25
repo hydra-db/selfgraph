@@ -8,8 +8,9 @@ import { sleep } from "../internal/time.js";
 import { L_EDGE_KEY, LABELS } from "../labels.js";
 import { type CypherResult, type JsonValue, SecretStr } from "../models.js";
 import type { GraphPrimitives, GraphStore, Props } from "../protocols.js";
-import { requireArgStr } from "../validate.js";
+import { checkOptions, requireArgStr } from "../validate.js";
 import {
+  BOLT_KEYS,
   type BoltDriverConfig,
   type BoltStoreOptions,
   boltError,
@@ -210,6 +211,7 @@ export class CypherStore extends CypherPrimitives implements GraphStore {
   constructor(uri: string, options: CypherStoreOptions = {}) {
     super();
     requireArgStr(new.target.name, "uri", uri);
+    checkOptions(new.target.name, options, ["read_only", "read_timeout", ...BOLT_KEYS]);
     const { auth, database, read_only = false, read_timeout = READ_TIMEOUT, ...config } = options;
     this.readTimeout = checkReadTimeout(read_timeout);
     const withQuietNotifications: BoltDriverConfig = {

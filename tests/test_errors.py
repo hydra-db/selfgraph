@@ -614,6 +614,8 @@ def test_every_code_comes_back_from_a_real_call(monkeypatch, tmp_path):
         "profile_required": lambda: _core_profile(
             monkeypatch, lambda: mcp_server.insert_text("x", source_id="s", replace_source=True)
         ),
+        "unbound_variable": lambda: g.query({"nodes": [{"var": "n"}], "select": ["m.id"]}),
+        "unsupported_plan": lambda: g.query({"nodes": [], "select": ["n.id"]}),
         "tool_not_served": lambda: _raise(mcp_server._unknown_tool("insert_text", True, "core", True)),
         "cypher_query_limit": lambda: g.run_cypher("RETURN 1 // " + " " * 65_536),
         "cypher_run_limit": lambda: g.run_cypher(*two_rows, max_rows=1),

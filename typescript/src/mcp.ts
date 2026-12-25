@@ -38,7 +38,7 @@ import { DECISION_CLEARABLE, PREFERENCE_CLEARABLE, requireChanges, similarNamesp
 import { toJsonable } from "./output.js";
 import { RESOLVER_MODES } from "./resolution.js";
 import { DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT } from "./resources/common.js";
-import { PRUNE_KEYS, type PruneOptions } from "./resources/maintenance.js";
+import { checkPrune, PRUNE_KEYS, type PruneOptions } from "./resources/maintenance.js";
 import {
   DIRECTIONS,
   IMPACT_DEFAULTS,
@@ -568,15 +568,18 @@ export const TOOLS: Tool[] = [
       "Suggest a schema from what the namespace stores: each entity type with its property names, inferred types, " +
       "and required flags, and each relation type with the from and to types seen. Placeholders are left out. extend " +
       "returns only what the active schema does not declare yet (new types, relation types, endpoint types, properties). " +
-      'min_count drops types and properties seen on fewer items. format "neo4j" renders it as a Neo4j graph schema.',
+      "min_count drops types and properties seen on fewer items. counts returns the schema as draft beside how many " +
+      'stored items back each type, property, and endpoint type. format "neo4j" renders it as a Neo4j graph schema.',
     input: {
       extend: z.boolean().default(false),
       min_count: safeInt().min(1).default(1),
+      counts: z.boolean().default(false),
       format: z.enum(["selfgraph", "neo4j"]).default("selfgraph"),
     },
     run: async (g, a) => {
-      const suggested = await g.suggestSchema({ extend: a.extend, min_count: a.min_count });
-      return a.format === "neo4j" ? toNeo4jOntology(suggested) : suggested;
+      const found = await g.suggestSchema({ extend: a.extend, min_count: a.min_count, counts: true });
+      const draft = a.format === "neo4j" ? toNeo4jOntology(found.draft) : found.draft;
+      return a.counts ? { draft, counts: found.counts } : draft;
     },
   }),
   tool({
@@ -826,7 +829,8 @@ export const TOOLS: Tool[] = [
       "as in retrieve. Instead of entity_id, changes takes unified diff text, such as git diff prints, or each path's " +
       "changed [start, end] line ranges: changed lists the innermost declarations they touch, or the file when none " +
       "does, reached what reaches any of them, deleted the ids of the declarations the diff removed, and notices each " +
-      "unknown path or range in no declaration. at_commit reads the graph as indexed at a git commit, as in retrieve.",
+      "unknown path or range in no declaration. at_commit reads the graph as indexed at a git commit, as in retrieve. " +
+      "tests lists in reached only what is in test code, to find the tests to run.",
     input: {
       entity_id: optStr,
       direction: z.enum(["in", "out"]).default(IMPACT_DEFAULTS.direction),
@@ -837,6 +841,7 @@ export const TOOLS: Tool[] = [
       known_at: optStr,
       changes: z.union([z.string(), z.record(z.string(), z.array(z.array(safeInt())))]).nullish(),
       at_commit: optStr,
+      tests: z.boolean().default(false),
     },
     run: (g, a) => {
       if ((a.entity_id == null) === (a.changes == null)) {
@@ -850,6 +855,7 @@ export const TOOLS: Tool[] = [
         as_of: a.as_of,
         known_at: a.known_at,
         at_commit: a.at_commit,
+        tests: a.tests,
       };
       return a.entity_id == null ? g.code.changeImpact(a.changes!, options) : g.code.impact(a.entity_id, options);
     },
@@ -2232,7 +2238,9 @@ export function maintenanceSchedule(checked: GraphSettings, options: Maintenance
         field: "maintenance_prune",
       },
     );
-  return { seconds, prune: scheduledPrune(prune as PruneOptions) };
+  const planned = scheduledPrune(prune as PruneOptions);
+  checkPrune(planned);
+  return { seconds, prune: planned };
 }
 
 /**
@@ -2392,6 +2400,13 @@ export function httpOptions(options: HttpOptions): { host: string; port: number;
     throw new ValidationError(
       "the token has leading or trailing whitespace or a control character, which no HTTP client can send; " +
         "remove it, such as a \\r left by a file saved with Windows line endings",
+      { code: "invalid_setting", field: "token" },
+    );
+  }
+  if (token !== null && /[^ -~]/.test(token)) {
+    throw new ValidationError(
+      "the token has a character outside ASCII, which HTTP clients refuse or encode differently; " +
+        "pass a random one, such as the output of openssl rand -hex 32",
       { code: "invalid_setting", field: "token" },
     );
   }

@@ -27,7 +27,7 @@ import { connect as connectTls } from "node:tls";
 import { STORE_SQLITE_HINT, StoreError, settingHint, TransientError, ValidationError } from "../errors.js";
 import { pyRepr, pySplit, pyStrip, shellQuote } from "../internal/py.js";
 import { SecretStr } from "../models.js";
-import { hiddenDriver } from "./bolt.js";
+import { handshakeLength, hiddenDriver } from "./bolt.js";
 import { noReply } from "./cypherPrimitives.js";
 import { HydraDBStore } from "./hydradb.js";
 
@@ -382,31 +382,6 @@ function notThisNode(port: number): StoreError {
  */
 function answers(port: number, folder: string): Promise<boolean | null> {
   return listening(port, folder).catch(() => null);
-}
-
-/**
- * The length of a whole Bolt handshake reply at the start of the bytes, a version or a version manifest.
- *
- * @param reply (Buffer): the bytes the node has sent so far.
- * @return (number | null): the reply's length, or null until all of it has come.
- */
-function handshakeLength(reply: Buffer): number | null {
-  if (reply.length < 4) return null;
-  if (reply.readUInt32BE(0) !== 0x1ff) return 4;
-  let at = 4;
-  const varint = (): number | null => {
-    let value = 0;
-    for (let shift = 0; at < reply.length; shift += 7) {
-      const byte = reply[at++]!;
-      value += (byte & 0x7f) * 2 ** shift;
-      if (byte < 0x80) return value;
-    }
-    return null;
-  };
-  const count = varint();
-  if (count === null) return null;
-  at += 4 * count;
-  return at <= reply.length && varint() !== null ? at : null;
 }
 
 /**

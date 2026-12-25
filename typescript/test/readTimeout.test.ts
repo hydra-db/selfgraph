@@ -10,6 +10,7 @@ import {
   StoreError,
   ValidationError,
 } from "../src/index.js";
+import { openDriver } from "../src/stores/bolt.js";
 
 const never = (): Promise<never> => new Promise<never>(() => undefined);
 
@@ -47,13 +48,29 @@ function stalledDriver(): unknown {
 
 const BOLT_LOGINS = new Set([0x01, 0x0f, 0x54, 0x6a, 0x6b]);
 const BOLT_SUCCESS = Buffer.from("0003b170a00000", "hex");
+const BOLT_MANIFEST = Buffer.from("000001ff010000040500", "hex");
+
+/**
+ * Write bytes in packets of one byte each.
+ *
+ * @param conn (Socket): the connection.
+ * @param bytes (Buffer): the bytes.
+ */
+async function trickle(conn: Socket, bytes: Buffer): Promise<void> {
+  conn.setNoDelay(true);
+  for (const byte of bytes) {
+    conn.write(Buffer.of(byte));
+    await new Promise((done) => setTimeout(done, 5));
+  }
+}
 
 /**
  * Speak Bolt 5.4 on one connection: answer the handshake and each login or reset, and never answer a query.
  *
  * @param conn (Socket): the client connection.
+ * @param split (boolean): offer that version in a manifest sent one byte at a time, as HydraDB can.
  */
-function answerLoginsOnly(conn: Socket): void {
+function answerLoginsOnly(conn: Socket, split = false): void {
   let data = Buffer.alloc(0);
   let message = Buffer.alloc(0);
   let shook = false;
@@ -64,8 +81,11 @@ function answerLoginsOnly(conn: Socket): void {
       if (data.length < 20) return;
       data = data.subarray(20);
       shook = true;
+      if (split) return trickle(conn, BOLT_MANIFEST);
       conn.write(Buffer.from("00000405", "hex"));
     }
+    if (split) data = data.subarray(5);
+    split = false;
     while (data.length >= 2 && data.length >= 2 + data.readUInt16BE(0)) {
       const size = data.readUInt16BE(0);
       const body = data.subarray(2, 2 + size);
@@ -83,17 +103,70 @@ function answerLoginsOnly(conn: Socket): void {
 /**
  * A plain Bolt server on a free port that logs clients in and never answers a query, like a node not ready.
  *
- * @return (Promise<[Server, Set<Socket>]>): the listening server, and the connections it holds open.
+ * @param split (boolean): send the handshake reply one byte at a time.
+ * @return (Promise<[Server, Set<Socket>]>): the listening server, and the connections it has taken.
  */
-async function notReadyBoltServer(): Promise<[Server, Set<Socket>]> {
+async function notReadyBoltServer(split = false): Promise<[Server, Set<Socket>]> {
   const conns = new Set<Socket>();
   const server = createServer((conn) => {
     conns.add(conn);
-    answerLoginsOnly(conn);
+    answerLoginsOnly(conn, split);
   });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   return [server, conns];
 }
+
+it("connects on the first try when the handshake reply comes in many packets", async () => {
+  const [server, conns] = await notReadyBoltServer(true);
+  const driver = openDriver(`bolt://127.0.0.1:${(server.address() as { port: number }).port}`, "token", {});
+  try {
+    await expect(driver.verifyConnectivity()).resolves.toBeUndefined();
+    expect(conns.size).toBe(1);
+  } finally {
+    await driver.close();
+    for (const conn of conns) conn.destroy();
+    server.close();
+  }
+});
+
+it("leaves a driver that was already connected as it is", async () => {
+  const [server, conns] = await notReadyBoltServer();
+  const uri = `bolt://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const shared = neo4j.driver(uri, undefined, { connectionLivenessCheckTimeout: 0 });
+  try {
+    await shared.verifyConnectivity();
+    vi.resetModules();
+    const bolt = await import("../src/stores/bolt.js");
+    await bolt.openDriver(uri, "token", {}).close();
+    for (let i = 0; i < 3; i++) await shared.verifyConnectivity();
+    expect(conns.size).toBe(1);
+  } finally {
+    await shared.close();
+    for (const conn of conns) conn.destroy();
+    server.close();
+  }
+});
+
+it("gives up on a handshake reply that never ends", async () => {
+  let sent = 0;
+  const server = createServer((conn) => {
+    conn.on("error", () => undefined);
+    conn.once("data", () => {
+      conn.write(Buffer.from("000001ffffffff7f", "hex"));
+      const timer = setInterval(() => conn.write(Buffer.alloc(1024), () => (sent += 1024)), 1);
+      conn.on("close", () => clearInterval(timer));
+    });
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const driver = openDriver(`bolt://127.0.0.1:${(server.address() as { port: number }).port}`, "token", {});
+  try {
+    await expect(driver.verifyConnectivity()).rejects.toThrow();
+    expect(sent).toBeLessThan(1_000_000);
+  } finally {
+    await driver.close();
+    server.close();
+  }
+});
 
 describe("HydraDB read timeout", () => {
   const ann = { entities: [{ name: "Ann", type: "Person" }] };

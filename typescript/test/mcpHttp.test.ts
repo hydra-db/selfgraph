@@ -319,6 +319,18 @@ describe("MCP over HTTP", () => {
     },
   );
 
+  it("refuses a token outside ASCII", () => {
+    expect(() => httpOptions({ host: "127.0.0.1", token: "fake-t\u00f6ken-0123456789" })).toThrow(
+      expect.objectContaining({
+        code: "invalid_setting",
+        field: "token",
+        message:
+          "the token has a character outside ASCII, which HTTP clients refuse or encode differently; " +
+          "pass a random one, such as the output of openssl rand -hex 32",
+      }),
+    );
+  });
+
   it("takes the bearer scheme in any case", () => {
     for (const sent of ["Bearer fake-token", "bearer fake-token", "BEARER fake-token"])
       expect(httpRefusal({ authorization: sent }, false, "fake-token")).toBeNull();
