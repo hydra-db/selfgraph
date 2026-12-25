@@ -497,7 +497,7 @@ const UNESCAPE = { escaped: "\\\\(.)", char: "\\1" };
  * @return (string): the expression.
  */
 function planColumn(alias: string, field: string): string {
-  if (field === "id") return alias === "r" ? "r.sid" : `${alias}.id`;
+  if (field === "id" || field === "pk") return alias === "r" ? "r.sid" : `${alias}.${field}`;
   if (alias === "r" && field === "type") return "r.etype";
   const text = `CAST(json_extract(${alias}.doc, '${field}') AS STRING)`;
   return `regexp_replace(substring(${text}, 2, size(${text}) - 2), $escaped, $char, 'g')`;
@@ -1774,7 +1774,11 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     const scope = plan.relation
       ? "r.ns = $ns AND r.is_current = true AND a.label = $label AND b.label = $label"
       : "a.ns = $ns AND a.label = $label";
-    const [where, items, tail, found] = renderPlan(plan, scope, planColumn);
+    const keyed = plan.where.map((filter): StorePlan["where"][number] => {
+      const [alias, field, op, value] = filter;
+      return alias !== "r" && field === "id" && op === "eq" ? [alias, "pk", op, pk(ns, value as string)] : filter;
+    });
+    const [where, items, tail, found] = renderPlan({ ...plan, where: keyed }, scope, planColumn);
     const query = `MATCH (a:N)${plan.relation ? "-[r:R]->(b:N)" : ""} WHERE ${where} RETURN ${items} ${tail}`;
     const params = { ns, label: L_ENTITY, ...found, ...(query.includes("$escaped") ? UNESCAPE : {}) };
     return [query, params, (await this._run(query, params)).rows];

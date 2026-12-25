@@ -1,5 +1,5 @@
 import { ValidationError } from "./errors.js";
-import { canonicalId, normalizeRelType } from "./ids.js";
+import { canonicalId, normalizeRelType, normalizeText } from "./ids.js";
 import { comparePy, pyRepr } from "./internal/py.js";
 import { toIso } from "./internal/time.js";
 import type { ParsedQueryPlan } from "./models.js";
@@ -56,7 +56,7 @@ function fieldOf(ref: string, aliases: ReadonlyMap<string, Alias>, where: string
  */
 function storedValue(value: unknown, alias: Alias, name: string, op: string, where: string): string {
   requireStr(where, value);
-  if (op === "starts_with") return value;
+  if (op === "starts_with") return normalizeText(value);
   if (name.endsWith("_at")) return toIso(parseTime(value, where))!;
   if (name === "id") return alias === "r" ? value : canonicalId(value);
   return cleanText(value);

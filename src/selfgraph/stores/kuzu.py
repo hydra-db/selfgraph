@@ -535,7 +535,7 @@ def _where_doc_equals(alias: str, equals: dict | None, where: list[str], params:
 
 def _plan_column(alias: str, field: str) -> str:
     """A field's text, unescaped from the JSON by a pattern that _UNESCAPE binds. @return (str): the expression."""
-    column = {"id": "sid", "type": "etype"}.get(field) if alias == "r" else {"id": "id"}.get(field)
+    column = {"id": "sid", "type": "etype"}.get(field) if alias == "r" else {"id": "id", "pk": "pk"}.get(field)
     if column is not None:
         return f"{alias}.{column}"
     text = f"CAST(json_extract({alias}.doc, '{field}') AS STRING)"
@@ -1796,7 +1796,11 @@ class KuzuStore(AutoCommitStore):
         scope = "a.ns = $ns AND a.label = $label"
         if plan.relation:
             scope = "r.ns = $ns AND r.is_current = true AND a.label = $label AND b.label = $label"
-        where, items, tail, params = render_plan(plan, scope, _plan_column)
+        keyed: list[tuple[str, str, str, str | list[str]]] = [
+            (a, "pk", op, _pk(ns, str(v))) if a != "r" and (field, op) == ("id", "eq") else (a, field, op, v)
+            for a, field, op, v in plan.where
+        ]
+        where, items, tail, params = render_plan(plan._replace(where=keyed), scope, _plan_column)
         query = f"MATCH (a:N){'-[r:R]->(b:N)' if plan.relation else ''} WHERE {where} RETURN {items} {tail}"
         params = {"ns": ns, "label": L_ENTITY, **params}
         if "$escaped" in query:

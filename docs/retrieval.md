@@ -812,6 +812,7 @@ result.params  # the values bound to it
   relation has `id`, `type`, and `created_at`.
 - `op` is `eq` (the default), `ne`, `lt`, `lte`, `gt`, `gte`, `in` (with a list), or
   `starts_with`. Every filter must hold. A time is ISO 8601 text or relative (`7d`).
+  A prefix keeps its case and spaces: ids are stored in lower case (`person:ann`).
 - `limit` is 1 to 1000, 50 by default. Ties, and a plan with no `order_by`, come in id
   order. A result with `limit` rows may have left some out.
 - An optional `type` also matches by schema alias. An entity type the schema does not

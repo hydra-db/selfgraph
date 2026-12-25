@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 from helpers import fresh_graph, run
 
-from selfgraph import CypherStore, HydraDBStore, SelfGraph, StoreError, ValidationError
+from selfgraph import CypherStore, HydraDBStore, KuzuStore, SelfGraph, StoreError, ValidationError
 from selfgraph.models import CypherResult
 
 CASES = json.loads((Path(__file__).parent / "fixtures" / "query-plans.json").read_text(encoding="utf-8"))
@@ -50,6 +50,17 @@ def test_server_stores_render_their_own_dialect(store, name):
     assert (result.query, result.params) == ran[-1]
     assert result.query == CASES[name]
     assert result.params == {"ns": "n", "p0": ["Company"], "p1": ["WORKS_AT"], "p2": "company:acme"}
+
+
+def test_kuzu_seeks_a_node_id_on_its_primary_key(tmp_path):
+    pytest.importorskip("kuzu")
+    g = SelfGraph(store=KuzuStore(str(tmp_path / "g.kuzu"), buffer_pool_size=128 << 20), namespace="n")
+    run(g.insert.facts(CASES["facts"]))
+    where = [{"field": "c.id", "value": "Company:Acme"}, {"field": "p.id", "op": "ne", "value": "person:0"}]
+    result = run(g.query({**JOBS, "where": where}))
+    assert " AND b.pk = $p2 AND a.id <> $p3 RETURN " in result.query
+    assert [row["p.name"] for row in result.rows] == ["ab c"]
+    run(g.close())
 
 
 def test_a_store_without_read_plan_refuses(monkeypatch):

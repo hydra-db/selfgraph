@@ -6,7 +6,8 @@ import type { GraphStore } from "../src/protocols.js";
 import type { Schema } from "../src/schema.js";
 import { CypherStore } from "../src/stores/cypher.js";
 import { HydraDBStore } from "../src/stores/hydradb.js";
-import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
+import { KuzuStore } from "../src/stores/kuzu.js";
+import { forEachStore, freshGraphs, type StoreSpec, tempKuzu } from "./helpers.js";
 
 const CASES: Record<"cypher" | "hydradb", string> & {
   schema: Schema;
@@ -58,6 +59,19 @@ describe("query plan rendering", () => {
     expect(result.query).toBe(query);
     expect(result.params).toEqual({ ns: "n", p0: ["Company"], p1: ["WORKS_AT"], p2: "company:acme" });
   });
+});
+
+it("seeks a node id on Kuzu's primary key", async () => {
+  const g = new SelfGraph(new KuzuStore(tempKuzu("sg-plan-pk-"), { buffer_pool_size: 128 << 20 }), { namespace: "n" });
+  await g.insert.facts(CASES.facts);
+  const where: QueryPlan["where"] = [
+    { field: "c.id", value: "Company:Acme" },
+    { field: "p.id", op: "ne", value: "person:0" },
+  ];
+  const { query, rows } = await g.query({ ...JOBS, where });
+  await g.close();
+  expect(query).toContain(" AND b.pk = $p2 AND a.id <> $p3 RETURN ");
+  expect(rows.map((row) => row["p.name"])).toEqual(["ab c"]);
 });
 
 await forEachStore("query plans", suite);

@@ -5,7 +5,7 @@ from typing import cast
 from ._ops import _clean_text, _require_text, parse_time
 from ._serde import to_iso
 from .errors import ValidationError
-from .ids import _canonical_id, normalize_rel_type, require_identifier, type_name
+from .ids import _canonical_id, normalize_rel_type, normalize_text, require_identifier, type_name
 from .models import QueryPlan, key_hint
 from .protocols import StorePlan
 from .resources._common import page_limit
@@ -47,7 +47,7 @@ def _value(value: object, alias: str, name: str, op: str, where: str) -> str:
     _require_text(where, value)
     text = cast(str, value)
     if op == "starts_with":
-        return text
+        return normalize_text(text)
     if name.endswith("_at"):
         return cast(str, to_iso(parse_time(text, where)))
     if name == "id":
