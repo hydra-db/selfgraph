@@ -237,7 +237,7 @@ def _same_strength(left: float | None, right: float | None) -> bool:
     """
     if left is None or right is None:
         return left is right
-    return f"{left:.15g}" == f"{right:.15g}"
+    return left == right or f"{left:.15g}" == f"{right:.15g}"
 
 
 def _validate_strength(strength: float | None) -> None:

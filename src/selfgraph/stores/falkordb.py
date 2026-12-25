@@ -159,6 +159,7 @@ class FalkorDBStore(AutoCommitStore, CypherPrimitives):
         """Run one of SelfGraph's statements, once more when the connection drops before its reply.
 
         The statement can have run before the drop. Every one but a plain edge CREATE has the same effect twice.
+        When the server cannot be reached again yet, the drop is raised, so the caller's retry waits for it.
 
         @param query (str): the statement.
         @param params (Mapping[str, Any] | None): its parameters.
@@ -169,7 +170,10 @@ class FalkorDBStore(AutoCommitStore, CypherPrimitives):
         except TransientError as exc:
             if exc.code != "connection_lost" or _EDGE_CREATE in query:
                 raise
-            return await self._send(query, params)
+            try:
+                return await self._send(query, params)
+            except StoreError as again:
+                raise (exc if again.code == "store_unreachable" else again) from None
 
     async def _send(
         self, query: str, params: Mapping[str, Any] | None = None, *, timeout: float | None = None

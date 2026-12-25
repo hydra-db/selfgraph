@@ -305,7 +305,8 @@ export class FalkorDBStore extends autoCommit(CypherPrimitives) implements Graph
   /**
    * Run one of SelfGraph's statements, once more when the connection drops before its reply.
    *
-   * The statement can have run before the drop. Every one but a plain edge CREATE has the same effect twice.
+   * The statement can have run before the drop. Every one but a plain edge CREATE has the same effect twice. When the
+   * server cannot be reached again yet, the drop is raised, so the caller's retry waits for it.
    *
    * @param query (string): the statement.
    * @param params (Record<string, unknown> | null): its parameters.
@@ -316,7 +317,11 @@ export class FalkorDBStore extends autoCommit(CypherPrimitives) implements Graph
       return await this.send(query, params);
     } catch (exc) {
       if (!(exc instanceof TransientError) || exc.code !== "connection_lost" || query.includes(EDGE_CREATE)) throw exc;
-      return await this.send(query, params);
+      try {
+        return await this.send(query, params);
+      } catch (again) {
+        throw again instanceof StoreError && again.code === "store_unreachable" ? exc : again;
+      }
     }
   }
 

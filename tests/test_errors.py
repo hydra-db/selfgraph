@@ -270,6 +270,12 @@ def test_a_falkordb_delete_whose_reply_was_lost_reports_what_it_deleted(monkeypa
         run(once(_busy_falkordb(monkeypatch, server), call))
         assert sum(drop in query for query in server.sent) == 1
 
+    down = [ConnectionError("Connection closed by server."), ConnectionError("Error 61 connecting to db:6379.")]
+    server = types.SimpleNamespace(query=AsyncMock(side_effect=down))
+    with pytest.raises(TransientError) as caught:
+        run(_busy_falkordb(monkeypatch, server).get_node("t", "Entity", "person:ana"))
+    assert caught.value.code == "connection_lost" and server.query.await_count == 2
+
 
 def test_a_strength_falkordb_returns_rounded_writes_no_new_version(monkeypatch):
     server = _PreferenceGraph()

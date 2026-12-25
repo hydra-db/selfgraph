@@ -84,6 +84,16 @@ it("reports what a FalkorDB delete whose reply was lost deleted", async () => {
     await expect(call()).rejects.toBeInstanceOf(TransientError);
     expect(sent.filter((query) => query.includes(drop))).toHaveLength(1);
   }
+  let tries = 0;
+  client.state.answer = async () => {
+    if (++tries === 1) throw client.state.failure;
+    client.state.isReady = false;
+    client.emit("error", Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:6379"), { code: "ECONNREFUSED" }));
+    throw new Error("");
+  };
+  const lost = await store.getNode("t", "Entity", "person:ana").catch((e: unknown) => e);
+  client.state.isReady = true;
+  expect([(lost as TransientError).code, tries]).toEqual(["connection_lost", 2]);
   await store.close();
 });
 
