@@ -1463,8 +1463,9 @@ async def forget_source(
     source_id: str, mode: Literal["retire", "erase"], dry_run: StrictBool = False
 ) -> dict[str, Any]:
     """Take back what one source said. retire: the facts only it states stop counting from now and history is kept,
-    so as_of before now still reads them. erase: delete its versions, passages, and evidence and the facts no other
-    source backs, for good. dry_run (erase only) lists what the erase would delete and writes nothing."""
+    so as_of before now still reads them. erase: delete its versions, passages, and evidence and the facts only it
+    wrote, for good. A fact also written without a source_id stays current either way. dry_run (erase only)
+    lists what the erase would delete and writes nothing."""
     g = await _graph_handle()
     if mode == "erase":
         return to_jsonable(await g.sources.erase(source_id, dry_run=dry_run))

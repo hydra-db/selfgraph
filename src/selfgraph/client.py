@@ -1455,7 +1455,8 @@ class SelfGraph:
         ns = self.namespace
         evidence: dict[str, list] = {}
         for row in [r async for chunk in _ops.scan_nodes(reader, ns, L_EVIDENCE) for r in chunk]:
-            evidence.setdefault(row["target_id"], []).append(decode_evidence(row))
+            if not _ops.is_hand(row):
+                evidence.setdefault(row["target_id"], []).append(decode_evidence(row))
         return facts_document(
             await scan_entities(reader, ns),
             await scan_relations(reader, ns),
@@ -1941,16 +1942,17 @@ class SelfGraph:
                     for ent in canonical.entities
                 ],
             )
+            stating = list(base_evidence) or [_ops.HAND]
             entities = await _ops.upsert_entities(
                 tx,
                 ns,
                 list(resolved.entities),
-                evidence=list(base_evidence),
+                evidence=stating,
                 created_at=created_at,
                 schema_types=frozenset(t.name for t in active_schema.entities) if active_schema is not None else (),
                 via=None
                 if resolution is None
-                else {eid: [list(s)] * len(base_evidence) for eid, s in resolution.entity_via.items()},
+                else {eid: [list(s)] * len(stating) for eid, s in resolution.entity_via.items()},
             )
             if missing:
                 found.extend(map(_ops.placeholder_warning, await _ops.upsert_placeholders(tx, ns, missing, created_at)))
@@ -1959,7 +1961,8 @@ class SelfGraph:
                     rel,
                     _ops.relation_evidence(
                         rel.evidence, base_evidence, source_id=source_id, source_version=source_version
-                    ),
+                    )
+                    or [_ops.HAND],
                 )
                 for rel in resolved.relations
             ]
@@ -2015,8 +2018,7 @@ class SelfGraph:
                 )
 
             stated = {*(p.id for p in preferences), *(d.id for d in decisions)}
-            if base_evidence:
-                await _ops.record_evidence(tx, ns, stated, base_evidence, created_at)
+            await _ops.record_evidence(tx, ns, stated, base_evidence, created_at)
 
             merges = []
             if resolution is not None:

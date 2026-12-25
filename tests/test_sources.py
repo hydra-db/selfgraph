@@ -611,3 +611,353 @@ def test_a_preference_retire_cut_off_before_restore_keeps_retirement_time(monkey
     assert restored is not None
     assert restored.event_time == t1
     assert "prefers Acme" in run(g.retrieve("Ann", as_of=between)).context
+
+
+def _forget(g, source: str, way: str):
+    if way == "erase":
+        plan = run(g.sources.erase(source, dry_run=True))
+        done = run(g.sources.erase(source))
+        assert plan.erased == done.erased
+        return done
+    if way == "edit":
+        facts = {"entities": PEOPLE[:1]}
+        return run(g.insert.text(f"{source} says nothing.", source_id=source, facts=facts, replace_source=True))
+    return run(g.sources.retire(source)) if way == "retire" else run(g.insert.sync({source: ""}))
+
+
+def _held(g) -> tuple[int, int, int]:
+    current, stored = (len(run(g.relations.list(include_invalidated=every)).items) for every in (False, True))
+    return current, stored, len(run(g.entities.list()).items)
+
+
+def _state(g, source: str | None, properties: dict | None = None):
+    facts = {"entities": PEOPLE[:2], "relations": [{**WORKS, "properties": properties or {}}]}
+    if source is None:
+        return run(g.insert.facts(facts))
+    return run(g.insert.text(f"{source}: Ann works at Acme.", source_id=source, facts=facts))
+
+
+@pytest.mark.parametrize("way", ["erase", "retire", "edit", "sync"])
+@pytest.mark.parametrize("order", [(None, "crm"), ("crm", None)])
+def test_a_relation_written_by_hand_outlives_a_source_that_states_it(way, order):
+    g = fresh_graph("sources-hand")
+    for source in order:
+        _state(g, source)
+    works = relation_id(**WORKS)
+    assert [e.source_id for e in run(g.relations.evidence(works)).items] == ["crm"]
+    assert run(g.relations.get(works)).source_count == 1
+    warnings = [w.code for w in _forget(g, "crm", way).warnings]
+    assert (_held(g), warnings) == ((1, 1, 2), [])
+    kept = run(g.relations.get(works))
+    assert (kept.source_count, kept.revision) == (0, 1)
+    assert "[unsourced]" in run(g.retrieve(entity_ids=["person:ann"])).context
+
+    sourced = fresh_graph("sources-only")
+    for source in ("crm", "wiki"):
+        _state(sourced, source)
+    _forget(sourced, "crm", way)
+    assert _held(sourced) == (1, 1, 2)
+    _forget(sourced, "wiki", way)
+    assert _held(sourced) == ((0, 0, 0) if way == "erase" else (0, 1, 2))
+
+
+def test_a_relation_written_by_hand_after_its_source_went_counts_no_source():
+    g = fresh_graph("sources-hand-again")
+    _state(g, "crm")
+    run(g.sources.retire("crm"))
+    _state(g, None)
+    assert run(g.relations.get(relation_id(**WORKS))).source_count == 0
+    run(g.sources.erase("crm"))
+    assert _held(g) == (1, 1, 2)
+
+
+def test_erase_keeps_the_values_written_by_hand():
+    g = fresh_graph("sources-hand-values")
+    works = relation_id(**WORKS)
+    _state(g, None, {"role": "engineer", "level": 1})
+    _state(g, "crm", {"role": "manager", "level": 1, "desk": "4"})
+    run(g.relations.update(works, set_properties={"team": "core"}))
+    _state(g, "wiki", {"team": "core"})
+    run(g.entities.update("person:ann", properties={"email": "ann@acme.example"}))
+    ann = {**PEOPLE[0], "aliases": ["Annie"], "properties": {"email": "ann@acme.example", "city": "Oslo"}}
+    run(g.insert.text("Annie lives in Oslo.", source_id="hr", facts={"entities": [ann]}))
+    for source in ("crm", "wiki", "hr"):
+        run(g.sources.erase(source))
+    assert run(g.relations.get(works)).properties == {"role": "engineer", "level": 1, "team": "core"}
+    kept = run(g.entities.get("person:ann"))
+    assert (kept.properties, kept.aliases, kept.source_count) == ({"email": "ann@acme.example"}, [], 0)
+
+
+def test_a_relation_ended_by_hand_does_not_come_back_when_a_source_that_restated_it_goes():
+    g = fresh_graph("sources-hand-ended")
+    _state(g, None)
+    _state(g, "crm")
+    run(g.relations.end(relation_id(**WORKS)))
+    _state(g, "wiki")
+    assert _held(g) == (1, 1, 2)
+    run(g.sources.erase("wiki"))
+    run(g.sources.erase("crm"))
+    assert _held(g) == (0, 1, 2)
+
+
+def test_a_preference_and_decision_written_by_hand_outlive_an_erased_source():
+    g = fresh_graph("sources-hand-memory")
+    liked = {"subject_entity": "person:ann", "key": "company", "value_entity": "company:acme"}
+    facts = {"entities": PEOPLE[:2], "preferences": [liked], "decisions": [{"title": "Join Acme"}]}
+
+    def kept():
+        return len(run(g.preferences.list()).items), [d.status for d in run(g.decisions.list()).items]
+
+    run(g.insert.facts(facts))
+    for source in ("crm", "wiki"):
+        run(g.insert.text(f"{source}: Ann likes Acme.", source_id=source, facts=facts))
+    for source in ("crm", "wiki"):
+        run(g.sources.erase(source))
+    assert kept() == (1, ["completed"])
+    g = fresh_graph("sources-only-memory")
+    for source in ("crm", "wiki", "hr"):
+        run(g.insert.text(f"{source}: Ann likes Acme.", source_id=source, facts=facts))
+    for source in ("crm", "wiki"):
+        run(g.sources.erase(source))
+        assert kept() == (1, ["completed"])
+    run(g.sources.erase("hr"))
+    assert kept() == (0, [])
+
+
+@pytest.mark.parametrize("way", ["erase", "retire", "edit", "sync"])
+def test_a_preference_and_decision_written_by_hand_after_a_source_outlive_it(way):
+    g = fresh_graph("sources-memory-hand")
+    liked = {"subject_entity": "person:ann", "key": "company", "value_entity": "company:acme"}
+    facts = {"entities": PEOPLE[:2], "preferences": [liked], "decisions": [{"title": "Join Acme"}]}
+    run(g.insert.text("crm: Ann likes Acme.", source_id="crm", facts=facts))
+    run(g.insert.facts(facts))
+    assert _forget(g, "crm", way).warnings == []
+    assert len(run(g.preferences.list()).items) == 1
+    assert [d.status for d in run(g.decisions.list()).items] == ["completed"]
+
+
+def test_a_preference_created_again_by_hand_outlives_the_source_that_first_stated_it():
+    g = fresh_graph("sources-memory-created")
+    liked = {"subject_entity": "person:ann", "key": "company", "value_entity": "company:acme"}
+    run(g.insert.facts({"entities": PEOPLE[:2], "preferences": [liked]}, source_id="crm"))
+    run(g.preferences.create(**liked, stance="disinterest"))
+    run(g.preferences.create(**liked))
+    run(g.sources.erase("crm"))
+    assert [p.stance for p in run(g.preferences.list()).items] == ["preference"]
+
+
+def test_an_erase_tells_who_rewrote_a_preference_after_a_source_retired_it():
+    liked = {"subject_entity": "person:ann", "key": "company", "value_entity": "company:acme"}
+    facts = {"entities": PEOPLE[:2], "preferences": [liked]}
+    for writer, kept in ((None, 1), ("wiki", 0)):
+        g = fresh_graph("sources-rewritten-memory")
+        run(g.insert.facts(facts, source_id="crm"))
+        run(g.sources.retire("crm"))
+        for source in (writer, "hr", "ops"):
+            run(g.insert.facts(facts, source_id=source))
+        for source in filter(None, ("crm", writer, "hr", "ops")):
+            run(g.sources.erase(source))
+        assert len(run(g.preferences.list()).items) == kept
+
+
+def test_a_preference_a_retired_source_states_again_goes_with_that_source():
+    g = fresh_graph("sources-revived-memory")
+    liked = {"subject_entity": "person:ann", "key": "company", "value_entity": "company:acme"}
+    facts = {"entities": PEOPLE[:2], "preferences": [liked]}
+    for source in ("crm", "wiki"):
+        run(g.insert.text("Ann likes Acme.", source_id=source, facts=facts))
+    run(g.sources.erase("crm"))
+    run(g.sources.retire("wiki"))
+    run(g.insert.text("Ann likes Acme.", source_id="wiki", facts=facts, replace_source=True))
+    assert len(run(g.preferences.list()).items) == 1
+    run(g.sources.retire("wiki"))
+    assert run(g.preferences.list()).items == []
+    erased = run(g.sources.erase("wiki")).erased
+    assert len([i for i in erased if i.startswith("preference:")]) == 1
+
+
+def test_a_preference_rewritten_by_hand_outlives_the_erase_of_the_sources_it_had():
+    g = fresh_graph("sources-rewritten-by-hand")
+    liked = {"subject_entity": "person:ann", "key": "company", "value_entity": "company:acme"}
+    facts = {"entities": PEOPLE[:2], "preferences": [liked]}
+    for source in ("crm", "wiki"):
+        run(g.insert.facts(facts, source_id=source))
+    run(g.sources.retire("wiki"))
+    run(g.sources.erase("crm"))
+    assert run(g.preferences.list()).items == []
+    run(g.insert.facts(facts))
+    run(g.sources.erase("wiki"))
+    assert len(run(g.preferences.list()).items) == 1
+
+
+@pytest.mark.parametrize("hand", ["api", "gateway"])
+def test_a_merge_and_its_unmerge_keep_apart_what_a_hand_and_a_source_wrote(hand):
+    g = fresh_graph("sources-hand-merge")
+    sourced = "gateway" if hand == "api" else "api"
+
+    def uses(name):
+        entities = [{"type": "Service", "name": name}, {"type": "Database", "name": "Postgres"}]
+        relation = {"from_entity": f"service:{name}", "type": "USES", "to_entity": "database:postgres"}
+        return {"entities": entities, "relations": [relation]}
+
+    run(g.insert.facts(uses(hand)))
+    run(g.insert.text(f"The {sourced} uses Postgres.", source_id="crm", facts=uses(sourced)))
+    [merge] = run(g.entities.merge("service:api", "service:gateway")).merges
+    assert [r.source_count for r in run(g.relations.list()).items] == [1]
+    run(g.entities.unmerge(merge.id))
+    counts = {r.from_entity: r.source_count for r in run(g.relations.list()).items}
+    assert counts == {f"service:{hand}": 0, f"service:{sourced}": 1}
+    run(g.entities.merge("service:api", "service:gateway"))
+    run(g.sources.erase("crm"))
+    assert [r.from_entity for r in run(g.relations.list()).items] == ["service:api"]
+
+
+def test_a_snapshot_keeps_the_record_of_a_hand_write_and_exported_facts_leave_it_out():
+    g = fresh_graph("sources-hand-snapshot")
+    _state(g, "crm")
+    _state(g, None)
+    [works] = run(g.export_facts()).relations
+    assert [e.source_id for e in works.evidence] == ["crm"]
+    copy = fresh_graph("sources-hand-copy")
+    run(copy.import_snapshot(run(g.export_snapshot())))
+    run(copy.sources.erase("crm"))
+    assert _held(copy) == (1, 1, 2)
+
+
+@pytest.mark.skipif(not AUTO_COMMIT, reason="the store rolls a cut-off insert back")
+@pytest.mark.parametrize("hand", [True, False])
+def test_an_insert_cut_off_before_its_evidence_does_not_change_who_wrote_the_fact(hand, monkeypatch):
+    g = fresh_graph("sources-hand-cut")
+    if hand:
+        _state(g, None)
+    upsert = g.store.upsert_nodes
+
+    async def cut(ns, label, rows, **kwargs):
+        if label == _ops.L_EVIDENCE and any(not _ops.is_hand(row) for _, row in rows):
+            raise RuntimeError("connection lost")
+        return await upsert(ns, label, rows, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(g.store, "upsert_nodes", cut)
+        with pytest.raises(RuntimeError, match="connection lost"):
+            _state(g, "crm")
+    _state(g, "crm")
+    run(g.sources.erase("crm"))
+    assert _held(g) == ((1, 1, 2) if hand else (0, 0, 0))
+
+
+@pytest.mark.parametrize("ids", [("relation:a", "relation:b"), ("relation:b", "relation:a")])
+def test_deduplicated_relations_keep_apart_the_values_a_hand_and_a_source_gave(ids):
+    g = fresh_graph("sources-dedupe")
+    for rid, source, own in zip(ids, (None, "crm"), ("team", "desk"), strict=True):
+        relation = {**WORKS, "id": rid, "properties": {"level": 1, own: "x"}}
+        run(g.insert.facts({"entities": PEOPLE[:2], "relations": [relation]}, source_id=source))
+    run(g.maintenance.dedupe_relations(dry_run=False))
+    run(g.sources.erase("crm"))
+    assert [r.properties for r in run(g.relations.list()).items] == [{"level": 1, "team": "x"}]
+
+
+@pytest.mark.parametrize("how", ["merge", "dedupe"])
+def test_a_relation_ended_by_hand_stays_ended_through(how):
+    g = fresh_graph("sources-ended")
+    _state(g, None)
+    _state(g, "crm")
+    run(g.relations.end(relation_id(**WORKS)))
+    _state(g, "wiki")
+    if how == "merge":
+        run(g.entities.create("Bo", "Person"))
+        run(g.entities.merge("person:bo", "person:ann"))
+    else:
+        run(g.insert.facts({"relations": [{**WORKS, "id": "relation:0"}]}, source_id="wiki"))
+        run(g.maintenance.dedupe_relations(dry_run=False))
+    for source in ("crm", "wiki"):
+        run(g.sources.retire(source))
+    assert _held(g)[:2] == (0, 1)
+    for source in ("crm", "wiki"):
+        run(g.sources.erase(source))
+    assert _held(g)[:2] == (0, 1)
+
+
+@pytest.mark.skipif(not AUTO_COMMIT, reason="the store rolls a cut-off unmerge back")
+def test_an_unmerge_cut_off_keeps_a_relation_ended_by_hand(monkeypatch):
+    g = fresh_graph("sources-ended-cut")
+    _state(g, None)
+    run(g.relations.end(relation_id(**WORKS)))
+    bo = [{"type": "Person", "name": "Bo"}, PEOPLE[1]]
+    run(g.insert.facts({"entities": bo, "relations": [{**WORKS, "from_entity": "person:bo"}]}, source_id="crm"))
+    [merge] = run(g.entities.merge("person:ann", "person:bo")).merges
+    create, calls = g.store.create_edges, []
+
+    async def cut(ns, label, *args, **kwargs):
+        calls.append(label)
+        if calls.count(_ops.L_ENTITY) == 2:
+            raise RuntimeError("connection lost")
+        return await create(ns, label, *args, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(g.store, "create_edges", cut)
+        with pytest.raises(RuntimeError, match="connection lost"):
+            run(g.entities.unmerge(merge.id))
+    run(g.entities.unmerge(merge.id))
+    run(g.sources.erase("crm"))
+    assert _held(g)[:2] == (0, 1)
+
+
+def test_a_renamed_attribute_written_by_hand_outlives_a_source_that_states_it():
+    g = fresh_graph("sources-attribute")
+    run(g.entities.create("Ann", "Person", properties={"title": "cto"}))
+    run(g.insert.facts({"entities": [PEOPLE[0]]}, source_id="crm"))
+    run(g.maintenance.migrate_attributes("Person", "rename", from_key="title", to_key="role", dry_run=False))
+    run(g.insert.facts({"entities": [{**PEOPLE[0], "properties": {"role": "cto"}}]}, source_id="wiki"))
+    for source in ("crm", "wiki"):
+        run(g.sources.erase(source))
+    assert run(g.entities.get("person:ann")).properties == {"role": "cto"}
+
+
+@pytest.mark.parametrize("first", [None, "hr"])
+def test_a_renamed_attribute_goes_back_to_the_value_each_writer_gave(first):
+    g = fresh_graph("sources-rename")
+
+    def titled(source, **properties):
+        run(g.insert.facts({"entities": [{**PEOPLE[0], "properties": properties}]}, source_id=source))
+
+    titled(first, title="cto", role="old")
+    run(g.entities.update("person:ann", remove_properties=["role"]))
+    titled("crm", title="ceo")
+    run(g.maintenance.migrate_attributes("Person", "rename", from_key="title", to_key="role", dry_run=False))
+    run(g.sources.erase("crm"))
+    assert run(g.entities.get("person:ann")).properties == {"role": "cto"}
+    assert '"ceo"' not in str([row.model_dump() for row in run(g.export_snapshot())])
+
+
+def test_an_entity_kept_only_for_a_relation_is_not_taken_for_a_hand_write():
+    ann = {"entities": [{"type": "Person", "name": "Ann"}]}
+    left = {}
+    for hand in (True, False):
+        g = fresh_graph(f"sources-kept-entity-{hand}")
+        run(g.insert.text("Ann.", source_id="crm", facts=ann))
+        run(g.entities.create("Vim", "Tool"))
+        uses = run(g.relations.create("person:ann", "USES", "tool:vim"))
+        run(g.sources.erase("crm"))
+        if hand:
+            run(g.insert.facts(ann))
+        run(g.insert.text("Ann again.", source_id="wiki", facts=ann))
+        assert run(g.entities.get("person:ann")).source_count == 1
+        assert [e.source_id for e in run(g.entities.evidence("person:ann")).items] == ["wiki"]
+        run(g.sources.erase("wiki"))
+        run(g.insert.text("Ann once more.", source_id="hr", facts=ann))
+        run(g.relations.delete(uses.id))
+        run(g.sources.erase("hr"))
+        left[hand] = [e.id for e in run(g.entities.list()).items]
+    assert left == {True: ["person:ann", "tool:vim"], False: ["tool:vim"]}
+
+
+def test_an_erased_source_gives_back_the_newest_value_and_not_an_older_hand_write():
+    g = fresh_graph("sources-newest")
+    names = [f"n{i}" for i in range(12)]
+    for source, city in ((None, "Rome"), ("crm", "Oslo"), ("wiki", "Bonn")):
+        entities = [{"type": "Person", "name": name, "properties": {"city": city}} for name in names]
+        run(g.insert.facts({"entities": entities}, source_id=source))
+    for source, left in (("wiki", "Oslo"), ("crm", "Rome")):
+        run(g.sources.erase(source))
+        assert {e.properties["city"] for e in run(g.entities.list()).items} == {left}

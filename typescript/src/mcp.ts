@@ -1324,8 +1324,9 @@ export const TOOLS: Tool[] = [
     name: "forget_source",
     description:
       "Take back what one source said. retire: the facts only it states stop counting from now and history is kept, " +
-      "so as_of before now still reads them. erase: delete its versions, passages, and evidence and the facts no other " +
-      "source backs, for good. dry_run (erase only) lists what the erase would delete and writes nothing.",
+      "so as_of before now still reads them. erase: delete its versions, passages, and evidence and the facts only it " +
+      "wrote, for good. A fact also written without a source_id stays current either way. dry_run (erase only) " +
+      "lists what the erase would delete and writes nothing.",
     input: { source_id: str, mode: z.enum(["retire", "erase"]), dry_run: z.boolean().default(false) },
     run: (g, a) => {
       if (a.mode === "erase") return g.sources.erase(a.source_id, { dry_run: a.dry_run });

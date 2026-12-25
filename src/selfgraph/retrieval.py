@@ -2704,6 +2704,7 @@ async def _evidence_sources(
     unread = [i for i in ids if i not in rows_of]
     rows = [row for i in ids if i in rows_of for row in rows_of[i]]
     rows += await _ops._nodes_where(graph.store, ns, L_EVIDENCE, "target_id", unread) if unread else []
+    rows = [row for row in rows if not _ops.is_hand(row)]
     wanted = _ops._dedup_list(row["source_version"] for row in rows)
     versions = {sv: v for sv in wanted if (v := versions_of.get(sv)) is not None}
     versions.update(

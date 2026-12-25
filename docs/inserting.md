@@ -131,8 +131,13 @@ print(result.source_diff)  # kept, added, and retired relation ids
 - A relation with evidence from the new version, or from another source whose
   version was not itself replaced, stays current. Evidence added by hand always
   counts. So a fact two sources stated is retired once both are replaced without
-  it. A [certified](trust.md#certification) relation stays current too, with a
-  `certified_kept` warning.
+  it. A relation also written without a source (by `relations.create`, or an
+  insert with no `source_id`) is never retired this way, whichever of the two
+  came first. The graph keeps a record of the hand write next to the source's
+  evidence; it is not listed as evidence and does not count in `source_count`.
+  A relation that `relations.end` ended, and that a source then stated again, is
+  retired with that source. A [certified](trust.md#certification) relation
+  stays current too, with a `certified_kept` warning.
 - The older versions are marked replaced, so retrieval stops quoting their
   passages, except when reading `as_of` a time before the replacement.
 - A version whose `event_time` is before a version already stored is a
@@ -173,7 +178,7 @@ print(result.source_diff)  # kept, added, and retired relation ids
   a `fact_retired_by_source` warning. A preference stops being current, and a decision is
   marked `reversed`.
   - One backed by another current source stays.
-  - One written without a source is never touched, even after a source states it too.
+  - One also written without a source is never touched, whichever of the two came first.
   - A hand edit, such as `preferences.update`, records no evidence, so it does not keep one
     a source stated.
   - When a stance is retired this way, the opposite one it had superseded is current again

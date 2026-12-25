@@ -4468,9 +4468,13 @@ async function sourcesErase(graph: SelfGraph): Promise<object> {
   await g.insert.text("Ann works at Acme and knows Bo.", { source_id: "crm", facts });
   const wiki = { entities: people.slice(1, 2), relations: [{ ...works, properties: { since: "2019" } }] };
   await g.insert.facts(wiki, { source_id: "wiki" });
-  const values = (await g.store.matchNodes(g.namespace, "Evidence"))
-    .map((row) => (row.values_json as string | undefined) ?? "")
-    .sort(comparePy);
+  await g.insert.facts({ entities: people.slice(1, 2), relations: [{ ...works, properties: { note: "x" } }] });
+  const stored = await g.store.matchNodes(g.namespace, "Evidence");
+  const values = stored.map((row) => (row.values_json as string | undefined) ?? "").sort(comparePy);
+  const byHand = stored
+    .filter((row) => !row.source_id)
+    .map((row) => [row.id as string, row.target_id] as const)
+    .sort((a, b) => comparePy(a[0], b[0]));
   const counts = (r: SourceEraseResult) => [
     r.dry_run,
     r.erased,
@@ -4513,6 +4517,7 @@ async function sourcesErase(graph: SelfGraph): Promise<object> {
     shared: (await g.relations.get(ids.relationId(works.from_entity, works.type, works.to_entity)))!.source_count,
     created: (await g.entities.get("company:bo"))!.source_count,
     values,
+    by_hand: byHand,
     kept: (({ aliases, properties }) => ({ aliases, properties }))((await g.entities.get("person:ann"))!),
     works: (await g.relations.get(ids.relationId(works.from_entity, works.type, works.to_entity)))!.properties,
     errors,

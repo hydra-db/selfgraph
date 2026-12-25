@@ -2966,8 +2966,9 @@ async function evidenceSources(
   read: EvidenceRead = newEvidenceRead(),
 ): Promise<Map<string, Set<string>>> {
   const unread = ids.filter((id) => !read.rows.has(id));
-  const rows = ids.flatMap((id) => read.rows.get(id) ?? []);
-  if (unread.length) rows.push(...(await ops.nodesWhere(store, ns, L_EVIDENCE, "target_id", unread)));
+  const stored = ids.flatMap((id) => read.rows.get(id) ?? []);
+  if (unread.length) stored.push(...(await ops.nodesWhere(store, ns, L_EVIDENCE, "target_id", unread)));
+  const rows = stored.filter((row) => !ops.isHand(row));
   const wanted = [...new Set(rows.map((row) => row.source_version as string))];
   const versions = heldVersions(read, wanted);
   const missing = wanted.filter((sv) => !read.versions.has(sv));

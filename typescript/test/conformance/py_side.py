@@ -3278,7 +3278,7 @@ async def sources_erase(graph):
 
     @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
     @return (dict): the dry run and erase counts, the sources left, the shared relation's count, the created entity's
-        count, the values the evidence keeps, what the shared facts keep, the errors, and the erase of a source that
+        count, the values the evidence keeps, the hand write records, what the shared facts keep, the errors, and the erase of a source that
         superseded a capped relation with that relation's versions after it.
     """
     g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_erase")
@@ -3292,7 +3292,10 @@ async def sources_erase(graph):
     await g.insert.text("Ann works at Acme and knows Bo.", source_id="crm", facts=facts)
     wiki = {"entities": people[1:2], "relations": [{**works, "properties": {"since": "2019"}}]}
     await g.insert.facts(wiki, source_id="wiki")
-    values = sorted(row.get("values_json") or "" for row in await g.store.match_nodes(g.namespace, "Evidence"))
+    await g.insert.facts({"entities": people[1:2], "relations": [{**works, "properties": {"note": "x"}}]})
+    stored = await g.store.match_nodes(g.namespace, "Evidence")
+    values = sorted(row.get("values_json") or "" for row in stored)
+    by_hand = sorted([row["id"], row["target_id"]] for row in stored if not row["source_id"])
 
     def counts(r):
         return [r.dry_run, r.erased, r.source_versions, r.passages, r.evidence, r.deleted_entities]
@@ -3322,6 +3325,7 @@ async def sources_erase(graph):
         "shared": (await g.relations.get(ids.relation_id(**works))).source_count,
         "created": (await g.entities.get("company:bo")).source_count,
         "values": values,
+        "by_hand": by_hand,
         "kept": (await g.entities.get("person:ann")).model_dump(include={"aliases", "properties"}),
         "works": (await g.relations.get(ids.relation_id(**works))).properties,
         "errors": errors,
