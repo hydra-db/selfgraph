@@ -244,6 +244,7 @@ _AnswerIndex = tuple[
 _NEIGHBOR_PARTS = 8
 _MAX_PASSAGES = 6
 _PASSAGE_BUDGET_PERCENT = 60
+_MAX_DIVERSE = 200
 _BM25_K1 = 0.5
 _BM25_B = 0.65
 _SCORE_DIGITS = 9
@@ -2416,17 +2417,57 @@ async def _rerank_scores(graph: SelfGraph, tier: str, query: str, texts: list[st
     return scores
 
 
-async def _rerank(graph: SelfGraph, tier: str, query: str, records: list[ContextRecord]) -> list[ContextRecord]:
+def _diversify(texts: list[str], scores: list[float], diversity: float) -> list[int]:
+    """Order texts by maximal marginal relevance, so one that repeats the words of a higher one moves down.
+
+    @param texts (list[str]): the texts, best first.
+    @param scores (list[float]): the relevance of each text, scaled to 0 to 1 over the list.
+    @param diversity (float): the weight of word overlap against relevance, from 0 to 1.
+    @return (list[int]): the positions, best first; those past the first _MAX_DIVERSE keep their given order.
+    """
+    words = [_stems(_tokens(_code_words(text))) for text in texts]
+    halves = [score / 2 for score in scores]
+    span = halves[0] - halves[-1] if halves else 0.0
+    relevance = [(half - halves[-1]) / span if span else 1.0 for half in halves]
+    overlap = [0.0] * len(texts)
+    left = list(range(len(texts)))
+    picked: list[int] = []
+    while left and len(picked) < _MAX_DIVERSE:
+        best = max(left, key=lambda i: (1 - diversity) * relevance[i] - diversity * overlap[i])
+        left.remove(best)
+        picked.append(best)
+        for i in left:
+            shared = len(words[best] & words[i])
+            if shared:
+                overlap[i] = max(overlap[i], shared / (len(words[best]) + len(words[i]) - shared))
+    return picked + left
+
+
+async def _rerank(
+    graph: SelfGraph, tier: str, diversity: float, query: str, records: list[ContextRecord]
+) -> list[ContextRecord]:
     """Reorder the passages among themselves and the graph records among themselves by relevance to the query.
 
     @param graph (SelfGraph): the open graph, with its embedder or reranker.
-    @param tier (str): "lexical", "embeddings", or "custom".
+    @param tier (str): "off" to score by the given order, "lexical", "embeddings", or "custom".
+    @param diversity (float): the weight of word overlap between records, or 0 to order by relevance alone.
     @param query (str): the query, or the seed entities' names and aliases.
     @param records (list[ContextRecord]): the candidate context records, passages first.
     @return (list[ContextRecord]): the records, passages still first, best first, ties in their given order.
     """
-    scores = await _rerank_scores(graph, tier, query, [record.text for record in records])
+    if tier == "off":
+        scores = [float(-i) for i in range(len(records))]
+    else:
+        scores = await _rerank_scores(graph, tier, query, [record.text for record in records])
     order = sorted(range(len(records)), key=lambda i: (records[i].kind != "passage", -scores[i]))
+    if diversity:
+        split = sum(record.kind == "passage" for record in records)
+        groups = (order[:split], order[split:])
+        order = [
+            group[i]
+            for group in groups
+            for i in _diversify([records[j].text for j in group], [scores[j] for j in group], diversity)
+        ]
     return [records[i] for i in order]
 
 
@@ -2735,6 +2776,7 @@ async def retrieve(
     skip_hubs: bool = False,
     numbered: int = 0,
     rerank: str = "off",
+    diversity: float = 0.0,
     context_format: ContextFormat | ContextRenderer = "prompt",
 ) -> RetrievalResult:
     """Retrieve graph context for a query via keyword seeds, or from given entities, and bounded traversal.
@@ -2772,6 +2814,7 @@ async def retrieve(
     @param numbered (int): the number of the first context record, numbering each one and listing it in evidence,
         or 0 to leave the context unnumbered.
     @param rerank (str): the reranking tier: "off", "lexical", "embeddings", or "custom" for the graph's reranker.
+    @param diversity (float): how far a record that repeats the words of a higher one moves down, from 0 to 1.
     @param context_format (ContextFormat | ContextRenderer): a named or caller-supplied renderer.
     @return (RetrievalResult): the seeds, the collected subgraph, the assembled context, and the hubs reached.
     """
@@ -2854,7 +2897,7 @@ async def retrieve(
         preferences = [p for p in preferences if p.subject_entity in names and p.value_entity in names]
     hubs = {h for h in hubs if h in dist}
     marked = hubs - set(seed_ids)
-    order = None if rerank == "off" else partial(_rerank, graph, rerank, topic)
+    order = None if rerank == "off" and not diversity else partial(_rerank, graph, rerank, diversity, topic)
     facts = [x.id for group in (entities, relations, preferences, decisions) for x in group]
     conflicts = await _conflicts(graph, ns, relations, as_of)
     conflicts = sorted([*conflicts, *_preference_conflicts(preferences)], key=lambda c: (c.endpoint, c.type, c.side))

@@ -1,9 +1,9 @@
 import math
 
 import pytest
-from helpers import fresh_graph, kuzu_main, run
+from helpers import cli, fresh_graph, kuzu_main, mcp_session, run
 
-from selfgraph import ValidationError
+from selfgraph import Extraction, ValidationError
 
 LINKS = [("WORKS_AT", "company:acme"), ("LIVES_IN", "city:paris"), ("LIKES", "fruit:mango")]
 PLACES = [("Person", "Ann"), ("Company", "Acme"), ("City", "Paris"), ("Fruit", "Mango")]
@@ -16,6 +16,15 @@ LEXICAL = [
     "GRAPH | Acme [Company]",
     "GRAPH | Mango [Fruit]",
 ]
+
+
+NOTES = [
+    "Ann leads the Paris office.",
+    "Ann leads the Paris office now.",
+    "Today Ann leads the Paris office.",
+    "Ann joined from Oslo in May.",
+]
+VARIED = [NOTES[0], NOTES[3], NOTES[1], NOTES[2]]
 
 
 class Judge:
@@ -38,6 +47,17 @@ class Reranker:
 
     async def score(self, query, texts):
         return self.scores if self.scores is not None else [len(t) for t in texts]
+
+
+class NoEntities:
+    async def extract(self, document):
+        return Extraction()
+
+
+def notes(g):
+    for i, text in enumerate(NOTES):
+        run(g.insert.text(text, source_id=f"note{i}"))
+    return g
 
 
 def places(**kwargs):
@@ -87,6 +107,60 @@ def test_lexical_reranks_the_context_before_the_budget_and_keeps_the_subgraph():
     assert tight == LEXICAL[: len(tight)]
     assert "GRAPH | Paris [City]" in tight
     assert "GRAPH | Paris [City]" not in run(g.retrieve("Ann Paris", budget_tokens=22)).context
+
+
+@pytest.mark.parametrize("rerank", ["off", "lexical"])
+def test_diversity_moves_repeated_records_down_before_the_budget(rerank):
+    g = notes(fresh_graph("rerank", extractor=NoEntities(), rerank=rerank))
+    plain = run(g.retrieve("Ann Paris office"))
+    assert [r.text for r in plain.context_records] == NOTES
+    varied = run(g.retrieve("Ann Paris office", diversity=0.8, numbered=True))
+    assert [e.text for e in varied.evidence] == VARIED
+    assert [e.n for e in varied.evidence] == [1, 2, 3, 4]
+    assert varied.tiers == plain.tiers
+    tight = [run(g.retrieve("Ann Paris office", budget_tokens=40, diversity=d)) for d in (0, 0.8)]
+    assert [[r.text for r in found.context_records][:2] for found in tight] == [NOTES[:2], VARIED[:2]]
+    assert all(len(found.context_records) < len(NOTES) for found in tight)
+
+
+def test_diversity_scales_reranker_scores_too_far_apart_to_subtract():
+    g = notes(fresh_graph("rerank", extractor=NoEntities(), reranker=Reranker([1e308, 9e307, 8e307, -1e308])))
+    assert [r.text for r in run(g.retrieve("Ann Paris office", diversity=0.8)).context_records] == VARIED
+
+
+def test_diversity_reorders_graph_records_and_keeps_the_subgraph():
+    g = places()
+    plain = run(g.retrieve("Ann Paris", rerank="lexical"))
+    varied = run(g.retrieve("Ann Paris", rerank="lexical", diversity=1))
+    assert varied.context.splitlines()[:3] == [LEXICAL[0], LEXICAL[5], LEXICAL[6]]
+    assert sorted(varied.context.splitlines()) == sorted(LEXICAL)
+    assert (varied.seeds, varied.subgraph) == (plain.seeds, plain.subgraph)
+
+
+@pytest.mark.parametrize(
+    ("value", "problem"),
+    [
+        (1.5, "between 0 and 1, got 1.5"),
+        (-0.1, "between 0 and 1, got -0.1"),
+        (math.nan, "a finite number"),
+        (True, "a number, got bool"),
+    ],
+)
+def test_diversity_outside_zero_to_one_is_rejected(value, problem):
+    with pytest.raises(ValidationError, match=f"diversity must be {problem}") as caught:
+        run(fresh_graph("rerank").retrieve("Ann", diversity=value))
+    assert caught.value.field == "diversity"
+
+
+def test_cli_and_mcp_pass_diversity(capsys):
+    g = notes(fresh_graph("rerank", extractor=NoEntities()))
+    found = cli(g, ["retrieve", "Ann Paris office", "--diversity", "0.8"], capsys)
+    assert [r["text"] for r in found["context_records"]] == VARIED
+    with mcp_session("rerank") as srv:
+        for i, text in enumerate(NOTES):
+            run(srv.insert_text(text, source_id=f"note{i}"))
+        found = run(srv.retrieve("Ann Paris office", diversity=0.8, include_subgraph=True))
+        assert [r["text"] for r in found["context_records"] if r["kind"] == "passage"] == VARIED
 
 
 def test_embeddings_and_a_custom_reranker_order_the_records():

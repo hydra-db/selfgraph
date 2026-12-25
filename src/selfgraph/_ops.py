@@ -4170,7 +4170,8 @@ async def resettle_endpoints(
     A relation that comes back is a new current revision. With in_place the retired version becomes current again
     under its own revision, and one another relation still retires keeps its revision with the new pointer. A relation
     only turns away no longer displaces the others, unless keep names it. With kept, the moved relations stay as
-    retired versions, so one that comes back starts no earlier than the latest end of a moved relation at its slot.
+    retired versions, so one that comes back starts no earlier than the latest end of a moved relation at its slot, or
+    of the moved relation its invalidated_by names.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
@@ -4188,6 +4189,8 @@ async def resettle_endpoints(
     """
     caps = caps or {}
     back = list(back)
+    moved = list(moved)
+    ends_at = {e["props"]["id"]: from_iso(e["props"].get("invalidated_at")) or _NEVER for e in moved if kept}
     moved = [e for e in moved if _cap_slots(caps, e["type"], e["from_id"], e["to_id"])]
     if not moved and not back:
         return 0
@@ -4259,7 +4262,11 @@ async def resettle_endpoints(
                 id=rel.id,
                 revision=rel.revision + 1,
                 properties=rel.properties,
-                event_time=max(effective_time(rel), *(until.get(k, _NEVER) for k, _ in slots)),
+                event_time=max(
+                    effective_time(rel),
+                    ends_at.get(edge["props"].get("invalidated_by"), _NEVER),
+                    *(until.get(k, _NEVER) for k, _ in slots),
+                ),
                 created_at=at,
                 is_current=True,
                 source_count=rel.source_count,
@@ -4318,22 +4325,77 @@ async def _resettle_retired(
     only: Callable[[list[str]], Awaitable[Collection[str]]],
     keep: Collection[str] = (),
 ) -> int:
-    """Settle again the max_count endpoints of some retired relations, read by id (see resettle_endpoints).
+    """Settle again the max_count endpoints of some retired relations, read by id (see resettle_endpoints), and bring
+    back what they had retired outside those endpoints, as the LLM judge does.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param retired (Iterable[str]): the retired relation ids.
-    @param caps (Mapping[str, RelationCap] | None): the schema's max_count limits, or None without a schema.
+    @param caps (Mapping[str, RelationCap] | None): the schema's max_count limits, or None to settle nothing.
     @param at (datetime): the write's timestamp, the created_at of each restored revision.
     @param only (Callable[[list[str]], Awaitable[Collection[str]]]): given the ids that would come back, reads those
         that may.
     @param keep (Collection[str]): the ids only turns away that a source still states.
     @return (int): how many relations came back.
     """
-    if not caps:
+    if caps is None:
         return 0
-    edges = [await _newest_edge(runner, ns, rid, _is_relation_type) for rid in retired]
-    return await resettle_endpoints(runner, ns, [e for e in edges if e], caps, at, only=only, keep=keep, kept=True)
+    edges = [max(found, key=_revision) for found in (await _relation_versions(runner, ns, list(retired))).values()]
+    for eid in sorted({e["from_id"] for e in edges}):
+        await runner.lock_node(ns, L_ENTITY, eid)
+    back = await _freed_by(runner, ns, edges, only)
+    return await resettle_endpoints(runner, ns, edges, caps, at, only=only, keep=keep, kept=True, back=back)
+
+
+async def _freed_by(
+    runner: GraphPrimitives, ns: str, gone: list[dict], only: Callable[[list[str]], Awaitable[Collection[str]]]
+) -> list[dict]:
+    """Find the relations some withdrawn relations had retired. One that may not come back is withdrawn too, so those
+    it had retired are looked at next, named as retired by the relation withdrawn first.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param gone (list[dict]): the edge rows of the withdrawn relations.
+    @param only (Callable[[list[str]], Awaitable[Collection[str]]]): given the ids that would come back, reads those
+        that may.
+    @return (list[dict]): the newest edge rows of the retired relations, with those that may not come back.
+    """
+    roots = {e["props"]["id"]: e["props"]["id"] for e in gone}
+    back: list[dict] = []
+    while gone:
+        found = []
+        for edge in await retired_by(runner, ns, gone, {e["props"]["id"] for e in gone}):
+            if edge["props"]["id"] not in roots:
+                root = roots[edge["props"]["id"]] = roots[edge["props"]["invalidated_by"]]
+                found.append({**edge, "props": {**edge["props"], "invalidated_by": root}})
+        allowed = await only([e["props"]["id"] for e in found]) if found else ()
+        back += found
+        gone = [e for e in found if e["props"]["id"] not in allowed]
+    return back
+
+
+def _successors(edges: Iterable[dict]) -> dict[str, str | None]:
+    """Tell what stands in for each relation about to be deleted in the retirements that name it.
+
+    @param edges (Iterable[dict]): the newest edge rows of the relations.
+    @return (dict[str, str | None]): each relation id to the kept relation that retired it, directly or through other
+        deleted ones, or None when it was withdrawn. One that relations.end ended is left out.
+    """
+    by_id = {e["props"]["id"]: e["props"] for e in edges}
+    out: dict[str, str | None] = {}
+    for rid, props in by_id.items():
+        by = props.get("invalidated_by")
+        if props["is_current"] or _by_source(by):
+            out[rid] = None
+        elif by and by not in by_id:
+            out[rid] = by
+    while more := {
+        rid: out[props["invalidated_by"]]
+        for rid, props in by_id.items()
+        if rid not in out and props["invalidated_by"] in out
+    }:
+        out.update(more)
+    return out
 
 
 async def retired_by(runner: GraphPrimitives, ns: str, deleted: Iterable[dict], ids: Collection[str]) -> list[dict]:
@@ -6599,8 +6661,8 @@ async def remove_source(
     """Retire a source that is gone, as replace_source retires what a new version no longer states: every current
     version, linked or not, is marked replaced by the newest of them, which each retired relation stores as
     invalidated_by. The retired relations' max_count endpoints are then settled again, bringing back a relation they
-    had displaced that another source still states. The versions are marked last, so on an auto-commit store a retry
-    after a failed attempt still finds the source current and finishes the counts.
+    had displaced, by max_count or the LLM judge, that another source still states. The versions are marked last, so
+    on an auto-commit store a retry after a failed attempt still finds the source current and finishes the counts.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
@@ -6809,9 +6871,10 @@ async def erase_source(
     dry_run: bool = False,
 ) -> dict[str, Any]:
     """Erase a stored source for good: retire it, delete the facts no other source backs and the merges that moved
-    its evidence, settle the max_count endpoints only after those deletes so a fact they displaced comes back from
-    its own start, take the values only it stated off the facts that stay, then delete its evidence, passages,
-    versions, and node. An entity that entities.create made or that a kept fact still references is kept.
+    its evidence, settle the max_count endpoints and what the LLM judge retired only after those deletes so a fact
+    they displaced comes back from its own start, take the values only it stated off the facts that stay, then delete
+    its evidence, passages, versions, and node. An entity that entities.create made or that a kept fact still
+    references is kept.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
@@ -6857,10 +6920,19 @@ async def erase_source(
         return counts
     known = now()
     retired = await remove_source(runner, ns, source_id, known, known)
+    versions_of = await _relation_versions(runner, ns, kinds["relation"])
+    newest = [max(edges, key=_revision) for edges in versions_of.values()]
+    for eid in sorted({e["from_id"] for e in newest}):
+        await runner.lock_node(ns, L_ENTITY, eid)
     deleted = [await delete_relations(runner, ns, kinds["relation"], caps, keep_properties=False)]
     kept = [rid for rid in (retired[0] if retired else []) if rid not in gone]
     stated = partial(_stated_elsewhere, runner, ns, source_id)
+    heirs = _successors(newest)
+    moved = {rid: by for rid, by in heirs.items() if by is not None}
+    await repoint_retired(runner, ns, [e for e in newest if e["props"]["id"] in moved], moved)
     counts["restored_relations"] += await _resettle_retired(runner, ns, kept, caps, known, stated)
+    back = await _freed_by(runner, ns, [e for e in newest if heirs.get(e["props"]["id"], "") is None], stated)
+    counts["restored_relations"] += await resettle_endpoints(runner, ns, [], caps, known, only=stated, back=back)
     for pid in kinds["preference"]:
         if await _typed_edge_versions(runner, ns, pid, _is_preference_type):
             deleted.append(await delete_preference(runner, ns, pid))

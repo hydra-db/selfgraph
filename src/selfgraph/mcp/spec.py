@@ -37,6 +37,7 @@ OPTIONS: dict[str, str] = {
     "depth": "Most hops to walk from the start.",
     "direction": "out follows relations the way they point, in against it, both either way.",
     "directory": "Folder to sync, inside the server's working directory.",
+    "diversity": "0 to 1: higher moves records that repeat a higher one further down.",
     "dry_run": "true returns what would change and writes nothing; false applies it.",
     "entity": "Keep only the changes that involve this entity id.",
     "entity_id": "Id of the entity to start from.",

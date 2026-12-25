@@ -81,6 +81,7 @@ from .retrieval import DIRECTIONS, KINDS, MAX_DEPTH, STRATEGIES
 from .runtime import (
     _FILE_STORES,
     DECISION_CLEARABLE,
+    NAMESPACE_SOURCES,
     PREFERENCE_CLEARABLE,
     SETTING_KEYS,
     STORES,
@@ -379,7 +380,7 @@ def _kv(pairs: list[str] | None, flag: str, *, text: bool = False) -> dict[str, 
 
 async def _init(graph, args):
     await graph.initialize()
-    return {"ok": True, "store": args.store, "namespace": args.namespace}
+    return {"ok": True, "store": args.store, "namespace": graph.namespace}
 
 
 def _installed_version() -> str:
@@ -432,6 +433,7 @@ async def _retrieve(graph, args):
         skip_hubs=args.skip_hubs,
         numbered=args.numbered,
         rerank=args.rerank,
+        diversity=args.diversity,
         context_format=args.context_format,
     )
     if result.reason is not None:
@@ -1533,6 +1535,14 @@ def _add_globals(p: argparse.ArgumentParser, *, nested: bool = False, listed: bo
         ("--sub-tenant", {"help": "HydraDB sub-tenant within --tenant; ignored by every other store"}),
         ("--namespace", {"help": "graph namespace (default 'default')"}),
         (
+            "--namespace-from",
+            {
+                "choices": NAMESPACE_SOURCES,
+                "help": "keep a graph per git branch or work tree, in the namespace NAMESPACE:branch:NAME or "
+                "NAMESPACE:worktree:FOLDER-HASH (default off)",
+            },
+        ),
+        (
             "--telemetry",
             {
                 "choices": ("true", "false"),
@@ -1880,6 +1890,7 @@ def build_parser() -> argparse.ArgumentParser:
     rt.add_argument("--strategy", choices=STRATEGIES, default=None, help="traversal order, or ppr for PageRank ranking")
     rt.add_argument("--seeds", choices=LADDERS["seeds"], default=None, help="seeding tier (default: the level's)")
     rt.add_argument("--rerank", choices=LADDERS["rerank"], default=None, help="reranking tier (default: the level's)")
+    rt.add_argument("--diversity", type=float, default=0, help="move repeated records down, 0 to 1 (default 0)")
     rt.add_argument("--depth", type=int, default=3, help="traversal hops (default 3)")
     rt.add_argument("--k", type=int, default=20, help="seed count (default 20)")
     rt.add_argument("--max-nodes", type=int, default=200, help="entity cap (default 200)")
@@ -3181,7 +3192,7 @@ def main(argv: list[str] | None = None) -> int:
     flags = {key: getattr(args, key, None) for key in SETTING_KEYS}
     settings = settings_from_env(**flags)
     args.settings, args.only_namespace = settings, flags["namespace"] or os.environ.get("SELFGRAPH_NAMESPACE")
-    args.store, args.namespace = resolved_kind(settings), settings.namespace
+    args.store = resolved_kind(settings)
     ignored = ignored_settings(settings) if args.command not in ("version", "migrate") else []
     for key in ignored:
         if getattr(args, key, None) is not None:

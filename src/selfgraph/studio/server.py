@@ -184,6 +184,7 @@ def _agents(settings: GraphSettings, project: Path) -> dict[str, Any]:
         del given["uri"]
     if settings.namespace != "default":
         given["namespace"] = settings.namespace
+    given["namespace_from"] = settings.namespace_from or "off"
 
     def place(entry: dict[str, str]) -> tuple[str | None, ...]:
         return (
@@ -191,10 +192,11 @@ def _agents(settings: GraphSettings, project: Path) -> dict[str, Any]:
             entry.get("uri"),
             entry.get("database"),
             entry.get("namespace") or "default",
+            entry.get("namespace_from") or "off",
         )
 
     entries = agent_entries(project, Path.home())
-    flags = [part for key, value in given.items() for part in (f"--{key}", value)]
+    flags = [part for key, value in given.items() for part in (f"--{key.replace('_', '-')}", value)]
     return {
         "install": shlex.join(["selfgraph", *flags, "install"]),
         "agents": {
@@ -257,7 +259,7 @@ def build_app(token: str) -> ASGIApp:
             {
                 "project": project.name,
                 "store": type(graph.store).__name__,
-                "namespace": settings.namespace,
+                "namespace": graph.namespace,
                 "read_only": bool(_switch(settings.read_only)),
                 "contradiction": "supersede" if graph.tiers["contradiction"] == "llm" else graph.tiers["contradiction"],
                 "person": _person(project),

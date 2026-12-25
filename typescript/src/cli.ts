@@ -133,6 +133,7 @@ import {
   maintain,
   misspeltEnv,
   misspeltEnvText,
+  NAMESPACE_SOURCES,
   namespaceListing,
   parseJson,
   privateDefault,
@@ -253,6 +254,7 @@ type GlobalOptions = {
   tenant?: string;
   subTenant?: string;
   namespace?: string;
+  namespaceFrom?: string;
   llmProvider?: string;
   llmModel?: string;
   llmApiKey?: string;
@@ -2320,6 +2322,14 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option("--tenant <tenant>", "HydraDB tenant that scopes the database; ignored by every other store")
     .option("--sub-tenant <subTenant>", "HydraDB sub-tenant within --tenant; ignored by every other store")
     .option("--namespace <ns>", `graph namespace (default '${DEFAULT_SETTINGS.namespace}')`)
+    .addOption(
+      new Option(
+        "--namespace-from <source>",
+        "keep a graph per git branch or work tree, in the namespace NAMESPACE:branch:NAME or NAMESPACE:worktree:FOLDER-HASH (default off)",
+      )
+        .choices(NAMESPACE_SOURCES)
+        .argParser(choiceArg("--namespace-from", NAMESPACE_SOURCES)),
+    )
     .option(
       "--telemetry <boolean>",
       "send anonymous usage counts (on by default; false turns them off); see docs/telemetry.md",
@@ -2414,7 +2424,7 @@ export function buildParser(): Command<[], GlobalOptions> {
       emit(cmd, async (g) => {
         await g.initialize();
         const s = settingsOf(cmd);
-        return { ok: true, store: resolvedKind(s), namespace: s.namespace };
+        return { ok: true, store: resolvedKind(s), namespace: g.namespace };
       }),
     );
   program
@@ -2970,6 +2980,7 @@ export function buildParser(): Command<[], GlobalOptions> {
         .choices(RERANK_TIERS)
         .argParser(choiceArg("--rerank", RERANK_TIERS)),
     )
+    .option("--diversity <n>", "move repeated records down, 0 to 1", floatArg("--diversity"), 0)
     .option("--depth <n>", "traversal hops", intArg("--depth"), RETRIEVE_DEFAULTS.depth)
     .option("--k <n>", "seed count", intArg("--k"), RETRIEVE_DEFAULTS.k)
     .option("--max-nodes <n>", "entity cap", intArg("--max-nodes"), RETRIEVE_DEFAULTS.max_nodes)
@@ -3003,6 +3014,7 @@ export function buildParser(): Command<[], GlobalOptions> {
           skip_hubs: o.skipHubs === true,
           numbered: o.numbered === true,
           rerank: o.rerank,
+          diversity: o.diversity,
           context_format: o.contextFormat as ContextFormat,
         });
         if (result.reason != null) note(cmd, `retrieve found no context: ${result.reason}`);

@@ -122,6 +122,7 @@ from selfgraph.runtime import (
     SYNC_GLOBS,
     TOOL_PROFILES,
     GraphSettings,
+    _active_namespace,
     _build_llm,
     _falkor_credentials,
     _llm_concurrency,
@@ -791,6 +792,10 @@ def mcp_read_only():
         "profiles": [[profile, names(False, profile), names(True, profile)] for profile in TOOL_PROFILES],
         "pinned": [[profile, names(False, profile, True), names(True, profile, True)] for profile in TOOL_PROFILES],
         "profile_settings": parsed(_tool_profile, (None, "", " ALL ", "Write", "everything", "\u0131", 3)),
+        "namespaces": parsed(
+            lambda source: _active_namespace(check_settings(GraphSettings(namespace_from=source))),
+            (None, "", "off", "branch", "worktree", "tag"),
+        ),
         "start_local_settings": parsed(
             _start_local, (None, True, "", " Volume ", "VOLUME\u0085", "off", "vol", "\u0131")
         ),
@@ -6454,9 +6459,16 @@ async def rerank_tiers(graph):
     out["custom"] = (await custom.retrieve("Ann Paris")).context
     cited = await g.retrieve("Ann Paris", rerank="lexical", numbered=3)
     out["numbered"] = {"context": cited.context, "evidence": cited.evidence}
+    out["diverse"] = {
+        f"{tier} {weight}": (await g.retrieve("Ann Paris", rerank=tier, diversity=weight, budget_tokens=b)).context
+        for tier in ("off", "lexical", "embeddings")
+        for weight, b in ((0.3, 3000), (0.7, 3000), (1, 40))
+    }
     out["errors"] = [
         await error_of(custom.retrieve("Ann", rerank="embeddings")),
         await error_of(custom.retrieve("Ann", rerank="best")),
+        await error_of(custom.retrieve("Ann", diversity=1.5)),
+        await error_of(custom.retrieve("Ann", diversity="high")),
     ]
     return to_jsonable(out)
 

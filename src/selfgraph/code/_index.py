@@ -809,6 +809,8 @@ class Code:
         ns = self._c.namespace
         reader = await self._c._reader()
         versions = await _current_versions(reader, ns, paths)
+        mode, caps = self._c._contradiction_for(None, self._c._schema)
+        settle = caps if mode in ("supersede", "llm") else None
 
         async def retire(tx: GraphPrimitives, path: str, at: datetime) -> tuple[list[str], list[InsertWarning]] | None:
             """Retire one source, unless another insert wrote to it.
@@ -819,7 +821,7 @@ class Code:
             @return (tuple[list[str], list[InsertWarning]] | None): what remove_source returns.
             """
             await self._c._lock_source(tx, path, partial(_require_own, ns, path))
-            return await _ops.remove_source(tx, ns, path, at, at, self._c._caps())
+            return await _ops.remove_source(tx, ns, path, at, at, settle)
 
         for path in paths:
             if path not in versions:

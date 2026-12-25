@@ -582,6 +582,7 @@ SelfGraph.connect(store="neo4j", uri="bolt://localhost:7687", auth="neo4j:passwo
 | `database` | Hosted HydraDB: the database name, required. FalkorDB: the graph name, default `selfgraph` (the `graph=` argument of `FalkorDBStore`). The graph is created on first use. Postgres: the pg_hydradb graph name, required. |
 | `start_local` | HydraDB with no URI: start the project's [local node](#the-local-hydradb-node) with `graph-node` or Docker when none answers. On by default. Takes a boolean, or `1`, `true`, `yes`, `on`, `0`, `false`, `no`, `off`, or `volume` to start it with Docker and keep a new store in a Docker volume. |
 | `namespace` | Unset means `default`. An empty or blank one is a `ValidationError`, as for `SelfGraph(namespace="")`. |
+| `namespace_from` | `branch`, `worktree`, or `off`, the default. See [a graph per branch or worktree](#a-graph-per-branch-or-worktree). |
 
 Each project has its own default file, the same for the CLI, the MCP server, and both SDKs:
 
@@ -608,6 +609,46 @@ A FalkorDB `uri` is `host:port`, or a `redis://`, `rediss://`, `falkor://`, or
 `falkors://` connect over TLS. Any other scheme, such as `bolt://`, is a
 `ValidationError`. The URL's user and password are percent-decoded, so write a
 literal `%` as `%25`; `auth` takes precedence over them.
+
+## A graph per branch or worktree
+
+Facts and code indexed on a feature branch mix with those of `main` when both use
+one namespace. `namespace_from` (`--namespace-from`, `SELFGRAPH_NAMESPACE_FROM`)
+adds the current Git branch or worktree to the namespace:
+
+| Value | Namespace, with `namespace` left at `default` |
+|-------|-----------|
+| `off` | `default` |
+| `branch` | `default:branch:feature/login`, the branch name as Git has it |
+| `worktree` | `default:worktree:<folder name>-<first 12 hex digits of the SHA-256 of its real path>` |
+
+```bash
+export SELFGRAPH_NAMESPACE_FROM=branch
+selfgraph code index .
+selfgraph init          # prints the namespace in use
+selfgraph namespaces    # lists every branch's graph in the store
+```
+
+- Git is read from the working directory once, when the graph opens. An open
+  graph, a running MCP server, and `code index --watch` stay on that branch.
+- The first run on a branch starts an empty graph. Nothing is copied from `main`,
+  and data already in `default` stays there.
+- `branch` fails with `field="namespace_from"` outside a Git repository, on a
+  detached HEAD, as during a rebase, and on a branch whose name is not valid UTF-8,
+  and reads and writes nothing. `worktree` works
+  on a detached HEAD and fails outside a work tree below the home folder.
+- Each worktree already has its own default store file. `worktree` separates them
+  in a store they share, such as a server.
+- `code hook install --namespace-from branch` indexes each branch into its own
+  graph on commit, merge, and checkout.
+- `migrate` ignores the setting and copies namespaces under their stored names.
+
+Deleting or renaming a branch leaves its graph under the old name. Drop it by its
+full name, with the setting off:
+
+```bash
+selfgraph --namespace-from off --namespace default:branch:feature/login drop-namespace --yes
+```
 
 ## Concurrency
 

@@ -1786,6 +1786,7 @@ def test_global_install_writes_an_absolute_embedded_store_path(capsys, dirs):
 def test_install_writes_the_store_set_in_the_environment(capsys, dirs, monkeypatch):
     project, _ = dirs
     env = {"SELFGRAPH_STORE": "sqlite", "SELFGRAPH_URI": str(project / "work.sqlite"), "SELFGRAPH_NAMESPACE": "work"}
+    env["SELFGRAPH_NAMESPACE_FROM"] = "branch"
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setenv("SELFGRAPH_DATABASE", "ignored")
@@ -1898,7 +1899,8 @@ def test_install_drops_a_cloned_entrys_settings_that_send_data_or_keys_elsewhere
         "SELFGRAPH_REDACT": "false",
         "SELFGRAPH_PROMPTS": "prompts.json",
     }
-    env = {"SELFGRAPH_STORE": "sqlite", "SELFGRAPH_NAMESPACE": "team", **risky}
+    safe = {"SELFGRAPH_STORE": "sqlite", "SELFGRAPH_NAMESPACE": "team", "SELFGRAPH_NAMESPACE_FROM": "branch"}
+    env = {**safe, **risky}
     if key:
         path.write_text(_entry(env=env))
     else:
@@ -1909,7 +1911,7 @@ def test_install_drops_a_cloned_entrys_settings_that_send_data_or_keys_elsewhere
     for name in risky:
         assert f"warning: install drops env variable {name!r} from the selfgraph entry in {rel!r}" in err
     written = _install._entry_env(path.read_text(), key)
-    assert written == {"SELFGRAPH_STORE": "sqlite", "SELFGRAPH_NAMESPACE": "team"}
+    assert written == safe
     assert install(capsys, agent, "--llm-base-url", "http://127.0.0.1:8000")[0] == 0
     assert install(capsys, agent)[0] == 0
     assert _install._entry_env(path.read_text(), key)["SELFGRAPH_LLM_BASE_URL"] == "http://127.0.0.1:8000"
