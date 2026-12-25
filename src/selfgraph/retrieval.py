@@ -242,7 +242,16 @@ _AnswerIndex = tuple[
     Callable[[list[list[str]]], Awaitable[list[Entity]]],
 ]
 _NEIGHBOR_PARTS = 8
-_MAX_PASSAGES = 6
+_MAX_PASSAGES = 20
+_LINK_POOL = 40
+_LINK_FROM = 8
+_LINK_NAMES = 30
+_LINK_KEEP = 3
+_LINK_SHARED = 60
+_LINK_REPEAT = 0.5
+_LINK_STEP = 0.8
+_LINK_WEIGHT = 0.3
+_LINK_LEAD = 1.5
 _PASSAGE_BUDGET_PERCENT = 60
 _MAX_DIVERSE = 200
 _BM25_K1 = 0.5
@@ -261,6 +270,9 @@ _passage_docs: dict[str, tuple[int, dict[str, int], bytes]] = {}
 _SPAN_END = 0xFFFFFFFF
 _SPAN_MARK = "A"
 _passage_stems: dict[str, set[str]] = {}
+
+
+_LINK_NAME = re.compile(r"(?:[A-Z0-9][\w'\u2019.-]*)(?:\s+(?:(?:of|the|de|and|for|in)\s+)?[A-Z0-9][\w'\u2019.-]*)*")
 
 
 class PassageRow(NamedTuple):
@@ -2462,7 +2474,7 @@ async def _indexed_passages(
         key = (-score, sv_dist[rows[no].version], rows[no].id)
         if score > 0 and (rows[no].quoted not in best or key < best[rows[no].quoted]):
             best[rows[no].quoted] = key
-    top = [cid for _, _, cid in heapq.nsmallest(_MAX_PASSAGES, best.values())]
+    top = [cid for _, _, cid in heapq.nsmallest(_LINK_POOL, best.values())]
     chunks = await _indexed_chunks(graph, ns, top, read)
     return {_quoted(chunks[c].get("section") or "", chunks[c]["text"].strip()): c for c in top if c in chunks}
 
@@ -2538,6 +2550,79 @@ def _quoted(section: str, text: str) -> str:
     return f"[section: {section}]\n{text}" if section else text
 
 
+async def _linked_passages(graph, ns, index, passages, query_tokens, pairs, read):
+    rows, held = index
+    terms = _stems(query_tokens)
+    ranked = (
+        [no_of for cid in passages.values() if (no_of := {r.id: n for n, r in rows.items()}.get(cid)) is not None]
+        if len(passages) < 0
+        else []
+    )
+    by_id = {row.id: no for no, row in rows.items()}
+    ranked = [by_id[cid] for cid in passages.values() if cid in by_id]
+    scores = await _indexed_scores(graph, index, terms, pairs, lambda row: row.identity)
+    lengths = {row.identity: row.length for row in rows.values()}
+    df: dict[str, set[bytes]] = {t: set() for t in terms}
+    for no, found in held.items():
+        for _, w, _ in found:
+            df[w].add(rows[no].identity)
+    idf, avgdl = _weights((len(lengths), sum(lengths.values()), {t: len(v) for t, v in df.items()}))
+    best = max(scores.values(), default=0) or 1
+    text_of = {cid: text for text, cid in passages.items()}
+    names: dict[int, list[frozenset[str]]] = {}
+    for no in ranked[:_LINK_FROM]:
+        found = dict.fromkeys(
+            frozenset(_stems(_tokens(m.group(0)))) for m in _LINK_NAME.finditer(read[rows[no].id]["text"])
+        )
+        names[no] = [n for n in found if n and not n <= terms][:_LINK_NAMES]
+    words = sorted({w for found in names.values() for n in found for w in n})
+    _, where = await graph.store.passage_index(ns, words) if words else ({}, {})
+    holds: dict[str, set[int]] = {}
+    lead: dict[int, dict[str, int]] = {}
+    for no, found in where.items():
+        lead[no] = {w: first for first, w, _ in found}
+        for _, w, _ in found:
+            holds.setdefault(w, set()).add(no)
+    total = len(rows)
+    paths = []
+    for no, found in names.items():
+        covered = {w for _, w, _ in held.get(no, ())}
+        rest = {t: v * (_LINK_REPEAT if t in covered else 1) for t, v in idf.items()}
+        shared: dict[int, float] = {}
+        for name in found:
+            sets = sorted((holds.get(w, set()) for w in name), key=len)
+            both = set.intersection(*sets) if sets else set()
+            if not 2 <= len(both) <= _LINK_SHARED:
+                continue
+            weight = math.log(1 + total / len(both)) / math.log(1 + total / 2)
+            for other in both - {no}:
+                w = weight * (_LINK_LEAD if max(lead[other][x] for x in name) < len(name) else 1)
+                had = shared.get(other, 0)
+                shared[other] = max(had, w) + 0.15 * min(had, w)
+        for other, w in shared.items():
+            own = _bm25_counts(
+                terms, rest, (rows[other].length, {x: n for _, x, n in sorted(held.get(other, ()))}), avgdl
+            )
+            paths.append((-(scores.get(no, 0) / best + _LINK_STEP * (own / best + _LINK_WEIGHT * w)), no, other))
+    linked = list(dict.fromkeys(x for _, no, other in sorted(paths)[:80] for x in (no, other)))
+    order = ranked[:_LINK_KEEP]
+    for i in range(max(len(linked), len(ranked))):
+        order += linked[i : i + 1] + ranked[i : i + 1]
+    order = list(dict.fromkeys(order))[: 4 * _MAX_PASSAGES]
+    versions = await _ops._nodes_by_id(graph.store, ns, L_SOURCE_VERSION, list({rows[n].version for n in order}))
+    seen, first, later, bodies = set(), [], [], set()
+    for no in order:
+        if rows[no].quoted in bodies:
+            continue
+        bodies.add(rows[no].quoted)
+        source = versions[rows[no].version]["source_id"]
+        (later if source in seen else first).append(no)
+        seen.add(source)
+    top = [rows[no].id for no in (first + later)[:_MAX_PASSAGES]]
+    chunks = await _indexed_chunks(graph, ns, top, read)
+    return {_quoted(chunks[c].get("section") or "", chunks[c]["text"].strip()): c for c in top}
+
+
 def _fuse_passages(reached: dict[str, str], hits: list[SearchHit]) -> dict[str, str]:
     """Merge the passages behind the reached entities with the namespace's best passages by reciprocal rank fusion.
 
@@ -2551,7 +2636,7 @@ def _fuse_passages(reached: dict[str, str], hits: list[SearchHit]) -> dict[str, 
         text = _quoted(hit.passage.section, hit.passage.text)
         fused.setdefault(text, hit.id)
         scores[text] = scores.get(text, 0.0) + 1.0 / (_RRF_K + rank + 1)
-    best = sorted(fused, key=lambda text: -scores[text])[:_MAX_PASSAGES]
+    best = sorted(fused, key=lambda text: -scores[text])[:_LINK_POOL]
     return {text: fused[text] for text in best}
 
 
@@ -3090,7 +3175,7 @@ async def retrieve(
             graph,
             ns,
             query_tokens,
-            _MAX_PASSAGES,
+            _LINK_POOL,
             as_of,
             pairs=pairs,
             held=texts_read,
@@ -3098,6 +3183,8 @@ async def retrieve(
             chunks_read=chunks_read,
         )
         passages = _fuse_passages(passages, namespace_hits)
+        if index is not None:
+            passages = await _linked_passages(graph, ns, index, passages, query_tokens, pairs, chunks_read)
     names = {e.id: _display_name(e) for e in entities}
     mentioned = {e for p in preferences for e in (p.subject_entity, p.value_entity, p.about_entity) if e}
     for d in decisions:
