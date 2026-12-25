@@ -416,7 +416,7 @@ async function currentTouching(
  * @return (Set<string>): the entity ids.
  */
 export async function scheduledStanceEntities(runner: GraphPrimitives, ns: string, at: Date): Promise<Set<string>> {
-  const scheduled = await ops.scheduledVersions(runner, ns, at);
+  const scheduled = await ops.scheduledVersions(runner, ns, at, false);
   const stances = [...(scheduled?.values() ?? [])].flat().filter((p) => "stance" in p && ops.pending(p, at));
   return new Set(
     (stances as Preference[]).flatMap((p) => [p.subject_entity, p.value_entity, p.about_entity ?? ""]).filter(Boolean),

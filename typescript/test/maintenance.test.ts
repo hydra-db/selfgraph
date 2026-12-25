@@ -653,6 +653,20 @@ function suite(spec: StoreSpec) {
     expect([done.entity_ids, done.deleted!.deleted_preference_versions]).toEqual([["t:c"], 0]);
   });
 
+  it("does not read the history of unrelated scheduled relations in an applied prune", async () => {
+    const g = open();
+    for (const n of ["a", "b", "c", "d", "e", "lonely"]) await g.entities.create(n, "T", { id: `t:${n}` });
+    const ahead = await g.relations.create("t:a", "KNOWS", "t:b", { event_time: later(30) });
+    await g.preferences.create("t:c", "tool", "t:d", { about_entity: "t:e", event_time: later(30) });
+    const store = g.store as { edgeVersions: (...args: unknown[]) => Promise<unknown> };
+    const read = vi.spyOn(store, "edgeVersions");
+    const done = await g.maintenance.prune({ orphaned: true, dry_run: false });
+    const rids = read.mock.calls.flatMap((args) => args[3]);
+    read.mockRestore();
+    expect(done.entity_ids).toEqual(["t:lonely"]);
+    expect(rids).not.toContain(ahead.id);
+  });
+
   it("keeps what was written since decay out of a min_relevance prune", async () => {
     const g = open();
     for (const name of ["a", "b", "c", "d"]) await g.entities.create(name.toUpperCase(), "T", { id: `t:${name}` });

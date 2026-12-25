@@ -5929,12 +5929,14 @@ export async function schedule(runner: Runner, ns: string, versions: Iterable<Pr
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
  * @param at (Date): the time.
+ * @param relations (boolean): false to read the preferences only.
  * @return (Promise<Map<string, (Relation | Preference)[]> | null>): the versions by id, or null once every scheduled month has passed.
  */
 export async function scheduledVersions(
   runner: Runner,
   ns: string,
   at: Date,
+  relations = true,
 ): Promise<Map<string, (Relation | Preference)[]> | null> {
   const node = (await runner.getNode(ns, L_SCHEDULE, L_SCHEDULE)) ?? {};
   const today = scheduleDay(at);
@@ -5948,9 +5950,9 @@ export async function scheduledVersions(
       if (day >= today) held.add(oid);
     }
   }
-  const ids = [...held].sort(comparePy);
+  const ids = [...held].filter((oid) => relations || lower(oid.split(":", 1)[0]!) !== "relation").sort(comparePy);
   const found = new Map<string, (Relation | Preference)[]>();
-  for (const [rid, edges] of await relationVersions(runner, ns, ids)) found.set(rid, edges.map(relationOf));
+  for (const [rid, edges] of await relationVersions(runner, ns, relations ? ids : [])) found.set(rid, edges.map(relationOf));
   for (const batch of batches(
     ids.filter((pid) => !found.has(pid)),
     RELATION_ID_BATCH,

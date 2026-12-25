@@ -264,7 +264,7 @@ async def scheduled_stance_entities(runner: GraphPrimitives, ns: str, at: dateti
     @param at (datetime): the time.
     @return (set[str]): the entity ids.
     """
-    scheduled = await _ops.scheduled_versions(runner, ns, at) or {}
+    scheduled = await _ops.scheduled_versions(runner, ns, at, relations=False) or {}
     stances = [p for group in scheduled.values() for p in group if isinstance(p, Preference) and _ops.pending(p, at)]
     return {eid for p in stances for eid in (p.subject_entity, p.value_entity, p.about_entity) if eid}
 

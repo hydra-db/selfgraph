@@ -5416,12 +5416,15 @@ async def schedule(runner: GraphPrimitives, ns: str, versions: Iterable[Mapping[
         )
 
 
-async def scheduled_versions(runner: GraphPrimitives, ns: str, at: datetime) -> dict[str, list[Any]] | None:
+async def scheduled_versions(
+    runner: GraphPrimitives, ns: str, at: datetime, relations: bool = True
+) -> dict[str, list[Any]] | None:
     """Read every version of each relation and preference recorded on the namespace's schedule for a day not over.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param at (datetime): the time.
+    @param relations (bool): False to read the preferences only.
     @return (dict[str, list[Any]] | None): the versions by id, or None once every scheduled month has passed.
     """
     node = await runner.get_node(ns, L_SCHEDULE, L_SCHEDULE) or {}
@@ -5432,9 +5435,10 @@ async def scheduled_versions(runner: GraphPrimitives, ns: str, at: datetime) -> 
     held = {oid for oid, day in _loads(node.get("ids"), {}).items() if day >= today}
     for bucket in (await _nodes_by_id(runner, ns, L_SCHEDULE, _schedule_buckets(counts, months))).values():
         held.update(oid for oid, day in _loads(bucket["ids"], {}).items() if day >= today)
-    ids = sorted(held)
+    ids = sorted(oid for oid in held if relations or lower(oid.partition(":")[0]) != "relation")
     found: dict[str, list[Any]] = {
-        rid: [_relation_of(e) for e in edges] for rid, edges in (await _relation_versions(runner, ns, ids)).items()
+        rid: [_relation_of(e) for e in edges]
+        for rid, edges in (await _relation_versions(runner, ns, ids if relations else [])).items()
     }
     by_id = getattr(runner, "edge_versions", None)
     for batch in _batches([pid for pid in ids if pid not in found], _RELATION_ID_BATCH):
