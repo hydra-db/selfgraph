@@ -98,6 +98,7 @@ const HOOKS = ["post-commit", "post-merge", "post-checkout"];
 const HOOK_START = "# >>> selfgraph code hook >>>";
 const HOOK_END = "# <<< selfgraph code hook <<<";
 const HOOK_LOG = "selfgraph-hook.log";
+const HOOK_TREE = 'if [ "$(git rev-parse --show-toplevel)" = ';
 const SH_SHELLS = new Set(["sh", "bash", "dash", "ash", "ksh", "zsh"]);
 const HOOK_EXEC = /^[ \t]*exec[ \t]+(?![0-9]*[<>&])\S/m;
 const NOTES_START = "<!-- >>> selfgraph memory >>> -->";
@@ -1630,19 +1631,29 @@ export function applyChanges(changes: Change[], dryRun: boolean): string[] {
 const SWITCHES = new Set(["start_local"]);
 
 /**
- * The marked lines a git hook runs to index the code again in the background, never failing the git command.
+ * Start the hook line of one working tree, so it does nothing when git runs the hook in any other.
+ *
+ * @param top (string): the working tree root.
+ * @return (string): the start of the line.
+ */
+const hookGuard = (top: string): string => `${HOOK_TREE}${shellQuote(top)} ]; then `;
+
+/**
+ * The line a git hook runs to index one working tree again in the background, never failing the git command.
  *
  * @param command (string[]): the command that runs the CLI.
  * @param settings (Record<string, string>): the settings given as flags, passed on as the same flags.
  * @param directories (string[]): the roots to index; none means the current folder.
+ * @param top (string): the root of the only working tree the line runs in.
  * @param prefix (string): the folder install ran in, relative to the working tree root, or empty for the root.
  * @param commits (boolean): also record the roots' commits with code commits once the index is done.
- * @return (string): the block, from its start marker to its end marker and newline.
+ * @return (string): the line and its newline.
  */
-export function hookBlock(
+export function hookLine(
   command: string[],
   settings: Record<string, string>,
   directories: string[],
+  top: string,
   prefix: string,
   commits = false,
 ): string {
@@ -1655,18 +1666,29 @@ export function hookBlock(
   const steps = [["code", "index", ...roots], ...(commits ? [["code", "commits", ...roots]] : [])];
   let run = steps.map((step) => [...command, ...flags, ...step].map(shellQuote).join(" ")).join(" && ");
   if (prefix) run = `cd ${shellQuote(prefix)} && ${run}`;
-  return `${HOOK_START}\n(${run}) </dev/null >"$(git rev-parse --git-dir)/${HOOK_LOG}" 2>&1 &\n${HOOK_END}\n`;
+  return `${hookGuard(top)}(${run}) </dev/null >"$(git rev-parse --git-dir)/${HOOK_LOG}" 2>&1 & fi\n`;
 }
 
 /**
- * Put the selfgraph block into a hook script, replacing an earlier one, or take it out.
+ * Put a working tree's line into the selfgraph block of a hook script, or take it out, keeping other trees' lines.
  *
  * @param text (string | null): the hook's text, or null when it does not exist.
- * @param block (string | null): the block, or null to remove it.
+ * @param line (string | null): the line, or null to remove it.
+ * @param top (string): the root of the working tree the line is for.
  * @param shown (string): the hook as shown to the user.
  * @return (string | null): the new text, or null when nothing but a shebang would be left.
  */
-export function mergeHook(text: string | null, block: string | null, shown: string): string | null {
+export function mergeHook(text: string | null, line: string | null, top: string, shown: string): string | null {
+  const found = findBlock(text ?? "", [HOOK_START, HOOK_END], shown);
+  const old = text !== null && found ? text.slice(...found).replaceAll("\r\n", "\n") : "";
+  const lines = old
+    .slice(0, old.lastIndexOf(`\n${HOOK_END}`))
+    .split(`\n${HOOK_TREE}`)
+    .slice(1)
+    .map((other) => `${HOOK_TREE}${other}\n`);
+  const mine = lines.findIndex((other) => other.startsWith(hookGuard(top)));
+  lines.splice(mine < 0 ? lines.length : mine, 1, ...(line ? [line] : []));
+  const block = lines.length ? `${HOOK_START}\n${lines.join("")}${HOOK_END}\n` : null;
   return mergeBlock(text, block, [HOOK_START, HOOK_END], "#!/bin/sh\n", shown);
 }
 
@@ -1771,11 +1793,11 @@ function mergeBlock(
 }
 
 /**
- * Find the hooks folder of the git working tree holding the current folder, honouring core.hooksPath.
+ * Find the git working tree holding the current folder and its hooks folder, honouring core.hooksPath.
  *
- * @return ([string, string]): the current folder relative to the working tree root, and the hooks folder.
+ * @return ([string, string, string]): the working tree root, the current folder relative to it, and the hooks folder.
  */
-function gitHooks(): [string, string] {
+function gitHooks(): [string, string, string] {
   let out: string;
   try {
     out = execFileSync("git", ["rev-parse", "--show-toplevel", "--show-prefix", "--git-path", "hooks"], {
@@ -1785,8 +1807,8 @@ function gitHooks(): [string, string] {
   } catch {
     throw new ValidationError("the current folder is not in a git working tree; run code hook install inside one");
   }
-  const [, prefix = "", hooks = ""] = out.split(/\r?\n/);
-  return [prefix.replace(/\/+$/, ""), hooks];
+  const [top = "", prefix = "", hooks = ""] = out.split(/\r?\n/);
+  return [top, prefix.replace(/\/+$/, ""), hooks];
 }
 
 /**
@@ -1837,7 +1859,7 @@ function checkHook(shown: string, text: string | null): void {
  * Work out each git hook code hook install would write or remove, reading them all before anything is written.
  *
  * @param directories (string[]): the roots the hooks index; none means the current folder.
- * @param options ({ remove: boolean; command: string[]; settings: Record<string, string>; commits?: boolean }): whether to take the selfgraph block out, the command that runs the CLI, the settings given as flags, and whether to also record the roots' commits after indexing them.
+ * @param options ({ remove: boolean; command: string[]; settings: Record<string, string>; commits?: boolean }): whether to take this working tree's line out, the command that runs the CLI, the settings given as flags, and whether to also record the roots' commits after indexing them.
  * @return (Change[]): one change per hook that exists or will.
  */
 export function planHooks(
@@ -1851,21 +1873,21 @@ export function planHooks(
         `SELFGRAPH_${secret.toUpperCase()} in the environment git runs in instead`,
       { field: secret },
     );
-  const [prefix, hooks] = gitHooks();
+  const [top, prefix, hooks] = gitHooks();
   if (!options.remove) {
     for (const directory of directories) {
       if (!existsSync(directory) || !statSync(directory).isDirectory())
         throw new ValidationError(`${pyRepr(directory)} is not a directory`, { field: "directories" });
     }
   }
-  const block = options.remove
+  const line = options.remove
     ? null
-    : hookBlock(options.command, options.settings, directories, prefix, options.commits === true);
+    : hookLine(options.command, options.settings, directories, top, prefix, options.commits === true);
   const changes: Change[] = [];
   for (const name of HOOKS) {
     const shown = `${hooks}/${name}`;
     const old = read(shown, shown);
-    const text = mergeHook(old, block, shown);
+    const text = mergeHook(old, line, top, shown);
     if (text !== old) checkHook(shown, old);
     if (old !== null || text !== null) changes.push({ agent: name, path: shown, shown, text, changed: text !== old });
   }

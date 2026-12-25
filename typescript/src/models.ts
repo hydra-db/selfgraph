@@ -966,10 +966,10 @@ function requireProvider(config: { provider: string; base_url?: string | null })
   const provider = config.provider.toLowerCase();
   if (KNOWN_PROVIDERS.includes(provider) || config.base_url != null) return;
   const hint = didYouMean(suggestKey(provider, [...KNOWN_PROVIDERS].sort(comparePy), cpLen(provider) < 5 ? 1 : 2));
-  throw new ValidationError(`unknown LLM provider ${pyRepr(config.provider)}: use a supported provider${hint}`, {
-    code: "invalid_setting",
-    field: "provider",
-  });
+  throw new ValidationError(
+    `unknown LLM provider ${pyRepr(config.provider)}: use a supported provider, such as anthropic, gemini, ollama, or openai${hint}`,
+    { code: "invalid_setting", field: "provider" },
+  );
 }
 
 const MASK = "**********";
