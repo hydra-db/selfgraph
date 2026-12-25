@@ -4462,12 +4462,22 @@ async function sourcesErase(graph: SelfGraph): Promise<object> {
   const people = [ann, { type: "Company", name: "Acme" }, { type: "Company", name: "Bo" }];
   const works = { from_entity: "person:ann", type: "WORKS_AT", to_entity: "company:acme" };
   const knows = { from_entity: "person:ann", type: "KNOWS", to_entity: "company:bo" };
-  const facts = { entities: people, relations: [{ ...works, properties: { note: "x", since: "2019" } }, knows] };
+  const likes = { subject_entity: "person:ann", key: "firm", value_entity: "company:acme" };
+  const facts = {
+    entities: people,
+    relations: [{ ...works, properties: { note: "x", since: "2019" } }, knows],
+    preferences: [{ ...likes, strength: 0.9, about_entity: "company:bo", properties: { via: "crm" } }],
+  };
   await g.entities.create("Bo", "Company");
   await g.insert.facts({ entities: [{ ...ann, aliases: [], properties: { team: "blue" } }] }, { source_id: "wiki" });
   await g.insert.text("Ann works at Acme and knows Bo.", { source_id: "crm", facts });
-  const wiki = { entities: people.slice(1, 2), relations: [{ ...works, properties: { since: "2019" } }] };
+  const wiki = {
+    entities: people.slice(1, 2),
+    relations: [{ ...works, properties: { since: "2019" } }],
+    preferences: [{ ...likes, strength: 1.0 }],
+  };
   await g.insert.facts(wiki, { source_id: "wiki" });
+  await g.preferences.update((await g.preferences.list()).items[0]!.id, { strength: 0.9 });
   await g.insert.facts({ entities: people.slice(1, 2), relations: [{ ...works, properties: { note: "x" } }] });
   const stored = await g.store.matchNodes(g.namespace, "Evidence");
   const values = stored.map((row) => (row.values_json as string | undefined) ?? "").sort(comparePy);
@@ -4510,7 +4520,9 @@ async function sourcesErase(graph: SelfGraph): Promise<object> {
   );
   const undone = await capped.sources.erase("bad");
   const history = await capped.relations.versions(ids.relationId(works.from_entity, works.type, works.to_entity));
+  const [pref] = (await g.preferences.list()).items;
   return {
+    preference: [pref!.strength, pref!.about_entity, pref!.properties],
     plan: counts(plan),
     done: [...counts(done), done.deleted_relation_versions],
     left: (await g.sources.list()).items.map((s) => s.source_id),

@@ -3278,7 +3278,8 @@ async def sources_erase(graph):
 
     @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
     @return (dict): the dry run and erase counts, the sources left, the shared relation's count, the created entity's
-        count, the values the evidence keeps, the hand write records, what the shared facts keep, the errors, and the erase of a source that
+        count, the values the evidence keeps, the hand write records, what the shared facts keep, the errors, and the
+        erase of a source that
         superseded a capped relation with that relation's versions after it.
     """
     g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_erase")
@@ -3287,11 +3288,15 @@ async def sources_erase(graph):
     works = {"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": "company:acme"}
     knows = {"from_entity": "person:ann", "type": "KNOWS", "to_entity": "company:bo"}
     facts = {"entities": people, "relations": [{**works, "properties": {"note": "x", "since": "2019"}}, knows]}
+    likes = {"subject_entity": "person:ann", "key": "firm", "value_entity": "company:acme"}
+    facts["preferences"] = [{**likes, "strength": 0.9, "about_entity": "company:bo", "properties": {"via": "crm"}}]
     await g.entities.create("Bo", "Company")
     await g.insert.facts({"entities": [{**ann, "aliases": [], "properties": {"team": "blue"}}]}, source_id="wiki")
     await g.insert.text("Ann works at Acme and knows Bo.", source_id="crm", facts=facts)
     wiki = {"entities": people[1:2], "relations": [{**works, "properties": {"since": "2019"}}]}
+    wiki["preferences"] = [{**likes, "strength": 1.0}]
     await g.insert.facts(wiki, source_id="wiki")
+    await g.preferences.update((await g.preferences.list()).items[0].id, strength=0.9)
     await g.insert.facts({"entities": people[1:2], "relations": [{**works, "properties": {"note": "x"}}]})
     stored = await g.store.match_nodes(g.namespace, "Evidence")
     values = sorted(row.get("values_json") or "" for row in stored)
@@ -3318,7 +3323,9 @@ async def sources_erase(graph):
     )
     undone = await capped.sources.erase("bad")
     history = await capped.relations.versions(ids.relation_id(**works))
+    [pref] = (await g.preferences.list()).items
     return {
+        "preference": [pref.strength, pref.about_entity, pref.properties],
         "plan": counts(plan),
         "done": [*counts(done), done.deleted_relation_versions],
         "left": [s.source_id for s in (await g.sources.list()).items],

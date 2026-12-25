@@ -1981,6 +1981,8 @@ class SelfGraph:
             if judgment is not None:
                 found.extend(await judgment(created_at))
 
+            values = _ops.stated_facts(resolved.preferences)
+            by_hand = await _ops.hand_facts(tx, ns, values, base_evidence)
             preferences = await _ops.upsert_preferences(
                 tx,
                 ns,
@@ -2018,7 +2020,8 @@ class SelfGraph:
                 )
 
             stated = {*(p.id for p in preferences), *(d.id for d in decisions)}
-            await _ops.record_evidence(tx, ns, stated, base_evidence, created_at)
+            await _ops.write_hand_facts(tx, ns, by_hand, stated)
+            await _ops.record_evidence(tx, ns, stated, base_evidence, created_at, values)
 
             merges = []
             if resolution is not None:
