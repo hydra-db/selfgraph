@@ -1740,7 +1740,7 @@ export async function upsertEntities(
   }
 
   for (const [eid, props] of writes) {
-    if (stored.get(eid)?.placeholder) props.placeholder = null;
+    if (stored.get(eid)?.placeholder) Object.assign(props, { placeholder: null }, moveMarks(raw.get(eid)!));
   }
   precheckNodes(runner, ns, L_ENTITY, [...writes]);
   for (const [eid, props] of writes) {
@@ -1898,7 +1898,8 @@ export async function createEntity(
   const properties = mergeProps(null, args.properties);
   await schemaCheck?.(runner, { entities: [{ id: args.id ? eid : null, type, name, properties }], relations: [] });
   await runner.lockNode(ns, L_ENTITY, eid);
-  const held = await getEntity(runner, ns, eid);
+  const stored = await runner.getNode(ns, L_ENTITY, eid);
+  const held = stored ? decodeEntity(stored) : null;
   if (held !== null && !held.placeholder) throw new ConflictError("Entity", eid);
   const ts = now();
   const props = encodeEntityProps({
@@ -1916,8 +1917,8 @@ export async function createEntity(
     relevance_at: held?.relevance_at ?? null,
   });
   props.manual = true;
-  if (held !== null) {
-    props.placeholder = null;
+  if (stored && held !== null) {
+    Object.assign(props, { placeholder: null }, moveMarks(stored));
     precheckNodes(runner, ns, L_ENTITY, [[eid, props]]);
     if (held.type !== type) await runner.removeNodeLabel(ns, L_ENTITY, eid, held.type);
   }
@@ -6195,6 +6196,21 @@ export async function withKnownSources<T extends Entity | Relation>(
 
 export type PropertyVersion = { properties: JsonObject; until: string };
 
+export const MOVE_MARKS = [
+  ["merge_to", "merge", L_MERGE],
+  ["retype_to", "retype", L_ENTITY],
+] as const;
+
+/**
+ * The marks of a merge or retype out of an entity that has not finished, to write with it again.
+ *
+ * @param stored (Props): the entity as stored.
+ * @return (Props): each mark to the id the entity moves to.
+ */
+function moveMarks(stored: Props): Props {
+  return Object.fromEntries(MOVE_MARKS.filter(([mark]) => stored[mark]).map(([mark]) => [mark, stored[mark]]));
+}
+
 /**
  * The history_json field and manual mark to write with an entity, adding its stored properties when the write
  * replaces them.
@@ -6202,8 +6218,8 @@ export type PropertyVersion = { properties: JsonObject; until: string };
  * @param stored (Props | undefined): the entity as stored, or undefined when it is new.
  * @param properties (JsonObject | null): the properties written, or null to carry the history unchanged.
  * @param at (Date | null): when the write happens, which ends the stored properties.
- * @return (Props): history_json with each earlier set of properties and when it ended, and manual when
- * entities.create made the entity, or nothing.
+ * @return (Props): history_json with each earlier set of properties and when it ended, manual when
+ * entities.create made the entity, and the marks of a move that has not finished, or nothing.
  */
 export function propertyHistory(
   stored: Props | undefined,
@@ -6215,7 +6231,46 @@ export function propertyHistory(
   const old = loadsStored<JsonObject>(stored, "properties_json", {}, "object");
   if (properties !== null && at !== null && !deepEqual(old, properties))
     history.push({ properties: old, until: toIso(at)! });
-  return { ...(history.length ? { history_json: dumps(history) } : {}), ...(stored.manual ? { manual: true } : {}) };
+  return {
+    ...(history.length ? { history_json: dumps(history) } : {}),
+    ...(stored.manual ? { manual: true } : {}),
+    ...moveMarks(stored),
+  };
+}
+
+/**
+ * Refuse a move while another merge or retype out of one of its entities, or into one that leaves, is unfinished.
+ *
+ * A merge has moved nothing before its record is stored, nor a retype before its new entity is, and a reverted merge is over, so a mark left by any of those does not count.
+ *
+ * @param runner (Runner): graph runner.
+ * @param ns (string): namespace.
+ * @param stored (ReadonlyMap<string, Props>): the stored rows of the entities the move takes part in, by id.
+ * @param moves (ReadonlyMap<string, readonly [string, string]>): each entity that leaves its id to the mark and target of its move.
+ * @return (Promise<void>): nothing; throws ValidationError with code unfinished_move.
+ */
+export async function requireFinished(
+  runner: Runner,
+  ns: string,
+  stored: ReadonlyMap<string, Props>,
+  moves: ReadonlyMap<string, readonly [string, string]>,
+): Promise<void> {
+  const rows = [...stored.values()];
+  for (const [mark] of MOVE_MARKS) rows.push(...(await nodesWhere(runner, ns, L_ENTITY, mark, [...moves.keys()])));
+  for (const row of rows) {
+    for (const [mark, kind, label] of MOVE_MARKS) {
+      const [eid, target] = [idOf(row), row[mark] as string | null | undefined];
+      const own = moves.get(eid);
+      if (!target || (own?.[0] === mark && own[1] === target)) continue;
+      const written = await runner.getNode(ns, label, kind === "merge" ? ids.entityMergeId(target, eid) : target);
+      if (written !== null && !written.reverted_at) {
+        throw new ValidationError(
+          `entity ${pyRepr(eid)} has an unfinished ${kind} into ${pyRepr(target)}; run that ${kind} again to finish it first`,
+          { code: "unfinished_move" },
+        );
+      }
+    }
+  }
 }
 
 /**

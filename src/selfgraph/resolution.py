@@ -2167,6 +2167,7 @@ async def merge_entities(
             "the types are not compatible",
             field="absorbed_id",
         )
+    await _ops.require_finished(runner, ns, found, {absorbed_id: ("merge_to", survivor_id)})
     edges = [
         e
         for side in ("from_in", "to_in")
@@ -2263,6 +2264,7 @@ async def merge_entities(
         rw.evidence, vias = evidence.pop(rid), [_ops.evidence_via(row) for row in raw.pop(rid)]
         rw.evidence_via = vias if any(v != [_ops.DIRECT] for v in vias) else []
     merge.rewrites.extend(rw for rw, _ in [*retired, *stances_retired])
+    await runner.upsert_nodes(ns, L_ENTITY, [(absorbed_id, {**found[absorbed_id], "merge_to": survivor_id})])
     records = await save_merges(
         runner, ns, resolution, source_id=source_id, source_version=None, evidence=[], created_at=at
     )

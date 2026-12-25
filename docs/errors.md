@@ -314,6 +314,13 @@ message first, then this one.
 
 See [merge records and unmerge](resolution.md#merge-records-and-unmerge).
 
+#### `unfinished_move`
+
+An earlier merge or retype of this entity stopped part way, so its facts are split between two ids. Run the call named in the message again to finish it, then run this one.
+
+Only an auto-commit store (HydraDB, Kuzu, FalkorDB) can be left in this state. See
+[concurrency](backends.md#concurrency).
+
 #### `invalid_cursor`
 
 The cursor is malformed or does not match this listing. Restart the listing without a cursor, then pass its returned `next_cursor` unchanged with the same filters.

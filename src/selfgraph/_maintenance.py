@@ -796,7 +796,7 @@ async def _retype(
 
     Each old entity is first marked with its new id, everything is written at its new id before the old one is deleted,
     and the old entities go last, so a run cut off part way leaves them for the next run to finish; the new id of a
-    marked entity is that unfinished run, not a conflict.
+    marked entity is that unfinished run, not a conflict. Another unfinished move of one of them is refused.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
@@ -839,6 +839,7 @@ async def _retype(
         ),
     }
     stored = await _ops._nodes_by_id(runner, ns, L_ENTITY, [e.id for e in entities])
+    await _ops.require_finished(runner, ns, stored, {eid: ("retype_to", nid) for eid, nid in moved.items()})
     taken = await _ops._nodes_by_id(runner, ns, L_ENTITY, list(moved.values()))
     result = RenameTypeResult(
         dry_run=not apply,
@@ -863,7 +864,7 @@ async def _retype(
             encode_entity_props(
                 ns=ns, **{**e.model_dump(exclude={"warnings", "outcome"}), "id": swap(e.id), "type": new}
             )
-            | _ops.property_history(stored.get(e.id)),
+            | {k: v for k, v in _ops.property_history(stored.get(e.id)).items() if k not in _ops.MOVE_MARKS},
         )
         for e in entities
     ]
