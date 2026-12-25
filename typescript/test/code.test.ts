@@ -155,6 +155,27 @@ function suite(spec: StoreSpec): void {
     expect(used.filter((id) => !modules.has(id))).toEqual([]);
   });
 
+  it("parses Kotlin bodies on one line and keeps what follows", async () => {
+    const root = tempDir("sg-code-kotlin-");
+    writeFileSync(
+      join(root, "Color.kt"),
+      "enum class Color { RED, GREEN; fun hex() = 1 }\nfun interface Click { fun on(x: Int): Int }\n" +
+        "class After { companion object { const val X = 1 } }\n",
+    );
+    const g = open();
+    const result = await g.code.index(root);
+    expect(result.notices).toEqual([]);
+    const ids = await entityIds(g);
+    const expected = [
+      "class:color.kt:color",
+      "method:color.kt:color.hex",
+      "interface:color.kt:click",
+      "method:color.kt:click.on",
+      "class:color.kt:after",
+    ];
+    expect(expected.filter((id) => !ids.has(id))).toEqual([]);
+  });
+
   it("yields the declarations of Python, TypeScript, TSX, and JavaScript", async () => {
     const g = open();
     const result = await g.code.index(FIXTURE);
@@ -245,6 +266,9 @@ function suite(spec: StoreSpec): void {
     expect(ids.has("function:app/main.py:main") && ids.has("function:tools/cli.py:cli")).toBe(true);
     await expect(g.code.index(first, { languages: ["pyton"] })).rejects.toThrow(
       "unknown language 'pyton'; did you mean 'python'",
+    );
+    await expect(g.code.index(first, { languages: ["cobol"] })).rejects.toThrow(
+      /unknown language 'cobol' \(valid languages: typescript, tsx, .*kotlin/,
     );
     await expect(g.code.index(first, { languages: "python" as never })).rejects.toThrow(
       "languages must be a list of strings, got str",
