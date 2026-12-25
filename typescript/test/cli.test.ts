@@ -1147,6 +1147,8 @@ it("namespace_from keeps one graph per branch or worktree", () => {
   expect(ok("--namespace-from", "off", "--namespace", gone, ...drop)).toMatchObject({ entities: 1 });
   expect(stored()).toEqual(["default:branch:main"]);
   expect(ok("entity", "list")).toMatchObject({ items: [{ name: "Ann" }] });
+  writeFileSync(join(root, ".git/HEAD"), Buffer.from("ref: refs/heads/a\xff\n", "latin1"));
+  refused("branch's name is not valid UTF-8", "init");
   env.SELFGRAPH_NAMESPACE_FROM = "tag";
   refused("error[invalid_setting]: namespace_from must be one of branch, worktree, off, got 'tag'", "version");
 });

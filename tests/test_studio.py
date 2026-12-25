@@ -10,6 +10,7 @@ pytest.importorskip("mcp")
 from starlette.testclient import TestClient
 
 from selfgraph import SQLiteStore, SyncSelfGraph
+from selfgraph.cli import main
 from selfgraph.errors import ValidationError
 from selfgraph.mcp import server as srv
 from selfgraph.runtime import GraphSettings
@@ -147,7 +148,9 @@ def test_studio_names_the_agents_on_this_graph(store, tmp_path, monkeypatch):
         "windsurf": "none",
         "codex": "other",
     }
-    assert meta["install"] == shlex.join(["selfgraph", "--store", "sqlite", "--uri", store, "install"])
+    assert meta["install"] == shlex.join(
+        ["selfgraph", "--store", "sqlite", "--uri", store, "--namespace-from", "off", "install"]
+    )
 
 
 def test_studio_loads_when_an_agent_config_is_malformed(store, tmp_path, monkeypatch):
@@ -164,12 +167,26 @@ def test_studio_loads_when_an_agent_config_is_malformed(store, tmp_path, monkeyp
 
 def test_studio_install_command_leaves_out_a_credential(tmp_path):
     settings = GraphSettings(store="neo4j", uri="bolt://neo4j:hunter2@localhost:7687")
-    assert studio._agents(settings, tmp_path)["install"] == "selfgraph --store neo4j install"
+    assert studio._agents(settings, tmp_path)["install"] == "selfgraph --store neo4j --namespace-from off install"
     settings = GraphSettings(store="neo4j", namespace_from="branch")
     assert studio._agents(settings, tmp_path)["install"] == "selfgraph --store neo4j --namespace-from branch install"
     path = tmp_path / "team@work.sqlite"
     install = studio._agents(GraphSettings(store="sqlite", uri=str(path)), tmp_path)["install"]
-    assert install == shlex.join(["selfgraph", "--store", "sqlite", "--uri", str(path), "install"])
+    assert install == shlex.join(
+        ["selfgraph", "--store", "sqlite", "--uri", str(path), "--namespace-from", "off", "install"]
+    )
+
+
+def test_studio_install_command_turns_a_branch_namespace_off(store, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    settings = GraphSettings(store="sqlite", uri=store)
+    entry = {"env": {"SELFGRAPH_STORE": "sqlite", "SELFGRAPH_URI": store, "SELFGRAPH_NAMESPACE_FROM": "branch"}}
+    (tmp_path / ".mcp.json").write_text(json.dumps({"mcpServers": {"selfgraph": {"command": "selfgraph", **entry}}}))
+    before = studio._agents(settings, tmp_path)
+    assert main([*shlex.split(before["install"])[1:], "claude"]) == 0
+    after = studio._agents(settings, tmp_path)
+    assert [a["agents"]["claude"] for a in (before, after)] == ["other", "same"]
 
 
 def test_studio_answers_an_empty_result_with_an_object(store):

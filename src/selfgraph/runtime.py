@@ -42,7 +42,7 @@ from ._telemetry import telemetry_enabled, telemetry_url
 from ._unicode import casefold
 from .client import SelfGraph
 from .code._files import ignore_rules, is_directory, outer_rules
-from .code._git import git_output
+from .code._git import git_bytes
 from .code._ignore import Rule, ignored
 from .code._remote import checked_source, remote_name
 from .errors import (
@@ -830,7 +830,15 @@ def _active_namespace(settings: GraphSettings) -> str:
             )
         name = _folder_id(root)
     else:
-        name = git_output(["branch", "--show-current"], "namespace_from").removesuffix("\n")
+        try:
+            name = git_bytes(["branch", "--show-current"], "namespace_from").decode("utf-8").removesuffix("\n")
+        except UnicodeDecodeError as exc:
+            raise ValidationError(
+                "the current branch's name is not valid UTF-8, so the namespace cannot be named after it; rename the "
+                f"branch, or set {setting_hint('namespace_from')} to worktree or off",
+                code="invalid_setting",
+                field="namespace_from",
+            ) from exc
         if not name:
             raise ValidationError(
                 "HEAD is detached, so there is no branch to name the namespace after; check out a branch, or set "

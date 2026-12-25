@@ -184,8 +184,7 @@ def _agents(settings: GraphSettings, project: Path) -> dict[str, Any]:
         del given["uri"]
     if settings.namespace != "default":
         given["namespace"] = settings.namespace
-    if settings.namespace_from not in (None, "", "off"):
-        given["namespace_from"] = settings.namespace_from
+    given["namespace_from"] = settings.namespace_from or "off"
 
     def place(entry: dict[str, str]) -> tuple[str | None, ...]:
         return (

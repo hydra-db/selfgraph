@@ -628,8 +628,9 @@ selfgraph namespaces    # lists every branch's graph in the store
   graph, a running MCP server, and `code index --watch` stay on that branch.
 - The first run on a branch starts an empty graph. Nothing is copied from `main`,
   and data already in `default` stays there.
-- `branch` fails with `field="namespace_from"` outside a Git repository and on a
-  detached HEAD, as during a rebase, and reads and writes nothing. `worktree` works
+- `branch` fails with `field="namespace_from"` outside a Git repository, on a
+  detached HEAD, as during a rebase, and on a branch whose name is not valid UTF-8,
+  and reads and writes nothing. `worktree` works
   on a detached HEAD and fails outside a work tree below the home folder.
 - Each worktree already has its own default store file. `worktree` separates them
   in a store they share, such as a server.

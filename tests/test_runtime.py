@@ -1086,5 +1086,8 @@ def test_namespace_from_keeps_one_graph_per_branch_or_worktree(monkeypatch, caps
     assert cli("--namespace-from", "off", "--namespace", gone, *drop)["entities"] == 1
     assert [n["namespace"] for n in cli("namespaces")["namespaces"]] == ["default:branch:main"]
     assert [e["name"] for e in cli("entity", "list")["items"]] == ["Ann"]
+    (repo / ".git/HEAD").write_bytes(b"ref: refs/heads/a\xff\n")
+    code, message, field = cli("init")
+    assert (code, field) == (2, True) and "branch's name is not valid UTF-8" in message
     monkeypatch.setenv("SELFGRAPH_NAMESPACE_FROM", "tag")
     assert cli("version")[1] == "error[invalid_setting]: namespace_from must be one of branch, worktree, off, got 'tag'"

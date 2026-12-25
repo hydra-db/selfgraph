@@ -16,7 +16,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { SelfGraph } from "./client.js";
 import { ignoreRules, outerRules } from "./code/files.js";
-import { gitOutput } from "./code/git.js";
+import { gitBytes } from "./code/git.js";
 import { ignored, type Rule } from "./code/ignore.js";
 import { checkedSource, remoteName } from "./code/remote.js";
 import {
@@ -1259,7 +1259,16 @@ export function activeNamespace(settings: GraphSettings): string {
     }
     name = folderId(root);
   } else {
-    name = gitOutput(["branch", "--show-current"], "namespace_from").replace(/\n$/, "");
+    const branch = gitBytes(["branch", "--show-current"], "namespace_from");
+    try {
+      name = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(branch).replace(/\n$/, "");
+    } catch (cause) {
+      throw new ValidationError(
+        "the current branch's name is not valid UTF-8, so the namespace cannot be named after it; rename the branch, " +
+          `or set ${settingHint("namespace_from")} to worktree or off`,
+        { code: "invalid_setting", field: "namespace_from", cause },
+      );
+    }
     if (!name) {
       throw new ValidationError(
         "HEAD is detached, so there is no branch to name the namespace after; check out a branch, or set " +
