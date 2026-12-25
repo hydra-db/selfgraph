@@ -1,5 +1,9 @@
+import { readFileSync } from "node:fs";
+
+import type { SelfGraph } from "../client.js";
 import { ValidationError } from "../errors.js";
-import { comparePy, pyRepr } from "../internal/py.js";
+import { contentHash, normalizeSourceText, sourceVersionId } from "../ids.js";
+import { comparePy, pyRepr, utf8 } from "../internal/py.js";
 import { L_ENTITY, L_EVIDENCE } from "../labels.js";
 import type { CodeNotice, Entity, Relation } from "../models.js";
 import * as ops from "../ops.js";
@@ -234,6 +238,42 @@ export function gitDiff(revisions: string, field: string, cwd?: string): string 
     "--",
   ];
   return gitOutput(args, field, cwd);
+}
+
+/**
+ * Read the version id code.index gives a file's present text.
+ *
+ * @param name (string): the file to read.
+ * @param path (string): its indexed path.
+ * @return (string | null): the version id, or null when the file cannot be read.
+ */
+export function fileVersion(name: string, path: string): string | null {
+  let data: Buffer;
+  try {
+    data = readFileSync(name);
+  } catch {
+    return null;
+  }
+  return sourceVersionId(path, contentHash(utf8(normalizeSourceText(data.toString("utf8")))));
+}
+
+/**
+ * List the indexed files a work tree diff changes whose present text is not the indexed one.
+ *
+ * @param graph (SelfGraph): the open graph.
+ * @param diff (string): what gitDiff printed for the current directory.
+ * @return (CodeNotice[]): a stale_index notice per file, by path.
+ */
+export async function staleFiles(graph: SelfGraph, diff: string): Promise<CodeNotice[]> {
+  const { lines, gaps, removed } = diffChanges(diff);
+  const notices: CodeNotice[] = [];
+  for (const path of [...new Set([...lines.keys(), ...gaps.keys(), ...removed.keys()])].sort(comparePy)) {
+    const version = (await graph.sources.get(path))?.source_version ?? null;
+    if (version === null || version === fileVersion(`./${path}`, path)) continue;
+    const message = "the index does not have this file's present text, so lines may map wrong; run code index first";
+    notices.push({ path, line: null, code: "stale_index", message });
+  }
+  return notices;
 }
 
 type Declaration = [Entity, [number, number]];

@@ -43,6 +43,10 @@ export const HINTS = {
     "The cursor is malformed or does not match this listing. Restart the listing without a cursor, then pass its returned `next_cursor` unchanged with the same filters.",
   invalid_resolver_decision:
     "A custom entity resolver returned a bad decision. Return a `ResolutionDecision` whose target is one of the offered entities, with a confidence and a reason.",
+  unbound_variable:
+    "The query plan uses a variable that its `nodes` and `relations` do not declare. Declare it there, or use one of the variables the message lists.",
+  unsupported_plan:
+    "A query plan reads one node, or one relation between two different nodes, and only the fields the message lists. Reshape the plan, or use `neighbors`, `find_path`, or `retrieve` for a longer path.",
   read_only_query:
     "`run_cypher` runs a single read. Write through the typed tools instead. Do not reword the query to get a write past the guard.",
   remote_code_disabled:

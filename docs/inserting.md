@@ -164,6 +164,10 @@ print(result.source_diff)  # kept, added, and retired relation ids
   history, so the one that comes back starts where the last retired one at
   that endpoint ended, and `as_of` never reads two values at a `max_count`
   endpoint.
+- Under `contradiction="llm"` or `"supersede"`, a relation the
+  [LLM judge](schema.md#llm-judged-contradictions) had retired for a relation
+  retired this way comes back the same way, if another source or a hand write
+  still states it. It starts where the relation that contradicted it ended.
 
 - A preference or decision that only older versions stated is retired the same way, with
   a `fact_retired_by_source` warning. A preference stops being current, and a decision is
@@ -667,7 +671,8 @@ For example, `{"from_entity": {"type": "Person", "name": "Jane Doe"}, "type":
 A relation can list `certifications`, each `{by, at, until}`, as an
 [export](retrieval.md#export-as-facts) writes them. They are stored only on a
 relation the insert creates, and the last one is the [mark](trust.md#certification)
-in force when it has no `until`. An `at` in the future fails with
+in force when it has no `until`. An `at` or
+`until` in the future, or an `until` before `at`, fails with
 `invalid_argument`. A relation already in the graph keeps its own;
 use `relations.certify` to mark it. The MCP server accepts them only from the
 `admin` [tool profile](mcp.md#tool-profiles) up.

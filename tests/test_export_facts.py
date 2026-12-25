@@ -129,6 +129,10 @@ def test_inserted_certifications_start_a_new_relation_and_leave_a_stored_one_alo
         run(g.insert.facts({"relations": [{**rel, "certifications": [{"by": "ann"}]}]}))
     with pytest.raises(ValidationError, match="^certification at must not be in the future$"):
         run(g.insert.facts({"relations": [{**rel, "certifications": [{"by": "ann", "at": "2999-01-01T00:00:00Z"}]}]}))
+    for until, message in (("2999-01-01T00:00:00Z", "not be in the future"), ("2023-01-01", "not be before at")):
+        ended = [{**held[0], "until": until}]
+        with pytest.raises(ValidationError, match=f"^certification until must {message}$"):
+            run(g.insert.facts({"relations": [{**rel, "certifications": ended}]}))
 
 
 def test_cli_exports_to_stdout_or_a_file_that_insert_facts_reads(capsys, tmp_path):

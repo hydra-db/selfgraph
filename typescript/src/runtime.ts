@@ -16,6 +16,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { SelfGraph } from "./client.js";
 import { ignoreRules, outerRules } from "./code/files.js";
+import { gitBytes } from "./code/git.js";
 import { ignored, type Rule } from "./code/ignore.js";
 import { checkedSource, remoteName } from "./code/remote.js";
 import {
@@ -110,6 +111,7 @@ export interface GraphSettings {
   tenant?: string | null;
   sub_tenant?: string | null;
   namespace: string;
+  namespace_from?: string | null;
   llm_provider: string | null;
   llm_model: string | null;
   llm_tasks?: LLMTasks | string | null;
@@ -146,6 +148,7 @@ export const DEFAULT_SETTINGS: Readonly<GraphSettings> = Object.freeze({
   tenant: null,
   sub_tenant: null,
   namespace: "default",
+  namespace_from: null,
   llm_provider: null,
   llm_model: null,
   llm_tasks: null,
@@ -191,6 +194,7 @@ const FALKOR_SCHEMES = ["redis", "rediss", "falkor", "falkors"];
 const FALKOR_ADDRESS = "host:port or a redis://, rediss://, falkor://, or falkors:// URL";
 const PARAM_REF = new RegExp(`\\$([${PY_WORD_CLASS}]+)`, "gu");
 
+export const NAMESPACE_SOURCES = ["branch", "worktree", "off"];
 export const SETTING_KEYS = Object.keys(DEFAULT_SETTINGS);
 const ENV_KEYS = [
   ...SETTING_KEYS,
@@ -1216,6 +1220,66 @@ function requireStoreUri(kind: string, uri: string | null): void {
   if (kind === "falkordb") falkorAddress(uri);
 }
 
+/** The home folder's real path. @return (string): the path, resolved only when the folder exists. */
+function realHome(): string {
+  return existsSync(homedir()) ? realPath(homedir()) : resolve(homedir());
+}
+
+/** The nearest folder below home holding .git, from this one up. @return (string | null): its real path, or null. */
+function workTree(): string | null {
+  const top = realHome();
+  let root = realPath(process.cwd());
+  while (!existsSync(join(root, ".git")) && root !== top && dirname(root) !== root) root = dirname(root);
+  return root !== top && existsSync(join(root, ".git")) ? root : null;
+}
+
+/** Name a folder uniquely. @param root (string): its real path. @return (string): <folder name>-<hash of its path>. */
+function folderId(root: string): string {
+  return `${basename(root)}-${createHash("sha256").update(root).digest("hex").slice(0, 12)}`;
+}
+
+/**
+ * The namespace a graph opens: the one set, or with namespace_from the current git branch's or work tree's own.
+ *
+ * @param settings (GraphSettings): the checked settings.
+ * @return (string): <namespace>, <namespace>:branch:<branch>, or <namespace>:worktree:<folder name>-<hash of its path>; a branch name cannot hold ":", so no two branches share one.
+ */
+export function activeNamespace(settings: GraphSettings): string {
+  const base = settings.namespace ?? DEFAULT_SETTINGS.namespace;
+  if (!settings.namespace_from || settings.namespace_from === "off") return base;
+  let name: string;
+  if (settings.namespace_from === "worktree") {
+    const root = workTree();
+    if (root === null) {
+      throw new ValidationError(
+        "the current folder is in no git work tree below the home folder to name the namespace after; run inside one, " +
+          `or set ${settingHint("namespace_from")} to off`,
+        { code: "invalid_setting", field: "namespace_from" },
+      );
+    }
+    name = folderId(root);
+  } else {
+    const branch = gitBytes(["branch", "--show-current"], "namespace_from");
+    try {
+      name = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(branch).replace(/\n$/, "");
+    } catch (cause) {
+      throw new ValidationError(
+        "the current branch's name is not valid UTF-8, so the namespace cannot be named after it; rename the branch, " +
+          `or set ${settingHint("namespace_from")} to worktree or off`,
+        { code: "invalid_setting", field: "namespace_from", cause },
+      );
+    }
+    if (!name) {
+      throw new ValidationError(
+        "HEAD is detached, so there is no branch to name the namespace after; check out a branch, or set " +
+          `${settingHint("namespace_from")} to worktree or off`,
+        { code: "invalid_setting", field: "namespace_from" },
+      );
+    }
+  }
+  return `${base}:${settings.namespace_from}:${name}`;
+}
+
 /**
  * The default store path: one per project, the nearest folder below home holding .git, else this folder.
  *
@@ -1223,14 +1287,9 @@ function requireStoreUri(kind: string, uri: string | null): void {
  * @return (string): ~/.selfgraph/projects/<folder name>-<hash of its path>.<kind>, or ~/.selfgraph/default.<kind> when the project is the home folder or the filesystem root.
  */
 export function defaultStorePath(kind = "kuzu"): string {
-  const top = existsSync(homedir()) ? realPath(homedir()) : resolve(homedir());
-  const here = realPath(process.cwd());
-  let root = here;
-  while (!existsSync(join(root, ".git")) && root !== top && dirname(root) !== root) root = dirname(root);
-  if (root === top || !existsSync(join(root, ".git"))) root = here;
-  if (root === top || dirname(root) === root) return join(homedir(), ".selfgraph", `default.${kind}`);
-  const digest = createHash("sha256").update(root).digest("hex").slice(0, 12);
-  return join(homedir(), ".selfgraph", "projects", `${basename(root)}-${digest}.${kind}`);
+  const root = workTree() ?? realPath(process.cwd());
+  if (root === realHome() || dirname(root) === root) return join(homedir(), ".selfgraph", `default.${kind}`);
+  return join(homedir(), ".selfgraph", "projects", `${folderId(root)}.${kind}`);
 }
 
 /**
@@ -1679,6 +1738,12 @@ export function checkSettings(settings: GraphSettings): GraphSettings {
       code: "invalid_setting",
       field: "uri",
     });
+  }
+  if (settings.namespace_from && !NAMESPACE_SOURCES.includes(settings.namespace_from)) {
+    throw new ValidationError(
+      `namespace_from must be one of ${NAMESPACE_SOURCES.join(", ")}, got ${pyRepr(settings.namespace_from)}`,
+      { code: "invalid_setting", field: "namespace_from" },
+    );
   }
   const kind = storeKind(settings);
   if (!STORES.includes(kind)) throw unknownStore(settings);

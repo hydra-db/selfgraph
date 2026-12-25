@@ -17,6 +17,7 @@ export {
   type DropNamespaceOptions,
   SelfGraph,
   type SelfGraphOptions,
+  type SuggestSchemaCountsOptions,
   type SuggestSchemaOptions,
 } from "./client.js";
 export type { Code, CodeIndexOptions } from "./code/index.js";
@@ -132,10 +133,16 @@ export {
   type ParsedRelationInput,
   type PathResult,
   type PathStep,
+  PlanFilter,
+  PlanNode,
+  PlanOrder,
+  PlanRelation,
   type Preference,
   PreferenceInput,
   PromptTemplate,
   type PruneResult,
+  QueryPlan,
+  type QueryResult,
   type QuoteCheck,
   type QuoteDrift,
   type Readiness,
@@ -191,6 +198,7 @@ export type {
   Provider,
   Reranker,
   RerankScores,
+  StorePlan,
   UpsertNodeOptions,
 } from "./protocols.js";
 export {
@@ -245,13 +253,17 @@ export {
   type ContradictionMode,
   Definition,
   EntityType,
+  type EntityTypeCount,
   type ParsedSchema,
   PropertySpec,
   type PropertyType,
   RelationEndpoint,
   RelationType,
+  type RelationTypeCount,
   Schema,
+  type SchemaCounts,
   type SchemaMode,
+  type SchemaSuggestion,
   TermMapping,
 } from "./schema.js";
 export { checkGeneratedProperties, generateSchemaTypes } from "./schemaCodegen.js";

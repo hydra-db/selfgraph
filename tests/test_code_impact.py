@@ -3,8 +3,8 @@ from pathlib import Path
 import pytest
 from helpers import cli, fresh_graph, kuzu_main, make_store, mcp_session, run, unique_ns
 
-from selfgraph import NotFoundError, SyncSelfGraph, ValidationError
-from selfgraph.code._languages import LANGUAGES
+from selfgraph import Entity, NotFoundError, SyncSelfGraph, ValidationError
+from selfgraph.code._languages import LANGUAGES, in_tests
 
 FIXTURE = Path(__file__).parent / "fixtures" / "code"
 CALLS = [
@@ -310,3 +310,58 @@ def test_impact_reaches_callers_that_pass_a_function_as_a_value(tmp_path):
     ]
     called = run(g.code.impact("function:util.ts:helper", types=["CALLS"])).reached
     assert [r.entity.id for r in called] == ["function:util.ts:direct"]
+
+
+TESTED = {
+    "src/stats.py": "def total(xs):\n    return sum(xs)\n\n\ndef avg(xs):\n    return total(xs) / len(xs)\n",
+    "tests/test_stats.py": (
+        "from src.stats import avg, total\n\n\ndef test_avg():\n    assert avg([1]) == 1\n\n\n"
+        "def test_total():\n    assert total([1]) == 1\n"
+    ),
+}
+
+
+def test_impact_lists_the_tests_that_reach_a_symbol_and_counts_only_them_toward_limit(tmp_path):
+    pytest.importorskip(LANGUAGES["python"]["grammar"]["module"])
+    for path, text in TESTED.items():
+        (tmp_path / path).parent.mkdir(exist_ok=True)
+        (tmp_path / path).write_text(text)
+    g = fresh_graph("impact-tests")
+    run(g.code.index(str(tmp_path), languages=["python"]))
+    total = "function:src/stats.py:total"
+    direct, transitive = (f"function:tests/test_stats.py:{name}" for name in ("test_total", "test_avg"))
+    found = run(g.code.impact(total, tests=True))
+    assert [(r.entity.id, r.distance) for r in found.reached] == [(direct, 1), (transitive, 2)]
+    assert (found.start.id, found.truncated) == (total, False)
+    cut = run(g.code.impact(total, tests=True, limit=1))
+    assert ([r.entity.id for r in cut.reached], cut.truncated) == ([direct], True)
+    changed = run(g.code.change_impact({"src/stats.py": [(2, 2)]}, tests=True))
+    assert ([e.id for e in changed.changed], changed.reached) == ([total], found.reached)
+    with pytest.raises(ValidationError, match="tests must be a boolean, got str") as caught:
+        run(g.code.impact(total, tests="yes"))
+    assert caught.value.field == "tests"
+
+
+@pytest.mark.parametrize(
+    ("path", "language", "name", "expected"),
+    [
+        ("tests/helpers.py", "python", "graph", True),
+        ("app/tests.py", "python", "check", True),
+        ("pkg/stats_test.go", "go", "TestAvg", True),
+        ("web/stats.spec.ts", "typescript", "web/stats.spec.ts", True),
+        ("app/src/commonTest/kotlin/Stats.kt", "kotlin", "Stats.avg", True),
+        ("App.Tests/Stats.cs", "c_sharp", "Stats.Avg", True),
+        ("src/ATest.java", "java", "ATest.works", True),
+        ("spec/stats_spec.rb", "ruby", "avg", True),
+        ("src/lib.rs", "rust", "tests.adds", True),
+        ("src/lib.rs", "rust", "latest.adds", False),
+        ("src/lib.py", "python", "tests.adds", False),
+        ("src/latest.py", "python", "avg", False),
+        ("src/Contest.java", "java", "Contest.run", False),
+        ("api/openapi_spec.py", "python", "load", False),
+    ],
+)
+def test_test_code_is_told_by_path_or_rust_module(path, language, name, expected):
+    props = {"path": path, "language": language}
+    entity = Entity.model_construct(id="function:x", type="Function", name=name, properties=props)
+    assert in_tests(entity) is expected

@@ -89,6 +89,18 @@ def test_namespace_tools_list_switch_and_scope_every_tool():
         assert run(srv.list_namespaces())["active"] == first
 
 
+def test_use_namespace_leaves_the_namespace_of_the_worktree(tmp_path, monkeypatch):
+    (tmp_path / "repo/.git").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path / "repo")
+    with mcp_session(namespace_from="worktree"):
+        start = run(srv.list_namespaces())["active"]
+        assert ":worktree:repo-" in start
+        other = unique_ns("ns-other")
+        assert run(srv.use_namespace(other))["previous"] == start
+        run(srv.close())
+        assert run(srv.list_namespaces())["active"] == other
+
+
 def test_an_empty_namespace_names_one_that_differs_only_by_case_or_separators():
     with mcp_session(prefix="Proj-A"):
         held = run(srv.list_namespaces())["active"]

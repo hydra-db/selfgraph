@@ -318,6 +318,8 @@ describe("error codes", () => {
           await configure();
         }
       },
+      unbound_variable: () => g.query({ nodes: [{ var: "n" }], select: ["m.id"] }),
+      unsupported_plan: () => g.query({ nodes: [], select: ["n.id"] }),
       tool_not_served: () => raise(unknownTool("insert_text", true, "core", true)),
       cypher_query_limit: () => g.runCypher(`RETURN 1 // ${" ".repeat(65_536)}`),
       cypher_run_limit: () => g.runCypher("UNWIND [1, 2] AS i RETURN i", null, { max_rows: 1 }),

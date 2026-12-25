@@ -31,7 +31,9 @@ from ..errors import (
 )
 from ..ids import quote_label, quote_reltype, require_identifier
 from ..models import CypherResult, JsonValue, check_options
+from ..protocols import StorePlan
 from ..resolution import lookup_keys
+from ._plans import render_plan
 
 if TYPE_CHECKING:
     from neo4j import AsyncDriver, Auth
@@ -1296,6 +1298,16 @@ class CypherPrimitives(CypherRunner):
         )
         res = await self._run(query, params)
         return [_edge_row(r) for r in res.rows]
+
+    async def read_plan(self, ns: str, plan: StorePlan) -> tuple[str, dict[str, Any], list[dict]]:
+        """Run a query plan. @param plan (StorePlan): it. @return (tuple[str, dict, list]): query, parameters, rows."""
+        head = f"MATCH (a:{L_ENTITY})" + (f"-[r]->(b:{L_ENTITY})" if plan.relation else "")
+        scope = "r.ns = $ns AND r.is_current = true" if plan.relation else "a.ns = $ns"
+        where, items, tail, params = render_plan(
+            plan, scope, lambda alias, field: "type(r)" if (alias, field) == ("r", "type") else f"{alias}.{field}"
+        )
+        query, params = f"{head} WHERE {where} RETURN {items} {tail}", {"ns": ns, **params}
+        return query, params, (await self._run(query, params)).rows
 
     async def child_nodes(
         self,

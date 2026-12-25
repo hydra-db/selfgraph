@@ -17,6 +17,7 @@ import {
   Neo4jStore,
   NotFoundError,
   SelfGraph,
+  SQLiteStore,
   StoreError,
   TransientError,
   ValidationError,
@@ -2986,6 +2987,15 @@ describe("store setup errors", () => {
     expect(() => new FalkorDBStore("localhost", 6379, { readonly: true } as never)).toThrow(
       "unknown option 'readonly' for FalkorDBStore",
     );
+    for (const [name, make] of [
+      ["Neo4jStore", (o: never) => new Neo4jStore("bolt://127.0.0.1:1", o)],
+      ["CypherStore", (o: never) => new CypherStore("bolt://127.0.0.1:1", o)],
+      ["HydraDBStore", (o: never) => new HydraDBStore("bolt://127.0.0.1:1", o)],
+      ["SQLiteStore", (o: never) => new SQLiteStore(":memory:", o)],
+    ] as const) {
+      expect(() => make({ readonly: true } as never)).toThrow(`unknown option 'readonly' for ${name}`);
+    }
+    await new Neo4jStore("bolt://127.0.0.1:1", { maxConnectionPoolSize: 2, read_only: true }).close();
     const home = mkdtempSync(join(tmpdir(), "selfgraph-home-"));
     const saved = process.env.HOME;
     const savedProfile = process.env.USERPROFILE;

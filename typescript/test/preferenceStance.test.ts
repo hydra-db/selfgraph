@@ -113,6 +113,15 @@ function suite(spec: StoreSpec) {
     expect(lines[3]).toContain("since 1960-01-01");
   });
 
+  it("names the entity a preference is about in retrieve", async () => {
+    const g = open();
+    await g.entities.create("Ana", "Person");
+    await g.entities.create("bun", "Tool");
+    await g.entities.create("Atlas", "Project");
+    await g.preferences.create("person:ana", "manager", "tool:bun", { about_entity: "project:atlas" });
+    expect((await g.retrieve("Ana")).context).toContain("Ana prefers bun (manager, about Atlas)");
+  });
+
   it("seeds retrieve from decision text and preference keys written as facts", async () => {
     const g = open();
     for (const [name, type] of [

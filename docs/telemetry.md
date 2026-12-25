@@ -84,7 +84,7 @@ Schema version 2. Every report has exactly these fields, in this order:
 Only the outermost call is counted, so `retrieve` calling `search` counts once,
 and LLM calls are counted against the operation that made them. Counted
 operations are the graph methods (`retrieve`, `search`, `neighbors`,
-`find_path`, `run_cypher`, `diff`, `readiness`, `namespaces`, exports,
+`find_path`, `query`, `run_cypher`, `diff`, `readiness`, `namespaces`, exports,
 imports and the rest), `insert.*`, `code.*` and every method of `entities`,
 `relations`, `preferences`, `decisions`, `sources` and `maintenance`. Result
 sizes are recorded for reads that return a list. The full set of names is

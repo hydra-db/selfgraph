@@ -136,6 +136,13 @@ def test_empty_neighbors_render_the_start_alone_and_skip_relations_off_the_resul
     )
 
 
+@pytest.mark.parametrize("draw", [neighbors_mermaid, neighbors_dot])
+def test_diagrams_refuse_a_retrieve_result(draw):
+    with pytest.raises(ValidationError, match="^a diagram needs a neighbors or find_path result, got ") as caught:
+        draw(run(graph().retrieve("Ada")))
+    assert caught.value.field == "result"
+
+
 def test_cli_prints_neighbors_and_path_as_json_mermaid_or_dot(capsys, tmp_path):
     g = graph()
     assert printed(g, ["neighbors", "person:ada", "--format", "mermaid"], capsys) == NEAR_MERMAID + "\n"

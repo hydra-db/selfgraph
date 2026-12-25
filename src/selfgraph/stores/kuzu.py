@@ -39,6 +39,7 @@ from ..errors import (
 )
 from ..ids import quote_label, require_identifier
 from ..models import CypherResult, JsonValue, check_options
+from ..protocols import StorePlan
 from ._cypher import (
     AutoCommitStore,
     QueueLock,
@@ -51,6 +52,7 @@ from ._cypher import (
 )
 from ._docrows import docs, edge_row, first_doc, merged_current_edge, parse_doc
 from ._kuzu_values import UNREADABLE_DECIMAL, normalize
+from ._plans import render_plan
 
 if TYPE_CHECKING:
     import kuzu
@@ -521,6 +523,7 @@ _CREATE_EDGES = (
     "CREATE (a)-[r:R {sid: CAST(row.sid AS STRING), ns: $ns, etype: row.et, is_current: CAST(row.isc AS BOOL), "
     "revision: CAST(row.rev AS INT64), doc: row.doc}]->(b)"
 )
+_UNESCAPE = {"escaped": r"\\(.)", "char": r"\1"}
 _BOTH_WAYS = ("(x:N {pk:$pk})-[r:R]->(o:N)", "(o:N)-[r:R]->(x:N {pk:$pk})")
 
 
@@ -537,6 +540,16 @@ def _where_doc_equals(alias: str, equals: dict | None, where: list[str], params:
         where.append(f"json_extract({alias}.doc, $k{i}) = json($v{i})")
         params[f"k{i}"] = require_identifier(key)
         params[f"v{i}"] = _jv(value)
+
+
+def _plan_column(alias: str, field: str) -> str:
+    """A field's text, unescaped from the JSON by a pattern that _UNESCAPE binds. @return (str): the expression."""
+    column = {"id": "sid", "type": "etype"}.get(field) if alias == "r" else {"id": "id", "pk": "pk"}.get(field)
+    if column is not None:
+        return f"{alias}.{column}"
+    text = f"CAST(json_extract({alias}.doc, '{field}') AS STRING)"
+    text = f"substring({text}, 2, size({text}) - 2)"
+    return f"regexp_replace({text}, $escaped, $char, 'g')"
 
 
 def _where_doc_any_of(ns: str, any_of: dict | None, where: list[str], params: dict) -> None:
@@ -1785,6 +1798,22 @@ class KuzuStore(AutoCommitStore):
             params,
         )
         return [edge_row(r) for r in res.rows]
+
+    async def read_plan(self, ns: str, plan: StorePlan) -> tuple[str, dict[str, Any], list[dict]]:
+        """Run a query plan. @param plan (StorePlan): it. @return (tuple[str, dict, list]): query, parameters, rows."""
+        scope = "a.ns = $ns AND a.label = $label"
+        if plan.relation:
+            scope = "r.ns = $ns AND r.is_current = true AND a.label = $label AND b.label = $label"
+        keyed: list[tuple[str, str, str, str | list[str]]] = [
+            (a, "pk", op, _pk(ns, str(v))) if a != "r" and (field, op) == ("id", "eq") else (a, field, op, v)
+            for a, field, op, v in plan.where
+        ]
+        where, items, tail, params = render_plan(plan._replace(where=keyed), scope, _plan_column)
+        query = f"MATCH (a:N){'-[r:R]->(b:N)' if plan.relation else ''} WHERE {where} RETURN {items} {tail}"
+        params = {"ns": ns, "label": L_ENTITY, **params}
+        if "$escaped" in query:
+            params.update(_UNESCAPE)
+        return query, params, (await self._run(query, params)).rows
 
     async def child_nodes(
         self,

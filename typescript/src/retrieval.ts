@@ -3,7 +3,7 @@ import { type GraphAccess, rerankTier, seedTier } from "./access.js";
 import { loadTokenizer } from "./chunking.js";
 import { locate, readChanges } from "./code/changes.js";
 import { readAtCommit } from "./code/git.js";
-import { constructs, inherits } from "./code/languages.js";
+import { constructs, inherits, inTests } from "./code/languages.js";
 import { type ContextFormat, type ContextRenderer, fitContext, promptLine, validateContextFormat } from "./context.js";
 import { ValidationError } from "./errors.js";
 import {
@@ -67,7 +67,7 @@ import { lookupSeeds, typeKeep } from "./seedScan.js";
 import { decodeEntity } from "./serde.js";
 import { definitionIndex, expandTokens, groundedTerms, relationPhrases, schemaForms, spells, stem } from "./terms.js";
 import type { RerankTier, SeedTier } from "./tiers.js";
-import { checkOptions, keysOf, requireBool, requireInt, requireList, typeName } from "./validate.js";
+import { checkOptions, keysOf, requireBool, requireInt, requireList, requireUnit, typeName } from "./validate.js";
 
 const PARTIAL = new AsyncLocalStorage<boolean[]>();
 
@@ -195,6 +195,7 @@ export const SEED_LIMITS = { historyBytes: 16 << 20 };
 const NEIGHBOR_PARTS = 8;
 const MAX_PASSAGES = 6;
 const PASSAGE_BUDGET_PERCENT = 60;
+const MAX_DIVERSE = 200;
 const BM25_K1 = 0.5;
 const BM25_B = 0.65;
 const SCORE_DIGITS = 9;
@@ -2670,10 +2671,43 @@ async function rerankScores(graph: GraphAccess, tier: string, query: string, tex
 }
 
 /**
+ * Order texts by maximal marginal relevance, so one that repeats the words of a higher one moves down.
+ *
+ * @param texts (string[]): the texts, best first.
+ * @param scores (number[]): the relevance of each text, scaled to 0 to 1 over the list.
+ * @param diversity (number): the weight of word overlap against relevance, from 0 to 1.
+ * @return (number[]): the positions, best first; those past the first MAX_DIVERSE keep their given order.
+ */
+function diversify(texts: string[], scores: number[], diversity: number): number[] {
+  const words = texts.map((text) => stemSet(tokens(codeWords(text))));
+  const halves = scores.map((score) => score / 2);
+  const least = halves[halves.length - 1]!;
+  const span = halves.length ? halves[0]! - least : 0;
+  const relevance = halves.map((half) => (span ? (half - least) / span : 1));
+  const overlap = texts.map(() => 0);
+  const left = texts.map((_, i) => i);
+  const picked: number[] = [];
+  const value = (i: number): number => (1 - diversity) * relevance[i]! - diversity * overlap[i]!;
+  while (left.length && picked.length < MAX_DIVERSE) {
+    let at = 0;
+    for (let j = 1; j < left.length; j++) if (value(left[j]!) > value(left[at]!)) at = j;
+    const [best] = left.splice(at, 1) as [number];
+    picked.push(best);
+    for (const i of left) {
+      let shared = 0;
+      for (const word of words[best]!) if (words[i]!.has(word)) shared++;
+      if (shared) overlap[i] = Math.max(overlap[i]!, shared / (words[best]!.size + words[i]!.size - shared));
+    }
+  }
+  return [...picked, ...left];
+}
+
+/**
  * Reorder the passages among themselves and the graph records among themselves by relevance to the query.
  *
  * @param graph (GraphAccess): the graph, with its embedder or reranker.
- * @param tier (string): "lexical", "embeddings", or "custom".
+ * @param tier (string): "off" to score by the given order, "lexical", "embeddings", or "custom".
+ * @param diversity (number): the weight of word overlap between records, or 0 to order by relevance alone.
  * @param query (string): the query, or the seed entities' names and aliases.
  * @param records (ContextRecord[]): the candidate context records, passages first.
  * @return (ContextRecord[]): the records, passages still first, best first, ties in their given order.
@@ -2681,14 +2715,23 @@ async function rerankScores(graph: GraphAccess, tier: string, query: string, tex
 async function rerankRecords(
   graph: GraphAccess,
   tier: string,
+  diversity: number,
   query: string,
   records: ContextRecord[],
 ): Promise<ContextRecord[]> {
   const texts = records.map((record) => record.text);
-  const scores = await rerankScores(graph, tier, query, texts);
+  const scores = tier === "off" ? texts.map((_, i) => -i) : await rerankScores(graph, tier, query, texts);
   const section = (i: number): number => (records[i]!.kind === "passage" ? 0 : 1);
   const order = records.map((_, i) => i).sort((a, b) => section(a) - section(b) || scores[b]! - scores[a]!);
-  return order.map((i) => records[i]!);
+  if (!diversity) return order.map((i) => records[i]!);
+  const split = records.filter((record) => record.kind === "passage").length;
+  return [order.slice(0, split), order.slice(split)].flatMap((group) =>
+    diversify(
+      group.map((i) => texts[i]!),
+      group.map((i) => scores[i]!),
+      diversity,
+    ).map((i) => records[group[i]!]!),
+  );
 }
 
 /**
@@ -2804,7 +2847,8 @@ async function assemble(
   for (const p of [...preferences].sort(prefRank)) {
     const verb = preferenceEdgeType(p.stance).toLowerCase();
     const since = conflicted.has(p.id) ? `, since ${toIso(ops.effectiveTime(p))?.slice(0, 10)}` : "";
-    let line = `${nameOf(p.subject_entity)} ${verb} ${nameOf(p.value_entity)} (${p.key}${since})`;
+    const about = p.about_entity !== null && names.has(p.about_entity) ? `, about ${names.get(p.about_entity)}` : "";
+    let line = `${nameOf(p.subject_entity)} ${verb} ${nameOf(p.value_entity)} (${p.key}${about}${since})`;
     if (p.strength !== null) line += ` [strength ${pyFloatRepr(p.strength)}]`;
     const labels: ContextLabel[] = [];
     if (conflicted.has(p.id)) labels.push("conflict");
@@ -2972,6 +3016,8 @@ export interface RetrieveOptions {
   numbered?: boolean | number;
   /** Context reranking tier. Defaults to the graph's tier. */
   rerank?: RerankTier | null;
+  /** How far a context record that repeats the words of a higher one moves down before the budget, from 0 to 1. */
+  diversity?: number;
   context_format?: ContextFormat | ContextRenderer;
 }
 
@@ -2992,6 +3038,7 @@ const RETRIEVE_KEYS = keysOf<RetrieveOptions>({
   skip_hubs: true,
   numbered: true,
   rerank: true,
+  diversity: true,
   context_format: true,
 });
 
@@ -3002,7 +3049,7 @@ const RETRIEVE_KEYS = keysOf<RetrieveOptions>({
  * @param query (string | null): the natural-language query to seed from, or null to seed from options.entity_ids.
  * Entities with at least HUB_DEGREE relations reached by the walk are listed in hubs, and a context line through one that is not a seed is marked "(via hub)": a link through a hub is weak evidence of a real connection.
  *
- * @param options (RetrieveOptions): entity_ids, the entities to start from in place of a query (canonicalized as neighbors does; a missing one throws NotFoundError), the strategy and seeding tier (the graph's defaults when null), hop depth, seed count, entity cap, token budget, and as_of, the point in time to read the graph at (no offset means UTC; null for now), known_at, to read only what the graph held at that time (alone, it also sets as_of), valid_from (inclusive) and valid_to (exclusive), to read instead the relation and preference versions valid at some time in that event-time range with passages and decisions as as_of valid_to reads them, valid_mode, "overlaps" or "starts" to keep only the versions that took effect in the range, at_commit, to read the code graph as of a git commit (known_at becomes the end of the last index run with a clean work tree at it, or at its nearest indexed ancestor), skip_hubs, to not walk through hubs other than the seeds, and rerank, the tier that reorders the context records before the budget (the graph's when null).
+ * @param options (RetrieveOptions): entity_ids, the entities to start from in place of a query (canonicalized as neighbors does; a missing one throws NotFoundError), the strategy and seeding tier (the graph's defaults when null), hop depth, seed count, entity cap, token budget, and as_of, the point in time to read the graph at (no offset means UTC; null for now), known_at, to read only what the graph held at that time (alone, it also sets as_of), valid_from (inclusive) and valid_to (exclusive), to read instead the relation and preference versions valid at some time in that event-time range with passages and decisions as as_of valid_to reads them, valid_mode, "overlaps" or "starts" to keep only the versions that took effect in the range, at_commit, to read the code graph as of a git commit (known_at becomes the end of the last index run with a clean work tree at it, or at its nearest indexed ancestor), skip_hubs, to not walk through hubs other than the seeds, rerank, the tier that reorders the context records before the budget (the graph's when null), and diversity, how far a record that repeats the words of a higher one moves down, from 0 to 1.
  * @return (RetrievalResult): the seeds, the collected subgraph, the assembled context, and the hubs reached.
  */
 export async function retrieve(
@@ -3042,6 +3089,8 @@ export async function retrieve(
   }
   const skipHubs = options.skip_hubs ?? false;
   requireBool("skip_hubs", skipHubs);
+  const diversity = options.diversity ?? 0;
+  requireUnit("diversity", diversity, true, "diversity");
   const numbered = firstNumber(options.numbered ?? false);
   const asOf = ops.parseAsOf(options.as_of, options.known_at, options.valid_from, options.valid_to, options.valid_mode);
   const {
@@ -3063,7 +3112,8 @@ export async function retrieve(
   for (const [name, value, least] of bounds) {
     if (value < least) throw new ValidationError(`${name} must be >= ${least}, got ${value}`, { field: name });
   }
-  const opts = { entityIds, strategy, depth, k, maxNodes, budgetTokens, asOf, seeds, skipHubs, numbered, rerank };
+  const ranking = { numbered, rerank, diversity };
+  const opts = { entityIds, strategy, depth, k, maxNodes, budgetTokens, asOf, seeds, skipHubs, ...ranking };
   const { context_format: format = "prompt" } = options;
   validateContextFormat(format);
   return flagsPartial(() =>
@@ -3089,6 +3139,7 @@ interface RunOptions {
   skipHubs: boolean;
   numbered: number;
   rerank: string;
+  diversity: number;
   format: ContextFormat | ContextRenderer;
 }
 
@@ -3138,8 +3189,8 @@ async function run(
   query: string | null,
   opts: RunOptions,
 ): Promise<RetrievalResult> {
-  const { entityIds, strategy, depth, k, maxNodes, budgetTokens, asOf, seeds, skipHubs, numbered, rerank, format } =
-    opts;
+  const { entityIds, strategy, depth, k, maxNodes, budgetTokens, asOf, seeds, skipHubs } = opts;
+  const { numbered, rerank, diversity, format } = opts;
   const { countTokens } = await loadTokenizer();
   const asked = ops.explicit(asOf);
   const valid = asked === null ? null : await ops.preferencesAsOf(store, ns, asked);
@@ -3214,7 +3265,8 @@ async function run(
   }
   const names = new Map(entities.map((e) => [e.id, displayName(e)]));
   const mentioned = new Set<string>();
-  for (const p of preferences) mentioned.add(p.subject_entity).add(p.value_entity);
+  for (const p of preferences)
+    for (const x of [p.subject_entity, p.value_entity, p.about_entity]) if (x) mentioned.add(x);
   for (const d of decisions) for (const x of [d.outcome_entity, ...d.alternative_entities]) if (x) mentioned.add(x);
   await load(
     store,
@@ -3231,7 +3283,10 @@ async function run(
   hubs = new Set([...hubs].filter((h) => dist.has(h)));
   const seedSet = new Set(seedIds);
   const marked = new Set([...hubs].filter((h) => !seedSet.has(h)));
-  const order = rerank === "off" ? null : (records: ContextRecord[]) => rerankRecords(graph, rerank, topic, records);
+  const order =
+    rerank === "off" && !diversity
+      ? null
+      : (records: ContextRecord[]) => rerankRecords(graph, rerank, diversity, topic, records);
   const facts = [...entities, ...relations, ...preferences, ...decisions].map((x) => x.id);
   const [stored, sources] = await Promise.all([
     conflictsAt(store, ns, graph.caps(), relations, asOf),
@@ -3630,7 +3685,7 @@ async function firstStored(
     const batch = eids.slice(position, position + count - stored.length);
     position += batch.length;
     await load(store, ns, known, batch);
-    stored.push(...batch.filter((eid) => known.has(eid)));
+    for (const eid of batch) if (known.has(eid)) stored.push(eid);
   }
   return stored;
 }
@@ -3713,6 +3768,7 @@ async function bridged(
  * @param limit (number): the most entities to reach, not counting the starts.
  * @param asOf (AsOf | null): the valid time to read the graph at, and the time it knew it by, or null for now.
  * @param bridge (Bridge | null): the relations that lead through a constructor, also followed, or null for none.
+ * @param keep (((entity: Entity) => boolean) | null): return, and count toward limit, only the entities reached that pass this check, while still walking through the others, or null for all.
  * @return (Walk): the starts and the entities reached in order, each one's distance, every relation walked by id, the lowest id relation that first reached each entity, and whether limit cut the walk.
  */
 async function walk(
@@ -3725,12 +3781,14 @@ async function walk(
   limit: number,
   asOf: ops.AsOf | null,
   bridge: Bridge | null = null,
+  keep: ((entity: Entity) => boolean) | null = null,
 ): Promise<Walk> {
   const known = new Map(starts.map((start) => [start.id, start]));
   const dist = new Map([...known.keys()].map((id) => [id, 0]));
   const walked = new Map<string, Relation>();
   const via = new Map<string, Relation>();
   let level = [...known.keys()];
+  const reached: string[] = [];
   let truncated = false;
   for (let hop = 1; (depth === null || hop <= depth) && level.length; hop++) {
     const adjacency = await neighbors(store, ns, level, asOf, direction);
@@ -3749,17 +3807,20 @@ async function walk(
         if (seen === undefined || comparePy(rel.id, seen.id) < 0) first.set(other, rel);
       }
     }
-    const room = limit - dist.size + starts.length;
-    const kept = await firstStored(store, ns, known, [...first.keys()].sort(comparePy), room + 1);
+    const room = limit - reached.length;
+    const count = keep === null ? room + 1 : first.size;
+    level = await firstStored(store, ns, known, [...first.keys()].sort(comparePy), count);
+    const kept = keep === null ? level : level.filter((id) => keep(known.get(id)!));
     truncated = kept.length > room;
-    level = kept.slice(0, room);
+    for (const id of kept.slice(0, room)) reached.push(id);
+    if (truncated) level = kept.slice(0, room);
     for (const id of level) {
       dist.set(id, hop);
       via.set(id, first.get(id)!);
     }
     if (truncated) break;
   }
-  let entities = [...dist.keys()].map((id) => known.get(id)!);
+  let entities = [...starts, ...reached.map((id) => known.get(id)!)];
   const asked = ops.explicit(asOf);
   if (asked !== null) entities = await ops.entitiesAsOf(store, ns, entities, asked);
   return { entities, dist, walked, via, truncated };
@@ -3832,6 +3893,7 @@ export interface CodeImpactOptions {
   as_of?: DateTimeInput | null;
   known_at?: DateTimeInput | null;
   at_commit?: string | null;
+  tests?: boolean;
 }
 
 const IMPACT_KEYS = keysOf<CodeImpactOptions>({
@@ -3842,6 +3904,7 @@ const IMPACT_KEYS = keysOf<CodeImpactOptions>({
   as_of: true,
   known_at: true,
   at_commit: true,
+  tests: true,
 });
 
 /**
@@ -3849,7 +3912,7 @@ const IMPACT_KEYS = keysOf<CodeImpactOptions>({
  *
  * @param graph (GraphAccess): the graph to read.
  * @param entityId (string): the declaration or file to start from.
- * @param options (CodeImpactOptions): direction ("in", the default, for the callers that reach it, or "out" for what it reaches), types (the relation types to follow; null follows CALLS, CONSTRUCTS, and REFERENCES), max_depth (the most hops, or null to follow until nothing new is reached), limit (default 500), as_of, known_at, and at_commit, a git commit whose indexed code sets known_at, or its nearest indexed ancestor's.
+ * @param options (CodeImpactOptions): direction ("in", the default, for the callers that reach it, or "out" for what it reaches), types (the relation types to follow; null follows CALLS, CONSTRUCTS, and REFERENCES), max_depth (the most hops, or null to follow until nothing new is reached), limit (default 500), as_of, known_at, at_commit, a git commit whose indexed code sets known_at, or its nearest indexed ancestor's, and tests, true to list only the entities reached that are in test code, by file path or Rust test module, and count only them toward limit.
  * @return (ImpactResult): the start, each entity reached with its distance and the relation that first reached it, and whether limit cut the list; throws NotFoundError when the entity does not exist.
  */
 export async function codeImpact(
@@ -3915,6 +3978,7 @@ interface ImpactWalk {
   types: Set<string>;
   maxDepth: number | null;
   limit: number;
+  tests: boolean;
   given: ops.AsOf | null;
 }
 
@@ -3923,7 +3987,7 @@ interface ImpactWalk {
  *
  * @param graph (GraphAccess): the graph to read.
  * @param options (CodeImpactOptions): the codeImpact options.
- * @return (ImpactWalk): the direction, relation types, most hops, limit, and the time asked for; throws ValidationError for a bad option.
+ * @return (ImpactWalk): the direction, relation types, most hops, limit, whether to list only test code, and the time asked for; throws ValidationError for a bad option.
  */
 async function impactWalk(graph: GraphAccess, options: CodeImpactOptions): Promise<ImpactWalk> {
   const direction = options.direction ?? IMPACT_DEFAULTS.direction;
@@ -3940,7 +4004,9 @@ async function impactWalk(graph: GraphAccess, options: CodeImpactOptions): Promi
   const limit = options.limit ?? IMPACT_DEFAULTS.limit;
   requireInt("limit", limit);
   if (limit < 1) throw new ValidationError(`limit must be >= 1, got ${limit}`, { field: "limit" });
-  return { direction, types, maxDepth, limit, given: ops.parseAsOf(options.as_of, options.known_at) };
+  const tests = options.tests ?? false;
+  requireBool("tests", tests);
+  return { direction, types, maxDepth, limit, tests, given: ops.parseAsOf(options.as_of, options.known_at) };
 }
 
 /**
@@ -3960,9 +4026,9 @@ function impactFrom(
   options: ImpactWalk,
   asOf: ops.AsOf | null,
 ): Promise<Walk> {
-  const { direction, types, maxDepth, limit } = options;
+  const { direction, types, maxDepth, limit, tests } = options;
   const bridge: Bridge | null = types.has("CONSTRUCTS") ? ["CONTAINS", constructs, "EXTENDS", inherits] : null;
-  return walk(store, ns, starts, maxDepth, direction, types, limit, asOf, bridge);
+  return walk(store, ns, starts, maxDepth, direction, types, limit, asOf, bridge, tests ? inTests : null);
 }
 
 /**

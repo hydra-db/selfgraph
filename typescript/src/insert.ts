@@ -456,7 +456,7 @@ async function finishSourceReplacement(
           args.was_current,
         );
   const relations =
-    args.conflicts === "supersede" && args.caps?.size
+    args.conflicts === "supersede" && retired.length
       ? await ops.restoreStated(tx, ns, args.source_id, retired, args.relations, args.caps, args.created_at)
       : args.relations;
   if (args.replace && marks.length) await tx.upsertNodes(ns, L_SOURCE_VERSION, marks);

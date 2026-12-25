@@ -209,7 +209,7 @@ use the graph-level schema and mode.
 | Mode | Effect |
 |------|--------|
 | `warn` (default) | The write proceeds. An insert adds each violation to `result.warnings`. `create` and `update` log each one at WARNING on the `selfgraph` logger as `schema warning [<code>]: <message>` (TypeScript writes `selfgraph: schema warning [<code>]: <message>` to stderr). |
-| `strict` | Any violation raises `ValidationError` before anything is written. `strict` uses the schema passed or, without one, the namespace's stored schema. With neither, the first call that touches the store raises `ValidationError` with code `schema_required` (CLI exit code 2; an MCP tool call returns it). |
+| `strict` | Any violation raises `ValidationError` before anything is written. `strict` uses the schema passed or, without one, the namespace's stored schema. With neither, the first call that touches the store, other than an `import_snapshot` whose snapshot carries a schema, raises `ValidationError` with code `schema_required` (CLI exit code 2; an MCP tool call returns it). |
 | `off` | No schema checks run, cardinality included. The extraction catalog is still used. [Contradiction](#contradictions) checks still run under their own option. |
 
 How checks are applied:
@@ -319,13 +319,15 @@ Deleting a relation at a `max_count` endpoint
 [settles](concepts.md#time-and-changing-facts) that endpoint again, as
 `supersede` would have without it. The newest `max_count` relations, retired ones
 included, are current afterwards, and a relation that stays retired is re-pointed
-to the one that now displaces it. A retirement by the LLM judge stays as it is
-(see [updating and deleting](resources.md#updating-and-deleting)).
+to the one that now displaces it. Deleting a relation leaves what the LLM judge
+retired for it as it is (see [updating and deleting](resources.md#updating-and-deleting)).
 
 A source that stops stating a relation, through `replace_source`, `sync`, or the
 code index, settles its endpoints the same way. Only a relation still stated
 comes back: by the new text, another source, or hand, or with no evidence (see
-[replacing a source](inserting.md#replacing-a-source)).
+[replacing a source](inserting.md#replacing-a-source)). A relation the
+[LLM judge](#llm-judged-contradictions) retired for the one no longer stated
+comes back too, under `supersede` and `llm`. The judge is not asked again.
 
 Moving a relation to another `event_time` settles its endpoints again the same
 way, under `supersede` and `llm`. That covers `relations.update` with a new
@@ -476,6 +478,8 @@ page at a time, writes nothing, and calls no LLM.
 draft = await graph.suggest_schema()                  # TypeScript: await graph.suggestSchema()
 missing = await graph.suggest_schema(extend=True)     # { extend: true }
 common = await graph.suggest_schema(min_count=3)      # { min_count: 3 }
+found = await graph.suggest_schema(counts=True)       # { counts: true }
+found.counts.entities["Person"].properties            # {"age": 998, "agee": 1}
 ```
 
 - **Entity types.** Every stored type, with each property that holds a non-null
@@ -497,11 +501,17 @@ common = await graph.suggest_schema(min_count=3)      # { min_count: 3 }
   endpoint types (none where its endpoint lists no types) and new properties. A
   declared type that a new endpoint names appears with no properties, so the
   result is itself a valid schema.
+- **`counts=True`** returns the suggested schema as `draft` beside `counts`, so
+  you can tell a real property from a one-off before you adopt it.
+  `counts.entities` gives each listed type its `count` of entities and, under
+  `properties`, how many hold a non-null value. `counts.relations` does the same
+  for current relations, with `from_types` and `to_types` counting the relations
+  at each listed endpoint type.
 - Every list is in name order.
 
-The CLI is `selfgraph schema suggest [--extend] [--min-count N] [--format
-selfgraph|neo4j]`, and the read-only MCP tool is `suggest_schema` with
-`extend`, `min_count`, and `format`. `neo4j` prints a
+The CLI is `selfgraph schema suggest [--extend] [--min-count N] [--counts]
+[--format selfgraph|neo4j]`, and the read-only MCP tool is `suggest_schema` with
+`extend`, `min_count`, `counts`, and `format`. `neo4j` prints a
 [Neo4j graph schema](#neo4j-graph-schema-interop).
 
 ## Neo4j graph schema interop

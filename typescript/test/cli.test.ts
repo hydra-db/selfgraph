@@ -1,13 +1,18 @@
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
+  appendFileSync,
+  chmodSync,
   closeSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   readdirSync,
   readFileSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { devNull } from "node:os";
@@ -43,6 +48,8 @@ import {
 } from "./helpers.js";
 
 const dir = tempDir("sg-cli-");
+
+const sha256 = (content: string | Buffer) => createHash("sha256").update(content).digest("hex");
 
 const ENV = { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined, SELFGRAPH_NAMESPACE: "default" };
 
@@ -399,11 +406,15 @@ describe("built CLI against Kuzu", () => {
     expect(refused.err).toContain("field: directory");
     expect(readFileSync(join(vault, "Ann.md"), "utf8")).toBe("my notes");
     const forced = cli([...kuzu, ...ns, "export", "obsidian", vault, "--force"]);
-    expect(forced.out).toEqual({ directory: vault, notes: 2, removed: 0 });
-    expect(JSON.parse(readFileSync(manifest, "utf8"))).toEqual({ notes: ["Ann.md", "Bob.md"] });
+    expect(forced.out).toEqual({ directory: vault, notes: 2, removed: 0, kept: [] });
+    const recorded = Object.fromEntries(
+      ["Ann.md", "Bob.md"].map((name) => [name, sha256(readFileSync(join(vault, name)))]),
+    );
+    expect(JSON.parse(readFileSync(manifest, "utf8"))).toEqual({ notes: recorded });
     writeFileSync(join(vault, "Mine.md"), "hand written");
     writeFileSync(join(dir, "outside.md"), "outside");
-    writeFileSync(manifest, '{"notes": ["Ann.md", "Bob.md", "Mine2.md", "../outside.md"]}');
+    const planted = { ...recorded, "Mine2.md": "", "../outside.md": sha256("outside") };
+    writeFileSync(manifest, JSON.stringify({ notes: planted }));
     cli([...kuzu, ...ns, "entity", "delete", "t:bob"]);
 
     expect(cli([...kuzu, ...ns, "export", "obsidian", vault, "--force"]).out).toMatchObject({ removed: 1 });
@@ -411,13 +422,57 @@ describe("built CLI against Kuzu", () => {
     expect(readFileSync(join(dir, "outside.md"), "utf8")).toBe("outside");
   });
 
+  it("keeps and names an edited note whose entity is gone when forced", () => {
+    const ns = ["--namespace", "cli_export_edited"];
+    seed(ns, "Ann", "Bob");
+    const vault = join(dir, "edited-vault");
+    cli([...kuzu, ...ns, "export", "obsidian", vault]);
+    appendFileSync(join(vault, "Bob.md"), "my own line\n");
+    const edited = readFileSync(join(vault, "Bob.md"), "utf8");
+    cli([...kuzu, ...ns, "entity", "delete", "t:ann"]);
+    cli([...kuzu, ...ns, "entity", "delete", "t:bob"]);
+
+    const result = { directory: vault, notes: 0, removed: 1, kept: ["Bob.md"] };
+    expect(cli([...kuzu, ...ns, "export", "obsidian", vault, "--force"]).out).toEqual(result);
+    expect(readdirSync(vault).sort()).toEqual([".selfgraph-export.json", "Bob.md"]);
+    expect(readFileSync(join(vault, "Bob.md"), "utf8")).toBe(edited);
+
+    const again = cli([...kuzu, ...ns, "export", "obsidian", vault, "--force"]);
+    expect(again.out).toEqual({ ...result, removed: 0, kept: [] });
+    expect(readFileSync(join(vault, "Bob.md"), "utf8")).toBe(edited);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "keeps a stale note it cannot read or that is now a link or pipe when forced",
+    () => {
+      const ns = ["--namespace", "cli_export_replaced"];
+      const names = ["Ann", "Bob", "Cy", "Dee", "Eve"];
+      seed(ns, ...names);
+      const vault = join(dir, "replaced-vault");
+      cli([...kuzu, ...ns, "export", "obsidian", vault]);
+      for (const name of ["Ann", "Cy", "Dee"]) unlinkSync(join(vault, `${name}.md`));
+      symlinkSync("Bob.md", join(vault, "Ann.md"));
+      symlinkSync("missing.md", join(vault, "Cy.md"));
+      spawnSync("mkfifo", [join(vault, "Dee.md")]);
+      chmodSync(join(vault, "Eve.md"), 0);
+      for (const name of names) cli([...kuzu, ...ns, "entity", "delete", `t:${name.toLowerCase()}`]);
+
+      const kept = ["Ann.md", "Cy.md", "Dee.md", ...(process.geteuid?.() ? ["Eve.md"] : [])];
+      const result = { directory: vault, notes: 0, removed: 5 - kept.length, kept };
+      expect(cli([...kuzu, ...ns, "export", "obsidian", vault, "--force"]).out).toEqual(result);
+      expect(readdirSync(vault).sort()).toEqual([".selfgraph-export.json", ...kept]);
+      const again = cli([...kuzu, ...ns, "export", "obsidian", vault, "--force"]);
+      expect(again.out).toEqual({ ...result, removed: 0, kept: [] });
+    },
+  );
+
   it("creates a missing export directory for an empty namespace", () => {
     const vault = join(dir, "new", "vault");
 
     const result = cli([...kuzu, "--namespace", "cli_export_empty", "export", "obsidian", vault]);
 
-    expect(result.out).toEqual({ directory: vault, notes: 0, removed: 0 });
-    expect(JSON.parse(readFileSync(join(vault, ".selfgraph-export.json"), "utf8"))).toEqual({ notes: [] });
+    expect(result.out).toEqual({ directory: vault, notes: 0, removed: 0, kept: [] });
+    expect(JSON.parse(readFileSync(join(vault, ".selfgraph-export.json"), "utf8"))).toEqual({ notes: {} });
   });
 
   it("skips recorded notes behind a symlinked folder when forced", () => {
@@ -427,11 +482,14 @@ describe("built CLI against Kuzu", () => {
     writeFileSync(join(outside, "secret.md"), "secret");
     mkdirSync(vault);
     symlinkSync(outside, join(vault, "link"), "dir");
-    writeFileSync(join(vault, ".selfgraph-export.json"), '{"notes": ["link/secret.md"]}');
+    writeFileSync(
+      join(vault, ".selfgraph-export.json"),
+      JSON.stringify({ notes: { "link/secret.md": sha256("secret") } }),
+    );
 
     const result = cli([...kuzu, "--namespace", "cli_export_symlink", "export", "obsidian", vault, "--force"]);
 
-    expect(result.out).toMatchObject({ removed: 0 });
+    expect(result.out).toEqual({ directory: vault, notes: 0, removed: 0, kept: [] });
     expect(readFileSync(join(outside, "secret.md"), "utf8")).toBe("secret");
   });
 
@@ -1160,6 +1218,72 @@ describe("built CLI against Kuzu", () => {
     expect(res.status).toBe(0);
     expect(JSON.parse(res.stdout).relations).toHaveLength(1);
   });
+});
+
+it("namespace_from keeps one graph per branch or worktree", () => {
+  const base = mkdtempSync(join(dir, "branches-"));
+  const [root, linked] = [join(base, "repo"), join(base, "linked")];
+  mkdirSync(join(root, "docs"), { recursive: true });
+  let cwd = join(root, "docs");
+  const env: Record<string, string | undefined> = {
+    ...ENV,
+    HOME: base,
+    USERPROFILE: base,
+    GIT_CEILING_DIRECTORIES: base,
+    SELFGRAPH_NAMESPACE_FROM: "branch",
+  };
+  for (const key of Object.keys(process.env)) if (key.startsWith("GIT_")) env[key] ??= undefined;
+  const git = (...args: string[]) => {
+    const vars = Object.fromEntries(
+      Object.entries({ ...process.env, ...env }).filter(([, value]) => value !== undefined),
+    );
+    const done = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, env: vars });
+    expect(done.status, String(done.stderr)).toBe(0);
+  };
+  const run = (...args: string[]) => runCli(["--store", "kuzu", "--uri", join(base, "g.kuzu"), ...args], { cwd, env });
+  const ok = <T>(...args: string[]) => {
+    const done = run(...args);
+    expect(done.code, done.err).toBe(0);
+    return done.out as T;
+  };
+  const active = (...args: string[]) => ok<{ namespace: string }>(...args, "init").namespace;
+  const stored = () =>
+    ok<{ namespaces: { namespace: string }[] }>("namespaces").namespaces.map(({ namespace }) => namespace);
+  const refused = (message: string, ...args: string[]) => {
+    const done = run(...args);
+    expect([done.code, done.err.includes("field: namespace_from")]).toEqual([2, true]);
+    expect(done.err).toContain(message);
+  };
+
+  ok("version");
+  refused("not a git repository", "init");
+  git("init", "-q", "-b", "main", root);
+  ok("entity", "create", "--name", "Ann", "--type", "Person");
+  git("commit", "-q", "--allow-empty", "-m", "one");
+  git("switch", "-q", "-c", "fix/a@b");
+  const gone = "default:branch:fix/a@b";
+  expect(active()).toBe(gone);
+  expect(active("--namespace", "team")).toBe("team:branch:fix/a@b");
+  expect(ok("entity", "list")).toMatchObject({ items: [] });
+  ok("entity", "create", "--name", "Bob", "--type", "Person");
+  expect(stored()).toEqual([gone, "default:branch:main"]);
+
+  git("worktree", "add", "-q", "--detach", linked);
+  cwd = linked;
+  refused("HEAD is detached", "entity", "create", "--name", "Cy", "--type", "Person");
+  expect(active("--namespace-from", "worktree")).toMatch(/^default:worktree:linked-[0-9a-f]{12}$/);
+  cwd = join(root, "docs");
+  expect(active("--namespace-from", "worktree")).toMatch(/^default:worktree:repo-[0-9a-f]{12}$/);
+
+  git("switch", "-q", "main");
+  const drop = ["drop-namespace", "--yes", "--confirm", gone];
+  expect(ok("--namespace-from", "off", "--namespace", gone, ...drop)).toMatchObject({ entities: 1 });
+  expect(stored()).toEqual(["default:branch:main"]);
+  expect(ok("entity", "list")).toMatchObject({ items: [{ name: "Ann" }] });
+  writeFileSync(join(root, ".git/HEAD"), Buffer.from("ref: refs/heads/a\xff\n", "latin1"));
+  refused("branch's name is not valid UTF-8", "init");
+  env.SELFGRAPH_NAMESPACE_FROM = "tag";
+  refused("error[invalid_setting]: namespace_from must be one of branch, worktree, off, got 'tag'", "version");
 });
 
 describe("CLI settings", () => {

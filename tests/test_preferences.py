@@ -340,6 +340,13 @@ def test_retrieve_marks_the_current_values_of_a_changed_preference_as_a_conflict
     assert "since 1965-01-01" in marked[2] and "since 1960-01-01" in marked[3]
 
 
+def test_retrieve_names_the_entity_a_preference_is_about():
+    g = new_graph()
+    create_entities(g, "Person:Ana", "Tool:bun", "Project:Atlas")
+    run(g.preferences.create("person:ana", "manager", "tool:bun", about_entity="project:atlas"))
+    assert "Ana prefers bun (manager, about Atlas)" in run(g.retrieve("Ana")).context
+
+
 def test_retrieve_seeds_from_decision_text_and_preference_keys_written_as_facts():
     g = new_graph()
     create_entities(g, "Tool:Postgres", "Tool:MySQL", "Person:Ana", "Tool:bun")

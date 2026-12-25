@@ -26,6 +26,10 @@
     "slash": ["java"],
     "prefixes": {"APIRouter": "prefix", "Blueprint": "url_prefix"}
   },
+  "tests": {
+    "path": "(?:^|/)(?:__tests__|[Tt]ests?|[^/]*[A-Za-z0-9.]Tests?)/|(?:^|/)(?:tests?|conftest|test[_-][^/]*|[^/]*(?:[_.-]tests?|[.]spec|[A-Za-z0-9]Tests?|[.]t))[.][^./]+$|_spec[.](?:rb|lua)$",
+    "names": {"rust": "(?:^|[.])tests?[.]"}
+  },
   "languages": [
     {
       "id": "typescript",

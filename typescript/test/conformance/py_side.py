@@ -122,6 +122,7 @@ from selfgraph.runtime import (
     SYNC_GLOBS,
     TOOL_PROFILES,
     GraphSettings,
+    _active_namespace,
     _build_llm,
     _falkor_credentials,
     _llm_concurrency,
@@ -791,6 +792,10 @@ def mcp_read_only():
         "profiles": [[profile, names(False, profile), names(True, profile)] for profile in TOOL_PROFILES],
         "pinned": [[profile, names(False, profile, True), names(True, profile, True)] for profile in TOOL_PROFILES],
         "profile_settings": parsed(_tool_profile, (None, "", " ALL ", "Write", "everything", "\u0131", 3)),
+        "namespaces": parsed(
+            lambda source: _active_namespace(check_settings(GraphSettings(namespace_from=source))),
+            (None, "", "off", "branch", "worktree", "tag"),
+        ),
         "start_local_settings": parsed(
             _start_local, (None, True, "", " Volume ", "VOLUME\u0085", "off", "vol", "\u0131")
         ),
@@ -4996,11 +5001,13 @@ async def write(graph):
     out["retrieval_ppr_ties"] = await ppr_ties(graph)
     out["retrieval_seed_rank"] = await seed_rank(graph)
     out["navigation"] = await navigation(graph)
+    out["query_plans"] = await query_plans(graph)
     out["code_impact"] = await code_impact(graph)
     out["code_change_impact"] = await code_change_impact(graph)
     out["code_at_commit"] = await code_at_commit(graph)
     out["code_commits"] = await code_commits(graph)
     out["diagrams"] = await diagrams(graph)
+    out["refused_inputs"] = await refused_inputs(graph)
     out["retrieval_entity_ids"] = await retrieval_entity_ids(graph)
     out["citations"] = await citations(graph)
     out["unmerged_preference"] = await unmerged_preference(graph)
@@ -6454,9 +6461,16 @@ async def rerank_tiers(graph):
     out["custom"] = (await custom.retrieve("Ann Paris")).context
     cited = await g.retrieve("Ann Paris", rerank="lexical", numbered=3)
     out["numbered"] = {"context": cited.context, "evidence": cited.evidence}
+    out["diverse"] = {
+        f"{tier} {weight}": (await g.retrieve("Ann Paris", rerank=tier, diversity=weight, budget_tokens=b)).context
+        for tier in ("off", "lexical", "embeddings")
+        for weight, b in ((0.3, 3000), (0.7, 3000), (1, 40))
+    }
     out["errors"] = [
         await error_of(custom.retrieve("Ann", rerank="embeddings")),
         await error_of(custom.retrieve("Ann", rerank="best")),
+        await error_of(custom.retrieve("Ann", diversity=1.5)),
+        await error_of(custom.retrieve("Ann", diversity="high")),
     ]
     return to_jsonable(out)
 
@@ -6560,6 +6574,26 @@ async def plural_seeds(graph):
             "context": result.context,
             "verdict": (await g.check_answerable(query)).verdict,
         }
+    return out
+
+
+async def query_plans(graph):
+    """Run the query plans of tests/fixtures/query-plans.json.
+
+    @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+    @return (list): each plan's columns, rows, and query, or its error.
+    """
+    path = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "query-plans.json"
+    cases = json.loads(path.read_text(encoding="utf-8"))
+    g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_plan", schema=cases["schema"])
+    await g.insert.facts(cases["facts"])
+    out = []
+    for plan, _ in cases["plans"]:
+        try:
+            result = await g.query(plan)
+            out.append([result.columns, result.rows, result.query])
+        except ValidationError as exc:
+            out.append([exc.code, exc.field, str(exc)])
     return out
 
 
@@ -6712,6 +6746,8 @@ CHANGE_DECLS = [
     ("s.py", "helper.inner", 9, 10, ["total"]),
     ("s.py", "gone", 14, 16, []),
     ("a.py", "report", 4, 5, ["avg"]),
+    ("tests/a.py", "check", 1, 2, ["avg"]),
+    ("tests/a.py", "direct", 4, 5, ["total"]),
 ]
 CHANGE_DIFF = (
     "diff --git a/s.py b/s.py\n--- a/s.py\n+++ b/s.py\n@@ -1,3 +1,3 @@\n def total(xs):\n-    return sum(xs)\n"
@@ -6727,7 +6763,7 @@ async def code_change_impact(graph):
     @return (dict): the diff's and the ranges' results, and the errors.
     """
     g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_change")
-    for path in ("s.py", "a.py"):
+    for path in ("s.py", "a.py", "tests/a.py"):
         entities = [{"id": f"file:{path}", "type": "File", "name": path, "properties": {"path": path}}]
         relations = []
         for where, name, line, end, callees in CHANGE_DECLS:
@@ -6749,9 +6785,11 @@ async def code_change_impact(graph):
             "quoted": await g.code.change_impact('--- a/s.py\n+++ "b/caf\\303\\251 \\"x\\".py"\n@@ -1 +1 @@\n+z\n'),
             "diff": await g.code.change_impact(CHANGE_DIFF),
             "ranges": await g.code.change_impact(ranges, direction="out", max_depth=1, limit=1),
+            "tests": await g.code.change_impact(CHANGE_DIFF, tests=True, limit=1),
             "renamed": await g.code.change_impact("diff --git a/s.py b/a.py\nrename from s.py\nrename to a.py\n"),
             "errors": [
                 await error_of(g.code.change_impact(3)),
+                await error_of(g.code.change_impact(CHANGE_DIFF, tests=1)),
                 await error_of(g.code.change_impact({"a.py": "1-2"})),
                 await error_of(g.code.change_impact({"a.py": [[2, 1]]})),
                 await error_of(g.code.change_impact(CHANGE_DIFF, limit=0)),
@@ -7031,6 +7069,32 @@ async def duplicate_groups(graph):
             ],
         }
     )
+
+
+async def refused_inputs(graph):
+    """Refuse a wrong certification end, diagram value, and prune schedule, and name what a preference is about.
+
+    @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+    @return (list): the errors, then the context.
+    """
+    g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_refused")
+
+    async def later(call):
+        return call()
+
+    def ended(until):
+        certified = [{"by": "ann", "at": "2024-01-01T00:00:00Z", "until": until}]
+        return {"relations": [{"from_entity": "t:a", "type": "R", "to_entity": "t:b", "certifications": certified}]}
+
+    out = [await error_of(g.insert.facts(ended(until))) for until in ("2999-01-01", "2023-01-01")]
+    out.append(await error_of(later(lambda: neighbors_mermaid([]))))
+    for prune in ('{"min_relevance": 5}', '{"older_than": "2s"}', '{"orphaned": true, "max_delete": -1}'):
+        out.append(await error_of(later(lambda text=prune: mcp_server._schedule(GraphSettings(), "1h", text))))
+    out.append(await error_of(later(lambda: mcp_server._http_options("127.0.0.1", 8765, "t" + chr(0xF6)))))
+    for name in ("Ana", "Bun", "Atlas"):
+        await g.entities.create(name, "T")
+    await g.preferences.create("t:ana", "tool", "t:bun", about_entity="t:atlas")
+    return [*out, (await g.retrieve("Ana")).context]
 
 
 async def diagrams(graph):
@@ -7516,12 +7580,15 @@ async def suggested_schemas(graph):
             "plain": await g.suggest_schema(),
             "min_count": await g.suggest_schema(min_count=2),
             "extend": await extended.suggest_schema(extend=True),
+            "counts": await g.suggest_schema(counts=True),
+            "extend_counts": await extended.suggest_schema(extend=True, counts=True),
             "neo4j": (await extended.suggest_schema()).to_neo4j_ontology(),
             "errors": [
                 await error_of(g.suggest_schema(extend=True)),
                 await error_of(g.suggest_schema(min_count=0)),
                 await error_of(g.suggest_schema(min_count="2")),
                 await error_of(g.suggest_schema(extend="yes")),
+                await error_of(g.suggest_schema(counts="yes")),
             ],
         }
     )

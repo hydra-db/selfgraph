@@ -129,6 +129,31 @@ def test_extend_returns_only_what_the_schema_does_not_declare():
         run(bare.suggest_schema(min_count=0))
 
 
+def test_counts_back_each_suggested_type_property_and_endpoint():
+    g = stored("suggest-counts", schema=SCHEMA)
+    found = run(g.suggest_schema(counts=True))
+    assert found.draft == run(g.suggest_schema())
+    assert found.counts.model_dump() == {
+        "entities": {
+            "Company": {"count": 1, "properties": {"founded": 1}},
+            "Person": {"count": 3, "properties": {"active": 1, "age": 3, "born": 3, "tags": 1}},
+        },
+        "relations": {
+            "KNOWS": {"count": 1, "from_types": {"Person": 1}, "to_types": {}, "properties": {}},
+            "WORKS_AT": {
+                "count": 1,
+                "from_types": {"Person": 1},
+                "to_types": {"Company": 1},
+                "properties": {"since": 1},
+            },
+        },
+    }
+    missing = run(g.suggest_schema(extend=True, counts=True))
+    assert missing.draft == run(g.suggest_schema(extend=True))
+    assert missing.counts.entities["Person"].model_dump() == {"count": 3, "properties": {"active": 1, "tags": 1}}
+    assert missing.counts.relations["WORKS_AT"].from_types == {}
+
+
 def test_cli_prints_the_suggestion_or_a_neo4j_graph_schema(capsys):
     g = stored("suggest-cli", schema=SCHEMA)
     out = cli(g, ["schema", "suggest", "--extend", "--min-count", "1"], capsys)
@@ -136,6 +161,9 @@ def test_cli_prints_the_suggestion_or_a_neo4j_graph_schema(capsys):
     neo = cli(g, ["schema", "suggest", "--format", "neo4j"], capsys)
     assert [t["label"] for t in neo["node_types"]] == ["Company", "Person"]
     assert ["Person", "WORKS_AT", "Company"] in neo["patterns"]
+    counted = cli(g, ["schema", "suggest", "--counts", "--format", "neo4j"], capsys)
+    assert counted["draft"] == neo
+    assert counted["counts"]["entities"]["Company"] == {"count": 1, "properties": {"founded": 1}}
 
 
 @pytest.mark.skipif(importlib.util.find_spec("mcp") is None, reason="mcp is not installed")
@@ -145,5 +173,10 @@ def test_mcp_suggest_schema_is_a_read_only_tool():
         out = run(srv.suggest_schema(min_count=2))
         assert [e["name"] for e in out["entities"]] == ["Person"]
         assert run(srv.suggest_schema(format="neo4j"))["node_types"][0]["label"] == "Company"
+        counted = run(srv.suggest_schema(min_count=2, counts=True))
+        assert counted == {
+            "draft": out,
+            "counts": {"entities": {"Person": {"count": 3, "properties": {"age": 3, "born": 3}}}, "relations": {}},
+        }
         listed = {t.name: t for t in run(srv.build_server().list_tools())}
         assert listed["suggest_schema"].annotations.model_dump(by_alias=True)["readOnlyHint"] is True

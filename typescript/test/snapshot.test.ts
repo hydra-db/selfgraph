@@ -295,6 +295,46 @@ function suite(spec: StoreSpec) {
     expect(await stored(g)).toEqual(held);
   });
 
+  it("lets a strict graph without a schema take the one in the snapshot", async () => {
+    const g = employer();
+    await fill(g);
+    const rows = await g.exportSnapshot();
+    const strict = open({ schema_mode: "strict" });
+    const bare = rows.filter((row) => !("label" in row && row.label === L_SCHEMA));
+    const end = bare.at(-1) as SnapshotEnd;
+    bare[bare.length - 1] = { ...end, nodes: end.nodes - 1 };
+    await expect(strict.importSnapshot(bare)).rejects.toMatchObject({ code: "schema_required" });
+    const at = rows.findIndex((row) => row.kind === "node" && row.label === L_SCHEMA);
+    const held = rows[at] as SnapshotNode;
+    for (const props of [{ id: L_SCHEMA }, { ...held.props, schema_json: null }, { ...held.props, id: "other" }]) {
+      const given = strict.importSnapshot(rows.with(at, { ...held, props }));
+      await expect(given).rejects.toMatchObject({ code: "schema_required" });
+    }
+    const plain = new SelfGraph(strict.store, { namespace: strict.namespace });
+    expect((await plain.exportSnapshot()).slice(1)).toEqual([END]);
+    await strict.importSnapshot(rows);
+    expect(strict.schema).toEqual(g.schema);
+    const off = strict.insert.facts({ entities: [{ type: "Planet", name: "Mars" }] });
+    await expect(off).rejects.toMatchObject({ code: "schema_violation" });
+  });
+
+  it("refuses a schema a read would reject before writing", async () => {
+    const g = employer();
+    await fill(g);
+    const rows = await g.exportSnapshot();
+    const at = rows.findIndex((row) => row.kind === "node" && row.label === L_SCHEMA);
+    const back = open();
+    for (const schema_json of ["{", "[]", '{"entities": 5}']) {
+      const bad = rows.with(at, { ...(rows[at] as SnapshotNode), props: { id: L_SCHEMA, schema_json } });
+      await expect(back.importSnapshot(bad)).rejects.toMatchObject({
+        message: `snapshot row ${at} holds a malformed GraphSchema node 'GraphSchema' that reads would reject; nothing was written`,
+        code: "invalid_argument",
+        field: "snapshot",
+      });
+    }
+    expect((await back.exportSnapshot()).slice(1)).toEqual([END]);
+  });
+
   it("stores its schema again after another graph drops the namespace", async () => {
     const g = employer();
     await g.insert.facts({ entities: [ANN, ACME] });

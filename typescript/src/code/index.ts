@@ -271,7 +271,7 @@ export class Code {
    * Follow calls from a code entity transitively: what reaches it, or what it reaches, nearest first.
    *
    * @param entityId (string): the declaration or file to start from.
-   * @param options (CodeImpactOptions): direction ("in", the default, or "out"), types (null follows CALLS, CONSTRUCTS, and REFERENCES), max_depth (null follows until nothing new is reached), limit (default 500), as_of, and known_at.
+   * @param options (CodeImpactOptions): direction ("in", the default, or "out"), types (null follows CALLS, CONSTRUCTS, and REFERENCES), max_depth (null follows until nothing new is reached), limit (default 500), as_of, known_at, at_commit, and tests, true to list only the entities reached that are in test code, by file path or Rust test module, and count only them toward limit.
    * @return (ImpactResult): the start, each entity reached with its distance and the relation that first reached it, and whether limit cut the list; throws NotFoundError when the entity does not exist.
    */
   async impact(entityId: string, options: CodeImpactOptions = {}): Promise<ImpactResult> {
@@ -282,7 +282,7 @@ export class Code {
    * Find the declarations some changed lines fall in, and follow calls from all of them as impact does.
    *
    * @param changes (string | Readonly<Record<string, ReadonlyArray<readonly number[]>>>): unified diff text, such as git diff prints, or each path's changed [start, end] line ranges.
-   * @param options (CodeImpactOptions): the impact options: direction, types, max_depth, limit, as_of, known_at, and at_commit.
+   * @param options (CodeImpactOptions): the impact options: direction, types, max_depth, limit, as_of, known_at, at_commit, and tests.
    * @return (ChangeImpactResult): the innermost declarations each range overlaps, or the file when none does, each entity reached from them, the ids of the declarations the diff deleted, a notice per unknown path or range in no declaration, and whether limit cut the list.
    */
   async changeImpact(
@@ -782,6 +782,8 @@ export class Code {
    */
   private async remove(paths: string[], { files, warnings, skipped }: RunOutput): Promise<void> {
     const versions = await this.graph.read((store, ns) => currentVersions(store, ns, paths));
+    const { contradiction, caps } = this.graph.contradictionFor(null, this.graph.schema);
+    const settle = contradiction === "supersede" ? caps : null;
     for (const path of paths) {
       if (!versions.has(path)) continue;
       const at = now();
@@ -791,7 +793,7 @@ export class Code {
         this.graph.write(async (tx, ns) => {
           await ops.lockKeys(tx, ns, [sourceNodeId(path)]);
           await requireOwn(tx, ns, path);
-          return ops.removeSource(tx, ns, path, at, at, this.graph.caps());
+          return ops.removeSource(tx, ns, path, at, at, settle);
         }),
       );
       if (removed === null) continue;

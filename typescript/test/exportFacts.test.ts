@@ -147,6 +147,13 @@ function suite(spec: StoreSpec) {
     await expect(g.insert.facts({ relations: [{ ...rel, certifications: future }] })).rejects.toThrow(
       "certification at must not be in the future",
     );
+    for (const [until, message] of [
+      ["2999-01-01T00:00:00Z", "certification until must not be in the future"],
+      ["2023-01-01", "certification until must not be before at"],
+    ]) {
+      const ended = [{ by: "ann", at: "2024-01-01T00:00:00Z", until }];
+      await expect(g.insert.facts({ relations: [{ ...rel, certifications: ended }] })).rejects.toThrow(message);
+    }
   });
 }
 
