@@ -102,6 +102,7 @@ def test_llm_enable_installs_merges_and_references_the_key(capsys, dirs, monkeyp
     assert main(argv) == 0
     out = capsys.readouterr().out
     assert "+++ b/.cursor/mcp.json" in out and "private-key" not in out and calls == [True]
+    assert "cursor: wrote .cursor/mcp.json" in out and "would" not in out
     env = json.loads((project / ".cursor/mcp.json").read_text())["mcpServers"]["selfgraph"]["env"]
     assert env == {
         "SELFGRAPH_STORE": "kuzu",
@@ -113,6 +114,16 @@ def test_llm_enable_installs_merges_and_references_the_key(capsys, dirs, monkeyp
     }
     assert install(capsys, "cursor")[0] == 0
     assert json.loads((project / ".cursor/mcp.json").read_text())["mcpServers"]["selfgraph"]["env"] == env
+
+
+def test_llm_enable_refuses_the_provider_model_placeholder(capsys, dirs):
+    project, _ = dirs
+    assert install(capsys, "cursor", "--store", "kuzu", "--uri", "graph.kuzu")[0] == 0
+    before = snapshot(project)
+    assert main(["llm", "enable", "provider/model", "cursor"]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("error[invalid_setting]: unknown LLM provider 'provider': use a supported provider")
+    assert "field: provider" in err and snapshot(project) == before
 
 
 def test_llm_enable_without_a_key_variable_leaves_the_providers_own(capsys, dirs, monkeypatch):
@@ -1609,7 +1620,10 @@ def test_global_closes_a_config_a_kept_credential_is_rewritten_into(capsys, dirs
     reopened([*every, "--store", "kuzu", "--uri", "graph.kuzu"], 0o644)
     reopened([*every, *NEO4J, "--auth", "neo4j:secret"], 0o600)
     reopened([*every, *NEO4J, "--namespace", "x"], 0o600)
-    reopened(["llm", "enable", "local/model", agent, "--global", "--api-key-env", "MY_KEY"], 0o600)
+    path.chmod(0o644)
+    assert main(["llm", "enable", "local/model", agent, "--global"]) == 2
+    assert path.stat().st_mode & 0o777 == 0o644
+    reopened(["llm", "enable", "openai/gpt-4o-mini", agent, "--global", "--api-key-env", "MY_KEY"], 0o600)
     assert "neo4j:secret" in path.read_text()
 
 

@@ -63,6 +63,7 @@ ErrorCode = Literal[
     "not_found",
     "already_exists",
     "extraction_failed",
+    "llm_rate_limited",
     "llm_auth_failed",
     "llm_model_not_found",
     "invalid_llm_output",
@@ -227,6 +228,10 @@ HINTS: dict[ErrorCode, str] = {
     "extraction_failed": (
         "LLM extraction failed. The message carries the first failure. Check the LLM settings and the "
         "provider, then run the insert again."
+    ),
+    "llm_rate_limited": (
+        "The LLM provider rate limited the calls or was overloaded, so every call failed. Wait a minute and run the "
+        "same call again. If it keeps happening, lower the LLM `concurrency` or set `requests_per_minute`."
     ),
     "llm_auth_failed": (
         "The LLM provider got no API key, or rejected it. Pass `api_key` in the LLM config, or set "
@@ -636,9 +641,9 @@ class SelfGraphError(Exception):
     def retryable(self) -> bool:
         """Whether the same call can succeed when run again unchanged.
 
-        @return (bool): True for a TransientError.
+        @return (bool): True for a TransientError or a rate limited LLM provider.
         """
-        return isinstance(self, TransientError)
+        return isinstance(self, TransientError) or self.code == "llm_rate_limited"
 
     @property
     def docs(self) -> str:

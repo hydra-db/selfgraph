@@ -166,6 +166,7 @@ import {
   falkorCredentials,
   globPattern,
   llmConcurrency,
+  llmMaxRetries,
   llmTimeout,
   misspeltEnv,
   misspeltEnvText,
@@ -780,7 +781,7 @@ function deepPropertyErrors(): unknown[] {
   return out;
 }
 
-const LLM_SETTING_VALUES: Record<"timeout" | "concurrency", string[]> = {
+const LLM_SETTING_VALUES: Record<"timeout" | "concurrency" | "max_retries", string[]> = {
   timeout: [
     "30",
     " 1.5 ",
@@ -825,6 +826,7 @@ const LLM_SETTING_VALUES: Record<"timeout" | "concurrency", string[]> = {
     "",
     "  ",
   ],
+  max_retries: ["0", " 3 ", "+2", "-1", "x", "1.5", "9007199254740992", "", "  "],
 };
 
 function llmTaskSettings(): unknown[] {
@@ -849,15 +851,16 @@ function llmTaskSettings(): unknown[] {
 }
 
 /**
- * Parse the LLM timeout and concurrency settings from text.
+ * Parse the LLM timeout, concurrency, and max_retries settings from text.
  *
  * @return (unknown[]): each case's parsed number (or default), or the error code, field, and message as the CLI words it.
  */
 function llmSettingErrors(): unknown[] {
-  return (["timeout", "concurrency"] as const).flatMap((name) =>
+  const parse = { timeout: llmTimeout, concurrency: llmConcurrency, max_retries: llmMaxRetries };
+  return (["timeout", "concurrency", "max_retries"] as const).flatMap((name) =>
     LLM_SETTING_VALUES[name].map((value) => {
       try {
-        return name === "timeout" ? llmTimeout(value) : llmConcurrency(value);
+        return parse[name](value);
       } catch (exc) {
         if (!(exc instanceof ValidationError)) throw exc;
         return [exc.code, exc.field, surfaceHint(exc.message)];

@@ -44,6 +44,8 @@ When both forms come from the same place, `--llm-api-key-env` wins.
 | `--llm-timeout` | Seconds to wait for each LLM call, default 120. A positive decimal or exponent number in ASCII digits, such as `30`, `1.5`, or `1e1`; no underscores, no `0x` prefix. |
 | `--llm-concurrency` | Chunks `insert text` extracts at once, default 4, each running four LLM calls. A positive integer in ASCII digits, at most 9007199254740991. Results merge in chunk order. |
 | `--llm-max-tokens` | Most output tokens each LLM call may use, default 8192. A positive integer in ASCII digits, at most 9007199254740991. |
+| `--llm-max-retries` | Times to retry a failed LLM call, default 3. A non-negative integer in ASCII digits. |
+| `--llm-requests-per-minute` | Most LLM requests to start in a minute, default no limit. A positive integer in ASCII digits. |
 | `--schema` | A [schema](schema.md) JSON file applied to every insert and stored for the namespace, or inline JSON when the value starts with `{`. Without it, the namespace's stored schema applies. |
 | `--instructions`, `--prompts` | Extraction instructions and prompt templates, as a JSON file or inline JSON ([custom prompts](inserting.md#custom-prompts)). |
 | `--schema-mode` | `warn` (default), `strict`, or `off`. |

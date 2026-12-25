@@ -920,6 +920,10 @@ class InsertResult(BaseModel):
         default_factory=no_outcomes,
         description="Per record kind, how many records were created, updated, or unchanged.",
     )
+    usage: dict[str, int] | None = Field(
+        default=None,
+        description="The input_tokens and output_tokens of the LLM calls, when the provider reported them.",
+    )
 
 
 SyncStatus = Literal["unchanged", "added", "updated", "removed", "failed"]
@@ -1476,6 +1480,7 @@ class SnapshotImport(BaseModel):
 LLM_TIMEOUT = 120.0
 LLM_CONCURRENCY = 4
 LLM_MAX_TOKENS = 8192
+LLM_MAX_RETRIES = 3
 _DIRECT_PROVIDERS = frozenset(
     ("anthropic", "openai", "gemini", "google", "mistral", "xai", "deepseek", "cohere", "perplexity")
 )
@@ -1525,10 +1530,13 @@ class LLMConfig(TopInputModel):
     api_key: SecretStr | None = None
     base_url: str | None = None
     temperature: float = 0.0
-    max_retries: int = Field(default=3, ge=0)
+    max_retries: int = Field(default=LLM_MAX_RETRIES, ge=0)
     timeout: float | None = Field(default=LLM_TIMEOUT, gt=0)
     concurrency: int = Field(default=LLM_CONCURRENCY, ge=1)
     max_tokens: int | None = Field(default=None, ge=1, le=MAX_SAFE_INTEGER, strict=True)
+    requests_per_minute: int | None = Field(default=None, ge=1, le=MAX_SAFE_INTEGER, strict=True)
+    extra_headers: dict[str, str] | None = Field(default=None, repr=False)
+    extra_body: dict[str, JsonValue] | None = None
 
     @field_validator("api_key")
     @classmethod

@@ -121,6 +121,8 @@ export interface GraphSettings {
   llm_timeout: number | string | null;
   llm_concurrency: number | string | null;
   llm_max_tokens: number | string | null;
+  llm_max_retries: number | string | null;
+  llm_requests_per_minute: number | string | null;
   schema: string | Schema | ParsedSchema | null;
   instructions: string | ExtractionInstructions | null;
   prompts: string | ExtractionPrompts | null;
@@ -158,6 +160,8 @@ export const DEFAULT_SETTINGS: Readonly<GraphSettings> = Object.freeze({
   llm_timeout: null,
   llm_concurrency: null,
   llm_max_tokens: null,
+  llm_max_retries: null,
+  llm_requests_per_minute: null,
   schema: null,
   instructions: null,
   prompts: null,
@@ -1608,15 +1612,18 @@ export function toolsSetting(value: string | null): string {
  * @param field (string): the setting's name for the error.
  * @return (number | null): the integer, or null when unset.
  */
-function positiveInteger(value: number | string | null, field: string): number | null {
+function positiveInteger(value: number | string | null, field: string, least = 1): number | null {
   if (value === null || value === "") return null;
   const text = typeof value === "string" ? pyStrip(value) : value;
   const n = typeof text === "string" && /^\+?\d+$/.test(text) ? Number(text) : text;
-  if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 1) {
-    throw new ValidationError(`${field} must be a positive integer, got ${pyRepr(value)}`, {
-      code: "invalid_setting",
-      field,
-    });
+  if (typeof n !== "number" || !Number.isSafeInteger(n) || n < least) {
+    throw new ValidationError(
+      `${field} must be a ${least ? "positive" : "non-negative"} integer, got ${pyRepr(value)}`,
+      {
+        code: "invalid_setting",
+        field,
+      },
+    );
   }
   return n;
 }
@@ -1639,6 +1646,26 @@ export function llmConcurrency(value: number | string | null): number {
  */
 export function llmMaxTokens(value: number | string | null): number | null {
   return positiveInteger(value, "llm_max_tokens");
+}
+
+/**
+ * Parse the LLM max_retries setting: how many times a failed call is retried, a non-negative integer, default 3.
+ *
+ * @param value (number | string | null): the setting, or null for the default.
+ * @return (number): the number of retries.
+ */
+export function llmMaxRetries(value: number | string | null): number {
+  return positiveInteger(value, "llm_max_retries", 0) ?? LLM_DEFAULTS.max_retries;
+}
+
+/**
+ * Parse the LLM requests_per_minute setting: the most requests to start in a minute, a positive integer.
+ *
+ * @param value (number | string | null): the setting, or null when unset.
+ * @return (number | null): the limit, or null for no limit.
+ */
+export function llmRequestsPerMinute(value: number | string | null): number | null {
+  return positiveInteger(value, "llm_requests_per_minute");
 }
 
 /**
@@ -1688,6 +1715,8 @@ export function buildLlm(settings: GraphSettings): ParsedLLMConfig | null {
     timeout: llmTimeout(settings.llm_timeout),
     concurrency: llmConcurrency(settings.llm_concurrency),
     max_tokens: llmMaxTokens(settings.llm_max_tokens),
+    max_retries: llmMaxRetries(settings.llm_max_retries),
+    requests_per_minute: llmRequestsPerMinute(settings.llm_requests_per_minute),
   });
 }
 
@@ -1759,6 +1788,8 @@ export function checkSettings(settings: GraphSettings): GraphSettings {
   llmTimeout(settings.llm_timeout);
   llmConcurrency(settings.llm_concurrency);
   llmMaxTokens(settings.llm_max_tokens);
+  llmMaxRetries(settings.llm_max_retries);
+  llmRequestsPerMinute(settings.llm_requests_per_minute);
   sqliteBusyTimeout(settings.sqlite_busy_timeout);
   const read_only = switchSetting(settings.read_only);
   const pin_namespace = pinnedNamespace(settings);

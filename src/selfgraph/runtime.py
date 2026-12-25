@@ -79,6 +79,7 @@ from .llm.tasks import LLMTasks, check_llm_tasks
 from .models import (
     _SECRET_MASK,
     LLM_CONCURRENCY,
+    LLM_MAX_RETRIES,
     LLM_TIMEOUT,
     CodeIndexResult,
     CypherResult,
@@ -186,6 +187,8 @@ class GraphSettings:
     llm_timeout: float | str | None = None
     llm_concurrency: int | str | None = None
     llm_max_tokens: int | str | None = None
+    llm_max_retries: int | str | None = None
+    llm_requests_per_minute: int | str | None = None
     schema: str | Schema | Mapping[str, Any] | None = None
     instructions: str | ExtractionInstructions | Mapping[str, Any] | None = None
     prompts: str | ExtractionPrompts | Mapping[str, Any] | None = None
@@ -1366,11 +1369,12 @@ def _llm_timeout(value: float | str | None) -> float:
     return seconds
 
 
-def _positive_integer(value: int | str | None, field: str) -> int | None:
+def _positive_integer(value: int | str | None, field: str, least: int = 1) -> int | None:
     """Parse a positive integer setting such as llm_concurrency.
 
     @param value (int | str | None): the setting, or None or empty when unset.
     @param field (str): the setting's name for the error.
+    @param least (int): the smallest value allowed, 1, or 0 for a non-negative setting.
     @return (int | None): the integer, or None when unset.
     """
     if value is None or value == "":
@@ -1380,8 +1384,9 @@ def _positive_integer(value: int | str | None, field: str) -> int | None:
         match = _LLM_CONCURRENCY_NUMBER.fullmatch(text)
         digits = match[1].lstrip("0") if match else None
         text = int(digits or "0") if digits is not None and len(digits) <= len(str(MAX_SAFE_INTEGER)) else None
-    if type(text) is not int or not 1 <= text <= MAX_SAFE_INTEGER:
-        raise ValidationError(f"{field} must be a positive integer, got {value!r}", code="invalid_setting", field=field)
+    if type(text) is not int or not least <= text <= MAX_SAFE_INTEGER:
+        kind = "positive" if least else "non-negative"
+        raise ValidationError(f"{field} must be a {kind} integer, got {value!r}", code="invalid_setting", field=field)
     return text
 
 
@@ -1426,6 +1431,25 @@ def _llm_max_tokens(value: int | str | None) -> int | None:
     @return (int | None): the limit, or None for the default.
     """
     return _positive_integer(value, "llm_max_tokens")
+
+
+def _llm_max_retries(value: int | str | None) -> int:
+    """Parse the LLM max_retries setting: how many times a failed call is retried, a non-negative integer, default 3.
+
+    @param value (int | str | None): the setting, or None for the default.
+    @return (int): the number of retries.
+    """
+    parsed = _positive_integer(value, "llm_max_retries", 0)
+    return LLM_MAX_RETRIES if parsed is None else parsed
+
+
+def _llm_requests_per_minute(value: int | str | None) -> int | None:
+    """Parse the LLM requests_per_minute setting: the most requests to start in a minute, a positive integer.
+
+    @param value (int | str | None): the setting, or None when unset.
+    @return (int | None): the limit, or None for no limit.
+    """
+    return _positive_integer(value, "llm_requests_per_minute")
 
 
 def _redact_setting(value: bool | str | Sequence[str] | None) -> bool | list[str]:
@@ -1562,6 +1586,8 @@ def _build_llm(settings: GraphSettings) -> LLMConfig | None:
         timeout=_llm_timeout(settings.llm_timeout),
         concurrency=_llm_concurrency(settings.llm_concurrency),
         max_tokens=_llm_max_tokens(settings.llm_max_tokens),
+        max_retries=_llm_max_retries(settings.llm_max_retries),
+        requests_per_minute=_llm_requests_per_minute(settings.llm_requests_per_minute),
     )
 
 
@@ -1645,6 +1671,8 @@ def check_settings(settings: GraphSettings) -> GraphSettings:
     _llm_timeout(settings.llm_timeout)
     _llm_concurrency(settings.llm_concurrency)
     _llm_max_tokens(settings.llm_max_tokens)
+    _llm_max_retries(settings.llm_max_retries)
+    _llm_requests_per_minute(settings.llm_requests_per_minute)
     _sqlite_busy_timeout(settings.sqlite_busy_timeout)
     read_only = _switch(settings.read_only)
     pin_namespace = _pinned_namespace(settings)

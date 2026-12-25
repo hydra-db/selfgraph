@@ -265,6 +265,8 @@ type GlobalOptions = {
   llmTimeout?: string;
   llmConcurrency?: string;
   llmMaxTokens?: string;
+  llmMaxRetries?: string;
+  llmRequestsPerMinute?: string;
   schema?: string;
   instructions?: string;
   prompts?: string;
@@ -2377,6 +2379,8 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option("--llm-timeout <seconds>", "seconds to wait for each LLM call (default 120)")
     .option("--llm-concurrency <n>", "chunks to extract at once, each running the enabled LLM passes (default 4)")
     .option("--llm-max-tokens <n>", "most output tokens per LLM call (default 8192)")
+    .option("--llm-max-retries <n>", "times to retry a failed LLM call (default 3)")
+    .option("--llm-requests-per-minute <n>", "most LLM requests to start in a minute (default no limit)")
     .option(
       "--schema <path>",
       "schema JSON file applied to every insert and stored for the namespace, or inline JSON when it starts with '{'",
@@ -2599,12 +2603,8 @@ export function buildParser(): Command<[], GlobalOptions> {
         throw new ValidationError("no existing selfgraph entry; run selfgraph install AGENT first", {
           field: "agents",
         });
-      const preview = applyChanges(changes, true);
-      await writeOut(`${(o.dryRun ? preview : preview.slice(0, -1)).join("\n")}\n`);
-      if (!o.dryRun) {
-        installServer(homedir(), [...packages, ...changes.flatMap((change) => change.packages ?? [])]);
-        await writeOut(`${applyChanges(changes, false).join("\n")}\n`);
-      }
+      if (!o.dryRun) installServer(homedir(), [...packages, ...changes.flatMap((change) => change.packages ?? [])]);
+      await writeOut(`${applyChanges(changes, o.dryRun === true, true).join("\n")}\n`);
     });
   const schema = program
     .command("schema")

@@ -253,6 +253,8 @@ class _ConnectionOptions(TypedDict, total=False):
     llm_timeout: float | str | None
     llm_concurrency: int | str | None
     llm_max_tokens: int | str | None
+    llm_max_retries: int | str | None
+    llm_requests_per_minute: int | str | None
     schema: str | Schema | Mapping[str, Any] | None
     instructions: str | ExtractionInstructions | Mapping[str, Any] | None
     prompts: str | ExtractionPrompts | Mapping[str, Any] | None

@@ -126,6 +126,7 @@ from selfgraph.runtime import (
     _build_llm,
     _falkor_credentials,
     _llm_concurrency,
+    _llm_max_retries,
     _llm_timeout,
     _start_local,
     _switch,
@@ -767,13 +768,14 @@ def llm_task_settings():
 
 
 def llm_setting_errors():
-    """Parse the LLM timeout and concurrency settings from text.
+    """Parse the LLM timeout, concurrency, and max_retries settings from text.
 
     @return (list): each case's parsed number (or default), or the error code, field, and message as the CLI words it.
     """
     out = []
-    for name, value in LLM_SETTING_CASES:
-        parse = _llm_timeout if name == "timeout" else _llm_concurrency
+    retries = ["0", " 3 ", "+2", "-1", "x", "1.5", "9007199254740992", "", "  "]
+    for name, value in [*LLM_SETTING_CASES, *(("max_retries", value) for value in retries)]:
+        parse = {"timeout": _llm_timeout, "concurrency": _llm_concurrency, "max_retries": _llm_max_retries}[name]
         try:
             out.append(parse(value))
         except ValidationError as exc:

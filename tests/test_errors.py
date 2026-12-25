@@ -628,6 +628,9 @@ def test_every_code_comes_back_from_a_real_call(monkeypatch, tmp_path):
         "extraction_failed": lambda: SelfGraph(
             store=g.store, llm=FakeLLM({"_EntitiesOut": RuntimeError("boom")})
         ).insert.text("Ada."),
+        "llm_rate_limited": lambda: SelfGraph(
+            store=g.store, llm=FakeLLM({"_EntitiesOut": _ProviderError(429)})
+        ).insert.text("Ada."),
         "llm_auth_failed": lambda: _raise(_fatal(_ProviderError(401), llm, llm.model)),
         "llm_model_not_found": lambda: _raise(_fatal(_ProviderError(404), llm, llm.model)),
         "invalid_llm_output": lambda: SelfGraph(
