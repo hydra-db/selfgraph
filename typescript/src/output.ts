@@ -85,7 +85,7 @@ export function paint(text: string, style: string | undefined, color: boolean): 
 }
 
 /** Count a noun, such as "1 hit" or "2 entities". */
-function count(n: number, noun: string): string {
+export function count(n: number, noun: string): string {
   const plural = noun.endsWith("y") ? `${noun.slice(0, -1)}ies` : `${noun}s`;
   return `${n} ${n === 1 ? noun : plural}`;
 }
@@ -158,7 +158,11 @@ function codeLines(data: Json, quiet: boolean, color: boolean): string[] {
     "file",
   );
   const counted = tally(totals.files, STATUSES, color);
-  const skipped = totals.skipped ? `, ${totals.skipped} skipped` : "";
+  const reasons = (Object.entries(totals.skipped_by_reason) as [string, number][]).sort(
+    ([a, x], [b, y]) => y - x || comparePy(a, b),
+  );
+  const because = reasons.map(([reason, n]) => `${n} ${reason}`).join(", ");
+  const skipped = totals.skipped ? `, ${totals.skipped} skipped (${because})` : "";
   const made = `${count(totals.entities, "entity")}, ${count(totals.relations, "relation")}`;
   const lines = changed.map((f) => changedText(f.status, f.path, diffCounts(f), color));
   return [...lines, `${head}${counted ? `: ${counted}` : ""}${skipped}; ${made}`];

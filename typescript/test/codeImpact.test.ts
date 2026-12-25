@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { inTests } from "../src/code/languages.js";
 import { available } from "../src/code/parse.js";
 import {
+  type CodeImpactOptions,
   DEFAULT_SETTINGS,
   type Entity,
   type ImpactResult,
@@ -121,6 +122,52 @@ function suite(spec: StoreSpec): void {
       ]);
       expect((await g.code.impact(ctor, { types: ["CALLS"] })).reached).toEqual([]);
     }
+  });
+
+  it.runIf(PASSED_GRAMMARS)("notes a file or non-code start, a deleted one, and unresolved calls", async () => {
+    const dir = mkdtempSync(join(CTOR_BASE, "notices"));
+    const a = "def used():\n    pass\n\n\ndef go(service):\n    used()\n    service.save()\n";
+    writeFileSync(join(dir, "a.py"), `def unused():\n    pass\n\n\n${a}`);
+    writeFileSync(join(dir, "b.py"), "class Store:\n    def save(self):\n        pass\n");
+    const g = open();
+    await g.code.index(dir);
+    await g.entities.create("Bob", "Person");
+    writeFileSync(join(dir, "a.py"), a);
+    await g.code.index(dir);
+    const notices = async (id: string, options: CodeImpactOptions = {}) =>
+      (await g.code.impact(id, options)).notices.map((n) => [n.path, n.code, n.message]);
+    expect(await notices("method:b.py:store.save")).toEqual([
+      [
+        "b.py",
+        "unresolved_calls",
+        "1 call named 'save' could not be resolved, so it may also reach 'method:b.py:store.save'; impact does not follow them",
+      ],
+    ]);
+    expect([
+      await notices("method:b.py:store.save", { direction: "out" }),
+      await notices("function:a.py:used"),
+    ]).toEqual([[], []]);
+    expect(await notices("function:a.py:unused")).toEqual([
+      [
+        "a.py",
+        "not_in_code",
+        "'function:a.py:unused' is no longer in the code: the last index of a.py does not declare it",
+      ],
+    ]);
+    expect(await notices("file:a.py")).toEqual([
+      [
+        "a.py",
+        "file_start",
+        "'file:a.py' is a file, and impact found no calls to follow from it; add IMPORTS to the relation types, or start from a declaration in it",
+      ],
+    ]);
+    expect(await notices("person:bob")).toEqual([
+      [
+        "",
+        "not_code",
+        "'person:bob' is a Person, not a declaration or a file, so impact found no calls to follow from it",
+      ],
+    ]);
   });
 
   it.runIf(PASSED_GRAMMARS)("walks between a base constructor and the subclasses that inherit it", async () => {

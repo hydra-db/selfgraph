@@ -280,10 +280,52 @@ describe.skipIf(!available("python"))("incremental code index", () => {
     expect(result.totals).toEqual({
       files: { added: 1, updated: 1, unchanged: 0, removed: 1 },
       skipped: 0,
+      skipped_by_reason: {},
+      calls: { resolved: 0, unresolved: 0 },
       entities: 4,
       relations: 2,
       retired: 7,
     });
+  });
+
+  it("totals skips by reason and resolved calls", async () => {
+    const a = "def used():\n    pass\n\n\ndef go(service):\n    used()\n    service.save()\n";
+    const root = tree(join(dir, "totals"), { "a.py": a, "Page.vue": "<template/>\n", "big.py": "x = 1\n".repeat(50) });
+    const result = await open().code.index(root, { limits: { file_bytes: 100 } });
+    expect([result.totals.skipped_by_reason, result.totals.calls]).toEqual([
+      { too_large: 1, unsupported: 1 },
+      { resolved: 1, unresolved: 1 },
+    ]);
+  });
+
+  it("notes each file's notices and the unparsed source files, once and on every watched run", async () => {
+    const root = tree(join(dir, "notes"), {
+      "a.py": "def broken(:\n",
+      "b.ipynb": "{}\n",
+      "c.swift": "func c() {}\n",
+      "d.png": "",
+    });
+    const kuzu = ["--store", "kuzu", "--uri", join(dir, "notes.kuzu"), "--namespace", "cli_notes", "--output", "text"];
+    const once = runCli([...kuzu, "code", "index", root], { env: { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined } });
+    expect((once.out as string).trimEnd().split("\n").pop()).toMatch(
+      /^1 file: 1 added, 3 skipped \(2 unsupported, 1 no_grammar\);/,
+    );
+    const notes = once.err.split("\n").filter((line) => line.startsWith("note: "));
+    expect([notes[0]!.split(": line")[0], ...notes.slice(1)]).toEqual([
+      "note: a.py: 1 notice",
+      "note: 2 source files not indexed, as no parser reads them: .ipynb 1, .swift 1",
+    ]);
+    const runs: CodeIndexResult[] = [];
+    const lines = watchCode(open(), [root], { language: [], ignore: [], watch: true }, (r) => {
+      runs.push(r);
+      return r;
+    });
+    try {
+      expect((await lines.next()).value).toMatch(/^added a\.py/);
+    } finally {
+      await lines.return(undefined);
+    }
+    expect(runs.map((r) => r.notices.map((n) => n.path))).toEqual([["a.py"]]);
   });
 
   it("rejects a linked watch root before reading its ignore rules", async () => {

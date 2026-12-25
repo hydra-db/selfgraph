@@ -150,7 +150,9 @@ def _code(data: dict[str, Any], quiet: bool, color: bool) -> list[str]:
     totals = data["totals"]
     head = _count(sum(totals["files"].values()), "file")
     tally = _tally(totals["files"], _STATUSES, color)
-    skipped = f", {totals['skipped']} skipped" if totals["skipped"] else ""
+    reasons = sorted(totals["skipped_by_reason"].items(), key=lambda item: (-item[1], item[0]))
+    because = ", ".join(f"{n} {reason}" for reason, n in reasons)
+    skipped = f", {totals['skipped']} skipped ({because})" if totals["skipped"] else ""
     made = f"{_count(totals['entities'], 'entity')}, {_count(totals['relations'], 'relation')}"
     lines = [_changed(f["status"], f["path"], _diff_counts(f), color) for f in changed]
     return [*lines, f"{head}{': ' + tally if tally else ''}{skipped}; {made}"]

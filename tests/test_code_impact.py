@@ -111,6 +111,53 @@ def test_impact_on_an_indexed_codebase():
     }
 
 
+def test_impact_says_when_its_start_is_a_file_not_code_gone_or_has_unresolved_calls_named_like_it(tmp_path):
+    pytest.importorskip(LANGUAGES["python"]["grammar"]["module"])
+    a = "def used():\n    pass\n\n\ndef go(service):\n    used()\n    service.save()\n"
+    (tmp_path / "a.py").write_text("def unused():\n    pass\n\n\n" + a)
+    (tmp_path / "b.py").write_text("class Store:\n    def save(self):\n        pass\n")
+    g = fresh_graph("impact-notices")
+    run(g.code.index(str(tmp_path)))
+    run(g.entities.create("Bob", "Person"))
+    (tmp_path / "a.py").write_text(a)
+    run(g.code.index(str(tmp_path)))
+
+    def notices(eid, **options):
+        return [(n.path, n.code, n.message) for n in run(g.code.impact(eid, **options)).notices]
+
+    save = "'method:b.py:store.save'"
+    assert notices("method:b.py:store.save") == [
+        (
+            "b.py",
+            "unresolved_calls",
+            f"1 call named 'save' could not be resolved, so it may also reach {save}; impact does not follow them",
+        )
+    ]
+    assert notices("method:b.py:store.save", direction="out") == notices("function:a.py:used") == []
+    assert notices("function:a.py:unused") == [
+        (
+            "a.py",
+            "not_in_code",
+            "'function:a.py:unused' is no longer in the code: the last index of a.py does not declare it",
+        )
+    ]
+    assert notices("file:a.py") == [
+        (
+            "a.py",
+            "file_start",
+            "'file:a.py' is a file, and impact found no calls to follow from it; add IMPORTS to "
+            "the relation types, or start from a declaration in it",
+        )
+    ]
+    assert notices("person:bob") == [
+        (
+            "",
+            "not_code",
+            "'person:bob' is a Person, not a declaration or a file, so impact found no calls to follow from it",
+        )
+    ]
+
+
 def test_impact_from_the_sync_client_cli_and_mcp(capsys, tmp_path):
     with SyncSelfGraph(make_store(), namespace=unique_ns("impact-sync")) as s:
         s.insert.facts(facts())

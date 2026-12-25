@@ -1818,7 +1818,8 @@ def code_roots(paths: list[str] | None, tool: str = "index_code", allow_remote: 
 
 
 def code_summary(result: CodeIndexResult) -> dict[str, Any]:
-    """Shorten a code index result for an agent: counts by status, the files that changed, and every skip and notice.
+    """Shorten a code index result for an agent: counts by status, calls, the files that changed, and every skip and
+    notice.
 
     @param result (CodeIndexResult): the result.
     @return (dict[str, Any]): the summary.
@@ -1826,6 +1827,7 @@ def code_summary(result: CodeIndexResult) -> dict[str, Any]:
     return {
         "roots": result.roots,
         "counts": result.totals.files,
+        "calls": result.totals.calls,
         "changed": [
             {"path": f.path, "status": f.status, "entities": f.entities, "relations": f.relations}
             for f in result.files

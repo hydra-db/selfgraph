@@ -75,22 +75,77 @@ function retiredNotes(path: string, warnings: InsertWarning[], retired: number, 
 }
 
 /**
- * Count a code index run: files by status, skipped files, stated entities and relations, and retirements.
+ * Count a code index run: files by status, skipped files by reason, calls, stated entities and relations, and retirements.
  *
  * @param files (readonly CodeFile[]): each file's status.
  * @param skipped (readonly CodeSkip[]): the skipped files.
+ * @param calls (Record<string, number>): the resolved and unresolved calls of the indexed files.
  * @return (CodeTotals): the totals.
  */
-function totalsOf(files: readonly CodeFile[], skipped: readonly CodeSkip[]): CodeTotals {
+function totalsOf(files: readonly CodeFile[], skipped: readonly CodeSkip[], calls: Record<string, number>): CodeTotals {
   const statuses: Record<string, number> = { added: 0, updated: 0, unchanged: 0, removed: 0 };
   for (const entry of files) statuses[entry.status]! += 1;
+  const reasons = new Map<string, number>();
+  for (const s of skipped) reasons.set(s.reason, (reasons.get(s.reason) ?? 0) + 1);
   return {
     files: statuses,
     skipped: skipped.length,
+    skipped_by_reason: Object.fromEntries([...reasons].sort(([a], [b]) => comparePy(a, b))),
+    calls,
     entities: files.reduce((sum, f) => sum + f.entities, 0),
     relations: files.reduce((sum, f) => sum + f.relations, 0),
     retired: files.reduce((sum, f) => sum + (f.source_diff?.retired.length ?? 0), 0),
   };
+}
+
+/**
+ * Count the calls of the indexed files that resolve to a CALLS or CONSTRUCTS edge, and the ones that do not.
+ *
+ * @param models (readonly FileModel[]): the indexed files.
+ * @param edges (Map<string, ResolvedEdge[]>): the resolved edges by the file that states them.
+ * @return (Record<string, number>): the resolved and unresolved counts.
+ */
+function callsOf(models: readonly FileModel[], edges: Map<string, ResolvedEdge[]>): Record<string, number> {
+  const linked = new Set(
+    [...edges.values()]
+      .flat()
+      .filter((e) => e.type === "CALLS" || e.type === "CONSTRUCTS")
+      .map((e) => `${e.span.start}:${e.span.end}:${e.source_id}`),
+  );
+  const sites = models.flatMap((m) => m.calls.map((c) => `${c.span.start}:${c.span.end}:${m.source.source_id}`));
+  const resolved = sites.filter((key) => linked.has(key)).length;
+  return { resolved, unresolved: sites.length - resolved };
+}
+
+/**
+ * Warn about the files skipped because their grammar is not installed, naming each language and its file count.
+ *
+ * @param skipped (readonly CodeSkip[]): the skipped files.
+ * @return (InsertWarning[]): one grammar_missing warning, or none.
+ */
+function grammarMissing(skipped: readonly CodeSkip[]): InsertWarning[] {
+  const missing = new Map<string, number>();
+  for (const s of skipped.filter((s) => s.reason === "grammar_missing")) {
+    const name = languageFor(s.path.split("/").pop()!)!.name;
+    missing.set(name, (missing.get(name) ?? 0) + 1);
+  }
+  if (!missing.size) return [];
+  const named = [...missing]
+    .sort(([a], [b]) => comparePy(a, b))
+    .map(([name, n]) => `${name} (${n} file${n === 1 ? "" : "s"})`)
+    .join(", ");
+  return [
+    {
+      code: "grammar_missing",
+      message:
+        `no grammar is installed for ${named}, so these files were not parsed; install them with ` +
+        'pip install "selfgraph[code]" in Python, or npm install web-tree-sitter and the grammar packages of ' +
+        "your languages in TypeScript",
+      source_id: null,
+      chunk_id: null,
+      merge_id: null,
+    },
+  ];
 }
 
 export interface CodeIndexOptions {
@@ -541,6 +596,7 @@ export class Code {
     }
     const models = parsed.filter((model) => !model.source.context);
     for (const model of models) notices.push(...model.notices);
+    const calls = callsOf(models, edges);
     const facts = models.map((model) => [model, fileFacts(model, edges.get(model.source.source_id) ?? [])] as const);
     for (const kind of ["entities", "relations"] as const) {
       const bound = bounds[kind];
@@ -568,23 +624,7 @@ export class Code {
     await this.write(facts, gone, out);
     if (removeMissing) await this.remove([...new Set(gone.values())], out);
     await this.mark(chosen, commits, patterns);
-    const missing = [
-      ...new Set(
-        skipped.filter((s) => s.reason === "grammar_missing").map((s) => languageFor(s.path.split("/").pop()!)!.name),
-      ),
-    ].sort(comparePy);
-    if (missing.length && !chosen.length) {
-      warnings.push({
-        code: "grammar_missing",
-        message:
-          `no file was parsed because no grammar is installed for ${missing.join(", ")}; install them with ` +
-          'pip install "selfgraph[code]" in Python, or npm install web-tree-sitter and the grammar packages of ' +
-          "your languages in TypeScript",
-        source_id: null,
-        chunk_id: null,
-        merge_id: null,
-      });
-    }
+    warnings.push(...grammarMissing(skipped));
     return {
       roots: real.map((path) => remote.get(path) ?? path),
       files: files.sort((a, b) => comparePy(a.path, b.path)),
@@ -592,7 +632,7 @@ export class Code {
       notices: notices.sort((a, b) => comparePy(a.path, b.path) || (a.line ?? 0) - (b.line ?? 0)),
       ignored: found.ignored,
       warnings,
-      totals: totalsOf(files, skipped),
+      totals: totalsOf(files, skipped, calls),
     };
   }
 

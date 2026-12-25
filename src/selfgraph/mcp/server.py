@@ -968,7 +968,9 @@ async def code_impact(
     a change, and out what it reaches. A constructed class reaches its constructor, and a constructor is reached from
     its class. types follows these relation types instead. max_depth bounds the hops (default: until nothing
     new is reached). reached lists {entity, distance, via}, nearest first, then by id, where via is the relation
-    that first reached it; truncated is true when limit cut the list. as_of and known_at read the graph at a time,
+    that first reached it; truncated is true when limit cut the list. notices says when the start is a file or not
+    code and nothing was reached, when it is no longer in the code, and how many calls named like it were not
+    resolved. as_of and known_at read the graph at a time,
     as in retrieve. Instead of entity_id, changes takes unified diff text, such as git diff prints, or each path's
     changed [start, end] line ranges: changed lists the innermost declarations they touch, or the file when none
     does, reached what reaches any of them, deleted the ids of the declarations the diff removed, and notices each

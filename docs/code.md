@@ -325,6 +325,16 @@ first, then by id, and the same graph always gives the same result. It reads
 one batched adjacency per hop and stops once `limit` entities are reached, and
 skips deleted entities. A missing start raises `NotFoundError`.
 
+`notices` says why the list may be short, each with a `path` (the start's, or
+empty), a `code`, and a `message`:
+
+| Code | When |
+|------|------|
+| `file_start` | The start is a file and nothing was reached, without `IMPORTS` in `types` or `tests`. |
+| `not_code` | The start is neither a declaration nor a file, such as a `Person`, and nothing was reached. |
+| `not_in_code` | The start is an indexed declaration that its file no longer declares at the time read. |
+| `unresolved_calls` | With `direction="in"` and `CALLS` or `CONSTRUCTS` followed, the count of call sites whose callee ends in the start's name, such as `service.save()` for `Store.save`, on a line where their caller has no resolved call. They may reach the start; the walk does not follow them. |
+
 From the CLI, run `selfgraph code impact ID`, with `--out` for callees
 ([CLI](cli.md#code-impact)). The MCP tool is the read-only `code_impact`.
 
@@ -665,9 +675,10 @@ because their name holds a control character, Python imports of an indexed
 package that reach no indexed file, unreadable ignore files, and
 nested `go.mod` and `Cargo.toml` files that resolution does not read,
 `ignored` counts the paths the ignore rules excluded, `totals` counts the run
-(`files` by status, `skipped`, the `entities` and `relations` the indexed files
-state, and the relations `retired`), and `skipped` lists each file that was not
-indexed with its `reason`:
+(`files` by status, `skipped`, `skipped_by_reason`, `calls` of the indexed files
+as `resolved` to a `CALLS` or `CONSTRUCTS` edge and `unresolved`, the `entities`
+and `relations` the indexed files state, and the relations `retired`), and
+`skipped` lists each file that was not indexed with its `reason`:
 
 | Skip reason | Meaning |
 |-------------|---------|
@@ -816,9 +827,9 @@ versions above, for example:
 npm install web-tree-sitter@0.25.10 tree-sitter-typescript@0.23.2 tree-sitter-javascript@0.25.0
 ```
 
-A missing grammar package skips its files as `grammar_missing`. When no file is
-parsed because of that, the result also carries a
-[`grammar_missing`](errors.md#grammar_missing) warning with the install command.
+A missing grammar package skips its files as `grammar_missing`, and the result
+carries a [`grammar_missing`](errors.md#grammar_missing) warning that names each
+such language with its file count and gives the install command.
 Resolving
 TypeScript and TSX also reads the scope queries the JavaScript grammar package
 ships, so install `tree-sitter-javascript` alongside `tree-sitter-typescript`;
