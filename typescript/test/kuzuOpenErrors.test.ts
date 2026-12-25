@@ -156,6 +156,30 @@ describe("kuzu open failures", () => {
     await store.close();
   });
 
+  it("waits up to busyTimeout for another process to close the database", async () => {
+    const path = join(root, "wait.kuzu");
+    const release = await holdKuzuLock(path);
+    let released: Promise<void> | undefined;
+    try {
+      const early = await failure(() => new KuzuStore(path, { busyTimeout: 0.1 }).initialize());
+      expect(early.code).toBe("store_locked");
+      const settings = { store: "kuzu", uri: path, kuzu_busy_timeout: "30" };
+      const graphs = ["Ann", "Bob"].map((name) => [name, SelfGraph.connect(settings)] as const);
+      setTimeout(() => {
+        released = release();
+      }, 300);
+      await Promise.all(graphs.map(([, g]) => g.initialize()));
+      expect(released).toBeDefined();
+      for (const [name, g] of graphs) await g.entities.create(name, "Person");
+      for (const [, g] of graphs) await g.close();
+    } finally {
+      await (released ?? release());
+    }
+    expect(() => new KuzuStore(path, { busyTimeout: -1 })).toThrow(
+      "busy_timeout must be a non-negative number of seconds, got -1",
+    );
+  });
+
   it("opens a database another process reads read-only, refusing writes, unless read_only is set", async () => {
     const path = join(root, "shared.kuzu");
     const seed = new SelfGraph(new KuzuStore(path));
@@ -230,9 +254,9 @@ describe("kuzu open failures", () => {
       expect(existsSync(expected)).toBe(false);
       const fresh = new SelfGraph(new KuzuStore(expected));
       await fresh.initialize();
-      expect([existsSync(expected), storePath(app, true).options]).toEqual([true, {}]);
+      expect([existsSync(expected), storePath(app, true).options]).toEqual([true, { busyTimeout: 0 }]);
       await fresh.close();
-      expect(storePath(app, "1").options).toEqual({ read_only: true });
+      expect(storePath(app, "1").options).toEqual({ read_only: true, busyTimeout: 0 });
     } finally {
       cwd.mockRestore();
       vi.unstubAllEnvs();
@@ -253,7 +277,7 @@ describe("kuzu open failures", () => {
 
   it("keeps read-only in-memory Kuzu writable and masks a server URI given to SQLite", () => {
     const memory = buildStore({ ...DEFAULT_SETTINGS, store: "kuzu", uri: ":memory:", read_only: true });
-    expect((memory as unknown as { options: object }).options).toEqual({});
+    expect((memory as unknown as { options: object }).options).toEqual({ busyTimeout: 0 });
     let wrong: unknown;
     try {
       buildStore({ ...DEFAULT_SETTINGS, store: "sqlite", uri: "bolt://user:hunter2@h:1/x", read_only: true });

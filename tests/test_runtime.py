@@ -9,6 +9,7 @@ import traceback
 import weakref
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from helpers import NEO4J_URI, DriverError, as_read, make_store, run, store_settings
@@ -675,6 +676,18 @@ def test_bolt_initialize_with_read_only_only_checks_server_and_writes_nothing():
         assert queries == ["RETURN 1"]
         assert seen_databases == ["ro_db"]
         run(store.close())
+
+
+def test_bolt_stores_report_the_server_agent_as_their_version():
+    summary = SimpleNamespace(server=SimpleNamespace(agent="Neo4j/5.26.0"))
+    session = MagicMock()
+    session.__aenter__.return_value.run = AsyncMock(return_value=MagicMock(consume=AsyncMock(return_value=summary)))
+    settings = GraphSettings(store="neo4j", uri="neo4j://127.0.0.1:1")
+    store = Neo4jStore(settings.uri)
+    run(store._driver.close())
+    store._driver = SimpleNamespace(session=lambda: session)
+    expected = {"uri": "neo4j://127.0.0.1:1", "server_version": "Neo4j/5.26.0"}
+    assert run(runtime.store_place(store, settings)) == expected
 
 
 def test_kuzu_paths_settings_and_errors(caplog, monkeypatch, tmp_path):

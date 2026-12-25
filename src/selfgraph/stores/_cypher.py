@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import threading
 import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
@@ -188,6 +189,25 @@ def check_read_timeout(value: object) -> float | None:
         return None
     check_run_limits(value, 1, "read_")
     return float(value)  # type: ignore[arg-type]
+
+
+def check_busy_timeout(value: object) -> float:
+    """Check a store's busy_timeout: seconds to wait for a lock another process holds; 0 waits not at all.
+
+    @param value (object): the option value.
+    @return (float): the seconds.
+    """
+    try:
+        seconds = float(value) if isinstance(value, int | float) and not isinstance(value, bool) else math.nan
+    except OverflowError:
+        seconds = math.inf
+    if not 0 <= seconds < math.inf:
+        raise StoreError(
+            f"busy_timeout must be a non-negative number of seconds, got {value!r}",
+            code="invalid_setting",
+            field="busy_timeout",
+        )
+    return seconds
 
 
 async def within(work: Awaitable[_T], seconds: float | None, server: str, where: str = "") -> _T:

@@ -44,6 +44,7 @@ import {
 import { checkOptions, keysOf } from "../validate.js";
 import {
   AutoCommitStore,
+  checkBusyTimeout,
   countsByNs,
   entityKeys,
   quoteLabel,
@@ -108,6 +109,8 @@ export interface KuzuStoreOptions {
   max_db_size?: number;
   compression?: boolean;
   read_only?: boolean;
+  /** Seconds to wait for another process to close the file before store_locked; 0 waits not at all. Default 0. A file others only read opens read-only once the wait ends. */
+  busyTimeout?: number;
 }
 
 const OPTION_KEYS = keysOf<KuzuStoreOptions>({
@@ -115,6 +118,7 @@ const OPTION_KEYS = keysOf<KuzuStoreOptions>({
   max_db_size: true,
   compression: true,
   read_only: true,
+  busyTimeout: true,
 });
 
 interface KuzuDatabase {
@@ -628,7 +632,20 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
   override readonly isolatesProcesses = true;
   private readonly path: string;
   private readonly cacheKey: string | symbol;
+  private readonly busyMs: number;
   private readonly conn = new Lazy<KuzuConnection>(async () => {
+    const deadline = performance.now() + this.busyMs;
+    for (;;) {
+      const last = this.closed || performance.now() >= deadline;
+      try {
+        return await this.open(last);
+      } catch (exc) {
+        if (last || (exc as StoreError).code !== "store_locked") throw exc;
+      }
+      await new Promise((resolve) => setTimeout(resolve, CLOCK_TICK_MS));
+    }
+  });
+  private readonly open = async (fallback: boolean): Promise<KuzuConnection> => {
     const pkg = this.package;
     const mod = await loadOptional<KuzuModule & { default?: KuzuModule }>(pkg.module, pkg.missing, StoreError);
     const kuzu = mod.default ?? mod;
@@ -716,7 +733,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
       return conn;
     };
     const connected = init().catch(async (exc: StoreError) => {
-      if (o.read_only !== undefined || exc.code !== "store_locked") throw exc;
+      if (!fallback || o.read_only !== undefined || exc.code !== "store_locked") throw exc;
       if (created) {
         await KuzuStore.closeCachedDatabase(this.cacheKey).catch(() => undefined);
         options.read_only = true;
@@ -739,7 +756,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     } finally {
       if (OPENING.get(this.cacheKey) === settled) OPENING.delete(this.cacheKey);
     }
-  });
+  };
   private connect!: () => KuzuConnection;
 
   /** The package this store loads. */
@@ -808,6 +825,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     super();
     const pkg = this.package;
     checkOptions(pkg.store, options, OPTION_KEYS);
+    this.busyMs = checkBusyTimeout(options.busyTimeout === undefined ? 0 : options.busyTimeout) * 1000;
     const size = options.max_db_size;
     if (size !== undefined && (typeof size !== "number" || !Number.isSafeInteger(size) || size < 1)) {
       throw new ValidationError(`max_db_size must be a positive integer of bytes, got ${pyRepr(size)}`);

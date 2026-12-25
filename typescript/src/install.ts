@@ -88,6 +88,7 @@ const PROJECT_ENV = new Set(
     "LLM_CONCURRENCY",
     "LLM_MAX_TOKENS",
     "SQLITE_BUSY_TIMEOUT",
+    "KUZU_BUSY_TIMEOUT",
     "OUTPUT",
     "MAINTENANCE_EVERY",
     "TELEMETRY",
@@ -1637,6 +1638,28 @@ const SWITCHES = new Set(["start_local"]);
  * @param top (string): the working tree root.
  * @return (string): the start of the line.
  */
+export const SHARED_NAMESPACE =
+  "the git hooks and the agents' MCP server both use the namespace 'default', so indexed code and saved notes share " +
+  "one graph, and code can push a note out of retrieve; to keep them apart, run selfgraph --namespace code code hook " +
+  "install";
+
+/**
+ * Whether this working tree's git hook indexes code into the namespace default.
+ *
+ * @return (boolean): false outside a git working tree and without the hook.
+ */
+export function hookSharesDefault(): boolean {
+  let top: string;
+  let hooks: string;
+  try {
+    [top, , hooks] = gitHooks();
+  } catch {
+    return false;
+  }
+  const lines = (read(`${hooks}/post-commit`, `${hooks}/post-commit`) ?? "").split(/\r?\n/);
+  return lines.some((line) => line.startsWith(hookGuard(top)) && !/ --namespace (?!default )/.test(line));
+}
+
 const hookGuard = (top: string): string => `${HOOK_TREE}${shellQuote(top)} ]; then `;
 
 /**

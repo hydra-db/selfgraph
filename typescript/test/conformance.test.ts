@@ -108,6 +108,7 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
       big: 1234567,
       neg: { code: "invalid_setting", field: "busy_timeout" },
       locked: { code: "write_conflict" },
+      kuzu_setting: { code: "invalid_setting", field: "kuzu_busy_timeout" },
     });
   });
 

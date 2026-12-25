@@ -86,7 +86,7 @@ import { databasePath, KuzuStore, openHere } from "./stores/kuzu.js";
 import { LadybugStore } from "./stores/ladybug.js";
 import { LocalHydraDBStore } from "./stores/localHydradb.js";
 import { PgHydraDBStore } from "./stores/pgHydradb.js";
-import { SQLiteStore } from "./stores/sqlite.js";
+import { holdsNodes, SQLiteStore } from "./stores/sqlite.js";
 import { clamp, type Level, PRESETS, requireLevel } from "./tiers.js";
 import {
   checkOptions,
@@ -136,6 +136,7 @@ export interface GraphSettings {
   start_local: boolean | string | null;
   redact?: boolean | string | readonly string[] | null;
   sqlite_busy_timeout: number | string | null;
+  kuzu_busy_timeout: number | string | null;
   telemetry: boolean | string | null;
   telemetry_url: string | null;
 }
@@ -173,11 +174,12 @@ export const DEFAULT_SETTINGS: Readonly<GraphSettings> = Object.freeze({
   start_local: null,
   redact: null,
   sqlite_busy_timeout: null,
+  kuzu_busy_timeout: null,
   telemetry: null,
   telemetry_url: null,
 });
 
-type IgnorableSetting = "auth" | "database" | "sqlite_busy_timeout" | "tenant" | "sub_tenant";
+type IgnorableSetting = "auth" | "database" | "sqlite_busy_timeout" | "kuzu_busy_timeout" | "tenant" | "sub_tenant";
 const TENANT_SETTINGS = ["tenant", "sub_tenant"] as const;
 const IGNORED_BY_STORE: Record<string, ReadonlyArray<IgnorableSetting>> = {
   neo4j: TENANT_SETTINGS,
@@ -187,8 +189,8 @@ const IGNORED_BY_STORE: Record<string, ReadonlyArray<IgnorableSetting>> = {
   falkordb: TENANT_SETTINGS,
   kuzu: ["auth", "database", "sqlite_busy_timeout", ...TENANT_SETTINGS],
   ladybug: ["auth", "database", "sqlite_busy_timeout", ...TENANT_SETTINGS],
-  sqlite: ["auth", "database", ...TENANT_SETTINGS],
-  postgres: ["auth", "sqlite_busy_timeout", ...TENANT_SETTINGS],
+  sqlite: ["auth", "database", "kuzu_busy_timeout", ...TENANT_SETTINGS],
+  postgres: ["auth", "sqlite_busy_timeout", "kuzu_busy_timeout", ...TENANT_SETTINGS],
 };
 const FALKOR_SCHEMES = ["redis", "rediss", "falkor", "falkors"];
 const FALKOR_ADDRESS = "host:port or a redis://, rediss://, falkor://, or falkors:// URL";
@@ -1143,6 +1145,16 @@ export function storeKind(settings: GraphSettings): string {
 }
 
 /**
+ * The project's older embedded file: its SQLite file, unless that one is empty beside a Kuzu file.
+ *
+ * @return (string): the SQLite file or the Kuzu file, which need not exist.
+ */
+export function olderFile(): string {
+  const [sqlite, kuzu] = [defaultStorePath("sqlite"), kuzuFile()];
+  return existsSync(sqlite) && (!existsSync(kuzu) || holdsNodes(sqlite)) ? sqlite : kuzu;
+}
+
+/**
  * The older embedded store the default opens or refuses instead of this project's node, when not yet migrated.
  *
  * @param settings (GraphSettings): the resolved store configuration.
@@ -1150,10 +1162,10 @@ export function storeKind(settings: GraphSettings): string {
  */
 export function legacyFile(settings: GraphSettings): string | null {
   if (settings.store || settings.uri || existsSync(join(defaultStorePath("hydradb"), "migrated"))) return null;
-  if (existsSync(defaultStorePath("sqlite"))) return "sqlite";
-  const kuzu = kuzuFile();
-  if (kuzu !== defaultStorePath() && existsSync(defaultStorePath("hydradb"))) return null;
-  return existsSync(kuzu) ? "kuzu" : null;
+  const older = olderFile();
+  if (older === defaultStorePath("sqlite")) return "sqlite";
+  if (older !== defaultStorePath() && existsSync(defaultStorePath("hydradb"))) return null;
+  return existsSync(older) ? "kuzu" : null;
 }
 
 /**
@@ -1343,6 +1355,34 @@ export function privateDefault(path: string, kind: string): void {
 }
 
 /**
+ * Create what a default store needs, saying where a new one goes and which stores same-named folders have.
+ *
+ * @param path (string): the default store path.
+ * @param kind (string): the store kind, as privateDefault takes it.
+ * @return (void): nothing.
+ */
+function newDefault(path: string, kind: string): void {
+  if (!existsSync(path)) {
+    const parent = dirname(path);
+    const [, name] = /^(.*)-[0-9a-f]{12}$/s.exec(basename(path, `.${kind}`)) ?? [];
+    const others = (
+      name !== undefined && statSync(parent, { throwIfNoEntry: false })?.isDirectory() ? readdirSync(parent) : []
+    )
+      .filter((entry) => /^(.*)-[0-9a-f]{12}\.(?:kuzu|ladybug|sqlite|hydradb)$/s.exec(entry)?.[1] === name)
+      .map((entry) => join(parent, entry))
+      .sort(comparePy);
+    const created = `this folder has no default ${kind} store yet, so SelfGraph creates ${pyRepr(path)}`;
+    if (others.length) {
+      log(
+        `${created}; stores of folders named ${pyRepr(name)} exist: ${others.map((other) => pyRepr(other)).join(", ")}; a moved project ` +
+          "or another worktree does not find its earlier graph, so to open one of the files, set the store and the uri to it",
+      );
+    } else log(created, "info");
+  }
+  privateDefault(path, kind);
+}
+
+/**
  * Construct the store the settings name without connecting; unnamed, HydraDB: the server at the URI, else this project's local node.
  *
  * @param settings (GraphSettings): the resolved store configuration.
@@ -1362,16 +1402,17 @@ export function buildStore(settings: GraphSettings): GraphStore {
       );
     }
     requireStoreFile(path, readOnly);
-    if (!settings.uri && !readOnly) privateDefault(path, kind);
+    if (!settings.uri && !readOnly) newDefault(path, kind);
+    const busy = { busyTimeout: busyTimeout(settings.kuzu_busy_timeout, "kuzu_busy_timeout", 0) };
     return readOnly && path !== ":memory:" && !openHere(path)
-      ? new Embedded(path, { read_only: true })
-      : new Embedded(path);
+      ? new Embedded(path, { read_only: true, ...busy })
+      : new Embedded(path, busy);
   }
   if (kind === "sqlite") {
     const path = settings.uri || defaultStorePath(kind);
     requireStoreFile(path, readOnly);
-    if (!settings.uri && !readOnly) privateDefault(path, kind);
-    return new SQLiteStore(path, { read_only: readOnly, busyTimeout: sqliteBusyTimeout(settings.sqlite_busy_timeout) });
+    if (!settings.uri && !readOnly) newDefault(path, kind);
+    return new SQLiteStore(path, { read_only: readOnly, busyTimeout: busyTimeout(settings.sqlite_busy_timeout) });
   }
   if (kind === "hydradb" && !settings.uri) return localStore(settings, readOnly);
   const server = SERVER_STORES[kind];
@@ -1399,6 +1440,26 @@ function resolves(name: string): boolean {
 }
 
 /**
+ * Where an open store keeps its graph, for init to print.
+ *
+ * @param store (GraphStore): the initialized store the settings opened.
+ * @param settings (GraphSettings): the settings it was built from.
+ * @return (Promise<Record<string, string>>): path for an embedded file; else uri, without credentials, and server_version when the server names one over Bolt.
+ */
+export async function storePlace(store: GraphStore, settings: GraphSettings): Promise<Record<string, string>> {
+  const opened = store as unknown as {
+    path: string;
+    uri?: unknown;
+    port: number;
+    _serverVersion?(): Promise<string>;
+  };
+  if (FILE_STORES.includes(resolvedKind(settings))) return { path: opened.path };
+  const address = settings.uri || (typeof opened.uri === "string" ? opened.uri : `bolt://127.0.0.1:${opened.port}`);
+  const version = await opened._serverVersion?.();
+  return { uri: maskUri(address), ...(version ? { server_version: version } : {}) };
+}
+
+/**
  * Open this project's local HydraDB node, or with no store set an older SQLite file not yet migrated into it.
  *
  * @param settings (GraphSettings): the resolved store configuration.
@@ -1415,7 +1476,7 @@ function localStore(settings: GraphSettings, readOnly: boolean): GraphStore {
     );
     return new SQLiteStore(sqlite, {
       read_only: readOnly,
-      busyTimeout: sqliteBusyTimeout(settings.sqlite_busy_timeout),
+      busyTimeout: busyTimeout(settings.sqlite_busy_timeout),
     });
   }
   if (legacy === "kuzu") {
@@ -1438,7 +1499,7 @@ function localStore(settings: GraphSettings, readOnly: boolean): GraphStore {
   }
   const folder = defaultStorePath("hydradb");
   requireStoreFile(folder, readOnly);
-  if (!readOnly) privateDefault(folder, "hydradb");
+  if (!readOnly) newDefault(folder, "hydradb");
   const local = new LocalHydraDBStore(
     folder,
     settings.database,
@@ -1458,7 +1519,7 @@ function localStore(settings: GraphSettings, readOnly: boolean): GraphStore {
 }
 
 const LLM_TIMEOUT_NUMBER = /^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/;
-const SQLITE_BUSY_TIMEOUT_NUMBER = /^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/;
+const BUSY_TIMEOUT_NUMBER = /^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/;
 
 /**
  * Parse the LLM timeout setting: seconds as a positive number, default 120.
@@ -1480,19 +1541,21 @@ export function llmTimeout(value: number | string | null): number {
 }
 
 /**
- * Parse the SQLite busy timeout setting: seconds as a non-negative number, default 5; 0 waits not at all.
+ * Parse a busy timeout setting: seconds as a non-negative number; 0 waits not at all.
  *
  * @param value (number | string | null): the setting, or null for the default.
+ * @param field (string): the setting's name, for the message.
+ * @param unset (number): the seconds when it is unset.
  * @return (number): the timeout in seconds.
  */
-export function sqliteBusyTimeout(value: number | string | null): number {
-  if (value === null || value === "") return 5;
+function busyTimeout(value: number | string | null, field = "sqlite_busy_timeout", unset = 5): number {
+  if (value === null || value === "") return unset;
   const text = typeof value === "string" ? pyStrip(value) : value;
-  const seconds = typeof text === "string" ? (SQLITE_BUSY_TIMEOUT_NUMBER.test(text) ? Number(text) : Number.NaN) : text;
+  const seconds = typeof text === "string" ? (BUSY_TIMEOUT_NUMBER.test(text) ? Number(text) : Number.NaN) : text;
   if (!(seconds >= 0) || !Number.isFinite(seconds)) {
-    throw new ValidationError(`sqlite_busy_timeout must be a non-negative number of seconds, got ${pyRepr(value)}`, {
+    throw new ValidationError(`${field} must be a non-negative number of seconds, got ${pyRepr(value)}`, {
       code: "invalid_setting",
-      field: "sqlite_busy_timeout",
+      field,
     });
   }
   return seconds;
@@ -1759,7 +1822,8 @@ export function checkSettings(settings: GraphSettings): GraphSettings {
   llmTimeout(settings.llm_timeout);
   llmConcurrency(settings.llm_concurrency);
   llmMaxTokens(settings.llm_max_tokens);
-  sqliteBusyTimeout(settings.sqlite_busy_timeout);
+  busyTimeout(settings.sqlite_busy_timeout);
+  busyTimeout(settings.kuzu_busy_timeout, "kuzu_busy_timeout");
   const read_only = switchSetting(settings.read_only);
   const pin_namespace = pinnedNamespace(settings);
   const allow_remote_code = switchSetting(settings.allow_remote_code, "allow_remote_code");

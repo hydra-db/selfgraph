@@ -3313,6 +3313,7 @@ export async function sqliteBusyTimeout(path: string): Promise<Record<string, un
       .join("<path>");
   }
   out.locked = locked;
+  out.kuzu_setting = await errorOf(async () => checkSettings({ ...DEFAULT_SETTINGS, kuzu_busy_timeout: "-1" }));
   return out;
 }
 

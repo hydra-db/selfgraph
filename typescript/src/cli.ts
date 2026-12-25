@@ -62,11 +62,13 @@ import {
   ENTRY_SETTINGS,
   HYDRADB_INSTALL_WARNING,
   hookCommand,
+  hookSharesDefault,
   installedSettings,
   installServer,
   llmServerPackages,
   planHooks,
   planInstall,
+  SHARED_NAMESPACE,
   secretOf,
   serverCommand,
 } from "./install.js";
@@ -137,6 +139,7 @@ import {
   misspeltEnvText,
   NAMESPACE_SOURCES,
   namespaceListing,
+  olderFile,
   parseJson,
   privateDefault,
   type Reporting,
@@ -152,6 +155,7 @@ import {
   settingsFromEnv,
   startLocalSetting,
   storeKind,
+  storePlace,
   surfaced,
   switchSetting,
   syncFiles,
@@ -280,6 +284,7 @@ type GlobalOptions = {
   quiet?: true;
   verbose?: number | true;
   sqliteBusyTimeout?: string;
+  kuzuBusyTimeout?: string;
   telemetry?: string;
   telemetryUrl?: string;
 };
@@ -1083,8 +1088,7 @@ async function migrateGraph(
       { field: "store" },
     );
   }
-  const sqlite = defaultStorePath("sqlite");
-  const source = databasePath(from || (existsSync(sqlite) ? sqlite : kuzuFile()));
+  const source = databasePath(from || olderFile());
   if (!existsSync(source)) {
     throw new ValidationError(`there is no Kuzu or SQLite graph at ${pyRepr(source)}; pass --from with its path`, {
       field: "from",
@@ -1373,6 +1377,7 @@ const ANALYZE_KEYS = [
   "schema_mode",
   "redact",
   "sqlite_busy_timeout",
+  "kuzu_busy_timeout",
   "telemetry",
   "telemetry_url",
 ];
@@ -2434,6 +2439,10 @@ export function buildParser(): Command<[], GlobalOptions> {
       "--sqlite-busy-timeout <seconds>",
       "seconds a SQLite statement waits for another writer's lock before write_conflict (default 5; 0 waits not at all)",
     )
+    .option(
+      "--kuzu-busy-timeout <seconds>",
+      "seconds to wait for another process to close a Kuzu or LadybugDB file before store_locked (default 0; 0 waits not at all)",
+    )
     .hook("preAction", (_program, action) => {
       const misspelt = misspeltEnv(settingsOf(action).llm_api_key_env);
       if (action.name() === "drop-namespace" && misspelt.length > 0) {
@@ -2457,7 +2466,7 @@ export function buildParser(): Command<[], GlobalOptions> {
       emit(cmd, async (g) => {
         await g.initialize();
         const s = settingsOf(cmd);
-        return { ok: true, store: resolvedKind(s), namespace: g.namespace };
+        return { ok: true, store: resolvedKind(s), namespace: g.namespace, ...(await storePlace(g.store, s)) };
       }),
     );
   program
@@ -2553,7 +2562,11 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option("--force", "overwrite skill files edited since install wrote them")
     .configureHelp({ showGlobalOptions: true })
     .action(async (agents: string[], o, cmd) => {
-      await applyInstall(cmd, plannedInstall(cmd, agents, o), o);
+      const changes = plannedInstall(cmd, agents, o);
+      await applyInstall(cmd, changes, o);
+      if (o.remove) return;
+      const shared = installedSettings(changes).some(([entry]) => (entry.namespace ?? "default") === "default");
+      if (shared && hookSharesDefault()) note(cmd, SHARED_NAMESPACE);
     });
   program
     .command("analyze")
@@ -3415,6 +3428,7 @@ export function buildParser(): Command<[], GlobalOptions> {
       });
       const lines = applyHooks(changes);
       if (lines.length) await writeOut(`${lines.join("\n")}\n`);
+      if (!o.remove && settings.namespace === "default") note(cmd, SHARED_NAMESPACE);
     });
 
   entityCommands(program);

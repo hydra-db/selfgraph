@@ -280,6 +280,23 @@ class CypherStore(CypherPrimitives):
                 raise cypher_timeout_error(timeout) from exc
             raise
 
+    async def _server_version(self) -> str:
+        """The name and version the server reports, such as Neo4j/5.26.0.
+
+        @return (str): the server agent.
+        """
+
+        async def agent() -> str:
+            async with self._session() as session:
+                return (await (await session.run("RETURN 1")).consume()).server.agent
+
+        try:
+            return await within(agent(), self._deadline(), mask_uri(self._uri))
+        except StoreError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise _translate_cypher_error(exc, self._uri, self._database) from exc
+
     async def _list_constraints(self) -> list[dict]:
         """List the existing constraints in the engine's own dialect, trying each SHOW form the engines accept.
 

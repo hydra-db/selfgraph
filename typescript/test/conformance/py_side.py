@@ -2704,6 +2704,7 @@ async def sqlite_busy_timeout(path):
     if isinstance(locked, dict):
         locked["error"] = locked["error"].replace(repr(locked_path)[1:-1], "<path>").replace(locked_path, "<path>")
     out["locked"] = locked
+    out["kuzu_setting"] = await error_of(_checked(GraphSettings(kuzu_busy_timeout="-1")))
     return out
 
 

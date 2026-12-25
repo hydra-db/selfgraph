@@ -270,6 +270,27 @@ export class CypherStore extends CypherPrimitives implements GraphStore {
     }
   }
 
+  /**
+   * The name and version the server reports, such as Neo4j/5.26.0.
+   *
+   * @return (Promise<string>): the server agent.
+   */
+  async _serverVersion(): Promise<string> {
+    const uri = this.uri.getSecretValue();
+    const session = this.session();
+    let stalled = false;
+    try {
+      const { summary } = await within(session.run("RETURN 1").then(), this.deadline(null), maskUri(uri), () => {
+        stalled = true;
+      });
+      return String(summary.server.agent);
+    } catch (exc) {
+      throw exc instanceof SelfGraphError ? exc : translateCypherError(exc, uri, this.database);
+    } finally {
+      await settle(session.close(), stalled);
+    }
+  }
+
   override async runCypher(
     query: string,
     params?: Record<string, JsonValue> | null,

@@ -1,6 +1,7 @@
 import ast
 import asyncio
 import errno
+import json
 import os
 import pathlib
 import re
@@ -500,6 +501,14 @@ def test_unsupported_hydradb_version_reaches_api_cli_and_mcp(monkeypatch, capsys
     assert result.structured_content == {**caught.value.to_dict(), "tool": "get_schema"}
 
 
+def test_init_prints_a_servers_masked_address_and_version(monkeypatch, capsys):
+    _hydradb_server(monkeypatch, "Neo4j/5.26.0 compatible - SlateDBGraph/0.6.1")
+    monkeypatch.setenv("SELFGRAPH_URI", "bolt://neo4j:s3cret@127.0.0.1:1")
+    assert main(["init"]) == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert (printed["uri"], printed["server_version"]) == ("bolt://***@127.0.0.1:1", "HydraDB/0.6.1")
+
+
 def test_hydradb_quickstart_python_snippet(monkeypatch, capsys):
     quickstart = (ROOT / "docs" / "quickstart.md").read_text().split("## Run HydraDB locally")[1]
     snippet = quickstart.split("```python\n")[1].split("```")[0]
@@ -958,7 +967,7 @@ def test_cypher_result_depth_is_a_coded_error(kind):
         ),
         (
             "store_locked",
-            "Another process has the embedded database open. Stop the process holding that database, or use a different database path, then open the store again. Do not delete database files to release the lock.",
+            "Another process has the embedded database open. On Linux and macOS, `lsof` with the file's path lists that process's id. Stop it, set `kuzu_busy_timeout` to wait for it, or use a different database path, then open the store again. Do not delete database files to release the lock.",
         ),
         (
             "store_auth_failed",
