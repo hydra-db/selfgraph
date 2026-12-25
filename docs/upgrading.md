@@ -57,6 +57,51 @@ the lookup data this release reads, so a fact it writes can be missing from
 reads and an edit can leave the old fact current. Stop every 0.3.0 process, MCP
 servers included, before the first open with this release, and upgrade them all.
 
+## MCP entries from the TypeScript 0.3.0 install
+
+The TypeScript 0.3.0 `selfgraph install` wrote an MCP entry without a version:
+
+```
+npx -y -p @hydradb/selfgraph -p @modelcontextprotocol/sdk selfgraph mcp
+```
+
+npx looks for a newer version of a package given by name only, so this entry
+moves to the new release by itself, without an upgrade on your side. If the
+project's graph is still in `~/.selfgraph/default.kuzu`, the server then stops
+with [`store_migration_required`](errors.md#store_migration_required). In each
+such project run:
+
+```
+selfgraph migrate
+selfgraph install claude
+```
+
+With only the TypeScript package, run them as `npx @hydradb/selfgraph migrate` and
+`npx @hydradb/selfgraph install claude`. Name the agents you set up before, then
+restart them. `selfgraph install` again is needed because the 0.3.0 entry does
+not start this release's store. To stay on 0.3.0 instead, pin the version in the
+entry's `args`:
+
+```
+npx -y -p @hydradb/selfgraph@0.3.0 -p @modelcontextprotocol/sdk selfgraph mcp
+```
+
+## Git hooks from 0.3.0
+
+The 0.3.0 `selfgraph code hook install` wrote hooks that run `selfgraph code
+index .` in the background and send its output to `/dev/null`. A hook installed
+without `--store` fails with `store_migration_required` once this release is
+installed and `~/.selfgraph/default.kuzu` exists, and since the error is
+discarded, the code graph stops updating without a message. After `selfgraph
+migrate`, run this again in each repository that has such a hook:
+
+```
+selfgraph code hook install
+```
+
+Pass the same flags you gave in 0.3.0. The new hooks write their output to
+`selfgraph-hook.log` in the git folder, such as `.git/selfgraph-hook.log`.
+
 ## Synced folders
 
 0.3.0 named a synced file by its path inside the folder, `a.md`. The source id
@@ -181,3 +226,24 @@ Ids also drop U+034F, U+115F, U+1160, U+17B4, U+17B5, U+3164, and U+FFA0. Before
 Stored names no longer keep invisible characters such as U+200B. An entity stored
 with one keeps it, and `entities.list(name=...)` does not find it, until an insert
 or `entities.update` reaches it and stores the cleaned name.
+
+## Deprecated names
+
+The table below lists the old names that still work. A rename that is not in it
+has no old spelling, and this page says what to change. The changelog and the
+table announce a deprecated name, and it stays for at least one minor release
+after that. Only the CLI prints a warning when a deprecated name is used; the
+API, MCP, and input keys accept it silently. Before 1.0, a minor release may
+remove a deprecated name or change behaviour. A patch release does neither. A
+name marked kept has no removal planned.
+
+| Old name | Use | Status |
+|----------|-----|--------|
+| `graph.insert.text`, `graph.insert.facts` | `graph.content.upsert_text`, `graph.content.upsert_facts` | kept |
+| `selfgraph insert text`, `selfgraph insert facts` | `selfgraph upsert text`, `selfgraph upsert facts` | kept |
+| MCP `upsert_text`, `upsert_facts` (only with `--tools all`) | `insert_text`, `insert_facts` | kept |
+| `remove_properties` on `relations.update` and `relations.update_many` | `clear` | kept |
+| Seed `id` and entity-hit `id` in retrieval results | `entity.id` | kept |
+| `from_name`, `to_name`, `subject_name`, `value_name`, `about_name`, `actor_name`, `outcome_name`, `alternative_names` in extraction output | the `_entity` and `_entities` fields | kept |
+| `from_` in a schema dictionary | `from` | kept |
+| `--type` on `neighbors`, `path`, and `code impact` | `--relation-type` | deprecated, warns |
