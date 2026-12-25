@@ -723,7 +723,12 @@ cursor carries the range as given, so pass the same range on every page.
 2. **Traverse.** Follow relations up to `depth` hops with BFS, DFS, or
    PageRank ranking. Return up to `max_nodes` entities in the subgraph. An
    entity's relations whose type a query word names (`use` names `USES`) are
-   followed first, so a hub's other relations never push them out.
+   followed first, so a hub's other relations never push them out. When the
+   query spells a seed's name or alias, the other matched entities that score
+   below the best are weak (except with embedding seeds): they are walked last,
+   into the room `max_nodes` leaves, and the relations, preferences, and
+   decisions only they reach come after all the others in the context. PageRank
+   ranking gives them almost no restart weight.
 3. **Assemble.** Order source passages by relevance and graph records by
    distance from the seeds or by rank.
    Among equally close relations, those of the best-ranked seed come

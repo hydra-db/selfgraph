@@ -1,0 +1,97 @@
+import pytest
+from helpers import fresh_graph, run
+
+
+class Topics:
+    async def embed(self, texts):
+        return [[1.0, 0.0] if "outage" in t or "Quartz" in t else [0.0, 1.0] for t in texts]
+
+
+def outage_graph(prefix, **kwargs):
+    chain = ["Quartz", "Routekeeper", "Dockside", "Ashgrove"]
+    note = {"note": "the message bus that every site shares with the rest of the company"}
+    entities = [{"type": "Thing", "name": n} for n in (*chain, "Tidyverse", "Dplyr", "Berth", "Crane")]
+    entities += [{"type": "Thing", "name": n, "properties": note} for n in ("Harbor", "R")]
+    needs = [("Routekeeper", "Quartz"), ("Dockside", "Routekeeper"), ("Ashgrove", "Dockside")]
+    needs += [("Tidyverse", "R"), ("Dplyr", "Tidyverse"), ("Berth", "Harbor"), ("Crane", "Berth")]
+    relations = [
+        {"from_entity": f"thing:{a.lower()}", "type": "NEEDS", "to_entity": f"thing:{b.lower()}"} for a, b in needs
+    ]
+    for i in range(8):
+        entities.append({"type": "Thing", "name": f"Report {i} of an outage"})
+        for j in range(3):
+            entities.append({"type": "Thing", "name": f"Item {i} {j}"})
+            relations.append(
+                {"from_entity": f"thing:report-{i}-of-an-outage", "type": "LISTS", "to_entity": f"thing:item-{i}-{j}"}
+            )
+    g = fresh_graph(prefix, **kwargs)
+    run(g.insert.facts({"entities": entities, "relations": relations}))
+    return g
+
+
+def collected(g, query, **options):
+    return {e.id for e in run(g.retrieve(query, **options)).subgraph.entities}
+
+
+def test_weak_seeds_do_not_take_the_room_of_what_the_named_entity_reaches():
+    g = outage_graph("weak-room")
+    result = run(g.retrieve("Quartz outage", max_nodes=20))
+    assert "thing:ashgrove" in {e.id for e in result.subgraph.entities}
+    assert [s.id for s in result.seeds][:2] == ["thing:quartz", "thing:report-0-of-an-outage"]
+    assert len(result.seeds) == 9
+    assert "thing:report-0-of-an-outage" in {e.id for e in result.subgraph.entities}
+    assert "thing:ashgrove" not in collected(g, "outage", max_nodes=12)
+    ranked = collected(g, "Quartz outage", max_nodes=20, strategy="ppr")
+    assert {"thing:ashgrove", "thing:report-0-of-an-outage"} <= ranked
+
+
+def test_the_context_budget_reaches_the_named_entity_before_weak_seeds():
+    g = outage_graph("weak-budget")
+    lines = run(g.retrieve("Quartz outage", budget_tokens=60)).context.splitlines()
+    assert [line.split(" | ")[1] for line in lines[:3]] == [
+        "Routekeeper -[NEEDS]-> Quartz",
+        "Dockside -[NEEDS]-> Routekeeper",
+        "Ashgrove -[NEEDS]-> Dockside",
+    ]
+
+
+@pytest.mark.parametrize("strategy", ["bfs", "dfs", "ppr"])
+def test_every_fact_the_named_entity_reaches_comes_before_those_only_weak_seeds_reach(strategy):
+    g = outage_graph("weak-records")
+    report = "thing:report-1-of-an-outage"
+    backup = {"key": "backup", "value_entity": "thing:dockside", "stance": "preference"}
+    run(
+        g.insert.facts(
+            {
+                "relations": [{"from_entity": report, "type": "CITES", "to_entity": "thing:ashgrove"}],
+                "preferences": [{"subject_entity": s, **backup} for s in ("thing:quartz", report)],
+                "decisions": [
+                    {"title": "Keep one bus", "actor_entity": "thing:quartz"},
+                    {"title": "File the outage", "actor_entity": report},
+                ],
+            }
+        )
+    )
+    small = run(g.retrieve("Quartz outage", strategy=strategy, budget_tokens=120)).context
+    assert "Quartz prefers Dockside" in small and "Decision: Keep one bus" in small
+    records = run(g.retrieve("Quartz outage", strategy=strategy)).context_records
+    weak = ["outage" in r.text for r in records if r.kind != "entity"]
+    assert sum(weak) == 8 * 3 + 3
+    assert weak == sorted(weak)
+
+
+def test_every_named_entity_is_walked_before_weak_seeds():
+    g = outage_graph("weak-named")
+    query = "Is the Quartz outage hitting Harbor or R?"
+    scores = {s.id: s.score for s in run(g.retrieve(query)).seeds}
+    assert scores["thing:harbor"] < scores["thing:quartz"] and scores["thing:r"] < scores["thing:quartz"]
+    found = collected(g, query, max_nodes=10)
+    assert {"thing:ashgrove", "thing:crane", "thing:dplyr"} <= found
+
+
+def test_embedding_seeds_are_all_walked_together():
+    g = outage_graph("weak-embeddings", embedder=Topics())
+    query = "Quartz outage"
+    lexical = run(g.retrieve(query, budget_tokens=60)).context
+    assert "Dockside -[NEEDS]-> Routekeeper" in lexical
+    assert "Dockside -[NEEDS]-> Routekeeper" not in run(g.retrieve(query, budget_tokens=60, seeds="embeddings")).context

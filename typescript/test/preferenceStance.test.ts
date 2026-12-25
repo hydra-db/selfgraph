@@ -382,6 +382,68 @@ function suite(spec: StoreSpec) {
     });
   });
 
+  it("correct resettles an opposite stance with custom ids", async () => {
+    const g = open();
+    await seed(g);
+    const args = ["person:soham", "database", "company:neo4j"] as const;
+    const liked = await g.preferences.create(...args, { id: "preference:survey", event_time: "2020-01-01" });
+    const avoided = await g.preferences.create(...args, {
+      id: "preference:review",
+      stance: "disinterest",
+      event_time: "2022-01-01",
+    });
+    const later = await g.preferences.correct(avoided.id, { event_time: "2025-01-01" });
+    expect(later.changed).toEqual([liked.id]);
+    const repeated = await g.preferences.correct(avoided.id, { event_time: "2025-01-01" });
+    expect([repeated.changed, repeated.preference]).toEqual([[], later.preference]);
+    expect((await g.retrieve("Soham", { as_of: "2023-06-01" })).context).toContain("prefers Neo4j");
+    const early = await g.preferences.correct(avoided.id, { event_time: "2019-01-01" });
+    expect(early.changed).toEqual([liked.id, avoided.id].sort());
+    expect(early.preference.invalidated_by).toBe(liked.id);
+    expect(early.preference.invalidated_at!.getUTCFullYear()).toBe(2020);
+    expect((await g.preferences.get(liked.id))!.is_current).toBe(true);
+    expect(await g.preferences.get(avoided.id)).toBeNull();
+  });
+
+  it("correct resettles all matching rivals without reviving other preferences", async () => {
+    const g = open();
+    await seed(g);
+    const args = ["person:soham", "database", "company:neo4j"] as const;
+    const sourced = {
+      id: "preference:withdrawn",
+      subject_entity: args[0],
+      key: args[1],
+      value_entity: args[2],
+      event_time: "2018-01-01",
+    };
+    await g.insert.facts({ preferences: [sourced] }, { source_id: "old-survey" });
+    await g.sources.retire("old-survey", { at: "2019-01-01" });
+    const withdrawn = (await g.preferences.versions(sourced.id))[0]!;
+    const first = await g.preferences.create(...args, { id: "preference:z-first", event_time: "2020-01-01" });
+    const second = await g.preferences.create(...args, { event_time: "2021-01-01" });
+    const third = await g.preferences.create(...args, { id: "preference:a-later", event_time: "2021-06-01" });
+    const otherKey = await g.preferences.create(args[0], "editor", args[2], { event_time: "2020-01-01" });
+    const otherValue = await g.preferences.create(args[0], args[1], "company:hydradb", { event_time: "2020-01-01" });
+    await g.entities.create("Ann", "Person");
+    const otherSubject = await g.preferences.create("person:ann", args[1], args[2], { event_time: "2020-01-01" });
+    const avoided = await g.preferences.create(...args, { stance: "disinterest", event_time: "2022-01-01" });
+
+    const fixed = await g.preferences.correct(avoided.id, { event_time: "2019-06-01" });
+    expect(fixed.changed).toEqual([first.id, second.id, third.id, avoided.id].sort());
+    expect([fixed.preference.invalidated_by, fixed.preference.invalidated_at!.getUTCFullYear()]).toEqual([
+      first.id,
+      2020,
+    ]);
+    expect(await g.preferences.get(avoided.id)).toBeNull();
+    for (const item of [first, second, third, otherKey, otherValue, otherSubject]) {
+      expect((await g.preferences.get(item.id))!.is_current).toBe(true);
+    }
+    expect((await g.preferences.versions(withdrawn.id))[0]).toEqual(withdrawn);
+    const context = (await g.retrieve("Soham", { as_of: "2023-01-01" })).context;
+    expect(context).toContain("prefers Neo4j");
+    expect(context).not.toContain("avoids Neo4j");
+  });
+
   it("an insert that restates a corrected preference start keeps the correction", async () => {
     const g = open();
     await seed(g);
@@ -433,6 +495,40 @@ function suite(spec: StoreSpec) {
       expect((await g.retrieve("Soham", { as_of: "2023-06-01" })).context).toContain("prefers Neo4j");
     },
   );
+
+  it.runIf(!spec.transactional)("correct same time finishes an interrupted multi-rival correction", async () => {
+    const g = open();
+    await seed(g);
+    const args = ["person:soham", "database", "company:neo4j"] as const;
+    const first = await g.preferences.create(...args, { id: "preference:first", event_time: "2020-01-01" });
+    const second = await g.preferences.create(...args, { id: "preference:second", event_time: "2021-01-01" });
+    const avoided = await g.preferences.create(...args, { stance: "disinterest", event_time: "2022-01-01" });
+    const original = g.store.createEdges.bind(g.store);
+    let calls = 0;
+    const spy = vi.spyOn(g.store, "createEdges").mockImplementation(async (ns, from, to, rows) => {
+      calls += 1;
+      if (calls !== 2) return original(ns, from, to, rows);
+      await original(
+        ns,
+        from,
+        to,
+        rows.filter((r) => r[3].is_current === false || r[3].id === first.id),
+      );
+      throw new Error("dropped");
+    });
+    await expect(g.preferences.correct(avoided.id, { event_time: "2019-01-01" })).rejects.toThrow("dropped");
+    spy.mockRestore();
+    expect((await g.preferences.get(first.id))!.is_current).toBe(true);
+    expect(await g.preferences.get(second.id)).toBeNull();
+    await expect(g.preferences.correct(avoided.id, { event_time: "2018-01-01" })).rejects.toMatchObject({
+      code: "preference_invalidated",
+    });
+    const retry = await g.preferences.correct(avoided.id, { event_time: "2019-01-01" });
+    expect(retry.changed).toEqual([second.id]);
+    expect(retry.preference.invalidated_by).toBe(first.id);
+    expect((await g.preferences.get(second.id))!.is_current).toBe(true);
+    expect(await g.preferences.versions(first.id)).toHaveLength(2);
+  });
 
   it("correct sets a decision time and needs one", async () => {
     const g = open();

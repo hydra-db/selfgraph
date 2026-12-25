@@ -5152,6 +5152,7 @@ async def write(graph):
     out["retrieval_phrase_ranking"] = await phrase_ranking(graph)
     out["retrieval_rerank"] = await rerank_tiers(graph)
     out["retrieval_plural_seeds"] = await plural_seeds(graph)
+    out["retrieval_weak_seeds"] = await weak_seeds(graph)
     out["search"] = await search_hits(graph)
     property_order = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_property_order")
     await property_order.insert.facts(
@@ -6305,6 +6306,19 @@ async def supersede(graph):
         except ValidationError as exc:
             out["ended"].append([exc.code, exc.field, str(exc)])
     out["ended_evidence"] = [[e.source_id, e.quote] for e in (await fixing.relations.evidence(advises.id)).items]
+    pref_args = ("person:ann", "employer", "company:acme")
+    earlier_pref = await fixing.preferences.create(*pref_args, id="preference:z-survey", event_time="2020-01-01")
+    next_pref = await fixing.preferences.create(*pref_args, id="preference:a-note", event_time="2021-01-01")
+    avoided_pref = await fixing.preferences.create(
+        *pref_args, id="preference:review", stance="disinterest", event_time="2022-01-01"
+    )
+    corrected_pref = await fixing.preferences.correct(avoided_pref.id, event_time="2019-01-01")
+    out["custom_preference_correction"] = [
+        corrected_pref.changed,
+        corrected_pref.preference.invalidated_by,
+        _serde.json_iso(corrected_pref.preference.invalidated_at),
+        [(await fixing.preferences.get(p.id)).id for p in (earlier_pref, next_pref)],
+    ]
     return out
 
 
@@ -6649,6 +6663,45 @@ async def search_hits(graph):
     out["accumulation"] = [[h.score, h.passage.source_id] for h in summed.hits]
     out["tied"] = [[h.score, h.passage.source_id] for h in tied.hits]
     out["errors"] = [await error_of(g.search("a", kinds=["edge"])), await error_of(g.search("a", types=[]))]
+    return out
+
+
+async def weak_seeds(graph):
+    """Retrieve when the query names one entity and only weakly matches others, under an entity and a token cap.
+
+    @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+    @return (dict): for each walk, the collected entity ids and the context, and the context without the caps.
+    """
+    g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_weak")
+    chain = ["Quartz", "Routekeeper", "Dockside", "Ashgrove"]
+    entities = [{"type": "Thing", "name": n} for n in chain]
+    relations = [
+        {"from_entity": f"thing:{b.lower()}", "type": "NEEDS", "to_entity": f"thing:{a.lower()}"}
+        for a, b in zip(chain[:-1], chain[1:], strict=True)
+    ]
+    for i in range(4):
+        entities.append({"type": "Thing", "name": f"Report {i} of an outage"})
+        entities.append({"type": "Thing", "name": f"Item {i}"})
+        relations.append(
+            {"from_entity": f"thing:report-{i}-of-an-outage", "type": "LISTS", "to_entity": f"thing:item-{i}"}
+        )
+    relations.append({"from_entity": "thing:report-1-of-an-outage", "type": "CITES", "to_entity": "thing:ashgrove"})
+    preferences = [
+        {"subject_entity": s, "key": "backup", "value_entity": "thing:dockside", "stance": "preference"}
+        for s in ("thing:quartz", "thing:report-0-of-an-outage")
+    ]
+    decisions = [
+        {"title": "Keep one bus", "actor_entity": "thing:quartz"},
+        {"title": "File it", "actor_entity": "thing:report-0-of-an-outage"},
+    ]
+    await g.insert.facts(
+        {"entities": entities, "relations": relations, "preferences": preferences, "decisions": decisions}
+    )
+    out = {}
+    for strategy in ("bfs", "dfs", "ppr"):
+        result = await g.retrieve("Quartz outage", strategy=strategy, max_nodes=9, budget_tokens=80)
+        out[strategy] = {"entities": [e.id for e in result.subgraph.entities], "context": result.context}
+        out[f"{strategy}_all"] = (await g.retrieve("Quartz outage", strategy=strategy)).context
     return out
 
 

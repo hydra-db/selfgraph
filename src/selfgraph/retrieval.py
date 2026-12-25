@@ -252,6 +252,7 @@ _GREP_WEIGHT = 1.0
 _GREP_MIN_ASCII = 3
 STRATEGIES = ("bfs", "dfs", "ppr")
 _POOL_FACTOR = 4
+_WEAK_RESTART = 1e-6
 _PPR_DAMPING = 0.5
 _PPR_MAX_ITERATIONS = 50
 _PPR_TOLERANCE = 1e-6
@@ -1376,6 +1377,30 @@ async def _seed(
     return scored, tier, tokens
 
 
+def _weak_seeds(scored: list[tuple[Entity, float]], tier: str, tokens: set[str], short: set[str]) -> set[str]:
+    """Pick the seeds the query does not name that score below the best, when it names another seed.
+
+    Embedding seeds are matched by meaning rather than by name, so none of them is weak.
+
+    @param scored (list[tuple[Entity, float]]): the entities the query matched, with their scores, best first.
+    @param tier (str): the seeding tier that ran.
+    @param tokens (set[str]): the content tokens from the query.
+    @param short (set[str]): the query's one-character tokens, which name an entity whose whole name equals one.
+    @return (set[str]): the weak seed ids, empty when the query names no seed.
+    """
+    if tier == "embeddings":
+        return set()
+    stems = _stems(tokens)
+    named = {
+        e.id
+        for e, _ in scored
+        if _plain(e.name) in short or any(spells(n, stems, _tokens) for n in (e.name, *e.aliases))
+    }
+    if not named:
+        return set()
+    return {e.id for e, score in scored if score < scored[0][1] and e.id not in named}
+
+
 async def _traverse(
     graph: SelfGraph,
     ns: str,
@@ -1388,12 +1413,14 @@ async def _traverse(
     skip_hubs: bool = False,
     detect_hubs: bool = True,
     terms: frozenset[str] = frozenset(),
+    weak: Collection[str] = (),
 ) -> tuple[dict[str, int], list[Relation], set[str]]:
     """Walk the current-relation graph out from the seeds in BFS or DFS order over prefetched adjacency.
 
     A hub is an entity with at least HUB_DEGREE relations. With skip_hubs, a hub reached from a seed is kept but
     not expanded, so the walk never passes through one. An entity's relations whose type the query names are
-    followed first, so max_nodes never cuts them for a hub's other relations.
+    followed first, so max_nodes never cuts them for a hub's other relations. The weak seeds are walked after the
+    others, into the room max_nodes leaves, and what only they reach is placed past depth.
 
     @param graph (SelfGraph): the open graph.
     @param ns (str): the namespace to traverse.
@@ -1406,35 +1433,40 @@ async def _traverse(
     @param skip_hubs (bool): do not expand hubs other than the seeds.
     @param detect_hubs (bool): probe the degree of boundary entities whose adjacency was never loaded.
     @param terms (frozenset[str]): the query's stems.
+    @param weak (Collection[str]): the seed ids to walk from after the others.
     @return (tuple[dict[str, int], list[Relation], set[str]]): visited entity ids with distance, the relations among
         them, and the visited hubs.
     """
-    adjacency = await _prefetch(graph, ns, seed_ids, depth, prefetch, as_of)
-    start = [(sid, 0) for sid in seed_ids]
-    frontier: deque[tuple[str, int]] = deque(start if strategy == "bfs" else list(reversed(start)))
+    strong = [sid for sid in seed_ids if sid not in weak]
+    adjacency = await _prefetch(graph, ns, strong, depth, prefetch, as_of)
     dist: dict[str, int] = {}
     relations: dict[str, Relation] = {}
-    while frontier and len(dist) < max_nodes:
-        node, d = frontier.popleft() if strategy == "bfs" else frontier.pop()
-        if dist.get(node, depth + 1) <= d:
-            continue
-        dist[node] = d
-        if d >= depth:
-            continue
-        if node not in adjacency:
-            upcoming = frontier if strategy == "bfs" else reversed(frontier)
-            pending = [n for n, nd in upcoming if nd < depth and n not in adjacency]
-            adjacency.update(await _neighbors(graph, ns, list(dict.fromkeys([node, *pending]))[:_PAGE], as_of))
-        if skip_hubs and d > 0 and len(adjacency[node]) >= HUB_DEGREE:
-            continue
-        adjacent = adjacency[node]
-        if terms:
-            adjacent = sorted(adjacent, key=lambda r: _named(r.type, terms) != (strategy == "bfs"))
-        for rel in adjacent:
-            relations[rel.id] = rel
-            other = rel.to_entity if rel.from_entity == node else rel.from_entity
-            if dist.get(other, depth + 1) > d + 1:
-                frontier.append((other, d + 1))
+    for base, starts in ((0, strong), (depth + 1, [sid for sid in seed_ids if sid in weak])):
+        start = [(sid, 0) for sid in starts]
+        frontier: deque[tuple[str, int]] = deque(start if strategy == "bfs" else list(reversed(start)))
+        hops: dict[str, int] = {}
+        while frontier and len(dist) < max_nodes:
+            node, d = frontier.popleft() if strategy == "bfs" else frontier.pop()
+            if hops.get(node, depth + 1) <= d:
+                continue
+            hops[node] = d
+            dist[node] = min(base + d, dist.get(node, base + d))
+            if d >= depth:
+                continue
+            if node not in adjacency:
+                upcoming = frontier if strategy == "bfs" else reversed(frontier)
+                pending = [n for n, nd in upcoming if nd < depth and n not in adjacency]
+                adjacency.update(await _neighbors(graph, ns, list(dict.fromkeys([node, *pending]))[:_PAGE], as_of))
+            if skip_hubs and d > 0 and len(adjacency[node]) >= HUB_DEGREE:
+                continue
+            adjacent = adjacency[node]
+            if terms:
+                adjacent = sorted(adjacent, key=lambda r: _named(r.type, terms) != (strategy == "bfs"))
+            for rel in adjacent:
+                relations[rel.id] = rel
+                other = rel.to_entity if rel.from_entity == node else rel.from_entity
+                if hops.get(other, depth + 1) > d + 1:
+                    frontier.append((other, d + 1))
     missing = [n for n in dist if n not in adjacency]
     for node in dist:
         if node in adjacency:
@@ -2687,6 +2719,7 @@ async def _assemble(
     conflicted: Collection[str] = (),
     unsourced: Collection[str] = (),
     terms: frozenset[str] = frozenset(),
+    late: Collection[str] = (),
 ) -> tuple[str, list[ContextRecord]]:
     """Select ordered context records under the prompt token budget.
 
@@ -2710,6 +2743,8 @@ async def _assemble(
         put after the records they tie with.
     @param terms (frozenset[str]): the query's stems; relations whose type they name come before the newer
         relations they tie with.
+    @param late (Collection[str]): the entity ids only weak seeds reach; the relations that touch one, its
+        preferences, and the decisions that name no other reached entity come after the others of all three kinds.
     @return (tuple[str, list[ContextRecord]]): the budgeted prompt and its complete records.
     """
     lines: list[str] = []
@@ -2744,6 +2779,7 @@ async def _assemble(
 
     passage_cap = budget_tokens * _PASSAGE_BUDGET_PERCENT // 100
     records = [ContextRecord(kind="passage", id=cid, text=text) for text, cid in passages.items()]
+    last: list[ContextRecord] = []
 
     far = len(dist) + 1
     seed_rank = {eid: i for i, eid in enumerate(seed_ids)}
@@ -2770,7 +2806,8 @@ async def _assemble(
             labels.append("unsourced")
         if r.from_entity in hubs or r.to_entity in hubs:
             labels.append("via_hub")
-        records.append(ContextRecord(kind="relation", id=r.id, text=line, labels=labels))
+        group = last if r.from_entity in late or r.to_entity in late else records
+        group.append(ContextRecord(kind="relation", id=r.id, text=line, labels=labels))
 
     def pref_rank(p: Preference) -> tuple[int, bool, float, bool]:
         marked = p.id in conflicted
@@ -2794,7 +2831,7 @@ async def _assemble(
         line = f"{subject} {verb} {value} ({p.key}{about}{since})"
         if p.strength is not None:
             line += f" [strength {p.strength}]"
-        records.append(
+        (last if p.subject_entity in late else records).append(
             ContextRecord(
                 kind="preference",
                 id=p.id,
@@ -2816,13 +2853,15 @@ async def _assemble(
         labels = ["reversed"] if d.status == "reversed" else []
         if d.id in unsourced:
             labels.append("unsourced")
-        records.append(ContextRecord(kind="decision", id=d.id, text="; ".join(parts), labels=labels))
+        reached = [eid for eid in _decision_refs(d) if eid in dist]
+        group = last if reached and all(eid in late for eid in reached) else records
+        group.append(ContextRecord(kind="decision", id=d.id, text="; ".join(parts), labels=labels))
 
     entities = sorted((e for e in entities if not e.placeholder), key=lambda e: dist.get(e.id, far))
     nodes = [ContextRecord(kind="entity", id=e.id, text=_entity_line(e)) for e in entities]
     best = seed_ids[0] if seed_ids else None
     lead = [r for e, r in zip(entities, nodes, strict=True) if e.id == best and r.text != f"{e.name} [{e.type}]"]
-    records = [*records[: len(passages)], *lead, *records[len(passages) :], *(r for r in nodes if r not in lead)]
+    records = [*records[: len(passages)], *lead, *records[len(passages) :], *last, *(r for r in nodes if r not in lead)]
     if rerank is not None and records:
         records = await rerank(records)
     cut = False
@@ -2987,7 +3026,8 @@ async def retrieve(
     entity type the query names by alias or synonym; "embeddings" also ranks entities by the graph embedder and
     fuses the two rankings. While fewer than k entities seed, the preferences whose key and the decisions whose title,
     summary, or rationale holds a query stem seed the entities they name, and those decisions are collected (see
-    _record_seeds).
+    _record_seeds). When the query names a seed, the other matched entities that score below the best are weak: the
+    walk and the context take them last (see _weak_seeds).
     With entity_ids, those entities are the seeds at score 1.0, all of them whatever k is.
 
     Entities with at least HUB_DEGREE relations reached by the walk are listed in hubs, and a context line through
@@ -3035,6 +3075,7 @@ async def retrieve(
     asked = _ops.explicit(as_of)
     valid = None if asked is None else await _ops.preferences_as_of(graph.store, ns, asked)
     matched: list[DecisionTrace] = []
+    weak: set[str] = set()
     if query is None:
         seeds_scored = await _id_seeds(graph, ns, entity_ids or [])
         topic = " ".join(n for e, _ in seeds_scored for n in (e.name, *e.aliases))
@@ -3043,6 +3084,7 @@ async def retrieve(
     else:
         topic, query_tokens = query, _tokens(_code_words(query))
         seeds_scored, seed_tier, _ = await _seed(graph, ns, query, k, seeds, asked, valid)
+        weak = _weak_seeds(seeds_scored, seed_tier, query_tokens, _short_tokens(query))
         seeds_scored, matched = await _record_seeds(graph, ns, query_tokens, seeds_scored, k, as_of, asked, valid)
     seed_ids = [e.id for e, _ in seeds_scored]
     known = {e.id: e for e, _ in seeds_scored}
@@ -3053,11 +3095,13 @@ async def retrieve(
     prefetch = cap if walk == "bfs" else pool
     terms = frozenset(_stems(query_tokens))
     dist, relations, hubs = await _traverse(
-        graph, ns, seed_ids, walk, depth, cap, prefetch, as_of, skip_hubs, terms=terms
+        graph, ns, seed_ids, walk, depth, cap, prefetch, as_of, skip_hubs, terms=terms, weak=weak
     )
+    late = {eid for eid, d in dist.items() if d > depth}
     if strategy == "ppr":
         blocked = hubs - set(seed_ids) if skip_hubs else set()
-        ranks = _ppr_rank(seeds_scored, dist, relations, blocked)
+        restarts = [(e, score * _WEAK_RESTART if e.id in weak else score) for e, score in seeds_scored]
+        ranks = _ppr_rank(restarts, dist, relations, blocked)
         dist = {n: rank for n, rank in ranks.items() if rank < max_nodes}
         relations = _within(relations, dist)
 
@@ -3131,6 +3175,7 @@ async def retrieve(
         {rid for c in conflicts for rid in c.relations},
         {x.id for group in (relations, preferences, decisions) for x in group if x.id not in sources},
         terms,
+        late,
     )
     await _attach_sources(graph, ns, records, sources, read)
     subgraph = Subgraph(entities=entities, relations=relations, preferences=preferences, decisions=decisions)

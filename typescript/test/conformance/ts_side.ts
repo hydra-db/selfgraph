@@ -6273,6 +6273,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   out.retrieval_phrase_ranking = await phraseRanking(graph);
   out.retrieval_rerank = await rerankTiers(graph);
   out.retrieval_plural_seeds = await pluralSeeds(graph);
+  out.retrieval_weak_seeds = await weakSeeds(graph);
   out.search = await searchHits(graph);
   const propertyOrder = new SelfGraph(graph.store, { namespace: `${graph.namespace}_property_order` });
   await propertyOrder.insert.facts({
@@ -7216,6 +7217,46 @@ async function searchHits(graph: SelfGraph): Promise<Record<string, unknown>> {
     await errorOf(() => g.search("a", { kinds: ["edge" as "entity"] })),
     await errorOf(() => g.search("a", { types: [] })),
   ];
+  return out;
+}
+
+/**
+ * Retrieve when the query names one entity and only weakly matches others, under an entity and a token cap.
+ *
+ * @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+ * @return (Promise<Record<string, unknown>>): for each walk, the collected entity ids and the context, and the context without the caps.
+ */
+async function weakSeeds(graph: SelfGraph): Promise<Record<string, unknown>> {
+  const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_weak` });
+  const chain = ["Quartz", "Routekeeper", "Dockside", "Ashgrove"];
+  const entities = chain.map((name) => ({ type: "Thing", name }));
+  const relations = chain.slice(1).map((name, i) => ({
+    from_entity: `thing:${name.toLowerCase()}`,
+    type: "NEEDS",
+    to_entity: `thing:${chain[i]!.toLowerCase()}`,
+  }));
+  for (let i = 0; i < 4; i++) {
+    entities.push({ type: "Thing", name: `Report ${i} of an outage` }, { type: "Thing", name: `Item ${i}` });
+    relations.push({ from_entity: `thing:report-${i}-of-an-outage`, type: "LISTS", to_entity: `thing:item-${i}` });
+  }
+  relations.push({ from_entity: "thing:report-1-of-an-outage", type: "CITES", to_entity: "thing:ashgrove" });
+  const preferences = ["thing:quartz", "thing:report-0-of-an-outage"].map((subject_entity) => ({
+    subject_entity,
+    key: "backup",
+    value_entity: "thing:dockside",
+    stance: "preference" as const,
+  }));
+  const decisions = [
+    { title: "Keep one bus", actor_entity: "thing:quartz" },
+    { title: "File it", actor_entity: "thing:report-0-of-an-outage" },
+  ];
+  await g.insert.facts({ entities, relations, preferences, decisions });
+  const out: Record<string, unknown> = {};
+  for (const strategy of ["bfs", "dfs", "ppr"] as const) {
+    const result = await g.retrieve("Quartz outage", { strategy, max_nodes: 9, budget_tokens: 80 });
+    out[strategy] = { entities: result.subgraph.entities.map((e) => e.id), context: result.context };
+    out[`${strategy}_all`] = (await g.retrieve("Quartz outage", { strategy })).context;
+  }
   return out;
 }
 
@@ -9336,6 +9377,24 @@ export async function supersede(graph: SelfGraph): Promise<Record<string, unknow
     }
   }
   const ended_evidence = (await fixing.relations.evidence(advises.id)).items.map((e) => [e.source_id, e.quote]);
+  const prefArgs = ["person:ann", "employer", "company:acme"] as const;
+  const earlierPref = await fixing.preferences.create(...prefArgs, {
+    id: "preference:z-survey",
+    event_time: "2020-01-01",
+  });
+  const nextPref = await fixing.preferences.create(...prefArgs, { id: "preference:a-note", event_time: "2021-01-01" });
+  const avoidedPref = await fixing.preferences.create(...prefArgs, {
+    id: "preference:review",
+    stance: "disinterest",
+    event_time: "2022-01-01",
+  });
+  const correctedPref = await fixing.preferences.correct(avoidedPref.id, { event_time: "2019-01-01" });
+  const customPreferenceCorrection = [
+    correctedPref.changed,
+    correctedPref.preference.invalidated_by,
+    jsonIso(correctedPref.preference.invalidated_at!),
+    [(await fixing.preferences.get(earlierPref.id))!.id, (await fixing.preferences.get(nextPref.id))!.id],
+  ];
   return {
     warnings,
     versions,
@@ -9363,6 +9422,7 @@ export async function supersede(graph: SelfGraph): Promise<Record<string, unknow
     corrected_too_late,
     ended,
     ended_evidence,
+    custom_preference_correction: customPreferenceCorrection,
   };
 }
 
