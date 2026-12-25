@@ -123,6 +123,14 @@ function suite(spec: StoreSpec): void {
     }
   });
 
+  it("diversity scales reranker scores too far apart to subtract", async () => {
+    const extractor = { extract: async () => ({ entities: [] }) };
+    const g = open({ extractor, reranker: reranker([1e308, 9e307, 8e307, -1e308]) });
+    for (const [i, text] of NOTES.entries()) await g.insert.text(text, { source_id: `note${i}` });
+    const varied = await g.retrieve("Ann Paris office", { diversity: 0.8 });
+    expect(varied.context_records.map((r) => r.text)).toEqual(VARIED);
+  });
+
   it("diversity reorders graph records and keeps the subgraph", async () => {
     const g = await places();
     const plain = await g.retrieve("Ann Paris", { rerank: "lexical" });

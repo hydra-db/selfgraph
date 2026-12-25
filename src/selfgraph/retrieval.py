@@ -2413,8 +2413,9 @@ def _diversify(texts: list[str], scores: list[float], diversity: float) -> list[
     @return (list[int]): the positions, best first; those past the first _MAX_DIVERSE keep their given order.
     """
     words = [_stems(_tokens(_code_words(text))) for text in texts]
-    span = scores[0] - scores[-1] if scores else 0.0
-    relevance = [(score - scores[-1]) / span if span else 1.0 for score in scores]
+    halves = [score / 2 for score in scores]
+    span = halves[0] - halves[-1] if halves else 0.0
+    relevance = [(half - halves[-1]) / span if span else 1.0 for half in halves]
     overlap = [0.0] * len(texts)
     left = list(range(len(texts)))
     picked: list[int] = []

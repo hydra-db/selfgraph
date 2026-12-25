@@ -2674,9 +2674,10 @@ async function rerankScores(graph: GraphAccess, tier: string, query: string, tex
  */
 function diversify(texts: string[], scores: number[], diversity: number): number[] {
   const words = texts.map((text) => stemSet(tokens(codeWords(text))));
-  const least = scores[scores.length - 1]!;
-  const span = scores.length ? scores[0]! - least : 0;
-  const relevance = scores.map((score) => (span ? (score - least) / span : 1));
+  const halves = scores.map((score) => score / 2);
+  const least = halves[halves.length - 1]!;
+  const span = halves.length ? halves[0]! - least : 0;
+  const relevance = halves.map((half) => (span ? (half - least) / span : 1));
   const overlap = texts.map(() => 0);
   const left = texts.map((_, i) => i);
   const picked: number[] = [];

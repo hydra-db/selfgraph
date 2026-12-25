@@ -123,6 +123,11 @@ def test_diversity_moves_repeated_records_down_before_the_budget(rerank):
     assert all(len(found.context_records) < len(NOTES) for found in tight)
 
 
+def test_diversity_scales_reranker_scores_too_far_apart_to_subtract():
+    g = notes(fresh_graph("rerank", extractor=NoEntities(), reranker=Reranker([1e308, 9e307, 8e307, -1e308])))
+    assert [r.text for r in run(g.retrieve("Ann Paris office", diversity=0.8)).context_records] == VARIED
+
+
 def test_diversity_reorders_graph_records_and_keeps_the_subgraph():
     g = places()
     plain = run(g.retrieve("Ann Paris", rerank="lexical"))
