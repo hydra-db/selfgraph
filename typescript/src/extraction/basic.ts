@@ -95,6 +95,18 @@ function nameOf(match: RegExpMatchArray): string {
 }
 
 /**
+ * List the distinct names in a text that capital letters mark, in text order; none runs over a sentence end.
+ *
+ * @param text (string): the text.
+ * @return (string[]): the names.
+ */
+export function capitalizedNames(text: string): string[] {
+  const lines = text.split(SENT).flatMap((part) => pySplitLines(part));
+  const found = lines.flatMap((line) => Array.from(line.matchAll(CAP)));
+  return [...new Set(found.map(nameOf).filter((n) => n))];
+}
+
+/**
  * Heuristic, LLM-free extraction: capitalised runs, with the numbers after them, become entities and neighbours in a sentence are related.
  *
  * @param text (string): the text to extract from.
@@ -104,8 +116,7 @@ function regexExtract(text: string): { entities: RawEntity[]; relations: RawRela
   const entities: RawEntity[] = [];
   const relations: RawRelation[] = [];
   for (const sentence of text.split(SENT)) {
-    const found = pySplitLines(sentence).flatMap((line) => Array.from(line.matchAll(CAP)));
-    const names = [...new Set(found.map(nameOf).filter((n) => n))];
+    const names = capitalizedNames(sentence);
     entities.push(...names.map((name) => ({ type: FALLBACK_TYPE, name })));
     for (let i = 0; i + 1 < names.length; i++) {
       relations.push({ from_name: names[i]!, type: "RELATED_TO", to_name: names[i + 1]! });

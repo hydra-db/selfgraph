@@ -43,7 +43,9 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
   };
   const answers = async (g: SelfGraph): Promise<unknown[]> => {
     const found: unknown[] = [];
-    for (const query of QUERIES) found.push((await g.search(query, { kinds: ["passage"], k: 50 })).hits);
+    for (const query of QUERIES) {
+      found.push((await g.search(query, { kinds: ["passage"], k: 50 })).hits, (await g.retrieve(query)).context);
+    }
     return found;
   };
   const sameAsScan = async (g: SelfGraph, store: SQLiteStore): Promise<void> => {

@@ -48,11 +48,12 @@ See the [retrieval reference](../retrieval.md#how-it-works) for API behavior.
 3. **Assemble.** Passages, relations, preferences, decisions, and entities are
    written nearest or highest-ranked first. A decision is as near as the
    nearest of its actor, outcome, alternatives, and step endpoints, ties going
-   to the lower id. Passages are scored across every
-   source behind the collected entities: a chunk ranks by BM25 over its text
-   and section, ignoring a plain plural ending and splitting code words, then
-   by the nearest entity that cites its
-   source and the chunk id. Passages that share the same section and text count
+   to the lower id. With a query, every quotable
+   chunk of the namespace is scored, as `search` scores passages: a chunk ranks
+   by BM25 over its text and section, ignoring a plain plural ending and
+   splitting code words, then by the chunk id. With `entity_ids`, only the
+   sources behind the collected entities are scored, by their names, ties going
+   to the source of the nearest entity. Passages that share the same section and text count
    once in the corpus; the same text under a different section counts separately.
    A passage score also adds a phrase bonus: for each pair of query words next
    to each other in the query that are also next to each other in the passage,
@@ -65,11 +66,17 @@ See the [retrieval reference](../retrieval.md#how-it-works) for API behavior.
    add this bonus.
    A query's camelCase words also count as their parts for passage scores, as
    `search` reads them.
-   With a query, every quotable chunk in the namespace is also scored by BM25,
-   as `search` scores passages, and its best six are fused with the six behind
-   the collected entities by reciprocal rank (`k=60`), ties going to the
-   collected ones. This quotes a fact held only in passage text.
-   The best six distinct chunks are kept, and take at most 60% of the budget.
+   With a query, the best 40 passages are considered.
+   The first three of these stay first. Then the names in the best eight (runs
+   of capitalized words, as extraction without an LLM reads them, at most 30 per
+   passage) are looked up in the other chunks. A name that 2 to 60 chunks hold
+   links them, a rarer one more strongly, and the linked chunks alternate with
+   the rest of the ranking. So an answer spread over two sources is found even
+   when the second shares no word with the query. A name made only of query
+   words links nothing, and text without capital letters has no links.
+   Then the first passage of each source goes before any source's second, so
+   one of the first three can still move back behind another source. At most 20
+   are kept. They take at most 60% of the budget.
    The context never exceeds `budget_tokens`.
    The first relation, preference, decision, or entity line that does not fit
    ends the context, so a farther line never takes the place of a nearer one.
@@ -103,13 +110,10 @@ statistics and once to score, and keep only the best `k` in memory. A raw Cypher
 write from another process does not change the token, so a graph that already holds
 the index keeps it until the next SDK write. Scoring from the index still grows
 linearly with the graph, but costs far less than reading and tokenizing it.
-Passages read the chunks of every source behind the collected entities twice,
-a batch of source versions per query, once for corpus statistics and once to
-score. They retain one digest per distinct passage for the statistics and only
-the best six passage texts when scoring. That cost
-grows linearly with the number of those sources. A query also reads every
-source version and its chunks once, as `search` does, so that cost grows
-linearly with the stored text.
+Passages read every quotable source version and its chunks once per query, a
+page of versions at a time, and score them from their word counts, so that cost
+grows linearly with the stored text. `SQLiteStore` reads the query's words and
+the linked names' words from its word index instead, without `as_of`.
 
 **Seeding limits.**
 

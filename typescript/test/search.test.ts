@@ -12,7 +12,7 @@ import {
   type SelfGraphOptions,
 } from "../src/index.js";
 import { comparePy } from "../src/internal/py.js";
-import { passageDocs, remember } from "../src/retrieval.js";
+import { passageDocs, passageWords, remember } from "../src/retrieval.js";
 import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempDir } from "./helpers.js";
 
 const SIGNATURE = { signature: "def chargeCard(card)", path: "billing/cards.py" };
@@ -429,12 +429,7 @@ function suite(spec: StoreSpec): void {
 
   it("search and retrieve tokenize each passage once", async () => {
     const g = open();
-    const asked: unknown[] = [];
-    const noIndex = async (_ns: string, words: readonly string[]): Promise<null> => {
-      asked.push(words);
-      return null;
-    };
-    Object.defineProperty(g.store, "passageIndex", { value: noIndex });
+    Object.defineProperty(g.store, "passageIndex", { value: undefined });
     const texts = ["Ann charges every card on Monday.", "Bob paints murals in Zurich on Fridays."];
     for (const [i, text] of texts.entries()) await g.insert.text(text, { source_id: `s${i}` });
     passageDocs.clear();
@@ -443,15 +438,12 @@ function suite(spec: StoreSpec): void {
     const reads = vi.spyOn(passageDocs, "get");
     const writes = vi.spyOn(passageDocs, "set");
     expect(await g.search("charge card", { kinds: ["passage"] })).toEqual(first);
-    expect(asked).toEqual([
-      ["card", "charge"],
-      ["card", "charge"],
-    ]);
     expect((await g.retrieve("Ann charges card")).context).toContain("Ann charges every card");
+    expect(writes).not.toHaveBeenCalled();
     const [ann, bob] = texts.map((text) => ids.contentHash(new TextEncoder().encode(`\n${text}`)));
     const read = (key: string): number => reads.mock.calls.filter(([k]) => k === key).length;
-    expect(read(ann)).toBeGreaterThan(read(bob));
-    expect(writes).not.toHaveBeenCalled();
+    expect(read(ann!)).toBe(read(bob!));
+    expect(cached.get(ann!)).toEqual(passageWords("", texts[0]!).slice(0, 3));
     expect(cached.size).toBe(texts.length);
     expect([...cached].every(([key, doc]) => passageDocs.get(key) === doc)).toBe(true);
     vi.restoreAllMocks();

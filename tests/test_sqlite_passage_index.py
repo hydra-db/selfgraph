@@ -45,7 +45,10 @@ def drop_index(path):
 
 
 def answers(g):
-    return [[h.model_dump() for h in run(g.search(q, kinds=["passage"], k=50)).hits] for q in QUERIES]
+    return [
+        ([h.model_dump() for h in run(g.search(q, kinds=["passage"], k=50)).hits], run(g.retrieve(q)).context)
+        for q in QUERIES
+    ]
 
 
 def assert_same_as_scan(g):
@@ -295,6 +298,7 @@ def test_each_passage_is_indexed_once(tmp_path, monkeypatch):
     chunks = len(run(g.store.match_nodes("words", "Chunk")))
     assert len(counted) == chunks
     run(g.search("retry", kinds=["passage"]))
+    run(g.retrieve("Who owns the invoice?"))
     run(g.insert.text("One more invoice.", source_id="more"))
     run(g.search("invoice", kinds=["passage"]))
     assert len(counted) == chunks + 1
