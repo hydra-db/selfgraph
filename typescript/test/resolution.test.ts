@@ -2122,6 +2122,58 @@ function suite(spec: StoreSpec) {
     }
   });
 
+  it("keeps a judged retirement written since the merge when it unmerges", async () => {
+    const llm: LLMClient = { generate: async ({ output }) => output.parse({ retired: [1] }) };
+    const capped = { type: "ADVISES", from: { types: ["Person"], max_count: 2 } };
+    const schema = { relations: [capped, { type: "WORKS_AT" }] };
+    const g = open({ schema, contradiction: "llm", llm, extraction: "regex" });
+    for (const name of ["Ann", "Annie"]) await g.entities.create(name, "Person");
+    for (const name of ["Acme", "Globex", "Hooli", "Initech"]) await g.entities.create(name, "Company");
+    await g.relations.create("person:annie", "ADVISES", "company:globex", { event_time: "2019-01-01" });
+    await g.relations.create("person:ann", "ADVISES", "company:acme", { event_time: "2020-01-01" });
+    await g.relations.create("person:annie", "ADVISES", "company:initech", { event_time: "2021-01-01" });
+    await g.relations.create("person:ann", "ADVISES", "company:hooli", { event_time: "2022-01-01" });
+    const settling = new SelfGraph(g.store, { namespace: g.namespace, schema, contradiction: "supersede" });
+    const merged = await settling.entities.merge("person:ann", "person:annie");
+    const fact = { from_entity: "person:ann", type: "WORKS_AT", to_entity: "company:hooli", event_time: "2023-01-01" };
+    await g.insert.facts({ relations: [fact] });
+    const judged = async () => (await g.relations.versions(relationId("person:ann", "ADVISES", "company:hooli")))[0]!;
+    expect((await judged()).is_current).toBe(false);
+    await g.entities.unmerge(merged.merges[0]!.id);
+    expect((await judged()).is_current).toBe(false);
+    const advised = (await g.relations.list({ type: "ADVISES" })).items.map((r) => r.to_entity).sort();
+    expect(advised).toEqual(["company:acme", "company:globex", "company:initech"]);
+  });
+
+  it.each([
+    ["under the limit", { from: 2 }, ["annie dan 2000", "ann bob 2003", "annie carl 2015"]],
+    ["by moved history", { from: 1 }, ["ann bob 2000", "dan annie 2006", "annie dan 2010", "annie carl 2015"]],
+    ["joined a retired one", { to: 1 }, ["carl annie 2001", "bob ann 2004", "annie carl 2008", "carl ann 2013"]],
+    ["joined by a retired one", { from: 1 }, ["ann dan 2004", "annie carl 2014", "annie dan 2015", "carl ann 2017"]],
+  ])("leaves current on unmerge what was current before the merge (%s)", async (_, limits, stated) => {
+    const ends = Object.fromEntries(
+      Object.entries(limits).map(([side, max_count]) => [side, { types: ["Person"], max_count }]),
+    );
+    const g = open({ schema: { relations: [{ type: "KNOWS", ...ends }] }, contradiction: "supersede" });
+    await g.insert.facts({
+      entities: ["Ann", "Annie", "Bob", "Carl", "Dan"].map((name) => ({ name, type: "Person" })),
+      relations: stated
+        .map((row) => row.split(" "))
+        .map(([from, to, year]) => ({
+          from_entity: `person:${from}`,
+          type: "KNOWS",
+          to_entity: `person:${to}`,
+          event_time: `${year}-01-01`,
+        })),
+    });
+    const current = async () => (await g.relations.list()).items.map((r) => `${r.from_entity} ${r.to_entity}`).sort();
+    const before = await current();
+    const merged = await g.entities.merge("person:ann", "person:annie");
+    expect(await current()).not.toEqual(before);
+    await g.entities.unmerge(merged.merges[0]!.id);
+    expect(await current()).toEqual(before);
+  });
+
   it.each(["person:ann", "person:annie"])("settles and reverses a manual merge into %s", async (survivor) => {
     const g = open({ schema: SINGLE_EMPLOYER, contradiction: "supersede" });
     await seed(
