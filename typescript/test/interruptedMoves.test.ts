@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 
-import { ConflictError, preferenceId, type SelfGraph } from "../src/index.js";
+import { ConflictError, type LLMClient, preferenceId, type SelfGraph } from "../src/index.js";
 import { L_WRITE_GENERATION } from "../src/labels.js";
 import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
 
@@ -22,7 +22,15 @@ const OPS: Record<string, (g: SelfGraph) => Promise<unknown>> = {
   merge: (g) => g.entities.merge(ACME, WIDGETS),
   retype: (g) => g.entities.retype(WIDGETS, "Vendor"),
   rename_type: (g) => g.maintenance.renameType("PARTNER_OF", "ALLIED_WITH", { kind: "relation", dry_run: false }),
+  bridge: (g) => g.insert.text("Zeta is Acme, or Acme Widgets.", { source_id: "s4", resolver: "fuzzy" }),
 };
+const ZETA = {
+  entities: [{ type: "Company", name: "Zeta", aliases: ["Acme", "Acme Widgets"] }],
+  relations: [],
+  preferences: [],
+  decisions: [],
+};
+const LLM: LLMClient = { generate: async ({ output }) => output.parse(ZETA) };
 
 const sorted = <T>(items: T[]): T[] => items.sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1));
 
@@ -87,7 +95,7 @@ function cutAt(g: SelfGraph, k: number): { count: number; restore: () => void } 
 function suite(spec: StoreSpec) {
   const open = freshGraphs(spec, "moves");
   const graph = async (): Promise<SelfGraph> => {
-    const g = open();
+    const g = open({ llm: LLM });
     const entities = [
       { type: "Company", name: "Acme" },
       { type: "Company", name: "Acme Widgets" },

@@ -1,10 +1,11 @@
 from contextlib import nullcontext
 
 import pytest
-from helpers import AUTO_COMMIT, HYDRADB, fresh_graph, run
+from helpers import AUTO_COMMIT, HYDRADB, FakeLLM, fresh_graph, run
 
 from selfgraph import ConflictError
 from selfgraph._serde import L_WRITE_GENERATION
+from selfgraph.extraction.extractor import _EntitiesOut, _EntityOut
 
 ACME, WIDGETS, ADA, GLOBEX = "company:acme", "company:acme-widgets", "person:ada", "company:globex"
 WRITES = [
@@ -24,11 +25,13 @@ OPS = {
     "merge": lambda g: g.entities.merge(ACME, WIDGETS),
     "retype": lambda g: g.entities.retype(WIDGETS, "Vendor"),
     "rename_type": lambda g: g.maintenance.rename_type("PARTNER_OF", "ALLIED_WITH", kind="relation", dry_run=False),
+    "bridge": lambda g: g.insert.text("Zeta is Acme, or Acme Widgets.", source_id="s4", resolver="fuzzy"),
 }
 
 
 def _graph():
-    g = fresh_graph("moves")
+    zeta = _EntityOut(type="Company", name="Zeta", aliases=["Acme", "Acme Widgets"])
+    g = fresh_graph("moves", llm=FakeLLM({"_EntitiesOut": _EntitiesOut(entities=[zeta])}))
     entities = [
         {"type": t, "name": n} for t, n in (("Company", "Acme"), ("Company", "Acme Widgets"), ("Person", "Ada"))
     ]

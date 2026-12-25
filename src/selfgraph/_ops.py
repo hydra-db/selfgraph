@@ -5182,7 +5182,8 @@ async def list_relations(
 
         return await _scheduled_page(fetch, _relation_of, at, Relation, keep, skip=skip, limit=limit, after=after)
     if at is not None:
-        return _pick_as_of(await every(), _relation_of, at, include_invalidated)[skip : skip + limit]
+        page = _pick_as_of(await every(), _relation_of, at, include_invalidated)[skip : skip + limit]
+        return await with_known_sources(runner, ns, page, at.known)
     if not include_invalidated:
         return [_relation_of(r) for r in await fetch(skip=skip, limit=limit)]
     newest: dict[str, dict] = {}

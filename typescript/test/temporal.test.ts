@@ -1069,24 +1069,25 @@ function suite(spec: StoreSpec): void {
     expect(await counts({ known_at: learned })).toEqual([1]);
   });
 
-  it("relations.get counts the sources known at its known_at", async () => {
+  it("relations.get and list count sources at known_at", async () => {
     const g = open();
     await g.insert.facts({ entities: PEOPLE });
     const facts = { relations: [annAt("acme")] } as never;
     const id = (await g.insert.facts(facts, { source_id: "one" })).relations[0]!.id;
     const counts = async (options: object = {}) => {
       const near = (await g.neighbors("person:ann", options)).relations.find((r) => r.id === id);
-      return [(await g.relations.get(id, options))!.source_count, near!.source_count];
+      const [listed] = (await g.relations.list(options)).items;
+      return [(await g.relations.get(id, options))!.source_count, listed!.source_count, near!.source_count];
     };
     const withOne = await instant();
     await g.insert.facts(facts, { source_id: "two" });
-    expect(await counts({ known_at: withOne })).toEqual([1, 1]);
-    expect(await counts()).toEqual([2, 2]);
+    expect(await counts({ known_at: withOne })).toEqual([1, 1, 1]);
+    expect(await counts()).toEqual([2, 2, 2]);
     const withTwo = await instant();
     await g.sources.retire("two");
-    expect(await counts({ known_at: withOne })).toEqual([1, 1]);
-    expect(await counts({ known_at: withTwo })).toEqual([2, 2]);
-    expect(await counts()).toEqual([1, 1]);
+    expect(await counts({ known_at: withOne })).toEqual([1, 1, 1]);
+    expect(await counts({ known_at: withTwo })).toEqual([2, 2, 2]);
+    expect(await counts()).toEqual([1, 1, 1]);
   });
 
   it("known_at uses historical entity source counts for scoring and results", async () => {
