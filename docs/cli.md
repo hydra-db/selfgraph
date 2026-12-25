@@ -304,7 +304,7 @@ the hits as JSON, best first, with no walk and no context. See
 
 | Flag | Default | Meaning |
 |------|---------|---------|
-| `--type` | | Keep only entities of this type and its subtypes (repeatable). |
+| `--type` | | Keep only entities of this type and its subtypes (repeatable). Passages are kept; add `--kind entity` for entities only. |
 | `--kind` | both | `entity` or `passage`. |
 | `--k` | 20 | Most hits. |
 | `--seeds` | by level | `bm25` or `synonyms`. |

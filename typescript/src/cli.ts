@@ -3069,7 +3069,12 @@ export function buildParser(): Command<[], GlobalOptions> {
   program
     .command("search <query...>")
     .description("rank the entities and passages matching a query; unquoted words join")
-    .option("--type <type>", "keep only entities of this type and its subtypes (repeatable)", collect, [])
+    .option(
+      "--type <type>",
+      "keep only entities of this type and its subtypes, passages stay unless --kind entity (repeatable)",
+      collect,
+      [],
+    )
     .addOption(
       new Option("--kind <kind>", "return only entities or only passages")
         .choices(KINDS)

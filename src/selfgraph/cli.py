@@ -1944,7 +1944,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     se = sub.add_parser("search", help="rank the entities and passages matching a query; unquoted words join")
     se.add_argument("query", nargs="+")
-    se.add_argument("--type", action="append", help="keep only entities of this type and its subtypes (repeatable)")
+    se.add_argument(
+        "--type",
+        action="append",
+        help="keep only entities of this type and its subtypes, passages stay unless --kind entity (repeatable)",
+    )
     se.add_argument("--kind", choices=KINDS, default=None, help="return only entities or only passages")
     se.add_argument("--k", type=int, default=20, help="most hits (default 20)")
     se.add_argument("--seeds", choices=LADDERS["seeds"], default=None, help="seeding tier (default: the level's)")

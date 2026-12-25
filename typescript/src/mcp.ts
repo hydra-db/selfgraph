@@ -1390,7 +1390,7 @@ export const TOOLS: Tool[] = [
       "numbered numbers each context record in its header (GRAPH #3 | ...) and lists it in evidence as {n, kind, id, " +
       "text, source_id, source_version, source_ids}, continuing from the last number of this session, so cite records as " +
       "[n] and check with check_citations. " +
-      "The result holds context, seeds as {id, score}, hubs, conflicts, tiers, and reason, so its size follows budget_tokens. " +
+      "The result holds context, seeds as {id, score, matched}, hubs, conflicts, tiers, and reason, so its size follows budget_tokens. " +
       "include_subgraph also returns subgraph (every collected record, bounded by max_nodes, not by budget_tokens), " +
       "each seed's entity, and context_records.",
     input: {
@@ -1448,11 +1448,11 @@ export const TOOLS: Tool[] = [
         const diagram = subgraphMermaid(result.subgraph);
         if (a.include_subgraph) return { ...result, diagram };
         const { subgraph: _subgraph, context_records: _records, ...rest } = result;
-        return { ...rest, seeds: result.seeds.map(({ id, score }) => ({ id, score })), diagram };
+        return { ...rest, seeds: result.seeds.map(({ id, score, matched }) => ({ id, score, matched })), diagram };
       }
       if (a.include_subgraph) return result;
       const { subgraph: _subgraph, context_records: _records, ...rest } = result;
-      return { ...rest, seeds: result.seeds.map(({ id, score }) => ({ id, score })) };
+      return { ...rest, seeds: result.seeds.map(({ id, score, matched }) => ({ id, score, matched })) };
     },
   }),
   tool({

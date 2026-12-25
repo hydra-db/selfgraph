@@ -63,6 +63,13 @@ def test_search_folds_accents_and_finds_cjk_words():
     assert run(g.search("мои")).hits == []
 
 
+def test_search_and_retrieve_find_a_one_character_cjk_query():
+    g = fresh_graph("search")
+    run(g.insert.text("猫が好きです。", source_id="note", facts={"entities": [{"type": "Person", "name": "Taro"}]}))
+    assert [(h.kind, h.matched) for h in run(g.search("猫")).hits] == [("passage", ["猫"])]
+    assert "猫が好きです。" in run(g.retrieve("猫")).context
+
+
 UNSPACED = [
     ("สมชายทำงานที่ธนาคารกรุงเทพ", "ธนาคาร"),
     ("ສົມພອນເຮັດວຽກຢູ່ທະນາຄານ", "ທະນາຄານ"),

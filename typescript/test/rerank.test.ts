@@ -104,6 +104,24 @@ function suite(spec: StoreSpec): void {
     expect((await g.retrieve("Ann Paris", { budget_tokens: 22 })).context).not.toContain("GRAPH | Paris [City]");
   });
 
+  it("lexical rerank does not score the entity type label", async () => {
+    const g = open();
+    const firms = [0, 1, 2, 3, 4, 5].map((i) => `Firm${i}`);
+    const entities = [
+      { type: "Person", name: "Ann" },
+      ...["Acme", ...firms].map((name) => ({ type: "Company", name })),
+    ];
+    const links = [["WORKS_AT", "Acme"], ...firms.map((n) => ["VISITED", n])];
+    const relations = links.map(([type, n]) => ({
+      from_entity: "person:ann",
+      type: type!,
+      to_entity: `company:${n!.toLowerCase()}`,
+    }));
+    await g.insert.facts({ entities, relations });
+    const result = await g.retrieve("which company employs Ann", { rerank: "lexical", budget_tokens: 60 });
+    expect(result.context).toContain("Ann -[WORKS_AT]-> Acme");
+  });
+
   it.each(["off", "lexical"] as const)("diversity moves repeats down before the budget: %s", async (rerank) => {
     const g = open({ rerank, extractor: { extract: async () => ({ entities: [] }) } });
     for (const [i, text] of NOTES.entries()) await g.insert.text(text, { source_id: `note${i}` });
