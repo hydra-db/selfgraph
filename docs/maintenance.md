@@ -250,7 +250,8 @@ to a number. Strict mode raises `schema_violation` and writes nothing.
 
 - **Rename:** `action="rename", from_key="old", to_key="new"` moves each value
   unchanged. If both keys exist, the entity id appears in `conflicts`; applying while
-  any conflict remains fails with `already_exists` and writes nothing.
+  any conflict remains fails with `already_exists`, naming the first such entity and
+  the key it already has, and writes nothing.
   Source and target keys must differ.
 - **Drop:** `action="drop", key="old"` removes the key wherever present.
 - **Default:** `action="default", key="status", value="active"` fills missing keys.

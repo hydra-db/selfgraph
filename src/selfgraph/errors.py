@@ -700,10 +700,16 @@ class NotFoundError(SelfGraphError):
 class ConflictError(SelfGraphError):
     code: ErrorCode = "already_exists"
 
-    def __init__(self, object_type: str, object_id: str) -> None:
+    def __init__(self, object_type: str, object_id: str, message: str | None = None) -> None:
+        """An error for a write that conflicts with a stored object.
+
+        @param object_type (str): the object type, such as "Entity".
+        @param object_id (str): the id of the stored object.
+        @param message (str | None): a message that replaces the default one.
+        """
         self.object_type = object_type
         self.object_id = object_id
-        super().__init__(f"{object_type} {object_id!r} already exists")
+        super().__init__(message or f"{object_type} {object_id!r} already exists")
 
 
 class SetupError(SelfGraphError):

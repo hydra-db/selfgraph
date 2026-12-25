@@ -216,6 +216,8 @@ def test_descriptions_name_only_served_tools_and_unknown_tools_name_the_profile(
             "pin_namespace",
         ),
         ("nope", True, True, "unknown tool {!r}", "invalid_argument", None),
+        ("retreive", True, True, "unknown tool {!r}; did you mean 'retrieve'?", "invalid_argument", None),
+        ("insert_txt", True, True, "unknown tool {!r}", "invalid_argument", None),
     ):
         err = srv._unknown_tool(name, read_only, "core", pinned)
         assert (str(err), err.code, err.field) == (message.format(name), code, field)
