@@ -34,6 +34,15 @@ const SPEC = {
   ],
 };
 
+const CLOSED_SPEC: Schema = {
+  entities: [
+    { name: "Person", closed: true, properties: [{ name: "age", type: "integer" }] },
+    { name: "Manager", parent: "Person", properties: [{ name: "team" }] },
+    { name: "Note" },
+  ],
+  relations: [{ type: "WORKS_AT", closed: true }],
+};
+
 const RULES_SPEC = {
   entities: [
     {
@@ -655,6 +664,66 @@ describe("schema through the client", () => {
     await expect(strict.relations.create("person:p", "WORKS_AT", "tool:t")).rejects.toThrow(
       "to entity tool:t is not one of ['Company']",
     );
+  });
+
+  it("reports undeclared properties of closed types and names the closest type to an unknown one", async () => {
+    const graph = open({ schema: CLOSED_SPEC });
+    const result = await graph.insert.facts({
+      entities: [
+        { type: "Person", name: "Ann", properties: { agee: 41 } },
+        { type: "Manager", name: "Bo", properties: { age: 5, team: "x", boss: "y" } },
+        { type: "Note", name: "N", properties: { any: 1 } },
+        { type: "Persons", name: "Cy" },
+      ],
+      relations: [
+        { from_entity: "person:ann", type: "WORKS_AT", to_entity: "note:n", properties: { since: 1 } },
+        { from_entity: "person:ann", type: "WORKS_ATT", to_entity: "note:n" },
+      ],
+    });
+    expect(result.warnings.map((w) => w.message)).toEqual([
+      "entity person:ann property 'agee' is not declared",
+      "entity manager:bo property 'boss' is not declared",
+      "entity persons:cy has unknown type 'Persons'; did you mean 'Person'?",
+      "relation person:ann -WORKS_AT-> note:n property 'since' is not declared",
+      "relation person:ann -WORKS_ATT-> note:n has unknown type 'WORKS_ATT'; did you mean 'WORKS_AT'?",
+    ]);
+  });
+
+  it("lists each violation on a strict schema_violation", async () => {
+    const graph = open({ schema: CLOSED_SPEC, schema_mode: "strict" });
+    const error = await graph.insert
+      .facts({
+        entities: [
+          { type: "Robot", name: "R2" },
+          { type: "Person", name: "Ann", properties: { age: "old", agee: 41 } },
+        ],
+      })
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ValidationError);
+    expect((error as ValidationError).code).toBe("schema_violation");
+    expect((error as ValidationError).violations).toEqual([
+      {
+        code: "unknown_entity_type",
+        message: "entity robot:r2 has unknown type 'Robot'",
+        item: "robot:r2",
+        property: null,
+        value: "Robot",
+      },
+      {
+        code: "property_type_mismatch",
+        message: "entity person:ann property 'age' should be integer",
+        item: "person:ann",
+        property: "age",
+        value: "old",
+      },
+      {
+        code: "undeclared_property",
+        message: "entity person:ann property 'agee' is not declared",
+        item: "person:ann",
+        property: "agee",
+        value: 41,
+      },
+    ]);
   });
 
   it("rejects entity and relation writes in strict mode before writing, ahead of a conflict", async () => {

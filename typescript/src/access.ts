@@ -38,6 +38,7 @@ import {
   requireSchemaForMode,
   requireSchemaNotOlder,
   type SchemaMode,
+  schemaChanges,
 } from "./schema.js";
 import { clamp, type Level, type RerankTier, requireTier, type SeedTier } from "./tiers.js";
 
@@ -256,8 +257,9 @@ export class GraphAccess {
     } else if (outdated !== null) {
       log(`${outdated}; this graph's writes fail with schema_outdated`);
     } else if (stored !== null && !deepEqual(stored, this.schema)) {
+      const changes = schemaChanges(stored, this.schema);
       log(
-        `namespace ${pyRepr(this.namespace)} stores a different schema; this graph uses the one passed and stores it on its next write`,
+        `namespace ${pyRepr(this.namespace)} stores a different schema${changes ? ` (${changes})` : ""}; this graph uses the one passed and stores it on its next write`,
       );
     }
     this.schemaUnsaved = !deepEqual(stored, this.schema);

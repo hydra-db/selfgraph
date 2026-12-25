@@ -13,6 +13,7 @@ import {
 } from "../models.js";
 import { evidenceFromInputs } from "../ops.js";
 import type { GraphPrimitives } from "../protocols.js";
+import { unknownTypeHint } from "../schema.js";
 import { hasControl, keysOf, requireInt, typeName } from "../validate.js";
 
 const MAX_OFFSET = 2 ** 31;
@@ -193,7 +194,7 @@ export abstract class Resource {
    */
   protected typeWarnings(kind: string, type: string, declared: boolean, field: string): InsertWarning[] {
     if (declared || this.graph.schemaMode === "off") return [];
-    const message = `${kind} type ${pyRepr(type)} is not in the schema`;
+    const message = `${kind} type ${pyRepr(type)} is not in the schema${unknownTypeHint(kind, type, this.graph.schema)}`;
     if (this.graph.schemaMode === "strict") throw new ValidationError(message, { code: "schema_violation", field });
     return [insertWarning(`unknown_${kind}_type`, message)];
   }

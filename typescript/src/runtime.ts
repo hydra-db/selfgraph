@@ -761,7 +761,8 @@ export function readJson(path: string, field?: string): unknown {
  */
 function jsonSetting<T>(value: string | T | null, what: string): T | null {
   if (typeof value !== "string") return value;
-  return (value.trimStart().startsWith("{") ? parseJson(value, ` in the inline ${what}`) : readJson(value)) as T;
+  if (value.trimStart().startsWith("{")) return parseJson(value, ` in the inline ${what}`) as T;
+  return parseJson(readText(value), ` in ${pyRepr(value)} (the ${what} file must be JSON)`) as T;
 }
 
 const W = `[${PY_WORD_CLASS}]`;

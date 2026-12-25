@@ -42,6 +42,7 @@ report = await graph.readiness()
 | `missing_required_property` | With a schema, an entity or current relation lacks a required property. |
 | `property_type_mismatch` | With a schema, a stored property value is not of its declared type. |
 | `property_rule_violation` | With a schema, a stored property value breaks its `enum`, `minimum`, `maximum`, or `pattern`. |
+| `undeclared_property` | With a schema, an entity or current relation of a `closed` type has a property the type does not declare. |
 | `endpoint_type_violation` | With a schema, a current relation joins entity types the schema does not allow at that end. |
 | `cardinality_violation` | With a schema, an entity has more current relations of a type than its `max_count`. The sample holds the entity. `min_count` is not checked. |
 | `unresolved_placeholder` | A [placeholder](inserting.md#references-to-entities-not-yet-inserted) that no insert has filled in yet. |

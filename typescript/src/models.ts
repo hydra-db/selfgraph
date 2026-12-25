@@ -364,6 +364,19 @@ export function insertWarning(code: string, message: string): InsertWarning {
   return { code, message, source_id: null, chunk_id: null, merge_id: null };
 }
 
+export interface SchemaViolation {
+  /** The warning code the write would raise in warn mode. */
+  code: string;
+  /** The same text as the warning. */
+  message: string;
+  /** The entity or relation id, or for a relation without one, from -TYPE-> to. */
+  item: string;
+  /** The property at fault, if any. */
+  property: string | null;
+  /** What the item has: the property value, the unknown type, the endpoint id, or the relation count. */
+  value: JsonValue;
+}
+
 export interface MergeRewrite {
   /** relation, preference, or decision. */
   kind: "relation" | "preference" | "decision";
@@ -1340,6 +1353,7 @@ export interface LintIssue {
     | "missing_required_property"
     | "property_type_mismatch"
     | "property_rule_violation"
+    | "undeclared_property"
     | "endpoint_type_violation"
     | "cardinality_violation"
     | "unresolved_placeholder"

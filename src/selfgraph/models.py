@@ -55,6 +55,7 @@ __all__ = [
     "DecisionTrace",
     "InsertResult",
     "InsertWarning",
+    "SchemaViolation",
     "HeldFact",
     "Page",
     "PlanNode",
@@ -546,6 +547,17 @@ class InsertWarning(BaseModel):
     source_id: str | None = Field(default=None, description="The source the warning is about, if any.")
     chunk_id: str | None = Field(default=None, description="The chunk the warning is about, if any.")
     merge_id: str | None = Field(default=None, description="The merge record to pass to unmerge, for entity_merged.")
+
+
+class SchemaViolation(BaseModel):
+    code: str = Field(description="The warning code the write would raise in warn mode.")
+    message: str = Field(description="The same text as the warning.")
+    item: str = Field(description="The entity or relation id, or for a relation without one, from -TYPE-> to.")
+    property: str | None = Field(default=None, description="The property at fault, if any.")
+    value: JsonValue = Field(
+        default=None,
+        description="What the item has: the property value, the unknown type, the endpoint id, or the relation count.",
+    )
 
 
 class Entity(BaseModel):
@@ -1844,6 +1856,7 @@ class LintIssue(BaseModel):
         "missing_required_property",
         "property_type_mismatch",
         "property_rule_violation",
+        "undeclared_property",
         "endpoint_type_violation",
         "cardinality_violation",
         "unresolved_placeholder",

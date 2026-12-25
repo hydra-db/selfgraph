@@ -10,8 +10,11 @@ import sys
 import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import unquote
+
+if TYPE_CHECKING:
+    from .models import SchemaViolation
 
 __all__ = [
     "ErrorCode",
@@ -357,6 +360,10 @@ WARNING_HINTS: dict[str, str] = {
         "A property value breaks a rule its schema declares: `enum`, `minimum`, `maximum`, or `pattern`. Write a "
         "value the message allows, or ask the user to change the rule."
     ),
+    "undeclared_property": (
+        "A property is not declared on a type the schema marks `closed`. Use a declared property name, or ask the "
+        "user to declare the property."
+    ),
     "cardinality_violation": (
         "An entity has fewer relations of a type in this insert than the schema's `min_count`. Add the "
         "missing relations, or check the schema with the user."
@@ -681,7 +688,23 @@ class SelfGraphError(Exception):
 
 
 class ValidationError(SelfGraphError):
-    pass
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        code: ErrorCode | None = None,
+        field: str | None = None,
+        violations: list[SchemaViolation] | None = None,
+    ) -> None:
+        """An error for input that fails validation, listing each schema violation of a strict write.
+
+        @param message (str): what happened, with the fix when one applies.
+        @param code (ErrorCode | None): the code, or None for the class default.
+        @param field (str | None): the argument, key, or setting at fault, when one is.
+        @param violations (list[SchemaViolation] | None): for schema_violation, each violation found.
+        """
+        super().__init__(message, code=code, field=field)
+        self.violations = violations or []
 
 
 class NotFoundError(SelfGraphError):

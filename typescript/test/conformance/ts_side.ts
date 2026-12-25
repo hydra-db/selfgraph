@@ -186,6 +186,7 @@ import {
   renderSchemaCatalog,
   requireSchemaNotOlder,
   Schema,
+  schemaChanges,
   validateAgainstSchema,
 } from "../../src/schema.js";
 import { decodeEntity } from "../../src/serde.js";
@@ -390,6 +391,25 @@ const RULES_SPEC = {
     { name: "Part", parent: "Item", properties: [{ name: "qty", type: "integer", maximum: 5 }] },
   ],
   relations: [{ type: "HOLDS", properties: [{ name: "since", type: "integer", minimum: 1900 }] }],
+};
+
+const CLOSED_SPEC = {
+  entities: [
+    { name: "Item", closed: true, properties: [{ name: "qty", type: "integer" }] },
+    { name: "Part", parent: "Item" },
+  ],
+  relations: [{ type: "HOLDS", closed: true }],
+};
+
+const CLOSED_CASE = {
+  entities: [
+    { type: "Part", name: "x", properties: { qty: 1, color: "red", gone: null } },
+    { type: "items", name: "y" },
+  ],
+  relations: [
+    { from_entity: "part:x", type: "HOLD", to_entity: "part:x" },
+    { from_entity: "part:x", type: "HOLDS", to_entity: "part:x", properties: { since: 1 } },
+  ],
 };
 
 const RULES_CASES: Array<[string, JsonObject]> = [
@@ -1322,7 +1342,7 @@ function droppedExtractedItems(): { extraction: unknown; warnings: unknown } {
 /**
  * Check the value rules a schema property declares.
  *
- * @return (Record<string, unknown>): the parsed schema, the warnings per case, the prompt, the exports with what they drop, the error per invalid rule, and what each pattern accepts.
+ * @return (Record<string, unknown>): the parsed schema, the warnings per case, the prompt, the exports with what they drop, the error per invalid rule, what each pattern accepts, and the closed type warnings with the change from the rules schema.
  */
 function propertyRules(): Record<string, unknown> {
   const ruleWarnings = (schema: ParsedSchema, type: string, properties: JsonObject) =>
@@ -1348,6 +1368,13 @@ function propertyRules(): Record<string, unknown> {
       unknownKeyError("schema", { entities: [{ name: "T", properties: [{ name: "p", ...rule }] }] }),
     ),
     patterns: PATTERNS.map(patternOutcome),
+    closed: [
+      validateAgainstSchema(Extraction.parse(CLOSED_CASE), Schema.parse(CLOSED_SPEC)).map(({ code, message }) => ({
+        code,
+        message,
+      })),
+      schemaChanges(schema, Schema.parse(CLOSED_SPEC)),
+    ],
   };
 }
 
