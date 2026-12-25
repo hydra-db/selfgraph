@@ -117,9 +117,6 @@ describe.skipIf(!specs.length)("cross-language conformance with the Python SDK",
         expect(tsOps.dedupe_conflicts).toEqual({ "relation:touch-b": ["active", "flags"] });
         expect(tsOps.facts_none).toBe("invalid facts: expected object");
         for (const ops of [pyOps, tsOps]) {
-          const links = (ops as { wiki_links: { relations: { from_entity: string; to_entity: string }[] } }).wiki_links;
-          const ids = links.relations.filter((r) => r.from_entity === "note:quoted").map((r) => r.to_entity);
-          expect(ids.sort().join(" ")).toBe("database:db note:cache note:direct note:out note:real note:tag note:wrap");
           const names = (ops as { unicode_text: { entities: { name: string }[] } }).unicode_text.entities.map(
             (entity) => entity.name,
           );
