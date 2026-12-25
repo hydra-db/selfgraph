@@ -129,9 +129,10 @@ such as `curl URL | selfgraph insert facts -` gets the whole input.
 | `mcp` | Runs the [MCP](mcp.md) server over stdio with the global flags, or over streamable HTTP with `--transport http`, `--host`, `--port`, `--token`, and `--allowed-host` ([over HTTP](mcp.md#over-http)). `--tools` picks the [tool profile](mcp.md#tool-profiles), `--read-only` serves only its read tools, `--pin-namespace` keeps it in one namespace, and `--allow-remote-code` lets `index_code` fetch remote git URLs. |
 | `studio` | Opens [Studio](studio.md), a web app on `127.0.0.1` to browse and repair the graph, with `--port`, `--no-open`, and `--read-only`. Needs the `mcp` extra; Python only. |
 | `install` | Adds the MCP server to an agent's config. See [`install`](#install). |
+| `analyze` | Indexes this folder's code and docs, sets up an agent, and prints a first query. See [`analyze`](#analyze). |
 | `schema codegen FILE` | Emits [typed models](schema.md#generating-typed-models) in the CLI's SDK language. `-` reads schema JSON from stdin. |
 | `schema from-tables FILE` | Drafts schema JSON from table metadata, reading no rows and opening no connection. `-` reads stdin. |
-| `schema` | Prints the active schema, `--schema` or else the namespace's stored one, or `null` with a hint on stderr. `schema import FILE` and `schema export` convert from and to a [Neo4j graph schema](schema.md#neo4j-graph-schema-interop); `schema export --to ossie` prints an [Apache Ossie ontology](schema.md#apache-ossie-export). `schema suggest` [suggests a schema](schema.md#suggesting-a-schema-from-the-graph) from the stored types, with `--extend`, `--min-count N`, and `--format selfgraph` or `neo4j`. Importing a file that is already a SelfGraph schema fails with a hint to pass it as `--schema`. |
+| `schema` | Prints the active schema, `--schema` or else the namespace's stored one, or `null` with a hint on stderr. `schema import FILE` and `schema export` convert from and to a [Neo4j graph schema](schema.md#neo4j-graph-schema-interop); `schema export --to ossie` prints an [Apache Ossie ontology](schema.md#apache-ossie-export-and-import), and `schema import --from ossie FILE` reads one. `schema suggest` [suggests a schema](schema.md#suggesting-a-schema-from-the-graph) from the stored types, with `--extend`, `--min-count N`, and `--format selfgraph` or `neo4j`. Importing a file that is already a SelfGraph schema fails with a hint to pass it as `--schema`. |
 | `readiness` | Prints whether the store is reachable and the namespace holds data, with counts (also by entity and relation type) and lint ([readiness](trust.md#readiness)). Exits 1 when not ready. |
 | `namespaces` | Prints `active`, the `--namespace` in use, and `namespaces`: each namespace in the store that holds entities, sources, or decisions, with its entity and current relation counts. The MCP `list_namespaces` tool prints the same ([several graphs](mcp.md#several-graphs)). |
 | `check-answerable` | Judges whether the graph holds what a question asks about. Unquoted words join into one question; `--term` (repeatable) checks given phrases instead, with `--as-of`, `--known-at`, and `--depth` ([check_answerable](trust.md#check_answerable)). |
@@ -158,7 +159,7 @@ such as `curl URL | selfgraph insert facts -` gets the whole input.
 | `entity` | `create`, `get`, `list`, `find`, `evidence`, `merges`, `unmerge`, `retype ID TYPE`, `update`, `delete`. `list --placeholder` lists only placeholders. |
 | `relation` | `create`, `get`, `list`, `versions`, `evidence`, `update`, `certify ID --by NAME`, `uncertify`, `delete`. |
 | `preference` | `create`, `get`, `list`, `versions`, `update`, `delete`. |
-| `source` | `list`, `get ID`, `retire ID [--at TIME]`, `erase ID --yes` ([Sources](resources.md#sources)). `erase` needs `--yes`, or `--dry-run` to print what it would delete and write nothing. |
+| `source` | `list`, `get ID`, `check ID FILE`, `retire ID [--at TIME]`, `erase ID --yes` ([Sources](resources.md#sources)). `erase` needs `--yes`, or `--dry-run` to print what it would delete and write nothing. `check` compares the stored evidence quotes with the text in `FILE`, or `-` for stdin, and prints the ones that drifted. |
 | `decision` | `create`, `get`, `list`, `update`, `delete`. `create` without `--step` records no steps. |
 | `maintenance` | `decay`, `prune`, `run --every INTERVAL` ([prune on a schedule](maintenance.md#schedule)), `dedupe-relations`, `migrate-attributes TYPE ACTION [--from-key KEY --to-key KEY] [--key KEY --value LITERAL]`, `rename-type OLD NEW [--relation]`, `duplicate-entities`. The five write operations print the plan or scores, and write only with `--apply`. A plan has no `deleted` counts. A prune `note` appears only in the JSON. `prune` and `run` also take `--max-delete N`, which fails an apply with `delete_limit` when the plan lists more than N entities and relations. `duplicate-entities` takes `--type`, `--threshold`, and `--limit` and never writes. See [Maintenance](maintenance.md). |
 
@@ -228,6 +229,31 @@ install ran in, so every project opens the same file. The Claude Code skill's
 `scripts/readiness.sh` exports the entry's store, uri, database, tenant, sub-tenant, and namespace, so it checks
 the store the server opens. A value that holds a credential is never written there; the
 script reads it from the environment it runs in.
+
+### `analyze`
+
+```bash
+selfgraph analyze claude
+selfgraph --store sqlite analyze
+```
+
+`analyze [AGENT ...]` goes from an empty project to an agent that can read
+its graph:
+
+1. Works out the same files as [`install`](#install), and stops if a check fails.
+2. Runs `code index .`, then `sync docs` when the folder has a `docs` folder. It uses
+   the store in the agent's entry, so the agent reads the graph it builds. Code of files
+   that are gone stays; `code index .` retires it.
+3. Writes the agent's files.
+4. Prints what was indexed, what calls the most called function in the first
+   1,000 calls, not counting calls to itself, and the command that asks for it again.
+
+It never calls an LLM, whatever LLM settings are given, so docs go through the
+regex or spaCy [extraction tier](tiers.md). Reading code needs the grammars
+([Code](code.md)). If indexing fails, no agent file is written. It exits 1 when a
+docs file fails to sync, and stops with `invalid_argument` when the named agents'
+entries open different stores or namespaces, or an in-memory store. Other settings come
+from the first agent's entry. Run it again at any time; unchanged files are skipped.
 
 ### `retrieve`
 

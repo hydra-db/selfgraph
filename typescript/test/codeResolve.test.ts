@@ -227,7 +227,13 @@ describe.skipIf(!available("rust"))("Rust call resolution", () => {
     const g = open();
     await g.code.index(RUST);
     expect((await resolved(g)).filter((line) => line.startsWith("IMPORTS")).sort()).toEqual(
-      ["IMPORTS file:src/lib.rs file:src/buf.rs path", "IMPORTS file:tests/parse.rs file:src/parse.rs path"].sort(),
+      [
+        "IMPORTS file:src/lib.rs file:src/buf.rs path",
+        "IMPORTS file:tests/parse.rs file:src/parse.rs path",
+        "IMPORTS file:src/nested.rs file:src/parse.rs path",
+        "IMPORTS file:src/nested.rs file:src/units.rs path",
+        "IMPORTS file:src/nested.rs file:src/units/deep.rs path",
+      ].sort(),
     );
     expect((await resolved(g)).filter((line) => !line.startsWith("IMPORTS")).sort()).toEqual(
       [
@@ -241,6 +247,12 @@ describe.skipIf(!available("rust"))("Rust call resolution", () => {
         "CALLS function:tests/parse.rs:parse method:src/parse.rs:parser.next member",
         "CALLS function:tests/parse.rs:parse method:src/parse.rs:parser.done member",
         "CALLS function:tests/parse.rs:parse function:src/lib.rs:helper import",
+        "CALLS function:src/nested.rs:run function:src/units.rs:one import",
+        "CALLS function:src/nested.rs:run function:src/units.rs:two import",
+        "CALLS function:src/nested.rs:run function:src/units.rs:five import",
+        "CALLS function:src/nested.rs:run function:src/units/deep.rs:three import",
+        "CALLS function:src/nested.rs:run function:src/units/deep.rs:four import",
+        "CALLS function:src/nested.rs:run method:src/parse.rs:parser.new import",
       ].sort(),
     );
   });

@@ -559,13 +559,17 @@ await graph.decisions.create(
 ## Sources
 
 Every `source_id` an insert or a sync wrote is a source. `graph.sources` lists
-them, reads one, retires one, and erases one, whether it came in as text, as
-facts, or as a synced file.
+them, reads one, checks its quotes against its current text, retires one, and
+erases one, whether it came in as text, as facts, or as a synced file.
 
 ```python
 page = await graph.sources.list(limit=50)
 crm = await graph.sources.get("crm-export-2024")
 print(crm.source_version, crm.entities, crm.relations)
+
+check = await graph.sources.check_quotes("crm-export-2024", "Ann now advises Globex.")
+for drift in check.drifted:
+    print(drift.relation_id, drift.status, drift.evidence.quote)
 
 result = await graph.sources.retire("crm-export-2024")
 print(result.source_diff.retired, result.warnings)
@@ -581,6 +585,25 @@ await graph.sources.erase("crm-export-2024")
   `retired_at`, and how many `entities`, `relations`, `preferences`, and
   `decisions` its current versions back.
 - `get` returns `None` for a source the namespace never stored.
+- `check_quotes` compares the evidence quotes stored for a source with the text
+  you pass and writes nothing. It returns a `QuoteCheck` with `intact`, the
+  number of quotes still in place, and `drifted`, one `QuoteDrift` per quote
+  that is not, each with its `relation_id`, `status`, and stored `evidence`:
+
+  | `status` | Meaning |
+  |----------|---------|
+  | `moved` | The text holds the quote once, at another place, given in `start_offset` and `end_offset`. |
+  | `ambiguous` | The text holds the quote more than once, and not where it was. |
+  | `changed` | The text no longer holds the quote, and its old place now reads something else. |
+  | `gone` | The text no longer holds the quote, and it ends before the old place, or none was stored. |
+
+  Quotes match as `insert.text` matches them, ignoring case and runs of
+  whitespace, and the text is masked by the graph's `redact` or the call's own.
+  A quote stored without offsets is intact when the text holds it once. Only
+  quotes that back a current relation from a current version of the source, or
+  that were added by hand, are checked, so run it before you insert the new
+  text. Evidence with no quote is not counted. An unknown `source_id` that no
+  evidence cites raises `NotFoundError`.
 - `retire` does what `insert.sync` does for a removed file (see
   [Replacing a source](inserting.md#replacing-a-source)): a relation or
   preference only this source states is retired, a decision is marked reversed,
@@ -620,9 +643,11 @@ await graph.sources.erase("crm-export-2024")
   but without their properties. On SQLite the erased text also leaves the
   database file once the graph is closed; see [backends](backends.md).
 - TypeScript takes the same calls: `graph.sources.list({ limit })`,
-  `graph.sources.get(id)`, `graph.sources.retire(id, { at })`, and
+  `graph.sources.get(id)`, `graph.sources.checkQuotes(id, text, { redact })`,
+  `graph.sources.retire(id, { at })`, and
   `graph.sources.erase(id, { dry_run })`.
-- The CLI has `selfgraph source list`, `source get ID`, `source retire ID`, and
+- The CLI has `selfgraph source list`, `source get ID`, `source check ID FILE`
+  (`-` reads the text from stdin), `source retire ID`, and
   `source erase ID --yes` ([CLI](cli.md#commands)). The MCP server has
   `list_sources`, `get_source`, and `forget_source` ([MCP](mcp.md#tools)).
 

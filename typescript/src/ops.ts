@@ -237,6 +237,18 @@ function requireIdMatchesType(eid: string, type: string): void {
 }
 
 /**
+ * Compare two preference strengths, allowing for FalkorDB returning a stored float at 15 significant digits.
+ *
+ * @param left (number | null | undefined): the first strength.
+ * @param right (number | null | undefined): the second strength.
+ * @return (boolean): whether they are the same strength.
+ */
+function sameStrength(left: number | null | undefined, right: number | null | undefined): boolean {
+  if (left == null || right == null) return left === right;
+  return Math.abs(left - right) <= 1e-14 * Math.max(Math.abs(left), Math.abs(right));
+}
+
+/**
  * Validate an entity's type, name, and resolved id before writing.
  *
  * @param eid (unknown): the resolved entity id.
@@ -3037,11 +3049,12 @@ export async function deleteRelations(
   for (const batch of batches(found, RELATION_ID_BATCH)) {
     if (runner.deleteEdgesFrom) {
       const sources = batch.flatMap((rid) => versions.get(rid)!.map((e) => e.from_id));
-      counts.deleted_relation_versions += await runner.deleteEdgesFrom(ns, batch, sources);
+      await runner.deleteEdgesFrom(ns, batch, sources);
     } else {
-      for (const rid of batch) counts.deleted_relation_versions += await runner.deleteEdges(ns, rid);
+      for (const rid of batch) await runner.deleteEdges(ns, rid);
     }
   }
+  counts.deleted_relation_versions = [...versions.values()].flat().length;
   await deleteNodesWhere(runner, ns, L_EVIDENCE, "target_id", found);
   counts.warnings = certifiedDeleted(newest);
   counts.restored_relations = await resettleEndpoints(runner, ns, newest, caps, at);
@@ -4178,6 +4191,8 @@ export interface ContradictionOptions {
   values?: ReadonlyArray<readonly StatedValues[]>;
   /** The ids the source states again after its current text dropped them (see returnedTargets); one a rival retired comes back even when nothing about it changed, starting at the write when its stored start is before that retirement. */
   returned?: ReadonlySet<string>;
+  /** Each stored relation the caller is about to delete to the input id it moves to, or undefined when nothing replaces it. One counts toward max_count only when it joins a relation that was already current, so the endpoint keeps the place it held. */
+  replaces?: ReadonlyMap<string, string | undefined>;
 }
 
 /**
@@ -4190,7 +4205,7 @@ export interface ContradictionOptions {
  * @param ns (string): the namespace.
  * @param options (ContradictionOptions): the mode and the max_count limits.
  * @param ends (Iterable<readonly [string, string, string]>): (normalized type, source id, destination id) of each write.
- * @param drop (ReadonlySet<string>): the ids of retired relations no source states any more, left out of the history.
+ * @param drop (ReadonlySet<string>): the ids of relations that no longer count, current or retired.
  * @return ([Contradictions | null, Map<string, EdgeRow>]): the tracker, or null when off, and the rows read.
  */
 async function contradictionCheck(
@@ -4204,11 +4219,13 @@ async function contradictionCheck(
   if (contradiction === "off" || !caps?.size) return [null, new Map()];
   const every = new Map<string, EdgeRow[]>();
   const [existing, history] = await constrainedCurrent(runner, ns, caps, ends, every, contradiction === "supersede");
+  const counted = (rows: Map<string, EdgeRow>) =>
+    [...rows].filter(([rid]) => !drop.has(rid)).map(([, edge]) => relationOf(edge));
   const tracker = new Contradictions(
     caps,
     contradiction,
-    [...existing.values()].map(relationOf),
-    [...history.values()].filter((edge) => !drop.has(idOf(edge.props))).map(relationOf),
+    counted(existing),
+    counted(history),
     new Map([...every].map(([rid, edges]) => [rid, edges.map(relationOf)])),
   );
   return [tracker, new Map([...history, ...existing])];
@@ -4714,6 +4731,9 @@ export async function upsertRelations(
     keyed.map((k) => [k.rid, k.rel] as const),
   );
   for (const [rid, edge] of stored) if (edge.props.is_current) foundCurrent(claims.get(rid)!);
+  const drop = new Set(
+    [...(options.replaces ?? [])].filter(([, to]) => !stored.get(to ?? "")?.props.is_current).map(([old]) => old),
+  );
   const [records, counts] = await planEvidence(
     runner,
     ns,
@@ -4730,6 +4750,7 @@ export async function upsertRelations(
     ns,
     options,
     keyed.map((k) => [k.rtype, k.rel.from_entity, k.rel.to_entity] as const),
+    drop,
   );
 
   const current = new Map(stored);
@@ -5936,12 +5957,14 @@ export async function schedule(runner: Runner, ns: string, versions: Iterable<Pr
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
  * @param at (Date): the time.
+ * @param relations (boolean): false to read the preferences only.
  * @return (Promise<Map<string, (Relation | Preference)[]> | null>): the versions by id, or null once every scheduled month has passed.
  */
 export async function scheduledVersions(
   runner: Runner,
   ns: string,
   at: Date,
+  relations = true,
 ): Promise<Map<string, (Relation | Preference)[]> | null> {
   const node = (await runner.getNode(ns, L_SCHEDULE, L_SCHEDULE)) ?? {};
   const today = scheduleDay(at);
@@ -5955,9 +5978,10 @@ export async function scheduledVersions(
       if (day >= today) held.add(oid);
     }
   }
-  const ids = [...held].sort(comparePy);
+  const ids = [...held].filter((oid) => relations || lower(oid.split(":", 1)[0]!) !== "relation").sort(comparePy);
   const found = new Map<string, (Relation | Preference)[]>();
-  for (const [rid, edges] of await relationVersions(runner, ns, ids)) found.set(rid, edges.map(relationOf));
+  for (const [rid, edges] of await relationVersions(runner, ns, relations ? ids : []))
+    found.set(rid, edges.map(relationOf));
   for (const batch of batches(
     ids.filter((pid) => !found.has(pid)),
     RELATION_ID_BATCH,
@@ -7523,6 +7547,38 @@ export async function getSource(runner: Runner, ns: string, sourceId: string): P
 }
 
 /**
+ * List the evidence that quotes a source for a current relation, leaving out records from replaced versions.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param sourceId (string): the source id.
+ * @param at (AsOf | null): the default read's time (see readAt), whose scheduled versions decide what is current.
+ * @return (Array<[string, Evidence]>): each relation id with its evidence, by evidence id; throws NotFoundError when the source is not stored and no evidence cites it.
+ */
+export async function sourceQuotes(
+  runner: Runner,
+  ns: string,
+  sourceId: string,
+  at: AsOf | null,
+): Promise<Array<[string, Evidence]>> {
+  const rows = await scan(nodeListing(runner, ns, L_EVIDENCE, { equals: { source_id: sourceId } }), Infinity, BATCH);
+  if (!rows.length && (await runner.getNode(ns, L_SOURCE, ids.sourceNodeId(sourceId))) === null) {
+    throw new NotFoundError("Source", sourceId, undefined, { namespace: ns });
+  }
+  const quoted = rows.filter((row) => pyStrip((row.quote as string | null | undefined) ?? ""));
+  const versions = await evidenceVersions(runner, ns, quoted);
+  const live = quoted.filter((row) => !versions.get(row.source_version as string)?.replaced_by);
+  const edges = await relationVersions(runner, ns, dedupList(live.map((row) => row.target_id as string)));
+  const current = (rid: string): boolean =>
+    at?.scheduled?.has(rid)
+      ? at.scheduled.get(rid) !== null
+      : (edges.get(rid)?.some((edge) => Boolean(edge.props.is_current)) ?? false);
+  return live
+    .filter((row) => current(row.target_id as string))
+    .map((row) => [row.target_id as string, decodeEvidence(row)]);
+}
+
+/**
  * List stored sources in id order.
  *
  * @param runner (Runner): the graph runner.
@@ -8248,6 +8304,78 @@ function valueChanged(pref: Preference, rivals: readonly Preference[]): InsertWa
 }
 
 /**
+ * Report the conflicts that relations and preferences a merge moved are left in, retiring none of them.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param relations (readonly Relation[]): the relations the merge wrote; one that is not current is skipped.
+ * @param preferences (readonly Preference[]): the preferences the merge wrote; one that is not current is skipped.
+ * @param caps (ReadonlyMap<string, RelationCap> | null): the schema's max_count limits, or null without a schema.
+ * @return (InsertWarning[]): a "contradiction" warning per relation over a max_count and per preference whose opposite stance is current, and the "preference_value_changed" warnings.
+ */
+export async function movedConflicts(
+  runner: Runner,
+  ns: string,
+  relations: readonly Relation[],
+  preferences: readonly Preference[],
+  caps: ReadonlyMap<string, RelationCap> | null,
+): Promise<InsertWarning[]> {
+  const limits = caps ?? new Map<string, RelationCap>();
+  const ends = new Map<string, Set<string>>();
+  for (const rel of relations) {
+    const cap = limits.get(rel.type);
+    for (const [side] of cap?.limits ?? []) {
+      for (const stored of cap!.types) {
+        const key = JSON.stringify([side, stored]);
+        ends.set(key, (ends.get(key) ?? new Set()).add(side === "from" ? rel.from_entity : rel.to_entity));
+      }
+    }
+  }
+  const rows: EdgeRow[] = [];
+  for (const [key, eids] of ends) {
+    const [side, type] = JSON.parse(key) as ["from" | "to", string];
+    const filter = { from_label: L_ENTITY, to_label: L_ENTITY, type, current_only: true };
+    rows.push(...(await edgesAt(runner, ns, filter, `${side}_in`, [...eids])));
+  }
+  const byId = (a: { id: string }, b: { id: string }) => comparePy(a.id, b.id);
+  const current = new Map(
+    rows
+      .map(relationOf)
+      .sort(byId)
+      .map((r) => [r.id, r]),
+  );
+  const moved = relations.flatMap((r) => current.get(r.id) ?? []);
+  for (const r of moved) current.delete(r.id);
+  const tracker = new Contradictions(limits, "warn", [...current.values()]);
+  const warnings = moved.flatMap((r) =>
+    tracker.admit(r.id, r.type, r.from_entity, r.to_entity, tracker.rank(r), effectiveTime(r)),
+  );
+  const profiles = dedupList(preferences.map((p) => p.profile_id));
+  const edges = await edgesAt(runner, ns, { from_label: L_PROFILE, current_only: true }, "from_in", profiles);
+  const held = edges.filter((e) => isPreferenceType(e.type)).map(preferenceOf);
+  const keyed = new Map<string, Preference[]>();
+  for (const old of held.sort(byId)) {
+    const key = JSON.stringify([old.subject_entity, old.key]);
+    keyed.set(key, [...(keyed.get(key) ?? []), old]);
+  }
+  const pending = new Set(preferences.map((p) => p.id));
+  for (const pref of preferences) {
+    pending.delete(pref.id);
+    const group = keyed.get(JSON.stringify([pref.subject_entity, pref.key])) ?? [];
+    const rivals = group.filter((old) => !pending.has(old.id));
+    if (!rivals.some((old) => old.id === pref.id)) continue;
+    for (const old of rivals) {
+      if (old.value_entity !== pref.value_entity || old.stance === pref.stance) continue;
+      const message = `preference ${pref.id} contradicts current preference ${old.id}, its opposite stance on the same value`;
+      warnings.push(insertWarning("contradiction", message));
+    }
+    const changed = valueChanged(pref, rivals);
+    if (changed !== null) warnings.push(changed);
+  }
+  return warnings;
+}
+
+/**
  * Build each "preference_value_changed" warning again from the values still current, after a source replacement.
  *
  * @param runner (Runner): the graph runner.
@@ -8395,7 +8523,7 @@ export async function upsertPreference(
 
   const same =
     base !== null &&
-    base.strength === strength &&
+    sameStrength(base.strength, strength) &&
     base.about_entity === aboutEntity &&
     deepEqual(base.properties, mergedProps);
   if (same && current !== null && toIso(current.event_time) === toIso(eventTime)) return current;
@@ -8608,7 +8736,7 @@ export async function updatePreference(
   if (
     current.is_current &&
     nowEdge === null &&
-    newStrength === current.strength &&
+    sameStrength(newStrength, current.strength) &&
     newAbout === current.about_entity &&
     deepEqual(newProps, current.properties) &&
     toIso(newEventTime) === toIso(current.event_time)
@@ -8720,9 +8848,9 @@ export async function deletePreference(runner: Runner, ns: string, pid: string):
   requireStr("preference id", pid);
   const versions = await typedEdgeVersions(runner, ns, pid, isPreferenceType);
   if (!versions.length) throw new NotFoundError("Preference", pid, undefined, { namespace: ns });
-  const dropped = versions.length - authoredVersions(versions);
   await deleteEvidence(runner, ns, pid);
-  return { ...NO_DELETES, warnings: [], deleted_preference_versions: (await runner.deleteEdges(ns, pid)) - dropped };
+  await runner.deleteEdges(ns, pid);
+  return { ...NO_DELETES, warnings: [], deleted_preference_versions: authoredVersions(versions) };
 }
 
 async function readSteps(runner: Runner, ns: string, tid: string): Promise<DecisionStep[]> {

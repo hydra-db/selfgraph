@@ -1,3 +1,4 @@
+import { execFileSync, spawn } from "node:child_process";
 import {
   chmodSync,
   mkdirSync,
@@ -165,6 +166,31 @@ it.skipIf(process.getuid?.() === 0 || process.platform === "win32")(
       unread.map((name) => ["", "unreadable_ignore_file", `${name} cannot be read; its rules are not applied`]),
     );
   },
+);
+
+it.skipIf(process.platform === "win32")(
+  "reports a named pipe in place of an ignore file without waiting",
+  async () => {
+    const [root, sub] = await repo(fresh());
+    const pipes = [join(root, ".git", "info", "exclude"), join(sub, ".gitignore")];
+    rmSync(pipes[0]!);
+    execFileSync("mkfifo", pipes);
+    const writers = pipes.map((pipe) => spawn("sh", ["-c", 'sleep 8; : > "$0"', pipe]));
+    try {
+      const began = performance.now();
+      const out = await scan(sub, {});
+      expect(performance.now() - began).toBeLessThan(5000);
+      expect(out.files.map((f) => f.path)).toEqual(["keep.py", "local_only.py", "main.py"]);
+      expect(out.notices.map((n) => [n.path, n.code, n.message])).toEqual([
+        ["", "unreadable_ignore_file", ".git/info/exclude cannot be read; its rules are not applied"],
+        [".gitignore", "unreadable_ignore_file", "the ignore file cannot be read; its rules are not applied"],
+      ]);
+    } finally {
+      for (const writer of writers) writer.kill();
+      vi.unstubAllEnvs();
+    }
+  },
+  30_000,
 );
 
 it("keeps a readable exclude file when the other cannot be read", async () => {

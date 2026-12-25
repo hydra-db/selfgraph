@@ -327,14 +327,18 @@ missing keys. A moved preference or decision the survivor already has (same
 key and value, or same title) keeps the survivor's as it is, so unmerge leaves
 it unchanged and brings the absorbed one back beside it. It returns an
 `InsertResult` with
-the survivor, the moved objects, the record, and the `entity_merged` and
-`merge_self_loop` warnings.
+the survivor, the moved objects, the record, and the `entity_merged`,
+`merge_self_loop`, and conflict warnings.
 
 The record has reason `manual` and confidence 1.0, so `entities.merges` lists it
 and `unmerge` reverses it. With `contradiction="supersede"`, moving facts settles
 capped relation endpoints and opposite preference stances by event time. Unmerge
-restores facts retired by the merge. In other modes, the move leaves contradiction
-checks off; unmerge writes facts back with checks off in every mode.
+restores facts retired by the merge. In the `warn` and `llm` modes both facts stay
+current, and each moved one gets a `contradiction` warning that names the other;
+the LLM judge does not run. Values that differ under one preference key get
+`preference_value_changed`. `off` keeps both with no warning. When an insert joins
+stored entities, conflicts between them stay current with the same warnings in
+every mode but `off`. Unmerge writes facts back with checks off in every mode.
 
 - Both entities must exist (`NotFoundError`) and differ (`ValidationError`).
 - Their types must be compatible as for a resolver merge: the same, or related

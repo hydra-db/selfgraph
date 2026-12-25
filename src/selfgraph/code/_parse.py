@@ -471,6 +471,22 @@ def _specifier(raw: str) -> str:
     return spec
 
 
+def _group_paths(node: Node) -> list[Node]:
+    """List the paths of the grouped imports a module name is nested in, such as a in Rust's use a::{b::c}.
+
+    @param node (Node): the module name.
+    @return (list[Node]): each enclosing group's path, outermost first.
+    """
+    paths: list[Node] = []
+    group = node.parent
+    while group is not None:
+        path = group.child_by_field_name("path") if group.type == "scoped_use_list" else None
+        if path is not None and path.end_byte <= node.start_byte:
+            paths.insert(0, path)
+        group = group.parent
+    return paths
+
+
 def _normpath(path: str) -> str:
     """Collapse "." and ".." segments of a relative slash-separated path.
 
@@ -1184,9 +1200,8 @@ def _resolution(
             local = one("local.definition.import") or one("import.default")
             name = one("import.name")
             member = "default" if one("import.default") is not None else (text.node(name) if name is not None else "")
-            prefix = one("import.prefix")
             sep = t["resolve"]["modules"]["separator"]
-            head = text.node(prefix) + sep if prefix is not None else ""
+            head = "".join(text.node(path) + sep for path in _group_paths(module))
             written = (
                 _specifier(text.node(module))
                 if "import.module" in caps

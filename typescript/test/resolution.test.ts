@@ -20,7 +20,9 @@ import {
   ValidationError,
 } from "../src/index.js";
 import { comparePy, pySplitLines } from "../src/internal/py.js";
+import { movedConflicts } from "../src/ops.js";
 import { distinctNames, lookupKeys, nameSimilarity } from "../src/resolution.js";
+import { contradictionCaps, Schema } from "../src/schema.js";
 import { CypherPrimitives } from "../src/stores/cypherPrimitives.js";
 import { surrogateKey } from "../src/stores/hydradb.js";
 import {
@@ -1959,9 +1961,83 @@ function suite(spec: StoreSpec) {
       await g.relations.create(`person:${person}`, "WORKS_AT", `company:${company}`);
       await g.preferences.create(`person:${person}`, "database", "database:hydradb", { stance });
     }
-    await g.entities.merge("person:ann", "person:annie");
+    const merged = await g.entities.merge("person:ann", "person:annie");
     expect((await g.relations.list()).items).toHaveLength(2);
     expect((await g.preferences.list()).items).toHaveLength(2);
+    const kept = relationId("person:ann", "WORKS_AT", "company:acme");
+    const liked = preferenceId("person:ann", "preference", "database", "database:hydradb");
+    const conflicts = [
+      `relation ${merged.relations[0]!.id} contradicts current WORKS_AT relation(s) ${kept} at from entity person:ann (max_count 1)`,
+      `preference ${merged.preferences[0]!.id} contradicts current preference ${liked}, its opposite stance on the same value`,
+    ];
+    expect(merged.warnings.filter((w) => w.code === "contradiction").map((w) => w.message)).toEqual(
+      contradiction === "off" ? [] : conflicts,
+    );
+  });
+
+  it("warns on a manual merge about a changed value and not about facts it only repointed", async () => {
+    const schema = {
+      relations: [{ type: "WORKS_AT", from: { types: ["Person"] }, to: { types: ["Company"], max_count: 2 } }],
+    };
+    const g = open({ schema });
+    await seed(
+      g,
+      ...["Ann", "Annie", "Bob"].map((name) => ({ type: "Person", name })),
+      ...["Acme", "Globex"].map((name) => ({ type: "Company", name })),
+    );
+    for (const person of ["bob", "annie"]) await g.relations.create(`person:${person}`, "WORKS_AT", "company:acme");
+    for (const person of ["ann", "annie"]) await g.preferences.create(`person:${person}`, "employer", "company:acme");
+    await g.preferences.create("person:annie", "employer", "company:globex");
+    const merged = await g.entities.merge("person:ann", "person:annie");
+    expect(merged.warnings.map((w) => w.code)).toEqual(["entity_merged", "preference_value_changed"]);
+  });
+
+  it("reports only the moved value when the survivor changed within the millisecond of the merge", async () => {
+    const g = open();
+    const people = ["Ann", "Annie"].map((name) => ({ type: "Person", name }));
+    await seed(g, ...people, ...["Acme", "Globex", "Initech"].map((name) => ({ type: "Company", name })));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      for (const [person, company] of [
+        ["ann", "globex"],
+        ["ann", "acme"],
+        ["annie", "acme"],
+        ["annie", "initech"],
+      ])
+        await g.preferences.create(`person:${person}`, "employer", `company:${company}`);
+      const merged = await g.entities.merge("person:ann", "person:annie");
+      expect(merged.warnings.map((w) => w.code)).toEqual(["entity_merged", "preference_value_changed"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reads for conflicts as often when a merge moves more facts", async () => {
+    const schema = {
+      relations: [{ type: "USES", from: { types: ["Person"], max_count: 1 }, to: { types: ["Tool"] } }],
+    };
+    const reads = [];
+    for (const count of [2, 6]) {
+      const g = open({ schema });
+      const people = Array.from({ length: count }, (_, i) => `P${i}`);
+      const at = (name: string) => `person:${name.toLowerCase()}`;
+      await g.insert.facts({
+        entities: [
+          ...people.map((name) => ({ type: "Person", name })),
+          ...["Vim", "Emacs"].map((name) => ({ type: "Tool", name })),
+        ],
+        relations: people.map((name) => ({ from_entity: at(name), type: "USES", to_entity: "tool:emacs" })),
+        preferences: people.map((name) => ({ subject_entity: at(name), key: "editor", value_entity: "tool:emacs" })),
+      });
+      const { relations, preferences } = await g.entities.merge("tool:vim", "tool:emacs");
+      expect([relations.length, preferences.length]).toEqual([count, count]);
+      const matchEdges = vi.spyOn(g.store, "matchEdges");
+      const caps = contradictionCaps(Schema.parse(schema));
+      expect(await movedConflicts(g.store, g.namespace, relations, preferences, caps)).toEqual([]);
+      reads.push(matchEdges.mock.calls.length);
+      matchEdges.mockRestore();
+    }
+    expect(reads).toEqual([2, 2]);
   });
 
   const stanceGraph = async (stated: ReadonlyArray<readonly [string, string, "preference" | "disinterest"]>) => {
@@ -2041,6 +2117,36 @@ function suite(spec: StoreSpec) {
       expect((await reopened.relations.list()).items.map((r) => r.to_entity)).toEqual(["company:globex"]);
     } finally {
       await reopened.close();
+    }
+  });
+
+  it("does not count the relations a manual merge removes toward max_count", async () => {
+    const moved = { stated: ["bob carl 2020", "annie carl 2022"], kept: ["ann carl", "bob carl"] };
+    const loop = { stated: ["ann bob 2020", "ann annie 2022", "annie carl 2021"], kept: ["ann bob", "ann carl"] };
+    const joined = { stated: ["bob carl 2015", "ann carl 2017", "annie carl 2019"], kept: ["ann carl"] };
+    const loopAndJoined = {
+      stated: ["bob ann 1993", "carl ann 1995", "annie ann 2001", "carl annie 2006"],
+      kept: ["carl ann"],
+    };
+    for (const [side, { stated, kept }] of [
+      ["to", moved],
+      ["from", loop],
+      ["to", joined],
+      ["to", loopAndJoined],
+    ] as const) {
+      const schema = { relations: [{ type: "KNOWS", [side]: { types: ["Person"], max_count: 2 } }] };
+      const g = open({ schema, contradiction: "supersede" });
+      await seed(g, ...["Ann", "Annie", "Bob", "Carl"].map((name) => ({ type: "Person", name })));
+      for (const [from, to, year] of stated.map((row) => row.split(" ")))
+        await g.relations.create(`person:${from}`, "KNOWS", `person:${to}`, { event_time: `${year}-01-01` });
+      const current = async () =>
+        (await g.relations.list()).items.map((r) => `${r.from_entity} ${r.to_entity}`.replaceAll("person:", "")).sort();
+      const before = await current();
+      const merged = await g.entities.merge("person:ann", "person:annie");
+      expect(await current()).toEqual(kept);
+      expect(merged.warnings.map((w) => w.code)).not.toContain("relation_superseded");
+      await g.entities.unmerge(merged.merges[0]!.id);
+      expect(await current()).toEqual(before);
     }
   });
 

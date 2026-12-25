@@ -1,5 +1,6 @@
 import os
 import stat
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -299,6 +300,24 @@ def test_a_git_link_into_an_unreadable_folder_is_reported_not_raised(tmp_path, m
     unread = ("the .git file", "the .git/commondir file", "the .git/config file", ".git/info/exclude")
     assert [(n.path, n.code, n.message) for n in out.notices] == [
         ("", "unreadable_ignore_file", f"{name} cannot be read; its rules are not applied") for name in unread
+    ]
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no named pipes")
+def test_a_named_pipe_in_place_of_an_ignore_file_is_reported_not_waited_on(tmp_path, monkeypatch):
+    repo, sub = _repo(tmp_path, monkeypatch)
+    (repo / ".git" / "info" / "exclude").unlink()
+    os.mkfifo(repo / ".git" / "info" / "exclude")
+    os.mkfifo(sub / ".gitignore")
+    walks = []
+    worker = threading.Thread(target=lambda: walks.append(scan(sub, {})), daemon=True)
+    worker.start()
+    worker.join(20)
+    assert walks, "the walk waits for a writer on the pipe"
+    assert [f.path for f in walks[0].files] == ["keep.py", "local_only.py", "main.py"]
+    assert [(n.path, n.code, n.message) for n in walks[0].notices] == [
+        ("", "unreadable_ignore_file", ".git/info/exclude cannot be read; its rules are not applied"),
+        (".gitignore", "unreadable_ignore_file", "the ignore file cannot be read; its rules are not applied"),
     ]
 
 

@@ -223,7 +223,9 @@ async function load() {
   S.merges = (diff.entities_merged || []).filter((m) => !m.reverted_at);
   S.flags = S.things.filter((x) => isJunk(x.id));
   listTasks();
-  $("#project").replaceChildren(meta.namespace === "default" ? meta.project : meta.project + " / " + meta.namespace, icon("updown", 14));
+  const name = meta.namespace === "default" ? meta.project : meta.project + " / " + meta.namespace;
+  $("#project").replaceChildren(h("span", {}, name), icon("updown", 14));
+  $("#project").title = name;
   $("#add").hidden = !writable();
   $("#tab-code").hidden = !entities.some(isFile);
   S.loadedAt = started;
@@ -821,9 +823,10 @@ function workspace(page, raw) {
   if (!detail) {
     activeTab = ["writes", "browse", "code"].includes(page) ? page : page === "decisions" ? "browse" : "review";
     detailReturn = null;
-  } else if (!detailReturn) {
-    detailReturn = S.scope === "code" && !lastRoute.startsWith("#/code") ? "#/code" : lastRoute;
-    if (S.scope === "code") activeTab = "code";
+  } else if (!detailReturn || (S.scope === "code") !== (activeTab === "code")) {
+    const home = S.scope === "code" ? "code" : activeTab === "code" ? "browse" : activeTab;
+    detailReturn = home === activeTab ? lastRoute : "#/" + home;
+    activeTab = home;
   }
   if (!detail) lastRoute = raw;
   for (const a of nav.children) {
