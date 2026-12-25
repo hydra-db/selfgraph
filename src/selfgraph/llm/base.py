@@ -385,8 +385,6 @@ class _UnifiedLLMClient:
         """
         from tenacity import AsyncRetrying, RetryCallState, stop_after_attempt
 
-        # Instructor versions disagree on integer retry counts and whether HTTP
-        # errors are retried. Give its re-ask loop one policy for both failures.
         attempts = self._config.max_retries + 1
         delay = 0.0
 

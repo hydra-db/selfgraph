@@ -721,26 +721,29 @@ def test_853_rate_limits_and_server_errors_are_retried_for_every_provider(monkey
 
 
 @pytest.mark.parametrize("status", [408, 409, 429, 503])
-@pytest.mark.parametrize("invalid_first", [False, True])
-def test_validation_and_http_errors_share_one_retry_budget(monkeypatch, status, invalid_first):
+def test_validation_and_http_errors_share_one_retry_budget(monkeypatch, status):
     pytest.importorskip("instructor")
     litellm = pytest.importorskip("litellm")
-    calls = []
 
-    async def acompletion(**kwargs):
-        calls.append(kwargs)
-        if invalid_first and len(calls) == 1:
-            name = kwargs["tools"][0]["function"]["name"]
-            function = {"name": name, "arguments": "{}"}
-            message = {"role": "assistant", "tool_calls": [{"id": "t1", "type": "function", "function": function}]}
-            return litellm.ModelResponse(choices=[{"index": 0, "message": message, "finish_reason": "tool_calls"}])
-        raise _RateLimited(status, {"Retry-After": "0"})
+    def count_calls(invalid_first):
+        calls = []
 
-    monkeypatch.setattr(litellm, "acompletion", acompletion)
-    config = LLMConfig(provider="openai", model="gpt-4o-mini", api_key="sk-test", max_retries=2)
-    with pytest.raises(Exception, match="slow down"):
-        run(resolve_llm(config).generate(system="s", user="u", output=_EntityOut))
-    assert len(calls) == 3
+        async def acompletion(**kwargs):
+            calls.append(kwargs)
+            if invalid_first and len(calls) == 1:
+                name = kwargs["tools"][0]["function"]["name"]
+                function = {"name": name, "arguments": "{}"}
+                message = {"role": "assistant", "tool_calls": [{"id": "t1", "type": "function", "function": function}]}
+                return litellm.ModelResponse(choices=[{"index": 0, "message": message, "finish_reason": "tool_calls"}])
+            raise _RateLimited(status, {"Retry-After": "0"})
+
+        monkeypatch.setattr(litellm, "acompletion", acompletion)
+        config = LLMConfig(provider="openai", model="gpt-4o-mini", api_key="sk-test", max_retries=2)
+        with pytest.raises(Exception, match="slow down"):
+            run(resolve_llm(config).generate(system="s", user="u", output=_EntityOut))
+        return len(calls)
+
+    assert count_calls(False) == count_calls(True) == 3
 
 
 def _holds(value: object, secret: str, seen: set[int]) -> bool:
