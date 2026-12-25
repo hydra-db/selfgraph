@@ -646,8 +646,8 @@ export class Code {
     );
     const files: CodeFile[] = [];
     const warnings: InsertWarning[] = [];
-    const { caps, judged } = this.graph.contradictionFor(null, this.graph.schema);
-    const settle = caps.size || judged ? caps : null;
+    const { contradiction, caps } = this.graph.contradictionFor(null, this.graph.schema);
+    const settle = contradiction === "supersede" ? caps : null;
     for (const entity of listed) {
       const path = entity.properties.path;
       if (

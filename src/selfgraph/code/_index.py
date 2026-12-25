@@ -704,7 +704,7 @@ class Code:
         files: list[CodeFile] = []
         warnings: list[InsertWarning] = []
         mode, caps = self._c._contradiction_for(None, self._c._schema)
-        settle = caps if caps or mode == "llm" else None
+        settle = caps if mode in ("supersede", "llm") else None
         for entity in listed:
             path = entity.properties.get("path")
             if (

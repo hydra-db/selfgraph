@@ -4515,13 +4515,13 @@ async function resettleRetired(
 }
 
 /**
- * Find the relations some withdrawn relations had retired that may come back. One that may not is withdrawn too, so those it had retired are looked at next, named as retired by the relation withdrawn first.
+ * Find the relations some withdrawn relations had retired. One that may not come back is withdrawn too, so those it had retired are looked at next, named as retired by the relation withdrawn first.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
  * @param withdrawn (readonly EdgeRow[]): the edge rows of the withdrawn relations.
  * @param only ((ids: string[]) => Promise<ReadonlySet<string>>): given the ids that would come back, reads those that may.
- * @return (EdgeRow[]): the newest edge rows of the retired relations.
+ * @return (EdgeRow[]): the newest edge rows of the retired relations, with those that may not come back.
  */
 async function freedBy(
   runner: Runner,
@@ -4541,7 +4541,7 @@ async function freedBy(
       found.push({ ...edge, props: { ...edge.props, invalidated_by: root } });
     }
     const allowed = found.length ? await only(found.map((e) => idOf(e.props))) : new Set<string>();
-    back.push(...found.filter((e) => allowed.has(idOf(e.props))));
+    back.push(...found);
     gone = found.filter((e) => !allowed.has(idOf(e.props)));
   }
   return back;

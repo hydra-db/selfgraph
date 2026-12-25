@@ -4338,15 +4338,15 @@ async def _resettle_retired(
 async def _freed_by(
     runner: GraphPrimitives, ns: str, gone: list[dict], only: Callable[[list[str]], Awaitable[Collection[str]]]
 ) -> list[dict]:
-    """Find the relations some withdrawn relations had retired that may come back. One that may not is withdrawn too,
-    so those it had retired are looked at next, named as retired by the relation withdrawn first.
+    """Find the relations some withdrawn relations had retired. One that may not come back is withdrawn too, so those
+    it had retired are looked at next, named as retired by the relation withdrawn first.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param gone (list[dict]): the edge rows of the withdrawn relations.
     @param only (Callable[[list[str]], Awaitable[Collection[str]]]): given the ids that would come back, reads those
         that may.
-    @return (list[dict]): the newest edge rows of the retired relations.
+    @return (list[dict]): the newest edge rows of the retired relations, with those that may not come back.
     """
     roots = {e["props"]["id"]: e["props"]["id"] for e in gone}
     back: list[dict] = []
@@ -4357,7 +4357,7 @@ async def _freed_by(
                 root = roots[edge["props"]["id"]] = roots[edge["props"]["invalidated_by"]]
                 found.append({**edge, "props": {**edge["props"], "invalidated_by": root}})
         allowed = await only([e["props"]["id"] for e in found]) if found else ()
-        back += [e for e in found if e["props"]["id"] in allowed]
+        back += found
         gone = [e for e in found if e["props"]["id"] not in allowed]
     return back
 

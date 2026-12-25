@@ -7,6 +7,7 @@ import {
   preferenceId,
   type RetrieveOptions,
   relationId,
+  type Schema,
   ValidationError,
 } from "../src/index.js";
 import { forEachStore, freshGraphs, SINGLE_EMPLOYER, type StoreSpec } from "./helpers.js";
@@ -229,6 +230,31 @@ function suite(spec: StoreSpec): void {
     }
     await g.sources.retire("crm");
     expect((await g.relations.list()).items.map((r) => r.to_entity)).toEqual(["company:acme"]);
+  });
+
+  it("brings back the first fact once max_count and the judge no longer retire it", async () => {
+    const schema: Schema = {
+      entities: [{ name: "Person" }, { name: "Company" }],
+      relations: [{ type: "WORKS_AT", from: { types: ["Person"], max_count: 1 } }, { type: "LEFT" }],
+    };
+    for (const order of [
+      ["one", "two"],
+      ["two", "one"],
+    ]) {
+      const g = open({ contradiction: "llm", llm: JUDGE, extraction: "regex", schema });
+      const globex = { ...WORKS, to_entity: "company:globex" };
+      await g.insert.facts({ entities: PEOPLE, relations: [WORKS] }, { event_time: "2020-01-01" });
+      for (const [source, rel, year] of [
+        ["one", globex, 2021],
+        ["two", { ...globex, type: "LEFT" }, 2022],
+      ] as const) {
+        const facts = { entities: PEOPLE, relations: [rel] };
+        await g.insert.text(`note ${source}`, { source_id: source, facts, event_time: `${year}-01-01` });
+      }
+      expect((await g.relations.list()).items.map((r) => r.type)).toEqual(["LEFT"]);
+      for (const source of order) await g.sources.retire(source);
+      expect((await g.relations.list()).items.map((r) => r.to_entity)).toEqual(["company:acme"]);
+    }
   });
 
   it("keeps a preference context and previews the decisions an erase takes", async () => {

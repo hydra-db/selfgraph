@@ -4,7 +4,7 @@ import pytest
 from helpers import AUTO_COMMIT, WORKS_AT_SPEC, fresh_graph, run
 
 import selfgraph.resources.sources as sources_mod
-from selfgraph import NotFoundError, ValidationError, _ops, decision_id, preference_id, relation_id
+from selfgraph import NotFoundError, Schema, ValidationError, _ops, decision_id, preference_id, relation_id
 
 PEOPLE = [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": "Acme"}, {"type": "Company", "name": "Globex"}]
 WORKS = {"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": "company:acme"}
@@ -209,6 +209,26 @@ def test_withdrawing_a_source_brings_back_only_what_is_still_stated():
     for text, rel in (("old", globex), ("new", initech)):
         run(g.insert.text(text, source_id="crm", facts={"entities": people, "relations": [rel]}))
     run(g.sources.retire("crm"))
+    assert [r.to_entity for r in run(g.relations.list()).items] == ["company:acme"]
+
+
+@pytest.mark.parametrize("order", [("one", "two"), ("two", "one")])
+def test_withdrawing_what_max_count_and_the_judge_retired_brings_back_the_first_fact(order):
+    schema = Schema.model_validate(
+        {
+            "entities": [{"name": "Person"}, {"name": "Company"}],
+            "relations": [{"type": "WORKS_AT", "from": {"types": ["Person"], "max_count": 1}}, {"type": "LEFT"}],
+        }
+    )
+    g = fresh_graph("sources-judged-cap", contradiction="llm", llm=_Judge(), extraction="regex", schema=schema)
+    globex = {**WORKS, "to_entity": "company:globex"}
+    run(g.insert.facts({"entities": PEOPLE, "relations": [WORKS]}, event_time="2020-01-01"))
+    for source, rel, year in (("one", globex, 2021), ("two", {**globex, "type": "LEFT"}, 2022)):
+        facts = {"entities": PEOPLE, "relations": [rel]}
+        run(g.insert.text(f"note {source}", source_id=source, facts=facts, event_time=f"{year}-01-01"))
+    assert [r.type for r in run(g.relations.list()).items] == ["LEFT"]
+    for source in order:
+        run(g.sources.retire(source))
     assert [r.to_entity for r in run(g.relations.list()).items] == ["company:acme"]
 
 
