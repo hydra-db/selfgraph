@@ -2744,7 +2744,7 @@ export async function mergeEntities(
   for (const rel of current) {
     if (rel.certified_at !== null) {
       throw new ValidationError(
-        `relation ${rel.id} is certified, and merging ${pyRepr(absorbedId)} into ${pyRepr(survivorId)} would change it`,
+        `relation ${rel.id} is certified by ${pyRepr(rel.certified_by)}, and merging ${pyRepr(absorbedId)} into ${pyRepr(survivorId)} would change it`,
         { code: "relation_certified" },
       );
     }
@@ -4153,9 +4153,12 @@ export async function unmerge(
     const versions = await ops.listRelationVersions(runner, ns, rw.id, true);
     history.set(rw.id, versions);
     if (versions[0]?.is_current && versions[0].certified_at !== null) {
-      throw new ValidationError(`relation ${rw.id} is certified, and unmerging ${pyRepr(mergeId)} would change it`, {
-        code: "relation_certified",
-      });
+      throw new ValidationError(
+        `relation ${rw.id} is certified by ${pyRepr(versions[0].certified_by)}, and unmerging ${pyRepr(mergeId)} would change it`,
+        {
+          code: "relation_certified",
+        },
+      );
     }
   }
   const absorbedId = rec.absorbed_id;
@@ -4169,9 +4172,12 @@ export async function unmerge(
     const newest = [...(found.get(rw.id) ?? [])].sort((a, b) => Number(b.props.revision) - Number(a.props.revision))[0];
     const rel = newest === undefined ? null : ops.relationOf(newest);
     if (rel?.is_current && rel.certified_at !== null) {
-      throw new ValidationError(`relation ${rw.id} is certified, and unmerging ${pyRepr(mergeId)} would change it`, {
-        code: "relation_certified",
-      });
+      throw new ValidationError(
+        `relation ${rw.id} is certified by ${pyRepr(rel.certified_by)}, and unmerging ${pyRepr(mergeId)} would change it`,
+        {
+          code: "relation_certified",
+        },
+      );
     }
   }
   for (const rw of movedBack) {

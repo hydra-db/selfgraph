@@ -1163,6 +1163,7 @@ async def list_relations(
     to_entity: str | None = None,
     limit: PageLimit = DEFAULT_PAGE_LIMIT,
     cursor: str | None = None,
+    certified: StrictBool | None = None,
     include_invalidated: StrictBool = False,
     as_of: str | None = None,
     known_at: str | None = None,
@@ -1170,7 +1171,8 @@ async def list_relations(
     valid_to: str | None = None,
     valid_mode: Literal["overlaps", "starts"] = "overlaps",
 ) -> dict[str, Any]:
-    """List current relationships, optionally filtered by endpoints and/or type. include_invalidated also lists
+    """List current relationships, optionally filtered by endpoints and/or type. certified true lists only those a
+    person verified, false only the others. include_invalidated also lists
     relationships a contradiction retired, with invalidated_at and invalidated_by set. as_of lists the versions valid
     at that time, and known_at only what the graph held then, as in retrieve. valid_from (inclusive) and
     valid_to (exclusive), ISO 8601 or relative such as 7d, list instead the versions valid at some time in that
@@ -1183,6 +1185,7 @@ async def list_relations(
             to_entity=to_entity,
             limit=limit,
             cursor=cursor,
+            certified=certified,
             include_invalidated=include_invalidated,
             as_of=as_of,
             known_at=known_at,
@@ -1237,15 +1240,16 @@ async def end_relation(id: str, at: str | None = None, evidence: list[dict] | No
     return to_jsonable(await g.relations.end(id, **present(at=at, evidence=evidence)))
 
 
-async def certify_relation(id: str, by: str) -> dict[str, Any]:
-    """Mark a current relation as verified by someone (by). A certified relation is not retired by a supersede
-    contradiction or a replaced source, and retrieval lists it first, marked [certified]."""
+async def certify_relation(id: str, by: str, note: str | None = None) -> dict[str, Any]:
+    """Mark a current relation as verified by someone (by), with an optional reason (note). A certified relation is
+    not retired by a supersede contradiction or a replaced source, and retrieval lists it first, marked [certified]."""
     g = await _graph_handle()
-    return to_jsonable(await g.relations.certify(id, by=by))
+    return to_jsonable(await g.relations.certify(id, by=by, note=note))
 
 
 async def uncertify_relation(id: str) -> dict[str, Any]:
-    """Remove the certification of a relation."""
+    """Remove the certification of a relation. In supersede or llm contradiction mode this retires the relation at
+    once when newer facts fill its max_count endpoint."""
     g = await _graph_handle()
     return to_jsonable(await g.relations.uncertify(id))
 

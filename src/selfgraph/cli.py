@@ -2421,6 +2421,12 @@ def build_parser() -> argparse.ArgumentParser:
     rl.add_argument("--from", dest="from_entity")
     rl.add_argument("--type")
     rl.add_argument("--to", dest="to_entity")
+    rl.add_argument(
+        "--certified",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="list only certified relations, or only those not certified",
+    )
     rl.add_argument("--include-invalidated", action="store_true", help="also list relations a contradiction retired")
     rl.add_argument("--as-of", type=_time("as_of"), help=f"list the relations valid at this time ({_ISO})")
     rl.add_argument("--known-at", type=_time("known_at"), help=f"list only what the graph held at this time ({_ISO})")
@@ -2433,6 +2439,7 @@ def build_parser() -> argparse.ArgumentParser:
             to_entity=a.to_entity,
             cursor=a.cursor,
             limit=a.limit,
+            certified=a.certified,
             include_invalidated=a.include_invalidated,
             as_of=a.as_of,
             known_at=a.known_at,
@@ -2483,8 +2490,14 @@ def build_parser() -> argparse.ArgumentParser:
     rce = rel.add_parser("certify", help="mark a current relation as verified, so nothing retires it automatically")
     rce.add_argument("id")
     rce.add_argument("--by", required=True, help="who verified it")
-    rce.set_defaults(func=lambda g, a: g.relations.certify(a.id, by=a.by))
-    _id_command(rel, "relations", "uncertify", help="remove a relation's certification")
+    rce.add_argument("--note", help="why, kept with the certification")
+    rce.set_defaults(func=lambda g, a: g.relations.certify(a.id, by=a.by, note=a.note))
+    _id_command(
+        rel,
+        "relations",
+        "uncertify",
+        help="remove a relation's certification; under supersede this retires it when newer facts fill its max_count",
+    )
     _id_command(
         rel, "relations", "delete", help="delete a relation, its versions, and decision traces that use it as a step"
     )

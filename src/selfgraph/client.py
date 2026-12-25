@@ -235,6 +235,35 @@ def _restated(
     return dec.model_copy(update={k: v for k, v in kept.items() if getattr(dec, k) in (None, [])})
 
 
+async def _over_stored(
+    tx: GraphPrimitives,
+    ns: str,
+    tid: str,
+    dec: DecisionTraceInput,
+    source_id: str | None,
+    default_event_time: datetime | None,
+    created_at: datetime,
+) -> tuple[DecisionTraceInput, list[InsertWarning]]:
+    """Merge an inserted decision over the stored one, keeping one written by hand as it is when a source states it.
+
+    @param tx (GraphPrimitives): the transaction.
+    @param ns (str): the namespace.
+    @param tid (str): the decision id.
+    @param dec (DecisionTraceInput): the decision as inserted.
+    @param source_id (str | None): the insert's source, or None.
+    @param default_event_time (datetime | None): the insert's event_time, for a decision that names none.
+    @param created_at (datetime): the insert's timestamp, which a decision this insert created carries.
+    @return (tuple[DecisionTraceInput, list[InsertWarning]]): the decision to write, and its warnings.
+    """
+    stored = await _ops.get_trace(tx, ns, tid)
+    if source_id is not None and stored is not None and stored.created_at != created_at:
+        kept = await _ops.keep_hand_written(tx, ns, source_id, dec, stored)
+        if kept is not None:
+            return kept
+    revived = stored is not None and await _ops.reversed_by_source(tx, ns, stored)
+    return _restated(dec, stored, default_event_time, revived), []
+
+
 class _ConnectionOptions(TypedDict, total=False):
     store: str | None
     uri: str | None
@@ -1993,9 +2022,8 @@ class SelfGraph:
             for dec in resolved.decisions:
                 tid = dec.id or decision_id(dec.actor_entity, dec.title)
                 await tx.lock_node(ns, L_TRACE, tid)
-                stored = await _ops.get_trace(tx, ns, tid)
-                revived = stored is not None and await _ops.reversed_by_source(tx, ns, stored)
-                dec = _restated(dec, stored, default_event_time, revived)
+                dec, notes = await _over_stored(tx, ns, tid, dec, source_id, default_event_time, created_at)
+                found.extend(notes)
                 decisions.append(
                     await _ops.upsert_trace(
                         tx,

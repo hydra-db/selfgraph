@@ -366,9 +366,10 @@ await graph.relations.evidence(rel.id)        # Page of Evidence, all versions
   type.
 - A custom `id` for a relation, preference, or decision must be its kind, a
   colon, and a non-empty name, as in `relation:jane-acme`.
-- `certify(id, by=...)` marks the current version as verified (`certified_at`,
-  `certified_by`) and `uncertify(id)` clears it. Past marks stay in
-  `certifications`. See
+- `certify(id, by=..., note=None)` marks the current version as verified
+  (`certified_at`, `certified_by`) and `uncertify(id)` clears it. Every mark stays
+  in `certifications` with its note. `list(certified=True)` lists the marked
+  relations, and `certified=False` the others. See
   [Certification](trust.md#certification).
 
 **Retired relations.** A [contradiction](schema.md#contradictions) can retire a
@@ -556,6 +557,12 @@ await graph.decisions.create(
   `"completed"`, and so is one without a `status` that was `reversed` only
   because its [source stopped stating it](inserting.md#replacing-a-source).
   `DecisionTraceInput.status` is therefore `None` until the insert fills it. To clear a field, use `decisions.update(clear=[...])`.
+- An insert with a `source_id` does not change a decision that was first written by
+  hand, with `create` or an insert without a source. It keeps every stored field,
+  empty ones too, and a [`stored_kept`](errors.md#stored_kept) warning names the
+  decision and the fields the source gives other values. The source still counts as
+  evidence, and retiring it leaves the decision as you wrote it. Use
+  `decisions.update` to take the source's values.
 
 ## Sources
 

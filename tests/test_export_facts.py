@@ -63,7 +63,7 @@ def _filled():
     g = _graph("export")
     run(g.insert.facts(FIRST, source_id="hr", placeholders=True))
     run(g.relations.certify(ANN_ACME, by="alice"))
-    run(g.relations.certify(ANN_ACME, by="bob"))
+    run(g.relations.certify(ANN_ACME, by="bob", note="Read the contract."))
     run(g.insert.facts(LATER))
     return g
 
@@ -81,7 +81,7 @@ def test_export_lists_current_facts_by_id_and_inserts_back_to_the_same_json():
             "evidence": [QUOTE, hr],
             "certifications": [
                 {"by": "alice", "at": json_iso(alice.at), "until": json_iso(alice.until)},
-                {"by": "bob", "at": json_iso(bob.at)},
+                {"by": "bob", "at": json_iso(bob.at), "note": "Read the contract."},
             ],
         },
         ANN_GLOBEX: {**works_at("globex"), "event_time": "2021-01-01T00:00:00Z"},
@@ -106,7 +106,7 @@ def test_export_facts_is_a_typed_extraction_that_dumps_only_the_fields_each_reco
     assert isinstance(facts, ExportFacts) and isinstance(facts, Extraction)
     ann = next(r for r in facts.relations if r.id == ANN_ACME)
     assert isinstance(ann, RelationInput) and ann.event_time == utc(2020)
-    assert [c.by for c in ann.certifications] == ["alice", "bob"]
+    assert [(c.by, c.note) for c in ann.certifications] == [("alice", None), ("bob", "Read the contract.")]
     dumped = facts.model_dump(mode="json")
     assert dumped["entities"][0] == {"id": "company:acme", "type": "Company", "name": "Acme"}
     assert json.loads(facts.model_dump_json()) == dumped == to_jsonable(facts)

@@ -216,6 +216,7 @@ export {
   SameEntity,
 } from "./resolution.js";
 export type {
+  CertifyOptions,
   CorrectOptions,
   DecayOptions,
   DecisionCreateOptions,

@@ -4539,6 +4539,71 @@ async function sourcesRetire(graph: SelfGraph): Promise<object> {
 }
 
 /**
+ * State a decision written by hand in a source, and list and merge a certified relation, as the Python side does.
+ *
+ * @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+ * @return (Promise<object>): the warnings, the decision after the insert and after the retire, the relations by filter, and the errors.
+ */
+async function reviewedByHand(graph: SelfGraph): Promise<object> {
+  const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_by_hand` });
+  const people = [
+    { type: "Person", name: "Ann" },
+    { type: "Person", name: "Ann Lee" },
+    { type: "Tool", name: "SQL" },
+  ];
+  const links = ["KNOWS", "TEACHES", "USES"].map((type) => ({
+    from_entity: "person:ann",
+    type,
+    to_entity: "tool:sql",
+  }));
+  const ids = (await g.insert.facts({ entities: people, relations: links })).relations.map((r) => r.id).sort();
+  const made = await g.decisions.create("Use SQL", {
+    actor_entity: "person:ann",
+    rationale: "Reviewed.",
+    status: "active",
+  });
+  const note = {
+    ...{ title: "use  sql", actor_entity: "person:ann", rationale: "Heard.", status: "reversed" as const },
+    ...{ steps: [ids[0]!], alternative_entities: ["tool:sql", "tool:sql"], event_time: "2024-01-01" },
+  };
+  const result = await g.insert.facts({ decisions: [note] }, { source_id: "chat" });
+  const held = async () => {
+    const d = (await g.decisions.get(made.id))!;
+    return [d.title, d.status, d.rationale, d.steps.length, d.alternative_entities, d.event_time];
+  };
+  const warnings = result.warnings.map((w) => [w.code, w.source_id, w.message]);
+  const stated = await held();
+  await g.sources.retire("chat");
+  const retired = await held();
+  const marked = await g.relations.certify(ids[1]!, { by: "ops", note: "Checked.\nTwice." });
+  const mark = marked.certifications.map((c) => [c.by, c.note]);
+  const pages: unknown[] = [];
+  for (const certified of [true, false]) {
+    const page = await g.relations.list({ certified, limit: 1 });
+    pages.push([page.items.map((r) => r.id), page.next_cursor]);
+  }
+  const errors: unknown[] = [];
+  const badMark = { by: "ops", at: "2024-01-01", note: " " };
+  for (const call of [
+    () => g.entities.merge("person:ann-lee", "person:ann"),
+    () => g.entities.update("tool:sql", { name: "Postgres" }),
+    () => g.relations.certify(ids[1]!, { by: "" }),
+    () => g.relations.certify(ids[1]!, { by: "ops", note: "a\x00b" }),
+    () => g.relations.list({ certified: "yes" as never }),
+    () => g.insert.facts({ relations: [{ ...links[0]!, certifications: [badMark] }] }),
+  ]) {
+    try {
+      await call();
+      errors.push("accepted");
+    } catch (exc) {
+      if (!(exc instanceof ValidationError)) throw exc;
+      errors.push([exc.code, exc.field ?? null, exc.message]);
+    }
+  }
+  return { warnings, stated, retired, mark, pages, errors };
+}
+
+/**
  * Check the quotes of one source against changed texts, as the Python side does.
  *
  * @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
@@ -5712,6 +5777,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   out.failed_entities_retry = await failedEntitiesRetry(graph);
   out.line_ending_sync = await lineEndingSync(graph);
   out.sources_retire = await sourcesRetire(graph);
+  out.reviewed_by_hand = await reviewedByHand(graph);
   out.sources_check_quotes = await sourcesCheckQuotes(graph);
   out.sources_erase = await sourcesErase(graph);
   out.unmerged_by_hand = await unmergedByHand(graph);

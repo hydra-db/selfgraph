@@ -2216,7 +2216,8 @@ async def merge_entities(
     for rel in current:
         if rel.certified_at is not None:
             raise ValidationError(
-                f"relation {rel.id} is certified, and merging {absorbed_id!r} into {survivor_id!r} would change it",
+                f"relation {rel.id} is certified by {rel.certified_by!r}, and merging {absorbed_id!r} into "
+                f"{survivor_id!r} would change it",
                 code="relation_certified",
             )
     profile = _ids.profile_id(absorbed_id)
@@ -3745,7 +3746,8 @@ async def unmerge(
             history[rw.id] = await _ops.list_relation_versions(runner, ns, rw.id, newest_first=True)
             if history[rw.id] and history[rw.id][0].is_current and history[rw.id][0].certified_at is not None:
                 raise ValidationError(
-                    f"relation {rw.id} is certified, and unmerging {merge_id!r} would change it",
+                    f"relation {rw.id} is certified by {history[rw.id][0].certified_by!r}, and unmerging "
+                    f"{merge_id!r} would change it",
                     code="relation_certified",
                 )
     absorbed_id = rec.absorbed_id
@@ -3755,7 +3757,8 @@ async def unmerge(
         newest = max(found.get(rw.id, []), key=_ops._revision, default=None)
         if newest is not None and (rel := _ops._relation_of(newest)).is_current and rel.certified_at is not None:
             raise ValidationError(
-                f"relation {rw.id} is certified, and unmerging {merge_id!r} would change it", code="relation_certified"
+                f"relation {rw.id} is certified by {rel.certified_by!r}, and unmerging {merge_id!r} would change it",
+                code="relation_certified",
             )
     for rw in moved_back:
         if await _restore_taken(runner, ns, rw, absorbed_id, rec.created_at):
