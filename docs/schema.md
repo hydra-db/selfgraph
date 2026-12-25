@@ -319,13 +319,15 @@ Deleting a relation at a `max_count` endpoint
 [settles](concepts.md#time-and-changing-facts) that endpoint again, as
 `supersede` would have without it. The newest `max_count` relations, retired ones
 included, are current afterwards, and a relation that stays retired is re-pointed
-to the one that now displaces it. A retirement by the LLM judge stays as it is
-(see [updating and deleting](resources.md#updating-and-deleting)).
+to the one that now displaces it. Deleting a relation leaves what the LLM judge
+retired for it as it is (see [updating and deleting](resources.md#updating-and-deleting)).
 
 A source that stops stating a relation, through `replace_source`, `sync`, or the
 code index, settles its endpoints the same way. Only a relation still stated
 comes back: by the new text, another source, or hand, or with no evidence (see
-[replacing a source](inserting.md#replacing-a-source)).
+[replacing a source](inserting.md#replacing-a-source)). A relation the
+[LLM judge](#llm-judged-contradictions) retired for the one no longer stated
+comes back too, under `supersede` and `llm`. The judge is not asked again.
 
 Moving a relation to another `event_time` settles its endpoints again the same
 way, under `supersede` and `llm`. That covers `relations.update` with a new

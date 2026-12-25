@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import heapq
+import json
 import logging
 import math
 import re
@@ -13,6 +14,7 @@ from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, 
 from contextvars import ContextVar
 from datetime import timezone
 from functools import partial, wraps
+from itertools import islice
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from . import _ops, _seedscan
@@ -40,6 +42,7 @@ from .errors import ValidationError
 from .extraction.chunking import count_tokens
 from .ids import _FORMAT, _TRADE_MARKS, _fold_name, _word_runs, content_hash, embedding_key, normalize_text, profile_id
 from .models import (
+    AmbiguousEntity,
     AnswerabilityReport,
     ContextData,
     ContextEvidence,
@@ -49,6 +52,8 @@ from .models import (
     Entity,
     ImpactedEntity,
     ImpactResult,
+    MatchedValue,
+    MissingInformation,
     Neighbor,
     NeighborsResult,
     PathResult,
@@ -62,6 +67,7 @@ from .models import (
     SearchPassage,
     SearchResult,
     Subgraph,
+    TermAmbiguity,
     TermCoverage,
 )
 from .schema import canonical_entity_type, contradiction_caps, entity_type_spellings, relation_type_forms
@@ -230,10 +236,15 @@ _SEED_ENTRY_UNITS = 256
 _SEED_INDEX_MAX = 200_000
 _SEED_HISTORY_BYTES = 16 << 20
 _SeedDoc = tuple[Entity, str, int, dict[str, int], str, list[dict[str, Any]] | None]
-_AnswerIndex = tuple[Callable[[list[str], bool], Awaitable[list[Entity]]], Callable[[], Awaitable[dict[str, list]]]]
+_AnswerIndex = tuple[
+    Callable[[list[str], bool], Awaitable[list[Entity]]],
+    Callable[[], Awaitable[dict[str, list]]],
+    Callable[[list[list[str]]], Awaitable[list[Entity]]],
+]
 _NEIGHBOR_PARTS = 8
 _MAX_PASSAGES = 6
 _PASSAGE_BUDGET_PERCENT = 60
+_MAX_DIVERSE = 200
 _BM25_K1 = 0.5
 _BM25_B = 0.65
 _SCORE_DIGITS = 9
@@ -256,6 +267,8 @@ _CASE_BREAK = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[
 KINDS = ("entity", "passage")
 HUB_DEGREE = 50
 _MAX_MATCHES = 10
+_VALUE_POOL = 200
+_MAX_VALUE_CHARS = 200
 _DECISION_TERMS = frozenset({"decide", "decided", "decision"})
 DIRECTIONS = ("out", "in", "both")
 MAX_DEPTH = 4
@@ -2412,17 +2425,57 @@ async def _rerank_scores(graph: SelfGraph, tier: str, query: str, texts: list[st
     return scores
 
 
-async def _rerank(graph: SelfGraph, tier: str, query: str, records: list[ContextRecord]) -> list[ContextRecord]:
+def _diversify(texts: list[str], scores: list[float], diversity: float) -> list[int]:
+    """Order texts by maximal marginal relevance, so one that repeats the words of a higher one moves down.
+
+    @param texts (list[str]): the texts, best first.
+    @param scores (list[float]): the relevance of each text, scaled to 0 to 1 over the list.
+    @param diversity (float): the weight of word overlap against relevance, from 0 to 1.
+    @return (list[int]): the positions, best first; those past the first _MAX_DIVERSE keep their given order.
+    """
+    words = [_stems(_tokens(_code_words(text))) for text in texts]
+    halves = [score / 2 for score in scores]
+    span = halves[0] - halves[-1] if halves else 0.0
+    relevance = [(half - halves[-1]) / span if span else 1.0 for half in halves]
+    overlap = [0.0] * len(texts)
+    left = list(range(len(texts)))
+    picked: list[int] = []
+    while left and len(picked) < _MAX_DIVERSE:
+        best = max(left, key=lambda i: (1 - diversity) * relevance[i] - diversity * overlap[i])
+        left.remove(best)
+        picked.append(best)
+        for i in left:
+            shared = len(words[best] & words[i])
+            if shared:
+                overlap[i] = max(overlap[i], shared / (len(words[best]) + len(words[i]) - shared))
+    return picked + left
+
+
+async def _rerank(
+    graph: SelfGraph, tier: str, diversity: float, query: str, records: list[ContextRecord]
+) -> list[ContextRecord]:
     """Reorder the passages among themselves and the graph records among themselves by relevance to the query.
 
     @param graph (SelfGraph): the open graph, with its embedder or reranker.
-    @param tier (str): "lexical", "embeddings", or "custom".
+    @param tier (str): "off" to score by the given order, "lexical", "embeddings", or "custom".
+    @param diversity (float): the weight of word overlap between records, or 0 to order by relevance alone.
     @param query (str): the query, or the seed entities' names and aliases.
     @param records (list[ContextRecord]): the candidate context records, passages first.
     @return (list[ContextRecord]): the records, passages still first, best first, ties in their given order.
     """
-    scores = await _rerank_scores(graph, tier, query, [record.text for record in records])
+    if tier == "off":
+        scores = [float(-i) for i in range(len(records))]
+    else:
+        scores = await _rerank_scores(graph, tier, query, [record.text for record in records])
     order = sorted(range(len(records)), key=lambda i: (records[i].kind != "passage", -scores[i]))
+    if diversity:
+        split = sum(record.kind == "passage" for record in records)
+        groups = (order[:split], order[split:])
+        order = [
+            group[i]
+            for group in groups
+            for i in _diversify([records[j].text for j in group], [scores[j] for j in group], diversity)
+        ]
     return [records[i] for i in order]
 
 
@@ -2731,6 +2784,7 @@ async def retrieve(
     skip_hubs: bool = False,
     numbered: int = 0,
     rerank: str = "off",
+    diversity: float = 0.0,
     context_format: ContextFormat | ContextRenderer = "prompt",
 ) -> RetrievalResult:
     """Retrieve graph context for a query via keyword seeds, or from given entities, and bounded traversal.
@@ -2768,6 +2822,7 @@ async def retrieve(
     @param numbered (int): the number of the first context record, numbering each one and listing it in evidence,
         or 0 to leave the context unnumbered.
     @param rerank (str): the reranking tier: "off", "lexical", "embeddings", or "custom" for the graph's reranker.
+    @param diversity (float): how far a record that repeats the words of a higher one moves down, from 0 to 1.
     @param context_format (ContextFormat | ContextRenderer): a named or caller-supplied renderer.
     @return (RetrievalResult): the seeds, the collected subgraph, the assembled context, and the hubs reached.
     """
@@ -2850,7 +2905,7 @@ async def retrieve(
         preferences = [p for p in preferences if p.subject_entity in names and p.value_entity in names]
     hubs = {h for h in hubs if h in dist}
     marked = hubs - set(seed_ids)
-    order = None if rerank == "off" else partial(_rerank, graph, rerank, topic)
+    order = None if rerank == "off" and not diversity else partial(_rerank, graph, rerank, diversity, topic)
     facts = [x.id for group in (entities, relations, preferences, decisions) for x in group]
     conflicts = await _conflicts(graph, ns, relations, as_of)
     conflicts = sorted([*conflicts, *_preference_conflicts(preferences)], key=lambda c: (c.endpoint, c.type, c.side))
@@ -3982,18 +4037,18 @@ def _reach_set(start: set[str], adjacency: dict[str, set[str]], depth: int, hubs
 
 def _term_links(
     linked: dict[str, set[str]], adjacency: dict[str, set[str]], depth: int, hubs: Collection[str]
-) -> tuple[bool, list[list[str]]]:
-    """Report whether every pair of terms' entities connect within depth hops, and the pairs only a hub joins.
+) -> tuple[list[list[str]], list[list[str]]]:
+    """List the pairs of terms whose entities do not connect within depth hops, and the pairs only a hub joins.
 
     @param linked (dict[str, set[str]]): each term's matched entities.
     @param adjacency (dict[str, set[str]]): the undirected neighbours of each entity.
     @param depth (int): the most hops.
     @param hubs (Collection[str]): entities a path may end at but not pass through.
-    @return (tuple[bool, list[list[str]]]): whether all pairs join, and the pairs joined only through a hub.
+    @return (tuple[list[list[str]], list[list[str]]]): the pairs not joined, and the pairs joined only through a hub.
     """
     names = list(linked)
     if len(names) < 2:
-        return True, []
+        return [], []
     free: dict[str, set[str]] = {}
     guarded: dict[str, set[str]] = {}
     reached: dict[tuple[frozenset[str], bool], set[str]] = {}
@@ -4009,15 +4064,124 @@ def _term_links(
                 reached[guarded_key] = _reach_set(linked[term], adjacency, depth, hubs)
             guarded[term] = reached[guarded_key]
     hub_only: list[list[str]] = []
-    all_joined = True
+    apart: list[list[str]] = []
     for index, a in enumerate(names):
         for b in names[index + 1 :]:
             if linked[b] & free[a]:
                 if hubs and not linked[b] & guarded[a]:
                     hub_only.append([a, b])
             else:
-                all_joined = False
-    return all_joined, hub_only
+                apart.append([a, b])
+    return apart, hub_only
+
+
+def _stored_values(terms: list[str], explicit: bool, entities: Iterable[Entity]) -> dict[str, list[MatchedValue]]:
+    """Find the string property values that hold every word of a term.
+
+    @param terms (list[str]): the terms.
+    @param explicit (bool): the caller gave the terms; see _term_parts.
+    @param entities (Iterable[Entity]): the entities whose properties to read, placeholders left out.
+    @return (dict[str, list[MatchedValue]]): each held term's first _VALUE_POOL values, by entity id then property.
+    """
+    stored = [
+        (e.id, key, value, _plain(value))
+        for e in sorted(entities, key=lambda e: e.id)
+        if not e.placeholder
+        for key, value in sorted(e.properties.items())
+        if isinstance(value, str)
+    ]
+    found: dict[str, list[MatchedValue]] = {}
+    for term in terms:
+        words, exact, folded = _term_parts(term, explicit)
+        if not words or exact:
+            continue
+        marks = _figures(folded), _digit_groups(folded), _numbers(folded)
+        starts = [_word_start(w) for w in words]
+        held = (r for r in stored if all(s in r[3] for s in starts) and _covers(words, r[2], False, *marks))
+        values = [
+            MatchedValue(term=term, entity_id=eid, property=key, value=value[:_MAX_VALUE_CHARS])
+            for eid, key, value, _ in islice(held, _VALUE_POOL)
+        ]
+        if values:
+            found[term] = values
+    return found
+
+
+def _word_start(word: str) -> str:
+    """Give the start that a word's singular and plural share, so folded text holding either form contains it.
+
+    @param word (str): the folded word.
+    @return (str): the shared start.
+    """
+    single = stem(word)
+    return single[:-2] if single.endswith("is") else single.removesuffix("y")
+
+
+def _spellings(terms: list[str], explicit: bool) -> list[list[str]]:
+    """Give the word starts of some terms, all of which any text holding the term contains.
+
+    @param terms (list[str]): the terms.
+    @param explicit (bool): the caller gave the terms; see _term_parts.
+    @return (list[list[str]]): the starts of each term's words, terms that match only whole names left out.
+    """
+    parts = [_term_parts(t, explicit) for t in terms]
+    return [[_word_start(w) for w in words] for words, exact, _ in parts if words and not exact]
+
+
+def holds_spelling(spellings: list[list[str]], held: str) -> bool:
+    """Report whether an entity's stored properties hold every spelling of some list.
+
+    @param spellings (list[list[str]]): the word starts of each term, from _spellings.
+    @param held (str): the properties as stored JSON.
+    @return (bool): True when they may hold a term, or do not parse; the caller checks the words.
+    """
+    try:
+        text = _plain(json.dumps(json.loads(held), ensure_ascii=False)) if "\\u" in held else held.lower()
+    except ValueError:
+        return True
+    return any(all(s in text for s in words) for words in spellings)
+
+
+def _ambiguity(term: str, folded: str, entities: list[Entity]) -> TermAmbiguity | None:
+    """List the entities a term could mean, when no single one bears it as its whole name or alias.
+
+    @param term (str): the term.
+    @param folded (str): the folded term.
+    @param entities (list[Entity]): the entities the term matches.
+    @return (TermAmbiguity | None): the entities sharing the whole name, else all of them, or None for fewer than two.
+    """
+    exact = [e for e in entities if any(_plain(n).strip() == folded for n in (e.name, *e.aliases))]
+    rivals = sorted(exact or entities, key=lambda e: e.id)
+    if len(rivals) < 2:
+        return None
+    shown = [AmbiguousEntity(id=e.id, name=e.name, type=e.type) for e in rivals[:_MAX_MATCHES]]
+    return TermAmbiguity(term=term, count=len(rivals), entities=shown)
+
+
+def _missing_information(
+    coverage: list[TermCoverage], apart: list[list[str]], hub_only: list[list[str]], shared: bool
+) -> list[MissingInformation]:
+    """Say what keeps a question from being answerable: one entry per term, pair, or set of terms at fault.
+
+    @param coverage (list[TermCoverage]): the coverage of each term.
+    @param apart (list[list[str]]): the pairs of terms whose entities do not connect.
+    @param hub_only (list[list[str]]): the pairs joined only through a hub.
+    @param shared (bool): one passage covers every term passages cover.
+    @return (list[MissingInformation]): the entries, none when the verdict is answerable.
+    """
+    if not coverage:
+        return [MissingInformation(reason="no_terms")]
+    out = [
+        MissingInformation(reason="not_stored" if c.status == "missing" else "schema_only", terms=[c.term])
+        for c in coverage
+        if c.status in ("schema_only", "missing")
+    ]
+    out += [MissingInformation(reason="not_connected", terms=pair) for pair in apart]
+    out += [MissingInformation(reason="hub_only", terms=pair) for pair in hub_only]
+    if not shared:
+        quoted = [c.term for c in coverage if c.status == "passage"]
+        out.append(MissingInformation(reason="no_shared_passage", terms=quoted))
+    return out
 
 
 def answerability(
@@ -4031,6 +4195,7 @@ def answerability(
     passages: Mapping[str, str] | None = None,
     types: tuple[Collection[str], Collection[str]] | None = None,
     has_decisions: bool = False,
+    values: Mapping[str, list[MatchedValue]] | None = None,
 ) -> AnswerabilityReport:
     """Judge whether a graph holds what a question asks about, by lexical matching only.
 
@@ -4049,7 +4214,9 @@ def answerability(
         and every current relation type, or None to take them from entities and relations; given them, entities
         need only hold every entity a term can match, and relations every one within depth - 1 hops of those.
     @param has_decisions (bool): whether the namespace has a decision visible at the requested time.
-    @return (AnswerabilityReport): the coverage of each term, the connectivity, and the verdict.
+    @param values (Mapping[str, list[MatchedValue]] | None): the stored values holding each term, from _stored_values;
+        they cover a term nothing else does, and the entities that hold them must connect as matched entities do.
+    @return (AnswerabilityReport): the coverage of each term, the connectivity, what is missing, and the verdict.
     """
     entities = [e for e in entities if not e.placeholder]
     definitions = definition_index(schema)
@@ -4071,13 +4238,18 @@ def answerability(
     )
     matched: dict[str, tuple[list[str], bool, set[str]]] = {}
     linked: dict[str, set[str]] = {}
+    ambiguities: list[TermAmbiguity] = []
     for term in terms:
         words, exact, folded = _term_parts(term, explicit)
-        found = {e.id for e in entities if _names_match(e, words, exact, folded)}
+        named_by = [e for e in entities if _names_match(e, words, exact, folded)]
+        found = {e.id for e in named_by}
+        ambiguity = _ambiguity(term, folded, named_by)
+        if ambiguity is not None:
+            ambiguities.append(ambiguity)
         matched[term] = (words, exact, found)
         if found:
             linked[term] = found
-    passages = passages or {}
+    passages, values = passages or {}, values or {}
     anchors = [_stems(g for w in matched[t][0] for g in _grams(w)) for t in linked]
     said = {text: _quoted_stems(text) for text in passages}
     said = {text: stems for text, stems in said.items() if not anchors or any(_holds(a, stems, text) for a in anchors)}
@@ -4097,6 +4269,7 @@ def answerability(
         held["relation"] = grounded_terms(schema, (), near)["relation"]
     coverage: list[TermCoverage] = []
     quoted: list[set[str]] = []
+    owners_of: dict[str, set[str]] = {}
     for term in terms:
         words, exact, found = matched[term]
         groups = _digit_groups(_plain(term))
@@ -4142,6 +4315,9 @@ def answerability(
                     status, found, certified = kind, {t for t, _ in live}, any(c for _, c in live)
                     break
                 declared = declared or [(t, c) for t, c in hits if kind != "relation" or t not in stored]
+            if status == "missing" and term in values:
+                status, found = "value", {v.entity_id for v in values[term]}
+                owners_of[term] = found
             if status == "missing" and declared:
                 status, found, certified = "schema_only", {t for t, _ in declared}, any(c for _, c in declared)
         if status == "missing" and term in dates:
@@ -4151,9 +4327,11 @@ def answerability(
         coverage.append(
             TermCoverage(term=term, status=status, matches=sorted(found)[:_MAX_MATCHES], certified=certified)
         )
-    all_joined, hub_only = _term_links(linked, adjacency, depth, hubs)
+    joining = {term: linked.get(term) or owners_of[term] for term in terms if term in linked or term in owners_of}
+    apart, hub_only = _term_links(joining, adjacency, depth, hubs)
     missing = [c.term for c in coverage if c.status in ("schema_only", "missing")]
-    connected = all_joined and (not quoted or bool(set.intersection(*quoted)))
+    shared = not quoted or bool(set.intersection(*quoted))
+    connected = not apart and shared
     if len(missing) == len(coverage):
         verdict = "not_answerable"
     elif missing:
@@ -4163,8 +4341,34 @@ def answerability(
     else:
         verdict = "answerable"
     return AnswerabilityReport(
-        question=question, verdict=verdict, terms=coverage, missing=missing, connected=connected, hub_only=hub_only
+        question=question,
+        verdict=verdict,
+        terms=coverage,
+        missing=missing,
+        connected=connected,
+        hub_only=hub_only,
+        matched_values=[v for term in terms for v in values.get(term, [])[:_MAX_MATCHES]],
+        missing_information=_missing_information(coverage, apart, hub_only, shared),
+        ambiguities=ambiguities,
     )
+
+
+async def _answer_walk(graph: SelfGraph, ns: str, level: list[str], depth: int) -> dict[str, Relation]:
+    """Read the current relations within depth - 1 hops of some entities.
+
+    @param graph (SelfGraph): the open graph.
+    @param ns (str): the namespace.
+    @param level (list[str]): the entity ids to start from, sorted.
+    @param depth (int): the most hops between matched entities.
+    @return (dict[str, Relation]): the relations by id.
+    """
+    seen, walked = set(level), {}
+    for _ in range(depth):
+        adjacent = await _neighbors(graph, ns, level)
+        walked.update((r.id, r) for rels in adjacent.values() for r in rels)
+        level = sorted({o for rels in adjacent.values() for r in rels for o in (r.from_entity, r.to_entity)} - seen)
+        seen.update(level)
+    return walked
 
 
 async def _answer_reads(
@@ -4182,7 +4386,7 @@ async def _answer_reads(
         match, the current relations within depth - 1 hops of the matched ones, the stored entity and relation types,
         and the property keys.
     """
-    candidates, read_vocabulary = index
+    candidates, read_vocabulary, _ = index
     found: dict[str, Entity] = {}
 
     async def fetch(keys: list[str], every: bool) -> None:
@@ -4210,12 +4414,7 @@ async def _answer_reads(
             await fetch(list(keys), True)
     entities = [found[eid] for eid in sorted(found)]
     level = sorted({e.id for e in entities if not e.placeholder and any(_names_match(e, *p) for p in parts)})
-    seen, walked = set(level), {}
-    for _ in range(depth):
-        adjacent = await _neighbors(graph, ns, level)
-        walked.update((r.id, r) for rels in adjacent.values() for r in rels)
-        level = sorted({o for rels in adjacent.values() for r in rels for o in (r.from_entity, r.to_entity)} - seen)
-        seen.update(level)
+    walked = await _answer_walk(graph, ns, level, depth)
     vocabulary = await read_vocabulary()
     types = {t for t, placeholder in vocabulary["types"] if not placeholder}, set(vocabulary["relation_types"])
     return entities, [walked[rid] for rid in sorted(walked)], types, vocabulary["keys"]
@@ -4228,8 +4427,8 @@ async def _answer_index(graph: SelfGraph, ns: str) -> _AnswerIndex | None:
 
     @param graph (SelfGraph): the open graph.
     @param ns (str): the namespace.
-    @return (_AnswerIndex | None): the candidate and vocabulary reads, or None when neither the store nor the seed
-        index has them.
+    @return (_AnswerIndex | None): the candidate, vocabulary, and property value reads, or None when neither the
+        store nor the seed index has them.
     """
     store: Any = graph.store
     if getattr(store, "answer_candidates", None) is not None:
@@ -4243,7 +4442,17 @@ async def _answer_index(graph: SelfGraph, ns: str) -> _AnswerIndex | None:
             """
             return list(map(decode_entity, await store.answer_candidates(ns, keys, every)))
 
-        return stored, partial(store.answer_vocabulary, ns)
+        async def stored_holders(spellings: list[list[str]]) -> list[Entity]:
+            """Read the entities whose properties may hold every spelling of some list, or every entity.
+
+            @param spellings (list[list[str]]): the word starts of each term, from _spellings.
+            @return (list[Entity]): the entities.
+            """
+            if getattr(store, "value_candidates", None) is None:
+                return await scan_entities(store, ns)
+            return list(map(decode_entity, await store.value_candidates(ns, spellings)))
+
+        return stored, partial(store.answer_vocabulary, ns), stored_holders
     entries = await _seed_index(graph, ns)
     if entries is None:
         return None
@@ -4275,7 +4484,15 @@ async def _answer_index(graph: SelfGraph, ns: str) -> _AnswerIndex | None:
         """
         return vocabulary
 
-    return cached, vocabulary_of
+    async def holders(spellings: list[list[str]]) -> list[Entity]:
+        """Give the indexed entities whose text holds every spelling of some list.
+
+        @param spellings (list[list[str]]): the word starts of each term, from _spellings.
+        @return (list[Entity]): the entities.
+        """
+        return [e for e, folded, *_ in entries if any(all(s in folded for s in words) for words in spellings)]
+
+    return cached, vocabulary_of, holders
 
 
 async def _answer_keys_of(
@@ -4311,7 +4528,9 @@ async def check_answerable(
     those within depth hops of them, and the report has truncated set to true. Any other store is judged, when as_of
     is None, from what _answer_reads reads through _answer_index, for the same report as a full read. A term no graph
     record covers is then looked for in the quotable source passages, as retrieve quotes them, and in the title,
-    summary, and rationale of each decision retrieve can show, which counts as a passage with the decision's id.
+    summary, and rationale of each decision retrieve can show, which counts as a passage with the decision's id, and
+    last in the string property values of the entities: all of them, or those already read on a store with a
+    seed_candidates read.
 
     @param graph (SelfGraph): the open graph to read.
     @param question (str): the question.
@@ -4358,6 +4577,13 @@ async def check_answerable(
         if asked is not None:
             decisions = await _visible_decisions(graph, ns, {}, decisions, asked, preferences)
         passages.update((_decision_text(d), d.id) for d in decisions)
+        explicit = terms is not None
+        holders = entities if index is None else await index[2](_spellings(report.missing, explicit))
+        values = _stored_values(report.missing, explicit, holders)
+        if indexed and len(values) > 1:
+            owners = sorted({v.entity_id for held in values.values() for v in held})
+            walked = {r.id: r for r in relations} | await _answer_walk(graph, ns, owners, depth)
+            relations = [walked[rid] for rid in sorted(walked)]
         report = answerability(
             question,
             terms,
@@ -4369,6 +4595,7 @@ async def check_answerable(
             passages,
             types,
             has_decisions=bool(decisions),
+            values=values,
         )
     report.truncated = seeded
     return report

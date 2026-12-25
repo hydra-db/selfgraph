@@ -499,6 +499,23 @@ def _recorded(store):
         store._execute = execute
 
 
+def test_sqlite_check_answerable_reads_only_the_entities_whose_values_hold_a_term(tmp_path):
+    async def scenario():
+        store = SQLiteStore(str(tmp_path / "values.sqlite"))
+        notes = ["Café Noir", "张伟在东京", "thé vert"]
+        people = [{"type": "Person", "name": f"P{i}", "properties": {"note": note}} for i, note in enumerate(notes)]
+        async with SelfGraph(store=store, namespace="sq") as graph:
+            await graph.insert.facts({"entities": people})
+            for spellings, ids in ([[["cafe"]], ["person:p0"]], [[["absent"], ["张伟"]], ["person:p1"]], [[["x"]], []]):
+                assert [e["id"] for e in await store.value_candidates("sq", spellings)] == ids
+            assert (await graph.check_answerable("x" * 60_000)).verdict == "not_answerable"
+            store.value_candidates = None
+            report = await graph.check_answerable("x", terms=["cafe noir"])
+            assert (report.verdict, report.terms[0].status) == ("answerable", "value")
+
+    run(scenario())
+
+
 def test_sqlite_check_answerable_reuses_vocabulary_until_the_database_changes(tmp_path):
     async def scenario():
         path = str(tmp_path / "graph.sqlite")
@@ -509,7 +526,7 @@ def test_sqlite_check_answerable_reuses_vocabulary_until_the_database_changes(tm
             with _recorded(store) as seen:
                 first = await graph.check_answerable(question, terms=["region"])
                 assert await graph.check_answerable(question, terms=["region"]) == first
-            assert sum("json_each" in sql for sql, _ in seen) == 2
+            assert sum("json_each(CASE" in sql for sql, _ in seen) == 2
             assert first.missing == ["region"]
 
             await graph.insert.facts({"entities": [{"type": "Person", "name": "Bob", "properties": {"role": "B"}}]})
@@ -522,7 +539,7 @@ def test_sqlite_check_answerable_reuses_vocabulary_until_the_database_changes(tm
             with _recorded(store) as seen:
                 updated = await graph.check_answerable(question, terms=["region"])
                 assert await graph.check_answerable(question, terms=["region"]) == updated
-            assert sum("json_each" in sql for sql, _ in seen) == 2
+            assert sum("json_each(CASE" in sql for sql, _ in seen) == 2
             assert updated.missing == []
             assert updated.verdict == "answerable"
             assert set((await store.answer_vocabulary("sq"))["keys"]) == {"team", "role", "region"}

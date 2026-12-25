@@ -544,7 +544,7 @@ async def use_namespace(namespace: str) -> dict[str, Any]:
     the same project. It clears the evidence check_citations checks against."""
     _require_namespace(namespace)
     g = await _graph_handle()
-    settings = replace(_state.settings or settings_from_env(), namespace=namespace)
+    settings = replace(_state.settings or settings_from_env(), namespace=namespace, namespace_from=None)
     switched = build_graph(settings, store=g.store)
     switched._telemetry = g._telemetry
     switched._finishes_incomplete = _tool_profile(settings.tools) != "core"
@@ -590,13 +590,14 @@ async def check_answerable(
 ) -> dict[str, Any]:
     """Check whether the graph holds what a question asks about before retrieving or answering. terms are the
     key phrases of the question (names, types, attributes); pass them when you can, else they are read from the
-    question. Each term is matched to entities, types, definitions, relation types, property keys, or a quotable
-    source passage holding all its words; a schema term with nothing stored for it is schema_only and counts as
-    missing. verdict is answerable, partial (missing lists what the graph lacks), uncertain (matched entities are
-    not connected within depth hops, or only through a hub, or the terms passages cover share no passage), or
-    not_answerable. A note means the check is lexical and embedding seeds may still find the missing terms, so try
-    retrieve before concluding. truncated true means the store judged only the rows the question names and those
-    within depth hops, so a missing term may still be stored.
+    question. Each term is matched to entities, types, definitions, relation types, property keys, a quotable source
+    passage holding all its words, or a stored property value (matched_values); a schema term with nothing stored for it
+    is schema_only and counts as missing. verdict is answerable, partial (missing lists what the graph lacks), uncertain
+    (matched entities are not connected within depth hops, or only through a hub, or the terms passages cover share no
+    passage), or not_answerable. missing_information gives the reason for each gap, and ambiguities the terms several
+    entities match, so ask which one is meant. A note means the check is lexical and embedding seeds may still find the
+    missing terms, so try retrieve before concluding. truncated true means the store judged only the rows the question
+    names and those within depth hops, so a missing term may still be stored.
     as_of (ISO 8601 or relative such as 7d) judges the graph as it stood then; known_at judges only what the graph
     held at that time, leaving out facts and corrections written later."""
     g = await _graph_handle()
@@ -1504,6 +1505,7 @@ async def retrieve(
     skip_hubs: StrictBool = False,
     numbered: StrictBool = False,
     rerank: RerankTier | None = None,
+    diversity: Fraction = 0,
     context_format: ContextFormat = "prompt",
     include_subgraph: StrictBool = False,
     format: Literal["json", "mermaid"] = "json",
@@ -1517,8 +1519,9 @@ async def retrieve(
     only the versions that took effect in it. at_commit (a git commit SHA, or a unique prefix) reads the code graph as
     indexed at that commit, or at its nearest indexed ancestor, by setting known_at. strategy, seeds (bm25, synonyms,
     embeddings), and rerank (off, lexical, embeddings), which reorders passages and graph records by relevance before
-    the budget, default to the server's level. hubs lists entities with 50 or more relations the walk reached; context
-    lines through one are marked (via hub), as weak links. skip_hubs stops the walk at hubs. Pass entity_ids (from
+    the budget, default to the server's level. diversity (0 to 1, default 0) moves records that repeat the words of a
+    higher one down before the budget. hubs lists entities with 50 or more relations the walk reached; context lines
+    through one are marked (via hub), as weak links. skip_hubs stops the walk at hubs. Pass entity_ids (from
     find_entities) instead of query to start from those entities as the seeds.
     context_format can be prompt (default), compact, markdown, or json.
     numbered numbers each context record in its header (GRAPH #3 | ...) and lists it in evidence as {n, kind, id,
@@ -1548,6 +1551,7 @@ async def retrieve(
             skip_hubs=skip_hubs,
             numbered=len(held) + 1 if numbered else False,
             rerank=rerank,
+            diversity=diversity,
             context_format=context_format,
         )
         if held.graph is None or held.graph is g:

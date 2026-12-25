@@ -307,6 +307,7 @@ relation removed with an entity, and `maintenance.prune`.
   displaces it, so they never name a deleted relation.
 - A retirement by the [LLM judge](schema.md#llm-judged-contradictions) or by
   [`replace_source`](inserting.md#replacing-a-source) is left as it is.
+  `sources.retire` and `sources.erase` do bring back what the judge retired.
 - The deleted relation loses every version, so no `known_at` read shows it.
   Other relations keep their older versions, so a `known_at` read from before
   the delete still shows a restored relation retired. If B superseded A and B is
@@ -617,7 +618,8 @@ await graph.sources.erase("crm-export-2024")
   versions, and every entity whose evidence all comes from it and that no kept
   relation, preference, or decision references. A decision that uses a deleted
   relation as a step goes with it, as in `relations.delete`, and is listed in
-  `erased`. A relation that a deleted one had superseded under `max_count`
+  `erased`. A relation that a deleted one had superseded under `max_count`, or
+  that the [LLM judge](schema.md#llm-judged-contradictions) retired for it,
   comes back from its own start, as in `relations.delete`, and counts in
   `restored_relations`. An entity made with `entities.create` is never deleted, even when
   this source was its only mention: erase removes only what the source wrote,

@@ -513,11 +513,11 @@ export const TOOLS: Tool[] = [
     description:
       "Check whether the graph holds what a question asks about before retrieving or answering. terms are the key " +
       "phrases of the question (names, types, attributes); pass them when you can, else they are read from the " +
-      "question. Each term is matched to entities, types, definitions, relation types, property keys, or a quotable " +
-      "source passage holding all its words; a schema term with nothing stored for it is schema_only and counts as " +
+      "question. Each term is matched to entities, types, definitions, relation types, property keys, a quotable " +
+      "source passage holding all its words, or a stored property value (matched_values); a schema term with nothing stored for it is schema_only and counts as " +
       "missing. verdict is answerable, partial (missing lists " +
       "what the graph lacks), uncertain (matched entities are not connected within depth hops, or only through a hub, " +
-      "or the terms passages cover share no passage), or not_answerable. A note means the check is lexical and embedding seeds may still find the missing terms, so " +
+      "or the terms passages cover share no passage), or not_answerable. missing_information gives the reason for each gap, and ambiguities the terms several entities match, so ask which one is meant. A note means the check is lexical and embedding seeds may still find the missing terms, so " +
       "try retrieve before concluding. truncated true means the store judged only the rows the question names and " +
       "those within depth hops, so a missing term may still be stored. as_of (ISO 8601 or relative such as 7d) judges the graph as it stood then; known_at judges only what " +
       "the graph held at that time, leaving out facts and corrections written later.",
@@ -598,7 +598,7 @@ export const TOOLS: Tool[] = [
     input: { namespace: str },
     run: async (g, a) => {
       requireNamespace(a.namespace);
-      const next = { ...(settings ?? settingsFromEnv()), namespace: a.namespace };
+      const next = { ...(settings ?? settingsFromEnv()), namespace: a.namespace, namespace_from: null };
       const switched = buildGraph(next, g.store);
       telemetryOwners.get(switched)!.telemetry = telemetryOwners.get(g)!.telemetry;
       telemetryOwners.get(switched)!.finishes_incomplete = toolsSetting(next.tools) !== "core";
@@ -1375,7 +1375,8 @@ export const TOOLS: Tool[] = [
       "versions that took effect in it. at_commit (a git commit SHA, or a unique prefix) reads the code graph as " +
       "indexed at that commit, or at its nearest indexed ancestor, by setting known_at. strategy, " +
       "seeds (bm25, synonyms, embeddings), and rerank (off, lexical, embeddings), which reorders passages and graph " +
-      "records by relevance before the budget, default to the server's level. hubs lists entities with 50 or more " +
+      "records by relevance before the budget, default to the server's level. diversity (0 to 1, default 0) moves " +
+      "records that repeat the words of a higher one down before the budget. hubs lists entities with 50 or more " +
       "relations the walk reached; context lines through one are marked (via hub), as weak links. skip_hubs stops the " +
       "walk at hubs. Pass entity_ids (from find_entities) instead of query to start from those entities as the seeds. " +
       "context_format can be prompt (default), compact, markdown, or json. " +
@@ -1402,6 +1403,7 @@ export const TOOLS: Tool[] = [
       skip_hubs: z.boolean().default(false),
       numbered: z.boolean().default(false),
       rerank,
+      diversity: fraction.default(0),
       context_format: z.enum(CONTEXT_FORMATS).default("prompt"),
       include_subgraph: z.boolean().default(false),
       format: z.enum(["json", "mermaid"]).default("json"),
@@ -1427,6 +1429,7 @@ export const TOOLS: Tool[] = [
           seeds: a.seeds,
           numbered: a.numbered ? held.length + 1 : false,
           rerank: a.rerank,
+          diversity: a.diversity,
           context_format: a.context_format,
         });
         if ((evidenceGraphs.get(held) ?? g) === g) held.push(...(result.evidence ?? []));

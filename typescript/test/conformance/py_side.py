@@ -46,6 +46,7 @@ from selfgraph._human import summary
 from selfgraph._install import _merge_toml, apply_changes, hook_line, merge_hook, plan_install
 from selfgraph._ops import parse_interval, parse_time, store_schema, stored_schema
 from selfgraph._serde import json_iso
+from selfgraph._snapshot import with_source_evidence
 from selfgraph._telemetry import (
     ENTRYPOINTS,
     LLM_PROVIDERS,
@@ -121,6 +122,7 @@ from selfgraph.runtime import (
     SYNC_GLOBS,
     TOOL_PROFILES,
     GraphSettings,
+    _active_namespace,
     _build_llm,
     _falkor_credentials,
     _llm_concurrency,
@@ -790,6 +792,10 @@ def mcp_read_only():
         "profiles": [[profile, names(False, profile), names(True, profile)] for profile in TOOL_PROFILES],
         "pinned": [[profile, names(False, profile, True), names(True, profile, True)] for profile in TOOL_PROFILES],
         "profile_settings": parsed(_tool_profile, (None, "", " ALL ", "Write", "everything", "\u0131", 3)),
+        "namespaces": parsed(
+            lambda source: _active_namespace(check_settings(GraphSettings(namespace_from=source))),
+            (None, "", "off", "branch", "worktree", "tag"),
+        ),
         "start_local_settings": parsed(
             _start_local, (None, True, "", " Volume ", "VOLUME\u0085", "off", "vol", "\u0131")
         ),
@@ -4991,6 +4997,7 @@ async def write(graph):
         source_id="follow-up",
     )
     out["retrieval_overflow"] = await overflow(graph)
+    out["answer_gaps"] = await answer_gaps(graph)
     out["retrieval_ppr_ties"] = await ppr_ties(graph)
     out["retrieval_seed_rank"] = await seed_rank(graph)
     out["navigation"] = await navigation(graph)
@@ -5080,6 +5087,7 @@ async def write(graph):
     out["vault_names"] = await vault_names(graph)
     out["export_facts"] = await export_round_trip(graph)
     out["snapshot"] = await snapshot_case(graph)
+    out["source_evidence"] = source_evidence_case()
     out["suggest_schema"] = await suggested_schemas(graph)
     try:
         await graph.insert.facts(
@@ -6309,6 +6317,27 @@ async def overflow(graph):
     return {"tight": tight.context, "full": full.context}
 
 
+async def answer_gaps(graph):
+    """Check questions over stored values, shared names, and terms the graph lacks.
+
+    @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+    @return (list): the reports.
+    """
+    g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_gaps")
+    values = {"desk": "Café north wing", "bio": "🚀" * 300 + " pilot", "motto": 'won\'t stop: 3.5% "analyses"'}
+    await g.entities.create("Ann Lee", "Person", properties=values)
+    await g.entities.create("Ann Wu", "Person", properties={"desk": "south wing", "floor": 3})
+    questions = (
+        "Which Ann has the cafe desk?",
+        "Which pilot sits in the south?",
+        "who is the",
+        "Is the analysis 3.5%?",
+    )
+    reports = [await g.check_answerable(q) for q in questions]
+    reports.append(await g.check_answerable("x", terms=["ann", "3", "churn", "wing"]))
+    return [r.model_dump() for r in reports]
+
+
 async def ppr_ties(graph):
     """Rank a seed with two mirrored halves by PageRank, where four entities share each level of mass.
 
@@ -6430,9 +6459,16 @@ async def rerank_tiers(graph):
     out["custom"] = (await custom.retrieve("Ann Paris")).context
     cited = await g.retrieve("Ann Paris", rerank="lexical", numbered=3)
     out["numbered"] = {"context": cited.context, "evidence": cited.evidence}
+    out["diverse"] = {
+        f"{tier} {weight}": (await g.retrieve("Ann Paris", rerank=tier, diversity=weight, budget_tokens=b)).context
+        for tier in ("off", "lexical", "embeddings")
+        for weight, b in ((0.3, 3000), (0.7, 3000), (1, 40))
+    }
     out["errors"] = [
         await error_of(custom.retrieve("Ann", rerank="embeddings")),
         await error_of(custom.retrieve("Ann", rerank="best")),
+        await error_of(custom.retrieve("Ann", diversity=1.5)),
+        await error_of(custom.retrieve("Ann", diversity="high")),
     ]
     return to_jsonable(out)
 
@@ -7394,6 +7430,46 @@ async def export_round_trip(graph):
     first = await g.export_facts()
     await back.insert.facts(first, placeholders=True)
     return to_jsonable({"first": first, "second": await back.export_facts()})
+
+
+def source_evidence_case():
+    """Add the evidence of 0.3.0 rows: an edited source, a value another source names, and a stamp two versions share.
+
+    @return (list[dict]): the rows after the given ones.
+    """
+    rows = [{"kind": "snapshot", "version": 1, "namespace": "default"}]
+
+    def node(label, **props):
+        rows.append({"kind": "node", "label": label, "props": props})
+
+    for vid, source, at, by in (
+        ("sv:1", "a", "t1", "sv:2"),
+        ("sv:2", "a", "t2", None),
+        ("sv:3", "b", "t3", None),
+        ("sv:4", "c", "t4", None),
+        ("sv:5", "d", "t4", None),
+    ):
+        node("SourceVersion", id=vid, source_id=source, created_at=at, replaced_by=by)
+    for target, vid in (("person:ann", 1), ("tool:vim", 1), ("person:ann", 2), ("tool:vim", 2), ("person:bob", 3)):
+        node("Evidence", id=f"evidence:{target}{vid}", target_id=target, source_version=f"sv:{vid}")
+    for vid in (2, 3):
+        node("Evidence", id=f"evidence:nano{vid}", target_id="tool:nano", source_version=f"sv:{vid}")
+    node("Evidence", id="evidence:ann3", target_id="person:ann", source_version="sv:3")
+    for did, actor, at in (("decision:1", "person:ann", "t1"), ("decision:2", None, "t1"), ("decision:3", None, "t4")):
+        node("DecisionTrace", id=did, actor_entity=actor, outcome_entity=None, created_at=at)
+    node("DecisionTrace", id="decision:4", actor_entity=None, outcome_entity=None, created_at="t1", updated_at="t3")
+    node("DecisionTrace", id="decision:5", actor_entity="person:ann", outcome_entity=None, created_at="t3")
+    for pid, value, at in (("vim", "vim", "t1"), ("nano", "nano", "t1"), ("hand", "vim", "t9")):
+        props = {"id": f"preference:{pid}", "subject_entity": "person:ann", "created_at": at}
+        ends = {
+            "from_label": "Profile",
+            "from_id": "profile:person:ann",
+            "to_label": "Entity",
+            "to_id": f"tool:{value}",
+        }
+        rows.append({"kind": "edge", "type": "PREFERS", **ends, "props": props})
+    counts = {"nodes": sum(r["kind"] == "node" for r in rows), "edges": 3}
+    return with_source_evidence([*rows, {"kind": "end", **counts}])[len(rows) :]
 
 
 async def snapshot_case(graph):

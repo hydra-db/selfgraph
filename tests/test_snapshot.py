@@ -575,6 +575,74 @@ def test_migrate_copies_a_kuzu_graph_with_its_history_into_a_new_sqlite_file(cap
     assert not (tmp_path / "fresh.sqlite").exists()
 
 
+def _stated(person, value, *titles):
+    subject, chosen = f"person:{person.lower()}", f"tool:{value.lower()}"
+    pref = {"subject_entity": subject, "stance": "preference", "key": "editor", "value_entity": chosen}
+    return {
+        "entities": [{"type": "Person", "name": person}, {"type": "Tool", "name": value}],
+        "preferences": [pref],
+        "decisions": [{"title": title, "actor_entity": subject} for title in titles],
+    }
+
+
+def test_migrate_records_the_evidence_0_3_0_left_out_so_an_edited_note_retires_what_it_stated(capsys, tmp_path):
+    source, target = str(tmp_path / "old.sqlite"), str(tmp_path / "new.sqlite")
+    g = SelfGraph(store=SQLiteStore(source))
+    for text in ("Ann picked Vim", "Ann picked Vim today"):
+        run(g.insert.text(text, source_id="ann.md", facts=_stated("Ann", "Vim", "Use Vim"), replace_source=True))
+    run(g.insert.text("Bob likes Vim", source_id="bob.md", facts=_stated("Bob", "Vim")))
+    run(g.insert.text("Bob on Vim", source_id="talk.md", facts={"entities": _stated("Bob", "Vim")["entities"]}))
+    run(g.entities.create("Nano", "Tool"))
+    run(g.preferences.create("person:ann", "editor", "tool:nano"))
+    kept = {p.id: (p.subject_entity, p.value_entity) for p in run(g.preferences.list()).items}
+    decision = run(g.decisions.list()).items[0].id
+    for fact in (*kept, decision):
+        run(g.store.delete_nodes_by("default", L_EVIDENCE, equals={"target_id": fact}))
+    run(g.close())
+
+    assert main(["migrate", "--from", source, "--to", target]) == 0
+    g = SelfGraph(store=SQLiteStore(target))
+    recorded = {}
+    for row in _rows(g):
+        if row.get("label") == L_EVIDENCE and row["props"]["target_id"] in (*kept, decision):
+            recorded.setdefault(row["props"]["target_id"], []).append(row["props"]["source_id"])
+    vim = next(pid for pid, ends in kept.items() if ends == ("person:ann", "tool:vim"))
+    assert recorded == {vim: ["ann.md"] * 2, decision: ["ann.md"] * 2}
+    for source_id in ("ann.md", "bob.md"):
+        run(g.insert.text("Nothing now", source_id=source_id, facts={}, replace_source=True))
+    left = {(p.subject_entity, p.value_entity) for p in run(g.preferences.list()).items}
+    assert left == {("person:ann", "tool:nano"), ("person:bob", "tool:vim")}
+    assert run(g.decisions.get(decision)).status == "reversed"
+    run(g.close())
+
+
+def test_migrated_decision_stays_until_no_current_note_may_state_it(capsys, tmp_path):
+    source, target = str(tmp_path / "old.sqlite"), str(tmp_path / "new.sqlite")
+    g = SelfGraph(store=SQLiteStore(source))
+    vim = _stated("Ann", "Vim", "Use Vim")
+    shared = {"decisions": [{"title": "Use tabs", "status": "active"}]}
+    changed = {"decisions": [{"title": "Use tabs", "status": "completed"}]}
+    notes = [
+        ("old.md", {"entities": vim["entities"]}),
+        ("ann.md", {**vim, "decisions": [*vim["decisions"], *shared["decisions"]]}),
+    ]
+    for source_id, facts in (*notes, ("b.md", {**vim, "decisions": [*vim["decisions"], *changed["decisions"]]})):
+        run(g.insert.text(f"Note {source_id}", source_id=source_id, facts=facts, replace_source=True))
+    decisions = [d.id for d in run(g.decisions.list()).items]
+    for fact in decisions:
+        run(g.store.delete_nodes_by("default", L_EVIDENCE, equals={"target_id": fact}))
+    run(g.close())
+
+    assert main(["migrate", "--from", source, "--to", target]) == 0
+    g = SelfGraph(store=SQLiteStore(target))
+    left = []
+    for source_id in ("ann.md", "b.md"):
+        run(g.insert.text("Nothing now", source_id=source_id, facts={}, replace_source=True))
+        left.append({run(g.decisions.get(fact)).status for fact in decisions})
+    assert left == [{"completed"}, {"reversed"}]
+    run(g.close())
+
+
 def test_migrate_names_a_kuzu_file_another_process_holds_as_locked(capsys, monkeypatch, tmp_path):
     from selfgraph import KuzuStore, runtime
 
