@@ -7190,27 +7190,9 @@
     "relations": [
      {
       "id": null,
-      "from_entity": "thing:acme-handbook",
-      "type": "RELATED_TO",
-      "to_entity": "thing:acme",
-      "properties": {},
-      "event_time": null,
-      "evidence": []
-     },
-     {
-      "id": null,
       "from_entity": "thing:acme",
       "type": "RELATED_TO",
       "to_entity": "thing:jane-doe",
-      "properties": {},
-      "event_time": null,
-      "evidence": []
-     },
-     {
-      "id": null,
-      "from_entity": "thing:company-handbook",
-      "type": "RELATED_TO",
-      "to_entity": "thing:ann",
       "properties": {},
       "event_time": null,
       "evidence": []
@@ -7412,14 +7394,6 @@
      {
       "id": null,
       "type": "Thing",
-      "name": "Attendees",
-      "aliases": [],
-      "external_ids": {},
-      "properties": {}
-     },
-     {
-      "id": null,
-      "type": "Thing",
       "name": "Ann Smith",
       "aliases": [],
       "external_ids": {},
@@ -7442,35 +7416,7 @@
       "properties": {}
      }
     ],
-    "relations": [
-     {
-      "id": null,
-      "from_entity": "thing:attendees",
-      "type": "RELATED_TO",
-      "to_entity": "thing:ann-smith",
-      "properties": {},
-      "event_time": null,
-      "evidence": []
-     },
-     {
-      "id": null,
-      "from_entity": "thing:ann-smith",
-      "type": "RELATED_TO",
-      "to_entity": "thing:bob-lee",
-      "properties": {},
-      "event_time": null,
-      "evidence": []
-     },
-     {
-      "id": null,
-      "from_entity": "thing:bob-lee",
-      "type": "RELATED_TO",
-      "to_entity": "thing:carol-king",
-      "properties": {},
-      "event_time": null,
-      "evidence": []
-     }
-    ],
+    "relations": [],
     "preferences": [],
     "decisions": [],
     "extraction_fingerprint": null
@@ -7564,81 +7510,9 @@
     "relations": [
      {
       "id": null,
-      "from_entity": "thing:acme-report",
-      "type": "RELATED_TO",
-      "to_entity": "thing:ann",
-      "properties": {},
-      "event_time": null,
-      "evidence": []
-     },
-     {
-      "id": null,
       "from_entity": "thing:ann",
       "type": "RELATED_TO",
       "to_entity": "thing:acme",
-      "properties": {},
-      "event_time": null,
-      "evidence": []
-     },
-     {
-      "id": null,
-      "from_entity": "thing:acme",
-      "type": "RELATED_TO",
-      "to_entity": "thing:bob-lee",
-      "properties": {},
-      "event_time": null,
-      "evidence": []
-     },
-     {
-      "id": null,
-      "from_entity": "thing:bob-lee",
-      "type": "RELATED_TO",
-      "to_entity": "thing:initech-inc",
-      "properties": {},
-      "event_time": null,
-      "evidence": []
-     },
-     {
-      "id": null,
-      "from_entity": "thing:initech-inc",
-      "type": "RELATED_TO",
-      "to_entity": "thing:globex",
-      "properties": {},
-      "event_time": null,
-      "evidence": []
-     },
-     {
-      "id": null,
-      "from_entity": "thing:globex",
-      "type": "RELATED_TO",
-      "to_entity": "thing:hooli",
-      "properties": {},
-      "event_time": null,
-      "evidence": []
-     },
-     {
-      "id": null,
-      "from_entity": "thing:hooli",
-      "type": "RELATED_TO",
-      "to_entity": "thing:soylent",
-      "properties": {},
-      "event_time": null,
-      "evidence": []
-     },
-     {
-      "id": null,
-      "from_entity": "thing:soylent",
-      "type": "RELATED_TO",
-      "to_entity": "thing:umbrella",
-      "properties": {},
-      "event_time": null,
-      "evidence": []
-     },
-     {
-      "id": null,
-      "from_entity": "thing:umbrella",
-      "type": "RELATED_TO",
-      "to_entity": "thing:stark",
       "properties": {},
       "event_time": null,
       "evidence": []

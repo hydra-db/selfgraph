@@ -70,6 +70,7 @@ import {
   type Schema,
   type SchemaMode,
 } from "./schema.js";
+import { clamp, type ExtractionTier, requireTier } from "./tiers.js";
 import {
   checkOptions,
   isUnstorable,
@@ -101,6 +102,8 @@ export interface InsertTextOptions {
   resolver?: EntityResolver | ResolverMode | null;
   /** Conflict handling policy for this insert. Defaults to the graph policy. */
   contradiction?: ContradictionMode | null;
+  /** "regex", "spacy", or "llm" for this insert. Defaults to the graph tier. */
+  extraction?: ExtractionTier | null;
   /** Retire facts that were stated only by earlier versions of this source. */
   replace_source?: boolean;
   /** Split by token count or by heading. */
@@ -181,6 +184,7 @@ const TEXT_KEYS = keysOf<InsertTextOptions>({
   schema_mode: true,
   resolver: true,
   contradiction: true,
+  extraction: true,
   replace_source: true,
   chunking: true,
   chunk_size: true,
@@ -202,6 +206,7 @@ export interface SyncOptions {
   schema_mode?: SchemaMode | null;
   resolver?: EntityResolver | ResolverMode | null;
   contradiction?: ContradictionMode | null;
+  extraction?: ExtractionTier | null;
   chunking?: Chunking;
   /** The maximum tokens per chunk of a changed source, as insert.text takes it. */
   chunk_size?: number | null;
@@ -224,6 +229,7 @@ const SYNC_KEYS = keysOf<SyncOptions>({
   schema_mode: true,
   resolver: true,
   contradiction: true,
+  extraction: true,
   chunking: true,
   chunk_size: true,
   chunk_overlap: true,
@@ -378,6 +384,7 @@ function restated(
 export interface ExtractionSetup {
   llm: LLMClient | null;
   passes?: ExtractionTasks;
+  llm_passes: () => ExtractionTasks;
   resolver_llm: LLMClient | null;
   instructions: ExtractionInstructions | null;
   prompts: ExtractionPrompts | null;
@@ -499,6 +506,20 @@ export class Insert {
   }
 
   /**
+   * Validate a per-call extraction tier, lower it to the cost cap, and resolve the LLM passes it runs.
+   *
+   * @param extraction (unknown): "regex", "spacy", or "llm".
+   * @return ([string, ExtractionTasks | undefined]): the tier and its passes; throws ValidationError for llm without an LLM.
+   */
+  private extractionFor(extraction: unknown): [string, ExtractionTasks | undefined] {
+    requireTier("extraction", extraction);
+    const tier = clamp("extraction", extraction, this.graph.tiers.max_tier);
+    const { extractor, passes, llm_passes } = this.setup;
+    if (tier !== "llm" || passes !== undefined || extractor !== null) return [tier, passes];
+    return [tier, llm_passes()];
+  }
+
+  /**
    * Choose the extractor for one insert: custom, then LLM when the extraction tier is llm, then the LLM-free fallback.
    *
    * @param callInstructions (ExtractionInstructions | null): per-call extraction instructions.
@@ -507,6 +528,7 @@ export class Insert {
    * @param sourceId (string | null): the source id the warnings belong to.
    * @param chunking (Chunking): how the LLM extractor splits the text, the same way the source is stored.
    * @param sizes ([number, number] | null): the chunk size and overlap from chunkSizes, or null for the defaults.
+   * @param callExtraction (string | null): the per-call extraction tier, or null for the graph's.
    * @return (Extractor): the extractor.
    */
   private extractorFor(
@@ -516,12 +538,14 @@ export class Insert {
     sourceId: string | null,
     chunking: Chunking,
     sizes: [number, number] | null = null,
+    callExtraction: string | null = null,
   ): Extractor {
     const { extractor, llm, passes, prompts, instructions, extraction } = this.setup;
     if (extractor !== null) return extractor;
-    if (extraction !== "llm") return new NERExtractor(this.extractionLogged);
+    const [tier, tasks] = callExtraction === null ? [extraction, passes] : this.extractionFor(callExtraction);
+    if (tier !== "llm") return new NERExtractor(this.extractionLogged);
     return new LLMExtractor(llm, {
-      llm_tasks: passes,
+      llm_tasks: tasks,
       prompts,
       instructions,
       call_prompts: callPrompts,
@@ -995,6 +1019,7 @@ export class Insert {
     }
     requireJsonMapping("metadata", options.metadata);
     if (options.resolver != null) this.resolverFor(options.resolver);
+    if (options.extraction != null) this.extractionFor(options.extraction);
     const eventTime = parseTime(options.event_time, "event_time");
     text = ids.normalizeSourceText(text);
     if (!pyStrip(text)) throw new ValidationError("text cannot be empty or whitespace");
@@ -1024,7 +1049,15 @@ export class Insert {
       let tier: string | null = null;
       let settings: string | null = null;
       if (facts.extraction_fingerprint !== null) {
-        const extractor = this.extractorFor(null, null, activeSchema, sourceId, chunking, sizes);
+        const extractor = this.extractorFor(
+          null,
+          null,
+          activeSchema,
+          sourceId,
+          chunking,
+          sizes,
+          options.extraction ?? null,
+        );
         tier = this.tierOf(extractor);
         settings = fingerprint(extractor, tier, chunking, sizes);
         if (facts.extraction_fingerprint !== settings) [tier, settings] = [null, null];
@@ -1052,7 +1085,15 @@ export class Insert {
         tier,
       );
     }
-    const extractor = this.extractorFor(callInstructions, callPrompts, activeSchema, sourceId, chunking, sizes);
+    const extractor = this.extractorFor(
+      callInstructions,
+      callPrompts,
+      activeSchema,
+      sourceId,
+      chunking,
+      sizes,
+      options.extraction ?? null,
+    );
     const tier = this.tierOf(extractor);
     const settings = fingerprint(extractor, tier, chunking, sizes);
     if (!force) {
@@ -1179,6 +1220,7 @@ export class Insert {
       null,
       chunking,
       sizes,
+      textOptions.extraction ?? null,
     );
     const tier = this.tierOf(extractor);
     const settings = fingerprint(extractor, tier, chunking, sizes);

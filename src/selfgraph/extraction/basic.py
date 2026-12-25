@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .._marks import MARK_CLASS, UPPERCASE_CLASS
 from .._unicode import CASELESS_LETTER, DECIMAL_CLASS, LETTER_CLASS, WORD_CLASS, LazyPattern, lower, upper
@@ -17,12 +18,12 @@ __all__ = ["NERExtractor"]
 
 @dataclass
 class _SpacyCache:
-    nlp: object | None = None
-    ready: bool = False
+    models: dict[str, object | None] = field(default_factory=dict)
     has_lib: bool = False
 
 
 _SPACY = _SpacyCache()
+_DEFAULT_SPACY_MODEL = "en_core_web_sm"
 _TYPE_MAP = {
     "PERSON": "Person",
     "ORG": "Organization",
@@ -42,16 +43,24 @@ _ENDS_IN_DOT = _DOT + "\u2025\u2026\u33c2\u33c7\u33d8\ufe19\ufe30"
 _DOT_START = rf"(?<![{WORD_CLASS}{MARK_CLASS}{_ENDS_IN_DOT}])[{_DOT}]"
 _NAME = rf"(?:{_DOT_START})?[{UPPERCASE_CLASS}]{_WORD}*(?:[+#]+(?![{LETTER_CLASS}+#]){_WORD}*)?"
 _NUMBER = rf"[{DECIMAL_CLASS}]{_WORD}*"
-_CAP = LazyPattern(rf"({_NAME}(?:\s+{_NAME})*)(?:\s+{_NUMBER})*")
+_CAP = LazyPattern(rf"({_NAME}(?:\s+(?:of\s+)?{_NAME})*)(?:\s+{_NUMBER})*")
+_ITEM = LazyPattern(r"\s*(?:[-*+\u2022]\s|[0-9]+[.)]\s|[^\s:]+:(?:\s|$))")
+_LOWER_START = LazyPattern(rf"\s*(?![{UPPERCASE_CLASS}])[{LETTER_CLASS}]")
+_LOWER_END = LazyPattern(rf"(?:^|\s)(?![{UPPERCASE_CLASS}])[{LETTER_CLASS}]\S*\s*$")
+_ARTICLES = frozenset({"the", "la", "le", "les", "el", "los", "las", "die", "der", "das"})
 _CASELESS = LazyPattern(CASELESS_LETTER)
 _SENT = re.compile(r"(?<=[.!?])\s+")
 _OPENERS = frozenset(
     {
         "about",
         "across",
+        "action",
+        "actions",
         "after",
         "afterwards",
         "again",
+        "agenda",
+        "agreed",
         "already",
         "also",
         "although",
@@ -60,19 +69,25 @@ _OPENERS = frozenset(
         "anyway",
         "apparently",
         "as",
+        "asked",
         "at",
+        "attendees",
         "basically",
         "because",
         "before",
         "besides",
         "but",
         "by",
+        "called",
         "consequently",
         "currently",
+        "decided",
         "despite",
+        "discussed",
         "during",
         "each",
         "earlier",
+        "emailed",
         "eventually",
         "every",
         "finally",
@@ -91,15 +106,19 @@ _OPENERS = frozenset(
         "initially",
         "instead",
         "into",
+        "joined",
         "later",
         "luckily",
         "maybe",
         "meanwhile",
+        "met",
         "moreover",
         "never",
         "nevertheless",
         "next",
         "nonetheless",
+        "note",
+        "notes",
         "now",
         "often",
         "on",
@@ -107,15 +126,22 @@ _OPENERS = frozenset(
         "or",
         "otherwise",
         "overall",
+        "participants",
         "perhaps",
         "please",
         "previously",
         "recently",
+        "reviewed",
+        "sent",
         "since",
         "so",
         "sometimes",
         "soon",
+        "spoke",
         "still",
+        "subject",
+        "summary",
+        "talked",
         "then",
         "therefore",
         "though",
@@ -123,6 +149,8 @@ _OPENERS = frozenset(
         "throughout",
         "thus",
         "today",
+        "todo",
+        "told",
         "tomorrow",
         "tonight",
         "unfortunately",
@@ -194,23 +222,33 @@ _ALONE = frozenset(
 )
 
 
-def _nlp() -> object | None:
-    """Load the spaCy English model once.
+def _spacy_model() -> str:
+    """Name the spaCy model to load: SELFGRAPH_SPACY_MODEL, else the small English one.
 
-    @return (object | None): the model, or None when spaCy or its model is not installed.
+    @return (str): the model name.
     """
-    if not _SPACY.ready:
-        _SPACY.ready = True
+    return os.environ.get("SELFGRAPH_SPACY_MODEL") or _DEFAULT_SPACY_MODEL
+
+
+def _nlp() -> object | None:
+    """Load the spaCy model SELFGRAPH_SPACY_MODEL names once.
+
+    @return (object | None): the model, or None when spaCy or the model is not installed.
+    """
+    name = _spacy_model()
+    if name not in _SPACY.models:
+        _SPACY.models[name] = None
         try:
             import spacy
         except ImportError:  # pragma: no cover
+            _SPACY.has_lib = False
             return None
         _SPACY.has_lib = True
         try:
-            _SPACY.nlp = spacy.load("en_core_web_sm")
+            _SPACY.models[name] = spacy.load(name)
         except OSError:  # pragma: no cover
-            _SPACY.nlp = None
-    return _SPACY.nlp
+            pass
+    return _SPACY.models[name]
 
 
 def _spacy_extract(nlp, text: str):
@@ -271,11 +309,53 @@ def _name(match: re.Match[str]) -> str:
     return _clean(" ".join(words[skip:]))
 
 
+def _goes_on(prev: str, line: str) -> bool:
+    """Tell whether a line goes on with the sentence of the line before it, as wrapped prose does.
+
+    @param prev (str): the line before.
+    @param line (str): the line.
+    @return (bool): True when neither is blank, the line is no list item or key: value field, and one of them ends or
+        starts with a lowercase word.
+    """
+    if not prev.strip() or not line.strip() or _ITEM.match(line):
+        return False
+    return _LOWER_END.search(prev) is not None or _LOWER_START.match(line) is not None
+
+
+def _units(text: str) -> list[list[str]]:
+    """Split text into sentences, ending one also at a line break that wrapped prose would not have.
+
+    @param text (str): the text.
+    @return (list[list[str]]): the lines of each sentence.
+    """
+    units: list[list[str]] = []
+    for sentence in _SENT.split(text):
+        prev = ""
+        for line in sentence.splitlines():
+            if not units or not _goes_on(prev, line):
+                units.append([])
+            units[-1].append(line)
+            prev = line
+    return units
+
+
+def _bare(name: str, names: set[str]) -> str:
+    """Drop a leading article from a name when the text also has the name without it.
+
+    @param name (str): the name.
+    @param names (set[str]): every name in the text.
+    @return (str): the name without the article, or the name as it is.
+    """
+    article, _, rest = name.partition(" ")
+    return rest if lower(article) in _ARTICLES and rest in names else name
+
+
 def _regex_extract(text: str):
     entities, relations = [], []
-    for sentence in _SENT.split(text):
-        found = [m for line in sentence.splitlines() for m in _CAP.finditer(line)]
-        names = list(dict.fromkeys(n for n in map(_name, found) if n))
+    units = [[n for n in (_name(m) for line in unit for m in _CAP.finditer(line)) if n] for unit in _units(text)]
+    every = {n for unit in units for n in unit}
+    for unit in units:
+        names = list(dict.fromkeys(_bare(n, every) for n in unit))
         entities.extend(EntityInput(type=_FALLBACK_TYPE, name=name) for name in names)
         relations.extend(
             _RelOut(from_name=a, type="RELATED_TO", to_name=b) for a, b in zip(names, names[1:], strict=False)
@@ -295,6 +375,20 @@ def _caseless_warning() -> InsertWarning:
     return InsertWarning(code="caseless_script", message=message)
 
 
+def _spacy_hint(caseless: bool) -> str:
+    """Say how to get spaCy NER running, without suggesting the English model for text in a script it cannot read.
+
+    @param caseless (bool): the text has letters of a script without capital letters.
+    @return (str): the hint.
+    """
+    model = _spacy_model()
+    if not _SPACY.has_lib:
+        return "install the 'ner' extra for spaCy NER"
+    if caseless and model == _DEFAULT_SPACY_MODEL:
+        return "set SELFGRAPH_SPACY_MODEL to a spaCy model for the text's language for spaCy NER"
+    return f"run 'python -m spacy download {model}' for spaCy NER"
+
+
 class NERExtractor(_WarningSink):
     def __init__(self, engine: str = "spacy", logged: set[str] | None = None) -> None:
         """An LLM-free extractor: spaCy NER when asked for and installed, else a regex pass.
@@ -311,21 +405,16 @@ class NERExtractor(_WarningSink):
         nlp = _nlp() if self._engine == "spacy" else None
         code = "basic_extraction"
         self.tier = "regex" if nlp is None else "spacy"
+        caseless = nlp is None and not document.text.isascii() and _CASELESS.search(document.text) is not None
         if nlp is not None:
             entities, relations = _spacy_extract(nlp, document.text)
             code, engine = "ner_extraction", "spaCy NER"
-        elif self._engine != "spacy":
-            entities, relations = _regex_extract(document.text)
-            engine = "heuristic regex"
         else:
             entities, relations = _regex_extract(document.text)
-            if _SPACY.has_lib:
-                engine = "heuristic regex; run 'python -m spacy download en_core_web_sm' for spaCy NER"
-            else:
-                engine = "heuristic regex; install the 'ner' extra for spaCy NER"
+            engine = "heuristic regex" if self._engine != "spacy" else f"heuristic regex; {_spacy_hint(caseless)}"
         message = f"extracted without an LLM using {engine}; for model-based extraction, {LLM_HINT}"
         self._warnings = [InsertWarning(code=code, message=message)]
-        if nlp is None and not document.text.isascii() and _CASELESS.search(document.text):
+        if caseless:
             self._warnings.append(_caseless_warning())
         for warning in self._warnings:
             if warning.code not in self._logged:

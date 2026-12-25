@@ -40,6 +40,7 @@ from .models import (
 from .provenance import check_quotes, version_fields
 from .resolution import EntityResolver, ResolverMode
 from .schema import ContradictionMode, Schema, SchemaMode, as_schema, require_schema_for_mode
+from .tiers import ExtractionTier
 
 if TYPE_CHECKING:
     from .client import SelfGraph
@@ -75,6 +76,7 @@ class Insert:
         schema_mode: SchemaMode | None = None,
         resolver: EntityResolver | ResolverMode | None = None,
         contradiction: ContradictionMode | None = None,
+        extraction: ExtractionTier | None = None,
         replace_source: bool = False,
         chunking: Chunking = "tokens",
         chunk_size: int | None = None,
@@ -106,6 +108,7 @@ class Insert:
             schema_mode: How to handle facts outside the schema, defaulting to the graph's mode.
             resolver: Entity matching policy, defaulting to the graph's policy.
             contradiction: Conflict handling policy, defaulting to the graph's policy.
+            extraction: "regex", "spacy", or "llm" for this call, defaulting to the graph's tier.
             replace_source: treat the text as a replacement of source_id's earlier versions.
             chunking: "tokens", or "markdown" to split on headings and keep each chunk's section.
             chunk_size: the maximum tokens per chunk, None for 512. A size other than the default makes the text a
@@ -139,6 +142,7 @@ class Insert:
                 "schema_mode",
                 "resolver",
                 "contradiction",
+                "extraction",
                 "replace_source",
                 "chunking",
                 "chunk_size",
@@ -162,6 +166,7 @@ class Insert:
                 schema_mode=schema_mode,
                 resolver=resolver,
                 contradiction=contradiction,
+                extraction=extraction,
                 replace_source=replace_source,
                 chunking=chunking,
                 facts=facts,
@@ -194,6 +199,7 @@ class Insert:
         schema_mode: SchemaMode | None = None,
         resolver: EntityResolver | ResolverMode | None = None,
         contradiction: ContradictionMode | None = None,
+        extraction: ExtractionTier | None = None,
         replace_source: bool = False,
         chunking: Chunking = "tokens",
         facts: Extraction | Mapping[str, Any] | None = None,
@@ -214,6 +220,8 @@ class Insert:
         """
         if resolver is not None:
             self._c._resolver_for(resolver)
+        if extraction is not None:
+            self._c._extraction_passes(extraction)
         if not isinstance(text, str):
             raise ValidationError(f"text must be a string, got {type_name(text)}")
         if _unstorable(text):
@@ -260,7 +268,13 @@ class Insert:
             tier = fingerprint = None
             if given.extraction_fingerprint is not None:
                 extractor = self._c._build_extractor(
-                    None, None, schema=active_schema, source_id=source_id, chunking=chunking, sizes=sizes
+                    None,
+                    None,
+                    schema=active_schema,
+                    source_id=source_id,
+                    chunking=chunking,
+                    sizes=sizes,
+                    extraction=extraction,
                 )
                 tier = self._tier(extractor)
                 fingerprint = _fingerprint(extractor, tier, chunking, sizes)
@@ -287,7 +301,13 @@ class Insert:
                 sizes=sizes,
             )
         extractor = self._c._build_extractor(
-            instructions, prompts, schema=active_schema, source_id=source_id, chunking=chunking, sizes=sizes
+            instructions,
+            prompts,
+            schema=active_schema,
+            source_id=source_id,
+            chunking=chunking,
+            sizes=sizes,
+            extraction=extraction,
         )
         tier = self._tier(extractor)
         fingerprint = _fingerprint(extractor, tier, chunking, sizes)
@@ -401,6 +421,7 @@ class Insert:
         schema_mode: SchemaMode | None = None,
         resolver: EntityResolver | ResolverMode | None = None,
         contradiction: ContradictionMode | None = None,
+        extraction: ExtractionTier | None = None,
         chunking: Chunking = "tokens",
         chunk_size: int | None = None,
         chunk_overlap: int | None = None,
@@ -434,6 +455,7 @@ class Insert:
             schema_mode: How to handle facts outside the schema, defaulting to the graph's mode.
             resolver: Entity matching policy, defaulting to the graph's policy.
             contradiction: Conflict handling policy, defaulting to the graph's policy.
+            extraction: "regex", "spacy", or "llm" for this call, defaulting to the graph's tier.
             chunking: how a changed source is chunked, as insert.text takes it.
             chunk_size: the maximum tokens per chunk of a changed source, as insert.text takes it.
             chunk_overlap: the tokens consecutive chunks share, as insert.text takes it.
@@ -456,6 +478,7 @@ class Insert:
                 "schema_mode",
                 "resolver",
                 "contradiction",
+                "extraction",
                 "chunking",
                 "chunk_size",
                 "chunk_overlap",
@@ -481,7 +504,9 @@ class Insert:
         instructions = as_input(ExtractionInstructions, instructions, "instructions")
         prompts = as_input(ExtractionPrompts, prompts, "prompts")
         active = as_schema(schema)
-        extractor = self._c._build_extractor(instructions, prompts, schema=active, chunking=chunking, sizes=sizes)
+        extractor = self._c._build_extractor(
+            instructions, prompts, schema=active, chunking=chunking, sizes=sizes, extraction=extraction
+        )
         tier = self._tier(extractor)
         fingerprint = _fingerprint(extractor, tier, chunking, sizes)
         async with self._c._writing():
@@ -515,6 +540,7 @@ class Insert:
                         schema_mode=schema_mode,
                         resolver=resolver,
                         contradiction=contradiction,
+                        extraction=extraction,
                         replace_source=True,
                         chunking=chunking,
                         restated=same,

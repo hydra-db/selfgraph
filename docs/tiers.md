@@ -26,7 +26,7 @@ Cheapest tier first.
 
 | Capability | Tiers | Set with |
 |------------|-------|----------|
-| Extraction | `regex`, `spacy`, `llm` | `extraction=` on the graph |
+| Extraction | `regex`, `spacy`, `llm` | `extraction=` on the graph or an insert |
 | [Resolution](resolution.md) | `exact`, `default`, `fuzzy`, `llm` | `resolver=` on the graph or an insert |
 | [Contradictions](schema.md#contradictions) | `off`, `warn`, `supersede`, `llm` | `contradiction=` on the graph or a write |
 | [Retrieval seeds](retrieval.md#seeding-tiers) | `bm25`, `synonyms`, `embeddings` | `seeds=` on the graph or a `retrieve` |

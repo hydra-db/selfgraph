@@ -335,7 +335,9 @@ _NEGATIVE_NUMBER = re.compile(r"^-\d+$|^-\d*\.\d+$")
 _ARGUMENT_ERROR = re.compile(r"argument (--[\w-]+):")
 _ARGUMENT_VALUE = re.compile(r"^(?:argument --[\w-]+: )?(?:invalid \w+ value|invalid choice):? ?")
 _SHORT_FLAGS = {"--quiet": "-q", "--verbose": "-v"}
-_SETTING_FLAGS = frozenset({"--store", "--schema-mode", "--resolver", "--contradiction", "--level", "--max-tier"})
+_SETTING_FLAGS = frozenset(
+    {"--store", "--schema-mode", "--resolver", "--contradiction", "--extraction", "--level", "--max-tier"}
+)
 
 
 def _time(field: str) -> Callable[[str], str]:
@@ -1606,6 +1608,7 @@ def _add_globals(p: argparse.ArgumentParser, *, nested: bool = False, listed: bo
             {"choices": get_args(ResolverMode), "help": "entity resolution on insert (default: by level)"},
         ),
         ("--contradiction", {"choices": get_args(ContradictionMode), "help": _CONTRADICTION_HELP}),
+        ("--extraction", {"choices": LADDERS["extraction"], "help": "text extraction tier (default: by level)"}),
         ("--level", {"choices": LEVELS, "help": "sets every capability's default tier (default balanced)"}),
         ("--max-tier", {"choices": LEVELS, "help": "cost cap no capability climbs past (default max)"}),
         (

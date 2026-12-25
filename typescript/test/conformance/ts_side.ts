@@ -5467,6 +5467,12 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
       { source_id: "openers" },
     ),
   );
+  out.line_text = toJsonable(
+    await openers.insert.text(
+      "Met with Ana.\nThe Stripe team met the University of Paris.\n- Stripe\n- Bob\nCarol, Dana\nlikes Erin",
+      { source_id: "lines" },
+    ),
+  );
   const worksAt = ids.relationId("person:jane-doe", "WORKS_AT", "company:acme");
   out.rel_update = toJsonable(
     await graph.relations.update(worksAt, {

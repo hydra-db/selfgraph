@@ -330,6 +330,20 @@ function suite(spec: StoreSpec): void {
     expect(open({ extractor: { extract: async () => ({}) } }).tiers.extraction).toBe("custom");
   });
 
+  it("insert.text and sync take an extraction tier per call", async () => {
+    const judge = new Judge();
+    const g = open({ llm: judge });
+    expect((await g.insert.text("Ann met Bob.", { extraction: "regex" })).tiers.extraction).toBe("regex");
+    await g.insert.sync({ "call-extraction": "Ann met Bob." }, { extraction: "regex" });
+    expect(judge.prompts).toEqual([]);
+    await expect(
+      open({ extraction: "regex" }).insert.text("Ann met Bob.", { extraction: "llm" }),
+    ).rejects.toMatchObject({ code: "llm_required" });
+    await expect(g.insert.text("Ann met Bob.", { extraction: "ner" as never })).rejects.toThrow(
+      /extraction must be one of regex, spacy, llm/,
+    );
+  });
+
   it("max_tier caps graph and per-call options", async () => {
     const g = open({ llm: new Judge(), level: "max", max_tier: "balanced" });
     expect(g.tiers.extraction).toBe("regex");

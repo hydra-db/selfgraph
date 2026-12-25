@@ -4414,6 +4414,12 @@ async def write(graph):
             source_id="openers",
         )
     )
+    out["line_text"] = to_jsonable(
+        await openers.insert.text(
+            "Met with Ana.\nThe Stripe team met the University of Paris.\n- Stripe\n- Bob\nCarol, Dana\nlikes Erin",
+            source_id="lines",
+        )
+    )
     works_at = ids.relation_id("person:jane-doe", "WORKS_AT", "company:acme")
     out["rel_update"] = to_jsonable(
         await graph.relations.update(

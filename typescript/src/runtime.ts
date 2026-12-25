@@ -87,7 +87,7 @@ import { LadybugStore } from "./stores/ladybug.js";
 import { LocalHydraDBStore } from "./stores/localHydradb.js";
 import { PgHydraDBStore } from "./stores/pgHydradb.js";
 import { SQLiteStore } from "./stores/sqlite.js";
-import { clamp, type Level, PRESETS, requireLevel } from "./tiers.js";
+import { clamp, type Level, PRESETS, requireLevel, requireTier } from "./tiers.js";
 import {
   checkOptions,
   didYouMean,
@@ -127,6 +127,7 @@ export interface GraphSettings {
   schema_mode: string | null;
   resolver: string | null;
   contradiction: string | null;
+  extraction: string | null;
   level: string | null;
   max_tier: string | null;
   read_only: boolean | string | null;
@@ -164,6 +165,7 @@ export const DEFAULT_SETTINGS: Readonly<GraphSettings> = Object.freeze({
   schema_mode: null,
   resolver: null,
   contradiction: null,
+  extraction: null,
   level: null,
   max_tier: null,
   read_only: null,
@@ -1756,6 +1758,7 @@ export function checkSettings(settings: GraphSettings): GraphSettings {
   requireLevel("max_tier", settings.max_tier || "max");
   if (settings.contradiction != null) requireContradictionMode(settings.contradiction);
   if (settings.resolver != null) requireResolver(settings.resolver);
+  if (settings.extraction != null) requireTier("extraction", settings.extraction);
   llmTimeout(settings.llm_timeout);
   llmConcurrency(settings.llm_concurrency);
   llmMaxTokens(settings.llm_max_tokens);
@@ -1780,6 +1783,9 @@ export function checkSettings(settings: GraphSettings): GraphSettings {
     }
     if (clamp("contradiction", settings.contradiction || preset.contradiction, cap) === "llm") {
       throw needsLlm("contradiction 'llm'");
+    }
+    if (settings.extraction != null && clamp("extraction", settings.extraction, cap) === "llm") {
+      throw needsLlm("extraction 'llm'");
     }
   }
   const schema = asSchema(jsonSetting<Schema | ParsedSchema>(settings.schema, "schema"));
