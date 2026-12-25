@@ -305,7 +305,7 @@ For one note, use `insert.text` with `links` and a filename as `source_id`, or `
 
 The first `#` heading or filename names the note. Front matter accepts `type` (default `Note`), a matching `id` and one-line or block lists of `aliases` and `tags`. Each tag adds a `TAGGED` relation to a `Tag`.
 `Uses [[DB#Setup|the database]].` creates `LINKS_TO` with that sentence as evidence. `- USES [[DB]]` sets the type and cites the whole item. Labels need an uppercase letter except for uncased types in exported `## Links` rows.
-Sync skips fenced and inline code, HTML comments and `%%` comments. Close fences explicitly, including inside lists and quotes. An unclosed fence hides the rest of the note. A configured LLM or custom extractor also reads the prose. Plain `.txt` files keep their usual extractor.
+Sync skips fenced, inline and indented code, HTML comments and `%%` comments. Deeply indented bullets can start list items outside code. After prose, a deeply indented backtick or tilde fence ends at its closer or a shallower indent. After a blank line, a non-list block indented four or more spaces is code until the indent drops below four, even if it contains fence markers. Indent a standalone comment to keep it inside a list item. An unclosed fence hides links until the end of its list item, block quote or note. A configured LLM or custom extractor also reads the prose. Plain `.txt` files keep their usual extractor.
 
 Use `./` or `../` for relative paths. Other links match vault paths, filenames, then titles and aliases. Missing targets become placeholders with a path suffix if IDs collide.
 Ignore rules exclude notes from lookup. Unreadable or glob-excluded notes, ambiguous links and invalid identities stop sync before writes.

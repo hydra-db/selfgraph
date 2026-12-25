@@ -16,6 +16,15 @@ from ..models import EntityInput, EvidenceInput, Extraction, RelationInput
 from ..schema import Schema, canonical_entity_ref, canonical_entity_type
 from .chunking import _CLOSING, _FENCE, _FENCE_END, _HEADING, _LIST
 
+_BREAK = re.compile(
+    r"(?ais) {0,3}(?:([-_*])(?: *\1){2,} *|(?:<!--|%%|</?(?:address|article|aside|base|basefont|blockquote|body|dd|"
+    r"caption|center|col|colgroup|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|"
+    r"h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|pre|"
+    r"script|search|section|style|summary|table|tbody|td|textarea|tfoot|th|thead|title|tr|track|ul)(?=[ />]|$)).*)"
+)
+_DEEP = re.compile(r" {4,}" + _FENCE.pattern)
+_QUOTE = re.compile(r" {0,3}> ?")
+_ITEM = re.compile(_QUOTE.pattern + "| *" + _LIST.pattern + r"(?: {1,4}(?=[^ ])| |$)")
 _LINK = re.compile(r"(?<![\\`])(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)|(?<![\\!])\[\[([^\[\]\n]+)\]\]")
 _MARKER = re.compile(_LINK.pattern + r"|(?<!\\)(<!--|%%)")
 _BOUNDARY = LazyPattern(
@@ -28,10 +37,7 @@ _VALUE = re.compile(r""""(?:\\.|[^"\\])*"|'(?:''|[^'])*'|[^,'"\s][^,]*""")
 def _scalar(value: str) -> str:
     """Unquote a scalar. @param value (str): front matter. @return (str): text."""
     if value.startswith('"'):
-        try:
-            return json.loads(value)
-        except json.JSONDecodeError:
-            return value
+        return _serde._loads(value, value)
     return value[1:-1].replace("''", "'") if value.startswith("'") and value.endswith("'") else value
 
 
@@ -57,13 +63,9 @@ def _fields(rows: list[str]) -> dict[str, list[str]]:
     return fields
 
 
-def _visible(row: str, end: str, fresh: bool, section: str) -> tuple[str, str]:
-    """Mask comments and code, keeping the width and bullet of serialized list items.
-    @param section (str): export section.
-    @param row (str): line. @param end (str): closer. @param fresh (bool): new block. @return (tuple): line and closer.
-    """
-    if not end and fresh and row.startswith(("    ", "\t")) and not _LIST.match(row.lstrip()):
-        return "", ""
+def _visible(row: str, end: str, section: str) -> tuple[str, str]:
+    """Mask comments and code without shifting offsets. @param row (str): line. @param end (str): closer.
+    @param section (str): export heading. @return (tuple): line and closer."""
     prop = not end and section == "## Properties" and row.startswith("- ")
     if prop and any(_serialized(row[m.end() :]) for m in re.finditer(": ", row)):
         return "- ".ljust(len(row), "."), ""
@@ -79,14 +81,12 @@ def _visible(row: str, end: str, fresh: bool, section: str) -> tuple[str, str]:
     while start < len(row):
         pos = start
         if not end:
-            token = next((m for m in _MARKER.finditer(row, start) if m[3]), None)
-            if not token:
+            if not (token := next((m for m in _MARKER.finditer(row, start) if m[3]), None)):
                 break
             parts.append(row[start : token.start()])
             end = "-->" if token[3] == "<!--" else "%%"
             start, pos = token.span()
-        close = row.find(end, pos)
-        if close < 0:
+        if (close := row.find(end, pos)) < 0:
             break
         pos = close + len(end)
         parts.append(" " * (pos - start))
@@ -104,58 +104,56 @@ def _serialized(value: str) -> bool:
         return False
 
 
-def _breaks(block: list[str], row: str, following: str) -> bool:
-    """Keep list continuations after blank lines.
-    @param block (list): lines. @param row (str): line. @param following (str): next line. @return (bool): split.
-    """
-    if row.strip():
-        return bool(_LIST.match(row.lstrip()))
-    return not ((not following.strip() or following.startswith(("  ", "\t"))) and _LIST.match(block[0].lstrip()))
-
-
 def _body(rows: list[str], first: int, exported: bool) -> list[tuple[int, str]]:
-    """Group Markdown blocks.
-    @param rows (list): lines. @param first (int): body index. @param exported (bool): sections. @return (list): blocks.
-    """
-    body, block, indents = [], [], [0]
+    """Group Markdown blocks. Deep fences own their padding. Indented code ends only on dedent.
+    @param rows (list): lines. @param first (int): start. @param exported (bool): export. @return (list): blocks."""
+    body, block, parents = [], [], []
     fence = comment = section = ""
-    offset = start = 0
-    lines = [*rows, ""]
-    for i, row in enumerate(lines):
-        here = offset
-        offset += len(row) + 1
-        if i < first:
-            continue
-        line = re.sub(r"^(?: {0,3}> ?)+", "", row)
-        quote = row[: len(row) - len(line)].replace(" ", "")
-        line = line.replace("\t", "    ")
-        spaces = len(line) - len(line.lstrip(" "))
-        if fence:
-            close = _FENCE_END.fullmatch(line[indents[-1] :])
-            if spaces >= indents[-1] and close and (quote + close[1]).startswith(fence):
-                fence = ""
-            continue
-        if not comment and line.strip():
-            while spaces < indents[-1]:
-                indents.pop()
-            if item := _LIST.match(line, spaces):
-                indents.append(item.end() + 1)
-        mark = None if comment else _FENCE.match(line[indents[-1] :])
-        if not mark:
-            row, comment = _visible(row, comment, not block and not indents[-1], section)
+    paragraph = False
+    start = offset = sum(len(row) + 1 for row in rows[:first])
+    for i, row in enumerate([*rows[first:], ""], first):
+        here, offset = offset, offset + len(row) + 1
+        following = rows[i + 1].rstrip() if i + 1 < len(rows) else ""
+        if not comment or not paragraph or not row.rstrip().strip(" >\t"):
+            line, depth, pos = row.expandtabs(4), 0, 0
+            for indent in parents:
+                prefix = indent or ((quote := _QUOTE.match(line, pos)) and quote[0])
+                if not prefix or line.rstrip()[pos : pos + len(prefix)].ljust(len(prefix)) != prefix:
+                    break
+                pos += len(prefix)
+                depth += 1
+            pad = len(fence) - len(fence.lstrip())
+            if fence and depth == len(parents) and (line.startswith(fence[:pad], pos) or not line[pos:].strip()):
+                if (close := _FENCE_END.fullmatch(line, pos + pad)) and close[1].startswith(fence[pad:] or fence):
+                    fence, paragraph = "", bool(pad)
+                continue
+            matched = parents[:depth]
+            line = "" if comment else line[pos:]
+            underline = paragraph and depth == len(parents) and re.fullmatch(r" {0,3}(?:=+|-+) *", line)
+            while not underline and not _BREAK.fullmatch(line) and (prefix := _ITEM.match(line)):
+                paragraph = False
+                matched.append("" if ">" in prefix[0] else " " * (len(prefix[0]) + (not prefix[0].endswith(" "))))
+                line = line[prefix.end() :]
+            if len(matched) > depth and not line.strip() and re.sub(r"[ \t]", "", following) == ">" * row.count(">"):
+                matched.pop()
+            deep = _DEEP.match(line) if paragraph else re.match(r" {4}", line.rstrip())
+            fence = mark[1] if (mark := _FENCE.match(line)) else deep[0] if deep else ""
+            boundary = fence or underline or _BREAK.fullmatch(line) or _HEADING.fullmatch(line) or not line.strip()
+            parents = parents if paragraph and not boundary else matched
+            paragraph = not boundary
+        if not fence:
+            row, comment = _visible(row, comment, section)
         heading = _HEADING.fullmatch(row)
-        if block and (mark or heading or i == len(rows) or _breaks(block, row, lines[i + 1])):
+        continuation = parents and (not following or following.startswith(("  ", "\t")))
+        split = _BREAK.fullmatch(row) or (_LIST.match(row.lstrip()) if row.strip() else not continuation)
+        if block and (heading or fence or i == len(rows) or split):
             body.append((start, "\n".join(block)))
             block = []
-        if mark:
-            fence = quote + mark[1]
-        elif heading:
-            if exported:
-                section = row
+        if heading:
+            section = row if exported else ""
             body.append((here, row))
-        elif block or row.strip():
-            if not block:
-                start = here
+        elif not fence and (block or row.strip()):
+            start = start if block else here
             block.append(row)
     return body
 
@@ -192,10 +190,9 @@ def _references(body: list[tuple[int, str]], exported: bool) -> list[tuple[str, 
             target = re.split(r"\\?\||#", link[2], maxsplit=1)[0].strip()
             typed = marker and _TYPED.fullmatch(quote, marker.end(), link.start())
             if target:
-                kind = "LINKS_TO"
-                if typed and upper(typed[1]) == typed[1] and (outgoing or lower(typed[1]) != typed[1]):
-                    kind = typed[1]
-                refs.append((kind, target, quote, start))
+                label = typed[1] if typed else ""
+                is_type = label and upper(label) == label and (outgoing or lower(label) != label)
+                refs.append((label if is_type else "LINKS_TO", target, quote, start))
             if outgoing and typed and quote.startswith(" {", link.end()) and _serialized(quote[link.end() + 1 :]):
                 break
     return refs
@@ -235,8 +232,7 @@ class Note:
 def _parse_note(text: str, stem: str, schema: Schema | None) -> tuple[Note, bool]:
     """Read a note, treating a matching export title as literal text before masking comments.
     @param text (str): Markdown. @param stem (str): filename. @param schema (Schema | None): names.
-    @return (tuple): note and whether its ID was generated.
-    """
+    @return (tuple): note and whether its ID was generated."""
     rows = text.split("\n")
     end = next((i for i, r in enumerate(rows[1:], 1) if r in ("---", "...")), 0) if rows[0] == "---" else 0
     fields = _fields(rows[1:end])
@@ -252,8 +248,7 @@ def _parse_note(text: str, stem: str, schema: Schema | None) -> tuple[Note, bool
         stems = [normalize_text(_stem(option)) for option in options]
         filename = normalize_text(stem)
         if filename in stems or re.sub(r" (?:[2-9]|[1-9][0-9]+)$", "", filename) == stems[-1]:
-            title = raw
-            first += 1
+            title, first = raw, first + 1
     body = _body(rows, first, exported)
     if not title:
         title = next((m[2] for _, r in body if (m := _HEADING.fullmatch(r)) and m[1] == "#" and m[2]), "")

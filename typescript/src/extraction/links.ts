@@ -4,6 +4,7 @@ import { maskUri, ValidationError } from "../errors.js";
 import { stem as exportStem } from "../export.js";
 import { canonicalEntityId, contentHash, entityId, normalizeRelType, normalizeText } from "../ids.js";
 import { casefold } from "../internal/casefold.js";
+import { loads } from "../internal/json.js";
 import { MARK_CLASS } from "../internal/marks.js";
 import { cpLen, PY_WS_CLASS, pyStrip, utf8 } from "../internal/py.js";
 import { ALNUM_CLASS, lower, upper, WORD_CLASS } from "../internal/unicode.js";
@@ -11,23 +12,22 @@ import { EntityInput, type EvidenceInput, Extraction, type ParsedExtraction, par
 import * as ops from "../ops.js";
 import { canonicalEntityRef, canonicalEntityType, type ParsedSchema } from "../schema.js";
 
+const BREAK =
+  /^ {0,3}(?:([-_*])(?: *\1){2,} *|(?:<!--|%%|<\/?(?:address|article|aside|base|basefont|blockquote|body|dd|caption|center|col|colgroup|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|pre|script|search|section|style|summary|table|tbody|td|textarea|tfoot|th|thead|title|tr|track|ul)(?=[ />]|$)).*)$/is;
+const DEEP = new RegExp(`^ {4,}${FENCE.source.slice(1)}`);
+const QUOTE = /^ {0,3}> ?/;
+const ITEM = new RegExp(`${QUOTE.source}|^ *${LIST.source.slice(1)}(?: {1,4}(?=[^ ])| |$)`);
 const LINK = /(?<![\\`])(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)|(?<![\\!])\[\[([^[\]\n]+)\]\]/g;
 const MARKER = new RegExp(`${LINK.source}|(?<!\\\\)(<!--|%%)`, "g");
 const LEAD = new RegExp(`^[${PY_WS_CLASS}]+`, "u");
-const TRAIL = new RegExp(`[${PY_WS_CLASS}]+$`, "u");
+const TRAIL = new RegExp(`(?<![${PY_WS_CLASS}])[${PY_WS_CLASS}]+$`, "u");
 const BOUNDARY = new RegExp(`(?<=[.!?])(?<!(?<![${WORD_CLASS}])(?:Dr|Mr|Ms|Mrs|Prof)\\.)[${PY_WS_CLASS}]+`, "giu");
 const TYPED = new RegExp(`^[${PY_WS_CLASS}]*([${ALNUM_CLASS}][${WORD_CLASS}${MARK_CLASS}]*)[${PY_WS_CLASS}]+$`, "u");
 const VALUE = /"(?:\\.|[^"\\])*"|'(?:''|[^'])*'|[^,'"\s][^,]*/g;
 
 /** Unquote a scalar. @param value (string): front matter. @return (string): text. */
 function scalar(value: string): string {
-  if (value.startsWith('"')) {
-    try {
-      return JSON.parse(value);
-    } catch {
-      return value;
-    }
-  }
+  if (value.startsWith('"')) return loads(value, value);
   return value.startsWith("'") && value.endsWith("'") ? value.slice(1, -1).replaceAll("''", "'") : value;
 }
 
@@ -58,20 +58,18 @@ function fields(rows: string[]): Record<string, string[]> {
   return result;
 }
 
-/** Mask comments and code, keeping the width and bullet of serialized list items. @param row (string): line. @param end (string): closer. @param fresh (boolean): new block. @param section (string): export section. @return (tuple): line and closer. */
-function visible(row: string, end: string, fresh: boolean, section: string | false): [string, string] {
-  if (!end && fresh && /^(?: {4}|\t)/.test(row) && !LIST.test(row.replace(LEAD, ""))) return ["", ""];
+/** Mask comments and code, keeping the width and bullet of serialized list items. @param row (string): line. @param end (string): closer. @param section (string): export section. @return (tuple): line and closer. */
+function visible(row: string, end: string, section: string | false): [string, string] {
   if (!end && section === "## Properties" && row.startsWith("- ")) {
     for (const m of row.matchAll(/: /g))
-      if (serialized(row.slice(m.index + 2))) return ["- ".padEnd(cpLen(row), "."), ""];
+      if (loads(row.slice(m.index + 2), undefined) !== undefined) return ["- ".padEnd(cpLen(row), "."), ""];
   }
   if (!end && section === "## Links") {
     const bare = /^- \S+ [^\s[]+:\S+ (\{.*\})$/s.exec(row);
-    if (bare && serialized(bare[1]!)) return ["- ".padEnd(cpLen(row), "."), ""];
-    if (row.includes("]] ") && serialized(row.slice(row.indexOf("]] ") + 3))) return [row, ""];
+    if (bare && loads(bare[1]!, undefined) !== undefined) return ["- ".padEnd(cpLen(row), "."), ""];
+    if (row.includes("]] ") && loads(row.slice(row.indexOf("]] ") + 3), undefined) !== undefined) return [row, ""];
   }
-  if (!end && !row.includes("<!--") && !row.includes("%%")) return [row, ""];
-  return maskComments(row, end);
+  return !end && !row.includes("<!--") && !row.includes("%%") ? [row, ""] : maskComments(row, end);
 }
 
 /** Skip comment bodies literally. @param row (string): line. @param end (string): closer. @return (tuple): line and closer. */
@@ -101,64 +99,67 @@ function maskComments(row: string, end: string): [string, string] {
   return [parts.join(""), end];
 }
 
-/** Check exported data. @param value (string): property JSON. @return (boolean): whether it parsed. */
-function serialized(value: string): boolean {
-  try {
-    JSON.parse(value);
-    return true;
-  } catch {
-    return false;
+type FenceState = [marker: string, code: boolean, paragraph: boolean];
+/** Match outer lists and quotes before opening new ones. @param row (string): line. @param stack (string[]): list padding or empty for quotes. @param next (string): next line. @param open (string): marker. @param prose (boolean): prose open. @param end (string): comment closer. @return (tuple): marker, skip flag and prose state. */
+function scanLine(row: string, next: string, stack: string[], open: string, prose: boolean, end: string): FenceState {
+  let line = row.split("\t").reduce((s, part) => s + " ".repeat(4 - (s.length % 4)) + part);
+  let depth = 0;
+  for (const indent of stack) {
+    const prefix = indent || QUOTE.exec(line)?.[0];
+    if (!prefix || !line.replace(TRAIL, "").padEnd(prefix.length).startsWith(prefix)) break;
+    line = line.slice(prefix.length);
+    depth++;
   }
-}
-
-/** Keep list continuations. @param first (string): first line. @param row (string): line. @param following (string): next. @return (boolean): split. */
-function breaks(first: string, row: string, following: string) {
-  if (pyStrip(row)) return LIST.test(row.replace(LEAD, ""));
-  return !((!pyStrip(following) || /^(?: {2}|\t)/.test(following)) && LIST.test(first.replace(LEAD, "")));
-}
-
-/** Match fences at the same quote depth and list indentation. @param row (string): row. @param indents (number[]): stack of list content columns. @param fence (string): quoted marker. @return (string): active marker. */
-function fenceState(row: string, indents: number[], fence: string): string {
-  const prefix = /^(?: {0,3}> ?)*/.exec(row)![0];
-  const quote = prefix.replaceAll(" ", "");
-  const line = row.slice(prefix.length).replaceAll("\t", "    ");
-  const spaces = /^ */.exec(line)![0].length;
-  if (fence) {
-    const indent = indents.at(-1)!;
-    const close = FENCE_END.exec(line.slice(indent))?.[1];
-    return spaces >= indent && close && (quote + close).startsWith(fence) ? "" : fence;
+  const pad = /^ */.exec(open)![0];
+  if (open && depth === stack.length && line.replace(TRAIL, "").padEnd(pad.length).startsWith(pad)) {
+    const close = FENCE_END.exec(line.slice(pad.length))?.[1]?.startsWith(open.slice(pad.length) || open);
+    return close ? ["", true, Boolean(pad)] : [open, true, false];
   }
-  if (pyStrip(line)) while (spaces < indents.at(-1)!) indents.pop();
-  const item = LIST.exec(line.slice(spaces));
-  if (item) indents.push(spaces + item[0].length + 1);
-  const mark = FENCE.exec(line.slice(indents.at(-1)))?.[1];
-  return mark ? quote + mark : "";
+  if (end) line = "";
+  let level = depth;
+  const underline = prose && depth === stack.length && /^ {0,3}(?:=+|-+) *$/.test(line);
+  while (!underline && !BREAK.test(line)) {
+    const prefix = ITEM.exec(line);
+    if (!prefix) break;
+    prose = false;
+    stack[level++] = prefix[0].includes(">") ? "" : " ".repeat(prefix[0].length + Number(!prefix[0].endsWith(" ")));
+    line = line.slice(prefix[0].length);
+  }
+  if (level > depth && !pyStrip(line) && next.replace(/[ \t]/g, "") === row.replace(/[^>]/g, "")) level--;
+  const mark = FENCE.exec(line)?.[1] ?? (prose ? DEEP : /^ {4}/).exec(line.replace(TRAIL, ""))?.[0] ?? "";
+  const stop = mark || underline || BREAK.test(line) || HEADING.test(line) || !pyStrip(line);
+  if (!prose || stop) stack.length = level;
+  return [mark, false, !stop];
 }
 
-/** Group blocks. @param rows (string[]): lines. @param first (number): body index. @param exported (boolean): sections. @return (array): blocks. */
+/** Group blocks. Deep fences own their padding. Indented code ends only on dedent. @param rows (string[]): lines. @param first (number): body index. @param exported (boolean): sections. @return (array): blocks. */
 function blocks(rows: string[], first: number, exported: boolean): [number, string][] {
-  const indents = [0];
+  const parents: string[] = [];
   let fence = "",
     comment = "",
-    section = "";
+    section: string | false = "";
   const body: [number, string][] = [],
     block: [number, string][] = [];
-  let offset = 0;
-  for (let [i, row] of [...rows, ""].entries()) {
+  let offset = rows.slice(0, first).reduce((n, r) => n + cpLen(r) + 1, 0),
+    paragraph = false;
+  for (let [i, row] of [...rows.slice(first), ""].entries()) {
     const here = offset;
     offset += cpLen(row) + 1;
-    if (i < first) continue;
-    const inside = fence;
-    if (!comment) fence = fenceState(row, indents, fence);
-    if (inside) continue;
-    if (!fence) [row, comment] = visible(row, comment, !block.length && indents.length === 1, exported && section);
+    const next = (rows[first + i + 1] ?? "").replace(TRAIL, "");
+    let code = false;
+    if (!comment || !paragraph || /^[ >\t]*$/.test(row.replace(TRAIL, "")))
+      [fence, code, paragraph] = scanLine(row, next, parents, fence, paragraph, comment);
+    if (code) continue;
+    if (!fence) [row, comment] = visible(row, comment, section);
     const heading = HEADING.test(row);
-    if (block.length && (fence || heading || i === rows.length || breaks(block[0]![1], row, rows[i + 1] ?? ""))) {
+    const continuation = parents.length && /^(?: {2}|\t|$)/.test(next);
+    const split = BREAK.test(row) || LIST.test(row.replace(LEAD, "")) || (!pyStrip(row) && !continuation);
+    if (block.length && (fence || heading || i + first === rows.length || split)) {
       body.push([block[0]![0], block.map(([, text]) => text).join("\n")]);
       block.length = 0;
     }
     if (heading) {
-      section = row;
+      section = exported && row;
       body.push([here, row]);
     } else if (!fence && (block.length || pyStrip(row))) {
       block.push([here, row]);
@@ -204,17 +205,15 @@ function references(body: [number, string][], exported: boolean): Reference[] {
       const isType = label && upper(label) === label && (outgoing || lower(label) !== label);
       if (target) refs.push([isType ? label : "LINKS_TO", target, quote, start]);
       const end = link.index + link[0].length;
-      if (outgoing && typed && quote.startsWith(" {", end) && serialized(quote.slice(end + 1))) break;
+      if (outgoing && typed && quote.startsWith(" {", end) && loads(quote.slice(end + 1), undefined) !== undefined)
+        break;
     }
   }
   return refs;
 }
 
-export interface Note {
+export interface Note extends Pick<ParsedExtraction["entities"][number], "name" | "type" | "aliases"> {
   id: string;
-  name: string;
-  type: string;
-  aliases: string[];
   tags: string[];
   refs: Reference[];
 }
