@@ -563,6 +563,7 @@ message names the variable its provider package reads, such as
 |-----------|---------|
 | Using a closed graph | `StoreError: this SelfGraph is closed; create a new SelfGraph to keep using the store` |
 | A write still running 30 seconds after `close()` started | `StoreError: this SelfGraph was closed while a write was running and the write did not finish; run it again on a new SelfGraph` |
+| A read still running 30 seconds after `close()` started | `StoreError: this SelfGraph was closed while a read was running and the read did not finish; run it again on a new SelfGraph` |
 | Passing a closed store to a new graph (closing the last open graph on a store closes it) | `StoreError: this store is closed because its last SelfGraph closed or close() was called on it; open a new store` |
 
 ### Wording by surface

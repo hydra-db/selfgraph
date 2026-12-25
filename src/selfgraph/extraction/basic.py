@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
+import threading
 from dataclasses import dataclass
 
 from .._marks import MARK_CLASS, UPPERCASE_CLASS
@@ -23,6 +25,7 @@ class _SpacyCache:
 
 
 _SPACY = _SpacyCache()
+_SPACY_LOCK = threading.Lock()
 _TYPE_MAP = {
     "PERSON": "Person",
     "ORG": "Organization",
@@ -199,18 +202,26 @@ def _nlp() -> object | None:
 
     @return (object | None): the model, or None when spaCy or its model is not installed.
     """
-    if not _SPACY.ready:
-        _SPACY.ready = True
-        try:
-            import spacy
-        except ImportError:  # pragma: no cover
-            return None
-        _SPACY.has_lib = True
-        try:
-            _SPACY.nlp = spacy.load("en_core_web_sm")
-        except OSError:  # pragma: no cover
-            _SPACY.nlp = None
+    with _SPACY_LOCK:
+        if not _SPACY.ready:
+            try:
+                import spacy
+            except ImportError:  # pragma: no cover
+                _SPACY.ready = True
+                return None
+            _SPACY.has_lib = True
+            try:
+                _SPACY.nlp = spacy.load("en_core_web_sm")
+            except OSError:  # pragma: no cover
+                _SPACY.nlp = None
+            _SPACY.ready = True
     return _SPACY.nlp
+
+
+async def load_spacy() -> None:
+    """Load the spaCy English model in a thread the first time, so the event loop keeps running meanwhile."""
+    if not _SPACY.ready:
+        await asyncio.to_thread(_nlp)
 
 
 def _spacy_extract(nlp, text: str):

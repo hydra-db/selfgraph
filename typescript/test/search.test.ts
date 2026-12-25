@@ -5,10 +5,11 @@ import { beforeAll, expect, it, vi } from "vitest";
 import {
   type Extraction,
   ids,
+  KuzuStore,
   type Reranker,
   type Schema,
   type SearchResult,
-  type SelfGraph,
+  SelfGraph,
   type SelfGraphOptions,
 } from "../src/index.js";
 import { comparePy } from "../src/internal/py.js";
@@ -29,6 +30,29 @@ const descending = (values: number[]) => [...values].sort((a, b) => b - a);
 const pause = () => new Promise((r) => setTimeout(r, 10));
 
 beforeAll(buildCli);
+
+it("retrieve, search and runCypher take a signal and reject with its reason once it fires", async () => {
+  const g = new SelfGraph(new KuzuStore(join(tempDir("sg-signal-"), "g.kuzu")));
+  try {
+    await g.insert.facts({ entities: CODE });
+    const calls = [
+      (signal: AbortSignal) => g.retrieve("charge card", { signal }),
+      (signal: AbortSignal) => g.search("charge card", { signal }),
+      (signal: AbortSignal) => g.runCypher("MATCH (n) RETURN count(n) AS n", null, { signal }),
+    ];
+    for (const call of calls) {
+      await call(new AbortController().signal);
+      await expect(call(AbortSignal.abort(new Error("stopped before")))).rejects.toThrow("stopped before");
+      const abort = new AbortController();
+      const running = call(abort.signal);
+      abort.abort(new Error("stopped while running"));
+      await expect(running).rejects.toThrow("stopped while running");
+    }
+    await expect(g.search("charge", { signal: "stop" } as never)).rejects.toMatchObject({ field: "signal" });
+  } finally {
+    await g.close();
+  }
+});
 
 it("prints the search hits from the CLI", () => {
   const kuzu = ["--store", "kuzu", "--uri", join(tempDir("sg-search-"), "cli.kuzu")];

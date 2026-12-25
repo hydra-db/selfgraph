@@ -1549,14 +1549,14 @@ async def plan_resolution(
     key = _type_key
     compatible_of = lru_cache(maxsize=None)(partial(compatible_types, schema=schema))
     keyed = []
+    locked: list[str] = []
     for ent in facts.entities:
+        await _ops.take_turn()
         etype, ename = _ops._clean_text(ent.type), _ops._clean_text(ent.name)
         keyed.append((ent, ent.id or _ids.entity_id(etype, ename), etype, ename))
-    await _ops.lock_keys(
-        runner,
-        ns,
-        (k for ent, *_ in keyed if ent.id is None for k in match_keys(ent.name, ent.aliases, ent.external_ids)),
-    )
+        if ent.id is None:
+            locked.extend(match_keys(ent.name, ent.aliases, ent.external_ids))
+    await _ops.lock_keys(runner, ns, locked)
     found = await _ops._nodes_by_id(runner, ns, L_ENTITY, _ops._dedup_list(eid for _, eid, _, _ in keyed))
     stored = set(found)
     for index, (ent, eid, _, _) in enumerate(keyed):
@@ -1602,6 +1602,7 @@ async def plan_resolution(
             pool[ent.id] = ent
     offers = _Offers(key)
     for ent in pool.values():
+        await _ops.take_turn()
         offers.add(ent, pooled=True)
     floor = _shortlist_floor(resolver)
 
@@ -1614,6 +1615,7 @@ async def plan_resolution(
     entities: list[EntityInput] = list(facts.entities)
     redirected: dict[int, str] = {}
     for i in sorted(range(len(keyed)), key=lambda i: key(keyed[i][2]) == _FALLBACK_KEY):
+        await _ops.take_turn()
         ent, eid, etype, ename = keyed[i]
         if eid in mapping:
             merge = merges[eid]

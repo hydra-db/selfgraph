@@ -1398,3 +1398,23 @@ def test_text_without_source_id_is_kept_as_a_source_under_its_digest():
     assert run(g.retrieve("who leads payments")).context.splitlines()[0] == f"SOURCE | {text}"
     again = run(g.insert.text(text))
     assert (again.source_id, again.source_version, again.status) == (first.source_id, first.source_version, "unchanged")
+
+
+def test_first_spacy_load_runs_off_the_event_loop(monkeypatch):
+    import sys
+    import threading
+    import types
+
+    from selfgraph.extraction import basic
+
+    threads = []
+
+    def load(name):
+        """Note the thread that loads the model, then report it missing. @return (Any): never returns."""
+        threads.append(threading.current_thread())
+        raise OSError(name)
+
+    monkeypatch.setitem(sys.modules, "spacy", types.SimpleNamespace(load=load))
+    monkeypatch.setattr(basic, "_SPACY", basic._SpacyCache())
+    run(fresh_graph("spacy-thread", extraction="spacy").insert.text("Ann works at Acme."))
+    assert threads and threads[0] is not threading.main_thread()

@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime, timezone
 
 import pytest
@@ -613,3 +614,34 @@ def test_entity_content_error_locates_the_batch_entry():
     assert str(caught.value) == (
         "entity name cannot contain control or surrogate characters (type='Person', name='B\\x07" + "x" * 38 + "...')"
     )
+
+
+def test_a_large_insert_lets_other_tasks_run_between_entities(monkeypatch):
+    from selfgraph import _ops
+
+    monkeypatch.setattr(_ops, "_TURN", 0, raising=False)
+    g = fresh_graph("turns")
+    facts = {"entities": [{"type": "Person", "name": f"P {i}"} for i in range(50)]}
+    turns, seen = [0], []
+    check = _ops._validate_entity_identity
+
+    def counted(*args):
+        """Note how often the other task ran, then check. @return (None): nothing."""
+        seen.append(turns[0])
+        return check(*args)
+
+    monkeypatch.setattr(_ops, "_validate_entity_identity", counted)
+
+    async def body():
+        async def other():
+            while True:
+                await asyncio.sleep(0)
+                turns[0] += 1
+
+        task = asyncio.create_task(other())
+        await asyncio.sleep(0)
+        await g.insert.facts(facts)
+        task.cancel()
+
+    run(body())
+    assert len(set(seen)) > len(facts["entities"])

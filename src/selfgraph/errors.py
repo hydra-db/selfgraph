@@ -770,6 +770,9 @@ CLOSED_MESSAGE = "this SelfGraph is closed; create a new SelfGraph to keep using
 CLOSED_WRITE_MESSAGE = (
     "this SelfGraph was closed while a write was running and the write did not finish; run it again on a new SelfGraph"
 )
+CLOSED_READ_MESSAGE = (
+    "this SelfGraph was closed while a read was running and the read did not finish; run it again on a new SelfGraph"
+)
 LLM_HINT = "pass llm= to SelfGraph (or set SELFGRAPH_LLM_PROVIDER and SELFGRAPH_LLM_MODEL)"
 EMBEDDER_HINT = "pass embedder= to SelfGraph"
 RERANK_EMBEDDER_HINT = "pass embedder= to SelfGraph to rerank by embeddings"

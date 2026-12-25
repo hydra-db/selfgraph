@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -259,7 +260,7 @@ class Insert:
             given, missed = check_quotes(given, source_id, text, chunking, sizes)
             tier = fingerprint = None
             if given.extraction_fingerprint is not None:
-                extractor = self._c._build_extractor(
+                extractor = await self._c._build_extractor(
                     None, None, schema=active_schema, source_id=source_id, chunking=chunking, sizes=sizes
                 )
                 tier = self._tier(extractor)
@@ -286,7 +287,7 @@ class Insert:
                 fingerprint=fingerprint,
                 sizes=sizes,
             )
-        extractor = self._c._build_extractor(
+        extractor = await self._c._build_extractor(
             instructions, prompts, schema=active_schema, source_id=source_id, chunking=chunking, sizes=sizes
         )
         tier = self._tier(extractor)
@@ -348,7 +349,7 @@ class Insert:
         @return (tuple[Extraction, list[InsertWarning], list[HeldFact]] | None): the facts, the extraction warnings,
             and the facts held for their quote, or None when the graph has no LLM extraction.
         """
-        extractor = self._c._build_extractor(None, None, source_id=source_id)
+        extractor = await self._c._build_extractor(None, None, source_id=source_id)
         if not isinstance(extractor, LLMExtractor):
             return None
         facts = await self._extract(extractor, ParsedDocument(text=text, media_type="text/plain", metadata={}))
@@ -481,7 +482,7 @@ class Insert:
         instructions = as_input(ExtractionInstructions, instructions, "instructions")
         prompts = as_input(ExtractionPrompts, prompts, "prompts")
         active = as_schema(schema)
-        extractor = self._c._build_extractor(instructions, prompts, schema=active, chunking=chunking, sizes=sizes)
+        extractor = await self._c._build_extractor(instructions, prompts, schema=active, chunking=chunking, sizes=sizes)
         tier = self._tier(extractor)
         fingerprint = _fingerprint(extractor, tier, chunking, sizes)
         async with self._c._writing():
@@ -659,7 +660,7 @@ class Insert:
         if source_id is None:
             source_id = f"text:{content_hash(text.encode('utf-8'))}"
         await self._c._ensure_ready()
-        extractor = self._c._build_extractor(
+        extractor = await self._c._build_extractor(
             as_input(ExtractionInstructions, instructions, "instructions"),
             as_input(ExtractionPrompts, prompts, "prompts"),
             schema=as_schema(schema),
@@ -727,7 +728,9 @@ class Insert:
         rules = self._rules(redact)
         if facts is None:
             raise ValidationError("invalid facts: expected object")
-        given, secrets, private = _masked(as_input(Extraction, _inherit_source(facts, source_id), "facts"), rules)
+        given, secrets, private = _masked(
+            await asyncio.to_thread(as_input, Extraction, _inherit_source(facts, source_id), "facts"), rules
+        )
         async with self._c._writing():
             return await self._c._apply_facts(
                 given,

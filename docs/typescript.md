@@ -140,6 +140,8 @@ Python:
 
 - There is no `SyncSelfGraph`. `new SelfGraph(...)`, `SelfGraph.connect(...)`,
   and `SelfGraph.fromEnv()` are synchronous. The first call connects.
+- `retrieve`, `search` and `runCypher` take `signal`, an `AbortSignal`. When it
+  fires, the call rejects with the signal's reason. Python cancels the task instead.
 - An unclosed graph on a server store (Neo4j, Memgraph, HydraDB, FalkorDB) keeps
   the Node process alive through its open connections. An unclosed Kuzu graph
   does not.
