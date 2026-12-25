@@ -758,11 +758,11 @@ export class Insert {
         if (source.replace_source) diff = restatedDiff;
         found.splice(0, found.length, ...(await ops.recheckValueChanges(tx, ns, preferences, found)), ...notes);
       }
+      const bridged =
+        resolution === null ? [] : await mergeBridges(tx, ns, resolution.bridges ?? [], activeSchema, source.source_id);
       if (source.source_id !== null && sourceVersion !== null) {
         await linkVersion(tx, ns, source.source_id, sourceVersion, source.fingerprint ?? null, incomplete || withheld);
       }
-      const bridged =
-        resolution === null ? [] : await mergeBridges(tx, ns, resolution.bridges ?? [], activeSchema, source.source_id);
       const result: InsertResult = {
         source_id: source.source_id,
         source_version: sourceVersion,

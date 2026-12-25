@@ -240,7 +240,7 @@ says how its name was bound.
 | Language | How an import finds its file |
 |----------|------------------------------|
 | Go | Reads the module path in `go.mod`. An import names every file of a package directory, by the last path segment before a version suffix such as `/v5`. |
-| Rust | Follows `crate::`, `self::`, and `super::`, `mod.rs` files, inline modules, and the names in `Cargo.toml`, so tests and examples reach `src/lib.rs`. |
+| Rust | Follows `crate::`, `self::`, and `super::`, `mod.rs` files, inline modules, nested `use` groups, and the names in `Cargo.toml`, so tests and examples reach `src/lib.rs`. |
 | Java, Kotlin, Scala, C# | Group files by declared package or namespace, so `src/test/java` sees `src/main/java`. An import names a package, a class, or a nested class. Scala also looks in the enclosing packages. C# `using static`, `global using`, and aliases work. |
 | PHP | Maps a namespace to folders. |
 | C, C++, Ruby, Shell, Lua, Solidity | Look next to the file and at each root. |
@@ -292,7 +292,10 @@ constructor, so constructing a class reaches what the constructor calls, and
 the callers of a constructor include the code that builds its class. A
 constructor is a method named by the language's `initializers`, such as
 `__init__` or `constructor`, or with `named_initializers` a method named after
-its class, as in Java and C#.
+its class, as in Java and C#. In those languages the walk also takes the
+`EXTENDS` relation between a class that declares no constructor and its bases, so a
+change to a base constructor reaches the code that builds such a subclass. With
+several bases it takes each one, whichever constructor runs.
 
 ```python
 callers = await graph.code.impact("function:src/app/models.py:format_name")
