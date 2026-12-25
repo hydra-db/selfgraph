@@ -48,6 +48,7 @@ _TRANSIENT_MARKERS = (
     "deadlock",
     "try again",
 )
+_EDGE_CREATE = "CREATE (a)-["
 _WRITE_LEASE_MS = 10_000
 _WRITE_WAIT = 5.0
 _RELEASE = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0"
@@ -154,10 +155,30 @@ class FalkorDBStore(AutoCommitStore, CypherPrimitives):
                     code="store_unreachable",
                 ) from exc
 
-    async def _run(
+    async def _run(self, query: str, params: Mapping[str, Any] | None = None) -> CypherResult:
+        """Run one of SelfGraph's statements, once more when the connection drops before its reply.
+
+        The statement can have run before the drop. Every one but a plain edge CREATE has the same effect twice.
+        When the server cannot be reached again yet, the drop is raised, so the caller's retry waits for it.
+
+        @param query (str): the statement.
+        @param params (Mapping[str, Any] | None): its parameters.
+        @return (CypherResult): the rows.
+        """
+        try:
+            return await self._send(query, params)
+        except TransientError as exc:
+            if exc.code != "connection_lost" or _EDGE_CREATE in query:
+                raise
+            try:
+                return await self._send(query, params)
+            except StoreError as again:
+                raise (exc if again.code == "store_unreachable" else again) from None
+
+    async def _send(
         self, query: str, params: Mapping[str, Any] | None = None, *, timeout: float | None = None
     ) -> CypherResult:
-        """Run one statement, with FalkorDB's per-query timeout when one is given.
+        """Send one statement, with FalkorDB's per-query timeout when one is given.
 
         @param query (str): the statement.
         @param params (Mapping[str, Any] | None): its parameters.
@@ -259,7 +280,7 @@ class FalkorDBStore(AutoCommitStore, CypherPrimitives):
         @return (CypherResult): the rows.
         """
         try:
-            result = await self._run(query, params, timeout=timeout)
+            result = await self._send(query, params, timeout=timeout)
         except TransientError as exc:
             if timeout is not None and "timed out" in str(exc).lower():
                 raise cypher_timeout_error(timeout) from exc

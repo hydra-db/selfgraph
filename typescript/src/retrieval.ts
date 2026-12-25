@@ -3,7 +3,7 @@ import { type GraphAccess, rerankTier, seedTier } from "./access.js";
 import { loadTokenizer } from "./chunking.js";
 import { locate, readChanges } from "./code/changes.js";
 import { readAtCommit } from "./code/git.js";
-import { constructs } from "./code/languages.js";
+import { constructs, inherits } from "./code/languages.js";
 import { type ContextFormat, type ContextRenderer, fitContext, promptLine, validateContextFormat } from "./context.js";
 import { ValidationError } from "./errors.js";
 import {
@@ -62,7 +62,7 @@ import type {
 } from "./models.js";
 import * as ops from "./ops.js";
 import type { AnswerVocabulary, EdgeRow, Embedder, GraphPrimitives, Props } from "./protocols.js";
-import { canonicalEntityType, type ParsedSchema, relationTypeForms } from "./schema.js";
+import { canonicalEntityType, entityTypeSpellings, type ParsedSchema, relationTypeForms } from "./schema.js";
 import { lookupSeeds, typeKeep } from "./seedScan.js";
 import { decodeEntity } from "./serde.js";
 import { definitionIndex, expandTokens, groundedTerms, relationPhrases, schemaForms, spells, stem } from "./terms.js";
@@ -3383,7 +3383,7 @@ async function passageHits(
  *
  * @param graph (GraphAccess): the graph to read.
  * @param query (string): the query.
- * @param options (SearchOptions): types (keep only these entity types; a schema alias matches its type), kinds ("entity", "passage", or both by default), k (the most hits, 20 by default), seeds and rerank (the graph's tiers when null), and as_of, known_at, valid_from, valid_to, and valid_mode, read as retrieve reads them.
+ * @param options (SearchOptions): types (keep only these entity types; a schema alias matches its type, and a type its subtypes), kinds ("entity", "passage", or both by default), k (the most hits, 20 by default), seeds and rerank (the graph's tiers when null), and as_of, known_at, valid_from, valid_to, and valid_mode, read as retrieve reads them.
  * @return (SearchResult): the hits as {kind, id, score, matched, entity, passage}, best first, ties by id, and the tiers that ran.
  */
 export async function search(graph: GraphAccess, query: string, options: SearchOptions = {}): Promise<SearchResult> {
@@ -3432,8 +3432,8 @@ export async function search(graph: GraphAccess, query: string, options: SearchO
       const asked = ops.explicit(asOf);
       const valid = asked === null ? null : await ops.preferencesAsOf(store, ns, asked);
       const key = (etype: string): string => ops.entityTypeKey(etype, (t) => canonicalEntityType(t, graph.schema));
-      const keys = types === null ? null : new Set(types.map(key));
-      const keep = keys === null ? null : typeKeep(key, keys);
+      const spelled = types?.flatMap((t) => entityTypeSpellings(ops.cleanText(t), graph.schema));
+      const keep = spelled ? typeKeep(key, new Set(spelled.map(key))) : null;
       const [scored, ran, found] = await seed(graph, store, ns, query, k, seeds, asked, valid, keep, true);
       tier = ran;
       for (const [entity, score] of scored) {
@@ -3635,7 +3635,8 @@ async function firstStored(
   return stored;
 }
 
-type Bridge = [string, (owner: Entity, member: Entity) => boolean];
+type Check = (from: Entity, to: Entity) => boolean;
+type Bridge = [holds: string, constructs: Check, extend: string, inherits: Check];
 
 interface Walk {
   entities: Entity[];
@@ -3643,6 +3644,61 @@ interface Walk {
   walked: Map<string, Relation>;
   via: Map<string, Relation>;
   truncated: boolean;
+}
+
+/**
+ * Find the steps between a type and its constructor, and between a type with none of its own and its base.
+ *
+ * @param store (GraphPrimitives): the graph reader.
+ * @param ns (string): the namespace to read.
+ * @param level (string[]): the entity ids to step from.
+ * @param adjacency (Map<string, Relation[]>): their adjacent relations, read in the walk's direction.
+ * @param known (Map<string, Entity>): the entities loaded so far, by id, updated in place.
+ * @param dist (Map<string, number>): the entities already reached, which are skipped.
+ * @param direction (Direction): "in" or "out".
+ * @param asOf (AsOf | null): the time to read the graph at, or null for now.
+ * @param bridge (Bridge): the relations to step over.
+ * @return (Array<[Relation, string]>): each relation to follow and the entity it leads to.
+ */
+async function bridged(
+  store: GraphPrimitives,
+  ns: string,
+  level: string[],
+  adjacency: Map<string, Relation[]>,
+  known: Map<string, Entity>,
+  dist: Map<string, number>,
+  direction: Direction,
+  asOf: ops.AsOf | null,
+  bridge: Bridge,
+): Promise<Array<[Relation, string]>> {
+  const [holds, builds, extend, passes] = bridge;
+  const holdsFor = (check: Check, rel: Relation) => {
+    const [from, to] = [known.get(rel.from_entity), known.get(rel.to_entity)];
+    return from !== undefined && to !== undefined && check(from, to);
+  };
+  const near = level.flatMap((node) =>
+    [...steps(adjacency.get(node) ?? [], node, direction, new Set([holds, extend]))]
+      .filter(([, other]) => !dist.has(other))
+      .map(([rel, other]): [Relation, string] => [rel, other]),
+  );
+  await load(
+    store,
+    ns,
+    known,
+    near.map(([, other]) => other),
+  );
+  const links = near.filter(([rel]) => holdsFor(rel.type === holds ? builds : passes, rel));
+  const subs = [...new Set(links.filter(([rel]) => rel.type === extend).map(([rel]) => rel.from_entity))];
+  const members = direction === "out" ? adjacency : await neighbors(store, ns, subs, asOf, "out");
+  const held = subs.flatMap((sub) => (members.get(sub) ?? []).filter((rel) => rel.type === holds));
+  await load(
+    store,
+    ns,
+    known,
+    held.map((rel) => rel.to_entity),
+  );
+  const own = new Set(held.filter((rel) => holdsFor(builds, rel)).map((rel) => rel.from_entity));
+  return links.filter(([rel]) => rel.type === holds || !own.has(rel.from_entity));
 }
 
 /**
@@ -3656,7 +3712,7 @@ interface Walk {
  * @param types (Set<string> | null): the relation types to follow, or null for every type.
  * @param limit (number): the most entities to reach, not counting the starts.
  * @param asOf (AsOf | null): the valid time to read the graph at, and the time it knew it by, or null for now.
- * @param bridge (Bridge | null): a relation type also followed between an owner and a member when the check on (owner, member) holds, or null for none.
+ * @param bridge (Bridge | null): the relations that lead through a constructor, also followed, or null for none.
  * @return (Walk): the starts and the entities reached in order, each one's distance, every relation walked by id, the lowest id relation that first reached each entity, and whether limit cut the walk.
  */
 async function walk(
@@ -3687,21 +3743,7 @@ async function walk(
       }
     }
     if (bridge !== null) {
-      const [kind, check] = bridge;
-      const linked = level.flatMap((node) =>
-        [...steps(adjacency.get(node) ?? [], node, direction, new Set([kind]))]
-          .filter(([, other]) => !dist.has(other))
-          .map(([rel, other]) => [node, rel, other] as const),
-      );
-      await load(
-        store,
-        ns,
-        known,
-        linked.map(([, , other]) => other),
-      );
-      for (const [node, rel, other] of linked) {
-        const [owner, member] = direction === "out" ? [node, other] : [other, node];
-        if (!known.has(other) || !check(known.get(owner)!, known.get(member)!)) continue;
+      for (const [rel, other] of await bridged(store, ns, level, adjacency, known, dist, direction, asOf, bridge)) {
         walked.set(rel.id, rel);
         const seen = first.get(other);
         if (seen === undefined || comparePy(rel.id, seen.id) < 0) first.set(other, rel);
@@ -3919,7 +3961,7 @@ function impactFrom(
   asOf: ops.AsOf | null,
 ): Promise<Walk> {
   const { direction, types, maxDepth, limit } = options;
-  const bridge: Bridge | null = types.has("CONSTRUCTS") ? ["CONTAINS", constructs] : null;
+  const bridge: Bridge | null = types.has("CONSTRUCTS") ? ["CONTAINS", constructs, "EXTENDS", inherits] : null;
   return walk(store, ns, starts, maxDepth, direction, types, limit, asOf, bridge);
 }
 

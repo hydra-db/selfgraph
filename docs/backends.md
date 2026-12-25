@@ -495,6 +495,9 @@ cluster-only option that a standalone server rejects. `read_only=True` (both
 SDKs) opens an existing graph only: `initialize()` writes nothing and fails with
 [`database_not_found`](errors.md#database_not_found) when the graph does not
 exist, and every query runs as `GRAPH.RO_QUERY`, so the server refuses writes.
+FalkorDB stores a float exactly but returns it with 15 significant digits, so a
+preference `strength` of 0.30000000000000004 reads back as 0.3. On every store,
+strengths that agree to 15 digits count as the same and write no new version.
 
 Connecting to FalkorDB gives up after 10 seconds, whatever the read timeout
 (`socket_timeout`) is. In Python, set `socket_connect_timeout` in seconds to
@@ -506,7 +509,8 @@ the whole connect, including the client's own retries.
 - It expands a leading `~` and creates the file's folder if needed.
 - With no path, it opens `selfgraph_kuzu` in the current directory.
 - An empty path or `:memory:` opens a separate in-memory database for each store.
-  Stores opened on the same file path share that file's database instead.
+  Stores opened on the same file share that file's database instead, whether by
+  its real path or through a symlink. The log sits next to the real file.
   A store that passes different database options (such as `max_db_size` or
   `buffer_pool_size`) than the database already open on that path raises
   `ValidationError`; omitted options join the open database.
@@ -614,7 +618,7 @@ before writing anything.
 | | Transactional (Neo4j, Memgraph) | SQLite | Auto-commit (HydraDB, Kuzu, FalkorDB) |
 |---|---|---|---|
 | A failed batch | Rolls back as one unit. | Rolls back as one unit. | Can leave some of its writes in place. HydraDB runs writes that do not depend on each other concurrently, so they need not be the earlier ones. An update cut off between retiring a relation's or preference's current version and writing the next leaves no current version, and the next update or insert of it completes the write. One that finds a write of it still running in the same process, in a task that shares its outer transaction, raises `TransientError` instead. A decision update leaves the steps alone when they are unchanged, and writes new steps before it deletes stale ones, so a cut off update never loses a step. |
-| A failed insert with a `source_id` | Rolls back as one unit. | Rolls back as one unit. | Retires what the source no longer states and links the new version to its source as its last writes, so a failed insert never leaves its new version as the source's only current one, and `insert.sync` writes the text again in full. |
+| A failed insert with a `source_id` | Rolls back as one unit. | Rolls back as one unit. | Retires what the source no longer states, merges the entities a fuzzy match joined, and links the new version to its source as its last writes, so a failed insert never leaves its new version as the source's only current one, and running `insert.text` or `insert.sync` again writes the text in full. |
 | A supersede write cut off by a crash | Rolls back as one unit. | Rolls back as one unit. | Writes the retirements ahead of the new versions, so a cut off write can leave a `max_count` endpoint with fewer current relations than before, never with more than `max_count`. Run the same insert again to complete it. |
 | A `sources.retire` or `replace_source` cut off before restore | Rolls back as one unit. | Rolls back as one unit. | Retires the source's relations before restoring displaced `max_count` relations and marks old source versions replaced last, so retrying sees what this source already retired and finishes the restore. |
 | An `entities.merge`, `entities.retype`, or `maintenance.rename_type` cut off part way | Rolls back as one unit. | Rolls back as one unit. | Writes every relation, preference, and decision at its new id before it deletes the old one, and deletes the absorbed or retyped entity last, so a cut off call loses nothing. Run the same call again to finish it: a merge record or new entity that a cut off call already wrote is read as that call, not as a conflict. |
