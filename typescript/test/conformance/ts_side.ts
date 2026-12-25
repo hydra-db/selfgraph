@@ -96,7 +96,7 @@ import {
   toOssie,
   ValidationError,
 } from "../../src/index.js";
-import { applyChanges, hookBlock, mergeHook, mergeToml, planInstall } from "../../src/install.js";
+import { applyChanges, hookLine, mergeHook, mergeToml, planInstall } from "../../src/install.js";
 import { casefold } from "../../src/internal/casefold.js";
 import { lexicalProblem } from "../../src/internal/cypherGuard.js";
 import { loadsStored } from "../../src/internal/json.js";
@@ -945,6 +945,7 @@ function mcpReadOnly(): {
       "run_cypher",
       "upsert_facts",
       "get_entity",
+      "retreive",
       "nope",
     ].flatMap((name) =>
       [false, true].flatMap((readOnly) =>
@@ -1886,7 +1887,7 @@ const CODE_LANGUAGE_NAMES = [
   "s.css",
 ];
 
-const HOOK_SETTINGS = { store: "kuzu", uri: "code db.kuzu", namespace: "it's", level: "" };
+const HOOK_SETTINGS = { store: "kuzu", uri: "code db.kuzu", namespace: "it's\ntwo", level: "" };
 const HOOK_TEXTS = [
   null,
   "",
@@ -1897,31 +1898,41 @@ const HOOK_TEXTS = [
 ];
 
 /**
- * Render code hook blocks and merge them into and out of hook scripts.
+ * Render code hook lines and merge them into and out of hook scripts.
  *
- * @return ({ blocks: string[]; merged: Array<Array<string | null>> }): the blocks per argument set, and each script merged with a block, a new block, and none.
+ * @return ({ lines: string[]; merged: Array<Array<string | null>> }): the lines per argument set, and each script merged with a line, a new line, another working tree's line, and none.
  */
 export function codeHooks(): {
-  blocks: string[];
+  lines: string[];
   merged: Array<Array<string | null>>;
   skill: Record<string, string> | undefined;
   install: unknown;
 } {
-  const blocks = [
-    hookBlock(["selfgraph"], {}, [], ""),
-    hookBlock(["npx", "--no", "@hydradb/selfgraph"], HOOK_SETTINGS, ["src", "a b", "-x", "caf\u00e9"], "app/sub"),
-    hookBlock(["/opt/my python/bin/python", "-m", "selfgraph"], { namespace: "x" }, ["."], "it's"),
-    hookBlock(["selfgraph"], {}, ["src", "a b"], "app", true),
+  const lines = [
+    hookLine(["selfgraph"], {}, [], "/a b", ""),
+    hookLine(
+      ["npx", "--no", "@hydradb/selfgraph"],
+      HOOK_SETTINGS,
+      ["src", "a b", "-x", "caf\u00e9"],
+      "/a b",
+      "app/sub",
+    ),
+    hookLine(["/opt/my python/bin/python", "-m", "selfgraph"], { namespace: "x" }, ["."], "/a", "it's"),
+    hookLine(["selfgraph"], {}, ["src", "a b"], "/it's", "app", true),
   ];
   const merged = HOOK_TEXTS.map((text) => {
-    const first = mergeHook(text, blocks[0]!, "hook");
-    const second = mergeHook(first, blocks[1]!, "hook");
+    const first = mergeHook(text, lines[0]!, "/a b", "hook");
+    const second = mergeHook(first, lines[1]!, "/a b", "hook");
+    const both = mergeHook(second, lines[2]!, "/a", "hook");
     return [
       first,
       second,
-      mergeHook(second, blocks[1]!, "hook"),
-      mergeHook(second, null, "hook"),
-      mergeHook(text, null, "hook"),
+      both,
+      mergeHook(second, lines[1]!, "/a b", "hook"),
+      mergeHook(both, lines[0]!, "/a b", "hook"),
+      mergeHook(both, null, "/a b", "hook"),
+      mergeHook(second, null, "/a b", "hook"),
+      mergeHook(text, null, "/a b", "hook"),
     ];
   });
   const temp = mkdtempSync(join(tmpdir(), "sg-conf-install-"));
@@ -2066,7 +2077,7 @@ export function codeHooks(): {
       [".claude.json", ".codex/config.toml"].map((rel) => [rel, statSync(join(home, rel)).mode & 0o777]),
     );
     return {
-      blocks,
+      lines,
       merged,
       skill,
       install: {
@@ -6085,6 +6096,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
     { source_id: "follow-up" },
   );
   out.retrieval_overflow = await overflow(graph);
+  out.answer_gaps = await answerGaps(graph);
   out.retrieval_ppr_ties = await pprTies(graph);
   out.retrieval_seed_rank = await seedRank(graph);
   out.navigation = await navigation(graph);
@@ -6819,6 +6831,33 @@ async function overflow(graph: SelfGraph): Promise<{ tight: string; full: string
   const tight = await g.retrieve("Ann", { k: 1, depth: 2, budget_tokens: 12 });
   const full = await g.retrieve("Ann", { k: 1, depth: 2 });
   return { tight: tight.context, full: full.context };
+}
+
+/**
+ * Check questions over stored values, shared names, and terms the graph lacks.
+ *
+ * @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+ * @return (Promise<object[]>): the reports.
+ */
+async function answerGaps(graph: SelfGraph): Promise<object[]> {
+  const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_gaps` });
+  const properties = {
+    desk: "Café north wing",
+    bio: `${"🚀".repeat(300)} pilot`,
+    motto: 'won\'t stop: 3.5% "analyses"',
+  };
+  await g.entities.create("Ann Lee", "Person", { properties });
+  await g.entities.create("Ann Wu", "Person", { properties: { desk: "south wing", floor: 3 } });
+  const reports: object[] = [];
+  for (const q of [
+    "Which Ann has the cafe desk?",
+    "Which pilot sits in the south?",
+    "who is the",
+    "Is the analysis 3.5%?",
+  ])
+    reports.push(await g.checkAnswerable(q));
+  reports.push(await g.checkAnswerable("x", { terms: ["ann", "3", "churn", "wing"] }));
+  return reports;
 }
 
 /**

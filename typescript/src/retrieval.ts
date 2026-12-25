@@ -45,6 +45,8 @@ import type {
   Entity,
   ImpactResult,
   JsonObject,
+  MatchedValue,
+  MissingInformation,
   NeighborsResult,
   PathResult,
   Preference,
@@ -55,6 +57,7 @@ import type {
   SearchPassage,
   SearchResult,
   Subgraph,
+  TermAmbiguity,
   TermCoverage,
 } from "./models.js";
 import * as ops from "./ops.js";
@@ -219,6 +222,7 @@ export type AnswerIndex = [owners: Map<string, Map<string, Entity>>, vocabulary:
 type AnswerReads = [
   candidates: (keys: string[], every: boolean) => Promise<Entity[]>,
   vocabulary: () => Promise<AnswerVocabulary>,
+  holders: (spellings: string[][]) => Promise<Entity[]>,
 ];
 export const passageDocs = new Map<string, PassageDoc>();
 const passageStems = new Map<string, Set<string>>();
@@ -228,6 +232,8 @@ const CASE_BREAK = /(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z]
 export const KINDS = ["entity", "passage"] as const;
 export const HUB_DEGREE = 50;
 const MAX_MATCHES = 10;
+const VALUE_POOL = 200;
+const MAX_VALUE_CHARS = 200;
 const DECISION_TERMS = new Set(["decide", "decided", "decision"]);
 
 export const STRATEGIES = ["bfs", "dfs", "ppr"] as const;
@@ -4745,22 +4751,22 @@ function reachSet(
 }
 
 /**
- * Report whether every pair of terms' entities connect within depth hops, and the pairs only a hub joins.
+ * List the pairs of terms whose entities do not connect within depth hops, and the pairs only a hub joins.
  *
  * @param linked (Map<string, Set<string>>): each term's matched entities.
  * @param adjacency (Map<string, Set<string>>): the undirected neighbours of each entity.
  * @param depth (number): the most hops.
  * @param hubs (ReadonlySet<string>): entities a path may end at but not pass through.
- * @return ({ allJoined: boolean, hubOnly: [string, string][] }): whether all pairs join, and the pairs joined only through a hub.
+ * @return ({ apart: [string, string][], hubOnly: [string, string][] }): the pairs not joined, and the pairs joined only through a hub.
  */
 function termLinks(
   linked: Map<string, Set<string>>,
   adjacency: Map<string, Set<string>>,
   depth: number,
   hubs: ReadonlySet<string>,
-): { allJoined: boolean; hubOnly: [string, string][] } {
+): { apart: [string, string][]; hubOnly: [string, string][] } {
   const named = [...linked.keys()];
-  if (named.length < 2) return { allJoined: true, hubOnly: [] };
+  if (named.length < 2) return { apart: [], hubOnly: [] };
   const none = new Set<string>();
   const reached = new Map<string, Set<string>>();
   const withinCached = (ids: Set<string>, useHubs: boolean): Set<string> => {
@@ -4775,18 +4781,145 @@ function termLinks(
   const free = new Map(named.map((term) => [term, withinCached(linked.get(term)!, false)]));
   const guarded = hubs.size ? new Map(named.map((term) => [term, withinCached(linked.get(term)!, true)])) : free;
   const hubOnly: [string, string][] = [];
-  let allJoined = true;
+  const apart: [string, string][] = [];
   named.forEach((a, i) => {
     for (const b of named.slice(i + 1)) {
       const goal = linked.get(b)!;
       if ([...goal].some((id) => free.get(a)!.has(id))) {
         if (hubs.size && ![...goal].some((id) => guarded.get(a)!.has(id))) hubOnly.push([a, b]);
       } else {
-        allJoined = false;
+        apart.push([a, b]);
       }
     }
   });
-  return { allJoined, hubOnly };
+  return { apart, hubOnly };
+}
+
+/**
+ * Find the string property values that hold every word of a term.
+ *
+ * @param terms (string[]): the terms.
+ * @param explicit (boolean): the caller gave the terms; see termParts.
+ * @param entities (Entity[]): the entities whose properties to read, placeholders left out.
+ * @return (Map<string, MatchedValue[]>): each held term's first VALUE_POOL values, by entity id then property.
+ */
+function storedValues(terms: string[], explicit: boolean, entities: Entity[]): Map<string, MatchedValue[]> {
+  const stored = entities
+    .filter((e) => !e.placeholder)
+    .sort((a, b) => comparePy(a.id, b.id))
+    .flatMap((e) =>
+      Object.keys(e.properties)
+        .sort(comparePy)
+        .flatMap((key): [string, string, string, string][] => {
+          const value = e.properties[key];
+          return typeof value === "string" ? [[e.id, key, value, plain(value)]] : [];
+        }),
+    );
+  const found = new Map<string, MatchedValue[]>();
+  for (const term of terms) {
+    const [words, exact, folded] = termParts(term, explicit);
+    if (!words.length || exact) continue;
+    const [figs, groups, wanted] = [figures(folded), digitGroups(folded), numbers(folded)];
+    const starts = words.map(wordStart);
+    const held = stored
+      .filter(([, , , folded]) => starts.every((s) => folded.includes(s)))
+      .filter(([, , value]) => covers(words, value, false, figs, groups, wanted))
+      .slice(0, VALUE_POOL)
+      .map(([entity_id, property, value]) => ({
+        term,
+        entity_id,
+        property,
+        value: [...value].slice(0, MAX_VALUE_CHARS).join(""),
+      }));
+    if (held.length) found.set(term, held);
+  }
+  return found;
+}
+
+/**
+ * Give the start that a word's singular and plural share, so folded text holding either form contains it.
+ *
+ * @param word (string): the folded word.
+ * @return (string): the shared start.
+ */
+function wordStart(word: string): string {
+  return stem(word).replace(/(?:is|y)$/, "");
+}
+
+/**
+ * Give the word starts of some terms, all of which any text holding the term contains.
+ *
+ * @param terms (string[]): the terms.
+ * @param explicit (boolean): the caller gave the terms; see termParts.
+ * @return (string[][]): the starts of each term's words, terms that match only whole names left out.
+ */
+function spellingsOf(terms: string[], explicit: boolean): string[][] {
+  return terms
+    .map((t) => termParts(t, explicit))
+    .filter(([words, exact]) => words.length && !exact)
+    .map(([words]) => words.map(wordStart));
+}
+
+/**
+ * Report whether an entity's stored properties hold every spelling of some list.
+ *
+ * @param spellings (string[][]): the word starts of each term, from spellingsOf.
+ * @param held (string): the properties as stored JSON.
+ * @return (boolean): true when they may hold a term, or do not parse; the caller checks the words.
+ */
+export function holdsSpelling(spellings: string[][], held: string): boolean {
+  try {
+    const text = held.includes("\\u") ? plain(JSON.stringify(JSON.parse(held))) : held.toLowerCase();
+    return spellings.some((words) => words.every((s) => text.includes(s)));
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * List the entities a term could mean, when no single one bears it as its whole name or alias.
+ *
+ * @param term (string): the term.
+ * @param folded (string): the folded term.
+ * @param entities (Entity[]): the entities the term matches.
+ * @return (TermAmbiguity | null): the entities sharing the whole name, else all of them, or null for fewer than two.
+ */
+function ambiguityOf(term: string, folded: string, entities: Entity[]): TermAmbiguity | null {
+  const exact = entities.filter((e) => [e.name, ...e.aliases].some((n) => pyStrip(plain(n)) === folded));
+  const rivals = [...(exact.length ? exact : entities)].sort((a, b) => comparePy(a.id, b.id));
+  if (rivals.length < 2) return null;
+  const shown = rivals.slice(0, MAX_MATCHES).map(({ id, name, type }) => ({ id, name, type }));
+  return { term, count: rivals.length, entities: shown };
+}
+
+/**
+ * Say what keeps a question from being answerable: one entry per term, pair, or set of terms at fault.
+ *
+ * @param coverage (TermCoverage[]): the coverage of each term.
+ * @param apart ([string, string][]): the pairs of terms whose entities do not connect.
+ * @param hubOnly ([string, string][]): the pairs joined only through a hub.
+ * @param shared (boolean): one passage covers every term passages cover.
+ * @return (MissingInformation[]): the entries, none when the verdict is answerable.
+ */
+function missingInformation(
+  coverage: TermCoverage[],
+  apart: [string, string][],
+  hubOnly: [string, string][],
+  shared: boolean,
+): MissingInformation[] {
+  if (!coverage.length) return [{ reason: "no_terms", terms: [] }];
+  const out: MissingInformation[] = [];
+  for (const { status, term } of coverage) {
+    if (status === "missing") out.push({ reason: "not_stored", terms: [term] });
+    if (status === "schema_only") out.push({ reason: "schema_only", terms: [term] });
+  }
+  for (const terms of apart) out.push({ reason: "not_connected", terms });
+  for (const terms of hubOnly) out.push({ reason: "hub_only", terms });
+  if (!shared) {
+    const terms = coverage.filter((c) => c.status === "passage").map((c) => c.term);
+    out.push({ reason: "no_shared_passage", terms });
+  }
+  return out;
 }
 
 /**
@@ -4802,7 +4935,8 @@ function termLinks(
  * @param passages (Map<string, string>): quotable passage texts and their chunk ids; a term no graph record covers is covered when one passage holds all its words, and the terms so covered connect when one passage covers them all.
  * @param types ([Iterable<string>, Iterable<string>] | null): every stored entity type, placeholders left out, and every current relation type, or null to take them from given and relations; given them, given need only hold every entity a term can match, and relations every one within depth - 1 hops of those.
  * @param hasDecisions (boolean): whether the namespace has a decision visible at the requested time.
- * @return (AnswerabilityReport): the coverage of each term, the connectivity, and the verdict.
+ * @param values (Map<string, MatchedValue[]>): the stored values holding each term, from storedValues; they cover a term nothing else does, and the entities that hold them must connect as matched entities do.
+ * @return (AnswerabilityReport): the coverage of each term, the connectivity, what is missing, and the verdict.
  */
 export function answerability(
   question: string,
@@ -4815,6 +4949,7 @@ export function answerability(
   passages: Map<string, string> = new Map(),
   types: [Iterable<string>, Iterable<string>] | null = null,
   hasDecisions = false,
+  values: Map<string, MatchedValue[]> = new Map(),
 ): AnswerabilityReport {
   const entities = given.filter((e) => !e.placeholder);
   const definitions = definitionIndex(schema);
@@ -4840,9 +4975,13 @@ export function answerability(
   ];
   const matches = new Map<string, readonly [string[], boolean, string[]]>();
   const linked = new Map<string, Set<string>>();
+  const ambiguities: TermAmbiguity[] = [];
   for (const term of asked) {
     const [words, exact, folded] = termParts(term, explicit);
-    const matched = entities.filter((e) => namesMatch(e, words, exact, folded)).map((e) => e.id);
+    const namedBy = entities.filter((e) => namesMatch(e, words, exact, folded));
+    const matched = namedBy.map((e) => e.id);
+    const ambiguity = ambiguityOf(term, folded, namedBy);
+    if (ambiguity !== null) ambiguities.push(ambiguity);
     matches.set(term, [words, exact, matched]);
     if (matched.length) linked.set(term, new Set(matched));
   }
@@ -4870,6 +5009,7 @@ export function answerability(
   }
   const coverage: TermCoverage[] = [];
   const quoted: Array<Set<string>> = [];
+  const joining = new Map<string, Set<string>>();
   for (const term of asked) {
     const [words, exact, entityIds] = matches.get(term)!;
     const groups = digitGroups(plain(term));
@@ -4918,6 +5058,10 @@ export function answerability(
         }
         if (!declared.length) declared = hits.filter(([t]) => kind !== "relation" || !stored.has(t));
       }
+      if (status === "missing" && values.has(term)) {
+        status = "value";
+        matched = values.get(term)!.map((v) => v.entity_id);
+      }
       if (status === "missing" && declared.length) {
         status = "schema_only";
         matched = declared.map(([t]) => t);
@@ -4926,17 +5070,61 @@ export function answerability(
     }
     if (status === "missing" && dates.has(term)) continue;
     if (status === "passage") quoted.push(new Set(matched));
+    if (status === "entity" || status === "value") joining.set(term, new Set(matched));
     coverage.push({ term, status, matches: [...new Set(matched)].sort(comparePy).slice(0, MAX_MATCHES), certified });
   }
-  const { allJoined, hubOnly } = termLinks(linked, adjacency, depth, hubs);
+  const { apart, hubOnly } = termLinks(joining, adjacency, depth, hubs);
   const missing = coverage.filter((c) => c.status === "schema_only" || c.status === "missing").map((c) => c.term);
   const shared = !quoted.length || [...quoted[0]!].some((cid) => quoted.every((cids) => cids.has(cid)));
-  const connected = allJoined && shared;
+  const connected = !apart.length && shared;
   let verdict: AnswerabilityReport["verdict"] = "answerable";
   if (missing.length === coverage.length) verdict = "not_answerable";
   else if (missing.length) verdict = "partial";
   else if (!connected || hubOnly.length) verdict = "uncertain";
-  return { question, verdict, terms: coverage, missing, connected, hub_only: hubOnly, note: null };
+  return {
+    question,
+    verdict,
+    terms: coverage,
+    missing,
+    connected,
+    hub_only: hubOnly,
+    matched_values: asked.flatMap((term) => (values.get(term) ?? []).slice(0, MAX_MATCHES)),
+    missing_information: missingInformation(coverage, apart, hubOnly, shared),
+    ambiguities,
+    note: null,
+  };
+}
+
+/**
+ * Read the current relations within depth - 1 hops of some entities.
+ *
+ * @param store (GraphPrimitives): the graph reader.
+ * @param ns (string): the namespace.
+ * @param start (Iterable<string>): the entity ids to start from.
+ * @param depth (number): the most hops between matched entities.
+ * @return (Map<string, Relation>): the relations by id.
+ */
+async function answerWalk(
+  store: GraphPrimitives,
+  ns: string,
+  start: Iterable<string>,
+  depth: number,
+): Promise<Map<string, Relation>> {
+  let level = [...new Set(start)].sort(comparePy);
+  const seen = new Set(level);
+  const walked = new Map<string, Relation>();
+  for (let hop = 0; hop < depth; hop++) {
+    const next = new Set<string>();
+    for (const rels of (await neighbors(store, ns, level)).values()) {
+      for (const r of rels) {
+        walked.set(r.id, r);
+        for (const eid of [r.from_entity, r.to_entity]) if (!seen.has(eid)) next.add(eid);
+      }
+    }
+    level = [...next].sort(comparePy);
+    for (const eid of level) seen.add(eid);
+  }
+  return walked;
 }
 
 /**
@@ -4985,20 +5173,12 @@ async function answerReads(
   }
   const entities = [...found.keys()].sort(comparePy).map((eid) => found.get(eid)!);
   const matched = entities.filter((e) => !e.placeholder && parts.some((part) => namesMatch(e, ...part)));
-  let level = [...new Set(matched.map((e) => e.id))].sort(comparePy);
-  const seen = new Set(level);
-  const walked = new Map<string, Relation>();
-  for (let hop = 0; hop < depth; hop++) {
-    const next = new Set<string>();
-    for (const rels of (await neighbors(store, ns, level)).values()) {
-      for (const r of rels) {
-        walked.set(r.id, r);
-        for (const eid of [r.from_entity, r.to_entity]) if (!seen.has(eid)) next.add(eid);
-      }
-    }
-    level = [...next].sort(comparePy);
-    for (const eid of level) seen.add(eid);
-  }
+  const walked = await answerWalk(
+    store,
+    ns,
+    matched.map((e) => e.id),
+    depth,
+  );
   const vocabulary = await readVocabulary();
   const types = new Set(vocabulary.types.filter(([, placeholder]) => !placeholder).map(([type]) => type));
   const relations = [...walked.keys()].sort(comparePy).map((rid) => walked.get(rid)!);
@@ -5013,13 +5193,18 @@ async function answerReads(
  * @param graph (GraphAccess): the graph, for its seed and answer index caches.
  * @param store (GraphPrimitives): the graph reader.
  * @param ns (string): the namespace.
- * @return (AnswerReads | null): the candidate and vocabulary reads, or null when neither the store nor the seed index has them.
+ * @return (AnswerReads | null): the candidate, vocabulary, and property value reads, or null when neither the store nor the seed index has them.
  */
 async function answerIndex(graph: GraphAccess, store: GraphPrimitives, ns: string): Promise<AnswerReads | null> {
   if (store.answerCandidates != null) {
     const candidates = store.answerCandidates.bind(store);
     const vocabulary = store.answerVocabulary!.bind(store);
-    return [async (keys, every) => (await candidates(ns, keys, every)).map(decodeEntity), () => vocabulary(ns)];
+    const holders = store.valueCandidates?.bind(store);
+    return [
+      async (keys, every) => (await candidates(ns, keys, every)).map(decodeEntity),
+      () => vocabulary(ns),
+      async (spellings) => (holders ? (await holders(ns, spellings)).map(decodeEntity) : await scanEntities(store, ns)),
+    ];
   }
   const entries = await seedIndex(store, ns, graph.seedIndex);
   if (entries === null) return null;
@@ -5045,7 +5230,11 @@ async function answerIndex(graph: GraphAccess, store: GraphPrimitives, ns: strin
     const ids = [...merged.keys()].filter((eid) => !every || found.every((owned) => owned.has(eid)));
     return ids.sort(comparePy).map((eid) => merged.get(eid)!);
   };
-  return [candidates, async () => vocabulary];
+  const holders = async (spellings: string[][]): Promise<Entity[]> =>
+    entries
+      .filter(([, folded]) => spellings.some((words) => words.every((s) => folded.includes(s))))
+      .map(([entity]) => entity);
+  return [candidates, async () => vocabulary, holders];
 }
 
 /**
@@ -5076,7 +5265,7 @@ async function answerKeysOf(store: GraphPrimitives, ns: string, entities: Entity
 }
 
 /**
- * Read the namespace and judge whether it holds what a question asks about; see answerability. A store with a seedCandidates read is judged, when asOf is null, over the entities the question names and those within depth hops of them, and the report has truncated set to true. Any other store is judged, when asOf is null, from what answerReads reads through answerIndex, for the same report as a full read. A term no graph record covers is then looked for in the quotable source passages, as retrieve quotes them, and in the title, summary, and rationale of each decision retrieve can show, which counts as a passage with the decision's id.
+ * Read the namespace and judge whether it holds what a question asks about; see answerability. A store with a seedCandidates read is judged, when asOf is null, over the entities the question names and those within depth hops of them, and the report has truncated set to true. Any other store is judged, when asOf is null, from what answerReads reads through answerIndex, for the same report as a full read. A term no graph record covers is then looked for in the quotable source passages, as retrieve quotes them, and in the title, summary, and rationale of each decision retrieve can show, which counts as a passage with the decision's id, and last in the string property values of the entities: all of them, or those already read on a store with a seedCandidates read.
  *
  * @param graph (GraphAccess): the graph, for its schema.
  * @param store (GraphPrimitives): the graph reader.
@@ -5139,6 +5328,16 @@ export async function checkAnswerable(
     let decisions = await decisionsAt(store, ns, asOf);
     if (asked !== null) decisions = await visibleDecisions(store, ns, new Map(), decisions, asked, preferences);
     for (const d of decisions) passages.set(decisionText(d), d.id);
+    const holders = index === null ? entities : await index[2](spellingsOf(report.missing, terms !== null));
+    const values = storedValues(report.missing, terms !== null, holders);
+    if (indexed && values.size > 1) {
+      const owners = [...values.values()].flatMap((held) => held.map((v) => v.entity_id));
+      const walked = new Map([
+        ...relations.map((r) => [r.id, r] as const),
+        ...(await answerWalk(store, ns, owners, depth)),
+      ]);
+      relations = [...walked.keys()].sort(comparePy).map((rid) => walked.get(rid)!);
+    }
     report = answerability(
       question,
       terms,
@@ -5150,6 +5349,7 @@ export async function checkAnswerable(
       passages,
       types,
       decisions.length > 0,
+      values,
     );
   }
   if (seeded) report.truncated = true;

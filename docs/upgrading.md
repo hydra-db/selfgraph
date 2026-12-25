@@ -106,6 +106,11 @@ real path. Symlinks to a folder are not affected.
 - With a schema that gives `Manager` the parent `Person`, a type filter now includes
   subtypes. Before: `entities.list(type="Person")` left managers out. After: it returns
   them too, so check `entity.type == "Person"` where you want only that type.
+- `check_answerable` also looks for a term in string property values
+  ([what covers a term](trust.md#what-covers-a-term)). Before: a term stored only
+  in a value was in `missing`, and the verdict was `partial` or `not_answerable`. After: its
+  status is `value`, and the verdict can be `answerable` or `uncertain`. To treat it as before,
+  look for the status `value` in `terms`.
 
 ## Changed ids
 

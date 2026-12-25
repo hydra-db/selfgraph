@@ -568,6 +568,8 @@ get distinct numbers.
 `check_citations` checks an answer against all the evidence numbered
 `retrieve` calls returned in the session. Each client session, over stdio or
 [HTTP](#over-http), keeps its own. `use_namespace` and `configure()` clear it.
+A numbered `retrieve` still running when `use_namespace` switches returns its
+records, but `check_citations` does not accept them in the new namespace.
 With no numbered evidence in the session, `check_citations` fails with
 `invalid_argument` and no `field`.
 
@@ -891,7 +893,8 @@ code.
 - An unknown argument names the closest one, and lists the tool's arguments when
   there are at most eight.
 - An unknown tool name fails as the result above, a `ValidationError` with code
-  `invalid_argument` (`unknown tool 'list_entitys'`).
+  `invalid_argument`, and names the closest tool the server has
+  (`unknown tool 'list_entitys'; did you mean 'list_entities'?`).
 - Over stdio, the Python server answers a request whose JSON holds an unpaired
   surrogate escape, such as `"\ud800"`, with a JSON-RPC error for its id: code
   `-32602`, message `request cannot contain unpaired surrogate characters`, and the
