@@ -27,10 +27,13 @@ const WS_CHAR = new RegExp(`^[${PY_WS_CLASS}]$`, "u");
 const AS_SPACE = /[\u0085\ufeff]/g;
 const REPLACED = /^(?:\ufffd|[\ud800-\udfff])$/;
 const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$/s;
-const CLOSING = /(?:^|[ \t]+)#+$/;
 const FENCE = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/;
 const FENCE_END = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 const LIST = /^( {0,3})(?:[-*+]|\d{1,9}[.)])(?=[ \t]|$)/;
+const CODE_SPAN = /(`+)(.+?)\1/;
+const LINK = /!?\[([^\]]*)\]\([^)]*\)/g;
+const STARS = /(\*{1,3})(?=\S)(.+?)(?<=\S)\1/g;
+const UNDERSCORES = /(?<![A-Za-z0-9])(_{1,3})(?=\S)(.+?)(?<=\S)\1(?![A-Za-z0-9])/g;
 
 let encoder: Encoder | null | undefined;
 let loading: Promise<void> | null = null;
@@ -300,6 +303,40 @@ export function chunkBy(text: string, chunking: Chunking, given: [number, number
 }
 
 /**
+ * Drop the closing `#` marks of a heading, which count only alone or after a space or tab.
+ *
+ * @param title (string): the heading text.
+ * @return (string): the text without them.
+ */
+function withoutClosing(title: string): string {
+  let end = title.length;
+  while (title[end - 1] === "#") end--;
+  return end === 0 || " \t".includes(title[end - 1]!) ? title.slice(0, end) : title;
+}
+
+const MAX_PLAIN_TITLE = 1000;
+
+/**
+ * Drop the inline markup of a heading: emphasis keeps its words, a link or image its text, a code span its code.
+ *
+ * @param title (string): the heading text.
+ * @return (string): the text without markup, or the text unchanged when it is over 1000 characters.
+ */
+function plainTitle(title: string): string {
+  if (cpLen(title) > MAX_PLAIN_TITLE) return title;
+  const parts = title.split(CODE_SPAN);
+  for (let at = 0; at < parts.length; at += 3) {
+    let text = (parts[at] as string).replace(LINK, "$1");
+    for (let plain = ""; ; text = plain) {
+      plain = text.replace(STARS, "$2").replace(UNDERSCORES, "$2");
+      if (plain === text) break;
+    }
+    parts[at] = text;
+  }
+  return parts.filter((_, at) => at % 3 !== 1).join("");
+}
+
+/**
  * Split markdown on ATX headings outside front matter and fenced code into bounded section windows, with code-point offsets.
  *
  * @param text (string): the markdown to split.
@@ -330,7 +367,7 @@ export function chunkMarkdown(text: string, options: ChunkSizes = {}): Chunk[] {
     } else if (heading) {
       const level = (heading[1] as string).length;
       path = path.filter(([depth]) => depth < level);
-      path.push([level, (heading[2] ?? "").replace(CLOSING, "").replace(/^[ \t]+|[ \t]+$/g, "")]);
+      path.push([level, plainTitle(pyStrip(withoutClosing(heading[2] ?? ""), " \t"))]);
       const names = path.map(([, title]) => title).filter((title) => title);
       sections.push([offset, offset + length, names.join(" > ")]);
     } else if (number && row.includes("|") && row.includes("-")) {

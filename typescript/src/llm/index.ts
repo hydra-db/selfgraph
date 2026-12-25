@@ -110,13 +110,37 @@ function lastAttempt(exc: unknown): unknown {
 }
 
 /**
- * Summarize an error as "ErrorType: first line", unwrapping retry wrappers, stripping ANSI codes, masking a base_url, and capping the length; a connection error anywhere in the chain reads as its root cause, such as "connection refused 127.0.0.1:11434".
+ * Count the calls a failed generateText made: each attempt the AI SDK retry wrapper holds, or one.
+ *
+ * @param exc (unknown): the thrown value.
+ * @return (number): the number of calls.
+ */
+function callsIn(exc: unknown): number {
+  const retried = exc as { name?: unknown; errors?: unknown } | null;
+  return retried?.name === "AI_RetryError" && Array.isArray(retried.errors) ? retried.errors.length || 1 : 1;
+}
+
+/**
+ * Summarize an error as "ErrorType: first line", unwrapping retry wrappers, stripping ANSI codes, masking a base_url, and capping the length; a connection error anywhere in the chain reads as its root cause, such as "connection refused 127.0.0.1:11434". An error the built-in client threw ends with the number of tries.
  *
  * @param exc (unknown): the thrown value.
  * @param baseUrl (string | null | undefined): the LLM base_url, whose credentials are masked wherever the provider quotes it.
  * @return (string): the one-line summary.
  */
 export function summarizeError(exc: unknown, baseUrl?: string | null): string {
+  const tries = (exc as { llm_tries?: unknown } | null)?.llm_tries;
+  const text = summary(exc, baseUrl);
+  return Number.isInteger(tries) ? `${text} (after ${tries} ${tries === 1 ? "try" : "tries"})` : text;
+}
+
+/**
+ * Summarize an error as "ErrorType: first line", without the number of tries.
+ *
+ * @param exc (unknown): the thrown value.
+ * @param baseUrl (string | null | undefined): the LLM base_url, whose credentials are masked wherever the provider quotes it.
+ * @return (string): the one-line summary.
+ */
+function summary(exc: unknown, baseUrl?: string | null): string {
   const err = lastAttempt(exc);
   const failure = connectionFailure(err);
   if (failure) return redactUri(failure, baseUrl);
@@ -432,6 +456,7 @@ class AISDKClient implements LLMClient {
       "config" in this.source
         ? { ...this.source.config, max_tokens: this.max_tokens }
         : { provider: this.source.provider, model: this.source.modelId, max_tokens: this.max_tokens, prebuilt: true };
+    let tries = 0;
     for (let attempt = 0; ; attempt++) {
       try {
         const result = await ai.generateText({
@@ -446,9 +471,11 @@ class AISDKClient implements LLMClient {
         });
         return args.output.parse(result.output);
       } catch (exc) {
+        tries += callsIn(exc);
         const cause = this.rootCause(exc);
         const fatal = fatalError(cause, config);
         if (fatal === null && attempt < this.maxRetries && isOutputError(exc)) continue;
+        if (cause === exc && exc instanceof Error) Object.assign(exc, { llm_tries: tries });
         throw fatal ?? cause;
       }
     }

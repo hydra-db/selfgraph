@@ -57,6 +57,11 @@ def test_markdown_backtick_fence_line_with_a_later_backtick_is_text():
     assert [(line, [c.section for c in chunk_markdown(text.format(line))]) for line, _ in cases] == cases
 
 
+def test_markdown_section_drops_the_inline_markup_of_its_headings():
+    text = "# **Setup** [guide](https://x.y/a) `cli`\n## _Run_ `__init__` on snake_case\nAnn runs Postgres.\n"
+    assert [c.section for c in chunk_markdown(text)] == ["Setup guide cli > Run __init__ on snake_case"]
+
+
 def test_markdown_chunking_stores_sections_and_shows_them_above_passages():
     g = fresh_graph("md")
     plain = run(g.insert.text(DOC, source_id="plain"))

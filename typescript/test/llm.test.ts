@@ -1005,7 +1005,7 @@ describe("LLM extraction through the AI SDK", () => {
     expect(partial).toHaveLength(3);
     expect(partial.some((w) => w.message.includes("preference strength"))).toBe(true);
     const failed = partial.find((w) => w.message.startsWith("decisions"))!;
-    expect(failed.message).toBe("decisions extraction failed on chunk 0: Error: ModelResponse(id=1)");
+    expect(failed.message).toBe("decisions extraction failed on chunk 0: Error: ModelResponse(id=1) (after 1 try)");
     expect([failed.chunk_id, failed.source_id]).toEqual([ids.chunkId(res.source_version!, 0), "m-sum"]);
     expect(res.warnings.filter((w) => w.code === "dropped_reserved_relation").map((w) => w.message)).toEqual([
       "dropped an extracted relation: relation type 'has_step' is reserved for internal use; choose another type",
@@ -1528,6 +1528,24 @@ it("sends Anthropic models no parameter they reject, so the AI SDK logs no warni
     [undefined, true],
     [undefined, true],
   ]);
+});
+
+it("a failed LLM call says how many times it was tried", async () => {
+  let calls = 0;
+  vi.stubGlobal("fetch", async () => {
+    calls += 1;
+    return Response.json({ error: { message: "busy" } }, { status: 503, headers: { "retry-after-ms": "0" } });
+  });
+  try {
+    const config = { provider: "openai", model: "m", base_url: "https://x.example/v1", api_key: "k", max_retries: 2 };
+    const caught = await buildLlmClient(config)
+      .generate({ system: "s", user: "u", output: z.object({}) })
+      .catch((exc: unknown) => exc);
+    expect(summarizeError(caught)).toMatch(/ \(after 3 tries\)$/);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  expect(calls).toBe(3);
 });
 
 it("issue 363 discards out of range extracted time", async () => {

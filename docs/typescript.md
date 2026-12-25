@@ -95,7 +95,11 @@ to 22, call `await graph.close()` in a `finally` block.
 **Values.** Timestamps are `Date` objects. Inputs also accept ISO text. A `null`
 inside `properties` removes that key. The `steps`, `alternative_entities`, and
 `remove_properties` options take arrays; a `Set` or generator raises
-`ValidationError`, as a non-list does in Python.
+`ValidationError`, as a non-list does in Python. Some options read `null` as
+left out where Python raises `invalid_argument` for `None`, such as `limit` on
+`entities.list`, `depth` and `direction` on `neighbors`, and `replace_source`,
+`chunking`, and `force` on `insert.text`. The number options of `retrieve`
+refuse `null` in both.
 
 **Updates.** An omitted field keeps its value. `null` behaves as `None` does in
 Python:

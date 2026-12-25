@@ -153,6 +153,19 @@ def test_retry_of_a_failed_entities_pass_retires_the_thing_relation_it_left(repl
     second = run(g.insert.text("Ann works at Acme.", source_id="doc", replace_source=replace_source))
     assert [w.code for w in second.warnings] == ["fact_retired_by_source"]
     assert [(r.from_entity, r.to_entity) for r in run(g.relations.list()).items] == [("person:ann", "company:acme")]
+    assert sorted(e.id for e in run(g.entities.list()).items) == ["company:acme", "person:ann"]
+
+
+def test_retry_of_a_failed_entities_pass_keeps_a_thing_another_source_states():
+    llm = extracting_llm([("Person", "Ann"), ("Company", "Acme")], [("Ann", "WORKS_AT", "Acme")])
+    entities = llm.responses["_EntitiesOut"]
+    llm.responses["_EntitiesOut"] = RuntimeError("entities pass down")
+    g = fresh_graph("retry-thing-shared", llm=llm)
+    run(g.insert.text("Ann works at Acme.", source_id="doc"))
+    run(g.insert.facts({"entities": [{"type": "Thing", "name": "Ann"}]}, source_id="other"))
+    llm.responses["_EntitiesOut"] = entities
+    run(g.insert.text("Ann works at Acme.", source_id="doc"))
+    assert sorted(e.id for e in run(g.entities.list()).items) == ["company:acme", "person:ann", "thing:ann"]
 
 
 def test_retry_of_a_failed_entities_pass_keeps_what_another_version_of_the_source_states():
@@ -1288,6 +1301,16 @@ def test_issue_342_dropped_preference_does_not_block_the_one_a_relation_states()
     assert stored["relations"] == []
     assert len(result.warnings) == 1
     assert result.warnings[0].message.startswith("dropped an extracted preference: ")
+
+
+@pytest.mark.parametrize(("sent", "read"), [('"0.8"', 0.8), ("true", 1.0)])
+def test_preference_strength_sent_as_text_or_boolean_passes_a_strict_parse(sent, read):
+    from selfgraph.extraction.extractor import _PreferencesOut
+
+    reply = (
+        f'{{"preferences": [{{"subject_entity": "Ann", "key": "food", "value_entity": "Soup", "strength": {sent}}}]}}'
+    )
+    assert _PreferencesOut.model_validate_json(reply, strict=True).preferences[0].strength == read
 
 
 class _RotatingLLM:

@@ -9,7 +9,7 @@ from datetime import datetime
 from itertools import combinations
 from typing import Any, Literal
 
-from pydantic import AliasChoices, BaseModel, Field, PrivateAttr
+from pydantic import AliasChoices, BaseModel, Field, PrivateAttr, field_validator
 from pydantic import ValidationError as PydanticValidationError
 
 from .. import ids as _ids
@@ -131,6 +131,23 @@ class PreferenceOut(BaseModel):
     about_entity: str | None = Field(default=None, validation_alias=AliasChoices("about_entity", "about_name"))
     strength: float | None = None
     _evidence: EvidenceInput | None = PrivateAttr(default=None)
+
+    @field_validator("strength", mode="before")
+    @classmethod
+    def _numeric_strength(cls, value: object) -> object:
+        """Read a strength sent as a boolean or a number in text as that number, as a lax parse would.
+
+        @param value (object): the strength in the reply.
+        @return (object): the number, or the value unchanged when it is not one.
+        """
+        if isinstance(value, bool):
+            return float(value)
+        if isinstance(value, str) and value.strip().isascii():
+            try:
+                return float(value)
+            except ValueError:
+                pass
+        return value
 
     @property
     def subject_name(self) -> str:

@@ -309,7 +309,9 @@ graph = SelfGraph(store=store, llm=llm)
 ```
 
 This needs the `llm` extra. Any litellm provider works. For an OpenAI-compatible
-server, set `base_url` with `provider="openai"`.
+server, set `base_url` with `provider="openai"`. SelfGraph sets
+`LITELLM_LOCAL_MODEL_COST_MAP=True` before it imports litellm, so litellm uses the
+price list it ships with and downloads none. Set the variable to `False` to fetch it.
 
 The API key comes from one of:
 
@@ -974,7 +976,8 @@ and `sync`, `chunking` on the MCP `insert_text` and `sync_folder` tools) chunk t
   point to the original source span, excluding any repeated prefix. If there is
   no room for both the header and body text, ordinary chunking applies.
 - **`section`.** Each chunk carries its heading path joined with ` > `, such as
-  `Guide > Install`, and `""` before the first heading. The Chunk node stores it.
+  `Guide > Install`, and `""` before the first heading. Emphasis, link, and code
+  marks are dropped from each heading. The Chunk node stores it.
 - **Retrieval.** A passage with a section starts with one
   `SOURCE | [section: Guide > Install]` line, and the section's words count
   toward the passage's rank. With `numbered`, the line carries the passage's

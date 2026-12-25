@@ -4,6 +4,7 @@ import asyncio
 import email.utils
 import importlib.util
 import logging
+import os
 import re
 import sys
 import time
@@ -64,6 +65,14 @@ def _drop_reraised(record: logging.LogRecord) -> bool:
     return not str(record.msg).startswith(_RERAISED)
 
 
+def _local_prices() -> None:
+    """Keep litellm on the price list it ships with, so importing it downloads nothing unless the user sets otherwise.
+
+    @return (None): nothing.
+    """
+    os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+
+
 def _sends_temperature(model: str) -> bool:
     """Report whether to send a temperature; Gemini models get none, as their sampling parameters are deprecated.
 
@@ -80,6 +89,7 @@ def _rejects_forced_tools(model: str) -> bool:
     @return (bool): True when Anthropic rejects forced tools; False for other providers or an unavailable flag.
     """
     try:
+        _local_prices()
         import litellm
         from litellm.llms.anthropic.common_utils import AnthropicModelInfo
 
@@ -187,7 +197,8 @@ def _address(base_url: str | None) -> str:
 def summarize_error(exc: BaseException, base_url: str | None = None) -> str:
     """Summarize an error as ``ErrorType: first line``, unwrapping retries, masking a base_url, and capping the length.
 
-    A refused, reset, or unreachable connection is summarized as its root cause and the base_url's host and port.
+    A refused, reset, or unreachable connection is summarized as its root cause and the base_url's host and port. An
+    error the built-in client raised ends with the number of tries.
 
     @param exc (BaseException): the error.
     @param base_url (str | None): the LLM base_url, whose credentials are masked wherever the provider quotes it.
@@ -199,12 +210,15 @@ def summarize_error(exc: BaseException, base_url: str | None = None) -> str:
             break
     failure = "" if isinstance(err, SelfGraphError) else _connect_failure(err, set())
     if failure:
-        return f"{failure} {where}" if (where := _address(base_url)) else failure
-    line = next((line.strip() for line in _ANSI.sub("", str(err)).splitlines() if line.strip()), "")
-    if not line or _DANGLING.search(line):
-        line = _ANSI.sub("", error_reason(err))
-    text = redact_urls(redact_uri(f"{type(err).__name__}: {line}", base_url))
-    return text if len(text) <= _SUMMARY_LIMIT else text[: _SUMMARY_LIMIT - 3] + "..."
+        text = f"{failure} {where}" if (where := _address(base_url)) else failure
+    else:
+        line = next((line.strip() for line in _ANSI.sub("", str(err)).splitlines() if line.strip()), "")
+        if not line or _DANGLING.search(line):
+            line = _ANSI.sub("", error_reason(err))
+        text = redact_urls(redact_uri(f"{type(err).__name__}: {line}", base_url))
+        text = text if len(text) <= _SUMMARY_LIMIT else text[: _SUMMARY_LIMIT - 3] + "..."
+    tries = getattr(exc, "llm_tries", None)
+    return text if type(tries) is not int else f"{text} (after {tries} {'try' if tries == 1 else 'tries'})"
 
 
 def _fatal(exc: BaseException, config: LLMConfig, model: str) -> ExtractionError | None:
@@ -325,6 +339,7 @@ def check_llm_config(config: LLMConfig) -> None:
     """
     if config.base_url or ("litellm" not in sys.modules and config.provider.lower() in _ROUTED_PROVIDERS):
         return
+    _local_prices()
     try:
         import litellm
     except ImportError:
@@ -354,6 +369,7 @@ class _UnifiedLLMClient:
         """
         if self._built is not None:
             return self._built
+        _local_prices()
         try:
             import instructor
             import litellm
@@ -399,17 +415,20 @@ class _UnifiedLLMClient:
         if self._config.timeout is not None:
             kwargs["timeout"] = self._config.timeout
         client = self._instructor()
+        tries = 0
         for attempt in range(self._config.max_retries + 1):
             try:
                 return await client.chat.completions.create(
                     model=self._model, messages=messages, response_model=output, **kwargs
                 )
             except Exception as exc:
+                tries += len(getattr(exc, "failed_attempts", None) or ()) or 1
                 _forget_key(exc, self._config.api_key)
                 fatal = _fatal(exc, self._config, self._model)
                 if fatal is not None:
                     raise fatal from exc
                 if attempt == self._config.max_retries or (delay := _retry_delay(exc, attempt)) is None:
+                    exc.llm_tries = tries  # type: ignore[attr-defined]
                     raise
                 await asyncio.sleep(delay)
 
@@ -437,6 +456,7 @@ class _LibraryEmbedder:
         @param texts (list[str]): the input texts.
         @return (list[list[float]]): the vectors in input order.
         """
+        _local_prices()
         try:
             from litellm import aembedding
         except ImportError as exc:

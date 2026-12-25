@@ -320,6 +320,11 @@ it("reads a backtick fence line with a later backtick as text", () => {
   expect(cases.map(([line]) => [line, sections(line)])).toEqual(cases);
 });
 
+it("markdown section drops the inline markup of its headings", () => {
+  const text = "# **Setup** [guide](https://x.y/a) `cli`\n## _Run_ `__init__` on snake_case\nAnn runs Postgres.\n";
+  expect(chunkMarkdown(text).map((c) => c.section)).toEqual(["Setup guide cli > Run __init__ on snake_case"]);
+});
+
 it("markdown keeps a fenced block whole when its edge fits the budget", () => {
   setTokenizer(null);
   try {
