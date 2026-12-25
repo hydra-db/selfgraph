@@ -319,6 +319,23 @@ describe("Schema.parse and asSchema", () => {
       [{ entities: [{ name: "Person", aliases: [""] }] }, "entities[0].aliases[0]: must be a non-empty string, got ''"],
       [{ relations: [{ type: "R", aliases: [" "] }] }, "relations[0].aliases[0]: must be a non-empty string, got ' '"],
       [
+        { entities: [{ name: "Person", synonyms: ["human", ""] }] },
+        "entities[0].synonyms[1]: must be a non-empty string, got ''",
+      ],
+      [
+        { relations: [{ type: "R", synonyms: ["of the"] }] },
+        "relations[0].synonyms[0]: has no word other than a stopword, so no question can match it, got 'of the'",
+      ],
+      [
+        { entities: [{ name: "Person", definitions: [{ name: "n", expression: "e", synonyms: ["-"] }] }] },
+        "entities[0].definitions[0].synonyms[0]: has no word other than a stopword, so no question can match it, got '-'",
+      ],
+      [{ entities: [{ name: "Person", mappings: [{}] }] }, "entities[0].mappings[0]: needs a source or a table"],
+      [
+        { entities: [{ name: "Person", mappings: [{ table: "t" }, { column: "c" }] }] },
+        "entities[0].mappings[1]: needs a source or a table",
+      ],
+      [
         { entities: [person, { name: "Employee", parent: "Person", properties: [{ name: "age", type: "integer" }] }] },
         "entities[1].properties[0].type: property 'age' is 'string' in parent type 'Person', got 'integer'",
       ],

@@ -2612,7 +2612,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     .description(
       "schema: print the active schema (--schema FILE), or null\n" +
         "schema import [--from neo4j|ossie] FILE: convert a Neo4j graph schema or an Apache Ossie ontology\n" +
-        "schema codegen FILE: generate TypeScript models from schema JSON\n" +
+        "schema codegen FILE [--check FILE]: generate TypeScript models from schema JSON, or check a generated file\n" +
         "schema from-tables FILE: draft a schema from table metadata without reading rows or opening a connection\n" +
         "schema export [--to neo4j|ossie]: print the active schema as a Neo4j graph schema or an Apache Ossie ontology\n" +
         "schema suggest [--extend] [--min-count N] [--format selfgraph|neo4j]: suggest a schema from the stored types",
@@ -2627,9 +2627,14 @@ export function buildParser(): Command<[], GlobalOptions> {
   schema
     .command("codegen <path>")
     .description("generate TypeScript models from schema JSON, or '-' for stdin")
-    .action((path, _o, cmd) => {
+    .option("--check <file>", "fail when FILE is not what codegen writes for this schema")
+    .action((path, o, cmd) => {
       connectSettings(cmd);
-      return writeOut(generateSchemaTypes(readJson(path) as Schema));
+      const source = generateSchemaTypes(readJson(path) as Schema);
+      if (o.check === undefined) return writeOut(source);
+      if (readText(o.check) !== source) {
+        throw new ValidationError(`${pyRepr(o.check)} is out of date; run schema codegen again`, { field: "check" });
+      }
     });
   schema
     .command("from-tables <path>")

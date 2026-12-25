@@ -1377,6 +1377,7 @@ export function schemaWarnings(): {
   tables_errors: string[];
   entity_type_from_id: unknown;
   qualified_tables: unknown;
+  irregular_tables: string[];
   term_forms: unknown;
   terms: unknown[];
   shared_term_forms: unknown;
@@ -1657,6 +1658,9 @@ export function schemaWarnings(): {
     tables_errors: tablesReferenceErrors(),
     entity_type_from_id: toJsonable(Extraction.parse({ entities: [{ id: "Person:Jane Doe", name: "Jane Doe" }] })),
     qualified_tables: toJsonable(fromTables([{ name: "sales.users" }, { name: "support.users" }])),
+    irregular_tables: fromTables(["people", "children", "indices", "matrices"].map((name) => ({ name }))).entities.map(
+      (e) => e.name,
+    ),
     neo4j_dropped: neo4jExportWarnings(),
     ossie: ossieExport(),
     json_constants: jsonConstants(),

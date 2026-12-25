@@ -160,6 +160,12 @@ real path. Symlinks to a folder are not affected.
   in a value was in `missing`, and the verdict was `partial` or `not_answerable`. After: its
   status is `value`, and the verdict can be `answerable` or `uncertain`. To treat it as before,
   look for the status `value` in `terms`.
+- Models from `schema codegen` changed. Before: `create` returned `Entity` or `Relation`, and
+  relation helpers took any string as an endpoint. After: `create` returns the generated model, and
+  the helpers take its typed id. Run `schema codegen` again and pass ids from generated models.
+- A schema with a blank synonym, a synonym of only stopwords, or a mapping with neither `source` nor
+  `table` fails with a validation error, also when it is stored in a namespace. Before: it loaded.
+  Remove those entries. To repair a stored one, pass the corrected schema; the next write stores it.
 
 ## Changed ids
 
