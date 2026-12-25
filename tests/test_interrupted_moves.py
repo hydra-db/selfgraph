@@ -207,3 +207,27 @@ def test_a_cut_off_merge_blocks_a_different_one_until_it_is_unmerged(monkeypatch
     run(g.entities.unmerge(cut.id))
     run(g.entities.merge(WIDGETS, ACME))
     assert run(g.relations.get("relation:supply")).to_entity == WIDGETS
+
+
+@pytest.mark.skipif(not AUTO_COMMIT, reason="only an auto-commit store keeps the writes before a cut")
+@pytest.mark.skipif(HYDRADB, reason="HydraDB runs independent writes concurrently, so a cut has no fixed place")
+@pytest.mark.parametrize("op", ["merge", "retype"])
+@pytest.mark.parametrize("filled_by", ["insert", "create"])
+def test_filling_a_placeholder_keeps_its_unfinished_move(op, filled_by, monkeypatch):
+    g = fresh_graph("moves")
+    for name in ("Acme", "Globex"):
+        run(g.entities.create(name, "Company"))
+    run(g.relations.create(GLOBEX, "PARTNER_OF", WIDGETS, placeholders=True))
+    with monkeypatch.context() as m:
+        _cut_at(g, m, 6)
+        with pytest.raises(RuntimeError, match="connection lost"):
+            run(OPS[op](g))
+    if filled_by == "insert":
+        run(g.insert.facts({"entities": [{"type": "Company", "name": "Acme Widgets"}]}))
+    else:
+        run(g.entities.create("Acme Widgets", "Company"))
+    with pytest.raises(ValidationError) as exc:
+        run(g.entities.merge(GLOBEX, WIDGETS))
+    assert exc.value.code == "unfinished_move"
+    run(OPS[op](g))
+    assert run(g.entities.get(WIDGETS)) is None

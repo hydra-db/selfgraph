@@ -227,6 +227,30 @@ function suite(spec: StoreSpec) {
     600_000,
   );
 
+  it.skipIf(!["kuzu", "falkordb", "ladybug"].includes(spec.name))(
+    "keeps the unfinished move of a placeholder that is filled in",
+    async () => {
+      for (const op of ["merge", "retype"]) {
+        for (const fill of [
+          (g: SelfGraph) => g.insert.facts({ entities: [{ type: "Company", name: "Acme Widgets" }] }),
+          (g: SelfGraph) => g.entities.create("Acme Widgets", "Company"),
+        ]) {
+          const g = open();
+          for (const name of ["Acme", "Globex"]) await g.entities.create(name, "Company");
+          await g.relations.create(GLOBEX, "PARTNER_OF", WIDGETS, { placeholders: true });
+          const counted = cutAt(g, 6);
+          await expect(OPS[op]!(g)).rejects.toThrow("connection lost");
+          counted.restore();
+          await fill(g);
+          await expect(g.entities.merge(GLOBEX, WIDGETS)).rejects.toMatchObject({ code: "unfinished_move" });
+          await OPS[op]!(g);
+          expect(await g.entities.get(WIDGETS)).toBeNull();
+        }
+      }
+    },
+    120_000,
+  );
+
   it.each([undefined, "preference:vendor"])(
     "keeps a retired preference through a merge and an unmerge cut at any write (%s)",
     async (id) => {

@@ -1740,7 +1740,7 @@ export async function upsertEntities(
   }
 
   for (const [eid, props] of writes) {
-    if (stored.get(eid)?.placeholder) props.placeholder = null;
+    if (stored.get(eid)?.placeholder) Object.assign(props, { placeholder: null }, moveMarks(raw.get(eid)!));
   }
   precheckNodes(runner, ns, L_ENTITY, [...writes]);
   for (const [eid, props] of writes) {
@@ -1898,7 +1898,8 @@ export async function createEntity(
   const properties = mergeProps(null, args.properties);
   await schemaCheck?.(runner, { entities: [{ id: args.id ? eid : null, type, name, properties }], relations: [] });
   await runner.lockNode(ns, L_ENTITY, eid);
-  const held = await getEntity(runner, ns, eid);
+  const stored = await runner.getNode(ns, L_ENTITY, eid);
+  const held = stored ? decodeEntity(stored) : null;
   if (held !== null && !held.placeholder) throw new ConflictError("Entity", eid);
   const ts = now();
   const props = encodeEntityProps({
@@ -1916,8 +1917,8 @@ export async function createEntity(
     relevance_at: held?.relevance_at ?? null,
   });
   props.manual = true;
-  if (held !== null) {
-    props.placeholder = null;
+  if (stored && held !== null) {
+    Object.assign(props, { placeholder: null }, moveMarks(stored));
     precheckNodes(runner, ns, L_ENTITY, [[eid, props]]);
     if (held.type !== type) await runner.removeNodeLabel(ns, L_ENTITY, eid, held.type);
   }
@@ -6201,6 +6202,16 @@ export const MOVE_MARKS = [
 ] as const;
 
 /**
+ * The marks of a merge or retype out of an entity that has not finished, to write with it again.
+ *
+ * @param stored (Props): the entity as stored.
+ * @return (Props): each mark to the id the entity moves to.
+ */
+function moveMarks(stored: Props): Props {
+  return Object.fromEntries(MOVE_MARKS.filter(([mark]) => stored[mark]).map(([mark]) => [mark, stored[mark]]));
+}
+
+/**
  * The history_json field and manual mark to write with an entity, adding its stored properties when the write
  * replaces them.
  *
@@ -6223,7 +6234,7 @@ export function propertyHistory(
   return {
     ...(history.length ? { history_json: dumps(history) } : {}),
     ...(stored.manual ? { manual: true } : {}),
-    ...Object.fromEntries(MOVE_MARKS.filter(([mark]) => stored[mark]).map(([mark]) => [mark, stored[mark]])),
+    ...moveMarks(stored),
   };
 }
 

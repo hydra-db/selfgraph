@@ -1848,7 +1848,7 @@ async def upsert_entities(
 
     for eid, props in writes.items():
         if eid in stored and stored[eid].placeholder:
-            props["placeholder"] = None
+            props.update(placeholder=None, **move_marks(raw[eid]))
     await _precheck_nodes(runner, ns, L_ENTITY, list(writes.items()))
     for eid, props in writes.items():
         if eid in stored and props["type"] != stored[eid].type:
@@ -2002,7 +2002,8 @@ async def create_entity(
         subject = EntityInput(id=eid if id else None, type=type, name=name, properties=properties)
         await schema_check(runner, Extraction(entities=[subject]))
     await runner.lock_node(ns, L_ENTITY, eid)
-    held = await get_entity(runner, ns, eid)
+    stored = await runner.get_node(ns, L_ENTITY, eid)
+    held = decode_entity(stored) if stored else None
     if held is not None and not held.placeholder:
         raise ConflictError("Entity", eid)
     ts = now()
@@ -2021,8 +2022,8 @@ async def create_entity(
         relevance_at=None if held is None else held.relevance_at,
     )
     props["manual"] = True
-    if held is not None:
-        props["placeholder"] = None
+    if stored and held is not None:
+        props.update(placeholder=None, **move_marks(stored))
         await _precheck_nodes(runner, ns, L_ENTITY, [(eid, props)])
         if held.type != type:
             await runner.remove_node_label(ns, L_ENTITY, eid, held.type)
@@ -5789,6 +5790,15 @@ def _replaced_by(version: dict | None, known: datetime) -> bool:
 MOVE_MARKS = {"merge_to": ("merge", L_MERGE), "retype_to": ("retype", L_ENTITY)}
 
 
+def move_marks(stored: Mapping[str, Any]) -> dict[str, str]:
+    """The marks of a merge or retype out of an entity that has not finished, to write with it again.
+
+    @param stored (Mapping[str, Any]): the entity as stored.
+    @return (dict[str, str]): each mark to the id the entity moves to.
+    """
+    return {mark: stored[mark] for mark in MOVE_MARKS if stored.get(mark)}
+
+
 def property_history(
     stored: Mapping[str, Any] | None, properties: dict[str, Any] | None = None, at: datetime | None = None
 ) -> dict[str, Any]:
@@ -5810,7 +5820,7 @@ def property_history(
     return {
         **({"history_json": _dumps(history)} if history else {}),
         **({"manual": True} if stored.get("manual") else {}),
-        **{mark: stored[mark] for mark in MOVE_MARKS if stored.get(mark)},
+        **move_marks(stored),
     }
 
 
