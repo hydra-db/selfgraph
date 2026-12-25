@@ -1,5 +1,8 @@
+import json
 import random
 import sqlite3
+import subprocess
+import sys
 
 import pytest
 from helpers import run
@@ -251,6 +254,35 @@ def test_a_file_without_the_passage_index_answers_the_same(tmp_path):
     assert_same_as_scan(g)
     assert answers(g) == before
     run(g.close())
+
+
+_FRESH_PROCESS = """
+import asyncio, json, sys
+from selfgraph import SelfGraph, SQLiteStore, retrieval
+
+counted, real = [], retrieval._count_passage
+retrieval._count_passage = lambda *a: counted.append(a) or real(*a)
+
+
+async def main():
+    async with SelfGraph(store=SQLiteStore(sys.argv[1]), namespace="words") as g:
+        hits = (await g.search("invoice retry", kinds=["passage"], k=50)).hits
+        print(json.dumps([len(counted), [h.model_dump(mode="json") for h in hits]]))
+
+
+asyncio.run(main())
+"""
+
+
+def test_a_new_process_searches_without_counting_any_passage_again(tmp_path):
+    path = tmp_path / "g.sqlite"
+    g = open_graph(path)
+    load(g)
+    hits = [h.model_dump(mode="json") for h in run(g.search("invoice retry", kinds=["passage"], k=50)).hits]
+    run(g.close())
+    out = subprocess.run([sys.executable, "-c", _FRESH_PROCESS, str(path)], capture_output=True, text=True, check=True)
+    assert hits
+    assert json.loads(out.stdout) == [0, hits]
 
 
 def test_each_passage_is_indexed_once(tmp_path, monkeypatch):
