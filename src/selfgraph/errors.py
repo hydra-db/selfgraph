@@ -449,9 +449,9 @@ WARNING_HINTS: dict[str, str] = {
     ),
     "source_skipped": (
         "`sync` skipped a directory or file that cannot be read, a file that is not valid UTF-8 or holds a NUL "
-        "character, or a directory or file whose name is not valid UTF-8 or holds a control character, and left its "
-        "sources as they are. Fix its permissions, save the file as UTF-8 text, or rename it, or narrow `--glob` to "
-        "leave a file out."
+        "character, a new file that is empty, or a directory or file whose name is not valid UTF-8 or holds a "
+        "control character, and left its sources as they are. Fix its permissions, save the file as UTF-8 text, add "
+        "text to it, or rename it, or narrow `--glob` to leave a file out."
     ),
     "source_failed": (
         "`insert.sync` could not sync a source, so it was left as it is and `remove_missing` retired nothing in that "
@@ -535,9 +535,9 @@ _MCP_WARNING_HINTS: dict[str, str] = {
     ),
     "source_skipped": (
         "A sync skipped a directory or file that cannot be read, a file that is not valid UTF-8 or holds a NUL "
-        "character, or a directory or file whose name is not valid UTF-8 or holds a control character, and left its "
-        "sources as they are. Fix its permissions, save the file as UTF-8 text, or rename it, or narrow `globs` to "
-        "leave a file out."
+        "character, a new file that is empty, or a directory or file whose name is not valid UTF-8 or holds a "
+        "control character, and left its sources as they are. Fix its permissions, save the file as UTF-8 text, add "
+        "text to it, or rename it, or narrow `globs` to leave a file out."
     ),
     "source_failed": (
         "A source could not be synced, so it was left as it is and `remove_missing` retired nothing in that call. The "

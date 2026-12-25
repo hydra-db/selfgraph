@@ -234,7 +234,12 @@ Each source gets one status:
   source no longer counts in `source_count` or in readiness `counts["sources"]`.
   Syncing the source again adds it back.
 - An empty text, or one of only whitespace, retires its source the same way,
-  as a file emptied in place would.
+  as a file emptied in place would. For a source with no current version it
+  adds a `source_skipped` warning instead.
+- `dry_run=True` returns the status each source would get, with no extraction
+  and no write. Its entries have no `result` or `source_diff`.
+- The relations a source retired give one `fact_retired_by_source` warning with
+  their count; its `source_diff.retired` lists them.
 - Each sync stores its `folder` on the sources it names, and `remove_missing`
   looks only at the sources an earlier sync with the same `folder` stored.
   Sources written by `insert.text`, `insert.facts`, or `code.index`, and those of

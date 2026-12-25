@@ -157,6 +157,9 @@ function suite(spec: StoreSpec): void {
     const diff = edited.sources[0]!.source_diff!;
     expect([diff.kept, diff.retired, diff.added.length]).toEqual([[knows], [works], 1]);
     expect(edited.warnings.map((w) => [w.code, w.source_id])).toEqual([["fact_retired_by_source", "a.md"]]);
+    expect(edited.warnings[0]!.message).toBe(
+      "1 relation was retired: source a.md no longer states them; its source_diff.retired lists them",
+    );
     const [retired] = await g.relations.versions(works!);
     expect([retired!.is_current, retired!.invalidated_by]).toEqual([false, edited.sources[0]!.source_version]);
   });
@@ -580,10 +583,26 @@ function suite(spec: StoreSpec): void {
     const [knows, likes] = first.sources.map((s) => s.result!.relations[0]!.id);
     const emptied = await g.insert.sync({ "a.md": " \n", "b.md": "bob LIKES tea", "c.md": "" });
     expect(statuses(emptied)).toEqual({ "a.md": "removed", "b.md": "unchanged" });
+    expect(emptied.warnings.map((w) => [w.code, w.message])).toEqual([
+      ["fact_retired_by_source", "1 relation was retired: source a.md was removed; its source_diff.retired lists them"],
+      ["source_skipped", "c.md was skipped: it is empty"],
+    ]);
     expect(emptied.sources[0]!.source_diff!.retired).toEqual([knows]);
     expect(await g.relations.get(knows!)).toBeNull();
     expect((await g.relations.get(likes!))!.is_current).toBe(true);
     expect(statuses(await g.insert.sync({ "a.md": "" }))).toEqual({});
+  });
+
+  it("reports each status on a dry run and writes nothing", async () => {
+    const counter = countingExtractor();
+    const g = open({ extractor: counter });
+    await g.insert.sync({ "a.md": "ann KNOWS bob", "b.md": "bob LIKES tea", "c.md": "cy LIKES tea" });
+    const sources = { "a.md": "ann KNOWS bob", "b.md": "bob LIKES cake", "d.md": "dan KNOWS eve" };
+    const plan = await g.insert.sync(sources, { remove_missing: true, dry_run: true });
+    expect(statuses(plan)).toEqual({ "a.md": "unchanged", "b.md": "updated", "c.md": "removed", "d.md": "added" });
+    expect([counter.calls, plan.warnings]).toEqual([3, []]);
+    expect(plan.sources.every((s) => s.result === null && s.source_diff === null)).toBe(true);
+    expect(statuses(await g.insert.sync(sources, { remove_missing: true }))).toEqual(statuses(plan));
   });
 
   it("retires only the sources of the same folder with remove_missing", async () => {

@@ -682,23 +682,27 @@ def bounded_sync(data: dict[str, Any], full_result: bool = False) -> dict[str, A
 
     @param data (dict[str, Any]): the sync result as JSON.
     @param full_result (bool): return the result as is.
-    @return (dict[str, Any]): the sync result with each source's insert result bounded, the first DEFAULT_PAGE_LIMIT
-        ids of each source diff list with counts, every source_failed warning and the first others (one per code),
-        the count of every warning, and truncated true when any list was cut.
+    @return (dict[str, Any]): the sync result with the unchanged sources only counted, each other source's insert
+        result bounded without the source diff the source gives, the first DEFAULT_PAGE_LIMIT ids of each source diff
+        list with counts, every source_failed warning and the first others (one per code), the count of every warning,
+        and truncated true when any list was cut.
     """
     if full_result:
         return data
     truncated = False
+    sources = data["sources"]
+    data["sources"] = [source for source in sources if source["status"] != "unchanged"]
     for source in data["sources"]:
         if source["result"] is not None:
-            source["result"] = bounded_insert(source["result"])
+            source["result"] = bounded_insert({**source["result"], "source_diff": None})
+            del source["result"]["source_diff"]
             truncated = truncated or source["result"]["truncated"]
         if source["source_diff"] is not None:
             source["counts"] = {"source_diff": _cut_diff(source["source_diff"])}
             truncated = truncated or any(
                 count > DEFAULT_PAGE_LIMIT for count in source["counts"]["source_diff"].values()
             )
-    counts = {"warnings": len(data["warnings"])}
+    counts = {"unchanged": len(sources) - len(data["sources"]), "warnings": len(data["warnings"])}
     data["warnings"] = _first_warnings(data["warnings"], "source_failed")
     truncated = truncated or len(data["warnings"]) < counts["warnings"]
     return {**data, "counts": counts, "truncated": truncated}
@@ -920,6 +924,7 @@ async def sync_folder(
     contradiction: ContradictionMode | None = None,
     chunking: Chunking = "tokens",
     force: StrictBool = False,
+    dry_run: StrictBool = False,
     full_result: StrictBool = False,
 ) -> dict[str, Any]:
     """Sync a folder of text files into the graph, as the CLI's selfgraph sync does: each file is a source whose id is
@@ -927,13 +932,15 @@ async def sync_folder(
     changed are extracted again. directory is inside the server's working directory; nothing outside it is read, and a
     linked file that leads outside it is skipped. globs picks the files (default **/*.md and **/*.txt; ** spans
     directories, hidden directories and what .gitignore and .selfgraphignore files exclude are skipped). remove_missing
-    retires the sources an earlier sync of a folder with that name wrote for files now gone, whatever globs matches, so
-    relations only they stated are invalidated; it retires nothing when a subdirectory cannot be read. resolver and
-    contradiction override the server's for this call. chunking markdown splits each changed file on headings, as
-    insert_text does. force extracts every file again. Returns each source's status (added, updated, unchanged, removed)
-    with its insert result or source diff, and every warning, with a source_skipped warning per file that could not be
-    read as text. Each insert result is cut as insert_text's is, each source diff and the warnings are cut the same way
-    and counted in counts, and truncated is set when any list was cut; full_result returns every full record.
+    retires the sources an earlier sync of a folder with that name wrote for files now gone or ignored, whatever globs
+    matches, so relations only they stated are invalidated; it retires nothing when a subdirectory cannot be read.
+    resolver and contradiction override the server's for this call. chunking markdown splits each changed file on
+    headings, as insert_text does. force extracts every file again. dry_run lists the sources that would be added,
+    updated, and removed, with no LLM call and no write. Returns each source's status (added, updated, removed) with its
+    insert result or source diff, and every warning, with a source_skipped warning per file that could not be read as
+    text or is new and empty. The unchanged sources are counted in counts, each insert result is cut as insert_text's
+    is and leaves out the source diff, each source diff and the warnings are cut the same way and counted in counts,
+    and truncated is set when any list was cut; full_result returns every full record.
     """
     folder = Path(code_roots([directory], "sync_folder")[0])
     if not folder.is_dir():
@@ -946,6 +953,7 @@ async def sync_folder(
         "contradiction": contradiction,
         "chunking": chunking,
         "force": force,
+        "dry_run": dry_run,
     }
     result = await sync_files(g, folder, scan, scan.found.keys(), inside=os.path.realpath(os.getcwd()), **options)
     return bounded_sync(to_jsonable(surfaced(result)), full_result)

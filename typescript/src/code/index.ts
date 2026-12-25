@@ -59,8 +59,13 @@ import { CONFIG_FILES, resolve } from "./resolve.js";
  * @param reason (string): why, after the source id, such as "no longer states them".
  * @return (InsertWarning[]): the other warnings, then the count, if any relation was retired.
  */
-function retiredNotes(path: string, warnings: InsertWarning[], retired: number, reason: string): InsertWarning[] {
-  const kept = warnings.filter((w) => w.code !== "fact_retired_by_source");
+export function retiredNotes(
+  path: string,
+  warnings: InsertWarning[],
+  retired: number,
+  reason: string,
+): InsertWarning[] {
+  const kept = warnings.filter((w) => w.code !== "fact_retired_by_source" || !w.message.startsWith("relation "));
   if (retired) {
     const noun = retired === 1 ? "1 relation was" : `${retired} relations were`;
     kept.push({

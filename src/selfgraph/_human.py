@@ -137,9 +137,13 @@ def _sync(data: dict[str, Any], quiet: bool, color: bool) -> list[str]:
     if quiet:
         return [s["source_id"] for s in changed]
     statuses = {k: sum(s["status"] == k for s in data["sources"]) for k in _STATUSES}
-    total = _count(len(data["sources"]), "source")
+    statuses["unchanged"] += (data.get("counts") or {}).get("unchanged", 0)
+    count = sum(statuses.values())
     lines = [_changed(s["status"], s["source_id"], _diff_counts(s), color) for s in changed]
-    return [*lines, f"{total}: {_tally(statuses, _STATUSES, color)}" if data["sources"] else total]
+    return [
+        *lines,
+        f"{_count(count, 'source')}: {_tally(statuses, _STATUSES, color)}" if count else _count(0, "source"),
+    ]
 
 
 def _code(data: dict[str, Any], quiet: bool, color: bool) -> list[str]:

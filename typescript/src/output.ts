@@ -143,9 +143,10 @@ function syncLines(data: Json, quiet: boolean, color: boolean): string[] {
   const changed = sources.filter((s) => s.status !== "unchanged");
   if (quiet) return changed.map((s) => s.source_id);
   const statuses = Object.fromEntries(STATUSES.map((k) => [k, sources.filter((s) => s.status === k).length]));
-  const total = count(sources.length, "source");
+  statuses.unchanged += data.counts?.unchanged ?? 0;
+  const n = Object.values(statuses).reduce((a, b) => a + b, 0);
   const lines = changed.map((s) => changedText(s.status, s.source_id, diffCounts(s), color));
-  return [...lines, sources.length ? `${total}: ${tally(statuses, STATUSES, color)}` : total];
+  return [...lines, n ? `${count(n, "source")}: ${tally(statuses, STATUSES, color)}` : count(0, "source")];
 }
 
 /** Render a code index result: one line per changed file and a total line. */

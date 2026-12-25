@@ -2,6 +2,7 @@ import { statSync } from "node:fs";
 
 import type { GraphAccess } from "./access.js";
 import { type Chunking, chunkSizes, requireChunking } from "./chunking.js";
+import { retiredNotes } from "./code/index.js";
 import { judgeContradictions } from "./contradiction.js";
 import { ExtractionError, errorMessage, SelfGraphError, ValidationError } from "./errors.js";
 import { NERExtractor } from "./extraction/basic.js";
@@ -211,6 +212,8 @@ export interface SyncOptions {
   force?: boolean;
   /** How each text is masked before it is hashed, stored, or sent to the LLM, as insert.text takes it. */
   redact?: Redact | null;
+  /** Report the status each source would get, with no extraction and no write. */
+  dry_run?: boolean;
 }
 
 const STOPS_SYNC = new Set(["llm_auth_failed", "llm_model_not_found", "missing_package"]);
@@ -229,6 +232,7 @@ const SYNC_KEYS = keysOf<SyncOptions>({
   chunk_overlap: true,
   force: true,
   redact: true,
+  dry_run: true,
 });
 
 /**
@@ -1117,16 +1121,18 @@ export class Insert {
    * write, unless a chunk of that version failed extraction and marked it incomplete. Any other source goes through
    * insert.text with replace_source; one whose text is unchanged restates the source, so what the new extraction no
    * longer yields is retired. An empty text, or one of only whitespace, retires its source as replace_source would
-   * retire it (invalidated_at set, nothing deleted). With remove_missing, every other source an earlier sync with the
+   * retire it (invalidated_at set, nothing deleted), or adds a source_skipped warning when no version of it is
+   * current. With remove_missing, every other source an earlier sync with the
    * same folder wrote is retired the same way. A source that throws is reported as failed with a source_failed
    * warning, the rest still run, and remove_missing then retires nothing. An LLM error every source would hit
    * (llm_auth_failed, llm_model_not_found, missing_package) stops the sync and is thrown once. With a path,
    * remove_missing also retires nothing, with a folder_conflict warning, while a source it would retire was synced
    * from another directory that still exists. Sources whose text is unchanged but whose extraction settings changed
-   * add one extraction_settings_changed warning.
+   * add one extraction_settings_changed warning. The fact_retired_by_source warnings of a source are counted in one,
+   * and its source_diff lists the retired relations.
    *
    * @param sources (Record<string, string | null>): each source id with its full text, empty to retire it; null leaves that source as it is.
-   * @param options (SyncOptions): remove_missing, the folder that scopes it (null is a folder of its own), the path of the directory the sources were read from, force to extract every given source again, and the extraction, schema, resolver, contradiction, and chunking options of insert.text.
+   * @param options (SyncOptions): remove_missing, the folder that scopes it (null is a folder of its own), the path of the directory the sources were read from, force to extract every given source again, dry_run to report the status each source would get with no extraction and no write, and the extraction, schema, resolver, contradiction, and chunking options of insert.text.
    * @return (SyncResult): each source's status with its insert result or source diff, and every warning.
    */
   async sync(sources: Record<string, string | null>, options: SyncOptions = {}): Promise<SyncResult> {
@@ -1155,9 +1161,11 @@ export class Insert {
       folder = null,
       path = null,
       force = false,
+      dry_run: dryRun = false,
       ...textOptions
     } = options;
     requireBool("remove_missing", removeMissing);
+    requireBool("dry_run", dryRun);
     if (folder !== null) requireStr("folder", folder);
     if (path !== null) requireStr("path", path);
     requireBool("force", force);
@@ -1192,7 +1200,12 @@ export class Insert {
     for (const [index, sourceId] of given.entries()) {
       const text = ids.normalizeSourceText(sources[sourceId]!);
       if (!pyStrip(text)) {
-        await this.removeSynced(sourceId, synced, warnings, active, textOptions.contradiction);
+        if (!(await this.removeSynced(sourceId, synced, warnings, active, textOptions.contradiction, dryRun))) {
+          warnings.push({
+            ...insertWarning("source_skipped", `${sourceId} was skipped: it is empty`),
+            source_id: sourceId,
+          });
+        }
         continue;
       }
       const version = ids.textVersionId(sourceId, rules === null ? text : rules.mask(text)[0], sizes);
@@ -1206,6 +1219,11 @@ export class Insert {
           source_diff: null,
           result: null,
         });
+        continue;
+      }
+      if (dryRun) {
+        const status = current.length ? "updated" : "added";
+        synced.push({ source_id: sourceId, status, source_version: version, source_diff: null, result: null });
         continue;
       }
       log(`syncing ${sourceId} (${index + 1}/${given.length})`, "info");
@@ -1234,7 +1252,9 @@ export class Insert {
         source_diff: result.source_diff,
         result,
       });
-      warnings.push(...result.warnings);
+      warnings.push(
+        ...retiredNotes(sourceId, result.warnings, result.source_diff?.retired.length ?? 0, "no longer states them"),
+      );
       if (same && !force && !stored?.incomplete && stored?.extraction_fingerprint) {
         changed.push(stored.extraction_fingerprint as string);
       }
@@ -1244,7 +1264,8 @@ export class Insert {
     const kept = synced.filter((s) => s.status !== "removed").map((s) => s.source_id);
     let stale = await this.graph.read((store, ns) => ops.unsyncedSources(store, ns, kept, key, path));
     if (!stale.length && (await this.graph.read((store) => this.graph.schemaPending(store)))) stale = kept.slice(0, 1);
-    for (const sourceId of stale) await this.graph.write((tx, ns) => ops.markSynced(tx, ns, sourceId, key, path));
+    for (const sourceId of dryRun ? [] : stale)
+      await this.graph.write((tx, ns) => ops.markSynced(tx, ns, sourceId, key, path));
     if (stop !== null) throw stop;
     if (removeMissing && !synced.some((s) => s.status === "failed")) {
       const stored = await this.graph.read((store, ns) => ops.syncedSources(store, ns, key));
@@ -1258,7 +1279,7 @@ export class Insert {
         warnings.push(insertWarning("folder_conflict", message));
       }
       for (const sourceId of other === null ? missing : []) {
-        await this.removeSynced(sourceId, synced, warnings, active, textOptions.contradiction);
+        await this.removeSynced(sourceId, synced, warnings, active, textOptions.contradiction, dryRun);
       }
     }
     return { sources: synced.sort((a, b) => comparePy(a.source_id, b.source_id)), warnings };
@@ -1272,6 +1293,8 @@ export class Insert {
    * @param warnings (InsertWarning[]): the sync's warnings, appended to.
    * @param schema (ParsedSchema | null): the per-call schema, or null for the graph's.
    * @param contradiction (ContradictionMode | null | undefined): the per-call contradiction mode, or null for the graph's.
+   * @param dryRun (boolean): only report the removed status, with no write.
+   * @return (boolean): whether a version was current.
    */
   private async removeSynced(
     sourceId: string,
@@ -1279,12 +1302,18 @@ export class Insert {
     warnings: InsertWarning[],
     schema: ParsedSchema | null,
     contradiction: ContradictionMode | null | undefined,
-  ): Promise<void> {
+    dryRun = false,
+  ): Promise<boolean> {
+    if (dryRun) {
+      if (!(await this.graph.read((store, ns) => ops.currentVersions(store, ns, sourceId))).length) return false;
+      synced.push({ source_id: sourceId, status: "removed", source_version: null, source_diff: null, result: null });
+      return true;
+    }
     const at = now();
     const { contradiction: mode, caps } = this.graph.contradictionFor(contradiction, schema ?? this.graph.schema);
     const settle = mode === "supersede" ? caps : null;
     const removed = await this.graph.write((tx, ns) => ops.removeSource(tx, ns, sourceId, at, at, settle));
-    if (removed === null) return;
+    if (removed === null) return false;
     const [retired, notes] = removed;
     const sourceDiff = { kept: [], added: [], retired };
     synced.push({
@@ -1294,7 +1323,9 @@ export class Insert {
       source_diff: sourceDiff,
       result: null,
     });
-    warnings.push(...notes.map((w) => ({ ...w, source_id: sourceId })));
+    const sourced = notes.map((w) => ({ ...w, source_id: sourceId }));
+    warnings.push(...retiredNotes(sourceId, sourced, retired.length, "was removed"));
+    return true;
   }
 
   /**

@@ -160,6 +160,11 @@ real path. Symlinks to a folder are not affected.
   in a value was in `missing`, and the verdict was `partial` or `not_answerable`. After: its
   status is `value`, and the verdict can be `answerable` or `uncertain`. To treat it as before,
   look for the status `value` in `terms`.
+- `selfgraph sync` and MCP `sync_folder` leave unchanged sources out of `sources`. Before: one record
+  for each. After: `counts.unchanged` has their number, and a source's `result` no longer repeats
+  `source_diff`. Pass `--full-result` (`full_result`) for the old JSON.
+- `insert.sync` gives one `fact_retired_by_source` warning per source, with a count. Before: one for
+  each retired relation. After: read the ids from `source_diff.retired`.
 
 ## Changed ids
 

@@ -66,6 +66,9 @@ def test_an_edited_source_updates_and_retires_what_it_no_longer_says():
     assert (diff.kept, diff.retired, len(diff.added)) == ([knows], [works], 1)
     assert [w.code for w in edited.warnings] == ["fact_retired_by_source"]
     assert edited.warnings[0].source_id == "a.md"
+    assert edited.warnings[0].message == (
+        "1 relation was retired: source a.md no longer states them; its source_diff.retired lists them"
+    )
     retired = run(g.relations.versions(works))[0]
     assert (retired.is_current, retired.invalidated_by) == (False, edited.sources[0].source_version)
 
@@ -511,10 +514,29 @@ def test_an_empty_text_retires_its_source():
     knows, likes = (s.result.relations[0].id for s in first.sources)
     emptied = run(g.insert.sync({"a.md": " \n", "b.md": "bob LIKES tea", "c.md": ""}))
     assert statuses(emptied) == {"a.md": "removed", "b.md": "unchanged"}
+    assert [(w.code, w.message) for w in emptied.warnings] == [
+        (
+            "fact_retired_by_source",
+            "1 relation was retired: source a.md was removed; its source_diff.retired lists them",
+        ),
+        ("source_skipped", "c.md was skipped: it is empty"),
+    ]
     assert emptied.sources[0].source_diff.retired == [knows]
     assert run(g.relations.get(knows)) is None
     assert run(g.relations.get(likes)).is_current
     assert statuses(run(g.insert.sync({"a.md": ""}))) == {}
+
+
+def test_a_dry_run_reports_each_status_and_writes_nothing():
+    counter = CountingExtractor()
+    g = fresh_graph("sync-dry-run", extractor=counter)
+    run(g.insert.sync({"a.md": "ann KNOWS bob", "b.md": "bob LIKES tea", "c.md": "cy LIKES tea"}))
+    sources = {"a.md": "ann KNOWS bob", "b.md": "bob LIKES cake", "d.md": "dan KNOWS eve"}
+    plan = run(g.insert.sync(sources, remove_missing=True, dry_run=True))
+    assert statuses(plan) == {"a.md": "unchanged", "b.md": "updated", "c.md": "removed", "d.md": "added"}
+    assert (counter.calls, plan.warnings) == (3, [])
+    assert all(s.result is None and s.source_diff is None for s in plan.sources)
+    assert statuses(run(g.insert.sync(sources, remove_missing=True))) == statuses(plan)
 
 
 def test_remove_missing_retires_only_the_sources_of_the_same_folder():

@@ -1121,6 +1121,7 @@ async def _sync_files(graph, args, folder: Path, scan: FolderScan, changed: Coll
             chunk_size=args.chunk_size,
             chunk_overlap=args.chunk_overlap,
             force=args.force,
+            dry_run=args.dry_run,
         )
     finally:
         _HOLD_LOGGED.reset(held)
@@ -1131,6 +1132,28 @@ async def _sync_files(graph, args, folder: Path, scan: FolderScan, changed: Coll
         files = len(given - {None})
         logging.getLogger("selfgraph").warning("%s: %s", code, f"{files} files: {message}" if files > 1 else message)
     return result
+
+
+async def _still_current(graph, args, folder: Path, scan: FolderScan) -> None:
+    """Without --remove-missing, warn on stderr about the synced files that are gone or now ignored.
+
+    @param graph (SelfGraph): the open graph.
+    @param args (argparse.Namespace): the parsed sync command.
+    @param folder (Path): the synced folder.
+    @param scan (FolderScan): the folder's scan.
+    @return (None): nothing.
+    """
+    if args.remove_missing:
+        return
+    plan = await sync_files(graph, folder, scan, (), remove_missing=True, dry_run=True)
+    gone = [source.source_id for source in plan.sources if source.status == "removed"]
+    if gone:
+        more = f" and {len(gone) - 5} more" if len(gone) > 5 else ""
+        logging.getLogger("selfgraph").warning(
+            "sources of files gone or now ignored stay current: %s%s; --remove-missing retires them",
+            ", ".join(gone[:5]),
+            more,
+        )
 
 
 def _changed_line(status: str, name: str, diff: SourceDiff | None) -> str:
@@ -1160,11 +1183,14 @@ async def _watch(graph, args) -> AsyncIterator[str]:
 
     @param graph (SelfGraph): the open graph.
     @param args (argparse.Namespace): the parsed sync command; watch_interval holds the poll seconds or None.
-    @return (AsyncIterator[str]): one line per source each sync added, updated, removed, or failed.
+    @return (AsyncIterator[str]): a line with the folder, its file count, and the poll seconds, then one line per source
+        each sync added, updated, removed, or failed.
     """
     folder = Path(args.directory)
     globs = [sync_glob(pattern) for pattern in args.glob or SYNC_GLOBS]
     seen: dict[str, tuple[int, int]] | None = None
+    files = len(scan_folder(folder, globs).found)
+    yield f"watching {args.directory}: {files} file{'' if files == 1 else 's'}, every {args.watch_interval or 2.0:g}s"
     while True:
         scan = scan_folder(folder, globs)
         found = scan.found
@@ -1173,6 +1199,8 @@ async def _watch(graph, args) -> AsyncIterator[str]:
         if seen is None or changed or gone:
             try:
                 result = await _sync_files(graph, args, folder, scan, changed)
+                if seen is None:
+                    await _still_current(graph, args, folder, scan)
             except Exception as exc:  # noqa: BLE001
                 logging.getLogger("selfgraph").warning("sync failed: %s", summarize_error(exc))
                 await asyncio.sleep(args.watch_interval or 2.0)
@@ -1203,6 +1231,7 @@ async def _sync(graph, args):
     if not args.watch:
         scan = scan_folder(folder, [sync_glob(pattern) for pattern in args.glob or SYNC_GLOBS])
         result = await _sync_files(graph, args, folder, scan, scan.found.keys())
+        await _still_current(graph, args, folder, scan)
         return bounded_sync(to_jsonable(result), args.full_result)
     async for line in _watch(graph, args):
         print(line, flush=True)
@@ -2196,9 +2225,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--remove-missing",
         action="store_true",
         help=(
-            "retire the sources of files gone since an earlier sync of DIRECTORY, whatever --glob matches: relations "
-            "only they stated are invalidated"
+            "retire the sources of files gone or now ignored since an earlier sync of DIRECTORY, whatever --glob "
+            "matches: relations only they stated are invalidated"
         ),
+    )
+    sy.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="list the sources that would be added, updated, and removed, with no LLM call and no write",
     )
     sy.add_argument(
         "--force",
