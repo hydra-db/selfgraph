@@ -269,7 +269,10 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
       }
       this.db.exec("PRAGMA busy_timeout = 0");
     } catch (exc) {
-      throw new StoreError(`could not open SQLite database ${pyRepr(this.path)}`, {
+      const { code, message, syscall } = exc as NodeJS.ErrnoException;
+      const reason =
+        syscall === undefined ? message : `cannot create directory ${pyRepr(dirname(this.path))} (${code})`;
+      throw new StoreError(`could not open SQLite database ${pyRepr(this.path)}: ${reason}`, {
         code: "store_unreachable",
         cause: exc,
       });

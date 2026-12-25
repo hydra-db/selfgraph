@@ -37,7 +37,7 @@ __all__ = [
     "Change",
     "apply_changes",
     "apply_hooks",
-    "hook_block",
+    "hook_line",
     "merge_hook",
     "plan_hooks",
     "plan_install",
@@ -95,6 +95,7 @@ _HOOKS = ("post-commit", "post-merge", "post-checkout")
 _HOOK_START = "# >>> selfgraph code hook >>>"
 _HOOK_END = "# <<< selfgraph code hook <<<"
 _HOOK_LOG = "selfgraph-hook.log"
+_HOOK_TREE = 'if [ "$(git rev-parse --show-toplevel)" = '
 _SH_SHELLS = frozenset({"sh", "bash", "dash", "ash", "ksh", "zsh"})
 _HOOK_EXEC = re.compile(r"^[ \t]*exec[ \t]+(?![0-9]*[<>&])\S", re.M)
 _NOTES_START = "<!-- >>> selfgraph memory >>> -->"
@@ -1760,17 +1761,32 @@ def apply_changes(changes: Sequence[Change], *, dry_run: bool) -> list[str]:
 _SWITCHES = frozenset({"start_local"})
 
 
-def hook_block(
-    command: Sequence[str], settings: Mapping[str, str], directories: Sequence[str], prefix: str, commits: bool = False
+def _hook_guard(top: str) -> str:
+    """Start the hook line of one working tree, so it does nothing when git runs the hook in any other.
+
+    @param top (str): the working tree root.
+    @return (str): the start of the line.
+    """
+    return f"{_HOOK_TREE}{shlex.quote(top)} ]; then "
+
+
+def hook_line(
+    command: Sequence[str],
+    settings: Mapping[str, str],
+    directories: Sequence[str],
+    top: str,
+    prefix: str,
+    commits: bool = False,
 ) -> str:
-    """The marked lines a git hook runs to index the code again in the background, never failing the git command.
+    """The line a git hook runs to index one working tree again in the background, never failing the git command.
 
     @param command (Sequence[str]): the command that runs the CLI.
     @param settings (Mapping[str, str]): the settings given as flags, passed on as the same flags.
     @param directories (Sequence[str]): the roots to index; none means the current folder.
+    @param top (str): the root of the only working tree the line runs in.
     @param prefix (str): the folder install ran in, relative to the working tree root, or empty for the root.
     @param commits (bool): also record the roots' commits with code commits once the index is done.
-    @return (str): the block, from its start marker to its end marker and newline.
+    @return (str): the line and its newline.
     """
     flags = [
         part
@@ -1786,17 +1802,25 @@ def hook_block(
     run = " && ".join(" ".join(shlex.quote(part) for part in [*command, *flags, *step]) for step in steps)
     if prefix:
         run = f"cd {shlex.quote(prefix)} && {run}"
-    return f'{_HOOK_START}\n({run}) </dev/null >"$(git rev-parse --git-dir)/{_HOOK_LOG}" 2>&1 &\n{_HOOK_END}\n'
+    return f'{_hook_guard(top)}({run}) </dev/null >"$(git rev-parse --git-dir)/{_HOOK_LOG}" 2>&1 & fi\n'
 
 
-def merge_hook(text: str | None, block: str | None, shown: str) -> str | None:
-    """Put the selfgraph block into a hook script, replacing an earlier one, or take it out.
+def merge_hook(text: str | None, line: str | None, top: str, shown: str) -> str | None:
+    """Put a working tree's line into the selfgraph block of a hook script, or take it out, keeping other trees' lines.
 
     @param text (str | None): the hook's text, or None when it does not exist.
-    @param block (str | None): the block, or None to remove it.
+    @param line (str | None): the line, or None to remove it.
+    @param top (str): the root of the working tree the line is for.
     @param shown (str): the hook as shown to the user.
     @return (str | None): the new text, or None when nothing but a shebang would be left.
     """
+    found = _find_block(text or "", (_HOOK_START, _HOOK_END), shown)
+    old = text[found[0] : found[1]].replace("\r\n", "\n") if text and found else ""
+    lines = re.split(f"^(?={re.escape(_HOOK_TREE)})", old.rpartition(_HOOK_END)[0], flags=re.M)[1:]
+    mine = [i for i, other in enumerate(lines) if other.startswith(_hook_guard(top))]
+    at = mine[0] if mine else len(lines)
+    lines[at : at + 1] = [line] if line else []
+    block = f"{_HOOK_START}\n{''.join(lines)}{_HOOK_END}\n" if lines else None
     return _merge_block(text, block, (_HOOK_START, _HOOK_END), "#!/bin/sh\n", shown)
 
 
@@ -1892,10 +1916,10 @@ def _merge_block(
     return text + ("" if text.endswith("\n") else "\n") + block
 
 
-def _git_hooks() -> tuple[str, str]:
-    """Find the hooks folder of the git working tree holding the current folder, honouring core.hooksPath.
+def _git_hooks() -> tuple[str, str, str]:
+    """Find the git working tree holding the current folder and its hooks folder, honouring core.hooksPath.
 
-    @return (tuple[str, str]): the current folder relative to the working tree root, and the hooks folder.
+    @return (tuple[str, str, str]): the working tree root, the current folder relative to it, and the hooks folder.
     """
     try:
         done = subprocess.run(
@@ -1908,8 +1932,8 @@ def _git_hooks() -> tuple[str, str]:
         done = None
     if done is None or done.returncode:
         raise ValidationError("the current folder is not in a git working tree; run code hook install inside one")
-    _, prefix, hooks = done.stdout.splitlines()[:3]
-    return prefix.rstrip("/"), hooks
+    top, prefix, hooks = done.stdout.splitlines()[:3]
+    return top, prefix.rstrip("/"), hooks
 
 
 def _hook_shell(text: str) -> str:
@@ -1965,7 +1989,7 @@ def plan_hooks(
     """Work out each git hook code hook install would write or remove, reading them all before anything is written.
 
     @param directories (Sequence[str]): the roots the hooks index; none means the current folder.
-    @param remove (bool): take the selfgraph block out instead of adding it.
+    @param remove (bool): take this working tree's line out instead of adding it.
     @param command (Sequence[str]): the command that runs the CLI.
     @param settings (Mapping[str, str]): the settings given as flags, passed on as the same flags.
     @param commits (bool): also record the roots' commits after indexing them.
@@ -1978,17 +2002,17 @@ def plan_hooks(
             f"SELFGRAPH_{secret.upper()} in the environment git runs in instead",
             field=secret,
         )
-    prefix, hooks = _git_hooks()
+    top, prefix, hooks = _git_hooks()
     if not remove:
         for directory in directories:
             if not Path(directory).is_dir():
                 raise ValidationError(f"{directory!r} is not a directory", field="directories")
-    block = None if remove else hook_block(command, settings, directories, prefix, commits)
+    line = None if remove else hook_line(command, settings, directories, top, prefix, commits)
     changes = []
     for name in _HOOKS:
         shown = f"{hooks}/{name}"
         old = _read(Path(shown), shown)
-        new = merge_hook(old, block, shown)
+        new = merge_hook(old, line, top, shown)
         if new != old:
             _check_hook(Path(shown), shown, old)
         if old is not None or new is not None:

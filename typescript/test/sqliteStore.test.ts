@@ -17,6 +17,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { main } from "../src/cli.js";
 import { KuzuStore, type LLMClient, SelfGraph, SQLiteStore, TransientError } from "../src/index.js";
 import { storePackage } from "../src/install.js";
+import { pyRepr } from "../src/internal/py.js";
 import { sleep } from "../src/internal/time.js";
 import { retiredEntities, writeGeneration } from "../src/ops.js";
 import { DEFAULT_PAGE_LIMIT } from "../src/resources/common.js";
@@ -706,6 +707,23 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     expect(await store.edgeVersions("ev", null, null, [])).toEqual([]);
     expect(await store.edgeVersions("ev", null, null, Array.from({ length: 257 }, String))).toBeNull();
     await g.close();
+  });
+
+  it("says why a database cannot be opened", () => {
+    const folder = tempDir("sg-sqlite-open-");
+    writeFileSync(join(folder, "file"), "x");
+    const sub = join(folder, "file", "sub");
+    for (const [path, reason] of [
+      [join(sub, "x.db"), `cannot create directory ${pyRepr(sub)} (ENOTDIR)`],
+      [folder, "unable to open database file"],
+    ] as const) {
+      expect(() => new SQLiteStore(path)).toThrow(
+        expect.objectContaining({
+          message: `could not open SQLite database ${pyRepr(path)}: ${reason}`,
+          code: "store_unreachable",
+        }),
+      );
+    }
   });
 
   it("rolls back a failed transaction and refuses Cypher and server URIs", async () => {

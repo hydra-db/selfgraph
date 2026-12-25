@@ -1,8 +1,8 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
-import { checkCitations, type SelfGraph, ValidationError } from "../src/index.js";
+import { checkCitations, SelfGraph, ValidationError } from "../src/index.js";
 import { callTool, close, configure } from "../src/mcp.js";
 import { DEFAULT_SETTINGS } from "../src/runtime.js";
 import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempDir, tempKuzu, uniqueNs } from "./helpers.js";
@@ -199,6 +199,43 @@ it("never gives concurrent MCP retrieves in one session the same number", async 
   const checked = await callTool("check_citations", { answer: `Ann is CEO of Acme [${a}]. Ann runs Acme [${b}].` });
   const report = checked.result as { unknown: number[]; unsupported: Array<{ missing: string[] }> };
   expect([report.unknown, report.unsupported.map((u) => u.missing)]).toEqual([[], [["runs"]]]);
+});
+
+it("keeps no evidence from MCP retrieves overtaken by a namespace switch", async () => {
+  const first = uniqueNs("cite");
+  await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri: tempKuzu("sg-cite-switch-"), namespace: first });
+  type Evidence = { evidence: Array<{ n: number; text: string }> };
+  await callTool("insert_facts", { facts: FACTS });
+  const retrieve = SelfGraph.prototype.retrieve;
+  let begin = () => {};
+  let release = () => {};
+  const started = new Promise<void>((resolve) => (begin = resolve));
+  const released = new Promise<void>((resolve) => (release = resolve));
+  const spy = vi.spyOn(SelfGraph.prototype, "retrieve").mockImplementation(async function (this: SelfGraph, ...args) {
+    begin();
+    await released;
+    return retrieve.apply(this, args);
+  });
+  try {
+    const calls = ["Ann", "Acme"].map((query) => callTool("retrieve", { query, numbered: true }));
+    await started;
+    await callTool("use_namespace", { namespace: uniqueNs("cite-other") });
+    await callTool("use_namespace", { namespace: first });
+    release();
+    for (const { result } of await Promise.all(calls)) expect((result as Evidence).evidence).not.toEqual([]);
+  } finally {
+    spy.mockRestore();
+  }
+  expect(await callTool("check_citations", { answer: "Ann is CEO of Acme [1]." })).toMatchObject({
+    isError: true,
+    result: { error: "no numbered retrieve in this session; call retrieve with numbered true first" },
+  });
+  const fresh = ((await callTool("retrieve", { query: "Ann", numbered: true })).result as Evidence).evidence;
+  expect(fresh[0]!.n).toBe(1);
+  const cited = fresh.find((r) => r.text.includes("CEO_OF"))!.n;
+  expect(await callTool("check_citations", { answer: `Ann is CEO of Acme [${cited}].` })).toMatchObject({
+    result: { ok: true },
+  });
 });
 
 it("checks lowercase words, and one entity record per claim", () => {

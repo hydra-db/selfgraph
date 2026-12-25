@@ -23,7 +23,7 @@ from pydantic import BaseModel
 from ._cypher_guard import blank_lexical_tokens
 from ._glob import ANY, DIRS, NAME_STAR, PATH_STAR, Glob, Token
 from ._glob import literal as glob_literal
-from ._human import write_stderr
+from ._human import write_note
 from ._maintenance import scan_entities, scan_relations
 from ._ops import (
     DECISION_CLEARABLE,
@@ -1138,7 +1138,7 @@ async def _copy_graph(
                 )
             names, skipped = [ns for ns in names if ns == only], [ns for ns in skipped if ns == only]
         for ns in skipped:
-            write_stderr(f"note: namespace {ns!r} holds only deletion records, so migrate skips it")
+            write_note(f"namespace {ns!r} holds only deletion records, so migrate skips it")
         held = {info.namespace for info in await writer.namespaces() if not shared or info.namespace in names}
         held.update([ns for ns in names if await holds_rows(target, ns)])
         if held:
