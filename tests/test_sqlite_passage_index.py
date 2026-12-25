@@ -288,6 +288,24 @@ def test_a_new_process_searches_without_counting_any_passage_again(tmp_path):
     assert json.loads(out.stdout) == [0, hits]
 
 
+def test_retrieve_by_entity_id_reads_only_the_passages_of_its_sources(tmp_path, monkeypatch):
+    g = open_graph(tmp_path / "g.sqlite")
+    load(g)
+    run(g.insert.facts({"entities": [{"type": "Person", "name": "Nobody Known"}]}))
+    chapters = [f"Ilse Brandt reads book {i}." for i in range(8)]
+    for i, text in enumerate(chapters):
+        run(g.insert.text(text, source_id=f"ilse{i}"))
+    counted = []
+    real = retrieval._count_passage
+    monkeypatch.setattr(retrieval, "_count_passage", lambda *a: counted.append(a[1]) or real(*a))
+    run(g.retrieve(entity_ids=["person:nobody-known"]))
+    assert counted == []
+    records = run(g.retrieve(entity_ids=["thing:ilse-brandt"], depth=0)).context_records
+    assert len([r for r in records if r.kind == "passage"]) == 8
+    assert sorted(counted) == chapters
+    run(g.close())
+
+
 def test_each_passage_is_indexed_once(tmp_path, monkeypatch):
     g = open_graph(tmp_path / "g.sqlite")
     load(g)

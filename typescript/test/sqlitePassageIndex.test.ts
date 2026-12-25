@@ -162,6 +162,21 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
     expect(indexed("process.sqlite")).toEqual(before);
   });
 
+  it("reads only the passages of an entity's sources in retrieve by id", async () => {
+    const [g] = open("by-id.sqlite");
+    await load(g);
+    await g.insert.facts({ entities: [{ type: "Person", name: "Nobody Known" }] });
+    for (let i = 0; i < 8; i++) await g.insert.text(`Ilse Brandt reads book ${i}.`, { source_id: `ilse${i}` });
+    passageDocs.clear();
+    await g.retrieve(null, { entity_ids: ["person:nobody-known"] });
+    expect(passageDocs.size).toBe(0);
+    const { context_records: records } = await g.retrieve(null, { entity_ids: ["thing:ilse-brandt"], depth: 0 });
+    expect(records.filter((r) => r.kind === "passage")).toHaveLength(8);
+    expect(passageDocs.size).toBe(8);
+    expect(indexed("by-id.sqlite")).toEqual([]);
+    await g.close();
+  });
+
   it("gives what a scan gives", async () => {
     const [g, store] = open("scan.sqlite");
     await load(g);
