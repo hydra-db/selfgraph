@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import re
 
+from .errors import ValidationError
+from .ids import type_name
 from .models import Entity, NeighborsResult, PathResult, Relation, Subgraph
 
 DIAGRAM_FORMATS = ("json", "mermaid", "dot")
@@ -26,6 +28,10 @@ def _walked(
         entities = [result.start, *(n.entity for n in result.neighbors)]
         relations = result.relations
         ends = [("start", result.start.id)]
+    elif not isinstance(result, PathResult):
+        raise ValidationError(
+            f"a diagram needs a neighbors or find_path result, got {type_name(result)}", field="result"
+        )
     else:
         entities = [result.start, result.end, *(s.entity for s in result.steps)]
         relations = [s.relation for s in result.steps]

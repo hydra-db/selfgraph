@@ -1,3 +1,5 @@
+import { createRequire } from "node:module";
+
 import type neo4j from "neo4j-driver";
 import type { AuthToken, Config, Driver, QueryResult, Result } from "neo4j-driver";
 
@@ -17,6 +19,7 @@ import {
 import { isMissing, packageRequire } from "../internal/optional.js";
 import { isPlainObject, pyRepr } from "../internal/py.js";
 import { type CypherResult, checkResultDepth, type JsonValue } from "../models.js";
+import { keysOf } from "../validate.js";
 import { CONNECT_TIMEOUT, type CounterName, graphProperties, WRITE_COUNTER_NAMES } from "./cypherPrimitives.js";
 
 const COUNTER_NAMES: ReadonlyArray<readonly [CounterName, string]> = [
@@ -27,6 +30,74 @@ const COUNTER_NAMES: ReadonlyArray<readonly [CounterName, string]> = [
 
 let driverModule: typeof neo4j | undefined;
 
+const BOLT_MAGIC = 0x6060b017;
+const MAX_HANDSHAKE_BYTES = 4096;
+
+interface ChannelBuffer {
+  _buffer: Buffer;
+  constructor: new (bytes: Buffer) => ChannelBuffer;
+}
+
+interface Channel {
+  onmessage: (chunk: ChannelBuffer) => void;
+  write: (bytes: ChannelBuffer) => void;
+}
+
+/**
+ * The length of a whole Bolt handshake reply at the start of the bytes, a version or a version manifest.
+ *
+ * @param reply (Buffer): the bytes the server has sent so far.
+ * @return (number | null): the reply's length, or null until all of it has come.
+ */
+export function handshakeLength(reply: Buffer): number | null {
+  if (reply.length < 4) return null;
+  if (reply.readUInt32BE(0) !== 0x1ff) return 4;
+  let at = 4;
+  const varint = (): number | null => {
+    let value = 0;
+    for (let shift = 0; at < reply.length; shift += 7) {
+      const byte = reply[at++]!;
+      value += (byte & 0x7f) * 2 ** shift;
+      if (byte < 0x80) return value;
+    }
+    return null;
+  };
+  const count = varint();
+  if (count === null) return null;
+  at += 4 * count;
+  return at <= reply.length && varint() !== null ? at : null;
+}
+
+/**
+ * Make neo4j-driver wait for a whole Bolt handshake reply, because it reads the reply from one packet and fails when the server's version manifest comes in several.
+ *
+ * @param load (NodeJS.Require): a require that finds the packages neo4j-driver depends on.
+ * @return (void): nothing; a driver without the channel class is left as it is.
+ */
+function joinHandshakeReplies(load: NodeJS.Require): void {
+  let channel: Channel | undefined;
+  try {
+    channel = load("neo4j-driver-bolt-connection").channel?.Channel?.prototype;
+  } catch (exc) {
+    if (!isMissing(exc, "neo4j-driver-bolt-connection")) throw exc;
+  }
+  if (!channel) return;
+  const { write } = channel;
+  channel.write = function (this: Channel, bytes) {
+    if (bytes._buffer.length === 20 && bytes._buffer.readUInt32BE(0) === BOLT_MAGIC) {
+      const receive = this.onmessage;
+      let reply = Buffer.alloc(0);
+      this.onmessage = (chunk) => {
+        reply = Buffer.concat([reply, chunk._buffer]);
+        if (handshakeLength(reply) === null && reply.length < MAX_HANDSHAKE_BYTES) return;
+        this.onmessage = receive;
+        receive(new chunk.constructor(reply));
+      };
+    }
+    write.call(this, bytes);
+  };
+}
+
 /**
  * Load neo4j-driver on first use, so an app that never opens a Bolt store never loads it.
  *
@@ -35,7 +106,9 @@ let driverModule: typeof neo4j | undefined;
 function neo4jDriver(): typeof neo4j {
   if (driverModule) return driverModule;
   try {
-    driverModule = (packageRequire()("neo4j-driver") as { default: typeof neo4j }).default;
+    const load = packageRequire();
+    driverModule = (load("neo4j-driver") as { default: typeof neo4j }).default;
+    joinHandshakeReplies(createRequire(load.resolve("neo4j-driver")));
   } catch (exc) {
     if (!isMissing(exc, "neo4j-driver")) throw exc;
     throw new StoreError("the 'neo4j-driver' Bolt driver is required; npm install neo4j-driver", {
@@ -76,6 +149,31 @@ export interface BoltStoreOptions extends BoltDriverConfig {
   auth?: BoltAuth;
   database?: string | null;
 }
+
+export const BOLT_KEYS = keysOf<BoltStoreOptions>({
+  auth: true,
+  database: true,
+  encrypted: true,
+  trust: true,
+  trustedCertificates: true,
+  fetchSize: true,
+  maxConnectionPoolSize: true,
+  maxTransactionRetryTime: true,
+  maxConnectionLifetime: true,
+  connectionAcquisitionTimeout: true,
+  connectionLivenessCheckTimeout: true,
+  connectionTimeout: true,
+  disableAutoCommitRetries: true,
+  disableLosslessIntegers: true,
+  notificationFilter: true,
+  useBigInt: true,
+  logging: true,
+  resolver: true,
+  userAgent: true,
+  telemetryDisabled: true,
+  clientCertificate: true,
+  encryptionProfiles: true,
+});
 
 /**
  * The code of a thrown value, or "" when it has none.

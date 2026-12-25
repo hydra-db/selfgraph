@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import os
 import re
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -10,7 +11,7 @@ from .. import _ops
 from .._ops import AsOf
 from .._serde import L_ENTITY, L_EVIDENCE, decode_entity
 from ..errors import ValidationError
-from ..ids import type_name
+from ..ids import content_hash, normalize_source_text, source_version_id, type_name
 from ..models import ChangeImpactResult, CodeNotice, Entity, ImpactedEntity
 from ..retrieval import Bridge, _flags_partial, _neighbors, _walk
 from ._git import git_output
@@ -18,7 +19,7 @@ from ._git import git_output
 if TYPE_CHECKING:
     from ..client import SelfGraph
 
-__all__ = ["Changes", "change_impact", "diff_changes", "git_diff", "read_changes"]
+__all__ = ["Changes", "change_impact", "diff_changes", "file_version", "git_diff", "read_changes", "stale_files"]
 
 _HUNK = re.compile(r"^@@ -([0-9]+)(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@")
 _QUOTED = re.compile(r'"((?:[^"\\]|\\.)*)"')
@@ -235,6 +236,39 @@ def git_diff(revisions: str, field: str, cwd: str | None = None) -> str:
     return git_output(args, field, cwd)
 
 
+def file_version(name: str, path: str) -> str | None:
+    """Read the version id code.index gives a file's present text.
+
+    @param name (str): the file to read.
+    @param path (str): its indexed path.
+    @return (str | None): the version id, or None when the file cannot be read.
+    """
+    try:
+        with open(name, "rb") as handle:
+            text = normalize_source_text(handle.read().decode("utf-8", "replace"))
+    except OSError:
+        return None
+    return source_version_id(path, content_hash(text.encode("utf-8")))
+
+
+async def stale_files(graph: SelfGraph, diff: str) -> list[CodeNotice]:
+    """List the indexed files a work tree diff changes whose present text is not the indexed one.
+
+    @param graph (SelfGraph): the open graph.
+    @param diff (str): what git_diff printed for the current directory.
+    @return (list[CodeNotice]): a stale_index notice per file, by path.
+    """
+    changes = diff_changes(diff)
+    notices: list[CodeNotice] = []
+    for path in sorted({*changes.lines, *changes.gaps, *changes.removed}):
+        info = await graph.sources.get(path)
+        if info is None or info.source_version in (None, file_version(os.path.join(os.curdir, path), path)):
+            continue
+        message = "the index does not have this file's present text, so lines may map wrong; run code index first"
+        notices.append(CodeNotice(path=path, code="stale_index", message=message))
+    return notices
+
+
 def _span(entity: Entity) -> tuple[int, int] | None:
     """Read the first and last line of a declaration.
 
@@ -358,6 +392,7 @@ async def change_impact(
     limit: int,
     as_of: AsOf | None,
     bridge: Bridge | None,
+    keep: Callable[[Entity], bool] | None,
 ) -> ChangeImpactResult:
     """Map changed lines to the declarations they touch and follow relations of the given types from all of them.
 
@@ -369,11 +404,14 @@ async def change_impact(
     @param limit (int): the most entities to return, not counting the changed ones.
     @param as_of (AsOf | None): the time to read the graph at, or None for now.
     @param bridge (Bridge | None): the relations that lead through a constructor, also followed, or None for none.
+    @param keep (Callable[[Entity], bool] | None): list only the entities reached that pass this check, or None for all.
     @return (ChangeImpactResult): the changed entities, each entity reached from them, the deleted declarations,
         the notices, and whether limit cut the list.
     """
     changed, deleted, notices = await _locate(graph, changes, as_of)
-    entities, dist, _, via, truncated = await _walk(graph, changed, max_depth, direction, types, limit, as_of, bridge)
+    entities, dist, _, via, truncated = await _walk(
+        graph, changed, max_depth, direction, types, limit, as_of, bridge, keep
+    )
     return ChangeImpactResult(
         changed=entities[: len(changed)],
         reached=[ImpactedEntity(entity=e, distance=dist[e.id], via=via[e.id]) for e in entities[len(changed) :]],

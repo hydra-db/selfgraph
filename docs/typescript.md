@@ -69,6 +69,7 @@ unchanged.
 | `SelfGraph(store=..., llm=..., namespace=...)` | `new SelfGraph(store, { llm, namespace })` |
 | `SelfGraph.from_env()` / `SelfGraph.connect(...)` | `SelfGraph.fromEnv()` / `SelfGraph.connect({...})` |
 | `graph.run_cypher(q, params)` | `graph.runCypher(q, params)` |
+| `graph.query(plan)` | `graph.query(plan)` |
 | `graph.entities.create(name, type, id=..., properties=...)` | `graph.entities.create(name, type, { id, properties })` |
 | `graph.relations.versions(id, newest_first=False)` | `graph.relations.versions(id, { newest_first: false })` |
 | `graph.retrieve(q, max_nodes=100)` | `graph.retrieve(q, { max_nodes: 100 })` |
@@ -166,9 +167,10 @@ JSON. `npx @hydradb/selfgraph mcp` serves the same [MCP tools](mcp.md#tools).
 ## Known issues
 
 - HydraDB writes its Bolt handshake reply in more than one packet, and
-  neo4j-driver for JavaScript does not reassemble it. `HydraDBStore.initialize()`
-  opens a first pooled connection, and every query retries a failed handshake
-  with jitter. This is safe because nothing has run yet.
+  neo4j-driver for JavaScript does not reassemble it. SelfGraph joins the packets
+  before the driver reads them. When it cannot reach the driver's connection class,
+  such as in a bundled app, a query retries a failed handshake with jitter. This
+  is safe because nothing has run yet.
 - The `kuzu` npm package is deprecated upstream. The Python SDK depends on the
   same release.
   `LadybugStore` runs the same store on `@ladybugdb/core`.

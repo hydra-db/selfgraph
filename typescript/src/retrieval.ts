@@ -3,7 +3,7 @@ import { type GraphAccess, rerankTier, seedTier } from "./access.js";
 import { loadTokenizer } from "./chunking.js";
 import { locate, readChanges } from "./code/changes.js";
 import { readAtCommit } from "./code/git.js";
-import { constructs, inherits } from "./code/languages.js";
+import { constructs, inherits, inTests } from "./code/languages.js";
 import { type ContextFormat, type ContextRenderer, fitContext, promptLine, validateContextFormat } from "./context.js";
 import { ValidationError } from "./errors.js";
 import {
@@ -2862,7 +2862,8 @@ async function assemble(
   for (const p of [...preferences].sort(prefRank)) {
     const verb = preferenceEdgeType(p.stance).toLowerCase();
     const since = conflicted.has(p.id) ? `, since ${toIso(ops.effectiveTime(p))?.slice(0, 10)}` : "";
-    let line = `${nameOf(p.subject_entity)} ${verb} ${nameOf(p.value_entity)} (${p.key}${since})`;
+    const about = p.about_entity !== null && names.has(p.about_entity) ? `, about ${names.get(p.about_entity)}` : "";
+    let line = `${nameOf(p.subject_entity)} ${verb} ${nameOf(p.value_entity)} (${p.key}${about}${since})`;
     if (p.strength !== null) line += ` [strength ${pyFloatRepr(p.strength)}]`;
     const labels: ContextLabel[] = [];
     if (conflicted.has(p.id)) labels.push("conflict");
@@ -3279,7 +3280,8 @@ async function run(
   }
   const names = new Map(entities.map((e) => [e.id, displayName(e)]));
   const mentioned = new Set<string>();
-  for (const p of preferences) mentioned.add(p.subject_entity).add(p.value_entity);
+  for (const p of preferences)
+    for (const x of [p.subject_entity, p.value_entity, p.about_entity]) if (x) mentioned.add(x);
   for (const d of decisions) for (const x of [d.outcome_entity, ...d.alternative_entities]) if (x) mentioned.add(x);
   await load(
     store,
@@ -3698,7 +3700,7 @@ async function firstStored(
     const batch = eids.slice(position, position + count - stored.length);
     position += batch.length;
     await load(store, ns, known, batch);
-    stored.push(...batch.filter((eid) => known.has(eid)));
+    for (const eid of batch) if (known.has(eid)) stored.push(eid);
   }
   return stored;
 }
@@ -3781,6 +3783,7 @@ async function bridged(
  * @param limit (number): the most entities to reach, not counting the starts.
  * @param asOf (AsOf | null): the valid time to read the graph at, and the time it knew it by, or null for now.
  * @param bridge (Bridge | null): the relations that lead through a constructor, also followed, or null for none.
+ * @param keep (((entity: Entity) => boolean) | null): return, and count toward limit, only the entities reached that pass this check, while still walking through the others, or null for all.
  * @return (Walk): the starts and the entities reached in order, each one's distance, every relation walked by id, the lowest id relation that first reached each entity, and whether limit cut the walk.
  */
 async function walk(
@@ -3793,12 +3796,14 @@ async function walk(
   limit: number,
   asOf: ops.AsOf | null,
   bridge: Bridge | null = null,
+  keep: ((entity: Entity) => boolean) | null = null,
 ): Promise<Walk> {
   const known = new Map(starts.map((start) => [start.id, start]));
   const dist = new Map([...known.keys()].map((id) => [id, 0]));
   const walked = new Map<string, Relation>();
   const via = new Map<string, Relation>();
   let level = [...known.keys()];
+  const reached: string[] = [];
   let truncated = false;
   for (let hop = 1; (depth === null || hop <= depth) && level.length; hop++) {
     const adjacency = await neighbors(store, ns, level, asOf, direction);
@@ -3817,17 +3822,20 @@ async function walk(
         if (seen === undefined || comparePy(rel.id, seen.id) < 0) first.set(other, rel);
       }
     }
-    const room = limit - dist.size + starts.length;
-    const kept = await firstStored(store, ns, known, [...first.keys()].sort(comparePy), room + 1);
+    const room = limit - reached.length;
+    const count = keep === null ? room + 1 : first.size;
+    level = await firstStored(store, ns, known, [...first.keys()].sort(comparePy), count);
+    const kept = keep === null ? level : level.filter((id) => keep(known.get(id)!));
     truncated = kept.length > room;
-    level = kept.slice(0, room);
+    for (const id of kept.slice(0, room)) reached.push(id);
+    if (truncated) level = kept.slice(0, room);
     for (const id of level) {
       dist.set(id, hop);
       via.set(id, first.get(id)!);
     }
     if (truncated) break;
   }
-  let entities = [...dist.keys()].map((id) => known.get(id)!);
+  let entities = [...starts, ...reached.map((id) => known.get(id)!)];
   const asked = ops.explicit(asOf);
   if (asked !== null) entities = await ops.entitiesAsOf(store, ns, entities, asked);
   return { entities, dist, walked, via, truncated };
@@ -3900,6 +3908,7 @@ export interface CodeImpactOptions {
   as_of?: DateTimeInput | null;
   known_at?: DateTimeInput | null;
   at_commit?: string | null;
+  tests?: boolean;
 }
 
 const IMPACT_KEYS = keysOf<CodeImpactOptions>({
@@ -3910,6 +3919,7 @@ const IMPACT_KEYS = keysOf<CodeImpactOptions>({
   as_of: true,
   known_at: true,
   at_commit: true,
+  tests: true,
 });
 
 /**
@@ -3917,7 +3927,7 @@ const IMPACT_KEYS = keysOf<CodeImpactOptions>({
  *
  * @param graph (GraphAccess): the graph to read.
  * @param entityId (string): the declaration or file to start from.
- * @param options (CodeImpactOptions): direction ("in", the default, for the callers that reach it, or "out" for what it reaches), types (the relation types to follow; null follows CALLS, CONSTRUCTS, and REFERENCES), max_depth (the most hops, or null to follow until nothing new is reached), limit (default 500), as_of, known_at, and at_commit, a git commit whose indexed code sets known_at, or its nearest indexed ancestor's.
+ * @param options (CodeImpactOptions): direction ("in", the default, for the callers that reach it, or "out" for what it reaches), types (the relation types to follow; null follows CALLS, CONSTRUCTS, and REFERENCES), max_depth (the most hops, or null to follow until nothing new is reached), limit (default 500), as_of, known_at, at_commit, a git commit whose indexed code sets known_at, or its nearest indexed ancestor's, and tests, true to list only the entities reached that are in test code, by file path or Rust test module, and count only them toward limit.
  * @return (ImpactResult): the start, each entity reached with its distance and the relation that first reached it, and whether limit cut the list; throws NotFoundError when the entity does not exist.
  */
 export async function codeImpact(
@@ -3983,6 +3993,7 @@ interface ImpactWalk {
   types: Set<string>;
   maxDepth: number | null;
   limit: number;
+  tests: boolean;
   given: ops.AsOf | null;
 }
 
@@ -3991,7 +4002,7 @@ interface ImpactWalk {
  *
  * @param graph (GraphAccess): the graph to read.
  * @param options (CodeImpactOptions): the codeImpact options.
- * @return (ImpactWalk): the direction, relation types, most hops, limit, and the time asked for; throws ValidationError for a bad option.
+ * @return (ImpactWalk): the direction, relation types, most hops, limit, whether to list only test code, and the time asked for; throws ValidationError for a bad option.
  */
 async function impactWalk(graph: GraphAccess, options: CodeImpactOptions): Promise<ImpactWalk> {
   const direction = options.direction ?? IMPACT_DEFAULTS.direction;
@@ -4008,7 +4019,9 @@ async function impactWalk(graph: GraphAccess, options: CodeImpactOptions): Promi
   const limit = options.limit ?? IMPACT_DEFAULTS.limit;
   requireInt("limit", limit);
   if (limit < 1) throw new ValidationError(`limit must be >= 1, got ${limit}`, { field: "limit" });
-  return { direction, types, maxDepth, limit, given: ops.parseAsOf(options.as_of, options.known_at) };
+  const tests = options.tests ?? false;
+  requireBool("tests", tests);
+  return { direction, types, maxDepth, limit, tests, given: ops.parseAsOf(options.as_of, options.known_at) };
 }
 
 /**
@@ -4028,9 +4041,9 @@ function impactFrom(
   options: ImpactWalk,
   asOf: ops.AsOf | null,
 ): Promise<Walk> {
-  const { direction, types, maxDepth, limit } = options;
+  const { direction, types, maxDepth, limit, tests } = options;
   const bridge: Bridge | null = types.has("CONSTRUCTS") ? ["CONTAINS", constructs, "EXTENDS", inherits] : null;
-  return walk(store, ns, starts, maxDepth, direction, types, limit, asOf, bridge);
+  return walk(store, ns, starts, maxDepth, direction, types, limit, asOf, bridge, tests ? inTests : null);
 }
 
 /**

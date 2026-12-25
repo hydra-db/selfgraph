@@ -42,6 +42,7 @@ from ..llm.base import summarize_error
 from ..models import ContextEvidence, Stance, Status, check_options, did_you_mean, suggest_key, validation_error
 from ..resolution import ResolverMode
 from ..resources._common import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT
+from ..resources.maintenance import check_prune
 from ..retrieval import MAX_DEPTH, MAX_TERM_CHARS, MAX_TERMS
 from ..runtime import (
     DECISION_CLEARABLE,
@@ -519,15 +520,20 @@ async def draft_schema_from_tables(tables: list[dict[str, Any]], name: str | Non
 
 
 async def suggest_schema(
-    extend: bool = False, min_count: PositiveInteger = 1, format: Literal["selfgraph", "neo4j"] = "selfgraph"
+    extend: bool = False,
+    min_count: PositiveInteger = 1,
+    counts: StrictBool = False,
+    format: Literal["selfgraph", "neo4j"] = "selfgraph",
 ) -> dict[str, Any]:
     """Suggest a schema from what the namespace stores: each entity type with its property names, inferred types,
     and required flags, and each relation type with the from and to types seen. Placeholders are left out. extend
     returns only what the active schema does not declare yet (new types, relation types, endpoint types, properties).
-    min_count drops types and properties seen on fewer items. format "neo4j" renders it as a Neo4j graph schema."""
+    min_count drops types and properties seen on fewer items. counts returns the schema as draft beside how many
+    stored items back each type, property, and endpoint type. format "neo4j" renders it as a Neo4j graph schema."""
     g = await _graph_handle()
-    schema = await g.suggest_schema(extend=extend, min_count=min_count)
-    return schema.to_neo4j_ontology() if format == "neo4j" else to_jsonable(schema)
+    found = await g.suggest_schema(extend=extend, min_count=min_count, counts=True)
+    draft = found.draft.to_neo4j_ontology() if format == "neo4j" else to_jsonable(found.draft)
+    return {"draft": draft, "counts": to_jsonable(found.counts)} if counts else draft
 
 
 async def list_namespaces() -> dict[str, Any]:
@@ -954,6 +960,7 @@ async def code_impact(
     known_at: str | None = None,
     changes: str | dict[str, list[list[int]]] | None = None,
     at_commit: str | None = None,
+    tests: bool = False,
 ) -> dict[str, Any]:
     """Follow CALLS, CONSTRUCTS, and REFERENCES from a code entity, such as a function id from index_code,
     transitively and beyond the 4 hops of neighbors: direction in (default) lists what reaches it, for the impact of
@@ -964,7 +971,8 @@ async def code_impact(
     as in retrieve. Instead of entity_id, changes takes unified diff text, such as git diff prints, or each path's
     changed [start, end] line ranges: changed lists the innermost declarations they touch, or the file when none
     does, reached what reaches any of them, deleted the ids of the declarations the diff removed, and notices each
-    unknown path or range in no declaration. at_commit reads the graph as indexed at a git commit, as in retrieve."""
+    unknown path or range in no declaration. at_commit reads the graph as indexed at a git commit, as in retrieve.
+    tests lists in reached only what is in test code, to find the tests to run."""
     if (entity_id is None) == (changes is None):
         raise ValidationError("code_impact takes entity_id or changes, exactly one of them", field="changes")
     g = await _graph_handle()
@@ -976,6 +984,7 @@ async def code_impact(
         "as_of": as_of,
         "known_at": known_at,
         "at_commit": at_commit,
+        "tests": tests,
     }
     if entity_id is not None:
         return to_jsonable(await g.code.impact(entity_id, **options))
@@ -2268,7 +2277,9 @@ def _schedule(settings: GraphSettings, every: str | None, prune: str | None) -> 
             code="invalid_setting",
             field="maintenance_prune",
         )
-    return seconds, scheduled_prune(options)
+    planned = scheduled_prune(options)
+    check_prune(**planned)
+    return seconds, planned
 
 
 async def _maintain(every: float, prune: dict[str, Any]) -> None:
@@ -2507,6 +2518,13 @@ def _http_options(host: str, port: int | str, token: str | None) -> tuple[str, i
         raise ValidationError(
             "the token has leading or trailing whitespace or a control character, which no HTTP client can send; "
             "remove it, such as a \\r left by a file saved with Windows line endings",
+            code="invalid_setting",
+            field="token",
+        )
+    if token is not None and not token.isascii():
+        raise ValidationError(
+            "the token has a character outside ASCII, which HTTP clients refuse or encode differently; "
+            "pass a random one, such as the output of openssl rand -hex 32",
             code="invalid_setting",
             field="token",
         )

@@ -691,7 +691,7 @@ Implement every `GraphStore` method and pass your store to `SelfGraph`:
 one missing. The rest are optional, and SelfGraph uses them when present:
 `nodes_exist`, `lock_nodes`, `lock_keys`, `upsert_new_nodes`, `delete_edges_from`,
 `iter_nodes`, `iter_edges`, `edge_versions`, `children_of`, `entities_matching`,
-`seed_candidates`, `missing_name_indexes`, `check_node_writes`,
+`seed_candidates`, `read_plan`, `missing_name_indexes`, `check_node_writes`,
 `check_edge_writes`, `close`, and the flags `parallel_reads`,
 `lock_refreshes_reads`, `isolates_processes`, and `waits_for_writers`.
 Keep the dialect inside the store. In TypeScript, a Cypher
@@ -928,6 +928,12 @@ entity page.
 `check_answerable` without `as_of` judges those candidates and the entities within
 `depth` hops of them, and sets `truncated` to true on its report, which leaves
 `truncated` out when it is false.
+
+A store that can filter and sort in its own engine may implement `read_plan(ns, plan)`
+(`readPlan` in TypeScript) to serve [`graph.query`](retrieval.md#query-plans). `plan` is a
+`StorePlan`: checked, with `a` and `b` for the nodes and `r` for the relation between them.
+It returns the query it ran, its parameters, and the rows, keyed `c0`, `c1`, ... in `select`
+order. Without it, `graph.query` raises `unsupported_read`.
 
 A store that cuts an edge read short, for example at an engine limit, calls
 `selfgraph.retrieval.mark_partial()` (`markPartial` in TypeScript) during the read.

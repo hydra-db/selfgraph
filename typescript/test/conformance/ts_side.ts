@@ -135,6 +135,7 @@ import {
   httpOptions,
   httpRefusal,
   isBlockedQuery,
+  maintenanceSchedule,
   outputSchema,
   servedTools,
   TOOLS,
@@ -6107,11 +6108,13 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   out.retrieval_ppr_ties = await pprTies(graph);
   out.retrieval_seed_rank = await seedRank(graph);
   out.navigation = await navigation(graph);
+  out.query_plans = await queryPlans(graph);
   out.code_impact = await codeImpact(graph);
   out.code_change_impact = await codeChangeImpact(graph);
   out.code_at_commit = await codeAtCommit(graph);
   out.code_commits = await codeCommits(graph);
   out.diagrams = await diagrams(graph);
+  out.refused_inputs = await refusedInputs(graph);
   out.retrieval_entity_ids = await retrievalEntityIds(graph);
   out.citations = await citations(graph);
   out.unmerged_preference = await unmergedPreference(graph);
@@ -7322,6 +7325,30 @@ async function retrievalEntityIds(graph: SelfGraph): Promise<unknown> {
 }
 
 /**
+ * Run the query plans of tests/fixtures/query-plans.json.
+ *
+ * @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+ * @return (Promise<unknown[]>): each plan's columns, rows, and query, or its error.
+ */
+async function queryPlans(graph: SelfGraph): Promise<unknown[]> {
+  const path = new URL("../../../tests/fixtures/query-plans.json", import.meta.url);
+  const cases = JSON.parse(readFileSync(path, "utf8"));
+  const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_plan`, schema: cases.schema });
+  await g.insert.facts(cases.facts);
+  const out: unknown[] = [];
+  for (const [plan] of cases.plans) {
+    try {
+      const result = await g.query(plan);
+      out.push([result.columns, result.rows, result.query]);
+    } catch (exc) {
+      if (!(exc instanceof ValidationError)) throw exc;
+      out.push([exc.code, exc.field ?? null, exc.message]);
+    }
+  }
+  return out;
+}
+
+/**
  * Walk neighbors and shortest paths with ties, a direction, a type filter, a limit, as_of, and a deleted entity.
  *
  * @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
@@ -7402,6 +7429,8 @@ const CHANGE_DECLS: Array<[string, string, number, number, string[]]> = [
   ["s.py", "helper.inner", 9, 10, ["total"]],
   ["s.py", "gone", 14, 16, []],
   ["a.py", "report", 4, 5, ["avg"]],
+  ["tests/a.py", "check", 1, 2, ["avg"]],
+  ["tests/a.py", "direct", 4, 5, ["total"]],
 ];
 const CHANGE_DIFF =
   "diff --git a/s.py b/s.py\n--- a/s.py\n+++ b/s.py\n@@ -1,3 +1,3 @@\n def total(xs):\n-    return sum(xs)\n" +
@@ -7416,7 +7445,7 @@ const CHANGE_DIFF =
  */
 async function codeChangeImpact(graph: SelfGraph): Promise<unknown> {
   const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_change` });
-  for (const path of ["s.py", "a.py"]) {
+  for (const path of ["s.py", "a.py", "tests/a.py"]) {
     const entities: Array<{ id: string; type: string; name: string; properties: Record<string, unknown> }> = [
       { id: `file:${path}`, type: "File", name: path, properties: { path } },
     ];
@@ -7446,9 +7475,11 @@ async function codeChangeImpact(graph: SelfGraph): Promise<unknown> {
     quoted: await g.code.changeImpact('--- a/s.py\n+++ "b/caf\\303\\251 \\"x\\".py"\n@@ -1 +1 @@\n+z\n'),
     diff: await g.code.changeImpact(CHANGE_DIFF),
     ranges: await g.code.changeImpact(ranges, { direction: "out", max_depth: 1, limit: 1 }),
+    tests: await g.code.changeImpact(CHANGE_DIFF, { tests: true, limit: 1 }),
     renamed: await g.code.changeImpact("diff --git a/s.py b/a.py\nrename from s.py\nrename to a.py\n"),
     errors: [
       await errorOf(() => g.code.changeImpact(3 as never)),
+      await errorOf(() => g.code.changeImpact(CHANGE_DIFF, { tests: 1 as never })),
       await errorOf(() => g.code.changeImpact({ "a.py": "1-2" } as never)),
       await errorOf(() => g.code.changeImpact({ "a.py": [[2, 1]] })),
       await errorOf(() => g.code.changeImpact(CHANGE_DIFF, { limit: 0 })),
@@ -7643,6 +7674,36 @@ async function codeImpact(graph: SelfGraph): Promise<unknown> {
       await errorOf(() => g.code.impact("nocolon")),
     ],
   });
+}
+
+/**
+ * Refuse a wrong certification end, diagram value, and prune schedule, and name what a preference is about.
+ *
+ * @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+ * @return (Promise<unknown[]>): the errors, then the context.
+ */
+async function refusedInputs(graph: SelfGraph): Promise<unknown[]> {
+  const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_refused` });
+  const out: unknown[] = [];
+  for (const until of ["2999-01-01", "2023-01-01"]) {
+    const certifications = [{ by: "ann", at: "2024-01-01T00:00:00Z", until }];
+    const relations = [{ from_entity: "t:a", type: "R", to_entity: "t:b", certifications }];
+    out.push(await errorOf(() => g.insert.facts({ relations })));
+  }
+  out.push(await errorOf(async () => neighborsMermaid([] as never)));
+  for (const maintenancePrune of [
+    '{"min_relevance": 5}',
+    '{"older_than": "2s"}',
+    '{"orphaned": true, "max_delete": -1}',
+  ]) {
+    const options = { maintenanceEvery: "1h", maintenancePrune };
+    out.push(await errorOf(async () => maintenanceSchedule({ ...DEFAULT_SETTINGS }, options)));
+  }
+  const token = `t${String.fromCodePoint(0xf6)}`;
+  out.push(await errorOf(async () => httpOptions({ host: "127.0.0.1", port: 8765, token })));
+  for (const name of ["Ana", "Bun", "Atlas"]) await g.entities.create(name, "T");
+  await g.preferences.create("t:ana", "tool", "t:bun", { about_entity: "t:atlas" });
+  return [...out, (await g.retrieve("Ana")).context];
 }
 
 /**
@@ -8122,12 +8183,15 @@ async function suggestedSchemas(graph: SelfGraph): Promise<Record<string, unknow
     plain: await g.suggestSchema(),
     min_count: await g.suggestSchema({ min_count: 2 }),
     extend: await extended.suggestSchema({ extend: true }),
+    counts: await g.suggestSchema({ counts: true }),
+    extend_counts: await extended.suggestSchema({ extend: true, counts: true }),
     neo4j: toNeo4jOntology(await extended.suggestSchema()),
     errors: [
       await errorOf(() => g.suggestSchema({ extend: true })),
       await errorOf(() => g.suggestSchema({ min_count: 0 })),
       await errorOf(() => g.suggestSchema({ min_count: "2" as never })),
       await errorOf(() => g.suggestSchema({ extend: "yes" as never })),
+      await errorOf(() => g.suggestSchema({ counts: "yes" as never })),
     ],
   };
 }

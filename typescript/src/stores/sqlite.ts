@@ -26,9 +26,11 @@ import {
   type MatchNodesOptions,
   type NodeRow,
   type Props,
+  type StorePlan,
   type UpsertNodeOptions,
 } from "../protocols.js";
 import { answerKeys, holdsSpelling } from "../retrieval.js";
+import { checkOptions } from "../validate.js";
 import {
   AutoCommitStore,
   entityKeys,
@@ -39,6 +41,7 @@ import {
 } from "./cypherPrimitives.js";
 import { docs, edgeRow, firstDoc, mergedCurrentEdge } from "./docRows.js";
 import { databasePath } from "./kuzu.js";
+import { type PlanOps, renderPlan } from "./plans.js";
 
 const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS nodes(ns TEXT NOT NULL, id TEXT NOT NULL, label TEXT NOT NULL, doc TEXT NOT NULL, " +
@@ -108,6 +111,14 @@ const NO_SQLITE = `SQLiteStore needs node:sqlite, built into Node 22.13 and late
 const jv = (value: unknown): string => pyJsonDumps(value, { ensureAscii: false, default: pyStr });
 const path = (key: string): string => `$.${requireIdentifier(key)}`;
 const prop = (alias: string, key: string): string => `json_extract(${alias}.doc, '${path(key)}')`;
+const planColumn = (alias: string, field: string): string => {
+  if (field === "id") return alias === "r" ? "r.sid" : `${alias}.id`;
+  return alias === "r" && field === "type" ? "r.etype" : prop(alias, field);
+};
+const PLAN_OPS: PlanOps = {
+  in: (column, param) => `${column} IN (SELECT value FROM json_each(${param}))`,
+  starts_with: (column, param) => `instr(${column}, ${param}) = 1`,
+};
 const marks = (values: readonly unknown[]): string => values.map(() => "?").join(", ");
 const flag = (value: unknown): number | null => (value == null ? null : value ? 1 : 0);
 const bind = (value: unknown): SQLInputValue =>
@@ -240,6 +251,7 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
    */
   constructor(file = "selfgraph.sqlite", options: SQLiteStoreOptions = {}) {
     super();
+    checkOptions("SQLiteStore", options, ["read_only", "busyTimeout"]);
     const busyGiven = options.busyTimeout === undefined ? 5 : options.busyTimeout;
     if (typeof busyGiven !== "number" || !Number.isFinite(busyGiven) || busyGiven < 0) {
       throw new StoreError(`busy_timeout must be a non-negative number of seconds, got ${pyRepr(busyGiven)}`, {
@@ -350,24 +362,25 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
    * Run one statement, turning a SQLite failure into a StoreError.
    *
    * @param sql (string): the statement.
-   * @param params (readonly unknown[]): positional parameters.
+   * @param params (readonly unknown[] | Props): positional or named parameters.
    * @param write (boolean): return the changed row count instead of the rows.
    * @return (CypherRow[] | number): the rows, or the changed row count for a write.
    */
-  private execute(sql: string, params: readonly unknown[] = [], write = false): CypherRow[] | number {
+  private execute(sql: string, params: readonly unknown[] | Props = [], write = false): CypherRow[] | number {
     this.requireOpen();
     return this.sqlite(() => {
       const statement = this.db.prepare(sql);
+      if (!Array.isArray(params)) return statement.all(params as Record<string, SQLInputValue>) as CypherRow[];
       const values = params.map(bind);
       return write ? Number(statement.run(...values).changes) : (statement.all(...values) as CypherRow[]);
     });
   }
 
-  private rows(sql: string, params: readonly unknown[] = []): CypherRow[] {
+  private rows(sql: string, params: readonly unknown[] | Props = []): CypherRow[] {
     return this.execute(sql, params) as CypherRow[];
   }
 
-  private read(sql: string, params: readonly unknown[] = []): Promise<CypherRow[]> {
+  private read(sql: string, params: readonly unknown[] | Props = []): Promise<CypherRow[]> {
     return this.retry(() => this.rows(sql, params));
   }
 
@@ -1055,6 +1068,19 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
       `${EDGES} FROM ${JOIN} WHERE ${where.join(" AND ")} ` +
       `ORDER BY ${anchored ? "+r.sid" : "r.sid"}, r.revision, r.from_id, r.to_id, r.etype, r.seq LIMIT ? OFFSET ?`;
     return (await this.read(sql, [...params, options.limit ?? DEFAULT_MATCH_LIMIT, options.skip ?? 0])).map(edgeRow);
+  }
+
+  async readPlan(ns: string, plan: StorePlan): Promise<[string, Props, CypherRow[]]> {
+    const scope = plan.relation
+      ? `r.ns = $ns AND r.is_current = 1 AND a.label = '${L_ENTITY}' AND b.label = '${L_ENTITY}'`
+      : `a.ns = $ns AND a.label = '${L_ENTITY}'`;
+    const [where, items, tail, found] = renderPlan(plan, scope, planColumn, PLAN_OPS);
+    const query = `SELECT ${items} FROM ${plan.relation ? JOIN : "nodes a"} WHERE ${where} ${tail}`;
+    const params = {
+      ns,
+      ...Object.fromEntries(Object.entries(found).map(([k, v]) => [k, Array.isArray(v) ? jv(v) : v])),
+    };
+    return [query, params, await this.read(query, params)];
   }
 
   async childNodes(

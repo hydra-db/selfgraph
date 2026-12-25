@@ -1,6 +1,8 @@
-import { comparePy, pyJsonDumps } from "./internal/py.js";
+import { ValidationError } from "./errors.js";
+import { comparePy, isPlainObject, pyJsonDumps } from "./internal/py.js";
 import type { Entity, Evidence, NeighborsResult, PathResult, Relation, RetrievalResult, Subgraph } from "./models.js";
 import { toJsonable } from "./output.js";
+import { typeName } from "./validate.js";
 
 export const DIAGRAM_FORMATS = ["json", "mermaid", "dot"] as const;
 export type DiagramFormat = (typeof DIAGRAM_FORMATS)[number];
@@ -30,6 +32,12 @@ function walked(result: NeighborsResult | PathResult): {
   edges: Relation[];
   ends: [Mark, string][];
 } {
+  const given: unknown = result;
+  if (!isPlainObject(given) || !("neighbors" in given || "steps" in given)) {
+    throw new ValidationError(`a diagram needs a neighbors or find_path result, got ${typeName(given)}`, {
+      field: "result",
+    });
+  }
   const near = "neighbors" in result;
   const all = near
     ? [result.start, ...result.neighbors.map((n) => n.entity)]

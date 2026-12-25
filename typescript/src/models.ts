@@ -2,7 +2,7 @@ import { z } from "zod";
 import { ValidationError } from "./errors.js";
 import { canonicalEntityId, entityId, normalizeRelType } from "./ids.js";
 import { comparePy, cpLen, isPlainObject, pyRepr, pyStrip } from "./internal/py.js";
-import { parseIso, toIso } from "./internal/time.js";
+import { epochMicros, parseIso, toIso } from "./internal/time.js";
 import { STANCES } from "./labels.js";
 import { Redactor } from "./redact.js";
 import {
@@ -765,6 +765,45 @@ export interface CypherResult {
   warnings: string[];
 }
 
+export const PlanNode = z.strictObject({ var: z.string(), type: optString });
+export type PlanNode = z.input<typeof PlanNode>;
+
+export const PlanRelation = z.strictObject({
+  var: z.string(),
+  from_node: z.string(),
+  to_node: z.string(),
+  type: optString,
+});
+export type PlanRelation = z.input<typeof PlanRelation>;
+
+export const PlanFilter = z.strictObject({
+  field: z.string(),
+  op: z.enum(["eq", "ne", "lt", "lte", "gt", "gte", "in", "starts_with"]).default("eq"),
+  value: z.custom<string | string[]>((value) => value !== undefined, { error: "field required" }),
+});
+export type PlanFilter = z.input<typeof PlanFilter>;
+
+export const PlanOrder = z.strictObject({ field: z.string(), descending: z.boolean().default(false) });
+export type PlanOrder = z.input<typeof PlanOrder>;
+
+export const QueryPlan = z.strictObject({
+  nodes: z.array(PlanNode),
+  relations: z.array(PlanRelation).default([]),
+  where: z.array(PlanFilter).default([]),
+  select: z.array(z.string()),
+  order_by: z.array(PlanOrder).default([]),
+  limit: z.custom<number>().default(50),
+});
+export type QueryPlan = DeepReadonly<z.input<typeof QueryPlan>>;
+export type ParsedQueryPlan = z.output<typeof QueryPlan>;
+
+export interface QueryResult {
+  columns: string[];
+  rows: CypherRow[];
+  query: string;
+  params: Record<string, unknown>;
+}
+
 const EntityInputObject = z.strictObject({
   id: optString,
   type: entityText,
@@ -818,6 +857,10 @@ export const CertificationInput = z
   .transform((value) => {
     if (value.at === null) throw new ValidationError("certification at must be a datetime or ISO 8601 text");
     if (value.at.getTime() > Date.now()) throw new ValidationError("certification at must not be in the future");
+    if (value.until !== null && value.until.getTime() > Date.now())
+      throw new ValidationError("certification until must not be in the future");
+    if (value.until !== null && epochMicros(value.until) < epochMicros(value.at))
+      throw new ValidationError("certification until must not be before at");
     return value as typeof value & { at: Date };
   });
 export type CertificationInput = DeepReadonly<z.input<typeof CertificationInput>>;

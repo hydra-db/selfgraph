@@ -15,10 +15,12 @@ import {
   type MatchNodesOptions,
   type NodeRow,
   type Props,
+  type StorePlan,
   type UpsertNodeOptions,
 } from "../protocols.js";
 import { lookupKeys } from "../resolution.js";
 import { decodeEntity } from "../serde.js";
+import { renderPlan } from "./plans.js";
 
 export type CounterName =
   | "nodesCreated"
@@ -970,6 +972,17 @@ export abstract class CypherPrimitives extends CypherRunner implements GraphPrim
       `MATCH (:${fromLabel})-[r]->(:${toLabel}) WHERE r.ns IS NOT NULL${current} RETURN r.ns AS ns, count(r) AS n`,
     );
     return countsByNs(res.rows);
+  }
+
+  async readPlan(ns: string, plan: StorePlan): Promise<[string, Props, CypherRow[]]> {
+    const head = `MATCH (a:${L_ENTITY})${plan.relation ? `-[r]->(b:${L_ENTITY})` : ""}`;
+    const scope = plan.relation ? "r.ns = $ns AND r.is_current = true" : "a.ns = $ns";
+    const [where, items, tail, found] = renderPlan(plan, scope, (alias, field) =>
+      alias === "r" && field === "type" ? "type(r)" : `${alias}.${field}`,
+    );
+    const query = `${head} WHERE ${where} RETURN ${items} ${tail}`;
+    const params = { ns, ...found };
+    return [query, params, (await this._run(query, params)).rows];
   }
 
   async childNodes(

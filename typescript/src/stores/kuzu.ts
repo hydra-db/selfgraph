@@ -38,6 +38,7 @@ import {
   type MatchNodesOptions,
   type NodeRow,
   type Props,
+  type StorePlan,
   type UpsertNodeOptions,
 } from "../protocols.js";
 import { checkOptions, keysOf } from "../validate.js";
@@ -55,6 +56,7 @@ import {
 } from "./cypherPrimitives.js";
 import { docs, edgeRow, firstDoc, mergedCurrentEdge, parseDoc } from "./docRows.js";
 import { normalizeRow, readTables } from "./kuzuValues.js";
+import { renderPlan } from "./plans.js";
 
 const SCHEMA = [
   "CREATE NODE TABLE IF NOT EXISTS N(pk STRING, id STRING, ns STRING, label STRING, doc STRING, PRIMARY KEY(pk))",
@@ -497,6 +499,20 @@ function checkKuzuPackage(pkg: EnginePackage): void {
     throw exc;
   }
   checkKuzuVersion(kuzuVersion(kuzu), pkg);
+}
+
+const UNESCAPE = { escaped: "\\\\(.)", char: "\\1" };
+
+/**
+ * A field's text, unescaped from the JSON by a pattern that UNESCAPE binds.
+ *
+ * @return (string): the expression.
+ */
+function planColumn(alias: string, field: string): string {
+  if (field === "id" || field === "pk") return alias === "r" ? "r.sid" : `${alias}.${field}`;
+  if (alias === "r" && field === "type") return "r.etype";
+  const text = `CAST(json_extract(${alias}.doc, '${field}') AS STRING)`;
+  return `regexp_replace(substring(${text}, 2, size(${text}) - 2), $escaped, $char, 'g')`;
 }
 
 const pk = (ns: string, id: string): string => `${ns}\x00${id}`;
@@ -1764,6 +1780,20 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
       params,
     );
     return res.rows.map(edgeRow);
+  }
+
+  async readPlan(ns: string, plan: StorePlan): Promise<[string, Props, CypherRow[]]> {
+    const scope = plan.relation
+      ? "r.ns = $ns AND r.is_current = true AND a.label = $label AND b.label = $label"
+      : "a.ns = $ns AND a.label = $label";
+    const keyed = plan.where.map((filter): StorePlan["where"][number] => {
+      const [alias, field, op, value] = filter;
+      return alias !== "r" && field === "id" && op === "eq" ? [alias, "pk", op, pk(ns, value as string)] : filter;
+    });
+    const [where, items, tail, found] = renderPlan({ ...plan, where: keyed }, scope, planColumn);
+    const query = `MATCH (a:N)${plan.relation ? "-[r:R]->(b:N)" : ""} WHERE ${where} RETURN ${items} ${tail}`;
+    const params = { ns, label: L_ENTITY, ...found, ...(query.includes("$escaped") ? UNESCAPE : {}) };
+    return [query, params, (await this._run(query, params)).rows];
   }
 
   async childNodes(

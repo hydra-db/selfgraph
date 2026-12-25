@@ -671,7 +671,8 @@ For example, `{"from_entity": {"type": "Person", "name": "Jane Doe"}, "type":
 A relation can list `certifications`, each `{by, at, until}`, as an
 [export](retrieval.md#export-as-facts) writes them. They are stored only on a
 relation the insert creates, and the last one is the [mark](trust.md#certification)
-in force when it has no `until`. An `at` in the future fails with
+in force when it has no `until`. An `at` or
+`until` in the future, or an `until` before `at`, fails with
 `invalid_argument`. A relation already in the graph keeps its own;
 use `relations.certify` to mark it. The MCP server accepts them only from the
 `admin` [tool profile](mcp.md#tool-profiles) up.

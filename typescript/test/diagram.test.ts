@@ -202,6 +202,13 @@ describe("diagram labels", () => {
     ]);
   });
 
+  it("refuses a retrieve result", () => {
+    const retrieved = { query: "Ada", seeds: [], context: "" } as never;
+    for (const draw of [neighborsMermaid, neighborsDot]) {
+      expect(() => draw(retrieved)).toThrow("a diagram needs a neighbors or find_path result, got object");
+    }
+  });
+
   it("renders empty neighbors as the start alone and skips relations off the result", () => {
     const start = entity("thing:a", "a");
     const empty: NeighborsResult = {

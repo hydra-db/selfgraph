@@ -15,9 +15,14 @@ from selfgraph import (
     ExtractionInstructions,
     ExtractionPrompts,
     LLMConfig,
+    PlanFilter,
+    PlanNode,
+    PlanOrder,
+    PlanRelation,
     PreferenceInput,
     PromptTemplate,
     PropertySpec,
+    QueryPlan,
     RelationEndpoint,
     RelationInput,
     RelationType,
@@ -39,7 +44,13 @@ _RELATION = {
     "certifications": [_CERTIFICATION],
 }
 _PROMPT = {"system": "Extract named people.", "user": "{text}", "version": "1"}
-
+_PLAN = {
+    "nodes": [{"var": "p", "type": "Person"}, {"var": "c", "type": "Company"}],
+    "relations": [{"var": "r", "type": "WORKS_AT", "from_node": "p", "to_node": "c"}],
+    "where": [{"field": "p.name", "op": "in", "value": ["Alice"]}],
+    "select": ["p.name"],
+    "order_by": [{"field": "p.name", "descending": True}],
+}
 
 _INPUTS = {
     CertificationInput: _CERTIFICATION,
@@ -53,9 +64,14 @@ _INPUTS = {
     ExtractionInstructions: {"entities": "Include named people."},
     ExtractionPrompts: {"entities": _PROMPT},
     LLMConfig: {"provider": "openai", "model": "gpt-4o-mini"},
+    PlanFilter: _PLAN["where"][0],
+    PlanNode: _PLAN["nodes"][0],
+    PlanOrder: _PLAN["order_by"][0],
+    PlanRelation: _PLAN["relations"][0],
     PreferenceInput: {"subject_entity": "person:alice", "key": "friend", "value_entity": "person:bob"},
     PromptTemplate: _PROMPT,
     PropertySpec: {"name": "active", "type": "boolean"},
+    QueryPlan: _PLAN,
     RelationEndpoint: _RELATION_TYPE["from"],
     RelationInput: _RELATION,
     RelationType: _RELATION_TYPE,

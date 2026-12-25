@@ -1,6 +1,6 @@
 from collections.abc import Mapping
 from contextlib import AbstractAsyncContextManager
-from typing import Protocol, TypeVar, runtime_checkable
+from typing import NamedTuple, Protocol, TypeVar, runtime_checkable
 
 from .models import CypherResult, Extraction, JsonValue, ParsedDocument
 
@@ -11,6 +11,7 @@ __all__ = [
     "Reranker",
     "GraphStore",
     "GraphPrimitives",
+    "StorePlan",
     "Provider",
     "EmbeddingVectors",
     "RerankScores",
@@ -20,6 +21,14 @@ EmbeddingVectors = list[list[float]]
 RerankScores = list[float]
 
 T = TypeVar("T")
+
+
+class StorePlan(NamedTuple):
+    relation: bool
+    where: list[tuple[str, str, str, str | list[str]]]
+    select: list[tuple[str, str]]
+    order_by: list[tuple[str, str, bool]]
+    limit: int
 
 
 @runtime_checkable

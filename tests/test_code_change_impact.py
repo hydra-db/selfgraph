@@ -6,6 +6,7 @@ from helpers import cli, fresh_graph, mcp_session, run
 
 from selfgraph import Extraction, ValidationError
 from selfgraph.code._changes import diff_changes, git_diff
+from selfgraph.code._languages import LANGUAGES
 
 STATS = "stats.py\ntotal 1 2\navg 5 6 total\nhelper 8 12\nhelper.inner 9 10 total\n"
 APP = "app.py\nreport 4 5 function:stats.py:avg\n"
@@ -203,6 +204,38 @@ def test_git_diff_honours_the_users_global_safe_directory(tmp_path, monkeypatch)
     assert "+    return sum(x for x in xs if x)" in git_diff("HEAD~1...HEAD", "diff", str(repo))
 
 
+SHIFTED = "def beta():\n    return 2\n\n\ndef gamma():\n    return 3\n"
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+def test_a_work_tree_diff_names_the_files_whose_present_text_is_not_indexed(capsys, tmp_path, monkeypatch):
+    pytest.importorskip(LANGUAGES["python"]["grammar"]["module"])
+    monkeypatch.chdir(tmp_path)
+    git = ["git", "-c", "user.email=dev@example.com", "-c", "user.name=dev"]
+    subprocess.run([*git, "init", "-q", "-b", "main"], check=True)
+    (tmp_path / "m.py").write_text(SHIFTED)
+    (tmp_path / "gone.py").write_text("def old():\n    pass\n")
+    subprocess.run([*git, "add", "."], check=True)
+    subprocess.run([*git, "commit", "-qm", "init"], check=True)
+    g = fresh_graph("change-stale")
+    run(g.code.index(".", languages=["python"]))
+    (tmp_path / "m.py").write_text("def new():\n    pass\n\n\n" + SHIFTED.replace("3", "30"))
+    (tmp_path / "gone.py").unlink()
+    stale = cli(g, ["code", "impact", "--diff"], capsys)["notices"]
+    assert [(n["path"], n["line"], n["code"]) for n in stale[:2]] == [
+        ("gone.py", None, "stale_index"),
+        ("m.py", None, "stale_index"),
+    ]
+    assert stale[0]["message"] == (
+        "the index does not have this file's present text, so lines may map wrong; run code index first"
+    )
+    assert "stale_index" not in [n["code"] for n in cli(g, ["code", "impact", "--since", "HEAD"], capsys)["notices"]]
+    run(g.code.index(".", languages=["python"]))
+    fresh = cli(g, ["code", "impact", "--diff"], capsys)
+    assert [e["id"] for e in fresh["changed"]] == ["function:m.py:gamma", "function:m.py:new"]
+    assert "stale_index" not in [n["code"] for n in fresh["notices"]]
+
+
 def test_change_impact_from_the_cli_and_mcp(capsys, tmp_path, monkeypatch):
     g = graph()
     with pytest.raises(ValidationError, match="code impact takes an id, --diff, or --since"):
@@ -223,6 +256,10 @@ def test_change_impact_from_the_cli_and_mcp(capsys, tmp_path, monkeypatch):
             out = cli(g, ["code", "impact", *flags], capsys)
             assert [e["id"] for e in out["changed"]] == ["function:stats.py:total"]
             assert [r["entity"]["id"] for r in out["reached"]][-1] == "function:app.py:report"
+        assert cli(g, ["code", "impact", "--diff"], capsys)["changed"] == []
+        (tmp_path / "stats.py").write_text("def total(xs):\n    return sum(xs) or 0\n")
+        out = cli(g, ["code", "impact", "--diff", "--tests"], capsys)
+        assert ([e["id"] for e in out["changed"]], out["reached"]) == (["function:stats.py:total"], [])
         with pytest.raises(ValidationError, match="git diff .* failed: ") as caught:
             cli(g, ["code", "impact", "--since", "nope"], capsys)
         assert caught.value.field == "since"
@@ -234,6 +271,10 @@ def test_change_impact_from_the_cli_and_mcp(capsys, tmp_path, monkeypatch):
             "function:stats.py:avg",
             "function:stats.py:helper.inner",
         ]
+        run(srv.insert_facts(facts("test_stats.py\ncheck 1 2 function:stats.py:avg\n"), source_id="test_stats.py"))
+        for asked in ({"changes": {"stats.py": [[2, 2]]}}, {"entity_id": "function:stats.py:total"}):
+            tests = run(srv.code_impact(**asked, tests=True))["reached"]
+            assert [(r["entity"]["id"], r["distance"]) for r in tests] == [("function:test_stats.py:check", 2)]
         with pytest.raises(ValidationError, match="code_impact takes entity_id or changes, exactly one of them"):
             run(srv.code_impact("function:stats.py:avg", changes=DIFF))
         with pytest.raises(ValidationError, match="code_impact takes entity_id or changes, exactly one of them"):
