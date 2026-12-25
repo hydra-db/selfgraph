@@ -319,8 +319,8 @@ HINTS: dict[ErrorCode, str] = {
         "message says, or ask the database owner to register the graph, refresh it, or grant SELECT."
     ),
     "write_too_large": (
-        "A single node or edge row is larger than HydraDB accepts in one message. Split large property values "
-        "or text. Do not cut data without asking the user."
+        "A write is larger than the store accepts. Split large property values or text, or the write into smaller "
+        "calls. Do not cut data without asking the user."
     ),
     "write_conflict": (
         "A concurrent write conflicted and the SDK's own retries ran out. Run the same call again: ids are "
