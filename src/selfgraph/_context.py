@@ -21,6 +21,7 @@ _MARKERS = {
     "unsourced": " [unsourced]",
     "via_hub": " (via hub)",
     "reversed": " [reversed]",
+    "superseded": " [superseded]",
 }
 _RECORDS = TypeAdapter(list[ContextRecord])
 

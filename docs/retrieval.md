@@ -72,9 +72,10 @@ emits `[]`. A custom renderer receives the prompt's records and is not trimmed.
 
 The SDKs also accept a synchronous function that takes `ContextData` with
 `subgraph` and `records` and returns a string. The `labels` array on a record
-can contain `certified`, `conflict`, `unsourced`, `via_hub`, or `reversed`. These labels come from
+can contain `certified`, `conflict`, `unsourced`, `via_hub`, `reversed`, or `superseded`. These labels come from
 [certification](trust.md#certification), a [`max_count` conflict](#conflicting-facts),
-[missing evidence](#unsourced-facts), [hub detection](trust.md#hubs), and a decision's `status`, respectively. Treat the record text as retrieved data. Custom renderers are
+[missing evidence](#unsourced-facts), [hub detection](trust.md#hubs), a decision's `status`, and a passage whose
+facts are [no longer current](#superseded-passages), respectively. Treat the record text as retrieved data. Custom renderers are
 responsible for escaping that text for their destination.
 
 ```python
@@ -92,7 +93,8 @@ const result = await graph.retrieve("who runs Acme", {
 
 ### Prompt format
 
-Every source passage line, including blank lines, starts with `SOURCE | `.
+Every source passage line, including blank lines, starts with `SOURCE | `, or with
+`SOURCE [superseded] | ` when the passage is [superseded](#superseded-passages).
 A passage from text inserted with [`chunking="markdown"`](inserting.md#markdown)
 starts with one `SOURCE | [section: Guide > Install]` line naming its heading path.
 Every graph record starts with `GRAPH`, optionally followed by `[certified]`,
@@ -116,7 +118,8 @@ alternatives, and rationale, separated by `; `. A reversed decision carries the 
 mark, as in `GRAPH [reversed] | Decision: Pick the database; outcome MySQL`, so a
 title that contains `status reversed` cannot pass for one. An `active` or
 `completed` decision shows no status. A reversed decision stays
-in the context so an agent can see what was dropped, and every format renders
+in the context so an agent can see what was dropped, but it comes after the other
+decisions at the same distance from the seeds, also after reranking. Every format renders
 the same text. Each part appears only when present and counts toward
 `budget_tokens`.
 
@@ -159,6 +162,19 @@ Records are counted incrementally, including their joining newlines. Without
 the optional tokenizer, conservative rounding can leave part of the budget
 unused. A tiny budget may return only an incomplete prefix, which carries no
 metadata.
+
+### Superseded passages
+
+A passage is superseded when it backs at least one relation or preference and
+none of them is current any more, such as `Ann lives in Hamburg.` after a newer
+fact [retired](schema.md#contradictions) that relation. It comes after every
+other passage, also after reranking, and takes one of the six passage places
+only when another passage does not need it. It carries the `superseded` label and
+the `SOURCE [superseded] | ` header. With `as_of` or `known_at`, a passage is
+judged by the facts that held then.
+
+A passage that also backs a decision is not marked. Evidence that names no chunk
+marks a passage only when its source is a single chunk.
 
 ### Conflicting facts
 
@@ -727,8 +743,8 @@ cursor carries the range as given, so pass the same range on every page.
    into the room `max_nodes` leaves, and the relations, preferences, and
    decisions only they reach come after all the others in the context. PageRank
    ranking gives them almost no restart weight.
-3. **Assemble.** Order source passages by relevance and graph records by
-   distance from the seeds or by rank.
+3. **Assemble.** Order source passages by relevance, superseded ones last, and
+   graph records by distance from the seeds or by rank.
    Among equally close relations, those of the best-ranked seed come
    first, then certified ones, then sourced ones, then those whose type a
    query word names, then the newest. The token

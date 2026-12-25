@@ -5151,6 +5151,7 @@ async def write(graph):
     out["retrieval_passage_ranking"] = await passage_ranking(graph)
     out["retrieval_phrase_ranking"] = await phrase_ranking(graph)
     out["retrieval_rerank"] = await rerank_tiers(graph)
+    out["retrieval_superseded"] = await superseded_context(graph)
     out["retrieval_plural_seeds"] = await plural_seeds(graph)
     out["retrieval_weak_seeds"] = await weak_seeds(graph)
     out["search"] = await search_hits(graph)
@@ -6551,6 +6552,42 @@ async def phrase_ranking(graph):
         found = (await g.search(query, kinds=["passage"])).hits
         hits[query] = [[h.passage.source_id, h.score] for h in found]
     return {"hits": hits, "context": (await g.retrieve("where is the linear api key")).context}
+
+
+async def superseded_context(graph):
+    """Retrieve over superseded facts and reversed decisions, now and at an earlier time, in full and under a budget.
+
+    @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+    @return (list): the context and the records' ids and labels of each read.
+    """
+    lives_in = {"type": "LIVES_IN", "from": {"types": ["Person"], "max_count": 1}, "to": {"types": ["City"]}}
+    g = SelfGraph(
+        store=graph.store,
+        namespace=f"{graph.namespace}_superseded",
+        schema={"relations": [lives_in]},
+        contradiction="supersede",
+    )
+    for year, city in enumerate(["Hamburg", "Berlin", "Paris", "Oslo", "Rome", "Madrid", "Lisbon", "Munich"], 2010):
+        relation = {"from_entity": "person:ann", "type": "LIVES_IN", "to_entity": f"city:{city.lower()}"}
+        facts = {
+            "entities": [{"type": "Person", "name": "Ann"}, {"type": "City", "name": city}],
+            "relations": [{**relation, "event_time": f"{year}-03-01"}],
+        }
+        await g.insert.text(f"Ann lives in {city}.", source_id=city, event_time=f"{year}-03-01", facts=facts)
+    for i, status in enumerate(["reversed", "reversed", "active"]):
+        fields = {"id": f"decision:{i}", "outcome_entity": "person:ann", "status": status}
+        await g.decisions.create(f"Where Ann lives, take {i}", **fields)
+    out = []
+    for options in (
+        {},
+        {"budget_tokens": 60},
+        {"rerank": "lexical", "diversity": 0.5},
+        {"as_of": "2012-06-01"},
+        {"context_format": "compact", "numbered": True},
+    ):
+        found = await g.retrieve("Where does Ann live?", **options)
+        out.append([found.context, [[r.id, r.labels] for r in found.context_records]])
+    return out
 
 
 async def rerank_tiers(graph):
