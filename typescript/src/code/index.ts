@@ -2,13 +2,13 @@ import { lstat, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { GraphAccess } from "../access.js";
 import { ValidationError } from "../errors.js";
-import { canonicalEntityId, contentHash, sourceVersionId } from "../ids.js";
+import { canonicalEntityId, contentHash, sourceNodeId, sourceVersionId } from "../ids.js";
 import type { Insert } from "../insert.js";
 import { comparePy, pyRepr, utf8 } from "../internal/py.js";
 import { countMethods } from "../internal/telemetry.js";
 import { now } from "../internal/time.js";
 import { codeIndexAttributes, traced } from "../internal/tracing.js";
-import { L_ENTITY, L_SOURCE_VERSION } from "../labels.js";
+import { L_ENTITY, L_EVIDENCE, L_SOURCE_VERSION } from "../labels.js";
 import {
   type ChangeImpactResult,
   type CodeFile,
@@ -109,7 +109,7 @@ export interface CodeCommitsOptions {
 
 const COMMITS_KEYS = keysOf<CodeCommitsOptions>({ revisions: true, limit: true, pull_request: true });
 const CONFIG_BYTES = 262_144;
-const KEPT_SKIPS = new Set(["not_selected", "no_grammar", "grammar_missing", "unreadable"]);
+const KEPT_SKIPS = new Set(["not_selected", "no_grammar", "grammar_missing", "unreadable", "source_taken"]);
 const INDEX_KEYS = keysOf<CodeIndexOptions>({
   ref: true,
   languages: true,
@@ -160,6 +160,12 @@ async function configsOf(roots: string[]): Promise<Record<string, string>[]> {
   return out;
 }
 
+interface RunOutput {
+  files: CodeFile[];
+  warnings: InsertWarning[];
+  skipped: CodeSkip[];
+}
+
 type SourceState = [Map<string, Record<string, unknown>>, Map<string, string[]>];
 
 /**
@@ -184,6 +190,74 @@ async function currentVersions(
     versions.set(id, [...(versions.get(id) ?? []), String(row.id)]);
   }
   return versions;
+}
+
+class SourceTaken extends Error {}
+
+/**
+ * Find the sources that hold a current version code.index did not write, such as a note: one no File entity has as evidence.
+ *
+ * @param store (GraphPrimitives): the graph reader.
+ * @param ns (string): the namespace.
+ * @param paths (string[]): the source ids to check.
+ * @param key ("source_id" | "target_id"): the evidence property that finds the File evidence.
+ * @param values (string[]): the source ids or File entity ids to read it for.
+ * @return (Promise<string[]>): the source ids another insert wrote to.
+ */
+async function takenSources(
+  store: GraphPrimitives,
+  ns: string,
+  paths: string[],
+  key: "source_id" | "target_id",
+  values: string[],
+): Promise<string[]> {
+  const versions = await currentVersions(store, ns, paths);
+  const rows = versions.size ? await ops.nodesWhere(store, ns, L_EVIDENCE, key, values) : [];
+  const indexed = new Set(
+    rows.filter((row) => String(row.target_id).startsWith("file:")).map((row) => row.source_version),
+  );
+  return [...versions].filter(([, held]) => held.some((id) => !indexed.has(id))).map(([path]) => path);
+}
+
+/**
+ * Cancel a write that would replace or retire what another insert stored under a file's path.
+ *
+ * @param tx (GraphPrimitives): the transaction of the write.
+ * @param ns (string): the namespace.
+ * @param path (string): the source id.
+ * @return (Promise<void>): nothing; throws SourceTaken.
+ */
+async function requireOwn(tx: GraphPrimitives, ns: string, path: string): Promise<void> {
+  if ((await takenSources(tx, ns, [path], "source_id", [path])).length) throw new SourceTaken();
+}
+
+/**
+ * Finish a write, or skip its file when another insert stored a source under the path.
+ *
+ * @param path (string): the source id.
+ * @param skipped (CodeSkip[]): the run's skipped files, appended to.
+ * @param write (Promise<T>): the write, which runs requireOwn.
+ * @return (Promise<T | null>): what the write returns, or null when it was skipped.
+ */
+async function unlessTaken<T>(path: string, skipped: CodeSkip[], write: Promise<T>): Promise<T | null> {
+  try {
+    return await write;
+  } catch (error) {
+    if (!(error instanceof SourceTaken)) throw error;
+    skipped.push(takenSkip(path));
+    return null;
+  }
+}
+
+/**
+ * Skip a file whose path is the id of a source another insert wrote.
+ *
+ * @param path (string): the source id.
+ * @return (CodeSkip): the skip.
+ */
+function takenSkip(path: string): CodeSkip {
+  const message = "another insert stored a source under this path; retire it or store it under another id";
+  return { path, reason: "source_taken", message };
 }
 
 export class Code {
@@ -308,7 +382,7 @@ export class Code {
    * @param facts (CommitFacts): the facts, whose first entity carries their digest.
    * @param metadata (JsonObject): the source metadata.
    * @param eventTime (string | null): the ISO 8601 event time, or null.
-   * @param state (SourceState): the stored entities by id and the current version ids by source, read once per run.
+   * @param state (SourceState): the stored entities by id and the current versions by source, read once per run.
    * @param warnings (InsertWarning[]): the run's warnings, appended to.
    * @return (SyncedSource): the source's status, with its insert result when written.
    */
@@ -435,24 +509,37 @@ export class Code {
     for (const [i, path] of real.entries()) {
       if (remote.has(path)) prefixes[i] = `${remote.get(path)}/`;
     }
-    const found = await walk(real, prefixes, { languages: selected, patterns, limits: bounds, available });
+    const stored = await this.indexed();
+    const indexed = new Set(stored.values());
+    const found = await walk(real, prefixes, { languages: selected, patterns, limits: bounds, available, indexed });
     const skipped: CodeSkip[] = [...found.skipped];
     const notices: CodeNotice[] = [...found.notices];
-    const models: FileModel[] = [];
+    const parsed: FileModel[] = [];
     for (const source of found.files) {
       let model: FileModel;
       try {
         model = await parseFile(source);
       } catch {
-        skipped.push({ path: source.source_id, reason: "unparsable", message: "the parser could not read it" });
+        if (!source.context) {
+          skipped.push({ path: source.source_id, reason: "unparsable", message: "the parser could not read it" });
+        }
         continue;
       }
-      models.push(model);
+      parsed.push(model);
     }
-    const project = { roots: real, names: prefixes, files: models, configs: await configsOf(real) };
+    const chosen = parsed.filter((model) => !model.source.context);
+    const ids = chosen.map((model) => model.source.source_id);
+    const taken = await this.graph.read((store, ns) => takenSources(store, ns, ids, "target_id", [...stored.keys()]));
+    skipped.push(...taken.map(takenSkip));
+    const foreign = new Set(taken);
+    for (const model of chosen) model.source.context = foreign.has(model.source.source_id);
+    const project = { roots: real, names: prefixes, files: parsed, configs: await configsOf(real) };
     assignIds(project);
     const edges = new Map<string, ResolvedEdge[]>();
-    for (const edge of resolve(project)) edges.set(edge.source_id, [...(edges.get(edge.source_id) ?? []), edge]);
+    for (const edge of await this.storedEdges(parsed, resolve(project))) {
+      edges.set(edge.source_id, [...(edges.get(edge.source_id) ?? []), edge]);
+    }
+    const models = parsed.filter((model) => !model.source.context);
     for (const model of models) notices.push(...model.notices);
     const facts = models.map((model) => [model, fileFacts(model, edges.get(model.source.source_id) ?? [])] as const);
     for (const kind of ["entities", "relations"] as const) {
@@ -464,27 +551,29 @@ export class Code {
       }
     }
     const commits = withUserConfig((config) => real.map((root) => workTreeCommit(root, config)));
-    const [files, warnings] = await this.write(facts);
-    if (removeMissing) {
-      const kept = new Set([
-        ...models.map((model) => model.source.source_id),
-        ...skipped.filter((s) => KEPT_SKIPS.has(s.reason)).map((s) => s.path),
-      ]);
-      const unreadableDirs = [
-        ...notices.filter((n) => n.code === "unreadable_directory"),
-        ...skipped.filter((s) => s.reason === "unreadable"),
-      ].map(({ path }) => (!path || path.endsWith("/") ? path : `${path}/`));
-      const [removed, notes] = await this.remove(kept, unreadableDirs);
-      files.push(...removed);
-      warnings.push(...notes);
-    }
-    await this.mark(models, commits, patterns);
+    const kept = new Set([
+      ...models.map((model) => model.source.source_id),
+      ...skipped.filter((s) => KEPT_SKIPS.has(s.reason)).map((s) => s.path),
+    ]);
+    const unreadableDirs = [
+      ...notices.filter((n) => n.code === "unreadable_directory"),
+      ...skipped.filter((s) => s.reason === "unreadable"),
+    ].map(({ path }) => (!path || path.endsWith("/") ? path : `${path}/`));
+    const gone = new Map(
+      [...stored].filter(([, path]) => !kept.has(path) && !unreadableDirs.some((d) => d === "" || path.startsWith(d))),
+    );
+    const files: CodeFile[] = [];
+    const warnings: InsertWarning[] = [];
+    const out: RunOutput = { files, warnings, skipped };
+    await this.write(facts, gone, out);
+    if (removeMissing) await this.remove([...new Set(gone.values())], out);
+    await this.mark(chosen, commits, patterns);
     const missing = [
       ...new Set(
         skipped.filter((s) => s.reason === "grammar_missing").map((s) => languageFor(s.path.split("/").pop()!)!.name),
       ),
     ].sort(comparePy);
-    if (missing.length && !models.length) {
+    if (missing.length && !chosen.length) {
       warnings.push({
         code: "grammar_missing",
         message:
@@ -508,12 +597,58 @@ export class Code {
   }
 
   /**
+   * Read the path of every file entity an earlier run wrote.
+   *
+   * @return (Map<string, string>): each path by file entity id.
+   */
+  private async indexed(): Promise<Map<string, string>> {
+    const listed = await this.graph.read((store, ns) =>
+      ops.scan((skip, limit) => ops.listEntities(store, ns, { type: "File", skip, limit, placeholder: false })),
+    );
+    return new Map(
+      listed.flatMap(({ id, properties }): [string, string][] =>
+        typeof properties.path === "string" && Object.hasOwn(properties, "digest") ? [[id, properties.path]] : [],
+      ),
+    );
+  }
+
+  /**
+   * Drop the edges into a file this run reads but does not write, unless its stored index states their target.
+   *
+   * @param models (readonly FileModel[]): the parsed files, with ids assigned.
+   * @param edges (ResolvedEdge[]): the resolved edges.
+   * @return (Promise<ResolvedEdge[]>): the edges whose target is stored or written by this run.
+   */
+  private async storedEdges(models: readonly FileModel[], edges: ResolvedEdge[]): Promise<ResolvedEdge[]> {
+    const context = models.filter((m) => m.source.context).map((m) => m.source.source_id);
+    if (!context.length) return edges;
+    const known = new Set(
+      models.filter((m) => !m.source.context).flatMap((m) => fileFacts(m, []).entities.map((e) => String(e.id))),
+    );
+    const away = [...new Set(edges.map((edge) => edge.to_id))].filter((id) => !known.has(id)).sort(comparePy);
+    await this.graph.read(async (store, ns) => {
+      const current = new Set([...(await currentVersions(store, ns, context)).values()].flat());
+      for (const row of await ops.nodesWhere(store, ns, L_EVIDENCE, "target_id", away)) {
+        if (current.has(String(row.source_version))) known.add(String(row.target_id));
+      }
+    });
+    return edges.filter((edge) => known.has(edge.to_id));
+  }
+
+  /**
    * Write each file whose facts or text changed, as a replacement of its source, and skip the rest.
    *
    * @param facts (readonly (readonly [FileModel, FileFacts])[]): each parsed file with the facts it states.
-   * @return ([CodeFile[], InsertWarning[]]): each file's status, and the warnings of the writes.
+   * @param gone (Map<string, string>): by file entity id, the paths this run did not find; a file that takes over such an entity, as after a rename that changes only letter case, retires the old path's source.
+   * @param out (RunOutput): the run's file statuses, warnings, and skipped files, appended to.
+   * @return (Promise<void>): nothing.
    */
-  private async write(facts: readonly (readonly [FileModel, FileFacts])[]): Promise<[CodeFile[], InsertWarning[]]> {
+  private async write(
+    facts: readonly (readonly [FileModel, FileFacts])[],
+    gone: Map<string, string>,
+    out: RunOutput,
+  ): Promise<void> {
+    const { files, warnings, skipped } = out;
     const ids = facts.map(([model]) => model.id);
     const stored = await this.graph.read((store, ns) => ops.nodesById(store, ns, L_ENTITY, ids));
     const versions = await this.graph.read((store, ns) =>
@@ -523,8 +658,6 @@ export class Code {
         facts.map(([model]) => model.source.source_id),
       ),
     );
-    const files: CodeFile[] = [];
-    const warnings: InsertWarning[] = [];
     for (const [model, fact] of facts) {
       const source = model.source;
       const path = source.source_id;
@@ -549,26 +682,32 @@ export class Code {
         });
         continue;
       }
-      const result = await this.insert.apply(
-        parseOrThrow(Extraction, fact, "facts"),
-        {
-          source_id: path,
-          parsed_text: source.text,
-          media_type: "text/plain",
-          metadata: { language: source.language },
-          default_event_time: null,
-          warnings: [],
-          replace_source: true,
-          restated: true,
-        },
-        null,
-        null,
-        null,
-        null,
-        false,
-        null,
-        true,
+      const result = await unlessTaken(
+        path,
+        skipped,
+        this.insert.apply(
+          parseOrThrow(Extraction, fact, "facts"),
+          {
+            source_id: path,
+            parsed_text: source.text,
+            media_type: "text/plain",
+            metadata: { language: source.language },
+            default_event_time: null,
+            warnings: [],
+            replace_source: true,
+            restated: true,
+          },
+          null,
+          null,
+          null,
+          null,
+          false,
+          null,
+          true,
+          (tx) => requireOwn(tx, this.graph.namespace, path),
+        ),
       );
+      if (result === null) continue;
       files.push({
         path,
         status: current.length ? "updated" : "added",
@@ -579,8 +718,12 @@ export class Code {
       });
       const notes = result.warnings.filter((w) => w.code !== "placeholder_created");
       warnings.push(...retiredNotes(path, notes, result.source_diff?.retired.length ?? 0, "no longer states them"));
+      const old = gone.get(model.id);
+      if (old !== undefined) {
+        gone.delete(model.id);
+        await this.remove([old], out);
+      }
     }
-    return [files, warnings];
   }
 
   /**
@@ -632,33 +775,26 @@ export class Code {
   }
 
   /**
-   * Retire the sources of indexed files that this run did not index or keep.
+   * Retire the sources of indexed files that are gone, keeping one that another insert wrote to.
    *
-   * @param kept (Set<string>): the source ids this run indexed or kept after skipping.
-   * @param unreadableDirs (readonly string[]): prefixes of unreadable directories and entries of unknown type.
-   * @return ([CodeFile[], InsertWarning[]]): a removed status per retired file, and the warnings.
+   * @param paths (string[]): the source ids.
+   * @param out (RunOutput): the run's file statuses, warnings, and skipped files, appended to.
+   * @return (Promise<void>): nothing.
    */
-  private async remove(
-    kept: Set<string>,
-    unreadableDirs: readonly string[] = [],
-  ): Promise<[CodeFile[], InsertWarning[]]> {
-    const listed = await this.graph.read((store, ns) =>
-      ops.scan((skip, limit) => ops.listEntities(store, ns, { type: "File", skip, limit, placeholder: false })),
-    );
-    const files: CodeFile[] = [];
-    const warnings: InsertWarning[] = [];
-    for (const entity of listed) {
-      const path = entity.properties.path;
-      if (
-        typeof path !== "string" ||
-        kept.has(path) ||
-        unreadableDirs.some((d) => d === "" || path.startsWith(d)) ||
-        !Object.hasOwn(entity.properties, "digest")
-      ) {
-        continue;
-      }
+  private async remove(paths: string[], { files, warnings, skipped }: RunOutput): Promise<void> {
+    const versions = await this.graph.read((store, ns) => currentVersions(store, ns, paths));
+    for (const path of paths) {
+      if (!versions.has(path)) continue;
       const at = now();
-      const removed = await this.graph.write((tx, ns) => ops.removeSource(tx, ns, path, at, at, this.graph.caps()));
+      const removed = await unlessTaken(
+        path,
+        skipped,
+        this.graph.write(async (tx, ns) => {
+          await ops.lockKeys(tx, ns, [sourceNodeId(path)]);
+          await requireOwn(tx, ns, path);
+          return ops.removeSource(tx, ns, path, at, at, this.graph.caps());
+        }),
+      );
       if (removed === null) continue;
       const [retired, notes] = removed;
       files.push({
@@ -673,7 +809,6 @@ export class Code {
       const sourced = notes.map((w) => ({ ...w, source_id: path }));
       warnings.push(...retiredNotes(path, sourced, retired.length, "was removed"));
     }
-    return [files, warnings];
   }
 }
 

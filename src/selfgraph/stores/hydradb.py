@@ -1259,16 +1259,19 @@ class HydraDBStore(AutoCommitStore):
         else:
             pattern = _keyed("n", label, equals, params)
             where = [_same("n", "ns", "ns")]
-        split = None
-        for i, (key, values) in enumerate(sorted((any_of or {}).items())):
-            if key != "id":
-                unique = _unique_values(values)
-                pred = f"n.`{require_identifier(key)}` IN $in{i}"
-                seeks = _prop_in_cost(unique) <= _PROP_IN_KEYS
-                where.append(pred if seeks else f"NOT (NOT {pred})")
-                params[f"in{i}"] = unique
-                if seeks and split is None and order_by == "id":
-                    split = f"in{i}"
+        lists = {
+            f"in{i}": (key, _unique_values(values))
+            for i, (key, values) in enumerate(sorted((any_of or {}).items()))
+            if key != "id"
+        }
+        seeks = [name for name, (_, unique) in lists.items() if _prop_in_cost(unique) <= _PROP_IN_KEYS]
+        if not seeks and ids is None and order_by == "id":
+            seeks = list(lists)[:1]
+        for name, (key, unique) in lists.items():
+            pred = f"n.`{require_identifier(key)}` IN ${name}"
+            where.append(pred if name in seeks else f"NOT (NOT {pred})")
+            params[name] = unique
+        split = seeks[0] if seeks and order_by == "id" else None
         where_after("n.sid", id_gt, where, params)
         ob = "sid" if order_by == "id" else require_identifier(order_by, "order_by")
         match = _seek("n", None, "iids") if pattern is None else f"MATCH ({pattern})"

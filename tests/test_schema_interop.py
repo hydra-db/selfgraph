@@ -1,10 +1,13 @@
+import json
 import logging
+from pathlib import Path
 
 import pytest
 from helpers import cli, fresh_graph, json_file, mcp_session, run
 
 from selfgraph import Schema, ValidationError
 from selfgraph._neo4j_schema import to_neo4j
+from selfgraph.cli import main
 
 NEO4J = {
     "node_types": [
@@ -358,6 +361,44 @@ def test_constraint_property_names_must_be_a_list():
                 }
             )
         assert exc.value.field == "property_names"
+
+
+OSSIE = json.loads((Path(__file__).parent / "fixtures" / "ossie.json").read_text())
+
+
+@pytest.mark.parametrize("name", ["round_trip", "built_in_names"])
+def test_ossie_import_is_the_inverse_of_the_export(name):
+    schema = Schema.model_validate(OSSIE[name])
+    assert Schema.from_ossie(schema.to_ossie()) == (schema, [])
+
+
+def test_ossie_import_drops_a_joined_max_count_stricter_than_the_document():
+    schema, warnings = Schema.from_ossie(OSSIE["joins"])
+    assert schema.relations == Schema.model_validate({"relations": OSSIE["joined"]["relations"]}).relations
+    assert warnings == OSSIE["joined"]["warnings"]
+
+
+def test_ossie_import_reads_a_published_document_and_lists_what_it_drops():
+    schema, warnings = Schema.from_ossie(OSSIE["document"])
+    assert schema == Schema.model_validate(OSSIE["schema"])
+    assert warnings == OSSIE["warnings"]
+
+
+@pytest.mark.parametrize(("document", "message"), OSSIE["malformed"])
+def test_ossie_import_rejects_a_malformed_document(document, message):
+    with pytest.raises(ValidationError) as err:
+        Schema.from_ossie(document)
+    assert (str(err.value), err.value.code) == (message, "invalid_argument")
+
+
+def test_cli_imports_an_ossie_ontology_with_warnings_on_stderr(capsys, tmp_path):
+    path = json_file(tmp_path, "ossie.json", OSSIE["document"])
+    assert (
+        main(["--store", "sqlite", "--uri", str(tmp_path / "g.db"), "schema", "import", "--from", "ossie", path]) == 0
+    )
+    out, err = capsys.readouterr()
+    assert Schema.model_validate_json(out) == Schema.model_validate(OSSIE["schema"])
+    assert all(f"schema import: {warning}" in err for warning in OSSIE["warnings"])
 
 
 def test_cli_and_mcp_convert_schemas(capsys, tmp_path):
