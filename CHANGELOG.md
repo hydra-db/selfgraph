@@ -10,6 +10,10 @@ under Unreleased here.
 
 ## Unreleased
 
+### Changed
+
+- With a schema that uses `parent`, the type filters of `entities.list`, `entities.iterate`, `entities.find`, and `search`, and `--type` on `export mermaid` and `export dot`, now also return the subtypes of the type you name (#1901).
+
 ## 0.4.0
 
 ### Added
