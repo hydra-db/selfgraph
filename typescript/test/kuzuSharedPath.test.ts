@@ -1,8 +1,9 @@
-import { mkdirSync, symlinkSync } from "node:fs";
+import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Schema } from "../src/index.js";
 import { KuzuStore, SelfGraph } from "../src/index.js";
+import { realTarget } from "../src/internal/filePath.js";
 import { tempKuzu, uniqueNs } from "./helpers.js";
 
 const MAX_ONE: Schema = {
@@ -134,6 +135,18 @@ describe("two KuzuStore instances over one database", () => {
       expect((await again.entities.list()).items.map((e) => e.name).sort(), linked).toEqual(["Alice", "Bob"]);
       await again.close();
     }
+  });
+
+  it.skipIf(process.platform === "win32")("follow a symlink as the OS does, and end on a loop", () => {
+    const dir = realpathSync.native(dirname(tempKuzu("selfgraph-link-")));
+    mkdirSync(join(dir, "real", "sub"), { recursive: true });
+    symlinkSync("real/sub", join(dir, "hop"));
+    symlinkSync("hop/../graph.kuzu", join(dir, "link"));
+    symlinkSync("missing/../loop", join(dir, "loop"));
+    writeFileSync(join(dir, "graph.kuzu"), "");
+    writeFileSync(join(dir, "real", "graph.kuzu"), "");
+    expect(realTarget(join(dir, "link"))).toBe(join(dir, "real", "graph.kuzu"));
+    expect(realTarget(join(dir, "loop"))).toBe(join(dir, "loop"));
   });
 
   it("share one write queue, and drop it with the database", async () => {
