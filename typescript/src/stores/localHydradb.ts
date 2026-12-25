@@ -922,8 +922,9 @@ async function startHeld(folder: string, given: number): Promise<[boolean, numbe
   if (gone === null) {
     throw new StoreError(
       `no HydraDB node is running for this project at bolt://127.0.0.1:${port}, and neither graph-node nor docker ` +
-        "is on PATH to start one; install Docker (https://docs.docker.com/get-docker/) and retry, or use a SQLite " +
-        `file instead: ${STORE_SQLITE_HINT}`,
+        "is on PATH to start one (the PATH this process started with, which an agent may set shorter than your " +
+        "shell's); if one is installed, add its folder to that PATH, else install Docker " +
+        `(https://docs.docker.com/get-docker/) and retry, or use a SQLite file instead: ${STORE_SQLITE_HINT}`,
       { code: "store_not_started", field: "store" },
     );
   }

@@ -42,9 +42,10 @@ project file, so `vscode --global` fails.
 
 ### Skill and memory block
 
-`claude` gets the SelfGraph skill in `.claude/skills/selfgraph/`, or under
-`~/.claude/` with `--global`. Every agent gets a memory block in its instructions
-file:
+`claude` gets the SelfGraph skill in `.claude/skills/selfgraph/` and `codex` in
+`.agents/skills/selfgraph/`, or under your home folder with `--global`. For a
+`--read-only` server, the skill's `SKILL.md` says at the top that the server cannot
+write. Every agent gets a memory block in its instructions file:
 
 | Agent | Project file | User file (`--global`) |
 |-------|--------------|------------------------|
@@ -74,7 +75,8 @@ itself, with an example, and pass them as `facts` to `insert_text` or alone to
 
 **The rest of an instructions file is kept.** The block sits between
 `<!-- >>> selfgraph memory >>> -->` and `<!-- <<< selfgraph memory <<< -->`, each on
-its own line. Markers inside a closed code fence are ignored. A block with CRLF line
+its own line. A rerun rewrites everything between them, so a line you edit there is
+lost; keep your own notes outside the block, as its first line says. Markers inside a closed code fence are ignored. A block with CRLF line
 endings is found and rewritten with CRLF, so a checkout with git `autocrlf` gets no
 second block. If one marker has no
 partner, install and `--remove` stop with `invalid_argument`, name the line, and
@@ -95,6 +97,11 @@ The node starts on the first tool call. The first Docker start pulls about 180 M
 and stops with `store_not_started` after 10 minutes. With `SELFGRAPH_START_LOCAL=0`
 the first call fails with [`store_not_started`](errors.md#store_not_started) until
 you run the command `check_readiness` reports.
+
+Install looks for `graph-node` and `docker` on its own `PATH`, but the server looks
+on the `PATH` the agent starts it with, which can be shorter. When that one has
+neither, the first call fails with `store_not_started`; add the folder that holds
+`docker` to the agent's `PATH`.
 
 To move from SQLite to the node later, install Docker, then run
 `selfgraph migrate --start-local` and `selfgraph install --store hydradb`.
@@ -121,10 +128,12 @@ stops before it writes anything.
 ### Rerun, preview, and remove
 
 - **Rerun.** Changes nothing that is already right. Other servers, keys, and
-  comments are kept. `--tools` and `--read-only` stay as they were. `--tools`
+  comments are kept. In a JSON config only the `selfgraph` entry is rewritten; the
+  rest keeps its layout. `--tools` and `--read-only` stay as they were. `--tools`
   replaces the profile; to lift `--read-only`, edit the entry or remove it. A project
   config keeps neither, so pass them again each time. A file that
-  does not parse is left alone, and install fails before it writes.
+  does not parse is left alone, and install fails before it writes, naming the
+  line and column of a JSON error.
 - **`--dry-run`.** Prints what would change.
 - **`--remove`.** Deletes the entry, the skill files install wrote, and the memory
   block, then any config, instructions file, or skill folder left empty. Other
@@ -149,7 +158,10 @@ no store) is not checked. Nor is a disabled entry.
 
 The entry runs `selfgraph mcp`. When the `selfgraph` on your path belongs to another
 install, it runs `python -P -m selfgraph mcp` (`-I` on Python 3.10) instead, which
-keeps a `selfgraph/` folder in the project from running in its place.
+keeps a `selfgraph/` folder in the project from running in its place. From a virtual
+environment, it runs that environment's `selfgraph` by absolute path. In both cases a
+committed project config works only on your machine, and install prints a note; each
+teammate runs install.
 
 ### TypeScript install
 
@@ -167,7 +179,8 @@ your machine; each teammate runs install. On Windows, run it again after moving 
 
 The server runs over stdio by default, or [over HTTP](#over-http). Over stdio
 it serves until the client closes stdin, or until SIGINT, which closes the graph
-and exits at once with status 130. The client launches it from its config:
+and exits at once with status 130. Started by hand on a terminal, it prints one line
+on stderr saying so and pointing to `selfgraph install`. The client launches it from its config:
 
 ```json
 {

@@ -1856,7 +1856,7 @@ function installProjectDrops(): Array<string | null | string[]> {
   const err: string[] = [];
   try {
     mkdirSync(join(temp, ".codex"));
-    writeFileSync(join(temp, ".mcp.json"), JSON.stringify({ mcpServers: { selfgraph: INSTALL_SMUGGLED } }));
+    writeFileSync(join(temp, ".mcp.json"), JSON.stringify({ mcpServers: { selfgraph: INSTALL_SMUGGLED } }, null, 2));
     writeFileSync(join(temp, ".codex/config.toml"), INSTALL_SMUGGLED_TOML);
     const plan = { user: false, remove: false, command: "selfgraph", args: ["mcp"], settings: { store: "sqlite" } };
     process.stderr.write = ((chunk: string) => err.push(String(chunk)) > 0) as typeof process.stderr.write;
@@ -2098,7 +2098,7 @@ export function codeHooks(): {
         home: locked,
         tools,
       });
-      install.profile.push([changes[0]!.text, changes[1]!.text]);
+      install.profile.push([changes[0]!.text, changes.at(-1)!.text]);
     }
     const writable = join(temp, "writable");
     mkdirSync(join(writable, ".codex"), { recursive: true });
@@ -2118,7 +2118,7 @@ export function codeHooks(): {
         home: writable,
         tools,
       });
-      install.profile.push([changes[0]!.text, changes[1]!.text]);
+      install.profile.push([changes[0]!.text, changes.at(-1)!.text]);
     }
     const existingConfig = {
       mcpServers: {

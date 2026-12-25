@@ -212,8 +212,10 @@ it("reports a missing local node in readiness with the command that starts it", 
   const starting = buildGraph({ ...DEFAULT_SETTINGS, store: "hydradb" });
   expect((await starting.readiness()).error).toBe(
     `no HydraDB node is running for this project at bolt://127.0.0.1:${port}, and neither graph-node nor docker ` +
-      "is on PATH to start one; install Docker (https://docs.docker.com/get-docker/) and retry, or use a SQLite file " +
-      'instead: pass store: "sqlite" (or SELFGRAPH_STORE=sqlite)',
+      "is on PATH to start one (the PATH this process started with, which an agent may set shorter than your " +
+      "shell's); if one is installed, add its folder to that PATH, else install Docker " +
+      '(https://docs.docker.com/get-docker/) and retry, or use a SQLite file instead: pass store: "sqlite" (or ' +
+      "SELFGRAPH_STORE=sqlite)",
   );
   await starting.close();
 });

@@ -1299,3 +1299,16 @@ def test_issue_1296_insert_text_skips_a_source_that_already_holds_the_text_unles
     again = cli(g, args, capsys)
     assert again["relations"] == [] and [w["code"] for w in again["warnings"]] == ["source_unchanged"]
     assert cli(g, [*args, "--force"], capsys)["relations"]
+
+
+def test_mcp_started_on_a_terminal_says_on_stderr_that_it_serves_over_stdio(capsys, monkeypatch):
+    from selfgraph.mcp import server
+
+    monkeypatch.setattr(server, "run_stdio", lambda settings, **schedule: None)
+    for tty in (True, False):
+        monkeypatch.setattr(sys.stdin, "isatty", lambda tty=tty: tty)
+        assert main(["--store", "kuzu", "--uri", "x.kuzu", "mcp"]) == 0
+    assert capsys.readouterr().err == (
+        "selfgraph mcp: serving MCP over stdio, waiting for a client on stdin; run `selfgraph install` to set up an "
+        "agent that starts it\n"
+    )

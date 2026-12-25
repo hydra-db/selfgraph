@@ -793,8 +793,9 @@ def ensure_node(folder: str, port: int, start: bool = False) -> tuple[bool, int]
         if gone is None:
             raise StoreError(
                 f"no HydraDB node is running for this project at bolt://127.0.0.1:{port}, and neither graph-node nor "
-                f"docker is on PATH to start one; install Docker (https://docs.docker.com/get-docker/) and retry, or "
-                f"use a SQLite file instead: {STORE_SQLITE_HINT}",
+                f"docker is on PATH to start one (the PATH this process started with, which an agent may set shorter "
+                f"than your shell's); if one is installed, add its folder to that PATH, else install Docker "
+                f"(https://docs.docker.com/get-docker/) and retry, or use a SQLite file instead: {STORE_SQLITE_HINT}",
                 code="store_not_started",
                 field="store",
             )
