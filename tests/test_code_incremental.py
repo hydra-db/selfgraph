@@ -76,6 +76,152 @@ def test_edit_rename_and_delete_retire_what_the_files_no_longer_contain(tmp_path
         run(g.code.index(str(root), remove_missing="no"))
 
 
+def current(g, type: str) -> list[tuple[str, str]]:
+    """List the endpoints of the current relations of a type.
+
+    @param g (SelfGraph): the graph.
+    @param type (str): the relation type.
+    @return (list[tuple[str, str]]): each relation's endpoints, sorted.
+    """
+    return sorted((r.from_entity, r.to_entity) for r in run(g.relations.list(type=type, limit=100)).items)
+
+
+@pytest.mark.parametrize("remove_missing", [True, False])
+def test_a_case_only_rename_retires_the_old_path(tmp_path, remove_missing):
+    root = tree(tmp_path, {"Util.py": "def audit():\n    pass\n\n\ndef helper():\n    audit()\n"})
+    g = fresh_graph("code-case")
+    run(g.code.index(str(root)))
+    assert current(g, "CALLS") == [("function:util.py:helper", "function:util.py:audit")]
+    (root / "Util.py").rename(root / "util.py")
+    (root / "util.py").write_text("def audit():\n    pass\n\n\ndef helper():\n    pass\n", encoding="utf-8")
+    renamed = run(g.code.index(str(root), remove_missing=remove_missing))
+    assert statuses(renamed) == {"Util.py": "removed", "util.py": "added"}
+    assert current(g, "CALLS") == []
+    assert len(current(g, "CONTAINS")) == 2
+    assert statuses(run(g.code.index(str(root)))) == {}
+
+
+def test_a_source_another_insert_stored_under_a_code_path_is_never_retired(tmp_path):
+    root = tree(tmp_path, {"app.py": "def main():\n    pass\n", "b.py": "def b():\n    pass\n"})
+    g = fresh_graph("code-taken")
+    note = {
+        "entities": [{"type": "Person", "name": "Ann"}, {"type": "Service", "name": "App"}],
+        "relations": [{"from_entity": "person:ann", "type": "OWNS", "to_entity": "service:app"}],
+    }
+    run(g.insert.facts(note, source_id="app.py"))
+    first = run(g.code.index(str(root)))
+    message = "another insert stored a source under this path; retire it or store it under another id"
+    assert [s.model_dump() for s in first.skipped] == [{"path": "app.py", "reason": "source_taken", "message": message}]
+    assert statuses(first) == {"b.py": "added"}
+    run(g.insert.facts(note, source_id="b.py"))
+    (root / "b.py").unlink()
+    second = run(g.code.index(str(root)))
+    assert [(s.path, s.reason) for s in second.skipped] == [("app.py", "source_taken"), ("b.py", "source_taken")]
+    assert (statuses(second), second.totals.retired) == ({}, 0)
+    assert current(g, "OWNS") == [("person:ann", "service:app")]
+    run(g.sources.retire("app.py"))
+    run(g.insert.text((root / "app.py").read_text(encoding="utf-8"), source_id="app.py", facts=note))
+    run(g.sources.retire("app.py"))
+    assert statuses(run(g.code.index(str(root)))) == {"app.py": "added"}
+    (root / "app.py").write_text("def start():\n    pass\n", encoding="utf-8")
+    assert statuses(run(g.code.index(str(root)))) == {"app.py": "updated"}
+
+
+def test_languages_keeps_edges_to_files_an_earlier_run_indexed(tmp_path):
+    root = tree(
+        tmp_path,
+        {
+            "a.ts": 'import { help } from "./b.js";\n\nexport function run() {\n  help();\n}\n',
+            "b.js": "export function help() {}\n",
+        },
+    )
+    g = fresh_graph("code-languages")
+    run(g.code.index(str(root), languages=["typescript"]))
+    assert current(g, "CALLS") == []
+    run(g.code.index(str(root)))
+    calls = [("function:a.ts:run", "function:b.js:help")]
+    assert current(g, "CALLS") == calls
+    again = run(g.code.index(str(root), languages=["typescript"], limits={"files": 1}))
+    assert [(f.path, f.status) for f in again.files] == [("a.ts", "unchanged")]
+    assert [(s.path, s.reason) for s in again.skipped] == [("b.js", "not_selected")]
+    assert (current(g, "CALLS"), current(g, "IMPORTS")) == (calls, [("file:a.ts", "file:b.js")])
+    (root / "b.js").unlink()
+    assert statuses(run(g.code.index(str(root), languages=["typescript"]))) == {"a.ts": "updated", "b.js": "removed"}
+    assert current(g, "CALLS") == []
+
+
+def test_a_file_whose_path_a_note_took_gets_no_edges_or_placeholders(tmp_path):
+    root = tree(
+        tmp_path,
+        {"app.py": "def main():\n    pass\n", "b.py": "from app import main\n\n\ndef run():\n    main()\n"},
+    )
+    g = fresh_graph("code-taken-edges")
+    run(g.insert.text("Ann owns the app.", source_id="app.py", facts={}, metadata={"language": "python"}))
+    result = run(g.code.index(str(root)))
+    assert [(s.path, s.reason) for s in result.skipped] == [("app.py", "source_taken")]
+    assert statuses(result) == {"b.py": "added"}
+    assert (current(g, "CALLS"), current(g, "IMPORTS")) == ([], [])
+    assert run(g.entities.list(placeholder=True)).items == []
+
+
+def test_a_narrowed_run_links_only_to_declarations_the_index_holds(tmp_path):
+    root = tree(
+        tmp_path,
+        {
+            "a.ts": 'import { help } from "./b.js";\n\nexport function run() {\n  help();\n}\n',
+            "b.js": "export function help() {}\n",
+            "c.js": "export function declaredInAnotherFile() {}\n",
+        },
+    )
+    g = fresh_graph("code-narrow")
+    run(g.code.index(str(root)))
+    calls = [("function:a.ts:run", "function:b.js:help")]
+    assert current(g, "CALLS") == calls
+    text = 'import { fresh, help } from "./b.js";\n\nexport function run() {\n  help();\n  fresh();\n}\n'
+    (root / "a.ts").write_text(text, encoding="utf-8")
+    (root / "b.js").write_text("export function help() {}\nexport function fresh() {}\n", encoding="utf-8")
+    assert statuses(run(g.code.index(str(root), languages=["typescript"]))) == {"a.ts": "updated"}
+    assert current(g, "CALLS") == calls
+    assert run(g.entities.list(placeholder=True)).items == []
+    for limits, name in (({"files": 1}, "files limit of 1"), ({"total_bytes": 90}, "total_bytes limit of 90")):
+        with pytest.raises(ValidationError, match=f"languages not selected exceed the {name}"):
+            run(g.code.index(str(root), languages=["typescript"], limits=limits))
+    run(g.code.index(str(root)))
+    assert current(g, "CALLS") == [("function:a.ts:run", "function:b.js:fresh"), *calls]
+
+
+@pytest.mark.parametrize(("method", "gone"), [("_apply_facts", False), ("_in_tx", True)])
+def test_a_note_stored_while_the_index_runs_is_kept(tmp_path, monkeypatch, method, gone):
+    root = tree(tmp_path, {"app.py": "def main():\n    pass\n"})
+    g = fresh_graph("code-race")
+    run(g.code.index(str(root)))
+    if gone:
+        (root / "app.py").unlink()
+    else:
+        (root / "app.py").write_text("def start():\n    pass\n", encoding="utf-8")
+    note = {
+        "entities": [{"type": "Person", "name": "Ann"}, {"type": "Service", "name": "App"}],
+        "relations": [{"from_entity": "person:ann", "type": "OWNS", "to_entity": "service:app"}],
+    }
+    write = getattr(g, method)
+
+    async def late(*args, **kwargs):
+        """Store the note just before the index writes.
+
+        @param args (tuple): the write's arguments.
+        @param kwargs (dict): the write's keyword arguments.
+        @return (Any): what the write returns.
+        """
+        monkeypatch.setattr(g, method, write)
+        await g.insert.facts(note, source_id="app.py")
+        return await write(*args, **kwargs)
+
+    monkeypatch.setattr(g, method, late)
+    result = run(g.code.index(str(root)))
+    assert [(s.path, s.reason) for s in result.skipped] == [("app.py", "source_taken")]
+    assert (statuses(result), current(g, "OWNS")) == ({}, [("person:ann", "service:app")])
+
+
 def test_retirements_warn_once_per_file_and_the_result_has_run_totals(tmp_path):
     root = tree(
         tmp_path,

@@ -595,7 +595,7 @@ and the MCP `get_schema` tool takes `format: "ossie"`.
 
 | SelfGraph | Ossie |
 |-----------|-------|
-| Entity type | An `EntityType` concept, with `extends: [parent]`. |
+| Entity type | An `EntityType` entry of `concepts`, with its `name` and `extends: [parent]`. |
 | Property | A `ManyToOne` relationship to the built-in value type (`json` becomes `String`). |
 | Relation type | A relationship under each `from` type, one per `to` type (`Any` when none), named by the type, plus the `to` type when there are several. |
 | `from.max_count: 1` | `ManyToOne`, or `OneToOne` when `to.max_count` is 1 too. |

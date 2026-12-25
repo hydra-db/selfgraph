@@ -33,6 +33,7 @@ OPTIONS: dict[str, str] = {
     "clear": "Names of the fields to clear.",
     "context_format": "How the context text is laid out.",
     "contradiction": "What to do when a relation breaks a schema max_count; default the server's mode.",
+    "counts": "true returns {draft, counts}, with how many items hold each type and property.",
     "cursor": "next_cursor of the previous page; omit it for the first page.",
     "depth": "Most hops to walk from the start.",
     "direction": "out follows relations the way they point, in against it, both either way.",

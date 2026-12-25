@@ -129,6 +129,7 @@ such as `curl URL | selfgraph insert facts -` gets the whole input.
 | `mcp` | Runs the [MCP](mcp.md) server over stdio with the global flags, or over streamable HTTP with `--transport http`, `--host`, `--port`, `--token`, and `--allowed-host` ([over HTTP](mcp.md#over-http)). `--tools` picks the [tool profile](mcp.md#tool-profiles), `--read-only` serves only its read tools, `--pin-namespace` keeps it in one namespace, and `--allow-remote-code` lets `index_code` fetch remote git URLs. |
 | `studio` | Opens [Studio](studio.md), a web app on `127.0.0.1` to browse and repair the graph, with `--port`, `--no-open`, and `--read-only`. Needs the `mcp` extra; Python only. |
 | `install` | Adds the MCP server to an agent's config. See [`install`](#install). |
+| `analyze` | Indexes this folder's code and docs, sets up an agent, and prints a first query. See [`analyze`](#analyze). |
 | `schema codegen FILE` | Emits [typed models](schema.md#generating-typed-models) in the CLI's SDK language. `-` reads schema JSON from stdin. |
 | `schema from-tables FILE` | Drafts schema JSON from table metadata, reading no rows and opening no connection. `-` reads stdin. |
 | `schema` | Prints the active schema, `--schema` or else the namespace's stored one, or `null` with a hint on stderr. `schema import FILE` and `schema export` convert from and to a [Neo4j graph schema](schema.md#neo4j-graph-schema-interop); `schema export --to ossie` prints an [Apache Ossie ontology](schema.md#apache-ossie-export-and-import), and `schema import --from ossie FILE` reads one. `schema suggest` [suggests a schema](schema.md#suggesting-a-schema-from-the-graph) from the stored types, with `--extend`, `--min-count N`, `--counts`, and `--format selfgraph` or `neo4j`. Importing a file that is already a SelfGraph schema fails with a hint to pass it as `--schema`. |
@@ -228,6 +229,31 @@ install ran in, so every project opens the same file. The Claude Code skill's
 `scripts/readiness.sh` exports the entry's store, uri, database, tenant, sub-tenant, and namespace, so it checks
 the store the server opens. A value that holds a credential is never written there; the
 script reads it from the environment it runs in.
+
+### `analyze`
+
+```bash
+selfgraph analyze claude
+selfgraph --store sqlite analyze
+```
+
+`analyze [AGENT ...]` goes from an empty project to an agent that can read
+its graph:
+
+1. Works out the same files as [`install`](#install), and stops if a check fails.
+2. Runs `code index .`, then `sync docs` when the folder has a `docs` folder. It uses
+   the store in the agent's entry, so the agent reads the graph it builds. Code of files
+   that are gone stays; `code index .` retires it.
+3. Writes the agent's files.
+4. Prints what was indexed, what calls the most called function in the first
+   1,000 calls, not counting calls to itself, and the command that asks for it again.
+
+It never calls an LLM, whatever LLM settings are given, so docs go through the
+regex or spaCy [extraction tier](tiers.md). Reading code needs the grammars
+([Code](code.md)). If indexing fails, no agent file is written. It exits 1 when a
+docs file fails to sync, and stops with `invalid_argument` when the named agents'
+entries open different stores or namespaces, or an in-memory store. Other settings come
+from the first agent's entry. Run it again at any time; unchanged files are skipped.
 
 ### `retrieve`
 
