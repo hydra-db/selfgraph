@@ -185,6 +185,12 @@ const REQUESTED = [
   "function:ts/shapes.ts:defaulted endpoint:get-/api/accounts/{id} [6] route",
   "function:ts/shapes.ts:chosen endpoint:post-/orders [7] method",
   "function:ts/shapes.ts:given endpoint:post-/orders [8] name",
+  "function:ts/shapes.ts:body endpoint:post-/orders [13] route",
+  "function:ts/shapes.ts:bodyconfig endpoint:patch-/users/{id} [14] route",
+  "function:ts/shapes.ts:bodyspread endpoint:post-/orders [15] route",
+  "function:ts/shapes.ts:opaque endpoint:get-/api/accounts/{id} [18] host",
+  "function:ts/shapes.ts:opaquespread endpoint:delete-/items/{item_id} [19] host",
+  "function:ts/shapes.ts:opaquebody endpoint:post-/orders [20] host",
 ];
 const EXPRESS_HEAD =
   'import express, { Router } from "express";\nconst app = express();\nconst api = Router();\nfunction h(req, res) {}\n';

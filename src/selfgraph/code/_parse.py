@@ -964,9 +964,8 @@ def _requests(found: dict[int, dict[str, Any]], text: _Text) -> list[Request]:
         line, quote = _line(text, caps["request.verb"])
         at = text.span(caps["request.verb"]).start
         client = text.node(caps["request.client"]) if "request.client" in caps else ""
-        out.append(
-            Request("" if "request.unknown" in caps else method, path, client, origin is not None, at, line, quote)
-        )
+        host = origin is not None or "request.opaque" in caps
+        out.append(Request("" if "request.unknown" in caps else method, path, client, host, at, line, quote))
     return out
 
 

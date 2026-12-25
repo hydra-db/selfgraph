@@ -551,14 +551,15 @@ when exactly one endpoint in the graph matches, so `GET /users/me` with both
 different methods, stays unlinked. A template literal with `${...}`, a
 concatenation, or a variable is never read as a URL. An `axios` call whose config
 sets `baseURL`, or whose `url` sits in a config with a spread or computed key, is
-not linked, since its path may differ.
+not linked, since its path may differ. The config is the last argument each `axios`
+function takes: a `baseURL` in the body of `post`, `put`, or `patch` is data.
 
 `resolution` says how well the call settles the endpoint, best first:
 
 | `resolution` | The call |
 |--------------|----------|
 | `route` | gives the method and a path without a host |
-| `host` | gives an absolute URL, whose host is not checked, so it may be another service |
+| `host` | gives an absolute URL, whose host is not checked, so it may be another service, or passes `axios.get` and the other methods a config that may set `baseURL`: one that is not an object literal, spreads another object, or has a computed key |
 | `method` | leaves the method unknown |
 | `name` | is made on a parameter, a variable, or an indexed declaration that is only named like the client, such as `fetch` in `load({ fetch })` |
 

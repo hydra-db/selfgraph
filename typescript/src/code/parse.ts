@@ -1256,7 +1256,7 @@ function requestsOf(found: Map<number, Map<string, Node>>, text: Text): Request[
       method: caps.has("request.unknown") ? "" : method,
       path,
       client: caps.has("request.client") ? text.node(caps.get("request.client")!) : "",
-      host: origin !== null,
+      host: origin !== null || caps.has("request.opaque"),
       at,
       span: line,
       excerpt: quote,
