@@ -20,6 +20,7 @@ import { loadOptional } from "./internal/optional.js";
 import { cpLen, PY_WORD_CLASS, PY_WS_CLASS, pyRepr, pyStrip } from "./internal/py.js";
 import { setEntrypoint, telemetryOwners } from "./internal/telemetry.js";
 import { summarizeError } from "./llm/index.js";
+import { RESULT_MODELS, TOOL_OPTIONS, TOOL_OUTPUTS } from "./mcpSpec.js";
 import {
   type ContextEvidence,
   DEFAULT_STANCE,
@@ -2026,13 +2027,10 @@ interface CallToolRequest {
   params: { name: string; arguments?: Record<string, unknown> };
 }
 
+type RequestHandler = (request: CallToolRequest, extra: { signal: AbortSignal }) => unknown;
+
 interface McpServerLike {
-  server: {
-    setRequestHandler(
-      schema: unknown,
-      handler: (request: CallToolRequest, extra: { signal: AbortSignal }) => Promise<unknown>,
-    ): void;
-  };
+  server: { setRequestHandler(schema: unknown, handler: RequestHandler): void };
   registerTool(
     name: string,
     config: { description: string; inputSchema: z.ZodType; annotations: ToolAnnotations },
@@ -2103,6 +2101,33 @@ async function respond(
 }
 
 /**
+ * The input schema a tool advertises, with the description of each option.
+ *
+ * @param tool (Tool): the tool.
+ * @return (z.ZodType): the schema.
+ */
+function describedInput(tool: Tool): z.ZodType {
+  const texts = TOOL_OPTIONS[tool.name] ?? {};
+  const shape = Object.entries(tool.input).map(([name, type]) => [
+    name,
+    texts[name] ? (type as z.ZodType).describe(texts[name]) : type,
+  ]);
+  return z.looseObject(Object.fromEntries(shape));
+}
+
+/**
+ * The output schema a tool advertises: its result, or the error result of a failed call.
+ *
+ * @param tool (string): the tool name.
+ * @return (Record<string, unknown>): the JSON Schema; a plain object for a tool with no typed result.
+ */
+export function outputSchema(tool: string): Record<string, unknown> {
+  const output = TOOL_OUTPUTS[tool];
+  if (!output) return { type: "object" };
+  return { ...output, $defs: Object.fromEntries(output.$defs.map((name) => [name, RESULT_MODELS[name]])) };
+}
+
+/**
  * Create an MCP server with the configured profile's tools, only its reads when read-only, requiring @modelcontextprotocol/sdk.
  *
  * @param name (string): the server name.
@@ -2116,16 +2141,23 @@ export async function buildServer(name = "selfgraph"): Promise<McpServerLike> {
     "the MCP server needs '@modelcontextprotocol/sdk'; npm install @modelcontextprotocol/sdk",
     SelfGraphError,
   );
-  const { CallToolRequestSchema } = await loadOptional<{ CallToolRequestSchema: unknown }>(
-    "@modelcontextprotocol/sdk/types.js",
-    "the MCP server needs '@modelcontextprotocol/sdk'",
-    SelfGraphError,
-  );
+  const { CallToolRequestSchema, ListToolsRequestSchema } = await loadOptional<{
+    CallToolRequestSchema: unknown;
+    ListToolsRequestSchema: unknown;
+  }>("@modelcontextprotocol/sdk/types.js", "the MCP server needs '@modelcontextprotocol/sdk'", SelfGraphError);
   const current = settings ?? settingsFromEnv();
   const readOnly = switchSetting(current.read_only);
   const instructions = readOnly ? READ_ONLY_INSTRUCTIONS : INSTRUCTIONS;
   const server = new McpServer({ name, version }, { instructions });
   server.validateToolInput = async (_tool, args) => args;
+  const setHandler = server.server.setRequestHandler.bind(server.server);
+  server.server.setRequestHandler = (schema, handler) =>
+    setHandler(schema, async (request, extra) => {
+      const result = await handler(request, extra);
+      if (schema !== ListToolsRequestSchema) return result;
+      const { tools: listed } = result as { tools: Array<{ name: string }> };
+      return { ...(result as object), tools: listed.map((t) => ({ ...t, outputSchema: outputSchema(t.name) })) };
+    });
   const hinted = new Set<string>();
   const profile = toolsSetting(current.tools);
   const pinned = pinnedNamespace(current);
@@ -2137,7 +2169,7 @@ export async function buildServer(name = "selfgraph"): Promise<McpServerLike> {
       t.name,
       {
         description: t.description,
-        inputSchema: z.looseObject(t.input),
+        inputSchema: describedInput(t),
         annotations: toolAnnotations(t.name, profile, remote),
       },
       (args, extra) => respond(t, args, hinted, tools, extra.signal, undefined, profile),

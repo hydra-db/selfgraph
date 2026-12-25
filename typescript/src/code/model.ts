@@ -79,6 +79,7 @@ export interface SourceFile {
   source_id: string;
   language: string;
   text: string;
+  context?: boolean;
 }
 
 export interface FileModel {

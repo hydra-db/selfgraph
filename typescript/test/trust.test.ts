@@ -1361,8 +1361,8 @@ describe("agent trust over the CLI and MCP", () => {
       "hr",
     );
     expect((cli(["relation", "uncertify", rel.id]).out as { certified_by: null }).certified_by).toBeNull();
-    const ossie = cli(["schema", "export", "--to", "ossie"]).out as { ontology: Array<{ concept: string }> };
-    expect(ossie.ontology[0]!.concept).toBe("Person");
+    const ossie = cli(["schema", "export", "--to", "ossie"]).out as { concepts: Array<{ name: string }> };
+    expect(ossie.concepts[0]!.name).toBe("Person");
     expect((cli(["retrieve", "Ann", "--skip-hubs"]).out as { hubs: string[] }).hubs).toEqual([]);
     const past = ["--known-at", "2000-01-01"];
     expect((cli(["retrieve", "Ann", ...past]).out as { subgraph: { entities: [] } }).subgraph.entities).toEqual([]);

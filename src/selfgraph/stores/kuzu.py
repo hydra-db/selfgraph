@@ -360,6 +360,15 @@ def _make_parent(path: str, engine: str = "Kuzu") -> None:
         ) from exc
 
 
+def _real_path(path: str) -> str:
+    """Resolve a database path through its symlinks, so every spelling shares one database and one log file.
+
+    @param path (str): the database path, not an in-memory one.
+    @return (str): the absolute path of the file itself, which need not exist yet.
+    """
+    return os.path.realpath(os.path.abspath(os.path.expanduser(path)))
+
+
 def _open_here(path: str) -> bool:
     """Report whether this process already holds the Kuzu database at a path.
 
@@ -367,7 +376,7 @@ def _open_here(path: str) -> bool:
     @return (bool): True when a store in this process has it open.
     """
     with _CACHE.lock:
-        return os.path.abspath(os.path.expanduser(path)) in _DATABASES
+        return _real_path(path) in _DATABASES
 
 
 def _check_kuzu_version(
@@ -634,11 +643,10 @@ class KuzuStore(AutoCommitStore):
                 code="invalid_setting",
                 field="uri",
             )
-        path = os.path.expanduser(path)
         if path in ("", ":memory:"):
             key: object = object()
         else:
-            path = key = os.path.abspath(path)
+            path = key = _real_path(path)
         with _CACHE.lock:
             db = _DATABASES.get(key)
             if db is None:

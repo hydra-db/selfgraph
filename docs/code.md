@@ -41,7 +41,7 @@ namespace.
 |--------|---------|---------|
 | `roots` | | One directory, or up to eight that form one graph. With several, each path starts with its root's directory name, so the roots need different names and must not overlap. |
 | `ref` | remote default branch | Branch, tag or commit for every remote root; rejected when all roots are local. |
-| `languages` | every language whose grammar is installed | Language ids to index, such as `["python", "typescript"]`; `typescript` also selects `.tsx` files. Files of other languages are skipped as `not_selected`. |
+| `languages` | every language whose grammar is installed | Language ids to index, such as `["python", "typescript"]`; `typescript` also selects `.tsx` files. Files of other languages are skipped as `not_selected`; one that an earlier run indexed is still read, so edges to what is stored of it stay, and `files` and `total_bytes` bound these files apart from the selected ones. |
 | `ignore` | none | Extra patterns in `.gitignore` syntax, applied at each root after its `.gitignore` and `.selfgraphignore` files. |
 | `remove_missing` | `True` | Retire the files indexed before that this run did not index, except the ones skipped for their language, grammar, or being unreadable, and files under an unreadable directory. See [Incremental runs](#incremental-runs). |
 | `limits` | `files` 5000, `file_bytes` 1 MiB, `total_bytes` 50 MiB, `entries` 200000, `entities` 200000, `relations` 500000 | Bounds on the run. Pass only the ones to change. A file over `file_bytes` is skipped; going over any other bound raises before anything is written. |
@@ -681,6 +681,7 @@ indexed with its `reason`:
 | `not_utf8` | The file is not valid UTF-8. |
 | `unreadable` | The file cannot be read. |
 | `unparsable` | The parser could not read the file. |
+| `source_taken` | Another insert, such as `insert.text`, stored a source under the file's path. [Retire it](resources.md#sources) or store it under another id. |
 
 ## Incremental runs
 
@@ -706,7 +707,11 @@ Run `graph.code.index` again after an edit and only what changed is written:
   `retrieve`, and `entities.find` leave out one that nothing else still states.
 - A file this run skipped as `not_selected`, `no_grammar`, `grammar_missing`, or
   `unreadable`, or any file under a directory that raised `unreadable_directory`,
-  keeps what an earlier run indexed for it, since its text was not read.
+  keeps what an earlier run indexed for it.
+- A file whose path is the id of a source another insert wrote, such as a note, is
+  skipped as `source_taken`. The run neither replaces nor retires that source, and
+  an earlier index of the file stays as it was. Other files link only to what that
+  index holds.
 
 Each file that retired relations adds one `fact_retired_by_source` warning that
 counts them, such as `40 relations were retired: source util/text.py was
@@ -714,9 +719,14 @@ removed`, and its `source_diff.retired` lists their ids. `totals.retired` sums
 them over the run.
 
 A renamed file shows as `removed` under its old path and `added` under its new
-one. Nothing is deleted, so [`diff`](retrieval.md#changes-between-known-times)
-and `as_of` still show the old code. Pass `remove_missing=False` to index part of
-a codebase, such as one folder, without retiring the rest.
+one, also when only letter case changed, which retires the old path even with
+`remove_missing=False`. Nothing is deleted, so [`diff`](retrieval.md#changes-between-known-times)
+and `as_of` still show the old code. Pass `remove_missing=False` to keep the
+files a run did not find.
+
+Index the same root each time, since paths are relative to it. After indexing
+`myapp`, indexing `myapp/src` on its own stores `src/util.py` a second time as
+`util.py`, and a later edit updates only one of the two.
 
 From the command line, `selfgraph code index DIR --watch` indexes again each time
 a file changes, including an ignore file above the root
