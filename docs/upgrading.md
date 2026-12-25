@@ -93,6 +93,8 @@ real path. Symlinks to a folder are not affected.
   time to read them.
 - A `provider=` reranker runs only where reranking would run `embeddings`, such as
   `level="max"` or `rerank="embeddings"`, not at the default level ([tiers](tiers.md#rules)).
+- The Ossie export renames two keys. Before: `doc["ontology"][0]["concept"]`. After:
+  `doc["concepts"][0]["name"]`. Export again to replace saved documents.
 - With a schema that gives `Manager` the parent `Person`, a type filter now includes
   subtypes. Before: `entities.list(type="Person")` left managers out. After: it returns
   them too, so check `entity.type == "Person"` where you want only that type.

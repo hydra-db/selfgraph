@@ -1292,6 +1292,35 @@ export function planInstall(
   return changes;
 }
 
+/**
+ * The SELFGRAPH_* variables in an entry's env, by setting key.
+ *
+ * @param text (string): the config text.
+ * @param key (string | null): the object that holds the servers, or null for a TOML file.
+ * @return (Record<string, string>): each setting key, such as uri, and its value.
+ */
+function envSettings(text: string, key: string | null): Record<string, string> {
+  const env = Object.entries(entryEnv(text, key)).filter(([name]) => name.startsWith("SELFGRAPH_"));
+  return Object.fromEntries(env.map(([name, value]) => [name.slice(10).toLowerCase(), value]));
+}
+
+/**
+ * Read the settings and working folder each planned server entry starts with.
+ *
+ * @param changes (Change[]): the planned changes.
+ * @return (Array<[Record<string, string>, string | null]>): the settings and the cwd, or null, of each entry written.
+ */
+export function installedSettings(changes: Change[]): Array<[Record<string, string>, string | null]> {
+  return changes.flatMap((c) => {
+    if (!c.packages || c.text === null) return [];
+    const key = AGENT_SPECS[c.agent]!.key;
+    const servers = key === null ? null : (parseJson(c.text, "") as Record<string, unknown>)[key];
+    const entry = isPlainObject(servers) ? servers[SERVER] : null;
+    const cwd = isPlainObject(entry) && typeof entry.cwd === "string" && entry.cwd ? entry.cwd : null;
+    return [[{ ...envSettings(c.text, key), ...entrySettings(c.text, key) }, cwd]];
+  });
+}
+
 /** Diff a planned file. @param change (Change): plan. @return (string[]): redacted unified diff. */
 function diff(change: Change): string[] {
   const split = (text: string | null): string[] => (text ? text.replace(/\n$/, "").split("\n") : []);

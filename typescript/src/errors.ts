@@ -129,7 +129,7 @@ export const WARNING_HINTS: Readonly<Record<string, string>> = {
   cardinality_violation:
     "An entity has fewer relations of a type in this insert than the schema's `min_count`. Add the missing relations, or check the schema with the user.",
   contradiction:
-    "A relation breaks `max_count` against the graph, and both relations stay current. Decide which fact holds; when the newer one replaces the older, contradiction mode `supersede` retires the older.",
+    "A relation breaks `max_count` against the graph, or a merge left opposite stances on one value, and both facts stay current. Decide which fact holds; when the newer one replaces the older, contradiction mode `supersede` retires the older.",
   contradiction_out_of_order:
     "A relation just written ranks among the oldest at an endpoint, so it was stored as history, already invalidated. Check its `event_time` if it should be current.",
   relation_superseded:
@@ -221,7 +221,7 @@ const MCP_WARNING_HINTS: Readonly<Record<string, string>> = {
 };
 const CORE_WARNING_HINTS: Readonly<Record<string, string>> = {
   contradiction:
-    "A relation breaks `max_count` against the graph, and both relations stay current. Decide which fact holds; the older fact stays current, and the user can restart the server with `--tools write` to retire it.",
+    "A relation breaks `max_count` against the graph, or a merge left opposite stances on one value, and both facts stay current. Decide which fact holds; the older fact stays current, and the user can restart the server with `--tools write` to retire it.",
   preference_value_changed:
     "A preference gave a subject's key a new value, and the preferences with other values stay current; retrieve marks them as a conflict, newest first. Decide which holds; the older preference stays current, and the user can restart the server with `--tools write` to delete it.",
   entity_merged:
