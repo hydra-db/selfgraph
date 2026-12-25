@@ -668,6 +668,11 @@ export function assembleExtraction(
   for (const dec of tagged(rawDecisions)) {
     const mark = journal.length;
     const actorId = resolve(dec.actor_name);
+    const named = [dec.outcome_name, ...(dec.steps ?? []).flatMap((s) => [s.from_name, s.to_name])];
+    if (dec.actor_name != null && actorId === null && rejected.has(norm(dec.actor_name))) {
+      lost.push([dec.title, ...named].filter((name): name is string => name != null));
+      continue;
+    }
     let tid = "";
     const valid = admitted(warnings, "decision", () => {
       requireOptionalText("decision summary", dec.summary, true);
@@ -676,8 +681,7 @@ export function assembleExtraction(
     });
     if (!valid) {
       rollback(mark);
-      const ends = [dec.actor_name, dec.outcome_name, ...(dec.steps ?? []).flatMap((s) => [s.from_name, s.to_name])];
-      lost.push(ends.filter((name): name is string => name != null));
+      lost.push([dec.actor_name, ...named].filter((name): name is string => name != null));
       continue;
     }
     const stepIds: string[] = [];

@@ -657,7 +657,7 @@ class LLMExtractor(_WarningSink):
             values for one property.
         @param schema (Schema | None): endpoint types for resolving ambiguous names, and the types relation ids use.
         @param lost (list[list[str]] | None): receives, per relation, preference, or decision dropped with a warning,
-            the names of it that did resolve.
+            the names of it that did resolve, or for a decision whose actor was dropped its title and other names.
         @param stored (frozenset[str]): the lowercased names a stored entity has, which keep the Thing fallback.
         @return (Extraction): the assembled facts.
         """
@@ -928,6 +928,10 @@ class LLMExtractor(_WarningSink):
         for dec in tagged(raw_decisions):
             mark = len(journal)
             actor_id = resolve(dec.actor_name)
+            named = [dec.outcome_name, *(n for s in dec.steps for n in (s.from_name, s.to_name))]
+            if dec.actor_name is not None and actor_id is None and _norm(dec.actor_name) in rejected:
+                lost.append([name for name in (dec.title, *named) if name is not None])
+                continue
             try:
                 _require_optional_text("decision summary", dec.summary, lines=True)
                 _require_optional_text("decision rationale", dec.rationale, lines=True)
@@ -935,8 +939,7 @@ class LLMExtractor(_WarningSink):
             except ValidationError as exc:
                 rollback(mark)
                 _dropped(sink, "decision", exc)
-                ends = [dec.actor_name, dec.outcome_name, *(n for s in dec.steps for n in (s.from_name, s.to_name))]
-                lost.append([name for name in ends if name is not None])
+                lost.append([name for name in (dec.actor_name, *named) if name is not None])
                 continue
             step_ids: list[str] = []
             for step in dec.steps:

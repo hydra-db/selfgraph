@@ -303,10 +303,12 @@ describe("built CLI against Kuzu", () => {
     const lines = (cli([...args, "--entity", "t:anvil", "--timeline"]).out as string).trimEnd().split("\n");
     expect(lines.slice(1).map((line) => line.split(" ").slice(1).join(" "))).toEqual([
       "entity_created t:anvil",
-      `relation_added ${rel.id} revision 1`,
-      `relation_certified ${rel.id} revision 1`,
+      `relation_added ${rel.id} revision 1: t:ann -[USES]-> t:anvil`,
+      `relation_certified ${rel.id} revision 1: t:ann -[USES]-> t:anvil`,
       `preference_added ${pref.id} revision 1`,
     ]);
+    expect(lines.slice(1).every((line) => /^\S+Z /.test(line))).toBe(true);
+    expect(lines[0]).toMatch(/^Changes \(\S+Z, \S+Z\]$/);
     const bad = cli([...args, "--entity", "anvil"]);
     expect(bad.code).toBe(2);
     expect(bad.err).toContain("entity id must be 'type:name'");

@@ -74,7 +74,7 @@ entity_id("Company", "Acme, Inc.")              # 'company:acme'
 acme = await graph.entities.create("Acme", "Company")
 jane = await graph.entities.create("Jane Doe", "Person", aliases=["Jane"], properties={"role": "CEO"})
 await graph.entities.get("company:acme")
-await graph.entities.evidence("company:acme", limit=50)   # Page of Evidence
+await graph.entities.evidence("company:acme", limit=50)   # Page of EvidenceRecord
 await graph.entities.update("company:acme", name="Acme Inc")
 await graph.entities.delete("company:acme")
 ```
@@ -322,6 +322,8 @@ Page through evidence with `entities.evidence(id, cursor=None, limit=50)` or
 
 - Each piece of evidence is its own record per entity or relation, source,
   source version, chunk, and quote. Re-inserting a source adds nothing.
+- `is_current` is `False` when the source was retired or its text was replaced.
+  Do not quote such a record as what the source says now.
 - An entity or relation carries `source_count`, the number of distinct sources
   behind it. A write that adds a source sets it from the stored evidence, so
   retrying a write that failed partway counts each source once. When an entity
@@ -347,7 +349,7 @@ Page through evidence with `entities.evidence(id, cursor=None, limit=50)` or
 rel = await graph.relations.create("person:jane", "WORKS_AT", "company:acme", properties={"title": "CEO"})
 await graph.relations.update(rel.id, set_properties={"title": "Chair"})
 await graph.relations.versions(rel.id)        # newest first
-await graph.relations.evidence(rel.id)        # Page of Evidence, all versions
+await graph.relations.evidence(rel.id)        # Page of EvidenceRecord, all versions
 ```
 
 - `create` asserts the fact now, with exactly the given properties. Both
@@ -519,7 +521,9 @@ Clearing a field that is not clearable, or setting and clearing one field, raise
 ## Decisions
 
 A decision trace records a choice: its steps, rationale, outcome, and
-alternatives. It is updated in place, not versioned.
+alternatives. It is updated in place, not versioned. The outcome cannot also be
+an alternative: `create` and `update` refuse it, and an insert drops that
+alternative with an `outcome_in_alternatives` warning.
 
 ```python
 step = await graph.relations.create("person:jane", "COMPARED", "company:acme")

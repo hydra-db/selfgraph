@@ -2255,16 +2255,16 @@ function suite(spec: StoreSpec) {
       relations: [{ from_entity: ADA, type: "KNOWS", to_entity: BOB }],
     };
     const merges = [];
+    const warned = [];
     for (const [i, source] of ["s1", "s2", "s1"].entries()) {
-      merges.push(
-        (
-          await g.insert.facts(
-            { ...facts, relations: [{ ...facts.relations![0]!, properties: { revision: i } }] },
-            { source_id: source },
-          )
-        ).merges[0]!,
+      const res = await g.insert.facts(
+        { ...facts, relations: [{ ...facts.relations![0]!, properties: { revision: i } }] },
+        { source_id: source },
       );
+      merges.push(res.merges[0]!);
+      warned.push(res.warnings.map((w) => w.code));
     }
+    expect(warned).toEqual([["entity_merged"], [], []]);
     const last = merges[2]!;
     expect(new Set(merges.map((m) => m.id)).size).toBe(1);
     expect([last.added_aliases, last.rewrites.map((r) => r.existed)]).toEqual([["Bobby"], [false]]);
@@ -2285,6 +2285,17 @@ function suite(spec: StoreSpec) {
       new Set(["s1", "s2"]),
     );
     expect((await g.entities.get(ROBERT))!.aliases).toEqual(["Bob"]);
+  });
+
+  it("restores an alternative that was merged into the outcome", async () => {
+    const g = open({ resolver: "default" });
+    await seed(g, { type: "Person", name: "Robert", aliases: ["Bob"] }, { type: "Person", name: "Ada" });
+    const decision = { title: "Pick a lead", outcome_entity: ROBERT, alternative_entities: [BOB, ADA] };
+    const res = await g.insert.facts({ entities: [{ type: "Person", name: "Bob" }], decisions: [decision] });
+    expect(res.decisions[0]!.alternative_entities).toEqual([ADA]);
+    await g.entities.unmerge(res.merges[0]!.id);
+    const found = (await g.decisions.list()).items;
+    expect(found.map((d) => [d.outcome_entity, d.alternative_entities])).toEqual([[ROBERT, [BOB, ADA]]]);
   });
 
   it("keeps a merge repeated by many inserts small and unmerges every relation it rewrote", async () => {

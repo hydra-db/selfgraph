@@ -131,6 +131,11 @@ export interface Evidence {
   alignment: QuoteAlignment | null;
 }
 
+export interface EvidenceRecord extends Evidence {
+  /** False once the source was retired or its text replaced, so it no longer states the fact. */
+  is_current: boolean;
+}
+
 export const EvidenceSchema = z.object({
   source_id: z.string(),
   source_version: z.string(),

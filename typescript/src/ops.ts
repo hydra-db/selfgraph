@@ -61,6 +61,7 @@ import {
   type DeleteResult,
   type Entity,
   type Evidence,
+  type EvidenceRecord,
   entityError,
   type HeldFact,
   type InsertResult,
@@ -1192,7 +1193,7 @@ function takeCount(counts: Map<string, number>, target: string, stored: number):
  * @param kind ("entity" | "relation"): which object the id names, for validation and the not-found error.
  * @param skip (number): rows to skip.
  * @param limit (number): maximum rows.
- * @return (Evidence[]): the evidence; throws NotFoundError when the first page is empty and the target is unknown.
+ * @return (EvidenceRecord[]): the evidence, marked by whether its source still states it; throws NotFoundError when the first page is empty and the target is unknown.
  */
 export async function listEvidence(
   runner: Runner,
@@ -1201,7 +1202,7 @@ export async function listEvidence(
   kind: "entity" | "relation",
   skip: number,
   limit: number,
-): Promise<Evidence[]> {
+): Promise<EvidenceRecord[]> {
   if (kind !== "entity") requireStr(`${kind} id`, given);
   const targetId = kind === "entity" ? ids.canonicalEntityId(given) : given;
   const rows = await runner.matchNodes(ns, L_EVIDENCE, { equals: { target_id: targetId }, skip, limit });
@@ -1212,7 +1213,11 @@ export async function listEvidence(
       throw new NotFoundError("Relation", targetId, undefined, { namespace: ns });
     }
   }
-  return rows.map(decodeEvidence);
+  const versions = await evidenceVersions(runner, ns, rows);
+  return rows.map((row) => ({
+    ...decodeEvidence(row),
+    is_current: !versions.get(row.source_version as string)?.replaced_by,
+  }));
 }
 
 export async function deleteEvidence(runner: Runner, ns: string, targetId: string): Promise<void> {
@@ -7156,9 +7161,9 @@ export async function replaceSource(
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
  * @param candidateIds (Iterable<string>): the candidate ids.
- * @param groups (ReadonlyArray<Iterable<string>>): sets of entity names or aliases to look for, matched by canonical name.
+ * @param groups (ReadonlyArray<Iterable<string>>): sets of entity names or aliases to look for, matched by canonical name, and, unless every is set, of decision titles.
  * @param every (boolean): list only the candidates whose every end has a name of one set.
- * @return (Set<string>): the candidates with an endpoint, subject, value, actor, or outcome of such a name.
+ * @return (Set<string>): the candidates with an endpoint, subject, value, actor, outcome, or title of such a name.
  */
 export async function heldTargets(
   runner: Runner,
@@ -7190,7 +7195,9 @@ export async function heldTargets(
     const names = [row.name as string, ...((row.aliases as string[] | undefined) ?? [])];
     return { eid, type, names: names.map((n) => ids.canonicalName(type, n)) };
   });
-  const found = new Set<string>();
+  const titles = new Set(every ? [] : groups.flatMap((names) => [...names].map(ids.foldName)));
+  const titled = [...traces].filter(([, row]) => titles.has(ids.foldName(pyStrip(row.title as string))));
+  const found = new Set(titled.map(([rid]) => rid));
   for (const names of groups) {
     const wanted = new Map<string, Set<string>>();
     for (const { type } of called)
@@ -9351,6 +9358,23 @@ export interface CreateTraceArgs {
 }
 
 /**
+ * Refuse a decision that lists its outcome among the alternatives it passed over.
+ *
+ * @param outcomeEntity (string | null): the outcome entity id.
+ * @param alternativeEntities (readonly string[]): the alternative entity ids.
+ */
+function requireUnchosen(outcomeEntity: string | null, alternativeEntities: readonly string[]): void {
+  requireList("alternative_entities", alternativeEntities);
+  const outcome = ids.canonicalId(outcomeEntity);
+  if (outcome != null && alternativeEntities.some((a) => ids.canonicalId(a) === outcome)) {
+    throw new ValidationError(
+      `alternative_entities lists the outcome_entity ${pyRepr(outcome)}; list only the entities not chosen`,
+      { field: "alternative_entities" },
+    );
+  }
+}
+
+/**
  * Create one decision trace, failing if its id already exists.
  *
  * @param runner (Runner): the graph runner.
@@ -9363,6 +9387,7 @@ export async function createTrace(runner: Runner, ns: string, args: CreateTraceA
   const actor = args.actor_entity ?? null;
   if (actor !== null) requireStr("decision actor_entity", actor);
   validateOwnId("decision", args.id);
+  requireUnchosen(args.outcome_entity ?? null, args.alternative_entities);
   return upsertTrace(runner, ns, {
     tid: args.id ?? null,
     title: args.title,
@@ -9420,6 +9445,11 @@ export async function updateTrace(
       : fields[key] !== undefined
         ? (fields[key] as Exclude<UpdateTraceFields[K], undefined>)
         : fallback;
+  const outcome = pick("outcome_entity", existing.outcome_entity);
+  const alternatives = pick("alternative_entities", existing.alternative_entities);
+  if (fields.outcome_entity !== undefined || fields.alternative_entities !== undefined) {
+    requireUnchosen(outcome, alternatives);
+  }
   return upsertTrace(runner, ns, {
     tid,
     title: pick("title", existing.title),
@@ -9430,8 +9460,8 @@ export async function updateTrace(
     actor_entity: pick("actor_entity", existing.actor_entity),
     summary: pick("summary", existing.summary),
     rationale: pick("rationale", existing.rationale),
-    outcome_entity: pick("outcome_entity", existing.outcome_entity),
-    alternative_entities: pick("alternative_entities", existing.alternative_entities),
+    outcome_entity: outcome,
+    alternative_entities: alternatives,
     status: pick("status", existing.status),
     event_time: pick("event_time", existing.event_time),
     created_at: now(),

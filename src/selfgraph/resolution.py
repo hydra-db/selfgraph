@@ -46,6 +46,7 @@ from .errors import ConflictError, ExtractionError, NotFoundError, ValidationErr
 from .extraction.extractor import _FALLBACK_TYPE
 from .llm.base import LLMArg, resolve_llm
 from .models import (
+    DecisionTrace,
     DecisionTraceInput,
     DuplicateEntityGroup,
     Entity,
@@ -3675,6 +3676,19 @@ async def _stays_retired(runner: GraphPrimitives, ns: str, latest: Relation) -> 
     return latest.invalidated_by is None or await runner.node_exists(ns, L_SOURCE_VERSION, latest.invalidated_by)
 
 
+def _alternatives_edited(current: DecisionTrace, rewritten: DecisionTraceInput) -> bool:
+    """Whether a decision's alternatives changed since a merge wrote it, other than by leaving out its outcome.
+
+    @param current (DecisionTrace): the stored decision.
+    @param rewritten (DecisionTraceInput): the decision as the merge recorded it.
+    @return (bool): True when a later write set other alternatives.
+    """
+    if current.alternative_entities == rewritten.alternative_entities:
+        return False
+    unchosen = [a for a in rewritten.alternative_entities if a != rewritten.outcome_entity]
+    return current.outcome_entity != rewritten.outcome_entity or current.alternative_entities != unchosen
+
+
 async def unmerge(
     runner: GraphPrimitives, ns: str, merge_id: str, caps: Mapping[str, Any] | None = None
 ) -> UnmergeResult:
@@ -4075,7 +4089,7 @@ async def unmerge(
         alternatives = [
             await end(o, later[i] if i < len(later) else None) for i, o in enumerate(original.alternative_entities)
         ]
-        if current is not None and not rw.existed and current.alternative_entities != rewritten.alternative_entities:
+        if current is not None and not rw.existed and _alternatives_edited(current, rewritten):
             alternatives = list(current.alternative_entities)
         restored_steps = []
         for s in step_inputs:

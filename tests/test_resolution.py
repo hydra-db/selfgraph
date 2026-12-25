@@ -468,6 +468,17 @@ def test_merge_rewrites_every_reference_and_unmerge_restores_them():
         run(g.entities.unmerge("entitymerge:missing"))
 
 
+def test_unmerge_restores_an_alternative_that_was_merged_into_the_outcome():
+    g = fresh_graph("res", resolver="default")
+    _seed(g, ROBERT, {"type": "Person", "name": "Ada"})
+    decision = {"title": "Pick a lead", "outcome_entity": ROBERT_ID, "alternative_entities": [BOB_ID, ADA]}
+    res = run(g.insert.facts({"entities": [BOB], "decisions": [decision]}))
+    assert res.decisions[0].alternative_entities == [ADA]
+    run(g.entities.unmerge(res.merges[0].id))
+    [dec] = run(g.decisions.list()).items
+    assert (dec.outcome_entity, dec.alternative_entities) == (ROBERT_ID, [BOB_ID, ADA])
+
+
 def _merge_with_references(g, **facts):
     _seed(g, ROBERT, {"type": "Person", "name": "Ada"})
     res = run(g.insert.facts({"entities": [BOB, {"type": "Tool", "name": "Hammer"}], **facts}, source_id="doc-1"))
@@ -664,11 +675,14 @@ def test_reinserting_the_same_merge_is_idempotent_and_counts_every_source():
         "entities": [{"type": "Person", "name": "Bob", "aliases": ["Bobby"]}],
         "relations": [{"from_entity": ADA, "type": "KNOWS", "to_entity": BOB_ID}],
     }
-    merges = []
+    merges, warned = [], []
     for i, source in enumerate(("s1", "s2", "s1")):
         facts["relations"][0]["properties"] = {"revision": i}
-        merges.append(run(g.insert.facts(facts, source_id=source)).merges[0])
+        res = run(g.insert.facts(facts, source_id=source))
+        merges.append(res.merges[0])
+        warned.append([w.code for w in res.warnings])
     assert len({m.id for m in merges}) == 1
+    assert warned == [["entity_merged"], [], []]
     last = merges[-1]
     assert (last.source_id, last.source_ids, last.added_aliases) == ("s1", ["s1", "s2"], ["Bobby"])
     assert [r.existed for r in last.rewrites] == [False]
