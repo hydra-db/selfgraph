@@ -535,7 +535,9 @@ export class Insert {
   }
 
   /**
-   * Validate and write facts, with optional source provenance, in one store transaction.
+   * Validate and write facts, with optional source provenance, in one store transaction. Internal: use insert.text or insert.facts.
+   *
+   * @internal
    *
    * @param facts (ParsedExtraction): the parsed facts.
    * @param source (Provenance): the source and provenance fields, the warnings to report, restated, set by a writer that restates the whole source so when the text's version is already stored replace_source retires what it no longer yields, and held, the lowercased names an item dropped from extraction named, whose facts an incomplete version keeps (null keeps every fact of an incomplete version), and held_facts, the extracted facts whose quote failed the check, reported with the result; what older versions stated between the same entities is not retired.
@@ -869,7 +871,7 @@ export class Insert {
   }
 
   /**
-   * Extract and upsert text facts; content.upsert_text is the noun path and insert.text its compatibility alias.
+   * Extract and upsert text facts; content.upsert_text and insert.upsert_text are aliases of insert.text.
    *
    * With replace_source, the text is the new content of source_id: every current relation that only older versions of
    * the source stated, and that this text no longer yields, is retired (invalidated_at set, nothing deleted, still

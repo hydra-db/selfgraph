@@ -20,7 +20,7 @@ export {
   type SuggestSchemaCountsOptions,
   type SuggestSchemaOptions,
 } from "./client.js";
-export type { Code, CodeIndexOptions } from "./code/index.js";
+export type { Code, CodeCommitsOptions, CodeIndexOptions } from "./code/index.js";
 export type { ContextFormat, ContextRenderer } from "./context.js";
 export { Verdict } from "./contradiction.js";
 export { neighborsDot, neighborsMermaid } from "./diagram.js";
@@ -229,6 +229,8 @@ export type {
   EntityListOptions,
   EntityUpdateFields,
   GetOptions,
+  MigrateAttributesOptions,
+  PageOptions,
   PreferenceCreateOptions,
   PreferenceListOptions,
   PreferenceUpdateOptions,
@@ -236,6 +238,7 @@ export type {
   RelationCreateOptions,
   RelationListOptions,
   RelationUpdateOptions,
+  RenameTypeOptions,
   SourceCheckQuotesOptions,
   SourceEraseOptions,
   SourceListOptions,

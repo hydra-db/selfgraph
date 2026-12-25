@@ -43,7 +43,9 @@ chat = LLMConfig(
 graph = SelfGraph(store, llm=chat)
 ```
 
-Install the optional generation dependencies for the chosen route in TypeScript.
+In TypeScript, install `ai` and the AI SDK package for the route's provider, for
+example `npm install ai @ai-sdk/openai` when the route is `openai`.
+[TypeScript](typescript.md#install) lists the package for each provider.
 
 ```typescript
 import { type LLMConfig, SelfGraph, SQLiteStore } from "@hydradb/selfgraph";

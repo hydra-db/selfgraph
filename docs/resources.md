@@ -247,6 +247,12 @@ raises `ValidationError`.
 | `properties`, `remove_properties` | Merge into or remove from the stored properties. The entity keeps the properties it replaced, with when they ended, so `as_of` and `known_at` reads show the properties stored then. |
 | `external_ids` | Merges into the stored external ids. A blank key or value raises `ValidationError`. |
 
+Only properties are versioned. An `as_of` or `known_at` read of an entity
+returns the properties it had then, with its current name, aliases, external
+ids, and type. After renaming `Acme` to `Acme Global` and moving its `city` from
+`Pune` to `Delhi`, a read as of a time before the update returns `Acme Global`
+with `{"city": "Pune"}`.
+
 Aliases are cleaned like names (trimmed, NFC-normalized, and without invisible
 characters that never change how a name reads, such as zero-width spaces, soft
 hyphens, and the Hangul filler U+3164) before they are stored or compared, so

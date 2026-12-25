@@ -27,6 +27,14 @@ Upgrading from 0.3 with a graph in `~/.selfgraph/default.kuzu`? Add the `kuzu`
 extra, run `selfgraph migrate` in each project, then run `selfgraph install`
 again for your agents ([upgrading from 0.3](../README.md#upgrading-from-03)).
 
+## Supported platforms
+
+| | Supported | Tested in CI |
+|-|-----------|--------------|
+| Operating system | Linux, macOS, and Windows | Linux for every test job. macOS and Windows run only the sandboxed folder sync tests of the TypeScript SDK. |
+| Python | 3.10 or newer | 3.10, 3.11, 3.12, and 3.13 on Kuzu; 3.12 on the other stores. |
+| Node | 20 or newer; `SQLiteStore` needs 22.13 or newer | 20, 22, and 24 on Kuzu; the runner's default Node on the other stores. |
+
 ## Extras
 
 | Extra | Adds | Needed for |

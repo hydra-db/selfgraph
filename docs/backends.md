@@ -584,6 +584,25 @@ SelfGraph.connect(store="neo4j", uri="bolt://localhost:7687", auth="neo4j:passwo
 | `namespace` | Unset means `default`. An empty or blank one is a `ValidationError`, as for `SelfGraph(namespace="")`. |
 | `namespace_from` | `branch`, `worktree`, or `off`, the default. See [a graph per branch or worktree](#a-graph-per-branch-or-worktree). |
 
+The other settings take the values of the [connection flag](cli.md#connection-flags)
+of the same name, with `_` for `-`, so `llm_model` is `--llm-model`:
+
+| Setting | See |
+|---------|-----|
+| `tenant`, `sub_tenant` | HydraDB only: the [tenant scope](#store-options). |
+| `llm_provider`, `llm_model`, `llm_api_key`, `llm_api_key_env`, `llm_base_url`, `llm_timeout`, `llm_concurrency`, `llm_max_tokens` | [LLM options](inserting.md#with-an-llm) and [providers](providers.md). |
+| `llm_tasks` | [Model-backed tasks](tiers.md#model-backed-tasks). |
+| `schema`, `schema_mode` | [Schema](schema.md) and its [modes](schema.md#modes). |
+| `instructions`, `prompts` | [Custom prompts](inserting.md#custom-prompts). |
+| `level`, `max_tier` | [Tiers](tiers.md) and the [cost cap](tiers.md#cost-cap). |
+| `resolver` | [Entity resolution](resolution.md). |
+| `contradiction` | [Contradictions](schema.md#contradictions). |
+| `redact` | [Redacting secrets](inserting.md#redacting-secrets). |
+| `read_only` | Opens an existing file read-only; see below. |
+| `sqlite_busy_timeout` | [SQLite](#sqlite). |
+| `telemetry`, `telemetry_url` | [Telemetry](telemetry.md). |
+| `tools`, `pin_namespace`, `allow_remote_code` | Read only by the MCP server: [tool profiles](mcp.md#tool-profiles), [pinning the namespace](mcp.md#pinning-the-namespace), and [indexing code](mcp.md#indexing-code). `connect` and `from_env` check their values and otherwise ignore them. |
+
 Each project has its own default file, the same for the CLI, the MCP server, and both SDKs:
 
 | Where you run it | File |

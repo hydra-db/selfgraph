@@ -85,7 +85,7 @@ class Insert:
         restate: bool = True,
         **options: Unpack[_NoOptions],
     ) -> InsertResult:
-        """Extract and upsert text facts; content.upsert_text is the noun path and insert.text its compatibility alias.
+        """Extract and upsert text facts; content.upsert_text and insert.upsert_text are aliases of insert.text.
 
         With replace_source, the text is the new content of source_id: every current relation that only older
         versions of the source stated, and that this text no longer yields, is retired (invalidated_at set, nothing

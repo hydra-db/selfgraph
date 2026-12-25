@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
+import ts from "typescript";
 import { expect, it } from "vitest";
 import { DEFAULT_SETTINGS } from "../src/index.js";
 import { servedTools, TOOLS } from "../src/mcp.js";
@@ -176,6 +177,19 @@ it("reads the nested docs folders in the drift checks", () => {
   expect(docFiles()).toEqual(
     expect.arrayContaining(["docs/tutorial/index.md", "docs/reference/index.md", "docs/maintainers/retrieval.md"]),
   );
+});
+
+it("names every export of the package on a docs page", () => {
+  const index = ts.createSourceFile("index.ts", read("typescript/src/index.ts"), ts.ScriptTarget.Latest);
+  const exported = index.statements.filter(ts.isExportDeclaration).flatMap((node) => {
+    const clause = node.exportClause;
+    if (clause === undefined) return [];
+    return ts.isNamespaceExport(clause) ? [clause.name.text] : clause.elements.map((e) => e.name.text);
+  });
+  const pages = [...docFiles().filter((f) => f.startsWith("docs/")), "README.md", "typescript/README.md"];
+  const shown = new Set(pages.flatMap((page) => read(page).match(/\w+/g) ?? []));
+  expect(exported.length).toBeGreaterThan(100);
+  expect(exported.filter((name) => !shown.has(name)).sort()).toEqual([]);
 });
 
 it("keeps the README examples plain JavaScript that every supported Node parses", () => {
