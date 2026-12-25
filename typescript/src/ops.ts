@@ -8301,6 +8301,78 @@ function valueChanged(pref: Preference, rivals: readonly Preference[]): InsertWa
 }
 
 /**
+ * Report the conflicts that relations and preferences a merge moved are left in, retiring none of them.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param relations (readonly Relation[]): the relations the merge wrote; one that is not current is skipped.
+ * @param preferences (readonly Preference[]): the preferences the merge wrote; one that is not current is skipped.
+ * @param caps (ReadonlyMap<string, RelationCap> | null): the schema's max_count limits, or null without a schema.
+ * @return (InsertWarning[]): a "contradiction" warning per relation over a max_count and per preference whose opposite stance is current, and the "preference_value_changed" warnings.
+ */
+export async function movedConflicts(
+  runner: Runner,
+  ns: string,
+  relations: readonly Relation[],
+  preferences: readonly Preference[],
+  caps: ReadonlyMap<string, RelationCap> | null,
+): Promise<InsertWarning[]> {
+  const limits = caps ?? new Map<string, RelationCap>();
+  const ends = new Map<string, Set<string>>();
+  for (const rel of relations) {
+    const cap = limits.get(rel.type);
+    for (const [side] of cap?.limits ?? []) {
+      for (const stored of cap!.types) {
+        const key = JSON.stringify([side, stored]);
+        ends.set(key, (ends.get(key) ?? new Set()).add(side === "from" ? rel.from_entity : rel.to_entity));
+      }
+    }
+  }
+  const rows: EdgeRow[] = [];
+  for (const [key, eids] of ends) {
+    const [side, type] = JSON.parse(key) as ["from" | "to", string];
+    const filter = { from_label: L_ENTITY, to_label: L_ENTITY, type, current_only: true };
+    rows.push(...(await edgesAt(runner, ns, filter, `${side}_in`, [...eids])));
+  }
+  const byId = (a: { id: string }, b: { id: string }) => comparePy(a.id, b.id);
+  const current = new Map(
+    rows
+      .map(relationOf)
+      .sort(byId)
+      .map((r) => [r.id, r]),
+  );
+  const moved = relations.flatMap((r) => current.get(r.id) ?? []);
+  for (const r of moved) current.delete(r.id);
+  const tracker = new Contradictions(limits, "warn", [...current.values()]);
+  const warnings = moved.flatMap((r) =>
+    tracker.admit(r.id, r.type, r.from_entity, r.to_entity, tracker.rank(r), effectiveTime(r)),
+  );
+  const profiles = dedupList(preferences.map((p) => p.profile_id));
+  const edges = await edgesAt(runner, ns, { from_label: L_PROFILE, current_only: true }, "from_in", profiles);
+  const held = edges.filter((e) => isPreferenceType(e.type)).map(preferenceOf);
+  const keyed = new Map<string, Preference[]>();
+  for (const old of held.sort(byId)) {
+    const key = JSON.stringify([old.subject_entity, old.key]);
+    keyed.set(key, [...(keyed.get(key) ?? []), old]);
+  }
+  const pending = new Set(preferences.map((p) => p.id));
+  for (const pref of preferences) {
+    pending.delete(pref.id);
+    const group = keyed.get(JSON.stringify([pref.subject_entity, pref.key])) ?? [];
+    const rivals = group.filter((old) => !pending.has(old.id));
+    if (!rivals.some((old) => old.id === pref.id)) continue;
+    for (const old of rivals) {
+      if (old.value_entity !== pref.value_entity || old.stance === pref.stance) continue;
+      const message = `preference ${pref.id} contradicts current preference ${old.id}, its opposite stance on the same value`;
+      warnings.push(insertWarning("contradiction", message));
+    }
+    const changed = valueChanged(pref, rivals);
+    if (changed !== null) warnings.push(changed);
+  }
+  return warnings;
+}
+
+/**
  * Build each "preference_value_changed" warning again from the values still current, after a source replacement.
  *
  * @param runner (Runner): the graph runner.

@@ -1562,16 +1562,17 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
       match = `MATCH (${keyed("n", label, equals, params)})`;
       where = [same("n", "ns", "ns")];
     }
-    let split: string | null = null;
-    anyOfEntries.forEach(([key, values], i) => {
-      if (key === "id") return;
-      const unique = uniqueValues(values as Iterable<unknown>);
-      const pred = `n.\`${requireIdentifier(key)}\` IN $in${i}`;
-      const seeks = propInCost(unique) <= PROP_IN_KEYS;
-      where.push(seeks ? pred : `NOT (NOT ${pred})`);
-      params[`in${i}`] = unique;
-      if (seeks && split === null) split = `in${i}`;
-    });
+    const lists = anyOfEntries
+      .map(([key, values], i) => ({ name: `in${i}`, key, unique: uniqueValues(values as Iterable<unknown>) }))
+      .filter(({ key }) => key !== "id");
+    let seeks = lists.filter(({ unique }) => propInCost(unique) <= PROP_IN_KEYS);
+    if (!seeks.length && ids == null) seeks = lists.slice(0, 1);
+    for (const list of lists) {
+      const pred = `n.\`${requireIdentifier(list.key)}\` IN $${list.name}`;
+      where.push(seeks.includes(list) ? pred : `NOT (NOT ${pred})`);
+      params[list.name] = list.unique;
+    }
+    const split = seeks[0]?.name ?? null;
     whereAfter("n.sid", id_gt, where, params);
     const query =
       `${match} WHERE ${where.join(" AND ")} ` +

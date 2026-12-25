@@ -651,9 +651,13 @@ An entity has fewer relations of a type in this insert than the schema's
 
 #### `contradiction`
 
-A relation breaks `max_count` against the graph, and both relations stay
-current. Decide which fact holds; when the newer one replaces the older,
-contradiction mode `supersede` retires the older.
+A relation breaks `max_count` against the graph, or a merge left opposite
+stances on one value, and both facts stay current. Decide which fact holds; when
+the newer one replaces the older, contradiction mode `supersede` retires the
+older.
+
+`supersede` settles facts as they are written or merged. After a merge, delete
+the fact that does not hold, or unmerge and merge again under `supersede`.
 
 #### `contradiction_out_of_order`
 

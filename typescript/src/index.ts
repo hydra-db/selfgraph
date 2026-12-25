@@ -258,6 +258,7 @@ export {
   TermMapping,
 } from "./schema.js";
 export { checkGeneratedProperties, generateSchemaTypes } from "./schemaCodegen.js";
+export { fromOssie, type SchemaImport } from "./schemaImport.js";
 export type {
   SnapshotEdge,
   SnapshotEnd,
