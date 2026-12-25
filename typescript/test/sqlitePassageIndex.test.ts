@@ -100,7 +100,7 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
     const before = indexed("process.sqlite");
     const flags = ["--store", "sqlite", "--uri", join(dir, "process.sqlite"), "--namespace", "words"];
     const found = runCli([...flags, "search", "invoice retry", "--kind", "passage", "--k", "50"]);
-    expect(found.err).toBe("");
+    expect(found.code, found.err).toBe(0);
     expect((found.out as { hits: unknown }).hits).toEqual(JSON.parse(JSON.stringify(hits)));
     expect(hits.length).toBeGreaterThan(0);
     expect(indexed("process.sqlite")).toEqual(before);
