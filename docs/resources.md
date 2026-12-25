@@ -128,6 +128,8 @@ A derived entity id slugs both the type and name:
   the word `dot`;
 - each run of symbols and emoji kept as a word of its own, except the marks
   `©`, `®`, `℠`, and `™`, which are dropped;
+- an apostrophe (`'` or `’`) inside a word dropped, so `O'Reilly` and `OReilly`
+  share `person:oreilly`;
 - other punctuation dropped from the name. Combining marks, such as the vowel
   signs of Devanagari or Thai, are part of the word and stay.
 
@@ -186,14 +188,18 @@ retrieval tokens use the same tables.
 **Organization names.** For organization-like types, the name also drops a
 leading `The` and trailing suffixes until one word is left. A suffix that ends
 the name spelled with a dot after each letter (`S.A.`, `A.G.`, `L.L.C.`) is
-dropped like `SA`, `AG`, and `LLC`. Dotted letters elsewhere stay separate words
+dropped like `SA`, `AG`, and `LLC`, so `Acme B.V.` and `Acme Pty Ltd` are both `company:acme`. Dotted letters elsewhere stay separate words
 (`A.G. Edwards` is `company:a-g-edwards`), and so do other words, such as `Labs`
 or `U.S.` (`company:acme-labs`, `company:u-s-steel`). Other types keep every word (`work:the-trial`).
 
 | | Values (any case) |
 |---|---|
 | Organization-like types | `Company`, `Organization`, `Organisation`, `Org`, `Corporation`, `Corp`, `Business`, `Firm`, `Institution`, `Agency`, `Employer`, `Vendor`, `Bank` |
-| Dropped suffixes | `Inc`, `Incorporated`, `Corp`, `Corporation`, `Co`, `Company`, `Ltd`, `Limited`, `LLC`, `LLP`, `LP`, `PLC`, `Group`, `Holdings`, `GmbH`, `AG`, `SA`, `NV`, `The` |
+| Dropped suffixes | `Inc`, `Incorporated`, `Corp`, `Corporation`, `Co`, `Company`, `Ltd`, `Limited`, `LLC`, `LLP`, `LP`, `PLC`, `Group`, `Holdings`, `GmbH`, `AG`, `SA`, `NV`, `SAS`, `Pty`, `KK`, `BV`, `AB`, `Oy`, `SRL`, `SpA`, `Pvt`, `The` |
+
+`SpA` is dropped only as written `SpA`, `S.p.A.`, or `S.P.A.`, since spa is also
+an ordinary word: `Day Spa` and `DAY SPA` are `company:day-spa`, and an
+all-capitals `ACME SPA` keeps its own id, `company:acme-spa`.
 
 So `Acme Group` and `Acme Holdings` both become `company:acme` and merge. Pass an
 explicit `id` to keep them apart.

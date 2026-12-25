@@ -602,6 +602,17 @@ function suite(spec: StoreSpec) {
     expect(distinctNames("Kathryn Smith", "Katherine Smith", 0.8)).toBe(false);
   });
 
+  it("keeps a name with an extra word apart when fuzzy", async () => {
+    const names = ["Windows 10", "Windows 10 Pro", "iPhone 15", "iPhone 15 Pro", "Mary Smith", "Mary Smith-Jones"];
+    const g = open({ resolver: "fuzzy" });
+    const entities = [...names, "John Kennedy", "John F Kennedy"].map((name) => ({ type: "Product", name }));
+    const res = await g.insert.facts({ entities });
+    expect(res.merges.map((m) => [m.absorbed_id, m.survivor_id])).toEqual([
+      ["product:john-f-kennedy", "product:john-kennedy"],
+    ]);
+    expect(distinctNames("Windows 10", "Windows 10 Pro")).toBe(false);
+  });
+
   it("merges on an alias with an invisible character no more than on the plain one", async () => {
     const g = open({ resolver: "default" });
     await g.insert.facts({ entities: ["The Manager", "Bob Stone"].map((name) => ({ type: "Person", name })) });

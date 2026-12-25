@@ -2668,6 +2668,14 @@ const PINNED_UNICODE_TEXTS = [
   "A.G. Edwards",
   "S.A. Brain & Co",
   "Banco S.A. de C.V.",
+  "Acme B.V.",
+  "Acme SAS",
+  "Acme SpA",
+  "Acme S.p.A.",
+  "Day Spa",
+  "DAY SPA",
+  "O'Reilly",
+  "O\u{2019}Reilly",
 ];
 
 /**

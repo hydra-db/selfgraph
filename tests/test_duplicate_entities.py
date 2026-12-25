@@ -126,6 +126,18 @@ def test_duplicate_entities_keeps_names_ending_in_different_capitals_apart():
     ]
 
 
+def test_duplicate_entities_pairs_names_that_derive_one_id_at_any_threshold():
+    g = fresh_graph("dupes", resolver="exact")
+    companies = [
+        {"id": "company:a1", "type": "Company", "name": "Acme Corp"},
+        {"id": "company:a2", "type": "Company", "name": "Acme Corporation"},
+        {"id": "company:b1", "type": "Company", "name": "Bolt SAS", "external_ids": {"crm": "1"}},
+        {"id": "company:b2", "type": "Company", "name": "Bolt", "external_ids": {"crm": "2"}},
+    ]
+    run(g.insert.facts({"entities": companies}))
+    assert _groups(g, threshold=1.0) == [(["company:a1", "company:a2"], "alias", 0.95)]
+
+
 def test_duplicate_entities_follows_schema_type_compatibility_and_feeds_merge():
     schema = {"entities": [{"name": "Org"}, {"name": "Company", "parent": "Org"}, {"name": "Person"}]}
     g = fresh_graph("dupes", schema=schema, resolver="exact")

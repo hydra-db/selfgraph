@@ -348,7 +348,9 @@ def distinct_names(a: str, b: str, threshold: float = _DEFAULT_THRESHOLD, strict
     equal length) has no counterpart in the other: no word that starts with it or that it starts with, and none within
     the threshold by Jaro-Winkler. So Katherine Zorkfuzzy and Katherine Zorkdefault differ, while Jon Smithers and
     Jonathan Smithers do not. A strict check, for a merge no LLM confirms, also tells apart one-word names and words
-    that only start alike, so Austria and Australia differ while Microsoft and Microsft do not.
+    that only start alike, so Austria and Australia differ while Microsoft and Microsft do not, and needs every word of
+    the longer name but initials and corporate suffixes to have a counterpart too, so Windows 10 Pro and Windows 10
+    differ while John F Kennedy and John Kennedy do not.
 
     @param a (str): the first name.
     @param b (str): the second name.
@@ -365,9 +367,13 @@ def distinct_names(a: str, b: str, threshold: float = _DEFAULT_THRESHOLD, strict
         return strict and not _misspelled(words_a[0], words_b[0], threshold)
     if len(words_a) < 2 or len(words_b) < 2:
         return False
-    return (len(words_a) <= len(words_b) and not _covered(words_a, words_b, threshold, strict)) or (
+    if (len(words_a) <= len(words_b) and not _covered(words_a, words_b, threshold, strict)) or (
         len(words_b) <= len(words_a) and not _covered(words_b, words_a, threshold, strict)
-    )
+    ):
+        return True
+    shorter, longer = sorted((words_a, words_b), key=len)
+    extra = [w for w in longer if len(w) > 1 and w not in _ids._ENTITY_SUFFIXES]
+    return strict and len(longer) > len(shorter) and not _covered(extra, shorter, threshold, strict)
 
 
 @lru_cache(maxsize=1 << 16)
@@ -820,7 +826,7 @@ async def duplicate_entities(
                 tkey = _ops.entity_type_key(ent.type)
                 if ent.placeholder or (wanted is not None and tkey not in wanted):
                     continue
-                for key in (f"type:{tkey}", *match_keys(ent.name, ent.aliases, ent.external_ids)):
+                for key in (f"type:{tkey}", _derived_key(ent), *match_keys(ent.name, ent.aliases, ent.external_ids)):
                     buckets.setdefault(key, []).append(ent)
         if max_comparisons is not None:
             typed = [bucket for key, bucket in buckets.items() if key.startswith("type:")]
@@ -884,6 +890,27 @@ async def _off_loop(work: Callable[[threading.Event], list[DuplicateEntityGroup]
         stop.set()
 
 
+def _derived_key(ent: Entity) -> str:
+    """The key of the id a stored entity's name derives under its type.
+
+    @param ent (Entity): the stored entity.
+    @return (str): the key, shared by entities whose names derive one id.
+    """
+    return f"id:{_ids.entity_id(ent.type, ent.name)}"
+
+
+def _derived_pair(a: Entity, b: Entity) -> tuple[float, str] | None:
+    """Pair two stored entities whose names derive one id, as an alias match, unless their external ids conflict.
+
+    @param a (Entity): the first entity.
+    @param b (Entity): the second entity.
+    @return (tuple[float, str] | None): the alias confidence and reason, or None.
+    """
+    if _derived_key(a) != _derived_key(b) or any(b.external_ids.get(k, v) != v for k, v in a.external_ids.items()):
+        return None
+    return _ALIAS_CONFIDENCE, "alias"
+
+
 def _similar_later(bucket: list[Entity], floor: float) -> Iterator[set[int]]:
     """For each entity of one type, the later ones with a name or alias pair that may reach the floor in similarity.
 
@@ -936,8 +963,8 @@ def _duplicate_groups(
 ) -> list[DuplicateEntityGroup]:
     """Score the pairs in each bucket and join the pairs that score into groups, until stop is set.
 
-    A same-type pair is scored only when the two share a match key or may reach the similarity threshold (see
-    _similar_later), the only pairs the resolver can score.
+    A same-type pair is scored only when the two share a match key or a derived id, or may reach the similarity
+    threshold (see _similar_later), the only pairs the resolver or a shared derived id can pair.
 
     @param buckets (dict[str, list[Entity]]): the entities under each type key and match key, in id order.
     @param resolver (DefaultResolver): the fuzzy resolver that scores each pair.
@@ -962,7 +989,8 @@ def _duplicate_groups(
             if similar is not None:
                 if stop.is_set():
                     return []
-                keyed = {at.get(e.id, -1) for k in match_keys(a.name, a.aliases, a.external_ids) for e in buckets[k]}
+                keys = (_derived_key(a), *match_keys(a.name, a.aliases, a.external_ids))
+                keyed = {at.get(e.id, -1) for k in keys for e in buckets[k]}
                 later = [bucket[j] for j in sorted(next(similar) | {j for j in keyed if j > i})]
             for b in later:
                 if not typed:
@@ -972,7 +1000,7 @@ def _duplicate_groups(
                     seen.add((a.id, b.id))
                 if stop.is_set():
                     return []
-                hit = resolver.score(a, b)
+                hit = resolver.score(a, b) or _derived_pair(a, b)
                 if hit is not None:
                     links.append((a.id, b.id, hit))
                     ra, rb = _root(parent, a.id), _root(parent, b.id)

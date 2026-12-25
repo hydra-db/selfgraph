@@ -1275,6 +1275,15 @@ def test_fuzzy_mode_keeps_names_that_only_start_alike_apart():
     assert not distinct_names("Kathryn Smith", "Katherine Smith", 0.8)
 
 
+def test_fuzzy_mode_keeps_a_name_with_an_extra_word_apart():
+    g = fresh_graph("res", resolver="fuzzy")
+    names = ["Windows 10", "Windows 10 Pro", "iPhone 15", "iPhone 15 Pro", "Mary Smith", "Mary Smith-Jones"]
+    names += ["John Kennedy", "John F Kennedy"]
+    res = run(g.insert.facts({"entities": [{"type": "Product", "name": n} for n in names]}))
+    assert [(m.absorbed_id, m.survivor_id) for m in res.merges] == [("product:john-f-kennedy", "product:john-kennedy")]
+    assert not distinct_names("Windows 10", "Windows 10 Pro")
+
+
 def test_an_alias_with_an_invisible_character_merges_no_more_than_the_plain_one():
     g = fresh_graph("res", resolver="default")
     run(g.insert.facts({"entities": [{"type": "Person", "name": n} for n in ("The Manager", "Bob Stone")]}))

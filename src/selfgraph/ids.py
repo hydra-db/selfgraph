@@ -265,6 +265,9 @@ _MARK = LazyPattern(f"[{MARK_CLASS}]")
 _FORMAT = LazyPattern(f"[{FORMAT_CLASS}]")
 _PUNCT = LazyPattern(rf"[^{WORD_CLASS}\s{MARK_CLASS}{SYMBOL_CLASS}]+")
 _SYMBOL = LazyPattern(f"[{SYMBOL_CLASS}]+")
+_LEGAL_SPA = re.compile(r"(?<![^\s,])(?:SpA|S\.[Pp]\.A\.?)$")
+_ALNUM = LazyPattern(f"[{ALNUM_CLASS}]")
+_APOSTROPHE = LazyPattern(f"(?<=[{WORD_CLASS}{MARK_CLASS}])['\u2019](?=[{WORD_CLASS}])")
 _HIDDEN = re.compile("[\u00ad\u17b4\u17b5\u200b\u2060\u3164\ufeff\uffa0]")
 _TRADE_MARKS = re.compile("[\u00a9\u00ae\u2120\u2122]")
 _NON_IDENT = LazyPattern(rf"[^{WORD_CLASS}{MARK_CLASS}]+")
@@ -299,6 +302,14 @@ _ENTITY_SUFFIXES = frozenset(
         "ag",
         "sa",
         "nv",
+        "sas",
+        "pty",
+        "kk",
+        "bv",
+        "ab",
+        "oy",
+        "srl",
+        "pvt",
         "the",
     }
 )
@@ -466,16 +477,27 @@ def _undot_suffix(match: re.Match[str]) -> str:
     return joined if joined in _ENTITY_SUFFIXES else match.group()
 
 
+def _cut_legal_spa(name: str) -> str:
+    """Cut the Italian legal form from the end of a name, only as written SpA, S.p.A., or S.P.A., so Day Spa keeps spa.
+
+    @param name (str): the stripped name, before folding.
+    @return (str): the name without the legal form, or unchanged when it has none or nothing else is left.
+    """
+    match = _LEGAL_SPA.search(name)
+    return name[: match.start()] if match and _ALNUM.search(name[: match.start()]) else name
+
+
 def _canonical_name(type: str, name: str) -> str:
     """Canonicalise an entity name so cross-document surface variants collapse.
 
     @param type (str): the entity type, which scopes suffix and article stripping.
     @param name (str): the raw entity name.
-    @return (str): the canonical hyphenated form; a spelled word-leading dot stays one word with the word after it,
-        so suffix stripping keeps .Co as dot-co.
+    @return (str): the canonical hyphenated form; an apostrophe inside a word is dropped, so O'Reilly is oreilly, and a
+        spelled word-leading dot stays one word with the word after it, so suffix stripping keeps .Co as dot-co.
     """
     name = _FORMAT.sub("", name)
-    folded = _fold_name(_TRADE_MARKS.sub("", name).strip())
+    stripped = _TRADE_MARKS.sub("", name).strip()
+    folded = _APOSTROPHE.sub("", _fold_name(_cut_legal_spa(stripped) if _is_org_type(type) else stripped))
     if _is_org_type(type):
         folded = _DOTTED.sub(_undot_suffix, folded)
     words: list[str] = []

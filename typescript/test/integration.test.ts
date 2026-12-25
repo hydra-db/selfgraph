@@ -1493,7 +1493,7 @@ function suite(spec: StoreSpec) {
         ["thing:sam-altman", "thing:altman", "thing:globex"],
       ],
       ["OpenAI's 2023 plan named OpenAI 2023. It's late.", ["thing:openai-2023"]],
-      ["Sam Altman's Board met James' team.", ["thing:sam-altman-s-board", "thing:james"]],
+      ["Sam Altman's Board met James' team.", ["thing:sam-altmans-board", "thing:james"]],
     ];
     for (const [text, expected] of cases) {
       const res = await graph.insert.text(text, { source_id: "possessive" });

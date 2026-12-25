@@ -356,7 +356,7 @@ function covered(mine: string[], others: string[], threshold: number, strict: bo
 }
 
 /**
- * Report whether two similar names carry different distinguishing tokens, so they must not merge by similarity. Names differ when their digit runs, each with the letters right after it, differ as multisets (Employee1 and Employee2, Project 12 and Project 13, GPT-4 and GPT-4o), when their generational suffixes (Jr, Sr, II to XXXIX) differ (Bobby Tables Jr and Bobby Tables, Henry VII and Henry VIII), when their + and # symbols or word-leading dots differ (C, C++, and C#; .NET and NET), when both have single letters and those differ (Model A and Model B, CompanyA and CompanyB), or when both have several words and a word of the shorter name (of either, at equal length) has no counterpart in the other, so Katherine Zorkfuzzy and Katherine Zorkdefault differ while Jon Smithers and Jonathan Smithers do not. A strict check, for a merge no LLM confirms, also tells apart one-word names and words that only start alike, so Austria and Australia differ while Microsoft and Microsft do not.
+ * Report whether two similar names carry different distinguishing tokens, so they must not merge by similarity. Names differ when their digit runs, each with the letters right after it, differ as multisets (Employee1 and Employee2, Project 12 and Project 13, GPT-4 and GPT-4o), when their generational suffixes (Jr, Sr, II to XXXIX) differ (Bobby Tables Jr and Bobby Tables, Henry VII and Henry VIII), when their + and # symbols or word-leading dots differ (C, C++, and C#; .NET and NET), when both have single letters and those differ (Model A and Model B, CompanyA and CompanyB), or when both have several words and a word of the shorter name (of either, at equal length) has no counterpart in the other, so Katherine Zorkfuzzy and Katherine Zorkdefault differ while Jon Smithers and Jonathan Smithers do not. A strict check, for a merge no LLM confirms, also tells apart one-word names and words that only start alike, so Austria and Australia differ while Microsoft and Microsft do not, and needs every word of the longer name but initials and corporate suffixes to have a counterpart too, so Windows 10 Pro and Windows 10 differ while John F Kennedy and John Kennedy do not.
  *
  * @param a (string): the first name.
  * @param b (string): the second name.
@@ -374,10 +374,14 @@ export function distinctNames(a: string, b: string, threshold: number = DEFAULT_
   if (lettersA.length > 0 && lettersB.length > 0 && !same(lettersA, lettersB)) return true;
   if (wordsA.length === 1 && wordsB.length === 1) return strict && !misspelled(wordsA[0]!, wordsB[0]!, threshold);
   if (wordsA.length < 2 || wordsB.length < 2) return false;
-  return (
+  if (
     (wordsA.length <= wordsB.length && !covered(wordsA, wordsB, threshold, strict)) ||
     (wordsB.length <= wordsA.length && !covered(wordsB, wordsA, threshold, strict))
-  );
+  )
+    return true;
+  const [shorter, longer] = wordsA.length <= wordsB.length ? [wordsA, wordsB] : [wordsB, wordsA];
+  const extra = longer.filter((w) => cpLen(w) > 1 && !ids.ENTITY_SUFFIXES.has(w));
+  return strict && longer.length > shorter.length && !covered(extra, shorter, threshold, strict);
 }
 
 const candidateId = (candidate: ParsedEntityInput): string =>
@@ -905,6 +909,29 @@ function* similarLater(bucket: Entity[], floor: number): Generator<Set<number>> 
 }
 
 /**
+ * The key of the id a stored entity's name derives under its type.
+ *
+ * @param ent (Entity): the stored entity.
+ * @return (string): the key, shared by entities whose names derive one id.
+ */
+const derivedKey = (ent: Entity): string => `id:${ids.entityId(ent.type, ent.name)}`;
+
+/**
+ * Pair two stored entities whose names derive one id, as an alias match, unless their external ids conflict.
+ *
+ * @param a (Entity): the first entity.
+ * @param b (Entity): the second entity.
+ * @return ([number, string] | null): the alias confidence and reason, or null.
+ */
+function derivedPair(a: Entity, b: Entity): [number, string] | null {
+  if (derivedKey(a) !== derivedKey(b)) return null;
+  const conflict = Object.entries(a.external_ids).some(
+    ([k, v]) => Object.hasOwn(b.external_ids, k) && b.external_ids[k] !== v,
+  );
+  return conflict ? null : [ALIAS_CONFIDENCE, "alias"];
+}
+
+/**
  * Group the stored entities a fuzzy default resolver would merge, reading every entity in id order. Two entities pair when their types are compatible and the resolver scores one against the other; a group is a connected set of pairs and takes the confidence and reason of its strongest pair. Placeholders never pair. The pair loop yields to the event loop every SCORE_SLICE_MS, so other calls keep running.
  *
  * @param runner (Runner): the graph runner.
@@ -933,7 +960,7 @@ export async function duplicateEntities(
     for (const ent of rows.map(decodeEntity)) {
       const tkey = ops.entityTypeKey(ent.type);
       if (ent.placeholder || (wanted !== null && !wanted.has(tkey))) continue;
-      for (const key of [`type:${tkey}`, ...matchKeys(ent.name, ent.aliases, ent.external_ids)]) {
+      for (const key of [`type:${tkey}`, derivedKey(ent), ...matchKeys(ent.name, ent.aliases, ent.external_ids)]) {
         const bucket = buckets.get(key);
         if (bucket === undefined) buckets.set(key, [ent]);
         else bucket.push(ent);
@@ -977,7 +1004,7 @@ export async function duplicateEntities(
       if (similar !== null) {
         if (Date.now() - slice >= SCORE_SLICE_MS) await breathe();
         const near = similar.next().value as Set<number>;
-        for (const k of matchKeys(a.name, a.aliases, a.external_ids)) {
+        for (const k of [derivedKey(a), ...matchKeys(a.name, a.aliases, a.external_ids)]) {
           for (const e of buckets.get(k)!) if ((at.get(e.id) ?? -1) > i) near.add(at.get(e.id)!);
         }
         later = [...near].sort((x, y) => x - y).map((j) => bucket[j]!);
@@ -990,7 +1017,7 @@ export async function duplicateEntities(
           if (bkey === ops.entityTypeKey(a.type) || !compatible.get(a.type)!.has(bkey) || seen.has(pair)) continue;
           seen.add(pair);
         }
-        const hit = resolver.score(a, b);
+        const hit = resolver.score(a, b) ?? derivedPair(a, b);
         if (hit === null) continue;
         links.push([a.id, b.id, hit]);
         const [ra, rb] = [root(parent, a.id), root(parent, b.id)].sort(comparePy) as [string, string];
