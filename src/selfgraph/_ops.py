@@ -3501,6 +3501,31 @@ def _inherited_start(prev: Relation, contradiction: str, returns: bool, created_
     return None if returns and not _reasserts(prev, aware(prev.event_time or created_at)) else prev.event_time
 
 
+async def retired_since(
+    runner: GraphPrimitives, ns: str, moved: Iterable[dict], caps: Mapping[str, RelationCap] | None, since: datetime
+) -> list[dict]:
+    """The newest versions of the relations at some relations' max_count endpoints that the limit retired since a time.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param moved (Iterable[dict]): the edge rows whose endpoints to read, each with its type and endpoints.
+    @param caps (Mapping[str, RelationCap] | None): the schema's max_count limits, or None without a schema.
+    @param since (datetime): the earliest time the retirement was written.
+    @return (list[dict]): the retired edge rows.
+    """
+    caps = caps or {}
+    ends = [(e["type"], e["from_id"], e["to_id"]) for e in moved]
+    found = [
+        e
+        for e in (await _endpoint_edges(runner, ns, caps, ends)).values()
+        if e["props"].get("invalidated_by") and (from_iso(e["props"].get("invalidated_known_at")) or _NEVER) >= since
+    ]
+    rivals = await _relation_versions(runner, ns, _dedup_list(e["props"]["invalidated_by"] for e in found))
+    return [
+        e for e in found if (by := rivals.get(e["props"]["invalidated_by"])) and by[0]["type"] in caps[e["type"]].types
+    ]
+
+
 def _by_source(by: str | None) -> bool:
     """Tell whether a retirement was by a source version that stopped stating the relation, not by a rival.
 

@@ -4044,7 +4044,7 @@ async function unmergedByHand(graph: SelfGraph): Promise<unknown> {
 }
 
 /**
- * Merge under supersede where the absorbed entity's relation at a max_count moves, is dropped, or joins another.
+ * Merge under supersede where the absorbed relation at a max_count moves, is dropped, joins another, or is retired.
  *
  * @param graph (SelfGraph): the graph whose store holds the isolated cases.
  * @return (Promise<unknown[]>): per case, the current relations and warnings after the merge, and the relations after unmerge.
@@ -4078,6 +4078,15 @@ async function mergeCounts(graph: SelfGraph): Promise<unknown[]> {
         ["annie", "carl", 2019],
       ],
     ],
+    [
+      "over",
+      "from",
+      [
+        ["annie", "dan", 2000],
+        ["ann", "bob", 2003],
+        ["annie", "carl", 2015],
+      ],
+    ],
   ];
   for (const [label, side, stated] of cases) {
     const g = new SelfGraph(graph.store, {
@@ -4089,7 +4098,7 @@ async function mergeCounts(graph: SelfGraph): Promise<unknown[]> {
       (await g.relations.list()).items
         .map((r) => [r.from_entity, r.to_entity])
         .sort((a, b) => comparePy(a.join(" "), b.join(" ")));
-    for (const name of ["Ann", "Annie", "Bob", "Carl"]) await g.entities.create(name, "Person");
+    for (const name of ["Ann", "Annie", "Bob", "Carl", "Dan"]) await g.entities.create(name, "Person");
     for (const [from, to, year] of stated)
       await g.relations.create(`person:${from}`, "KNOWS", `person:${to}`, { event_time: `${year}-01-01` });
     const merged = await g.entities.merge("person:ann", "person:annie");

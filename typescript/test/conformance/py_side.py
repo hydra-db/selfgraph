@@ -2988,7 +2988,7 @@ async def unmerged_by_hand(graph):
 
 
 async def merge_counts(graph):
-    """Merge under supersede where the absorbed entity's relation at a max_count moves, is dropped, or joins another.
+    """Merge under supersede where the absorbed relation at a max_count moves, is dropped, joins another, or is retired.
 
     @param graph (SelfGraph): the graph whose store holds the isolated cases.
     @return (list): per case, the current relations and warnings after the merge, and the relations after unmerge.
@@ -2998,6 +2998,7 @@ async def merge_counts(graph):
         ("moved", "to", [("bob", "carl", 2020), ("annie", "carl", 2022)]),
         ("loop", "from", [("ann", "bob", 2020), ("annie", "carl", 2021), ("ann", "annie", 2022)]),
         ("joined", "to", [("bob", "carl", 2015), ("ann", "carl", 2017), ("annie", "carl", 2019)]),
+        ("over", "from", [("annie", "dan", 2000), ("ann", "bob", 2003), ("annie", "carl", 2015)]),
     ):
         schema = {"relations": [{"type": "KNOWS", side: {"types": ["Person"], "max_count": 2}}]}
         g = SelfGraph(
@@ -3006,7 +3007,7 @@ async def merge_counts(graph):
             schema=schema,
             contradiction="supersede",
         )
-        for name in ("Ann", "Annie", "Bob", "Carl"):
+        for name in ("Ann", "Annie", "Bob", "Carl", "Dan"):
             await g.entities.create(name, "Person")
         for source, target, year in stated:
             await g.relations.create(f"person:{source}", "KNOWS", f"person:{target}", event_time=f"{year}-01-01")

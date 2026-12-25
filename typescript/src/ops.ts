@@ -4526,6 +4526,35 @@ async function resettleRetired(
 }
 
 /**
+ * The newest versions of the relations at some relations' max_count endpoints that the limit retired since a time.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param moved (EdgeRow[]): the edge rows whose endpoints to read, each with its type and endpoints.
+ * @param caps (ReadonlyMap<string, RelationCap> | null | undefined): the schema's max_count limits, if any.
+ * @param since (string): the earliest time the retirement was written.
+ * @return (Promise<EdgeRow[]>): the retired edge rows.
+ */
+export async function retiredSince(
+  runner: Runner,
+  ns: string,
+  moved: EdgeRow[],
+  caps: ReadonlyMap<string, RelationCap> | null | undefined,
+  since: string,
+): Promise<EdgeRow[]> {
+  const ends = moved.map((e) => [e.type, e.from_id, e.to_id] as const);
+  const found = [...(await endpointEdges(runner, ns, caps ?? new Map(), ends)).values()].filter(
+    ({ props }) => props.invalidated_by && (props.invalidated_known_at as string) >= since,
+  );
+  const by = (edge: EdgeRow) => edge.props.invalidated_by as string;
+  const rivals = await relationVersions(runner, ns, dedupList(found.map(by)));
+  return found.filter((edge) => {
+    const [rival] = rivals.get(by(edge)) ?? [];
+    return rival !== undefined && caps!.get(edge.type)!.types.includes(rival.type);
+  });
+}
+
+/**
  * The newest versions of the relations at some deleted relations' endpoints that one of the given ids retired.
  *
  * @param runner (Runner): the graph runner.
