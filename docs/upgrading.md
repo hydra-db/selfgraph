@@ -160,6 +160,9 @@ real path. Symlinks to a folder are not affected.
   in a value was in `missing`, and the verdict was `partial` or `not_answerable`. After: its
   status is `value`, and the verdict can be `answerable` or `uncertain`. To treat it as before,
   look for the status `value` in `terms`.
+- `selfgraph code index` and `code impact` cut their output. Before: every record in full. After: the
+  first 50 of each list with `counts` and `truncated`, and `code impact` shows an entity as `id`,
+  `name`, `type`, `path` and `line`. Pass `--full-result` in a script that needs the rest.
 
 ## Changed ids
 

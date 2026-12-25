@@ -461,7 +461,20 @@ Runs [`graph.code.index`](code.md) on one directory or remote git URL, or up to
 eight roots that form one graph, and prints JSON, with each warning on stderr.
 Retirements print one line per file that retired relations, with their count,
 and the JSON `totals` counts files by status, entities, relations, and
-retirements for the run.
+retirements for the run. The JSON is bounded as `sync` bounds it: changed files
+come first, `files`, `skipped`, `notices`, and `warnings` hold the first 50
+entries, each file's `source_diff` the first 50 ids of each list with their
+full length in the file's `counts`, the top-level `counts` has the full length of
+each list, and `truncated` is true when one was cut. `--full-result` prints
+everything.
+
+It skips hidden folders, dependency folders, and what `.gitignore` and
+`.selfgraphignore` files exclude, as in [limits and exclusions](code.md#limits-and-exclusions).
+Tests are indexed like other code. To leave them out, pass ignore patterns:
+
+```bash
+selfgraph code index . --ignore 'tests/' --ignore '*_test.go' --ignore '*.test.ts'
+```
 For example, `selfgraph code index https://example.test/team/app.git --ref v1`.
 Remote roots fetch a fresh shallow checkout and clean it up after indexing.
 `--watch` requires local roots; remote roots fail with `invalid_argument`.
@@ -477,6 +490,7 @@ local repository URL sources for containment before any fetch.
 | `--limit-files`, `--limit-file-bytes`, `--limit-total-bytes`, `--limit-entries`, `--limit-entities`, `--limit-relations N` | see [limits](code.md#limits-and-exclusions) | Change one bound of the run. |
 | `--watch` | | Keep polling and index again when a file changes, until interrupted. |
 | `--watch-interval SECONDS` | 2 seconds | Seconds between `--watch` polls; requires `--watch`. |
+| `--full-result` | | Print every file and source diff in full instead of the first 50 of each list and their counts. |
 
 With `--watch`, it indexes once, then checks the modification time and size of
 each file under the roots, outside hidden and dependency folders, every
@@ -495,7 +509,11 @@ selfgraph --store kuzu --uri code.kuzu --namespace myapp code impact function:sr
 
 Runs [`graph.code.impact`](code.md#impact) and prints the result as JSON: the
 start, each entity reached with its `distance` and the `via` relation that
-first reached it, and `truncated`.
+first reached it, and `truncated`. Each entity is printed as its `id`, `name`,
+`type`, `path`, and `line`, each `via` as its `id` and `type`, and `reached`
+holds the first 50 entries. `counts` has the full length of `reached`, and of
+`changed` with `--diff`, and `truncated` is also true when the 50 cut a list.
+`--full-result` prints every record in full.
 
 ```bash
 selfgraph --store kuzu --uri code.kuzu --namespace myapp code impact --diff main...HEAD
@@ -519,6 +537,7 @@ declarations the range changes. Give one of an id, `--diff`, or `--since`.
 | `--limit N` | 500 | Most entities to print. `truncated` is true when more were reachable. |
 | `--as-of`, `--known-at` | now | Walk the graph as of a time, or only what it held then. |
 | `--at-commit SHA` | | Walk the graph as indexed at this git commit, or its nearest indexed ancestor. See [Reading at a commit](code.md#reading-at-a-commit). |
+| `--full-result` | | Print every entity and relation in full instead of the first 50 entities reached, each with its id, name, type, path, and line. |
 
 ### `code commits`
 

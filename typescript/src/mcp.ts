@@ -336,6 +336,7 @@ function checkWritePolicy(g: SelfGraph, a: Record<string, unknown>): void {
 
 const INSERT_RECORDS = ["entities", "relations", "preferences", "decisions", "merges"] as const;
 const SOURCE_DIFF_LISTS = ["kept", "added", "retired"] as const;
+const CODE_LISTS = ["files", "skipped", "notices", "warnings"] as const;
 type JsonList = Record<string, unknown>[];
 
 /**
@@ -429,6 +430,74 @@ export function boundedSync(data: Record<string, unknown>, fullResult = false): 
   const kept = firstWarnings(warnings, "source_failed");
   truncated ||= kept.length < warnings.length;
   return { ...data, warnings: kept, counts: { warnings: warnings.length }, truncated };
+}
+
+/**
+ * Bound a code index result: the changed files first, each list cut to one page, each source diff as sync cuts it.
+ *
+ * @param data (Record<string, unknown>): the code index result as JSON.
+ * @param fullResult (boolean): return the result as is.
+ * @return (Record<string, unknown>): the result with the first DEFAULT_PAGE_LIMIT files, skips, notices, and
+ *   warnings, each file's source diff cut with its counts, the count of every list, and truncated true when any list
+ *   was cut.
+ */
+export function boundedCodeIndex(data: Record<string, unknown>, fullResult = false): Record<string, unknown> {
+  if (fullResult) return data;
+  (data.files as JsonList).sort((a, b) => Number(a.status === "unchanged") - Number(b.status === "unchanged"));
+  const counts: Record<string, number> = {};
+  let truncated = false;
+  for (const key of CODE_LISTS) {
+    const list = data[key] as JsonList;
+    counts[key] = list.length;
+    truncated ||= list.length > DEFAULT_PAGE_LIMIT;
+    data[key] = list.slice(0, DEFAULT_PAGE_LIMIT);
+  }
+  for (const entry of data.files as JsonList) {
+    if (entry.source_diff) {
+      const diffCounts = cutDiff(entry.source_diff as Record<string, string[]>);
+      entry.counts = { source_diff: diffCounts };
+      truncated ||= Object.values(diffCounts).some((n) => n > DEFAULT_PAGE_LIMIT);
+    }
+  }
+  return { ...data, counts, truncated };
+}
+
+/**
+ * Reduce an entity to its id, name, type, and the path and line of its code.
+ *
+ * @param entity (Record<string, unknown>): the entity as JSON.
+ * @return (Record<string, unknown>): the short entity; path and line are null for an entity that is not code.
+ */
+function brief(entity: Record<string, unknown>): Record<string, unknown> {
+  const props = entity.properties as Record<string, unknown>;
+  return { id: entity.id, name: entity.name, type: entity.type, path: props.path ?? null, line: props.line ?? null };
+}
+
+/**
+ * Bound a code impact or change impact result: short entities, the reached list cut to one page.
+ *
+ * @param data (Record<string, unknown>): the impact or change impact result as JSON.
+ * @param fullResult (boolean): return the result as is.
+ * @return (Record<string, unknown>): the result with each entity reduced to its id, name, type, path, and line, each
+ *   via relation to its id and type, the first DEFAULT_PAGE_LIMIT entries of reached and changed, their counts, and
+ *   truncated true when limit or the page cut a list.
+ */
+export function boundedImpact(data: Record<string, unknown>, fullResult = false): Record<string, unknown> {
+  if (fullResult) return data;
+  const lists = (["changed", "reached"] as const).filter((key) => key in data);
+  const counts = Object.fromEntries(lists.map((key) => [key, (data[key] as JsonList).length]));
+  if ("start" in data) data.start = brief(data.start as Record<string, unknown>);
+  data.reached = (data.reached as JsonList).slice(0, DEFAULT_PAGE_LIMIT).map((r) => {
+    const via = r.via as Record<string, unknown>;
+    return {
+      entity: brief(r.entity as Record<string, unknown>),
+      distance: r.distance,
+      via: { id: via.id, type: via.type },
+    };
+  });
+  if ("changed" in data) data.changed = (data.changed as JsonList).slice(0, DEFAULT_PAGE_LIMIT).map(brief);
+  const truncated = data.truncated === true || lists.some((key) => counts[key]! > DEFAULT_PAGE_LIMIT);
+  return { ...data, counts, truncated };
 }
 
 const EVIDENCE_ARG =

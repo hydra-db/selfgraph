@@ -245,7 +245,7 @@ says how its name was bound.
 | PHP | Maps a namespace to folders. |
 | C, C++, Ruby, Shell, Lua, Solidity | Look next to the file and at each root. |
 | Julia | `include("file.jl")` names a file. `using` and `import` name modules. |
-| TypeScript, JavaScript | `paths` and `baseUrl` in `tsconfig.json` or `jsconfig.json` map aliases. A `package.json` `name` maps to its `source`, `module`, or `main` file, so roots indexed together resolve across each other. |
+| TypeScript, JavaScript | `paths` and `baseUrl` in `tsconfig.json` or `jsconfig.json` map aliases; comments and trailing commas in them are accepted. A `package.json` `name` maps to its `source`, `module`, or `main` file, so roots indexed together resolve across each other. |
 
 - A Rust generic receiver resolves to the one trait inside the roots that bounds it. A
   method defined in impls in several files stays ambiguous. A call never resolves to a type
@@ -649,6 +649,21 @@ signature is numbered after the other declarations of its name, so the
 implementation keeps the plain id. An id longer than 1000
 bytes is cut and ends with `~` and a digest of the whole.
 
+The number follows document order on every run, so adding a declaration with the
+same name above the others moves them: the old `#2` becomes `#3`, and what was
+stored on `#2`, such as facts, certifications, and history, then belongs to the
+code that now has that id. Look a numbered id up again after such an edit.
+
+To get the id of a function you know by name, find it, then pass the id on:
+
+```bash
+selfgraph entity find connect --type Function
+selfgraph code impact function:src/db.py:connect
+```
+
+Without `--type`, a function comes before the `CallSite` entities that share its
+name, but other declarations with that name can come first.
+
 ## Sources and evidence
 
 Each file is a source whose id is its path relative to its root, with forward
@@ -771,6 +786,23 @@ indexing a subfolder skips what indexing the repository root would skip. A root
 that an ignore rule above it excludes indexes nothing and raises an
 `ignored_root` notice. Patterns are matched without backtracking, so
 a long line of `*` wildcards costs time linear in the path length.
+
+Tests are indexed like other code, which lets [`tests=True`](#tests-that-reach-a-symbol)
+find them. To leave them out, pass patterns such as
+`ignore=["tests/", "*_test.go", "*.test.ts"]`, or `--ignore` on the command line.
+
+Some measured runs on a laptop, into a SQLite file:
+
+| Code | First run | Unchanged run | SQLite file |
+|------|-----------|---------------|-------------|
+| 112 Python files | 36 s | | 127 MB |
+| 99 TypeScript files, 18,000 entities, 35,000 relations | 160 s, on a busy machine | 16 s | 129 MB |
+
+The time and the file grow with the number of declarations and calls more than
+with the number of files. For a large repository, index the folders you query
+with several roots or `ignore`, leave out generated and vendored code, use one
+namespace per codebase, and keep later runs incremental: only changed files are
+written again.
 
 ## Grammars
 
