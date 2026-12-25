@@ -696,7 +696,7 @@ function suite(spec: StoreSpec): void {
         { type: "Person", name: "Ann", properties: { age: "unknown" } },
         { type: "Person", name: "Bob" },
         { type: "Company", name: "Acme" },
-        { type: "Company", name: "Globex" },
+        { type: "Company", name: "Globex", properties: { size: "xl" } },
       ],
       relations: [
         { from_entity: "person:ann", type: "WORKS_AT", to_entity: "company:acme" },
@@ -711,7 +711,7 @@ function suite(spec: StoreSpec): void {
     const schema = {
       entities: [
         { name: "Person", properties: [{ name: "age", type: "integer" as const, required: true }] },
-        { name: "Company" },
+        { name: "Company", properties: [{ name: "size", enum: ["s", "l"] }] },
       ],
       relations: [{ type: "WORKS_AT", from: { types: ["Person"], max_count: 1 }, to: { types: ["Company"] } }],
     };
@@ -719,6 +719,7 @@ function suite(spec: StoreSpec): void {
     expect(Object.fromEntries((await strict.readiness()).lint.map((i) => [i.code, [i.count, i.sample]]))).toEqual({
       missing_required_property: [1, ["person:bob"]],
       property_type_mismatch: [1, ["person:ann"]],
+      property_rule_violation: [1, ["company:globex"]],
       endpoint_type_violation: [1, [wrongWay]],
       cardinality_violation: [1, ["person:ann"]],
       unresolved_placeholder: [1, ["person:cy"]],
@@ -1315,12 +1316,24 @@ describe("trust rules without a store", () => {
 
   it("logs every schema field the Ossie export leaves out", async () => {
     const schema = {
-      entities: [{ name: "Company", aliases: ["Co"], certified: true }],
+      entities: [
+        {
+          name: "Company",
+          aliases: ["Co"],
+          certified: true,
+          properties: [
+            { name: "size", enum: ["s"], pattern: "." },
+            { name: "age", type: "integer" as const, minimum: 0, maximum: 9 },
+          ],
+        },
+      ],
       relations: [{ type: "OWNS", from: { types: ["Company"], min_count: 1 }, synonyms: ["holds"] }],
     };
-    const { logged } = await captureLog(() => toOssie(schema));
+    const { result, logged } = await captureLog(() => toOssie(schema));
+    const [size, age] = (result.concepts as Array<{ relationships: Array<{ requires?: string[] }> }>)[0]!.relationships;
+    expect([size!.requires, age!.requires]).toEqual([undefined, ["Integer >= 0", "Integer <= 9"]]);
     expect(logged.map((line) => line.slice(line.indexOf(": ") + 2))).toEqual([
-      "ossie export: the aliases, certified flag of entity type Company are left out",
+      "ossie export: the aliases, certified flag, enums, patterns of entity type Company are left out",
       "ossie export: the synonyms, min counts of relation OWNS are left out",
     ]);
   });

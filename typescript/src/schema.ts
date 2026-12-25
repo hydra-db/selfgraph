@@ -2,6 +2,7 @@ import { z } from "zod";
 import { ValidationError } from "./errors.js";
 import { canonicalId, entityId, normalizeRelType, relationId, slug } from "./ids.js";
 import { casefold } from "./internal/casefold.js";
+import { matchesPattern, patternAtoms } from "./internal/pattern.js";
 import { comparePy, pyRepr, pyStrip } from "./internal/py.js";
 import { L_ENTITY } from "./labels.js";
 import {
@@ -45,11 +46,27 @@ const schemaName = z.string().transform((value, ctx) => {
   return value;
 });
 
+const optBound = z
+  .number()
+  .nullish()
+  .transform((value) => (value == null ? undefined : value + 0));
+
 export const PropertySpec = z.strictObject({
   name: schemaName,
   type: PropertyTypeSchema.default("string"),
   required: z.boolean().default(false),
   description: optString,
+  enum: z
+    .array(z.string())
+    .readonly()
+    .nullish()
+    .transform((value) => value ?? undefined),
+  minimum: optBound,
+  maximum: optBound,
+  pattern: z
+    .string()
+    .nullish()
+    .transform((value) => value ?? undefined),
 });
 
 export const TermMapping = z.strictObject({
@@ -316,8 +333,72 @@ export function entityIndex(schema: ParsedSchema): Map<string, ParsedEntityType>
   return index;
 }
 
+const RULE_TYPES = [
+  ["enum", ["string"]],
+  ["minimum", ["integer", "float"]],
+  ["maximum", ["integer", "float"]],
+  ["pattern", ["string"]],
+] as const;
+
 /**
- * Find a property declared twice on one type, or declared with another type than its parent type gives it.
+ * Fill the value rules a property leaves unset with those of the same property on a parent type.
+ *
+ * @param spec (ParsedPropertySpec): the property.
+ * @param parent (ParsedPropertySpec | undefined): the parent type's property of that name, if any.
+ * @return (ParsedPropertySpec): the property with every rule that applies to it.
+ */
+function inheritRules(spec: ParsedPropertySpec, parent: ParsedPropertySpec | undefined): ParsedPropertySpec {
+  if (parent === undefined) return spec;
+  return {
+    ...spec,
+    enum: spec.enum ?? parent.enum,
+    minimum: spec.minimum ?? parent.minimum,
+    maximum: spec.maximum ?? parent.maximum,
+    pattern: spec.pattern ?? parent.pattern,
+  };
+}
+
+/**
+ * Find a value rule its property's type cannot have, or that no value or no SDK can apply.
+ *
+ * @param path (Array<string | number>): the property's location.
+ * @param declared (ParsedPropertySpec): the property as declared.
+ * @param inherited (ParsedPropertySpec | undefined): the parent type's property of that name, if any.
+ * @return ([Array<string | number>, string] | null): the path and message of the first problem, or null.
+ */
+function ruleProblem(
+  path: Array<string | number>,
+  declared: ParsedPropertySpec,
+  inherited: ParsedPropertySpec | undefined,
+): [Array<string | number>, string] | null {
+  for (const [field, types] of RULE_TYPES) {
+    const value = declared[field];
+    if (value === undefined) continue;
+    if (!(types as readonly string[]).includes(declared.type)) {
+      const wanted = types.map((t) => pyRepr(t)).join(" or ");
+      return [[...path, field], `needs a property of type ${wanted}, got ${pyRepr(declared.type)}`];
+    }
+    if (Array.isArray(value) && !value.length) return [[...path, field], "must list at least one value"];
+    if (typeof value === "string" && patternAtoms(value) === null) {
+      return [
+        [...path, field],
+        `unsupported pattern ${pyRepr(value)}; it matches the whole value and takes characters, ., \\d, \\w, [...] classes, and the repeats *, +, ?, {n}, {n,}, and {n,m}, in at most 100 parts`,
+      ];
+    }
+    if (typeof value === "number" && Math.abs(value) > Number.MAX_SAFE_INTEGER) {
+      const limit = value > 0 ? `<= ${Number.MAX_SAFE_INTEGER}` : `>= ${-Number.MAX_SAFE_INTEGER}`;
+      return [[...path, field], `must be ${limit}`];
+    }
+  }
+  const { minimum, maximum } = inheritRules(declared, inherited);
+  if (minimum !== undefined && maximum !== undefined && minimum > maximum) {
+    return [path, `minimum ${pyRepr(minimum)} is greater than maximum ${pyRepr(maximum)}`];
+  }
+  return null;
+}
+
+/**
+ * Find a property declared twice, declared with another type than its parent type gives it, or with a bad rule.
  *
  * @param path (Array<string | number>): the type's location.
  * @param specs (ParsedPropertySpec[]): the type's own property specs.
@@ -331,18 +412,20 @@ function propertyProblem(
   inherited: ParsedPropertySpec[],
   parent: string | null,
 ): [Array<string | number>, string] | null {
-  const given = new Map(inherited.map((spec) => [spec.name, spec.type]));
+  const given = new Map(inherited.map((spec) => [spec.name, spec]));
   const seen = new Set<string>();
   for (const [j, spec] of specs.entries()) {
     if (seen.has(spec.name)) return [[...path, "properties", j, "name"], `duplicate property ${pyRepr(spec.name)}`];
     seen.add(spec.name);
-    const expected = given.get(spec.name) ?? spec.type;
+    const expected = given.get(spec.name)?.type ?? spec.type;
     if (expected !== spec.type) {
       return [
         [...path, "properties", j, "type"],
         `property ${pyRepr(spec.name)} is ${pyRepr(expected)} in parent type ${pyRepr(parent)}, got ${pyRepr(spec.type)}`,
       ];
     }
+    const problem = ruleProblem([...path, "properties", j], spec, given.get(spec.name));
+    if (problem !== null) return problem;
   }
   return null;
 }
@@ -392,7 +475,7 @@ function schemaPropertyProblem(
 
 /**
  * Find the first inconsistency in a schema: a duplicate type or property, a blank alias, an alias or synonym of another type,
- * an unknown or cyclic parent, a property retyped from its parent type, an unknown endpoint type, or a bad count.
+ * an unknown or cyclic parent, a property retyped from its parent type, a value rule that cannot apply, an unknown endpoint type, or a bad count.
  *
  * @param schema (z.output<typeof SchemaObject>): the schema.
  * @return ([Array<string | number>, string] | null): the path and message of the first problem, or null.
@@ -790,7 +873,7 @@ export function* lineage(entity: ParsedEntityType, index: Map<string, ParsedEnti
 }
 
 /**
- * Collect an entity type's property specs with those inherited through parents, the nearest declaration winning.
+ * Collect an entity type's property specs with those inherited through parents, the nearest declaration of each rule winning.
  *
  * @param entity (ParsedEntityType): the type.
  * @param index (Map<string, ParsedEntityType>): the entity type index.
@@ -799,7 +882,10 @@ export function* lineage(entity: ParsedEntityType, index: Map<string, ParsedEnti
 export function propertySpecs(entity: ParsedEntityType, index: Map<string, ParsedEntityType>): ParsedPropertySpec[] {
   const specs = new Map<string, ParsedPropertySpec>();
   for (const current of lineage(entity, index)) {
-    for (const spec of current.properties) if (!specs.has(spec.name)) specs.set(spec.name, spec);
+    for (const spec of current.properties) {
+      const own = specs.get(spec.name);
+      specs.set(spec.name, own === undefined ? spec : inheritRules(own, spec));
+    }
   }
   return [...specs.values()];
 }
@@ -831,19 +917,37 @@ function typeOk(value: unknown, expected: PropertyType): boolean {
 }
 
 /**
+ * List the value rules a property declares, each as the text a warning and a prompt share and its check.
+ *
+ * @param spec (Partial<ParsedPropertySpec>): the property.
+ * @return (Array<[string, (value: unknown) => boolean]>): each rule's text with a check of a value of the declared type.
+ */
+function propertyRules(spec: Partial<ParsedPropertySpec>): Array<[string, (value: unknown) => boolean]> {
+  const { enum: allowed, minimum, maximum, pattern } = spec;
+  const rules: Array<[string, (value: unknown) => boolean]> = [];
+  if (allowed !== undefined) rules.push([`one of ${pyRepr(allowed)}`, (value) => allowed.includes(value as string)]);
+  if (minimum !== undefined) rules.push([`>= ${pyRepr(minimum)}`, (value) => (value as number) >= minimum]);
+  if (maximum !== undefined) rules.push([`<= ${pyRepr(maximum)}`, (value) => (value as number) <= maximum]);
+  if (pattern !== undefined) {
+    rules.push([`text matching ${pyRepr(pattern)}`, (value) => matchesPattern(pattern, value as string)]);
+  }
+  return rules;
+}
+
+/**
  * Check an instance's properties against its declared property specs.
  *
  * @param kind (string): the object kind for messages.
  * @param ref (string): the instance identifier for messages.
  * @param properties (Record<string, unknown>): the instance properties.
- * @param specs (readonly Pick<ParsedPropertySpec, "name" | "type" | "required">[]): the declared specs.
+ * @param specs (readonly (Pick<ParsedPropertySpec, "name" | "type" | "required"> & Partial<ParsedPropertySpec>)[]): the declared specs.
  * @return (InsertWarning[]): the warnings.
  */
 export function checkProperties(
   kind: string,
   ref: string,
   properties: Record<string, unknown>,
-  specs: readonly Pick<ParsedPropertySpec, "name" | "type" | "required">[],
+  specs: readonly (Pick<ParsedPropertySpec, "name" | "type" | "required"> & Partial<ParsedPropertySpec>)[],
 ): InsertWarning[] {
   const warnings: InsertWarning[] = [];
   for (const spec of specs) {
@@ -854,9 +958,18 @@ export function checkProperties(
     }
   }
   for (const spec of specs) {
-    if (Object.hasOwn(properties, spec.name) && !typeOk(properties[spec.name], spec.type)) {
+    const value = Object.hasOwn(properties, spec.name) ? properties[spec.name] : null;
+    if (value == null) continue;
+    if (!typeOk(value, spec.type)) {
       warnings.push(
         insertWarning("property_type_mismatch", `${kind} ${ref} property ${pyRepr(spec.name)} should be ${spec.type}`),
+      );
+      continue;
+    }
+    for (const [text, holds] of propertyRules(spec)) {
+      if (holds(value)) continue;
+      warnings.push(
+        insertWarning("property_rule_violation", `${kind} ${ref} property ${pyRepr(spec.name)} should be ${text}`),
       );
     }
   }
@@ -973,7 +1086,7 @@ export function validateAgainstSchema(
  * @param entities (readonly Entity[]): every entity; placeholders are left out.
  * @param relations (readonly Relation[]): every current relation.
  * @param schema (ParsedSchema): the schema.
- * @return (Array<[LintIssue["code"], string[]]>): missing_required_property, property_type_mismatch, endpoint_type_violation, and cardinality_violation, each with the entity or relation ids that break it; for cardinality, the entities over a max_count.
+ * @return (Array<[LintIssue["code"], string[]]>): missing_required_property, property_type_mismatch, property_rule_violation, endpoint_type_violation, and cardinality_violation, each with the entity or relation ids that break it; for cardinality, the entities over a max_count.
  */
 export function schemaViolations(
   entities: readonly Entity[],
@@ -985,6 +1098,7 @@ export function schemaViolations(
   const found = new Map<string, string[]>([
     ["missing_required_property", []],
     ["property_type_mismatch", []],
+    ["property_rule_violation", []],
     ["endpoint_type_violation", []],
     ["cardinality_violation", []],
   ]);
@@ -1224,7 +1338,12 @@ export function renderSchemaCatalog(schema: ParsedSchema): [string, string] {
   const relationLines = schema.relations.map((relation) => {
     const froms = relation.from.types.join("/") || "any";
     const tos = relation.to.types.join("/") || "any";
-    return `- ${normalizeRelType(relation.type)} (${froms} -> ${tos})`;
+    const ruled = relation.properties.flatMap((spec) => {
+      const rules = propertyRules(spec).map(([text]) => text);
+      return rules.length ? [`${spec.name} (${spec.type}, ${rules.join(", ")})`] : [];
+    });
+    const suffix = ruled.length ? `. properties: ${ruled.join("; ")}` : "";
+    return `- ${normalizeRelType(relation.type)} (${froms} -> ${tos})${suffix}`;
   });
   const entityBlock = entityLines.length
     ? `Extract entities using these known types where they fit:\n${entityLines.join("\n")}`

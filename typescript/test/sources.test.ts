@@ -43,7 +43,7 @@ const quoting = (quotes: Record<string, string>, source_id = "memo") => ({
 
 const drifts = (text: string, quote: string, start_offset: number | null, end_offset: number | null) => {
   const evidence = { source_id: "memo", source_version: "", chunk_id: null, quote, start_offset, end_offset };
-  const found = quoteCheck("memo", text, [["relation:a", { ...evidence, confidence: null }]]);
+  const found = quoteCheck("memo", text, [["relation:a", { ...evidence, confidence: null, alignment: null }]]);
   return found.drifted.map((d) => d.status);
 };
 
@@ -203,6 +203,20 @@ function suite(spec: StoreSpec): void {
     expect((await g.search("advises Globex", { kinds: ["passage"] })).hits).toEqual([]);
     await expect(g.sources.erase("crm")).rejects.toThrow("Source 'crm' does not exist");
     await expect(g.sources.erase("wiki", { dry_run: "yes" as never })).rejects.toThrow("dry_run must be a boolean");
+  });
+
+  it("keeps an alias another source spells with an invisible character", async () => {
+    const g = open();
+    await g.entities.create("Acme", "Company");
+    for (const [source_id, alias] of [
+      ["plain", "Zeta"],
+      ["hidden", "Ze\u200bta"],
+    ] as const)
+      await g.insert.facts({ entities: [{ type: "Company", name: "Acme", aliases: [alias] }] }, { source_id });
+    await g.sources.erase("plain");
+    expect((await g.entities.get("company:acme"))!.aliases).toEqual(["Zeta"]);
+    await g.sources.erase("hidden");
+    expect((await g.entities.get("company:acme"))!.aliases).toEqual([]);
   });
 
   it("takes back the values only the erased source wrote", async () => {

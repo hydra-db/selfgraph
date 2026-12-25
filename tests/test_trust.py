@@ -554,7 +554,7 @@ def test_readiness_lints_stored_facts_that_break_a_schema_added_later():
             {"type": "Person", "name": "Ann", "properties": {"age": "unknown"}},
             {"type": "Person", "name": "Bob"},
             {"type": "Company", "name": "Acme"},
-            {"type": "Company", "name": "Globex"},
+            {"type": "Company", "name": "Globex", "properties": {"size": "xl"}},
         ],
         "relations": [
             {"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": "company:acme"},
@@ -569,7 +569,7 @@ def test_readiness_lints_stored_facts_that_break_a_schema_added_later():
     schema = {
         "entities": [
             {"name": "Person", "properties": [{"name": "age", "type": "integer", "required": True}]},
-            {"name": "Company"},
+            {"name": "Company", "properties": [{"name": "size", "enum": ["s", "l"]}]},
         ],
         "relations": [
             {"type": "WORKS_AT", "from": {"types": ["Person"], "max_count": 1}, "to": {"types": ["Company"]}}
@@ -579,6 +579,7 @@ def test_readiness_lints_stored_facts_that_break_a_schema_added_later():
     assert {i.code: (i.count, i.sample) for i in run(strict.readiness()).lint} == {
         "missing_required_property": (1, ["person:bob"]),
         "property_type_mismatch": (1, ["person:ann"]),
+        "property_rule_violation": (1, ["company:globex"]),
         "endpoint_type_violation": (1, [wrong_way]),
         "cardinality_violation": (1, ["person:ann"]),
         "unresolved_placeholder": (1, ["person:cy"]),
@@ -1229,14 +1230,25 @@ def test_ossie_export_leaves_out_and_logs_a_one_to_many_multiplicity(caplog):
 def test_ossie_export_logs_every_field_it_leaves_out(caplog):
     schema = Schema.model_validate(
         {
-            "entities": [{"name": "Company", "aliases": ["Co"], "certified": True}],
+            "entities": [
+                {
+                    "name": "Company",
+                    "aliases": ["Co"],
+                    "certified": True,
+                    "properties": [
+                        {"name": "size", "enum": ["s"], "pattern": "."},
+                        {"name": "age", "type": "integer", "minimum": 0, "maximum": 9},
+                    ],
+                }
+            ],
             "relations": [{"type": "OWNS", "from": {"types": ["Company"], "min_count": 1}, "synonyms": ["holds"]}],
         }
     )
     with caplog.at_level(logging.WARNING, logger="selfgraph"):
-        schema.to_ossie()
+        size, age, _ = schema.to_ossie()["concepts"][0]["relationships"]
+    assert ("requires" in size, age["requires"]) == (False, ["Integer >= 0", "Integer <= 9"])
     assert [r.getMessage() for r in caplog.records] == [
-        "ossie export: the aliases, certified flag of entity type Company are left out",
+        "ossie export: the aliases, certified flag, enums, patterns of entity type Company are left out",
         "ossie export: the synonyms, min counts of relation OWNS are left out",
     ]
 

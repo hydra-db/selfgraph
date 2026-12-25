@@ -211,6 +211,7 @@ export function withSourceEvidence(rows: readonly SnapshotRow[]): SnapshotRow[] 
         start_offset: null,
         end_offset: null,
         confidence: null,
+        alignment: null,
       };
       const props = encodeEvidenceProps({ ns: "", id: evidenceId(target, evidence), target_id: target, evidence });
       const created_at = versions.get(version)!.created_at;

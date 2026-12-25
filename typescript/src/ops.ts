@@ -62,6 +62,7 @@ import {
   type Entity,
   type Evidence,
   entityError,
+  type HeldFact,
   type InsertResult,
   type InsertWarning,
   insertWarning,
@@ -181,7 +182,7 @@ const STATUSES: readonly Status[] = [...Status.options].sort();
 const MAX_ID_BYTES = 1024;
 const ENDPOINT_HINT = "create the entities first, then reference them by id ('type:name')";
 
-export const cleanText = (s: string): string => pyStrip(ids.normalizeText(s));
+export const cleanText = ids.cleanName;
 
 /**
  * The key entity type filters compare on: the cleaned type, through canonical when given, case-folded.
@@ -446,6 +447,7 @@ export function evidenceFromInputs(
       start_offset: ev.start_offset,
       end_offset: ev.end_offset,
       confidence: ev.confidence,
+      alignment: ev.alignment,
     });
   });
 }
@@ -1741,11 +1743,13 @@ export async function upsertEntities(
       });
     } else {
       if (!schemaTypes.has(etype)) etype = prev.type;
-      const aliases = aliasList(prev.name, [...prev.aliases, ...ent.aliases, ename]);
+      const name = cleanText(prev.name) || ename;
+      const aliases = aliasList(name, [...prev.aliases, ...ent.aliases, ename]);
       const externalIds = { ...prev.external_ids, ...ent.external_ids };
       const properties = mergeProps(prev.properties, ent.properties);
       if (
         etype === prev.type &&
+        name === prev.name &&
         deepEqual(aliases, prev.aliases) &&
         deepEqual(externalIds, prev.external_ids) &&
         deepEqual(properties, prev.properties) &&
@@ -1758,7 +1762,7 @@ export async function upsertEntities(
         ns,
         id: eid,
         type: etype,
-        name: prev.name,
+        name,
         aliases,
         external_ids: externalIds,
         properties,
@@ -2074,12 +2078,13 @@ export async function updateEntities(
       });
     }
     if (!schemaTypes.has(type)) type = old.type;
-    const name = fields.name !== undefined ? cleanText(fields.name) : old.name;
+    const oldName = cleanText(old.name);
+    const name = fields.name !== undefined ? cleanText(fields.name) : oldName;
     validateEntityIdentity(eid, type, name);
-    if (!old.placeholder && ids.slug(name) !== ids.slug(old.name)) renamed.set(eid, name);
+    if (!old.placeholder && ids.slug(name) !== ids.slug(oldName)) renamed.set(eid, name);
     const removed = new Set((fields.remove_aliases ?? []).map(cleanText));
     const given = new Set([...old.aliases, ...(fields.aliases ?? [])].map((a) => casefold(cleanText(a))));
-    const kept = renamed.has(eid) && !given.has(casefold(cleanText(old.name))) ? [old.name] : [];
+    const kept = renamed.has(eid) && !given.has(casefold(oldName)) ? [oldName] : [];
     const aliases = aliasList(name, [...old.aliases, ...(fields.aliases ?? []), ...kept]).filter(
       (a) => !removed.has(a),
     );
@@ -7175,16 +7180,18 @@ export async function replaceSource(
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
  * @param candidateIds (Iterable<string>): the candidate ids.
- * @param names (ReadonlySet<string>): the entity names or aliases to look for, matched by canonical name.
+ * @param groups (ReadonlyArray<Iterable<string>>): sets of entity names or aliases to look for, matched by canonical name.
+ * @param every (boolean): list only the candidates whose every end has a name of one set.
  * @return (Set<string>): the candidates with an endpoint, subject, value, actor, or outcome of such a name.
  */
 export async function heldTargets(
   runner: Runner,
   ns: string,
   candidateIds: Iterable<string>,
-  names: ReadonlySet<string>,
+  groups: ReadonlyArray<Iterable<string>>,
+  every = false,
 ): Promise<Set<string>> {
-  const candidates = names.size ? [...new Set(candidateIds)].sort(comparePy) : [];
+  const candidates = groups.some((names) => [...names].length) ? [...new Set(candidateIds)].sort(comparePy) : [];
   const traces = await nodesById(runner, ns, L_TRACE, candidates);
   const ends = new Map<string, Set<string>>();
   for (const rid of candidates) {
@@ -7202,20 +7209,44 @@ export async function heldTargets(
     L_ENTITY,
     [...new Set([...ends.values()].flatMap((e) => [...e]))].sort(comparePy),
   );
-  const held = new Map<string, Set<string>>();
-  const named = new Set<string>();
-  for (const [eid, row] of rows) {
+  const called = [...rows].map(([eid, row]) => {
     const type = row.type as string;
-    if (!held.has(type)) held.set(type, new Set([...names].map((n) => ids.canonicalName(type, n))));
-    const wanted = held.get(type)!;
-    if (
-      [row.name as string, ...((row.aliases as string[] | undefined) ?? [])].some((n) =>
-        wanted.has(ids.canonicalName(type, n)),
-      )
-    )
-      named.add(eid);
+    const names = [row.name as string, ...((row.aliases as string[] | undefined) ?? [])];
+    return { eid, type, names: names.map((n) => ids.canonicalName(type, n)) };
+  });
+  const found = new Set<string>();
+  for (const names of groups) {
+    const wanted = new Map<string, Set<string>>();
+    for (const { type } of called)
+      if (!wanted.has(type)) wanted.set(type, new Set([...names].map((n) => ids.canonicalName(type, n))));
+    const named = new Set(called.filter((e) => e.names.some((n) => wanted.get(e.type)!.has(n))).map((e) => e.eid));
+    for (const [rid, held] of ends) {
+      const hits = [...held].filter((e) => named.has(e)).length;
+      if (hits && (!every || hits === held.size)) found.add(rid);
+    }
   }
-  return new Set([...ends].filter(([, held]) => [...held].some((e) => named.has(e))).map(([rid]) => rid));
+  return found;
+}
+
+/**
+ * List the relations, preferences, and decisions among some ids that link the same entities as a held fact.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param candidateIds (Iterable<string>): the candidate ids.
+ * @param facts (readonly HeldFact[]): the held facts; each step of a held decision counts as one.
+ * @return (Set<string>): the candidates whose ends are all named by one held fact.
+ */
+export async function restatedByHeld(
+  runner: Runner,
+  ns: string,
+  candidateIds: Iterable<string>,
+  facts: readonly HeldFact[],
+): Promise<Set<string>> {
+  const keys = ["from_entity", "to_entity", "subject_entity", "value_entity", "actor_entity", "outcome_entity"];
+  const rows = facts.flatMap((held) => [held.fact, ...((held.fact.steps ?? []) as JsonObject[])]);
+  const ends = rows.map((row) => keys.map((key) => (row[key] as string | null) ?? "").filter((name) => pyStrip(name)));
+  return heldTargets(runner, ns, candidateIds, ends, true);
 }
 
 /**
@@ -7442,7 +7473,7 @@ async function unstate(
       byKey.set(key, [...(byKey.get(key) ?? []), value]);
     const aliases = named.get(target) ?? new Set<string>();
     named.set(target, aliases);
-    for (const alias of values.aliases ?? []) aliases.add(casefold(alias));
+    for (const alias of values.aliases ?? []) aliases.add(casefold(cleanText(alias)));
   }
   for (const [target, values] of gone) if (!Object.keys(values).length) gone.delete(target);
   const rids = [...gone.keys()].filter((t) => lower(t.split(":", 1)[0]!) === "relation");
@@ -7463,12 +7494,12 @@ async function unstate(
     const said = gone.get(eid)!;
     const also = kept.get(eid) ?? new Map<string, unknown[]>();
     const restated = named.get(eid) ?? new Set<string>();
-    const dropped = new Set((said.aliases ?? []).map(casefold).filter((a) => !restated.has(a)));
+    const dropped = new Set((said.aliases ?? []).map((a) => casefold(cleanText(a))).filter((a) => !restated.has(a)));
     const old = loadsStored<JsonObject>(node, "properties_json", {}, "object");
     const history = loadsStored<PropertyVersion[]>(node, "history_json", [], "array");
     const props: Props = {
       ...node,
-      aliases: ((node.aliases as string[] | null) ?? []).filter((a) => !dropped.has(casefold(a))),
+      aliases: ((node.aliases as string[] | null) ?? []).filter((a) => !dropped.has(casefold(cleanText(a)))),
       properties_json: dumps(unstated(old, said.properties ?? {}, also, true)),
     };
     if (history.length) {

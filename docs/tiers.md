@@ -121,6 +121,9 @@ uses only its own settings. SDK callers can
 also pass existing client objects or create a library-backed embedder with
 `build_embedder` in Python or `buildEmbedder` in TypeScript.
 
+The `relations`, `preferences`, and `decisions` passes also take `quotes`. Set it to
+`true` to [check each fact against a quote](inserting.md#checking-facts-against-a-quote).
+
 The extraction passes use `llm` as their fallback. On the LLM extraction tier
 all four passes start enabled. Setting any pass to `enabled: true` selects LLM
 extraction by default, so provide a model for each remaining enabled pass or

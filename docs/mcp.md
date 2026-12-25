@@ -529,7 +529,7 @@ the most data return a bounded result by default.
 - `insert_facts`, `insert_text`, `upsert_facts`, and `upsert_text` return ids
   and counts: `entities`, `relations`, `preferences`, `decisions`, and `merges`
   list the ids of their first 50 records, and `source_diff`'s `kept`, `added`,
-  and `retired` their first 50 ids. `warnings` holds the first warning of each
+  and `retired` their first 50 ids. `held` keeps its first 50 facts. `warnings` holds the first warning of each
   code, then the earliest others, up to 50. `counts` gives the full length of
   each list (`counts.source_diff` for `source_diff`), and `truncated` is true
   when a list was cut. `status` and `outcomes` are kept as the

@@ -1116,10 +1116,10 @@ def lint(
     survivor is kept off it, since deleting it would delete the merge and lose its unmerge. unsupported_fact: a current
     relation with no evidence record. stale_decision_step: a decision with a step whose relation is no longer
     current. type_off_schema: with a schema, an entity other than a placeholder, or a relation, whose type it does not
-    declare. missing_required_property, property_type_mismatch, endpoint_type_violation, and cardinality_violation:
-    with a schema, a stored entity or current relation that the insert warning of that code would name, counting
-    current relations against max_count only. unresolved_placeholder: a placeholder entity that no insert has filled in
-    yet.
+    declare. missing_required_property, property_type_mismatch, property_rule_violation, endpoint_type_violation, and
+    cardinality_violation: with a schema, a stored entity or current relation that the insert warning of that code
+    would name, counting current relations against max_count only. unresolved_placeholder: a placeholder entity that no
+    insert has filled in yet.
 
     @param entities (list[Entity]): every entity.
     @param relations (list[Relation]): every current relation.

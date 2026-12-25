@@ -25,6 +25,7 @@ from .models import (
     Extraction,
     ExtractionInstructions,
     ExtractionPrompts,
+    HeldFact,
     InsertResult,
     InsertWarning,
     JsonValue,
@@ -333,22 +334,25 @@ class Insert:
             chunking=chunking,
             fingerprint=fingerprint,
             held=extractor.held if isinstance(extractor, LLMExtractor) else None,
+            held_facts=extractor.held_facts if isinstance(extractor, LLMExtractor) else (),
             sizes=sizes,
         )
 
-    async def _llm_facts(self, text: str, source_id: str) -> tuple[Extraction, list[InsertWarning]] | None:
+    async def _llm_facts(
+        self, text: str, source_id: str
+    ) -> tuple[Extraction, list[InsertWarning], list[HeldFact]] | None:
         """Extract the facts of a text with the graph's LLM, when the graph extracts with one.
 
         @param text (str): the text.
         @param source_id (str): the source the text is recorded under.
-        @return (tuple[Extraction, list[InsertWarning]] | None): the facts and the extraction warnings, or None when
-            the graph has no LLM extraction.
+        @return (tuple[Extraction, list[InsertWarning], list[HeldFact]] | None): the facts, the extraction warnings,
+            and the facts held for their quote, or None when the graph has no LLM extraction.
         """
         extractor = self._c._build_extractor(None, None, source_id=source_id)
         if not isinstance(extractor, LLMExtractor):
             return None
         facts = await self._extract(extractor, ParsedDocument(text=text, media_type="text/plain", metadata={}))
-        return facts, extractor.pop_warnings()
+        return facts, extractor.pop_warnings(), extractor.held_facts
 
     async def _version(self, source_id: str, version: str) -> tuple[list[str], dict[str, Any]]:
         """Read a source's current versions and one stored version of it.
@@ -615,7 +619,8 @@ class Insert:
 
         Pass the result with the same text, source_id, chunking, chunk_size, and chunk_overlap to insert.text as facts
         to store it, so the LLM calls can run in parallel while one writer stores the results. A failed chunk is logged
-        at WARNING and its facts are missing; a failure of every call raises ExtractionError.
+        at WARNING and its facts are missing, and so is a fact whose quote failed the check; a failure of every call
+        raises ExtractionError.
 
         Args:
             text: the text.

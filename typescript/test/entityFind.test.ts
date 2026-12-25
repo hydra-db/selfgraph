@@ -35,6 +35,64 @@ function suite(spec: StoreSpec): void {
     expect(await g.entities.find("Ann Le")).toEqual([]);
   });
 
+  it("drops invisible characters from stored names and aliases", async () => {
+    const g = open();
+    const joined = "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645";
+    await g.insert.facts({
+      entities: [
+        { type: "Org", name: "Zeta\u200bCorp", aliases: ["Ze\u00adta\ufeff", "Z\u3164"] },
+        { type: "Org", name: joined },
+      ],
+    });
+    await g.insert.facts({ entities: [{ type: "Org", name: "Zeta\u2060Corp" }] });
+    const stored = (await g.entities.get("org:zetacorp"))!;
+    expect([stored.name, [...stored.aliases].sort()]).toEqual(["ZetaCorp", ["Z", "Zeta"]]);
+    for (const name of ["ZetaCorp", "Zeta\u200bCorp"]) {
+      expect((await g.entities.list({ name })).items.map((e) => e.id)).toEqual(["org:zetacorp"]);
+    }
+    expect((await g.retrieve("ZetaCorp")).context).toContain("ZetaCorp");
+    expect((await g.entities.list({ name: joined })).items.map((e) => e.name)).toEqual([joined]);
+  });
+
+  it("cleans the stored name when an older entity is written again", async () => {
+    const g = open();
+    await g.entities.create("Alice", "Person");
+    const changes: Array<[string, (n: string) => Promise<unknown>]> = [
+      ["same", (n) => g.insert.facts({ entities: [{ type: "Org", name: `${n}\u200bCorp` }] })],
+      ["plain", (n) => g.insert.facts({ entities: [{ type: "Org", name: `${n}Corp` }] })],
+      ["update", (n) => g.entities.update(`org:${n}corp`, { properties: { size: 1 } })],
+    ];
+    for (const [name, write] of changes) {
+      const eid = `org:${name}corp`;
+      await g.entities.create(`${name}Corp`, "Org");
+      const { id } = await g.relations.create("person:alice", "RUNS", eid);
+      await g.relations.certify(id, { by: "ann" });
+      const node = (await g.store.getNode(g.namespace, "Entity", eid))!;
+      const older = { ...node, name: `${name}\u200bCorp` };
+      await g.store.upsertNode(g.namespace, "Entity", eid, older, { extra_label: "Org" });
+      expect((await g.entities.list({ name: `${name}Corp` })).items).toEqual([]);
+      await write(name);
+      const stored = (await g.entities.list({ name: `${name}Corp` })).items;
+      expect(stored.map((e) => [e.id, e.name, e.aliases])).toEqual([[eid, `${name}Corp`, []]]);
+    }
+  });
+
+  it("keeps the combining grapheme joiner in a stored name but not in its id", async () => {
+    const g = open();
+    const name = "\u05dc\u05b7\u034f\u05b4\u05dd";
+    const stored = await g.entities.create(name, "Place");
+    expect([stored.name, stored.id]).toEqual([name, "place:\u05dc\u05b4\u05b7\u05dd"]);
+    expect((await g.entities.list({ name })).items.map((e) => e.id)).toEqual([stored.id]);
+  });
+
+  it("leaves out a name that only starts alike when fuzzy", async () => {
+    const g = open();
+    for (const name of ["Austria", "Bank of Austria", "Microsoft"]) await g.entities.create(name, "Place");
+    expect(await g.entities.find("Australia", { fuzzy: true })).toEqual([]);
+    expect(await g.entities.find("Bank of Australia", { fuzzy: true })).toEqual([]);
+    expect(ids(await g.entities.find("Microsft", { fuzzy: true }))).toEqual(["place:microsoft"]);
+  });
+
   it("filters by type, where a schema alias matches its type", async () => {
     const g = await graph({
       schema: { entities: [{ name: "Person", aliases: ["Human"] }, { name: "Company" }, { name: "Project" }] },

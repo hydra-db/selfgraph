@@ -180,7 +180,14 @@ import {
   TOOL_PROFILES,
   toolsSetting,
 } from "../../src/runtime.js";
-import { asSchema, type ParsedSchema, requireSchemaNotOlder, Schema, validateAgainstSchema } from "../../src/schema.js";
+import {
+  asSchema,
+  type ParsedSchema,
+  renderSchemaCatalog,
+  requireSchemaNotOlder,
+  Schema,
+  validateAgainstSchema,
+} from "../../src/schema.js";
 import { decodeEntity } from "../../src/serde.js";
 import { type SnapshotRow, withSourceEvidence } from "../../src/snapshot.js";
 import { requireIdentifier } from "../../src/stores/cypherPrimitives.js";
@@ -367,6 +374,50 @@ const TABLES = [
   { name: "ǆungla" },
   { name: "ß" },
 ];
+
+const RULES_SPEC = {
+  entities: [
+    {
+      name: "Item",
+      properties: [
+        { name: "status", enum: ["open", "it's done", "é"] },
+        { name: "qty", type: "integer", minimum: 1.0, maximum: 10 },
+        { name: "ratio", type: "float", minimum: -0.5, maximum: 1e-7 },
+        { name: "zero", type: "float", minimum: -0.0 },
+        { name: "sku", pattern: "[A-Z]{2,3}-\\d+" },
+      ],
+    },
+    { name: "Part", parent: "Item", properties: [{ name: "qty", type: "integer", maximum: 5 }] },
+  ],
+  relations: [{ type: "HOLDS", properties: [{ name: "since", type: "integer", minimum: 1900 }] }],
+};
+
+const RULES_CASES: Array<[string, JsonObject]> = [
+  ["Item", { status: "é", qty: 10, ratio: -0.5, zero: 0, sku: "ABC-1" }],
+  ["Item", { status: "shut", qty: 0, ratio: 0.1, zero: -1e-7, sku: "AB-1\n" }],
+  ["Item", { status: 1, qty: "3", ratio: null, sku: "" }],
+  ["Part", { status: "shut", qty: 6 }],
+  ["Part", { qty: 0 }],
+];
+
+const BAD_RULES = [
+  { enum: [] },
+  { enum: ["a"], type: "integer" },
+  { minimum: 1 },
+  { pattern: "a", type: "json" },
+  { type: "float", minimum: 2, maximum: 1.5 },
+  { type: "float", minimum: 1e300 },
+  { type: "float", maximum: -(2 ** 53) },
+  { type: "float", maximum: true },
+];
+
+const PATTERNS = (
+  " . \\d+ \\w* [^a-c]{2} [\\d.\\-]{1,}/? a{0}b{1,2} [^@]+@[^@]+\\.\\w{2,} [\\]\\^]+ [a&|]+ [\\w\\-]+ .*.*.*! 💥? [é-ü] \\{\\}" +
+  " ^a$ a|b (a) a** a+? a++ * [] [^] [a [z-a] [a--b] [a&&b] [a||b] [a~~b] [[a] a{3,1} a{,2} a{ a] \\s \\b \\1 \\- \\ [\\d-z]" +
+  ` a{12345} \\u0041 \\p{L} .{2,}\\w* ${"a".repeat(101)}`
+).split(" ");
+const PATTERN_TEXTS =
+  " a b bb bbb ab 0 ٣ 1.2-3 1/ dé 💥💥 💥 a@b.co ]^ a&| a_-1 xx! é \n \r \u2028 {} 1\n \ufeff".split(" ");
 
 const NEO4J_LOSS_SPEC = {
   name: "conformance",
@@ -1269,6 +1320,38 @@ function droppedExtractedItems(): { extraction: unknown; warnings: unknown } {
 }
 
 /**
+ * Check the value rules a schema property declares.
+ *
+ * @return (Record<string, unknown>): the parsed schema, the warnings per case, the prompt, the exports with what they drop, the error per invalid rule, and what each pattern accepts.
+ */
+function propertyRules(): Record<string, unknown> {
+  const ruleWarnings = (schema: ParsedSchema, type: string, properties: JsonObject) =>
+    validateAgainstSchema(Extraction.parse({ entities: [{ type, name: "x", properties }] }), schema).map(
+      ({ code, message }) => ({ code, message }),
+    );
+  const patternOutcome = (pattern: string) => {
+    const spec = { entities: [{ name: "T", properties: [{ name: "p", pattern }] }] };
+    const error = unknownKeyError("schema", spec);
+    if (error !== "no error") return error;
+    return PATTERN_TEXTS.filter((p) => !ruleWarnings(Schema.parse(spec), "T", { p }).length);
+  };
+  const schema = parseOrThrow(Schema, RULES_SPEC, "schema");
+  const neo4j = capturedLogs(() => toNeo4jOntology(schema));
+  const ossie = capturedLogs(() => toOssie(schema));
+  return {
+    schema: toJsonable(schema),
+    warnings: RULES_CASES.map(([type, properties]) => ruleWarnings(schema, type, properties)),
+    prompt: renderSchemaCatalog(schema),
+    neo4j: [toJsonable(neo4j.result), neo4j.logs],
+    ossie: [toJsonable(ossie.result), ossie.logs],
+    errors: BAD_RULES.map((rule) =>
+      unknownKeyError("schema", { entities: [{ name: "T", properties: [{ name: "p", ...rule }] }] }),
+    ),
+    patterns: PATTERNS.map(patternOutcome),
+  };
+}
+
+/**
  * Validate each schema case and return its warnings as code and message pairs, plus unknown-key errors.
  *
  * @return ({ warnings: Array<Array<{ code: string; message: string }>>; unknown_keys: string[]; tables: unknown; tables_errors: string[]; term_forms: unknown; terms: unknown[]; shared_term_forms: unknown; shared_terms: string[][]; neo4j_dropped: string; ossie: { doc: unknown; warnings: string }; mcp_warning_hints: Record<string, Record<string, string>> }): one list per case, one message per unknown-key case, the schema drafted from tables, the errors for invalid table references, the schema term forms, the expanded tokens per question, the forms and expansion of a definition shared by two entities, the fields the Neo4j export drops, the Ossie export document and warnings, the MCP warning hints per profile, and how NaN and Infinity parse.
@@ -1280,6 +1363,7 @@ export function schemaWarnings(): {
   schema_dump_roundtrip: unknown;
   generated_properties: unknown[];
   schema_types: string[];
+  property_rules: Record<string, unknown>;
   schema_property_errors: string[];
   alias_errors: string[];
   consistency_errors: Array<{ code: string; field: string | null; message: string }>;
@@ -1558,6 +1642,7 @@ export function schemaWarnings(): {
         { relations: [{ type: "R", certified: value }] },
       ].map((spec) => unknownKeyError("schema", spec)),
     ),
+    property_rules: propertyRules(),
     schema_property_errors: [
       { entities: [{ name: "P", properties: [{ name: "age" }, { name: "age", type: "integer" }] }] },
       { relations: [{ type: "R", aliases: [" "] }] },
@@ -4490,8 +4575,16 @@ function mcpInsertReply(): unknown[] {
   ];
   const diff = { kept: Array.from({ length: 60 }, (_, i) => `r${i}`), added: ["r60"], retired: [] };
   const codes = Array.from({ length: 53 }, (_, i) => ({ code: `c${i}`, message: "" }));
-  const small = { entities: ids.slice(0, 2), relations: [], preferences: [], decisions: [], warnings: [], merges: [] };
-  const long = { ...small, entities: ids, relations: ids.slice(0, 3), warnings };
+  const small = {
+    entities: ids.slice(0, 2),
+    relations: [],
+    preferences: [],
+    decisions: [],
+    warnings: [],
+    merges: [],
+    held: [],
+  };
+  const long = { ...small, entities: ids, relations: ids.slice(0, 3), warnings, held: Array(55).fill({ quote: null }) };
   const cases: Array<[Record<string, unknown>, boolean]> = [
     [{ ...small, source_diff: null }, false],
     [{ ...long, source_diff: diff }, false],
@@ -5141,9 +5234,43 @@ async function quotesLocated(graph: SelfGraph): Promise<Record<string, unknown>>
     const [ev] = (await g.relations.evidence(result.relations[0]!.id)).items;
     out[name] = {
       warnings: result.warnings.map((w) => [w.code, w.source_id, w.message]),
-      evidence: [ev!.quote, ev!.chunk_id, ev!.start_offset, ev!.end_offset],
+      evidence: [ev!.quote, ev!.chunk_id, ev!.start_offset, ev!.end_offset, ev!.alignment],
     };
   }
+  const rel = { from_entity: "Ann", type: "WORKS_AT", to_entity: "Acme" };
+  const quotes = ["Ann works at Acme", "ann WORKS at acme", "Ann owns Acme", " An ", "", null, "Ann \ud800 Acme"];
+  const replies: Record<string, unknown[]> = {
+    relations: quotes.map((quote, i) => ({ ...rel, type: `R${i}`, quote })),
+    preferences: [{ subject_entity: "Ann", key: "k", value_entity: "tea", strength: "0.5" }],
+    decisions: [
+      { title: "Go", steps: [rel], quote: "Ann works at Acme" },
+      { title: "Stop", steps: [rel] },
+    ],
+  };
+  const prompts: string[] = [];
+  const g = new SelfGraph(graph.store, {
+    namespace: `${graph.namespace}_quotes_extracted`,
+    llm: {
+      async generate({ user, output }) {
+        prompts.push(user);
+        const names = Object.keys((output as unknown as z.ZodObject).shape);
+        return output.parse(Object.fromEntries(names.map((name) => [name, replies[name] ?? []])));
+      },
+    },
+    llm_tasks: { relations: { quotes: true }, preferences: { quotes: true }, decisions: { quotes: true } },
+  });
+  const result = await g.insert.text("\u{1F680} Ann works at Acme.", { source_id: "extracted" });
+  const evidence: Record<string, unknown> = {};
+  for (const { id, type } of result.relations) {
+    const { items } = await g.relations.evidence(id);
+    evidence[type] = items.map((ev) => [ev.quote, ev.chunk_id, ev.start_offset, ev.end_offset, ev.alignment]);
+  }
+  out.extracted = {
+    prompts: prompts.sort(comparePy),
+    held: result.held,
+    evidence,
+    warnings: result.warnings.map((w) => w.code),
+  };
   return out;
 }
 
@@ -8003,6 +8130,8 @@ async function entityLookup(graph: SelfGraph): Promise<unknown> {
     ["Jonathan Smithers", "Person", []],
     ["Project 12", "Project", []],
     ["Acme Inc", "Company", []],
+    ["Zeta\u200bCorp", "Company", ["Ze\u3164ta"]],
+    ["Austria", "Place", []],
     ["Gone", "Thing", ["Ann"]],
   ];
   for (const [name, type, aliases] of entities) await g.entities.create(name, type, { aliases });
@@ -8026,6 +8155,8 @@ async function entityLookup(graph: SelfGraph): Promise<unknown> {
       found(await g.entities.find("Jonathon Smithers")),
       found(await g.entities.find("Jonathon Smithers", { fuzzy: true })),
       found(await g.entities.find("Project 13", { fuzzy: true })),
+      found(await g.entities.find("Australia", { fuzzy: true })),
+      found(await g.entities.find("Austrai", { fuzzy: true })),
       found(await g.entities.find("ann", { fuzzy: true, type: "Company" })),
       found(await g.entities.find(null, { external_id: { crm: "42" } })),
       found(await g.entities.find(null, { external_id: { crm: "42" }, type: "person", limit: 1 })),
@@ -8033,6 +8164,7 @@ async function entityLookup(graph: SelfGraph): Promise<unknown> {
       found(await g.entities.find(null, { external_id: { github: "ann" } })),
     ],
     full: await g.entities.find("Ann Lee"),
+    cleaned: (await g.entities.list({ name: "ZetaCorp" })).items,
     errors: [
       await errorOf(() => g.entities.find(" ")),
       await errorOf(() => g.entities.find("ann", { limit: 0 })),
