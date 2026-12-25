@@ -770,45 +770,78 @@ export function remember<T>(cache: Map<string, T>, key: string, value: T): void 
  * @return (PassageDoc): the chunk's token count and stem counts in first-occurrence order, each camelCase word also counted whole as codeWords gives it, and the stem ids (positions in the counts) in text order, SPAN_END between sentences, lines, and the section and the text.
  */
 function passageDoc(section: string, text: string): PassageDoc {
-  const identity = `${section}\n${text}`;
-  const key = contentHash(new TextEncoder().encode(identity));
+  const key = contentHash(new TextEncoder().encode(`${section}\n${text}`));
   let doc = passageDocs.get(key);
   if (doc === undefined) {
-    const plain = identity.replaceAll("\u200b", " ").replace(FORMAT, "");
-    const split = plain.replace(CASE_BREAK, " ");
-    const marked = fold(split).split(PHRASE_BREAK).join(` ${SPAN_MARK} `);
-    const counts = new Map<string, number>();
-    const ids = new Map<string, number>();
-    const stems = new Map<string, string>();
-    const seq: number[] = [];
-    let length = 0;
-    for (const word of plainRuns(marked).flatMap(grams)) {
-      if (word === SPAN_MARK) {
-        seq.push(SPAN_END);
-        continue;
-      }
-      const token = stems.get(word) ?? stem(word);
-      stems.set(word, token);
-      counts.set(token, (counts.get(token) ?? 0) + 1);
-      if (!ids.has(token)) ids.set(token, ids.size);
-      seq.push(ids.get(token)!);
-      length += 1;
-    }
-    const wholes = new Map<string, number>();
-    for (const whole of split !== plain ? wordRuns(identity).filter((w) => w.search(CASE_BREAK) >= 0) : []) {
-      wholes.set(whole, (wholes.get(whole) ?? 0) + 1);
-    }
-    for (const [whole, times] of wholes) {
-      for (const word of tokenList(whole)) {
-        const token = stem(word);
-        counts.set(token, (counts.get(token) ?? 0) + times);
-        length += times;
-      }
-    }
-    doc = [length, counts, Uint32Array.from(seq)];
+    doc = countPassage(section, text);
     remember(passageDocs, key, doc);
   }
   return doc;
+}
+
+/**
+ * Tokenize a chunk for passageDoc.
+ *
+ * @param section (string): the chunk's section, or "".
+ * @param text (string): the chunk's stripped text.
+ * @return (PassageDoc): the chunk's token count, stem counts, and stem ids.
+ */
+function countPassage(section: string, text: string): PassageDoc {
+  const identity = `${section}\n${text}`;
+  const plain = identity.replaceAll("\u200b", " ").replace(FORMAT, "");
+  const split = plain.replace(CASE_BREAK, " ");
+  const marked = fold(split).split(PHRASE_BREAK).join(` ${SPAN_MARK} `);
+  const counts = new Map<string, number>();
+  const ids = new Map<string, number>();
+  const stems = new Map<string, string>();
+  const seq: number[] = [];
+  let length = 0;
+  for (const word of plainRuns(marked).flatMap(grams)) {
+    if (word === SPAN_MARK) {
+      seq.push(SPAN_END);
+      continue;
+    }
+    const token = stems.get(word) ?? stem(word);
+    stems.set(word, token);
+    counts.set(token, (counts.get(token) ?? 0) + 1);
+    if (!ids.has(token)) ids.set(token, ids.size);
+    seq.push(ids.get(token)!);
+    length += 1;
+  }
+  const wholes = new Map<string, number>();
+  for (const whole of split !== plain ? wordRuns(identity).filter((w) => w.search(CASE_BREAK) >= 0) : []) {
+    wholes.set(whole, (wholes.get(whole) ?? 0) + 1);
+  }
+  for (const [whole, times] of wholes) {
+    for (const word of tokenList(whole)) {
+      const token = stem(word);
+      counts.set(token, (counts.get(token) ?? 0) + times);
+      length += times;
+    }
+  }
+  return [length, counts, Uint32Array.from(seq)];
+}
+
+/**
+ * Count a chunk's words for a store that keeps them in an index, as passageIndex reads them back.
+ *
+ * @param section (string): the chunk's section, or "".
+ * @param text (string): the chunk's stripped text, not empty.
+ * @return ([number, Map<string, number>, Uint32Array, string[]]): the token count, stem counts, and stem ids of passageDoc, and the digests of the section with the text, of the passage as quoted, and of the text.
+ */
+export function passageWords(section: string, text: string): [...PassageDoc, digests: string[]] {
+  return [...countPassage(section, text), passageDigests(section, text)];
+}
+
+/**
+ * Digest a chunk for PassageRow.
+ *
+ * @param section (string): the chunk's section, or "".
+ * @param text (string): the chunk's stripped text.
+ * @return (string[]): the digests of the section with the text, of the passage as quoted, and of the text.
+ */
+function passageDigests(section: string, text: string): string[] {
+  return [`${section}\n${text}`, quoted(section, text), text].map((t) => contentHash(new TextEncoder().encode(t)));
 }
 
 /**

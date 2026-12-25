@@ -16,7 +16,7 @@ from helpers import AB_FACTS, extracting_llm, run
 
 from selfgraph import SelfGraph, SQLiteStore
 from selfgraph.errors import StoreError, TransientError
-from selfgraph.stores.sqlite import _KEY_SCHEMA, _PROPERTY_INDEXES, _SCHEMA, _TERMS
+from selfgraph.stores.sqlite import _KEY_SCHEMA, _PROPERTY_INDEXES, _SCHEMA, _TERMS, _WORDS
 
 
 def test_sqlite_store_persists_a_graph_across_reopen(tmp_path):
@@ -398,7 +398,7 @@ def test_sqlite_store_opens_a_new_file_while_another_process_creates_it_and_keep
             g = SelfGraph(store=SQLiteStore(path), namespace="sq")
             listed = asyncio.create_task(g.entities.list())
             await asyncio.sleep(0.3)
-            sql(*_SCHEMA, *_PROPERTY_INDEXES, *_KEY_SCHEMA, *_TERMS, "COMMIT", "BEGIN IMMEDIATE")
+            sql(*_SCHEMA, *_PROPERTY_INDEXES, *_KEY_SCHEMA, *_TERMS, *_WORDS, "COMMIT", "BEGIN IMMEDIATE")
             try:
                 return (await listed).items
             finally:
