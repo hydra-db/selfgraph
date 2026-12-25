@@ -147,7 +147,8 @@ returns no entity properties, so entity rules check what you write yourself.
 properties, including required ones. A child may declare an inherited property
 again, for example to make it required, but only with the same `type`. It keeps
 each rule it does not set again. Endpoint checks follow the parent chain, so
-a `Manager` satisfies an endpoint that wants a `Person`.
+a `Manager` satisfies an endpoint that wants a `Person`. The entity type filters of `entities.list`,
+`entities.iterate`, `entities.find`, and `search` follow it too, so `type="Person"` also returns managers.
 
 **Type aliases.** A type alias is rewritten to the schema name before the ID
 is derived. This applies on insert and in `entities.create` and
