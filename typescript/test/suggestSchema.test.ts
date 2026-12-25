@@ -131,6 +131,7 @@ function suite(store: StoreSpec) {
     await expect(missing).rejects.toThrow(ValidationError);
     await expect(missing).rejects.toMatchObject({ code: "schema_required" });
     await expect(bare.suggestSchema({ min_count: 0 })).rejects.toThrow("min_count must be >= 1, got 0");
+    await expect(bare.suggestSchema({ counts: null as unknown as boolean })).rejects.toMatchObject({ field: "counts" });
   });
 }
 

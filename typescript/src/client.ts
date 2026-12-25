@@ -749,12 +749,15 @@ export class SelfGraph {
   async suggestSchema(options: SuggestSchemaCountsOptions): Promise<SchemaSuggestion>;
   async suggestSchema(options?: SuggestSchemaOptions): Promise<ParsedSchema>;
   async suggestSchema(
+    options: SuggestSchemaOptions | SuggestSchemaCountsOptions,
+  ): Promise<ParsedSchema | SchemaSuggestion>;
+  async suggestSchema(
     options: SuggestSchemaOptions | SuggestSchemaCountsOptions = {},
   ): Promise<ParsedSchema | SchemaSuggestion> {
     checkOptions("suggest_schema", options, SUGGEST_KEYS);
     const extend = options.extend ?? false;
     const minCount = options.min_count ?? 1;
-    const counts = options.counts ?? false;
+    const counts = options.counts === undefined ? false : options.counts;
     requireBool("extend", extend);
     requireBool("counts", counts);
     requireInt("min_count", minCount);
