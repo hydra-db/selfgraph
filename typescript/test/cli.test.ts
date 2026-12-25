@@ -842,7 +842,8 @@ describe("built CLI against Kuzu", () => {
   });
 
   it("reports unknown flags, missing arguments, and unknown commands with the Python CLI's coded error", () => {
-    const actions = "create, delete, evidence, find, get, list, merge, merges, retype, unmerge, update";
+    const actions =
+      "create, delete, delete-many, evidence, find, get, list, merge, merges, retype, unmerge, update, update-many";
     for (const [args, message, command, field] of [
       [
         ["relation", "list", "--from-entity", "person:ann"],
@@ -989,6 +990,28 @@ describe("built CLI against Kuzu", () => {
     const bad = cli([...kuzu, ...ns, "entity", "find", "ann", "--limit", "0"]);
     expect(bad.code).toBe(2);
     expect(bad.err).toContain("limit must be >= 1, got 0");
+  });
+
+  it("updates and deletes several entities and relations with update-many and delete-many", () => {
+    const ns = [...kuzu, "--namespace", "cli_bulk"];
+    cli([...ns, "entity", "create", "--name", "A", "--type", "T"]);
+    cli([...ns, "entity", "create", "--name", "B", "--type", "T"]);
+    cli([...ns, "relation", "create", "t:a", "KNOWS", "t:b", "--id", "relation:ab"]);
+    const updates = JSON.stringify([
+      { id: "t:a", aliases: ["Ay"] },
+      { id: "t:b", aliases: ["Bee"] },
+    ]);
+    const updated = cli([...ns, "entity", "update-many", "-"], { input: updates }).out as Array<{ aliases: string[] }>;
+    expect(updated.map((e) => e.aliases)).toEqual([["Ay"], ["Bee"]]);
+    const rel = JSON.stringify([{ id: "relation:ab", set_properties: { since: 2020 } }]);
+    const relations = cli([...ns, "relation", "update-many", "-"], { input: rel }).out as Array<{
+      properties: Record<string, unknown>;
+    }>;
+    expect(relations[0]!.properties.since).toBe(2020);
+    const gone = cli([...ns, "relation", "delete-many", "relation:ab", "relation:zz"]).out as Record<string, number>;
+    expect(gone.deleted_relation_versions).toBe(2);
+    const left = cli([...ns, "entity", "delete-many", "t:a", "t:b", "t:zz"]).out as Record<string, number>;
+    expect(left.deleted_entities).toBe(2);
   });
 
   it("plans maintenance unless --apply, and decays relevance", () => {

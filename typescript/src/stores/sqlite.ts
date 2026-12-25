@@ -38,6 +38,7 @@ import {
   requireIdentifier,
   requireKeys,
   sortedEntries,
+  typeCounts,
 } from "./cypherPrimitives.js";
 import { docs, edgeRow, firstDoc, mergedCurrentEdge } from "./docRows.js";
 import { databasePath } from "./kuzu.js";
@@ -873,23 +874,21 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
-   * Read the distinct entity types and current relation types of a namespace, in the database.
+   * Count a namespace's entities by stored type and its current relations between entities by type, in the database.
    *
    * @param ns (string): namespace.
-   * @return ([string[], string[]]): the entity types, and the current relation types between entities.
+   * @return ([Map<string, number>, Map<string, number>]): the count of each entity type, and of each relation type.
    */
-  async catalog(ns: string): Promise<[string[], string[]]> {
+  async catalog(ns: string): Promise<[Map<string, number>, Map<string, number>]> {
     const entities = await this.read(
-      "SELECT DISTINCT CASE WHEN json_valid(doc) THEN json_extract(doc, '$.type') END AS t FROM nodes WHERE ns = ? AND label = ?",
+      "SELECT CASE WHEN json_valid(doc) THEN json_extract(doc, '$.type') END AS t, count(*) AS n FROM nodes WHERE ns = ? AND label = ? GROUP BY t",
       [ns, L_ENTITY],
     );
     const relations = await this.read(
-      `SELECT DISTINCT r.etype AS t FROM ${JOIN} WHERE r.ns = ? AND a.label = ? AND b.label = ? AND r.is_current = 1`,
+      `SELECT r.etype AS t, count(*) AS n FROM ${JOIN} WHERE r.ns = ? AND a.label = ? AND b.label = ? AND r.is_current = 1 GROUP BY r.etype`,
       [ns, L_ENTITY, L_ENTITY],
     );
-    const values = (rows: Array<Record<string, unknown>>) =>
-      rows.flatMap((r) => (typeof r.t === "string" ? [r.t] : []));
-    return [values(entities), values(relations)];
+    return [typeCounts(entities), typeCounts(relations)];
   }
 
   async countNodesByNs(label: string): Promise<Map<string, number>> {

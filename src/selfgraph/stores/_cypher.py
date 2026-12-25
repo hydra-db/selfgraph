@@ -896,21 +896,21 @@ class CypherPrimitives(CypherRunner):
         res = await self._run(f"MATCH (n:{label}) WHERE n.ns IS NOT NULL RETURN n.ns AS ns, count(n) AS n")
         return counts_by_ns(res.rows)
 
-    async def catalog(self, ns: str) -> tuple[list[str], list[str]]:
-        """Read the distinct entity types and current relation types of a namespace, in the database.
+    async def catalog(self, ns: str) -> tuple[dict[str, int], dict[str, int]]:
+        """Count a namespace's entities by stored type and its current relations between entities by type.
 
         @param ns (str): namespace.
-        @return (tuple[list[str], list[str]]): the entity types, and the current relation types between entities.
+        @return (tuple[dict[str, int], dict[str, int]]): the count of each entity type, and of each relation type.
         """
-        entities = await self._run(f"MATCH (n:{L_ENTITY} {{ns: $ns}}) RETURN DISTINCT n.type AS t", {"ns": ns})
+        entities = await self._run(f"MATCH (n:{L_ENTITY} {{ns: $ns}}) RETURN n.type AS t, count(*) AS n", {"ns": ns})
         relations = await self._run(
             f"MATCH (a:{L_ENTITY} {{ns: $ns}})-[r]->(b:{L_ENTITY} {{ns: $ns}}) "
-            "WHERE r.is_current = true RETURN DISTINCT type(r) AS t",
+            "WHERE r.is_current = true RETURN type(r) AS t, count(*) AS n",
             {"ns": ns},
         )
         return (
-            [r["t"] for r in entities.rows if r["t"] is not None],
-            [r["t"] for r in relations.rows if r["t"] is not None],
+            {r["t"]: int(r["n"]) for r in entities.rows if isinstance(r["t"], str)},
+            {r["t"]: int(r["n"]) for r in relations.rows if r["t"] is not None},
         )
 
     async def count_edges_by_ns(self, from_label: str, to_label: str, *, current_only: bool = False) -> dict[str, int]:

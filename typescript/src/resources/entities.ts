@@ -31,7 +31,16 @@ import {
   requireStr,
   requireStrMapping,
 } from "../validate.js";
-import { GET_KEYS, type GetOptions, PAGE_KEYS, type PageOptions, paginate, Resource } from "./common.js";
+import {
+  countOf,
+  GET_KEYS,
+  type GetOptions,
+  MAX_PAGE_LIMIT,
+  PAGE_KEYS,
+  type PageOptions,
+  paginate,
+  Resource,
+} from "./common.js";
 
 export interface EntityCreateOptions {
   id?: string | null;
@@ -102,6 +111,40 @@ export class Entities extends Resource {
       const entity = await ops.getEntity(store, ns, (await aliasRefs(store, ns, [id], this.graph.schema))[0]!);
       return entity === null || at === null ? entity : entityAt(store, ns, entity, at);
     });
+  }
+
+  /**
+   * Look up many entities by id or schema type alias in one read, as get does for one.
+   *
+   * @param ids (readonly string[]): the entity ids.
+   * @return (Array<Entity | null>): each entity in the order given, or null where it is absent.
+   */
+  async getMany(ids: readonly string[]): Promise<Array<Entity | null>> {
+    requireList("ids", ids);
+    return this.graph.read(async (store, ns) =>
+      ops.getEntities(store, ns, await aliasRefs(store, ns, ids, this.graph.schema)),
+    );
+  }
+
+  /**
+   * Count the entities list would return, optionally of one type, with one query where the store groups counts.
+   *
+   * @param options ({ type?: string | null }): the type filter as list takes it: ignoring letter case, with a schema an alias matches its type, and a type its subtypes.
+   * @return (number): how many entities match.
+   */
+  async count(options: { type?: string | null } = {}): Promise<number> {
+    checkOptions("entities.count", options, ["type"]);
+    const type = options.type ?? null;
+    requireOptionalText("type filter", type);
+    const catalog = await this.catalog();
+    if (catalog === null) return countOf(this.iterate({ type, limit: MAX_PAGE_LIMIT }));
+    const [counts] = catalog;
+    const schema = this.graph.schema;
+    const key = (t: string): string => ops.entityTypeKey(t, (c) => canonicalEntityType(c, schema));
+    const wanted = type === null ? null : new Set(entityTypeSpellings(ops.cleanText(type), schema).map(key));
+    let n = 0;
+    for (const [t, c] of counts) if (wanted === null || wanted.has(key(t))) n += c;
+    return n;
   }
 
   /**

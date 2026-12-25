@@ -164,6 +164,14 @@ class Resource:
             if not name.startswith("_") and inspect.iscoroutinefunction(fn):
                 setattr(cls, name, counted(f"{cls.__name__.lower()}.{name}")(fn))
 
+    async def _catalog(self) -> tuple[dict[str, int], dict[str, int]] | None:
+        """Read the store's count of each entity type and current relation type, when the store has a catalog read.
+
+        @return (tuple[dict[str, int], dict[str, int]] | None): the two counts by type, or None without a catalog read.
+        """
+        catalog = getattr(await self._c._reader(), "catalog", None)
+        return None if catalog is None else await catalog(self._c.namespace)
+
     def _type_warnings(self, kind: str, new: str, declared: bool, field: str) -> list[InsertWarning]:
         """Check a new type against the schema: warn when it is not declared, or fail in strict mode.
 

@@ -1695,7 +1695,7 @@ function paging<A extends unknown[], O extends OptionValues, G extends OptionVal
     .option("--cursor <cursor>", "opaque cursor from a previous page's next_cursor")
     .option(
       "--limit <n>",
-      "page size; pass the printed next_cursor as --cursor for the next page",
+      `page size, 1 to ${MAX_PAGE_LIMIT}; pass the printed next_cursor as --cursor for the next page`,
       intArg("--limit"),
       DEFAULT_PAGE_LIMIT,
     );
@@ -1832,6 +1832,27 @@ function entityCommands(program: Command<[], GlobalOptions>): void {
     .command("delete <id>")
     .description("delete an entity with its relations, preferences, and decisions")
     .action((id, _o, cmd) => emit(cmd, (g) => g.entities.delete(id)));
+  bulkCommands(ent, "entities");
+}
+
+/**
+ * Add update-many and delete-many, which call graph.<resource>.updateMany and deleteMany.
+ *
+ * @param sub (Command): the resource's command.
+ * @param resource ("entities" | "relations"): the graph attribute.
+ * @return (void): nothing.
+ */
+function bulkCommands(sub: Command, resource: "entities" | "relations"): void {
+  sub
+    .command("update-many <path>")
+    .description(`update many ${resource} in one write from a JSON list of {id, fields} ('-' for stdin)`)
+    .action((path, _o, cmd) =>
+      emit(cmd, (g) => g[resource].updateMany(readJson(path, "path") as Array<{ id: string }>)),
+    );
+  sub
+    .command("delete-many <ids...>")
+    .description(`delete many ${resource} in one write; ids not stored are skipped`)
+    .action((ids, _o, cmd) => emit(cmd, (g) => g[resource].deleteMany(ids)));
 }
 
 function relationCommands(program: Command<[], GlobalOptions>): void {
@@ -1953,6 +1974,7 @@ function relationCommands(program: Command<[], GlobalOptions>): void {
     .command("delete <id>")
     .description("delete a relation, its versions, and decision traces that use it as a step")
     .action((id, _o, cmd) => emit(cmd, (g) => g.relations.delete(id)));
+  bulkCommands(rel, "relations");
 }
 
 function preferenceCommands(program: Command<[], GlobalOptions>): void {

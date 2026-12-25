@@ -30,7 +30,7 @@ from ..models import (
 from ..protocols import GraphPrimitives
 from ..retrieval import entity_at
 from ..schema import alias_refs, canonical_entity_ref, canonical_entity_type, entity_type_spellings
-from ._common import DEFAULT_PAGE_LIMIT, Resource, paginate
+from ._common import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT, Resource, paginate
 
 __all__ = ["Entities"]
 
@@ -115,6 +115,36 @@ class Entities(Resource):
         reader, ns = await self._c._reader(), self._c.namespace
         entity = await _ops.get_entity(reader, ns, (await alias_refs(reader, ns, [id], self._c.schema))[0])
         return entity if entity is None or at is None else await entity_at(self._c, entity, at)
+
+    async def get_many(self, ids: list[str], **options: Unpack[_NoOptions]) -> list[Entity | None]:
+        """Look up many entities by id or schema type alias in one read, as get does for one.
+
+        @param ids (list[str]): the entity ids.
+        @return (list[Entity | None]): each entity in the order given, or None where it is absent.
+        """
+        check_options("entities.getMany", options, [])
+        _ops._require_list("ids", ids)
+        reader, ns = await self._c._reader(), self._c.namespace
+        return await _ops.get_entities(reader, ns, await alias_refs(reader, ns, ids, self._c.schema))
+
+    async def count(self, *, type: str | None = None, **options: Unpack[_NoOptions]) -> int:
+        """Count the entities list would return, optionally of one type, with one query where the store groups counts.
+
+        @param type (str | None): filter by type as list does: ignoring letter case, with a schema an alias matches
+            its type, and a type its subtypes.
+        @return (int): how many entities match.
+        """
+        check_options("entities.count", options, ["type"])
+        _ops._require_optional_text("type filter", type)
+        catalog = await self._catalog()
+        if catalog is None:
+            return len([e async for e in self.iterate(type=type, limit=MAX_PAGE_LIMIT)])
+        counts = catalog[0]
+        if type is None:
+            return sum(counts.values())
+        key = partial(_ops.entity_type_key, canonical=partial(canonical_entity_type, schema=self._c.schema))
+        wanted = {key(t) for t in entity_type_spellings(_ops._clean_text(type), self._c.schema)}
+        return sum(n for t, n in counts.items() if key(t) in wanted)
 
     async def list(
         self,

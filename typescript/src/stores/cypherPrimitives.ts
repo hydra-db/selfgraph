@@ -240,6 +240,18 @@ export function countsByNs(rows: CypherResult["rows"]): Map<string, number> {
 }
 
 /**
+ * The n column of each row as a number, keyed by its t column, leaving out rows whose t is not a nonempty string.
+ *
+ * @param rows (Array<Record<string, unknown>>): the rows of a count query grouped by type.
+ * @return (Map<string, number>): the count per type.
+ */
+export function typeCounts(rows: Array<Record<string, unknown>>): Map<string, number> {
+  return new Map(
+    rows.flatMap((row) => (typeof row.t === "string" && row.t ? [[row.t, Math.trunc(Number(row.n))] as const] : [])),
+  );
+}
+
+/**
  * Add one `alias.key = $eqN` clause per equality-filter entry, in sorted key order, and bind its parameter.
  *
  * @param alias (string): the node or relationship variable.
@@ -639,19 +651,18 @@ export abstract class CypherPrimitives extends CypherRunner implements GraphPrim
   }
 
   /**
-   * Read the distinct entity types and current relation types of a namespace, in the database.
+   * Count a namespace's entities by stored type and its current relations between entities by type, in the database.
    *
    * @param ns (string): namespace.
-   * @return ([string[], string[]]): the entity types, and the current relation types between entities.
+   * @return ([Map<string, number>, Map<string, number>]): the count of each entity type, and of each relation type.
    */
-  async catalog(ns: string): Promise<[string[], string[]]> {
-    const entities = await this._run(`MATCH (n:${L_ENTITY} {ns: $ns}) RETURN DISTINCT n.type AS t`, { ns });
+  async catalog(ns: string): Promise<[Map<string, number>, Map<string, number>]> {
+    const entities = await this._run(`MATCH (n:${L_ENTITY} {ns: $ns}) RETURN n.type AS t, count(*) AS n`, { ns });
     const relations = await this._run(
-      `MATCH (a:${L_ENTITY} {ns: $ns})-[r]->(b:${L_ENTITY} {ns: $ns}) WHERE r.is_current = true RETURN DISTINCT type(r) AS t`,
+      `MATCH (a:${L_ENTITY} {ns: $ns})-[r]->(b:${L_ENTITY} {ns: $ns}) WHERE r.is_current = true RETURN type(r) AS t, count(*) AS n`,
       { ns },
     );
-    const values = (rows: Array<{ t?: unknown }>) => rows.flatMap((r) => (typeof r.t === "string" ? [r.t] : []));
-    return [values(entities.rows), values(relations.rows)];
+    return [typeCounts(entities.rows), typeCounts(relations.rows)];
   }
 
   async countNodesByNs(label: string): Promise<Map<string, number>> {

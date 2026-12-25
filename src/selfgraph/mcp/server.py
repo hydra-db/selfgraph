@@ -13,7 +13,7 @@ import re
 import secrets
 import signal
 import sys
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -1115,6 +1115,19 @@ async def delete_entity(id: str) -> dict[str, Any]:
     return to_jsonable(await g.entities.delete(id))
 
 
+async def update_entities(updates: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Update many entities in one write: each item is {id, ...} with the fields update_entity takes. Every id is read
+    and checked before anything is written, and each id may appear once."""
+    g = await _graph_handle()
+    return to_jsonable(await g.entities.update_many(updates))
+
+
+async def delete_entities(ids: list[str]) -> dict[str, Any]:
+    """Delete many entities in one write, with what delete_entity removes for each; ids not stored are skipped."""
+    g = await _graph_handle()
+    return to_jsonable(await g.entities.delete_many(ids))
+
+
 async def create_relation(
     from_entity: str,
     type: str,
@@ -1269,6 +1282,20 @@ async def delete_relation(id: str) -> dict[str, Any]:
     """Delete a relationship, all of its versions, and any decision trace that uses it as a step."""
     g = await _graph_handle()
     return to_jsonable(await g.relations.delete(id))
+
+
+async def update_relations(updates: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Update many relationships in one write: each item is {id, ...} with the fields update_relation takes. Every id
+    is read and checked before anything is written, and each id may appear once."""
+    g = await _graph_handle()
+    return to_jsonable(await g.relations.update_many(updates))
+
+
+async def delete_relations(ids: list[str]) -> dict[str, Any]:
+    """Delete many relationships in one write, with what delete_relation removes for each; ids not stored are
+    skipped."""
+    g = await _graph_handle()
+    return to_jsonable(await g.relations.delete_many(ids))
 
 
 async def create_preference(
@@ -1877,6 +1904,8 @@ TOOLS = [
     retype_entity,
     update_entity,
     delete_entity,
+    update_entities,
+    delete_entities,
     create_relation,
     get_relation,
     list_relations,
@@ -1888,6 +1917,8 @@ TOOLS = [
     certify_relation,
     uncertify_relation,
     delete_relation,
+    update_relations,
+    delete_relations,
     create_preference,
     list_preferences,
     preference_versions,
@@ -1965,6 +1996,10 @@ _ADMIN = frozenset(
         "suggest_schema",
         "certify_relation",
         "uncertify_relation",
+        "update_entities",
+        "delete_entities",
+        "update_relations",
+        "delete_relations",
         "run_cypher",
         "maintenance_decay",
         "maintenance_prune",

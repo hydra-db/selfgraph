@@ -1371,7 +1371,8 @@ def _add_list_paging(p: argparse.ArgumentParser) -> None:
         "--limit",
         type=int,
         default=DEFAULT_PAGE_LIMIT,
-        help=f"page size (default {DEFAULT_PAGE_LIMIT}); pass the printed next_cursor as --cursor for the next page",
+        help=f"page size, 1 to {MAX_PAGE_LIMIT} (default {DEFAULT_PAGE_LIMIT}); pass the printed next_cursor as "
+        "--cursor for the next page",
     )
 
 
@@ -1411,6 +1412,23 @@ def _id_command(
         return result
 
     p.set_defaults(func=run)
+
+
+def _bulk_commands(sub: argparse._SubParsersAction, resource: str) -> None:
+    """Add update-many and delete-many, which call graph.<resource>.update_many and delete_many.
+
+    @param sub (argparse._SubParsersAction): the resource's subparsers.
+    @param resource (str): the graph attribute, entities or relations.
+    @return (None): nothing.
+    """
+    um = sub.add_parser(
+        "update-many", help=f"update many {resource} in one write from a JSON list of {{id, fields}} ('-' for stdin)"
+    )
+    um.add_argument("path", help="the JSON file, or '-' to read it from stdin")
+    um.set_defaults(func=lambda g, a: getattr(g, resource).update_many(read_json(a.path, "path")))
+    dm = sub.add_parser("delete-many", help=f"delete many {resource} in one write; ids not stored are skipped")
+    dm.add_argument("ids", nargs="+", metavar="ID")
+    dm.set_defaults(func=lambda g, a: getattr(g, resource).delete_many(a.ids))
 
 
 def _add_window(p: argparse.ArgumentParser) -> None:
@@ -2389,6 +2407,7 @@ def build_parser() -> argparse.ArgumentParser:
         )
     )
     _id_command(ent, "entities", "delete", help="delete an entity with its relations, preferences, and decisions")
+    _bulk_commands(ent, "entities")
 
     rel = sub.add_parser(
         "relation", help="create/get/list/versions/evidence/update/correct/certify/delete relations"
@@ -2488,6 +2507,7 @@ def build_parser() -> argparse.ArgumentParser:
     _id_command(
         rel, "relations", "delete", help="delete a relation, its versions, and decision traces that use it as a step"
     )
+    _bulk_commands(rel, "relations")
 
     pref = sub.add_parser("preference", help="create/get/list/versions/update/delete preferences").add_subparsers(
         dest="action", required=True

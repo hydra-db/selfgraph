@@ -22,7 +22,7 @@ from ..models import (
     check_options,
 )
 from ..schema import ContradictionMode, alias_refs, canonical_relation_type, relation_type_forms
-from ._common import DEFAULT_PAGE_LIMIT, Resource, paginate
+from ._common import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT, Resource, paginate
 
 __all__ = ["Relations"]
 
@@ -229,6 +229,26 @@ class Relations(Resource):
             as_of=as_of,
             known_at=known_at,
         )
+
+    async def count(self, *, type: str | None = None, **options: Unpack[_NoOptions]) -> int:
+        """Count the current relations list would return, optionally of one type, with one query where the store
+        groups counts.
+
+        @param type (str | None): filter by relation type as list does; with a schema, a type or alias matches the
+            type and every alias of it.
+        @return (int): how many relations match.
+        """
+        check_options("relations.count", options, ["type"])
+        _ops._require_optional_text("type filter", type)
+        catalog = await self._catalog() if await self._c._read_at() is None else None
+        if catalog is None:
+            return len([r async for r in self.iterate(type=type, limit=MAX_PAGE_LIMIT)])
+        counts = catalog[1]
+        if type is None:
+            return sum(counts.values())
+        schema = self._c.schema
+        types = {normalize_rel_type(canonical_relation_type(type, schema)), *relation_type_forms(type, schema)}
+        return sum(n for t, n in counts.items() if t in types)
 
     async def update(
         self,

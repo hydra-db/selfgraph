@@ -41,11 +41,13 @@ const READS = ["MATCH (n) RETURN n.set AS x;", "RETURN 1; MATCH (n) RETURN n"];
 
 const TOOL_NAMES =
   `certify_relation check_answerable check_citations check_readiness code_impact correct_relation create_decision create_entity create_preference
-  create_relation delete_decision delete_entity delete_preference delete_relation draft_schema_from_tables end_relation entity_evidence entity_merges
+  create_relation delete_decision delete_entities delete_entity delete_preference delete_relation delete_relations draft_schema_from_tables end_relation entity_evidence entity_merges
   find_entities find_path forget_source get_decision get_entity get_preference get_relation get_schema get_source graph_diff index_code insert_facts insert_text
   list_decisions list_entities list_namespaces list_preferences list_relations list_sources maintenance_decay maintenance_dedupe_relations maintenance_duplicate_entities
   maintenance_migrate_attributes maintenance_prune maintenance_rename_type merge_entities neighbors preference_versions relation_evidence relation_versions retrieve retype_entity run_cypher search suggest_schema sync_folder uncertify_relation unmerge_entity
-  update_decision update_entity update_preference update_relation upsert_facts upsert_text use_namespace`.split(/\s+/);
+  update_decision update_entities update_entity update_preference update_relation update_relations upsert_facts upsert_text use_namespace`.split(
+    /\s+/,
+  );
 
 const uri = tempKuzu("selfgraph-mcp-");
 afterAll(close);
@@ -576,6 +578,34 @@ describe("MCP source tools", () => {
     const erased = await mcpOk<{ deleted_entities: number }>("forget_source", { source_id: "crm", mode: "erase" });
     expect(erased.deleted_entities).toBe(1);
     expect(await listed()).toEqual(["wiki"]);
+  });
+});
+
+describe("MCP bulk tools", () => {
+  it("update and delete several entities and relations", async () => {
+    await configure({ namespace: "bulk" });
+    await mcpOk("insert_facts", {
+      facts: {
+        entities: [
+          { name: "A", type: "T", id: "t:a" },
+          { name: "B", type: "T", id: "t:b" },
+        ],
+        relations: [{ id: "relation:ab", from_entity: "t:a", type: "KNOWS", to_entity: "t:b" }],
+      },
+    });
+    const updated = await mcpOk<Array<{ aliases: string[] }>>("update_entities", {
+      updates: [
+        { id: "t:a", aliases: ["Ay"] },
+        { id: "t:b", aliases: ["Bee"] },
+      ],
+    });
+    expect(updated.map((e) => e.aliases)).toEqual([["Ay"], ["Bee"]]);
+    const relations = await mcpOk<Array<{ properties: Record<string, unknown> }>>("update_relations", {
+      updates: [{ id: "relation:ab", set_properties: { since: 2020 } }],
+    });
+    expect(relations[0]!.properties.since).toBe(2020);
+    expect(await mcpOk("delete_relations", { ids: ["relation:ab"] })).toHaveProperty("deleted_relation_versions", 2);
+    expect(await mcpOk("delete_entities", { ids: ["t:a", "t:b", "t:zz"] })).toHaveProperty("deleted_entities", 2);
   });
 });
 

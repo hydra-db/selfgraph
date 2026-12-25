@@ -30,3 +30,54 @@ def test_shared_update_and_clear():
         await graph.close()
 
     run(check())
+
+
+_PEOPLE = {
+    "entities": [*({"type": "Person", "name": n} for n in ("Ann", "Bob", "Cid")), {"type": "Org", "name": "Acme"}],
+    "relations": [
+        {"from_entity": "person:ann", "type": "works at", "to_entity": "org:acme"},
+        {"from_entity": "person:bob", "type": "WORKS_AT", "to_entity": "org:acme"},
+        {"from_entity": "person:ann", "type": "KNOWS", "to_entity": "person:bob"},
+    ],
+}
+
+
+def test_a_list_page_iterates_over_its_items_and_has_their_length():
+    graph = fresh_graph("page-iter")
+
+    async def check():
+        await graph.insert.facts(_PEOPLE, source_id="notes")
+        page = await graph.entities.list(limit=3)
+        assert [e.id for e in page] == [e.id for e in page.items] == ["org:acme", "person:ann", "person:bob"]
+        assert len(page) == 3 and page.next_cursor is not None
+        assert list(page.model_dump()) == ["items", "next_cursor"]
+        await graph.close()
+
+    run(check())
+
+
+def test_count_matches_list_by_type():
+    graph = fresh_graph("count-type")
+
+    async def check():
+        await graph.insert.facts(_PEOPLE, source_id="notes")
+        entities = [await graph.entities.count(type=t) for t in (None, "person", "Org", "Place")]
+        relations = [await graph.relations.count(type=t) for t in (None, "works at", "KNOWS", "OWNS")]
+        assert entities == [4, 3, 1, 0]
+        assert relations == [3, 2, 1, 0]
+        await graph.close()
+
+    run(check())
+
+
+def test_get_many_reads_entities_in_the_order_given():
+    graph = fresh_graph("get-many")
+
+    async def check():
+        await graph.insert.facts(_PEOPLE, source_id="notes")
+        found = await graph.entities.get_many(["person:bob", "person:zed", "Person:Ann", "person:bob"])
+        assert [e and e.id for e in found] == ["person:bob", None, "person:ann", "person:bob"]
+        assert await graph.entities.get_many([]) == []
+        await graph.close()
+
+    run(check())

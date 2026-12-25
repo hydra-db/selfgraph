@@ -1,5 +1,5 @@
 import json
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from datetime import date, datetime, timezone
 from functools import cache
 from types import UnionType
@@ -1006,6 +1006,12 @@ class UnmergeResult(BaseModel):
 class Page(BaseModel, Generic[T]):
     items: list[T] = Field(default_factory=list, description="The records on this page.")
     next_cursor: str | None = Field(default=None, description="The cursor of the next page; null on the last page.")
+
+    def __iter__(self) -> Iterator[T]:  # type: ignore[override]
+        return iter(self.items)
+
+    def __len__(self) -> int:
+        return len(self.items)
 
 
 class DeleteResult(BaseModel):

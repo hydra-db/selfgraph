@@ -380,7 +380,7 @@ definitions it needs. Each profile adds to the one before it.
 |---------|------|
 | `core` (default) | `check_readiness`, `check_answerable`, `check_citations`, `find_entities`, `retrieve`, `search`, `neighbors`, `find_path`, `graph_diff`, `insert_text`, `insert_facts`, `list_namespaces`, `use_namespace` |
 | `write` | The typed entity, relation, preference, and decision tools, their evidence and version tools, merges, the source tools `list_sources`, `get_source`, and `forget_source`, `get_schema`, `index_code`, `sync_folder`, and `code_impact` |
-| `admin` | `run_cypher`, `certify_relation`, `uncertify_relation`, `draft_schema_from_tables`, `suggest_schema`, and the `maintenance_*` tools |
+| `admin` | `run_cypher`, `certify_relation`, `uncertify_relation`, `update_entities`, `delete_entities`, `update_relations`, `delete_relations`, `draft_schema_from_tables`, `suggest_schema`, and the `maintenance_*` tools |
 | `all` | The aliases `upsert_text` and `upsert_facts` |
 
 - The value is case-insensitive; empty means `core`. Anything else fails at
@@ -432,7 +432,7 @@ read the graph but not change it.
 
 ## Tools
 
-Both servers register the same 63 tools with `--tools all`. Read-only mode serves 30 of them.
+Both servers register the same 67 tools with `--tools all`. Read-only mode serves 30 of them.
 With `--no-pin-namespace` it also serves `use_namespace` and `run_cypher`.
 Arguments keep the library's names.
 Optional ones are in brackets.
@@ -463,6 +463,8 @@ default 50) and `[cursor]`.
 | `find_entities` | `[name]` or `[external_id]` (one `{system: id}` pair), `[type]`, `[fuzzy]`, `[limit]` (default 10) ([looking up entities](resolution.md#looking-up-entities)) |
 | `get_entity` | `id`, `[as_of]`, `[known_at]` ([as of a point in time](retrieval.md#as-of-a-point-in-time)) |
 | `delete_entity`, `entity_evidence`, `entity_merges` | `id` |
+| `update_entities`, `update_relations` | `updates` (one object per record: its `id` and the fields of `update_entity` or `update_relation`; every id is read and checked before anything is written) |
+| `delete_entities`, `delete_relations` | `ids` (ids not stored are skipped; the counts are summed) |
 | `merge_entities` | `survivor_id`, `absorbed_id` ([merging by hand](resolution.md#merging-stored-entities-by-hand)) |
 | `unmerge_entity` | `merge_id` |
 | `retype_entity` | `id`, `type` ([changing one entity's type](resources.md#changing-an-entitys-type)) |

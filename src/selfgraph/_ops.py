@@ -1717,6 +1717,19 @@ async def get_entity(runner: GraphPrimitives, ns: str, eid: str) -> Entity | Non
     return decode_entity(props) if props else None
 
 
+async def get_entities(runner: GraphPrimitives, ns: str, eids: list[str]) -> list[Entity | None]:
+    """Fetch many entities by id, a batch per query.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param eids (list[str]): entity ids.
+    @return (list[Entity | None]): each entity in the order given, or None where it is not stored.
+    """
+    eids = [_ids.canonical_entity_id(eid) for eid in eids]
+    found = await _nodes_by_id(runner, ns, L_ENTITY, _dedup_list(eids))
+    return [decode_entity(found[eid]) if eid in found else None for eid in eids]
+
+
 async def preserve_entity_writes(
     runner: GraphPrimitives, ns: str, writes: Iterable[tuple[str, Mapping[str, Any]]], merges: list[dict] | None = None
 ) -> None:

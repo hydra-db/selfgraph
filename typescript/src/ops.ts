@@ -1588,6 +1588,23 @@ export async function getEntity(runner: Runner, ns: string, eid: string): Promis
 }
 
 /**
+ * Fetch many entities by id, a batch per query.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param eids (readonly string[]): entity ids.
+ * @return (Promise<Array<Entity | null>>): each entity in the order given, or null where it is not stored.
+ */
+export async function getEntities(runner: Runner, ns: string, eids: readonly string[]): Promise<Array<Entity | null>> {
+  const canonical = eids.map((eid) => ids.canonicalEntityId(eid));
+  const found = await nodesById(runner, ns, L_ENTITY, [...new Set(canonical)]);
+  return canonical.map((eid) => {
+    const props = found.get(eid);
+    return props ? decodeEntity(props) : null;
+  });
+}
+
+/**
  * Keep explicitly written fields out of live merges' removal sets.
  *
  * @param runner (Runner): the graph runner.
