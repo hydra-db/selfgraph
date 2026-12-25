@@ -9383,6 +9383,7 @@ export interface UpsertTraceArgs {
   created_at: Date;
   create?: boolean;
   updated_at?: Date | null;
+  status_history?: readonly StatusChange[];
 }
 
 /**
@@ -9472,7 +9473,7 @@ export async function upsertTrace(runner: Runner, ns: string, given: UpsertTrace
     return existing;
   }
   const stamp = args.updated_at ?? args.created_at;
-  const history: StatusChange[] = existing === null ? [] : [...existing.status_history];
+  const history = [...(existing?.status_history ?? args.status_history ?? [])];
   if (existing !== null && existing.status !== args.status) history.push({ status: existing.status, at: stamp });
   const props = encodeTraceProps({
     ns,

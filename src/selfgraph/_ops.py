@@ -8631,6 +8631,7 @@ async def upsert_trace(
     created_at: datetime,
     create: bool = False,
     updated_at: datetime | None = None,
+    status_history: Sequence[StatusChange] = (),
 ) -> DecisionTrace:
     """Insert-semantics upsert of a decision trace and its structure.
 
@@ -8649,6 +8650,7 @@ async def upsert_trace(
     @param created_at (datetime): timestamp.
     @param create (bool): raise ConflictError, after every input is checked, when the trace already exists.
     @param updated_at (datetime | None): the update time to store, or None for created_at.
+    @param status_history (Sequence[StatusChange]): prior status changes to carry over when moving to a new id.
     @return (DecisionTrace): the stored trace.
     """
     _require_choice("decision status", status, _STATUSES)
@@ -8687,7 +8689,7 @@ async def upsert_trace(
         return existing
     made_at = existing.created_at if existing is not None else created_at
     stamp = updated_at or created_at
-    history = [] if existing is None else list(existing.status_history)
+    history = list(status_history if existing is None else existing.status_history)
     if existing is not None and existing.status != status:
         history.append(StatusChange(status=existing.status, at=stamp))
     props = encode_trace_props(

@@ -966,6 +966,7 @@ async def _move_traces(
             alternative_entities=[swap(a) for a in d.alternative_entities],
             created_at=d.created_at,
             updated_at=d.updated_at,
+            status_history=d.status_history,
             **d.model_dump(include={"title", "summary", "rationale", "status", "event_time"}),
         )
     return dids
