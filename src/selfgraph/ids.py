@@ -11,7 +11,7 @@ from typing import Any, TypeVar, cast
 
 from ._marks import FORMAT_CLASS, MARK_CLASS
 from ._unicode import ALNUM_CLASS, DECIMAL_CLASS, SYMBOL_CLASS, WORD_CLASS, LazyPattern, casefold, lower, upper
-from .errors import ValidationError
+from .errors import FIND_HINT, ValidationError
 
 __all__ = [
     "slug",
@@ -555,7 +555,7 @@ def _require_entity_shape(eid: str) -> None:
     @return (None): nothing; raises ValidationError on a malformed id.
     """
     if ":" not in eid:
-        raise ValidationError(f"entity id must be 'type:name', e.g. 'person:jane', got {eid!r}")
+        raise ValidationError(f"entity id must be 'type:name', e.g. 'person:jane', got {eid!r}; {FIND_HINT}")
     prefix_part, name_part = eid.split(":", 1)
     if not prefix_part.strip() or not name_part.strip():
         raise ValidationError(f"entity id must be 'type:name' with a non-empty prefix and name, got {eid!r}")

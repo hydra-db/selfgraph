@@ -1004,8 +1004,14 @@ export function validateAgainstSchema(
     const ref = entityRef(ent);
     rawTypeOfId.set(ref, ent.type);
     if (matched === undefined) {
-      if (entities.size)
-        warnings.push(insertWarning("unknown_entity_type", `entity ${ref} has unknown type ${pyRepr(ent.type)}`));
+      if (entities.size) {
+        const swapped = entities.has(canonicalEntityType(ent.name, schema))
+          ? `; its name ${pyRepr(ent.name)} is a schema type, so name and type look swapped`
+          : "";
+        warnings.push(
+          insertWarning("unknown_entity_type", `entity ${ref} has unknown type ${pyRepr(ent.type)}${swapped}`),
+        );
+      }
     } else {
       typeOfId.set(ref, matched);
       warnings.push(...checkProperties("entity", ref, ent.properties, propertySpecs(matched, entities)));

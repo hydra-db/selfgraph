@@ -1,7 +1,7 @@
 import { blake2b } from "@noble/hashes/blake2.js";
 import { bytesToHex, concatBytes } from "@noble/hashes/utils.js";
 
-import { ValidationError } from "./errors.js";
+import { FIND_HINT, ValidationError } from "./errors.js";
 import { casefold } from "./internal/casefold.js";
 import { FORMAT_CLASS, MARK_CLASS } from "./internal/marks.js";
 import { cpLen, PY_WS_CLASS, pyCollapseWs, pyRepr, pySplit, pyStrip, utf8 } from "./internal/py.js";
@@ -334,7 +334,9 @@ export function canonicalId<T>(eid: T): T {
  */
 export function requireEntityShape(eid: string): void {
   const sep = eid.indexOf(":");
-  if (sep < 0) throw new ValidationError(`entity id must be 'type:name', e.g. 'person:jane', got ${pyRepr(eid)}`);
+  if (sep < 0) {
+    throw new ValidationError(`entity id must be 'type:name', e.g. 'person:jane', got ${pyRepr(eid)}; ${FIND_HINT}`);
+  }
   if (!pyStrip(eid.slice(0, sep)) || !pyStrip(eid.slice(sep + 1))) {
     throw new ValidationError(`entity id must be 'type:name' with a non-empty prefix and name, got ${pyRepr(eid)}`);
   }

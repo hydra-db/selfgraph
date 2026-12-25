@@ -48,6 +48,7 @@ import {
   NotFoundError,
   SelfGraphError,
   StoreError,
+  selfgraphCommand,
   splitScheme,
   surfaceHint,
   ValidationError,
@@ -2596,7 +2597,7 @@ export function buildParser(): Command<[], GlobalOptions> {
         existingOnly: true,
       });
       if (!changes.length)
-        throw new ValidationError("no existing selfgraph entry; run selfgraph install AGENT first", {
+        throw new ValidationError(`no existing selfgraph entry; run ${selfgraphCommand()} install AGENT first`, {
           field: "agents",
         });
       const preview = applyChanges(changes, true);

@@ -100,7 +100,8 @@ To move from SQLite to the node later, install Docker, then run
 `selfgraph migrate --start-local` and `selfgraph install --store hydradb`.
 
 A credential (`--auth`, `--llm-api-key`, or a URI with a user or password) is never written
-to a project file. Pass `--global` to write it to your user config.
+to a project file. Pass `--global` to write it to your user config, or, for the LLM key,
+`--llm-api-key-env NAME` to write only the name of the variable that holds it.
 
 ### User and project configs
 

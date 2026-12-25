@@ -26,7 +26,10 @@ const KEY_SYNONYMS: Readonly<Record<string, string>> = {
   subject: "from_entity",
   predicate: "type",
   object: "to_entity",
+  source: "from_entity",
+  target: "to_entity",
 };
+const KEY_CHOICES: Readonly<Record<string, readonly string[]>> = { limit: ["max_nodes", "k"] };
 
 /**
  * Report whether text holds an unpaired surrogate, which cannot be UTF-8 encoded.
@@ -274,7 +277,7 @@ export function suggestKey(key: string, valid: readonly string[], maxEdits = 2):
   return best ?? valid.find((candidate) => candidate.endsWith(`_${key}`)) ?? null;
 }
 
-const LISTED_KEYS = 8;
+export const LISTED_KEYS = 8;
 
 /**
  * The suffix that offers a suggested name, or "" without one.
@@ -295,7 +298,10 @@ export function didYouMean(suggestion: string | null): string {
  * @return (string): the suffix, such as "; did you mean 'name'? (valid keys: id, type, name)", or "".
  */
 export function keyHint(key: string, valid: readonly string[], noun = "keys"): string {
-  let hint = didYouMean(suggestKey(key, valid));
+  const choices = (Object.hasOwn(KEY_CHOICES, key) ? KEY_CHOICES[key]! : []).filter((name) => valid.includes(name));
+  let hint = choices.length
+    ? `; did you mean ${choices.map((name) => pyRepr(name)).join(" or ")}?`
+    : didYouMean(suggestKey(key, valid));
   if (valid.length > 0 && valid.length <= LISTED_KEYS) hint += ` (valid ${noun}: ${valid.join(", ")})`;
   return hint;
 }

@@ -157,7 +157,7 @@ class _SyncCode(_SyncResource):
 class SyncSelfGraph:
     """Build and query a knowledge graph through synchronous methods."""
 
-    def __init__(self, store: GraphStore, **kwargs: Unpack[_GraphOptions]) -> None:
+    def __init__(self, store: GraphStore | None = None, **kwargs: Unpack[_GraphOptions]) -> None:
         self._bind(SelfGraph(store, **kwargs))
 
     @classmethod

@@ -568,18 +568,17 @@ export class Code {
     await this.write(facts, gone, out);
     if (removeMissing) await this.remove([...new Set(gone.values())], out);
     await this.mark(chosen, commits, patterns);
-    const missing = [
-      ...new Set(
-        skipped.filter((s) => s.reason === "grammar_missing").map((s) => languageFor(s.path.split("/").pop()!)!.name),
-      ),
-    ].sort(comparePy);
+    const langs = skipped
+      .filter((s) => s.reason === "grammar_missing")
+      .map((s) => languageFor(s.path.split("/").pop()!)!);
+    const missing = [...new Set(langs.map((lang) => lang.name))].sort(comparePy);
+    const grammars = [...new Set(langs.map((lang) => lang.grammar!.npm))].sort(comparePy).join(" ");
     if (missing.length && !chosen.length) {
       warnings.push({
         code: "grammar_missing",
         message:
           `no file was parsed because no grammar is installed for ${missing.join(", ")}; install them with ` +
-          'pip install "selfgraph[code]" in Python, or npm install web-tree-sitter and the grammar packages of ' +
-          "your languages in TypeScript",
+          `pip install "selfgraph[code]" in Python, or npm install web-tree-sitter ${grammars} in TypeScript`,
         source_id: null,
         chunk_id: null,
         merge_id: null,

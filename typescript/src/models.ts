@@ -10,6 +10,7 @@ import {
   isBlank,
   isUnstorable,
   keyHint,
+  LISTED_KEYS,
   PROTO_KEY_ERROR,
   rejectProtoKeys,
   requireCleanJson,
@@ -1427,28 +1428,21 @@ function shapeOf(schema: z.core.$ZodType): Record<string, z.core.$ZodType> | nul
 }
 
 /**
- * Walk raw input against an object schema and report the first unknown key, depth first in declared order.
+ * Walk raw input against an object schema and collect every unknown key, depth first in declared order.
  *
  * @param schema (z.core.$ZodType): the schema the value should match.
  * @param value (unknown): the raw input.
- * @param label (string): what the input is, for the message.
  * @param path (string): the location of the value inside the input, such as "entities[0]".
- * @return (ValidationError | null): the error, or null when every key is known.
+ * @return ([string, string, string[]][]): the [path, key, accepted keys] of each unknown key.
  */
-function unknownKey(schema: z.core.$ZodType, value: unknown, label: string, path = ""): ValidationError | null {
+function unknownKeys(schema: z.core.$ZodType, value: unknown, path = ""): [string, string, string[]][] {
   const shape = shapeOf(unwrapSchema(schema));
-  if (shape === null || !isPlainObject(value)) return null;
+  if (shape === null || !isPlainObject(value)) return [];
   const keys = Object.keys(shape);
-  const unknown = Object.keys(value)
+  const found = Object.keys(value)
     .filter((k) => !keys.includes(k))
-    .sort(comparePy);
-  if (unknown.length) {
-    const where = path ? `${label}.${path}` : label;
-    return new ValidationError(`unknown key ${pyRepr(unknown[0])} in ${where}${keyHint(unknown[0]!, keys)}`, {
-      code: "unknown_key",
-      field: path ? `${path}.${unknown[0]}` : unknown[0]!,
-    });
-  }
+    .sort(comparePy)
+    .map((k): [string, string, string[]] => [path, k, keys]);
   for (const key of keys) {
     if (!Object.hasOwn(value, key)) continue;
     const field = unwrapSchema(shape[key]!);
@@ -1457,16 +1451,34 @@ function unknownKey(schema: z.core.$ZodType, value: unknown, label: string, path
     if (def.type === "array" && def.element) {
       const items = value[key];
       if (!Array.isArray(items)) continue;
-      for (const [i, item] of items.entries()) {
-        const found = unknownKey(def.element, item, label, `${at}[${i}]`);
-        if (found !== null) return found;
-      }
+      for (const [i, item] of items.entries()) found.push(...unknownKeys(def.element, item, `${at}[${i}]`));
     } else {
-      const found = unknownKey(field, value[key], label, at);
-      if (found !== null) return found;
+      found.push(...unknownKeys(field, value[key], at));
     }
   }
-  return null;
+  return found;
+}
+
+/**
+ * Report the unknown keys of raw input in one error at the first of them, listing up to eight more by path.
+ *
+ * @param schema (z.core.$ZodType): the schema the value should match.
+ * @param value (unknown): the raw input.
+ * @param label (string): what the input is, for the message.
+ * @return (ValidationError | null): the error, or null when every key is known.
+ */
+function unknownKey(schema: z.core.$ZodType, value: unknown, label: string): ValidationError | null {
+  const found = unknownKeys(schema, value);
+  if (!found.length) return null;
+  const [path, key, valid] = found[0]!;
+  const where = path ? `${label}.${path}` : label;
+  let message = `unknown key ${pyRepr(key)} in ${where}${keyHint(key, valid)}`;
+  const more = found.slice(1).map(([at, name]) => (at ? `${at}.${name}` : name));
+  if (more.length) {
+    const rest = more.length - LISTED_KEYS;
+    message += `; also unknown: ${more.slice(0, LISTED_KEYS).join(", ")}${rest > 0 ? ` and ${rest} more` : ""}`;
+  }
+  return new ValidationError(message, { code: "unknown_key", field: path ? `${path}.${key}` : key });
 }
 
 /**
@@ -1575,6 +1587,10 @@ function issueMessage(issue: z.core.$ZodIssue, value: unknown): string {
   for (const part of issue.path)
     at = isPlainObject(at) || Array.isArray(at) ? (at as Record<PropertyKey, unknown>)[part as string] : undefined;
   if (at === undefined && issue.path.length && issue.code !== "custom") return "field required";
+  if (at instanceof Date) return "cannot hold Date values; use an ISO 8601 string";
+  if (!issue.path.length && issue.code === "invalid_type" && issue.expected === "object" && typeof at === "string") {
+    return "expected object, got a string; parse the JSON first";
+  }
   if (issue.code === "invalid_type") return `expected ${JSON_TYPES[issue.expected] ?? issue.expected}`;
   if (issue.code === "invalid_value") return `expected ${choices(issue.values)}`;
   if (
@@ -1602,6 +1618,39 @@ export function issueLine(issue: z.core.$ZodIssue, value: unknown): string {
 }
 
 /**
+ * The path of the first Date inside a value, which a JSON value cannot hold.
+ *
+ * @param value (unknown): the value.
+ * @param path (PropertyKey[]): the value's own path.
+ * @return (PropertyKey[] | null): the Date's path, or null when the value holds none.
+ */
+function datePath(value: unknown, path: PropertyKey[]): PropertyKey[] | null {
+  if (value instanceof Date) return path;
+  const entries = Array.isArray(value) ? [...value.entries()] : isPlainObject(value) ? Object.entries(value) : [];
+  for (const [key, item] of entries) {
+    const found = datePath(item, [...path, key]);
+    if (found !== null) return found;
+  }
+  return null;
+}
+
+/**
+ * Point a JSON value's failed union at the Date inside it, as the Python package does.
+ *
+ * @param issue (z.core.$ZodIssue): the issue.
+ * @param value (unknown): the input that was parsed.
+ * @return (z.core.$ZodIssue): the issue, at the Date's path when a failed union holds one.
+ */
+function datedIssue(issue: z.core.$ZodIssue, value: unknown): z.core.$ZodIssue {
+  if (issue.code !== "invalid_union") return issue;
+  let at: unknown = value;
+  for (const part of issue.path)
+    at = isPlainObject(at) || Array.isArray(at) ? (at as Record<PropertyKey, unknown>)[part as string] : undefined;
+  const path = datePath(at, [...issue.path]);
+  return path === null ? issue : { ...issue, path };
+}
+
+/**
  * Turn a zod error into SelfGraph's ValidationError, one "path: message" line per issue, at the first issue's field. One issue stays inline after the heading; several go on indented lines.
  *
  * @param head (string): what failed, such as "invalid facts".
@@ -1610,10 +1659,11 @@ export function issueLine(issue: z.core.$ZodIssue, value: unknown): string {
  * @return (ValidationError): the error.
  */
 export function validationError(head: string, error: z.ZodError, value: unknown): ValidationError {
-  const lines = error.issues.map((issue) => issueLine(issue, value));
+  const issues = error.issues.map((issue) => datedIssue(issue, value));
+  const lines = issues.map((issue) => issueLine(issue, value));
   const message =
     lines.length === 1 ? `${head}: ${lines[0]}` : `${head}:${lines.map((line) => `\n  ${line}`).join("")}`;
-  const field = errorPath(error.issues[0]!.path);
+  const field = errorPath(issues[0]!.path);
   return new ValidationError(message, { cause: error, ...(field ? { field } : {}) });
 }
 

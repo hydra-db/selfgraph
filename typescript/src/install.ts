@@ -24,7 +24,7 @@ import {
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { peerDependencies } from "../package.json";
-import { maskUri, redactUris, ValidationError } from "./errors.js";
+import { maskUri, redactUris, selfgraphCommand, ValidationError } from "./errors.js";
 import { log } from "./internal/log.js";
 import { moduleUrl } from "./internal/optional.js";
 import { isPlainObject, pyRepr, shellQuote } from "./internal/py.js";
@@ -57,9 +57,22 @@ const READINESS = "scripts/readiness.sh";
 export const ENTRY_SETTINGS = ["store", "uri", "database", "tenant", "sub_tenant", "namespace", "namespace_from"];
 const PACKAGE = "@hydradb/selfgraph";
 const SECRETS = ["auth", "llm_api_key"];
+
+/**
+ * The other way to keep a flag's credential out of a project file: only the LLM key can be named by its variable.
+ *
+ * @param secret (string): the setting that holds the credential.
+ * @return (string): the suffix naming --llm-api-key-env, or "" for any other setting.
+ */
+function keyEnvHint(secret: string): string {
+  return secret === "llm_api_key"
+    ? ", or --llm-api-key-env NAME to write only the name of the variable that holds it"
+    : "";
+}
 export const NO_NODE_LAUNCHER =
   "no Docker or graph-node on PATH, so the MCP server uses the SQLite store; to move to the local HydraDB node " +
-  "later, install Docker, then run `selfgraph migrate --start-local` and `selfgraph install --store hydradb`";
+  `later, install Docker, then run \`${selfgraphCommand()} migrate --start-local\` and ` +
+  `\`${selfgraphCommand()} install --store hydradb\``;
 const CONNECTION_ENV = [
   "SELFGRAPH_URI",
   "SELFGRAPH_AUTH",
@@ -1141,7 +1154,7 @@ function pickAgents(names: string[], user: boolean, roots: Record<Scope, string>
     agents = found("user");
     if (agents.length > 1)
       throw new ValidationError(
-        `found several agents in your home folder: ${agents.join(", ")}; run: selfgraph install <agent>`,
+        `found several agents in your home folder: ${agents.join(", ")}; run: ${selfgraphCommand()} install <agent>`,
         { field: "agents" },
       );
   }
@@ -1204,7 +1217,7 @@ export function planInstall(
     if (secret && scope === "project" && !options.remove)
       throw new ValidationError(
         `--${secret.replaceAll("_", "-")} holds a credential and ${agent.files[scope]} may be committed; pass ` +
-          "--global to write the user config, or keep the credential in the agent's environment",
+          `--global to write it to the user config${keyEnvHint(secret)}`,
         { code: "credential_in_project", field: secret },
       );
     const entry: ServerEntry | null = options.remove

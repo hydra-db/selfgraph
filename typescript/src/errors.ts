@@ -11,13 +11,13 @@ export const HINTS = {
   unknown_key:
     "The call does not accept the key or option named in the message. Rename it to the `did you mean` suggestion when present; otherwise check the accepted keys for that call. Preserve the intended value.",
   credential_in_project:
-    "Keep raw credentials out of project files. Reference the LLM key with --llm-api-key-env NAME, or use --global for a private user config.",
+    "Keep raw credentials out of project files. Pass --global to write the entry, with the credential in its `env`, to your private user config. For the LLM key, --llm-api-key-env NAME writes only the name of the variable that holds it.",
   invalid_setting:
     "A graph setting is missing or invalid. Correct the setting named by the message or `field` in the graph options, CLI flag, or corresponding `SELFGRAPH_*` environment variable, then reconnect.",
   llm_required:
     "The call needs an LLM and none is configured. Configure one: the `llm` option, or `--llm-provider` and `--llm-model` in the CLI and MCP server. Do not lower `level` or turn the feature off to avoid the LLM unless the user asks.",
   embedder_required:
-    "The `embeddings` seeds or rerank tier needs an embedder. Pass one with the SDK's `embedder` option. Do not switch to another tier unless the user asks.",
+    "The `embeddings` seeds or rerank tier needs an embedder. Pass one with the SDK's `embedder` option. The CLI and MCP server cannot take one: there, ask the user before you use the tier the message names instead.",
   schema_required:
     "Strict schema mode, exporting the schema, or suggesting what it lacks needs a schema. Pass one: the `schema` option, `--schema`, or a schema stored in the namespace. Do not switch to schema mode `warn` unless the user asks.",
   schema_violation:
@@ -25,7 +25,7 @@ export const HINTS = {
   schema_outdated:
     "A newer schema version is stored in the namespace, and this graph's older schema would replace it, so the write was refused. Open the graph with the stored schema or a newer version of it, or without a schema to use the stored one. Ask the user before lowering the stored schema's version.",
   immutable_identity:
-    "The change touches a field that is part of the object's id: an entity's type, a relation's endpoints and type, or a preference's subject, stance, key, and value. Create a new object instead of updating this one.",
+    "The change touches a field that is part of the object's id: an entity's type, a relation's endpoints and type, or a preference's subject, stance, key, and value. Change an entity's type with `entities.retype` (CLI `entity retype`, MCP `retype_entity`). For a relation or preference, create a new one instead of updating this one.",
   external_id_conflict:
     "Two mentions of one entity id carry different values for an external id key. External ids are an entity's stable handles, so a disagreement means they are not the same entity. Give the mentions separate ids or names, or correct the external id that is wrong. Do not drop the external id to make the write pass.",
   unknown_reference:
@@ -67,7 +67,8 @@ export const HINTS = {
     "An optional package is older than SelfGraph needs. Run the upgrade command in the message, or ask the user to.",
   not_found:
     "The requested object id was not found in the active namespace. Check the id and namespace in the message; use the `did you mean` id when present, or list objects in that namespace to find the correct id. Do not create a placeholder to bypass the error.",
-  already_exists: "An object with this id already exists. Update it, or insert it, which upserts.",
+  already_exists:
+    "An object with this id already exists. Update it, or insert it, which upserts. When a retype or rename lands on a taken id, merge the two entities, or pick another type or name.",
   extraction_failed:
     "LLM extraction failed. The message carries the first failure. Check the LLM settings and the provider, then run the insert again.",
   llm_auth_failed:
@@ -450,9 +451,10 @@ export class InternalError extends SelfGraphError {
   static override readonly code: ErrorCode = "internal_error";
 }
 
-export const LLM_HINT = "pass llm in the SelfGraph options (or set SELFGRAPH_LLM_PROVIDER and SELFGRAPH_LLM_MODEL)";
-export const EMBEDDER_HINT = "pass embedder= to SelfGraph";
-export const RERANK_EMBEDDER_HINT = "pass embedder= to SelfGraph to rerank by embeddings";
+export const LLM_HINT =
+  "pass llm in the SelfGraph options (or set SELFGRAPH_LLM_PROVIDER and SELFGRAPH_LLM_MODEL and use SelfGraph.fromEnv)";
+export const EMBEDDER_HINT = "pass embedder in the SelfGraph options";
+export const RERANK_EMBEDDER_HINT = "pass embedder in the SelfGraph options to rerank by embeddings";
 export const STORE_CLOSED_MESSAGE =
   "this store is closed because its last SelfGraph closed or close() was called on it; open a new store";
 export const TOKEN_HINT = "pass auth: TOKEN in the HydraDBStore options (or set SELFGRAPH_AUTH)";
@@ -462,6 +464,7 @@ export const STORE_SQLITE_HINT = 'pass store: "sqlite" (or SELFGRAPH_STORE=sqlit
 export const OTHER_ENGINE_HINT = 'pass store: "neo4j" (or store: "memgraph")';
 export const DECAY_HINT = "run maintenance.decay({ dry_run: false }) first";
 export const RETYPE_HINT = "use entities.retype to change its type";
+export const FIND_HINT = "to look one up by name, use entities.find";
 export const KEY_SOURCES = "api_key in the llm config (or SELFGRAPH_LLM_API_KEY)";
 
 /**
@@ -513,6 +516,18 @@ export function graphUnavailable(graph: string, reason: string): StoreError {
 }
 
 /**
+ * The command that runs this CLI: npx @hydradb/selfgraph when npx started it, since npx puts no selfgraph on the path.
+ *
+ * @return (string): the command, such as "selfgraph".
+ */
+export function selfgraphCommand(): string {
+  const npx =
+    process.env.npm_command === "exec" &&
+    /[\\/](?:(?:_npx|@hydradb)[\\/]|\.bin[\\/]selfgraph$)/.test(process.argv[1] ?? "");
+  return npx ? "npx @hydradb/selfgraph" : "selfgraph";
+}
+
+/**
  * The error for a feature that needs an LLM when none is configured.
  *
  * @param what (string): the feature, such as "level 'max'".
@@ -534,8 +549,10 @@ export function settingHint(key: string): string {
 
 const SURFACE_HINTS: ReadonlyArray<readonly [string, string]> = [
   [LLM_HINT, "pass --llm-provider and --llm-model (or SELFGRAPH_LLM_*)"],
-  [RERANK_EMBEDDER_HINT, "which only the SDK can take; use --rerank lexical here"],
-  [EMBEDDER_HINT, "which only the SDK can take; use --seeds bm25 or synonyms here"],
+  [RERANK_EMBEDDER_HINT, "the CLI cannot take one; use --rerank lexical"],
+  [EMBEDDER_HINT, "the CLI cannot take one; use --seeds bm25 or synonyms"],
+  [RETYPE_HINT, `run ${selfgraphCommand()} entity retype ID TYPE to change its type`],
+  [FIND_HINT, `to look one up by name, run ${selfgraphCommand()} entity find NAME`],
   [TOKEN_HINT, "pass --auth TOKEN (or SELFGRAPH_AUTH)"],
   [STORE_KUZU_HINT, "pass --store kuzu (or SELFGRAPH_STORE=kuzu)"],
   [STORE_HYDRADB_HINT, "pass --store hydradb (or SELFGRAPH_STORE=hydradb)"],
@@ -550,6 +567,9 @@ const SURFACE_HINTS: ReadonlyArray<readonly [string, string]> = [
 const MCP_HINTS: ReadonlyArray<readonly [string, string]> = [
   [DECAY_HINT, "call maintenance_decay with dry_run false first"],
   [RETYPE_HINT, "call retype_entity to change its type"],
+  [FIND_HINT, "to look one up by name, call find_entities"],
+  [RERANK_EMBEDDER_HINT, "the MCP server cannot take one; set rerank to lexical"],
+  [EMBEDDER_HINT, "the MCP server cannot take one; set seeds to bm25 or synonyms"],
 ];
 const DRIVER_BOILERPLATE =
   /(?:Connection Failed\. )?Please ensure that your database is listening on the correct host and port[^.]*\. Note that the default encryption setting has changed in Neo4j 4\.0\.(?: See the docs for more information\.)?\s*/g;

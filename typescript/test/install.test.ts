@@ -400,7 +400,7 @@ it("keeps a URL query credential out of project files", () => {
     const res = install(where, ["claude", ...args]);
     expect([res.code, res.err[0]]).toEqual([
       2,
-      `error[credential_in_project]: ${flag} holds a credential and .mcp.json may be committed; pass --global to write the user config, or keep the credential in the agent's environment`,
+      `error[credential_in_project]: ${flag} holds a credential and .mcp.json may be committed; pass --global to write it to the user config`,
     ]);
     expect(res.err).toContain(`field: ${key}`);
     expect([...res.out, ...res.err].join("\n")).not.toContain("secret");
@@ -1693,7 +1693,7 @@ describe("selfgraph install", () => {
       const res = install(where, ["claude", ...args]);
       expect([res.code, res.err[0]]).toEqual([
         2,
-        `error[credential_in_project]: ${flag} holds a credential and .mcp.json may be committed; pass --global to write the user config, or keep the credential in the agent's environment`,
+        `error[credential_in_project]: ${flag} holds a credential and .mcp.json may be committed; pass --global to write it to the user config${key === "llm_api_key" ? ", or --llm-api-key-env NAME to write only the name of the variable that holds it" : ""}`,
       ]);
       expect(res.err).toContain(`field: ${key}`);
       expect(res.err.join("\n")).not.toContain("secret");

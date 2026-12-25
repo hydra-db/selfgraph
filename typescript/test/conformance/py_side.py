@@ -504,6 +504,7 @@ UNKNOWN_KEY_CASES = [
     ],
     ["facts", {"decisions": [{"title": "t", "steps": [], "stauts": "active"}]}],
     ["facts", {"preferences": [{"subject_entity": "a", "key": "k", "value_entity": "b", "strenght": 1}]}],
+    ["facts", {"relations": [{"source": "a:b", "type": "X", "target": "c:d"}], "entities": [{"kind": 1}]}],
     ["schema", {"entity_types": []}],
     ["schema", {"entities": [{"name": "A", "properties": [{"name": "x", "requird": True}]}]}],
     ["schema", {"relations": [{"type": "X", "from": {"type": ["A"]}}]}],
@@ -6760,8 +6761,9 @@ async def rerank_tiers(graph):
         for tier in ("off", "lexical", "embeddings")
         for weight, b in ((0.3, 3000), (0.7, 3000), (1, 40))
     }
+    embedder = await error_of(custom.retrieve("Ann", rerank="embeddings"))
     out["errors"] = [
-        await error_of(custom.retrieve("Ann", rerank="embeddings")),
+        {**embedder, "error": surface_hint(embedder["error"])},
         await error_of(custom.retrieve("Ann", rerank="best")),
         await error_of(custom.retrieve("Ann", diversity=1.5)),
         await error_of(custom.retrieve("Ann", diversity="high")),

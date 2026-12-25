@@ -199,7 +199,8 @@ def _validate_entity_identity(eid: str, type: str, name: str) -> None:
         raise ValidationError(f"entity id must be a string, got {eid.__class__.__name__}")
     if not isinstance(type, str) or not isinstance(name, str) or not type.strip() or not name.strip():
         raise ValidationError(
-            "entity type and name cannot be empty; an entity needs both, e.g. type='Person', name='Jane Doe'"
+            "entity type and name cannot be empty; an entity needs both, e.g. type='Person', name='Jane Doe'",
+            field="type" if not isinstance(type, str) or not type.strip() else "name",
         )
     if lower(type.strip()) in _RESERVED_LABELS:
         raise ValidationError(f"entity type {type!r} is reserved for internal use; choose another type")
@@ -437,12 +438,13 @@ def _require_choice(field: str, value: object, choices: frozenset[str], *, attac
     @param field (str): the field name for the error message.
     @param value (object): the value to check.
     @param choices (frozenset[str]): the allowed values.
-    @param attach (bool): name field as the argument at fault on the error.
+    @param attach (bool): name the last word of field as the argument at fault on the error.
     @return (None): nothing; raises ValidationError on any other value.
     """
     if not isinstance(value, str) or value not in choices:
         raise ValidationError(
-            f"{field} must be one of {sorted(choices)}, got {value!r}", field=field if attach else None
+            f"{field} must be one of {sorted(choices)}, got {value!r}",
+            field=field.rsplit(" ", 1)[-1] if attach else None,
         )
 
 
@@ -1492,10 +1494,16 @@ async def _require_preference_refs(
     @param about_entity (str | None): the entity the preference is about, if any.
     @param known (set[str] | frozenset[str]): entity ids that count as present.
     @param missing (list[str] | None): receives each absent reference instead of the error, for placeholders.
-    @return (None): nothing; raises ValidationError on an unknown reference.
+    @return (None): nothing; raises ValidationError naming every unknown reference, at the first one's field.
     """
-    await _require_entity(runner, ns, value_entity, "preference", known, missing)
-    await _require_entity(runner, ns, about_entity, "preference about_entity", known, missing)
+    refs = (("value_entity", "preference", value_entity), ("about_entity", "preference about_entity", about_entity))
+    unknown = [
+        (field, f"{context} references unknown entity {eid!r}")
+        for field, context, eid in refs
+        if eid is not None and not await _entity_known(runner, ns, eid, known, missing)
+    ]
+    if unknown:
+        raise ValidationError("; ".join(text for _, text in unknown), code="unknown_reference", field=unknown[0][0])
 
 
 async def _require_trace_refs(
@@ -1656,7 +1664,7 @@ async def validate_facts(
     for pref in facts.preferences:
         _validate_own_id("preference", pref.id)
         _require_datetime("preference event_time", pref.event_time)
-        _require_choice("preference stance", pref.stance, _STANCES)
+        _require_choice("preference stance", pref.stance, _STANCES, attach=True)
         _require_text("preference key", pref.key)
         _validate_strength(pref.strength)
         if not await _entity_known(runner, ns, pref.subject_entity, entities, placeholders):
@@ -8163,7 +8171,7 @@ async def create_preference(
     @param warnings (list[InsertWarning] | None): receives the stance and value warnings.
     @return (Preference): the created preference.
     """
-    _require_choice("preference stance", stance, _STANCES)
+    _require_choice("preference stance", stance, _STANCES, attach=True)
     _validate_strength(strength)
     _require_text("preference subject_entity", subject_entity)
     _require_text("preference key", key)
@@ -8356,7 +8364,7 @@ async def list_preferences(
     _require_optional_text("subject_entity filter", subject_entity)
     _require_optional_text("key filter", key)
     if stance is not None:
-        _require_choice("preference stance", stance, _STANCES)
+        _require_choice("preference stance", stance, _STANCES, attach=True)
     equals: dict[str, Any] = {}
     if subject_entity is not None:
         equals["subject_entity"] = _ids._canonical_id(subject_entity)

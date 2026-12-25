@@ -103,7 +103,9 @@ def require_tier(capability: str, tier: object, field: str | None = None) -> Non
     """
     ladder = LADDERS[capability]
     if tier not in ladder:
-        raise ValidationError(f"{field or capability} must be one of {', '.join(ladder)}, got {tier!r}")
+        raise ValidationError(
+            f"{field or capability} must be one of {', '.join(ladder)}, got {tier!r}", field=field or capability
+        )
 
 
 def clamp(capability: str, tier: str, max_tier: str) -> str:

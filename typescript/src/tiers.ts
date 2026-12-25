@@ -102,7 +102,9 @@ export function requireTier(
 ): asserts tier is string {
   const ladder = LADDERS[capability];
   if (!(ladder as readonly unknown[]).includes(tier)) {
-    throw new ValidationError(`${field || capability} must be one of ${ladder.join(", ")}, got ${pyRepr(tier)}`);
+    throw new ValidationError(`${field || capability} must be one of ${ladder.join(", ")}, got ${pyRepr(tier)}`, {
+      field: field || capability,
+    });
   }
 }
 

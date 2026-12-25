@@ -2869,7 +2869,7 @@ async def retrieve(
     """
     strategy = strategy.lower()
     if strategy not in STRATEGIES:
-        raise ValidationError(f"strategy must be one of {', '.join(STRATEGIES)}, got {strategy!r}")
+        raise ValidationError(f"strategy must be one of {', '.join(STRATEGIES)}, got {strategy!r}", field="strategy")
     for name, value, least in (
         ("depth", depth, 0),
         ("k", k, 1),
