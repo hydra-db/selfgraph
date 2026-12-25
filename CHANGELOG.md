@@ -22,6 +22,7 @@ under Unreleased here.
 
 - A relation, preference, or decision also written without a source stays when a source that states it is edited, retired, or erased, whichever of the two came first; `sources.erase` also keeps the entities and the values that write gave (#1843).
 - `check_citations` reads a number with a superscript, subscript, or fraction as one number: `10²` is held by `10²`, and not by `102` or by a `10` and a `2` apart, and `1½` not by `11/2` (#1864).
+- A preference that comes back after `sources.erase` deletes the opposite stance that superseded it starts from its own start again, not from the time of the erase, so `as_of` reads have no gap (#1978).
 
 ## 0.4.0
 

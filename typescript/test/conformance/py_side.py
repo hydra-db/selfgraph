@@ -3318,7 +3318,17 @@ async def sources_erase(graph):
     )
     undone = await capped.sources.erase("bad")
     history = await capped.relations.versions(ids.relation_id(**works))
+    stance = {"subject_entity": "person:ann", "key": "job", "value_entity": "company:acme"}
+    for source, held, start in (("old", "disinterest", "2010-01-01"), ("new", "preference", "2015-01-01")):
+        stated = {**stance, "stance": held, "event_time": start}
+        await capped.insert.facts({"entities": people[:2], "preferences": [stated]}, source_id=source)
+    await capped.sources.erase("new")
+    [back] = (await capped.preferences.list()).items
     return {
+        "stance": [
+            [v.stance, v.revision, v.is_current, json_iso(v.event_time), json_iso(v.invalidated_at)]
+            for v in await capped.preferences.versions(back.id)
+        ],
         "plan": counts(plan),
         "done": [*counts(done), done.deleted_relation_versions],
         "left": [s.source_id for s in (await g.sources.list()).items],

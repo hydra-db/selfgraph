@@ -4510,7 +4510,23 @@ async function sourcesErase(graph: SelfGraph): Promise<object> {
   );
   const undone = await capped.sources.erase("bad");
   const history = await capped.relations.versions(ids.relationId(works.from_entity, works.type, works.to_entity));
+  const stance = { subject_entity: "person:ann", key: "job", value_entity: "company:acme" };
+  for (const [source_id, held, event_time] of [
+    ["old", "disinterest", "2010-01-01"],
+    ["new", "preference", "2015-01-01"],
+  ] as const) {
+    const stated = { ...stance, stance: held, event_time };
+    await capped.insert.facts({ entities: people.slice(0, 2), preferences: [stated] }, { source_id });
+  }
+  await capped.sources.erase("new");
+  const [back] = (await capped.preferences.list()).items;
   return {
+    stance: (await capped.preferences.versions(back!.id)).map((v) => [
+      v.stance,
+      v.revision,
+      v.is_current,
+      ...[v.event_time, v.invalidated_at].map((t) => (t ? jsonIso(t) : null)),
+    ]),
     plan: counts(plan),
     done: [...counts(done), done.deleted_relation_versions],
     left: (await g.sources.list()).items.map((s) => s.source_id),

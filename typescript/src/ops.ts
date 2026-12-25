@@ -7623,6 +7623,8 @@ export async function restatedByHeld(
  * @param at (Date): when the source stopped stating its facts.
  * @param known (Date): the timestamp of the write.
  * @param caps (ReadonlyMap<string, RelationCap> | null | undefined): the schema's max_count limits, or null without a schema.
+ * @param erased (ReadonlySet<string>): the ids of the preferences about to be deleted for good, which no longer count
+ *   as having held until they were retired.
  * @return ([string[], InsertWarning[]] | null): the retired relation ids and one warning per decision, or null when no version of the source is current.
  */
 export async function removeSource(
@@ -7632,6 +7634,7 @@ export async function removeSource(
   at: Date,
   known: Date,
   caps: ReadonlyMap<string, RelationCap> | null = null,
+  erased: ReadonlySet<string> = new Set(),
 ): Promise<[string[], InsertWarning[]] | null> {
   await lockKeys(runner, ns, [ids.sourceNodeId(sourceId)]);
   const current = unreplaced(await versionNodes(runner, ns, sourceId));
@@ -7646,6 +7649,9 @@ export async function removeSource(
     stale,
     at,
     known,
+    false,
+    false,
+    erased,
   );
   await resettleRetired(runner, ns, retired, caps, known, (ids) => statedElsewhere(runner, ns, sourceId, ids));
   if (marks.length) await runner.upsertNodes(ns, L_SOURCE_VERSION, marks);
@@ -7965,7 +7971,7 @@ export async function eraseSource(
   }
   for (const batch of batches(told)) await runner.upsertNodes(ns, L_EVIDENCE, batch);
   const known = now();
-  const retired = await removeSource(runner, ns, sourceId, known, known);
+  const retired = await removeSource(runner, ns, sourceId, known, known, null, new Set(kinds.get("preference")!));
   const versionsOf = await relationVersions(runner, ns, kinds.get("relation")!);
   const newest = [...versionsOf.values()].map((edges) => newestEdge(edges)!);
   for (const eid of [...new Set(newest.map((e) => e.from_id))].sort(comparePy)) {
@@ -8262,6 +8268,8 @@ async function writtenByHand(
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
  * @param retired (readonly EdgeRow[]): the edge rows of the retiring preferences.
+ * @param erased (ReadonlySet<string>): the ids of the preferences about to be deleted for good, which no longer count
+ *   as having held until they were retired.
  * @return (Promise<EdgeRow[]>): the newest edge row of each preference one of them retired.
  */
 export async function staleStances(runner: Runner, ns: string, retired: readonly EdgeRow[]): Promise<EdgeRow[]> {
@@ -8323,6 +8331,7 @@ async function restoreStances(
   support: (ids: string[]) => Promise<[Map<string, Props[]>, (r: Props) => boolean]>,
   at: Date,
   known: Date,
+  erased: ReadonlySet<string> = new Set(),
 ): Promise<void> {
   const stale = await staleStances(runner, ns, retired);
   if (!stale.length) return;
@@ -8336,10 +8345,11 @@ async function restoreStances(
     if (!hand.has(pid) && !(rows.get(pid) ?? []).some(active)) continue;
     const start = effectiveTime(preferenceOf(edge));
     const when = retiredAt.get(edge.props.invalidated_by as string) ?? at;
+    const own = erased.has(edge.props.invalidated_by as string) || start > when;
     const props = {
       ...edge.props,
       revision: revisionOf(edge) + 1,
-      event_time: toIso(start > when ? start : when),
+      event_time: toIso(own ? start : when),
       created_at: toIso(known),
       is_current: true,
       invalidated_at: null,
@@ -8532,6 +8542,8 @@ function sourceBackfillMarks(
  * @param known (Date): the timestamp of the write.
  * @param restated (boolean): evidence from this source no longer supports a candidate, whatever its version.
  * @param wasCurrent (boolean): the kept version was linked and current before recording it again.
+ * @param erased (ReadonlySet<string>): the ids of the preferences about to be deleted for good, which no longer count
+ *   as having held until they were retired.
  * @return ([string[], InsertWarning[], NodeRow[]]): the retired relation ids, one warning per decision, and the version marks still to write last.
  */
 async function supersedeSource(
@@ -8545,6 +8557,7 @@ async function supersedeSource(
   known: Date,
   restated = false,
   wasCurrent = false,
+  erased: ReadonlySet<string> = new Set(),
 ): Promise<[string[], InsertWarning[], NodeRow[]]> {
   const rows = await versionNodes(runner, ns, sourceId);
   const histories = new Map(
@@ -8640,6 +8653,7 @@ async function supersedeSource(
     (ids) => sourceSupport(runner, ns, sourceId, head, ids, restated),
     at,
     known,
+    erased,
   );
   const marks = historicalMarks ?? [];
   for (const row of historicalMarks === null ? rows : []) {

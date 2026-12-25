@@ -7019,6 +7019,7 @@ async def remove_source(
     at: datetime,
     known: datetime,
     caps: Mapping[str, RelationCap] | None = None,
+    erased: Collection[str] = (),
 ) -> tuple[list[str], list[InsertWarning]] | None:
     """Retire a source that is gone, as replace_source retires what a new version no longer states: every current
     version, linked or not, is marked replaced by the newest of them, which each retired relation stores as
@@ -7032,6 +7033,8 @@ async def remove_source(
     @param at (datetime): when the source stopped stating its facts.
     @param known (datetime): the timestamp of the write.
     @param caps (Mapping[str, RelationCap] | None): the schema's max_count limits, or None without a schema.
+    @param erased (Collection[str]): the ids of the preferences about to be deleted for good, which no longer count as
+        having held until they were retired.
     @return (tuple[list[str], list[InsertWarning]] | None): the retired relation ids and one warning per decision, or
         None when no version of the source is current.
     """
@@ -7040,7 +7043,9 @@ async def remove_source(
     if not current:
         return None
     stale = await source_targets(runner, ns, source_id)
-    retired, warnings, marks = await _supersede_source(runner, ns, source_id, None, current[-1], stale, at, known)
+    retired, warnings, marks = await _supersede_source(
+        runner, ns, source_id, None, current[-1], stale, at, known, erased=erased
+    )
     await _resettle_retired(runner, ns, retired, caps, known, partial(_stated_elsewhere, runner, ns, source_id))
     if marks:
         await runner.upsert_nodes(ns, L_SOURCE_VERSION, marks)
@@ -7294,7 +7299,7 @@ async def erase_source(
     for batch in _batches([(row["id"], row) for row in told]):
         await runner.upsert_nodes(ns, L_EVIDENCE, batch)
     known = now()
-    retired = await remove_source(runner, ns, source_id, known, known)
+    retired = await remove_source(runner, ns, source_id, known, known, erased=kinds["preference"])
     versions_of = await _relation_versions(runner, ns, kinds["relation"])
     newest = [max(edges, key=_revision) for edges in versions_of.values()]
     for eid in sorted({e["from_id"] for e in newest}):
@@ -7574,10 +7579,12 @@ async def _restore_stances(
     support: Callable[[list[str]], Awaitable[tuple[dict[str, list[dict]], Callable[[dict], bool]]]],
     at: datetime,
     known: datetime,
+    erased: Collection[str] = (),
 ) -> None:
     """Bring back the opposite stances some source-retired preferences had superseded that are still stated.
 
-    One comes back as a new current revision that starts when the preference that superseded it was retired.
+    One comes back as a new current revision that starts when the preference that superseded it was retired, or from
+    its own start when that preference is erased.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
@@ -7585,6 +7592,8 @@ async def _restore_stances(
     @param support (Callable): given ids, reads their evidence rows and whether a row still counts.
     @param at (datetime): when the preferences were retired.
     @param known (datetime): the timestamp of the write.
+    @param erased (Collection[str]): the ids of the preferences about to be deleted for good, which no longer count as
+        having held until they were retired.
     @return (None): nothing.
     """
     stale = await _stale_stances(runner, ns, retired)
@@ -7593,7 +7602,11 @@ async def _restore_stances(
     ids = [edge["props"]["id"] for edge in stale]
     rows, active = await support(ids)
     hand = await _written_by_hand(runner, ns, ids, rows)
-    retired_at = {e["props"]["id"]: from_iso(e["props"].get("invalidated_at")) or at for e in retired}
+    retired_at = {
+        pid: _NEVER if pid in erased else from_iso(e["props"].get("invalidated_at")) or at
+        for e in retired
+        for pid in (e["props"]["id"],)
+    }
     restored = [
         (
             edge["type"],
@@ -7771,6 +7784,7 @@ async def _supersede_source(
     known: datetime,
     restated: bool = False,
     was_current: bool = False,
+    erased: Collection[str] = (),
 ) -> tuple[list[str], list[InsertWarning], list[tuple[str, dict]]]:
     """Retire the candidates no current evidence supports, mark every version of the source but one replaced, and
     recount the sources of each candidate, counting the kept version's evidence even when restated, and, when the kept
@@ -7790,6 +7804,8 @@ async def _supersede_source(
     @param known (datetime): the timestamp of the write.
     @param restated (bool): evidence from this source no longer supports a candidate, whatever its version.
     @param was_current (bool): the kept version was linked and current before recording it again.
+    @param erased (Collection[str]): the ids of the preferences about to be deleted for good, which no longer count as
+        having held until they were retired.
     @return (tuple[list[str], list[InsertWarning], list[tuple[str, dict]]]): the retired relation ids, one warning per
         decision, and the version marks still to write last.
     """
@@ -7880,7 +7896,7 @@ async def _supersede_source(
     if keep is not None and historical_marks is not None:
         await _end_backfill(runner, ns, source_id, keep, head, rows, histories, at, known)
     await _restore_stances(
-        runner, ns, stances, partial(_source_support, runner, ns, source_id, head, restated=restated), at, known
+        runner, ns, stances, partial(_source_support, runner, ns, source_id, head, restated=restated), at, known, erased
     )
     marks = historical_marks or []
     for row in rows if historical_marks is None else []:
