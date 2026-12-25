@@ -926,6 +926,44 @@ def test_end_retires_a_relation_with_no_successor_and_reads_after_the_end_skip_i
     assert run(g.relations.versions(later.id))[0].invalidated_by == acme.id
 
 
+def test_supersede_shortens_a_scheduled_end_without_changing_earlier_knowledge():
+    g = employment_graph("end", contradiction="supersede")
+    acme = run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time=utc(2020)))
+    ended = run(g.relations.end(acme.id, at=utc(2099)))
+    globex = run(g.relations.create("person:ann", "WORKS_AT", "company:globex", event_time=utc(2030)))
+
+    def jobs(year, **at):
+        result = run(g.retrieve(entity_ids=["person:ann"], as_of=utc(year), **at))
+        return [r.id for r in result.subgraph.relations]
+
+    assert jobs(2029) == [acme.id]
+    assert jobs(2030) == jobs(2031) == [globex.id]
+    assert jobs(2031, known_at=ended.invalidated_known_at) == [acme.id]
+    assert jobs(2099, known_at=ended.invalidated_known_at) == []
+    new, old = run(g.relations.versions(acme.id))
+    assert (new.invalidated_at, new.invalidated_by) == (utc(2030), globex.id)
+    assert (old.invalidated_at, old.invalidated_by) == (utc(2099), None)
+
+
+def test_scheduled_end_only_moves_when_enough_newer_relations_overlap():
+    schema = {
+        "entities": [{"name": "Person"}, {"name": "Company"}],
+        "relations": [{"type": "WORKS_AT", "from": {"max_count": 2}}],
+    }
+    g = fresh_graph("end", schema=schema, contradiction="supersede")
+    create_entities(g, "Person:Ann", "Company:Acme", "Company:Globex", "Company:Initech", "Company:Hooli")
+    acme = run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time=utc(2020)))
+    run(g.relations.end(acme.id, at=utc(2099)))
+    globex = run(g.relations.create("person:ann", "WORKS_AT", "company:globex", event_time=utc(2030)))
+    run(g.relations.end(globex.id, at=utc(2040)))
+    run(g.insert.facts({"relations": [works_at("initech", 2040)]}))
+    assert sorted(_employers(g, utc(2040))) == ["company:acme", "company:initech"]
+    hooli = run(g.insert.facts({"relations": [works_at("hooli", 2050)]})).relations[0]
+    assert sorted(_employers(g, utc(2050))) == ["company:hooli", "company:initech"]
+    new, old = run(g.relations.versions(acme.id))
+    assert (new.invalidated_at, new.invalidated_by, old.invalidated_at) == (utc(2050), hooli.id, utc(2099))
+
+
 def test_reassertion_keeps_the_earlier_retirement_in_historical_lists():
     g = graph()
     acme = run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time=utc(2020)))

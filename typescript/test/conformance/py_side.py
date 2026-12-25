@@ -5958,6 +5958,13 @@ async def supersede(graph):
     result = await clearing.relations.uncertify(older.id)
     assert not result.is_current and result.invalidated_by == newer.id
     assert [r.id for r in (await clearing.relations.list()).items] == [newer.id]
+    scheduled = await clearing.relations.end(newer.id, at="2099-01-01")
+    await clearing.entities.create("Bob", "Person")
+    await clearing.relations.create("person:bob", "WORKS_AT", "company:two", event_time="2030-01-01")
+    scheduled_end = [
+        [r.from_entity for r in (await clearing.relations.list(as_of="2031-01-01", known_at=cutoff)).items]
+        for cutoff in (None, scheduled.invalidated_known_at)
+    ]
     for side in ("from", "to"):
         strict = SelfGraph(
             graph.store,
@@ -6056,7 +6063,7 @@ async def supersede(graph):
         [link("ann", "initech", 2026)],
         [link("ann", "globex", 2024), link("bob", "acme", 2022)],
     ]
-    out = {"warnings": []}
+    out = {"warnings": [], "scheduled_end": scheduled_end}
     for batch in batches:
         result = await graph.insert.facts({"relations": batch})
         out["warnings"].append([w.code for w in result.warnings])

@@ -3617,7 +3617,7 @@ export class Contradictions {
    * @param caps (ReadonlyMap<string, RelationCap>): the max_count limits by normalized relation type and alias.
    * @param mode (string): "warn" keeps both relations of a conflict, "supersede" retires the older ones, "strict" throws ValidationError.
    * @param current (Iterable<Relation>): the stored current relations at the constrained endpoints.
-   * @param history (Iterable<Relation>): the newest version of each relation a contradiction retired there.
+   * @param history (Iterable<Relation>): the newest versions retired by contradictions or explicit ends there.
    * @param versions (ReadonlyMap<string, readonly Relation[]>): every stored version of those relations by id.
    */
   constructor(
@@ -3736,8 +3736,28 @@ export class Contradictions {
   ): [string, Date] {
     const by = newer[limit - 1]![1];
     const effective = this.times.get(by)!;
+    return this.overlapBefore(newer, limit, old, windows, effective) ?? [by, effective];
+  }
+
+  /**
+   * Find the first time enough newer relations held the slot before an exclusive end.
+   *
+   * @param newer (Array<[Rank, string]>): the newer relations' ranks and ids, oldest first.
+   * @param limit (number): the endpoint's max_count.
+   * @param old (string): the relation that may be displaced.
+   * @param windows (ReadonlyMap<string, Array<[Date, Date | null]>>): validity windows at the endpoint.
+   * @param effective (Date): the exclusive end of the search.
+   * @return ([string, Date] | null): the displacing relation and time, or null without an overlap.
+   */
+  private overlapBefore(
+    newer: Array<[Rank, string]>,
+    limit: number,
+    old: string,
+    windows: ReadonlyMap<string, Array<[Date, Date | null]>>,
+    effective: Date,
+  ): [string, Date] | null {
     const since = this.starts.get(old);
-    if (since === undefined || epochMicros(since) >= epochMicros(effective)) return [by, effective];
+    if (since === undefined || epochMicros(since) >= epochMicros(effective)) return null;
 
     const sinceUs = epochMicros(since);
     const effectiveUs = epochMicros(effective);
@@ -3801,7 +3821,7 @@ export class Contradictions {
       }
     }
 
-    return [by, effective];
+    return null;
   }
 
   /**
@@ -3971,23 +3991,31 @@ export class Contradictions {
       }
       for (const rid of this.past.get(key)?.keys() ?? []) {
         const newer = this.newer(facts, rid);
+        if (newer.length < limit) continue;
         const ended = retired.get(rid) ?? this.ended.get(rid);
-        if (ended === undefined || newer.length < limit) continue;
-        const [by, at] = this.sharedDisplacement(
-          rid,
-          ended[0],
-          this.displacedAt(newer, limit, rid, windows),
-          key,
-          retired,
-        );
-        if (
-          (by !== ended[0] || epochMicros(at) !== epochMicros(ended[1])) &&
-          (facts.has(ended[0]) || epochMicros(at) < epochMicros(ended[1]))
-        ) {
-          retired.set(rid, [by, at]);
-          this.ended.set(rid, [by, at]);
-          windows.set(rid, this.factWindows(rid, retired));
+        let displaced: [string, Date] | null;
+        if (ended === undefined) {
+          const last = this.versions.get(rid)?.at(-1);
+          if (last === undefined) continue;
+          const { invalidated_at: until, invalidated_known_at: known } = last;
+          if (until === null || known === null || epochMicros(until) <= epochMicros(known)) continue;
+          displaced = this.overlapBefore(newer, limit, rid, windows, until);
+          if (displaced === null) continue;
+        } else {
+          displaced = this.sharedDisplacement(
+            rid,
+            ended[0],
+            this.displacedAt(newer, limit, rid, windows),
+            key,
+            retired,
+          );
+          const [by, at] = displaced;
+          if (by === ended[0] && epochMicros(at) === epochMicros(ended[1])) continue;
+          if (!facts.has(ended[0]) && epochMicros(at) >= epochMicros(ended[1])) continue;
         }
+        retired.set(rid, displaced);
+        this.ended.set(rid, displaced);
+        windows.set(rid, this.factWindows(rid, retired));
       }
     }
     const warnings: InsertWarning[] = [];

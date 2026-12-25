@@ -3619,7 +3619,7 @@ class Contradictions:
         @param mode (str): "warn" keeps both relations of a conflict, "supersede" retires the older ones, "strict"
             raises ValidationError.
         @param current (Iterable[Relation]): the stored current relations at the constrained endpoints.
-        @param history (Iterable[Relation]): the newest version of each relation a contradiction retired there.
+        @param history (Iterable[Relation]): the newest versions retired by contradictions or explicit ends there.
         @param versions (Mapping[str, Iterable[Relation]] | None): every stored version of those relations by id.
         """
         self._caps = caps
@@ -3719,9 +3719,28 @@ class Contradictions:
         """
         by = newer[limit - 1][1]
         at = newer[limit - 1][0][0]
+        return self._overlap_before(newer, limit, old, windows, at) or (by, at)
+
+    def _overlap_before(
+        self,
+        newer: list[tuple[tuple, str]],
+        limit: int,
+        old: str,
+        windows: Mapping[str, list[tuple[datetime, datetime | None]]],
+        at: datetime,
+    ) -> tuple[str, datetime] | None:
+        """Find the first time enough newer relations held the slot before an exclusive end.
+
+        @param newer (list[tuple[tuple, str]]): the newer relations' ranks and ids, oldest first.
+        @param limit (int): the endpoint's max_count.
+        @param old (str): the relation that may be displaced.
+        @param windows (Mapping[str, list[tuple[datetime, datetime | None]]]): validity windows at the endpoint.
+        @param at (datetime): the exclusive end of the search.
+        @return (tuple[str, datetime] | None): the displacing relation and time, or None without an overlap.
+        """
         since = self._starts.get(old)
         if since is None or since >= at:
-            return by, at
+            return None
         active_ids: set[str] = set()
         for _, rid in newer:
             for s, e in windows.get(rid, ()):
@@ -3748,7 +3767,7 @@ class Contradictions:
             if len(active_ids) >= limit:
                 valid = [rid for _, rid in newer if rid in active_ids]
                 return valid[limit - 1], t
-        return by, at
+        return None
 
     def _shared_displacement(
         self,
@@ -3899,15 +3918,28 @@ class Contradictions:
                     why[old] = (key, limit, keeper, facts[keeper][0] == facts[old][0])
             for rid in self._past.get(key, {}):
                 newer = self._newer(facts, rid)
-                ended = retired.get(rid, self._ended.get(rid))
-                if ended is None or len(newer) < limit:
+                if len(newer) < limit:
                     continue
-                by, at = self._shared_displacement(
-                    rid, ended[0], self._displaced_at(newer, limit, rid, windows), key, retired
-                )
-                if (by, at) != ended and (ended[0] in facts or at < ended[1]):
-                    retired[rid] = self._ended[rid] = (by, at)
-                    windows[rid] = self._fact_windows(rid, retired)
+                ended = retired.get(rid, self._ended.get(rid))
+                if ended is None:
+                    versions = self._versions.get(rid)
+                    if not versions:
+                        continue
+                    last = versions[-1]
+                    until, known = last.invalidated_at, last.invalidated_known_at
+                    if until is None or known is None or until <= known:
+                        continue
+                    displaced = self._overlap_before(newer, limit, rid, windows, until)
+                    if displaced is None:
+                        continue
+                else:
+                    displaced = self._shared_displacement(
+                        rid, ended[0], self._displaced_at(newer, limit, rid, windows), key, retired
+                    )
+                    if displaced == ended or (ended[0] not in facts and displaced[1] >= ended[1]):
+                        continue
+                retired[rid] = self._ended[rid] = displaced
+                windows[rid] = self._fact_windows(rid, retired)
         warnings: list[InsertWarning] = []
         for slot in slots:
             if not isinstance(slot, str):

@@ -446,9 +446,11 @@ ended.invalidated_at   # 2004-03-01, with no invalidated_by
   `relations.evidence(id)`, and counted in the ended version's `source_count`.
 - `as_of` and range reads (`valid_from`, `valid_to`) after T, and `retrieve`
   with `as_of`, no longer return it. Reads before T still do.
-- It no longer holds a [max_count](schema.md#contradictions) slot, so a later
-  relation at that endpoint retires nothing. The relations it retired stay
-  retired.
+- At T the relation releases its [max_count](schema.md#contradictions) slot.
+  With `contradiction="supersede"`, if a newer relation displaces it before
+  its scheduled end, it ends when the replacement takes effect. An earlier
+  `known_at` still sees the original schedule. A replacement starting at or
+  after T leaves the end unchanged. The relations it retired stay retired.
 - `at` defaults to now. A T in the future keeps the relation current until then.
   A T at or before the version's start fails with `invalid_argument` and
   `field="at"`. Ending a retired relation fails with `relation_invalidated`.
