@@ -1015,7 +1015,7 @@ class SelfGraph:
 
         Args:
             query: the query.
-            types: keep only entities of these types; with a schema, an alias matches its type.
+            types: keep only entities of these types; with a schema, an alias matches its type, and a type its subtypes.
             kinds: "entity", "passage", or both (the default).
             k: the most hits to return.
             seeds: the seeding tier that finds entities, or None for the graph's tier.

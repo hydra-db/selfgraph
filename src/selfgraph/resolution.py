@@ -651,14 +651,14 @@ def _lookup_score(name: str, form: str, plain: str, ent: Entity, fuzzy: bool) ->
     return None
 
 
-def _lookup_index(name: str, type: str | None) -> list[str]:
+def _lookup_index(name: str, types: list[str] | None) -> list[str]:
     """The index keys a name lookup reads: the folded and accent-free name, and the id names it derives.
 
     @param name (str): the cleaned name looked up.
-    @param type (str | None): the schema type it derives ids under, or None for the plain and organisation rules.
+    @param types (list[str] | None): the types it derives ids under, or None for the plain and organisation rules.
     @return (list[str]): the keys.
     """
-    slugs = {_ids._canonical_name(t, name) for t in (("", "company") if type is None else (type,))}
+    slugs = {_ids._canonical_name(t, name) for t in (("", "company") if types is None else types)}
     return sorted({f"form:{_fold(name)}", *(f"plain:{_plain(s)}" for s in (name, *slugs))})
 
 
@@ -671,6 +671,7 @@ async def find_entities(
     fuzzy: bool,
     limit: int,
     canonical: Callable[[str], str] | None = None,
+    spellings: Callable[[str], list[str]] | None = None,
     external_id: tuple[str, str] | None = None,
 ) -> list[EntityMatch]:
     """Rank the entities a name or an external id could mean, by the rules entity resolution merges with.
@@ -685,9 +686,14 @@ async def find_entities(
     @param fuzzy (bool): also return names whose similarity reaches the default resolver threshold.
     @param limit (int): the most matches to return.
     @param canonical (Callable[[str], str] | None): maps a type to its schema type name, or None for no schema.
+    @param spellings (Callable[[str], list[str]] | None): maps a type to every type a stored entity can carry and
+        still match it, or None for the type alone.
     @param external_id (tuple[str, str] | None): the system and id to match exactly, when name is None.
     @return (list[EntityMatch]): the matches, highest score first, then by id.
     """
+    types = None
+    if type is not None:
+        types = [(canonical or str)(type)] if spellings is None else spellings(_ops._clean_text(type))
     if external_id is not None:
         system, value = external_id
         index = [f"xid:{_dumps([system, value])}"]
@@ -698,13 +704,13 @@ async def find_entities(
         raise ValidationError("pass a name or external_id", field="name")
     else:
         form, plain = _fold(name), _plain(name)
-        index = _lookup_index(name, None if type is None else (canonical or str)(type))
+        index = _lookup_index(name, types)
 
         def score(ent: Entity) -> tuple[float, str] | None:
             return _lookup_score(name, form, plain, ent, fuzzy)
 
     key = partial(_ops.entity_type_key, canonical=canonical)
-    wanted = None if type is None else key(type)
+    wanted = None if types is None else {key(t) for t in types}
 
     async def candidates() -> AsyncIterator[list[dict[str, Any]]]:
         lookup = getattr(runner, "entities_matching", None)
@@ -717,7 +723,7 @@ async def find_entities(
     found: list[EntityMatch] = []
     async for rows in candidates():
         for ent in map(decode_entity, rows):
-            hit = None if wanted is not None and key(ent.type) != wanted else score(ent)
+            hit = None if wanted is not None and key(ent.type) not in wanted else score(ent)
             if hit is not None:
                 found.append(EntityMatch(entity=ent, score=hit[0], matched=hit[1]))
     found.sort(key=lambda m: (-m.score, m.entity.id))
