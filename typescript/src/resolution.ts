@@ -2882,9 +2882,21 @@ export async function mergeEntities(
   const targets = new Set([...rewritten.relations.map(ridOf), ...retired.map(([rw]) => rw.original.id as string)]);
   const left = rids.filter((rid) => !targets.has(rid));
   const started = merges[0]!.created_at.getTime() >= absorbed.created_at.getTime() ? merges[0]!.rewrites : [];
+  const begun = started.filter((rw) => rw.kind === "relation");
+  const versions = await ops.relationVersions(runner, ns, [
+    ...new Set(begun.filter((rw) => rw.existed).map((rw) => rw.id)),
+  ]);
+  const since = toIso(merges[0]!.created_at)!;
+  const wasCurrent = new Set(
+    [...versions].flatMap(([rid, edges]) => {
+      const before = edges.filter((e) => (e.props.created_at as string) < since);
+      before.sort((a, b) => ops.revisionOf(b) - ops.revisionOf(a));
+      return before.length && before[0]!.props.invalidated_at == null ? [rid] : [];
+    }),
+  );
   const fresh = new Set(
-    started
-      .filter((rw) => rw.kind === "relation" && !rw.existed)
+    begun
+      .filter((rw) => !wasCurrent.has(rw.id))
       .map((rw) => ridOf(parseOrThrow(RelationInput, rw.original, "relation"))),
   );
   const relations = await ops.upsertRelations(runner, ns, items, null, at, {

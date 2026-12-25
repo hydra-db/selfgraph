@@ -121,12 +121,15 @@ def test_a_move_cut_off_at_any_write_is_finished_by_running_it_again(op, monkeyp
 
 @pytest.mark.skipif(not AUTO_COMMIT, reason="only an auto-commit store keeps the writes before a cut")
 @pytest.mark.skipif(HYDRADB, reason="HydraDB runs independent writes concurrently, so a cut has no fixed place")
-def test_a_merge_run_again_does_not_count_a_relation_it_already_moved(monkeypatch):
+@pytest.mark.parametrize("ended", [False, True])
+def test_a_merge_run_again_does_not_count_a_relation_it_already_moved(monkeypatch, ended):
     def merged(k):
         schema = {"relations": [{"type": "KNOWS", "to": {"types": ["Person"], "max_count": 2}}]}
         g = fresh_graph("moves", schema=schema, contradiction="supersede")
         for name in ("Ann", "Annie", "Bob", "Carl"):
             run(g.entities.create(name, "Person"))
+        if ended:
+            run(g.relations.create("person:ann", "KNOWS", "person:carl", event_time="2017-01-01"))
         run(g.relations.create("person:bob", "KNOWS", "person:carl", event_time="2020-01-01"))
         run(g.relations.create("person:annie", "KNOWS", "person:carl", event_time="2022-01-01"))
         with monkeypatch.context() as m:

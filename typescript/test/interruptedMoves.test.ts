@@ -113,13 +113,14 @@ function suite(spec: StoreSpec) {
     return g;
   };
 
-  it.skipIf(!["kuzu", "falkordb", "ladybug"].includes(spec.name))(
-    "does not count a relation a cut-off merge already moved when the merge runs again",
-    async () => {
+  it.skipIf(!["kuzu", "falkordb", "ladybug"].includes(spec.name)).each([false, true])(
+    "does not count a relation a cut-off merge already moved when the merge runs again: %s",
+    async (ended) => {
       const schema = { relations: [{ type: "KNOWS", to: { types: ["Person"], max_count: 2 } }] };
       const merged = async (k: number): Promise<[number, string[]]> => {
         const g = open({ schema, contradiction: "supersede" });
         for (const name of ["Ann", "Annie", "Bob", "Carl"]) await g.entities.create(name, "Person");
+        if (ended) await g.relations.create("person:ann", "KNOWS", "person:carl", { event_time: "2017-01-01" });
         await g.relations.create("person:bob", "KNOWS", "person:carl", { event_time: "2020-01-01" });
         await g.relations.create("person:annie", "KNOWS", "person:carl", { event_time: "2022-01-01" });
         const writes = cutAt(g, k);
