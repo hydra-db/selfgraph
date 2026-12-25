@@ -132,6 +132,24 @@ def test_java_go_rust_c_cpp_csharp_and_kotlin_yield_their_declarations():
     assert {"module:go:strings", "module:c_sharp:system.collections.generic", "module:c:c/sample.h"} <= modules
 
 
+def test_kotlin_bodies_on_one_line_parse_and_keep_what_follows(tmp_path):
+    (tmp_path / "Color.kt").write_text(
+        "enum class Color { RED, GREEN; fun hex() = 1 }\nfun interface Click { fun on(x: Int): Int }\n"
+        "class After { companion object { const val X = 1 } }\n",
+        "utf-8",
+    )
+    g = fresh_graph("code-kotlin-one-line")
+    result = run(g.code.index(str(tmp_path)))
+    assert result.notices == []
+    assert {
+        "class:color.kt:color",
+        "method:color.kt:color.hex",
+        "interface:color.kt:click",
+        "method:color.kt:click.on",
+        "class:color.kt:after",
+    } <= entity_ids(g)
+
+
 def test_the_core_imports_without_the_code_extra():
     code = "import sys, selfgraph; selfgraph.CodeIndexResult; sys.exit('tree_sitter' in sys.modules)"
     assert subprocess.run([sys.executable, "-c", code]).returncode == 0
@@ -216,6 +234,8 @@ def test_several_roots_form_one_graph_with_prefixed_paths(tmp_path):
     assert {"function:app/main.py:main", "function:tools/cli.py:cli"} <= entity_ids(g)
     with pytest.raises(ValidationError, match="unknown language 'pyton'; did you mean 'python'"):
         run(g.code.index(first, languages=["pyton"]))
+    with pytest.raises(ValidationError, match=r"unknown language 'cobol' \(valid languages: typescript, tsx, .*kotlin"):
+        run(g.code.index(first, languages=["cobol"]))
     with pytest.raises(ValidationError, match="languages must be a list of strings, got str"):
         run(g.code.index(first, languages="python"))
 

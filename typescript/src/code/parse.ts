@@ -44,6 +44,7 @@ const PARAM = /^(?::(\w+)|<(?:\w+:)?(\w+)>|\{(\w+):[^/]+\})$/;
 const VERB_PATH = /^([A-Z]+) +(\/.*)$/s;
 const ORIGIN = /^(?:[A-Za-z][A-Za-z0-9+.-]*:)?\/\/[^/?#]*/;
 const UNTIL_QUERY = /^[^?#]*/;
+const CLOSER = /(?<=[^\s{;])[ \t](?=\})/g;
 const DIRECTIVE = /^[ \t]*#[ \t]*(if|ifdef|ifndef|elif|elifdef|elifndef|else|endif)(?![A-Za-z0-9_])/;
 const USING = /^using[ \t\r\n]+((?:[A-Za-z_][A-Za-z0-9_]*[ \t\r\n]*::[ \t\r\n]*)+([A-Za-z_][A-Za-z0-9_]*))[ \t\r\n]*;$/;
 const WS_RUN = new RegExp(`[${PY_WS_CLASS}]+`, "u");
@@ -106,8 +107,13 @@ function grammar(language: string): Promise<[Language, Query]> {
         ["call", t.calls],
         ["import", t.imports],
       ] as const) {
-        const keys = Object.keys(types ?? {});
-        if (keys.length) parts.push(`[${keys.map((node) => `(${node})`).join(" ")}] @${name}`);
+        const specs: Record<string, DeclarationSpec | CallSpec | ImportRule | null> = types ?? {};
+        const keys = Object.keys(specs).filter((node) => lang.idForNodeType(node, true));
+        const patterned = (node: string): string[] | undefined =>
+          (specs[node] as { patterns?: string[] } | null)?.patterns;
+        const plain = keys.filter((node) => patterned(node) === undefined);
+        if (plain.length) parts.push(`[${plain.map((node) => `(${node})`).join(" ")}] @${name}`);
+        for (const node of keys) parts.push(...(patterned(node) ?? []));
       }
       return [lang, new Query(lang, parts.join("\n"))] as [Language, Query];
     })();
@@ -459,8 +465,10 @@ function declaration(t: LanguageSpec, node: Node, text: Text): [string, string, 
     const headed = definitionHead(t, spec.head, node);
     if (headed === null) return null;
     [name, call] = headed;
-  } else if (spec.name !== undefined) name = node.childForFieldName(spec.name);
-  else if (spec.name_types !== undefined) name = firstOf(node, spec.name_types);
+  } else if (spec.name !== undefined) {
+    name = node;
+    for (const field of spec.name.split(".")) name = name?.childForFieldName(field) ?? null;
+  } else if (spec.name_types !== undefined) name = firstOf(node, spec.name_types);
   else name = identifier(node);
   return [kind, name !== null ? (spec.prefix ?? "") + text.node(name) : "", call];
 }
@@ -1565,7 +1573,8 @@ function tableMapping(language: string, node: Node, text: Text, name: string, ow
 /**
  * Blank the macro names a grammar cannot parse, such as an export macro before a class name, keeping offsets.
  *
- * @param t (LanguageSpec): the language tables, whose "macros" patterns capture the names to blank.
+ * @param t (LanguageSpec): the language tables, whose "macros" patterns capture the names to blank, and whose
+ *   "closers" patterns match the lines whose one-line bodies need a ";" before each closing brace.
  * @param text (string): the file text.
  * @return (string): the text with each captured name replaced by spaces.
  */
@@ -1576,6 +1585,8 @@ function masked(t: LanguageSpec, text: string): string {
       .map((m) => m.indices![1]!);
     for (const [start, end] of spans.reverse()) text = text.slice(0, start) + " ".repeat(end - start) + text.slice(end);
   }
+  for (const pattern of t.closers ?? [])
+    text = text.replace(new RegExp(pattern, "g"), (line) => line.replace(CLOSER, ";"));
   if (t.branches) return firstBranch(text);
   return t.preprocessor ? unguarded(text) : text;
 }

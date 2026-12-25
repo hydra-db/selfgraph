@@ -40,6 +40,7 @@ _VERB_PATH = re.compile(r"([A-Z]+) +(/.*)", re.S)
 _CHAIN_VERBS = ("get", "post", "put", "patch", "delete")
 _ORIGIN = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]*:)?//[^/?#]*")
 _UNTIL_QUERY = re.compile(r"[^?#]*")
+_CLOSER = re.compile(r"(?<=[^\s{;])[ \t](?=\})")
 _DIRECTIVE = re.compile(r"[ \t]*#[ \t]*(if|ifdef|ifndef|elif|elifdef|elifndef|else|endif)(?![A-Za-z0-9_])")
 _USING = re.compile(
     r"using[ \t\r\n]+((?:[A-Za-z_][A-Za-z0-9_]*[ \t\r\n]*::[ \t\r\n]*)+([A-Za-z_][A-Za-z0-9_]*))[ \t\r\n]*;"
@@ -64,8 +65,11 @@ def _grammar(language: str) -> tuple[Language, Query] | None:
     t = tables(language)
     parts = []
     for name, key in (("decl", "declarations"), ("call", "calls"), ("import", "imports")):
-        if t.get(key):
-            parts.append("[" + " ".join(f"({node})" for node in t[key]) + "] @" + name)
+        nodes = [node for node in t.get(key, {}) if lang.id_for_node_kind(node, True)]
+        plain = [node for node in nodes if not isinstance(t[key][node], dict) or "patterns" not in t[key][node]]
+        if plain:
+            parts.append("[" + " ".join(f"({node})" for node in plain) + "] @" + name)
+        parts.extend(pattern for node in nodes if node not in plain for pattern in t[key][node]["patterns"])
     return lang, tree_sitter.Query(lang, "\n".join(parts))
 
 
@@ -351,7 +355,9 @@ def _declaration(t: dict[str, Any], node: Node, text: _Text) -> tuple[str, str, 
             return None
         name, call = found
     elif "name" in spec:
-        name = node.child_by_field_name(spec["name"])
+        name = node
+        for field in spec["name"].split("."):
+            name = name.child_by_field_name(field) if name is not None else None
     elif "name_types" in spec:
         name = _first_of(node, spec["name_types"])
     else:
@@ -1371,7 +1377,8 @@ def _table(node: Node, text: _Text, model: FileModel) -> Binding | None:
 def _masked(t: dict[str, Any], text: str) -> str:
     """Blank the macro names a grammar cannot parse, such as an export macro before a class name, keeping offsets.
 
-    @param t (dict[str, Any]): the language tables, whose "macros" patterns capture the names to blank.
+    @param t (dict[str, Any]): the language tables, whose "macros" patterns capture the names to blank, and whose
+        "closers" patterns match the lines whose one-line bodies need a ";" before each closing brace.
     @param text (str): the file text.
     @return (str): the text with each captured name replaced by spaces.
     """
@@ -1379,6 +1386,8 @@ def _masked(t: dict[str, Any], text: str) -> str:
         spans = [m.span(1) for m in re.finditer(pattern, text) if m.group(1).isascii()]
         for start, end in reversed(spans):
             text = text[:start] + " " * (end - start) + text[end:]
+    for pattern in t.get("closers", []):
+        text = re.sub(pattern, lambda line: _CLOSER.sub(";", line[0]), text)
     if t.get("branches"):
         return _first_branch(text)
     return _unguarded(text) if t.get("preprocessor") else text

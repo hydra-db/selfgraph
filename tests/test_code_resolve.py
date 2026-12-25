@@ -583,6 +583,36 @@ def test_calls_follow_a_namespace_re_export_and_impact_reaches_the_callers(tmp_p
     assert sorted(hit.entity.id for hit in changed) == ["function:main.ts:entry", "function:named.js:pick"]
 
 
+def test_commonjs_exports_and_jsx_elements_link_their_callers(tmp_path):
+    files = {
+        "lib.js": (
+            "exports.load = function () {\n  return 1;\n};\nmodule.exports.save = () => 2;\n"
+            "module.exports = { bar: () => 3, size: 4 };\nother.skip = () => 5;\n"
+        ),
+        "use.js": (
+            "const m = require('./lib');\nconst { bar } = require('./lib');\n"
+            "function main() {\n  return m.load() + m.save() + bar();\n}\n"
+        ),
+        "widget.tsx": "export function Widget() {\n  return <b />;\n}\n",
+        "app.jsx": "import { Widget } from './widget';\nexport function App() {\n  return <div><Widget /></div>;\n}\n",
+    }
+    for name, text in files.items():
+        (tmp_path / name).write_text(text, "utf-8")
+    g = fresh_graph("code-commonjs-jsx")
+    run(g.code.index(str(tmp_path)))
+    assert {edge for edge in resolved(g) if edge.startswith("CALLS")} == {
+        "CALLS function:use.js:main function:lib.js:load import",
+        "CALLS function:use.js:main function:lib.js:save import",
+        "CALLS function:use.js:main function:lib.js:bar import",
+        "CALLS function:app.jsx:app function:widget.tsx:widget import",
+    }
+    calls = {r.to_entity for r in relations(g) if r.type == "CALL_SITE"}
+    assert not {"callsite:widget.tsx:b", "callsite:app.jsx:div"} & calls
+    assert not any(r.to_entity.endswith(":skip") for r in relations(g) if r.type == "CONTAINS")
+    reached = run(g.code.impact("function:widget.tsx:widget")).reached
+    assert [hit.entity.id for hit in reached] == ["function:app.jsx:app"]
+
+
 def test_super_calls_follow_class_bases_and_never_the_interfaces_a_class_implements(tmp_path):
     (tmp_path / "store.ts").write_text(HERITAGE, encoding="utf-8")
     g = fresh_graph("code-members-super")
