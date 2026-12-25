@@ -85,6 +85,9 @@ details. Do not delete the Kuzu file before the migration finishes.
   time to read them.
 - A `provider=` reranker runs only where reranking would run `embeddings`, such as
   `level="max"` or `rerank="embeddings"`, not at the default level ([tiers](tiers.md#rules)).
+- With a schema that gives `Manager` the parent `Person`, a type filter now includes
+  subtypes. Before: `entities.list(type="Person")` left managers out. After: it returns
+  them too, so check `entity.type == "Person"` where you want only that type.
 
 ## Changed ids
 

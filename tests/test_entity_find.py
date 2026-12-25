@@ -53,6 +53,14 @@ def test_type_filter_matches_a_schema_alias():
     assert run(g.entities.find("ann", type="Place")) == []
 
 
+def test_type_filter_includes_schema_subtypes():
+    schema = {"entities": [{"name": "Party"}, {"name": "Company", "parent": "Party"}, {"name": "Person"}]}
+    g = graph(schema=schema)
+    expected = [("company:ann", 1.0, "name")]
+    for name, fuzzy in (("Ann", False), ("Ann Inc", False), ("Ann", True)):
+        assert found(run(g.entities.find(name, type="party", fuzzy=fuzzy))) == expected
+
+
 def test_fuzzy_adds_similar_names_but_keeps_distinct_ones_apart():
     g = graph()
     assert run(g.entities.find("Jonathon Smithers")) == []

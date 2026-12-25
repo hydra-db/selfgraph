@@ -2216,10 +2216,10 @@ async function readPrefixes(
 /**
  * List entities, optionally filtered by type, exact name, and placeholder mark.
  *
- * The type filter ignores letter case, as entity ids do, and compares both sides after canonical (the schema's
- * alias canonicalization) when given. Stores match properties exactly, so a type filter reads only the ids that
- * start with the id form of a type spelling that can match, and a placeholder filter alone reads entities in id
- * order; both filter what they read here.
+ * The type filter ignores letter case, as entity ids do, and compares every spelling with the stored type after
+ * canonical (the schema's alias canonicalization) when given. Stores match properties exactly, so a type filter
+ * reads only the ids that start with the id form of a type spelling that can match, and a placeholder filter alone
+ * reads entities in id order; both filter what they read here.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
@@ -2252,14 +2252,15 @@ export async function listEntities(
     ).map(decodeEntity);
   }
   const key = (etype: string): string => entityTypeKey(etype, args.canonical);
-  const wanted = args.type == null ? null : key(args.type);
+  const clean = args.type == null ? null : cleanText(args.type);
+  const types = clean === null ? null : (args.spellings?.(clean) ?? [clean]);
+  const wanted = types && new Set(types.map(key));
   const keep = (row: Props): boolean =>
-    (wanted === null || key(row.type as string) === wanted) &&
+    (wanted === null || wanted.has(key(row.type as string))) &&
     (placeholder === null || Boolean(row.placeholder) === placeholder);
   const want = args.skip + args.limit;
-  if (args.type != null) {
-    const clean = cleanText(args.type);
-    const prefixes = idPrefixes(args.spellings ? args.spellings(clean) : [clean]);
+  if (types !== null) {
+    const prefixes = idPrefixes(types);
     if (prefixes !== null) {
       const found = await readPrefixes(runner, ns, equals, prefixes, args.after, want, keep);
       return found.slice(args.skip, want).map(decodeEntity);
@@ -5475,7 +5476,10 @@ export async function listRelations(
       (filter.to_in === null || filter.to_in.includes(r.to_entity));
     return scheduledPage(fetch, relationOf, args.at, "relation", keep, args);
   }
-  if (args.at) return pickAsOf(await every(), relationOf, args.at, all).slice(args.skip, args.skip + args.limit);
+  if (args.at) {
+    const page = pickAsOf(await every(), relationOf, args.at, all).slice(args.skip, args.skip + args.limit);
+    return withKnownSources(runner, ns, page, args.at.known);
+  }
   if (!all) return (await fetch(args.skip, args.limit)).map(relationOf);
   const newest = new Map<string, EdgeRow>();
   for (const edge of await every()) keepNewest(newest, edge);

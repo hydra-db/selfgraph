@@ -256,6 +256,21 @@ def test_the_type_filter_ignores_case_and_follows_schema_aliases():
         assert [e.id for e in run(s.entities.list(type=given)).items] == expected
 
 
+def test_the_type_filter_includes_schema_subtypes_and_pages_across_them():
+    staff = [
+        {"name": "Person", "aliases": ["Human"]},
+        {"name": "Manager", "aliases": ["Boss"], "parent": "Person"},
+        {"name": "Director", "parent": "Manager"},
+        {"name": "Company"},
+    ]
+    g = fresh_graph("ent", schema={"entities": staff})
+    create_entities(g, "Person:Zoe", "Manager:Ann", "Director:Bea", "Company:Acme")
+    for given in ("Person", "human"):
+        assert _page_ids(g, given) == ["director:bea", "manager:ann", "person:zoe"]
+    assert _page_ids(g, "boss") == ["director:bea", "manager:ann"]
+    assert _page_ids(g, "Director") == ["director:bea"]
+
+
 def test_a_filtered_list_pages_by_keyset_not_offset(monkeypatch):
     g = fresh_graph("entpaging")
     run(

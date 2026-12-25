@@ -3071,6 +3071,35 @@ describe("store setup errors", () => {
 describe("property values", () => {
   const open = freshGraphs(KUZU_SPEC, "props");
 
+  it("includes schema subtypes in the type filter and pages across them", async () => {
+    const g = open({
+      schema: {
+        entities: [
+          { name: "Person", aliases: ["Human"] },
+          { name: "Manager", aliases: ["Boss"], parent: "Person" },
+          { name: "Director", parent: "Manager" },
+          { name: "Company" },
+        ],
+      },
+    });
+    for (const [name, type] of [
+      ["Zoe", "Person"],
+      ["Ann", "Manager"],
+      ["Bea", "Director"],
+      ["Acme", "Company"],
+    ] as const)
+      await g.entities.create(name, type);
+    const paged = async (type: string) => {
+      const seen: string[] = [];
+      for await (const e of g.entities.iterate({ type, limit: 1 })) seen.push(e.id);
+      return seen;
+    };
+    for (const given of ["Person", "human"])
+      expect(await paged(given)).toEqual(["director:bea", "manager:ann", "person:zoe"]);
+    expect(await paged("boss")).toEqual(["director:bea", "manager:ann"]);
+    expect(await paged("Director")).toEqual(["director:bea"]);
+  });
+
   it("matches and deletes a nested object property", async () => {
     const g = open();
     await g.initialize();

@@ -762,11 +762,11 @@ function lookupMatch(name: string, form: string, bare: string, ent: Entity, fuzz
  * The index keys a name lookup reads: the folded and accent-free name, and the id names it derives.
  *
  * @param name (string): the cleaned name looked up.
- * @param type (string | null): the schema type it derives ids under, or null for the plain and organisation rules.
+ * @param types (string[] | null): the types it derives ids under, or null for the plain and organisation rules.
  * @return (string[]): the keys.
  */
-function lookupIndex(name: string, type: string | null): string[] {
-  const slugs = (type === null ? ["", "company"] : [type]).map((t) => ids.canonicalName(t, name));
+function lookupIndex(name: string, types: string[] | null): string[] {
+  const slugs = (types ?? ["", "company"]).map((t) => ids.canonicalName(t, name));
   return [...new Set([`form:${fold(name)}`, ...[name, ...slugs].map((s) => `plain:${plain(s)}`)])].sort(comparePy);
 }
 
@@ -776,7 +776,7 @@ function lookupIndex(name: string, type: string | null): string[] {
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
  * @param name (string | null): the cleaned name to look up, or null to look up args.external_id.
- * @param args ({ type, fuzzy, limit, canonical, external_id }): the type to keep or null for every type, whether to also return names whose similarity reaches the default resolver threshold, the most matches to return, the schema type mapping, and the system and id to match exactly when name is null.
+ * @param args ({ type, fuzzy, limit, canonical, spellings, external_id }): the type to keep or null for every type, whether to also return names whose similarity reaches the default resolver threshold, the most matches to return, the schema type mapping, every type a stored entity can carry and still match the filter, and the system and id to match exactly when name is null.
  * @return (EntityMatch[]): the matches, highest score first, then by id.
  */
 export async function findEntities(
@@ -788,16 +788,16 @@ export async function findEntities(
     fuzzy: boolean;
     limit: number;
     canonical?: (type: string) => string;
+    spellings?: (type: string) => string[];
     external_id?: [string, string] | null;
   },
 ): Promise<EntityMatch[]> {
+  const { type, canonical, spellings } = args;
+  const types = type === null ? null : (spellings?.(ops.cleanText(type)) ?? [canonical?.(type) ?? type]);
   const external = args.external_id ?? null;
   const form = name === null ? "" : fold(name);
   const bare = name === null ? "" : plain(name);
-  const index =
-    external === null
-      ? lookupIndex(name!, args.type === null ? null : (args.canonical?.(args.type) ?? args.type))
-      : [`xid:${dumps(external)}`];
+  const index = external === null ? lookupIndex(name!, types) : [`xid:${dumps(external)}`];
   const score = (ent: Entity): EntityMatch | null => {
     if (external === null) return lookupMatch(name!, form, bare, ent, args.fuzzy);
     const [system, value] = external;
@@ -805,8 +805,8 @@ export async function findEntities(
       ? { entity: ent, score: 1, matched: "external_id" }
       : null;
   };
-  const key = (etype: string): string => ops.entityTypeKey(etype, args.canonical);
-  const wanted = args.type === null ? null : key(args.type);
+  const key = (etype: string): string => ops.entityTypeKey(etype, canonical);
+  const wanted = types && new Set(types.map(key));
   async function* candidates(): AsyncGenerator<Props[]> {
     if (runner.entitiesMatching && !args.fuzzy) {
       yield await runner.entitiesMatching(ns, index);
@@ -817,7 +817,7 @@ export async function findEntities(
   const found: EntityMatch[] = [];
   for await (const rows of candidates()) {
     for (const ent of rows.map(decodeEntity)) {
-      const hit = wanted !== null && key(ent.type) !== wanted ? null : score(ent);
+      const hit = wanted !== null && !wanted.has(key(ent.type)) ? null : score(ent);
       if (hit !== null) found.push(hit);
     }
   }
