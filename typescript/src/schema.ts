@@ -382,7 +382,7 @@ function ruleProblem(
     if (typeof value === "string" && patternAtoms(value) === null) {
       return [
         [...path, field],
-        `unsupported pattern ${pyRepr(value)}; it matches the whole value and takes characters, ., \\d, \\w, [...] classes, and the repeats *, +, ?, {n}, {n,}, and {n,m}`,
+        `unsupported pattern ${pyRepr(value)}; it matches the whole value and takes characters, ., \\d, \\w, [...] classes, and the repeats *, +, ?, {n}, {n,}, and {n,m}, in at most 100 parts`,
       ];
     }
     if (typeof value === "number" && Math.abs(value) > Number.MAX_SAFE_INTEGER) {

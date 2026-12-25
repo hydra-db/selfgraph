@@ -274,7 +274,7 @@ def _check_rules(path: tuple[str | int, ...], spec: PropertySpec, inherited: Pro
             raise _consistency_error(
                 (*path, field),
                 f"unsupported pattern {value!r}; it matches the whole value and takes characters, ., \\d, \\w, "
-                "[...] classes, and the repeats *, +, ?, {n}, {n,}, and {n,m}",
+                "[...] classes, and the repeats *, +, ?, {n}, {n,}, and {n,m}, in at most 100 parts",
             )
         if field in ("minimum", "maximum") and abs(value) > MAX_SAFE_INTEGER:
             limit = f"<= {MAX_SAFE_INTEGER}" if value > 0 else f">= {-MAX_SAFE_INTEGER}"

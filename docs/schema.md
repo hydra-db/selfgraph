@@ -136,7 +136,9 @@ way: plain characters, `.` (any character, line breaks included), `\d` (`0` to
 `9`), `\w` (ASCII letters, digits, and `_`), classes such as `[A-Z_]` and
 `[^@]`, and the repeats `*`, `+`, `?`, `{n}`, `{n,}`, and `{n,m}`. Put `\`
 before a special character to match it, and before a `-` inside a class. Groups,
-`|`, `^`, and `$` are rejected.
+`|`, `^`, and `$` are rejected. A pattern has at most 100 parts, each one character,
+escape, or class with its repeat, and a value over 10,000 characters never
+matches, so a check cannot hold up a write.
 
 The extraction prompt lists the rules of relation properties. The extractor
 returns no entity properties, so entity rules check what you write yourself.

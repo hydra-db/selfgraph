@@ -5,6 +5,8 @@ const ATOM = new RegExp(
   String.raw`(${ESCAPE}|${CLASS}|[^\\^$*+?()[\]{}|])([*+?]|\{[0-9]{1,4}(?:,[0-9]{0,4})?\})?`,
   "uy",
 );
+const MAX_PARTS = 100;
+const MAX_TEXT = 10_000;
 const REPEATS: Readonly<Record<string, string>> = { "*": "0,", "+": "1,", "?": "0,1" };
 
 type Atom = [test: RegExp, least: number, most: number];
@@ -13,7 +15,7 @@ type Atom = [test: RegExp, least: number, most: number];
  * Split a property pattern into one-character matchers, each with how often it repeats.
  *
  * @param pattern (string): the pattern.
- * @return (Atom[] | null): each matcher with its fewest and most repeats, Infinity for no limit; or null when the pattern is empty or uses syntax the two SDKs do not share.
+ * @return (Atom[] | null): each matcher with its fewest and most repeats, Infinity for no limit; or null when the pattern is empty, too long, or uses syntax the two SDKs do not share.
  */
 export function patternAtoms(pattern: string): Atom[] | null {
   const atoms: Atom[] = [];
@@ -21,7 +23,7 @@ export function patternAtoms(pattern: string): Atom[] | null {
   while (end < pattern.length) {
     ATOM.lastIndex = end;
     const found = ATOM.exec(pattern);
-    if (found === null) return null;
+    if (found === null || atoms.length === MAX_PARTS) return null;
     end = ATOM.lastIndex;
     const repeat = found[2] ?? "{1}";
     const [low, high] = (REPEATS[repeat] ?? repeat.slice(1, -1)).split(",");
@@ -38,7 +40,7 @@ export function patternAtoms(pattern: string): Atom[] | null {
 }
 
 /**
- * Report whether a whole text matches a valid property pattern, in time linear in the text.
+ * Report whether a whole text of at most MAX_TEXT characters matches a valid property pattern, in linear time.
  *
  * @param pattern (string): the pattern.
  * @param text (string): the text.
@@ -47,6 +49,7 @@ export function patternAtoms(pattern: string): Atom[] | null {
 export function matchesPattern(pattern: string, text: string): boolean {
   const chars = [...text];
   const size = chars.length;
+  if (size > MAX_TEXT) return false;
   const reached = [true, ...new Array<boolean>(size).fill(false)];
   for (const [test, least, most] of patternAtoms(pattern) ?? []) {
     const steps = new Array<number>(size + 2).fill(0);

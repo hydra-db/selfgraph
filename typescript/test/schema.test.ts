@@ -514,7 +514,7 @@ describe("validateAgainstSchema", () => {
       Array(2).fill("property_type_mismatch"),
     );
     expect(rules("Part", { qty: 6 })).toEqual([[broken, "'qty' should be <= 5"]]);
-    expect(rules("Part", { qty: 0, status: "shut" }).map(([code]) => code)).toEqual([broken, broken]);
+    expect(rules("Part", { qty: 0, sku: `AB-${"1".repeat(9_998)}` }).map(([code]) => code)).toEqual([broken, broken]);
   });
 
   it.each([
@@ -523,6 +523,7 @@ describe("validateAgainstSchema", () => {
     [{ type: "float", maximum: 1e300 }, ".maximum: must be <= 9007199254740991"],
     [{ type: "float", minimum: Number.NaN }, ".minimum: expected number"],
     [{ pattern: "^a$" }, ".pattern: unsupported pattern '^a$'; it matches the whole value"],
+    [{ pattern: "a".repeat(101) }, `.pattern: unsupported pattern '${"a".repeat(101)}'; it matches the whole value`],
     [{ pattern: "[z-a]" }, ".pattern: unsupported pattern '[z-a]'; it matches the whole value"],
   ])("rejects the property rule %o", (rule, message) => {
     const spec = { entities: [{ name: "T", properties: [{ name: "p", ...rule }] }] };

@@ -407,7 +407,7 @@ const BAD_RULES = [
 const PATTERNS = (
   " . \\d+ \\w* [^a-c]{2} [\\d.\\-]{1,}/? a{0}b{1,2} [^@]+@[^@]+\\.\\w{2,} [\\]\\^]+ [a&|]+ [\\w\\-]+ .*.*.*! 💥? [é-ü] \\{\\}" +
   " ^a$ a|b (a) a** a+? a++ * [] [^] [a [z-a] [a--b] [a&&b] [a||b] [a~~b] [[a] a{3,1} a{,2} a{ a] \\s \\b \\1 \\- \\ [\\d-z]" +
-  " a{12345} \\u0041 \\p{L}"
+  ` a{12345} \\u0041 \\p{L} .{2,}\\w* ${"a".repeat(101)}`
 ).split(" ");
 const PATTERN_TEXTS =
   " a b bb bbb ab 0 ٣ 1.2-3 1/ dé 💥💥 💥 a@b.co ]^ a&| a_-1 xx! é \n \r \u2028 {} 1\n \ufeff".split(" ");

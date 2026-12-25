@@ -642,6 +642,7 @@ def test_property_rules_check_values_and_reach_subtypes():
         ("[^a-c]{2}", ["dé", "💥💥"], ["da", "d"]),
         (r"[^@]+@[^@]+\.\w{2,}", ["a@b.co"], ["a@b", "a@@b.co"]),
         (".*.*.*.*.*.*!", ["a!"], ["a" * 5000]),
+        (".*" * 100, ["", "a" * 10_000], ["a" * 10_001]),
     ],
 )
 def test_patterns_match_the_whole_value(pattern, good, bad):
@@ -668,6 +669,7 @@ def test_patterns_match_the_whole_value(pattern, good, bad):
         ({"pattern": "^a$"}, ".pattern: unsupported pattern '^a$'; it matches the whole value"),
         ({"pattern": "[z-a]"}, ".pattern: unsupported pattern '[z-a]'; it matches the whole value"),
         ({"type": "float", "minimum": float("nan")}, ".minimum: expected number"),
+        ({"pattern": "a" * 101}, f".pattern: unsupported pattern '{'a' * 101}'; it matches the whole value"),
     ],
 )
 def test_property_rules_that_cannot_apply_are_rejected(prop, message):
