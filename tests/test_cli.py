@@ -301,6 +301,25 @@ def test_closed_stdout_pipe_exits_141(capsys, tmp_path):
     assert "BrokenPipeError" not in closed.stderr
 
 
+@pytest.mark.parametrize("closed", [False, True])
+@pytest.mark.parametrize("unbuffered", ["", "1"])
+def test_a_note_stderr_cannot_take_leaves_the_result_and_exit_code(tmp_path, closed, unbuffered):
+    base = [sys.executable, "-m", "selfgraph.cli", "--store", "kuzu", "--uri", str(tmp_path / "cli.kuzu")]
+    src = os.path.dirname(os.path.dirname(os.path.abspath(selfgraph.__file__)))
+    env = {**os.environ, "PYTHONPATH": src, "PYTHONUNBUFFERED": unbuffered}
+    for argv in (["retrieve", "zebra"], ["schema"]):
+        shown = subprocess.run([*base, *argv], capture_output=True, env=env)
+        assert shown.stderr.startswith(b"note: ")
+        if closed:
+            reader, stderr = os.pipe()
+            os.close(reader)
+        else:
+            stderr = os.open(os.devnull, os.O_RDONLY)
+        hidden = subprocess.run([*base, *argv], stdout=subprocess.PIPE, stderr=stderr, env=env)
+        os.close(stderr)
+        assert (hidden.returncode, hidden.stdout) == (shown.returncode, shown.stdout) == (0, shown.stdout)
+
+
 def test_get_of_a_missing_id_fails_like_delete(capsys, tmp_path):
     for resource in ("entity", "relation", "preference", "decision"):
         missing = "x:missing" if resource == "entity" else f"{resource}:missing"

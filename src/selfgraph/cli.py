@@ -22,7 +22,7 @@ from . import _ops
 from ._context import CONTEXT_FORMATS
 from ._diagram import DIAGRAM_FORMATS, graph_html, neighbors_dot, neighbors_mermaid, subgraph_dot, subgraph_mermaid
 from ._diff import timeline_view
-from ._human import COLORS, OUTPUTS, color_on, output_mode, paint, summary
+from ._human import COLORS, OUTPUTS, color_on, output_mode, paint, summary, write_note
 from ._install import (
     _ARG_SETTINGS,
     AGENTS,
@@ -391,7 +391,7 @@ def _note(args: argparse.Namespace, text: str) -> None:
     @return (None): nothing.
     """
     if not args.quiet:
-        print(f"note: {text}", file=sys.stderr)
+        write_note(text)
 
 
 async def _version(graph, args):
@@ -406,7 +406,7 @@ async def _schema(graph, args):
     if graph.schema is None:
         await graph.initialize()
     if graph.schema is None:
-        print(f"note: {_NO_SCHEMA}", file=sys.stderr)
+        write_note(_NO_SCHEMA)
     return graph.schema
 
 

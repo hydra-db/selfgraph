@@ -581,13 +581,24 @@ function checked<T>(result: T, passed: boolean): T {
 }
 
 /**
+ * Write a note on stderr, skipping a stderr that cannot be written so the command still ends as it would.
+ *
+ * @param text (string): the note, without its "note:" label.
+ */
+function writeNote(text: string): void {
+  try {
+    process.stderr.write(`note: ${text}\n`);
+  } catch {}
+}
+
+/**
  * Print a note on stderr about a command that succeeded, unless -q is given.
  *
  * @param cmd (Command): the command being run.
  * @param text (string): the note.
  */
 function note(cmd: { optsWithGlobals(): GlobalOptions }, text: string): void {
-  if (cmd.optsWithGlobals().quiet !== true) process.stderr.write(`note: ${text}\n`);
+  if (cmd.optsWithGlobals().quiet !== true) writeNote(text);
 }
 
 const flag = (key: string) => key.replace(/_(\w)/g, (_, c: string) => c.toUpperCase());
@@ -952,7 +963,7 @@ export async function copyGraph(
       deleted = deleted.filter((ns) => ns === only);
     }
     for (const ns of deleted.sort(comparePy)) {
-      process.stderr.write(`note: namespace ${pyRepr(ns)} holds only deletion records, so migrate skips it\n`);
+      writeNote(`namespace ${pyRepr(ns)} holds only deletion records, so migrate skips it`);
     }
     const held = new Set(
       (await writer.namespaces()).map((info) => info.namespace).filter((ns) => !shared || names.includes(ns)),
@@ -2377,7 +2388,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     .action((_o, cmd) =>
       emit(cmd, async (g) => {
         if (g.schema === null) await g.initialize();
-        if (g.schema === null) process.stderr.write(`note: ${NO_SCHEMA}\n`);
+        if (g.schema === null) writeNote(NO_SCHEMA);
         return g.schema;
       }),
     );
@@ -3500,6 +3511,7 @@ function invokedDirectly(): boolean {
 }
 
 if (invokedDirectly()) {
+  process.stderr.on("error", () => {});
   process.stdout.on("error", (err: NodeJS.ErrnoException) => {
     if (err.code === "EPIPE") process.exit(141);
     throw err;

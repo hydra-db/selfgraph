@@ -1,5 +1,16 @@
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { devNull } from "node:os";
 import { join } from "node:path";
 
 import { beforeAll, describe, expect, it, vi } from "vitest";
@@ -304,6 +315,26 @@ describe("built CLI against Kuzu", () => {
       ["insert", "text", folder],
     ]) {
       expect(cli([...ns, ...args]).err).not.toContain("note: ");
+    }
+  });
+
+  it("keeps the result and exit code when stderr cannot take a note", async () => {
+    const env = { ...process.env, ...ENV };
+    for (const command of ["retrieve zebra", "schema"]) {
+      const args = [CLI, ...kuzu, "--namespace", "cli_no_stderr", ...command.split(" ")];
+      const shown = spawnSync(process.execPath, args, { encoding: "utf8", env });
+      expect([shown.status, shown.stderr]).toEqual([0, expect.stringMatching(/^note: /)]);
+      const readOnly = openSync(devNull, "r");
+      const refused = spawnSync(process.execPath, args, { encoding: "utf8", env, stdio: ["ignore", "pipe", readOnly] });
+      closeSync(readOnly);
+      expect([refused.status, refused.stdout]).toEqual([0, shown.stdout]);
+      const child = spawn(process.execPath, args, { env });
+      child.stderr.destroy();
+      let out = "";
+      child.stdout.setEncoding("utf8").on("data", (text: string) => {
+        out += text;
+      });
+      expect([await once(child, "close"), out]).toEqual([[0, null], shown.stdout]);
     }
   });
 
