@@ -495,7 +495,7 @@ def test_replays_write_no_preference_revisions_or_warnings_and_merges_keep_both_
     chosen = run(g.preferences.create("person:soham", "editor", "company:neo4j"))
     refused = run(g.preferences.create("person:soham", "editor", aura, stance="disinterest"))
     merged = run(g.entities.merge("company:neo4j", aura))
-    assert [w.code for w in merged.warnings] == ["entity_merged"]
+    assert [w.code for w in merged.warnings] == ["entity_merged", "contradiction"]
     editor = [p for p in run(g.preferences.list("person:soham")).items if p.key == "editor"]
     assert {p.stance for p in editor} == {"preference", "disinterest"}
     run(g.entities.unmerge(merged.merges[0].id))

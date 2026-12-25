@@ -300,7 +300,7 @@ function suite(spec: StoreSpec) {
     const chosen = await g.preferences.create("person:soham", "editor", "company:neo4j");
     const refused = await g.preferences.create("person:soham", "editor", aura, { stance: "disinterest" });
     const merged = await g.entities.merge("company:neo4j", aura);
-    expect(codes(merged)).toEqual(["entity_merged"]);
+    expect(codes(merged)).toEqual(["entity_merged", "contradiction"]);
     const editor = async () => (await g.preferences.list("person:soham")).items.filter((p) => p.key === "editor");
     expect(new Set((await editor()).map((p) => p.stance))).toEqual(new Set(["preference", "disinterest"]));
     await g.entities.unmerge(merged.merges[0]!.id);

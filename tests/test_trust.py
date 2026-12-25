@@ -582,9 +582,10 @@ def test_ossie_export_maps_types_properties_and_relations():
     )
     doc = schema.to_ossie()
     assert (doc["version"], doc["name"]) == ("0.3.0.dev0", "hr")
-    person, employee, company = doc["ontology"]
-    assert employee == {"concept": "Employee", "type": "EntityType", "extends": ["Person"]}
-    assert company == {"concept": "Company", "type": "EntityType"}
+    assert set(doc) == {"version", "name", "concepts"}
+    person, employee, company = doc["concepts"]
+    assert employee == {"name": "Employee", "type": "EntityType", "extends": ["Person"]}
+    assert company == {"name": "Company", "type": "EntityType"}
     assert person["description"] == "a human"
     assert [r["name"] for r in person["relationships"]] == ["age", "WORKS_AT", "KNOWS_Person", "KNOWS_Company"]
     age, works, knows_person, _ = person["relationships"]
@@ -813,7 +814,7 @@ def test_cli_surfaces(tmp_path, capsys):
     assert cli(g, ["check-answerable", "x", "--term", "Ann", "--term", "churn"], capsys)["missing"] == ["churn"]
     assert cli(g, ["relation", "certify", rel.id, "--by", "hr"], capsys)["certified_by"] == "hr"
     assert cli(g, ["relation", "uncertify", rel.id], capsys)["certified_by"] is None
-    assert cli(g, ["schema", "export", "--to", "ossie"], capsys)["ontology"][0]["concept"] == "Person"
+    assert cli(g, ["schema", "export", "--to", "ossie"], capsys)["concepts"][0]["name"] == "Person"
     assert cli(g, ["retrieve", "Ann", "--skip-hubs"], capsys)["hubs"] == []
     inserted = cli(g, ["insert", "text", "ann KNOWS bob", "--source-id", "s", "--replace-source"], capsys)
     assert inserted["source_diff"]["added"]
@@ -1173,7 +1174,7 @@ def test_ossie_export_leaves_out_and_logs_a_one_to_many_multiplicity(caplog):
     )
     with caplog.at_level(logging.WARNING, logger="selfgraph"):
         doc = schema.to_ossie()
-    assert "multiplicity" not in doc["ontology"][0]["relationships"][0]
+    assert "multiplicity" not in doc["concepts"][0]["relationships"][0]
     assert [r.getMessage() for r in caplog.records] == [
         "ossie export: the OneToMany multiplicity of relation LEADS are left out"
     ]
