@@ -726,7 +726,7 @@ function noteDigest(path: string): string | null {
   let fd: number | null = null;
   try {
     fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
-    return fstatSync(fd).isFile() ? sha256(readFileSync(fd)) : null;
+    return lstatSync(path).isFile() && fstatSync(fd).isFile() ? sha256(readFileSync(fd)) : null;
   } catch {
     return null;
   } finally {
