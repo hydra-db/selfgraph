@@ -204,12 +204,14 @@ same ids and records as every other store.
   releases included, and the next `check_answerable` updates their rows first.
   A read-only file with such notes pending reads every entity.
 - A word index (`passage_chunks_v1`, `passage_words_v1`, `passage_orders_v1`)
-  holds the word stems of each chunk, so a read can look up the chunks that hold
-  a word instead of reading every chunk. Triggers note each chunk any writer
-  adds, changes, or deletes, and the next read of the index adds those first,
-  500 chunks per transaction. A read-only file without the index, or with such
-  notes pending, has no index to read. The index adds about 16% to the file.
-  Deleting a chunk takes its words out in the same transaction.
+  holds the word stems of each chunk, so `search` without `as_of` reads only the
+  words a question uses instead of every chunk. The ranking is the same as a
+  full read. Triggers note each chunk any writer adds, changes, or deletes, and
+  the next `search` indexes those first, 500 chunks per transaction. So the
+  first one after a large load, or on a file made before the index existed,
+  takes longer: about a minute for 25,000 chunks. A read-only file without the
+  index, or with such notes pending, reads every chunk. The index adds about 16%
+  to the file. Deleting a chunk takes its words out in the same transaction.
 - It has no Cypher engine. `run_cypher` raises
   [`unsupported_read`](errors.md#unsupported_read); read through the typed calls.
 - It expands a leading `~` and creates the file's folder if needed. `:memory:`

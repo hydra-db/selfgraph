@@ -3,9 +3,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { SelfGraph, SQLiteStore } from "../src/index.js";
-import { passageWords } from "../src/retrieval.js";
+import type { PassageSource } from "../src/protocols.js";
+import { PassageScan, passageDocs, passageWords } from "../src/retrieval.js";
 
 const sqlite = process.getBuiltinModule?.("node:sqlite");
+const QUERIES = [
+  "invoice retry policy",
+  "Who owns the invoice retry?",
+  "parseInvoiceLine error handling",
+  "Zürich office",
+  "日本語 の 検索",
+  "nothing here matches zzz",
+  "the of and",
+];
 const WORDS = ["invoice", "retry", "policy", "acme", "zurich", "owner", "日本", "検索", "zzz"];
 
 describe.skipIf(!sqlite)("the SQLite passage index", () => {
@@ -29,6 +39,20 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
         [row, (held.get(no) ?? []).sort((a, b) => a[0] - b[0]), orders.get(no)],
       ]),
     );
+  };
+  const answers = async (g: SelfGraph): Promise<unknown[]> => {
+    const found: unknown[] = [];
+    for (const query of QUERIES) found.push((await g.search(query, { kinds: ["passage"], k: 50 })).hits);
+    return found;
+  };
+  const sameAsScan = async (g: SelfGraph, store: SQLiteStore): Promise<void> => {
+    passageDocs.clear();
+    const indexed = await answers(g);
+    expect(passageDocs.size).toBe(0);
+    Object.defineProperty(store, "passageIndex", { value: undefined, configurable: true });
+    const scanned = await answers(g);
+    Reflect.deleteProperty(store, "passageIndex");
+    expect(indexed).toEqual(scanned);
   };
   const load = async (g: SelfGraph): Promise<void> => {
     const vocabulary =
@@ -127,6 +151,44 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
     });
     await store.deleteEdges("words", link!.props.id as string);
     expect((await snapshot(store)).size).toBe(0);
+    await g.close();
+  });
+
+  it("ranks like a scan through edits and erasure", async () => {
+    const [g, store] = open("ranked.sqlite");
+    await load(g);
+    await sameAsScan(g, store);
+    await g.insert.text("Mara owns the invoice retry now.", { source_id: "s1", replace_source: true });
+    await g.sources.retire("s2");
+    await g.sources.erase("s3");
+    await g.insert.text("A new invoice error.", { source_id: "late" });
+    await sameAsScan(g, store);
+    await g.close();
+  });
+
+  it("gives what a scan gives", async () => {
+    const [g, store] = open("scan.sqlite");
+    await load(g);
+    await store.initialize();
+    const read = async (source: PassageSource): Promise<unknown[]> => {
+      const [rows, held] = (await source.passageIndex("words", WORDS))!;
+      const orders = await source.passageOrders([...held.keys()]);
+      const names = await source.passageHolders("words", [["acme"], ["acme", "mara"], ["zzz"]], 1000);
+      const found = [...rows.values()].map(({ no, id, ...row }) => [
+        id,
+        [row, (held.get(no) ?? []).sort((a, b) => a[0] - b[0]), orders.get(no)],
+      ]);
+      return [
+        new Map(found as Array<[string, unknown]>),
+        names.map((nos) => new Set([...nos].map((no) => rows.get(no)!.id))),
+      ];
+    };
+    const indexed = await read(store);
+    expect(await read(new PassageScan(store, "words", null, null))).toEqual(indexed);
+    expect((indexed[1] as Array<Set<string>>).map((ids) => ids.size > 0)).toEqual([true, true, false]);
+    const version = [...(indexed[0] as Map<string, unknown>).keys()][0]!.split(":chunk:")[0]!;
+    const [only] = await new PassageScan(store, "words", null, [version]).passageIndex("words", []);
+    expect(new Set([...only.values()].map((row) => row.version))).toEqual(new Set([version]));
     await g.close();
   });
 });

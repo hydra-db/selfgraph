@@ -1,10 +1,20 @@
 import random
 import sqlite3
 
+import pytest
 from helpers import run
 
 from selfgraph import SelfGraph, SQLiteStore, retrieval
 
+QUERIES = [
+    "invoice retry policy",
+    "Who owns the invoice retry?",
+    "parseInvoiceLine error handling",
+    "Zürich office",
+    "日本語 の 検索",
+    "nothing here matches zzz",
+    "the of and",
+]
 WORDS = ["invoice", "retry", "policy", "acme", "zurich", "owner", "日本", "検索", "zzz"]
 
 
@@ -29,6 +39,21 @@ def drop_index(path):
     for kind, name in sorted(names, reverse=True):
         conn.execute(f"DROP {kind} IF EXISTS {name}")
     conn.close()
+
+
+def answers(g):
+    return [[h.model_dump() for h in run(g.search(q, kinds=["passage"], k=50)).hits] for q in QUERIES]
+
+
+def assert_same_as_scan(g):
+    retrieval._passage_docs.clear()
+    indexed = answers(g)
+    assert not retrieval._passage_docs
+    g.store.passage_index = None
+    try:
+        assert indexed == answers(g)
+    finally:
+        del g.store.passage_index
 
 
 def words_in(path):
@@ -196,4 +221,90 @@ def test_the_passage_index_reads_only_the_words_of_its_own_current_passages(tmp_
     g.store._fetch = counted
     rows, held = run(g.store.passage_index("words", ["invoice"]))
     assert len(rows) == len(held) == len(read) == 1
+    run(g.close())
+
+
+def test_the_passage_index_ranks_like_a_scan_through_edits_and_erasure(tmp_path):
+    g = open_graph(tmp_path / "g.sqlite")
+    load(g)
+    assert_same_as_scan(g)
+    run(g.insert.text("Mara owns the invoice retry now.", source_id="s1", replace_source=True))
+    run(g.sources.retire("s2"))
+    assert_same_as_scan(g)
+    run(g.sources.erase("s3"))
+    run(g.insert.text("A new invoice error.", source_id="late"))
+    assert_same_as_scan(g)
+    run(g.close())
+
+
+def test_a_file_without_the_passage_index_answers_the_same(tmp_path):
+    path = tmp_path / "g.sqlite"
+    g = open_graph(path)
+    load(g)
+    before = answers(g)
+    run(g.close())
+    drop_index(path)
+    g = open_graph(path, read_only=True)
+    assert answers(g) == before
+    run(g.close())
+    g = open_graph(path)
+    assert_same_as_scan(g)
+    assert answers(g) == before
+    run(g.close())
+
+
+def test_each_passage_is_indexed_once(tmp_path, monkeypatch):
+    g = open_graph(tmp_path / "g.sqlite")
+    load(g)
+    counted = []
+    real = retrieval._count_passage
+    monkeypatch.setattr(retrieval, "_count_passage", lambda *a: counted.append(a) or real(*a))
+    run(g.search("invoice", kinds=["passage"]))
+    chunks = len(run(g.store.match_nodes("words", "Chunk")))
+    assert len(counted) == chunks
+    run(g.search("retry", kinds=["passage"]))
+    run(g.insert.text("One more invoice.", source_id="more"))
+    run(g.search("invoice", kinds=["passage"]))
+    assert len(counted) == chunks + 1
+    run(g.close())
+
+
+@pytest.mark.parametrize("moment", ["2030-01-01T00:00:00Z", "2020-01-01T00:00:00Z"])
+def test_only_a_search_of_the_present_reads_the_index(tmp_path, moment):
+    g = open_graph(tmp_path / "g.sqlite")
+    load(g)
+    asked, read = [], g.store.passage_index
+
+    async def spy(ns, words):
+        asked.append(words)
+        return await read(ns, words)
+
+    g.store.passage_index = spy
+    then = run(g.search("invoice", kinds=["passage"], k=50, as_of=moment)).hits
+    assert asked == []
+    now = run(g.search("invoice", kinds=["passage"], k=50)).hits
+    assert asked == [["invoice"]]
+    assert then == (now if moment > "2026" else [])
+    run(g.close())
+
+
+@pytest.mark.parametrize("cached", [40_000, 5])
+def test_a_scan_gives_what_the_index_gives(tmp_path, monkeypatch, cached):
+    monkeypatch.setattr(retrieval, "_PASSAGE_CACHE", cached)
+    g = open_graph(tmp_path / "g.sqlite")
+    load(g)
+
+    def read(source):
+        rows, held = run(source.passage_index("words", WORDS))
+        orders = run(source.passage_orders(list(held)))
+        names = run(source.passage_holders("words", [["acme"], ["acme", "mara"], ["zzz"]], 1000))
+        found = {row.id: (row[2:], sorted(held.get(no, [])), orders.get(no)) for no, row in rows.items()}
+        return found, [{rows[no].id for no in nos} for nos in names]
+
+    indexed = read(g.store)
+    assert read(retrieval._PassageScan(g, "words", None, None)) == indexed
+    assert [bool(ids) for ids in indexed[1]] == [True, True, False]
+    version = min(indexed[0]).split(":chunk:")[0]
+    rows, _ = run(retrieval._PassageScan(g, "words", None, [version]).passage_index("words", []))
+    assert {row.version for row in rows.values()} == {version}
     run(g.close())

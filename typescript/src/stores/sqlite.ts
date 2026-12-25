@@ -745,6 +745,33 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
+   * Find the current chunks of the word index that hold every word of a name, from its rarest word's rows.
+   *
+   * @param ns (string): namespace.
+   * @param names (readonly string[][]): each name's word stems, at least one.
+   * @param most (number): stop reading a name's chunks after one more than this.
+   * @return (Promise<Set<number>[]>): the chunk numbers per name.
+   */
+  async passageHolders(ns: string, names: readonly string[][], most: number): Promise<Array<Set<number>>> {
+    const counted = "SELECT count(*) AS n FROM (SELECT 1 FROM passage_words_v1 WHERE word = ? LIMIT 1000)";
+    const current =
+      "SELECT w.chunk AS chunk FROM passage_words_v1 w CROSS JOIN passage_chunks_v1 c ON c.no = w.chunk " +
+      "WHERE w.word = ? AND c.ns = ? AND EXISTS (SELECT 1 FROM nodes INDEXED BY passage_versions_v1 " +
+      `WHERE ns = c.ns AND id = c.version AND ${LIVE_VERSION})`;
+    const also = " AND EXISTS (SELECT 1 FROM passage_words_v1 o WHERE o.word = ? AND o.chunk = w.chunk)";
+    const held = new Map<string, number>();
+    for (const word of new Set(names.flat())) held.set(word, (await this.read(counted, [word]))[0]!.n as number);
+    const found: Array<Set<number>> = [];
+    for (const name of names) {
+      const words = [...name].sort((a, b) => held.get(a)! - held.get(b)! || comparePy(a, b));
+      const sql = `${current}${also.repeat(words.length - 1)} LIMIT ?`;
+      const rows = await this.read(sql, [words[0], ns, ...words.slice(1), most + 1]);
+      found.push(new Set(rows.map((r) => r.chunk as number)));
+    }
+    return found;
+  }
+
+  /**
    * Read the stem order of some chunks of the word index.
    *
    * @param chunks (readonly number[]): the chunk numbers, from passageIndex.
