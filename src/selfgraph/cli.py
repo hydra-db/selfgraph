@@ -1117,6 +1117,7 @@ async def _sync_files(graph, args, folder: Path, scan: FolderScan, changed: Coll
             remove_missing=args.remove_missing,
             resolver=args.call_resolver,
             contradiction=args.call_contradiction,
+            links=args.links,
             chunking=args.chunking,
             chunk_size=args.chunk_size,
             chunk_overlap=args.chunk_overlap,
@@ -1169,7 +1170,7 @@ async def _watch(graph, args) -> AsyncIterator[str]:
         scan = scan_folder(folder, globs)
         found = scan.found
         changed = {path for path, stamp in found.items() if seen is None or seen.get(path) != stamp}
-        gone = seen is not None and args.remove_missing and bool(seen.keys() - found.keys())
+        gone = seen is not None and (args.remove_missing or args.links) and bool(seen.keys() - found.keys())
         if seen is None or changed or gone:
             try:
                 result = await _sync_files(graph, args, folder, scan, changed)
@@ -2121,6 +2122,7 @@ def build_parser() -> argparse.ArgumentParser:
             "and extraction settings"
         ),
     )
+    it.add_argument("--links", action="store_true", help="read Markdown wiki links and front matter")
     _add_chunking(it)
     _add_call_overrides(it)
 
@@ -2140,6 +2142,7 @@ def build_parser() -> argparse.ArgumentParser:
                 resolver=a.call_resolver,
                 contradiction=a.call_contradiction,
                 replace_source=a.replace_source,
+                links=a.links,
                 chunking=a.chunking,
                 chunk_size=a.chunk_size,
                 chunk_overlap=a.chunk_overlap,
@@ -2221,6 +2224,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="print each insert result in full instead of the first 50 ids of each list and their counts",
     )
+    sy.add_argument("--links", action="store_true", help="read Markdown wiki links and front matter")
     _add_chunking(sy)
     _add_call_overrides(sy)
     sy.set_defaults(func=_sync, passed=_synced)

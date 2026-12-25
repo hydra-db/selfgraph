@@ -3,9 +3,10 @@ import { statSync } from "node:fs";
 import type { GraphAccess } from "./access.js";
 import { type Chunking, chunkSizes, requireChunking } from "./chunking.js";
 import { judgeContradictions } from "./contradiction.js";
-import { ExtractionError, errorMessage, SelfGraphError, ValidationError } from "./errors.js";
+import { ExtractionError, errorMessage, maskUri, SelfGraphError, ValidationError } from "./errors.js";
 import { NERExtractor } from "./extraction/basic.js";
 import { LLMExtractor } from "./extraction/extractor.js";
+import { type Note, noteFacts, notes } from "./extraction/links.js";
 import * as ids from "./ids.js";
 import { log } from "./internal/log.js";
 import { comparePy, isPlainObject, pyJsonDumps, pyRepr, pyStrip, utf8 } from "./internal/py.js";
@@ -83,6 +84,8 @@ import {
 } from "./validate.js";
 
 export interface InsertTextOptions {
+  /** Read the note identity, wiki links and tags from Markdown. */
+  links?: boolean;
   /** Stable id of the source text belongs to. */
   source_id?: string | null;
   /** Default event time for the extracted facts. */
@@ -172,6 +175,7 @@ const FACTS_KEYS = keysOf<InsertFactsOptions>({
   redact: true,
 });
 const TEXT_KEYS = keysOf<InsertTextOptions>({
+  links: true,
   source_id: true,
   event_time: true,
   metadata: true,
@@ -192,6 +196,8 @@ const TEXT_KEYS = keysOf<InsertTextOptions>({
 });
 
 export interface SyncOptions {
+  /** Resolve Markdown notes and wiki links across the supplied sources. */
+  links?: boolean;
   remove_missing?: boolean;
   folder?: string | null;
   /** The directory the sources were read from, stored on each source to tell two folders apart. */
@@ -215,6 +221,7 @@ export interface SyncOptions {
 
 const STOPS_SYNC = new Set(["llm_auth_failed", "llm_model_not_found", "missing_package"]);
 const SYNC_KEYS = keysOf<SyncOptions>({
+  links: true,
   remove_missing: true,
   folder: true,
   path: true,
@@ -265,6 +272,7 @@ function isDirectory(path: string): boolean {
  * @param tier (string): the extraction tier it runs.
  * @param chunking (Chunking): how the text is chunked.
  * @param sizes ([number, number] | null): the chunk size and overlap, or null for the defaults, which add nothing.
+ * @param note (Note | undefined): the note and target IDs that can change with other files.
  * @return (string): the digest.
  */
 function fingerprint(
@@ -272,11 +280,13 @@ function fingerprint(
   tier: string,
   chunking: Chunking,
   sizes: [number, number] | null = null,
+  note?: Note,
 ): string {
   const settings: Record<string, unknown> = { chunking, extraction: tier };
+  if (note) settings.links = [note.id, note.refs.map(([kind, target]) => [kind, target])];
   if (sizes !== null) [settings.chunk_size, settings.chunk_overlap] = sizes;
   if (extractor instanceof LLMExtractor) settings.passes = extractor.settings();
-  return ids.contentHash(utf8(pyJsonDumps(settings, { sortKeys: true })));
+  return (note ? "links:" : "") + ids.contentHash(utf8(pyJsonDumps(settings, { sortKeys: true })));
 }
 
 /**
@@ -643,7 +653,9 @@ export class Insert {
               L_SOURCE_VERSION,
               ids.textVersionId(source.source_id, source.parsed_text, source.sizes ?? null),
             );
-      const restates = source.restated === true && before !== null;
+      const digests = [before?.extraction_fingerprint, source.fingerprint];
+      const { restated: restate = digests.some((fp) => typeof fp === "string" && fp.startsWith("links:")) } = source;
+      const restates = before !== null && restate;
       const incomplete = source.warnings.some((w) => w.code === "extraction_partial_failure" && w.chunk_id !== null);
       if (source.source_id !== null) {
         [sourceVersion, baseEvidence] = await recordSource(tx, ns, {
@@ -892,6 +904,7 @@ export class Insert {
    *
    * @param text (string): the text to extract from.
    * @param options (InsertTextOptions): the insert.text options.
+   * @param note (Note | undefined): the note resolved against the rest of the folder.
    * @param restated (boolean): the text restates its whole source, so replace_source retires what it no longer yields even when the text is unchanged.
    * @param rules (Redactor | null): masks the text and evidence quotes before anything else reads them.
    * @return (InsertResult): what was inserted.
@@ -901,11 +914,12 @@ export class Insert {
     options: InsertTextOptions,
     restated: boolean,
     rules: Redactor | null,
+    note?: Note,
   ): Promise<InsertResult> {
     return traced(
       "selfgraph.insert.text",
       { "selfgraph.namespace": this.graph.namespace },
-      () => this.extractText(text, options, restated, rules),
+      () => this.extractText(text, options, restated, rules, note),
       insertAttributes,
     );
   }
@@ -946,10 +960,12 @@ export class Insert {
    * Name the extraction tier an extractor runs: custom for a caller's own, llm, or the NER engine.
    *
    * @param extractor (Extractor): the extractor of the insert.
+   * @param note (Note | undefined): Markdown with its own deterministic extractor.
    * @return (string): the tier.
    */
-  private tierOf(extractor: Extractor): string {
+  private tierOf(extractor: Extractor, note?: Note): string {
     if (this.setup.extractor !== null) return "custom";
+    if (note && !(extractor instanceof LLMExtractor)) return "links";
     return extractor instanceof LLMExtractor ? "llm" : (extractor.tier ?? "custom");
   }
 
@@ -958,6 +974,7 @@ export class Insert {
    *
    * @param text (string): the text to extract from.
    * @param options (InsertTextOptions): the insert.text options.
+   * @param note (Note | undefined): the note resolved against the rest of the folder.
    * @param restated (boolean): the text restates its whole source, as tracedText takes it.
    * @param rules (Redactor | null): masks the text and evidence quotes, as tracedText takes it.
    * @return (InsertResult): what was inserted.
@@ -967,10 +984,14 @@ export class Insert {
     options: InsertTextOptions,
     restated: boolean,
     rules: Redactor | null,
+    note?: Note,
   ): Promise<InsertResult> {
     let text = given;
     if (typeof text !== "string") throw new ValidationError(`text must be a string, got ${typeName(text)}`);
     checkOptions("insert.text", options, TEXT_KEYS);
+    requireBool("links", options.links ?? false);
+    if (options.links && options.facts != null)
+      throw new ValidationError("links and facts cannot be combined", { field: "links" });
     if (isUnstorable(text)) {
       throw new ValidationError("text cannot contain NUL or unpaired surrogate characters");
     }
@@ -1053,8 +1074,10 @@ export class Insert {
       );
     }
     const extractor = this.extractorFor(callInstructions, callPrompts, activeSchema, sourceId, chunking, sizes);
-    const tier = this.tierOf(extractor);
-    const settings = fingerprint(extractor, tier, chunking, sizes);
+    if (!note && options.links)
+      note = notes(new Map([[sourceId, text]]), null, activeSchema ?? this.graph.schema).get(sourceId);
+    const tier = this.tierOf(extractor, note);
+    const settings = fingerprint(extractor, tier, chunking, sizes, note);
     if (!force) {
       const version = ids.textVersionId(sourceId, text, sizes);
       const [current, stored] = await this.storedVersion(sourceId, version);
@@ -1066,7 +1089,8 @@ export class Insert {
         return unchanged(sourceId, version, replaceSource ? await this.kept(sourceId) : null);
     }
     const document: ParsedDocument = { text, media_type: "text/plain", metadata: { ...(options.metadata ?? {}) } };
-    const [extracted, found, held] = masked(await this.runExtractor(extractor, document), rules);
+    const prose = tier === "links" ? undefined : await this.runExtractor(extractor, document);
+    const [extracted, found, held] = masked(note ? noteFacts(note, sourceId, prose) : prose!, rules);
     const [facts, missed] = await checkQuotes(extracted, sourceId, text, chunking, sizes);
     const warnings: InsertWarning[] = [
       ...(extractor.popWarnings?.() ?? []),
@@ -1093,7 +1117,7 @@ export class Insert {
         default_event_time: eventTime,
         warnings,
         replace_source: replaceSource,
-        restated,
+        restated: restated || undefined,
         chunking,
         fingerprint: settings,
         held: extractor instanceof LLMExtractor ? extractor.held : null,
@@ -1106,6 +1130,7 @@ export class Insert {
       options.contradiction ?? null,
       true,
       tier,
+      !!note,
     );
   }
 
@@ -1151,12 +1176,14 @@ export class Insert {
       throw new ValidationError(`sources must be a mapping of source id to text, got ${typeName(sources)}`);
     }
     const {
+      links = false,
       remove_missing: removeMissing = false,
       folder = null,
       path = null,
       force = false,
       ...textOptions
     } = options;
+    requireBool("links", links);
     requireBool("remove_missing", removeMissing);
     if (folder !== null) requireStr("folder", folder);
     if (path !== null) requireStr("path", path);
@@ -1167,6 +1194,10 @@ export class Insert {
     const rules = this.rules(textOptions.redact);
     for (const [sourceId, text] of Object.entries(sources)) {
       requireStr("source_id", sourceId);
+      if (links && text == null && sourceId.toLowerCase().endsWith(".md"))
+        throw new ValidationError(`incomplete wiki link index: no text for ${maskUri(sourceId)}`, {
+          field: "links",
+        });
       if (text != null && (typeof text !== "string" || isUnstorable(text))) {
         throw new ValidationError(`sources[${pyRepr(sourceId)}] must be text without NUL characters`);
       }
@@ -1189,6 +1220,14 @@ export class Insert {
     const given = Object.keys(sources)
       .filter((sourceId) => sources[sourceId] != null)
       .sort(comparePy);
+    const markdown = new Map<string, string>();
+    if (links)
+      for (const id of given) {
+        const value = ids.normalizeSourceText(sources[id]!);
+        if (pyStrip(value) && !id.toLowerCase().endsWith(".txt"))
+          markdown.set(id, rules ? rules.mask(value)[0] : value);
+      }
+    const vault = notes(markdown, folder, active ?? this.graph.schema);
     for (const [index, sourceId] of given.entries()) {
       const text = ids.normalizeSourceText(sources[sourceId]!);
       if (!pyStrip(text)) {
@@ -1198,7 +1237,9 @@ export class Insert {
       const version = ids.textVersionId(sourceId, rules === null ? text : rules.mask(text)[0], sizes);
       const [current, stored] = await this.storedVersion(sourceId, version);
       const same = current.length === 1 && current[0] === version;
-      if (same && !force && fresh(stored, settings)) {
+      const note = vault.get(sourceId);
+      const expected = note ? fingerprint(extractor, this.tierOf(extractor, note), chunking, sizes, note) : settings;
+      if (same && !force && fresh(stored, expected)) {
         synced.push({
           source_id: sourceId,
           status: "unchanged",
@@ -1216,6 +1257,7 @@ export class Insert {
           { ...textOptions, source_id: sourceId, replace_source: true, force: true },
           same,
           rules,
+          note,
         );
       } catch (exc) {
         if (exc instanceof SelfGraphError && STOPS_SYNC.has(exc.code)) {
@@ -1235,7 +1277,7 @@ export class Insert {
         result,
       });
       warnings.push(...result.warnings);
-      if (same && !force && !stored?.incomplete && stored?.extraction_fingerprint) {
+      if (!note && same && !force && !stored?.incomplete && stored?.extraction_fingerprint) {
         changed.push(stored.extraction_fingerprint as string);
       }
     }

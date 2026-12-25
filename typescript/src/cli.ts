@@ -1195,6 +1195,7 @@ type PruneFlags = {
 };
 
 type SyncFlags = {
+  links?: boolean;
   glob: string[];
   removeMissing?: true;
   force?: true;
@@ -1260,6 +1261,7 @@ async function syncCliFiles(
       remove_missing: o.removeMissing === true,
       resolver: (o.resolver as ResolverMode | undefined) ?? null,
       contradiction: o.contradiction as ContradictionMode | undefined,
+      links: o.links === true,
       chunking: o.chunking,
       chunk_size: o.chunkSize ?? null,
       chunk_overlap: o.chunkOverlap ?? null,
@@ -1312,7 +1314,10 @@ export async function* watchFolder(graph: SelfGraph, folder: string, o: SyncFlag
     const scan = scanFolder(folder, globs);
     let found = scan.found;
     const changed = new Set([...found].filter(([path, stamp]) => seen?.get(path) !== stamp).map(([path]) => path));
-    const gone = seen !== null && o.removeMissing === true && [...seen.keys()].some((path) => !found.has(path));
+    const gone =
+      seen !== null &&
+      (o.removeMissing === true || o.links === true) &&
+      [...seen.keys()].some((path) => !found.has(path));
     if (seen === null || changed.size || gone) {
       let result: SyncResult;
       try {
@@ -3191,6 +3196,7 @@ export function buildParser(): Command<[], GlobalOptions> {
       "--force",
       "extract the text again, even when --source-id already holds it with the same event time, metadata, and extraction settings",
     )
+    .option("--links", "read Markdown wiki links and front matter")
     .addOption(chunkingOption())
     .option(
       "--chunk-size <n>",
@@ -3220,6 +3226,7 @@ export function buildParser(): Command<[], GlobalOptions> {
             resolver: (o.resolver as ResolverMode | undefined) ?? null,
             contradiction: o.contradiction as ContradictionMode | undefined,
             replace_source: o.replaceSource === true,
+            links: o.links === true,
             chunking: o.chunking,
             chunk_size: o.chunkSize ?? null,
             chunk_overlap: o.chunkOverlap ?? null,
@@ -3279,6 +3286,7 @@ export function buildParser(): Command<[], GlobalOptions> {
       "--full-result",
       "print each insert result in full instead of the first 50 ids of each list and their counts",
     )
+    .option("--links", "read Markdown wiki links and front matter")
     .addOption(chunkingOption())
     .option(
       "--chunk-size <n>",

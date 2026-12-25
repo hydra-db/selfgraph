@@ -2055,7 +2055,7 @@ async def sync_files(
     real = os.path.realpath(folder)
     name = os.path.basename(real)
     prefix = f"{name}/" if name else ""
-    kept = scan.kept if given.get("remove_missing") is True else ()
+    kept = scan.kept if given.get("remove_missing") is True or given.get("links") else ()
     sources: dict[str, str | None] = dict.fromkeys(prefix + p for p in kept if not _is_blank(p) and not _has_control(p))
     skipped = [
         InsertWarning(code="source_skipped", message=f"{prefix + path or './'} was skipped: {reason}")
@@ -2075,11 +2075,15 @@ async def sync_files(
         for shown in sorted(_shown_name(path) for path in scan.named)
     ]
     for path in sorted(scan.found):
-        text, reason = _source_text(folder, path, inside) if path in changed else (None, None)
+        text, reason = _source_text(folder, path, inside) if path in changed or given.get("links") else (None, None)
         sources[prefix + path] = text
         if reason is not None:
             message = f"{prefix}{path} was skipped: {reason}"
             skipped.append(InsertWarning(code="source_skipped", message=message, source_id=prefix + path))
+    if given.get("links"):
+        for warning in skipped:
+            if not (warning.source_id or "").lower().endswith(".txt"):
+                raise ValidationError(f"incomplete wiki link index: {warning.message}", field="links")
     result = await graph.insert.sync(sources, folder=name or real, path=real, **given)
     result.warnings[:0] = skipped
     return result
