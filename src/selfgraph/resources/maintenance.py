@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from datetime import date, datetime, timedelta, timezone
 from functools import partial
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
 from typing_extensions import Unpack
 
@@ -21,12 +21,15 @@ from ..models import (
     DeleteResult,
     DuplicateEntityGroup,
     Entity,
+    InsertWarning,
     MigrateAttributesResult,
     PruneResult,
     Relation,
     RenameTypeResult,
     _NoOptions,
     check_options,
+    did_you_mean,
+    suggest_key,
 )
 from ..schema import _relation_index, canonical_entity_type, canonical_relation_type, relation_type_forms
 from ._common import Resource
@@ -107,6 +110,28 @@ def check_prune(
             "types and relation_types only narrow them"
         )
     return cutoff, before, current
+
+
+async def _unstored_type(
+    runner: Any, ns: str, kind: str, asked: str, wanted: str, key: Any = str
+) -> list[InsertWarning]:
+    """Warn that no stored entity or relation has a type, naming the closest stored type when one is close.
+
+    @param runner (Any): graph runner.
+    @param ns (str): namespace.
+    @param kind (str): "entity" or "relation".
+    @param asked (str): the type the caller named, for the message.
+    @param wanted (str): the asked type in the form stored types are compared in.
+    @param key (Any): maps a stored type to that form.
+    @return (list[InsertWarning]): a type_not_stored warning, or none when a stored item has the type.
+    """
+    scan = _m.scan_entities if kind == "entity" else _m.scan_relations
+    held = {key(item.type): item.type for item in await scan(runner, ns)}
+    if wanted in held:
+        return []
+    close = suggest_key(wanted, sorted(held))
+    message = f"no stored {kind} has type {asked!r}{did_you_mean(close and held[close])}"
+    return [InsertWarning(code="type_not_stored", message=message)]
 
 
 class Maintenance(Resource):
@@ -573,6 +598,11 @@ class Maintenance(Resource):
             result = await self._c._write(rename, old, new, True)
             moved = (result.relations, "relations") if kind == "relation" else (result.entities, "entities")
             _log.info("renamed %d %s of type %r to %r in namespace %r", *moved, old, new, self._c.namespace)
+        if not (result.relations if kind == "relation" else result.entities):
+            wanted = result.old if kind == "relation" else _ops.entity_type_key(old)
+            key = str if kind == "relation" else _ops.entity_type_key
+            reader = await self._c._reader()
+            warnings += await _unstored_type(reader, self._c.namespace, kind, result.old, wanted, key)
         result.warnings = warnings
         return result
 
@@ -613,10 +643,23 @@ class Maintenance(Resource):
             value = cast(dict, _ops._require_json_mapping("properties", {name: value}))[name]
         await self._c._ensure_ready()
         canonical = partial(canonical_entity_type, schema=self._c.schema)
-        type = _ops.entity_type_key(type, canonical=canonical)
-        if self._c.schema is not None and type not in {_ops.entity_type_key(t.name) for t in self._c.schema.entities}:
-            raise ValidationError(f"entity type {type!r} is not in the schema", code="schema_violation", field="type")
+        asked, type = _ops._clean_text(type), _ops.entity_type_key(type, canonical=canonical)
+        if self._c.schema is not None:
+            names = {_ops.entity_type_key(t.name): t.name for t in self._c.schema.entities}
+            if type not in names:
+                close = suggest_key(type, sorted(names))
+                raise ValidationError(
+                    f"entity type {type!r} is not in the schema{did_you_mean(close and names[close])}",
+                    code="schema_violation",
+                    field="type",
+                )
         args = (type, action, from_key, to_key, key, value, not dry_run, canonical, self._c._schema_check)
         if dry_run:
-            return await _m.migrate_attributes(await self._c._reader(), self._c.namespace, *args)
-        return await self._c._write(_m.migrate_attributes, *args)
+            result = await _m.migrate_attributes(await self._c._reader(), self._c.namespace, *args)
+        else:
+            result = await self._c._write(_m.migrate_attributes, *args)
+        if not result.entities:
+            key_of = partial(_ops.entity_type_key, canonical=canonical)
+            reader = await self._c._reader()
+            result.warnings = await _unstored_type(reader, self._c.namespace, "entity", asked, type, key_of)
+        return result

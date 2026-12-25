@@ -492,6 +492,10 @@ WARNING_HINTS: dict[str, str] = {
         "An evidence quote was not in the text of the source it cites, so it was dropped and the relation was kept. "
         "Copy the quote word for word from the text and insert it again."
     ),
+    "type_not_stored": (
+        "No stored entity or relation has the type the call names, so nothing changed. Check the spelling against "
+        "the closest stored type the message names, or list the types the graph holds."
+    ),
 }
 _MCP_WARNING_HINTS: dict[str, str] = {
     "basic_extraction": (

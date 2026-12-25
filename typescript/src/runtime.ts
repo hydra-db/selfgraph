@@ -1731,6 +1731,27 @@ export function reporting(settings: GraphSettings): Reporting {
   return { telemetry, telemetry_url: settings.telemetry_url };
 }
 
+/**
+ * Copy every namespace of one store, history included, into another store that holds none of those namespaces.
+ *
+ * Each namespace goes through exportSnapshot and importSnapshot. A failure removes the rows already copied that nothing changed since. Both stores are closed afterwards unless an open SelfGraph still holds them.
+ *
+ * @param source (GraphStore): the store to copy from.
+ * @param target (GraphStore): the store to copy into; a namespace it already holds data in fails before anything is written.
+ * @return (Promise<Record<string, unknown>[]>): the namespace and the nodes and edges written, for each namespace copied.
+ */
+export async function migrate(source: GraphStore, target: GraphStore): Promise<Record<string, unknown>[]> {
+  const { copyGraph } = await import("./copyGraph.js");
+  return copyGraph(
+    source,
+    target,
+    target.constructor.name,
+    "drop each there first, or copy into another store",
+    undefined,
+    true,
+  );
+}
+
 export function checkSettings(settings: GraphSettings): GraphSettings {
   requireNamespace(settings.namespace ?? DEFAULT_SETTINGS.namespace);
   if (settings.uri != null && !pyStrip(settings.uri)) {

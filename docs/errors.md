@@ -917,6 +917,16 @@ first. The evidence's `alignment` is `exact`, or `normalized` when case or white
 differed. A quote that is not found is dropped with its chunk and offsets, and the
 warning gives the quote and the source id.
 
+#### `type_not_stored`
+
+No stored entity or relation has the type the call names, so nothing changed.
+Check the spelling against the closest stored type the message names, or list
+the types the graph holds.
+
+`maintenance.migrate_attributes` adds one when no stored entity has its type,
+and `maintenance.rename_type` when no stored entity, or relation with
+`kind="relation"`, has `old`. Types are compared ignoring letter case.
+
 ## Warnings and logging
 
 Warnings that are not errors go to a logger, never straight to stdout or stderr.

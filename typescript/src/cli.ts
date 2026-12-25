@@ -31,6 +31,7 @@ import { checkRoots, ignoreRules, outerRules, SKIPPED_RULES } from "./code/files
 import { ignored, parseRules, type Rule } from "./code/ignore.js";
 import { inside, remoteName } from "./code/remote.js";
 import { CONTEXT_FORMATS, type ContextFormat } from "./context.js";
+import { copyGraph, writeNote } from "./copyGraph.js";
 import {
   DIAGRAM_FORMATS,
   type DiagramFormat,
@@ -75,7 +76,6 @@ import { comparePy, isPlainObject, pyJsonDumps, pyRepr, shellQuote } from "./int
 import { setEntrypoint } from "./internal/telemetry.js";
 import { sleep, toIso } from "./internal/time.js";
 import { flushSpans } from "./internal/tracing.js";
-import { L_TOMBSTONE } from "./labels.js";
 import { summarizeError } from "./llm/index.js";
 import { boundedSync, type MaintenanceOptions, runHttp, runStdio } from "./mcp.js";
 import {
@@ -139,7 +139,6 @@ import {
   namespaceListing,
   parseJson,
   privateDefault,
-  type Reporting,
   readJson,
   readText,
   reporting,
@@ -160,7 +159,6 @@ import {
 import { CONTRADICTION_MODES, type ContradictionMode, SCHEMA_MODES, type Schema } from "./schema.js";
 import { generateSchemaTypes } from "./schemaCodegen.js";
 import { fromOssie } from "./schemaImport.js";
-import { holdsRows, ImportReceipt, migrationReceipt, withSourceEvidence } from "./snapshot.js";
 import { parseAuth } from "./stores/bolt.js";
 import { databasePath, KuzuStore } from "./stores/kuzu.js";
 import { LadybugStore } from "./stores/ladybug.js";
@@ -591,17 +589,6 @@ function checked<T>(result: T, passed: boolean): T {
 }
 
 /**
- * Write a note on stderr, skipping a stderr that cannot be written so the command still ends as it would.
- *
- * @param text (string): the note, without its "note:" label.
- */
-function writeNote(text: string): void {
-  try {
-    process.stderr.write(`note: ${text}\n`);
-  } catch {}
-}
-
-/**
  * Print a note on stderr about a command that succeeded, unless -q is given.
  *
  * @param cmd (Command): the command being run.
@@ -942,116 +929,6 @@ export function isSqlite(path: string): boolean {
     throw exc;
   } finally {
     closeSync(fd);
-  }
-}
-
-/** Run one call on a namespace of a store through a graph closed after it, leaving the store open. */
-async function inNamespace<T>(
-  store: GraphStore,
-  namespace: string,
-  options: Reporting,
-  call: (g: SelfGraph) => Promise<T>,
-): Promise<T> {
-  const g = new SelfGraph(store, { ...options, namespace });
-  try {
-    return await call(g);
-  } finally {
-    await g.close();
-  }
-}
-
-/**
- * Copy every namespace of one store, history included, into another that holds none, through snapshots.
- *
- * @param source (GraphStore): the store to read.
- * @param target (GraphStore): the store to write; only unchanged imported rows are removed on failure or SIGINT.
- * @param to (string): the target's path or URI, for the error when it already holds data.
- * @param hint (string): how to proceed when the target already holds data.
- * @param only (string | undefined): the one namespace to copy, else every one.
- * @param shared (boolean): refuse only the copied namespaces the target holds, not every one it holds.
- * @param options (Reporting): the telemetry settings for the graphs that read and write.
- * @return (Promise<Record<string, unknown>[]>): the nodes and edges written per namespace.
- */
-export async function copyGraph(
-  source: GraphStore,
-  target: GraphStore,
-  to: string,
-  hint: string,
-  only?: string,
-  shared = false,
-  options: Reporting = {},
-): Promise<Record<string, unknown>[]> {
-  const reader = new SelfGraph(source, options);
-  const writer = new SelfGraph(target, options);
-  let signal: NodeJS.Signals | undefined;
-  const stop = (got: NodeJS.Signals) => {
-    signal = got;
-    process.off("SIGINT", stop);
-  };
-  const written = new Map<string, ImportReceipt>();
-  try {
-    await reader.initialize();
-    let names = (await reader.namespaces()).map((info) => info.namespace);
-    let deleted = [...(await source.countNodesByNs(L_TOMBSTONE)).keys()].filter((ns) => !names.includes(ns));
-    if (only !== undefined) {
-      if (!names.includes(only) && !deleted.includes(only)) {
-        const listed = names.map((ns) => pyRepr(ns)).join(", ") || "none";
-        throw new ValidationError(`the graph to migrate has no namespace ${pyRepr(only)}; it holds ${listed}`, {
-          field: "namespace",
-        });
-      }
-      names = names.filter((ns) => ns === only);
-      deleted = deleted.filter((ns) => ns === only);
-    }
-    for (const ns of deleted.sort(comparePy)) {
-      writeNote(`namespace ${pyRepr(ns)} holds only deletion records, so migrate skips it`);
-    }
-    const held = new Set(
-      (await writer.namespaces()).map((info) => info.namespace).filter((ns) => !shared || names.includes(ns)),
-    );
-    for (const ns of names) if (await holdsRows(target, ns)) held.add(ns);
-    if (held.size) {
-      const listed = [...held]
-        .sort(comparePy)
-        .map((ns) => pyRepr(ns))
-        .join(", ");
-      throw new ValidationError(`cannot migrate into ${pyRepr(to)}: it already holds data in ${listed}; ${hint}`, {
-        field: "to",
-      });
-    }
-    const undo = async () => {
-      for (const [ns, receipt] of written) {
-        if (receipt.nodes.size) await target.transaction((tx) => receipt.undo(tx, ns)).catch(() => {});
-      }
-    };
-    const copied: Record<string, unknown>[] = [];
-    process.on("SIGINT", stop);
-    try {
-      for (const ns of names) {
-        if (signal) break;
-        const rows = withSourceEvidence(await inNamespace(source, ns, options, (g) => g.exportSnapshot()));
-        const receipt = new ImportReceipt();
-        written.set(ns, receipt);
-        const counts = await migrationReceipt.run(receipt, () =>
-          inNamespace(target, ns, options, (g) => g.importSnapshot(rows)),
-        );
-        copied.push({ namespace: ns, ...counts });
-      }
-    } catch (exc) {
-      process.off("SIGINT", stop);
-      await undo();
-      throw exc;
-    }
-    process.off("SIGINT", stop);
-    if (signal) {
-      await undo();
-      process.kill(process.pid, signal);
-      await new Promise(() => {});
-    }
-    return copied;
-  } finally {
-    await reader.close();
-    await writer.close();
   }
 }
 
@@ -2876,11 +2753,23 @@ export function buildParser(): Command<[], GlobalOptions> {
     .description(
       "write every stored row of the namespace, history included, as JSONL to FILE, or '-' or none for stdout",
     )
-    .action((file: string | undefined, _o, cmd) =>
+    .option("--force", "replace FILE even when the namespace holds nothing to export")
+    .action((file: string | undefined, o, cmd) =>
       emit(cmd, async (g) => {
         const rows = await g.exportSnapshot();
         const text = rows.map((row) => pyJsonDumps(row, { sortKeys: true, ensureAscii: false })).join("\n");
         if (file === undefined || file === "-") return new Text(text);
+        if (
+          o.force !== true &&
+          !rows.some((row) => row.kind === "node") &&
+          lstatSync(file, { throwIfNoEntry: false })
+        ) {
+          throw new ValidationError(
+            `cannot write the snapshot to ${pyRepr(file)}: namespace ${pyRepr(g.namespace)} holds nothing to export and the ` +
+              "file exists; pass --namespace with the namespace to export, or --force to replace the file",
+            { field: "file" },
+          );
+        }
         try {
           writeFileSync(file, `${text}\n`, "utf8");
         } catch (exc) {
@@ -2897,14 +2786,21 @@ export function buildParser(): Command<[], GlobalOptions> {
     .description("restore an export")
     .command("snapshot <file>")
     .description("restore snapshot JSONL from FILE ('-' for stdin) into an empty namespace")
-    .action((file: string, _o, cmd) =>
+    .option(
+      "--replace",
+      "check FILE, then drop what the namespace holds and restore FILE in its place, in one transaction where the store has them",
+    )
+    .action((file: string, o, cmd) =>
       emit(cmd, async (g) => {
         const rows = readText(file)
           .split("\n")
           .map((line, i) => [line, i + 1] as const)
           .filter(([line]) => line.trim())
           .map(([line, n]) => parseJson(line, ` in ${pyRepr(file)} line ${n}`, "file"));
-        return { file, ...(await g.importSnapshot(rows as Record<string, unknown>[])) };
+        return {
+          file,
+          ...(await g.importSnapshot(rows as Record<string, unknown>[], { replace: o.replace === true })),
+        };
       }),
     );
   maintenanceCommands(program);

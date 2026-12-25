@@ -8867,18 +8867,27 @@ async def delete_trace(runner: GraphPrimitives, ns: str, tid: str) -> dict[str, 
 
 
 async def list_namespaces(runner: GraphPrimitives) -> list[NamespaceInfo]:
-    """List the namespaces that hold entities, sources, or decisions, with their entity and current relation counts.
+    """List the namespaces that hold entities, sources, or decisions, with what each holds by kind.
 
     @param runner (GraphPrimitives): graph runner.
     @return (list[NamespaceInfo]): one entry per namespace, in name order.
     """
-    entities = await runner.count_nodes_by_ns(L_ENTITY)
-    relations = await runner.count_edges_by_ns(L_ENTITY, L_ENTITY, current_only=True)
-    held = {*entities, *relations}
-    for label in (L_SOURCE, L_TRACE):
-        held.update(await runner.count_nodes_by_ns(label))
+    counts = {
+        "entities": await runner.count_nodes_by_ns(L_ENTITY),
+        "relations": await runner.count_edges_by_ns(L_ENTITY, L_ENTITY, current_only=True),
+        "relation_history": await runner.count_edges_by_ns(L_ENTITY, L_ENTITY),
+        "preferences": await runner.count_edges_by_ns(L_PROFILE, L_ENTITY, current_only=True),
+        "preference_history": await runner.count_edges_by_ns(L_PROFILE, L_ENTITY),
+        "decisions": await runner.count_nodes_by_ns(L_TRACE),
+        "sources": await runner.count_nodes_by_ns(L_SOURCE),
+        "passages": await runner.count_nodes_by_ns(L_CHUNK),
+    }
+    for name in ("relation", "preference"):
+        current, every = counts[f"{name}s"], counts[f"{name}_history"]
+        counts[f"{name}_history"] = {ns: n - current.get(ns, 0) for ns, n in every.items()}
+    held = {*counts["entities"], *counts["relations"], *counts["sources"], *counts["decisions"]}
     return [
-        NamespaceInfo(namespace=ns, entities=entities.get(ns, 0), relations=relations.get(ns, 0)) for ns in sorted(held)
+        NamespaceInfo(namespace=ns, **{name: by_ns.get(ns, 0) for name, by_ns in counts.items()}) for ns in sorted(held)
     ]
 
 

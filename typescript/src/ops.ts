@@ -9656,17 +9656,41 @@ export function similarNamespaces(ns: string, held: Iterable<NamespaceInfo>): st
 }
 
 /**
- * List the namespaces that hold entities, sources, or decisions, with their entity and current relation counts.
+ * List the namespaces that hold entities, sources, or decisions, with what each holds by kind.
  *
  * @param runner (Runner): the graph runner.
  * @return (NamespaceInfo[]): one entry per namespace, in name order.
  */
 export async function listNamespaces(runner: Runner): Promise<NamespaceInfo[]> {
-  const entities = await runner.countNodesByNs(L_ENTITY);
-  const relations = await runner.countEdgesByNs(L_ENTITY, L_ENTITY, { current_only: true });
-  const held = new Set([...entities.keys(), ...relations.keys()]);
-  for (const label of [L_SOURCE, L_TRACE]) for (const ns of (await runner.countNodesByNs(label)).keys()) held.add(ns);
-  return [...held]
-    .sort(comparePy)
-    .map((ns) => ({ namespace: ns, entities: entities.get(ns) ?? 0, relations: relations.get(ns) ?? 0 }));
+  const counts = {
+    entities: await runner.countNodesByNs(L_ENTITY),
+    relations: await runner.countEdgesByNs(L_ENTITY, L_ENTITY, { current_only: true }),
+    relation_history: await runner.countEdgesByNs(L_ENTITY, L_ENTITY),
+    preferences: await runner.countEdgesByNs(L_PROFILE, L_ENTITY, { current_only: true }),
+    preference_history: await runner.countEdgesByNs(L_PROFILE, L_ENTITY),
+    decisions: await runner.countNodesByNs(L_TRACE),
+    sources: await runner.countNodesByNs(L_SOURCE),
+    passages: await runner.countNodesByNs(L_CHUNK),
+  };
+  for (const [current, every] of [
+    [counts.relations, counts.relation_history],
+    [counts.preferences, counts.preference_history],
+  ]) {
+    for (const [ns, n] of every) every.set(ns, n - (current.get(ns) ?? 0));
+  }
+  const held = new Set(
+    [counts.entities, counts.relations, counts.sources, counts.decisions].flatMap((m) => [...m.keys()]),
+  );
+  const of = (ns: string, by: Map<string, number>) => by.get(ns) ?? 0;
+  return [...held].sort(comparePy).map((ns) => ({
+    namespace: ns,
+    entities: of(ns, counts.entities),
+    relations: of(ns, counts.relations),
+    relation_history: of(ns, counts.relation_history),
+    preferences: of(ns, counts.preferences),
+    preference_history: of(ns, counts.preference_history),
+    decisions: of(ns, counts.decisions),
+    sources: of(ns, counts.sources),
+    passages: of(ns, counts.passages),
+  }));
 }

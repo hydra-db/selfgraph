@@ -12,18 +12,21 @@ import type {
   DedupeResult,
   DuplicateEntityGroup,
   Entity,
+  InsertWarning,
   JsonValue,
   MigrateAttributesResult,
   PruneResult,
   Relation,
   RenameTypeResult,
 } from "../models.js";
+import { insertWarning } from "../models.js";
 import * as ops from "../ops.js";
-import type { EdgeRow } from "../protocols.js";
+import type { EdgeRow, GraphPrimitives } from "../protocols.js";
 import { DefaultResolver, duplicateEntities } from "../resolution.js";
 import { canonicalEntityType, canonicalRelationType, relationIndex, relationTypeForms } from "../schema.js";
 import {
   checkOptions,
+  didYouMean,
   keysOf,
   parseTime,
   requireBool,
@@ -32,6 +35,7 @@ import {
   requireList,
   requireOptionalText,
   requireStr,
+  suggestKey,
 } from "../validate.js";
 import { Resource } from "./common.js";
 
@@ -152,6 +156,33 @@ export function checkPrune(options: PruneOptions) {
     );
   }
   return { minRelevance, olderThan, before, types, relTypes, orphaned, includeCertified, dryRun, maxDelete, current };
+}
+
+/**
+ * Warn that no stored entity or relation has a type, naming the closest stored type when one is close.
+ *
+ * @param runner (GraphPrimitives): graph runner.
+ * @param ns (string): namespace.
+ * @param kind (string): "entity" or "relation".
+ * @param asked (string): the type the caller named, for the message.
+ * @param wanted (string): the asked type in the form stored types are compared in.
+ * @param key ((type: string) => string): maps a stored type to that form.
+ * @return (InsertWarning[]): a type_not_stored warning, or none when a stored item has the type.
+ */
+async function unstoredType(
+  runner: GraphPrimitives,
+  ns: string,
+  kind: string,
+  asked: string,
+  wanted: string,
+  key: (type: string) => string = String,
+): Promise<InsertWarning[]> {
+  const items = kind === "entity" ? await m.scanEntities(runner, ns) : await m.scanRelations(runner, ns);
+  const held = new Map(items.map((item) => [key(item.type), item.type]));
+  if (held.has(wanted)) return [];
+  const close = suggestKey(wanted, [...held.keys()].sort(comparePy));
+  const message = `no stored ${kind} has type ${pyRepr(asked)}${didYouMean(close && (held.get(close) ?? null))}`;
+  return [insertWarning("type_not_stored", message)];
 }
 
 export class Maintenance extends Resource {
@@ -531,6 +562,12 @@ export class Maintenance extends Resource {
       const ns = this.graph.namespace;
       log(`renamed ${moved} ${noun} of type ${pyRepr(old)} to ${pyRepr(renamed)} in namespace ${pyRepr(ns)}`, "info");
     }
+    if (!(kind === "relation" ? result.relations : result.entities)) {
+      const [wanted, key] =
+        kind === "relation" ? [result.old, String] : [ops.entityTypeKey(old), (t: string) => ops.entityTypeKey(t)];
+      const found = await this.graph.read((store, ns) => unstoredType(store, ns, kind, result.old, wanted, key));
+      warnings.push(...found);
+    }
     return { ...result, warnings };
   }
 
@@ -569,11 +606,16 @@ export class Maintenance extends Resource {
     await this.graph.ensureReady();
     const canonical = (t: string) => canonicalEntityType(t, this.graph.schema);
     const normalized = ops.entityTypeKey(type, canonical);
-    if (this.graph.schema !== null && !this.graph.schema.entities.some((t) => ops.entityTypeKey(t.name) === normalized))
-      throw new ValidationError(`entity type ${pyRepr(normalized)} is not in the schema`, {
-        code: "schema_violation",
-        field: "type",
-      });
+    if (this.graph.schema !== null) {
+      const names = new Map(this.graph.schema.entities.map((t) => [ops.entityTypeKey(t.name), t.name]));
+      if (!names.has(normalized)) {
+        const close = suggestKey(normalized, [...names.keys()].sort(comparePy));
+        throw new ValidationError(
+          `entity type ${pyRepr(normalized)} is not in the schema${didYouMean(close && (names.get(close) ?? null))}`,
+          { code: "schema_violation", field: "type" },
+        );
+      }
+    }
     const run = (runner: Parameters<typeof m.migrateAttributes>[0], ns: string) =>
       m.migrateAttributes(
         runner,
@@ -588,7 +630,13 @@ export class Maintenance extends Resource {
         canonical,
         this.graph.schemaCheck,
       );
-    return dry_run ? this.graph.read(run) : this.graph.write(run);
+    const result = dry_run ? await this.graph.read(run) : await this.graph.write(run);
+    if (!result.entities) {
+      const asked = ops.cleanText(type);
+      const key = (t: string) => ops.entityTypeKey(t, canonical);
+      result.warnings = await this.graph.read((store, ns) => unstoredType(store, ns, "entity", asked, normalized, key));
+    }
+    return result;
   }
 }
 

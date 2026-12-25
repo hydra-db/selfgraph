@@ -1337,6 +1337,23 @@ async def migrate_graph(
     return {"from": source, "to": target, "namespaces": copied}
 
 
+async def migrate(source: GraphStore, target: GraphStore) -> list[dict[str, Any]]:
+    """Copy every namespace of one store, history included, into another store that holds none of those namespaces.
+
+    Each namespace goes through export_snapshot and import_snapshot. A failure removes the rows already copied
+    that nothing changed since. Both stores are closed afterwards unless an open SelfGraph still holds them.
+
+    Args:
+        source: the store to copy from.
+        target: the store to copy into; a namespace it already holds data in fails before anything is written.
+
+    Returns:
+        the namespace and the nodes and edges written, for each namespace copied.
+    """
+    hint = "drop each there first, or copy into another store"
+    return await _copy_graph(source, target, type(target).__name__, hint, shared=True)
+
+
 _LLM_TIMEOUT_NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 _SQLITE_BUSY_TIMEOUT_NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 _LLM_CONCURRENCY_NUMBER = re.compile(r"\+?([0-9]+)")

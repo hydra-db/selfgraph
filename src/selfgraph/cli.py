@@ -904,19 +904,25 @@ async def _export_snapshot(graph, args):
     """Export every stored row of the namespace as snapshot JSONL, printed for no file or '-', else written to the file.
 
     @param graph (SelfGraph): the open graph.
-    @param args (argparse.Namespace): the parsed command, with file or None.
+    @param args (argparse.Namespace): the parsed command, with file or None and force.
     @return (Any): the JSONL without a file, else the file and the node and edge counts.
     """
     rows = await graph.export_snapshot()
     text = "\n".join(json.dumps(row.model_dump(), sort_keys=True, ensure_ascii=False) for row in rows)
     if args.file in (None, "-"):
         return _Text(text)
+    kinds = [row.kind for row in rows]
+    if not args.force and "node" not in kinds and os.path.lexists(args.file):
+        raise ValidationError(
+            f"cannot write the snapshot to {args.file!r}: namespace {graph.namespace!r} holds nothing to export and "
+            "the file exists; pass --namespace with the namespace to export, or --force to replace the file",
+            field="file",
+        )
     try:
         Path(args.file).write_text(f"{text}\n", encoding="utf-8")
     except OSError as exc:
         kind = _WRITE_ERRORS.get(exc.errno) or exc.strerror or exc
         raise ValidationError(f"cannot write the snapshot to {args.file!r}: {kind}", field="file") from exc
-    kinds = [row.kind for row in rows]
     return {"file": args.file, "nodes": kinds.count("node"), "edges": kinds.count("edge")}
 
 
@@ -924,12 +930,12 @@ async def _import_snapshot(graph, args):
     """Restore snapshot JSONL from the file argument, or stdin for '-', into the empty active namespace.
 
     @param graph (SelfGraph): the open graph.
-    @param args (argparse.Namespace): the parsed command, with file.
+    @param args (argparse.Namespace): the parsed command, with file and replace.
     @return (dict): the file and the node and edge counts.
     """
     lines = read_text(args.file).split("\n")
     rows = [parse_json(line, f" in {args.file!r} line {i}", "file") for i, line in enumerate(lines, 1) if line.strip()]
-    return {"file": args.file, **(await graph.import_snapshot(rows)).model_dump()}
+    return {"file": args.file, **(await graph.import_snapshot(rows, replace=args.replace)).model_dump()}
 
 
 async def _drop_namespace(graph, args):
@@ -1886,10 +1892,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="write every stored row of the namespace, history included, as JSONL to FILE, or '-' or none for stdout",
     )
     es.add_argument("file", nargs="?")
+    es.add_argument("--force", action="store_true", help="replace FILE even when the namespace holds nothing to export")
     es.set_defaults(func=_export_snapshot)
     im = sub.add_parser("import", help="restore an export").add_subparsers(dest="target", required=True)
     ims = im.add_parser("snapshot", help="restore snapshot JSONL from FILE ('-' for stdin) into an empty namespace")
     ims.add_argument("file")
+    ims.add_argument(
+        "--replace",
+        action="store_true",
+        help="check FILE, then drop what the namespace holds and restore FILE in its place, in one transaction where "
+        "the store has them",
+    )
     ims.set_defaults(func=_import_snapshot)
 
     query_help = "run one raw Cypher statement; it can write and is not scoped to the namespace"

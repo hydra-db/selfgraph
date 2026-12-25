@@ -135,6 +135,20 @@ def test_rename_type_conflicts_schema_and_validation(capsys):
         assert run(srv.get_entity("user:ann"))["type"] == "User"
 
 
+def test_rename_type_warns_when_no_stored_item_has_the_type():
+    g = fresh_graph("rn")
+    run(g.entities.create("Acme", "Company"))
+    run(g.entities.create("Ann", "Person"))
+    run(g.relations.create("person:ann", "WORKS_AT", "company:acme"))
+    plan = run(g.maintenance.rename_type("Compnay", "Firm"))
+    assert [(w.code, w.message) for w in plan.warnings] == [
+        ("type_not_stored", "no stored entity has type 'Compnay'; did you mean 'Company'?")
+    ]
+    plan = run(g.maintenance.rename_type("WORK_AT", "EMPLOYED_BY", kind="relation"))
+    assert [w.message for w in plan.warnings] == ["no stored relation has type 'WORK_AT'; did you mean 'WORKS_AT'?"]
+    assert run(g.maintenance.rename_type("works at", "EMPLOYED_BY", kind="relation")).warnings == []
+
+
 def _state(g):
     """Everything a retype could touch, keyed so a full undo compares equal.
 

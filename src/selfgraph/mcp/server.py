@@ -537,8 +537,8 @@ async def suggest_schema(
 
 
 async def list_namespaces() -> dict[str, Any]:
-    """List the namespaces in the store that hold data, each a separate graph, with its entity and current relation
-    counts. active is the namespace the other tools read and write; use_namespace switches it."""
+    """List the namespaces in the store that hold data, each a separate graph, with its counts by kind. active is the
+    namespace the other tools read and write; use_namespace switches it."""
     return await namespace_listing(await _graph_handle(), _pinned_namespace(_state.settings or settings_from_env()))
 
 

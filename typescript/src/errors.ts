@@ -196,6 +196,8 @@ export const WARNING_HINTS: Readonly<Record<string, string>> = {
     "Text that looked like a secret, or a `<private>` block, was masked before it was stored or sent to the LLM. The message counts the masks; the values are not kept anywhere. If a masked span was not secret, ask the user whether to insert that text with `redact` off.",
   quote_not_in_source:
     "An evidence quote was not in the text of the source it cites, so it was dropped and the relation was kept. Copy the quote word for word from the text and insert it again.",
+  type_not_stored:
+    "No stored entity or relation has the type the call names, so nothing changed. Check the spelling against the closest stored type the message names, or list the types the graph holds.",
 };
 const MCP_WARNING_HINTS: Readonly<Record<string, string>> = {
   basic_extraction:

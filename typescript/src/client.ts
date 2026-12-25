@@ -183,6 +183,10 @@ export interface DropNamespaceOptions {
 
 const DROP_KEYS = keysOf<DropNamespaceOptions>({ dry_run: true, confirm: true });
 
+export interface ImportSnapshotOptions {
+  replace?: boolean;
+}
+
 export interface SelfGraphOptions {
   telemetry?: boolean | null;
   telemetry_url?: string | null;
@@ -811,7 +815,7 @@ export class SelfGraph {
   /**
    * List every namespace in the store that holds entities, sources, or decisions, not only this graph's.
    *
-   * Each one carries its entity and current relation counts, read with a few count queries rather than a read of every item. A namespace with nothing stored is not listed.
+   * Each one carries its counts of entities, current relations and preferences, their retired versions, decisions, sources, and passages, read with a few count queries rather than a read of every item. A namespace with nothing stored is not listed.
    *
    * @return (NamespaceInfo[]): the namespaces in name order.
    */
@@ -856,16 +860,28 @@ export class SelfGraph {
   }
 
   /**
-   * Restore an exportSnapshot into this graph's namespace, which must hold no data.
+   * Restore an exportSnapshot into this graph's namespace, which must hold no data unless replace is passed.
    *
    * Rows are written as stored, with their ids, versions, and timestamps; nothing is extracted, merged, or validated against the schema. The namespace may differ from the one the snapshot was exported from. The snapshot's stored schema is restored and adopted only when this graph has none. Rows cut off before the end row, whose end row counts differ, or that a read would reject as malformed throw ValidationError before anything is written.
    *
    * @param rows (readonly (SnapshotRow | Record<string, unknown>)[]): the rows exportSnapshot returned, or their JSON objects.
+   * @param options (ImportSnapshotOptions): replace drops what the namespace holds and restores the snapshot in its place, in one transaction on transactional stores; on an auto-commit store a failed restore leaves the namespace dropped.
    * @return (SnapshotImport): the nodes and edges written.
    */
-  async importSnapshot(rows: readonly (SnapshotRow | Record<string, unknown>)[]): Promise<SnapshotImport> {
+  async importSnapshot(
+    rows: readonly (SnapshotRow | Record<string, unknown>)[],
+    options: ImportSnapshotOptions = {},
+  ): Promise<SnapshotImport> {
+    if (!isPlainObject(options)) {
+      throw new ValidationError(`import_snapshot options must be an object, got ${typeName(options)}`, {
+        field: "options",
+      });
+    }
+    checkOptions("import_snapshot", options, ["replace"]);
+    const replace = options.replace ?? false;
+    requireBool("replace", replace);
     const checked = checkSnapshot(rows);
-    return this.graph.restore((tx, ns) => restoreRows(tx, ns, checked), snapshotSchema(checked));
+    return this.graph.restore((tx, ns) => restoreRows(tx, ns, checked), snapshotSchema(checked), replace);
   }
 
   /**
