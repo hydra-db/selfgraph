@@ -179,7 +179,7 @@ export const WARNING_HINTS: Readonly<Record<string, string>> = {
   caseless_script:
     "The built-in regex extractor finds names by their capital letters, so it skipped text in a script without them, such as Chinese, Japanese, Arabic, or Hindi. Configure an LLM to extract names from that text.",
   source_skipped:
-    "`sync` skipped a directory or file that cannot be read, a file that is not valid UTF-8 or holds a NUL character, or a directory or file whose name is not valid UTF-8 or holds a control character, and left its sources as they are. Fix its permissions, save the file as UTF-8 text, or rename it, or narrow `--glob` to leave a file out.",
+    "`sync` skipped a directory or file that cannot be read, a file that is not valid UTF-8 or holds a NUL character, a new file that is empty, or a directory or file whose name is not valid UTF-8 or holds a control character, and left its sources as they are. Fix its permissions, save the file as UTF-8 text, add text to it, or rename it, or narrow `--glob` to leave a file out.",
   source_failed:
     "`insert.sync` could not sync a source, so it was left as it is and `remove_missing` retired nothing in that call. The message names the source and the failure. Sync again once the cause is fixed.",
   folder_conflict:
@@ -217,7 +217,7 @@ const MCP_WARNING_HINTS: Readonly<Record<string, string>> = {
   duplicate_name:
     "An entity was renamed to a name another entity of the same type already has, so a lookup by that name finds both. Merge them with `merge_entities` if they are one entity, or give one of them another name.",
   source_skipped:
-    "A sync skipped a directory or file that cannot be read, a file that is not valid UTF-8 or holds a NUL character, or a directory or file whose name is not valid UTF-8 or holds a control character, and left its sources as they are. Fix its permissions, save the file as UTF-8 text, or rename it, or narrow `globs` to leave a file out.",
+    "A sync skipped a directory or file that cannot be read, a file that is not valid UTF-8 or holds a NUL character, a new file that is empty, or a directory or file whose name is not valid UTF-8 or holds a control character, and left its sources as they are. Fix its permissions, save the file as UTF-8 text, add text to it, or rename it, or narrow `globs` to leave a file out.",
   source_failed:
     "A source could not be synced, so it was left as it is and `remove_missing` retired nothing in that call. The message names the source and the failure. Sync again once the cause is fixed.",
   extraction_settings_changed:

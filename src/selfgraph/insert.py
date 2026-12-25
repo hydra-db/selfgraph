@@ -16,6 +16,7 @@ from ._redact import Redact, Redactor, redacted_warning, redactor
 from ._serde import L_SOURCE_VERSION, now
 from ._telemetry import counted
 from ._tracing import insert_attributes, sync_attributes, traced_method
+from .code._index import _retired
 from .errors import ExtractionError, SelfGraphError, ValidationError
 from .extraction.chunking import Chunking, chunk_sizes, require_chunking
 from .extraction.extractor import LLMExtractor
@@ -406,6 +407,7 @@ class Insert:
         chunk_overlap: int | None = None,
         force: bool = False,
         redact: Redact | None = None,
+        dry_run: bool = False,
         **options: Unpack[_NoOptions],
     ) -> SyncResult:
         """Sync a set of text sources into the graph, extracting only the sources whose text or extraction changed.
@@ -415,13 +417,15 @@ class Insert:
         write, unless a chunk of that version failed extraction and marked it incomplete. Any other source goes through
         insert.text with replace_source; one whose text is unchanged restates the source, so what the new extraction no
         longer yields is retired. An empty text, or one of only whitespace, retires its source as replace_source would
-        retire it (invalidated_at set, nothing deleted). With remove_missing, every other source an earlier sync with
+        retire it (invalidated_at set, nothing deleted), or adds a source_skipped warning when no version of it is
+        current. With remove_missing, every other source an earlier sync with
         the same folder wrote is retired the same way. A source that raises is reported as failed with a
         source_failed warning, the rest still run, and remove_missing then retires nothing. An LLM error every source
         would hit (llm_auth_failed, llm_model_not_found, missing_package) stops the sync and is raised once. With a
         path, remove_missing also retires nothing, with a folder_conflict warning, while a source it would retire was
         synced from another directory that still exists. Sources whose text is unchanged but whose extraction settings
-        changed add one extraction_settings_changed warning.
+        changed add one extraction_settings_changed warning. The fact_retired_by_source warnings of a source are
+        counted in one, and its source_diff lists the retired relations.
 
         Args:
             sources: each source id with its full text, empty to retire it; None leaves that source as it is.
@@ -439,6 +443,7 @@ class Insert:
             chunk_overlap: the tokens consecutive chunks share, as insert.text takes it.
             force: extract every given source again, even when its text and extraction settings are unchanged.
             redact: how each text is masked before it is hashed, stored, or sent to the LLM, as insert.text takes it.
+            dry_run: report the status each source would get, with no extraction and no write.
 
         Returns:
             each source's status with its insert result or source diff, and every warning.
@@ -461,6 +466,7 @@ class Insert:
                 "chunk_overlap",
                 "force",
                 "redact",
+                "dry_run",
             ],
         )
         if not isinstance(sources, Mapping):
@@ -471,6 +477,7 @@ class Insert:
         if path is not None:
             _require_str("path", path)
         _require_bool("force", force)
+        _require_bool("dry_run", dry_run)
         require_chunking(chunking)
         sizes = chunk_sizes(chunk_size, chunk_overlap)
         rules = self._rules(redact)
@@ -495,7 +502,9 @@ class Insert:
             )
             for position, (source_id, text) in enumerate(given, 1):
                 if not text.strip():
-                    await self._remove(source_id, synced, warnings, active, contradiction)
+                    if not await self._remove(source_id, synced, warnings, active, contradiction, dry_run):
+                        message = f"{source_id} was skipped: it is empty"
+                        warnings.append(InsertWarning(code="source_skipped", message=message, source_id=source_id))
                     continue
                 masked = text if rules is None else rules.mask(text)[0]
                 version = text_version_id(source_id, masked, sizes)
@@ -503,6 +512,10 @@ class Insert:
                 same = current == [version]
                 if same and _fresh(stored, fingerprint) and not force:
                     synced.append(SyncedSource(source_id=source_id, status="unchanged", source_version=version))
+                    continue
+                if dry_run:
+                    status = "updated" if current else "added"
+                    synced.append(SyncedSource(source_id=source_id, status=status, source_version=version))
                     continue
                 _log.info("syncing %s (%d/%d)", source_id, position, len(given))
                 try:
@@ -541,7 +554,8 @@ class Insert:
                         result=result,
                     )
                 )
-                warnings.extend(result.warnings)
+                retired = len(result.source_diff.retired) if result.source_diff else 0
+                warnings.extend(_retired(source_id, result.warnings, retired, "no longer states them"))
                 if same and not force and not stored.get("incomplete") and stored.get("extraction_fingerprint"):
                     changed.append(stored["extraction_fingerprint"])
             if changed:
@@ -552,7 +566,7 @@ class Insert:
             stale = await _ops.unsynced_sources(reader, ns, kept, key, path)
             if not stale and await self._c._schema_pending(reader):
                 stale = kept[:1]
-            for source_id in stale:
+            for source_id in () if dry_run else stale:
                 await self._c._in_tx(partial(_ops.mark_synced, ns=ns, source_id=source_id, folder=key, path=path))
             if stop is not None:
                 raise stop
@@ -567,7 +581,7 @@ class Insert:
                     )
                     warnings.append(InsertWarning(code="folder_conflict", message=message))
                 for source_id in missing if other is None else ():
-                    await self._remove(source_id, synced, warnings, active, contradiction)
+                    await self._remove(source_id, synced, warnings, active, contradiction, dry_run)
             return SyncResult(sources=sorted(synced, key=lambda s: s.source_id), warnings=warnings)
 
     async def _remove(
@@ -577,7 +591,8 @@ class Insert:
         warnings: list[InsertWarning],
         schema: Schema | None,
         contradiction: ContradictionMode | None,
-    ) -> None:
+        dry_run: bool = False,
+    ) -> bool:
         """Retire a source as replace_source would, with a removed status and its warnings when a version was current.
 
         @param source_id (str): the source id.
@@ -585,20 +600,28 @@ class Insert:
         @param warnings (list[InsertWarning]): the sync's warnings, appended to.
         @param schema (Schema | None): the per-call schema, or None for the graph's.
         @param contradiction (ContradictionMode | None): the per-call contradiction mode, or None for the graph's.
-        @return (None): nothing.
+        @param dry_run (bool): only report the removed status, with no write.
+        @return (bool): whether a version was current.
         """
-        at = now()
         ns = self._c.namespace
+        if dry_run:
+            if not await _ops.current_versions(await self._c._reader(), ns, source_id):
+                return False
+            synced.append(SyncedSource(source_id=source_id, status="removed"))
+            return True
+        at = now()
         mode, caps = self._c._contradiction_for(contradiction, schema if schema is not None else self._c._schema)
         settle = caps if mode in ("supersede", "llm") else None
         removed = await self._c._in_tx(
             partial(_ops.remove_source, ns=ns, source_id=source_id, at=at, known=at, caps=settle)
         )
         if removed is None:
-            return
+            return False
         retired, notes = removed
         synced.append(SyncedSource(source_id=source_id, status="removed", source_diff=SourceDiff(retired=retired)))
-        warnings.extend(w.model_copy(update={"source_id": source_id}) for w in notes)
+        notes = [w.model_copy(update={"source_id": source_id}) for w in notes]
+        warnings.extend(_retired(source_id, notes, len(retired), "was removed"))
+        return True
 
     @counted("insert.extract")
     async def extract(

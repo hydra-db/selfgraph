@@ -407,17 +407,24 @@ export function boundedInsert(data: Record<string, unknown>, fullResult = false)
  *
  * @param data (Record<string, unknown>): the sync result as JSON.
  * @param fullResult (boolean): return the result as is.
- * @return (Record<string, unknown>): the sync result with each source's insert result bounded, the first
- *   DEFAULT_PAGE_LIMIT ids of each source diff list with counts, every source_failed warning and the first others
- *   (one per code), the count of every warning, and truncated true when any list was cut.
+ * @return (Record<string, unknown>): the sync result with the unchanged sources only counted, each other source's
+ *   insert result bounded without the source diff the source gives, the first DEFAULT_PAGE_LIMIT ids of each source
+ *   diff list with counts, every source_failed warning and the first others (one per code), the count of every
+ *   warning, and truncated true when any list was cut.
  */
 export function boundedSync(data: Record<string, unknown>, fullResult = false): Record<string, unknown> {
   if (fullResult) return data;
   let truncated = false;
-  for (const source of data.sources as JsonList) {
+  const all = data.sources as JsonList;
+  const sources = all.filter((source) => source.status !== "unchanged");
+  for (const source of sources) {
     if (source.result) {
-      source.result = boundedInsert(source.result as Record<string, unknown>);
-      truncated ||= (source.result as { truncated: boolean }).truncated;
+      const { source_diff: _, ...result } = boundedInsert({
+        ...(source.result as Record<string, unknown>),
+        source_diff: null,
+      });
+      source.result = result;
+      truncated ||= (result as { truncated: boolean }).truncated;
     }
     if (source.source_diff) {
       const diffCounts = cutDiff(source.source_diff as Record<string, string[]>);
@@ -428,7 +435,13 @@ export function boundedSync(data: Record<string, unknown>, fullResult = false): 
   const warnings = data.warnings as JsonList;
   const kept = firstWarnings(warnings, "source_failed");
   truncated ||= kept.length < warnings.length;
-  return { ...data, warnings: kept, counts: { warnings: warnings.length }, truncated };
+  return {
+    ...data,
+    sources,
+    warnings: kept,
+    counts: { unchanged: all.length - sources.length, warnings: warnings.length },
+    truncated,
+  };
 }
 
 const EVIDENCE_ARG =
@@ -779,13 +792,15 @@ export const TOOLS: Tool[] = [
       "again. directory is inside the server's working directory; nothing outside it is read, and a linked file that " +
       "leads outside it is skipped. globs picks the files (default **/*.md and **/*.txt; ** spans directories, hidden " +
       "directories and what .gitignore and .selfgraphignore files exclude are skipped). remove_missing retires the sources an earlier sync of a folder with that name wrote for files now " +
-      "gone, whatever globs matches, so relations only they stated are invalidated; it retires nothing when a " +
+      "gone or ignored, whatever globs matches, so relations only they stated are invalidated; it retires nothing when a " +
       "subdirectory cannot be read. resolver and contradiction override the server's for " +
       "this call. chunking markdown splits each changed file on headings, as insert_text does. force extracts every " +
-      "file again. Returns each source's status (added, updated, unchanged, removed) with its insert result or " +
+      "file again. dry_run lists the sources that would be added, updated, and removed, with no LLM call and no " +
+      "write. Returns each source's status (added, updated, removed) with its insert result or " +
       "source diff, and every warning, with a " +
-      "source_skipped warning per file that could not be read as text. Each insert result is cut as insert_text's " +
-      "is, each source diff and the warnings are cut the same way and counted in counts, and truncated is set when " +
+      "source_skipped warning per file that could not be read as text or is new and empty. The unchanged sources " +
+      "are counted in counts, each insert result is cut as insert_text's is and leaves out the source diff, each " +
+      "source diff and the warnings are cut the same way and counted in counts, and truncated is set when " +
       "any list was cut; full_result returns every full record.",
     input: {
       directory: str,
@@ -795,6 +810,7 @@ export const TOOLS: Tool[] = [
       contradiction,
       chunking: z.enum(CHUNKINGS).default("tokens"),
       force: z.boolean().default(false),
+      dry_run: z.boolean().default(false),
       full_result: z.boolean().default(false),
     },
     run: async (g, a) => {
@@ -812,6 +828,7 @@ export const TOOLS: Tool[] = [
         contradiction: a.contradiction,
         chunking: a.chunking,
         force: a.force,
+        dry_run: a.dry_run,
       };
       const result = await syncFiles(g, folder, scan, new Set(scan.found.keys()), options, inside);
       return boundedSync(toJsonable(surfaced(result)) as Record<string, unknown>, a.full_result);

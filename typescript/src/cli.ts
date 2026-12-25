@@ -1197,6 +1197,7 @@ type PruneFlags = {
 type SyncFlags = {
   glob: string[];
   removeMissing?: true;
+  dryRun?: true;
   force?: true;
   watch?: true;
   watchInterval?: number;
@@ -1264,6 +1265,7 @@ async function syncCliFiles(
       chunk_size: o.chunkSize ?? null,
       chunk_overlap: o.chunkOverlap ?? null,
       force: o.force === true,
+      dry_run: o.dryRun === true,
     });
   } finally {
     holdLogged = false;
@@ -1280,6 +1282,26 @@ async function syncCliFiles(
     log(`${code}: ${files > 1 ? `${files} files: ${message}` : message}`);
   }
   return result;
+}
+
+/**
+ * Without --remove-missing, warn on stderr about the synced files that are gone or now ignored.
+ *
+ * @param graph (SelfGraph): the open graph.
+ * @param folder (string): the synced folder.
+ * @param o (SyncFlags): the sync command's flags.
+ * @param scan (FolderScan): the folder's scan.
+ */
+async function stillCurrent(graph: SelfGraph, folder: string, o: SyncFlags, scan: FolderScan): Promise<void> {
+  if (o.removeMissing) return;
+  const plan = await syncFiles(graph, folder, scan, new Set(), { remove_missing: true, dry_run: true });
+  const gone = plan.sources.filter((s) => s.status === "removed").map((s) => s.source_id);
+  if (gone.length) {
+    const more = gone.length > 5 ? ` and ${gone.length - 5} more` : "";
+    log(
+      `sources of files gone or now ignored stay current: ${gone.slice(0, 5).join(", ")}${more}; --remove-missing retires them`,
+    );
+  }
 }
 
 /**
@@ -1302,12 +1324,14 @@ function changedLine(status: string, name: string, diff: SourceDiff | null): str
  * @param graph (SelfGraph): the open graph.
  * @param folder (string): the synced folder.
  * @param o (SyncFlags): the sync command's flags; watchInterval holds the seconds between polls, or undefined for 2.
- * @return (AsyncGenerator<string>): one line per source each sync added, updated, removed, or failed.
+ * @return (AsyncGenerator<string>): a line with the folder, its file count, and the poll seconds, then one line per source each sync added, updated, removed, or failed.
  */
 export async function* watchFolder(graph: SelfGraph, folder: string, o: SyncFlags): AsyncGenerator<string> {
   const globs = (o.glob.length ? o.glob : SYNC_GLOBS).map(globPattern);
   const seconds = o.watchInterval ?? 2;
   let seen: Map<string, string> | null = null;
+  const files = scanFolder(folder, globs).found.size;
+  yield `watching ${folder}: ${files} file${files === 1 ? "" : "s"}, every ${seconds}s`;
   for (;;) {
     const scan = scanFolder(folder, globs);
     let found = scan.found;
@@ -1317,6 +1341,7 @@ export async function* watchFolder(graph: SelfGraph, folder: string, o: SyncFlag
       let result: SyncResult;
       try {
         result = await syncCliFiles(graph, folder, o, scan, changed);
+        if (seen === null) await stillCurrent(graph, folder, o, scan);
       } catch (exc) {
         log(`sync failed: ${summarizeError(exc)}`);
         await sleep(seconds * 1000);
@@ -1353,6 +1378,7 @@ async function syncCommand(cmd: { optsWithGlobals(): GlobalOptions }, directory:
     return emit(cmd, async (g) => {
       const scan = scanFolder(directory, globs);
       const result = await syncCliFiles(g, directory, o, scan, new Set(scan.found.keys()));
+      await stillCurrent(g, directory, o, scan);
       const passed = result.sources.every((source) => source.status !== "failed");
       return boundedSync(toJsonable(checked(result, passed)) as Record<string, unknown>, o.fullResult === true);
     });
@@ -3270,8 +3296,9 @@ export function buildParser(): Command<[], GlobalOptions> {
     )
     .option(
       "--remove-missing",
-      "retire the sources of files gone since an earlier sync of DIRECTORY, whatever --glob matches: relations only they stated are invalidated",
+      "retire the sources of files gone or now ignored since an earlier sync of DIRECTORY, whatever --glob matches: relations only they stated are invalidated",
     )
+    .option("--dry-run", "list the sources that would be added, updated, and removed, with no LLM call and no write")
     .option("--force", "extract every file again, even when its text and extraction settings are unchanged")
     .option("--watch", "keep polling DIRECTORY and sync what changed, until interrupted")
     .option("--watch-interval <SECONDS>", "seconds between --watch polls (default 2)", secondsArg)

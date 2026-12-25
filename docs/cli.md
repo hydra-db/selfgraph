@@ -366,7 +366,8 @@ as `notes/meetings/jan.md` for `meetings/jan.md` inside a `DIR` named `notes`. T
 | Flag | Default | Meaning |
 |------|---------|---------|
 | `--glob PATTERN` | `**/*.md` and `**/*.txt` | Files to sync, repeatable. `**/` matches any number of directories, while `*` and `?` stay within one name, so `*.md` matches only the top level. A leading `./` is ignored and a backslash reads as a slash, so `.\notes\*.md` means `notes/*.md`. Matching takes time linear in the path length, whatever the glob. |
-| `--remove-missing` | | Retire the sources an earlier sync of `DIR` wrote for files now gone, such as a deleted file. A file still on disk keeps its source, even when `--glob` no longer matches it. |
+| `--remove-missing` | | Retire the sources an earlier sync of `DIR` wrote for files now gone or ignored, such as a deleted file. A file still on disk keeps its source, even when `--glob` no longer matches it. |
+| `--dry-run` | | List the sources that would be `added`, `updated`, and `removed`, and the `unchanged` count, with no LLM call and no write. |
 | `--force` | | Extract every file again, even when its text and extraction settings are unchanged. |
 | `--watch` | | Keep polling and sync what changed, until interrupted. |
 | `--watch-interval SECONDS` | 2 seconds | Seconds between `--watch` polls; requires `--watch`. |
@@ -375,7 +376,8 @@ as `notes/meetings/jan.md` for `meetings/jan.md` inside a `DIR` named `notes`. T
 | `--chunk-size N`, `--chunk-overlap N` | 512, `min(64, N / 4)` | Tokens per chunk and tokens consecutive chunks share. Another size extracts every file again ([chunk size](inserting.md#chunk-size)). |
 | `--resolver`, `--contradiction` | the global flag | Override the global flag for this sync. |
 
-- Hidden directories, whose names start with `.`, are skipped. A link to a file
+- Hidden directories, whose names start with `.`, are skipped. Hidden files,
+  such as `.draft.md`, are synced when a glob matches them. A link to a file
   is followed, a link or a Windows junction to a directory is not.
 - Files and directories that a `.gitignore` or `.selfgraphignore` file in `DIR`
   or below it excludes are skipped, as in [`code index`](code.md), so a
@@ -404,22 +406,31 @@ as `notes/meetings/jan.md` for `meetings/jan.md` inside a `DIR` named `notes`. T
   and the rest of `DIR` still syncs. `--remove-missing` then retires nothing in
   that run, since the files under it cannot be checked.
 - A file that is empty, or holds only whitespace, retires its source, so the
-  relations only it stated are invalidated and it reports `removed`.
+  relations only it stated are invalidated and it reports `removed`. A new file
+  that is empty is skipped with a `source_skipped` warning.
+- Without `--remove-missing`, the sources of files synced before that are now
+  gone or ignored, such as the old path of a moved file, stay current, and
+  stderr says so once: `selfgraph: sources of files gone or now ignored stay
+  current: notes/b.md; --remove-missing retires them`.
 - Without `--watch`, it prints the sync result as JSON and each distinct warning
   once on stderr as `selfgraph: CODE: message`, like the inserts. A warning that
   more than one file gave prints once with the file count, such as
   `selfgraph: basic_extraction: 203 files: extracted without an LLM ...`, and
-  each file's insert result keeps its own copy. Each source's insert
+  each file's insert result keeps its own copy. The relations a file retired
+  print as one `fact_retired_by_source` line with their count, as in
+  `code index`; its `source_diff.retired` lists them. Each source's insert
   result is bounded as the MCP tool bounds it ([result size](mcp.md#result-size)):
-  the first 50 ids of each list, the first warnings, `counts`, and `truncated`.
-  `--full-result` prints every record instead, which can be many times the size
-  of the synced text.
+  the first 50 ids of each list, the first warnings, `counts`, and `truncated`,
+  and leaves out the `source_diff` the source itself gives. Unchanged sources
+  are only counted, in `counts.unchanged`. `--full-result` prints every record
+  instead, unchanged sources included, which can be many times the size of the
+  synced text.
 - Without `--watch`, it exits 1 after printing the result when any source
   `failed`, such as when the LLM is unreachable, even if the other sources
   synced. A `source_skipped` file does not change the exit code.
 - Before it extracts a file, it prints `selfgraph: syncing notes/a.md (3/12)` on
   stderr: the file's place among the files it read.
-- With `--watch`, it syncs once, then checks each file's modification time and
+- With `--watch`, it prints `watching notes: 12 files, every 2s`, syncs once, then checks each file's modification time and
   size every `--watch-interval` seconds and syncs only the files that changed or appeared. With
   `--remove-missing`, a deleted file's source is retired. It prints one line per
   source that changed, such as `updated notes/a.md (1 added, 2 kept, 1 retired)`,

@@ -804,10 +804,10 @@ still extracted.
 #### `source_skipped`
 
 `sync` skipped a directory or file that cannot be read, a file that is not
-valid UTF-8 or holds a NUL character, or a directory or file whose name is not
-valid UTF-8 or holds a control character, and left its sources as they are. Fix
-its permissions, save the file as UTF-8 text, or rename it, or narrow `--glob`
-to leave a file out.
+valid UTF-8 or holds a NUL character, a new file that is empty, or a directory
+or file whose name is not valid UTF-8 or holds a control character, and left
+its sources as they are. Fix its permissions, save the file as UTF-8 text, add
+text to it, or rename it, or narrow `--glob` to leave a file out.
 
 A directory that cannot be read is skipped with every file under it, and
 `--remove-missing` retires nothing in that run. So is a synced folder that a
