@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 
 import { hookCommand, hookLine } from "../src/install.js";
+import { shellQuote } from "../src/internal/py.js";
 import { SETTING_KEYS } from "../src/runtime.js";
 import { buildCli, CLI, runCli, tempDir } from "./helpers.js";
 
@@ -111,7 +112,7 @@ describe("code hook install", () => {
     const args = ["src", ".", "--store", "kuzu", "--uri", "code db.kuzu", "--namespace", "it's"];
     expect(hook(app, args).out[0]).toBe("post-commit: wrote ../.git/hooks/post-commit");
     const top = git(root, ["rev-parse", "--show-toplevel"]).stdout.trim();
-    const run = `if [ "$(git rev-parse --show-toplevel)" = ${top} ]; then (cd app && ${RUN} --store kuzu --uri 'code db.kuzu' --namespace 'it'"'"'s' code index src .)`;
+    const run = `if [ "$(git rev-parse --show-toplevel)" = ${shellQuote(top)} ]; then (cd app && ${RUN} --store kuzu --uri 'code db.kuzu' --namespace 'it'"'"'s' code index src .)`;
     expect(readFileSync(join(root, ".git/hooks/post-merge"), "utf8").split("\n")[2]).toBe(
       `${run} </dev/null >"$(git rev-parse --git-dir)/selfgraph-hook.log" 2>&1 & fi`,
     );
