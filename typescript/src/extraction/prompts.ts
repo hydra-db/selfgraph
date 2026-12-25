@@ -31,7 +31,11 @@ const RELATION_SYSTEM =
   "Connect entities directly to each other when the text relates them; do not route " +
   "every relationship through one central entity, since a hub-and-spoke shape hides " +
   "the connections between the others and makes the graph hard to traverse. " +
-  `Never use these reserved relationship types: ${RESERVED}.`;
+  `Never use these reserved relationship types: ${RESERVED}. ` +
+  "Only extract a relationship that the text itself states; do not guess one because two entities appear near " +
+  "each other. Read each triple back as `from_entity` type `to_entity`: it must say the same thing as the text, " +
+  "in the same direction. If no listed type says what the text says, use a short type of your own instead of the " +
+  "nearest listed one.";
 const RELATION_USER = `Extract every relationship from the text below as (\`from_entity\`, \`type\`, \`to_entity\`) triples.\n${TEXT}`;
 
 const PREFERENCE_SYSTEM =
@@ -53,7 +57,7 @@ const DECISION_USER = `Extract every decision from the text below, with its orde
 
 export const DEFAULT_PROMPTS: Readonly<Record<ObjectType, PromptTemplate>> = Object.freeze({
   entities: { system: ENTITY_SYSTEM, user: ENTITY_USER, version: "entities-v3" },
-  relations: { system: RELATION_SYSTEM, user: RELATION_USER, version: "relations-v3" },
+  relations: { system: RELATION_SYSTEM, user: RELATION_USER, version: "relations-v4" },
   preferences: { system: PREFERENCE_SYSTEM, user: PREFERENCE_USER, version: "preferences-v2" },
   decisions: { system: DECISION_SYSTEM, user: DECISION_USER, version: "decisions-v4" },
 });

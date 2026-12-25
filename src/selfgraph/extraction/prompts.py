@@ -36,7 +36,11 @@ _RELATION_SYSTEM = (
     "Connect entities directly to each other when the text relates them; do not route "
     "every relationship through one central entity, since a hub-and-spoke shape hides "
     "the connections between the others and makes the graph hard to traverse. "
-    f"Never use these reserved relationship types: {', '.join(sorted(EDGE_TYPES))}."
+    f"Never use these reserved relationship types: {', '.join(sorted(EDGE_TYPES))}. "
+    "Only extract a relationship that the text itself states; do not guess one because two entities appear near "
+    "each other. Read each triple back as `from_entity` type `to_entity`: it must say the same thing as the text, "
+    "in the same direction. If no listed type says what the text says, use a short type of your own instead of the "
+    "nearest listed one."
 )
 _RELATION_USER = (
     "Extract every relationship from the text below as (`from_entity`, `type`, `to_entity`) triples.\n" + _TEXT
@@ -64,7 +68,7 @@ _DECISION_USER = "Extract every decision from the text below, with its ordered j
 
 DEFAULT_PROMPTS = ExtractionPrompts(
     entities=PromptTemplate(system=_ENTITY_SYSTEM, user=_ENTITY_USER, version="entities-v3"),
-    relations=PromptTemplate(system=_RELATION_SYSTEM, user=_RELATION_USER, version="relations-v3"),
+    relations=PromptTemplate(system=_RELATION_SYSTEM, user=_RELATION_USER, version="relations-v4"),
     preferences=PromptTemplate(system=_PREFERENCE_SYSTEM, user=_PREFERENCE_USER, version="preferences-v2"),
     decisions=PromptTemplate(system=_DECISION_SYSTEM, user=_DECISION_USER, version="decisions-v4"),
 )
