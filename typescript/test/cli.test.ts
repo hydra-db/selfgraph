@@ -22,6 +22,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import { buildParser, main } from "../src/cli.js";
 import { buildGraph, SelfGraph } from "../src/client.js";
 import { surfaceHint, ValidationError, WARNING_HINTS } from "../src/errors.js";
+import { setLogger } from "../src/internal/log.js";
 import { pyRepr } from "../src/internal/py.js";
 import { checkLlmConfig } from "../src/llm/index.js";
 import {
@@ -580,6 +581,21 @@ describe("built CLI against Kuzu", () => {
     ]);
     expect(listing.err).toBe(
       "warning: SELFGRAPH_READONLY is not a selfgraph setting and is ignored; did you mean 'SELFGRAPH_READ_ONLY'?\n",
+    );
+  });
+
+  it("warns about host, port, and transport variables on mcp, and takes --no-read-only and --no-allow-remote-code", () => {
+    const env = { SELFGRAPH_HOST: "x", SELFGRAPH_PORT: "x", SELFGRAPH_TRANSPORT: "x" };
+    expect(cli([...kuzu, "version"], { env })).toMatchObject({ code: 0, err: "" });
+    const bad = { SELFGRAPH_READ_ONLY: "maybe", SELFGRAPH_ALLOW_REMOTE_CODE: "maybe", SELFGRAPH_TOOLS: "every" };
+    const res = cli([...kuzu, "mcp", "--no-read-only", "--no-allow-remote-code"], { env: { ...env, ...bad } });
+    const warnings = ["host", "port", "transport"].map(
+      (key) =>
+        `warning: SELFGRAPH_${key.toUpperCase()} is not a selfgraph setting and is ignored; did you mean '--${key}'?\n`,
+    );
+    expect(res.code).toBe(2);
+    expect(res.err.startsWith(`${warnings.join("")}error[invalid_setting]: tools must be one of core, write`)).toBe(
+      true,
     );
   });
 
@@ -1295,6 +1311,52 @@ describe("CLI settings", () => {
     const fromEnv = settingsFromEnv({ store: "neo4j", uri: "bolt://localhost:7687" }, { SELFGRAPH_NAMESPACE: "" });
     expect(() => buildGraph(fromEnv)).toThrow(/namespace cannot be empty/);
     expect(buildGraph({ ...neo4j, namespace: undefined as never }).namespace).toBe("default");
+  });
+
+  it("counts an empty variable as unset except the uri and the namespace", () => {
+    const keys = ["contradiction", "resolver", "schema", "instructions", "prompts"] as const;
+    const env = Object.fromEntries(keys.map((key) => [`SELFGRAPH_${key.toUpperCase()}`, ""]));
+    const checked = checkSettings(settingsFromEnv({ store: "kuzu", uri: "x.kuzu" }, env));
+    expect(keys.map((key) => checked[key])).toEqual([null, null, null, null, null]);
+    for (const key of ["uri", "namespace"]) {
+      const settings = settingsFromEnv({ store: "kuzu" }, { [`SELFGRAPH_${key.toUpperCase()}`]: "" });
+      expect(() => checkSettings(settings)).toThrow(expect.objectContaining({ field: key }));
+    }
+  });
+
+  it("names the field of a bad setting and the variable it came from", () => {
+    const bad = { level: "huge", max_tier: "huge", schema_mode: "loose", contradiction: "x", resolver: "x" };
+    for (const [key, value] of Object.entries({ ...bad, namespace: " team" })) {
+      const name = `SELFGRAPH_${key.toUpperCase()}`;
+      vi.stubEnv(name, value);
+      try {
+        expect(() => checkSettings(settingsFromEnv({ store: "kuzu", uri: "x.kuzu" }))).toThrow(
+          expect.objectContaining({ field: key, message: expect.stringMatching(new RegExp(` \\(from ${name}\\)$`)) }),
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    }
+    expect(() => checkSettings({ ...DEFAULT_SETTINGS, store: "kuzu", uri: "x.kuzu", level: "huge" })).toThrow(
+      expect.objectContaining({ field: "level", message: "level must be one of light, balanced, max, got 'huge'" }),
+    );
+  });
+
+  it("warns about a misspelt variable in fromEnv", async () => {
+    const logged: string[] = [];
+    const previous = setLogger((message) => logged.push(message));
+    vi.stubEnv("SELFGRAPH_NAMESPCE", "team");
+    try {
+      const graph = SelfGraph.fromEnv({ store: "kuzu", uri: ":memory:" });
+      expect(graph.namespace).toBe("default");
+      await graph.close();
+    } finally {
+      vi.unstubAllEnvs();
+      setLogger(previous);
+    }
+    expect(logged).toContain(
+      "SELFGRAPH_NAMESPCE is not a selfgraph setting and is ignored; did you mean 'SELFGRAPH_NAMESPACE'?",
+    );
   });
 
   it("lets a given LLM key ignore both key variables", async () => {

@@ -428,6 +428,21 @@ def test_misspelt_env_warns_and_drop_namespace_refuses(capsys, monkeypatch, tmp_
     )
 
 
+def test_mcp_warns_about_host_port_and_transport_variables(capsys, monkeypatch):
+    import selfgraph.mcp.server as srv
+
+    monkeypatch.setattr(srv, "run_stdio", lambda settings, **schedule: None)
+    for key in ("HOST", "PORT", "TRANSPORT"):
+        monkeypatch.setenv(f"SELFGRAPH_{key}", "x")
+    assert main(["--store", "kuzu", "--uri", "x.kuzu", "version"]) == 0
+    assert capsys.readouterr().err == ""
+    assert main(["--store", "kuzu", "--uri", "x.kuzu", "mcp"]) == 0
+    assert capsys.readouterr().err == "".join(
+        f"warning: SELFGRAPH_{key.upper()} is not a selfgraph setting and is ignored; did you mean '--{key}'?\n"
+        for key in ("host", "port", "transport")
+    )
+
+
 def test_the_migration_message_names_the_kuzu_install_for_a_uv_tool_install_first(capsys, monkeypatch, tmp_path):
     import importlib.util
 

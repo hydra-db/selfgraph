@@ -1101,6 +1101,7 @@ export function requireResolver(value: unknown): void {
   if (typeof (value as { resolve?: unknown } | null)?.resolve !== "function") {
     throw new ValidationError(
       `resolver must be 'exact', 'default', 'fuzzy', 'llm', or an EntityResolver, got ${typeName(value)}`,
+      { field: "resolver" },
     );
   }
 }

@@ -644,9 +644,12 @@ class SelfGraph:
         Returns:
             the constructed graph.
         """
-        from .runtime import build_graph, settings_from_env
+        from .runtime import build_graph, misspelt_env, misspelt_env_text, settings_from_env
 
-        return build_graph(settings_from_env(**overrides))
+        settings = settings_from_env(**overrides)
+        for name, meant in misspelt_env(settings.llm_api_key_env):
+            _log.warning(misspelt_env_text(name, meant))
+        return build_graph(settings)
 
     @classmethod
     def connect(cls, **settings: Unpack[_ConnectionOptions]) -> SelfGraph:
