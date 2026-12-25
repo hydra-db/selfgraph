@@ -542,12 +542,14 @@ found.hits[0].id  # "function:billing.chargecard"
   `known_at` read as in `retrieve`. An empty `query`, `types`, or `kinds`, an
   unknown kind, or a `k` below 1 raises `ValidationError`.
 
-**Cost.** Entities cost what seeding costs. Passages read every chunk of the
-quotable source versions once, a page of versions at a time, and keep only the
-chunks that share a word with the query. Each chunk's words are counted once
-per process and kept in memory by its section and text, up to 20,000 chunks, so
-later `search` and `retrieve` calls reuse them instead of splitting every chunk
-again. An edited chunk has new text and is counted afresh.
+**Cost.** Entities cost what seeding costs. On `SQLiteStore`, passages come from
+a [word index](backends.md#sqlite) in the file. On other stores, and with
+`as_of`, they read every chunk of the quotable source versions once, a page of
+versions at a time, and keep only the chunks that share a word with the query.
+Each chunk's words are then counted once per process and kept in memory by its
+section and text, up to 40,000 chunks, so later `search` and `retrieve` calls
+reuse them instead of splitting every chunk again. An edited chunk has new text
+and is counted afresh.
 
 CLI: `selfgraph search QUERY` ([flags](cli.md#search)). MCP: `search`.
 
