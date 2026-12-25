@@ -15,6 +15,7 @@ export {
   type CheckAnswerableOptions,
   type DiffOptions,
   type DropNamespaceOptions,
+  type ImportSnapshotOptions,
   SelfGraph,
   type SelfGraphOptions,
   type SuggestSchemaCountsOptions,
@@ -252,7 +253,7 @@ export type {
   Strategy,
 } from "./retrieval.js";
 export { markPartial } from "./retrieval.js";
-export { DEFAULT_SETTINGS, type GraphSettings, STORES, settingsFromEnv, version } from "./runtime.js";
+export { DEFAULT_SETTINGS, type GraphSettings, migrate, STORES, settingsFromEnv, version } from "./runtime.js";
 export {
   type ContradictionMode,
   Definition,

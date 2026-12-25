@@ -157,9 +157,10 @@ describe("built CLI against Kuzu", () => {
     expect(listed.code).toBe(0);
     const out = listed.out as { active: string; namespaces: { namespace: string }[] };
     expect(out.active).toBe("cli_ns_new");
+    const none = { relation_history: 0, preferences: 0, preference_history: 0, decisions: 0, sources: 0, passages: 0 };
     expect(out.namespaces.filter((n) => n.namespace.startsWith("cli_ns_"))).toEqual([
-      { namespace: "cli_ns_a", entities: 2, relations: 0 },
-      { namespace: "cli_ns_b", entities: 1, relations: 0 },
+      { namespace: "cli_ns_a", entities: 2, relations: 0, ...none },
+      { namespace: "cli_ns_b", entities: 1, relations: 0, ...none },
     ]);
   });
 

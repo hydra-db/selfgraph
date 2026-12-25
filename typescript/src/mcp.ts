@@ -586,8 +586,8 @@ export const TOOLS: Tool[] = [
   tool({
     name: "list_namespaces",
     description:
-      "List the namespaces in the store that hold data, each a separate graph, with its entity and current relation " +
-      "counts. active is the namespace the other tools read and write; use_namespace switches it.",
+      "List the namespaces in the store that hold data, each a separate graph, with its counts by kind. active is the " +
+      "namespace the other tools read and write; use_namespace switches it.",
     input: {},
     run: (g) => namespaceListing(g, pinnedNamespace(settings ?? settingsFromEnv())),
   }),

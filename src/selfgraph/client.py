@@ -1412,8 +1412,9 @@ class SelfGraph:
     async def namespaces(self) -> list[NamespaceInfo]:
         """List every namespace in the store that holds entities, sources, or decisions, not only this graph's.
 
-        Each one carries its entity and current relation counts, read with a few count queries rather than a read of
-        every item. A namespace with nothing stored is not listed.
+        Each one carries its counts of entities, current relations and preferences, their retired versions, decisions,
+        sources, and passages, read with a few count queries rather than a read of every item. A namespace with nothing
+        stored is not listed.
 
         @return (list[NamespaceInfo]): the namespaces in name order.
         """
@@ -1480,9 +1481,9 @@ class SelfGraph:
     @_store_call
     @counted("import_snapshot")
     async def import_snapshot(
-        self, rows: Sequence[SnapshotRow | dict[str, Any]], **options: Unpack[_NoOptions]
+        self, rows: Sequence[SnapshotRow | dict[str, Any]], *, replace: bool = False, **options: Unpack[_NoOptions]
     ) -> SnapshotImport:
-        """Restore an export_snapshot into this graph's namespace, which must hold no data.
+        """Restore an export_snapshot into this graph's namespace, which must hold no data unless replace is passed.
 
         Rows are written as stored, with their ids, versions, and timestamps; nothing is extracted, merged, or
         validated against the schema. The namespace may differ from the one the snapshot was exported from. The
@@ -1491,19 +1492,35 @@ class SelfGraph:
         anything is written.
 
         @param rows (Sequence[SnapshotRow | dict[str, Any]]): the rows export_snapshot returned, or their JSON objects.
+        @param replace (bool): drop what the namespace holds and restore the snapshot in its place, in one
+            transaction on transactional stores; on an auto-commit store a failed restore leaves the namespace dropped.
         @return (SnapshotImport): the nodes and edges written.
         """
-        check_options("import_snapshot", options, [])
+        check_options("import_snapshot", options, ["replace"])
+        _ops._require_bool("replace", replace)
         checked = check_snapshot(rows)
         async with self._writing():
             if not self._ready:
                 await self._prepare(snapshot_schema(checked))
             _warm_write_patterns()
-            written = await self._run_tx(lambda tx: restore_rows(tx, self.namespace, checked), True)
+            written = await self._run_tx(lambda tx: self._restore(tx, checked, replace), True)
             if self._schema is None:
                 await self._load_schema()
             self._ready = True
         return written
+
+    async def _restore(self, tx: GraphPrimitives, rows: list[dict[str, Any]], replace: bool) -> SnapshotImport:
+        """Write checked snapshot rows into the namespace, first dropping what it holds when replace is set.
+
+        @param tx (GraphPrimitives): the write's transaction.
+        @param rows (list[dict[str, Any]]): node and edge rows from check_snapshot.
+        @param replace (bool): drop the namespace first, storing this graph's schema again when it has one.
+        @return (SnapshotImport): the nodes and edges written.
+        """
+        if replace:
+            await drop_rows(tx, self.namespace)
+            await self._save_schema(tx)
+        return await restore_rows(tx, self.namespace, rows)
 
     @_store_call
     @counted("drop_namespace")

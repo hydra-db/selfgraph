@@ -1084,6 +1084,7 @@ class MigrateAttributesResult(BaseModel):
     dry_run: bool
     entities: int = 0
     conflicts: list[str] = Field(default_factory=list)
+    warnings: list[InsertWarning] = Field(default_factory=list)
 
 
 class RenameTypeResult(BaseModel):
@@ -1869,6 +1870,12 @@ class NamespaceInfo(BaseModel):
     namespace: str
     entities: int
     relations: int
+    relation_history: int
+    preferences: int
+    preference_history: int
+    decisions: int
+    sources: int
+    passages: int
 
 
 class DropNamespaceResult(BaseModel):

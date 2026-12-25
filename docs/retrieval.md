@@ -990,7 +990,13 @@ for moving a namespace to another store.
 - `import_snapshot` writes the rows as stored, in one transaction, without
   extraction, merging, or schema checks. The namespace must hold no data, and
   may differ from the one in the header. Every edge row's endpoints must be
-  node rows in the same snapshot, or nothing is written.
+  node rows in the same snapshot, and a node row may not repeat the label and
+  id of an earlier one, or nothing is written.
+- `replace=True` (`{ replace: true }` in TypeScript) checks the rows, then drops
+  what the namespace holds and restores the snapshot in the same transaction,
+  so a failed import leaves the old data in place. On the auto-commit stores
+  (HydraDB, Kuzu, FalkorDB) the drop and the import are not one unit, and a
+  failed import leaves the namespace dropped; export it first.
 - Edge keys (`EdgeKey` nodes, Kuzu table `E`) and entity keys (`EntityKey`
   nodes) are not exported; `import_snapshot` writes them again as it writes the
   edges and entities.
@@ -1004,8 +1010,11 @@ for moving a namespace to another store.
   restores the snapshot's schema and uses it.
 
 `selfgraph export snapshot FILE` writes the rows as JSONL, one row per line, to
-`FILE`, or to stdout without one or for `-`. `selfgraph import snapshot FILE` restores
-them into the active namespace; `-` reads stdin.
+`FILE`, or to stdout without one or for `-`. When the namespace holds nothing
+and `FILE` exists, it fails with `invalid_argument` on field `file` and leaves
+the file alone, so a mistyped `--namespace` does not replace a backup with an
+empty one; `--force` writes it anyway. `selfgraph import snapshot FILE` restores
+them into the active namespace; `-` reads stdin. `--replace` passes `replace`.
 
 ## Dropping a namespace
 
