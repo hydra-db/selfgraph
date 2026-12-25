@@ -979,6 +979,8 @@ class CodeFile(BaseModel):
 class CodeTotals(BaseModel):
     files: dict[str, int] = Field(default_factory=dict)
     skipped: int = 0
+    skipped_by_reason: dict[str, int] = Field(default_factory=dict)
+    calls: dict[str, int] = Field(default_factory=dict)
     entities: int = 0
     relations: int = 0
     retired: int = 0
@@ -1739,6 +1741,7 @@ class ImpactedEntity(BaseModel):
 class ImpactResult(BaseModel):
     start: Entity
     reached: list[ImpactedEntity] = Field(default_factory=list)
+    notices: list[CodeNotice] = Field(default_factory=list)
     truncated: bool = False
 
 

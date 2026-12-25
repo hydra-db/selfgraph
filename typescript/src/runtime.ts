@@ -297,7 +297,7 @@ export function codeRoots(
 }
 
 /**
- * Shorten a code index result for an agent: counts by status, the files that changed, and every skip and notice.
+ * Shorten a code index result for an agent: counts by status, calls, the files that changed, and every skip and notice.
  *
  * @param result (CodeIndexResult): the result.
  * @return (Record<string, unknown>): the summary.
@@ -306,6 +306,7 @@ export function codeSummary(result: CodeIndexResult): Record<string, unknown> {
   return {
     roots: result.roots,
     counts: result.totals.files,
+    calls: result.totals.calls,
     changed: result.files
       .filter((f) => f.status !== "unchanged")
       .map((f) => ({ path: f.path, status: f.status, entities: f.entities, relations: f.relations })),

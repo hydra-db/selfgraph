@@ -18,7 +18,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, normalize, resolve } from "node:path";
+import { basename, dirname, extname, join, normalize, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import type { Command, OptionValues } from "@commander-js/extra-typings";
@@ -102,7 +102,7 @@ import {
 } from "./models.js";
 import { fromNeo4jOntology, toNeo4jOntology } from "./neo4jSchema.js";
 import { DECISION_CLEARABLE, missingEntity, PREFERENCE_CLEARABLE, requireChanges, VALID_MODES } from "./ops.js";
-import { COLORS, colorOn, dumps, OUTPUTS, outputMode, paint, summary, toJsonable } from "./output.js";
+import { COLORS, colorOn, count, dumps, OUTPUTS, outputMode, paint, summary, toJsonable } from "./output.js";
 import type { GraphStore } from "./protocols.js";
 import { RESOLVER_MODES, type ResolverMode } from "./resolution.js";
 import { DEFAULT_PAGE_LIMIT, type GetOptions, MAX_PAGE_LIMIT } from "./resources/common.js";
@@ -203,6 +203,18 @@ const USAGE_CODES: ReadonlySet<string> = new Set([
   "invalid_prompt_template",
 ]);
 const NEO4J_KEYS = ["node_types", "relationship_types", "patterns", "constraints", "nodeTypes", "relationshipTypes"];
+const SOURCE_EXTENSIONS = new Set([
+  ".astro",
+  ".clj",
+  ".erl",
+  ".groovy",
+  ".hs",
+  ".ipynb",
+  ".ml",
+  ".svelte",
+  ".vue",
+  ".zig",
+]);
 const LOGGED_WARNINGS = ["basic_extraction", "ner_extraction", "caseless_script", "extraction_partial_failure"];
 let holdLogged = false;
 const QUERY_EXAMPLES = `
@@ -1182,6 +1194,42 @@ function inserted<T extends InsertResult | SyncResult | CodeIndexResult>(result:
   return result;
 }
 
+/**
+ * Log a code index run's warnings, then note on stderr each file's notices and the source files no parser reads.
+ *
+ * @param cmd (Command): the command being run.
+ * @param result (CodeIndexResult): the run's result.
+ * @return (CodeIndexResult): the same result, its warnings worded for the CLI.
+ */
+function codeReported(cmd: { optsWithGlobals(): GlobalOptions }, result: CodeIndexResult): CodeIndexResult {
+  inserted(result);
+  const found = new Map<string, string[]>();
+  for (const n of result.notices) found.set(n.path, [...(found.get(n.path) ?? []), n.message]);
+  for (const [path, messages] of found) {
+    const more = messages.length > 1 ? `, and ${messages.length - 1} more` : "";
+    note(cmd, `${path || "./"}: ${count(messages.length, "notice")}: ${messages[0]}${more}`);
+  }
+  const extensions = new Map<string, number>();
+  for (const s of result.skipped) {
+    const ext = extname(s.path).toLowerCase();
+    if (ext && (s.reason === "no_grammar" || (s.reason === "unsupported" && SOURCE_EXTENSIONS.has(ext)))) {
+      extensions.set(ext, (extensions.get(ext) ?? 0) + 1);
+    }
+  }
+  if (extensions.size) {
+    const counts = [...extensions]
+      .sort(([a], [b]) => comparePy(a, b))
+      .map(([ext, n]) => `${ext} ${n}`)
+      .join(", ");
+    const total = count(
+      [...extensions.values()].reduce((a, b) => a + b, 0),
+      "source file",
+    );
+    note(cmd, `${total} not indexed, as no parser reads them: ${counts}`);
+  }
+  return result;
+}
+
 type PruneFlags = {
   minRelevance?: number;
   olderThan?: string;
@@ -1645,16 +1693,22 @@ export function codeStamps(roots: string[], patterns: string[]): Map<string, str
  * @param graph (SelfGraph): the open graph.
  * @param directories (string[]): the roots.
  * @param o (CodeFlags): the command's flags; watchInterval holds the seconds between polls, or undefined for 2.
+ * @param report ((result: CodeIndexResult) => CodeIndexResult): prints each run's warnings and notes.
  * @return (AsyncGenerator<string>): one line per file each run added, updated, or removed.
  */
-export async function* watchCode(graph: SelfGraph, directories: string[], o: CodeFlags): AsyncGenerator<string> {
+export async function* watchCode(
+  graph: SelfGraph,
+  directories: string[],
+  o: CodeFlags,
+  report: (result: CodeIndexResult) => CodeIndexResult = inserted,
+): AsyncGenerator<string> {
   const seconds = o.watchInterval ?? 2;
   let seen: Map<string, string> | null = null;
   for (;;) {
     const [real] = await checkRoots(directories);
     const found = codeStamps(real, o.ignore);
     if (seen === null || seen.size !== found.size || [...found].some(([path, stamp]) => seen!.get(path) !== stamp)) {
-      for (const entry of inserted(await graph.code.index(directories, codeOptions(o))).files) {
+      for (const entry of report(await graph.code.index(directories, codeOptions(o))).files) {
         if (entry.status !== "unchanged") yield changedLine(entry.status, entry.path, entry.source_diff);
       }
       seen = found;
@@ -1677,14 +1731,14 @@ async function codeCommand(cmd: { optsWithGlobals(): GlobalOptions }, directorie
   }
   if (o.watch === undefined) {
     return emit(cmd, async (g) => {
-      const result = inserted(await g.code.index(directories, codeOptions(o)));
+      const result = codeReported(cmd, await g.code.index(directories, codeOptions(o)));
       if (!result.files.length) note(cmd, "code index found no file it can index");
       return result;
     });
   }
   const graph = SelfGraph.connect(connectSettings(cmd));
   try {
-    for await (const line of watchCode(graph, directories, o)) await writeOut(`${line}\n`);
+    for await (const line of watchCode(graph, directories, o, (r) => codeReported(cmd, r))) await writeOut(`${line}\n`);
   } finally {
     await graph.close();
   }
@@ -3353,12 +3407,7 @@ export function buildParser(): Command<[], GlobalOptions> {
         };
         if (id !== undefined) {
           const result = await g.code.impact(id, options);
-          if (options.types === null && !options.tests && result.start.type === "File" && !result.reached.length) {
-            note(
-              cmd,
-              `${pyRepr(result.start.id)} is a file, and impact found no calls to follow from it; pass --relation-type IMPORTS, or the id of a declaration in it`,
-            );
-          }
+          for (const n of result.notices) note(cmd, n.message);
           return result;
         }
         const range = o.diff === true ? "HEAD" : o.diff!;

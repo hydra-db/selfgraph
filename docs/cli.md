@@ -109,7 +109,7 @@ Text mode summarizes these results, the same way in both CLIs:
 | `search` | One line per hit: kind, id (the source id for a passage), score to three decimals, and matched terms; then `N hits` and any `reason`. |
 | `upsert` and `insert` | `source ID (VERSION)`, then counts of the entities and relations it created, updated, or left unchanged, preferences and decisions when there are any, and `retired: N relations` when the source lost some. |
 | `sync` and `code commits` | One line per changed source, such as `added notes.md (2 added, 0 kept, 0 retired)`, then a total such as `3 sources: 1 added, 2 unchanged`. |
-| `code index` | One line per changed file, then a total with the file statuses, skipped files, entities, and relations. |
+| `code index` | One line per changed file, then a total with the file statuses, skipped files by reason, entities, and relations. |
 | `readiness` | `ready:` with the namespace, store, and counts, or `not ready:` with why, then one `lint CODE: COUNT` line per lint issue. |
 | An entity, a relation, or a list or page of them | One line each: `ID  NAME  (TYPE)` or `ID  FROM -[TYPE]-> TO`, then `next cursor: ...` when there is one. |
 
@@ -123,8 +123,8 @@ stdout does not change, and `-q` hides the line.
 | Command | Prints a note when |
 |---------|--------------------|
 | `retrieve` | Nothing reached the context. It gives the result's [`reason`](retrieval.md). |
-| `code index` | It found no file it can index. |
-| `code impact ID` | `ID` is a file and no call was followed from it. |
+| `code index` | It found no file it can index; once per file with [notices](code.md#sources-and-evidence), with their count and the first one; and once for the source files no parser reads (Swift, Dart, R, and SQL, and `.vue`, `.svelte`, `.astro`, `.ipynb`, and a few other source extensions), with a count per extension. `--watch` prints them on every run. |
+| `code impact ID` | The result has [`notices`](code.md#impact): `ID` is a file or not code and nothing was reached, it is no longer in the code, or calls named like it were not resolved. |
 | `drop-namespace` | The namespace holds nothing, as when its name is misspelt. |
 | `insert text TEXT` | `TEXT` is the path of a file, since only the path is stored as text. |
 | `diff` without `--json` | Always, one for each kind of change it cannot show. |
@@ -460,8 +460,8 @@ selfgraph --store kuzu --uri code.kuzu --namespace myapp code index ./api ./lib 
 Runs [`graph.code.index`](code.md) on one directory or remote git URL, or up to
 eight roots that form one graph, and prints JSON, with each warning on stderr.
 Retirements print one line per file that retired relations, with their count,
-and the JSON `totals` counts files by status, entities, relations, and
-retirements for the run.
+and the JSON `totals` counts files by status, skipped files by reason, resolved
+and unresolved calls, entities, relations, and retirements for the run.
 For example, `selfgraph code index https://example.test/team/app.git --ref v1`.
 Remote roots fetch a fresh shallow checkout and clean it up after indexing.
 `--watch` requires local roots; remote roots fail with `invalid_argument`.
@@ -495,7 +495,7 @@ selfgraph --store kuzu --uri code.kuzu --namespace myapp code impact function:sr
 
 Runs [`graph.code.impact`](code.md#impact) and prints the result as JSON: the
 start, each entity reached with its `distance` and the `via` relation that
-first reached it, and `truncated`.
+first reached it, `notices`, each also printed as a note, and `truncated`.
 
 ```bash
 selfgraph --store kuzu --uri code.kuzu --namespace myapp code impact --diff main...HEAD

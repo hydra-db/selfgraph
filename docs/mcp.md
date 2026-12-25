@@ -764,7 +764,7 @@ model access edges use the same [code conventions](code.md#table-mappings).
   call fails with `invalid_argument`, so a server started there cannot read a
   whole disk.
 - Unchanged files cost no write ([incremental runs](code.md#incremental-runs)).
-- It returns `roots`, `counts` by status, `changed` (each file that was added,
+- It returns `roots`, `counts` by status, `calls` (resolved and unresolved), `changed` (each file that was added,
   updated, or removed, with its entity and relation counts), `skipped`,
   `notices`, `ignored`, and `warnings`, instead of every file.
 

@@ -26,7 +26,7 @@ from . import _ops
 from ._context import CONTEXT_FORMATS
 from ._diagram import DIAGRAM_FORMATS, graph_html, neighbors_dot, neighbors_mermaid, subgraph_dot, subgraph_mermaid
 from ._diff import timeline_view
-from ._human import COLORS, OUTPUTS, color_on, output_mode, paint, summary, write_note
+from ._human import COLORS, OUTPUTS, _count, color_on, output_mode, paint, summary, write_note
 from ._install import (
     _ARG_SETTINGS,
     AGENTS,
@@ -168,6 +168,7 @@ _OBJECT_TYPES = {
 _CONTRADICTION_HELP = "how to handle a contradicting relation; llm also judges with no max_count (default warn)"
 _RETIRED_HINT = "use relation versions or relation list --include-invalidated"
 _NEO4J_KEYS = ("node_types", "relationship_types", "patterns", "constraints", "nodeTypes", "relationshipTypes")
+_SOURCE_EXTENSIONS = frozenset({".astro", ".clj", ".erl", ".groovy", ".hs", ".ipynb", ".ml", ".svelte", ".vue", ".zig"})
 _LOGGED_WARNINGS = ("basic_extraction", "ner_extraction", "caseless_script", "extraction_partial_failure")
 _HOLD_LOGGED: ContextVar[bool] = ContextVar("selfgraph_hold_logged", default=False)
 _SCHEMA_HELP = """schema: print the active schema (--schema FILE), or null
@@ -662,6 +663,33 @@ def _inserted(result: _Logged) -> _Logged:
     for w in surfaced(result).warnings:
         if w.code not in _LOGGED_WARNINGS:
             logging.getLogger("selfgraph").warning("%s: %s", w.code, w.message)
+    return result
+
+
+def _code_reported(args: argparse.Namespace, result: CodeIndexResult) -> CodeIndexResult:
+    """Log a code index run's warnings, then note on stderr each file's notices and the source files no parser reads.
+
+    @param args (argparse.Namespace): the parsed code index command.
+    @param result (CodeIndexResult): the run's result.
+    @return (CodeIndexResult): the same result, its warnings worded for the CLI.
+    """
+    _inserted(result)
+    found: dict[str, list[str]] = {}
+    for notice in result.notices:
+        found.setdefault(notice.path, []).append(notice.message)
+    for path, messages in found.items():
+        more = f", and {len(messages) - 1} more" if len(messages) > 1 else ""
+        _note(args, f"{path or './'}: {_count(len(messages), 'notice')}: {messages[0]}{more}")
+    extensions = Counter(
+        ext
+        for s in result.skipped
+        if (ext := os.path.splitext(s.path)[1].lower())
+        and (s.reason == "no_grammar" or (s.reason == "unsupported" and ext in _SOURCE_EXTENSIONS))
+    )
+    if extensions:
+        counts = ", ".join(f"{ext} {n}" for ext, n in sorted(extensions.items()))
+        total = _count(sum(extensions.values()), "source file")
+        _note(args, f"{total} not indexed, as no parser reads them: {counts}")
     return result
 
 
@@ -1287,7 +1315,7 @@ async def _code_watch(graph, args) -> AsyncIterator[str]:
     while True:
         found = _code_stamps(args.directories, args.ignore or [])
         if found != seen:
-            for entry in _inserted(await graph.code.index(args.directories, **_code_options(args))).files:
+            for entry in _code_reported(args, await graph.code.index(args.directories, **_code_options(args))).files:
                 if entry.status != "unchanged":
                     yield _changed_line(entry.status, entry.path, entry.source_diff)
             seen = found
@@ -1316,12 +1344,8 @@ async def _code_impact(graph, args):
     }
     if args.id is not None:
         result = await graph.code.impact(args.id, **options)
-        if options["types"] is None and not args.tests and result.start.type == "File" and not result.reached:
-            _note(
-                args,
-                f"{result.start.id!r} is a file, and impact found no calls to follow from it; pass --relation-type "
-                "IMPORTS, or the id of a declaration in it",
-            )
+        for notice in result.notices:
+            _note(args, notice.message)
         return result
     revisions, field = (args.diff, "diff") if args.since is None else (f"{args.since}...HEAD", "since")
     diff = git_diff(revisions, field)
@@ -1357,7 +1381,7 @@ async def _code_index(graph, args):
     if args.watch and any(remote_name(root) is not None for root in args.directories):
         raise ValidationError("watch requires local code roots", field="watch")
     if not args.watch:
-        result = _inserted(await graph.code.index(args.directories, **_code_options(args)))
+        result = _code_reported(args, await graph.code.index(args.directories, **_code_options(args)))
         if not result.files:
             _note(args, "code index found no file it can index")
         return result

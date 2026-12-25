@@ -869,8 +869,8 @@ The message names the source and the stored version id.
 
 #### `grammar_missing`
 
-`code.index` parsed no file, because no grammar is installed for the languages of
-the files it found. Install them with `pip install "selfgraph[code]"` in Python,
+`code.index` skipped files because no grammar is installed for their language.
+The message names each such language with its file count. Install them with `pip install "selfgraph[code]"` in Python,
 or `web-tree-sitter` and the grammar packages of your languages in TypeScript.
 
 The files are listed in `skipped` with the reason `grammar_missing` and keep what

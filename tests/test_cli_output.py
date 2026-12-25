@@ -58,7 +58,14 @@ CODE = {
         {"path": "a.py", "status": "updated", "source_diff": {"added": ["x"], "kept": ["y", "z"], "retired": []}},
         {"path": "b.py", "status": "unchanged", "source_diff": None},
     ],
-    "totals": {"files": {"updated": 1, "unchanged": 1}, "skipped": 2, "entities": 5, "relations": 1, "retired": 0},
+    "totals": {
+        "files": {"updated": 1, "unchanged": 1},
+        "skipped": 2,
+        "skipped_by_reason": {"too_large": 1, "unsupported": 1},
+        "entities": 5,
+        "relations": 1,
+        "retired": 0,
+    },
 }
 NOT_READY = {
     "ready": False,
@@ -109,7 +116,8 @@ DELETED = {"deleted_entities": 1, "deleted_relation_versions": 0, "warnings": []
         (
             CODE,
             {},
-            "updated a.py (1 added, 2 kept, 0 retired)\n2 files: 1 updated, 1 unchanged, 2 skipped; 5 entities, 1 relation",
+            "updated a.py (1 added, 2 kept, 0 retired)\n2 files: 1 updated, 1 unchanged, 2 skipped (1 too_large, 1 unsupported); "
+            "5 entities, 1 relation",
         ),
         (NOT_READY, {}, "not ready: namespace empty on SQLiteStore holds no entities\nlint orphan_entity: 2"),
         (UNREACHABLE, {"quiet": True}, "not ready: the store is unreachable: connection refused"),
