@@ -15,7 +15,7 @@ print(result.context)
 |-------|-------|
 | `reason` | `None` (`null` in TypeScript) when any record reached the context, whatever the format; otherwise `empty_graph`, `no_seeds_matched`, or `no_visible_context`. |
 | `query`, `strategy` | The query and strategy used. |
-| `seeds` | The seed entities as `{id, score, entity}`, best first. |
+| `seeds` | The seed entities as `{id, score, matched, entity}`, best first. `matched` lists the query words the entity holds, empty for a seed found another way. |
 | `subgraph` | The collected `entities`, `relations`, `preferences`, and `decisions`. A decision is collected when the walk keeps one of its step relations or reaches its actor, outcome, or an alternative entity, at most `max_nodes` of them through entities alone. Decisions come nearest first, by the closest of their actor, outcome, alternatives, and step endpoints, then by id. |
 | `context` | The rendered source passages and graph records. Defaults to the prompt format. |
 | `context_records` | The ordered, complete context records as `{kind, id, text, labels, n, source_id, source_version, source_ids}`. Passage IDs are chunk IDs and `n` is null when unnumbered. See [citing the context](#citing-the-context) for the source fields. |
@@ -374,6 +374,11 @@ TypeScript uses `graph.checkCitations(answer, result)` and `checkCitations`.
 `result.tiers["seeds"]` names the tier that ran. With no schema, `synonyms` has
 nothing to add and reports `bm25`.
 
+In `retrieve`, when a seed matches a word of the query, the seeds that match
+only on a number standing alone in a string property are left out, so
+`revenue in 2024` does not seed a person whose phone is `555 2024`. `2024` on
+its own still seeds that person, and `search` keeps them all.
+
 Every tier leaves out an entity whose evidence all comes from replaced source
 versions and that no current relation names, such as a function of a deleted
 file. An entity with no evidence, such as one created by hand, still seeds.
@@ -426,7 +431,7 @@ before `budget_tokens` cuts them, so the best records survive a tight budget.
 | Tier | Scores each record by |
 |------|-----------------------|
 | `off` (default) | Nothing. Records keep the nearest first order, with the best seed's entity record first when it has aliases or properties. |
-| `lexical` | BM25 of the query against the record's text, ignoring a plain plural ending. |
+| `lexical` | BM25 of the query against the record's text, ignoring a plain plural ending. An entity record is scored without its `[Type]` label. |
 | `embeddings` | Cosine similarity of the query and the record, by your `embedder=`. |
 
 ```python
@@ -515,7 +520,8 @@ found.hits[0].id  # "function:billing.chargecard"
 
 - Entities come from the [seeding tiers](#seeding-tiers), with their seed
   score. `types` keeps only those types and their schema subtypes, ignoring
-  case, a schema alias matching its type. `kinds` takes `entity`, `passage`, or both (the default).
+  case, a schema alias matching its type. `types` does not filter passages, so
+  pass `kinds=["entity"]` (`--kind entity`) for entities only. `kinds` takes `entity`, `passage`, or both (the default).
 - Passages are the chunks of every source version `retrieve` could quote,
   scored by BM25 against the chunk text. A passage that holds two query words
   next to each other, in the query's order, gets a bonus for each such pair, so
@@ -528,7 +534,8 @@ found.hits[0].id  # "function:billing.chargecard"
   full-width `Ｈｙｄｒａ`; other scripts keep their marks, so Cyrillic `мой` and `мои` differ. Chinese,
   Japanese, Korean, Thai, Lao, Khmer, and Burmese text is matched by overlapping
   character pairs, combining marks counted as characters, so `火箭` and `ธนาคาร`
-  find a passage that holds them inside a longer run. Tokens are computed when a
+  find a passage that holds them inside a longer run. A query of one such
+  character, such as `猫`, finds a passage that holds it. Tokens are computed when a
   query runs and never stored, so nothing needs reindexing.
 - Matching is code aware: a query word with an inner case change also counts
   as its parts, so `chargeCard` finds `charge_card`, and `charge card` finds

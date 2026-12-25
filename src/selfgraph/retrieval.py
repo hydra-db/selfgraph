@@ -483,6 +483,37 @@ def _entity_doc(e: Entity) -> tuple[str, list[str]]:
     return _plain(text), _token_list(text)
 
 
+def _seed_matches(
+    scored: list[tuple[Entity, float]], tokens: set[str], exact: set[str]
+) -> tuple[list[tuple[Entity, float]], dict[str, list[str]]]:
+    """Drop the seeds matched only on a number standing alone in a property when another matches on a word.
+
+    @param scored (list[tuple[Entity, float]]): the seeds with their scores, best first.
+    @param tokens (set[str]): the query tokens they were matched on.
+    @param exact (set[str]): short query tokens that seed an entity whose whole name equals one.
+    @return (tuple[list[tuple[Entity, float]], dict[str, list[str]]]): the seeds kept, and the query tokens each holds.
+    """
+    matched: dict[str, list[str]] = {}
+    worded: set[str] = set()
+    for e, _ in scored:
+        folded, doc = _entity_doc(e)
+        name = _plain(e.name)
+        matched[e.id] = sorted({*_matched(tokens, folded, _stems(doc)), *({name} & exact)})
+        words = _token_list(" ".join([e.name, e.type, *e.aliases]))
+        words += [
+            t
+            for _, v in sorted(e.properties.items())
+            if isinstance(v, str)
+            for t in _token_list(v)
+            if not (t.isascii() and t.isdigit())
+        ]
+        if name in exact or _matched(tokens, " ".join(words), _stems(words)):
+            worded.add(e.id)
+    if worded:
+        scored = [(e, s) for e, s in scored if e.id in worded or not matched[e.id]]
+    return scored, matched
+
+
 def _keep_seed_candidates(
     entities: Iterable[Entity],
     docs: list[tuple[str, list[str]]] | None,
@@ -571,13 +602,14 @@ def _format_props(props: dict) -> str:
     )
 
 
-def _entity_line(entity: Entity) -> str:
+def _entity_line(entity: Entity, typed: bool = True) -> str:
     """Render an entity context line with its type, aliases, and properties.
 
     @param entity (Entity): the entity to render.
+    @param typed (bool): show the type after the name.
     @return (str): the line, as in "Ann [Person] (aka Annie) {title=CTO}".
     """
-    line = f"{entity.name} [{entity.type}]"
+    line = f"{entity.name} [{entity.type}]" if typed else entity.name
     if entity.aliases:
         line += f" (aka {', '.join(entity.aliases)})"
     props = _format_props(entity.properties)
@@ -2484,7 +2516,12 @@ def _diversify(texts: list[str], scores: list[float], diversity: float) -> list[
 
 
 async def _rerank(
-    graph: SelfGraph, tier: str, diversity: float, query: str, records: list[ContextRecord]
+    graph: SelfGraph,
+    tier: str,
+    diversity: float,
+    query: str,
+    untyped: Mapping[str, str],
+    records: list[ContextRecord],
 ) -> list[ContextRecord]:
     """Reorder the passages among themselves and the graph records among themselves by relevance to the query.
 
@@ -2492,13 +2529,15 @@ async def _rerank(
     @param tier (str): "off" to score by the given order, "lexical", "embeddings", or "custom".
     @param diversity (float): the weight of word overlap between records, or 0 to order by relevance alone.
     @param query (str): the query, or the seed entities' names and aliases.
+    @param untyped (Mapping[str, str]): each entity record's text without its type, which the lexical tier scores.
     @param records (list[ContextRecord]): the candidate context records, passages first.
     @return (list[ContextRecord]): the records, passages still first, best first, ties in their given order.
     """
     if tier == "off":
         scores = [float(-i) for i in range(len(records))]
     else:
-        scores = await _rerank_scores(graph, tier, query, [record.text for record in records])
+        texts = [untyped.get(r.id, r.text) if tier == "lexical" and r.kind == "entity" else r.text for r in records]
+        scores = await _rerank_scores(graph, tier, query, texts)
     order = sorted(range(len(records)), key=lambda i: (records[i].kind != "passage", -scores[i]))
     if diversity:
         split = sum(record.kind == "passage" for record in records)
@@ -2884,6 +2923,7 @@ async def retrieve(
     valid = None if asked is None else await _ops.preferences_as_of(graph.store, ns, asked)
     matched: list[DecisionTrace] = []
     weak: set[str] = set()
+    seed_words: dict[str, list[str]] = {}
     if query is None:
         seeds_scored = await _id_seeds(graph, ns, entity_ids or [])
         topic = " ".join(n for e, _ in seeds_scored for n in (e.name, *e.aliases))
@@ -2891,7 +2931,8 @@ async def retrieve(
         seed_tier = "entity_ids"
     else:
         topic, query_tokens = query, _tokens(_code_words(query))
-        seeds_scored, seed_tier, _ = await _seed(graph, ns, query, k, seeds, asked, valid)
+        seeds_scored, seed_tier, seed_tokens = await _seed(graph, ns, query, k, seeds, asked, valid)
+        seeds_scored, seed_words = _seed_matches(seeds_scored, seed_tokens, _short_tokens(query))
         weak = _weak_seeds(seeds_scored, seed_tier, query_tokens, _short_tokens(query))
         seeds_scored, matched = await _record_seeds(graph, ns, query_tokens, seeds_scored, k, as_of, asked, valid)
     seed_ids = [e.id for e, _ in seeds_scored]
@@ -2950,7 +2991,11 @@ async def retrieve(
         preferences = [p for p in preferences if p.subject_entity in names and p.value_entity in names]
     hubs = {h for h in hubs if h in dist}
     marked = hubs - set(seed_ids)
-    order = None if rerank == "off" and not diversity else partial(_rerank, graph, rerank, diversity, topic)
+    order = (
+        None
+        if rerank == "off" and not diversity
+        else partial(_rerank, graph, rerank, diversity, topic, {e.id: _entity_line(e, typed=False) for e in entities})
+    )
     facts = [x.id for group in (entities, relations, preferences, decisions) for x in group]
     conflicts = await _conflicts(graph, ns, relations, as_of)
     conflicts = sorted([*conflicts, *_preference_conflicts(preferences)], key=lambda c: (c.endpoint, c.type, c.side))
@@ -3003,7 +3048,10 @@ async def retrieve(
         reason=reason,
         query=query or "",
         strategy=strategy,
-        seeds=[RetrievalSeed(id=e.id, score=s, entity=shown.get(e.id, e)) for e, s in seeds_scored],
+        seeds=[
+            RetrievalSeed(id=e.id, score=s, matched=seed_words.get(e.id, []), entity=shown.get(e.id, e))
+            for e, s in seeds_scored
+        ],
         subgraph=subgraph,
         context=context,
         tiers={"seeds": seed_tier, "traversal": strategy, "rerank": rerank},
@@ -3032,23 +3080,24 @@ async def _passage_hits(
     query_tokens: set[str],
     k: int,
     as_of: AsOf | None,
-    lone: bool = False,
     pairs: Sequence[tuple[str, str]] = (),
     held: Mapping[str, list[tuple[str, str, str]]] | None = None,
 ) -> list[SearchHit]:
     """Score every quotable chunk in the namespace by BM25 against the query, one hit per text at its lowest chunk id.
+
+    A lone unspaced-script query character counts once for each time a chunk holds it, as _holds finds it.
 
     @param graph (SelfGraph): the open graph.
     @param ns (str): the namespace to read.
     @param query_tokens (set[str]): the query tokens.
     @param k (int): the most passages to keep.
     @param as_of (AsOf | None): read only the source versions quotable at this time, as retrieve does.
-    @param lone (bool): also keep a chunk when it holds a lone unspaced-script query character.
     @param pairs (Sequence[tuple[str, str]]): the query's adjacent stem pairs, from _query_pairs, for the phrase bonus.
     @param held (Mapping[str, list[tuple[str, str, str]]] | None): chunk texts already read by version, not read again.
     @return (list[SearchHit]): the best k passage hits, ties by chunk id.
     """
     terms, stats = _stems(query_tokens), None
+    lone = [t for t in terms if len(t) == 1 and _UNSPACED.match(t)]
     found: dict[str, tuple[str, SearchPassage, tuple[int, dict[str, int], bytes]]] = {}
     seen_texts: set[str] = set()
     async for page in _ops.scan_nodes(graph.store, ns, L_SOURCE_VERSION):
@@ -3058,12 +3107,13 @@ async def _passage_hits(
             for section, text, cid in chunks:
                 doc = _passage_doc(section, text)
                 identity = f"{section}\n{text}"
+                extra = {t: identity.count(t) for t in lone if t not in doc[1] and _holds((t,), doc[1], text)}
+                if extra:
+                    doc = (doc[0], {**doc[1], **extra}, doc[2])
                 if identity not in seen_texts:
                     docs.append(doc)
                     seen_texts.add(identity)
-                if (text not in found or cid < found[text][0]) and (
-                    not terms.isdisjoint(doc[1]) or (lone and any(_holds((t,), doc[1], text) for t in terms))
-                ):
+                if (text not in found or cid < found[text][0]) and not terms.isdisjoint(doc[1]):
                     passage = SearchPassage(
                         source_id=versions[sv]["source_id"], source_version=sv, section=section, text=text
                     )
@@ -4628,7 +4678,7 @@ async def check_answerable(
     keys = [*keys, *(p.key for p in preferences)]
     report = answerability(question, terms, entities, relations, keys, graph.schema, depth, types=types)
     if report.missing:
-        hits = await _passage_hits(graph, ns, _tokens(" ".join(report.missing)), sys.maxsize, as_of, lone=True)
+        hits = await _passage_hits(graph, ns, _tokens(" ".join(report.missing)), sys.maxsize, as_of)
         passages = {_quoted(h.passage.section, h.passage.text): h.id for h in hits if h.passage is not None}
         decisions = await _decisions_at(graph, ns, as_of)
         if asked is not None:

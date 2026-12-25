@@ -177,7 +177,10 @@ TOOL_OPTIONS: dict[str, dict[str, str]] = {
     "neighbors": {"limit": "Most entities to return."},
     "retype_entity": {"type": "New entity type."},
     "run_cypher": {"query": "Cypher statement that only reads."},
-    "search": {"k": "Most hits to return.", "types": "Entity types to return; default all."},
+    "search": {
+        "k": "Most hits to return.",
+        "types": "Entity types to return; default all. Passages stay; set kinds to entity for entities only.",
+    },
     "update_decision": {"event_time": f"When the decision was made, {_TIME}."},
     "update_entity": {"type": "The entity's type with a new case or spacing; use retype_entity for another type."},
     "update_preference": _NEW_VERSION_TIME,

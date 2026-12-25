@@ -1125,6 +1125,7 @@ export interface ParsedDocument {
 export interface RetrievalSeed {
   id: string;
   score: number;
+  matched: string[];
   entity: Entity | null;
 }
 

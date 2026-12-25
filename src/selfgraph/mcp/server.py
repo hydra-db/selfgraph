@@ -1537,7 +1537,7 @@ async def retrieve(
     numbered numbers each context record in its header (GRAPH #3 | ...) and lists it in evidence as {n, kind, id,
     text, source_id, source_version, source_ids}, continuing from the last number of this session, so cite records as
     [n] and check with check_citations.
-    The result holds context, seeds as {id, score}, hubs, conflicts, tiers, and reason, so its size follows
+    The result holds context, seeds as {id, score, matched}, hubs, conflicts, tiers, and reason, so its size follows
     budget_tokens. include_subgraph also returns subgraph (every collected record, bounded by max_nodes, not by
     budget_tokens), each seed's entity, and context_records."""
     g = await _graph_handle()
@@ -1573,7 +1573,7 @@ async def retrieve(
         data["diagram"] = subgraph_mermaid(result.subgraph)
     if not include_subgraph:
         del data["subgraph"], data["context_records"]
-        data["seeds"] = [{"id": seed["id"], "score": seed["score"]} for seed in data["seeds"]]
+        data["seeds"] = [{k: seed[k] for k in ("id", "score", "matched")} for seed in data["seeds"]]
     return data
 
 

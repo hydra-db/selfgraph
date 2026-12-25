@@ -85,6 +85,16 @@ function suite(spec: StoreSpec): void {
     expect((await g.search("мои")).hits).toEqual([]);
   });
 
+  it("search and retrieve find a one-character CJK query", async () => {
+    const g = open();
+    await g.insert.text("猫が好きです。", {
+      source_id: "note",
+      facts: { entities: [{ type: "Person", name: "Taro" }] },
+    });
+    expect((await g.search("猫")).hits.map((h) => [h.kind, h.matched])).toEqual([["passage", ["猫"]]]);
+    expect((await g.retrieve("猫")).context).toContain("猫が好きです。");
+  });
+
   it("finds words inside unspaced Thai, Lao, Khmer, and Burmese text", async () => {
     const g = open();
     const unspaced = [

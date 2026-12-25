@@ -413,6 +413,15 @@ def test_retrieve_ranks_a_passage_by_the_plural_form_of_a_query_word():
     assert _passages(run(g.retrieve("Ann poems")).context)[0] == "SOURCE | Ann reads one poem."
 
 
+def test_a_seed_matched_only_on_a_property_number_gives_way_to_a_word_match():
+    g = fresh_graph("weak-numbers")
+    ann = {"type": "Person", "name": "Ann", "properties": {"phone": "555 2024"}}
+    run(g.insert.facts({"entities": [{"type": "Report", "name": "Revenue report"}, ann]}))
+    seeds = run(g.retrieve("revenue in 2024")).seeds
+    assert [(s.id, s.matched) for s in seeds] == [("report:revenue-report", ["revenue"])]
+    assert [(s.id, s.matched) for s in run(g.retrieve("2024")).seeds] == [("person:ann", ["2024"])]
+
+
 def test_tiny_budgets_cut_to_fit_and_one_letter_names_seed():
     g = fresh_graph("q4")
     run(g.entities.create("A", "Person", id="person:a"))

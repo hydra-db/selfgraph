@@ -280,13 +280,14 @@ it("retrieve sends context and seed ids, and the subgraph only on request", asyn
   const args = { query: "A", budget_tokens: 50 };
   const lean = await mcpOk<Record<string, unknown>>("retrieve", args);
   const full = await mcpOk<{
-    seeds: { id: string; score: number }[];
+    seeds: { id: string; score: number; matched: string[] }[];
     subgraph: { relations: { id: string }[] };
     context_records: unknown[];
   }>("retrieve", { ...args, include_subgraph: true });
   expect(Object.keys(lean)).toEqual(["reason", "query", "strategy", "seeds", "context", "tiers", "hubs", "conflicts"]);
   const { subgraph: _subgraph, context_records: _records, ...rest } = full;
-  expect(lean).toEqual({ ...rest, seeds: full.seeds.map(({ id, score }) => ({ id, score })) });
+  expect(lean).toEqual({ ...rest, seeds: full.seeds.map(({ id, score, matched }) => ({ id, score, matched })) });
+  expect((lean.seeds as { matched: string[] }[]).map((s) => s.matched)).toEqual([["a"]]);
   expect(full.subgraph.relations.map((r) => r.id)).toEqual(["relation:ab"]);
   const mermaid = await mcpOk<Record<string, unknown>>("retrieve", { ...args, format: "mermaid" });
   expect(mermaid.diagram).toContain("flowchart LR");

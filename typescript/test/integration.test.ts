@@ -3399,6 +3399,15 @@ describe("property values", () => {
     expect((await h.retrieve("A")).seeds.map((s) => s.id)).toEqual(["person:a"]);
   });
 
+  it("a seed matched only on a property number gives way to a word match", async () => {
+    const g = open();
+    const ann = { type: "Person", name: "Ann", properties: { phone: "555 2024" } };
+    await g.insert.facts({ entities: [{ type: "Report", name: "Revenue report" }, ann] });
+    const seeds = (await g.retrieve("revenue in 2024")).seeds;
+    expect(seeds.map((s) => [s.id, s.matched])).toEqual([["report:revenue-report", ["revenue"]]]);
+    expect((await g.retrieve("2024")).seeds.map((s) => [s.id, s.matched])).toEqual([["person:ann", ["2024"]]]);
+  });
+
   it("rejects empty updates, bad list filters, and missing endpoints, and clears named fields", async () => {
     const g = open();
     await g.insert.facts({

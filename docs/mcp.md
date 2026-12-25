@@ -515,7 +515,7 @@ the most data return a bounded result by default.
   keeps its position. `run_cypher` rows are query data and are sent as they
   are, so `RETURN null AS x` still gives `{"x": null}`.
 
-- `retrieve` returns `reason`, `query`, `strategy`, `seeds` as `{id, score}`,
+- `retrieve` returns `reason`, `query`, `strategy`, `seeds` as `{id, score, matched}`,
   `context`, `tiers`, `hubs`, `conflicts` (see
   [conflicting facts](retrieval.md#conflicting-facts)), and `evidence` when
   `numbered` is true. Its size

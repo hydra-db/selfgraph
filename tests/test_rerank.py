@@ -109,6 +109,17 @@ def test_lexical_reranks_the_context_before_the_budget_and_keeps_the_subgraph():
     assert "GRAPH | Paris [City]" not in run(g.retrieve("Ann Paris", budget_tokens=22)).context
 
 
+def test_lexical_rerank_does_not_score_the_entity_type_label():
+    g = fresh_graph("rerank-type")
+    firms = [f"Firm{i}" for i in range(6)]
+    entities = [{"type": "Person", "name": "Ann"}, *({"type": "Company", "name": n} for n in ["Acme", *firms])]
+    links = [("WORKS_AT", "Acme"), *(("VISITED", n) for n in firms)]
+    relations = [{"from_entity": "person:ann", "type": t, "to_entity": f"company:{n.lower()}"} for t, n in links]
+    run(g.insert.facts({"entities": entities, "relations": relations}))
+    context = run(g.retrieve("which company employs Ann", rerank="lexical", budget_tokens=60)).context
+    assert "Ann -[WORKS_AT]-> Acme" in context
+
+
 @pytest.mark.parametrize("rerank", ["off", "lexical"])
 def test_diversity_moves_repeated_records_down_before_the_budget(rerank):
     g = notes(fresh_graph("rerank", extractor=NoEntities(), rerank=rerank))
