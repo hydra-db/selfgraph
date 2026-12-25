@@ -4152,7 +4152,6 @@ async def resettle_endpoints(
     keep: Collection[str] = (),
     kept: bool = False,
     back: Iterable[dict] = (),
-    drop: Collection[str] = (),
 ) -> int:
     """Settle again each max_count endpoint a deleted or moved relation sat at, as supersede would settle it now.
 
@@ -4173,7 +4172,6 @@ async def resettle_endpoints(
     @param keep (Collection[str]): the ids only turns away that a source still states.
     @param kept (bool): the moved relations were retired, not deleted.
     @param back (Iterable[dict]): the newest edge rows of other retired relations to bring back as well.
-    @param drop (Collection[str]): the ids of relations the caller is about to delete, which no longer count.
     @return (int): how many relations came back.
     """
     caps = caps or {}
@@ -4203,10 +4201,10 @@ async def resettle_endpoints(
         )
     ]
     stale += [e for e in back if e["props"]["id"] not in {s["props"]["id"] for s in stale}]
-    drop = set(drop)
+    drop: set[str] = set()
     if only is not None and stale:
         allowed = await only([e["props"]["id"] for e in stale])
-        drop |= {e["props"]["id"] for e in stale if e["props"]["id"] not in allowed} - set(keep)
+        drop = {e["props"]["id"] for e in stale if e["props"]["id"] not in allowed} - set(keep)
         stale = [e for e in stale if e["props"]["id"] in allowed]
     older = _clear_older_pointers(every, found, {e["props"]["id"] for e in moved}) if in_place else []
     if not stale:
@@ -4656,7 +4654,7 @@ async def upsert_relations(
             await runner.create_edges(ns, L_ENTITY, L_ENTITY, rows)
         await _write_evidence(runner, ns, records, created_at)
     if not dry_run and contradiction == "supersede" and moved:
-        await resettle_endpoints(runner, ns, [current[rid] for rid in moved], caps, created_at, drop=drop)
+        await resettle_endpoints(runner, ns, [current[rid] for rid in moved], caps, created_at)
         stored = {
             rid: await _newest_edge(runner, ns, rid, _is_relation_type) for rid in _dedup_list(r for r, _, _ in out)
         }

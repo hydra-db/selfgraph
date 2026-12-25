@@ -1,5 +1,7 @@
+from contextlib import nullcontext
+
 import pytest
-from helpers import HYDRADB, fresh_graph, run
+from helpers import AUTO_COMMIT, HYDRADB, fresh_graph, run
 
 from selfgraph import ConflictError
 from selfgraph._serde import L_WRITE_GENERATION
@@ -115,6 +117,30 @@ def test_a_move_cut_off_at_any_write_is_finished_by_running_it_again(op, monkeyp
                     continue
         run(OPS[op](g))
         assert _state(g) == want, f"cut at write {k} of {writes[0]}"
+
+
+@pytest.mark.skipif(not AUTO_COMMIT, reason="only an auto-commit store keeps the writes before a cut")
+@pytest.mark.skipif(HYDRADB, reason="HydraDB runs independent writes concurrently, so a cut has no fixed place")
+def test_a_merge_run_again_does_not_count_a_relation_it_already_moved(monkeypatch):
+    def merged(k):
+        schema = {"relations": [{"type": "KNOWS", "to": {"types": ["Person"], "max_count": 2}}]}
+        g = fresh_graph("moves", schema=schema, contradiction="supersede")
+        for name in ("Ann", "Annie", "Bob", "Carl"):
+            run(g.entities.create(name, "Person"))
+        run(g.relations.create("person:bob", "KNOWS", "person:carl", event_time="2020-01-01"))
+        run(g.relations.create("person:annie", "KNOWS", "person:carl", event_time="2022-01-01"))
+        with monkeypatch.context() as m:
+            writes = _cut_at(g, m, k)
+            with pytest.raises(RuntimeError, match="connection lost") if k else nullcontext():
+                run(g.entities.merge("person:ann", "person:annie"))
+        if k:
+            run(g.entities.merge("person:ann", "person:annie"))
+        return writes[0], sorted(r.from_entity for r in run(g.relations.list()).items)
+
+    writes, kept = merged(0)
+    assert kept == ["person:ann", "person:bob"]
+    for k in range(1, writes + 1):
+        assert merged(k)[1] == kept, f"cut at write {k} of {writes}"
 
 
 def _people():

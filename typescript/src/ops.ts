@@ -4311,7 +4311,6 @@ export async function retireRelations(
  * @param keep (ReadonlySet<string>): the ids only turns away that a source still states.
  * @param kept (boolean): the moved relations were retired, not deleted.
  * @param back (readonly EdgeRow[]): the newest edge rows of other retired relations to bring back as well.
- * @param dropped (ReadonlySet<string>): the ids of relations the caller is about to delete, which no longer count.
  * @return (number): how many relations came back.
  */
 export async function resettleEndpoints(
@@ -4325,7 +4324,6 @@ export async function resettleEndpoints(
   keep: ReadonlySet<string> = new Set(),
   kept = false,
   back: readonly EdgeRow[] = [],
-  dropped: ReadonlySet<string> = new Set(),
 ): Promise<number> {
   const limits = caps ?? new Map<string, RelationCap>();
   const slotsOf = (edge: EdgeRow) => capSlots(limits, edge.type, edge.from_id, edge.to_id);
@@ -4358,7 +4356,7 @@ export async function resettleEndpoints(
   );
   const staleIds = new Set(stale.map((edge) => idOf(edge.props)));
   stale.push(...back.filter((edge) => !staleIds.has(idOf(edge.props))));
-  const drop = new Set(dropped);
+  const drop = new Set<string>();
   if (only !== null && stale.length) {
     const allowed = await only(stale.map((edge) => idOf(edge.props)));
     for (const edge of stale)
@@ -4869,12 +4867,6 @@ export async function upsertRelations(
       [...moved].map((rid) => current.get(rid)!),
       options.caps,
       createdAt,
-      false,
-      null,
-      new Set(),
-      false,
-      [],
-      drop,
     );
     const stored = new Map<string, Relation>();
     for (const rid of dedupList(out.map(([rid]) => rid))) stored.set(rid, (await newestRelation(runner, ns, rid))!);

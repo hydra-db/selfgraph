@@ -2881,6 +2881,12 @@ export async function mergeEntities(
   const settlementWarnings: InsertWarning[] = [];
   const targets = new Set([...rewritten.relations.map(ridOf), ...retired.map(([rw]) => rw.original.id as string)]);
   const left = rids.filter((rid) => !targets.has(rid));
+  const started = merges[0]!.created_at.getTime() >= absorbed.created_at.getTime() ? merges[0]!.rewrites : [];
+  const fresh = new Set(
+    started
+      .filter((rw) => rw.kind === "relation" && !rw.existed)
+      .map((rw) => ridOf(parseOrThrow(RelationInput, rw.original, "relation"))),
+  );
   const relations = await ops.upsertRelations(runner, ns, items, null, at, {
     contradiction,
     caps,
@@ -2889,7 +2895,7 @@ export async function mergeEntities(
       rows.map((row) => ops.movedVia(row, statementsOf(resolution, items[i]![0]))),
     ),
     values: [...raw.values()].map((rows) => rows.map(ops.evidenceValues)),
-    replaces: new Map(left.map((rid) => [rid, liveIds.get(rid)])),
+    replaces: new Map(left.map((rid) => [rid, fresh.has(rid) ? undefined : liveIds.get(rid)])),
   });
   const preferences = await ops.upsertPreferences(
     runner,

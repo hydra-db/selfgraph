@@ -225,8 +225,13 @@ def test_first_merge_on_a_reopened_graph_applies_the_stored_caps():
             [("bob", "carl", 2015), ("ann", "carl", 2017), ("annie", "carl", 2019)],
             [("ann", "carl")],
         ),
+        (
+            {"to": {"types": ["Person"], "max_count": 2}},
+            [("bob", "ann", 1993), ("carl", "ann", 1995), ("annie", "ann", 2001), ("carl", "annie", 2006)],
+            [("carl", "ann")],
+        ),
     ],
-    ids=["moved", "self_loop", "joined"],
+    ids=["moved", "self_loop", "joined", "loop_and_joined"],
 )
 def test_merge_does_not_count_the_relations_it_removes(ends, stated, kept):
     schema = {"relations": [{"type": "KNOWS", **ends}]}

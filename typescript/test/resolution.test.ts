@@ -2020,10 +2020,15 @@ function suite(spec: StoreSpec) {
     const moved = { stated: ["bob carl 2020", "annie carl 2022"], kept: ["ann carl", "bob carl"] };
     const loop = { stated: ["ann bob 2020", "ann annie 2022", "annie carl 2021"], kept: ["ann bob", "ann carl"] };
     const joined = { stated: ["bob carl 2015", "ann carl 2017", "annie carl 2019"], kept: ["ann carl"] };
+    const loopAndJoined = {
+      stated: ["bob ann 1993", "carl ann 1995", "annie ann 2001", "carl annie 2006"],
+      kept: ["carl ann"],
+    };
     for (const [side, { stated, kept }] of [
       ["to", moved],
       ["from", loop],
       ["to", joined],
+      ["to", loopAndJoined],
     ] as const) {
       const schema = { relations: [{ type: "KNOWS", [side]: { types: ["Person"], max_count: 2 } }] };
       const g = open({ schema, contradiction: "supersede" });

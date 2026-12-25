@@ -2299,6 +2299,11 @@ async def merge_entities(
     settlement_warnings: list[InsertWarning] = []
     kept = {_rid_of(rel) for rel in rewritten.relations} | {str(rw.original["id"]) for rw, _ in retired}
     left = [rid for rid in rids if rid not in kept]
+    fresh = {
+        _rid_of(RelationInput.model_validate(rw.original))
+        for rw in records[0].rewrites
+        if rw.kind == "relation" and not rw.existed and records[0].created_at >= absorbed.created_at
+    }
     relations = await _ops.upsert_relations(
         runner,
         ns,
@@ -2313,7 +2318,7 @@ async def merge_entities(
             for rid, (rel, _) in zip(raw, items, strict=True)
         ],
         values=[[_ops.evidence_values(row) for row in raw[rid]] for rid in raw],
-        replaces={rid: live_ids.get(rid) for rid in left},
+        replaces={rid: None if rid in fresh else live_ids.get(rid) for rid in left},
     )
     preferences = await _ops.upsert_preferences(
         runner,
