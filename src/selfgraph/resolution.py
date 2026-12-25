@@ -2303,6 +2303,16 @@ async def merge_entities(
         if moved[pid] == pid:
             await runner.delete_edges(ns, pid)
     settlement_warnings: list[InsertWarning] = []
+    kept = {_rid_of(rel) for rel in rewritten.relations} | {str(rw.original["id"]) for rw, _ in retired}
+    left = [rid for rid in rids if rid not in kept]
+    begun = [rw for rw in records[0].rewrites if rw.kind == "relation" and records[0].created_at >= absorbed.created_at]
+    versions = await _ops._relation_versions(runner, ns, _ops._dedup_list(rw.id for rw in begun if rw.existed))
+    since = to_iso(records[0].created_at)
+    before = {rid: [e for e in found if e["props"]["created_at"] < since] for rid, found in versions.items()}
+    was_current = {
+        rid for rid, old in before.items() if old and not max(old, key=_ops._revision)["props"].get("invalidated_at")
+    }
+    fresh = {_rid_of(RelationInput.model_validate(rw.original)) for rw in begun if rw.id not in was_current}
     relations = await _ops.upsert_relations(
         runner,
         ns,
@@ -2317,6 +2327,7 @@ async def merge_entities(
             for rid, (rel, _) in zip(raw, items, strict=True)
         ],
         values=[[_ops.evidence_values(row) for row in raw[rid]] for rid in raw],
+        replaces={rid: None if rid in fresh else live_ids.get(rid) for rid in left},
     )
     preferences = await _ops.upsert_preferences(
         runner,
@@ -2358,8 +2369,7 @@ async def merge_entities(
     for pid in sorted(prefs):
         if moved[pid] != pid:
             await runner.delete_edges(ns, pid)
-    kept = {_rid_of(rel) for rel in rewritten.relations} | {str(rw.original["id"]) for rw, _ in retired}
-    for rid in (rid for rid in rids if rid not in kept):
+    for rid in left:
         await _ops._delete_evidence(runner, ns, rid)
         await runner.delete_edges(ns, rid)
     await runner.delete_nodes(ns, L_PROFILE, [profile])

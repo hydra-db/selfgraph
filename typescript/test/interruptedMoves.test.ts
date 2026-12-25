@@ -121,6 +121,31 @@ function suite(spec: StoreSpec) {
     return g;
   };
 
+  it.skipIf(!["kuzu", "falkordb", "ladybug"].includes(spec.name)).each([false, true])(
+    "does not count a relation a cut-off merge already moved when the merge runs again: %s",
+    async (ended) => {
+      const schema = { relations: [{ type: "KNOWS", to: { types: ["Person"], max_count: 2 } }] };
+      const merged = async (k: number): Promise<[number, string[]]> => {
+        const g = open({ schema, contradiction: "supersede" });
+        for (const name of ["Ann", "Annie", "Bob", "Carl"]) await g.entities.create(name, "Person");
+        if (ended) await g.relations.create("person:ann", "KNOWS", "person:carl", { event_time: "2017-01-01" });
+        await g.relations.create("person:bob", "KNOWS", "person:carl", { event_time: "2020-01-01" });
+        await g.relations.create("person:annie", "KNOWS", "person:carl", { event_time: "2022-01-01" });
+        const writes = cutAt(g, k);
+        const merge = () => g.entities.merge("person:ann", "person:annie");
+        if (k) await expect(merge()).rejects.toThrow("connection lost");
+        else await merge();
+        writes.restore();
+        if (k) await merge();
+        return [writes.count, (await g.relations.list()).items.map((r) => r.from_entity).sort()];
+      };
+      const [count, kept] = await merged(0);
+      expect(kept).toEqual(["person:ann", "person:bob"]);
+      for (let k = 1; k <= count; k++) expect([k, (await merged(k))[1]]).toEqual([k, kept]);
+    },
+    120_000,
+  );
+
   it.each(Object.keys(OPS).sort())(
     "finishes a %s cut off at any write when it runs again",
     async (op) => {

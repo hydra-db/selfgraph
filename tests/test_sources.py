@@ -4,7 +4,16 @@ import pytest
 from helpers import AUTO_COMMIT, WORKS_AT_SPEC, fresh_graph, run
 
 import selfgraph.resources.sources as sources_mod
-from selfgraph import NotFoundError, ValidationError, _ops, decision_id, preference_id, relation_id
+from selfgraph import (
+    Evidence,
+    NotFoundError,
+    ValidationError,
+    _ops,
+    decision_id,
+    preference_id,
+    provenance,
+    relation_id,
+)
 
 PEOPLE = [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": "Acme"}, {"type": "Company", "name": "Globex"}]
 WORKS = {"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": "company:acme"}
@@ -60,6 +69,126 @@ def test_sources_reject_an_unknown_source_and_a_future_time():
     with pytest.raises(ValidationError, match="unknown option"):
         run(g.sources.retire("crm", mode="erase"))
     assert run(g.sources.get("crm")).source_version is not None
+
+
+FIRST_DRAFT = (
+    "Ann works at Acme. Ann advises Globex. Ann founded Initech. Ann left Umbrella in the spring of 2019. "
+    "Ann likes Hooli."
+)
+NEXT_DRAFT = "Ann  works at ACME. So, Ann advises Globex. Ann founded Initech! Ann founded Initech."
+QUOTES = {
+    "WORKS_AT": "works at",
+    "ADVISES": "Ann advises Globex",
+    "FOUNDED": "Ann founded Initech",
+    "LEFT": "Ann left Umbrella",
+    "LIKES": "Ann likes Hooli",
+}
+
+
+def _cited(quote, start, end):
+    return Evidence(source_id="memo", source_version="", quote=quote, start_offset=start, end_offset=end)
+
+
+def _quoting(quotes, source_id="memo"):
+    relations = [
+        {**WORKS, "type": rtype, "evidence": [{"source_id": source_id, "quote": quote}]}
+        for rtype, quote in quotes.items()
+    ]
+    return {"entities": PEOPLE[:2], "relations": relations}
+
+
+def test_check_quotes_tells_how_each_quote_drifted_from_the_current_text():
+    g = fresh_graph("sources-quotes")
+    run(g.insert.text(FIRST_DRAFT, source_id="memo", facts=_quoting(QUOTES)))
+    same = run(g.sources.check_quotes("memo", "\ufeff" + FIRST_DRAFT))
+    assert (same.source_id, same.intact, same.drifted) == ("memo", 5, [])
+
+    found = run(g.sources.check_quotes("memo", FIRST_DRAFT.replace("works at", "WORKS\nAT", 1)))
+    assert (found.intact, found.drifted) == (5, [])
+
+    found = run(g.sources.check_quotes("memo", NEXT_DRAFT))
+    at = NEXT_DRAFT.index("Ann advises")
+    moved = NEXT_DRAFT.index("works at")
+    drift = {d.relation_id: (d.status, d.start_offset, d.end_offset) for d in found.drifted}
+    ids = {rtype: relation_id("person:ann", rtype, "company:acme") for rtype in QUOTES}
+    assert drift == {
+        ids["WORKS_AT"]: ("moved", moved, moved + 8),
+        ids["ADVISES"]: ("moved", at, at + 18),
+        ids["FOUNDED"]: ("ambiguous", None, None),
+        ids["LEFT"]: ("changed", None, None),
+        ids["LIKES"]: ("gone", None, None),
+    }
+    assert {d.evidence.quote for d in found.drifted} == set(QUOTES.values())
+    assert run(g.sources.check_quotes("memo", FIRST_DRAFT)).intact == 5
+
+    run(g.relations.end(ids["LIKES"], at=datetime.now(timezone.utc)))
+    empty = run(g.sources.check_quotes("memo", ""))
+    assert sorted(d.relation_id for d in empty.drifted) == sorted(v for k, v in ids.items() if k != "LIKES")
+    assert {d.status for d in empty.drifted} == {"gone"}
+
+
+def test_check_quotes_reads_only_what_the_source_still_states():
+    g = fresh_graph("sources-quotes-live")
+    run(g.insert.text(FIRST_DRAFT, source_id="memo", facts=_quoting({"ADVISES": QUOTES["ADVISES"]})))
+    again = _quoting({"ADVISES": QUOTES["ADVISES"]})
+    run(g.insert.text(NEXT_DRAFT, source_id="memo", facts=again, replace_source=True))
+    found = run(g.sources.check_quotes("memo", NEXT_DRAFT))
+    assert (found.intact, found.drifted) == (1, [])
+
+    by_hand = _quoting({"KNOWS": "Ann knows Acme", "MET": "Ann"}, "call")
+    run(g.insert.facts(by_hand))
+    found = run(g.sources.check_quotes("call", "Ann knows Acme. Ann called."))
+    assert (found.intact, [d.status for d in found.drifted]) == (1, ["ambiguous"])
+    assert [d.status for d in run(g.sources.check_quotes("call", "Bob called.")).drifted] == ["gone", "gone"]
+
+    secret = "password=hunter2x9"
+    run(g.insert.text(f"Ann: {secret} ok", source_id="keys", facts=_quoting({"HAS": f"{secret} ok"}, "keys")))
+    assert run(g.sources.check_quotes("keys", f"Ann: {secret} ok")).intact == 1
+    assert run(g.sources.check_quotes("keys", f"Ann: {secret} ok", redact=False)).intact == 0
+
+    with pytest.raises(NotFoundError, match="Source 'nope' does not exist"):
+        run(g.sources.check_quotes("nope", "text"))
+    with pytest.raises(ValidationError, match="text must be a string, got number"):
+        run(g.sources.check_quotes("memo", 3))
+
+
+def test_check_quotes_covers_a_relation_until_its_scheduled_end():
+    g = fresh_graph("sources-quotes-scheduled")
+    run(g.insert.text(FIRST_DRAFT, source_id="memo", facts=_quoting(QUOTES)))
+    rid = relation_id("person:ann", "LEFT", "company:acme")
+    run(g.relations.end(rid, at=datetime.now(timezone.utc) + timedelta(days=1)))
+    assert run(g.relations.get(rid)) is not None
+    assert run(g.sources.check_quotes("memo", FIRST_DRAFT)).intact == 5
+
+
+def test_check_quotes_stops_looking_once_repeats_settle_the_answer(monkeypatch):
+    looked = []
+    spots = provenance._quote_spots
+
+    def counted(*args):
+        for spot in spots(*args):
+            looked.append(spot)
+            yield spot
+
+    monkeypatch.setattr(provenance, "_quote_spots", counted)
+    text = "ab " * 1000
+    for start, end, status, most in (
+        (None, None, "ambiguous", 2),
+        (31, 33, "ambiguous", 12),
+        (None, 31, "ambiguous", 11),
+        (30, None, None, 11),
+        (None, 62, None, 21),
+    ):
+        looked.clear()
+        found = provenance.quote_check("memo", text, [("relation:a", _cited("ab", start, end))])
+        assert ([d.status for d in found.drifted] or [None]) == [status]
+        assert len(looked) <= most
+
+
+def test_check_quotes_reads_an_end_offset_of_zero_as_no_place():
+    for text in ("", "Bob called."):
+        found = provenance.quote_check("memo", text, [("relation:a", _cited("Ann", None, 0))])
+        assert [d.status for d in found.drifted] == ["gone"]
 
 
 def test_sources_erase_removes_what_only_one_source_backs():

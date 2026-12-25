@@ -205,3 +205,49 @@ def test_first_merge_on_a_reopened_graph_applies_the_stored_caps():
     reopened = SelfGraph(store=g.store, namespace=g.namespace, contradiction="supersede")
     run(reopened.entities.merge("person:ann", "person:annie"))
     assert [r.to_entity for r in run(reopened.relations.list()).items] == ["company:globex"]
+
+
+@pytest.mark.parametrize(
+    ("ends", "stated", "kept"),
+    [
+        (
+            {"to": {"types": ["Person"], "max_count": 2}},
+            [("bob", "carl", 2020), ("annie", "carl", 2022)],
+            [("ann", "carl"), ("bob", "carl")],
+        ),
+        (
+            {"from": {"types": ["Person"], "max_count": 2}},
+            [("ann", "bob", 2020), ("annie", "carl", 2021), ("ann", "annie", 2022)],
+            [("ann", "bob"), ("ann", "carl")],
+        ),
+        (
+            {"to": {"types": ["Person"], "max_count": 2}},
+            [("bob", "carl", 2015), ("ann", "carl", 2017), ("annie", "carl", 2019)],
+            [("ann", "carl")],
+        ),
+        (
+            {"to": {"types": ["Person"], "max_count": 2}},
+            [("bob", "ann", 1993), ("carl", "ann", 1995), ("annie", "ann", 2001), ("carl", "annie", 2006)],
+            [("carl", "ann")],
+        ),
+    ],
+    ids=["moved", "self_loop", "joined", "loop_and_joined"],
+)
+def test_merge_does_not_count_the_relations_it_removes(ends, stated, kept):
+    schema = {"relations": [{"type": "KNOWS", **ends}]}
+    g = fresh_graph("merge-counted-once", schema=schema, contradiction="supersede")
+    for name in ("Ann", "Annie", "Bob", "Carl"):
+        run(g.entities.create(name, "Person"))
+    for source, target, year in stated:
+        run(g.relations.create(f"person:{source}", "KNOWS", f"person:{target}", event_time=f"{year}-01-01"))
+
+    def current():
+        items = run(g.relations.list()).items
+        return sorted((r.from_entity.split(":")[1], r.to_entity.split(":")[1]) for r in items)
+
+    before = current()
+    merged = run(g.entities.merge("person:ann", "person:annie"))
+    assert current() == kept
+    assert {w.code for w in merged.warnings} <= {"entity_merged", "merge_self_loop"}
+    run(g.entities.unmerge(merged.merges[0].id))
+    assert current() == before

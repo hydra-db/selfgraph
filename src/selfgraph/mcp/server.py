@@ -76,6 +76,7 @@ from ..runtime import (
 )
 from ..schema import ContradictionMode, Schema, SchemaMode, as_schema, contradiction_caps
 from ..tiers import RerankTier, SeedTier
+from .spec import output_schema, tool_options
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer
@@ -2113,6 +2114,18 @@ def _server_class():
         ) from exc
 
 
+def _describe(tool: Tool) -> None:
+    """Advertise the description of each option of a registered tool, and the shape of its result.
+
+    @param tool (Tool): the registered tool, changed in place.
+    @return (None): nothing.
+    """
+    properties = tool.parameters["properties"]
+    for option, text in tool_options(tool.name, properties).items():
+        properties[option]["description"] = text
+    tool.fn_metadata.output_schema, tool.fn_metadata.output_model = output_schema(tool.name), None
+
+
 def _check_arguments(server: MCPServer, name: str, hinted: set[str]) -> None:
     """Make a registered tool reject undeclared argument names and return bad arguments as a structured error result.
 
@@ -2122,6 +2135,7 @@ def _check_arguments(server: MCPServer, name: str, hinted: set[str]) -> None:
     @return (None): nothing; the tool's argument model and run method are replaced in place.
     """
     tool = cast("Tool", server._tool_manager.get_tool(name))
+    _describe(tool)
     model = tool.fn_metadata.arg_model
     allowed = [field.alias or key for key, field in model.model_fields.items()]
     execute = cast(Callable[..., Awaitable[Any]], tool.run)

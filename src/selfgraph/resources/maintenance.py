@@ -364,7 +364,7 @@ class Maintenance(Resource):
         stepped_now = set(result.decision_steps)
         retired: dict[str, int] = {}
         for op, ids, still in (
-            (partial(_m.prune_entities, orphaned=orphaned, holds=holds), doomed, entity_matches),
+            (partial(_m.prune_entities, orphaned=orphaned, holds=holds, at=at), doomed, entity_matches),
             (_m.prune_relations, direct, relation_matches),
         ):
             for batch in _ops._batches(ids):

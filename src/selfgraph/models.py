@@ -116,6 +116,8 @@ __all__ = [
     "SourceVersion",
     "SourceInfo",
     "SourceEraseResult",
+    "QuoteCheck",
+    "QuoteDrift",
     "SourceRetireResult",
     "Tombstone",
     "TermCoverage",
@@ -764,6 +766,20 @@ class SourceInfo(BaseModel):
     decisions: int = 0
 
 
+class QuoteDrift(BaseModel):
+    relation_id: str
+    status: Literal["moved", "ambiguous", "changed", "gone"]
+    evidence: Evidence
+    start_offset: int | None = None
+    end_offset: int | None = None
+
+
+class QuoteCheck(BaseModel):
+    source_id: str
+    intact: int = 0
+    drifted: list[QuoteDrift] = Field(default_factory=list)
+
+
 class Tombstone(BaseModel):
     id: str
     kind: Literal["entity", "relation"]
@@ -955,8 +971,8 @@ class UnmergeResult(BaseModel):
 
 
 class Page(BaseModel, Generic[T]):
-    items: list[T] = Field(default_factory=list)
-    next_cursor: str | None = None
+    items: list[T] = Field(default_factory=list, description="The records on this page.")
+    next_cursor: str | None = Field(default=None, description="The cursor of the next page; null on the last page.")
 
 
 class DeleteResult(BaseModel):
@@ -1622,9 +1638,9 @@ class SearchResult(BaseModel):
 
 
 class EntityMatch(BaseModel):
-    entity: Entity
-    score: float
-    matched: Literal["name", "alias", "similarity", "external_id"]
+    entity: Entity = Field(description="The matched entity.")
+    score: float = Field(description="How well it matched, from 0 to 1.")
+    matched: Literal["name", "alias", "similarity", "external_id"] = Field(description="What the lookup matched.")
 
 
 class Neighbor(BaseModel):
