@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from datetime import datetime
 from typing import Any
 
@@ -17,7 +18,7 @@ from ._serde import (
 )
 from ._unicode import casefold
 from .extraction.chunking import Chunking, chunk_by
-from .models import Evidence, EvidenceInput, Extraction, InsertWarning, QuoteAlignment
+from .models import Evidence, EvidenceInput, Extraction, InsertWarning, QuoteAlignment, QuoteCheck, QuoteDrift
 from .protocols import GraphPrimitives
 
 
@@ -170,6 +171,23 @@ def _folded(text: str) -> tuple[str, list[int]]:
     return "".join(out), at
 
 
+def _quote_spots(folded: str, at: list[int], quote: str) -> Iterator[tuple[int, int]]:
+    """Yield every place a folded text holds a quote, ignoring case and runs of whitespace.
+
+    @param folded (str): the folded text.
+    @param at (list[int]): the source offset of each folded character.
+    @param quote (str): the quote as given.
+    @return (Iterator[tuple[int, int]]): the start and end offsets in the source text, in order.
+    """
+    wanted = _folded(quote)[0].strip()
+    pos = folded.find(wanted) if wanted else -1
+    while pos >= 0:
+        stop = pos + len(wanted)
+        if (pos == 0 or at[pos - 1] != at[pos]) and (stop == len(at) or at[stop] != at[stop - 1]):
+            yield at[pos], at[stop - 1] + 1
+        pos = folded.find(wanted, pos + 1)
+
+
 def _find_quote(folded: str, at: list[int], quote: str, start: int | None, end: int | None) -> tuple[int, int] | None:
     """Find a quote in a folded text, ignoring case and runs of whitespace.
 
@@ -181,18 +199,12 @@ def _find_quote(folded: str, at: list[int], quote: str, start: int | None, end: 
     @return (tuple[int, int] | None): the start and end offsets in the source text, or None when it is not there.
     """
     side, near = (0, start) if start is not None else (1, end)
-    wanted = _folded(quote)[0].strip()
     best = None
-    pos = folded.find(wanted) if wanted else -1
-    while pos >= 0:
-        stop = pos + len(wanted)
-        if (pos == 0 or at[pos - 1] != at[pos]) and (stop == len(at) or at[stop] != at[stop - 1]):
-            found = (at[pos], at[stop - 1] + 1)
-            if best is None or (near is not None and abs(found[side] - near) < abs(best[side] - near)):
-                best = found
-            if near is None or found[side] >= near:
-                break
-        pos = folded.find(wanted, pos + 1)
+    for found in _quote_spots(folded, at, quote):
+        if best is None or (near is not None and abs(found[side] - near) < abs(best[side] - near)):
+            best = found
+        if near is None or found[side] >= near:
+            break
     return best
 
 
@@ -210,6 +222,56 @@ def locate_quote(text: str, quote: str) -> tuple[int, int, QuoteAlignment] | Non
         return start, start + len(wanted), "exact"
     found = _find_quote(*_folded(text), wanted, None, None)
     return None if found is None else (*found, "normalized")
+
+
+def _quote_drift(text: str, folded: str, at: list[int], relation_id: str, ev: Evidence) -> QuoteDrift | None:
+    """Tell how a stored quote drifted from the current text of its source.
+
+    @param text (str): the current text.
+    @param folded (str): the folded text.
+    @param at (list[int]): the source offset of each folded character.
+    @param relation_id (str): the relation the evidence backs.
+    @param ev (Evidence): the stored evidence, with a quote.
+    @return (QuoteDrift | None): the drift, or None when the quote is still where it was.
+    """
+    quote, start, end = ev.quote or "", ev.start_offset, ev.end_offset
+    if start is not None and end is not None and _folded(text[start:end])[0].strip() == _folded(quote)[0].strip():
+        return None
+    placed = start is not None or end is not None
+    spots: list[tuple[int, int]] = []
+    for spot in _quote_spots(folded, at, quote):
+        if placed and start in (None, spot[0]) and end in (None, spot[1]):
+            return None
+        if len(spots) < 2:
+            spots.append(spot)
+        if len(spots) == 2 and (spot[1] > (end or 0) if start is None else spot[0] > start):
+            break
+    if len(spots) == 1:
+        if not placed:
+            return None
+        moved = spots[0]
+        return QuoteDrift(
+            relation_id=relation_id, status="moved", evidence=ev, start_offset=moved[0], end_offset=moved[1]
+        )
+    if spots:
+        return QuoteDrift(relation_id=relation_id, status="ambiguous", evidence=ev)
+    place = start if start is not None else (end or 0) - 1
+    held = 0 <= place < len(text)
+    return QuoteDrift(relation_id=relation_id, status="changed" if held else "gone", evidence=ev)
+
+
+def quote_check(source_id: str, text: str, cited: list[tuple[str, Evidence]]) -> QuoteCheck:
+    """Compare the stored quotes of a source with its current text.
+
+    @param source_id (str): the source id.
+    @param text (str): the current text, normalized and masked as an insert stores it.
+    @param cited (list[tuple[str, Evidence]]): each relation id with an evidence record that quotes the source.
+    @return (QuoteCheck): how many quotes are intact, and the ones that drifted in the order given.
+    """
+    folded, at = _folded(text)
+    found = [_quote_drift(text, folded, at, rid, ev) for rid, ev in cited]
+    drifted = [drift for drift in found if drift is not None]
+    return QuoteCheck(source_id=source_id, intact=len(found) - len(drifted), drifted=drifted)
 
 
 def check_quotes(

@@ -1,0 +1,12 @@
+name: Merge queue
+
+on:
+  merge_group:
+
+permissions: {}
+
+jobs:
+  review-precheck:
+    runs-on: ubuntu-slim
+    steps:
+      - run: echo "review-precheck passed on the pull request before it was queued"

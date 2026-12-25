@@ -156,7 +156,11 @@ describe.skipIf(!specs.length)("cross-language conformance with the Python SDK",
           () => pyAsync("dump", store, nsTs),
         ]);
         expect(pyReadsPy).toMatchObject({
-          known_at_sources: { seeds: ["database:hydradb"], counts: { "database:hydradb": 1, "company:acme": 1 } },
+          known_at_sources: {
+            seeds: ["database:hydradb"],
+            counts: { "database:hydradb": 1, "company:acme": 1 },
+            listed: { [ids.relationId("company:acme", "USES", "database:hydradb")]: 1 },
+          },
         });
         for (const snapshot of [pyReadsPy, tsReadsPy, tsReadsTs, pyReadsTs]) {
           expect((snapshot as { symbol_entity_ids: { ids: string[] } }).symbol_entity_ids.ids).toEqual([

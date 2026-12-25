@@ -455,6 +455,20 @@ export interface SourceRetireResult {
   warnings: InsertWarning[];
 }
 
+export interface QuoteDrift {
+  relation_id: string;
+  status: "moved" | "ambiguous" | "changed" | "gone";
+  evidence: Evidence;
+  start_offset: number | null;
+  end_offset: number | null;
+}
+
+export interface QuoteCheck {
+  source_id: string;
+  intact: number;
+  drifted: QuoteDrift[];
+}
+
 export interface Tombstone {
   id: string;
   kind: "entity" | "relation";
@@ -658,7 +672,9 @@ export interface UnmergeResult {
 }
 
 export interface Page<T> {
+  /** The records on this page. */
   items: T[];
+  /** The cursor of the next page; null on the last page. */
   next_cursor: string | null;
 }
 
@@ -1172,8 +1188,11 @@ export interface SearchResult {
 }
 
 export interface EntityMatch {
+  /** The matched entity. */
   entity: Entity;
+  /** How well it matched, from 0 to 1. */
   score: number;
+  /** What the lookup matched. */
   matched: "name" | "alias" | "similarity" | "external_id";
 }
 

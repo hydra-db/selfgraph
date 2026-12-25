@@ -32,7 +32,7 @@ const connected = () => Object.keys(AGENTS).filter((name) => S.meta.agents[name]
 function showAgents() {
   const using = connected();
   $("#agents").replaceChildren(
-    ...(using.length ? [h("span", { class: "marks" }, ...using.map((n) => brandMark(n, 16))), using.map((n) => AGENTS[n]).join(", ")] : ["Connect an agent"]),
+    ...(using.length ? [h("span", { class: "marks" }, ...using.map((n) => brandMark(n, 16))), h("span", {}, using.map((n) => AGENTS[n]).join(", "))] : [h("span", {}, "Connect an agent")]),
   );
   $("#agents").classList.toggle("on", using.length > 0);
 }

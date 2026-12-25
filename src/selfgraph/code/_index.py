@@ -55,7 +55,7 @@ from ._facts import assign_ids, file_facts
 from ._files import check_limits, check_roots, walk
 from ._git import COMMIT_SOURCE, user_config, work_tree_commit
 from ._ignore import ignored, parse_rules
-from ._languages import LANGUAGES, constructs, language_for
+from ._languages import CONSTRUCTION, LANGUAGES, language_for
 from ._model import FileModel, ProjectModel, ResolvedEdge, SourceFile
 from ._parse import available, parse_file
 from ._remote import prepared_roots
@@ -531,7 +531,7 @@ class Code:
             max_depth=max_depth,
             limit=limit,
             as_of=at,
-            bridge=("CONTAINS", constructs) if "CONSTRUCTS" in follow else None,
+            bridge=CONSTRUCTION if "CONSTRUCTS" in follow else None,
         )
 
     @counted("code.change_impact")
@@ -579,7 +579,7 @@ class Code:
             max_depth=max_depth,
             limit=limit,
             as_of=at,
-            bridge=("CONTAINS", constructs) if "CONSTRUCTS" in follow else None,
+            bridge=CONSTRUCTION if "CONSTRUCTS" in follow else None,
         )
 
     async def _follow(

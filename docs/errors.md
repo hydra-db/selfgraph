@@ -415,7 +415,9 @@ A write that loses its connection is retried by the SDK first, like a
 `write_conflict`, so this code mostly reaches reads and raw Cypher. On a Bolt
 server (Neo4j, Memgraph) the lost transaction was rolled back. FalkorDB and
 HydraDB auto-commit each statement, so a write cut off part-way can be partly
-applied before the retry runs it again.
+applied before the retry runs it again. On FalkorDB, SelfGraph first sends the
+cut-off statement once more and carries on from there, so a delete that already
+ran is not reported as `not_found`. It never sends raw Cypher twice.
 
 #### `invalid_stored_data`
 

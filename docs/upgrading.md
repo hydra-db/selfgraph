@@ -34,6 +34,14 @@ For the CLI and MCP server, pass `--store kuzu` or set `SELFGRAPH_STORE=kuzu`.
 [Switching from Kuzu or SQLite](backends.md#switching-from-kuzu-or-sqlite) has the
 details. Do not delete the Kuzu file before the migration finishes.
 
+## Kuzu files opened through a symlink
+
+Kuzu used to name its log after the symlink. A process that crashed on 0.4.0 or earlier
+with the database open through a symlink to the file left its last writes in
+`<link>.wal`, which later releases do not read. If that file exists, open and close
+the link once with the old release before you upgrade, and before anything opens the
+real path. Symlinks to a folder are not affected.
+
 ## MCP server
 
 - The server serves the `core` tool profile by default. To serve every tool as 0.3.0 did:
@@ -85,6 +93,9 @@ details. Do not delete the Kuzu file before the migration finishes.
   time to read them.
 - A `provider=` reranker runs only where reranking would run `embeddings`, such as
   `level="max"` or `rerank="embeddings"`, not at the default level ([tiers](tiers.md#rules)).
+- With a schema that gives `Manager` the parent `Person`, a type filter now includes
+  subtypes. Before: `entities.list(type="Person")` left managers out. After: it returns
+  them too, so check `entity.type == "Person"` where you want only that type.
 
 ## Changed ids
 

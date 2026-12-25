@@ -2016,6 +2016,36 @@ function suite(spec: StoreSpec) {
     }
   });
 
+  it("does not count the relations a manual merge removes toward max_count", async () => {
+    const moved = { stated: ["bob carl 2020", "annie carl 2022"], kept: ["ann carl", "bob carl"] };
+    const loop = { stated: ["ann bob 2020", "ann annie 2022", "annie carl 2021"], kept: ["ann bob", "ann carl"] };
+    const joined = { stated: ["bob carl 2015", "ann carl 2017", "annie carl 2019"], kept: ["ann carl"] };
+    const loopAndJoined = {
+      stated: ["bob ann 1993", "carl ann 1995", "annie ann 2001", "carl annie 2006"],
+      kept: ["carl ann"],
+    };
+    for (const [side, { stated, kept }] of [
+      ["to", moved],
+      ["from", loop],
+      ["to", joined],
+      ["to", loopAndJoined],
+    ] as const) {
+      const schema = { relations: [{ type: "KNOWS", [side]: { types: ["Person"], max_count: 2 } }] };
+      const g = open({ schema, contradiction: "supersede" });
+      await seed(g, ...["Ann", "Annie", "Bob", "Carl"].map((name) => ({ type: "Person", name })));
+      for (const [from, to, year] of stated.map((row) => row.split(" ")))
+        await g.relations.create(`person:${from}`, "KNOWS", `person:${to}`, { event_time: `${year}-01-01` });
+      const current = async () =>
+        (await g.relations.list()).items.map((r) => `${r.from_entity} ${r.to_entity}`.replaceAll("person:", "")).sort();
+      const before = await current();
+      const merged = await g.entities.merge("person:ann", "person:annie");
+      expect(await current()).toEqual(kept);
+      expect(merged.warnings.map((w) => w.code)).not.toContain("relation_superseded");
+      await g.entities.unmerge(merged.merges[0]!.id);
+      expect(await current()).toEqual(before);
+    }
+  });
+
   it.each(["person:ann", "person:annie"])("settles and reverses a manual merge into %s", async (survivor) => {
     const g = open({ schema: SINGLE_EMPLOYER, contradiction: "supersede" });
     await seed(

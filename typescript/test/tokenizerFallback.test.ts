@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { getEncoding } from "js-tiktoken";
 import { beforeAll, expect, it } from "vitest";
 import { loadTokenizer } from "../src/chunking.js";
 import { buildCli } from "./helpers.js";
@@ -27,3 +28,16 @@ console.log(JSON.stringify([first.exact, first.countTokens("abcdefgh")]));`;
 it("reports exact counts when js-tiktoken loads", async () => {
   expect((await loadTokenizer()).exact).toBe(true);
 });
+
+it("counts a long unbroken word as js-tiktoken does, without quadratic time", async () => {
+  const { countTokens } = await loadTokenizer();
+  const reference = getEncoding("cl100k_base");
+  const words = ["a", "ab", "aB3", "=-", " \n", "中文", "é🚀", "\ud800x"].map((part) => part.repeat(150));
+  const mixed = Array.from({ length: 400 }, (_, i) => String.fromCharCode(97 + ((i * i * 7 + i) % 26))).join("");
+  for (const text of ["", "It's 3.14 <|endoftext|>\r\n", mixed, ...words]) {
+    expect([text, countTokens(text)]).toEqual([text, reference.encode(text, [], []).length]);
+  }
+  const began = performance.now();
+  expect(countTokens("a".repeat(8000))).toBe(1000);
+  expect(performance.now() - began).toBeLessThan(2000);
+}, 60_000);
