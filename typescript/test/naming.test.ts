@@ -106,12 +106,12 @@ it("checks extraction prompt names against output fields", async () => {
   const names = glossary();
   const entityKeys = [...names["Entity type and name"]!, ...names["Entity aliases"]!];
   const edgeKeys = names["Extracted relation or decision step"]!;
-  const seen = new Map<string, { prompt: string; item: OutputShape }>();
+  const seen = new Map<string, { system: string; user: string; prompt: string; item: OutputShape }>();
   const capture: LLMClient = {
     async generate<T>({ system, user, output }: { system: string; user: string; output: z.ZodType<T> }): Promise<T> {
       const shape = z.toJSONSchema(output, { io: "input" }) as unknown as OutputShape;
       const [kind, field] = Object.entries(shape.properties)[0]!;
-      seen.set(kind, { prompt: system + user, item: field.items });
+      seen.set(kind, { system, user, prompt: system + user, item: field.items });
       return output.parse({ [kind]: [] });
     },
   };
@@ -120,7 +120,8 @@ it("checks extraction prompt names against output fields", async () => {
   expect(keys(entities.prompt).sort()).toEqual(entityKeys.sort());
   expect(Object.keys(entities.item.properties).sort()).toEqual(entityKeys);
   const relations = seen.get("relations")!;
-  expect(keys(relations.prompt)).toEqual(edgeKeys);
+  expect(keys(relations.user)).toEqual(edgeKeys);
+  expect(edgeKeys).toEqual(expect.arrayContaining(keys(relations.system)));
   fields(relations.item.properties, edgeKeys);
   const decisions = seen.get("decisions")!;
   expect(keys(decisions.prompt.match(/\(([^()]*)\) step triples/)![1]!)).toEqual(edgeKeys);
