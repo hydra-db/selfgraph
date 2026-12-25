@@ -408,6 +408,7 @@ export class SelfGraph {
     this.insert = new Insert(this.graph, {
       llm,
       passes: models,
+      llm_passes: () => resolvedPasses(tasks, llm, options.llm),
       resolver_llm: resolverLlm,
       resolver,
       resolver_tier: resolution,
@@ -940,6 +941,7 @@ export function buildGraph(value: GraphSettings, reuse: GraphStore | null = null
       schema_mode: (settings.schema_mode || "warn") as SchemaMode,
       resolver: (settings.resolver || null) as ResolverMode | null,
       contradiction: (settings.contradiction || null) as ContradictionMode | null,
+      extraction: (settings.extraction || null) as ExtractionTier | null,
       level: (settings.level || "balanced") as Level,
       max_tier: (settings.max_tier || "max") as Level,
       redact: redactSetting(settings.redact),

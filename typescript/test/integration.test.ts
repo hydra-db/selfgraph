@@ -1422,6 +1422,7 @@ function suite(spec: StoreSpec) {
       ["Today, Grace Chen works at Hooli.", ["thing:grace-chen", "thing:hooli"]],
       ["Monday: Kim Novak met Leo Silva.", ["thing:kim-novak", "thing:leo-silva"]],
       ["Then June Carter joined NOW. In 2008 Obama won.", ["thing:june-carter", "thing:now", "thing:obama"]],
+      ["Met with Bob Stone. Attendees: Carol", ["thing:bob-stone", "thing:carol"]],
     ];
     for (const [text, ids] of cases) {
       const res = await fresh().insert.text(text);
@@ -1432,6 +1433,35 @@ function suite(spec: StoreSpec) {
     }
     const res = await fresh().insert.text("Then Grace Chen used Postgres.");
     expect(res.relations.map((r) => r.from_entity)).toEqual(["thing:grace-chen"]);
+  });
+
+  it("joins names by of without an LLM and drops an article the text also drops", async () => {
+    const cases: [string, string[]][] = [
+      ["Ana studied at the University of Paris.", ["Ana", "University of Paris"]],
+      ["The Stripe team met Ana. Ana likes Stripe.", ["Stripe", "Ana"]],
+      ["La Marta vive en Madrid. Marta trabaja en Acme.", ["Marta", "Madrid", "Acme"]],
+      ["We flew from The Hague to Los Angeles.", ["The Hague", "Los Angeles"]],
+    ];
+    for (const [text, names] of cases) {
+      const res = await fresh().insert.text(text);
+      expect(
+        res.entities.map((e) => e.name),
+        text,
+      ).toEqual(names);
+    }
+  });
+
+  it("links no names across list items, rows, or fields without an LLM", async () => {
+    const cases: [string, string[]][] = [
+      ["- Alice likes tea\n- Bob likes coffee\n\nCarol approved the budget", []],
+      ["name,city\nAlice,Paris\nBob,Berlin", ["thing:alice>thing:paris", "thing:bob>thing:berlin"]],
+      ["---\ntitle: Trip\nauthor: Dana\n---\nHello Erin", []],
+      ["Alice talked to Bob\nabout Acme", ["thing:alice>thing:bob", "thing:bob>thing:acme"]],
+    ];
+    for (const [text, pairs] of cases) {
+      const res = await fresh().insert.text(text);
+      expect(res.relations.map((r) => `${r.from_entity}>${r.to_entity}`).sort(), text).toEqual(pairs.sort());
+    }
   });
 
   it("extracts text without an LLM, with idempotent source provenance", async () => {

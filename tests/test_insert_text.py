@@ -1,5 +1,7 @@
 import logging
 import random
+import sys
+import types
 import unicodedata
 from datetime import date
 from unittest.mock import MagicMock, patch
@@ -444,7 +446,7 @@ def test_basic_extraction_is_logged_once_per_graph_but_warned_on_every_insert(ca
     [
         ("# Acme Handbook\n\nAcme was founded in 2019 by Jane Doe.", ["Acme Handbook", "Acme", "Jane Doe"]),
         ("Company Handbook\nAnn works at Acme.", ["Company Handbook", "Ann", "Acme"]),
-        ("Attendees:\nAnn Smith\nBob Lee", ["Attendees", "Ann Smith", "Bob Lee"]),
+        ("Attendees:\nAnn Smith\nBob Lee", ["Ann Smith", "Bob Lee"]),
         ("Acme Report\r\nAnn works at Acme.", ["Acme Report", "Ann", "Acme"]),
         ("Ann\tSmith works at Acme.", ["Ann Smith", "Acme"]),
         ("Acme Report\fAnn works at Acme.", ["Acme Report", "Ann", "Acme"]),
@@ -545,6 +547,7 @@ _OPENER_CASES = [
     ("Today, Grace Chen works at Hooli.", ["Grace Chen", "Hooli"]),
     ("Monday: Kim Novak met Leo Silva.", ["Kim Novak", "Leo Silva"]),
     ("Then June Carter joined NOW. In 2008 Obama won.", ["June Carter", "NOW", "Obama"]),
+    ("Met with Bob Stone. Attendees: Carol", ["Bob Stone", "Carol"]),
 ]
 
 
@@ -556,6 +559,41 @@ def test_regex_extraction_drops_sentence_openers_and_keeps_the_name_after_them()
     assert [r.from_entity for r in run(g.insert.text("Then Grace Chen used Postgres.")).relations] == [
         "thing:grace-chen"
     ]
+
+
+def test_regex_extraction_joins_names_by_of_and_drops_an_article_the_text_also_drops():
+    g = fresh_graph("of-article", extraction="regex")
+    for text, names in [
+        ("Ana studied at the University of Paris.", ["Ana", "University of Paris"]),
+        ("The Stripe team met Ana. Ana likes Stripe.", ["Stripe", "Ana"]),
+        ("La Marta vive en Madrid. Marta trabaja en Acme.", ["Marta", "Madrid", "Acme"]),
+        ("We flew from The Hague to Los Angeles.", ["The Hague", "Los Angeles"]),
+    ]:
+        assert [e.name for e in run(g.insert.text(text)).entities] == names, text
+
+
+def test_regex_extraction_links_no_names_across_list_items_rows_or_fields():
+    g = fresh_graph("lines", extraction="regex")
+    for text, pairs in [
+        ("- Alice likes tea\n- Bob likes coffee\n\nCarol approved the budget", set()),
+        ("name,city\nAlice,Paris\nBob,Berlin", {("thing:alice", "thing:paris"), ("thing:bob", "thing:berlin")}),
+        ("---\ntitle: Trip\nauthor: Dana\n---\nHello Erin", set()),
+        ("Alice talked to Bob\nabout Acme", {("thing:alice", "thing:bob"), ("thing:bob", "thing:acme")}),
+    ]:
+        assert {(r.from_entity, r.to_entity) for r in run(g.insert.text(text)).relations} == pairs, text
+
+
+def test_insert_text_and_sync_take_an_extraction_tier_per_call():
+    llm = extracting_llm([("Person", "Ann")])
+    g = fresh_graph("call-extraction", llm=llm)
+    assert run(g.insert.text("Ann met Bob.", extraction="regex")).tiers["extraction"] == "regex"
+    run(g.insert.sync({"call-extraction": "Ann met Bob."}, extraction="regex"))
+    assert llm.calls == []
+    with pytest.raises(ValidationError) as caught:
+        run(fresh_graph("call-extraction-llm", extraction="regex").insert.text("Ann met Bob.", extraction="llm"))
+    assert caught.value.code == "llm_required"
+    with pytest.raises(ValidationError, match="extraction must be one of regex, spacy, llm"):
+        run(g.insert.text("Ann met Bob.", extraction="ner"))
 
 
 @pytest.mark.parametrize(
@@ -579,6 +617,32 @@ def test_regex_extraction_warns_that_it_skipped_text_without_capitals(text, name
     assert any(r.getMessage() == f"caseless_script: {message}" for r in caplog.records)
     for cased in ("Hawai\u02bbi joined Acme.", "Ἀθῆναι met Zoë.", "Acme acquired Globex."):
         assert [w.code for w in run(g.insert.text(cased)).warnings] == ["basic_extraction"], cased
+
+
+def test_spacy_tier_loads_the_model_selfgraph_spacy_model_names_and_hints_by_script(monkeypatch):
+    from selfgraph.extraction.basic import _SpacyCache
+
+    asked = []
+
+    def load(name):
+        asked.append(name)
+        raise OSError(name)
+
+    monkeypatch.setitem(sys.modules, "spacy", types.SimpleNamespace(load=load))
+    monkeypatch.setattr("selfgraph.extraction.basic._SPACY", _SpacyCache())
+    monkeypatch.delenv("SELFGRAPH_SPACY_MODEL", raising=False)
+    g = fresh_graph("spacy-model", extraction="spacy")
+
+    def hint(text):
+        return next(w.message for w in run(g.insert.text(text)).warnings if w.code == "basic_extraction")
+
+    assert "run 'python -m spacy download en_core_web_sm'" in hint("Ann met Bob.")
+    japanese = hint("トヨタは愛知県に本社がある。")
+    assert "en_core_web_sm" not in japanese
+    assert "set SELFGRAPH_SPACY_MODEL to a spaCy model for the text's language" in japanese
+    monkeypatch.setenv("SELFGRAPH_SPACY_MODEL", "ja_core_news_sm")
+    assert "run 'python -m spacy download ja_core_news_sm'" in hint("トヨタは名古屋にある。")
+    assert asked == ["en_core_web_sm", "ja_core_news_sm"]
 
 
 def test_extracted_relation_with_an_invalid_endpoint_is_dropped_with_a_warning():

@@ -167,7 +167,7 @@ import { LadybugStore } from "./stores/ladybug.js";
 import { LocalHydraDBStore } from "./stores/localHydradb.js";
 import { SQLiteStore } from "./stores/sqlite.js";
 import { fromTables } from "./tables.js";
-import { LEVELS, RERANK_TIERS, SEED_TIERS } from "./tiers.js";
+import { EXTRACTION_TIERS, LEVELS, RERANK_TIERS, SEED_TIERS } from "./tiers.js";
 import { didYouMean, parseInterval, parseTime, suggestKey } from "./validate.js";
 
 const Program = CommanderCommand as typeof import("@commander-js/extra-typings").Command;
@@ -271,6 +271,7 @@ type GlobalOptions = {
   schemaMode?: string;
   resolver?: string;
   contradiction?: string;
+  extraction?: string;
   level?: string;
   maxTier?: string;
   redact?: string;
@@ -425,7 +426,15 @@ const choiceArg =
 const MCP_TRANSPORTS = ["stdio", "http"] as const;
 const MIGRATE_STORES = ["ladybug"] as const;
 
-const SETTING_CHOICES = new Set(["--store", "--schema-mode", "--resolver", "--contradiction", "--level", "--max-tier"]);
+const SETTING_CHOICES = new Set([
+  "--store",
+  "--schema-mode",
+  "--resolver",
+  "--contradiction",
+  "--extraction",
+  "--level",
+  "--max-tier",
+]);
 
 /**
  * A repeatable --clear option limited to the fields an update can clear.
@@ -2394,6 +2403,11 @@ export function buildParser(): Command<[], GlobalOptions> {
         .argParser(choiceArg("--resolver", RESOLVER_MODES)),
     )
     .addOption(contradictionOption())
+    .addOption(
+      new Option("--extraction <tier>", "text extraction tier (default: by level)")
+        .choices(EXTRACTION_TIERS)
+        .argParser(choiceArg("--extraction", EXTRACTION_TIERS)),
+    )
     .addOption(
       new Option("--level <level>", "sets every capability's default tier (default balanced)")
         .choices(LEVELS)
