@@ -202,7 +202,7 @@ const PPR_DAMPING = 0.5;
 const PPR_MAX_ITERATIONS = 50;
 const PPR_TOLERANCE = 1e-6;
 const EMBED_BATCH = 64;
-const PASSAGE_CACHE = 20_000;
+const PASSAGE_CACHE = 40_000;
 type CountedDoc = [length: number, counts: Map<string, number>];
 type PassageDoc = [length: number, counts: Map<string, number>, seq: Uint32Array];
 const SPAN_END = 0xffffffff;
@@ -738,6 +738,26 @@ function follows(seq: Uint32Array, first: number, second: number): boolean {
 }
 
 /**
+ * Keep a value in a passage cache, dropping every other entry first when it is full.
+ *
+ * A search reads every passage in the same order, so emptying the cache or dropping the oldest entries would leave the next search nothing to reuse.
+ *
+ * @param cache (Map<string, T>): the cache.
+ * @param key (string): the entry's key.
+ * @param value (T): the entry's value.
+ */
+export function remember<T>(cache: Map<string, T>, key: string, value: T): void {
+  if (cache.size >= PASSAGE_CACHE) {
+    let stale = true;
+    for (const old of cache.keys()) {
+      if (stale) cache.delete(old);
+      stale = !stale;
+    }
+  }
+  cache.set(key, value);
+}
+
+/**
  * Tokenize a chunk once per process, camelCase split in place, SPAN_MARK at each sentence or line break.
  *
  * @param section (string): the chunk's section, or "".
@@ -781,8 +801,7 @@ function passageDoc(section: string, text: string): PassageDoc {
       }
     }
     doc = [length, counts, Uint32Array.from(seq)];
-    if (passageDocs.size >= PASSAGE_CACHE) passageDocs.clear();
-    passageDocs.set(key, doc);
+    remember(passageDocs, key, doc);
   }
   return doc;
 }
@@ -2471,8 +2490,7 @@ async function collectPassages(
   for (const batch of ops.batches(ordered.map((e) => e.id))) {
     const fetch = ops.nodeListing(store, ns, L_EVIDENCE, { any_of: { target_id: batch } });
     for (const eid of batch) read.rows.set(eid, []);
-    for (let skip = 0; ; ) {
-      const rows = await fetch(skip, PAGE);
+    for await (const rows of ops.pages(fetch)) {
       const unseen = [...new Set(rows.map((r) => r.source_version as string).filter((sv) => !usable.has(sv)))];
       const versions = await ops.nodesById(store, ns, L_SOURCE_VERSION, unseen);
       for (const sv of unseen) {
@@ -2491,8 +2509,6 @@ async function collectPassages(
         const prev = earliest.get(sv);
         if (prev === undefined || key[0] < prev[0] || (key[0] === prev[0] && key[1] < prev[1])) earliest.set(sv, key);
       }
-      if (rows.length < PAGE) break;
-      skip += rows.length;
     }
   }
   const svDist = new Map<string, number>();
@@ -2549,8 +2565,7 @@ function quotedStems(passage: string): Set<string> {
   let stems = passageStems.get(passage);
   if (stems === undefined) {
     stems = stemSet(tokenList(passage));
-    if (passageStems.size >= PASSAGE_CACHE) passageStems.clear();
-    passageStems.set(passage, stems);
+    remember(passageStems, passage, stems);
   }
   return stems;
 }

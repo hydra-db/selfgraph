@@ -12,7 +12,7 @@ import {
   type SelfGraphOptions,
 } from "../src/index.js";
 import { comparePy } from "../src/internal/py.js";
-import { passageDocs } from "../src/retrieval.js";
+import { passageDocs, remember } from "../src/retrieval.js";
 import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempDir } from "./helpers.js";
 
 const SIGNATURE = { signature: "def chargeCard(card)", path: "billing/cards.py" };
@@ -418,6 +418,13 @@ function suite(spec: StoreSpec): void {
     expect(then.hits.flatMap((h) => (h.passage ? [h.passage.text] : []))).toEqual(["Ann paints murals."]);
     expect(then.hits.map((h) => h.id)).not.toContain("style:mural-painting");
     expect((await g.search("murals")).hits.map((h) => h.id)).toContain("style:mural-painting");
+  });
+
+  it("a full passage cache keeps half its entries", () => {
+    const cache = new Map<string, number>();
+    for (let i = 0; i <= 40_000; i++) remember(cache, String(i), i);
+    expect(cache.size).toBe(20_001);
+    expect([cache.has("0"), cache.has("1"), cache.has("40000")]).toEqual([false, true, true]);
   });
 
   it("search and retrieve tokenize each passage once", async () => {

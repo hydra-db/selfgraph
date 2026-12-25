@@ -245,7 +245,7 @@ _PPR_DAMPING = 0.5
 _PPR_MAX_ITERATIONS = 50
 _PPR_TOLERANCE = 1e-6
 _EMBED_BATCH = 64
-_PASSAGE_CACHE = 20_000
+_PASSAGE_CACHE = 40_000
 _passage_docs: dict[str, tuple[int, dict[str, int], bytes]] = {}
 _SPAN_END = 0xFFFFFFFF
 _SPAN_MARK = "A"
@@ -782,7 +782,7 @@ def _passage_doc(section: str, text: str) -> tuple[int, dict[str, int], bytes]:
             if word == _SPAN_MARK:
                 seq.append(_SPAN_END)
                 continue
-            token = stems.get(word) or stems.setdefault(word, stem(word))
+            token = stems.get(word) or stems.setdefault(word, sys.intern(stem(word)))
             counts[token] = counts.get(token, 0) + 1
             seq.append(ids.setdefault(token, len(ids)))
         length = len(seq) - seq.count(_SPAN_END)
@@ -794,10 +794,25 @@ def _passage_doc(section: str, text: str) -> tuple[int, dict[str, int], bytes]:
                 counts[token] = counts.get(token, 0) + times
                 length += times
         doc = length, counts, seq.tobytes()
-        if len(_passage_docs) >= _PASSAGE_CACHE:
-            _passage_docs.clear()
-        _passage_docs[key] = doc
+        _remember(_passage_docs, key, doc)
     return doc
+
+
+def _remember(cache: dict[str, Any], key: str, value: object) -> None:
+    """Keep a value in a passage cache, dropping every other entry first when it is full.
+
+    A search reads every passage in the same order, so emptying the cache or dropping the oldest entries would leave
+    the next search nothing to reuse.
+
+    @param cache (dict[str, Any]): the cache.
+    @param key (str): the entry's key.
+    @param value (object): the entry's value.
+    @return (None): nothing.
+    """
+    if len(cache) >= _PASSAGE_CACHE:
+        for stale in list(cache)[::2]:
+            del cache[stale]
+    cache[key] = value
 
 
 def _seed_scores(
@@ -2241,9 +2256,7 @@ async def _collect_passages(
     for batch in _ops._batches([e.id for e in ordered]):
         fetch = partial(graph.store.match_nodes, ns, L_EVIDENCE, any_of={"target_id": batch})
         rows_of.update((eid, []) for eid in batch)
-        skip = 0
-        while True:
-            rows = await fetch(skip=skip, limit=_PAGE)
+        async for rows in _ops._pages(fetch):
             unseen = list(dict.fromkeys(r["source_version"] for r in rows if r["source_version"] not in usable))
             versions = await _ops._nodes_by_id(graph.store, ns, L_SOURCE_VERSION, unseen)
             versions_of.update((sv, versions.get(sv)) for sv in unseen)
@@ -2262,9 +2275,6 @@ async def _collect_passages(
                 prev = earliest.get(sv)
                 if prev is None or key < prev:
                     earliest[sv] = key
-            if len(rows) < _PAGE:
-                break
-            skip += len(rows)
     sv_dist: dict[str, int] = {sv: rank[o] for sv, (o, _) in sorted(earliest.items(), key=lambda kv: kv[1])}
 
     stats = None
@@ -2309,9 +2319,7 @@ def _quoted_stems(passage: str) -> set[str]:
     stems = _passage_stems.get(passage)
     if stems is None:
         stems = _stems(_token_list(passage))
-        if len(_passage_stems) >= _PASSAGE_CACHE:
-            _passage_stems.clear()
-        _passage_stems[passage] = stems
+        _remember(_passage_stems, passage, stems)
     return stems
 
 

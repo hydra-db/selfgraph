@@ -552,6 +552,7 @@ export function aliasList(name: string, items: readonly string[]): string[] {
 
 export const PAGE = 500;
 const BATCH = 1000;
+const MAX_PAGE = 8000;
 const TYPE_PREFIXES = 64;
 const LIVE_SLACK = 16;
 const LIVE_PAGE = 256;
@@ -564,7 +565,7 @@ const WRITE_GENERATION_SLOTS = 16;
  *
  * @param fetch ((skip: number, limit: number) => Promise<T[]>): the list call.
  * @param cap (number): the most rows to read.
- * @param page (number): the rows to read per call.
+ * @param page (number): the rows to read in the first call; see pages.
  * @return (T[]): every row read, in store order.
  */
 export async function scan<T>(
@@ -573,12 +574,35 @@ export async function scan<T>(
   page = PAGE,
 ): Promise<T[]> {
   const out: T[] = [];
-  while (out.length < cap) {
-    const batch = await fetch(out.length, page);
+  for await (const batch of pages(fetch, page)) {
     out.push(...batch);
-    if (batch.length < page) break;
+    if (out.length >= cap) break;
   }
   return out;
+}
+
+/**
+ * Yield the pages of a skip/limit list function, each twice as long as the last up to MAX_PAGE.
+ *
+ * A store sorts every match again for each page, so growing pages keep a long read from repeating that sort for every few hundred rows. Only a page shorter than the first ends the read, as a server may cap a longer one.
+ *
+ * @param fetch ((skip: number, limit: number) => Promise<T[]>): the list call.
+ * @param page (number): the rows to read in the first call.
+ * @return (AsyncGenerator<T[]>): each non-empty page, in store order.
+ */
+export async function* pages<T>(
+  fetch: (skip: number, limit: number) => Promise<T[]>,
+  page = PAGE,
+): AsyncGenerator<T[]> {
+  let skip = 0;
+  let limit = page;
+  for (;;) {
+    const rows = await fetch(skip, limit);
+    if (rows.length) yield rows;
+    if (rows.length < page) return;
+    skip += rows.length;
+    limit = Math.max(page, Math.min(limit * 2, MAX_PAGE));
+  }
 }
 
 /**
