@@ -118,7 +118,7 @@ def test_diversity_moves_repeated_records_down_before_the_budget(rerank):
     assert [e.text for e in varied.evidence] == VARIED
     assert [e.n for e in varied.evidence] == [1, 2, 3, 4]
     assert varied.tiers == plain.tiers
-    tight = [run(g.retrieve("Ann Paris office", budget_tokens=40, diversity=d)) for d in (0, 0.8)]
+    tight = [run(g.retrieve("Ann Paris office", budget_tokens=24, diversity=d)) for d in (0, 0.8)]
     assert [[r.text for r in found.context_records][:2] for found in tight] == [NOTES[:2], VARIED[:2]]
     assert all(len(found.context_records) < len(NOTES) for found in tight)
 

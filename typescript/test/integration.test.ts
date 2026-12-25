@@ -2012,7 +2012,8 @@ function suite(spec: StoreSpec) {
       const g = fresh({ extractor: annExtractor });
       await g.insert.text("Ann\n\n[][]", { source_id: "layout" });
       counter(fallback);
-      expect((await g.retrieve("Ann", { budget_tokens: 12 })).context).toBe("GRAPH | Ann [Person]");
+      expect((await g.retrieve("Ann", { budget_tokens: 7 })).context).toBe("GRAPH | Ann [Person]");
+      expect((await g.retrieve("Ann", { budget_tokens: 12 })).context).toBe("SOURCE | Ann\nSOURCE | \nSOURCE | [][]");
       await g.insert.text("Ann ".repeat(100), { source_id: "too-long" });
       expect((await g.retrieve("Ann", { budget_tokens: 5 })).context).toBe("GRAPH | Ann [Person]");
       const h = fresh();

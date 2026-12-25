@@ -694,7 +694,9 @@ def test_fallback_rounding_and_unicode_do_not_exceed_budget(monkeypatch, names):
 
 def test_rejected_passages_do_not_consume_budget_and_global_overflow_stops(monkeypatch):
     monkeypatch.setattr("selfgraph.retrieval.count_tokens", lambda text: max(1, len(text) // 4))
-    assert _budget_context(passages=["Ann\n\n[][]"], entities=[_budget_entity("A")], budget=12) == "GRAPH | A [P]"
+    assert _budget_context(passages=["Ann\n\n[][]"], entities=[_budget_entity("A")], budget=7) == "GRAPH | A [P]"
+    context = _budget_context(passages=["Ann\n\n[][]"], entities=[_budget_entity("A")], budget=12)
+    assert context == "SOURCE | Ann\nSOURCE | \nSOURCE | [][]"
     assert _budget_context(passages=["Ann " * 100], entities=[_budget_entity("A")], budget=4) == "GRAPH | A [P]"
     context = _budget_context(
         entities=[_budget_entity("A", 0), _budget_entity("long " * 100, 1), _budget_entity("B", 2)], budget=7

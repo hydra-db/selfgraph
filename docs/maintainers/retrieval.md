@@ -76,7 +76,11 @@ See the [retrieval reference](../retrieval.md#how-it-works) for API behavior.
    words links nothing, and text without capital letters has no links.
    Then the first passage of each source goes before any source's second, so
    one of the first three can still move back behind another source. At most 20
-   are kept. They take at most 60% of the budget.
+   are kept. They take 60% of the budget, and what the graph records leave of
+   the other 40%. A `RELATED_TO` relation with no properties, certification, or
+   conflict only repeats that a text names two things together, so it leaves its
+   space to the passages and comes after the other relations, preferences, and
+   decisions.
    The context never exceeds `budget_tokens`.
    The first relation, preference, decision, or entity line that does not fit
    ends the context, so a farther line never takes the place of a nearer one.

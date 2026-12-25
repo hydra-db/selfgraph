@@ -117,7 +117,7 @@ function suite(spec: StoreSpec): void {
       [0, NOTES],
       [0.8, VARIED],
     ] as const) {
-      const tight = (await g.retrieve("Ann Paris office", { budget_tokens: 40, diversity })).context_records;
+      const tight = (await g.retrieve("Ann Paris office", { budget_tokens: 24, diversity })).context_records;
       expect(tight.map((r) => r.text).slice(0, 2)).toEqual(order.slice(0, 2));
       expect(tight.length).toBeLessThan(NOTES.length);
     }

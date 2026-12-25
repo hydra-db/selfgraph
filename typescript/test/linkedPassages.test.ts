@@ -44,6 +44,30 @@ await forEachStore("linked passages", (spec) => {
     expect(await quotedSources(g, "Night Harbor")).toEqual(["film", "director"]);
   });
 
+  it("passages take the space of relations that only say two things are related", async () => {
+    const ids = Array.from({ length: 60 }, (_, i) => `person:person-number-${i}`);
+    for (const [type, saysMore] of [
+      ["RELATED_TO", false],
+      ["KNOWS", true],
+    ] as const) {
+      const g = open();
+      await g.insert.facts({
+        entities: ids.map((_, i) => ({ type: "Person", name: `Person Number ${i}` })),
+        relations: ids.slice(1).map((other) => ({ from_entity: ids[0]!, type, to_entity: other })),
+      });
+      for (let i = 0; i < 12; i++) {
+        const text = `Person Number 0 wrote note ${i}. ${FILLER.repeat(3)}`;
+        await g.insert.text(text, { source_id: `note-${i}`, facts: {} });
+      }
+      const { context_records: records } = await g.retrieve("Person Number 0 note", { budget_tokens: 1000 });
+      const count = (kind: string): number => records.filter((r) => r.kind === kind).length;
+      if (saysMore) {
+        expect(count("relation")).toBeGreaterThanOrEqual(10);
+        expect(count("passage")).toBeLessThanOrEqual(8);
+      } else expect(count("passage")).toBeGreaterThanOrEqual(10);
+    }
+  });
+
   it("a query that leads to no names looks none up", async () => {
     const g = open();
     await g.insert.text("The film Night Harbor was directed by Ilse Brandt.", { source_id: "film" });
