@@ -161,7 +161,7 @@ def with_source_evidence(rows: Sequence[SnapshotRow | dict[str, Any]]) -> list[d
         sources = {versions[vid]["source_id"] for vid in stating}
         naming = current.intersection(*(citing.get(eid, set()) for eid in named)) - held if named else set()
         if target in decisions:
-            naming = {vid for vid in naming if versions[vid]["created_at"] > min(stamps)}
+            naming = {vid for vid in naming if versions[vid]["created_at"] > min(filter(None, stamps))}
         elif any(versions[vid]["source_id"] not in sources for vid in naming):
             continue
         for vid in sorted(stating | naming):
