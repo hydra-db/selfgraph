@@ -33,4 +33,13 @@ await forEachStore("linked passages", (spec) => {
     for (let i = 0; i < 70; i++) await g.insert.text(`Acme sells item ${i}. ${FILLER}`, { source_id: `item-${i}` });
     expect(await quotedSources(g, "Night Harbor")).toEqual(["film", "director"]);
   });
+
+  it("a name at the end of a sentence links", async () => {
+    const g = open();
+    const film = "The film Night Harbor was directed by Ilse Brandt. Production began in May.";
+    await g.insert.text(film, { source_id: "film" });
+    await g.insert.text("Ilse Brandt grew up near the coast.", { source_id: "director" });
+    await g.insert.text(FILLER, { source_id: "other" });
+    expect(await quotedSources(g, "Night Harbor")).toEqual(["film", "director"]);
+  });
 });

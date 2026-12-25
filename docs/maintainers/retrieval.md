@@ -74,8 +74,9 @@ See the [retrieval reference](../retrieval.md#how-it-works) for API behavior.
    the rest of the ranking. So an answer spread over two sources is found even
    when the second shares no word with the query. A name made only of query
    words links nothing, and text without capital letters has no links.
-   The first passage of each source comes before any source's second, and at
-   most 20 are kept. They take at most 60% of the budget.
+   Then the first passage of each source goes before any source's second, so
+   one of the first three can still move back behind another source. At most 20
+   are kept. They take at most 60% of the budget.
    The context never exceeds `budget_tokens`.
    The first relation, preference, decision, or entity line that does not fit
    ends the context, so a farther line never takes the place of a nearer one.

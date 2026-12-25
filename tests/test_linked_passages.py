@@ -1,6 +1,8 @@
 import pytest
 from helpers import fresh_graph, run
 
+from selfgraph import SelfGraph, SQLiteStore, retrieval
+
 FILLER = "The committee met to discuss budgets, parking, lunch menus, and a long list of other small matters."
 
 
@@ -48,4 +50,40 @@ def test_each_source_is_quoted_once_before_any_is_quoted_twice():
     found = quoted_sources(g, "invoice retry policy", budget_tokens=4000)
     assert found.count("long") > 1
     assert set(found[:2]) == {"long", "short"}
+    run(g.close())
+
+
+def test_a_name_at_the_end_of_a_sentence_links():
+    g = fresh_graph("sentence")
+    run(g.insert.text("The film Night Harbor was directed by Ilse Brandt. Production began in May.", source_id="film"))
+    run(g.insert.text("Ilse Brandt grew up near the coast.", source_id="director"))
+    run(g.insert.text(FILLER, source_id="other"))
+    assert quoted_sources(g, "Night Harbor") == ["film", "director"]
+    run(g.close())
+
+
+def test_a_corpus_over_the_passage_cache_is_read_again_for_the_same_answer(library, monkeypatch):
+    library.store.passage_index = None
+    expected = run(library.retrieve("Who made the film Night Harbor?")).context
+    monkeypatch.setattr(retrieval, "_PASSAGE_CACHE", 5)
+    retrieval._passage_docs.clear()
+    assert run(library.retrieve("Who made the film Night Harbor?")).context == expected
+    assert "director" in quoted_sources(library, "Who made the film Night Harbor?")[:5]
+    assert len(retrieval._passage_docs) <= 5
+
+
+def test_the_word_index_reads_a_common_name_only_up_to_the_limit(tmp_path):
+    path = str(tmp_path / "g.sqlite")
+    other = SelfGraph(store=SQLiteStore(path), namespace="other")
+    run(other.insert.text("Ilse Brandt lives elsewhere.", source_id="other"))
+    run(other.search("Ilse", kinds=["passage"]))
+    run(other.close())
+    g = SelfGraph(store=SQLiteStore(path), namespace="here")
+    for i in range(30):
+        run(g.insert.text(f"Acme sells item {i}.", source_id=f"item-{i}"))
+    for i in range(3):
+        run(g.insert.text(f"Ilse Brandt, edition {i}.", source_id="edited", replace_source=True))
+    run(g.search("Acme", kinds=["passage"]))
+    acme, ilse, nobody = run(g.store.passage_holders("here", [["acme"], ["brandt", "ilse"], ["acme", "ilse"]], 5))
+    assert (len(acme), len(ilse), nobody) == (6, 1, set())
     run(g.close())

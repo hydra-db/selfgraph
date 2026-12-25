@@ -2595,9 +2595,12 @@ class PassageScan implements PassageSource {
       rows.set(no, { no, id, version, identity, quoted: quotedAs, body, length: doc[0] });
       if (rows.size <= PASSAGE_CACHE) this.docs.set(no, doc);
       else this.docs.clear();
-      const found = [...doc[1]].flatMap(
-        ([word, n], first): Array<[number, string, number]> => (wanted.has(word) ? [[first, word, n]] : []),
-      );
+      const found: Array<[number, string, number]> = [];
+      let first = 0;
+      for (const [word, n] of doc[1]) {
+        if (wanted.has(word)) found.push([first, word, n]);
+        first += 1;
+      }
       if (!found.length) continue;
       held.set(no, found);
       this.orders.set(no, doc[2]);
