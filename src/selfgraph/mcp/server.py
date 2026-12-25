@@ -621,6 +621,7 @@ async def check_answerable(
 _INSERT_RECORDS = ("entities", "relations", "preferences", "decisions", "merges")
 _INSERT_LISTS = (*_INSERT_RECORDS, "held", "warnings")
 _SOURCE_DIFF_LISTS = ("kept", "added", "retired")
+_CODE_LISTS = ("files", "skipped", "notices", "warnings")
 
 
 def _first_warnings(warnings: list[dict[str, Any]], always: str | None = None) -> list[dict[str, Any]]:
@@ -701,6 +702,65 @@ def bounded_sync(data: dict[str, Any], full_result: bool = False) -> dict[str, A
     counts = {"warnings": len(data["warnings"])}
     data["warnings"] = _first_warnings(data["warnings"], "source_failed")
     truncated = truncated or len(data["warnings"]) < counts["warnings"]
+    return {**data, "counts": counts, "truncated": truncated}
+
+
+def bounded_code_index(data: dict[str, Any], full_result: bool = False) -> dict[str, Any]:
+    """Bound a code index result: the changed files first, each list cut to one page, each source diff as sync cuts it.
+
+    @param data (dict[str, Any]): the code index result as JSON.
+    @param full_result (bool): return the result as is.
+    @return (dict[str, Any]): the result with the first DEFAULT_PAGE_LIMIT files, skips, notices, and warnings, each
+        file's source diff cut with its counts, the count of every list, and truncated true when any list was cut.
+    """
+    if full_result:
+        return data
+    data["files"].sort(key=lambda entry: entry["status"] == "unchanged")
+    counts = {key: len(data[key]) for key in _CODE_LISTS}
+    for key in _CODE_LISTS:
+        data[key] = data[key][:DEFAULT_PAGE_LIMIT]
+    truncated = any(len(data[key]) < counts[key] for key in _CODE_LISTS)
+    for entry in data["files"]:
+        if entry["source_diff"] is not None:
+            entry["counts"] = {"source_diff": _cut_diff(entry["source_diff"])}
+            truncated = truncated or any(
+                count > DEFAULT_PAGE_LIMIT for count in entry["counts"]["source_diff"].values()
+            )
+    return {**data, "counts": counts, "truncated": truncated}
+
+
+def _brief(entity: dict[str, Any]) -> dict[str, Any]:
+    """Reduce an entity to its id, name, type, and the path and line of its code.
+
+    @param entity (dict[str, Any]): the entity as JSON.
+    @return (dict[str, Any]): the short entity; path and line are None for an entity that is not code.
+    """
+    props = entity["properties"]
+    return {k: entity[k] for k in ("id", "name", "type")} | {"path": props.get("path"), "line": props.get("line")}
+
+
+def bounded_impact(data: dict[str, Any], full_result: bool = False) -> dict[str, Any]:
+    """Bound a code impact or change impact result: short entities, the reached list cut to one page.
+
+    @param data (dict[str, Any]): the impact or change impact result as JSON.
+    @param full_result (bool): return the result as is.
+    @return (dict[str, Any]): the result with each entity reduced to its id, name, type, path, and line, each via
+        relation to its id and type, the first DEFAULT_PAGE_LIMIT entries of reached and changed, their counts, and
+        truncated true when limit or the page cut a list.
+    """
+    if full_result:
+        return data
+    lists = [key for key in ("changed", "reached") if key in data]
+    counts = {key: len(data[key]) for key in lists}
+    if "start" in data:
+        data["start"] = _brief(data["start"])
+    data["reached"] = [
+        {"entity": _brief(r["entity"]), "distance": r["distance"], "via": {k: r["via"][k] for k in ("id", "type")}}
+        for r in data["reached"][:DEFAULT_PAGE_LIMIT]
+    ]
+    if "changed" in data:
+        data["changed"] = [_brief(entity) for entity in data["changed"][:DEFAULT_PAGE_LIMIT]]
+    truncated = data["truncated"] or any(len(data[key]) < counts[key] for key in lists)
     return {**data, "counts": counts, "truncated": truncated}
 
 
