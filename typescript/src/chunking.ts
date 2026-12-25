@@ -22,6 +22,7 @@ export interface Encoder {
 }
 
 const CHARS_PER_TOKEN = 4;
+const PAIR_SPAN = 2 ** 32;
 const WS_CHAR = new RegExp(`^[${PY_WS_CLASS}]$`, "u");
 const AS_SPACE = /[\u0085\ufeff]/g;
 const REPLACED = /^(?:\ufffd|[\ud800-\udfff])$/;
@@ -41,6 +42,119 @@ export interface Tokenizer {
   exact: boolean;
 }
 
+interface RankTable {
+  pat_str: string;
+  bpe_ranks: string;
+}
+
+/**
+ * Build an encoder of ordinary text from a rank table, with the tokens js-tiktoken gives in time that does not grow with the square of a long word.
+ *
+ * @param table (RankTable): the split pattern, and lines of "! first-rank token token" with base64 tokens.
+ * @return (Encoder): the encoder.
+ */
+function rankEncoder(table: RankTable): Encoder {
+  const ranks = new Map<string, number>();
+  const bytes: Buffer[] = [];
+  for (const line of table.bpe_ranks.split("\n")) {
+    const [, first, ...tokens] = line.split(" ");
+    tokens.forEach((token, i) => {
+      const rank = Number(first) + i;
+      bytes[rank] = Buffer.from(token, "base64");
+      ranks.set(bytes[rank].toString("latin1"), rank);
+    });
+  }
+  const pattern = new RegExp(table.pat_str, "gu");
+  return {
+    encode: (text) => {
+      const out: number[] = [];
+      for (const [word] of text.matchAll(pattern)) {
+        const piece = Buffer.from(word).toString("latin1");
+        const rank = ranks.get(piece);
+        if (rank !== undefined) out.push(rank);
+        else for (const token of mergePairs(piece, ranks)) out.push(token);
+      }
+      return out;
+    },
+    decode: (tokens) => new TextDecoder().decode(Buffer.concat(tokens.map((token) => bytes[token]!))),
+  };
+}
+
+/**
+ * Join the bytes of a word into tokens, always the adjacent pair of lowest rank first and the leftmost on a tie.
+ *
+ * @param piece (string): the word, one character per byte.
+ * @param ranks (ReadonlyMap<string, number>): the rank of each token.
+ * @return (number[]): the tokens.
+ */
+function mergePairs(piece: string, ranks: ReadonlyMap<string, number>): number[] {
+  const size = piece.length;
+  const next = Int32Array.from({ length: size }, (_, i) => i + 1);
+  const prev = Int32Array.from({ length: size }, (_, i) => i - 1);
+  const pairs = new Int32Array(size).fill(-1);
+  const heap: number[] = [];
+  const rankPair = (at: number): void => {
+    const after = next[at]!;
+    const rank = after < size ? ranks.get(piece.slice(at, next[after])) : undefined;
+    pairs[at] = rank ?? -1;
+    if (rank !== undefined) heapPush(heap, rank * PAIR_SPAN + at);
+  };
+  for (let i = 0; i < size; i++) rankPair(i);
+  while (heap.length) {
+    const lowest = heapPop(heap);
+    const at = lowest % PAIR_SPAN;
+    if (pairs[at] !== Math.floor(lowest / PAIR_SPAN)) continue;
+    const gone = next[at]!;
+    next[at] = next[gone]!;
+    if (next[at]! < size) prev[next[at]!] = at;
+    pairs[gone] = -1;
+    rankPair(at);
+    if (at > 0) rankPair(prev[at]!);
+  }
+  const out: number[] = [];
+  for (let i = 0; i < size; i = next[i]!) out.push(ranks.get(piece.slice(i, next[i]))!);
+  return out;
+}
+
+/**
+ * Add a value to a binary min-heap.
+ *
+ * @param heap (number[]): the heap, changed in place.
+ * @param value (number): the value.
+ */
+function heapPush(heap: number[], value: number): void {
+  let at = heap.length;
+  while (at > 0) {
+    const parent = (at - 1) >> 1;
+    if (heap[parent]! <= value) break;
+    heap[at] = heap[parent]!;
+    at = parent;
+  }
+  heap[at] = value;
+}
+
+/**
+ * Remove the smallest value of a binary min-heap.
+ *
+ * @param heap (number[]): a heap with at least one value, changed in place.
+ * @return (number): the smallest value.
+ */
+function heapPop(heap: number[]): number {
+  const top = heap[0]!;
+  const last = heap.pop()!;
+  const size = heap.length;
+  let at = 0;
+  while (2 * at + 1 < size) {
+    let child = 2 * at + 1;
+    if (child + 1 < size && heap[child + 1]! < heap[child]!) child++;
+    if (heap[child]! >= last) break;
+    heap[at] = heap[child]!;
+    at = child;
+  }
+  if (size) heap[at] = last;
+  return top;
+}
+
 /**
  * The token counter and chunker, after loading the cl100k_base tokenizer from js-tiktoken once; both estimate when it is absent, with one warning.
  *
@@ -48,9 +162,9 @@ export interface Tokenizer {
  */
 export async function loadTokenizer(): Promise<Tokenizer> {
   if (encoder === undefined) {
-    loading ??= runtimeImport<{ getEncoding(name: string): Encoder }>("js-tiktoken").then(
-      (mod: { getEncoding(name: string): Encoder }) => {
-        encoder = mod.getEncoding("cl100k_base");
+    loading ??= runtimeImport<{ default: RankTable }>("js-tiktoken/ranks/cl100k_base").then(
+      (mod: { default: RankTable }) => {
+        encoder = rankEncoder(mod.default);
       },
       (exc: unknown) => {
         if (!isMissing(exc, "js-tiktoken")) {

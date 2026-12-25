@@ -103,6 +103,7 @@ OPERATIONS = frozenset(
         "retrieve",
         "run_cypher",
         "search",
+        "sources.check_quotes",
         "sources.erase",
         "sources.get",
         "sources.list",

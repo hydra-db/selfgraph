@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -12,7 +12,7 @@ from .._serde import L_ENTITY, L_EVIDENCE, decode_entity
 from ..errors import ValidationError
 from ..ids import type_name
 from ..models import ChangeImpactResult, CodeNotice, Entity, ImpactedEntity
-from ..retrieval import _flags_partial, _neighbors, _walk
+from ..retrieval import Bridge, _flags_partial, _neighbors, _walk
 from ._git import git_output
 
 if TYPE_CHECKING:
@@ -357,7 +357,7 @@ async def change_impact(
     max_depth: int | None,
     limit: int,
     as_of: AsOf | None,
-    bridge: tuple[str, Callable[[Entity, Entity], bool]] | None,
+    bridge: Bridge | None,
 ) -> ChangeImpactResult:
     """Map changed lines to the declarations they touch and follow relations of the given types from all of them.
 
@@ -368,8 +368,7 @@ async def change_impact(
     @param max_depth (int | None): the most hops, or None for no bound.
     @param limit (int): the most entities to return, not counting the changed ones.
     @param as_of (AsOf | None): the time to read the graph at, or None for now.
-    @param bridge (tuple[str, Callable[[Entity, Entity], bool]] | None): a relation type also followed between an
-        owner and a member when the check on (owner, member) holds, or None for none.
+    @param bridge (Bridge | None): the relations that lead through a constructor, also followed, or None for none.
     @return (ChangeImpactResult): the changed entities, each entity reached from them, the deleted declarations,
         the notices, and whether limit cut the list.
     """

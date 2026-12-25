@@ -1763,7 +1763,9 @@ def build_parser() -> argparse.ArgumentParser:
     for diagram_format in ("mermaid", "dot"):
         diagram = ex.add_parser(diagram_format, help=f"export a namespace or subgraph as {diagram_format}")
         diagram.add_argument("file", nargs="?")
-        diagram.add_argument("--type", help="include entities of this type and their depth-hop neighbors")
+        diagram.add_argument(
+            "--type", help="include entities of this type and its subtypes, and their depth-hop neighbors"
+        )
         diagram.add_argument("--query", help="retrieve a subgraph for this question")
         diagram.add_argument("--depth", type=int, default=1)
         diagram.add_argument("--max-nodes", type=int, default=200, help="node cap (default 200)")
@@ -1853,7 +1855,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     se = sub.add_parser("search", help="rank the entities and passages matching a query; unquoted words join")
     se.add_argument("query", nargs="+")
-    se.add_argument("--type", action="append", help="keep only entities of this type (repeatable)")
+    se.add_argument("--type", action="append", help="keep only entities of this type and its subtypes (repeatable)")
     se.add_argument("--kind", choices=KINDS, default=None, help="return only entities or only passages")
     se.add_argument("--k", type=int, default=20, help="most hits (default 20)")
     se.add_argument("--seeds", choices=LADDERS["seeds"], default=None, help="seeding tier (default: the level's)")
@@ -2239,7 +2241,7 @@ def build_parser() -> argparse.ArgumentParser:
     ef = ent.add_parser("find", help="look up the entities a name, an alias, or an external id could mean")
     ef.add_argument("name", nargs="?")
     ef.add_argument("--external-id", action="append", metavar="SYSTEM=ID", help="match this external id instead")
-    ef.add_argument("--type", help="keep only this type")
+    ef.add_argument("--type", help="keep only this type and its subtypes")
     ef.add_argument("--fuzzy", action="store_true", help="also match similar names, as a fuzzy merge would")
     ef.add_argument("--limit", type=int, default=10, help="most matches to return (default 10)")
     ef.set_defaults(
@@ -2451,7 +2453,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_versions(pref, "preferences", "preference")
     _id_command(pref, "preferences", "delete", help="delete a preference and its versions")
 
-    src = sub.add_parser("source", help="list/get/retire/erase what one source wrote").add_subparsers(
+    src = sub.add_parser("source", help="list/get/check/retire/erase what one source wrote").add_subparsers(
         dest="action", required=True
     )
     sl = src.add_parser("list", help="list stored sources with their versions and counts of what each backs")
@@ -2460,6 +2462,10 @@ def build_parser() -> argparse.ArgumentParser:
     sg = src.add_parser("get", help="print one source")
     sg.add_argument("id")
     sg.set_defaults(func=_get_source)
+    sq = src.add_parser("check", help="list the evidence quotes that drifted from a source's current text")
+    sq.add_argument("id")
+    sq.add_argument("file", help="the source's current text, or - for stdin")
+    sq.set_defaults(func=lambda g, a: g.sources.check_quotes(a.id, read_text(a.file)))
     sr = src.add_parser("retire", help="retire a source: what only it states stops counting, history is kept")
     sr.add_argument("id")
     sr.add_argument("--at", type=_time("at"), help=f"when the source stopped stating its facts (default now; {_ISO})")
