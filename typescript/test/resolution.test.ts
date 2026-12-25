@@ -2207,6 +2207,43 @@ function suite(spec: StoreSpec) {
     await expect(g.relations.versions(relationId(ROBERT, "WORKS_AT", globex!))).rejects.toThrow("does not exist");
   });
 
+  it("counts only live sources after an unmerge (#1979)", async () => {
+    const [ann, bob, acme] = [entityId("Person", "Ann"), entityId("Person", "Bob"), entityId("Company", "Acme")];
+    const company = { type: "Company", name: "Acme" };
+    const people = [
+      [ann, { entities: [{ type: "Person", name: "Ann" }, company], relations: [worksAt(ann, acme)] }],
+      [bob, { entities: [{ type: "Person", name: "Bob" }, company], relations: [worksAt(bob, acme)] }],
+    ] as const;
+    for (const [ended, live] of [
+      ["retired", 0],
+      ["retired", 1],
+      ["replaced", 1],
+    ] as const) {
+      const g = open();
+      const counts = async () =>
+        Object.fromEntries(
+          [...(await g.entities.list()).items, ...(await g.relations.list()).items].map((x) => [x.id, x.source_count]),
+        );
+      for (const [pid, facts] of people) {
+        await g.insert.text("v1", { source_id: `old ${pid}`, facts, replace_source: true });
+        if (live) await g.insert.facts(facts, { source_id: `live ${pid}` });
+        if (ended === "retired") await g.sources.retire(`old ${pid}`);
+        else await g.insert.text("v2", { source_id: `old ${pid}`, facts: {}, replace_source: true });
+      }
+      const before = await counts();
+      expect([before[ann], before[bob], Object.keys(before).length], ended).toEqual([live, live, live ? 5 : 3]);
+      const [merge] = (await g.entities.merge(ann, bob)).merges;
+      const undone = await g.entities.unmerge(merge!.id);
+      expect(await counts(), ended).toEqual(before);
+      expect([undone.entity.source_count, undone.survivor?.source_count], ended).toEqual([live, live]);
+      expect(
+        undone.relations.map((r) => r.source_count),
+        ended,
+      ).toEqual(live ? [1] : []);
+      expect((await g.entities.evidence(bob)).items, ended).toHaveLength(1 + live);
+    }
+  });
+
   it("keeps the survivor's values on merge and restores it exactly on unmerge", async () => {
     const g = open({ resolver: "default" });
     const keeper = entityId("Person", "Keeper");

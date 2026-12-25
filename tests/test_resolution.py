@@ -2049,6 +2049,40 @@ def test_1603_unmerge_keeps_a_relation_stated_by_hand_after_its_source_withdrew_
     assert seen == dict(cases)
 
 
+def test_1979_unmerge_counts_only_live_sources():
+    ann, bob, acme = entity_id("Person", "Ann"), entity_id("Person", "Bob"), entity_id("Company", "Acme")
+    people = {
+        pid: {
+            "entities": [{"type": "Person", "name": name}, {"type": "Company", "name": "Acme"}],
+            "relations": [{"from_entity": pid, "type": "WORKS_AT", "to_entity": acme}],
+        }
+        for pid, name in ((ann, "Ann"), (bob, "Bob"))
+    }
+
+    def counts(g):
+        entities, relations = run(g.entities.list()).items, run(g.relations.list()).items
+        return {x.id: x.source_count for x in [*entities, *relations]}
+
+    for ended, live in (("retired", 0), ("retired", 1), ("replaced", 1)):
+        g = fresh_graph("res")
+        for pid, facts in people.items():
+            run(g.insert.text("v1", source_id=f"old {pid}", facts=facts, replace_source=True))
+            if live:
+                run(g.insert.facts(facts, source_id=f"live {pid}"))
+            if ended == "retired":
+                run(g.sources.retire(f"old {pid}"))
+            else:
+                run(g.insert.text("v2", source_id=f"old {pid}", facts={}, replace_source=True))
+        before = counts(g)
+        assert (before[ann], before[bob], len(before)) == (live, live, 5 if live else 3), ended
+        [merge] = run(g.entities.merge(ann, bob)).merges
+        undone = run(g.entities.unmerge(merge.id))
+        assert counts(g) == before, ended
+        assert (undone.entity.source_count, undone.survivor.source_count) == (live, live), ended
+        assert [r.source_count for r in undone.relations] == [1] * live, ended
+        assert len(run(g.entities.evidence(bob)).items) == 1 + live, ended
+
+
 def test_1604_unmerge_retires_again_a_survivor_preference_the_merge_made_current():
     likes, changed, dislikes = ("preference", "globex"), ("preference", "globex", 0.9), ("disinterest", "globex")
     initech, acme = ("preference", "initech"), ("preference", "acme")
