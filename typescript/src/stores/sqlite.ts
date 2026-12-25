@@ -90,6 +90,13 @@ const TERM_NAMES = [
 const changed = (row: string, id = "id"): string =>
   `INSERT INTO passage_chunks_v1_dirty(ns, id) SELECT ${row}.ns, ${row}.${id} WHERE NOT EXISTS ` +
   `(SELECT 1 FROM passage_chunks_v1_dirty WHERE ns = ${row}.ns AND id = ${row}.${id});`;
+const wordDrops = (listed: string): string[] => [
+  "DELETE FROM passage_words_v1 WHERE (word, chunk) IN (SELECT w.value, o.chunk FROM passage_orders_v1 o, " +
+    `json_each(o.words) w WHERE o.chunk IN (SELECT no FROM passage_chunks_v1 WHERE ${listed}))`,
+  `DELETE FROM passage_orders_v1 WHERE chunk IN (SELECT no FROM passage_chunks_v1 WHERE ${listed})`,
+  `DELETE FROM passage_chunks_v1 WHERE ${listed}`,
+  `DELETE FROM passage_chunks_v1_dirty WHERE ${listed}`,
+];
 const LIVE_VERSION = `label = '${L_SOURCE_VERSION}' AND json_extract(doc, '$.replaced_at') IS NULL`;
 const WORDS = [
   `CREATE INDEX passage_versions_v1 ON nodes(ns, id) WHERE ${LIVE_VERSION}`,
@@ -104,7 +111,7 @@ const WORDS = [
   `CREATE TRIGGER passage_chunks_v1_update AFTER UPDATE ON nodes WHEN NEW.label = '${L_CHUNK}' AND ` +
     `OLD.doc <> NEW.doc BEGIN ${changed("NEW")} END`,
   `CREATE TRIGGER passage_chunks_v1_delete AFTER DELETE ON nodes WHEN OLD.label = '${L_CHUNK}' ` +
-    `BEGIN ${changed("OLD")} END`,
+    `BEGIN ${wordDrops("ns = OLD.ns AND id = OLD.id").join("; ")}; END`,
   `CREATE TRIGGER passage_chunks_v1_link AFTER INSERT ON edges WHEN NEW.etype = '${R_HAS_CHUNK}' ` +
     `BEGIN ${changed("NEW", "to_id")} END`,
   `CREATE TRIGGER passage_chunks_v1_unlink AFTER DELETE ON edges WHEN OLD.etype = '${R_HAS_CHUNK}' ` +
@@ -631,17 +638,7 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
    * @param ids (string[]): chunk ids, at most one batch.
    */
   private dropWords(ns: string, ids: string[]): void {
-    const listed = `ns = ? AND id IN (${marks(ids)})`;
-    const held = `SELECT no FROM passage_chunks_v1 WHERE ${listed}`;
-    this.write(
-      "DELETE FROM passage_words_v1 WHERE (word, chunk) IN (SELECT w.value, o.chunk FROM passage_orders_v1 o, " +
-        `json_each(o.words) w WHERE o.chunk IN (${held}))`,
-      [ns, ...ids],
-    );
-    this.write(`DELETE FROM passage_orders_v1 WHERE chunk IN (${held})`, [ns, ...ids]);
-    for (const table of ["passage_chunks_v1", "passage_chunks_v1_dirty"]) {
-      this.write(`DELETE FROM ${table} WHERE ${listed}`, [ns, ...ids]);
-    }
+    for (const stmt of wordDrops(`ns = ? AND id IN (${marks(ids)})`)) this.write(stmt, [ns, ...ids]);
   }
 
   /**
@@ -1127,7 +1124,7 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
     await this.deleteNodes(ns, label, [id]);
   }
 
-  async deleteNodes(ns: string, label: string, ids: readonly string[]): Promise<void> {
+  async deleteNodes(ns: string, _label: string, ids: readonly string[]): Promise<void> {
     await this.atomic(() => {
       for (let i = 0; i < ids.length; i += BATCH) {
         const batch = ids.slice(i, i + BATCH);
@@ -1139,7 +1136,6 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
         ]);
         this.write(`DELETE FROM nodes WHERE ns = ? AND id IN (${m})`, [ns, ...batch]);
         if (this.termed) this.dropTerms(ns, batch);
-        if (this.worded && label === L_CHUNK) this.dropWords(ns, batch);
       }
     });
   }

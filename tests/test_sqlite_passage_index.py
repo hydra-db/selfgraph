@@ -155,23 +155,37 @@ def test_a_passage_whose_link_is_deleted_is_no_longer_found(tmp_path):
     run(g.close())
 
 
+def test_a_chunk_deleted_by_an_older_release_takes_its_words_along(tmp_path):
+    path = tmp_path / "g.sqlite"
+    g = open_graph(path)
+    run(g.insert.text("the passphrase is xylophonequartz", source_id="secret"))
+    run(g.search("passphrase", kinds=["passage"]))
+    run(g.close())
+    assert "xylophonequartz" in words_in(path)
+    conn = sqlite3.connect(path)
+    conn.execute("DELETE FROM nodes WHERE label = 'Chunk'")
+    conn.commit()
+    conn.close()
+    assert words_in(path) == set()
+
+
 def test_erasing_one_source_reads_only_its_own_words(tmp_path):
-    g = open_graph(tmp_path / "g.sqlite")
+    path = tmp_path / "g.sqlite"
+    g = open_graph(path)
     load(g)
     run(g.search("invoice", kinds=["passage"]))
-    plans = []
-    execute = g.store._execute
-
-    def planned(sql, params=()):
-        if sql.startswith("DELETE FROM passage_"):
-            plans.extend(row["detail"] for row in execute(f"EXPLAIN QUERY PLAN {sql}", params))
-        return execute(sql, params)
-
-    g.store._execute = planned
-    run(g.sources.erase("s3"))
-    del g.store._execute
-    assert plans and not [p for p in plans if p.startswith("SCAN passage_")]
     run(g.close())
+    conn = sqlite3.connect(path)
+    (trigger,) = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'passage_chunks_v1_delete'").fetchone()
+    steps = trigger.partition("BEGIN ")[2].removesuffix("; END").split("; ")
+    plans = [
+        row[3]
+        for step in steps
+        for row in conn.execute("EXPLAIN QUERY PLAN " + step.replace("OLD.ns", "'words'").replace("OLD.id", "'x'"))
+    ]
+    conn.close()
+    assert len(steps) == 4
+    assert plans and not [p for p in plans if p.startswith("SCAN") and "VIRTUAL TABLE" not in p]
 
 
 def test_a_search_reads_only_the_words_of_its_own_current_passages(tmp_path):
