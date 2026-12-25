@@ -160,6 +160,14 @@ real path. Symlinks to a folder are not affected.
   in a value was in `missing`, and the verdict was `partial` or `not_answerable`. After: its
   status is `value`, and the verdict can be `answerable` or `uncertain`. To treat it as before,
   look for the status `value` in `terms`.
+- A new namespace must be in Unicode NFC form, hold no invisible character, and stay
+  within 1024 bytes. A new `source_id` has the same size limit. Before: any text was taken.
+  After: `invalid_argument`. Namespaces and sources already stored can still be read,
+  retired, erased, and migrated.
+- `namespace` on `SelfGraph` and `SyncSelfGraph` is read-only. Before: setting it skipped
+  every check. After: `AttributeError`, so open another graph for another namespace.
+- `selfgraph migrate --to x.kuzu` fails. Before: it wrote a SQLite file under that name.
+  After: pass a `.sqlite` file, or a `.ladybug` file with `--to-store ladybug`.
 
 ## Changed ids
 

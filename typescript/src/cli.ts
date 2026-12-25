@@ -18,7 +18,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, normalize, resolve } from "node:path";
+import { basename, dirname, extname, join, normalize, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import type { Command, OptionValues } from "@commander-js/extra-typings";
@@ -75,7 +75,7 @@ import { comparePy, isPlainObject, pyJsonDumps, pyRepr, shellQuote } from "./int
 import { setEntrypoint } from "./internal/telemetry.js";
 import { sleep, toIso } from "./internal/time.js";
 import { flushSpans } from "./internal/tracing.js";
-import { L_TOMBSTONE } from "./labels.js";
+import { L_SCHEMA, L_TOMBSTONE } from "./labels.js";
 import { summarizeError } from "./llm/index.js";
 import { boundedSync, type MaintenanceOptions, runHttp, runStdio } from "./mcp.js";
 import {
@@ -970,7 +970,7 @@ async function inNamespace<T>(
  * @param only (string | undefined): the one namespace to copy, else every one.
  * @param shared (boolean): refuse only the copied namespaces the target holds, not every one it holds.
  * @param options (Reporting): the telemetry settings for the graphs that read and write.
- * @return (Promise<Record<string, unknown>[]>): the nodes and edges written per namespace.
+ * @return (Promise<Record<string, unknown>[]>): the nodes and edges written, and the entities and relations held, per namespace.
  */
 export async function copyGraph(
   source: GraphStore,
@@ -992,6 +992,7 @@ export async function copyGraph(
   try {
     await reader.initialize();
     let names = (await reader.namespaces()).map((info) => info.namespace);
+    names = [...new Set([...names, ...(await source.countNodesByNs(L_SCHEMA)).keys()])].sort(comparePy);
     let deleted = [...(await source.countNodesByNs(L_TOMBSTONE)).keys()].filter((ns) => !names.includes(ns));
     if (only !== undefined) {
       if (!names.includes(only) && !deleted.includes(only)) {
@@ -1036,6 +1037,11 @@ export async function copyGraph(
           inNamespace(target, ns, options, (g) => g.importSnapshot(rows)),
         );
         copied.push({ namespace: ns, ...counts });
+      }
+      const heldNow = new Map((await writer.namespaces()).map((info) => [info.namespace, info]));
+      for (const entry of copied) {
+        const info = heldNow.get(entry.namespace as string);
+        Object.assign(entry, { entities: info?.entities ?? 0, relations: info?.relations ?? 0 });
       }
     } catch (exc) {
       process.off("SIGINT", stop);
@@ -1142,6 +1148,13 @@ async function migrateGraph(
     return { from: source, to: `bolt://127.0.0.1:${local.port}`, namespaces: copied };
   }
   const target = databasePath(to);
+  const suffix = extname(target).toLowerCase();
+  if ((suffix === ".kuzu" || suffix === ".ladybug") && suffix !== `.${toStore}`) {
+    throw new ValidationError(
+      `cannot migrate into ${pyRepr(target)}: migrate writes a SQLite file, or a LadybugDB file with --to-store ladybug, not Kuzu; pass --to with a .sqlite file, or add --to-store ladybug for a .ladybug file`,
+      { field: "to" },
+    );
+  }
   if (existsSync(target)) {
     const existing = new SelfGraph(open(target), options);
     try {
@@ -2525,6 +2538,11 @@ export function buildParser(): Command<[], GlobalOptions> {
         } & MaintenanceOptions,
         cmd,
       ) => {
+        const unused = (["host", "port"] as const).filter((key) => o[key] !== undefined).map((key) => `--${key}`);
+        if (o.transport !== "http" && unused.length) {
+          const verb = unused.length === 1 ? "is" : "are";
+          process.stderr.write(`warning: ${unused.join(" and ")} ${verb} ignored without --transport http\n`);
+        }
         if (o.transport !== "http") return runStdio(connectSettings(cmd), o);
         const server = await runHttp(connectSettings(cmd), { ...o, allowedHosts: o.allowedHost });
         const signal = await interrupted();
@@ -2899,12 +2917,32 @@ export function buildParser(): Command<[], GlobalOptions> {
     .description("restore snapshot JSONL from FILE ('-' for stdin) into an empty namespace")
     .action((file: string, _o, cmd) =>
       emit(cmd, async (g) => {
-        const rows = readText(file)
+        const lines = readText(file)
           .split("\n")
           .map((line, i) => [line, i + 1] as const)
-          .filter(([line]) => line.trim())
-          .map(([line, n]) => parseJson(line, ` in ${pyRepr(file)} line ${n}`, "file"));
-        return { file, ...(await g.importSnapshot(rows as Record<string, unknown>[])) };
+          .filter(([line]) => line.trim());
+        const rows = lines.map(([line, n]) => parseJson(line, ` in ${pyRepr(file)} line ${n}`, "file"));
+        let counts: Awaited<ReturnType<typeof g.importSnapshot>>;
+        try {
+          counts = await g.importSnapshot(rows as Record<string, unknown>[]);
+        } catch (exc) {
+          const row = exc instanceof ValidationError ? /^snapshot row ([0-9]+) /.exec(exc.message) : null;
+          if (row === null || Number(row[1]) >= lines.length) throw exc;
+          const line = lines[Number(row[1])]![1];
+          const error = exc as ValidationError;
+          throw new ValidationError(`${error.message} (line ${line} of ${pyRepr(file)})`, {
+            code: error.code,
+            field: error.field ?? undefined,
+          });
+        }
+        const head = rows[0] as Record<string, unknown> | undefined;
+        if (typeof head?.namespace === "string" && head.namespace !== g.namespace) {
+          note(
+            cmd,
+            `the snapshot was exported from namespace ${pyRepr(head.namespace)} and is now in ${pyRepr(g.namespace)}`,
+          );
+        }
+        return { file, namespace: g.namespace, ...counts };
       }),
     );
   maintenanceCommands(program);
@@ -3764,7 +3802,8 @@ if (invokedDirectly()) {
   process.stderr.on("error", () => {});
   process.stdout.on("error", (err: NodeJS.ErrnoException) => {
     if (err.code === "EPIPE") process.exit(141);
-    throw err;
+    process.stderr.write(`error: cannot write the output to stdout (${err.code ?? err.message})\n`);
+    process.exit(1);
   });
   main().then(async (code) => {
     await flushSpans();

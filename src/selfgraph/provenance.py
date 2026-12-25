@@ -61,6 +61,7 @@ async def record_source(
     @param sizes (tuple[int, int] | None): the chunk size and overlap from chunk_sizes, or None for the defaults.
     @return (tuple[str, list[Evidence]]): the source version id and one source-level evidence (chunk_id None).
     """
+    _ids._require_id_size("source", source_id)
     sv = _ids.text_version_id(source_id, parsed_text, sizes)
     source_node = _ids.source_node_id(source_id)
 

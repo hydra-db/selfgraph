@@ -330,3 +330,21 @@ export function deepEqual(a: unknown, b: unknown): boolean {
  */
 export const shellQuote = (part: string): string =>
   !part ? "''" : /[^\w@%+=:,./-]/.test(part) ? `'${part.replaceAll("'", `'"'"'`)}'` : part;
+
+/**
+ * Join a command into one line for this system's shell, as Python's subprocess.list2cmdline does on Windows, else
+ * with shellQuote.
+ *
+ * @param parts (string[]): the program and its arguments.
+ * @return (string): the command line.
+ */
+export function commandLine(parts: string[]): string {
+  if (process.platform !== "win32") return parts.map(shellQuote).join(" ");
+  return parts
+    .map((part) => {
+      const quote = !part || /[ \t]/.test(part);
+      const body = part.replace(/(\\*)"/g, '$1$1\\"');
+      return quote ? `"${body.replace(/(\\+)$/, "$1$1")}"` : body;
+    })
+    .join(" ");
+}

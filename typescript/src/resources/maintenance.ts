@@ -4,6 +4,7 @@ import { log } from "../internal/log.js";
 import { comparePy, pyRepr } from "../internal/py.js";
 import { countMethods } from "../internal/telemetry.js";
 import { jsonIso, toIso, now as utcNow } from "../internal/time.js";
+import { lower } from "../internal/unicode.js";
 import * as m from "../maintenance.js";
 import type {
   DateTimeInput,
@@ -521,6 +522,14 @@ export class Maintenance extends Resource {
       ops.rejectReservedRelType(renamed, renamed);
       declared = schema === null || relationIndex(schema).has(renamed);
     }
+    const given = ops.cleanText(type);
+    const same = kind === "entity" ? canonicalEntityType(ops.cleanText(old), schema) : null;
+    if (same !== null && lower(given) !== lower(renamed) && lower(same) === lower(renamed)) {
+      throw new ValidationError(
+        `new type ${pyRepr(given)} is an alias of ${pyRepr(renamed)} in the schema, so renaming ${pyRepr(old)} to it changes nothing`,
+        { field: "new" },
+      );
+    }
     const rename = kind === "entity" ? m.renameEntityType : m.renameRelationType;
     const warnings = this.typeWarnings(kind, renamed, declared, "new");
     const result = dryRun
@@ -570,7 +579,7 @@ export class Maintenance extends Resource {
     const canonical = (t: string) => canonicalEntityType(t, this.graph.schema);
     const normalized = ops.entityTypeKey(type, canonical);
     if (this.graph.schema !== null && !this.graph.schema.entities.some((t) => ops.entityTypeKey(t.name) === normalized))
-      throw new ValidationError(`entity type ${pyRepr(normalized)} is not in the schema`, {
+      throw new ValidationError(`entity type ${pyRepr(type)} is not in the schema`, {
         code: "schema_violation",
         field: "type",
       });

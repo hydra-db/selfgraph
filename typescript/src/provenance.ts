@@ -61,6 +61,7 @@ export async function recordSource(
   },
 ): Promise<[string, Evidence[]]> {
   const { source_id: sourceId, parsed_text: text } = args;
+  ids.requireIdSize("source", sourceId);
   const sv = ids.textVersionId(sourceId, text, args.sizes ?? null);
   const sourceNode = ids.sourceNodeId(sourceId);
 

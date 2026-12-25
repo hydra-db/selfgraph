@@ -782,6 +782,16 @@ function suite(spec: StoreSpec): void {
     );
   });
 
+  it("renames vault file names Windows reserves", async () => {
+    const g = open();
+    const names = ["CON", "nul", "Com1.txt", "LPT9", "Console", "COM0"];
+    await g.insert.facts({ entities: names.map((name) => ({ type: "Product", name })) });
+    const notes = Object.keys(await g.exportObsidian())
+      .filter((path) => !path.includes("/"))
+      .sort();
+    expect(notes).toEqual(["COM0.md", "CON-.md", "Com1-.txt.md", "Console.md", "LPT9-.md", "nul-.md"]);
+  });
+
   const merged = async () => {
     const g = open({ extractor: lineExtractor });
     await g.insert.facts({ entities: [{ type: "Thing", name: "acme", aliases: ["AcmeCorp"] }] });

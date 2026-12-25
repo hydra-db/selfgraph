@@ -223,7 +223,11 @@ HINTS: dict[ErrorCode, str] = {
         "message; use the `did you mean` id when present, or list objects in that namespace to find the "
         "correct id. Do not create a placeholder to bypass the error."
     ),
-    "already_exists": "An object with this id already exists. Update it, or insert it, which upserts.",
+    "already_exists": (
+        "An object with this id already exists, or a property rename's new key is already set on an entity. Update "
+        "the object, or insert it, which upserts; for a property, pick a key no entity of the type has, or drop that "
+        "key first."
+    ),
     "extraction_failed": (
         "LLM extraction failed. The message carries the first failure. Check the LLM settings and the "
         "provider, then run the insert again."

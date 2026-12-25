@@ -277,7 +277,9 @@ namespace a closer id elsewhere can be missed.
 
 #### `already_exists`
 
-An object with this id already exists. Update it, or insert it, which upserts.
+An object with this id already exists, or a property rename's new key is already
+set on an entity. Update the object, or insert it, which upserts; for a property,
+pick a key no entity of the type has, or drop that key first.
 
 #### `immutable_identity`
 

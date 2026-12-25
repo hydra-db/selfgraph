@@ -109,6 +109,9 @@ When setting an id by hand, `{"id": "person:jane", "name": "Jane"}` derives
 `type="person"` from its prefix. If you also supply `type`, the agreement check
 still applies. An id without a non-empty prefix and slug is rejected.
 
+Ids are scoped to the namespace: the same id in two namespaces names two
+separate objects, each with its own versions and history.
+
 A derived entity id slugs both the type and name:
 
 - format characters dropped from the name, such as zero-width spaces, the BOM,

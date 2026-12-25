@@ -29,8 +29,16 @@ from ._export import facts_document, obsidian_vault
 from ._maintenance import index_lint, inspect, namespace_lint, scan_entities, scan_relations
 from ._plan import resolve_plan
 from ._redact import Redact, redactor
-from ._serde import L_ENTITY, L_EVIDENCE, L_SOURCE_VERSION, L_TRACE, aware, decode_evidence, now
-from ._snapshot import check_snapshot, drop_rows, restore_rows, snapshot_rows, snapshot_schema
+from ._serde import L_ENTITY, L_EVIDENCE, L_SOURCE_VERSION, L_TRACE, aware, decode_evidence, json_iso, now
+from ._snapshot import (
+    check_snapshot,
+    drop_rows,
+    holds_rows,
+    migration_receipt,
+    restore_rows,
+    snapshot_rows,
+    snapshot_schema,
+)
 from ._telemetry import UsageReporter, counted, telemetry_enabled
 from ._telemetry import telemetry_url as check_telemetry_url
 from ._tracing import neighbors_attributes, path_attributes, retrieve_attributes, search_attributes, traced_method
@@ -58,6 +66,7 @@ from .ids import (
     canonical_entity_id,
     decision_id,
     entity_id,
+    namespace_problem,
     source_node_id,
     text_version_id,
     type_name,
@@ -429,7 +438,7 @@ class SelfGraph:
         destination = check_telemetry_url(telemetry_enabled(telemetry), telemetry_url)
         self._telemetry = UsageReporter(destination) if destination is not None else None
         self.store = store
-        self.namespace = namespace
+        self._namespace = namespace
         if provider is not None:
             if not all(callable(getattr(provider, method, None)) for method in ("generate", "embed", "rerank")):
                 raise ValidationError("provider must have generate, embed, and rerank methods", field="provider")
@@ -555,6 +564,14 @@ class SelfGraph:
         return task_tier(name, requested, self._llm_tasks.get(name, {}).get("enabled"), self._max_tier)
 
     @property
+    def namespace(self) -> str:
+        """The namespace this graph reads and writes, read-only; open another graph for another one.
+
+        @return (str): the namespace.
+        """
+        return self._namespace
+
+    @property
     def schema(self) -> Schema | None:
         """The graph-level schema, read-only.
 
@@ -677,6 +694,14 @@ class SelfGraph:
         """
         await self.store.initialize()
         _warn_unisolated(self.store)
+        problem = namespace_problem(self.namespace)
+        if (
+            problem is not None
+            and migration_receipt.get() is None
+            and not await holds_rows(self.store, self.namespace)
+            and await _ops.stored_schema(self.store, self.namespace) is None
+        ):
+            raise ValidationError(problem, field="namespace")
         await self._load_schema()
         require_schema_for_mode(self._schema_mode, self._schema or incoming)
 
@@ -1324,6 +1349,8 @@ class SelfGraph:
         )
         after = decode_diff_cursor(cursor, None if _ops.is_relative_time(since) else start, end, eid)
         start, end = (start, at if end is None else end) if after is None else after[:2]
+        if end < start and until is None and after is None:
+            raise ValidationError(f"since {json_iso(start)} is in the future; pass a time before now", field="since")
         if end < start:
             raise ValidationError("until must be at or after since")
         result = await graph_diff(await self._reader(), self.namespace, start, end)

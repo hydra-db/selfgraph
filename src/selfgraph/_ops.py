@@ -67,6 +67,7 @@ from ._serde import (
     now,
     preference_edge_type,
     preference_stance_of,
+    time_problem,
     to_iso,
 )
 from ._unicode import ALNUM_CLASS, LazyPattern, casefold, lower, unfold
@@ -79,7 +80,7 @@ from .errors import (
     ValidationError,
     error_reason,
 )
-from .ids import _has_control, _unstorable, type_name
+from .ids import _has_control, _require_id_size, _unstorable, type_name
 from .models import (
     CorrectedPreference,
     CorrectedRelation,
@@ -148,7 +149,6 @@ DECISION_CLEARABLE = (
     "steps",
     "event_time",
 )
-_MAX_ID_BYTES = 1024
 _PAGE = 500
 _BATCH = 1000
 _MAX_PAGE = 8000
@@ -161,18 +161,6 @@ _Version = TypeVar("_Version", bound=Relation | Preference)
 _WRITE_GENERATION_SLOTS = 16
 
 SchemaCheck = Callable[..., Awaitable[None]]
-
-
-def _require_id_size(kind: str, oid: str) -> None:
-    """Reject an id whose UTF-8 encoding exceeds the storable id size.
-
-    @param kind (str): the object kind, for the message.
-    @param oid (str): the id.
-    @return (None): nothing; raises ValidationError on an oversized id.
-    """
-    size = len(oid.encode("utf-8"))
-    if size > _MAX_ID_BYTES:
-        raise ValidationError(f"{kind} id is too long ({size} bytes); keep ids under {_MAX_ID_BYTES} bytes")
 
 
 def _require_id_matches_type(eid: str, type: str) -> None:
@@ -366,11 +354,7 @@ def parse_time(value: object, field: str, at: datetime | None = None, *, relativ
     try:
         parsed = _parse_iso(value)
     except ValueError as exc:
-        raise ValidationError(
-            f"invalid {field}: {value!r} is not an ISO 8601 date or time (e.g. 2024-01-02T03:04:05Z)"
-            " or a relative time (e.g. 7d)",
-            field=field,
-        ) from exc
+        raise ValidationError(f"invalid {field}: {value!r} {time_problem(value, relative)}", field=field) from exc
     _require_datetime(field, parsed)
     return parsed
 

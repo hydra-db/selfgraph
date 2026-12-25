@@ -15,7 +15,7 @@ import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { main } from "../src/cli.js";
-import { KuzuStore, type LLMClient, SelfGraph, SQLiteStore, TransientError } from "../src/index.js";
+import { KuzuStore, type LLMClient, SelfGraph, SQLiteStore, setLogger, TransientError } from "../src/index.js";
 import { storePackage } from "../src/install.js";
 import { pyRepr } from "../src/internal/py.js";
 import { sleep } from "../src/internal/time.js";
@@ -315,6 +315,36 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
       expect([sql, plan]).toEqual([sql, expect.stringMatching(/INDEX edges_(from|to) /)]);
     }
     await g.close();
+  });
+
+  it("warns when another repository takes the default store's folder", async () => {
+    const root = tempDir("selfgraph-origin-");
+    const app = join(root, "app");
+    mkdirSync(join(app, ".git"), { recursive: true });
+    vi.stubEnv("HOME", root);
+    vi.stubEnv("USERPROFILE", root);
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue(app);
+    const logged: string[] = [];
+    const previous = setLogger((message) => logged.push(message));
+    const origin = (url: string) => writeFileSync(join(app, ".git", "config"), `[remote "origin"]\n\turl = ${url}\n`);
+    try {
+      origin("https://example.com/a.git");
+      const settings = checkSettings({ ...DEFAULT_SETTINGS, store: "sqlite" });
+      await (buildStore(settings) as SQLiteStore).close();
+      const marker = defaultStorePath("origin");
+      expect(existsSync(marker)).toBe(true);
+      await (buildStore(settings) as SQLiteStore).close();
+      expect(logged).toEqual([]);
+      origin("https://example.com/b.git");
+      await (buildStore(settings) as SQLiteStore).close();
+      expect(logged.join("\n")).toContain(
+        `was made for another repository at this path; set the uri to a new file to keep the two graphs apart, or delete '${marker}'`,
+      );
+    } finally {
+      setLogger(previous);
+      cwd.mockRestore();
+      vi.unstubAllEnvs();
+    }
   });
 
   it.skipIf(process.platform === "win32")("creates the default folders 0700 and a new default file 0600", async () => {

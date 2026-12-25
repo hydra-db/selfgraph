@@ -25,7 +25,8 @@ import { constants as osConstants } from "node:os";
 import { delimiter, join } from "node:path";
 import { connect as connectTls } from "node:tls";
 import { STORE_SQLITE_HINT, StoreError, settingHint, TransientError, ValidationError } from "../errors.js";
-import { pyRepr, pySplit, pyStrip, shellQuote } from "../internal/py.js";
+import { realTarget } from "../internal/filePath.js";
+import { commandLine, pyRepr, pySplit, pyStrip } from "../internal/py.js";
 import { SecretStr } from "../models.js";
 import { handshakeLength, hiddenDriver } from "./bolt.js";
 import { noReply } from "./cypherPrimitives.js";
@@ -144,7 +145,7 @@ function recordedPort(folder: string): number | null {
 }
 
 /**
- * The Bolt port of a project's local HydraDB node: the one node.json holds, else derived from its folder.
+ * The Bolt port of a project's local HydraDB node: the one node.json holds, else derived from its real path.
  *
  * @param folder (string): the project's HydraDB folder.
  * @return (number): a port from 21000 to 29999.
@@ -152,7 +153,8 @@ function recordedPort(folder: string): number | null {
 export function nodePort(folder: string): number {
   return (
     recordedPort(folder) ??
-    PORT_MIN + (Number.parseInt(createHash("sha256").update(folder).digest("hex").slice(0, 8), 16) % PORT_COUNT)
+    PORT_MIN +
+      (Number.parseInt(createHash("sha256").update(realTarget(folder)).digest("hex").slice(0, 8), 16) % PORT_COUNT)
   );
 }
 
@@ -264,14 +266,14 @@ export function startCommand(folder: string, port: number): string[] {
 }
 
 /**
- * The Docker command that starts the project's node, quoted for a POSIX shell.
+ * The Docker command that starts the project's node, quoted for this system's shell.
  *
  * @param folder (string): the project's HydraDB folder.
  * @param port (number): the node's Bolt port.
  * @return (string): the command line.
  */
 export function startLine(folder: string, port: number): string {
-  return startCommand(folder, port).map(shellQuote).join(" ");
+  return commandLine(startCommand(folder, port));
 }
 
 /**
@@ -776,10 +778,7 @@ async function containerExit(docker: string, folder: string, port: number): Prom
   await new Promise<void>((done) => child.once("close", () => done()).once("error", () => done()));
   clearTimeout(timer);
   if (late || pyStrip(Buffer.concat(output).toString("utf8")) === "true") return null;
-  const foreground = startCommand(folder, port)
-    .filter((part) => part !== "-d")
-    .map(shellQuote)
-    .join(" ");
+  const foreground = commandLine(startCommand(folder, port).filter((part) => part !== "-d"));
   return (
     `the docker container ${name} exited before the HydraDB node for this project listened at ` +
     `bolt://127.0.0.1:${port}, and docker removed it with its output; run it in the foreground to see why: ` +

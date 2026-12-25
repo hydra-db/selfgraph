@@ -12,6 +12,7 @@ under Unreleased here.
 
 ### Changed
 
+- New namespaces must be in Unicode NFC form, hold no invisible character, and stay within 1024 bytes, and a new `source_id` stays within 1024 bytes too; stored ones keep working. `namespace` is read-only on both Python clients. `selfgraph migrate --to` refuses a Kuzu target, and `maintenance.rename_type` refuses an alias of the same entity type. **TypeScript**: a store path starting with `~user` fails with `invalid_setting` (#2017).
 - The Ossie export uses the keys of the published schema: `concepts` instead of `ontology`, and each concept's `name` instead of `concept` (#1942).
 - Derived ids drop seven more invisible characters, such as the Hangul filler U+3164, so a name holding one gets a new id. Stored names and aliases drop invisible characters too, and fuzzy matching no longer pairs words that only start alike, such as Austria and Australia (#1913).
 - An MCP token with a character outside ASCII fails at startup. A certification whose `until` is in the future or before its `at` fails with `invalid_argument`. In TypeScript, an unknown option to `SQLiteStore`, `Neo4jStore`, `CypherStore`, or `HydraDBStore` throws `unknown_key` (#1922).

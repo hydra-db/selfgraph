@@ -8,6 +8,15 @@ from selfgraph.stores.pg_hydradb import PgHydraDBStore, _id_key, _kind_type, _re
 URI = "postgresql://reader:secret@127.0.0.1:1/app"
 
 
+def test_the_constructor_checks_the_uri_scheme_and_the_graph_as_connect_does():
+    with pytest.raises(ValidationError, match="the 'postgres' store expects a postgresql:// URI") as exc:
+        PgHydraDBStore("http://h/db", graph="g")
+    assert (exc.value.code, exc.value.field) == ("invalid_setting", "uri")
+    with pytest.raises(ValidationError, match="^PgHydraDBStore needs a graph string, got null$") as exc:
+        PgHydraDBStore("postgresql://reader:pw@h/db")
+    assert exc.value.field == "graph"
+
+
 def test_a_seed_limit_below_one_is_refused_with_its_field():
     for limit in (0, -1, 1.5, True, "5", None):
         with pytest.raises(ValidationError, match="seed_limit must be an integer >= 1") as caught:

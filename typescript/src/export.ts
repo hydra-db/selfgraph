@@ -21,6 +21,7 @@ export const OSSIE_TYPES: Record<string, string> = {
 };
 // biome-ignore lint/suspicious/noControlCharactersInRegex: file names must not hold control characters
 const UNSAFE = /[\\/:*?"<>|#^[\]\x00-\x1f]/g;
+const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?=\.|$)/i;
 const STEM_MAX_BYTES = 200;
 
 /**
@@ -163,6 +164,7 @@ function stem(text: string): string {
   for (let trimmed = pyStrip(pyStrip(cleaned), "."); trimmed !== cleaned; trimmed = pyStrip(pyStrip(cleaned), ".")) {
     cleaned = trimmed;
   }
+  cleaned = cleaned.replace(RESERVED, "$1-");
   const raw = utf8(cleaned);
   if (raw.length <= STEM_MAX_BYTES) return cleaned;
   let end = STEM_MAX_BYTES;

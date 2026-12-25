@@ -51,6 +51,42 @@ def test_settings_from_env_and_overrides(monkeypatch):
     assert settings_from_env(store="hydradb").store == "hydradb"
 
 
+def test_choice_settings_from_the_environment_ignore_letter_case(monkeypatch):
+    for key, value in [("LEVEL", "MAX"), ("MAX_TIER", "Balanced"), ("SCHEMA_MODE", "Strict"), ("RESOLVER", "Fuzzy")]:
+        monkeypatch.setenv(f"SELFGRAPH_{key}", value)
+    monkeypatch.setenv("SELFGRAPH_CONTRADICTION", "WARN")
+    s = settings_from_env()
+    assert (s.level, s.max_tier, s.schema_mode, s.resolver, s.contradiction) == (
+        "max",
+        "balanced",
+        "strict",
+        "fuzzy",
+        "warn",
+    )
+    assert settings_from_env(level="MAX").level == "MAX"
+
+
+def test_default_store_warns_when_another_repository_takes_its_folder(monkeypatch, tmp_path, caplog):
+    repo = tmp_path / "app"
+    (repo / ".git").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(repo)
+    (repo / ".git" / "config").write_text('[remote "origin"]\n\turl = https://example.com/a.git\n')
+    settings = GraphSettings(store="sqlite")
+    run(SelfGraph(store=runtime._build_store(settings)).close())
+    marker = runtime._default_store_path("origin")
+    assert os.path.exists(marker)
+    with caplog.at_level(logging.WARNING, logger="selfgraph"):
+        run(SelfGraph(store=runtime._build_store(settings)).close())
+        assert "another repository" not in caplog.text
+        (repo / ".git" / "config").write_text('[remote "origin"]\n\turl = https://example.com/b.git\n')
+        run(SelfGraph(store=runtime._build_store(settings)).close())
+    assert (
+        f"was made for another repository at this path; set the uri to a new file to keep the two graphs apart, or delete {marker!r}"
+        in caplog.text
+    )
+
+
 def test_a_given_llm_key_ignores_both_key_variables(monkeypatch):
     monkeypatch.setenv("SELFGRAPH_LLM_API_KEY", "sk-fake-env")
     monkeypatch.setenv("SELFGRAPH_LLM_API_KEY_ENV", "NOPE_UNSET")
@@ -375,6 +411,10 @@ def test_store_errors_are_plain_and_actionable():
         build_graph(GraphSettings(store="falkordb", uri="nonsense:abc"))
     with pytest.raises(StoreError, match="is not a Bolt URI; use bolt://host:port"):
         HydraDBStore("http://127.0.0.1:1")
+    with pytest.raises(StoreError, match=r"^'localhost:7687' has no scheme; add bolt://, as in bolt://host:port$"):
+        Neo4jStore("localhost:7687")
+    with pytest.raises(StoreError, match=r"^port 99999 in 'bolt://\*\*\*@localhost:99999' is outside 1 to 65535$"):
+        Neo4jStore("bolt://u:secret@localhost:99999")
     expected = "mismatched input 'RETURN' expecting {" + ", ".join(f"'T{i}'" for i in range(80)) + "}"
     syntax = DriverError("Memgraph.ClientError.MemgraphError.MemgraphError", f"parsing error is {expected}\nmore")
     message = str(query_error(syntax, "bolt://h:1", None, "Cypher", lambda _: False))

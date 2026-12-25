@@ -280,6 +280,19 @@ class _Parser(argparse.ArgumentParser):
             raise ValidationError(f"unknown command {value!r}; choose from {', '.join(sorted(action.choices))}")
         super()._check_value(action, value)
 
+    def _get_value(self, action: argparse.Action, arg_string: str) -> Any:
+        """Convert a flag's value, naming this parser's command when the converter raises a coded error.
+
+        @param action (argparse.Action): the flag.
+        @param arg_string (str): its value as given.
+        @return (Any): the converted value; a ValidationError from the converter is raised as it is.
+        """
+        try:
+            return super()._get_value(action, arg_string)
+        except ValidationError:
+            _FAILED_COMMAND[0] = self.prog
+            raise
+
     def parse_args(
         self, args: Sequence[str] | None = None, namespace: argparse.Namespace | None = None
     ) -> argparse.Namespace:
@@ -739,7 +752,7 @@ def _write_cli_file(path: str, content: str, label: str, field: str) -> None:
     @return (None): nothing.
     """
     try:
-        Path(path).write_text(content, encoding="utf-8")
+        Path(path).write_text(content, encoding="utf-8", newline="\n")
     except OSError as exc:
         kind = _WRITE_ERRORS.get(exc.errno) or exc.strerror or exc
         raise ValidationError(f"cannot write the {label} to {path!r}: {kind}", field=field) from exc
@@ -912,7 +925,7 @@ async def _export_snapshot(graph, args):
     if args.file in (None, "-"):
         return _Text(text)
     try:
-        Path(args.file).write_text(f"{text}\n", encoding="utf-8")
+        Path(args.file).write_text(f"{text}\n", encoding="utf-8", newline="\n")
     except OSError as exc:
         kind = _WRITE_ERRORS.get(exc.errno) or exc.strerror or exc
         raise ValidationError(f"cannot write the snapshot to {args.file!r}: {kind}", field="file") from exc
@@ -928,8 +941,20 @@ async def _import_snapshot(graph, args):
     @return (dict): the file and the node and edge counts.
     """
     lines = read_text(args.file).split("\n")
-    rows = [parse_json(line, f" in {args.file!r} line {i}", "file") for i, line in enumerate(lines, 1) if line.strip()]
-    return {"file": args.file, **(await graph.import_snapshot(rows)).model_dump()}
+    numbers = [i for i, line in enumerate(lines, 1) if line.strip()]
+    rows = [parse_json(lines[i - 1], f" in {args.file!r} line {i}", "file") for i in numbers]
+    try:
+        counts = await graph.import_snapshot(rows)
+    except ValidationError as exc:
+        row = re.match(r"snapshot row ([0-9]+) ", str(exc))
+        if row is None or int(row[1]) >= len(numbers):
+            raise
+        line = numbers[int(row[1])]
+        raise ValidationError(f"{exc} (line {line} of {args.file!r})", code=exc.code, field=exc.field) from exc
+    source = rows[0].get("namespace") if isinstance(rows[0], dict) else None
+    if isinstance(source, str) and source != graph.namespace:
+        _note(args, f"the snapshot was exported from namespace {source!r} and is now in {graph.namespace!r}")
+    return {"file": args.file, "namespace": graph.namespace, **counts.model_dump()}
 
 
 async def _drop_namespace(graph, args):
@@ -1056,7 +1081,7 @@ async def _export_obsidian(graph, args):
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(content)
         digests = {path: hashlib.sha256(notes[path]).hexdigest() for path in sorted(notes)}
-        (folder / _VAULT_MANIFEST).write_text(f"{dumps({'notes': digests})}\n", encoding="utf-8")
+        (folder / _VAULT_MANIFEST).write_text(f"{dumps({'notes': digests})}\n", encoding="utf-8", newline="\n")
         kept = [path for path, digest in edited.items() if _note_digest(folder / path) == digest]
     except OSError as exc:
         code = exc.errno
@@ -1681,8 +1706,8 @@ def build_parser() -> argparse.ArgumentParser:
     mcp_help = "run the MCP server over stdio or streamable HTTP; it honours the global options listed below"
     mcp = sub.add_parser("mcp", help="run the MCP server over stdio or streamable HTTP", description=mcp_help)
     mcp.add_argument("--transport", choices=["stdio", "http"], default="stdio", help="default stdio")
-    mcp.add_argument("--host", default="127.0.0.1", help="HTTP address to bind (default 127.0.0.1)")
-    mcp.add_argument("--port", default="8765", help="HTTP port (default 8765)")
+    mcp.add_argument("--host", help="HTTP address to bind (default 127.0.0.1)")
+    mcp.add_argument("--port", help="HTTP port (default 8765)")
     mcp.add_argument(
         "--token",
         help="bearer token every HTTP request must send (default $SELFGRAPH_MCP_TOKEN, else a random one printed on "
@@ -3253,11 +3278,15 @@ def main(argv: list[str] | None = None) -> int:
 
             given = {"maintenance_every": args.maintenance_every, "maintenance_prune": args.maintenance_prune}
             schedule = {key: value for key, value in given.items() if value is not None}
+            unused = [f"--{key}" for key in ("host", "port") if getattr(args, key) is not None]
+            if args.transport != "http" and unused:
+                verb = "is" if len(unused) == 1 else "are"
+                print(f"warning: {' and '.join(unused)} {verb} ignored without --transport http", file=sys.stderr)
             if args.transport == "http":
                 run_http(
                     settings,
-                    host=args.host,
-                    port=args.port,
+                    host="127.0.0.1" if args.host is None else args.host,
+                    port="8765" if args.port is None else args.port,
                     token=args.token,
                     allowed_hosts=args.allowed_host,
                     **schedule,
@@ -3288,6 +3317,11 @@ def main(argv: list[str] | None = None) -> int:
         return 141
     except KeyboardInterrupt:
         return 130
+    except OSError as exc:
+        if isinstance(exc, FileNotFoundError) or not _stdout_broken():
+            raise
+        print(f"error: cannot write the output to stdout ({errno.errorcode.get(exc.errno or 0, exc)})", file=sys.stderr)
+        return 1
     except (SelfGraphError, FileNotFoundError, RuntimeError) as exc:
         command = _command_path(parser, args)
         if isinstance(exc, SelfGraphError):
@@ -3299,6 +3333,19 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         print(error_text(internal_error(exc, settings.uri, settings.llm_base_url), command, colored), file=sys.stderr)
         return 1
+
+
+def _stdout_broken() -> bool:
+    """Whether stdout refuses writes, such as on a full disk, pointing it at the null device when it does.
+
+    @return (bool): True when flushing stdout fails.
+    """
+    try:
+        sys.stdout.flush()
+    except OSError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return True
+    return False
 
 
 def _is_usage_error(exc: BaseException) -> bool:

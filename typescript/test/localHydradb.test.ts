@@ -194,6 +194,26 @@ it("stops the node cleanly before Docker's stop timeout even with a client conne
   expect(startLine("/p.hydradb", 21000)).toContain(" -e GRAPH_GRACEFUL_SHUTDOWN_MS=5000 ");
 });
 
+it("quotes the start command for Windows on Windows", () => {
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { value: "win32" });
+  try {
+    const line = startLine("C:\\Users\\a b\\p.hydradb", 21000);
+    expect(line).toContain(String.raw`"type=bind,\"src=C:\Users\a b\p.hydradb\",dst=/data"`);
+    expect(line).not.toContain("'");
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+  }
+});
+
+it.skipIf(process.platform === "win32")("derives the node port from the folder's real path", () => {
+  const root = tempDir("selfgraph-port-");
+  mkdirSync(join(root, "real"));
+  symlinkSync(join(root, "real"), join(root, "link"));
+  const folder = (base: string) => join(root, base, ".selfgraph", "projects", "app-0123456789ab.hydradb");
+  expect(nodePort(folder("link"))).toBe(nodePort(folder("real")));
+});
+
 it("reports a missing local node in readiness with the command that starts it", async () => {
   const folder = defaultStorePath("hydradb");
   const port = nodePort(folder);

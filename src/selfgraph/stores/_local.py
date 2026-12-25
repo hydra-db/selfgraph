@@ -12,6 +12,7 @@ import shutil
 import socket
 import ssl
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -133,7 +134,7 @@ def _recorded_port(folder: str) -> int | None:
 
 
 def node_port(folder: str) -> int:
-    """The Bolt port of a project's local HydraDB node: the one node.json holds, else derived from its folder.
+    """The Bolt port of a project's local HydraDB node: the one node.json holds, else derived from its real path.
 
     @param folder (str): the project's HydraDB folder.
     @return (int): a port from 21000 to 29999.
@@ -141,7 +142,8 @@ def node_port(folder: str) -> int:
     saved = _recorded_port(folder)
     if saved is not None:
         return saved
-    return _PORT_MIN + int(hashlib.sha256(folder.encode("utf-8", "surrogateescape")).hexdigest()[:8], 16) % _PORT_COUNT
+    real = os.path.realpath(folder).encode("utf-8", "surrogateescape")
+    return _PORT_MIN + int(hashlib.sha256(real).hexdigest()[:8], 16) % _PORT_COUNT
 
 
 def node_volume(folder: str) -> str:
@@ -249,13 +251,22 @@ def start_command(folder: str, port: int) -> list[str]:
 
 
 def start_line(folder: str, port: int) -> str:
-    """The Docker command that starts the project's node, quoted for a POSIX shell.
+    """The Docker command that starts the project's node, quoted for this system's shell.
 
     @param folder (str): the project's HydraDB folder.
     @param port (int): the node's Bolt port.
     @return (str): the command line.
     """
-    return " ".join(shlex.quote(part) for part in start_command(folder, port))
+    return _command_line(start_command(folder, port))
+
+
+def _command_line(parts: list[str]) -> str:
+    """Quote a command for this system's shell: the Windows rules on Windows, else a POSIX shell's.
+
+    @param parts (list[str]): the program and its arguments.
+    @return (str): the command line.
+    """
+    return subprocess.list2cmdline(parts) if os.name == "nt" else " ".join(shlex.quote(part) for part in parts)
 
 
 def node_cert(folder: str) -> str:
@@ -608,7 +619,7 @@ def _container_exit(docker: str, folder: str, port: int) -> str | None:
         return None
     if done.stdout.strip() == b"true":
         return None
-    foreground = " ".join(shlex.quote(part) for part in start_command(folder, port) if part != "-d")
+    foreground = _command_line([part for part in start_command(folder, port) if part != "-d"])
     return (
         f"the docker container {name} exited before the HydraDB node for this project listened at "
         f"bolt://127.0.0.1:{port}, and docker removed it with its output; run it in the foreground to see why: "
@@ -669,13 +680,11 @@ def _launch(folder: str, port: int, log: str) -> Callable[[], str | None] | None
         if node is not None:
             if openssl is not None and not os.path.exists(node_cert(folder)):
                 _make_cert(folder, openssl)
+            detach: dict[str, Any] = {"start_new_session": True}
+            if sys.platform == "win32":
+                detach = {"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP}
             started = subprocess.Popen(
-                [node],
-                env={**os.environ, **env},
-                stdin=subprocess.DEVNULL,
-                stdout=out,
-                stderr=out,
-                start_new_session=True,
+                [node], env={**os.environ, **env}, stdin=subprocess.DEVNULL, stdout=out, stderr=out, **detach
             )
             _write_node(folder, port, pid=started.pid)
             gone = partial(_process_exit, started, port, log)

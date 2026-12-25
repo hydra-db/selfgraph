@@ -36,7 +36,7 @@ from ._ops import (
     require_changes,
 )
 from ._redact import redactor
-from ._serde import EDGE_TYPES, L_TOMBSTONE, LABELS, PREFERENCE_EDGE_TYPES, json_iso
+from ._serde import EDGE_TYPES, L_SCHEMA, L_TOMBSTONE, LABELS, PREFERENCE_EDGE_TYPES, json_iso
 from ._snapshot import ImportReceipt, holds_rows, migration_receipt, with_source_evidence
 from ._telemetry import telemetry_enabled, telemetry_url
 from ._unicode import casefold
@@ -136,6 +136,7 @@ __all__ = [
 ]
 
 _log = logging.getLogger("selfgraph")
+_CASELESS_ENV = frozenset({"level", "max_tier", "schema_mode", "resolver", "contradiction", "namespace_from"})
 
 _FILE_STORES = ("kuzu", "ladybug", "sqlite")
 STORES = ("neo4j", "cypher", "memgraph", "hydradb", "hydradb-cloud", "falkordb", "postgres", *_FILE_STORES)
@@ -151,7 +152,6 @@ _IGNORED_BY_STORE = {
     "sqlite": ("auth", "database", *_TENANT_SETTINGS),
     "postgres": ("auth", "sqlite_busy_timeout", *_TENANT_SETTINGS),
 }
-_POSTGRES_SCHEMES = ("postgres", "postgresql")
 _FALKOR_SCHEMES = ("redis", "rediss", "falkor", "falkors")
 _FALKOR_ADDRESS = "host:port or a redis://, rediss://, falkor://, or falkors:// URL"
 _PARAM_REF = re.compile(r"\$(\w+)")
@@ -241,6 +241,7 @@ def settings_from_env(**overrides: object) -> GraphSettings:
         value = overrides.get(key)
         if value is None and not (keyed and key in _KEY_SETTINGS):
             value = os.environ.get(f"SELFGRAPH_{key.upper()}")
+            value = value.lower() if value and key in _CASELESS_ENV else value
         values[key] = value
     if values["namespace"] is None:
         values["namespace"] = "default"
@@ -713,12 +714,9 @@ def _require_postgres(settings: GraphSettings) -> None:
     @param settings (GraphSettings): the resolved settings.
     @return (None): nothing; raises ValidationError with code invalid_setting.
     """
-    if split_scheme(settings.uri)[0].lower() not in _POSTGRES_SCHEMES:
-        raise ValidationError(
-            "invalid Postgres address: the 'postgres' store expects a postgresql:// URI",
-            code="invalid_setting",
-            field="uri",
-        )
+    from .stores.pg_hydradb import require_postgres_uri
+
+    require_postgres_uri(settings.uri)
     if not settings.database:
         raise ValidationError(
             f"the 'postgres' store needs the pg_hydradb graph name; pass {setting_hint('database')}",
@@ -863,6 +861,52 @@ def _default_store_path(kind: str = "kuzu") -> str:
     return os.path.join(home, ".selfgraph", "projects", f"{_folder_id(root)}.{kind}")
 
 
+def _repo_origin(root: str) -> str | None:
+    """The origin remote URL a work tree's .git/config names.
+
+    @param root (str): the work tree.
+    @return (str | None): the URL, or None when .git is no folder or names no origin.
+    """
+    try:
+        text = Path(root, ".git", "config").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    section = re.search(r'^\s*\[remote "origin"\]([^\[]*)', text, re.M)
+    url = re.search(r"^\s*url\s*=\s*(.+?)\s*$", section[1], re.M) if section else None
+    return url[1] if url else None
+
+
+def _note_other_repo(store: str, read_only: bool) -> None:
+    """Warn when this project's default store was made for another repository at the same path, else record this one.
+
+    @param store (str): the default store path, for the warning.
+    @param read_only (bool): whether the store opens read-only, which records nothing.
+    @return (None): nothing; the repository is kept as a hash of its origin URL next to the store.
+    """
+    root = _work_tree()
+    origin = _repo_origin(root) if root else None
+    if origin is None:
+        return
+    marker = _default_store_path("origin")
+    digest = hashlib.sha256(origin.encode("utf-8", "surrogateescape")).hexdigest()
+    try:
+        recorded = Path(marker).read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        if not read_only:
+            with suppress(OSError):
+                Path(marker).write_text(f"{digest}\n", encoding="utf-8")
+        return
+    except OSError:
+        return
+    if recorded != digest:
+        _log.warning(
+            "the default store %r was made for another repository at this path; set the uri to a new file to keep "
+            "the two graphs apart, or delete %r to keep using it",
+            store,
+            marker,
+        )
+
+
 def _kuzu_file() -> str:
     """This project's Kuzu file, else ~/.selfgraph/default.kuzu, which every project shared in earlier releases.
 
@@ -927,6 +971,8 @@ def _build_store(settings: GraphSettings) -> GraphStore:
         _require_store_file(path, read_only)
         if not settings.uri and not read_only:
             _private_default(path, kind)
+        if not settings.uri:
+            _note_other_repo(path, read_only)
         if read_only and path != ":memory:" and not _open_here(path):
             return embedded(path, read_only=True)
         return embedded(path)
@@ -937,6 +983,8 @@ def _build_store(settings: GraphSettings) -> GraphStore:
         _require_store_file(os.path.expanduser(path), read_only)
         if not settings.uri and not read_only:
             _private_default(path, kind)
+        if not settings.uri:
+            _note_other_repo(path, read_only)
         return SQLiteStore(path, read_only=read_only, busy_timeout=_sqlite_busy_timeout(settings.sqlite_busy_timeout))
     if kind == "hydradb" and not settings.uri:
         return _local_store(settings, read_only)
@@ -1007,6 +1055,7 @@ def _local_store(settings: GraphSettings, read_only: bool) -> GraphStore:
     _require_store_file(folder, read_only)
     if not read_only:
         _private_default(folder, "hydradb")
+    _note_other_repo(folder, read_only)
     local = LocalHydraDBStore(
         folder,
         database=settings.database,
@@ -1076,7 +1125,8 @@ async def _in_namespace(
 
 @asynccontextmanager
 async def _read_store(source: GraphStore, options: dict[str, Any]) -> AsyncIterator[_Reading]:
-    """Read a store's namespaces, those holding only deletion records, and each namespace's snapshot.
+    """Read a store's namespaces, those holding only a schema included, those holding only deletion records, and
+    each namespace's snapshot.
 
     @param source (GraphStore): the store to read, closed on exit.
     @param options (dict[str, Any]): the telemetry options of the graphs that read.
@@ -1085,6 +1135,7 @@ async def _read_store(source: GraphStore, options: dict[str, Any]) -> AsyncItera
     async with SelfGraph(store=source, **options) as reader:
         names = [info.namespace for info in await reader.namespaces()]
         runner: Any = source
+        names = sorted({*names, *await runner.count_nodes_by_ns(L_SCHEMA)})
         skipped = sorted(set(await runner.count_nodes_by_ns(L_TOMBSTONE)) - set(names))
         yield names, skipped, lambda ns: _in_namespace(source, ns, options, SelfGraph.export_snapshot)
 
@@ -1177,7 +1228,7 @@ async def _copy_graph(
     @param only (str | None): the one namespace to copy, else every one.
     @param shared (bool): refuse only the copied namespaces the target holds, not every one it holds.
     @param options (dict[str, Any] | None): the telemetry options of the graphs that read and write.
-    @return (list[dict[str, Any]]): the nodes and edges written per namespace.
+    @return (list[dict[str, Any]]): the nodes and edges written, and the entities and relations held, per namespace.
     """
     options = options or {}
     reading = _read_apart(source, options) if isinstance(source, str) else _read_store(source, options)
@@ -1210,6 +1261,10 @@ async def _copy_graph(
                 finally:
                     migration_receipt.reset(token)
                 copied.append({"namespace": ns, **counts.model_dump()})
+            held_now = {info.namespace: info for info in await writer.namespaces()}
+            for entry in copied:
+                info = held_now.get(entry["namespace"])
+                entry.update(entities=info.entities if info else 0, relations=info.relations if info else 0)
         except BaseException:
             for ns, receipt in written.items():
                 if receipt.nodes:
@@ -1319,6 +1374,13 @@ async def migrate_graph(
             marker.write(source + "\n")
         return {"from": source, "to": f"bolt://127.0.0.1:{local.port}", "namespaces": copied}
     target = os.path.abspath(os.path.expanduser(target))
+    suffix = os.path.splitext(target)[1].lower()
+    if suffix in (".kuzu", ".ladybug") and suffix != f".{to_store}":
+        raise ValidationError(
+            f"cannot migrate into {target!r}: migrate writes a SQLite file, or a LadybugDB file with --to-store "
+            "ladybug, not Kuzu; pass --to with a .sqlite file, or add --to-store ladybug for a .ladybug file",
+            field="to",
+        )
     if os.path.exists(target):
         async with SelfGraph(store=open_target(target), **options) as existing:
             if await existing.namespaces():
