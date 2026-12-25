@@ -2221,6 +2221,109 @@ function suite(spec: StoreSpec): void {
     expect((await g.relations.versions(GLOBEX))[0]!.invalidated_by).toBe(ACME);
   });
 
+  it("reassertion keeps the earlier retirement in historical lists", async () => {
+    const g = await graph();
+    await g.relations.create("person:ann", "WORKS_AT", "company:acme", { event_time: at(2020) });
+    await g.relations.end(ACME, { at: at(2021) });
+    const listed = async (year: number) => {
+      const page = await g.relations.list({ as_of: at(year), include_invalidated: true });
+      return page.items.map((r) => [r.revision, r.invalidated_at]);
+    };
+
+    expect(await listed(2022)).toEqual([[1, at(2021)]]);
+    await g.relations.create("person:ann", "WORKS_AT", "company:acme", { event_time: at(2023) });
+    expect(await listed(2022)).toEqual([[1, at(2021)]]);
+    expect((await g.relations.list({ as_of: at(2022) })).items).toEqual([]);
+    expect(await listed(2023)).toEqual([[2, null]]);
+  });
+
+  it("historical lists find retirement on a future-effective revision", async () => {
+    const g = await graph();
+    for (const [source, year] of [
+      ["one", 2020],
+      ["two", 2035],
+    ] as const) {
+      await g.insert.facts({ relations: [annAt("acme", year, { role: source })] }, { source_id: source });
+    }
+    await g.sources.retire("one", { at: at(2024) });
+    const before = await instant();
+    await g.sources.retire("two", { at: at(2024) });
+    const [latest, earlier] = await g.relations.versions(ACME);
+    expect([latest!.revision, latest!.invalidated_at, earlier!.invalidated_at]).toEqual([2, at(2024), null]);
+
+    const listed = async (year: number, knownAt?: Date) => {
+      const page = await g.relations.list({
+        as_of: at(year),
+        include_invalidated: true,
+        ...(knownAt ? { known_at: knownAt } : {}),
+      });
+      return page.items.map((r) => [r.revision, r.properties, r.invalidated_at, r.invalidated_known_at, r.is_current]);
+    };
+
+    expect(await listed(2030, before)).toEqual([[1, { role: "one" }, null, null, false]]);
+    expect(await listed(2030)).toEqual([[1, { role: "one" }, at(2024), latest!.invalidated_known_at, false]]);
+    expect(await listed(2030, await instant())).toEqual(await listed(2030));
+    expect(await listed(2023)).toEqual([[1, { role: "one" }, null, null, false]]);
+    expect(await listed(2019)).toEqual([]);
+    expect(await listed(2035)).toEqual([[2, { role: "two" }, at(2024), latest!.invalidated_known_at, false]]);
+    expect((await g.relations.list({ as_of: at(2030) })).items).toEqual([]);
+
+    const futureGraph = await graph();
+    await futureGraph.insert.facts({ relations: [annAt("acme", 2090)] }, { source_id: "hr" });
+    const futureBefore = await instant();
+    expect((await futureGraph.relations.list({ include_invalidated: true })).items).toEqual([]);
+    await futureGraph.sources.retire("hr", { at: at(2024) });
+    const [stored] = await futureGraph.relations.versions(ACME);
+
+    const listedFuture = async (asOf?: Date, knownAt?: Date) => {
+      const page = await futureGraph.relations.list({
+        include_invalidated: true,
+        ...(asOf ? { as_of: asOf } : {}),
+        ...(knownAt ? { known_at: knownAt } : {}),
+      });
+      return page.items.map((r) => [
+        r.id,
+        r.revision,
+        r.event_time,
+        r.invalidated_at,
+        r.invalidated_known_at,
+        r.is_current,
+      ]);
+    };
+
+    const expected = [[ACME, 1, at(2090), at(2024), stored!.invalidated_known_at, false]];
+    expect(await listedFuture()).toEqual(expected);
+    expect(await listedFuture(at(2030))).toEqual(expected);
+    expect(await listedFuture(at(2030), await instant())).toEqual(expected);
+    expect(await listedFuture(at(2030), futureBefore)).toEqual([]);
+    expect(await listedFuture(at(2023))).toEqual([]);
+    expect((await futureGraph.relations.list()).items).toEqual([]);
+    expect((await futureGraph.relations.list({ as_of: at(2090) })).items).toEqual([]);
+  });
+
+  it("historical retirement lists apply event-time corrections at known_at", async () => {
+    const g = await graph();
+    await g.relations.create("person:ann", "WORKS_AT", "company:acme", { event_time: at(2020) });
+    await g.relations.end(ACME, { at: at(2021) });
+    await g.relations.create("person:ann", "WORKS_AT", "company:acme", { event_time: at(2022) });
+    const before = await instant();
+    await g.relations.correct(ACME, { event_time: at(2024) });
+
+    const listed = async (knownAt?: Date) => {
+      const page = await g.relations.list({
+        as_of: at(2023),
+        include_invalidated: true,
+        ...(knownAt ? { known_at: knownAt } : {}),
+      });
+      return page.items.map((r) => [r.revision, r.invalidated_at]);
+    };
+
+    expect(await listed(before)).toEqual([[2, null]]);
+    expect(await listed()).toEqual([[1, at(2021)]]);
+    expect(await listed(await instant())).toEqual([[1, at(2021)]]);
+    expect((await g.relations.list({ as_of: at(2023) })).items).toEqual([]);
+  });
+
   it("end needs a time after the start and a current relation", async () => {
     const g = await graph();
     await insert(g, [annAt("acme", 2020)]);

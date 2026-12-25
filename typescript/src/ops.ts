@@ -5879,22 +5879,38 @@ export function pickAsOf<T extends Relation | Preference>(
 }
 
 /**
- * The newest version of a relation or preference retired by a point in time, as the graph knew it then.
+ * The effective version, or newest known if none started, with its first known retirement at or after it.
  *
  * @param versions (readonly T[]): every version of one relation or preference.
  * @param asOf (AsOf): the valid time, and the time the graph knew it by.
- * @return (T | null): the newest version written by asOf.known, when its invalidation was also written by then and
- *   happened at or before asOf.valid; null otherwise.
+ * @return (T | null): the picked version with retirement metadata, if retired by asOf.
  */
 function retiredAsOf<T extends Relation | Preference>(versions: readonly T[], asOf: AsOf): T | null {
-  const known = versions.filter((v) => knownBy(v.created_at, asOf.known));
-  if (!known.length) return null;
-  const newest = known.reduce((a, b) => (b.revision > a.revision ? b : a));
-  const ended = newest.invalidated_at;
-  if (!ended || !knownBy(newest.invalidated_known_at, asOf.known) || epochMicros(ended) > epochMicros(asOf.valid)) {
-    return null;
+  const at = epochMicros(asOf.valid);
+  const ordered = versions
+    .filter((v) => knownBy(v.created_at, asOf.known))
+    .map((v) => asKnown(v, asOf.known))
+    .sort((a, b) => a.revision - b.revision);
+  let picked = ordered.at(-1) ?? null;
+  if (picked === null) return null;
+  for (const version of ordered) {
+    if (epochMicros(effectiveTime(version)) <= at) picked = version;
   }
-  return asKnown(newest, asOf.known);
+  for (const version of ordered) {
+    const ended = version.invalidated_at;
+    if (version.revision < picked.revision || !ended || !knownBy(version.invalidated_known_at, asOf.known)) {
+      continue;
+    }
+    if (epochMicros(ended) > at) return null;
+    return {
+      ...picked,
+      is_current: false,
+      invalidated_at: ended,
+      invalidated_by: version.invalidated_by,
+      invalidated_known_at: version.invalidated_known_at,
+    };
+  }
+  return null;
 }
 
 /**
