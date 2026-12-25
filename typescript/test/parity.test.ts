@@ -139,6 +139,7 @@ describe("ids match Python byte for byte", () => {
       "Acme\uffa0",
     ])
       expect(entityId("Person", name), JSON.stringify(name)).toBe("person:acme");
+    expect(entityId("Comp\u200bany\u3164", "Acme Inc")).toBe("company:acme");
   });
 
   it("treats a name made only of format characters as empty", () => {

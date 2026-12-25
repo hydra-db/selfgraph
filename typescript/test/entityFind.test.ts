@@ -54,6 +54,37 @@ function suite(spec: StoreSpec): void {
     expect((await g.entities.list({ name: joined })).items.map((e) => e.name)).toEqual([joined]);
   });
 
+  it("cleans the stored name when an older entity is written again", async () => {
+    const g = open();
+    await g.entities.create("Alice", "Person");
+    const changes: Array<[string, (n: string) => Promise<unknown>]> = [
+      ["same", (n) => g.insert.facts({ entities: [{ type: "Org", name: `${n}\u200bCorp` }] })],
+      ["plain", (n) => g.insert.facts({ entities: [{ type: "Org", name: `${n}Corp` }] })],
+      ["update", (n) => g.entities.update(`org:${n}corp`, { properties: { size: 1 } })],
+    ];
+    for (const [name, write] of changes) {
+      const eid = `org:${name}corp`;
+      await g.entities.create(`${name}Corp`, "Org");
+      const { id } = await g.relations.create("person:alice", "RUNS", eid);
+      await g.relations.certify(id, { by: "ann" });
+      const node = (await g.store.getNode(g.namespace, "Entity", eid))!;
+      const older = { ...node, name: `${name}\u200bCorp` };
+      await g.store.upsertNode(g.namespace, "Entity", eid, older, { extra_label: "Org" });
+      expect((await g.entities.list({ name: `${name}Corp` })).items).toEqual([]);
+      await write(name);
+      const stored = (await g.entities.list({ name: `${name}Corp` })).items;
+      expect(stored.map((e) => [e.id, e.name, e.aliases])).toEqual([[eid, `${name}Corp`, []]]);
+    }
+  });
+
+  it("keeps the combining grapheme joiner in a stored name but not in its id", async () => {
+    const g = open();
+    const name = "\u05dc\u05b7\u034f\u05b4\u05dd";
+    const stored = await g.entities.create(name, "Place");
+    expect([stored.name, stored.id]).toEqual([name, "place:\u05dc\u05b4\u05b7\u05dd"]);
+    expect((await g.entities.list({ name })).items.map((e) => e.id)).toEqual([stored.id]);
+  });
+
   it("leaves out a name that only starts alike when fuzzy", async () => {
     const g = open();
     for (const name of ["Austria", "Bank of Austria", "Microsoft"]) await g.entities.create(name, "Place");

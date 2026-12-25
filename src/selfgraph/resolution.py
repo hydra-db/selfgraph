@@ -388,7 +388,7 @@ def _mergeable_alias(alias: str) -> bool:
     An alias that starts with a determiner or is written all in lowercase is kept on the entity for display and
     lookups, but does not trigger an alias or fuzzy merge by itself.
 
-    @param alias (str): the raw alias.
+    @param alias (str): the cleaned alias.
     @return (bool): True when the alias may participate in default resolution.
     """
     parts = alias.split()
@@ -402,9 +402,9 @@ def _mergeable_aliases(aliases: Sequence[str]) -> tuple[str, ...]:
     """Filter aliases to those allowed to trigger a default-resolver merge.
 
     @param aliases (Sequence[str]): the entity's aliases.
-    @return (tuple[str, ...]): the mergeable aliases, in order.
+    @return (tuple[str, ...]): the mergeable aliases, cleaned, in order.
     """
-    return tuple(a for a in aliases if _mergeable_alias(a))
+    return tuple(a for a in map(_ids.clean_name, aliases) if _mergeable_alias(a))
 
 
 def _forms(ent: EntityInput | Entity) -> frozenset[str]:

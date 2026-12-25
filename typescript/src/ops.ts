@@ -1705,11 +1705,13 @@ export async function upsertEntities(
       });
     } else {
       if (!schemaTypes.has(etype)) etype = prev.type;
-      const aliases = aliasList(prev.name, [...prev.aliases, ...ent.aliases, ename]);
+      const name = cleanText(prev.name) || ename;
+      const aliases = aliasList(name, [...prev.aliases, ...ent.aliases, ename]);
       const externalIds = { ...prev.external_ids, ...ent.external_ids };
       const properties = mergeProps(prev.properties, ent.properties);
       if (
         etype === prev.type &&
+        name === prev.name &&
         deepEqual(aliases, prev.aliases) &&
         deepEqual(externalIds, prev.external_ids) &&
         deepEqual(properties, prev.properties) &&
@@ -1722,7 +1724,7 @@ export async function upsertEntities(
         ns,
         id: eid,
         type: etype,
-        name: prev.name,
+        name,
         aliases,
         external_ids: externalIds,
         properties,
@@ -2038,12 +2040,13 @@ export async function updateEntities(
       });
     }
     if (!schemaTypes.has(type)) type = old.type;
-    const name = fields.name !== undefined ? cleanText(fields.name) : old.name;
+    const oldName = cleanText(old.name);
+    const name = fields.name !== undefined ? cleanText(fields.name) : oldName;
     validateEntityIdentity(eid, type, name);
-    if (!old.placeholder && ids.slug(name) !== ids.slug(old.name)) renamed.set(eid, name);
+    if (!old.placeholder && ids.slug(name) !== ids.slug(oldName)) renamed.set(eid, name);
     const removed = new Set((fields.remove_aliases ?? []).map(cleanText));
     const given = new Set([...old.aliases, ...(fields.aliases ?? [])].map((a) => casefold(cleanText(a))));
-    const kept = renamed.has(eid) && !given.has(casefold(cleanText(old.name))) ? [old.name] : [];
+    const kept = renamed.has(eid) && !given.has(casefold(oldName)) ? [oldName] : [];
     const aliases = aliasList(name, [...old.aliases, ...(fields.aliases ?? []), ...kept]).filter(
       (a) => !removed.has(a),
     );
@@ -7325,7 +7328,7 @@ async function unstate(
       byKey.set(key, [...(byKey.get(key) ?? []), value]);
     const aliases = named.get(target) ?? new Set<string>();
     named.set(target, aliases);
-    for (const alias of values.aliases ?? []) aliases.add(casefold(alias));
+    for (const alias of values.aliases ?? []) aliases.add(casefold(cleanText(alias)));
   }
   for (const [target, values] of gone) if (!Object.keys(values).length) gone.delete(target);
   const rids = [...gone.keys()].filter((t) => lower(t.split(":", 1)[0]!) === "relation");
@@ -7346,12 +7349,12 @@ async function unstate(
     const said = gone.get(eid)!;
     const also = kept.get(eid) ?? new Map<string, unknown[]>();
     const restated = named.get(eid) ?? new Set<string>();
-    const dropped = new Set((said.aliases ?? []).map(casefold).filter((a) => !restated.has(a)));
+    const dropped = new Set((said.aliases ?? []).map((a) => casefold(cleanText(a))).filter((a) => !restated.has(a)));
     const old = loadsStored<JsonObject>(node, "properties_json", {}, "object");
     const history = loadsStored<PropertyVersion[]>(node, "history_json", [], "array");
     const props: Props = {
       ...node,
-      aliases: ((node.aliases as string[] | null) ?? []).filter((a) => !dropped.has(casefold(a))),
+      aliases: ((node.aliases as string[] | null) ?? []).filter((a) => !dropped.has(casefold(cleanText(a)))),
       properties_json: dumps(unstated(old, said.properties ?? {}, also, true)),
     };
     if (history.length) {

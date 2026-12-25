@@ -324,6 +324,7 @@ def test_format_characters_inside_a_name_do_not_split_it():
     assert [ids.entity_id("Person", name) for name in names] == ["person:acme"] * len(names)
     assert ids.entity_id("Company", "Acme\u200b Inc\u00ad.") == "company:acme"
     assert ids.entity_id("Person", "Jane\u200b Doe") == "person:jane-doe"
+    assert ids.entity_id("Comp\u200bany\u3164", "Acme Inc") == "company:acme"
 
 
 def test_a_name_made_only_of_format_characters_is_empty():

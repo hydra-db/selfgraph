@@ -386,7 +386,7 @@ const candidateId = (candidate: ParsedEntityInput): string =>
 /**
  * Report whether an alias may merge two entities on its own in the default resolver. An alias that starts with a determiner or is written all in lowercase is kept on the entity for display and lookups, but does not trigger an alias or fuzzy merge by itself.
  *
- * @param alias (string): the raw alias.
+ * @param alias (string): the cleaned alias.
  * @return (boolean): true when the alias may participate in default resolution.
  */
 function mergeableAlias(alias: string): boolean {
@@ -400,10 +400,10 @@ function mergeableAlias(alias: string): boolean {
  * Filter aliases to those allowed to trigger a default-resolver merge.
  *
  * @param aliases (readonly string[]): the entity's aliases.
- * @return (string[]): the mergeable aliases, in order.
+ * @return (string[]): the mergeable aliases, cleaned, in order.
  */
 function mergeableAliases(aliases: readonly string[]): string[] {
-  return aliases.filter(mergeableAlias);
+  return aliases.map(ids.cleanName).filter(mergeableAlias);
 }
 
 /**

@@ -1816,11 +1816,13 @@ async def upsert_entities(
         else:
             if etype not in schema_types:
                 etype = prev.type
-            merged_aliases = _alias_list(prev.name, [*prev.aliases, *ent.aliases, ename])
+            name = _clean_text(prev.name) or ename
+            merged_aliases = _alias_list(name, [*prev.aliases, *ent.aliases, ename])
             merged_external = {**prev.external_ids, **ent.external_ids}
             merged_properties = _merge_props(prev.properties, ent.properties)
             if (
                 etype == prev.type
+                and name == prev.name
                 and merged_aliases == prev.aliases
                 and merged_external == prev.external_ids
                 and _json_equal(merged_properties, prev.properties)
@@ -1832,7 +1834,7 @@ async def upsert_entities(
                 ns=ns,
                 id=eid,
                 type=etype,
-                name=prev.name,
+                name=name,
                 aliases=merged_aliases,
                 external_ids=merged_external,
                 properties=merged_properties,
@@ -2144,13 +2146,14 @@ async def update_entities(
             )
         if new_type not in schema_types:
             new_type = old.type
-        new_name = _clean_text(fields["name"]) if "name" in fields else old.name
+        old_name = _clean_text(old.name)
+        new_name = _clean_text(fields["name"]) if "name" in fields else old_name
         _validate_entity_identity(eid, new_type, new_name)
-        if not old.placeholder and _ids.slug(new_name) != _ids.slug(old.name):
+        if not old.placeholder and _ids.slug(new_name) != _ids.slug(old_name):
             renamed[eid] = new_name
         removed = {_clean_text(a) for a in fields.get("remove_aliases", ())}
         given = {casefold(_clean_text(a)) for a in (*old.aliases, *fields.get("aliases", ())) if isinstance(a, str)}
-        kept = [old.name] if eid in renamed and casefold(_clean_text(old.name)) not in given else []
+        kept = [old_name] if eid in renamed and casefold(old_name) not in given else []
         aliases = [
             a for a in _alias_list(new_name, [*old.aliases, *fields.get("aliases", ()), *kept]) if a not in removed
         ]
@@ -6739,7 +6742,7 @@ async def _unstate(
         values = evidence_values(row)
         for key, value in values.get("properties", {}).items():
             kept.setdefault(row["target_id"], {}).setdefault(key, []).append(value)
-        named.setdefault(row["target_id"], set()).update(casefold(a) for a in values.get("aliases", []))
+        named.setdefault(row["target_id"], set()).update(casefold(_clean_text(a)) for a in values.get("aliases", []))
     gone = {t: v for t, v in gone.items() if v}
     rids = [t for t in gone if lower(t.partition(":")[0]) == "relation"]
     rows = []
@@ -6756,12 +6759,12 @@ async def _unstate(
     by_type: dict[str, list[tuple[str, dict]]] = {}
     for eid, node in (await _nodes_by_id(runner, ns, L_ENTITY, [t for t in gone if t not in rids])).items():
         said, also = gone[eid], kept.get(eid, {})
-        dropped = {casefold(a) for a in said.get("aliases", [])} - named.get(eid, set())
+        dropped = {casefold(_clean_text(a)) for a in said.get("aliases", [])} - named.get(eid, set())
         old = _stored_json(node, "properties_json", {}, dict)
         history = _stored_json(node, "history_json", [], list)
         props = {
             **node,
-            "aliases": [a for a in node.get("aliases") or [] if casefold(a) not in dropped],
+            "aliases": [a for a in node.get("aliases") or [] if casefold(_clean_text(a)) not in dropped],
             "properties_json": _dumps(_unstated(old, said.get("properties", {}), also, True)),
         }
         if history:

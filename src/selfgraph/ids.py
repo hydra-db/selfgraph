@@ -264,7 +264,7 @@ _MARK = LazyPattern(f"[{MARK_CLASS}]")
 _FORMAT = LazyPattern(f"[{FORMAT_CLASS}]")
 _PUNCT = LazyPattern(rf"[^{WORD_CLASS}\s{MARK_CLASS}{SYMBOL_CLASS}]+")
 _SYMBOL = LazyPattern(f"[{SYMBOL_CLASS}]+")
-_HIDDEN = re.compile("[\u00ad\u034f\u17b4\u17b5\u200b\u2060\u3164\ufeff\uffa0]")
+_HIDDEN = re.compile("[\u00ad\u17b4\u17b5\u200b\u2060\u3164\ufeff\uffa0]")
 _TRADE_MARKS = re.compile("[\u00a9\u00ae\u2120\u2122]")
 _NON_IDENT = LazyPattern(rf"[^{WORD_CLASS}{MARK_CLASS}]+")
 _ASCII_GAP = re.compile(r"[^0-9A-Za-z\x80-\U0010ffff]+")
@@ -530,7 +530,7 @@ def entity_id(type: str, name: str) -> str:
     _require_str("entity type", type)
     _require_str("entity name", name)
     _reject_type_colon(type)
-    type = normalize_text(type)
+    type = clean_name(type)
     return f"{slug(type)}:{_canonical_name(type, name)}"
 
 

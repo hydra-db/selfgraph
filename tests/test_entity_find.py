@@ -127,6 +127,36 @@ def test_invisible_characters_are_dropped_from_stored_names_and_aliases():
     assert [e.name for e in run(g.entities.list(name=joined)).items] == [joined]
 
 
+def test_writing_an_older_entity_again_cleans_its_stored_name():
+    g = fresh_graph("find")
+    run(g.entities.create("Alice", "Person"))
+    changes = {
+        "same": lambda n: g.insert.facts({"entities": [{"type": "Org", "name": f"{n}\u200bCorp"}]}),
+        "plain": lambda n: g.insert.facts({"entities": [{"type": "Org", "name": f"{n}Corp"}]}),
+        "update": lambda n: g.entities.update(f"org:{n}corp", properties={"size": 1}),
+    }
+    for name, write in changes.items():
+        eid = f"org:{name}corp"
+        run(g.entities.create(f"{name}Corp", "Org"))
+        fact = {"from_entity": "person:alice", "to_entity": eid, "type": "RUNS"}
+        rid = run(g.relations.create(**fact)).id
+        run(g.relations.certify(rid, by="ann"))
+        node = run(g.store.get_node(g.namespace, "Entity", eid))
+        run(g.store.upsert_node(g.namespace, "Entity", eid, {**node, "name": f"{name}\u200bCorp"}, extra_label="Org"))
+        assert run(g.entities.list(name=f"{name}Corp")).items == []
+        run(write(name))
+        (stored,) = run(g.entities.list(name=f"{name}Corp")).items
+        assert (stored.id, stored.name, stored.aliases) == (eid, f"{name}Corp", [])
+
+
+def test_the_combining_grapheme_joiner_stays_in_a_stored_name_but_not_in_its_id():
+    g = fresh_graph("find")
+    name = "\u05dc\u05b7\u034f\u05b4\u05dd"
+    stored = run(g.entities.create(name, "Place"))
+    assert (stored.name, stored.id) == (name, "place:\u05dc\u05b4\u05b7\u05dd")
+    assert [e.id for e in run(g.entities.list(name=name)).items] == [stored.id]
+
+
 def test_fuzzy_leaves_out_a_name_that_only_starts_alike():
     g = fresh_graph("find")
     for name in ("Austria", "Bank of Austria", "Microsoft"):
