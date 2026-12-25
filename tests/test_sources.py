@@ -179,6 +179,19 @@ def test_retiring_a_merged_entitys_source_keeps_the_aliases_the_survivor_had():
     assert run(g.entities.get("person:ann")).aliases == ["Annie", "A Lee"]
 
 
+def test_retiring_a_source_keeps_an_alias_that_names_a_merged_entity():
+    g = fresh_graph("sources-alias-absorbed")
+    run(g.entities.create("Ann", "Person"))
+    run(g.entities.create("Bob Stone", "Person", aliases=["Bobby"]))
+    named = {"entities": [{**PEOPLE[0], "aliases": ["Bob Stone", "Bobby", "Nan"]}]}
+    run(g.insert.text("Ann, also Bob Stone.", source_id="crm", facts=named))
+    run(g.entities.merge("person:ann", "person:bob-stone"))
+    run(g.sources.retire("crm"))
+    assert run(g.entities.get("person:ann")).aliases == ["Bob Stone", "Bobby"]
+    later = run(g.insert.facts({"entities": [{"type": "Person", "name": "Bob Stone"}]}))
+    assert later.entities[0].id == "person:ann"
+
+
 def test_sources_erase_keeps_a_created_entity_and_drops_the_merges_that_moved_the_source():
     g = fresh_graph("sources-erase-created")
     run(g.entities.create("Ann", "Person"))

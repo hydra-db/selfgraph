@@ -177,6 +177,19 @@ function suite(spec: StoreSpec): void {
     expect((await g.entities.get("person:ann"))!.aliases).toEqual(["Annie", "A Lee"]);
   });
 
+  it("keeps an alias that names a merged entity when its source is retired", async () => {
+    const g = open();
+    await g.entities.create("Ann", "Person");
+    await g.entities.create("Bob Stone", "Person", { aliases: ["Bobby"] });
+    const named = { entities: [{ ...PEOPLE[0]!, aliases: ["Bob Stone", "Bobby", "Nan"] }] };
+    await g.insert.text("Ann, also Bob Stone.", { source_id: "crm", facts: named });
+    await g.entities.merge("person:ann", "person:bob-stone");
+    await g.sources.retire("crm");
+    expect((await g.entities.get("person:ann"))!.aliases).toEqual(["Bob Stone", "Bobby"]);
+    const later = await g.insert.facts({ entities: [{ type: "Person", name: "Bob Stone" }] });
+    expect(later.entities[0]!.id).toBe("person:ann");
+  });
+
   it("keeps an entity entities.create made and drops the merges that moved the source", async () => {
     const g = open();
     await g.entities.create("Ann", "Person");

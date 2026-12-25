@@ -7058,8 +7058,45 @@ function unstatedAliases(rows: Iterable<Props>, active: (row: Props) => boolean)
 }
 
 /**
+ * The names the entities merged into each entity brought, besides those a source added through the merge.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param eids (string[]): the surviving entity ids.
+ * @param rows (Iterable<Props>): every evidence row of the entities.
+ * @return (Map<string, Set<string>>): the case-folded names and aliases of the merges still in effect, by entity id.
+ */
+async function absorbedNames(
+  runner: Runner,
+  ns: string,
+  eids: string[],
+  rows: Iterable<Props>,
+): Promise<Map<string, Set<string>>> {
+  const added = new Map<string, Set<string>>();
+  for (const row of rows) {
+    const names = (evidenceValues(row).added ?? []).map(casefold);
+    for (const mid of names.length ? evidenceVia(row).join(" ").split(" ") : []) {
+      if (!added.has(mid)) added.set(mid, new Set());
+      for (const name of names) added.get(mid)!.add(name);
+    }
+  }
+  const kept = new Map<string, Set<string>>();
+  for (const merge of await nodesWhere(runner, ns, L_MERGE, "survivor_id", eids)) {
+    if (merge.reverted_at != null) continue;
+    const absorbed = loadsStored<{ name?: string; aliases?: string[] }>(merge, "absorbed_json", {}, "object");
+    const eid = merge.survivor_id as string;
+    if (!kept.has(eid)) kept.set(eid, new Set());
+    for (const name of [absorbed.name ?? "", ...(absorbed.aliases ?? [])].map((n) => casefold(cleanText(n)))) {
+      if (!added.get(merge.id as string)?.has(name)) kept.get(eid)!.add(name);
+    }
+  }
+  return kept;
+}
+
+/**
  * Take the aliases only withdrawn sources stated off their entities, and forget that those sources added them, so one
- * written by hand later stays. An alias the entity had before a source stated it stays too.
+ * written by hand later stays. An alias the entity had before a source stated it stays too, and so does the name of an
+ * entity merged into it.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
@@ -7082,6 +7119,9 @@ async function dropUnstatedAliases(
   const nodes = await nodesById(runner, ns, L_ENTITY, eids);
   const fresh = await nodesWhere(runner, ns, L_EVIDENCE, "target_id", eids);
   const dropped = unstatedAliases(fresh, active);
+  for (const [eid, names] of await absorbedNames(runner, ns, eids, fresh)) {
+    for (const name of names) dropped.get(eid)?.delete(name);
+  }
   const byType = new Map<string, NodeRow[]>();
   for (const [eid, node] of nodes) {
     const had = (node.aliases as string[] | null | undefined) ?? [];
@@ -7089,7 +7129,8 @@ async function dropUnstatedAliases(
     if (aliases.length === had.length) continue;
     const props = { ...node, aliases, updated_at: toIso(known) };
     const etype = node.type as string;
-    byType.set(etype, [...(byType.get(etype) ?? []), [eid, props]]);
+    if (!byType.has(etype)) byType.set(etype, []);
+    byType.get(etype)!.push([eid, props]);
     changed.set(eid, decodeEntity(props));
   }
   for (const [etype, group] of byType) {
