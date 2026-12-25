@@ -5,6 +5,7 @@ import logging
 import math
 import re
 import secrets
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
@@ -114,6 +115,8 @@ _RESERVED_LABELS = frozenset(lower(t) for t in LABELS)
 _SCHEDULE_MONTH = re.compile(r"m[0-9]{6}")
 _NAMESPACE_SEPARATORS = re.compile(r"[-_. ]+")
 _SCHEDULE_BUCKET = 32
+_TURN = 0.01
+_turned = [0.0]
 _ALNUM = LazyPattern(f"[{ALNUM_CLASS}]")
 _NO_DELETES = {
     "deleted_entities": 0,
@@ -291,6 +294,13 @@ def _require_optional_text(field: str, value: object, *, lines: bool = False) ->
         raise ValidationError(f"{field} must be a string or None, got {type_name(value)}")
     if value is not None and _has_control(value, lines=lines):
         raise ValidationError(f"{field} cannot contain control or surrogate characters")
+
+
+async def take_turn() -> None:
+    """Let other tasks on the event loop run once 10 ms passed since the last turn, so a large write does not stall."""
+    if time.perf_counter() - _turned[0] >= _TURN:
+        await asyncio.sleep(0)
+        _turned[0] = time.perf_counter()
 
 
 def _require_datetime(field: str, value: object) -> None:
@@ -1601,6 +1611,7 @@ async def validate_facts(
     facts = _canonical_refs(facts)
     entity_ids: list[str] = []
     for i, ent in enumerate(facts.entities):
+        await take_turn()
         try:
             eid = ent.id or _ids.entity_id(ent.type, ent.name)
             _validate_entity_identity(eid, ent.type, ent.name)
@@ -1619,6 +1630,7 @@ async def validate_facts(
     relations = {rel.id or _ids.relation_id(rel.from_entity, rel.type, rel.to_entity) for rel in facts.relations}
 
     for item in (*facts.entities, *facts.relations, *facts.preferences):
+        await take_turn()
         if item.properties is None:
             raise ValidationError("properties must be a mapping, got NoneType")
         item.properties = _require_json_mapping("properties", item.properties)
@@ -1629,6 +1641,7 @@ async def validate_facts(
     probe = getattr(runner, "nodes_exist", None)
     window = 0
     for at, rel in enumerate(facts.relations):
+        await take_turn()
         _validate_own_id("relation", rel.id)
         _require_datetime("relation event_time", rel.event_time)
         _reject_reserved_rel_type(_ids.normalize_rel_type(rel.type), rel.type)
@@ -1812,6 +1825,7 @@ async def upsert_entities(
     keyed = []
     stated: dict[str, dict[str, Any]] = {}
     for ent in ents:
+        await take_turn()
         etype = _clean_text(ent.type)
         ename = _clean_text(ent.name)
         eid = ent.id or _ids.entity_id(etype, ename)
@@ -1842,6 +1856,7 @@ async def upsert_entities(
     writes: dict[str, dict] = {}
     out: list[Entity] = []
     for eid, etype, ename, ent in keyed:
+        await take_turn()
         prev = current.get(eid)
         sources = counts.pop(eid, prev.source_count if prev is not None else 0)
         if prev is None or prev.placeholder:

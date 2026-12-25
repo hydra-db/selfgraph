@@ -11,6 +11,7 @@ from typing_extensions import Unpack
 from .. import _maintenance as _m
 from .. import _ops, resolution
 from .. import ids as _ids
+from .._execution import _store_call
 from ..errors import ValidationError
 from ..models import (
     DeleteResult,
@@ -92,6 +93,7 @@ class Entities(Resource):
             schema_check=self._c._schema_check,
         )
 
+    @_store_call
     async def get(
         self,
         id: str,
@@ -175,6 +177,7 @@ class Entities(Resource):
         limit: int = 10,
     ) -> list[EntityMatch]: ...
 
+    @_store_call
     async def find(
         self,
         name: str | None = None,

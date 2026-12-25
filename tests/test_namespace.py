@@ -8,7 +8,7 @@ import pytest
 from helpers import AB_FACTS, extracting_llm, make_store, new_graph, run, unique_ns
 
 from selfgraph import Schema, SelfGraph, SQLiteStore, StoreError, SyncSelfGraph, ValidationError
-from selfgraph.errors import CLOSED_MESSAGE, CLOSED_WRITE_MESSAGE
+from selfgraph.errors import CLOSED_MESSAGE, CLOSED_READ_MESSAGE, CLOSED_WRITE_MESSAGE
 
 
 def test_namespaces_lists_each_graph_with_counts():
@@ -217,6 +217,35 @@ def test_close_past_the_wait_fails_the_write_as_graph_closed(monkeypatch):
         with pytest.raises(StoreError) as err:
             await write
         assert (err.value.code, str(err.value)) == ("graph_closed", CLOSED_WRITE_MESSAGE)
+
+    run(body())
+
+
+def test_close_waits_for_a_running_read():
+    g = new_graph(namespace=unique_ns("close-read"))
+
+    async def body():
+        await g.insert.facts(AB_FACTS)
+        entered, gate = _held(g.store, "get_node")
+        return await _close_while_held(g.entities.get("t:a"), entered, gate, g)
+
+    assert run(body()).name == "A"
+
+
+def test_close_past_the_wait_fails_the_read_as_graph_closed(monkeypatch):
+    monkeypatch.setattr("selfgraph.client._CLOSE_WAIT", 0.05)
+    g = new_graph(namespace=unique_ns("close-read-late"))
+
+    async def body():
+        await g.insert.facts(AB_FACTS)
+        entered, gate = _held(g.store, "get_node")
+        read = asyncio.create_task(g.entities.get("t:a"))
+        await entered.wait()
+        await g.close()
+        gate.set()
+        with pytest.raises(StoreError) as err:
+            await read
+        assert (err.value.code, str(err.value)) == ("graph_closed", CLOSED_READ_MESSAGE)
 
     run(body())
 

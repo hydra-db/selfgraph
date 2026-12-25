@@ -19,19 +19,21 @@ _Method = TypeVar("_Method", bound=Callable[..., Awaitable[Any]])
 
 
 def _store_call(fn: _Method) -> _Method:
-    """Scope one graph operation so its connection, once it has run a statement, is held until the operation ends."""
+    """Scope one graph read, which close waits for, and hold its connection once it has run a statement."""
 
     @wraps(fn)
     async def run(self, *args, **kwargs):
         """Run the operation inside its store read scope, releasing the connection lease it took when it finishes."""
-        store = getattr(self, "store", None) or self._c.store
+        graph = getattr(self, "_c", self)
+        store = graph.store
         current = _ACTIVE.get()
         outer = current is None or id(store) not in current
         active = dict(current or {})
         box = active.setdefault(id(store), [False])
         token = _ACTIVE.set(active)
         try:
-            return await fn(self, *args, **kwargs)
+            async with graph._writing(read=True):
+                return await fn(self, *args, **kwargs)
         finally:
             _ACTIVE.reset(token)
             if outer and box[0]:

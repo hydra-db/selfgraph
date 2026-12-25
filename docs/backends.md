@@ -36,12 +36,13 @@ Neo4j and Memgraph are tested on Bolt.
 once no other open `SelfGraph` uses it. Several graphs, one per namespace, can
 share one store; it stays open until the last of them closes. A closed store
 cannot be reused, so build a new one after that ([errors](errors.md#messages)).
-`close()` waits up to 30 seconds for writes that are already running before it
-closes the store, and still closes it when the wait is cancelled. That covers
-the whole of `insert.text`, `insert.facts`, `insert.sync`, `code.index` and
-`code.commits`, extraction included, the first-use setup of the store, and the
-transaction of every other write. A write still running after that fails with
-`graph_closed` and did not finish, so run it again on a new graph. Calls made
+`close()` waits up to 30 seconds for reads and writes that are already running
+before it closes the store, and still closes it when the wait is cancelled. That
+covers every read, the whole of `insert.text`, `insert.facts`, `insert.sync`,
+`code.index` and `code.commits`, extraction included, the first-use setup of the
+store, and the transaction of every other write. A read or write still running
+after that fails with `graph_closed` and did not finish, so run it again on a new
+graph. Calls made
 after `close()` starts fail with `graph_closed`, and so does any other write
 that was still in its first-use setup when `close()` started; it did not run. In
 TypeScript, an unclosed graph on a server store keeps the Node process alive
@@ -176,8 +177,10 @@ same ids and records as every other store.
   until their own compaction.
 - `transaction()` is a SQLite transaction, so a failed insert rolls back as one
   unit. Write groups in one process run one at a time.
-- In Python, a store runs its SQLite calls on one worker thread, so a long write
-  does not block the event loop. TypeScript's `node:sqlite` is synchronous.
+- In Python, a store runs its SQLite calls on one worker thread, and a large
+  write hands the event loop a turn every 10 ms while it validates and prepares
+  its rows, so a long write does not block the event loop. TypeScript's
+  `node:sqlite` is synchronous.
   One store serves several threads that each run their own event loop. A store
   opened before `os.fork()` reopens its file in the child, and `close()` also
   works from an `atexit` handler.

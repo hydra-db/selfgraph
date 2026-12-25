@@ -10,6 +10,7 @@ from typing_extensions import Unpack
 from .. import _maintenance as _m
 from .. import _ops, resolution
 from .. import ids as _ids
+from .._execution import _store_call
 from .._serde import aware, json_iso, to_iso
 from .._serde import now as _now
 from ..errors import DECAY_HINT, ValidationError
@@ -477,6 +478,7 @@ class Maintenance(Resource):
         )
         return result
 
+    @_store_call
     async def duplicate_entities(
         self,
         *,

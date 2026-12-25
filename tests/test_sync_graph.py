@@ -3,7 +3,7 @@ import inspect
 import pytest
 from helpers import AB_FACTS, make_store, unique_ns
 
-from selfgraph import SelfGraph, SQLiteStore, SyncSelfGraph
+from selfgraph import SelfGraph, SQLiteStore, SyncSelfGraph, ValidationError
 
 
 def methods(cls):
@@ -52,7 +52,7 @@ def test_sync_graph_mirrors_every_public_method_signature_and_result_type():
     graph = SelfGraph(SQLiteStore(":memory:"))
     sync = SyncSelfGraph(SQLiteStore(":memory:"))
     try:
-        assert mirrored(graph, sync) == {}
+        assert mirrored(graph, sync).keys() == {"from_graph"}
         attrs = {name for name in vars(graph) if not name.startswith("_")}
         assert attrs == {name for name in vars(sync) if not name.startswith("_")}
         resources = [name for name in sorted(attrs) if type(getattr(sync, name)) is not type(getattr(graph, name))]
@@ -70,7 +70,7 @@ def test_sync_graph_mirrors_every_public_method_signature_and_result_type():
         for name in resources:
             assert mirrored(getattr(graph, name), getattr(sync, name)) == {}, name
         props = {name for name, value in vars(SelfGraph).items() if isinstance(value, property) and name[0] != "_"}
-        assert props == {name for name, value in vars(SyncSelfGraph).items() if isinstance(value, property)}
+        assert props | {"graph"} == {name for name, value in vars(SyncSelfGraph).items() if isinstance(value, property)}
     finally:
         sync.close()
 
@@ -86,3 +86,15 @@ def test_sync_graph_methods_block_and_return_the_async_results():
         with pytest.raises(TypeError):
             sync.entities.get()
     assert str(inspect.signature(sync.search)) == str(inspect.signature(SelfGraph(make_store()).search))
+
+
+def test_sync_graph_wraps_a_selfgraph_and_hands_it_back():
+    graph = SelfGraph(make_store(), namespace=unique_ns("sync-bridge"))
+    with SyncSelfGraph.from_graph(graph) as sync:
+        sync.insert.facts(AB_FACTS)
+        assert sync.graph is graph
+        assert (sync.namespace, sync.store) == (graph.namespace, graph.store)
+        assert sync.entities.get("t:a").name == "A"
+    with pytest.raises(ValidationError) as err:
+        SyncSelfGraph.from_graph(sync)  # type: ignore[arg-type]
+    assert err.value.field == "graph"

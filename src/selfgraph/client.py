@@ -41,6 +41,7 @@ from .code._git import commit_known_at
 from .contradiction import judge_contradictions
 from .errors import (
     CLOSED_MESSAGE,
+    CLOSED_READ_MESSAGE,
     CLOSED_WRITE_MESSAGE,
     EMBEDDER_HINT,
     RERANK_EMBEDDER_HINT,
@@ -681,27 +682,34 @@ class SelfGraph:
         require_schema_for_mode(self._schema_mode, self._schema or incoming)
 
     @asynccontextmanager
-    async def _writing(self) -> AsyncIterator[None]:
-        """Count the body as a running write that close waits for; a write nested in another counts once."""
+    async def _writing(self, read: bool = False) -> AsyncIterator[None]:
+        """Count the body as a running call that close waits for; a call nested in another counts once.
+
+        @param read (bool): True for a read, which fails with the read message when close stops waiting for it.
+        @return (AsyncIterator[None]): the scope.
+        """
         outer = _WRITING.get()
-        if id(self) in outer:
+        nested = id(self) in outer
+        if nested and read:
             yield
             return
-        if self._closed:
+        if not nested and self._closed:
             raise StoreError(CLOSED_MESSAGE, code="graph_closed")
-        done = asyncio.get_running_loop().create_future()
-        self._writes.add(done)
+        done = None if nested else asyncio.get_running_loop().create_future()
+        if done is not None:
+            self._writes.add(done)
         token = _WRITING.set(outer | {id(self)})
         try:
             yield
         except Exception as exc:
-            if self._abandoned:
-                raise StoreError(CLOSED_WRITE_MESSAGE, code="graph_closed") from exc
+            if self._abandoned and not (isinstance(exc, StoreError) and exc.code == "graph_closed"):
+                raise StoreError(CLOSED_READ_MESSAGE if read else CLOSED_WRITE_MESSAGE, code="graph_closed") from exc
             raise
         finally:
             _WRITING.reset(token)
-            self._writes.discard(done)
-            done.set_result(None)
+            if done is not None:
+                self._writes.discard(done)
+                done.set_result(None)
 
     async def _load_schema(self) -> None:
         """Adopt the namespace's stored schema when none was passed, warning when the passed one differs.
@@ -768,7 +776,7 @@ class SelfGraph:
         return await _ops.read_at(reader, self.namespace, at, held)
 
     async def close(self) -> None:
-        """Wait for running writes, close the store if no other open SelfGraph holds it; later calls fail."""
+        """Wait for running reads and writes, close the store if no other open SelfGraph holds it; later calls fail."""
         if self._closed:
             return
         self._closed = True
@@ -1563,7 +1571,7 @@ class SelfGraph:
         """
         async with self._writing():
             await self._ensure_ready()
-            _warm_write_patterns()
+            await asyncio.to_thread(_warm_write_patterns)
             return await self._run_tx(fn, bump)
 
     async def _run_tx(self, fn: Callable[[GraphPrimitives], Awaitable[_T]], bump: bool) -> _T:
@@ -1699,7 +1707,7 @@ class SelfGraph:
         log_schema_warnings(found)
         return rel
 
-    def _build_extractor(
+    async def _build_extractor(
         self,
         call_instructions: ExtractionInstructions | None,
         call_prompts: ExtractionPrompts | None,
@@ -1721,8 +1729,10 @@ class SelfGraph:
         if self._extractor is not None:
             return self._extractor
         if self._extraction != "llm":
-            from .extraction.basic import NERExtractor
+            from .extraction.basic import NERExtractor, load_spacy
 
+            if self._extraction != "regex":
+                await load_spacy()
             return NERExtractor(engine=self._extraction or "spacy", logged=self._extraction_logged)
         return LLMExtractor(
             self._llm,

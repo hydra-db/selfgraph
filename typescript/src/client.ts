@@ -237,6 +237,40 @@ const OPTION_KEYS = keysOf<SelfGraphOptions>({
 });
 const CYPHER_KEYS = keysOf<CypherLimits>({ timeout: true, max_rows: true });
 
+/** An AbortSignal that stops a read: the read rejects with the signal's reason once it fires. */
+interface Abortable {
+  signal?: AbortSignal;
+}
+
+/**
+ * Run a read with the options left after its signal, rejecting with the signal's reason as soon as the signal fires.
+ *
+ * @param options (T & Abortable): the read's options, which may hold a signal.
+ * @param run ((options: T) => Promise<R>): the read, given the other options.
+ * @return (R): the read's result.
+ */
+async function abortable<T, R>(options: T & Abortable, run: (options: T) => Promise<R>): Promise<R> {
+  if (!isPlainObject(options) || !("signal" in options)) return run(options);
+  const { signal, ...rest } = options;
+  if (signal === undefined) return run(rest as T);
+  if (!(signal instanceof AbortSignal)) {
+    throw new ValidationError(`signal must be an AbortSignal, got ${typeName(signal)}`, { field: "signal" });
+  }
+  signal.throwIfAborted();
+  const work = run(rest as T);
+  let stop = () => {};
+  const aborted = new Promise<never>((_, reject) => {
+    stop = () => reject(signal.reason);
+    signal.addEventListener("abort", stop, { once: true });
+  });
+  try {
+    return await Promise.race([work, aborted]);
+  } finally {
+    signal.removeEventListener("abort", stop);
+    work.catch(() => undefined);
+  }
+}
+
 const asyncDispose: typeof Symbol.asyncDispose =
   (Symbol as { asyncDispose?: typeof Symbol.asyncDispose }).asyncDispose ??
   (Symbol.for("Symbol.asyncDispose") as typeof Symbol.asyncDispose);
@@ -511,13 +545,29 @@ export class SelfGraph {
    *
    * @param query (string): the Cypher statement.
    * @param params (Record<string, JsonValue> | null): the query parameters.
-   * @param options (CypherLimits): timeout, the seconds the query may run, and max_rows, the most rows it may return; each defaults to the graph's cypher_timeout or cypher_max_rows.
+   * @param options (CypherLimits & Abortable): timeout, the seconds the query may run, and max_rows, the most rows it may return; each defaults to the graph's cypher_timeout or cypher_max_rows; signal, an AbortSignal that rejects the call with its reason when it fires.
    * @return (CypherResult): the rows and counters.
    */
   async runCypher(
     query: string,
     params?: Record<string, JsonValue> | null,
-    options: CypherLimits = {},
+    options: CypherLimits & Abortable = {},
+  ): Promise<CypherResult> {
+    return abortable(options, (limits) => this.cypher(query, params, limits));
+  }
+
+  /**
+   * Run one raw Cypher statement for runCypher, once its signal is split off.
+   *
+   * @param query (string): the Cypher statement.
+   * @param params (Record<string, JsonValue> | null | undefined): the query parameters.
+   * @param options (CypherLimits): timeout and max_rows.
+   * @return (CypherResult): the rows and counters.
+   */
+  private async cypher(
+    query: string,
+    params: Record<string, JsonValue> | null | undefined,
+    options: CypherLimits,
   ): Promise<CypherResult> {
     if (typeof query !== "string") throw new ValidationError(`query must be a string, got ${typeName(query)}`);
     checkCypherLimits(query);
@@ -597,14 +647,14 @@ export class SelfGraph {
    * See also search for ranked hits without context, and neighbors for a filtered walk from one entity.
    *
    * @param query - Supply exactly one of query and `options.entity_ids`. Pass null for query when using ids.
-   * @param options - Traversal, time filters, ranking, context budget, and `context_format`, a named or caller-supplied renderer.
+   * @param options - Traversal, time filters, ranking, context budget, `context_format`, a named or caller-supplied renderer, and `signal`, an AbortSignal that rejects the call with its reason when it fires.
    * @returns Ranked seeds, the collected subgraph, assembled context, and hubs reached.
    */
-  async retrieve(query: string | null = null, options: RetrieveOptions = {}): Promise<RetrievalResult> {
+  async retrieve(query: string | null = null, options: RetrieveOptions & Abortable = {}): Promise<RetrievalResult> {
     return traced(
       "selfgraph.retrieve",
       { "selfgraph.namespace": this.graph.namespace },
-      () => retrieve(this.graph, query, options),
+      () => abortable(options, (rest) => retrieve(this.graph, query, rest)),
       retrieveAttributes,
     );
   }
@@ -679,14 +729,14 @@ export class SelfGraph {
    * See also entities.find for identity lookup, retrieve for context, and checkAnswerable for coverage rather than ranked relevance.
    *
    * @param query (string): the query.
-   * @param options (SearchOptions): types (keep only these entity types; a schema alias matches its type, and a type its subtypes), kinds ("entity", "passage", or both by default), k (the most hits, 20 by default), seeds and rerank (the graph's tiers when null), and as_of, known_at, valid_from, valid_to, and valid_mode, read as retrieve reads them.
+   * @param options (SearchOptions): types (keep only these entity types; a schema alias matches its type, and a type its subtypes), kinds ("entity", "passage", or both by default), k (the most hits, 20 by default), seeds and rerank (the graph's tiers when null), and as_of, known_at, valid_from, valid_to, and valid_mode, read as retrieve reads them; signal, an AbortSignal that rejects the call with its reason when it fires.
    * @return (SearchResult): the hits as {kind, id, score, matched, entity, passage}, best first, ties by id, and the tiers that ran.
    */
-  async search(query: string, options: SearchOptions = {}): Promise<SearchResult> {
+  async search(query: string, options: SearchOptions & Abortable = {}): Promise<SearchResult> {
     return traced(
       "selfgraph.search",
       { "selfgraph.namespace": this.graph.namespace },
-      () => search(this.graph, query, options),
+      () => abortable(options, (rest) => search(this.graph, query, rest)),
       searchAttributes,
     );
   }
