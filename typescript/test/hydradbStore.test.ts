@@ -1195,22 +1195,64 @@ describe("property IN lists", () => {
     expect((probes[0]!.params!.iids as unknown[]).length).toBe(5);
     expect(calls.some((c) => c.query.includes("UNWIND $rows"))).toBe(true);
     const matches = calls.filter((c) => c.query.includes("RETURN n.doc"));
-    const [dup, over, ...rest] = matches.map((c) => ({ q: c.query, p: c.params! }));
-    const [rankOver, flag] = rest.splice(-2);
+    const [dup, ...rest] = matches.map((c) => ({ q: c.query, p: c.params! }));
+    const flag = rest.pop()!;
+    const over = rest.splice(0, 65);
+    const rankOver = rest.splice(22);
     expect(dup.q).toContain("n.`type` IN $in0");
     expect(dup.q).not.toContain("NOT (NOT");
     expect(dup.p.in0).toEqual(["T0", "T1"]);
-    expect(over.q).toContain("NOT (NOT n.`type` IN $in0)");
-    expect((over.p.in0 as unknown[]).length).toBe(513);
-    for (const rank of rest) {
+    for (const { q } of over) expect(q).toContain(" AND n.`type` IN $in0");
+    expect(over.flatMap(({ p }) => p.in0 as unknown[])).toEqual(Array.from({ length: 513 }, (_, i) => `T${i}`));
+    for (const rank of [...rest, ...rankOver]) {
       expect(rank.q).toContain("n.`rank` IN $in0");
       expect(rank.q).not.toContain("NOT (NOT");
       expect([rank.p.skip, rank.p.limit]).toEqual([0, 1000]);
     }
     expect(rest.map((rank) => (rank.p.in0 as unknown[]).length)).toEqual([...Array<number>(21).fill(8), 2]);
     expect(rest.flatMap((rank) => rank.p.in0 as unknown[])).toEqual(Array.from({ length: 170 }, (_, i) => i));
-    expect(rankOver.q).toContain("NOT (NOT n.`rank` IN $in0)");
+    expect(rankOver.flatMap((rank) => rank.p.in0 as unknown[])).toEqual(Array.from({ length: 171 }, (_, i) => i));
     expect(flag.p.in0).toEqual([1, true]);
+  });
+
+  it("seeks a list past the index limit in chunks and pages in id order", async () => {
+    const store = new HydraDBStore("bolt://127.0.0.1:1", { auth: ["neo4j", "unused"] });
+    const calls: { query: string; params: Record<string, unknown> }[] = [];
+    const driver = store as unknown as {
+      exec: (query: string, params: Record<string, unknown>) => Promise<{ rows: unknown[] }>;
+    };
+    driver.exec = async (query, params) => {
+      calls.push({ query, params });
+      const [skip, limit] = [params.skip as number, params.limit as number];
+      const ids = ((params.in0 ?? []) as string[]).map((t) => `evidence:${t.slice(2)}`).sort();
+      const rows = ids.slice(skip, skip + limit);
+      return { rows: rows.map((id) => ({ doc: JSON.stringify({ id }), stored_id: id, stored_ns: "ns", __ob: id })) };
+    };
+    const many = Array.from({ length: 1000 }, (_, i) => `x:${String(999 - i).padStart(4, "0")}`);
+    try {
+      const page = await store.matchNodes("ns", "Evidence", { any_of: { target_id: many }, skip: 300, limit: 250 });
+      expect(page.map((row) => row.id)).toEqual(
+        Array.from({ length: 250 }, (_, i) => `evidence:${String(300 + i).padStart(4, "0")}`),
+      );
+      expect(calls).toHaveLength(125);
+      for (const { query, params } of calls) {
+        expect(params.in0).toHaveLength(8);
+        expect(query).not.toContain("NOT (NOT");
+      }
+
+      calls.length = 0;
+      await store.matchNodes("ns", "Evidence", { any_of: { source_id: many, target_id: ["x:0001"] } });
+      expect(calls).toHaveLength(1);
+      expect(calls[0]!.query).toContain("NOT (NOT n.`source_id` IN $in0) AND n.`target_id` IN $in1");
+
+      calls.length = 0;
+      await store.matchNodes("ns", "Evidence", { any_of: { id: ["evidence:a"], target_id: many } });
+      expect(calls).toHaveLength(1);
+      expect(calls[0]!.query).toContain("UNWIND $iids");
+      expect(calls[0]!.query).toContain("NOT (NOT n.`target_id` IN $in1)");
+    } finally {
+      await store.close();
+    }
   });
 });
 
