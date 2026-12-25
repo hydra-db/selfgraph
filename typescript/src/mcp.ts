@@ -934,9 +934,15 @@ export const TOOLS: Tool[] = [
     description:
       "Merge a stored entity into another as entity resolution would: the survivor keeps its id, name, type, and " +
       "values; the absorbed entity's names become aliases and its relations, preferences, decisions, and evidence " +
-      "move over. Recorded with reason manual, so unmerge_entity reverses it.",
-    input: { survivor_id: str, absorbed_id: str },
-    run: (g, a) => g.entities.merge(a.survivor_id, a.absorbed_id),
+      "move over. Recorded with reason manual, so unmerge_entity reverses it. dry_run returns the unstored merge " +
+      "record, whose rewrites list what would move, and writes nothing.",
+    input: { survivor_id: str, absorbed_id: str, dry_run: z.boolean().default(false), note: optStr, actor: optStr },
+    run: (g, a) =>
+      g.entities.merge(a.survivor_id, a.absorbed_id, {
+        dry_run: a.dry_run,
+        note: a.note ?? null,
+        actor: a.actor ?? null,
+      }),
   }),
   tool({
     name: "unmerge_entity",
@@ -950,10 +956,10 @@ export const TOOLS: Tool[] = [
     name: "retype_entity",
     description:
       "Give one entity a new type and the id type:<name part>: its relations move with every version, and its " +
-      "evidence, preferences, and decisions follow. Returns the entity, old_id, and old_type; retype_entity with the " +
-      "new id and old_type undoes it.",
-    input: { id: str, type: str },
-    run: (g, a) => g.entities.retype(a.id, a.type),
+      "evidence, preferences, and decisions follow. Returns the entity, old_id, old_type, and new_ids, each moved " +
+      "relation, preference, and decision id to its new id; retype_entity with the new id and old_type undoes it.",
+    input: { id: str, type: str, dry_run: z.boolean().default(false) },
+    run: (g, a) => g.entities.retype(a.id, a.type, { dry_run: a.dry_run }),
   }),
   tool({
     name: "update_entity",

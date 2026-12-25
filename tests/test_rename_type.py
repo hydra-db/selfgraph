@@ -206,6 +206,36 @@ def test_retype_moves_one_entity_and_retyping_back_undoes_it(capsys):
         assert run(srv.get_entity("city:paris"))["type"] == "City"
 
 
+def test_retype_dry_run_writes_nothing_and_maps_every_moved_id(capsys):
+    g, first = _staffed()
+    before = _state(g)
+    plan = run(g.entities.retype("company:acme", "Employer", dry_run=True))
+    assert _state(g) == before
+    assert (plan.entity.id, plan.entity.outcome, plan.relations, plan.preferences, plan.decisions) == (
+        "employer:acme",
+        "updated",
+        2,
+        1,
+        1,
+    )
+    assert cli(g, ["entity", "retype", "company:acme", "Employer", "--dry-run"], capsys)["new_ids"] == plan.new_ids
+    with mcp_session("rn") as srv:
+        run(srv.create_entity("Paris", "Person"))
+        assert run(srv.retype_entity("person:paris", "City", dry_run=True))["entity"]["id"] == "city:paris"
+        assert run(srv.get_entity("person:paris"))["type"] == "Person"
+    assert _state(g) == before
+    done = run(g.entities.retype("company:acme", "Employer"))
+    assert done.new_ids == plan.new_ids
+    assert done.new_ids[first.id] == relation_id("person:ann", "WORKS_AT", "employer:acme")
+    assert done.new_ids["relation:own"] == "relation:own"
+    assert done.new_ids[decision_id("company:acme", "Join")] == decision_id("employer:acme", "Join")
+    [pref] = run(g.preferences.list("person:ann")).items
+    assert pref.id in done.new_ids.values()
+    run(g.entities.create("Globex", "Startup"))
+    with pytest.raises(ConflictError, match="company:globex"):
+        run(g.entities.retype("startup:globex", "Company", dry_run=True))
+
+
 @pytest.mark.parametrize("rename", [False, True])
 def test_unmerge_after_retype_retires_the_moved_relation(rename):
     g = fresh_graph("rn")

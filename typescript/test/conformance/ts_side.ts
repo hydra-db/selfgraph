@@ -5997,8 +5997,8 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
     (await mixedSchema.search("acme", { types: ["Organization"] })).hits.map((h) => h.id),
   ];
   out.mixed_case_merges = [
-    mixedFuzzy.merges.map((m) => [m.absorbed_id, m.survivor_id, m.reason]),
-    mixedOrg.merges.map((m) => [m.absorbed_id, m.survivor_id, m.reason]),
+    mixedFuzzy.merges.map((m) => [m.absorbed_id, m.survivor_id, m.reason, m.matched]),
+    mixedOrg.merges.map((m) => [m.absorbed_id, m.survivor_id, m.reason, m.matched]),
   ];
   const batchNames = new SelfGraph(graph.store, { namespace: `${graph.namespace}_batch_names`, resolver: "default" });
   const mergedNames = await batchNames.insert.facts({

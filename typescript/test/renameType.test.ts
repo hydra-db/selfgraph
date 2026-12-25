@@ -191,6 +191,29 @@ await forEachStore("maintenance.renameType", (spec) => {
     expect(await g.store.getNode(g.namespace, "EntityEmbedding", vector)).toBeNull();
   });
 
+  it("writes nothing on a dry retype and maps every moved id to its new id", async () => {
+    const g = open({ schema: SINGLE_EMPLOYER, contradiction: "supersede" });
+    const first = await staffed(g);
+    const before = await state(g);
+    const plan = await g.entities.retype("company:acme", "Employer", { dry_run: true });
+    expect(await state(g)).toEqual(before);
+    expect(plan).toMatchObject({
+      entity: { id: "employer:acme", outcome: "updated" },
+      relations: 2,
+      preferences: 1,
+      decisions: 1,
+    });
+    const done = await g.entities.retype("company:acme", "Employer");
+    expect(done.new_ids).toEqual(plan.new_ids);
+    expect(done.new_ids[first]).toBe(relationId("person:ann", "WORKS_AT", "employer:acme"));
+    expect(done.new_ids["relation:own"]).toBe("relation:own");
+    expect(done.new_ids[decisionId("company:acme", "Join")]).toBe(decisionId("employer:acme", "Join"));
+    const [pref] = (await g.preferences.list("person:ann")).items;
+    expect(Object.values(done.new_ids)).toContain(pref!.id);
+    await g.entities.create("Globex", "Startup");
+    await expect(g.entities.retype("startup:globex", "Company", { dry_run: true })).rejects.toThrow(ConflictError);
+  });
+
   it.each([false, true])("unmerging after a retype retires the moved relation (rename %s)", async (rename) => {
     const g = open({});
     for (const name of ["acme", "acme-corp"]) await g.entities.create(name, "Company", { id: `company:${name}` });

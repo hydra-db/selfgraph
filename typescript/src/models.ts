@@ -400,6 +400,12 @@ export interface MergeRecord {
   reason: string;
   /** How sure the resolver was, from 0 to 1. */
   confidence: number;
+  /** The two names or aliases, the external id, or the id that matched; empty for a manual merge. */
+  matched: string[];
+  /** Why the merge was made by hand, as given to entities.merge. */
+  note: string | null;
+  /** Who made the merge by hand, as given to entities.merge. */
+  actor: string | null;
   /** The first source that caused the merge. */
   source_id: string | null;
   /** Every source that caused the merge. */
@@ -769,6 +775,7 @@ export interface RetypeResult {
   relations: number;
   preferences: number;
   decisions: number;
+  new_ids: Record<string, string>;
   warnings: InsertWarning[];
 }
 

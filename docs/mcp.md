@@ -463,9 +463,9 @@ default 50) and `[cursor]`.
 | `find_entities` | `[name]` or `[external_id]` (one `{system: id}` pair), `[type]`, `[fuzzy]`, `[limit]` (default 10) ([looking up entities](resolution.md#looking-up-entities)) |
 | `get_entity` | `id`, `[as_of]`, `[known_at]` ([as of a point in time](retrieval.md#as-of-a-point-in-time)) |
 | `delete_entity`, `entity_evidence`, `entity_merges` | `id` |
-| `merge_entities` | `survivor_id`, `absorbed_id` ([merging by hand](resolution.md#merging-stored-entities-by-hand)) |
+| `merge_entities` | `survivor_id`, `absorbed_id`, `dry_run`, `note`, `actor` ([merging by hand](resolution.md#merging-stored-entities-by-hand)) |
 | `unmerge_entity` | `merge_id` |
-| `retype_entity` | `id`, `type` ([changing one entity's type](resources.md#changing-an-entitys-type)) |
+| `retype_entity` | `id`, `type`, `dry_run` ([changing one entity's type](resources.md#changing-an-entitys-type)) |
 | `create_relation` | `from_entity`, `type`, `to_entity`, `[id]`, `[properties]`, `[event_time]`, `[contradiction]`, `[evidence]` |
 | `update_relation` | `id`, `[set_properties]`, `[remove_properties]`, `[event_time]`, `[evidence]` |
 | `correct_relation` | `id`, `event_time`, `[revision]` ([correcting a start time](resources.md#correcting-a-start-time)) |

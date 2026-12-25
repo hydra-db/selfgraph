@@ -247,7 +247,10 @@ result = await graph.entities.unmerge(page.items[0].id)
 A merge record holds:
 
 - the survivor and absorbed ids, and the absorbed input;
-- the reason and confidence;
+- the reason and confidence, and in `matched` what matched: the candidate's
+  and the entity's name or alias (or the two names for `similarity` and
+  `llm`), the external id as `system=id`, or the id; empty for a merge by hand;
+- `note` and `actor`, as given to `entities.merge`;
 - `source_id` (the first source) and `source_ids`;
 - exactly what the merge added to the survivor (`added_aliases`,
   `added_external_ids`, `added_properties`);
@@ -331,7 +334,16 @@ the survivor, the moved objects, the record, and the `entity_merged`,
 `merge_self_loop`, and conflict warnings.
 
 The record has reason `manual` and confidence 1.0, so `entities.merges` lists it
-and `unmerge` reverses it. With `contradiction="supersede"`, moving facts settles
+and `unmerge` reverses it. `note` and `actor` are kept on the record, and
+`dry_run=True` writes nothing and returns the survivor as it would be and the
+unstored record, whose `rewrites` list every relation, preference, and decision
+that would move; a merge that would fail raises the same error.
+
+```python
+plan = await graph.entities.merge("company:acme", "company:acme-widgets", dry_run=True)
+res = await graph.entities.merge("company:acme", "company:acme-widgets", note="same company", actor="ops")
+```
+ With `contradiction="supersede"`, moving facts settles
 capped relation endpoints and opposite preference stances by event time. Unmerge
 restores facts retired by the merge. In the `warn` and `llm` modes both facts stay
 current, and each moved one gets a `contradiction` warning that names the other;
@@ -342,8 +354,11 @@ every mode but `off`. Unmerge writes facts back with checks off in every mode.
 
 - Both entities must exist (`NotFoundError`) and differ (`ValidationError`).
 - Their types must be compatible as for a resolver merge: the same, or related
-  through the schema's `parent` or aliases (`ValidationError`). To fix an
-  entity stored under the wrong type, use [`entities.retype`](resources.md#changing-an-entitys-type) first.
+  through the schema's `parent` or aliases (`ValidationError`). To join
+  `organization:acme` and `company:acme`, declare one type as a `parent` or
+  alias of the other in the schema and merge them; a retype to the other type
+  fails, since both ids end in the same name. To fix an entity stored under the
+  wrong type with no entity of the same name there, use [`entities.retype`](resources.md#changing-an-entitys-type).
 - The survivor cannot be a [placeholder](inserting.md#references-to-entities-not-yet-inserted),
   since writing into it would fill it. A placeholder can be absorbed.
 - A certified relation of the absorbed entity is refused, as `unmerge` refuses one.

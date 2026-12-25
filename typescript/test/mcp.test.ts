@@ -848,6 +848,29 @@ describe("MCP tools over Kuzu", () => {
     expect(merges.items.map((m) => m.id)).toEqual([res.merges[0]!.id]);
   });
 
+  it("previews merge_entities and retype_entity with dry_run and keeps a merge note and actor", async () => {
+    await configure({ namespace: "mcp_merge_dry" });
+    const entities = [
+      { type: "Company", name: "Acme" },
+      { type: "Company", name: "Acme Widgets" },
+    ];
+    await mcpOk("insert_facts", { facts: { entities }, resolver: "exact" });
+    const pair = { survivor_id: "company:acme", absorbed_id: "company:acme-widgets" };
+    await mcpOk("merge_entities", { ...pair, dry_run: true });
+    const moved = await mcpOk<{ entity: { id: string } }>("retype_entity", {
+      id: "company:acme-widgets",
+      type: "Firm",
+      dry_run: true,
+    });
+    expect(moved.entity.id).toBe("firm:acme-widgets");
+    expect((await mcpOk<{ items: unknown[] }>("entity_merges", { id: "company:acme" })).items).toEqual([]);
+    await mcpOk("merge_entities", { ...pair, note: "dup", actor: "ops" });
+    const merges = await mcpOk<{ items: Array<{ note: string; actor: string }> }>("entity_merges", {
+      id: "company:acme",
+    });
+    expect(merges.items.map((m) => [m.note, m.actor])).toEqual([["dup", "ops"]]);
+  });
+
   it("maps event_time on every write tool, dates facts inserts, and clears decision and preference fields", async () => {
     await configure();
     const keys = (name: string) => Object.keys(mcpTool(name).input).sort();

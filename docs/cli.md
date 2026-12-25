@@ -729,8 +729,8 @@ methods (`runCypher`) and options in a trailing object
 | `entities.find(name, type=, fuzzy=, limit=)` | `entity find NAME --type T --fuzzy --limit N` | `find_entities` same names |
 | `entities.find(external_id={"crm": "42"})` | `entity find --external-id crm=42` | `find_entities` `external_id` |
 | `entities.evidence`, `merges`, `unmerge(merge_id)` | `entity evidence`, `merges`, `unmerge` | `entity_evidence`, `entity_merges`, `unmerge_entity` |
-| `entities.merge(survivor_id, absorbed_id)` | `entity merge SURVIVOR ABSORBED` | `merge_entities` `survivor_id`, `absorbed_id` |
-| `entities.retype(id, type)` | `entity retype ID TYPE` | `retype_entity` `id`, `type` |
+| `entities.merge(survivor_id, absorbed_id, dry_run=, note=, actor=)` | `entity merge SURVIVOR ABSORBED [--dry-run] [--note] [--actor]` | `merge_entities` `survivor_id`, `absorbed_id`, `dry_run`, `note`, `actor` |
+| `entities.retype(id, type, dry_run=)` | `entity retype ID TYPE [--dry-run]` | `retype_entity` `id`, `type`, `dry_run` |
 | `relations.create(from_entity, type, to_entity)` | `relation create FROM TYPE TO` | `create_relation` `from_entity`, `type`, `to_entity` |
 | `relations.list(from_entity=, to_entity=)` | `relation list --from --to` | `list_relations` `from_entity`, `to_entity` |
 | `relations.list(as_of=, known_at=)` | `relation list --as-of --known-at` | `list_relations` `as_of`, `known_at` |

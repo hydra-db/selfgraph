@@ -739,6 +739,12 @@ class MergeRecord(BaseModel):
     )
     reason: str = Field(description="Why the entities matched, such as alias.")
     confidence: float = Field(description="How sure the resolver was, from 0 to 1.")
+    matched: list[str] = Field(
+        default_factory=list,
+        description="The two names or aliases, the external id, or the id that matched; empty for a manual merge.",
+    )
+    note: str | None = Field(default=None, description="Why the merge was made by hand, as given to entities.merge.")
+    actor: str | None = Field(default=None, description="Who made the merge by hand, as given to entities.merge.")
     source_id: str | None = Field(default=None, description="The first source that caused the merge.")
     source_ids: list[str] = Field(default_factory=list, description="Every source that caused the merge.")
     added_aliases: list[str] = Field(default_factory=list, description="The aliases the merge added to the survivor.")
@@ -1105,6 +1111,7 @@ class RetypeResult(BaseModel):
     relations: int = 0
     preferences: int = 0
     decisions: int = 0
+    new_ids: dict[str, str] = Field(default_factory=dict)
     warnings: list[InsertWarning] = Field(default_factory=list)
 
 

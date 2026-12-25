@@ -264,15 +264,31 @@ class Entities(Resource):
         check_options("entities.merges", options, ["cursor", "limit"])
         return await self._page(resolution.list_merges, id, cursor=cursor, limit=limit)
 
-    async def merge(self, survivor_id: str, absorbed_id: str, **options: Unpack[_NoOptions]) -> InsertResult:
+    async def merge(
+        self,
+        survivor_id: str,
+        absorbed_id: str,
+        *,
+        dry_run: bool = False,
+        note: str | None = None,
+        actor: str | None = None,
+        **options: Unpack[_NoOptions],
+    ) -> InsertResult:
         """Merge a stored entity into another as entity resolution would, with reason manual, so unmerge reverses it.
 
         @param survivor_id (str): the entity that keeps its id, name, type, and values.
         @param absorbed_id (str): the entity whose names, references, and evidence move to the survivor.
+        @param dry_run (bool): write nothing; return the survivor as it would be and the unstored merge record, whose
+            rewrites list every relation, preference, and decision that would move.
+        @param note (str | None): why the merge is made, kept on the merge record.
+        @param actor (str | None): who makes the merge, kept on the merge record.
         @return (InsertResult): the survivor, the moved relations, preferences, and decisions, the merge record, and
             the entity_merged, merge_self_loop, and contradiction warnings.
         """
-        check_options("entities.merge", options, [])
+        check_options("entities.merge", options, ["dry_run", "note", "actor"])
+        _ops._require_bool("dry_run", dry_run)
+        _ops._require_optional_text("note", note, lines=True)
+        _ops._require_optional_text("actor", actor)
         await self._c._ensure_ready()
         schema = self._c.schema
         contradiction, caps = self._c._contradiction_for(None, schema)
@@ -283,10 +299,21 @@ class Entities(Resource):
             """Merge, then stamp its writes. @param tx (GraphPrimitives): writer. @return (InsertResult): result."""
             since = _ops.now()
             result = await resolution.merge_entities(
-                tx, ns, survivor_id, absorbed_id, schema, contradiction=contradiction, caps=caps
+                tx,
+                ns,
+                survivor_id,
+                absorbed_id,
+                schema,
+                contradiction=contradiction,
+                caps=caps,
+                note=note,
+                actor=actor,
+                dry_run=dry_run,
             )
             return _ops.insert_outcomes(result, [], since)
 
+        if dry_run:
+            return await merge(await self._c._reader(), self._c.namespace)
         return await self._c._write(merge)
 
     async def unmerge(self, merge_id: str, **options: Unpack[_NoOptions]) -> UnmergeResult:
@@ -299,7 +326,7 @@ class Entities(Resource):
         await self._c._ensure_ready()
         return await self._c._write(resolution.unmerge, merge_id, self._c._caps())
 
-    async def retype(self, id: str, type: str, **options: Unpack[_NoOptions]) -> RetypeResult:
+    async def retype(self, id: str, type: str, *, dry_run: bool = False, **options: Unpack[_NoOptions]) -> RetypeResult:
         """Give one entity a new type and the id type:<name part>, keeping its relations and their history.
 
         Its relations move with every version; relation, preference, and decision ids derived from it are derived
@@ -312,13 +339,15 @@ class Entities(Resource):
         Args:
             id: the entity id.
             type: the new type.
+            dry_run: write nothing; return the entity as it would be and what would move, or raise the same error.
 
         Returns:
             the entity under its new id, its old id and type, the relations, preferences, and decisions that moved,
-            and schema warnings.
+            each of their ids mapped to its new id, and schema warnings.
         """
-        check_options("entities.retype", options, [])
+        check_options("entities.retype", options, ["dry_run"])
         _ops._require_text("type", type)
+        _ops._require_bool("dry_run", dry_run)
         await self._c._ensure_ready()
         schema = self._c.schema
         type = canonical_entity_type(_ops._clean_text(type), schema)
@@ -326,7 +355,10 @@ class Entities(Resource):
         declared = schema is None or type in {t.name for t in schema.entities}
         warnings = self._type_warnings("entity", type, declared, "type")
         check = self._c._schema_check if schema is not None and declared else None
-        result = await self._c._write(_m.retype_entity, id, type, check)
+        if dry_run:
+            result = await _m.retype_entity(await self._c._reader(), self._c.namespace, id, type, check, False)
+        else:
+            result = await self._c._write(_m.retype_entity, id, type, check)
         result.warnings = [*warnings, *result.warnings]
         return result
 
