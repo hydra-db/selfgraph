@@ -71,7 +71,7 @@ compacts history with `retired_before`. At least one of `min_relevance`,
 | `min_relevance` | Items whose `relevance` is below this, a number in `[0, 1]`. Items never scored, or written since `decay` scored them, do not match. A current relation like that keeps both its endpoints. |
 | `older_than` | Items whose latest timestamp is before this time. A relation, current or retired, whose latest timestamp is not before it keeps both its endpoints. A time more than one minute ahead raises `ValidationError`. |
 | `orphaned` | Entities that no current relation, current preference, decision, live merge record, or evidence record references. No relation matches. With `retired_before`, a relation version retired at or after that time keeps both its endpoints. |
-| `types` | Narrows the entities to these entity types, ignoring letter case; with a schema, an alias matches its type. Not a criterion on its own. |
+| `types` | Narrows the entities to these entity types, ignoring letter case; with a schema, an alias matches its type. Subtypes are not included; name each one. Not a criterion on its own. |
 | `relation_types` | Narrows the relations to these relation types, normalized like any relation type; with a schema, a type or alias matches the type and every alias of it. Not a criterion on its own. |
 
 Each narrowing filter applies only to its own kind:
@@ -117,6 +117,10 @@ that takes effect, or is retired, later than now is never pruned and keeps both
 its endpoints, so a [scheduled](retrieval.md#scheduled-facts) relation and the
 one it displaces stay. A preference version that takes effect, or is retired,
 later than now keeps its subject, value, and `about_entity`.
+
+An applied prune checks `orphaned` and the scheduled versions again under its
+locks. An entity that gained a relation, preference, decision, merge, or evidence
+record since the scan is not orphaned, so it stays.
 
 `retired_before` compacts relation history and needs no other criterion.
 `min_relevance`, `older_than`, and `orphaned` do not apply to it, and
@@ -236,8 +240,8 @@ one INFO line. Each deleted duplicate leaves a tombstone with cause `dedupe`, wh
 
 `migrate_attributes(type, action, from_key=None, to_key=None, key=None, value=None, dry_run=True)`
 changes entity properties only, within the graph namespace. Type matching ignores
-case and matches the entities `entities.list(type=...)` does: with a schema, the
-type or any of its aliases matches entities stored under either. A type absent
+case: with a schema, the type or any of its aliases matches entities stored
+under either. Subtypes are left alone, unlike in `entities.list(type=...)`. A type absent
 from a configured schema raises `schema_violation`; without a schema an unmatched
 type returns an empty plan. The changed entities are checked against the schema
 as `entities.update` checks them, in a dry run too: only violations the migration

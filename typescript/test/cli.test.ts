@@ -103,6 +103,22 @@ describe("built CLI against Kuzu", () => {
     expect(listed()).toEqual(["wiki"]);
   });
 
+  it("lists the quotes that drifted from a file with source check", () => {
+    const ns = [...kuzu, "--namespace", "cli_source_check"];
+    const evidence = [{ source_id: "memo", quote: "at Acme", start_offset: 10, end_offset: 17 }];
+    const works = { from_entity: "person:ann", type: "WORKS_AT", to_entity: "company:acme", evidence };
+    const entities = [
+      { type: "Person", name: "Ann" },
+      { type: "Company", name: "Acme" },
+    ];
+    const input = JSON.stringify({ entities, relations: [works] });
+    expect(cli([...ns, "insert", "facts", "-"], { input }).code).toBe(0);
+    const memo = join(dir, "memo.txt");
+    writeFileSync(memo, "Now Ann works at Acme.");
+    const out = cli([...ns, "source", "check", "memo", memo]).out as { intact: number; drifted: { status: string }[] };
+    expect([out.intact, out.drifted.map((d) => d.status)]).toEqual([0, ["moved"]]);
+  });
+
   it("reads one entity as of a time with entity get --as-of", () => {
     const ns = ["--namespace", "cli_point_as_of"];
     seed(ns, "A");

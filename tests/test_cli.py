@@ -75,6 +75,18 @@ def test_source_commands_list_get_retire_and_erase(capsys):
     assert [s["source_id"] for s in cli(g, ["source", "list"], capsys)["items"]] == ["wiki"]
 
 
+def test_source_check_lists_the_quotes_that_drifted_from_a_file(capsys, tmp_path):
+    g = fresh_graph("cli-source-check")
+    people = [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": "Acme"}]
+    works = {"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": "company:acme"}
+    facts = {"entities": people, "relations": [{**works, "evidence": [{"source_id": "memo", "quote": "at Acme"}]}]}
+    run(g.insert.text("Ann works at Acme.", source_id="memo", facts=facts))
+    memo = tmp_path / "memo.txt"
+    memo.write_text("Now Ann works at Acme.", encoding="utf-8")
+    out = cli(g, ["source", "check", "memo", str(memo)], capsys)
+    assert (out["intact"], [d["status"] for d in out["drifted"]]) == (0, ["moved"])
+
+
 def test_entity_create_parses_props_and_aliases(capsys):
     g = new_graph()
     argv = ["entity", "create", "--name", "A", "--type", "T", "--id", "t:a", "--alias", "Ay"]

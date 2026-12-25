@@ -348,8 +348,9 @@ WARNING_HINTS: dict[str, str] = {
         "missing relations, or check the schema with the user."
     ),
     "contradiction": (
-        "A relation breaks `max_count` against the graph, and both relations stay current. Decide which fact "
-        "holds; when the newer one replaces the older, contradiction mode `supersede` retires the older."
+        "A relation breaks `max_count` against the graph, or a merge left opposite stances on one value, and "
+        "both facts stay current. Decide which fact holds; when the newer one replaces the older, contradiction "
+        "mode `supersede` retires the older."
     ),
     "contradiction_out_of_order": (
         "A relation just written ranks among the oldest at an endpoint, so it was stored as history, already "
@@ -542,8 +543,9 @@ _MCP_WARNING_HINTS: dict[str, str] = {
 }
 _CORE_WARNING_HINTS: dict[str, str] = {
     "contradiction": (
-        "A relation breaks `max_count` against the graph, and both relations stay current. Decide which fact "
-        "holds; the older fact stays current, and the user can restart the server with `--tools write` to retire it."
+        "A relation breaks `max_count` against the graph, or a merge left opposite stances on one value, and "
+        "both facts stay current. Decide which fact holds; the older fact stays current, and the user can restart "
+        "the server with `--tools write` to retire it."
     ),
     "preference_value_changed": (
         "A preference gave a subject's key a new value, and the preferences with other values stay current; "

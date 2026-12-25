@@ -47,6 +47,8 @@ import {
   maskUri,
   NotFoundError,
   SelfGraphError,
+  StoreError,
+  splitScheme,
   surfaceHint,
   ValidationError,
   WARNING_HINTS,
@@ -56,9 +58,11 @@ import {
   AGENTS,
   applyChanges,
   applyHooks,
+  type Change,
   ENTRY_SETTINGS,
   HYDRADB_INSTALL_WARNING,
   hookCommand,
+  installedSettings,
   installServer,
   llmServerPackages,
   planHooks,
@@ -67,7 +71,7 @@ import {
   serverCommand,
 } from "./install.js";
 import { log, setLogger } from "./internal/log.js";
-import { comparePy, isPlainObject, pyJsonDumps, pyRepr } from "./internal/py.js";
+import { comparePy, isPlainObject, pyJsonDumps, pyRepr, shellQuote } from "./internal/py.js";
 import { setEntrypoint } from "./internal/telemetry.js";
 import { sleep, toIso } from "./internal/time.js";
 import { flushSpans } from "./internal/tracing.js";
@@ -154,6 +158,7 @@ import {
 } from "./runtime.js";
 import { CONTRADICTION_MODES, type ContradictionMode, SCHEMA_MODES, type Schema } from "./schema.js";
 import { generateSchemaTypes } from "./schemaCodegen.js";
+import { fromOssie } from "./schemaImport.js";
 import { holdsRows, ImportReceipt, migrationReceipt } from "./snapshot.js";
 import { parseAuth } from "./stores/bolt.js";
 import { databasePath, KuzuStore } from "./stores/kuzu.js";
@@ -241,6 +246,7 @@ const formatOption = () =>
     .argParser(choiceArg("--format", DIAGRAM_FORMATS))
     .default("json" as const);
 
+const ANALYZE_HELP = "index this folder's code and docs, set up an agent to read the graph, and print a first query";
 type GlobalOptions = {
   store?: string;
   uri?: string;
@@ -1327,6 +1333,196 @@ async function syncCommand(cmd: { optsWithGlobals(): GlobalOptions }, directory:
   }
 }
 
+const ANALYZE_KEYS = [
+  ...ENTRY_SETTINGS,
+  "auth",
+  "start_local",
+  "schema",
+  "schema_mode",
+  "redact",
+  "sqlite_busy_timeout",
+  "telemetry",
+  "telemetry_url",
+];
+
+type InstallFlags = {
+  global?: true;
+  dryRun?: true;
+  remove?: true;
+  tools?: string;
+  readOnly?: true;
+  force?: true;
+};
+
+/**
+ * Plan the MCP server's files for each agent, and install the packages the server needs, writing no config.
+ *
+ * @param cmd (Command): the install or analyze command.
+ * @param agents (string[]): the agents named on the command line.
+ * @param o (InstallFlags): the command's flags.
+ * @return (Change[]): the planned changes.
+ */
+function plannedInstall(cmd: { optsWithGlobals(): GlobalOptions }, agents: string[], o: InstallFlags): Change[] {
+  const settings = connectSettings(cmd);
+  const { tools: _, read_only: __, ...given } = givenSettings(cmd, settings);
+  const changes = planInstall(agents, {
+    user: o.global === true,
+    remove: o.remove === true,
+    ...serverCommand(homedir()),
+    settings: { ...envStore(given, settings), ...given },
+    cwd: process.cwd(),
+    home: homedir(),
+    tools: o.tools === undefined ? null : settings.tools,
+    readOnly: o.readOnly === true,
+    force: o.force === true,
+  });
+  const packages = changes.flatMap((change) => change.packages ?? []);
+  if (!o.dryRun && !o.remove && changes.some((change) => change.packages)) installServer(homedir(), packages);
+  return changes;
+}
+
+/**
+ * Write the planned files and print one line per file.
+ *
+ * @param cmd (Command): the install or analyze command.
+ * @param changes (Change[]): the planned changes.
+ * @param o (InstallFlags): the command's flags.
+ */
+async function applyInstall(
+  cmd: { optsWithGlobals(): GlobalOptions },
+  changes: Change[],
+  o: InstallFlags,
+): Promise<void> {
+  const settings = settingsOf(cmd);
+  await writeOut(`${applyChanges(changes, o.dryRun === true).join("\n")}\n`);
+  const remote = settings.uri && storeKind(settings) === "hydradb";
+  if (changes.length && !o.remove && remote && !parseAuth(settings.auth)?.[1].trim())
+    process.stderr.write(`warning: ${HYDRADB_INSTALL_WARNING}\n`);
+}
+
+/**
+ * Index the current folder's code, sync its docs folder when it has one, and find who calls its most called code.
+ *
+ * @param settings (GraphSettings): the store settings.
+ * @param cwd (string | null): the working folder the agent's entry sets, where its store opens.
+ * @return ([string[], string | null]): the lines to print, and the id queried or null when no call resolved.
+ */
+async function buildFirstGraph(settings: GraphSettings, cwd: string | null): Promise<[string[], string | null]> {
+  const graph = inEntryFolder(cwd, storeKind(settings), () => SelfGraph.connect(settings));
+  try {
+    const { totals } = inserted(await graph.code.index(["."], { remove_missing: false }));
+    const count = Object.entries(totals.files).reduce((sum, [status, n]) => sum + (status === "removed" ? 0 : n), 0);
+    const lines = [`code: ${count} files, ${totals.entities} entities, ${totals.relations} relations`];
+    if (statSync("docs", { throwIfNoEntry: false })?.isDirectory()) {
+      const scan = scanFolder("docs", SYNC_GLOBS.map(globPattern));
+      const { sources } = await syncCliFiles(graph, "docs", { glob: [] }, scan, new Set(scan.found.keys()));
+      checkFailed ||= sources.some((source) => source.status === "failed");
+      lines.push(`docs: ${sources.length} files`);
+    }
+    const calls = await graph.relations.list({ type: "CALLS", limit: MAX_PAGE_LIMIT });
+    const counts = new Map<string, number>();
+    for (const { from_entity, to_entity } of calls.items)
+      if (to_entity !== from_entity) counts.set(to_entity, (counts.get(to_entity) ?? 0) + 1);
+    const top = [...counts].sort(([a, m], [b, n]) => n - m || comparePy(a, b))[0]?.[0] ?? null;
+    if (top !== null) {
+      const impact = await graph.code.impact(top, { max_depth: 1, limit: 5 });
+      lines.push(`what calls ${impact.start.name}:`);
+      lines.push(...impact.reached.map((hit) => `  ${hit.entity.name} (${hit.entity.id})`));
+    }
+    return [lines, top];
+  } finally {
+    await graph.close();
+  }
+}
+
+/**
+ * Run a function in the working folder an agent's entry sets, where its server resolves its store.
+ *
+ * @param cwd (string | null): the folder, or null to stay in this one.
+ * @param kind (string): the store kind an error names.
+ * @param run (() => T): the function.
+ * @return (T): what the function returns; throws StoreError when the folder does not open.
+ */
+function inEntryFolder<T>(cwd: string | null, kind: string, run: () => T): T {
+  const here = process.cwd();
+  if (cwd !== null)
+    try {
+      process.chdir(databasePath(cwd));
+    } catch (cause) {
+      throw new StoreError(
+        `nothing was installed: the MCP server cannot open its ${kind} store: its cwd ${pyRepr(cwd)} is not a folder`,
+        { code: "store_unreachable", field: "cwd", cause },
+      );
+    }
+  try {
+    return run();
+  } finally {
+    process.chdir(here);
+  }
+}
+
+/**
+ * Resolve an agent entry's store file in the folder its server starts in.
+ *
+ * @param settings (GraphSettings): the settings the entry's server starts with.
+ * @param cwd (string | null): the working folder the entry sets.
+ * @return ([GraphSettings, string]): the settings to open, and what names their graph, equal for entries that open the same one.
+ */
+function openedBy(settings: GraphSettings, cwd: string | null): [GraphSettings, string] {
+  const kind = storeKind(settings);
+  const embedded = FILE_STORES.includes(kind);
+  if (embedded && settings.uri === ":memory:")
+    throw new ValidationError(
+      "analyze cannot build an in-memory graph, which is gone when the command ends; pass a file path as --uri",
+      { field: "uri" },
+    );
+  return inEntryFolder(cwd, kind, () => {
+    const uri = embedded && settings.uri && !splitScheme(settings.uri)[0] ? databasePath(settings.uri) : settings.uri;
+    const { database, tenant, sub_tenant, namespace } = settings;
+    const names = [database ?? null, tenant ?? null, sub_tenant ?? null, namespace || "default"];
+    return [{ ...settings, uri }, JSON.stringify([kind, uri || defaultStorePath(kind), ...names])];
+  });
+}
+
+/**
+ * Build a first graph of the current folder in the store the agents' MCP server opens, then set the agents up.
+ *
+ * @param cmd (Command): the analyze command.
+ * @param agents (string[]): the agents named on the command line.
+ * @param o (InstallFlags): the command's flags.
+ */
+async function analyze(cmd: { optsWithGlobals(): GlobalOptions }, agents: string[], o: InstallFlags): Promise<void> {
+  const settings = connectSettings(cmd);
+  const changes = plannedInstall(cmd, agents, o);
+  const entries = installedSettings(changes);
+  const servers = entries.map(([entry, cwd]) =>
+    openedBy(
+      {
+        ...DEFAULT_SETTINGS,
+        read_only: settings.read_only,
+        ...Object.fromEntries(ANALYZE_KEYS.map((key) => [key, entry[key] || settings[key as keyof GraphSettings]])),
+      },
+      cwd,
+    ),
+  );
+  if (new Set(servers.map(([, graph]) => graph)).size > 1)
+    throw new ValidationError(
+      "the agents' selfgraph entries open different stores or namespaces; name one agent, or pass --store, " +
+        "--uri, and --namespace",
+      { field: "agents" },
+    );
+  const [shown, cwd] = entries[0]!;
+  const [lines, top] = await buildFirstGraph(servers[0]![0], cwd);
+  await applyInstall(cmd, changes, o);
+  const flags = ENTRY_SETTINGS.flatMap((key) =>
+    shown[key] && secretOf({ [key]: shown[key] }) === undefined ? [`--${key.replaceAll("_", "-")}`, shown[key]] : [],
+  );
+  const query = top === null ? ["namespaces"] : ["code", "impact", top, "--depth", "1"];
+  const folder = cwd === null ? "" : `cd ${shellQuote(databasePath(cwd))} && `;
+  lines.push(`next: ${folder}${["selfgraph", ...flags, ...query].map(shellQuote).join(" ")}`);
+  await writeOut(`${lines.join("\n")}\n`);
+}
+
 type CodeFlags = {
   ref?: string;
   language: string[];
@@ -1540,7 +1736,7 @@ function entityCommands(program: Command<[], GlobalOptions>): void {
     .command("find [name]")
     .description("look up the entities a name, an alias, or an external id could mean")
     .option("--external-id <SYSTEM=ID>", "match this external id instead", collect, [])
-    .option("--type <type>", "keep only this type")
+    .option("--type <type>", "keep only this type and its subtypes")
     .option("--fuzzy", "also match similar names, as a fuzzy merge would")
     .option("--limit <n>", "most matches to return (default 10)", intArg("--limit"))
     .action((name, o, cmd) =>
@@ -1815,7 +2011,7 @@ function eraseSource(graph: SelfGraph, id: string, opts: { yes?: true; dryRun?: 
 }
 
 function sourceCommands(program: Command<[], GlobalOptions>): void {
-  const src = program.command("source").description("list/get/retire/erase what one source wrote");
+  const src = program.command("source").description("list/get/check/retire/erase what one source wrote");
   paging(
     src.command("list").description("list stored sources with their versions and counts of what each backs"),
   ).action((o, cmd) => emit(cmd, (g) => g.sources.list({ cursor: o.cursor, limit: o.limit })));
@@ -1823,6 +2019,10 @@ function sourceCommands(program: Command<[], GlobalOptions>): void {
     .command("get <id>")
     .description("print one source")
     .action((id, _o, cmd) => emit(cmd, (g) => g.sources.get(id).then(found(g, "Source", id))));
+  src
+    .command("check <id> <file>")
+    .description("list the evidence quotes that drifted from a source's current text; - reads stdin")
+    .action((id, file, _o, cmd) => emit(cmd, (g) => g.sources.checkQuotes(id, readText(file))));
   src
     .command("retire <id>")
     .description("retire a source: what only it states stops counting, history is kept")
@@ -2307,26 +2507,15 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option("--force", "overwrite skill files edited since install wrote them")
     .configureHelp({ showGlobalOptions: true })
     .action(async (agents: string[], o, cmd) => {
-      const settings = connectSettings(cmd);
-      const { tools: _, read_only: __, ...given } = givenSettings(cmd, settings);
-      const changes = planInstall(agents, {
-        user: o.global === true,
-        remove: o.remove === true,
-        ...serverCommand(homedir()),
-        settings: { ...envStore(given, settings), ...given },
-        cwd: process.cwd(),
-        home: homedir(),
-        tools: o.tools === undefined ? null : settings.tools,
-        readOnly: o.readOnly === true,
-        force: o.force === true,
-      });
-      const packages = changes.flatMap((change) => change.packages ?? []);
-      if (!o.dryRun && !o.remove && changes.some((change) => change.packages)) installServer(homedir(), packages);
-      await writeOut(`${applyChanges(changes, o.dryRun === true).join("\n")}\n`);
-      const remote = settings.uri && storeKind(settings) === "hydradb";
-      if (changes.length && !o.remove && remote && !parseAuth(settings.auth)?.[1].trim())
-        process.stderr.write(`warning: ${HYDRADB_INSTALL_WARNING}\n`);
+      await applyInstall(cmd, plannedInstall(cmd, agents, o), o);
     });
+  program
+    .command("analyze")
+    .summary(ANALYZE_HELP)
+    .description(`${ANALYZE_HELP}; it calls no LLM and uses the store install writes to the agent's config`)
+    .argument("[AGENT...]", `${AGENTS.join(", ")} (default: every agent whose config folder exists)`)
+    .configureHelp({ showGlobalOptions: true })
+    .action((agents: string[], o, cmd) => analyze(cmd, agents, o));
   program
     .command("llm")
     .description("configure LLM extraction")
@@ -2373,10 +2562,10 @@ export function buildParser(): Command<[], GlobalOptions> {
     });
   const schema = program
     .command("schema")
-    .summary("print the active schema, or import or export a Neo4j graph schema")
+    .summary("print the active schema, or import or export a Neo4j or Ossie one")
     .description(
       "schema: print the active schema (--schema FILE), or null\n" +
-        "schema import [--from neo4j] FILE: convert a Neo4j graph schema\n" +
+        "schema import [--from neo4j|ossie] FILE: convert a Neo4j graph schema or an Apache Ossie ontology\n" +
         "schema codegen FILE: generate TypeScript models from schema JSON\n" +
         "schema from-tables FILE: draft a schema from table metadata without reading rows or opening a connection\n" +
         "schema export [--to neo4j|ossie]: print the active schema as a Neo4j graph schema or an Apache Ossie ontology\n" +
@@ -2405,16 +2594,21 @@ export function buildParser(): Command<[], GlobalOptions> {
     });
   schema
     .command("import <path>")
-    .description("convert a Neo4j graph schema JSON file, or '-' for stdin, and print it")
+    .description("convert a Neo4j graph schema or Ossie ontology JSON file, or '-' for stdin, and print it")
     .addOption(
       new Option("--from <format>", "the source format")
-        .choices(["neo4j"])
-        .argParser(choiceArg("--from", ["neo4j"]))
+        .choices(["neo4j", "ossie"])
+        .argParser(choiceArg("--from", ["neo4j", "ossie"]))
         .default("neo4j"),
     )
-    .action((path, _o, cmd) =>
+    .action((path, o, cmd) =>
       emit(cmd, async () => {
         const data = readJson(path);
+        if (o.from === "ossie") {
+          const { schema: converted, warnings } = fromOssie(data);
+          for (const warning of warnings) log(`schema import: ${warning}`);
+          return converted;
+        }
         if (
           isPlainObject(data) &&
           ("entities" in data || "relations" in data) &&
@@ -2534,7 +2728,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     exporter
       .command(`${format} [file]`)
       .description(`write a namespace or subgraph as ${format}`)
-      .option("--type <type>", "include entities of this type and their depth-hop neighbors")
+      .option("--type <type>", "include entities of this type and its subtypes, and their depth-hop neighbors")
       .option("--query <query>", "retrieve a subgraph for this question")
       .option("--depth <n>", "most hops", intArg("--depth"), 1)
       .option("--max-nodes <n>", "most nodes (default 200)", intArg("--max-nodes"), 200)
@@ -2824,7 +3018,7 @@ export function buildParser(): Command<[], GlobalOptions> {
   program
     .command("search <query...>")
     .description("rank the entities and passages matching a query; unquoted words join")
-    .option("--type <type>", "keep only entities of this type (repeatable)", collect, [])
+    .option("--type <type>", "keep only entities of this type and its subtypes (repeatable)", collect, [])
     .addOption(
       new Option("--kind <kind>", "return only entities or only passages")
         .choices(KINDS)

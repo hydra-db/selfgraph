@@ -1,7 +1,7 @@
 import pytest
 from helpers import FakeLLM, fresh_graph, run
 
-from selfgraph import SelfGraph
+from selfgraph import SelfGraph, _ops, preference_id, relation_id
 
 
 @pytest.mark.parametrize("survivor", ["person:ann", "person:annie"])
@@ -138,9 +138,65 @@ def check_merge_without_supersede_keeps_conflicting_facts(mode):
     for person, company, stance in (("ann", "acme", "preference"), ("annie", "globex", "disinterest")):
         run(g.relations.create(f"person:{person}", "WORKS_AT", f"company:{company}"))
         run(g.preferences.create(f"person:{person}", "database", "database:hydradb", stance=stance))
-    run(g.entities.merge("person:ann", "person:annie"))
+    merged = run(g.entities.merge("person:ann", "person:annie"))
     assert len(run(g.relations.list()).items) == 2
     assert len(run(g.preferences.list()).items) == 2
+    conflicts = [w.message for w in merged.warnings if w.code == "contradiction"]
+    if mode == "off":
+        assert conflicts == []
+        return
+    [moved], [stance] = merged.relations, merged.preferences
+    kept = relation_id("person:ann", "WORKS_AT", "company:acme")
+    liked = preference_id("person:ann", "preference", "database", "database:hydradb")
+    assert conflicts == [
+        f"relation {moved.id} contradicts current WORKS_AT relation(s) {kept} at from entity person:ann (max_count 1)",
+        f"preference {stance.id} contradicts current preference {liked}, its opposite stance on the same value",
+    ]
+
+
+def test_merge_warns_about_a_changed_value_and_not_about_facts_it_only_repointed():
+    schema = {
+        "relations": [{"type": "WORKS_AT", "from": {"types": ["Person"]}, "to": {"types": ["Company"], "max_count": 2}}]
+    }
+    g = fresh_graph("merge-repointed", schema=schema)
+    for name, kind in (
+        ("Ann", "Person"),
+        ("Annie", "Person"),
+        ("Bob", "Person"),
+        ("Acme", "Company"),
+        ("Globex", "Company"),
+    ):
+        run(g.entities.create(name, kind))
+    for person in ("bob", "annie"):
+        run(g.relations.create(f"person:{person}", "WORKS_AT", "company:acme"))
+    for person in ("ann", "annie"):
+        run(g.preferences.create(f"person:{person}", "employer", "company:acme"))
+    run(g.preferences.create("person:annie", "employer", "company:globex"))
+    merged = run(g.entities.merge("person:ann", "person:annie"))
+    assert [w.code for w in merged.warnings] == ["entity_merged", "preference_value_changed"]
+
+
+def test_merge_reads_for_conflicts_do_not_grow_with_the_facts_it_moves(monkeypatch):
+    schema = {"relations": [{"type": "USES", "from": {"types": ["Person"], "max_count": 1}, "to": {"types": ["Tool"]}}]}
+    reads = []
+    for count in (2, 6):
+        g = fresh_graph("merge-reads", schema=schema)
+        people = [f"person:p{i}" for i in range(count)]
+        entities = [{"type": "Person", "name": f"P{i}"} for i in range(count)]
+        tools = [{"type": "Tool", "name": name} for name in ("Vim", "Emacs")]
+        ends = [{"from_entity": person, "type": "USES", "to_entity": "tool:emacs"} for person in people]
+        prefs = [{"subject_entity": person, "key": "editor", "value_entity": "tool:emacs"} for person in people]
+        run(g.insert.facts({"entities": [*entities, *tools], "relations": ends, "preferences": prefs}))
+        merged = run(g.entities.merge("tool:vim", "tool:emacs"))
+        assert (len(merged.relations), len(merged.preferences)) == (count, count)
+        read, calls = g.store.match_edges, []
+        monkeypatch.setattr(
+            g.store, "match_edges", lambda *a, read=read, calls=calls, **k: calls.append(k) or read(*a, **k)
+        )
+        _, caps = g._contradiction_for(None, g.schema)
+        assert run(_ops.moved_conflicts(g.store, g.namespace, merged.relations, merged.preferences, caps)) == []
+        reads.append(len(calls))
+    assert reads == [2, 2]
 
 
 def stance_graph(name, stated):
@@ -205,3 +261,49 @@ def test_first_merge_on_a_reopened_graph_applies_the_stored_caps():
     reopened = SelfGraph(store=g.store, namespace=g.namespace, contradiction="supersede")
     run(reopened.entities.merge("person:ann", "person:annie"))
     assert [r.to_entity for r in run(reopened.relations.list()).items] == ["company:globex"]
+
+
+@pytest.mark.parametrize(
+    ("ends", "stated", "kept"),
+    [
+        (
+            {"to": {"types": ["Person"], "max_count": 2}},
+            [("bob", "carl", 2020), ("annie", "carl", 2022)],
+            [("ann", "carl"), ("bob", "carl")],
+        ),
+        (
+            {"from": {"types": ["Person"], "max_count": 2}},
+            [("ann", "bob", 2020), ("annie", "carl", 2021), ("ann", "annie", 2022)],
+            [("ann", "bob"), ("ann", "carl")],
+        ),
+        (
+            {"to": {"types": ["Person"], "max_count": 2}},
+            [("bob", "carl", 2015), ("ann", "carl", 2017), ("annie", "carl", 2019)],
+            [("ann", "carl")],
+        ),
+        (
+            {"to": {"types": ["Person"], "max_count": 2}},
+            [("bob", "ann", 1993), ("carl", "ann", 1995), ("annie", "ann", 2001), ("carl", "annie", 2006)],
+            [("carl", "ann")],
+        ),
+    ],
+    ids=["moved", "self_loop", "joined", "loop_and_joined"],
+)
+def test_merge_does_not_count_the_relations_it_removes(ends, stated, kept):
+    schema = {"relations": [{"type": "KNOWS", **ends}]}
+    g = fresh_graph("merge-counted-once", schema=schema, contradiction="supersede")
+    for name in ("Ann", "Annie", "Bob", "Carl"):
+        run(g.entities.create(name, "Person"))
+    for source, target, year in stated:
+        run(g.relations.create(f"person:{source}", "KNOWS", f"person:{target}", event_time=f"{year}-01-01"))
+
+    def current():
+        items = run(g.relations.list()).items
+        return sorted((r.from_entity.split(":")[1], r.to_entity.split(":")[1]) for r in items)
+
+    before = current()
+    merged = run(g.entities.merge("person:ann", "person:annie"))
+    assert current() == kept
+    assert {w.code for w in merged.warnings} <= {"entity_merged", "merge_self_loop"}
+    run(g.entities.unmerge(merged.merges[0].id))
+    assert current() == before

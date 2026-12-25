@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 
-import { ConflictError, preferenceId, type SelfGraph } from "../src/index.js";
+import { ConflictError, type LLMClient, preferenceId, type SelfGraph } from "../src/index.js";
 import { L_WRITE_GENERATION } from "../src/labels.js";
 import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
 
@@ -22,7 +22,15 @@ const OPS: Record<string, (g: SelfGraph) => Promise<unknown>> = {
   merge: (g) => g.entities.merge(ACME, WIDGETS),
   retype: (g) => g.entities.retype(WIDGETS, "Vendor"),
   rename_type: (g) => g.maintenance.renameType("PARTNER_OF", "ALLIED_WITH", { kind: "relation", dry_run: false }),
+  bridge: (g) => g.insert.text("Zeta is Acme, or Acme Widgets.", { source_id: "s4", resolver: "fuzzy" }),
 };
+const ZETA = {
+  entities: [{ type: "Company", name: "Zeta", aliases: ["Acme", "Acme Widgets"] }],
+  relations: [],
+  preferences: [],
+  decisions: [],
+};
+const LLM: LLMClient = { generate: async ({ output }) => output.parse(ZETA) };
 
 const sorted = <T>(items: T[]): T[] => items.sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1));
 
@@ -87,7 +95,7 @@ function cutAt(g: SelfGraph, k: number): { count: number; restore: () => void } 
 function suite(spec: StoreSpec) {
   const open = freshGraphs(spec, "moves");
   const graph = async (): Promise<SelfGraph> => {
-    const g = open();
+    const g = open({ llm: LLM });
     const entities = [
       { type: "Company", name: "Acme" },
       { type: "Company", name: "Acme Widgets" },
@@ -112,6 +120,31 @@ function suite(spec: StoreSpec) {
     await g.insert.facts({ relations: [{ ...partner, properties: { since: 2021 } }] }, { source_id: "s3" });
     return g;
   };
+
+  it.skipIf(!["kuzu", "falkordb", "ladybug"].includes(spec.name)).each([false, true])(
+    "does not count a relation a cut-off merge already moved when the merge runs again: %s",
+    async (ended) => {
+      const schema = { relations: [{ type: "KNOWS", to: { types: ["Person"], max_count: 2 } }] };
+      const merged = async (k: number): Promise<[number, string[]]> => {
+        const g = open({ schema, contradiction: "supersede" });
+        for (const name of ["Ann", "Annie", "Bob", "Carl"]) await g.entities.create(name, "Person");
+        if (ended) await g.relations.create("person:ann", "KNOWS", "person:carl", { event_time: "2017-01-01" });
+        await g.relations.create("person:bob", "KNOWS", "person:carl", { event_time: "2020-01-01" });
+        await g.relations.create("person:annie", "KNOWS", "person:carl", { event_time: "2022-01-01" });
+        const writes = cutAt(g, k);
+        const merge = () => g.entities.merge("person:ann", "person:annie");
+        if (k) await expect(merge()).rejects.toThrow("connection lost");
+        else await merge();
+        writes.restore();
+        if (k) await merge();
+        return [writes.count, (await g.relations.list()).items.map((r) => r.from_entity).sort()];
+      };
+      const [count, kept] = await merged(0);
+      expect(kept).toEqual(["person:ann", "person:bob"]);
+      for (let k = 1; k <= count; k++) expect([k, (await merged(k))[1]]).toEqual([k, kept]);
+    },
+    120_000,
+  );
 
   it.each(Object.keys(OPS).sort())(
     "finishes a %s cut off at any write when it runs again",
