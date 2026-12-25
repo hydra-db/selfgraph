@@ -310,7 +310,8 @@ def _require_provider(provider: str, known: list[str]) -> None:
         return
     hint = did_you_mean(suggest_key(name, sorted(known), 1 if len(name) < 5 else 2))
     raise ValidationError(
-        f"unknown LLM provider {provider!r}: use a supported provider{hint}",
+        f"unknown LLM provider {provider!r}: use a supported provider, such as "
+        f"anthropic, gemini, ollama, or openai{hint}",
         code="invalid_setting",
         field="provider",
     )

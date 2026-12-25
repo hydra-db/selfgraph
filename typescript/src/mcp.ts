@@ -86,7 +86,16 @@ import {
 } from "./schema.js";
 import { fromTables } from "./tables.js";
 import { RERANK_TIERS, SEED_TIERS } from "./tiers.js";
-import { checkOptions, hasControl, parseInterval, parseTime, rejectProtoKeys, requireNamespace } from "./validate.js";
+import {
+  checkOptions,
+  didYouMean,
+  hasControl,
+  parseInterval,
+  parseTime,
+  rejectProtoKeys,
+  requireNamespace,
+  suggestKey,
+} from "./validate.js";
 
 const WB_START = `(?<![${PY_WORD_CLASS}])`;
 const WB_END = `(?![${PY_WORD_CLASS}])`;
@@ -598,7 +607,9 @@ export const TOOLS: Tool[] = [
         settings = next;
         graph.set(switched);
       } else selected.graph = switched;
-      heldEvidence().length = 0;
+      const evidence = heldEvidence();
+      evidence.length = 0;
+      evidenceGraphs.set(evidence, switched);
       const listed = await switched.namespaces();
       const held = listed.find((n) => n.namespace === a.namespace);
       const similar = similarNamespaces(a.namespace, listed);
@@ -1418,7 +1429,7 @@ export const TOOLS: Tool[] = [
           rerank: a.rerank,
           context_format: a.context_format,
         });
-        held.push(...(result.evidence ?? []));
+        if ((evidenceGraphs.get(held) ?? g) === g) held.push(...(result.evidence ?? []));
         return result;
       };
       const result = await (a.numbered ? inEvidenceTurn(held, fetch) : fetch());
@@ -1705,6 +1716,7 @@ function heldEvidence(): ContextEvidence[] {
   return evidenceScope.getStore() ?? sessionEvidence;
 }
 const evidenceTurns = new WeakMap<ContextEvidence[], Promise<unknown>>();
+const evidenceGraphs = new WeakMap<ContextEvidence[], SelfGraph>();
 
 /**
  * Run a numbered retrieve after the session's earlier ones settle, so concurrent calls never share a number.
@@ -1750,6 +1762,7 @@ export async function configure(value: GraphSettings | null = null): Promise<voi
 
 /** Close the cached graph and its store, if one is open, so an embedding process can exit; the next tool call reopens it. */
 export async function close(): Promise<void> {
+  evidenceGraphs.delete(sessionEvidence);
   await graph.release(async (g) => {
     await g.close().catch(() => undefined);
     await releaseStore(g.store, true).catch(() => undefined);
@@ -2017,7 +2030,8 @@ export function unknownTool(name: string, readOnly: boolean, tools: string, pinn
       );
     }
   }
-  return new ValidationError(`unknown tool ${pyRepr(name)}`);
+  const served = servedTools(readOnly, tools, pinned).map((t) => t.name);
+  return new ValidationError(`unknown tool ${pyRepr(name)}${didYouMean(suggestKey(name, served.sort()))}`);
 }
 
 interface CallToolRequest {

@@ -15,13 +15,15 @@ import { join } from "node:path";
 
 import { beforeAll, describe, expect, it } from "vitest";
 
-import { hookBlock, hookCommand } from "../src/install.js";
+import { hookCommand, hookLine } from "../src/install.js";
+import { shellQuote } from "../src/internal/py.js";
 import { SETTING_KEYS } from "../src/runtime.js";
 import { buildCli, CLI, runCli, tempDir } from "./helpers.js";
 
 const HOOKS = ["post-commit", "post-merge", "post-checkout"];
-const BLOCK = hookBlock(hookCommand(CLI), {}, [], "");
-const RUN = BLOCK.slice(BLOCK.indexOf("(") + 1, BLOCK.indexOf(" code index ."));
+const START = "# >>> selfgraph code hook >>>\n";
+const END = "# <<< selfgraph code hook <<<\n";
+const RUN = hookLine(hookCommand(CLI), {}, [], "/repo", "").match(/then \((.*) code index \.\)/)![1]!;
 const base = tempDir("sg-hook-");
 const ENV: Record<string, string | undefined> = {
   ...Object.fromEntries(
@@ -63,6 +65,18 @@ function repo(): string {
 }
 
 /**
+ * The hook line expected for a working tree.
+ *
+ * @param root (string): a folder in the working tree.
+ * @param settings (Record<string, string>): the settings given as flags.
+ * @return (string): the line and its newline.
+ */
+const line = (root: string, settings: Record<string, string> = {}): string =>
+  hookLine(hookCommand(CLI), settings, [], git(root, ["rev-parse", "--show-toplevel"]).stdout.trim(), "");
+
+const block = (root: string): string => START + line(root) + END;
+
+/**
  * Run the built CLI's code hook install command in a folder.
  *
  * @param cwd (string): the folder.
@@ -84,7 +98,7 @@ describe("code hook install", () => {
     expect(first.out).toEqual(HOOKS.map((name) => `${name}: wrote .git/hooks/${name}`));
     for (const name of HOOKS) {
       const path = join(root, ".git/hooks", name);
-      expect(readFileSync(path, "utf8")).toBe(`#!/bin/sh\n${BLOCK}`);
+      expect(readFileSync(path, "utf8")).toBe(`#!/bin/sh\n${block(root)}`);
       if (process.platform !== "win32") expect(statSync(path).mode & 0o100).toBe(0o100);
     }
     expect(hook(root).out).toEqual(HOOKS.map((name) => `${name}: unchanged .git/hooks/${name}`));
@@ -97,9 +111,10 @@ describe("code hook install", () => {
     const app = join(root, "app");
     const args = ["src", ".", "--store", "kuzu", "--uri", "code db.kuzu", "--namespace", "it's"];
     expect(hook(app, args).out[0]).toBe("post-commit: wrote ../.git/hooks/post-commit");
-    const run = `(cd app && ${RUN} --store kuzu --uri 'code db.kuzu' --namespace 'it'"'"'s' code index src .)`;
+    const top = git(root, ["rev-parse", "--show-toplevel"]).stdout.trim();
+    const run = `if [ "$(git rev-parse --show-toplevel)" = ${shellQuote(top)} ]; then (cd app && ${RUN} --store kuzu --uri 'code db.kuzu' --namespace 'it'"'"'s' code index src .)`;
     expect(readFileSync(join(root, ".git/hooks/post-merge"), "utf8").split("\n")[2]).toBe(
-      `${run} </dev/null >"$(git rev-parse --git-dir)/selfgraph-hook.log" 2>&1 &`,
+      `${run} </dev/null >"$(git rev-parse --git-dir)/selfgraph-hook.log" 2>&1 & fi`,
     );
     const refused = hook(app, ["--namespace", "other", "--auth", "u:p"]);
     expect([refused.code, refused.err.includes("--auth holds a credential")]).toEqual([2, true]);
@@ -134,7 +149,7 @@ describe("code hook install", () => {
     const root = repo();
     writeFileSync(join(root, ".git/hooks/post-commit"), "#!/bin/sh\necho mine");
     hook(root);
-    expect(readFileSync(join(root, ".git/hooks/post-commit"), "utf8")).toBe(`#!/bin/sh\necho mine\n${BLOCK}`);
+    expect(readFileSync(join(root, ".git/hooks/post-commit"), "utf8")).toBe(`#!/bin/sh\necho mine\n${block(root)}`);
     const removed = hook(root, ["--remove"]);
     expect(removed.out).toEqual([
       "post-commit: wrote .git/hooks/post-commit",
@@ -146,7 +161,50 @@ describe("code hook install", () => {
     expect(hook(root, ["--remove"]).out).toEqual(["post-commit: unchanged .git/hooks/post-commit"]);
     git(root, ["config", "core.hooksPath", "githooks"]);
     expect(hook(root).out[0]).toBe("post-commit: wrote githooks/post-commit");
-    expect(readFileSync(join(root, "githooks/post-checkout"), "utf8")).toBe(`#!/bin/sh\n${BLOCK}`);
+    expect(readFileSync(join(root, "githooks/post-checkout"), "utf8")).toBe(`#!/bin/sh\n${block(root)}`);
+  });
+
+  it("keeps a line per repository in a shared hooks folder", () => {
+    const [app, other] = [repo(), repo()];
+    const hooks = join(app, "../hooks").replaceAll("\\", "/");
+    const shared = join(hooks, "post-commit");
+    for (const root of [app, other]) git(root, ["config", "core.hooksPath", hooks]);
+    mkdirSync(hooks);
+    writeFileSync(shared, `#!/bin/sh\n${START}(selfgraph code index .) &\n${END}`);
+    hook(app, ["--namespace", "app"]);
+    const [first, second] = [line(app, { namespace: "app" }), line(other, { namespace: "other" })];
+    expect(readFileSync(shared, "utf8")).toBe(`#!/bin/sh\n${START}${first}${END}`);
+    expect(hook(other, ["--remove"]).out[0]).toBe(`post-commit: unchanged ${hooks}/post-commit`);
+    hook(other, ["--namespace", "other"]);
+    expect(readFileSync(shared, "utf8")).toBe(`#!/bin/sh\n${START}${first}${second}${END}`);
+    expect(hook(app, ["--namespace", "app"]).out[0]).toContain("unchanged");
+    hook(app, ["--remove"]);
+    expect(readFileSync(shared, "utf8")).toBe(`#!/bin/sh\n${START}${second}${END}`);
+    hook(other, ["--remove"]);
+    expect(existsSync(shared)).toBe(false);
+  });
+
+  it.skipIf(process.platform === "win32")("runs only the line of the worktree git runs in", async () => {
+    const root = repo();
+    const commit = ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"];
+    git(root, commit);
+    const [linked, bare] = [join(root, "../linked"), join(root, "../bare")];
+    git(root, ["worktree", "add", "-q", linked]);
+    hook(root, ["--namespace", "app"]);
+    hook(linked, ["--namespace", "linked"]);
+    git(root, ["worktree", "add", "-q", bare], capture().env);
+    for (const [tree, namespace] of [
+      [bare, null],
+      [root, "app"],
+      [linked, "linked"],
+    ] as const) {
+      const { env, ran } = capture();
+      expect(git(tree, commit, env).status).toBe(0);
+      if (namespace) await waitFor(() => existsSync(ran) && readFileSync(ran, "utf8").endsWith(".\n"));
+      else await new Promise((resolve) => setTimeout(resolve, 1000));
+      const lines = existsSync(ran) ? readFileSync(ran, "utf8").split("\n") : [];
+      expect([lines[0], lines[3]]).toEqual(namespace ? [realpathSync(tree), namespace] : [undefined, undefined]);
+    }
   });
 
   it("refuses credentials, missing roots, and a folder outside a git repository", () => {
@@ -187,7 +245,7 @@ describe("code hook install", () => {
     const text = "#!/usr/bin/env bash\nexec >&2\necho mine\n";
     writeFileSync(join(root, ".git/hooks/post-commit"), text);
     expect(hook(root).code).toBe(0);
-    expect(readFileSync(join(root, ".git/hooks/post-commit"), "utf8")).toBe(`${text}${BLOCK}`);
+    expect(readFileSync(join(root, ".git/hooks/post-commit"), "utf8")).toBe(`${text}${block(root)}`);
   });
 
   it.skipIf(process.platform === "win32")("never writes through a symlinked hook", () => {

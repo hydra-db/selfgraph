@@ -392,8 +392,15 @@ export class NotFoundError extends ObjectError {
 export class ConflictError extends ObjectError {
   static override readonly code: ErrorCode = "already_exists";
 
-  constructor(objectType: string, objectId: string) {
-    super(objectType, objectId, "already exists");
+  /**
+   * An error for a write that conflicts with a stored object.
+   *
+   * @param objectType (string): the object type, such as "Entity".
+   * @param objectId (string): the id of the stored object.
+   * @param message (string | undefined): a message that replaces the default one.
+   */
+  constructor(objectType: string, objectId: string, message?: string) {
+    super(objectType, objectId, "already exists", message);
   }
 }
 

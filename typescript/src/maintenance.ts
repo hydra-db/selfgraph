@@ -1504,7 +1504,14 @@ export async function migrateAttributes(
   if (subjects.length)
     await schemaCheck?.(runner, { entities: subjects, relations: [] }, { entities: befores, relations: [] });
   if (!apply) return result;
-  if (result.conflicts.length) throw new ConflictError("Entity", result.conflicts[0]!);
+  const taken = result.conflicts[0];
+  if (taken !== undefined) {
+    throw new ConflictError(
+      "Entity",
+      taken,
+      `cannot rename property ${pyRepr(fromKey)} to ${pyRepr(toKey)}: entity ${pyRepr(taken)} already has ${pyRepr(toKey)}`,
+    );
+  }
   ops.precheckNodes(
     runner,
     ns,
