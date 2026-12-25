@@ -5203,6 +5203,7 @@ async def write(graph):
     out["vault_names"] = await vault_names(graph)
     linked = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_links")
     vault = {
+        "Quoted.md": "- Example\n\t> ~~~\n\t> - USES [[Fake]]\n\t> ~~~\n\n- Parent\n  > ~~~\n  > code\n  > ~~~\n    See [[Real]].",
         "Lists.md": "- Storage\n\n\tUses [[DB]].\n\n<!-- a ` b --> [[Shown]] `x`\n[[Second]]",
         "Hand.md": '---\nid: "note:hand"\ntype: "Note"\ntags: [dev]\n---\n# Project [[B]]\n\n- Parent\n\t- Child\n\t~~~\n\t- USES [[Fake]]\n\t~~~\n\n[[Real]]\n\n- Parent\n    - Child\n        ~~~\n        code\n        ~~~\n    See [[Real]].\n\n## Properties\n- Owner: [[Alice]]',
         "Report.md": "<!--\n[[Draft]]\n\n- [[Other]]\n-->\n%% [[Private]] %%\n\n    [[Code]]\n\n~~~md\n> ~~~\n~~~\n\n[[Visible]].\n- Example\n\t~~~\n\t- USES [[InCode]]\n\t\t~~~\n\t~~~\n\tSee [[Real]].\n\t~~~\n\t- [[Fake]]\n\t~~~\n\n[[After]].\n- ~~~js\n\t- [[Fake]]\n\t~~~\n\n📘 Skirta žmonėms. [[B]] veikia.\n\n`%%` \\# [[Real]]",

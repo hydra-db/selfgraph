@@ -6318,6 +6318,8 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   out.vault_names = await vaultNames(graph);
   const linked = new SelfGraph(graph.store, { namespace: `${graph.namespace}_links` });
   const vault = {
+    "Quoted.md":
+      "- Example\n\t> ~~~\n\t> - USES [[Fake]]\n\t> ~~~\n\n- Parent\n  > ~~~\n  > code\n  > ~~~\n    See [[Real]].",
     "Lists.md": "- Storage\n\n\tUses [[DB]].\n\n<!-- a ` b --> [[Shown]] `x`\n[[Second]]",
     "Hand.md":
       '---\nid: "note:hand"\ntype: "Note"\ntags: [dev]\n---\n# Project [[B]]\n\n- Parent\n\t- Child\n\t~~~\n\t- USES [[Fake]]\n\t~~~\n\n[[Real]]\n\n- Parent\n    - Child\n        ~~~\n        code\n        ~~~\n    See [[Real]].\n\n## Properties\n- Owner: [[Alice]]',

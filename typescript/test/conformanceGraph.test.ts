@@ -95,6 +95,9 @@ function expectSharedResults(ops: unknown, store: string): void {
   });
   const exported = (ops as { export_facts: { first: unknown; second: unknown } }).export_facts;
   expect(exported.second, "an export inserts back to the same facts").toEqual(exported.first);
+  const wiki = (ops as { wiki_links: { relations: { from_entity: string }[] } }).wiki_links;
+  const quoted = wiki.relations.filter((r) => r.from_entity === "note:quoted");
+  expect(quoted).toMatchObject([{ type: "LINKS_TO", to_entity: "note:real", evidence: [{ quote: "See [[Real]]." }] }]);
   const plural = (ops as { retrieval_plural_seeds: Record<string, { seeds: string[]; verdict: string }> })
     .retrieval_plural_seeds;
   expect(Object.values(plural).map((row) => [row.seeds.length > 0, row.verdict])).toEqual(
