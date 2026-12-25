@@ -368,7 +368,7 @@ TypeScript uses `graph.checkCitations(answer, result)` and `checkCitations`.
 | Tier | Seeds from |
 |------|------------|
 | `bm25` | Lexical scoring only. See [scoring and assembly](maintainers/retrieval.md#scoring-and-assembly) for details. |
-| `synonyms` (default) | `bm25`, after adding the name of each schema entity type the query names by alias or synonym. A query for `employers` then seeds `Company` entities. A definition's name adds its entity type. |
+| `synonyms` (default) | `bm25`, after adding the name of each schema entity type the query names by alias or synonym. A query for `employers` then seeds `Company` entities, and entities of its subtypes, such as `Startup` when `Startup` has `Company` as its parent. A definition's name adds its entity type and its subtypes. |
 | `embeddings` | `synonyms`, fused with a ranking by your embedder. Needs `embedder=`. |
 
 `result.tiers["seeds"]` names the tier that ran. With no schema, `synonyms` has

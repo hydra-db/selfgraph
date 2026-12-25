@@ -64,6 +64,11 @@ it("1531 ignores type words inside quoted values", () => {
   expect(schema.entities[0]!.properties.map((prop) => prop.type)).toEqual(types.map(([, mapped]) => mapped));
 });
 
+it("2004 names irregular plurals in the singular", () => {
+  const tables = ["People", "children", "app.indices", "matrices", "orders"].map((name) => ({ name }));
+  expect(fromTables(tables).entities.map((e) => e.name)).toEqual(["Person", "Child", "Index", "Matrix", "Order"]);
+});
+
 it("1606 reads type names as whole words", () => {
   const types = [
     ["update_kind", "string"],

@@ -48,6 +48,11 @@ def test_1531_from_tables_ignores_type_words_inside_quoted_values():
     assert [prop.type for prop in schema.entities[0].properties] == list(types.values())
 
 
+def test_2004_from_tables_names_irregular_plurals_in_the_singular():
+    tables = [{"name": name} for name in ("People", "children", "app.indices", "matrices", "orders")]
+    assert [e.name for e in Schema.from_tables(tables).entities] == ["Person", "Child", "Index", "Matrix", "Order"]
+
+
 def test_1606_from_tables_reads_type_names_as_whole_words():
     types = {
         "update_kind": "string",

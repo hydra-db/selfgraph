@@ -1453,6 +1453,10 @@ def schema_warnings():
             Extraction.model_validate({"entities": [{"id": "Person:Jane Doe", "name": "Jane Doe"}]})
         ),
         "qualified_tables": to_jsonable(Schema.from_tables([{"name": "sales.users"}, {"name": "support.users"}])),
+        "irregular_tables": [
+            e.name
+            for e in Schema.from_tables([{"name": n} for n in ("people", "children", "indices", "matrices")]).entities
+        ],
         "term_forms": to_jsonable(schema_forms(Schema.model_validate(TERMS_SPEC))),
         "shared_term_forms": to_jsonable(schema_forms(Schema.model_validate(SHARED_DEFINITION_SPEC))),
         "shared_synonym_term_forms": to_jsonable(schema_forms(Schema.model_validate(SHARED_SYNONYM_SPEC))),

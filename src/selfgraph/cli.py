@@ -172,7 +172,7 @@ _LOGGED_WARNINGS = ("basic_extraction", "ner_extraction", "caseless_script", "ex
 _HOLD_LOGGED: ContextVar[bool] = ContextVar("selfgraph_hold_logged", default=False)
 _SCHEMA_HELP = """schema: print the active schema (--schema FILE), or null
 schema import [--from neo4j|ossie] FILE: convert a Neo4j graph schema or an Apache Ossie ontology
-schema codegen FILE: generate Python models from schema JSON
+schema codegen FILE [--check FILE]: generate Python models from schema JSON, or check a generated file
 schema from-tables FILE: draft a schema from table metadata without reading rows or opening a connection
 schema export [--to neo4j|ossie]: print the active schema as a Neo4j graph schema or an Apache Ossie ontology
 schema suggest [--extend] [--min-count N] [--format selfgraph|neo4j]: suggest a schema from the stored types"""
@@ -666,7 +666,12 @@ def _inserted(result: _Logged) -> _Logged:
 
 
 async def _schema_codegen(graph, args):
-    return _Text(generate_schema_types(cast(dict[str, Any], read_json(args.path, "path"))).removesuffix("\n"))
+    source = generate_schema_types(cast(dict[str, Any], read_json(args.path, "path")))
+    if args.check is None:
+        return _Text(source.removesuffix("\n"))
+    if read_text(args.check) != source:
+        raise ValidationError(f"{args.check!r} is out of date; run schema codegen again", field="check")
+    return _Text("")
 
 
 async def _schema_from_tables(graph, args):
@@ -1760,6 +1765,7 @@ def build_parser() -> argparse.ArgumentParser:
     sca = sc.add_subparsers(dest="schema_action")
     cg = sca.add_parser("codegen", help="generate Python models from schema JSON, or '-' for stdin")
     cg.add_argument("path")
+    cg.add_argument("--check", metavar="FILE", help="fail when FILE is not what codegen writes for this schema")
     cg.set_defaults(func=_schema_codegen)
     st = sca.add_parser("from-tables", help="draft a schema from table metadata JSON, or '-' for stdin")
     st.add_argument("path")

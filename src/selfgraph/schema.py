@@ -315,16 +315,32 @@ def _check_property_specs(
         _check_rules((*path, "properties", j), spec, given.get(spec.name))
 
 
-def _check_aliases_not_blank(types: Sequence[EntityType | RelationType], kind: str) -> None:
-    """Reject a blank entity or relation type alias.
+def _check_terms(types: Sequence[EntityType | RelationType], kind: str) -> None:
+    """Reject a blank alias or synonym, a synonym no question word can match, and a mapping with no source or table.
 
     @param types (Sequence[EntityType | RelationType]): the entity or relation types.
     @param kind (str): their key in the schema, entities or relations.
     """
+    from .retrieval import _token_list
+
     for i, item in enumerate(types):
-        for j, alias in enumerate(item.aliases):
-            if not alias.strip():
-                raise _consistency_error((kind, i, "aliases", j), f"must be a non-empty string, got {alias!r}")
+        lists: list[tuple[tuple[str | int, ...], list[str]]] = [
+            ((kind, i, "aliases"), item.aliases),
+            ((kind, i, "synonyms"), item.synonyms),
+        ]
+        for k, definition in enumerate(getattr(item, "definitions", [])):
+            lists.append(((kind, i, "definitions", k, "synonyms"), definition.synonyms))
+        for path, terms in lists:
+            for j, term in enumerate(terms):
+                if not term.strip():
+                    raise _consistency_error((*path, j), f"must be a non-empty string, got {term!r}")
+                if path[-1] == "synonyms" and not _token_list(term):
+                    raise _consistency_error(
+                        (*path, j), f"has no word other than a stopword, so no question can match it, got {term!r}"
+                    )
+        for j, mapping in enumerate(getattr(item, "mappings", [])):
+            if not mapping.source and not mapping.table:
+                raise _consistency_error((kind, i, "mappings", j), "needs a source or a table")
 
 
 class Schema(TopInputModel):
@@ -371,17 +387,18 @@ class Schema(TopInputModel):
     def _check_consistency(self) -> "Schema":
         """Reject a schema whose types contradict each other, naming the first problem by its path.
 
-        @return (Schema): the schema; raises ValueError on a duplicate name or property, a blank alias, an alias or
-            synonym of another type, an unknown or cyclic parent, a property retyped from its parent type, a value rule
-            that cannot apply, an endpoint type that is no entity type name or alias, or an impossible endpoint count.
+        @return (Schema): the schema; raises ValueError on a duplicate name or property, a blank alias or synonym, a
+            synonym of only stopwords, a mapping with no source or table, an alias or synonym of another type, an
+            unknown or cyclic parent, a property retyped from its parent type, a value rule that cannot apply, an
+            endpoint type that is no entity type name or alias, or an impossible endpoint count.
         """
         names: set[str] = set()
         for i, entity in enumerate(self.entities):
             if casefold(entity.name) in names:
                 raise _consistency_error(("entities", i, "name"), f"duplicate entity type {entity.name!r}")
             names.add(casefold(entity.name))
-        _check_aliases_not_blank(self.entities, "entities")
-        _check_aliases_not_blank(self.relations, "relations")
+        _check_terms(self.entities, "entities")
+        _check_terms(self.relations, "relations")
         owners = {casefold(entity.name): i for i, entity in enumerate(self.entities)}
         for i, entity in enumerate(self.entities):
             for j, alias in enumerate(entity.aliases):

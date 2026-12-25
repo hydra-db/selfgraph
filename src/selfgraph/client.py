@@ -706,16 +706,23 @@ class SelfGraph:
     async def _load_schema(self) -> None:
         """Adopt the namespace's stored schema when none was passed, warning when the passed one differs.
 
+        A stored schema that no longer validates fails only when none was passed; the next write replaces it.
+
         @return (None): nothing.
         """
         document = await _ops.stored_schema(self.store, self.namespace)
-        stored = as_schema(document)
+        try:
+            stored = as_schema(document)
+        except ValidationError:
+            if self._schema is None:
+                raise
+            stored = None
         outdated = None if self._schema is None else outdated_schema(self.namespace, self._schema, document)
         if self._schema is None:
             self._schema = stored
         elif outdated is not None:
             _log.warning("%s; this graph's writes fail with schema_outdated", outdated)
-        elif stored is not None and stored != self._schema:
+        elif document is not None and stored != self._schema:
             _log.warning(
                 "namespace %r stores a different schema; "
                 "this graph uses the one passed and stores it on its next write",
