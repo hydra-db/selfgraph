@@ -160,6 +160,11 @@ real path. Symlinks to a folder are not affected.
   in a value was in `missing`, and the verdict was `partial` or `not_answerable`. After: its
   status is `value`, and the verdict can be `answerable` or `uncertain`. To treat it as before,
   look for the status `value` in `terms`.
+- On Neo4j and Memgraph, a connection lost during a commit raises `connection_lost`. Before: the
+  write ran again on top of its own result. After: read the item back before you repeat the call.
+- On Neo4j and Memgraph, a row over 8 MiB and a server out of transaction memory both raise
+  `write_too_large`. Before: the row was sent, and the memory error was retried as `write_conflict`.
+  After: split the text, the property values or the write.
 
 ## Changed ids
 

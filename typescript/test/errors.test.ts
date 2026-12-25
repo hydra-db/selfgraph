@@ -39,6 +39,7 @@ import { Lazy } from "../src/internal/lazy.js";
 import { buildLlmClient } from "../src/llm/index.js";
 import { callTool, configure, TOOLS, unknownTool } from "../src/mcp.js";
 import { parseOrThrow } from "../src/models.js";
+import type { GraphPrimitives } from "../src/protocols.js";
 import { buildStore, checkSettings, DEFAULT_SETTINGS, defaultStorePath, settingsFromEnv } from "../src/runtime.js";
 import { decodeEntity } from "../src/serde.js";
 import { queryError } from "../src/stores/bolt.js";
@@ -440,6 +441,80 @@ describe("error codes", () => {
     expect(mapped.map((e) => [e.retryable, e.code])).toEqual(
       cases.map(([, , retryable]) => [retryable, retryable ? "write_conflict" : "query_failed"]),
     );
+  });
+
+  it("does not retry a lost commit reply or an out of memory error, and retries a node deleted under a write", async () => {
+    const bolt = (fail: { error?: Error; commit?: Error }) => {
+      const reply = () => {
+        const summary = { counters: { updates: () => ({}) } };
+        return Object.assign(Promise.resolve({ records: [], summary }), { keys: async () => [] });
+      };
+      const tx = {
+        run: () => {
+          if (fail.error) throw fail.error;
+          return reply();
+        },
+        commit: async () => {
+          if (fail.commit) throw fail.commit;
+        },
+        rollback: async () => undefined,
+      };
+      const session = { beginTransaction: () => tx, run: tx.run, close: async () => undefined };
+      const store = new Neo4jStore("bolt://127.0.0.1:1");
+      Object.assign(store, {
+        driver: { session: () => session, close: async () => undefined, getServerInfo: async () => ({}) },
+      });
+      return store;
+    };
+    const failed = async (store: Neo4jStore) =>
+      (await store
+        .transaction((tx: GraphPrimitives) => tx.upsertNode("ns", "Source", "s", { id: "s", ns: "ns" }))
+        .catch((e: unknown) => e)) as StoreError;
+    const drop = Object.assign(new Error("read ECONNRESET"), { code: "SessionExpired" });
+    const lost = await failed(bolt({ commit: drop }));
+    expect([lost.code, lost.retryable]).toEqual(["connection_lost", false]);
+    expect(lost.message).toContain("the write may already be stored");
+    const limit = "dbms.memory.transaction.total.max threshold reached";
+    const oom = Object.assign(new Error(limit), { code: "Neo.TransientError.General.MemoryPoolOutOfMemoryError" });
+    const memory = await failed(bolt({ error: oom }));
+    expect([memory.code, memory.retryable]).toEqual(["write_too_large", false]);
+    expect(memory.message).toContain(limit);
+    expect(memory.message).toContain("split the write");
+    const gone = Object.assign(new Error("Unable to load NODE 4:abc:12."), {
+      code: "Neo.ClientError.Statement.EntityNotFound",
+    });
+    const deleted = await failed(bolt({ error: gone }));
+    expect([deleted.code, deleted.retryable]).toEqual(["write_conflict", true]);
+  });
+
+  it("splits Bolt writes by size, refuses a row too large, and names the store a server refuses", async () => {
+    const sent: [string, { rows?: unknown[] }][] = [];
+    const summary = { counters: { updates: () => ({}) } };
+    let error: Error | null = null;
+    const run = (query: string, params: { rows?: unknown[] }) => {
+      sent.push([query, params]);
+      if (error) throw error;
+      return Object.assign(Promise.resolve({ records: [], summary }), { keys: async () => [] });
+    };
+    const tx = { run, commit: async () => undefined, rollback: async () => undefined };
+    const session = { beginTransaction: () => tx, run, close: async () => undefined };
+    const store = new Neo4jStore("bolt://127.0.0.1:1");
+    Object.assign(store, {
+      driver: { session: () => session, close: async () => undefined, getServerInfo: async () => ({}) },
+    });
+    const rows = Array.from({ length: 5 }, (_, i) => [`s${i}`, { id: `s${i}`, ns: "ns", text: "x".repeat(3_000_000) }]);
+    await store.transaction((t) => t.upsertNodes("ns", "Source", rows as [string, Record<string, unknown>][]));
+    expect(sent.filter(([query]) => query.includes("UNWIND")).map(([, params]) => params.rows?.length)).toEqual([
+      2, 2, 1,
+    ]);
+    const huge = await store
+      .transaction((t) => t.upsertNode("ns", "Source", "s", { id: "s", ns: "ns", text: "x".repeat(9_000_000) }))
+      .catch((e: unknown) => e);
+    expect((huge as StoreError).code).toBe("write_too_large");
+    error = Object.assign(new Error("Invalid input 'CONSTRAINT'"), { code: "Neo.ClientError.Statement.SyntaxError" });
+    const refused = (await store.initialize().catch((e: unknown) => e)) as StoreError;
+    expect(refused.code).toBe("wrong_engine");
+    expect(refused.message).toContain("use store 'hydradb'");
   });
 
   it("reads a failed connection in plain words", () => {

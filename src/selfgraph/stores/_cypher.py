@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import threading
 import time
@@ -43,6 +44,7 @@ CONNECT_TIMEOUT = 10.0
 READ_TIMEOUT = 30.0
 NO_REPLY = "sent no reply within"
 _WRITE_BATCH = 500
+MAX_WRITE_BYTES = 8 * 1024 * 1024
 _BOLT_DRIVER_OPTIONS = (
     "auth",
     "database",
@@ -576,17 +578,44 @@ class AutoCommitStore(CypherRunner):
         yield
 
 
-def write_batches(rows: Iterable[tuple[Any, dict]]) -> list[tuple[Any, list[dict]]]:
-    """Split keyed write rows into runs of at most _WRITE_BATCH that share a key, in write order.
+def row_bytes(row: object, limit: int) -> int:
+    """The size of a write row as JSON, refusing one larger than a write statement may carry.
+
+    @param row (object): the row about to be written.
+    @param limit (int): the most bytes one statement may carry.
+    @return (int): the row's size in bytes.
+    """
+    size = len(json.dumps(row, ensure_ascii=False, separators=(",", ":"), default=str).encode(errors="replace"))
+    if size > limit:
+        raise StoreError(
+            f"a node or edge row of {size} bytes is over the {limit} bytes one write statement may carry; "
+            "split large property values or text",
+            code="write_too_large",
+        )
+    return size
+
+
+def write_batches(rows: Iterable[tuple[Any, dict]], max_bytes: int | None = None) -> list[tuple[Any, list[dict]]]:
+    """Split keyed write rows into runs of at most _WRITE_BATCH, and max_bytes when given, that share a key, in order.
 
     @param rows (Iterable[tuple[Any, dict]]): (key, row) pairs; a key change starts a new batch.
+    @param max_bytes (int | None): the most bytes of JSON rows one batch may carry, or None for no limit.
     @return (list[tuple[Any, list[dict]]]): (key, rows) batches, one UNWIND statement each.
     """
     batches: list[tuple[Any, list[dict]]] = []
+    size = 0
     for key, row in rows:
-        if not batches or batches[-1][0] != key or len(batches[-1][1]) >= _WRITE_BATCH:
+        row_size = 0 if max_bytes is None else row_bytes(row, max_bytes)
+        if (
+            not batches
+            or batches[-1][0] != key
+            or len(batches[-1][1]) >= _WRITE_BATCH
+            or (max_bytes is not None and size + row_size > max_bytes)
+        ):
             batches.append((key, []))
+            size = 0
         batches[-1][1].append(row)
+        size += row_size
     return batches
 
 
@@ -628,6 +657,7 @@ _ENTITY_KEYS_DONE = {"id": "backfilled", "ns": ""}
 class CypherPrimitives(CypherRunner):
     _node_page_maps = False
     _counted_node_delete = False
+    _max_write_bytes: int | None = None
     _property_maps = False
 
     def _returned(self, name: str) -> str:
@@ -708,6 +738,8 @@ class CypherPrimitives(CypherRunner):
         extra = f", n:{quote_label(extra_label)}" if extra_label is not None else ""
         require_keys(props)
         written = _with_keys(label, props)
+        if self._max_write_bytes is not None:
+            row_bytes(written, self._max_write_bytes)
         await self._run(
             f"MERGE (n:{label} {{id:$id, ns:$ns}}) SET n += $props{extra}",
             {"id": id, "ns": ns, "props": written},
@@ -730,7 +762,9 @@ class CypherPrimitives(CypherRunner):
         for _, props in rows:
             require_keys(props)
         written = [(id, _with_keys(label, props)) for id, props in rows]
-        for _, batch in write_batches((None, {"id": id, "props": props}) for id, props in written):
+        for _, batch in write_batches(
+            ((None, {"id": id, "props": props}) for id, props in written), self._max_write_bytes
+        ):
             await self._run(
                 f"UNWIND $rows AS row MERGE (n:{label} {{id: row.id, ns: $ns}}) SET n += row.props{extra}",
                 {"rows": batch, "ns": ns},
@@ -775,10 +809,13 @@ class CypherPrimitives(CypherRunner):
         await self._write_edge_keys(ns, from_label, [(from_id, props) for _, from_id, _, props in rows])
         batches = write_batches(
             (
-                (type, "id" in props and "revision" in props),
-                {"f": from_id, "t": to_id, "rid": props.get("id"), "rev": props.get("revision"), "props": props},
-            )
-            for type, from_id, to_id, props in rows
+                (
+                    (type, "id" in props and "revision" in props),
+                    {"f": from_id, "t": to_id, "rid": props.get("id"), "rev": props.get("revision"), "props": props},
+                )
+                for type, from_id, to_id, props in rows
+            ),
+            self._max_write_bytes,
         )
         match = (
             f"UNWIND $rows AS row MATCH (a:{from_label} {{id: row.f, ns: $ns}}), (b:{to_label} {{id: row.t, ns: $ns}}) "
