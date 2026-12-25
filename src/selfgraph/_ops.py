@@ -7560,7 +7560,9 @@ async def moved_conflicts(
     ends: dict[tuple[str, str], list[str]] = {}
     for rel in relations:
         cap = caps.get(rel.type)
-        for side, _ in cap.limits if cap else ():
+        if cap is None:
+            continue
+        for side, _ in cap.limits:
             for stored in cap.types:
                 ends.setdefault((side, stored), []).append(rel.from_entity if side == "from" else rel.to_entity)
     rows: list[dict] = []
