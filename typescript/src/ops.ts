@@ -5952,7 +5952,8 @@ export async function scheduledVersions(
   }
   const ids = [...held].filter((oid) => relations || lower(oid.split(":", 1)[0]!) !== "relation").sort(comparePy);
   const found = new Map<string, (Relation | Preference)[]>();
-  for (const [rid, edges] of await relationVersions(runner, ns, relations ? ids : [])) found.set(rid, edges.map(relationOf));
+  for (const [rid, edges] of await relationVersions(runner, ns, relations ? ids : []))
+    found.set(rid, edges.map(relationOf));
   for (const batch of batches(
     ids.filter((pid) => !found.has(pid)),
     RELATION_ID_BATCH,
