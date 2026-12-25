@@ -1,0 +1,146 @@
+import random
+import sqlite3
+
+import pytest
+from helpers import run
+
+from selfgraph import SelfGraph, SQLiteStore, retrieval
+
+QUERIES = [
+    "invoice retry policy",
+    "Who owns the invoice retry?",
+    "parseInvoiceLine error handling",
+    "Zürich office",
+    "日本語 の 検索",
+    "nothing here matches zzz",
+    "the of and",
+]
+
+
+def open_graph(path, **kwargs):
+    return SelfGraph(store=SQLiteStore(str(path), **kwargs), namespace="words")
+
+
+def answers(g):
+    found = []
+    for query in QUERIES:
+        hits = run(g.search(query, kinds=["passage"], k=50)).hits
+        found.append(([(h.id, h.score, h.matched, h.passage) for h in hits], run(g.retrieve(query)).context))
+    return found
+
+
+def assert_same_as_scan(g):
+    indexed = answers(g)
+    assert run(g.store.passage_index("words", ["invoice"])) is not None
+    g.store.passage_index = None
+    try:
+        assert indexed == answers(g)
+    finally:
+        del g.store.passage_index
+
+
+def words_in(path):
+    conn = sqlite3.connect(path)
+    try:
+        return {w for (w,) in conn.execute("SELECT DISTINCT word FROM passage_words_v1")}
+    finally:
+        conn.close()
+
+
+def load(g):
+    pick = random.Random(3)
+    vocabulary = [
+        "invoice",
+        "retry",
+        "policy",
+        "owner",
+        "Mara",
+        "Acme",
+        "Zürich",
+        "office",
+        "parseInvoiceLine",
+        "retryPolicy",
+        "error",
+        "日本語",
+        "検索",
+    ]
+    for i in range(30):
+        lines = [" ".join(pick.choices(vocabulary, k=9)) + "." for _ in range(4)]
+        run(g.insert.text(f"# Part {i % 4}\n\n" + "\n".join(lines), source_id=f"s{i}", chunking="markdown"))
+    for i in range(3):
+        run(g.insert.text("The invoice retry policy is shared.", source_id=f"same{i}"))
+
+
+def test_the_passage_index_ranks_like_a_scan_through_edits_and_erasure(tmp_path):
+    g = open_graph(tmp_path / "g.sqlite")
+    load(g)
+    assert_same_as_scan(g)
+    run(g.insert.text("Mara owns the invoice retry now.", source_id="s1", replace_source=True))
+    run(g.sources.retire("s2"))
+    assert_same_as_scan(g)
+    run(g.sources.erase("s3"))
+    run(g.insert.text("A new invoice error.", source_id="late"))
+    assert_same_as_scan(g)
+    run(g.close())
+
+
+def test_erasing_a_source_takes_its_words_out_of_the_file(tmp_path):
+    path = tmp_path / "g.sqlite"
+    g = open_graph(path)
+    run(g.insert.text("the passphrase is xylophonequartz", source_id="secret"))
+    run(g.insert.text("the invoice retry policy", source_id="kept"))
+    run(g.search("passphrase", kinds=["passage"]))
+    assert "xylophonequartz" in words_in(path)
+    run(g.sources.erase("secret"))
+    assert words_in(path) >= {"invoice", "retry"} and "xylophonequartz" not in words_in(path)
+    run(g.close())
+    assert b"xylophonequartz" not in b"".join(f.read_bytes() for f in tmp_path.iterdir())
+
+
+def test_a_file_without_the_passage_index_gets_one_on_open(tmp_path):
+    path = tmp_path / "g.sqlite"
+    g = open_graph(path)
+    load(g)
+    before = answers(g)
+    run(g.close())
+    conn = sqlite3.connect(path)
+    names = conn.execute("SELECT type, name FROM sqlite_master WHERE name GLOB 'passage_*_v1*'").fetchall()
+    for kind, name in sorted(names, reverse=True):
+        conn.execute(f"DROP {kind} IF EXISTS {name}")
+    conn.close()
+    g = open_graph(path, read_only=True)
+    assert run(g.store.passage_index("words", ["invoice"])) is None
+    assert answers(g) == before
+    run(g.close())
+    g = open_graph(path)
+    assert answers(g) == before
+    assert_same_as_scan(g)
+    run(g.close())
+
+
+def test_each_passage_is_indexed_once(tmp_path, monkeypatch):
+    g = open_graph(tmp_path / "g.sqlite")
+    load(g)
+    counted = []
+    real = retrieval._count_passage
+    monkeypatch.setattr(retrieval, "_count_passage", lambda *a: counted.append(a) or real(*a))
+    run(g.search("invoice", kinds=["passage"]))
+    chunks = len(run(g.store.match_nodes("words", "Chunk")))
+    assert len(counted) == chunks
+    run(g.search("retry", kinds=["passage"]))
+    run(g.retrieve("Who owns the invoice?"))
+    run(g.insert.text("One more invoice.", source_id="more"))
+    run(g.search("invoice", kinds=["passage"]))
+    assert len(counted) == chunks + 1
+    run(g.close())
+
+
+@pytest.mark.parametrize("moment", ["2030-01-01T00:00:00Z", "2020-01-01T00:00:00Z"])
+def test_a_read_at_a_time_scans_the_passages(tmp_path, moment):
+    g = open_graph(tmp_path / "g.sqlite")
+    load(g)
+    indexed = run(g.search("invoice", kinds=["passage"], as_of=moment))
+    g.store.passage_index = None
+    assert indexed == run(g.search("invoice", kinds=["passage"], as_of=moment))
+    del g.store.passage_index
+    run(g.close())

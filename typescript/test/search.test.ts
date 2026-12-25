@@ -422,6 +422,7 @@ function suite(spec: StoreSpec): void {
 
   it("search and retrieve tokenize each passage once", async () => {
     const g = open();
+    Object.defineProperty(g.store, "passageIndex", { value: undefined });
     const texts = ["Ann charges every card on Monday.", "Bob paints murals in Zurich on Fridays."];
     for (const [i, text] of texts.entries()) await g.insert.text(text, { source_id: `s${i}` });
     passageDocs.clear();

@@ -252,7 +252,8 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     });
     const result = await g.retrieve("Who works at Acme?");
     expect(result.context).toContain("works at Acme");
-    expect(seen.length).toBeGreaterThanOrEqual(40);
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.length).toBeLessThanOrEqual(6);
     expect(seen.length).toBe(new Set(seen).size);
     await g.close();
   });
