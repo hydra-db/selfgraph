@@ -435,12 +435,15 @@ function suite(spec: StoreSpec): void {
     passageDocs.clear();
     const first = await g.search("charge card", { kinds: ["passage"] });
     const cached = new Map(passageDocs);
+    const reads = vi.spyOn(passageDocs, "get");
     const writes = vi.spyOn(passageDocs, "set");
     expect(await g.search("charge card", { kinds: ["passage"] })).toEqual(first);
     expect((await g.retrieve("Ann charges card")).context).toContain("Ann charges every card");
     expect(writes).not.toHaveBeenCalled();
-    const ann = ids.contentHash(new TextEncoder().encode(`\n${texts[0]}`));
-    expect(cached.get(ann)).toEqual(passageWords("", texts[0]!).slice(0, 3));
+    const [ann, bob] = texts.map((text) => ids.contentHash(new TextEncoder().encode(`\n${text}`)));
+    const read = (key: string): number => reads.mock.calls.filter(([k]) => k === key).length;
+    expect(read(ann!)).toBe(read(bob!));
+    expect(cached.get(ann!)).toEqual(passageWords("", texts[0]!).slice(0, 3));
     expect(cached.size).toBe(texts.length);
     expect([...cached].every(([key, doc]) => passageDocs.get(key) === doc)).toBe(true);
     vi.restoreAllMocks();

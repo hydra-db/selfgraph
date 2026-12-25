@@ -300,6 +300,12 @@ class _PassageScan:
         self._docs = docs
 
     async def passage_index(self, ns: str, words: list[str]) -> PassageIndex:
+        """List the scanned chunks and where some word stems stand in them, as a store's word index does.
+
+        @param ns (str): the namespace, the one that was scanned.
+        @param words (list[str]): the word stems.
+        @return (PassageIndex): the chunks and the counts.
+        """
         wanted = set(words)
         held: dict[int, list[tuple[int, str, int]]] = {}
         for no, (_, counts, _) in self._docs.items():
@@ -308,9 +314,20 @@ class _PassageScan:
         return self._rows, held
 
     async def passage_orders(self, chunks: list[int]) -> dict[int, bytes]:
+        """Give the stem order of some chunks.
+
+        @param chunks (list[int]): the chunk numbers, from passage_index.
+        @return (dict[int, bytes]): each chunk's stem ids in text order.
+        """
         return {no: self._docs[no][2] for no in chunks}
 
     async def passage_holders(self, ns: str, names: list[list[str]]) -> list[set[int]]:
+        """Find the scanned chunks that hold every word of a name.
+
+        @param ns (str): the namespace, the one that was scanned.
+        @param names (list[list[str]]): each name's word stems, at least one.
+        @return (list[set[int]]): the chunk numbers per name.
+        """
         wanted = {word for name in names for word in name}
         holding: dict[str, set[int]] = {word: set() for word in wanted}
         for no, (_, counts, _) in self._docs.items():

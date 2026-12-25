@@ -814,7 +814,8 @@ def test_sqlite_retrieve_reads_each_chunk_behind_a_named_entity_once(tmp_path):
     g.store.match_nodes = counted
     result = run(g.retrieve("Who works at Acme?"))
     assert "works at Acme" in result.context
-    assert 0 < len(seen) == len(set(seen)) <= 20
+    quoted = [r.id for r in result.context_records if r.kind == "passage"]
+    assert 6 < len(quoted) <= len(seen) == len(set(seen)) <= 20
     run(g.close())
 
 

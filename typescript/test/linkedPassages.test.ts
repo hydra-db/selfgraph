@@ -28,8 +28,9 @@ await forEachStore("linked passages", (spec) => {
 
   it("a name many passages share links nothing", async () => {
     const g = open();
-    await g.insert.text("The film Night Harbor was shown by Acme.", { source_id: "film" });
+    await g.insert.text("The film Night Harbor was shown by Acme and Ilse Brandt.", { source_id: "film" });
+    await g.insert.text("Ilse Brandt grew up near the coast.", { source_id: "director" });
     for (let i = 0; i < 70; i++) await g.insert.text(`Acme sells item ${i}. ${FILLER}`, { source_id: `item-${i}` });
-    expect(await quotedSources(g, "Night Harbor")).toEqual(["film"]);
+    expect(await quotedSources(g, "Night Harbor")).toEqual(["film", "director"]);
   });
 });

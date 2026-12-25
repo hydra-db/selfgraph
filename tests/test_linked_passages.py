@@ -32,10 +32,11 @@ def test_retrieve_follows_a_name_from_the_best_passage_to_the_next(library, scan
 
 def test_a_name_many_passages_share_links_nothing():
     g = fresh_graph("common")
-    run(g.insert.text("The film Night Harbor was shown by Acme.", source_id="film"))
+    run(g.insert.text("The film Night Harbor was shown by Acme and Ilse Brandt.", source_id="film"))
+    run(g.insert.text("Ilse Brandt grew up near the coast.", source_id="director"))
     for i in range(70):
         run(g.insert.text(f"Acme sells item {i}. {FILLER}", source_id=f"item-{i}"))
-    assert quoted_sources(g, "Night Harbor") == ["film"]
+    assert quoted_sources(g, "Night Harbor") == ["film", "director"]
     run(g.close())
 
 
