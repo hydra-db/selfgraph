@@ -1470,13 +1470,17 @@ def plan_install(
     return changes
 
 
-def installed_settings(changes: Sequence[Change]) -> list[dict[str, str]]:
-    """Read the settings each planned server entry starts with.
+def installed_settings(changes: Sequence[Change]) -> list[tuple[dict[str, str], str | None]]:
+    """Read the settings and working folder each planned server entry starts with.
 
     @param changes (Sequence[Change]): the planned changes.
-    @return (list[dict[str, str]]): one set of settings per entry written.
+    @return (list[tuple[dict[str, str], str | None]]): the settings and the cwd, or None, of each entry written.
     """
-    return [entry_settings(c.text, _AGENTS[c.agent].key) for c in changes if c.store and c.text]
+    found = []
+    for text, key in ((c.text, _AGENTS[c.agent].key) for c in changes if c.store and c.text):
+        cwd = entry_value(text, key, "cwd")
+        found.append((entry_settings(text, key), cwd if isinstance(cwd, str) and cwd else None))
+    return found
 
 
 def _diff(change: Change) -> list[str]:

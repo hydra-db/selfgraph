@@ -2093,6 +2093,51 @@ it("refuses to analyze for agents whose entries open different stores", () => {
   const before = snapshot(where.project);
   const res = cli(where, ["analyze", "claude", "cursor"]);
   expect(res.code).toBe(2);
-  expect(res.err).toContain("open different stores");
+  expect(res.err).toContain("open different stores or namespaces");
+  const memory = cli(where, ["--store", "sqlite", "--uri", ":memory:", "analyze", "claude"]);
+  expect(memory.code).toBe(2);
+  expect(memory.err).toContain("error[invalid_argument]: analyze cannot build an in-memory graph");
   expect(snapshot(where.project)).toEqual(before);
+});
+
+it.skipIf(!process.getBuiltinModule?.("node:sqlite"))("opens the store from the folder the entry names", () => {
+  const where = dirs();
+  const shared = join(dirname(where.project), "shared folder");
+  mkdirSync(shared);
+  const folder = join(where.home, ".codeium/windsurf");
+  mkdirSync(folder, { recursive: true });
+  const env = { SELFGRAPH_STORE: "sqlite", SELFGRAPH_URI: "graph.sqlite" };
+  const write = (cwd: string) =>
+    writeFileSync(join(folder, "mcp_config.json"), JSON.stringify({ mcpServers: { selfgraph: { cwd, env } } }));
+  write(shared);
+  writeFileSync(join(where.project, "shop.py"), "def tax(x):\n    return x\n\n\ndef total(x):\n    return tax(x)\n");
+  const res = cli(where, ["analyze", "windsurf"]);
+  expect(res.code, res.err).toBe(0);
+  const query = "--uri graph.sqlite code impact function:shop.py:tax --depth 1";
+  expect(res.out).toContain(`next: cd '${shared}' && selfgraph --store sqlite ${query}`);
+  expect([existsSync(join(shared, "graph.sqlite")), existsSync(join(where.project, "graph.sqlite"))]).toEqual([
+    true,
+    false,
+  ]);
+  write(join(shared, "gone"));
+  const gone = cli(where, ["analyze", "windsurf"]);
+  expect(gone.code).toBe(1);
+  expect(gone.err).toContain(`its cwd '${join(shared, "gone")}' is not a folder`);
+});
+
+it.skipIf(!process.getBuiltinModule?.("node:sqlite"))("shares one store and keeps other code in it", () => {
+  const where = dirs();
+  const flags = ["--store", "sqlite", "--uri", "g.sqlite"];
+  const env = { SELFGRAPH_STORE: "sqlite", SELFGRAPH_SQLITE_BUSY_TIMEOUT: "7", SELFGRAPH_READ_ONLY: "1" };
+  writeFileSync(join(where.project, ".mcp.json"), JSON.stringify({ mcpServers: { selfgraph: { env } } }));
+  writeFileSync(join(where.project, "old.py"), "def kept():\n    return 1\n");
+  const first = cli(where, [...flags, "analyze", "claude", "cursor"]);
+  expect(first.code, first.err).toBe(0);
+  expect(first.out).toContain("next: selfgraph --store sqlite --uri g.sqlite namespaces");
+  rmSync(join(where.project, "old.py"));
+  writeFileSync(join(where.project, "fact.py"), "def fact(n):\n    return n * fact(n - 1)\n");
+  const second = cli(where, [...flags, "analyze", "claude"]);
+  expect(second.code, second.err).toBe(0);
+  expect(second.out).not.toContain("what calls");
+  expect(cli(where, [...flags, "code", "impact", "function:old.py:kept"]).code).toBe(0);
 });

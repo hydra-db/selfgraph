@@ -242,16 +242,18 @@ its graph:
 
 1. Works out the same files as [`install`](#install), and stops if a check fails.
 2. Runs `code index .`, then `sync docs` when the folder has a `docs` folder. It uses
-   the store in the agent's entry, so the agent reads the graph it builds.
+   the store in the agent's entry, so the agent reads the graph it builds. Code of files
+   that are gone stays; `code index .` retires it.
 3. Writes the agent's files.
-4. Prints what was indexed, what calls the most called function or class in the first
-   1,000 calls, and the command that asks for it again.
+4. Prints what was indexed, what calls the most called function in the first
+   1,000 calls, not counting calls to itself, and the command that asks for it again.
 
 It never calls an LLM, whatever LLM settings are given, so docs go through the
 regex or spaCy [extraction tier](tiers.md). Reading code needs the grammars
 ([Code](code.md)). If indexing fails, no agent file is written. It exits 1 when a
 docs file fails to sync, and stops with `invalid_argument` when the named agents'
-entries open different stores. Run it again at any time; unchanged files are skipped.
+entries open different stores or namespaces, or an in-memory store. Other settings come
+from the first agent's entry. Run it again at any time; unchanged files are skipped.
 
 ### `retrieve`
 

@@ -1304,16 +1304,19 @@ function envSettings(text: string, key: string | null): Record<string, string> {
 }
 
 /**
- * Read the settings each planned server entry starts with.
+ * Read the settings and working folder each planned server entry starts with.
  *
  * @param changes (Change[]): the planned changes.
- * @return (Array<Record<string, string>>): one set of settings per entry written.
+ * @return (Array<[Record<string, string>, string | null]>): the settings and the cwd, or null, of each entry written.
  */
-export function installedSettings(changes: Change[]): Array<Record<string, string>> {
+export function installedSettings(changes: Change[]): Array<[Record<string, string>, string | null]> {
   return changes.flatMap((c) => {
     if (!c.packages || c.text === null) return [];
     const key = AGENT_SPECS[c.agent]!.key;
-    return [{ ...envSettings(c.text, key), ...entrySettings(c.text, key) }];
+    const servers = key === null ? null : (parseJson(c.text, "") as Record<string, unknown>)[key];
+    const entry = isPlainObject(servers) ? servers[SERVER] : null;
+    const cwd = isPlainObject(entry) && typeof entry.cwd === "string" && entry.cwd ? entry.cwd : null;
+    return [[{ ...envSettings(c.text, key), ...entrySettings(c.text, key) }, cwd]];
   });
 }
 

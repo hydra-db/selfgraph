@@ -55,6 +55,7 @@ from .errors import (
     ValidationError,
     internal_error,
     redact_uris,
+    split_scheme,
     surface_hint,
 )
 from .extraction.chunking import CHUNKINGS
@@ -78,6 +79,7 @@ from .resolution import ResolverMode
 from .resources._common import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT
 from .retrieval import DIRECTIONS, KINDS, MAX_DEPTH, STRATEGIES
 from .runtime import (
+    _FILE_STORES,
     DECISION_CLEARABLE,
     PREFERENCE_CLEARABLE,
     SETTING_KEYS,
@@ -2695,12 +2697,6 @@ def _planned(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
     missing = None if args.remove else missing_server_packages([c.store for c in changes if c.store])
     if missing:
         raise ValidationError(missing, code="missing_package")
-    if not args.remove and not args.dry_run:
-        inherited = {k: v for k in _INHERITED_KEYS if (v := os.environ.get(f"SELFGRAPH_{k.upper()}")) is not None}
-        for server, cwd in dict.fromkeys(
-            (tuple(sorted(c.settings.items())), c.cwd) for c in changes if c.settings is not None
-        ):
-            check_server_store(server_settings({**inherited, **dict(server)}), cwd)
     return changes
 
 
@@ -2712,7 +2708,14 @@ def _install(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
     @param settings (GraphSettings): the effective settings, including inherited environment variables.
     @return (int): the process exit code.
     """
-    _apply(args, _planned(args, given, settings), settings)
+    changes = _planned(args, given, settings)
+    if not args.remove and not args.dry_run:
+        inherited = {k: v for k in _INHERITED_KEYS if (v := os.environ.get(f"SELFGRAPH_{k.upper()}")) is not None}
+        for server, cwd in dict.fromkeys(
+            (tuple(sorted(c.settings.items())), c.cwd) for c in changes if c.settings is not None
+        ):
+            check_server_store(server_settings({**inherited, **dict(server)}), cwd)
+    _apply(args, changes, settings)
     return 0
 
 
@@ -2731,16 +2734,18 @@ def _apply(args: argparse.Namespace, changes: list[Change], settings: GraphSetti
             print(f"warning: {HYDRADB_INSTALL_WARNING}", file=sys.stderr)
 
 
-async def _build_first_graph(settings: GraphSettings) -> tuple[list[str], str | None, bool]:
+async def _build_first_graph(settings: GraphSettings, cwd: str | None) -> tuple[list[str], str | None, bool]:
     """Index the current folder's code, sync its docs folder when it has one, and find who calls its most called code.
 
     @param settings (GraphSettings): the store settings.
+    @param cwd (str | None): the working folder the agent's entry sets, where its store opens.
     @return (tuple[list[str], str | None, bool]): the lines to print, the id queried or None when no call resolved,
         and whether every docs file synced.
     """
-    graph = build_graph(settings)
+    with _entry_folder(cwd, store_kind(settings)):
+        graph = build_graph(settings)
     try:
-        totals = _inserted(await graph.code.index(["."])).totals
+        totals = _inserted(await graph.code.index(["."], remove_missing=False)).totals
         count = sum(n for status, n in totals.files.items() if status != "removed")
         lines = [f"code: {count} files, {totals.entities} entities, {totals.relations} relations"]
         synced = True
@@ -2752,7 +2757,7 @@ async def _build_first_graph(settings: GraphSettings) -> tuple[list[str], str | 
             synced = all(source.status != "failed" for source in result.sources)
             lines.append(f"docs: {len(result.sources)} files")
         calls = await graph.relations.list(type="CALLS", limit=MAX_PAGE_LIMIT)
-        counts = Counter(r.to_entity for r in calls.items)
+        counts = Counter(r.to_entity for r in calls.items if r.to_entity != r.from_entity)
         if not counts:
             return lines, None, synced
         top = min(counts, key=lambda id: (-counts[id], id))
@@ -2777,6 +2782,29 @@ _ANALYZE_KEYS = (
 )
 
 
+def _opened(settings: GraphSettings, cwd: str | None) -> tuple[GraphSettings, tuple[str | None, ...]]:
+    """Resolve an agent entry's store file in the folder its server starts in.
+
+    @param settings (GraphSettings): the settings the entry's server starts with.
+    @param cwd (str | None): the working folder the entry sets.
+    @return (tuple[GraphSettings, tuple[str | None, ...]]): the settings to open, and what names their graph, equal
+        for entries that open the same one.
+    """
+    kind, uri = store_kind(settings), settings.uri
+    embedded = kind in _FILE_STORES
+    if embedded and uri == ":memory:":
+        raise ValidationError(
+            "analyze cannot build an in-memory graph, which is gone when the command ends; pass a file path as --uri",
+            field="uri",
+        )
+    with _entry_folder(cwd, kind):
+        if embedded and uri and not split_scheme(uri)[0]:
+            uri = os.path.abspath(os.path.expanduser(uri))
+        where = uri or _default_store_path(kind)
+    names = (settings.database, settings.tenant, settings.sub_tenant, settings.namespace or "default")
+    return dataclasses.replace(settings, uri=uri), (kind, where, *names)
+
+
 def _analyze(args: argparse.Namespace, given: dict[str, str], settings: GraphSettings) -> int:
     """Build a first graph of the current folder in the store the agents' MCP server opens, then set the agents up.
 
@@ -2788,28 +2816,34 @@ def _analyze(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
     changes = _planned(args, given, settings)
     entries = installed_settings(changes)
     servers = [
-        GraphSettings(
-            read_only=settings.read_only,
-            **{key: entry.get(key) or getattr(settings, key) for key in _ANALYZE_KEYS},
+        _opened(
+            GraphSettings(
+                read_only=settings.read_only,
+                **{key: entry.get(key) or getattr(settings, key) for key in _ANALYZE_KEYS},
+            ),
+            cwd,
         )
-        for entry in entries
+        for entry, cwd in entries
     ]
-    if any(server != servers[0] for server in servers):
+    if len({graph for _, graph in servers}) > 1:
         raise ValidationError(
-            "the agents' selfgraph entries open different stores; name one agent, or pass --store and --uri",
+            "the agents' selfgraph entries open different stores or namespaces; name one agent, or pass --store, "
+            "--uri, and --namespace",
             field="agents",
         )
-    lines, top, synced = asyncio.run(_build_first_graph(servers[0]))
+    entry, cwd = entries[0]
+    lines, top, synced = asyncio.run(_build_first_graph(servers[0][0], cwd))
     _apply(args, changes, settings)
     print("\n".join(lines))
     flags = [
         part
         for key in _ARG_SETTINGS
-        if (value := entries[0].get(key)) and _secret({key: value}) is None
+        if (value := entry.get(key)) and _secret({key: value}) is None
         for part in (f"--{key.replace('_', '-')}", value)
     ]
     query = ["code", "impact", top, "--depth", "1"] if top else ["namespaces"]
-    print(f"next: {shlex.join(['selfgraph', *flags, *query])}", flush=True)
+    folder = f"cd {shlex.quote(os.path.expanduser(cwd))} && " if cwd else ""
+    print(f"next: {folder}{shlex.join(['selfgraph', *flags, *query])}", flush=True)
     return 0 if synced else 1
 
 
@@ -2856,6 +2890,30 @@ def server_settings(entry: Mapping[str, str]) -> GraphSettings:
     )
 
 
+@contextlib.contextmanager
+def _entry_folder(cwd: str | Path | None, kind: str) -> Iterator[None]:
+    """Run a block in the working folder an agent's entry sets, where its server resolves its store.
+
+    @param cwd (str | Path | None): the folder, or None to stay in this one.
+    @param kind (str): the store kind an error names.
+    @return (Iterator[None]): the block's scope; raises StoreError when the folder does not open.
+    """
+    here = os.getcwd()
+    if cwd is not None:
+        try:
+            os.chdir(os.path.expanduser(str(cwd)))
+        except OSError as exc:
+            raise StoreError(
+                f"nothing was installed: the MCP server cannot open its {kind} store: its cwd {cwd!r} is not a folder",
+                code="store_unreachable",
+                field="cwd",
+            ) from exc
+    try:
+        yield
+    finally:
+        os.chdir(here)
+
+
 def check_server_store(settings: GraphSettings, cwd: str | Path | None = None) -> None:
     """Open the embedded store an installed MCP server will use and read it once, so install fails before writing.
 
@@ -2895,29 +2953,22 @@ def check_server_store(settings: GraphSettings, cwd: str | Path | None = None) -
         raise StoreError(f"{head}: {exc}", code=exc.code, field=exc.field) from exc
     if server and not default:
         return
-    here = os.getcwd()
-    if cwd is not None:
+    with _entry_folder(cwd, kind):
         try:
-            os.chdir(Path(os.path.expanduser(str(cwd))))
-        except OSError as exc:
-            raise StoreError(f"{head}: its cwd {cwd!r} is not a folder", code="store_unreachable", field="cwd") from exc
-    try:
-        if default:
-            legacy = _legacy_file(settings)
-            if legacy is None:
+            if default:
+                legacy = _legacy_file(settings)
+                if legacy is None:
+                    return
+                kind = legacy
+                head = f"nothing was installed: the MCP server cannot open its {kind} store"
+            path = os.path.expanduser(settings.uri or _default_store_path(kind))
+            if path != ":memory:" and os.path.exists(path) and (os.path.isdir(path) or os.path.getsize(path) > 0):
+                settings = dataclasses.replace(settings, read_only=True)
+            asyncio.run(_open_and_read(settings))
+        except SelfGraphError as exc:
+            if exc.code == "store_locked":
                 return
-            kind = legacy
-            head = f"nothing was installed: the MCP server cannot open its {kind} store"
-        path = os.path.expanduser(settings.uri or _default_store_path(kind))
-        if path != ":memory:" and os.path.exists(path) and (os.path.isdir(path) or os.path.getsize(path) > 0):
-            settings = dataclasses.replace(settings, read_only=True)
-        asyncio.run(_open_and_read(settings))
-    except SelfGraphError as exc:
-        if exc.code == "store_locked":
-            return
-        raise StoreError(f"{head}: {exc}", code=exc.code, field=exc.field) from exc
-    finally:
-        os.chdir(here)
+            raise StoreError(f"{head}: {exc}", code=exc.code, field=exc.field) from exc
 
 
 async def _open_and_read(settings: GraphSettings) -> None:

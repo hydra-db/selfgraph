@@ -45,6 +45,8 @@ import {
   maskUri,
   NotFoundError,
   SelfGraphError,
+  StoreError,
+  splitScheme,
   surfaceHint,
   ValidationError,
   WARNING_HINTS,
@@ -1368,12 +1370,13 @@ async function applyInstall(
  * Index the current folder's code, sync its docs folder when it has one, and find who calls its most called code.
  *
  * @param settings (GraphSettings): the store settings.
+ * @param cwd (string | null): the working folder the agent's entry sets, where its store opens.
  * @return ([string[], string | null]): the lines to print, and the id queried or null when no call resolved.
  */
-async function buildFirstGraph(settings: GraphSettings): Promise<[string[], string | null]> {
-  const graph = SelfGraph.connect(settings);
+async function buildFirstGraph(settings: GraphSettings, cwd: string | null): Promise<[string[], string | null]> {
+  const graph = inEntryFolder(cwd, storeKind(settings), () => SelfGraph.connect(settings));
   try {
-    const { totals } = inserted(await graph.code.index(["."]));
+    const { totals } = inserted(await graph.code.index(["."], { remove_missing: false }));
     const count = Object.entries(totals.files).reduce((sum, [status, n]) => sum + (status === "removed" ? 0 : n), 0);
     const lines = [`code: ${count} files, ${totals.entities} entities, ${totals.relations} relations`];
     if (statSync("docs", { throwIfNoEntry: false })?.isDirectory()) {
@@ -1384,7 +1387,8 @@ async function buildFirstGraph(settings: GraphSettings): Promise<[string[], stri
     }
     const calls = await graph.relations.list({ type: "CALLS", limit: MAX_PAGE_LIMIT });
     const counts = new Map<string, number>();
-    for (const { to_entity } of calls.items) counts.set(to_entity, (counts.get(to_entity) ?? 0) + 1);
+    for (const { from_entity, to_entity } of calls.items)
+      if (to_entity !== from_entity) counts.set(to_entity, (counts.get(to_entity) ?? 0) + 1);
     const top = [...counts].sort(([a, m], [b, n]) => n - m || comparePy(a, b))[0]?.[0] ?? null;
     if (top !== null) {
       const impact = await graph.code.impact(top, { max_depth: 1, limit: 5 });
@@ -1398,6 +1402,55 @@ async function buildFirstGraph(settings: GraphSettings): Promise<[string[], stri
 }
 
 /**
+ * Run a function in the working folder an agent's entry sets, where its server resolves its store.
+ *
+ * @param cwd (string | null): the folder, or null to stay in this one.
+ * @param kind (string): the store kind an error names.
+ * @param run (() => T): the function.
+ * @return (T): what the function returns; throws StoreError when the folder does not open.
+ */
+function inEntryFolder<T>(cwd: string | null, kind: string, run: () => T): T {
+  const here = process.cwd();
+  if (cwd !== null)
+    try {
+      process.chdir(databasePath(cwd));
+    } catch (cause) {
+      throw new StoreError(
+        `nothing was installed: the MCP server cannot open its ${kind} store: its cwd ${pyRepr(cwd)} is not a folder`,
+        { code: "store_unreachable", field: "cwd", cause },
+      );
+    }
+  try {
+    return run();
+  } finally {
+    process.chdir(here);
+  }
+}
+
+/**
+ * Resolve an agent entry's store file in the folder its server starts in.
+ *
+ * @param settings (GraphSettings): the settings the entry's server starts with.
+ * @param cwd (string | null): the working folder the entry sets.
+ * @return ([GraphSettings, string]): the settings to open, and what names their graph, equal for entries that open the same one.
+ */
+function openedBy(settings: GraphSettings, cwd: string | null): [GraphSettings, string] {
+  const kind = storeKind(settings);
+  const embedded = FILE_STORES.includes(kind);
+  if (embedded && settings.uri === ":memory:")
+    throw new ValidationError(
+      "analyze cannot build an in-memory graph, which is gone when the command ends; pass a file path as --uri",
+      { field: "uri" },
+    );
+  return inEntryFolder(cwd, kind, () => {
+    const uri = embedded && settings.uri && !splitScheme(settings.uri)[0] ? databasePath(settings.uri) : settings.uri;
+    const { database, tenant, sub_tenant, namespace } = settings;
+    const names = [database ?? null, tenant ?? null, sub_tenant ?? null, namespace || "default"];
+    return [{ ...settings, uri }, JSON.stringify([kind, uri || defaultStorePath(kind), ...names])];
+  });
+}
+
+/**
  * Build a first graph of the current folder in the store the agents' MCP server opens, then set the agents up.
  *
  * @param cmd (Command): the analyze command.
@@ -1408,24 +1461,31 @@ async function analyze(cmd: { optsWithGlobals(): GlobalOptions }, agents: string
   const settings = connectSettings(cmd);
   const changes = plannedInstall(cmd, agents, o);
   const entries = installedSettings(changes);
-  const servers = entries.map((entry) => ({
-    ...DEFAULT_SETTINGS,
-    read_only: settings.read_only,
-    ...Object.fromEntries(ANALYZE_KEYS.map((key) => [key, entry[key] || settings[key as keyof GraphSettings]])),
-  }));
-  if (new Set(servers.map((server) => JSON.stringify(server))).size > 1)
+  const servers = entries.map(([entry, cwd]) =>
+    openedBy(
+      {
+        ...DEFAULT_SETTINGS,
+        read_only: settings.read_only,
+        ...Object.fromEntries(ANALYZE_KEYS.map((key) => [key, entry[key] || settings[key as keyof GraphSettings]])),
+      },
+      cwd,
+    ),
+  );
+  if (new Set(servers.map(([, graph]) => graph)).size > 1)
     throw new ValidationError(
-      "the agents' selfgraph entries open different stores; name one agent, or pass --store and --uri",
+      "the agents' selfgraph entries open different stores or namespaces; name one agent, or pass --store, " +
+        "--uri, and --namespace",
       { field: "agents" },
     );
-  const [lines, top] = await buildFirstGraph(servers[0]!);
+  const [shown, cwd] = entries[0]!;
+  const [lines, top] = await buildFirstGraph(servers[0]![0], cwd);
   await applyInstall(cmd, changes, o);
-  const shown = entries[0]!;
   const flags = ENTRY_SETTINGS.flatMap((key) =>
     shown[key] && secretOf({ [key]: shown[key] }) === undefined ? [`--${key.replaceAll("_", "-")}`, shown[key]] : [],
   );
   const query = top === null ? ["namespaces"] : ["code", "impact", top, "--depth", "1"];
-  lines.push(`next: ${["selfgraph", ...flags, ...query].map(shellQuote).join(" ")}`);
+  const folder = cwd === null ? "" : `cd ${shellQuote(databasePath(cwd))} && `;
+  lines.push(`next: ${folder}${["selfgraph", ...flags, ...query].map(shellQuote).join(" ")}`);
   await writeOut(`${lines.join("\n")}\n`);
 }
 
