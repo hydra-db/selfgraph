@@ -430,7 +430,7 @@ def test_server_metadata_tools_and_annotations(server):
     assert logging.getLogger("mcp").getEffectiveLevel() == logging.WARNING
     listed = run(server.list_tools())
     names = [t.name for t in listed]
-    assert len(names) == len(TOOL_NAMES) == 63
+    assert len(names) == len(TOOL_NAMES) == 67
     assert sorted(names) == sorted(TOOL_NAMES)
     tools = {t.name: t.annotations.model_dump(by_alias=True) for t in listed}
     for name in (
@@ -1276,3 +1276,15 @@ def test_issue_1296_insert_text_skips_a_source_that_already_holds_the_text_unles
     assert again["counts"]["relations"] == 0 and [w["code"] for w in again["warnings"]] == ["source_unchanged"]
     forced = run(server.call_tool("insert_text", {**args, "force": True})).structured_content
     assert forced["counts"]["relations"]
+
+
+def test_bulk_tools_update_and_delete_several_items():
+    with mcp_session(prefix="bulk"):
+        run(srv.insert_facts(AB_FACTS))
+        updated = run(srv.update_entities([{"id": "t:a", "aliases": ["Ay"]}, {"id": "t:b", "aliases": ["Bee"]}]))
+        assert [e["aliases"] for e in updated] == [["Ay"], ["Bee"]]
+        relations = run(srv.update_relations([{"id": "relation:ab", "set_properties": {"since": 2020}}]))
+        assert relations[0]["properties"]["since"] == 2020
+        assert run(srv.delete_relations(["relation:ab"]))["deleted_relation_versions"] == 2
+        assert run(srv.delete_entities(["t:a", "t:b", "t:zz"]))["deleted_entities"] == 2
+    assert {"update_entities", "delete_entities", "update_relations", "delete_relations"} <= srv._ADMIN

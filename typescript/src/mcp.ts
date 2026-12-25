@@ -983,6 +983,21 @@ export const TOOLS: Tool[] = [
     run: (g, a) => g.entities.delete(a.id),
   }),
   tool({
+    name: "update_entities",
+    description:
+      "Update many entities in one write: each item is {id, ...} with the fields update_entity takes. Every id is read " +
+      "and checked before anything is written, and each id may appear once.",
+    input: { updates: z.array(z.record(z.string(), z.any())) },
+    run: (g, a) => g.entities.updateMany(a.updates as unknown as Parameters<SelfGraph["entities"]["updateMany"]>[0]),
+  }),
+  tool({
+    name: "delete_entities",
+    description:
+      "Delete many entities in one write, with what delete_entity removes for each; ids not stored are skipped.",
+    input: { ids: z.array(z.string()) },
+    run: (g, a) => g.entities.deleteMany(a.ids),
+  }),
+  tool({
     name: "create_relation",
     description:
       "Create a relation; fail if its current id exists, except a retired relation is reasserted. Use insert_facts for idempotent upserts. from_entity and to_entity are existing " +
@@ -1134,6 +1149,21 @@ export const TOOLS: Tool[] = [
     description: "Delete a relationship, all of its versions, and any decision trace that uses it as a step.",
     input: { id: str },
     run: (g, a) => g.relations.delete(a.id),
+  }),
+  tool({
+    name: "update_relations",
+    description:
+      "Update many relationships in one write: each item is {id, ...} with the fields update_relation takes. Every id " +
+      "is read and checked before anything is written, and each id may appear once.",
+    input: { updates: z.array(z.record(z.string(), z.any())) },
+    run: (g, a) => g.relations.updateMany(a.updates as unknown as Parameters<SelfGraph["relations"]["updateMany"]>[0]),
+  }),
+  tool({
+    name: "delete_relations",
+    description:
+      "Delete many relationships in one write, with what delete_relation removes for each; ids not stored are skipped.",
+    input: { ids: z.array(z.string()) },
+    run: (g, a) => g.relations.deleteMany(a.ids),
   }),
   tool({
     name: "create_preference",
@@ -1916,6 +1946,10 @@ const ADMIN = [
   "suggest_schema",
   "certify_relation",
   "uncertify_relation",
+  "update_entities",
+  "delete_entities",
+  "update_relations",
+  "delete_relations",
   "run_cypher",
   "maintenance_decay",
   "maintenance_prune",

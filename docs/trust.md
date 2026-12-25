@@ -53,7 +53,11 @@ what is already stored, so you can see what to clean up before you set
 `schema_mode="strict"`. A placeholder is left out of them.
 
 `readiness` reads every item in the namespace and writes nothing. Act on what it
-finds with [prune](maintenance.md#prune) or the typed deletes.
+finds with [prune](maintenance.md#prune) or the typed deletes. `prune
+--orphaned` keeps an `orphan_entity` that an evidence record still references,
+so an entity inserted from facts or text stays until you delete it with
+`entities.delete` or `delete_many`. For counts alone, `entities.count` and
+`relations.count` do not read every item ([listing](resources.md#listing-and-iterating)).
 
 ## Which one do I want: check_answerable or search?
 

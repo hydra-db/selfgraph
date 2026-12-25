@@ -69,6 +69,8 @@ class _SyncResource:
 class _SyncEntities(_SyncResource):
     create = _sync(Entities.create)
     get = _sync(Entities.get)
+    get_many = _sync(Entities.get_many)
+    count = _sync(Entities.count)
     list = _sync(Entities.list)
     find = _sync(Entities.find)
     evidence = _sync(Entities.evidence)
@@ -88,6 +90,7 @@ class _SyncRelations(_SyncResource):
     get = _sync(Relations.get)
     list = _sync(Relations.list)
     iterate = _sync_iter(Relations.iterate)
+    count = _sync(Relations.count)
     update = _sync(Relations.update)
     correct = _sync(Relations.correct)
     end = _sync(Relations.end)

@@ -171,8 +171,8 @@ such as `curl URL | selfgraph insert facts -` gets the whole input.
 | `code commits [DIR...]` | Records the commits of git folders as sources linked to the code they change. See [`code commits`](#code-commits). |
 | `code hook install [DIR...]` | Writes git hooks that index the code again after each commit, merge, and checkout. See [`code hook install`](#code-hook-install). |
 | `code impact ID` | Follows calls from a code entity, or with `--diff [RANGE]` from what a git range changes, transitively. See [`code impact`](#code-impact). |
-| `entity` | `create`, `get`, `list`, `find`, `evidence`, `merges`, `unmerge`, `retype ID TYPE`, `update`, `delete`. `list --placeholder` lists only placeholders. |
-| `relation` | `create`, `get`, `list`, `versions`, `evidence`, `update`, `certify ID --by NAME`, `uncertify`, `delete`. |
+| `entity` | `create`, `get`, `list`, `find`, `evidence`, `merges`, `unmerge`, `retype ID TYPE`, `update`, `update-many FILE`, `delete`, `delete-many ID...`. `list --placeholder` lists only placeholders. See [listing](#listing) and [bulk updates and deletes](#bulk-updates-and-deletes). |
+| `relation` | `create`, `get`, `list`, `versions`, `evidence`, `update`, `update-many FILE`, `certify ID --by NAME`, `uncertify`, `delete`, `delete-many ID...`. |
 | `preference` | `create`, `get`, `list`, `versions`, `update`, `delete`. |
 | `source` | `list`, `get ID`, `check ID FILE`, `retire ID [--at TIME]`, `erase ID --yes` ([Sources](resources.md#sources)). `erase` needs `--yes`, or `--dry-run` to print what it would delete and write nothing. `check` compares the stored evidence quotes with the text in `FILE`, or `-` for stdin, and prints the ones that drifted. |
 | `decision` | `create`, `get`, `list`, `update`, `delete`. `create` without `--step` records no steps. |
@@ -206,6 +206,37 @@ Flags are never abbreviated, so `--nam` is an unknown flag, not `--namespace`:
 also goes to stderr as `selfgraph: CODE: message`. An LLM insert of more than one
 chunk prints `selfgraph: extracting chunk N/M` on stderr. Hints name CLI flags
 rather than library settings ([errors](errors.md#messages)).
+
+### Listing
+
+The `list` commands take these flags, and print one page as `{items, next_cursor}`
+with no total:
+
+| Command | Filters |
+|---------|---------|
+| `entity list` | `--type`, `--name` (exact, case-sensitive), `--placeholder` |
+| `relation list` | `--from`, `--type`, `--to`, `--include-invalidated`, `--as-of`, `--known-at`, `--valid-from`, `--valid-to`, `--valid-mode` |
+| `preference list` | `SUBJECT` (optional entity id), `--key`, `--stance` |
+| `decision list` | `--actor`, `--status` |
+| `source list` | none |
+
+Each also takes `--limit`, the page size from 1 to 1000 (default 50), and
+`--cursor`, the `next_cursor` of the previous page with the same filters. A
+`next_cursor` of `null` marks the last page.
+
+### Bulk updates and deletes
+
+`entity update-many FILE` and `relation update-many FILE` read a JSON list from
+`FILE`, or `-` for stdin, with one object per record: its `id` and the fields
+`update` takes, as `update_many` does in the SDK ([resources](resources.md)).
+Every id is read and checked before anything is written. `entity delete-many
+ID...` and `relation delete-many ID...` delete every id given in one write, skip
+the ones not stored, and print one summed result.
+
+```bash
+echo '[{"id": "person:ann", "aliases": ["Annie"]}]' | selfgraph entity update-many -
+selfgraph relation delete-many relation:ab12 relation:cd34
+```
 
 ### `install`
 

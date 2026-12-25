@@ -1127,7 +1127,9 @@ def test_typed_and_choice_flags_report_the_same_coded_error_as_typescript(capsys
     assert "usage:" not in err
 
 
-ENTITY_ACTIONS = "create, delete, evidence, find, get, list, merge, merges, retype, unmerge, update"
+ENTITY_ACTIONS = (
+    "create, delete, delete-many, evidence, find, get, list, merge, merges, retype, unmerge, update, update-many"
+)
 
 
 @pytest.mark.parametrize(
@@ -1299,3 +1301,14 @@ def test_issue_1296_insert_text_skips_a_source_that_already_holds_the_text_unles
     again = cli(g, args, capsys)
     assert again["relations"] == [] and [w["code"] for w in again["warnings"]] == ["source_unchanged"]
     assert cli(g, [*args, "--force"], capsys)["relations"]
+
+
+def test_update_many_and_delete_many_change_several_items_in_one_call(capsys, tmp_path):
+    g = fresh_graph("cli-bulk")
+    run(g.insert.facts(AB_FACTS))
+    updates = json_file(tmp_path, "updates.json", [{"id": "t:a", "aliases": ["Ay"]}, {"id": "t:b", "aliases": ["Bee"]}])
+    assert [e["aliases"] for e in cli(g, ["entity", "update-many", updates], capsys)] == [["Ay"], ["Bee"]]
+    rel = json_file(tmp_path, "rel.json", [{"id": "relation:ab", "set_properties": {"since": 2020}}])
+    assert cli(g, ["relation", "update-many", rel], capsys)[0]["properties"]["since"] == 2020
+    assert cli(g, ["relation", "delete-many", "relation:ab", "relation:zz"], capsys)["deleted_relation_versions"] == 2
+    assert cli(g, ["entity", "delete-many", "t:a", "t:b", "t:zz"], capsys)["deleted_entities"] == 2

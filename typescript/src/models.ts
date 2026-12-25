@@ -671,7 +671,7 @@ export interface UnmergeResult {
   decisions: DecisionTrace[];
 }
 
-export interface Page<T> {
+export interface Page<T> extends Iterable<T>, Pick<readonly T[], "length"> {
   /** The records on this page. */
   items: T[];
   /** The cursor of the next page; null on the last page. */

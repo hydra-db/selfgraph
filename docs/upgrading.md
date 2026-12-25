@@ -160,6 +160,11 @@ real path. Symlinks to a folder are not affected.
   in a value was in `missing`, and the verdict was `partial` or `not_answerable`. After: its
   status is `value`, and the verdict can be `answerable` or `uncertain`. To treat it as before,
   look for the status `value` in `terms`.
+- In Python an empty list `Page` is falsy, and iterating a page gives its items. Before: `if page:`
+  was true for every page, and `for x in page` gave field pairs. After: use `if page is not None:`
+  to test for a page.
+- `catalog(ns)` on the SQLite, Kuzu, and Cypher stores returns the count of each type by name. Before:
+  two lists of type names. After: two dicts (`Map` in TypeScript); read their keys for the names.
 
 ## Changed ids
 

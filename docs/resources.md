@@ -33,7 +33,10 @@ await graph.relations.delete_many([r.id, other.id])   # one DeleteResult for the
 missing record or a bad field writes nothing, and each id may appear once.
 `delete_many` skips ids that are not stored. On the auto-commit backends
 (HydraDB, Kuzu, FalkorDB) a store failure partway through can leave earlier
-batches written.
+batches written. The CLI has them as `entity update-many FILE`, `entity
+delete-many ID...`, and the same under `relation` (see [cli.md](cli.md#bulk-updates-and-deletes)),
+and MCP as the `update_entities`, `delete_entities`, `update_relations`, and
+`delete_relations` tools of the `admin` profile.
 
 The id helpers compute the id an insert derives:
 
@@ -74,6 +77,7 @@ entity_id("Company", "Acme, Inc.")              # 'company:acme'
 acme = await graph.entities.create("Acme", "Company")
 jane = await graph.entities.create("Jane Doe", "Person", aliases=["Jane"], properties={"role": "CEO"})
 await graph.entities.get("company:acme")
+await graph.entities.get_many(["company:acme", "person:jane"])   # [Entity | None], in the order given
 await graph.entities.evidence("company:acme", limit=50)   # Page of Evidence
 await graph.entities.update("company:acme", name="Acme Inc")
 await graph.entities.delete("company:acme")
@@ -665,6 +669,24 @@ async for entity in graph.entities.iterate(type="Company"):
 
 `list` returns one `Page`. Pass its `next_cursor` to read the next. `iterate`
 follows the cursor for you. Pass `None` as the cursor to start.
+
+`limit` is the page size: 1 to 1000, default 50. A larger one raises
+`ValidationError: limit must be <= 1000`. On `iterate` it is the size of each
+page it reads, not a cap: `iterate` yields every match.
+
+A page iterates over its items and has their length: `for entity in page` and
+`len(page)` in Python, `for (const entity of page)` and `page.length` in
+TypeScript. Its JSON is still `{items, next_cursor}`, and a list has no total.
+To count, use `count`, which takes the type filter `list` does:
+
+```python
+await graph.entities.count(type="Company")   # 12
+await graph.relations.count(type="WORKS_AT")  # current relations, as list returns them
+```
+
+On SQLite, Kuzu, LadybugDB, Neo4j, Memgraph, and FalkorDB `count` is one grouped
+query. On HydraDB and Postgres, and for relations while a scheduled fact is
+pending, it reads the matching items page by page.
 
 Cursors are opaque:
 

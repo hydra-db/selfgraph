@@ -535,6 +535,7 @@ found.hits[0].id  # "function:billing.chargecard"
   `chargeCard` as a substring. Passages and the `lexical` rerank split both
   sides. A code entity's `signature` and `path` are string properties, so they
   match too. `retrieve` does not split, so its seeds are unchanged.
+- `search` has no cursor. Pass a larger `k` to get more hits.
 - Each kind recalls up to `k` hits, which merge by score before the first `k`
   are kept. With `rerank` off, entity and passage scores are on their own
   scales; a [rerank](#reranking) tier rescores every hit on one.

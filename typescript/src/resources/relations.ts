@@ -20,12 +20,14 @@ import type {
 import * as ops from "../ops.js";
 import type { Redactor } from "../redact.js";
 import { aliasRefs, type ContradictionMode, canonicalRelationType, relationTypeForms } from "../schema.js";
-import { checkOptions, keysOf, parseTime, requireBool, requireList } from "../validate.js";
+import { checkOptions, keysOf, parseTime, requireBool, requireList, requireOptionalText } from "../validate.js";
 import {
   CORRECT_KEYS,
   type CorrectOptions,
+  countOf,
   GET_KEYS,
   type GetOptions,
+  MAX_PAGE_LIMIT,
   PAGE_KEYS,
   type PageOptions,
   paginate,
@@ -250,6 +252,32 @@ export class Relations extends Resource {
       LIST_KEYS.filter((k) => k !== "cursor" && !k.startsWith("valid_")),
     );
     return paginate((cursor) => this.list({ ...options, cursor }));
+  }
+
+  /**
+   * Count the current relations list would return, optionally of one type, with one query where the store groups counts.
+   *
+   * @param options ({ type?: string | null }): the relation type filter as list takes it; with a schema, a type or alias matches the type and every alias of it.
+   * @return (number): how many relations match.
+   */
+  async count(options: { type?: string | null } = {}): Promise<number> {
+    checkOptions("relations.count", options, ["type"]);
+    const type = options.type ?? null;
+    requireOptionalText("type filter", type);
+    const held = this.graph.heldSchedule();
+    const scheduled = await this.graph.read(
+      async (store, ns) => (await ops.readAtHeld(store, ns, null, held)) !== null,
+    );
+    const catalog = scheduled ? null : await this.catalog();
+    if (catalog === null) return countOf(this.iterate({ type, limit: MAX_PAGE_LIMIT }));
+    const schema = this.graph.schema;
+    const types =
+      type === null
+        ? null
+        : new Set([normalizeRelType(canonicalRelationType(type, schema)), ...relationTypeForms(type, schema)]);
+    let n = 0;
+    for (const [t, c] of catalog[1]) if (types === null || types.has(t)) n += c;
+    return n;
   }
 
   /**
