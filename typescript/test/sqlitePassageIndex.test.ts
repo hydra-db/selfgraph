@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { SelfGraph, SQLiteStore } from "../src/index.js";
+import { passageDocs } from "../src/retrieval.js";
+import { runCli } from "./helpers.js";
 
 const sqlite = process.getBuiltinModule?.("node:sqlite");
 const QUERIES = [
@@ -79,6 +81,44 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
     const bytes = Buffer.concat(files.map((f) => readFileSync(join(dir, f))));
     expect(bytes.includes("xylophonequartz")).toBe(false);
     expect(bytes.includes("invoice")).toBe(true);
+  });
+
+  const indexed = (name: string): unknown[] => {
+    const db = new sqlite!.DatabaseSync(join(dir, name));
+    const rows = db
+      .prepare("SELECT no, id, (SELECT count(*) FROM passage_chunks_v1_dirty) AS n FROM passage_chunks_v1")
+      .all();
+    db.close();
+    return rows;
+  };
+
+  it("serves a new process without counting any passage again", async () => {
+    const [g] = open("process.sqlite");
+    await load(g);
+    const { hits } = await g.search("invoice retry", { kinds: ["passage"], k: 50 });
+    await g.close();
+    const before = indexed("process.sqlite");
+    const flags = ["--store", "sqlite", "--uri", join(dir, "process.sqlite"), "--namespace", "words"];
+    const found = runCli([...flags, "search", "invoice retry", "--kind", "passage", "--k", "50"]);
+    expect(found.err).toBe("");
+    expect((found.out as { hits: unknown }).hits).toEqual(JSON.parse(JSON.stringify(hits)));
+    expect(hits.length).toBeGreaterThan(0);
+    expect(indexed("process.sqlite")).toEqual(before);
+  });
+
+  it("counts only the passages of an entity's sources in retrieve by id", async () => {
+    const [g] = open("by-id.sqlite");
+    await load(g);
+    await g.insert.facts({ entities: [{ type: "Person", name: "Nobody Known" }] });
+    await g.insert.text("Ilse Brandt reads books.", { source_id: "ilse" });
+    passageDocs.clear();
+    await g.retrieve(null, { entity_ids: ["person:nobody-known"] });
+    expect(passageDocs.size).toBe(0);
+    const { context } = await g.retrieve(null, { entity_ids: ["thing:ilse-brandt"], depth: 0 });
+    expect(context).toContain("reads books");
+    expect(passageDocs.size).toBe(1);
+    expect(indexed("by-id.sqlite")).toEqual([]);
+    await g.close();
   });
 
   it("stops finding a passage whose link is deleted", async () => {

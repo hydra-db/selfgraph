@@ -3545,7 +3545,7 @@ async function run(
   const read = newEvidenceRead();
   const textsRead = new Map<string, Array<[string, string, string]>>();
   const chunksRead = new Map<string, Props>();
-  const index = await passageIndex(store, ns, queryTokens, asOf);
+  const index = query !== null ? await passageIndex(store, ns, queryTokens, asOf) : null;
   let passages = await collectPassages(
     store,
     ns,

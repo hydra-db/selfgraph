@@ -1,5 +1,8 @@
+import json
 import random
 import sqlite3
+import subprocess
+import sys
 
 import pytest
 from helpers import run
@@ -95,6 +98,50 @@ def test_erasing_a_source_takes_its_words_out_of_the_file(tmp_path):
     assert words_in(path) >= {"invoice", "retry"} and "xylophonequartz" not in words_in(path)
     run(g.close())
     assert b"xylophonequartz" not in b"".join(f.read_bytes() for f in tmp_path.iterdir())
+
+
+_FRESH_PROCESS = """
+import asyncio, json, sys
+from selfgraph import SelfGraph, SQLiteStore, retrieval
+
+counted, real = [], retrieval._count_passage
+retrieval._count_passage = lambda *a: counted.append(a) or real(*a)
+
+
+async def main():
+    async with SelfGraph(store=SQLiteStore(sys.argv[1]), namespace="words") as g:
+        hits = (await g.search("invoice retry", kinds=["passage"], k=50)).hits
+        print(json.dumps([len(counted), [h.model_dump(mode="json") for h in hits]]))
+
+
+asyncio.run(main())
+"""
+
+
+def test_a_new_process_searches_without_counting_any_passage_again(tmp_path):
+    path = tmp_path / "g.sqlite"
+    g = open_graph(path)
+    load(g)
+    hits = [h.model_dump(mode="json") for h in run(g.search("invoice retry", kinds=["passage"], k=50)).hits]
+    run(g.close())
+    out = subprocess.run([sys.executable, "-c", _FRESH_PROCESS, str(path)], capture_output=True, text=True, check=True)
+    assert hits
+    assert json.loads(out.stdout) == [0, hits]
+
+
+def test_retrieve_by_entity_id_counts_only_the_passages_of_its_sources(tmp_path, monkeypatch):
+    g = open_graph(tmp_path / "g.sqlite")
+    load(g)
+    run(g.insert.facts({"entities": [{"type": "Person", "name": "Nobody Known"}]}))
+    run(g.insert.text("Ilse Brandt reads books.", source_id="ilse"))
+    counted = []
+    real = retrieval._count_passage
+    monkeypatch.setattr(retrieval, "_count_passage", lambda *a: counted.append(a[1]) or real(*a))
+    run(g.retrieve(entity_ids=["person:nobody-known"]))
+    assert counted == []
+    assert "reads books" in run(g.retrieve(entity_ids=["thing:ilse-brandt"], depth=0)).context
+    assert counted == ["Ilse Brandt reads books."]
+    run(g.close())
 
 
 def test_a_passage_whose_link_is_deleted_is_no_longer_found(tmp_path):

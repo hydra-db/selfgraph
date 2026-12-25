@@ -3125,7 +3125,7 @@ async def retrieve(
     read: tuple[dict[str, list[dict]], dict[str, dict | None]] = ({}, {})
     texts_read: dict[str, list[tuple[str, str, str]]] = {}
     chunks_read: dict[str, dict] = {}
-    index = await _passage_index(graph, ns, query_tokens, as_of)
+    index = await _passage_index(graph, ns, query_tokens, as_of) if query is not None else None
     passages = await _collect_passages(
         graph, ns, entities, dist, query_tokens, as_of, pairs, read, texts_read, index, chunks_read
     )
