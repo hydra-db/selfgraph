@@ -1970,11 +1970,11 @@ class SelfGraph:
                         await tx.upsert_nodes(ns, L_SOURCE_VERSION, marks)
                     diff = SourceDiff(kept=sorted(produced & prior), added=sorted(produced - prior), retired=retired)
 
-            if source_id is not None and source_version is not None:
-                await link_version(tx, ns, source_id, source_version, fingerprint, incomplete or withheld)
             bridged = (
                 [] if resolution is None else await merge_bridges(tx, ns, resolution.bridges, active_schema, source_id)
             )
+            if source_id is not None and source_version is not None:
+                await link_version(tx, ns, source_id, source_version, fingerprint, incomplete or withheld)
             _log.debug(
                 "inserted %d entities, %d relations, %d preferences, %d decisions (source=%s)",
                 len(entities),
