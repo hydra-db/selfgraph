@@ -4,6 +4,7 @@ import { log } from "../internal/log.js";
 import { comparePy, pyRepr } from "../internal/py.js";
 import { countMethods } from "../internal/telemetry.js";
 import { jsonIso, toIso, now as utcNow } from "../internal/time.js";
+import { traceMethods } from "../internal/tracing.js";
 import * as m from "../maintenance.js";
 import type {
   DateTimeInput,
@@ -592,4 +593,12 @@ export class Maintenance extends Resource {
   }
 }
 
+traceMethods(Maintenance, "maintenance", [
+  "decay",
+  "prune",
+  "dedupeRelations",
+  "duplicateEntities",
+  "renameType",
+  "migrateAttributes",
+]);
 countMethods(Maintenance, "maintenance");

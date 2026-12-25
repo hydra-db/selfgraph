@@ -25,8 +25,15 @@ def spans(monkeypatch):
     return exporter
 
 
+STEPS = {"selfgraph.open", "selfgraph.write.lock", "selfgraph.write.retry", "selfgraph.spacy.load"}
+
+
+def calls(exporter):
+    return [s for s in exporter.get_finished_spans() if s.name not in STEPS]
+
+
 def finished(exporter):
-    return [(s.name, dict(s.attributes)) for s in exporter.get_finished_spans()]
+    return [(s.name, dict(s.attributes)) for s in calls(exporter)]
 
 
 def test_search_emits_a_span_with_hit_counts_and_tiers(spans):
@@ -73,6 +80,7 @@ def test_inserts_and_reads_emit_spans_with_counts_and_tiers(spans):
         "selfgraph.entities": 2,
         "selfgraph.relations": 1,
         "selfgraph.hubs": 0,
+        "selfgraph.truncated": False,
         "selfgraph.tier.seeds": "bm25",
         "selfgraph.tier.traversal": "bfs",
         "selfgraph.tier.rerank": "off",
@@ -113,7 +121,8 @@ def test_an_error_sets_the_status_and_code(spans):
     g = fresh_graph("trace")
     with pytest.raises(NotFoundError):
         run(g.neighbors("person:nobody"))
-    (span,) = spans.get_finished_spans()
+    opened, span = spans.get_finished_spans()
+    assert (opened.name, opened.status.status_code) == ("selfgraph.open", trace.StatusCode.UNSET)
     assert span.status.status_code == trace.StatusCode.ERROR
     assert span.status.description == "not_found"
     assert span.attributes["selfgraph.error.code"] == "not_found"
@@ -177,3 +186,98 @@ def test_a_cancelled_or_timed_out_insert_marks_its_spans_as_errors(spans):
         for span in spans.get_finished_spans():
             assert span.status.status_code == trace.StatusCode.ERROR
             assert span.attributes["selfgraph.error.code"] == "internal_error"
+
+
+def test_empty_reads_and_warnings_name_their_reason_and_codes(spans):
+    g = fresh_graph("trace", extraction="regex")
+    run(g.insert.text("Ann works at Acme."))
+    run(g.retrieve("salary review"))
+    run(g.search("salary review"))
+    by_name = dict(finished(spans))
+    assert by_name["selfgraph.insert.text"]["selfgraph.warning_codes"] == ("basic_extraction",)
+    assert by_name["selfgraph.retrieve"]["selfgraph.reason"] == "no_seeds_matched"
+    assert by_name["selfgraph.retrieve"]["selfgraph.truncated"] is False
+    assert by_name["selfgraph.search"]["selfgraph.reason"] == "no_matches"
+
+
+class NamedLLM(FakeLLM):
+    model_id = "openai/gpt-4o-mini"
+
+
+def test_llm_spans_name_the_provider_and_model(spans):
+    run(fresh_graph("trace", llm=NamedLLM()).insert.text("Ann works at Acme."))
+    llm = [dict(s.attributes) for s in spans.get_finished_spans() if s.name == "selfgraph.llm"]
+    assert llm and all(a["gen_ai.provider.name"] == "openai" for a in llm)
+    assert {a["gen_ai.request.model"] for a in llm} == {"gpt-4o-mini"}
+
+
+def test_crud_maintenance_open_and_write_steps_have_spans(spans):
+    g = fresh_graph("trace")
+    run(g.entities.create(type="Person", name="Ann"))
+    run(g.entities.list())
+    run(g.maintenance.prune(orphaned=True, dry_run=True))
+    names = [s.name for s in spans.get_finished_spans() if s.name.startswith(("selfgraph.entities", "selfgraph.maint"))]
+    assert names == ["selfgraph.entities.create", "selfgraph.entities.list", "selfgraph.maintenance.prune"]
+    assert dict(finished(spans))["selfgraph.entities.create"] == {"selfgraph.namespace": g.namespace}
+    by_name = {s.name: s for s in spans.get_finished_spans()}
+    assert by_name["selfgraph.open"].attributes["selfgraph.namespace"] == g.namespace
+    assert by_name["selfgraph.write.lock"].parent.span_id == by_name["selfgraph.entities.create"].context.span_id
+
+
+def test_a_retried_write_has_a_retry_span(spans, monkeypatch):
+    from selfgraph import TransientError
+
+    g = fresh_graph("trace")
+    if getattr(g.store, "waits_for_writers", False):
+        pytest.skip("this store waits for other writers instead of retrying")
+    run(g.initialize())
+    begin, failed = g.store.transaction, []
+
+    def transaction():
+        if not failed:
+            failed.append(True)
+            raise TransientError("busy")
+        return begin()
+
+    monkeypatch.setattr(g.store, "transaction", transaction)
+    run(g.entities.create(type="Person", name="Ann"))
+    retry = [dict(s.attributes) for s in spans.get_finished_spans() if s.name == "selfgraph.write.retry"]
+    assert retry == [{"selfgraph.attempt": 1, "selfgraph.retry.code": "write_conflict"}]
+    locks = [s for s in spans.get_finished_spans() if s.name == "selfgraph.write.lock"]
+    assert [s.status.status_code for s in locks][:1] == [trace.StatusCode.ERROR]
+
+
+def test_loading_spacy_has_a_span(spans, monkeypatch):
+    from selfgraph.extraction import basic
+
+    monkeypatch.setitem(sys.modules, "spacy", type(sys)("spacy"))
+    sys.modules["spacy"].load = lambda name: name
+    monkeypatch.setattr(basic, "_SPACY", basic._SpacyCache())
+    assert basic._nlp() == "en_core_web_sm"
+    assert [s.name for s in spans.get_finished_spans()] == ["selfgraph.spacy.load"]
+
+
+def test_a_cli_command_has_a_root_span(spans, monkeypatch, tmp_path, capsys):
+    from selfgraph.cli import main
+
+    monkeypatch.setenv("SELFGRAPH_STORE", "sqlite")
+    monkeypatch.setenv("SELFGRAPH_URI", str(tmp_path / "cli.sqlite"))
+    assert main(["entity", "create", "--name", "Ann", "--type", "Person"]) == 0
+    assert main(["entity", "get", "person:nobody"]) == 1
+    capsys.readouterr()
+    roots = [s for s in spans.get_finished_spans() if s.name == "selfgraph.cli"]
+    assert [dict(s.attributes) for s in roots] == [
+        {"selfgraph.command": "selfgraph entity create", "selfgraph.exit_code": 0},
+        {"selfgraph.command": "selfgraph entity get", "selfgraph.exit_code": 1},
+    ]
+    create = next(s for s in spans.get_finished_spans() if s.name == "selfgraph.entities.create")
+    assert create.parent.span_id == roots[0].context.span_id
+
+
+def test_log_records_carry_the_warning_code_and_namespace(caplog):
+    g = fresh_graph("trace", extraction="regex")
+    with caplog.at_level("DEBUG", logger="selfgraph"):
+        run(g.insert.text("Ann works at Acme."))
+    fields = {(r.code, r.namespace) for r in caplog.records if r.name == "selfgraph"}
+    assert ("basic_extraction", g.namespace) in fields
+    assert (None, g.namespace) in fields

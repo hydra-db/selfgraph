@@ -6,6 +6,7 @@ import { warnSchema } from "../internal/execution.js";
 import { pyStrip } from "../internal/py.js";
 import { countMethods } from "../internal/telemetry.js";
 import { now, toIso } from "../internal/time.js";
+import { traceMethods } from "../internal/tracing.js";
 import type {
   CorrectedRelation,
   DateTimeInput,
@@ -448,4 +449,5 @@ function maskedEvidence(evidence: Evidence[], redact: Redactor | null): Evidence
   return redact === null ? evidence : redact.maskEvidence(evidence)[0];
 }
 
+traceMethods(Relations, "relations", ["create", "list", "update", "delete"]);
 countMethods(Relations, "relations");

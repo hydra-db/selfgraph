@@ -622,7 +622,7 @@ it("warns once when it cannot read the FalkorDB RESULTSET_SIZE", async () => {
   }
 });
 
-it("logs a failed batch endpoint lookup at info", async () => {
+it("logs a failed batch endpoint lookup at debug", async () => {
   const store = new KuzuStore(":memory:", { max_db_size: 1 << 30, buffer_pool_size: 64 << 20 });
   const graph = new SelfGraph(store);
   await graph.insert.facts(PEOPLE);
@@ -639,8 +639,8 @@ it("logs a failed batch endpoint lookup at info", async () => {
     setLogger(previous);
     await graph.close();
   }
-  expect(logged).toEqual([
-    ["info", "batch endpoint lookup failed, so endpoints are checked one at a time: batch refused"],
+  expect(logged.filter(([, message]) => message.startsWith("batch"))).toEqual([
+    ["debug", "batch endpoint lookup failed, so endpoints are checked one at a time: batch refused"],
   ]);
 });
 

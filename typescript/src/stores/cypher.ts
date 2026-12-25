@@ -3,6 +3,7 @@ import type { Driver, Session, Transaction } from "neo4j-driver";
 import { errorMessage, maskUri, SelfGraphError, StoreError, TransientError } from "../errors.js";
 import { contentHash } from "../ids.js";
 import { type CypherLimits, cypherTimeoutError, timeoutMs } from "../internal/cypherGuard.js";
+import { log } from "../internal/log.js";
 import { utf8 } from "../internal/py.js";
 import { sleep } from "../internal/time.js";
 import { L_EDGE_KEY, LABELS } from "../labels.js";
@@ -317,6 +318,7 @@ export class CypherStore extends CypherPrimitives implements GraphStore {
         if (attempt < INIT_ATTEMPTS - 1) await sleep(INIT_BASE_DELAY_MS * 2 ** attempt);
       }
     }
+    log("skipping constraint setup: the store is busy with another client", "debug");
     return null;
   }
 

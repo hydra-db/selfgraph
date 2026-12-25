@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 import sys
 from collections.abc import Mapping
@@ -56,6 +57,19 @@ def output_mode(flag: str | None, env: str | None, tty: bool) -> str:
             f"output must be one of {', '.join(OUTPUTS)}, got {mode!r}", code="invalid_setting", field="output"
         )
     return ("text" if tty else "json") if mode == "auto" else mode
+
+
+def log_level(env: str | None) -> int | None:
+    """Resolve SELFGRAPH_LOG_LEVEL (debug, info, warning, or error, in any case) to a logging level, None when unset."""
+    if not env:
+        return None
+    if env.lower() not in ("debug", "info", "warning", "error"):
+        raise ValidationError(
+            f"log_level must be one of debug, info, warning, error, got {env!r}",
+            code="invalid_setting",
+            field="log_level",
+        )
+    return logging.getLevelName(env.upper())
 
 
 def color_on(flag: str | None, env: Mapping[str, str], tty: bool) -> bool:

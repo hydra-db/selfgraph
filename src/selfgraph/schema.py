@@ -1417,7 +1417,7 @@ def log_schema_warnings(warnings: list[InsertWarning]) -> None:
     if pending is not None:
         pending.extend(warnings)
     for w in warnings:
-        _log.warning("schema warning [%s]: %s", w.code, w.message)
+        _log.warning("schema warning [%s]: %s", w.code, w.message, extra={"code": w.code})
 
 
 def render_schema_catalog(schema: Schema) -> tuple[str, str]:

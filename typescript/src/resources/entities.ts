@@ -3,6 +3,7 @@ import { canonicalEntityId, entityId } from "../ids.js";
 import { pyRepr } from "../internal/py.js";
 import { countMethods } from "../internal/telemetry.js";
 import { upcoming } from "../internal/time.js";
+import { traceMethods } from "../internal/tracing.js";
 import { retypeEntity } from "../maintenance.js";
 import type {
   DeleteResult,
@@ -419,4 +420,5 @@ export class Entities extends Resource {
   }
 }
 
+traceMethods(Entities, "entities", ["create", "list", "update", "delete"]);
 countMethods(Entities, "entities");

@@ -2,6 +2,7 @@ import { NotFoundError } from "../errors.js";
 import { canonicalId, preferenceKey } from "../ids.js";
 import { warnSchema } from "../internal/execution.js";
 import { countMethods } from "../internal/telemetry.js";
+import { traceMethods } from "../internal/tracing.js";
 import {
   type CorrectedPreference,
   type DateTimeInput,
@@ -247,4 +248,5 @@ export class Preferences extends Resource {
   }
 }
 
+traceMethods(Preferences, "preferences", ["create", "list", "update", "delete"]);
 countMethods(Preferences, "preferences");

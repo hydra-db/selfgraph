@@ -18,6 +18,7 @@ import {
   wordRuns,
 } from "./ids.js";
 import { loads, loadsStored } from "./internal/json.js";
+import { log } from "./internal/log.js";
 import { MARK_CLASS } from "./internal/marks.js";
 import { comparePy, cpLen, NON_ASCII, pyFloatRepr, pyRepr, pyStrip } from "./internal/py.js";
 import { epochMicros, fromIso, toIso } from "./internal/time.js";
@@ -3380,6 +3381,10 @@ async function run(
   const [context, records] = fitContext(format, { subgraph, records: admitted }, prompt, budgetTokens, countTokens);
   const evidence = records.flatMap(({ labels: _, n, ...rest }) => (n === null ? [] : [{ n, ...rest }]));
 
+  log(
+    `retrieve ${pyRepr(query)}: ${seedIds.length} seeds, ${entities.length} entities, ${relations.length} relations, ${passages.size} passages`,
+    "debug",
+  );
   const reason = records.length
     ? null
     : !seedsScored.length

@@ -1336,7 +1336,7 @@ async function prefetchEndpoints(
   try {
     present = await probe(ns, L_ENTITY, [...batch]);
   } catch (exc) {
-    log(`batch endpoint lookup failed, so endpoints are checked one at a time: ${errorReason(exc)}`, "info");
+    log(`batch endpoint lookup failed, so endpoints are checked one at a time: ${errorReason(exc)}`, "debug");
     return [end, null];
   }
   for (const eid of batch) if (present.has(eid)) known.add(eid);
