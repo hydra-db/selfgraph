@@ -168,7 +168,7 @@ def test_an_alias_written_by_hand_after_its_source_was_retired_stays():
     assert run(g.entities.get("person:ann")).aliases == ["Annie"]
 
 
-def test_retiring_a_merged_entitys_source_keeps_the_aliases_the_survivor_had():
+def test_retiring_a_merged_entitys_source_keeps_the_aliases_it_brought():
     g = fresh_graph("sources-alias-merge")
     run(
         g.insert.facts({"entities": [{"type": "Person", "name": "A Lee", "aliases": ["Annie", "Al"]}]}, source_id="crm")
@@ -176,20 +176,27 @@ def test_retiring_a_merged_entitys_source_keeps_the_aliases_the_survivor_had():
     run(g.entities.create("Ann", "Person", aliases=["Annie"]))
     run(g.entities.merge("person:ann", "person:a-lee"))
     run(g.sources.retire("crm"))
-    assert run(g.entities.get("person:ann")).aliases == ["Annie", "A Lee"]
+    assert run(g.entities.get("person:ann")).aliases == ["Annie", "Al", "A Lee"]
 
 
-def test_retiring_a_source_keeps_an_alias_that_names_a_merged_entity():
+@pytest.mark.parametrize("again", [False, True])
+def test_retiring_a_source_keeps_an_alias_that_names_a_merged_entity(again):
     g = fresh_graph("sources-alias-absorbed")
     run(g.entities.create("Ann", "Person"))
     run(g.entities.create("Bob Stone", "Person", aliases=["Bobby"]))
-    named = {"entities": [{**PEOPLE[0], "aliases": ["Bob Stone", "Bobby", "Nan"]}]}
+    bob = {"type": "Person", "name": "Bob Stone"}
+    named = {"entities": [{**PEOPLE[0], "aliases": ["Bob Stone", "Bobby", "Nan"]}, bob]}
     run(g.insert.text("Ann, also Bob Stone.", source_id="crm", facts=named))
     run(g.entities.merge("person:ann", "person:bob-stone"))
+    kept, names = "person:ann", ["Bob Stone", "Bobby"]
+    if again:
+        run(g.entities.create("Carol", "Person"))
+        run(g.entities.merge("person:carol", "person:ann"))
+        kept, names = "person:carol", ["Ann", "Bob Stone", "Bobby", "Nan"]
     run(g.sources.retire("crm"))
-    assert run(g.entities.get("person:ann")).aliases == ["Bob Stone", "Bobby"]
-    later = run(g.insert.facts({"entities": [{"type": "Person", "name": "Bob Stone"}]}))
-    assert later.entities[0].id == "person:ann"
+    assert sorted(run(g.entities.get(kept)).aliases) == names
+    later = run(g.insert.facts({"entities": [bob]}))
+    assert later.entities[0].id == kept
 
 
 def test_sources_erase_keeps_a_created_entity_and_drops_the_merges_that_moved_the_source():

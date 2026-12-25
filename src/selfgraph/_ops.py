@@ -6532,28 +6532,20 @@ def _unstated_aliases(rows: Iterable[dict], active: Callable[[dict], bool]) -> d
     return {eid: left for eid, names in added.items() if (left := names - named.get(eid, set()))}
 
 
-async def _absorbed_names(
-    runner: GraphPrimitives, ns: str, eids: list[str], rows: Iterable[dict]
-) -> dict[str, set[str]]:
-    """The names the entities merged into each entity brought, besides those a source added through the merge.
+async def _absorbed_names(runner: GraphPrimitives, ns: str, eids: list[str]) -> dict[str, set[str]]:
+    """The names and aliases the entities merged into each entity brought.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param eids (list[str]): the surviving entity ids.
-    @param rows (Iterable[dict]): every evidence row of the entities.
     @return (dict[str, set[str]]): the case-folded names and aliases of the merges still in effect, by entity id.
     """
-    added: dict[str, set[str]] = {}
-    for row in rows:
-        names = {casefold(a) for a in evidence_values(row).get("added", [])}
-        for mid in " ".join(evidence_via(row)).split() if names else ():
-            added.setdefault(mid, set()).update(names)
     kept: dict[str, set[str]] = {}
     for merge in await _nodes_where(runner, ns, L_MERGE, "survivor_id", eids):
         if merge.get("reverted_at") is None:
             absorbed = _stored_json(merge, "absorbed_json", {}, dict)
-            names = {casefold(_clean_text(n)) for n in [absorbed.get("name") or "", *(absorbed.get("aliases") or [])]}
-            kept.setdefault(merge["survivor_id"], set()).update(names - added.get(merge["id"], set()))
+            names = [absorbed.get("name") or "", *(absorbed.get("aliases") or [])]
+            kept.setdefault(merge["survivor_id"], set()).update(casefold(_clean_text(n)) for n in names)
     return kept
 
 
@@ -6561,7 +6553,7 @@ async def _drop_unstated_aliases(
     runner: GraphPrimitives, ns: str, rows: Iterable[dict], active: Callable[[dict], bool], known: datetime
 ) -> dict[str, Entity]:
     """Take the aliases only withdrawn sources stated off their entities, and forget that those sources added them, so
-    one written by hand later stays. An alias the entity had before a source stated it stays too, and so does the name
+    one written by hand later stays. An alias the entity had before a source stated it stays too, and so do the names
     of an entity merged into it.
 
     @param runner (GraphPrimitives): graph runner.
@@ -6577,7 +6569,7 @@ async def _drop_unstated_aliases(
     await _lock_nodes(runner, ns, L_ENTITY, eids)
     nodes = await _nodes_by_id(runner, ns, L_ENTITY, eids)
     fresh = await _nodes_where(runner, ns, L_EVIDENCE, "target_id", eids)
-    kept = await _absorbed_names(runner, ns, eids, fresh)
+    kept = await _absorbed_names(runner, ns, eids)
     dropped = {eid: names - kept.get(eid, set()) for eid, names in _unstated_aliases(fresh, active).items()}
     by_type: dict[str, list[tuple[str, dict]]] = {}
     for eid, node in nodes.items():

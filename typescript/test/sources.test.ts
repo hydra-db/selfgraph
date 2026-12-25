@@ -167,27 +167,33 @@ function suite(spec: StoreSpec): void {
     expect((await g.entities.get("person:ann"))!.aliases).toEqual(["Annie"]);
   });
 
-  it("keeps the aliases a survivor had when a merged entity's source is retired", async () => {
+  it("keeps the aliases a merged entity brought when its source is retired", async () => {
     const g = open();
     const lee = { type: "Person", name: "A Lee", aliases: ["Annie", "Al"] };
     await g.insert.facts({ entities: [lee] }, { source_id: "crm" });
     await g.entities.create("Ann", "Person", { aliases: ["Annie"] });
     await g.entities.merge("person:ann", "person:a-lee");
     await g.sources.retire("crm");
-    expect((await g.entities.get("person:ann"))!.aliases).toEqual(["Annie", "A Lee"]);
+    expect((await g.entities.get("person:ann"))!.aliases).toEqual(["Annie", "Al", "A Lee"]);
   });
 
-  it("keeps an alias that names a merged entity when its source is retired", async () => {
+  it.each([false, true])("keeps an alias that names a merged entity, merged again: %s", async (again) => {
     const g = open();
     await g.entities.create("Ann", "Person");
     await g.entities.create("Bob Stone", "Person", { aliases: ["Bobby"] });
-    const named = { entities: [{ ...PEOPLE[0]!, aliases: ["Bob Stone", "Bobby", "Nan"] }] };
+    const bob = { type: "Person", name: "Bob Stone" };
+    const named = { entities: [{ ...PEOPLE[0]!, aliases: ["Bob Stone", "Bobby", "Nan"] }, bob] };
     await g.insert.text("Ann, also Bob Stone.", { source_id: "crm", facts: named });
     await g.entities.merge("person:ann", "person:bob-stone");
+    if (again) {
+      await g.entities.create("Carol", "Person");
+      await g.entities.merge("person:carol", "person:ann");
+    }
     await g.sources.retire("crm");
-    expect((await g.entities.get("person:ann"))!.aliases).toEqual(["Bob Stone", "Bobby"]);
-    const later = await g.insert.facts({ entities: [{ type: "Person", name: "Bob Stone" }] });
-    expect(later.entities[0]!.id).toBe("person:ann");
+    const kept = again ? "person:carol" : "person:ann";
+    const names = again ? ["Ann", "Bob Stone", "Bobby", "Nan"] : ["Bob Stone", "Bobby"];
+    expect([...(await g.entities.get(kept))!.aliases].sort()).toEqual(names);
+    expect((await g.insert.facts({ entities: [bob] })).entities[0]!.id).toBe(kept);
   });
 
   it("keeps an entity entities.create made and drops the merges that moved the source", async () => {
