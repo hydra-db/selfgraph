@@ -210,6 +210,80 @@ def test_a_falkordb_write_stops_once_its_lease_is_not_renewed(monkeypatch):
         assert sent == ["CREATE (:First)", "CREATE (:After)"]
 
 
+class _PreferenceGraph:
+    def __init__(self, drop=None):
+        """A stand-in graph holding one preference, with floats at 15 digits like FalkorDB's replies.
+
+        @param drop (str | None): text of the statement that loses its reply after it ran, once the edge is gone.
+        """
+        self.held, self.drop, self.sent = True, drop, []
+
+    async def query(self, query, params):
+        self.sent.append(query)
+        head, row = [], None
+        if self.held and "RETURN k.label AS label, k.src AS src" in query:
+            head, row = ["label", "src"], ["Profile", "profile:person:ana"]
+        elif self.held and "type(r) AS t" in query:
+            props = {
+                "id": "preference:1",
+                "ns": "t",
+                "revision": 1,
+                "is_current": True,
+                "subject_entity": "person:ana",
+                "key": "drink",
+                "strength": float(f"{2**-22:.15g}"),
+                "created_at": "2026-01-01T00:00:00+00:00",
+            }
+            edge = types.SimpleNamespace(properties=props)
+            head, row = ["r", "from_e", "to_e", "t"], [edge, "profile:person:ana", "drink:tea", "PREFERS"]
+        elif "DELETE r" in query:
+            head, row, self.held = ["n"], [int(self.held)], False
+        if self.drop and self.drop in query and not self.held:
+            self.drop = None
+            raise ConnectionError("Connection closed by server.")
+        return types.SimpleNamespace(header=[[1, name] for name in head], result_set=[row] if row else [])
+
+
+def _falkordb_graph(monkeypatch, server):
+    store = _busy_falkordb(monkeypatch, server)
+    store._db.connection = types.SimpleNamespace(execute_command=AsyncMock(return_value=1))
+    return SelfGraph(store, namespace="t")
+
+
+def test_a_falkordb_delete_whose_reply_was_lost_reports_what_it_deleted(monkeypatch):
+    for drop in ("DELETE r", "WriteGeneration"):
+        server = _PreferenceGraph(drop)
+        deleted = run(_falkordb_graph(monkeypatch, server).preferences.delete("preference:1"))
+        assert server.drop is None and deleted.deleted_preference_versions == 1
+
+    async def once(store, call):
+        with pytest.raises(TransientError):
+            await call(store)
+
+    ends = ("t", "HAS_STEP", "DecisionTrace", "decision:1", "DecisionStep", "step:1", {"id": "hasstep:1"})
+    for drop, call in (
+        ("CREATE (:X)", lambda store: store.run_cypher("CREATE (:X)")),
+        ("CREATE (a)-[", lambda store: store.create_edge(*ends)),
+    ):
+        server = _PreferenceGraph(drop)
+        server.held = False
+        run(once(_busy_falkordb(monkeypatch, server), call))
+        assert sum(drop in query for query in server.sent) == 1
+
+    down = [ConnectionError("Connection closed by server."), ConnectionError("Error 61 connecting to db:6379.")]
+    server = types.SimpleNamespace(query=AsyncMock(side_effect=down))
+    with pytest.raises(TransientError) as caught:
+        run(_busy_falkordb(monkeypatch, server).get_node("t", "Entity", "person:ana"))
+    assert caught.value.code == "connection_lost" and server.query.await_count == 2
+
+
+def test_a_strength_falkordb_returns_rounded_writes_no_new_version(monkeypatch):
+    server = _PreferenceGraph()
+    graph = _falkordb_graph(monkeypatch, server)
+    assert run(graph.preferences.update("preference:1", strength=2**-22)).revision == 1
+    assert not any("MERGE (a)-[r:" in query for query in server.sent)
+
+
 @pytest.mark.parametrize("error", [StoreError, NotImplementedError, AttributeError])
 def test_a_failed_batch_endpoint_lookup_falls_back_and_is_logged_at_debug(caplog, error):
     probe = AsyncMock(side_effect=error("batch refused"))

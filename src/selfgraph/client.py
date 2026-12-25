@@ -1050,7 +1050,7 @@ class SelfGraph:
 
         Args:
             query: the query.
-            types: keep only entities of these types; with a schema, an alias matches its type.
+            types: keep only entities of these types; with a schema, an alias matches its type, and a type its subtypes.
             kinds: "entity", "passage", or both (the default).
             k: the most hits to return.
             seeds: the seeding tier that finds entities, or None for the graph's tier.
@@ -2005,11 +2005,11 @@ class SelfGraph:
                         await tx.upsert_nodes(ns, L_SOURCE_VERSION, marks)
                     diff = SourceDiff(kept=sorted(produced & prior), added=sorted(produced - prior), retired=retired)
 
-            if source_id is not None and source_version is not None:
-                await link_version(tx, ns, source_id, source_version, fingerprint, incomplete or withheld)
             bridged = (
                 [] if resolution is None else await merge_bridges(tx, ns, resolution.bridges, active_schema, source_id)
             )
+            if source_id is not None and source_version is not None:
+                await link_version(tx, ns, source_id, source_version, fingerprint, incomplete or withheld)
             _log.debug(
                 "inserted %d entities, %d relations, %d preferences, %d decisions (source=%s)",
                 len(entities),

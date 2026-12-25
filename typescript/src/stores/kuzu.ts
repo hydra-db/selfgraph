@@ -20,6 +20,7 @@ import {
   timeoutMs,
 } from "../internal/cypherGuard.js";
 import { activeStores } from "../internal/execution.js";
+import { realTarget } from "../internal/filePath.js";
 import { Lazy } from "../internal/lazy.js";
 import { isMissing, loadOptional, packageRequire } from "../internal/optional.js";
 import { comparePy, pyJsonDumps, pyRepr, pyStr } from "../internal/py.js";
@@ -319,7 +320,7 @@ function requireTypedParams(params: Record<string, unknown> | null | undefined, 
  * Resolve a file path against the current directory and keep Kuzu's in-memory paths.
  *
  * @param path (string): the path.
- * @return (string): the database path used to open and cache the store.
+ * @return (string): the absolute database path.
  */
 export function databasePath(path: string): string {
   if (path === "" || path === ":memory:") return path;
@@ -331,13 +332,24 @@ export function databasePath(path: string): string {
 }
 
 /**
+ * Resolve a database path through its symlinks, so every spelling shares one database and one log file.
+ *
+ * @param path (string): the path.
+ * @return (string): the path of the file itself, which need not exist yet, or an in-memory path as it is.
+ */
+function realDatabasePath(path: string): string {
+  const file = databasePath(path);
+  return file === "" || file === ":memory:" ? file : realTarget(file);
+}
+
+/**
  * Report whether this process already holds the Kuzu database at a path.
  *
  * @param path (string): the database path.
  * @return (boolean): true when a store in this process has it open.
  */
 export function openHere(path: string): boolean {
-  return DATABASES.has(databasePath(path));
+  return DATABASES.has(realDatabasePath(path));
 }
 
 /**
@@ -809,7 +821,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
         { code: "invalid_setting", field: "uri" },
       );
     }
-    this.path = databasePath(path);
+    this.path = realDatabasePath(path);
     this.cacheKey = this.path === "" || this.path === ":memory:" ? Symbol() : this.path;
     checkKuzuPackage(pkg);
     if (!DATABASES.has(this.cacheKey)) makeParent(this.path, pkg.engine);
@@ -1212,7 +1224,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
    * @param path (string): the database path.
    */
   static async closeDatabase(path: string): Promise<void> {
-    await KuzuStore.closeCachedDatabase(databasePath(path));
+    await KuzuStore.closeCachedDatabase(realDatabasePath(path));
   }
 
   private static async closeCachedDatabase(key: string | symbol): Promise<void> {

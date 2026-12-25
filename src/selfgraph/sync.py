@@ -124,6 +124,7 @@ class _SyncDecisions(_SyncResource):
 class _SyncSources(_SyncResource):
     list = _sync(Sources.list)
     get = _sync(Sources.get)
+    check_quotes = _sync(Sources.check_quotes)
     retire = _sync(Sources.retire)
     erase = _sync(Sources.erase)
 
