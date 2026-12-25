@@ -70,6 +70,7 @@ class Walk:
     entries: int = 0
     bytes: int = 0
     context: int = 0
+    context_bytes: int = 0
 
 
 def check_roots(roots: list[str]) -> tuple[list[str], list[str]]:
@@ -343,6 +344,7 @@ def _add_context(out: Walk, path: str, source: SourceFile, limits: CodeLimits, w
     @param source (SourceFile): the file, without its text.
     @param limits (CodeLimits): the bounds.
     @param wanted (bool): an earlier run indexed the file and its grammar is installed.
+    @return (None): nothing; raises ValidationError past the files or total_bytes limit, counted for these files alone.
     """
     try:
         data = _read(path, limits.file_bytes) if wanted else None
@@ -353,6 +355,13 @@ def _add_context(out: Walk, path: str, source: SourceFile, limits: CodeLimits, w
         return
     source.context = True
     out.context += 1
+    out.context_bytes += len(data)
+    for name, count in (("files", out.context), ("total_bytes", out.context_bytes)):
+        if count > getattr(limits, name):
+            raise ValidationError(
+                f"the indexed files of languages not selected exceed the {name} limit of {getattr(limits, name)}; "
+                "index a narrower folder, add .selfgraphignore rules, or raise the limit"
+            )
     out.files.append(source)
 
 
@@ -375,7 +384,7 @@ def walk(
     @param limits (CodeLimits): the bounds; exceeding files, entries, or total bytes raises ValidationError.
     @param available (Callable[[str], bool]): reports whether a language's grammar is installed.
     @param indexed (Collection[str]): the source ids an earlier run indexed; one of a language not selected is read as
-        context, which the files and total_bytes limits do not count.
+        context, which the files and total_bytes limits count apart.
     @return (Walk): the files in path order, the skipped files with reasons, the notices, and the ignored count.
     """
     out = Walk()

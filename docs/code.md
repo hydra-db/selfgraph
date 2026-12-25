@@ -41,7 +41,7 @@ namespace.
 |--------|---------|---------|
 | `roots` | | One directory, or up to eight that form one graph. With several, each path starts with its root's directory name, so the roots need different names and must not overlap. |
 | `ref` | remote default branch | Branch, tag or commit for every remote root; rejected when all roots are local. |
-| `languages` | every language whose grammar is installed | Language ids to index, such as `["python", "typescript"]`; `typescript` also selects `.tsx` files. Files of other languages are skipped as `not_selected`; one that an earlier run indexed is still read, so edges to it stay, and does not count toward `files` and `total_bytes`. |
+| `languages` | every language whose grammar is installed | Language ids to index, such as `["python", "typescript"]`; `typescript` also selects `.tsx` files. Files of other languages are skipped as `not_selected`; one that an earlier run indexed is still read, so edges to what is stored of it stay, and `files` and `total_bytes` bound these files apart from the selected ones. |
 | `ignore` | none | Extra patterns in `.gitignore` syntax, applied at each root after its `.gitignore` and `.selfgraphignore` files. |
 | `remove_missing` | `True` | Retire the files indexed before that this run did not index, except the ones skipped for their language, grammar, or being unreadable, and files under an unreadable directory. See [Incremental runs](#incremental-runs). |
 | `limits` | `files` 5000, `file_bytes` 1 MiB, `total_bytes` 50 MiB, `entries` 200000, `entities` 200000, `relations` 500000 | Bounds on the run. Pass only the ones to change. A file over `file_bytes` is skipped; going over any other bound raises before anything is written. |
@@ -673,7 +673,8 @@ Run `graph.code.index` again after an edit and only what changed is written:
   keeps what an earlier run indexed for it.
 - A file whose path is the id of a source another insert wrote, such as a note, is
   skipped as `source_taken`. The run neither replaces nor retires that source, and
-  an earlier index of the file stays as it was.
+  an earlier index of the file stays as it was. Other files link only to what that
+  index holds.
 
 Each file that retired relations adds one `fact_retired_by_source` warning that
 counts them, such as `40 relations were retired: source util/text.py was

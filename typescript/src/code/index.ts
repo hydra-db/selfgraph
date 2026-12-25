@@ -2,7 +2,7 @@ import { lstat, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { GraphAccess } from "../access.js";
 import { ValidationError } from "../errors.js";
-import { canonicalEntityId, contentHash, sourceVersionId } from "../ids.js";
+import { canonicalEntityId, contentHash, sourceNodeId, sourceVersionId } from "../ids.js";
 import type { Insert } from "../insert.js";
 import { comparePy, pyRepr, utf8 } from "../internal/py.js";
 import { countMethods } from "../internal/telemetry.js";
@@ -22,7 +22,6 @@ import {
   type InsertWarning,
   type JsonObject,
   parseOrThrow,
-  type SourceVersion,
   type SyncedSource,
   type SyncResult,
 } from "../models.js";
@@ -30,7 +29,7 @@ import * as ops from "../ops.js";
 import type { GraphPrimitives } from "../protocols.js";
 import { type Redactor, redactedWarning } from "../redact.js";
 import { type CodeImpactOptions, codeChangeImpact, codeImpact, neighbors } from "../retrieval.js";
-import { decodeEntity, decodeSourceVersion } from "../serde.js";
+import { decodeEntity } from "../serde.js";
 import { checkOptions, keyHint, keysOf, parseTime, requireBool, requireInt, typeName } from "../validate.js";
 import {
   type CommitFacts,
@@ -110,7 +109,7 @@ export interface CodeCommitsOptions {
 
 const COMMITS_KEYS = keysOf<CodeCommitsOptions>({ revisions: true, limit: true, pull_request: true });
 const CONFIG_BYTES = 262_144;
-const KEPT_SKIPS = new Set(["not_selected", "no_grammar", "grammar_missing", "unreadable"]);
+const KEPT_SKIPS = new Set(["not_selected", "no_grammar", "grammar_missing", "unreadable", "source_taken"]);
 const INDEX_KEYS = keysOf<CodeIndexOptions>({
   ref: true,
   languages: true,
@@ -167,7 +166,7 @@ interface RunOutput {
   skipped: CodeSkip[];
 }
 
-type SourceState = [Map<string, Record<string, unknown>>, Map<string, SourceVersion[]>];
+type SourceState = [Map<string, Record<string, unknown>>, Map<string, string[]>];
 
 /**
  * Read the versions no other version replaced of many sources at once, oldest first per source.
@@ -175,53 +174,90 @@ type SourceState = [Map<string, Record<string, unknown>>, Map<string, SourceVers
  * @param store (GraphPrimitives): the graph reader.
  * @param ns (string): the namespace.
  * @param sourceIds (string[]): the source ids.
- * @return (Map<string, SourceVersion[]>): each source's current versions, for the sources that have any.
+ * @return (Map<string, string[]>): each source's current version ids, for the sources that have any.
  */
 async function currentVersions(
   store: GraphPrimitives,
   ns: string,
   sourceIds: string[],
-): Promise<Map<string, SourceVersion[]>> {
+): Promise<Map<string, string[]>> {
   const rows = await ops.nodesWhere(store, ns, L_SOURCE_VERSION, "source_id", sourceIds);
-  const versions = new Map<string, SourceVersion[]>();
+  const versions = new Map<string, string[]>();
   rows.sort((a, b) => comparePy(String(a.created_at), String(b.created_at)) || comparePy(String(a.id), String(b.id)));
   for (const row of rows) {
     if (row.replaced_by != null) continue;
     const id = String(row.source_id);
-    versions.set(id, [...(versions.get(id) ?? []), decodeSourceVersion(row)]);
+    versions.set(id, [...(versions.get(id) ?? []), String(row.id)]);
   }
   return versions;
 }
 
+class SourceTaken extends Error {}
+
 /**
- * Skip the files whose source id holds a version code.index did not write, such as a note.
+ * Find the sources that hold a current version code.index did not write, such as a note: one no File entity has as evidence.
  *
  * @param store (GraphPrimitives): the graph reader.
  * @param ns (string): the namespace.
- * @param versions (Map<string, SourceVersion[]>): the current versions by source id.
- * @return (Promise<Map<string, CodeSkip>>): the skip of each such source id.
+ * @param paths (string[]): the source ids to check.
+ * @param key ("source_id" | "target_id"): the evidence property that finds the File evidence.
+ * @param values (string[]): the source ids or File entity ids to read it for.
+ * @return (Promise<string[]>): the source ids another insert wrote to.
  */
 async function takenSources(
   store: GraphPrimitives,
   ns: string,
-  versions: Map<string, SourceVersion[]>,
-): Promise<Map<string, CodeSkip>> {
-  const foreign = new Map<string, string>();
-  for (const [path, held] of versions) {
-    for (const { id, metadata } of held) {
-      if (Object.keys(metadata).length !== 1 || !LANGUAGES.has(String(metadata.language))) foreign.set(id, path);
-    }
-  }
-  const rows = await ops.nodesWhere(store, ns, L_EVIDENCE, "source_id", [...new Set(foreign.values())].sort(comparePy));
+  paths: string[],
+  key: "source_id" | "target_id",
+  values: string[],
+): Promise<string[]> {
+  const versions = await currentVersions(store, ns, paths);
+  const rows = versions.size ? await ops.nodesWhere(store, ns, L_EVIDENCE, key, values) : [];
   const indexed = new Set(
-    rows.filter((row) => String(row.target_id).startsWith("file:")).map((row) => String(row.source_version)),
+    rows.filter((row) => String(row.target_id).startsWith("file:")).map((row) => row.source_version),
   );
-  const message = "another insert stored a source under this path; retire it or store it under another id";
-  const taken = new Map<string, CodeSkip>();
-  for (const [version, path] of foreign) {
-    if (!indexed.has(version)) taken.set(path, { path, reason: "source_taken", message });
+  return [...versions].filter(([, held]) => held.some((id) => !indexed.has(id))).map(([path]) => path);
+}
+
+/**
+ * Cancel a write that would replace or retire what another insert stored under a file's path.
+ *
+ * @param tx (GraphPrimitives): the transaction of the write.
+ * @param ns (string): the namespace.
+ * @param path (string): the source id.
+ * @return (Promise<void>): nothing; throws SourceTaken.
+ */
+async function requireOwn(tx: GraphPrimitives, ns: string, path: string): Promise<void> {
+  if ((await takenSources(tx, ns, [path], "source_id", [path])).length) throw new SourceTaken();
+}
+
+/**
+ * Finish a write, or skip its file when another insert stored a source under the path.
+ *
+ * @param path (string): the source id.
+ * @param skipped (CodeSkip[]): the run's skipped files, appended to.
+ * @param write (Promise<T>): the write, which runs requireOwn.
+ * @return (Promise<T | null>): what the write returns, or null when it was skipped.
+ */
+async function unlessTaken<T>(path: string, skipped: CodeSkip[], write: Promise<T>): Promise<T | null> {
+  try {
+    return await write;
+  } catch (error) {
+    if (!(error instanceof SourceTaken)) throw error;
+    skipped.push(takenSkip(path));
+    return null;
   }
-  return taken;
+}
+
+/**
+ * Skip a file whose path is the id of a source another insert wrote.
+ *
+ * @param path (string): the source id.
+ * @return (CodeSkip): the skip.
+ */
+function takenSkip(path: string): CodeSkip {
+  const message = "another insert stored a source under this path; retire it or store it under another id";
+  return { path, reason: "source_taken", message };
 }
 
 export class Code {
@@ -360,7 +396,7 @@ export class Code {
     warnings: InsertWarning[],
   ): Promise<SyncedSource> {
     let [text, secrets, hidden] = masked;
-    const current = (state[1].get(sourceId) ?? []).map((v) => v.id);
+    const current = state[1].get(sourceId) ?? [];
     const stored = state[0].get(canonicalEntityId(sourceId));
     const version = sourceVersionId(sourceId, contentHash(utf8(text)));
     const entity = facts.entities[0]!;
@@ -490,10 +526,18 @@ export class Code {
       }
       parsed.push(model);
     }
+    const chosen = parsed.filter((model) => !model.source.context);
+    const ids = chosen.map((model) => model.source.source_id);
+    const taken = await this.graph.read((store, ns) => takenSources(store, ns, ids, "target_id", [...stored.keys()]));
+    skipped.push(...taken.map(takenSkip));
+    const foreign = new Set(taken);
+    for (const model of chosen) model.source.context = foreign.has(model.source.source_id);
     const project = { roots: real, names: prefixes, files: parsed, configs: await configsOf(real) };
     assignIds(project);
     const edges = new Map<string, ResolvedEdge[]>();
-    for (const edge of resolve(project)) edges.set(edge.source_id, [...(edges.get(edge.source_id) ?? []), edge]);
+    for (const edge of await this.storedEdges(parsed, resolve(project))) {
+      edges.set(edge.source_id, [...(edges.get(edge.source_id) ?? []), edge]);
+    }
     const models = parsed.filter((model) => !model.source.context);
     for (const model of models) notices.push(...model.notices);
     const facts = models.map((model) => [model, fileFacts(model, edges.get(model.source.source_id) ?? [])] as const);
@@ -522,13 +566,13 @@ export class Code {
     const out: RunOutput = { files, warnings, skipped };
     await this.write(facts, gone, out);
     if (removeMissing) await this.remove([...new Set(gone.values())], out);
-    await this.mark(models, commits, patterns);
+    await this.mark(chosen, commits, patterns);
     const missing = [
       ...new Set(
         skipped.filter((s) => s.reason === "grammar_missing").map((s) => languageFor(s.path.split("/").pop()!)!.name),
       ),
     ].sort(comparePy);
-    if (missing.length && !models.length) {
+    if (missing.length && !chosen.length) {
       warnings.push({
         code: "grammar_missing",
         message:
@@ -568,6 +612,29 @@ export class Code {
   }
 
   /**
+   * Drop the edges into a file this run reads but does not write, unless its stored index states their target.
+   *
+   * @param models (readonly FileModel[]): the parsed files, with ids assigned.
+   * @param edges (ResolvedEdge[]): the resolved edges.
+   * @return (Promise<ResolvedEdge[]>): the edges whose target is stored or written by this run.
+   */
+  private async storedEdges(models: readonly FileModel[], edges: ResolvedEdge[]): Promise<ResolvedEdge[]> {
+    const context = models.filter((m) => m.source.context).map((m) => m.source.source_id);
+    if (!context.length) return edges;
+    const known = new Set(
+      models.filter((m) => !m.source.context).flatMap((m) => fileFacts(m, []).entities.map((e) => String(e.id))),
+    );
+    const away = [...new Set(edges.map((edge) => edge.to_id))].filter((id) => !known.has(id)).sort(comparePy);
+    await this.graph.read(async (store, ns) => {
+      const current = new Set([...(await currentVersions(store, ns, context)).values()].flat());
+      for (const row of await ops.nodesWhere(store, ns, L_EVIDENCE, "target_id", away)) {
+        if (current.has(String(row.source_version))) known.add(String(row.target_id));
+      }
+    });
+    return edges.filter((edge) => known.has(edge.to_id));
+  }
+
+  /**
    * Write each file whose facts or text changed, as a replacement of its source, and skip the rest.
    *
    * @param facts (readonly (readonly [FileModel, FileFacts])[]): each parsed file with the facts it states.
@@ -590,17 +657,11 @@ export class Code {
         facts.map(([model]) => model.source.source_id),
       ),
     );
-    const taken = await this.graph.read((store, ns) => takenSources(store, ns, versions));
     for (const [model, fact] of facts) {
       const source = model.source;
       const path = source.source_id;
       const version = sourceVersionId(path, contentHash(utf8(source.text)));
-      const skip = taken.get(path);
-      if (skip !== undefined) {
-        skipped.push(skip);
-        continue;
-      }
-      const current = (versions.get(path) ?? []).map((v) => v.id);
+      const current = versions.get(path) ?? [];
       const counts = { entities: fact.entities.length, relations: fact.relations.length };
       const props = stored.get(model.id);
       const digest = fact.entities[0]!.properties.digest;
@@ -620,26 +681,32 @@ export class Code {
         });
         continue;
       }
-      const result = await this.insert.apply(
-        parseOrThrow(Extraction, fact, "facts"),
-        {
-          source_id: path,
-          parsed_text: source.text,
-          media_type: "text/plain",
-          metadata: { language: source.language },
-          default_event_time: null,
-          warnings: [],
-          replace_source: true,
-          restated: true,
-        },
-        null,
-        null,
-        null,
-        null,
-        false,
-        null,
-        true,
+      const result = await unlessTaken(
+        path,
+        skipped,
+        this.insert.apply(
+          parseOrThrow(Extraction, fact, "facts"),
+          {
+            source_id: path,
+            parsed_text: source.text,
+            media_type: "text/plain",
+            metadata: { language: source.language },
+            default_event_time: null,
+            warnings: [],
+            replace_source: true,
+            restated: true,
+          },
+          null,
+          null,
+          null,
+          null,
+          false,
+          null,
+          true,
+          (tx) => requireOwn(tx, this.graph.namespace, path),
+        ),
       );
+      if (result === null) continue;
       files.push({
         path,
         status: current.length ? "updated" : "added",
@@ -715,12 +782,18 @@ export class Code {
    */
   private async remove(paths: string[], { files, warnings, skipped }: RunOutput): Promise<void> {
     const versions = await this.graph.read((store, ns) => currentVersions(store, ns, paths));
-    const taken = await this.graph.read((store, ns) => takenSources(store, ns, versions));
-    skipped.push(...taken.values());
     for (const path of paths) {
-      if (!versions.has(path) || taken.has(path)) continue;
+      if (!versions.has(path)) continue;
       const at = now();
-      const removed = await this.graph.write((tx, ns) => ops.removeSource(tx, ns, path, at, at, this.graph.caps()));
+      const removed = await unlessTaken(
+        path,
+        skipped,
+        this.graph.write(async (tx, ns) => {
+          await ops.lockKeys(tx, ns, [sourceNodeId(path)]);
+          await requireOwn(tx, ns, path);
+          return ops.removeSource(tx, ns, path, at, at, this.graph.caps());
+        }),
+      );
       if (removed === null) continue;
       const [retired, notes] = removed;
       files.push({

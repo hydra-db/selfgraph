@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import type { GraphAccess } from "../src/access.js";
 import { watchCode } from "../src/cli.js";
 import * as files from "../src/code/files.js";
 import { available } from "../src/code/parse.js";
@@ -147,6 +148,78 @@ describe.skipIf(!available("python"))("incremental code index", () => {
     const deleted = await g.code.index(root, { languages: ["typescript"] });
     expect(statuses(deleted)).toEqual({ "a.ts": "updated", "b.js": "removed" });
     expect(await current(g, "CALLS")).toEqual([]);
+  });
+
+  it("gives a file whose path a note took no edges or placeholders", async () => {
+    const root = tree(join(dir, "taken-edges"), {
+      "app.py": "def main():\n    pass\n",
+      "b.py": "from app import main\n\n\ndef run():\n    main()\n",
+    });
+    const g = open();
+    await g.insert.text("Ann owns the app.", { source_id: "app.py", facts: {}, metadata: { language: "python" } });
+    const result = await g.code.index(root);
+    expect(result.skipped.map((s) => [s.path, s.reason])).toEqual([["app.py", "source_taken"]]);
+    expect(statuses(result)).toEqual({ "b.py": "added" });
+    expect([await current(g, "CALLS"), await current(g, "IMPORTS")]).toEqual([[], []]);
+    expect((await g.entities.list({ placeholder: true })).items).toEqual([]);
+  });
+
+  it("links a narrowed run only to declarations the index holds", async () => {
+    const root = tree(join(dir, "narrow"), {
+      "a.ts": 'import { help } from "./b.js";\n\nexport function run() {\n  help();\n}\n',
+      "b.js": "export function help() {}\n",
+      "c.js": "export function declaredInAnotherFile() {}\n",
+    });
+    const g = open();
+    await g.code.index(root);
+    const calls = ["function:a.ts:run -> function:b.js:help"];
+    expect(await current(g, "CALLS")).toEqual(calls);
+    const text = 'import { fresh, help } from "./b.js";\n\nexport function run() {\n  help();\n  fresh();\n}\n';
+    writeFileSync(join(root, "a.ts"), text);
+    writeFileSync(join(root, "b.js"), "export function help() {}\nexport function fresh() {}\n");
+    expect(statuses(await g.code.index(root, { languages: ["typescript"] }))).toEqual({ "a.ts": "updated" });
+    expect(await current(g, "CALLS")).toEqual(calls);
+    expect((await g.entities.list({ placeholder: true })).items).toEqual([]);
+    for (const [limits, name] of [
+      [{ files: 1 }, "files limit of 1"],
+      [{ total_bytes: 90 }, "total_bytes limit of 90"],
+    ] as const) {
+      await expect(g.code.index(root, { languages: ["typescript"], limits })).rejects.toThrow(
+        `languages not selected exceed the ${name}`,
+      );
+    }
+    await g.code.index(root);
+    expect(await current(g, "CALLS")).toEqual(["function:a.ts:run -> function:b.js:fresh", ...calls]);
+  });
+
+  it.each([false, true])("keeps a note stored while the index runs, with the file deleted %s", async (gone) => {
+    const root = tree(join(dir, `race-${gone}`), { "app.py": "def main():\n    pass\n" });
+    const g = open();
+    await g.code.index(root);
+    if (gone) rmSync(join(root, "app.py"));
+    else writeFileSync(join(root, "app.py"), "def start():\n    pass\n");
+    const note = {
+      entities: [
+        { type: "Person", name: "Ann" },
+        { type: "Service", name: "App" },
+      ],
+      relations: [{ from_entity: "person:ann", type: "OWNS", to_entity: "service:app" }],
+    };
+    if (gone) {
+      const { graph } = g.code as unknown as { graph: GraphAccess };
+      vi.spyOn(graph, "write").mockImplementationOnce(async (write) => {
+        await g.insert.facts(note, { source_id: "app.py" });
+        return graph.write(write);
+      });
+    } else {
+      vi.spyOn(g.insert, "apply").mockImplementationOnce(async (...args) => {
+        await g.insert.facts(note, { source_id: "app.py" });
+        return g.insert.apply(...args);
+      });
+    }
+    const result = await g.code.index(root);
+    expect(result.skipped.map((s) => [s.path, s.reason])).toEqual([["app.py", "source_taken"]]);
+    expect([statuses(result), await current(g, "OWNS")]).toEqual([{}, ["person:ann -> service:app"]]);
   });
 
   it("retires what an edited, renamed, or deleted file no longer contains", async () => {
