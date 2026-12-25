@@ -3,11 +3,13 @@ import errno
 import json
 import logging
 import re
+import sys
 import threading
 import time
 from dataclasses import replace
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 
 import pytest
 from helpers import empty_reply, fresh_graph, run
@@ -25,6 +27,7 @@ from selfgraph.llm.base import (
     _retry_delay,
     _sends_temperature,
     build_embedder,
+    check_llm_config,
     resolve_llm,
     summarize_error,
 )
@@ -236,6 +239,45 @@ def test_llm_config_masks_the_api_key_when_printed_dumped_or_logged(caplog, monk
     with pytest.raises(Exception, match="stop"):
         run(llm.generate(system="s", user="u", output=_RelationsOut))
     assert sent["api_key"] == secret
+
+
+def test_litellm_is_imported_with_its_local_price_list_unless_the_user_sets_it(monkeypatch, tmp_path):
+    (tmp_path / "litellm.py").write_text(
+        'import os\nCOST_MAP = os.environ.get("LITELLM_LOCAL_MODEL_COST_MAP")\nprovider_list = ["fireworks"]\n'
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    seen = []
+    for preset in (None, "False"):
+        monkeypatch.setitem(sys.modules, "litellm", None)
+        monkeypatch.delitem(sys.modules, "litellm")
+        if preset is None:
+            monkeypatch.delenv("LITELLM_LOCAL_MODEL_COST_MAP", raising=False)
+        else:
+            monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", preset)
+        check_llm_config(LLMConfig(provider="fireworks", model="m"))
+        seen.append(sys.modules["litellm"].COST_MAP)
+    assert seen == ["True", "False"]
+
+
+def test_a_failed_llm_call_says_how_many_times_it_was_tried(monkeypatch):
+    class Busy(Exception):
+        status_code = 503
+
+    calls = []
+
+    async def create(**kwargs):
+        calls.append(kwargs)
+        raise Busy("busy")
+
+    llm = object.__new__(llm_base._UnifiedLLMClient)
+    llm._config, llm._model = LLMConfig(provider="openai", model="m", max_retries=2), "openai/m"
+    llm._built = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    monkeypatch.setattr(llm_base, "_retry_delay", lambda exc, attempt: 0)
+    with pytest.raises(Busy) as caught:
+        run(llm.generate(system="s", user="u", output=_EntityOut))
+    assert len(calls) == 3
+    assert summarize_error(caught.value) == "Busy: busy (after 3 tries)"
+    assert summarize_error(InstructorRetryException(Busy("busy"))) == "Busy: busy"
 
 
 def test_errors_are_summarized_to_one_capped_line_and_gemini_gets_no_temperature():

@@ -6784,6 +6784,7 @@ async function markdownChunking(graph: SelfGraph): Promise<unknown> {
       "# Table\n" + ("| A | B |\n| --- | --- |\n" + "| row | value |\n".repeat(10) + "\n").repeat(4),
       "| Region | FY2024 | FY2023 |\n|---|---|---|\n" + "| Aurora | 917 | 608 |\n".repeat(24),
       "# Setup\n```npm install``` installs it.\n- ```a`\n# Pricing\nbody",
+      "# **Setup** [guide](https://x.y/a) `cli`\n## _Run_ `__init__` on ***snake_case***\nbody",
     ].map((doc) =>
       chunkMarkdown(doc, { max_tokens: 64 }).map((c) => [c.text, c.start_offset, c.end_offset, c.section]),
     ),

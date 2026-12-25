@@ -7895,6 +7895,63 @@ async function sourceSupport(
 }
 
 /**
+ * Delete the stand-in entities that only withdrawn versions of a source stated and no current fact uses.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param sourceId (string): the source that no longer states them.
+ * @param candidates (string[]): the candidate ids, of any kind.
+ * @param standIn (string): the type extraction gives a name it could not type.
+ * @return (Promise<void>): nothing.
+ */
+export async function dropStandIns(
+  runner: Runner,
+  ns: string,
+  sourceId: string,
+  candidates: readonly string[],
+  standIn: string,
+): Promise<void> {
+  const found = new Map(
+    [...(await nodesById(runner, ns, L_ENTITY, [...candidates].sort(comparePy)))].filter(
+      ([, row]) => row.type === standIn && !row.placeholder,
+    ),
+  );
+  if (!found.size) return;
+  const [support, active] = await sourceSupport(runner, ns, sourceId, null, [...found.keys()], true);
+  const micros = (iso: unknown) => epochMicros(fromIso(iso as string)!);
+  const loose = [...found].flatMap(([eid, row]) => {
+    const rows = support.get(eid) ?? [];
+    const kept = rows.some(active) || rows.some((r) => r.created_at && micros(row.created_at) < micros(r.created_at));
+    return rows.length && !kept ? [eid] : [];
+  });
+  if (!loose.length) return;
+  const used = new Set<string>();
+  const current = { to_label: L_ENTITY, current_only: true };
+  for (const edge of [
+    ...(await edgesAt(runner, ns, { ...current, from_label: L_ENTITY }, "from_in", loose)),
+    ...(await edgesAt(runner, ns, { ...current, from_label: L_ENTITY }, "to_in", loose)),
+    ...(await edgesAt(runner, ns, { ...current, from_label: L_PROFILE }, "to_in", loose)),
+  ]) {
+    used.add(edge.from_id);
+    used.add(edge.to_id);
+  }
+  const profiles = loose.map(ids.profileId);
+  for (const edge of await edgesAt(runner, ns, { from_label: L_PROFILE, current_only: true }, "from_in", profiles)) {
+    used.add(edge.props.subject_entity as string);
+  }
+  for (const edge of await preferencesAbout(runner, ns, new Set(loose))) used.add(edge.props.about_entity as string);
+  for (const eid of loose) {
+    const traces = await nodesById(runner, ns, L_TRACE, [...(await tracesTouchingEntities(runner, ns, [eid])).keys()]);
+    if ([...traces.values()].some((trace) => trace.status !== "reversed")) used.add(eid);
+  }
+  await deleteEntities(
+    runner,
+    ns,
+    loose.filter((eid) => !used.has(eid)),
+  );
+}
+
+/**
  * Keep the relations no source withdrew besides one: stated by hand, by a current version of another source, or with no evidence at all.
  *
  * @param runner (Runner): the graph runner.

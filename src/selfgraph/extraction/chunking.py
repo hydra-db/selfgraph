@@ -36,6 +36,10 @@ _CLOSING = re.compile(r"(?:^|[ \t]+)#+$")
 _FENCE = re.compile(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})")
 _FENCE_END = re.compile(r" {0,3}(`{3,}|~{3,})[ \t]*")
 _LIST = re.compile(r"( {0,3})(?:[-*+]|[0-9]{1,9}[.)])(?=[ \t]|$)")
+_CODE_SPAN = re.compile(r"(`+)(.+?)\1")
+_LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
+_STARS = re.compile(r"(\*{1,3})(?=\S)(.+?)(?<=\S)\1")
+_UNDERSCORES = re.compile(r"(?<![A-Za-z0-9])(_{1,3})(?=\S)(.+?)(?<=\S)\1(?![A-Za-z0-9])")
 
 
 def _encoder() -> Encoding | None:
@@ -188,6 +192,26 @@ def chunk_by(text: str, chunking: Chunking, sizes: tuple[int, int] | None = None
     return split(text, max_tokens=sizes[0], overlap_tokens=sizes[1])
 
 
+_MAX_PLAIN_TITLE = 1000
+
+
+def _plain_title(title: str) -> str:
+    """Drop the inline markup of a heading: emphasis keeps its words, a link or image its text, a code span its code.
+
+    @param title (str): the heading text.
+    @return (str): the text without markup, or the text unchanged when it is over 1000 characters.
+    """
+    if len(title) > _MAX_PLAIN_TITLE:
+        return title
+    parts = _CODE_SPAN.split(title)
+    for at in range(0, len(parts), 3):
+        text = _LINK.sub(r"\1", parts[at])
+        while (plain := _UNDERSCORES.sub(r"\2", _STARS.sub(r"\2", text))) != text:
+            text = plain
+        parts[at] = text
+    return "".join(part for at, part in enumerate(parts) if at % 3 != 1)
+
+
 def chunk_markdown(text: str, *, max_tokens: int = 512, overlap_tokens: int | None = None) -> list[Chunk]:
     """Split markdown on ATX headings outside front matter and fenced code into bounded section windows.
 
@@ -221,7 +245,7 @@ def chunk_markdown(text: str, *, max_tokens: int = 512, overlap_tokens: int | No
         elif heading := _HEADING.fullmatch(row):
             level = len(heading.group(1))
             path = [(depth, title) for depth, title in path if depth < level]
-            path.append((level, _CLOSING.sub("", heading.group(2) or "").strip(" \t")))
+            path.append((level, _plain_title(_CLOSING.sub("", heading.group(2) or "").strip(" \t"))))
             sections.append((offset, offset + len(line) + 1, " > ".join(title for _, title in path if title)))
         elif "|" in row and "-" in row and number and (span := _pipe_table(rows, number, offset, len(text))):
             tables.setdefault(sections[-1][0], []).append(span)

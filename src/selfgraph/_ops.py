@@ -7253,6 +7253,50 @@ async def _source_support(
     return support, active
 
 
+async def drop_stand_ins(runner: GraphPrimitives, ns: str, source_id: str, ids: Iterable[str], stand_in: str) -> None:
+    """Delete the stand-in entities that only withdrawn versions of a source stated and no current fact uses.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param source_id (str): the source that no longer states them.
+    @param ids (Iterable[str]): the candidate ids, of any kind.
+    @param stand_in (str): the type extraction gives a name it could not type.
+    @return (None): nothing.
+    """
+    found = await _nodes_by_id(runner, ns, L_ENTITY, sorted(ids))
+    found = {eid: row for eid, row in found.items() if row.get("type") == stand_in and not row.get("placeholder")}
+    if not found:
+        return
+    support, active = await _source_support(runner, ns, source_id, None, list(found), restated=True)
+    loose = [
+        eid
+        for eid, row in found.items()
+        if support.get(eid)
+        and not any(map(active, support[eid]))
+        and all(_known_by(from_iso(r.get("created_at")), from_iso(row["created_at"])) for r in support[eid])
+    ]
+    if not loose:
+        return
+    used = {
+        eid
+        for edge in [
+            *await _edges_into(runner, ns, L_ENTITY, L_ENTITY, "from_in", loose, current_only=True),
+            *await _edges_into(runner, ns, L_ENTITY, L_ENTITY, "to_in", loose, current_only=True),
+            *await _edges_into(runner, ns, L_PROFILE, L_ENTITY, "to_in", loose, current_only=True),
+        ]
+        for eid in (edge["from_id"], edge["to_id"])
+    }
+    profiles = [_ids.profile_id(eid) for eid in loose]
+    for edge in await _edges_into(runner, ns, L_PROFILE, None, "from_in", profiles, current_only=True):
+        used.add(edge["props"]["subject_entity"])
+    used.update(edge["props"]["about_entity"] for edge in await _preferences_about(runner, ns, set(loose)))
+    for eid in loose:
+        traces = await _nodes_by_id(runner, ns, L_TRACE, list(await _traces_touching_entities(runner, ns, [eid])))
+        if any(trace.get("status") != "reversed" for trace in traces.values()):
+            used.add(eid)
+    await delete_entities(runner, ns, [eid for eid in loose if eid not in used])
+
+
 async def _stated_elsewhere(runner: GraphPrimitives, ns: str, source_id: str, ids: list[str]) -> set[str]:
     """Keep the relations no source withdrew besides one: stated by hand, by a current version of another source, or
     with no evidence at all.

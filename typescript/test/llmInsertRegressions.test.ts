@@ -200,6 +200,21 @@ it.each([false, true])(
   },
 );
 
+it("a retry of a failed entities pass keeps a Thing another source states", async () => {
+  const llm = failingEntities();
+  const g = graph({ llm, extraction: "llm" });
+  await g.insert.text("Ann works at Acme.", { source_id: "doc" });
+  await g.insert.facts({ entities: [{ type: "Thing", name: "Ann" }] }, { source_id: "other" });
+  llm.fail = false;
+  await g.insert.text("Ann works at Acme.", { source_id: "doc" });
+  expect((await g.entities.list()).items.map((e) => e.id).sort()).toEqual([
+    "company:acme",
+    "person:ann",
+    "person:bo",
+    "thing:ann",
+  ]);
+});
+
 it("1566 a retry of a failed entities pass keeps what another version of the source states", async () => {
   const llm = failingEntities(true);
   const g = graph({ llm, extraction: "llm" });
