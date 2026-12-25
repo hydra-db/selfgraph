@@ -975,6 +975,7 @@ export class Insert {
       throw new ValidationError("text cannot contain NUL or unpaired surrogate characters");
     }
     requireOptionalText("source_id", options.source_id);
+    if (options.source_id != null) ids.requireIdSize("source", options.source_id);
     const replaceSource = options.replace_source ?? false;
     requireBool("replace_source", replaceSource);
     const force = options.force ?? false;

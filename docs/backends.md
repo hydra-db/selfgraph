@@ -47,6 +47,20 @@ that was still in its first-use setup when `close()` started; it did not run. In
 TypeScript, an unclosed graph on a server store keeps the Node process alive
 ([differences](typescript.md#differences)).
 
+### What a namespace keeps apart
+
+| Separate per namespace | Shared by the whole store |
+|------------------------|---------------------------|
+| Entities, relations, preferences, decisions, and their ids: the same id in two namespaces is two objects | The file or database, its connection, and `read_only` |
+| Sources, source versions, passages, and evidence | Indexes and constraints |
+| History, merge records, and deletion records | The write lock: one per SQLite or Kuzu file, one per HydraDB database |
+| The stored schema and the write tokens | Raw Cypher, which is not scoped to a namespace |
+| `export_snapshot`, `drop_namespace`, and `readiness` | `namespaces()`, which lists every namespace in the store |
+
+A new namespace has no invisible character, is in Unicode NFC form (`café` written
+with one code point for `é`), and is at most 1024 bytes in UTF-8. A namespace that
+already holds data or a schema keeps working under its name.
+
 ## Kuzu is archived upstream
 
 The Kuzu project ([kuzudb/kuzu](https://github.com/kuzudb/kuzu)) is archived on
@@ -239,7 +253,7 @@ node:
 - Its Bolt port is `127.0.0.1:<port>`, with the port from 21000 to 29999. The
   port in `node.json` wins, so a project keeps the port it started on; with no
   `node.json`, for example on a project that has never started a node, the port
-  is taken from the SHA-256 of the folder path. Separate projects use separate
+  is taken from the SHA-256 of the folder's real path, with symlinks resolved. Separate projects use separate
   nodes and separate graphs, and a project whose port another node already holds
   moves to the next free port, which nothing answers Bolt on and which SelfGraph
   can bind, then records it.
@@ -592,6 +606,12 @@ Each project has its own default file, the same for the CLI, the MCP server, and
 | In the home folder or the filesystem root | `~/.selfgraph/default.sqlite` |
 
 - A `.git` in the home folder itself does not make home the project.
+- The file is keyed by the folder's path, not by the repository in it: delete a clone,
+  clone another repository into the same folder, and the old graph opens. SelfGraph
+  keeps a hash of the repository's `origin` URL next to the default store, in
+  `~/.selfgraph/projects/<folder name>-<hash>.origin`, and logs a warning when the
+  folder later holds a repository with another origin. Set `uri` to keep the two graphs
+  apart, or delete that file to keep using the store.
 - `store="kuzu"` uses `.kuzu`, and the local HydraDB node a `.hydradb` folder. With no
   project `.kuzu` file, `store="kuzu"` opens `~/.selfgraph/default.kuzu` from earlier
   releases when it exists ([switching](#switching-from-kuzu-or-sqlite)).

@@ -2728,6 +2728,15 @@ describe("store setup errors", () => {
       }),
     );
     expect(() => new HydraDBStore("http://127.0.0.1:1")).toThrow(/is not a Bolt URI; use bolt:\/\/host:port$/);
+    expect(() => openDriver("localhost:7687", null, {})).toThrow(
+      new StoreError("'localhost:7687' has no scheme; add bolt://, as in bolt://host:port", {
+        code: "invalid_setting",
+        field: "uri",
+      }),
+    );
+    expect(() => openDriver("bolt://u:secret@localhost:99999", null, {})).toThrow(
+      "port 99999 in 'bolt://***@localhost:99999' is outside 1 to 65535",
+    );
     const tokens = Array.from({ length: 80 }, (_, i) => `'T${i}'`).join(", ");
     const syntax = err(
       "Memgraph.ClientError.MemgraphError.MemgraphError",

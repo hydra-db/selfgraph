@@ -632,6 +632,28 @@ def test_a_subcommand_parse_error_names_the_full_command(capsys):
     err = capsys.readouterr().err
     assert "command: selfgraph entity list" in err
     assert "--limit expects an integer, got 'x'" in err
+    assert main(["--store", "kuzu", "--uri", ":memory:", "entity", "get", "t:a", "--as-of", "now"]) == 2
+    assert "command: selfgraph entity get\n" in capsys.readouterr().err
+
+
+def _selfgraph(args, tmp_path, **kwargs):
+    source = str(pathlib.Path(selfgraph.__file__).parents[1])
+    env = {**os.environ, "HOME": str(tmp_path), "SELFGRAPH_TELEMETRY": "false", "PYTHONPATH": source}
+    command = [sys.executable, "-m", "selfgraph", *args]
+    streams = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, **kwargs}
+    return subprocess.run(command, env=env, stdin=subprocess.DEVNULL, text=True, **streams)
+
+
+def test_mcp_warns_that_host_and_port_need_the_http_transport(tmp_path):
+    done = _selfgraph(["--store", "sqlite", "--uri", str(tmp_path / "g.sqlite"), "mcp", "--port", "9999"], tmp_path)
+    assert "warning: --port is ignored without --transport http\n" in done.stderr
+
+
+@pytest.mark.skipif(not os.path.exists("/dev/full"), reason="needs /dev/full")
+def test_an_unwritable_stdout_ends_with_one_error_line(tmp_path):
+    with open("/dev/full", "w") as full:
+        done = _selfgraph(["version"], tmp_path, stdout=full)
+    assert (done.returncode, done.stderr) == (1, "error: cannot write the output to stdout (ENOSPC)\n")
 
 
 def test_an_empty_relation_type_filter_is_rejected_instead_of_listing_every_relation(capsys):

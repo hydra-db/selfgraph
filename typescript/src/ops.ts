@@ -11,11 +11,15 @@ import {
   ValidationError,
 } from "./errors.js";
 import * as ids from "./ids.js";
+import { requireIdSize } from "./ids.js";
+
+export { requireIdSize };
+
 import { casefold, unfold } from "./internal/casefold.js";
 import { warnSchema } from "./internal/execution.js";
 import { dumps, loads, loadsStored } from "./internal/json.js";
 import { log } from "./internal/log.js";
-import { comparePy, deepEqual, isPlainObject, pyRepr, pyStrip, utf8 } from "./internal/py.js";
+import { comparePy, deepEqual, isPlainObject, pyRepr, pyStrip } from "./internal/py.js";
 import { endOfMilli, epochMicros, fromIso, jsonIso, now, toIso } from "./internal/time.js";
 import { ALNUM_CLASS, lower } from "./internal/unicode.js";
 import {
@@ -179,7 +183,6 @@ export const DECISION_CLEARABLE = [
 const LIST_FIELDS: readonly string[] = ["alternative_entities", "steps"];
 const STANCES: readonly Stance[] = [...Stance.options].sort();
 const STATUSES: readonly Status[] = [...Status.options].sort();
-const MAX_ID_BYTES = 1024;
 const ENDPOINT_HINT = "create the entities first, then reference them by id ('type:name')";
 
 export const cleanText = ids.cleanName;
@@ -207,19 +210,6 @@ const idOf = (props: Props): string => props.id as string;
 export function rejectReservedRelType(rtype: string, given: string): void {
   if (EDGE_TYPES.has(rtype)) {
     throw new ValidationError(`relation type ${pyRepr(given)} is reserved for internal use; choose another type`);
-  }
-}
-
-/**
- * Reject an id whose UTF-8 encoding exceeds the storable id size.
- *
- * @param kind (string): the object kind, for the message.
- * @param oid (string): the id.
- */
-export function requireIdSize(kind: string, oid: string): void {
-  const size = utf8(oid).length;
-  if (size > MAX_ID_BYTES) {
-    throw new ValidationError(`${kind} id is too long (${size} bytes); keep ids under ${MAX_ID_BYTES} bytes`);
   }
 }
 

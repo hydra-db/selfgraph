@@ -248,6 +248,34 @@ def _require_namespace(value: object) -> None:
         raise ValidationError("namespace cannot start or end with whitespace")
 
 
+def namespace_problem(value: str) -> str | None:
+    """Check the rules a new namespace follows: no invisible character, NFC form, and at most 1024 bytes.
+
+    @param value (str): a namespace that passed _require_namespace.
+    @return (str | None): why a new namespace cannot have this name, or None when it can.
+    """
+    if _FORMAT.search(value) or _HIDDEN.search(value):
+        return f"namespace {value!r} holds an invisible character; remove it"
+    if normalize_text(value) != value:
+        return f"namespace {value!r} is not in Unicode NFC form, so it would differ from the same text in NFC; use NFC"
+    size = len(value.encode("utf-8"))
+    if size > _MAX_ID_BYTES:
+        return f"namespace is too long ({size} bytes); keep namespaces under {_MAX_ID_BYTES} bytes"
+    return None
+
+
+def _require_id_size(kind: str, oid: str) -> None:
+    """Reject an id whose UTF-8 encoding exceeds the storable id size.
+
+    @param kind (str): the object kind, for the message.
+    @param oid (str): the id.
+    @return (None): nothing; raises ValidationError on an oversized id.
+    """
+    size = len(oid.encode("utf-8"))
+    if size > _MAX_ID_BYTES:
+        raise ValidationError(f"{kind} id is too long ({size} bytes); keep ids under {_MAX_ID_BYTES} bytes")
+
+
 def _require_no_control(label: str, value: str) -> None:
     """Reject text holding a control or surrogate character.
 
@@ -268,6 +296,7 @@ _SYMBOL = LazyPattern(f"[{SYMBOL_CLASS}]+")
 _HIDDEN = re.compile("[\u00ad\u17b4\u17b5\u200b\u2060\u3164\ufeff\uffa0]")
 _TRADE_MARKS = re.compile("[\u00a9\u00ae\u2120\u2122]")
 _NON_IDENT = LazyPattern(rf"[^{WORD_CLASS}{MARK_CLASS}]+")
+_MAX_ID_BYTES = 1024
 _ASCII_GAP = re.compile(r"[^0-9A-Za-z\x80-\U0010ffff]+")
 _DOTTED = LazyPattern(
     rf"(?:(?<![{WORD_CLASS}{MARK_CLASS}])(?<![a-z]\.)|(?<=[{WORD_CLASS}{MARK_CLASS}][a-z]\.))(?:[a-z]\.)+[a-z]\.?$"

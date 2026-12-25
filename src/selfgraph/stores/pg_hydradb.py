@@ -30,9 +30,10 @@ from ..errors import (
     read_only_store,
     redact_uri,
     require_encoded_userinfo,
+    split_scheme,
     unsupported_read,
 )
-from ..ids import normalize_rel_type, slug
+from ..ids import normalize_rel_type, slug, type_name
 from ..models import as_input
 from ..retrieval import mark_partial
 from ..schema import Schema
@@ -40,6 +41,7 @@ from ..schema import Schema
 __all__ = ["PgHydraDBStore"]
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+POSTGRES_SCHEMES = ("postgres", "postgresql")
 _MAX_TIMEOUT_MS = 2**31 - 1
 _NAME_COLUMNS = ("name", "full_name", "display_name", "title", "label", "login", "username")
 _CASTS = {"smallint": "bigint", "integer": "bigint", "bigint": "bigint", "uuid": "uuid"}
@@ -194,12 +196,26 @@ def _refuse(name: str):
     return refuse
 
 
+def require_postgres_uri(uri: object) -> None:
+    """Reject a store URI whose scheme is not postgres or postgresql.
+
+    @param uri (object): the URI.
+    @return (None): nothing; raises ValidationError with code invalid_setting.
+    """
+    if not isinstance(uri, str) or split_scheme(uri)[0].lower() not in POSTGRES_SCHEMES:
+        raise ValidationError(
+            "invalid Postgres address: the 'postgres' store expects a postgresql:// URI",
+            code="invalid_setting",
+            field="uri",
+        )
+
+
 class PgHydraDBStore:
     def __init__(
         self,
         uri: str,
         *,
-        graph: str,
+        graph: str | None = None,
         names: Mapping[str, str] | None = None,
         statement_timeout: float = 10.0,
         seed_limit: int = 200,
@@ -219,6 +235,9 @@ class PgHydraDBStore:
         @param pool_size (int): the most connections the store opens.
         @param namespace (str): the one namespace the rows are read under; a read for another raises ValidationError.
         """
+        require_postgres_uri(uri)
+        if not isinstance(graph, str):
+            raise ValidationError(f"PgHydraDBStore needs a graph string, got {type_name(graph)}", field="graph")
         require_encoded_userinfo(uri)
         if isinstance(pool_size, bool) or not isinstance(pool_size, int) or pool_size < 1:
             raise ValidationError(f"pool_size must be an integer >= 1, got {pool_size!r}", field="pool_size")

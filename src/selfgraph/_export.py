@@ -40,6 +40,7 @@ _OSSIE_TYPES = {
     "json": "String",
 }
 _UNSAFE = re.compile(r'[\\/:*?"<>|#^\[\]\x00-\x1f]')
+_RESERVED = re.compile(r"^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?=\.|$)", re.IGNORECASE)
 _STEM_MAX_BYTES = 200
 
 
@@ -165,7 +166,8 @@ def to_ossie(schema: Schema) -> dict[str, Any]:
 
 
 def _stem(text: str) -> str:
-    """Make a note file name from text, replacing the characters file systems or Obsidian links reject.
+    """Make a note file name from text, replacing the characters file systems or Obsidian links reject, and adding a
+    "-" to a name Windows reserves, such as CON or COM1.
 
     @param text (str): the name.
     @return (str): the file name without extension, or "" when nothing usable is left.
@@ -173,6 +175,7 @@ def _stem(text: str) -> str:
     stem = _UNSAFE.sub("-", text)
     while (trimmed := stem.strip().strip(".")) != stem:
         stem = trimmed
+    stem = _RESERVED.sub(r"\1-", stem)
     raw = stem.encode("utf-8")
     if len(raw) <= _STEM_MAX_BYTES:
         return stem

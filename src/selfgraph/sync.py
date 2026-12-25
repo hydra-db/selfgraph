@@ -195,7 +195,6 @@ class SyncSelfGraph:
         self._loop_lock = threading.RLock()
         self._target = graph
         self.store = graph.store
-        self.namespace = graph.namespace
         self.entities = _SyncEntities(graph.entities, self._run)
         self.relations = _SyncRelations(graph.relations, self._run)
         self.preferences = _SyncPreferences(graph.preferences, self._run)
@@ -205,6 +204,14 @@ class SyncSelfGraph:
         self.insert = _SyncInsert(graph.insert, self._run)
         self.content = self.insert
         self.code = _SyncCode(graph.code, self._run)
+
+    @property
+    def namespace(self) -> str:
+        """The namespace this graph reads and writes, read-only; open another graph for another one.
+
+        @return (str): the namespace.
+        """
+        return self._target.namespace
 
     @property
     def schema(self) -> Schema | None:

@@ -666,6 +666,14 @@ def test_obsidian_vault_strips_leading_and_trailing_dots():
     assert notes == ["Acme.md", "NET.md", "v1.md"]
 
 
+def test_obsidian_vault_renames_file_names_windows_reserves():
+    names = ["CON", "nul", "Com1.txt", "LPT9", "Console", "COM0"]
+    g = fresh_graph("vault_reserved")
+    run(g.insert.facts({"entities": [{"type": "Product", "name": name} for name in names]}))
+    notes = sorted(path for path in run(g.export_obsidian()) if "/" not in path)
+    assert notes == ["COM0.md", "CON-.md", "Com1-.txt.md", "Console.md", "LPT9-.md", "nul-.md"]
+
+
 def test_obsidian_vault_numbers_names_that_collide_after_the_cut():
     g = fresh_graph("vault_clash")
     prefix = "z" * 300

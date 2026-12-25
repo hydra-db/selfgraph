@@ -358,9 +358,24 @@ export function hiddenDriver(store: object, uri: string, auth: BoltAuth, config:
  */
 export function openDriver(uri: string, auth: BoltAuth, config: BoltDriverConfig): Driver {
   requireEncodedUserinfo(uri);
-  const scheme = splitScheme(uri)[0].toLowerCase();
-  if (scheme && !BOLT_SCHEMES.includes(scheme)) {
+  const [rawScheme, address] = splitScheme(uri);
+  const scheme = rawScheme.toLowerCase();
+  if (!scheme) {
+    throw new StoreError(`${pyRepr(maskUri(uri))} has no scheme; add bolt://, as in bolt://host:port`, {
+      code: "invalid_setting",
+      field: "uri",
+    });
+  }
+  if (!BOLT_SCHEMES.includes(scheme)) {
     throw new StoreError(`${pyRepr(maskUri(uri))} is not a Bolt URI; use bolt://host:port`, {
+      code: "invalid_setting",
+      field: "uri",
+    });
+  }
+  const host = address.split(/[/?#]/)[0]!;
+  const port = /:([0-9]+)$/.exec(host.slice(host.lastIndexOf("@") + 1));
+  if (port && !(Number(port[1]) >= 1 && Number(port[1]) <= 65535)) {
+    throw new StoreError(`port ${BigInt(port[1]!)} in ${pyRepr(maskUri(uri))} is outside 1 to 65535`, {
       code: "invalid_setting",
       field: "uri",
     });

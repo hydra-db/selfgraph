@@ -139,6 +139,20 @@ def test_no_store_opens_this_projects_local_hydradb_node(project):
     run(store.close())
 
 
+def test_the_start_command_is_quoted_for_windows_on_windows(monkeypatch):
+    monkeypatch.setattr(os, "name", "nt")
+    line = start_line("C:\\Users\\a b\\p.hydradb", 21000)
+    assert r'"type=bind,\"src=C:\Users\a b\p.hydradb\",dst=/data"' in line and "'" not in line
+
+
+@pytest.mark.skipif(os.name != "posix", reason="symlinks")
+def test_the_node_port_comes_from_the_folders_real_path(tmp_path):
+    (tmp_path / "real").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "real")
+    folder = lambda base: str(tmp_path / base / ".selfgraph" / "projects" / "app-0123456789ab.hydradb")  # noqa: E731
+    assert node_port(folder("link")) == node_port(folder("real"))
+
+
 def test_the_node_stops_cleanly_before_dockers_stop_timeout_even_with_a_client_connected():
     assert " -e GRAPH_GRACEFUL_SHUTDOWN_MS=5000 " in start_line("/p.hydradb", 21000)
 

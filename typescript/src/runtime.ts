@@ -11,6 +11,7 @@ import {
   readFileSync,
   readSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -85,7 +86,7 @@ import { CLOUD_URI, HydraDBCloudStore } from "./stores/hydradbCloud.js";
 import { databasePath, KuzuStore, openHere } from "./stores/kuzu.js";
 import { LadybugStore } from "./stores/ladybug.js";
 import { LocalHydraDBStore } from "./stores/localHydradb.js";
-import { PgHydraDBStore } from "./stores/pgHydradb.js";
+import { PgHydraDBStore, requirePostgresUri } from "./stores/pgHydradb.js";
 import { SQLiteStore } from "./stores/sqlite.js";
 import { clamp, type Level, PRESETS, requireLevel } from "./tiers.js";
 import {
@@ -611,6 +612,15 @@ export async function maintain(graph: SelfGraph, prune: PruneOptions): Promise<s
   return result.note === null ? line : `${line}; ${result.note}`;
 }
 
+const CASELESS_ENV: readonly string[] = [
+  "level",
+  "max_tier",
+  "schema_mode",
+  "resolver",
+  "contradiction",
+  "namespace_from",
+];
+
 /**
  * Read GraphSettings from SELFGRAPH_* environment variables; overrides win when set, and a given LLM key skips both key vars.
  *
@@ -626,9 +636,11 @@ export function settingsFromEnv(
   const keyed = KEY_SETTINGS.some((key) => overrides[key] != null);
   const out: GraphSettings = { ...DEFAULT_SETTINGS };
   for (const key of SETTING_KEYS as Array<keyof GraphSettings>) {
-    const value =
-      overrides[key] ?? (keyed && KEY_SETTINGS.includes(key) ? null : env[`SELFGRAPH_${key.toUpperCase()}`]);
-    if (value != null) Object.assign(out, { [key]: value });
+    const fromEnv = overrides[key] == null && !(keyed && KEY_SETTINGS.includes(key));
+    const value = overrides[key] ?? (fromEnv ? env[`SELFGRAPH_${key.toUpperCase()}`] : null);
+    if (value != null) {
+      Object.assign(out, { [key]: fromEnv && CASELESS_ENV.includes(key) ? (value as string).toLowerCase() : value });
+    }
   }
   return out;
 }
@@ -1115,12 +1127,7 @@ const SERVER_STORES: Record<string, { address: string; build: (uri: string, sett
  * @param database (string | null): the configured graph name.
  */
 function requirePostgres(uri: string, database: string | null): void {
-  if (!["postgres", "postgresql"].includes(splitScheme(uri)[0].toLowerCase())) {
-    throw new ValidationError("invalid Postgres address: the 'postgres' store expects a postgresql:// URI", {
-      code: "invalid_setting",
-      field: "uri",
-    });
-  }
+  requirePostgresUri(uri);
   if (!database) {
     throw new ValidationError(`the 'postgres' store needs the pg_hydradb graph name; pass ${settingHint("database")}`, {
       code: "invalid_setting",
@@ -1293,6 +1300,55 @@ export function defaultStorePath(kind = "kuzu"): string {
 }
 
 /**
+ * The origin remote URL a work tree's .git/config names.
+ *
+ * @param root (string): the work tree.
+ * @return (string | null): the URL, or null when .git is no folder or names no origin.
+ */
+function repoOrigin(root: string): string | null {
+  let text: string;
+  try {
+    text = readFileSync(join(root, ".git", "config"), "utf8");
+  } catch {
+    return null;
+  }
+  const section = /^\s*\[remote "origin"\]([^[]*)/m.exec(text);
+  const url = section ? /^\s*url\s*=\s*(.+?)\s*$/m.exec(section[1]!) : null;
+  return url ? url[1]! : null;
+}
+
+/**
+ * Warn when this project's default store was made for another repository at the same path, else record this one.
+ *
+ * @param store (string): the default store path, for the warning.
+ * @param readOnly (boolean): whether the store opens read-only, which records nothing.
+ */
+function noteOtherRepo(store: string, readOnly: boolean): void {
+  const root = workTree();
+  const origin = root ? repoOrigin(root) : null;
+  if (origin === null) return;
+  const marker = defaultStorePath("origin");
+  const digest = createHash("sha256").update(origin).digest("hex");
+  let recorded: string;
+  try {
+    recorded = pyStrip(readFileSync(marker, "utf8"));
+  } catch (exc) {
+    if ((exc as NodeJS.ErrnoException).code === "ENOENT" && !readOnly) {
+      try {
+        writeFileSync(marker, `${digest}\n`);
+      } catch {}
+    }
+    return;
+  }
+  if (recorded !== digest) {
+    log(
+      `the default store ${pyRepr(store)} was made for another repository at this path; set the uri to a new file to ` +
+        `keep the two graphs apart, or delete ${pyRepr(marker)} to keep using it`,
+    );
+  }
+}
+
+/**
  * This project's Kuzu file, else ~/.selfgraph/default.kuzu, which every project shared in earlier releases.
  *
  * @return (string): the project's Kuzu file, or the shared one when only that exists.
@@ -1363,6 +1419,7 @@ export function buildStore(settings: GraphSettings): GraphStore {
     }
     requireStoreFile(path, readOnly);
     if (!settings.uri && !readOnly) privateDefault(path, kind);
+    if (!settings.uri) noteOtherRepo(path, readOnly);
     return readOnly && path !== ":memory:" && !openHere(path)
       ? new Embedded(path, { read_only: true })
       : new Embedded(path);
@@ -1371,6 +1428,7 @@ export function buildStore(settings: GraphSettings): GraphStore {
     const path = settings.uri || defaultStorePath(kind);
     requireStoreFile(path, readOnly);
     if (!settings.uri && !readOnly) privateDefault(path, kind);
+    if (!settings.uri) noteOtherRepo(path, readOnly);
     return new SQLiteStore(path, { read_only: readOnly, busyTimeout: sqliteBusyTimeout(settings.sqlite_busy_timeout) });
   }
   if (kind === "hydradb" && !settings.uri) return localStore(settings, readOnly);
@@ -1439,6 +1497,7 @@ function localStore(settings: GraphSettings, readOnly: boolean): GraphStore {
   const folder = defaultStorePath("hydradb");
   requireStoreFile(folder, readOnly);
   if (!readOnly) privateDefault(folder, "hydradb");
+  noteOtherRepo(folder, readOnly);
   const local = new LocalHydraDBStore(
     folder,
     settings.database,

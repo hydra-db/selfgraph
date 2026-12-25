@@ -2,7 +2,7 @@ import { ValidationError } from "./errors.js";
 import { dumps } from "./internal/json.js";
 import { FORMAT_CLASS } from "./internal/marks.js";
 import { comparePy, cpLen, isPlainObject, pyRepr, pyStrip } from "./internal/py.js";
-import { parseIso, toIso } from "./internal/time.js";
+import { parseIso, timeProblem, toIso } from "./internal/time.js";
 
 const FORMAT = new RegExp(`[${FORMAT_CLASS}]`, "gu");
 // biome-ignore lint/suspicious/noControlCharactersInRegex: ids and quotes must not hold control characters
@@ -381,6 +381,7 @@ export function requireOptionalText(field: string, value: unknown, lines = false
 export function requireDatetime(field: string, value: unknown): void {
   if (value === null || value === undefined) return;
   if (!(value instanceof Date)) throw new ValidationError(`${field} must be a datetime, got ${typeName(value)}`);
+  if (Number.isNaN(value.getTime())) throw new ValidationError(`${field} is an invalid date`, { field });
   try {
     toIso(value);
   } catch (exc) {
@@ -441,6 +442,8 @@ export function parseTime(value: unknown, field: string, at: Date | null = null,
     const parsed = new Date(
       (at ?? new Date()).getTime() - Number(match[1]) * RELATIVE_MS[match[2] as keyof typeof RELATIVE_MS],
     );
+    if (Number.isNaN(parsed.getTime()))
+      throw new ValidationError(`${field} is outside the representable datetime range`);
     requireDatetime(field, parsed);
     return parsed;
   }
@@ -448,10 +451,7 @@ export function parseTime(value: unknown, field: string, at: Date | null = null,
   try {
     parsed = parseIso(value);
   } catch {
-    throw new ValidationError(
-      `invalid ${field}: ${pyRepr(value)} is not an ISO 8601 date or time (e.g. 2024-01-02T03:04:05Z) or a relative time (e.g. 7d)`,
-      { field },
-    );
+    throw new ValidationError(`invalid ${field}: ${pyRepr(value)} ${timeProblem(value, relative)}`, { field });
   }
   requireDatetime(field, parsed);
   return parsed;

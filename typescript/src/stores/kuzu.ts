@@ -324,11 +324,14 @@ function requireTypedParams(params: Record<string, unknown> | null | undefined, 
  */
 export function databasePath(path: string): string {
   if (path === "" || path === ":memory:") return path;
-  return resolve(
-    path === "~" || path.startsWith("~/") || (process.platform === "win32" && path.startsWith("~\\"))
-      ? join(homedir(), path.slice(1))
-      : path,
-  );
+  const home = path === "~" || path.startsWith("~/") || (process.platform === "win32" && path.startsWith("~\\"));
+  if (!home && path.startsWith("~")) {
+    throw new ValidationError(
+      `cannot open ${pyRepr(path)}: a path starting with ~user is not expanded, so it would make a folder named after it here; write the full path`,
+      { code: "invalid_setting", field: "uri" },
+    );
+  }
+  return resolve(home ? join(homedir(), path.slice(1)) : path);
 }
 
 /**

@@ -168,6 +168,39 @@ export function normalizeText(value: string): string {
   return value.normalize("NFC");
 }
 
+const MAX_ID_BYTES = 1024;
+
+/**
+ * Reject an id whose UTF-8 encoding exceeds the storable id size.
+ *
+ * @param kind (string): the object kind, for the message.
+ * @param oid (string): the id.
+ */
+export function requireIdSize(kind: string, oid: string): void {
+  const size = utf8(oid).length;
+  if (size > MAX_ID_BYTES) {
+    throw new ValidationError(`${kind} id is too long (${size} bytes); keep ids under ${MAX_ID_BYTES} bytes`);
+  }
+}
+
+/**
+ * Check the rules a new namespace follows: no invisible character, NFC form, and at most 1024 bytes.
+ *
+ * @param value (string): a namespace that passed requireNamespace.
+ * @return (string | null): why a new namespace cannot have this name, or null when it can.
+ */
+export function namespaceProblem(value: string): string | null {
+  if (value.search(FORMAT) >= 0 || value.search(HIDDEN) >= 0) {
+    return `namespace ${pyRepr(value)} holds an invisible character; remove it`;
+  }
+  if (normalizeText(value) !== value) {
+    return `namespace ${pyRepr(value)} is not in Unicode NFC form, so it would differ from the same text in NFC; use NFC`;
+  }
+  const size = utf8(value).length;
+  if (size > MAX_ID_BYTES) return `namespace is too long (${size} bytes); keep namespaces under ${MAX_ID_BYTES} bytes`;
+  return null;
+}
+
 /**
  * Drop the invisible characters that never change how a name reads, then NFC-normalize and strip it.
  *

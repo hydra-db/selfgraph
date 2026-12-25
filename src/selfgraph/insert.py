@@ -19,7 +19,15 @@ from ._tracing import insert_attributes, sync_attributes, traced_method
 from .errors import ExtractionError, SelfGraphError, ValidationError
 from .extraction.chunking import Chunking, chunk_sizes, require_chunking
 from .extraction.extractor import LLMExtractor
-from .ids import _require_str, _unstorable, content_hash, normalize_source_text, text_version_id, type_name
+from .ids import (
+    _require_id_size,
+    _require_str,
+    _unstorable,
+    content_hash,
+    normalize_source_text,
+    text_version_id,
+    type_name,
+)
 from .llm.base import summarize_error
 from .models import (
     Extraction,
@@ -219,6 +227,8 @@ class Insert:
         if _unstorable(text):
             raise ValidationError("text cannot contain NUL or unpaired surrogate characters")
         _require_optional_text("source_id", source_id)
+        if source_id is not None:
+            _require_id_size("source", source_id)
         _require_bool("replace_source", replace_source)
         _require_bool("force", force)
         _require_bool("restate", restate)

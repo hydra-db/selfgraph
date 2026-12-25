@@ -21,6 +21,8 @@ import { toJsonable } from "../src/output.js";
 import type { GraphPrimitives } from "../src/protocols.js";
 import { defaultStorePath } from "../src/runtime.js";
 import {
+  ImportReceipt,
+  migrationReceipt,
   type SnapshotEdge,
   type SnapshotEnd,
   type SnapshotNode,
@@ -176,8 +178,9 @@ function suite(spec: StoreSpec) {
     );
     const bad: [unknown, string][] = [
       [{ rows }, "snapshot must be a list of rows, got object"],
-      [[], "snapshot row 0 must be a header with kind 'snapshot' and version 1"],
-      [[{ ...rows[0], version: 2 }], "snapshot row 0 must be a header with kind 'snapshot' and version 1"],
+      [[], "snapshot is empty; it starts with a header row with kind 'snapshot' and version 1"],
+      [[END], "snapshot row 0 is not a header; a snapshot starts with a row with kind 'snapshot' and version 1"],
+      [[{ ...rows[0], version: 2 }], "snapshot version 2 is not supported; this release reads version 1"],
       [
         [rows[0], { ...rows[1], label: "Nope" }, { ...END, nodes: 1 }],
         "snapshot row 1 is not a valid node or edge row",
@@ -534,7 +537,7 @@ it("exports snapshot JSONL that import snapshot restores", () => {
   const count = (kind: string) => rows.filter((row) => row.kind === kind).length;
   const counts = { nodes: count("node"), edges: count("edge") };
   expect(cli("source", ["export", "snapshot", file]).out).toEqual({ file, ...counts });
-  expect(cli("copy", ["import", "snapshot", file]).out).toEqual({ file, ...counts });
+  expect(cli("copy", ["import", "snapshot", file]).out).toEqual({ file, namespace: "copy", ...counts });
   const copied = (cli("copy", ["export", "snapshot"]).out as string).trim().split("\n");
   expect(copied.slice(1)).toEqual(lines.slice(1));
   const cut = join(dir, "cut.jsonl");
@@ -542,6 +545,88 @@ it("exports snapshot JSONL that import snapshot restores", () => {
   const failed = cli("cut", ["import", "snapshot", cut]);
   expect([failed.code, failed.err.split("\n")[0]]).toEqual([2, `error[invalid_argument]: ${CUT}`]);
   expect((cli("cut", ["export", "snapshot"]).out as string).trim().split("\n").length).toBe(2);
+});
+
+it("names the file line of a bad snapshot row and another source namespace", () => {
+  const header = { kind: "snapshot", version: 1, namespace: "elsewhere" };
+  const bad = join(dir, "bad.jsonl");
+  writeFileSync(bad, `\n${[header, { kind: "x" }, END].map((row) => JSON.stringify(row)).join("\n")}`);
+  const failed = cli("lines", ["import", "snapshot", bad]);
+  expect(failed.err.split("\n")[0]).toBe(
+    `error[invalid_argument]: snapshot row 1 is not a valid node or edge row (line 3 of '${bad}')`,
+  );
+  const good = join(dir, "good.jsonl");
+  writeFileSync(good, `${JSON.stringify(header)}\n${JSON.stringify(END)}\n`);
+  const done = cli("lines", ["import", "snapshot", good]);
+  expect(done.out).toEqual({ file: good, namespace: "lines", nodes: 0, edges: 0 });
+  expect(done.err).toContain("the snapshot was exported from namespace 'elsewhere' and is now in 'lines'");
+});
+
+it.skipIf(sqlite === undefined)(
+  "copies a schema-only namespace, reports entities, and refuses a Kuzu target",
+  async () => {
+    const kuzu = join(dir, "schemaonly.kuzu");
+    const team = new SelfGraph(new KuzuStore(kuzu), { namespace: "team" });
+    await team.entities.create("Ann", "Person");
+    await team.close();
+    const typed = new SelfGraph(new KuzuStore(kuzu), {
+      namespace: "typed",
+      schema: { entities: [{ name: "Person" }] },
+    });
+    await typed.entities.create("Bo", "Person");
+    const rows = (await typed.exportSnapshot()).filter(
+      (r) => r.kind === "snapshot" || (r as { label?: string }).label === "GraphSchema",
+    );
+    await typed.dropNamespace({ confirm: "typed" });
+    await typed.importSnapshot([...rows, { kind: "end", nodes: 1, edges: 0 }] as Record<string, unknown>[]);
+    await typed.close();
+    for (const target of ["copy.kuzu", "copy.ladybug"]) {
+      const refused = migrate(["--from", kuzu, "--to", join(dir, target)]);
+      expect([refused.code, refused.err.includes("migrate writes a SQLite file, or a LadybugDB file")]).toEqual([
+        2,
+        true,
+      ]);
+      expect(existsSync(join(dir, target))).toBe(false);
+    }
+    const copied = migrate(["--from", kuzu, "--to", join(dir, "schemaonly.sqlite")]);
+    const out = copied.out as { namespaces: { namespace: string; entities: number; relations: number }[] };
+    expect(out.namespaces.map((n) => [n.namespace, n.entities, n.relations])).toEqual([
+      ["team", 1, 0],
+      ["typed", 0, 0],
+    ]);
+  },
+);
+
+it.skipIf(sqlite === undefined)("copies a namespace whose name a new one could not have", async () => {
+  const kuzu = join(dir, "hidden.kuzu");
+  const hidden = "te\u200bam";
+  const g = new SelfGraph(new KuzuStore(kuzu), { namespace: hidden });
+  await migrationReceipt.run(new ImportReceipt(), () => g.entities.create("Ann", "Person"));
+  await g.close();
+  const out = migrate(["--from", kuzu, "--to", join(dir, "hidden.sqlite")]).out as {
+    namespaces: { namespace: string; entities: number }[];
+  };
+  expect(out.namespaces.map((n) => [n.namespace, n.entities])).toEqual([[hidden, 1]]);
+});
+
+it("limits a new source id to 1024 bytes and keeps a stored longer one usable", async () => {
+  const facts = { entities: [ANN] };
+  const long = "s".repeat(1025);
+  const old = new SelfGraph(new KuzuStore(":memory:"));
+  await old.insert.facts(facts, { source_id: "short-source" });
+  const rows = JSON.parse(JSON.stringify(await old.exportSnapshot()).replaceAll("short-source", long));
+  await old.close();
+  const g = new SelfGraph(new KuzuStore(":memory:"));
+  await g.importSnapshot(rows);
+  const reason = "source id is too long (1025 bytes); keep ids under 1024 bytes";
+  await expect(g.insert.facts(facts, { source_id: long })).rejects.toThrow(reason);
+  await expect(g.insert.text("Ann.", { source_id: long })).rejects.toThrow(reason);
+  expect((await g.sources.list()).items.map((s) => s.source_id)).toEqual([long]);
+  expect((await g.sources.get(long))!.source_id).toBe(long);
+  await g.sources.retire(long);
+  await g.sources.erase(long);
+  expect((await g.sources.list()).items).toEqual([]);
+  await g.close();
 });
 
 it("exports snapshot and facts to stdout for a dash", () => {
