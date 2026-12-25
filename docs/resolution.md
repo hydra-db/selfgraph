@@ -376,8 +376,8 @@ Each match is `{entity, score, matched}`:
 | `name` or `alias` | They are equal only once accents on Latin letters are dropped: `Jose Muller` finds `José Müller`. | 0.95 |
 | `similarity` | Only with `fuzzy`: the lexical similarity of the names reaches 0.92 and `distinct_names` keeps them together. | the similarity |
 
-Matches come highest score first, then by id. `type` keeps one type, ignoring
-case, and a schema alias matches its type. Deleted entities are never returned,
+Matches come highest score first, then by id. `type` keeps one type and its
+schema subtypes, ignoring case, and a schema alias matches its type. Deleted entities are never returned,
 and neither is an entity whose evidence all comes from replaced source versions
 and that no current relation names, such as a function of a deleted file.
 
