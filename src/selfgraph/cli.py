@@ -14,7 +14,7 @@ import sys
 import time
 from collections.abc import AsyncIterator, Callable, Collection, Iterator, Mapping, Sequence
 from contextvars import ContextVar
-from operator import attrgetter
+from operator import attrgetter, itemgetter
 from pathlib import Path
 from typing import Any, NoReturn, TypeVar, cast, get_args
 
@@ -31,6 +31,7 @@ from ._install import (
     _secret,
     apply_changes,
     apply_hooks,
+    change_states,
     install_llm,
     missing_server_packages,
     missing_store_package,
@@ -385,6 +386,18 @@ def _installed_version() -> str:
 
 async def _version(graph, args):
     return {"selfgraph": _installed_version()}
+
+
+async def _doctor(graph, args):
+    """Run every doctor check.
+
+    @param graph (None): not opened, since a check may be that it does not open.
+    @param args (argparse.Namespace): the parsed command, with its settings.
+    @return (dict[str, Any]): the report.
+    """
+    from ._doctor import doctor_report
+
+    return await doctor_report(args.settings)
 
 
 async def _check_citations(graph, args):
@@ -1602,6 +1615,11 @@ def build_parser() -> argparse.ArgumentParser:
         "init", help="check the connection and create the store's indexes or constraints where the backend has them"
     ).set_defaults(func=_init)
     sub.add_parser("version", help="print the installed version").set_defaults(func=_version)
+    sub.add_parser(
+        "doctor",
+        help="check the version, settings, extras, store, and agent configs, each with a fix; writes nothing and "
+        "exits 1 when a check fails",
+    ).set_defaults(func=_doctor, passed=itemgetter("ok"))
     mcp_help = "run the MCP server over stdio or streamable HTTP; it honours the global options listed below"
     mcp = sub.add_parser("mcp", help="run the MCP server over stdio or streamable HTTP", description=mcp_help)
     mcp.add_argument("--transport", choices=["stdio", "http"], default="stdio", help="default stdio")
@@ -1643,6 +1661,11 @@ def build_parser() -> argparse.ArgumentParser:
     ins.add_argument("agents", nargs="*", metavar="AGENT", help=agents_help)
     ins.add_argument("--global", dest="user", action="store_true", help="write the user-level config")
     ins.add_argument("--dry-run", action="store_true", help="print what would change and write nothing")
+    ins.add_argument(
+        "--check",
+        action="store_true",
+        help="print whether each file is what this version writes, write nothing, and exit 1 when one is not",
+    )
     ins.add_argument(
         "--remove",
         action="store_true",
@@ -2665,6 +2688,8 @@ def _install(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
     @param settings (GraphSettings): the effective settings, including inherited environment variables.
     @return (int): the process exit code.
     """
+    if args.check and (args.dry_run or args.remove):
+        raise ValidationError("--check cannot be combined with --dry-run or --remove", field="check")
     command, server_args = server_command()
     changes = plan_install(
         args.agents,
@@ -2681,7 +2706,14 @@ def _install(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
         tools=settings.tools if args.tools is not None else None,
         read_only=args.read_only is True,
         force=args.force,
+        check=args.check,
     )
+    if args.check:
+        states = change_states(changes)
+        lines = [f"{c.agent}: {state} {c.shown}" for c, state, _ in states]
+        lines += dict.fromkeys(f"next: {fix}" for *_, fix in states if fix)
+        print("\n".join(lines), flush=True)
+        return 1 if any(fix for *_, fix in states) else 0
     missing = None if args.remove else missing_server_packages([c.store for c in changes if c.store])
     if missing:
         raise ValidationError(missing, code="missing_package")
@@ -2700,6 +2732,7 @@ def _install(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
 
 
 _CHECKED_STORES = ("sqlite", "kuzu")
+_UNCHECKED = ("migrate", "doctor")
 
 
 def _env_store(given: Mapping[str, str], settings: GraphSettings) -> dict[str, str]:
@@ -2912,7 +2945,7 @@ async def _run_with_diagnostics(args: argparse.Namespace, settings: GraphSetting
     @return (int): the process exit code.
     """
     with _diagnostics(args):
-        if args.command in ("version", "check-citations", "migrate") or args.func in (
+        if args.command in (*_UNCHECKED, "version", "check-citations") or args.func in (
             _schema_from_tables,
             _schema_codegen,
         ):
@@ -2985,9 +3018,9 @@ def main(argv: list[str] | None = None) -> int:
                 code="invalid_setting",
                 field=meant[len("SELFGRAPH_") :].lower(),
             )
-        for name, meant in misspelt:
+        for name, meant in () if args.command == "doctor" else misspelt:
             print(f"warning: {misspelt_env_text(name, meant)}", file=sys.stderr)
-        if args.command != "migrate":
+        if args.command not in _UNCHECKED:
             settings = check_settings(settings)
         args.output = output_mode(args.output, os.environ.get("SELFGRAPH_OUTPUT"), sys.stdout.isatty())
         if args.command == "mcp":

@@ -619,6 +619,91 @@ const json = (path: string): unknown => JSON.parse(readFileSync(path, "utf8"));
 
 beforeAll(buildCli);
 
+const SQLITE = process.getBuiltinModule?.("node:sqlite");
+
+it.skipIf(SQLITE)("fails doctor when this Node cannot open the store and the file does not exist", () => {
+  const { code, checks } = doctorIn(dirs(), ["--store", "sqlite", "--uri", "g.sqlite"]);
+  expect(code).toBe(1);
+  expect(checks.store).toMatchObject({ status: "fail", detail: expect.stringContaining("missing_package") });
+});
+
+it("reports each file with --check and writes nothing", () => {
+  const where = dirs();
+  const missing = install(where, ["claude", "--check"]);
+  expect([missing.code, missing.out[0]]).toEqual([1, "claude: missing .mcp.json"]);
+  expect(existsSync(join(where.project, ".mcp.json"))).toBe(false);
+  expect(install(where, ["claude", "--store", "sqlite", "--tools", "write"]).code).toBe(0);
+  const path = join(where.project, ".mcp.json");
+  const data = JSON.parse(readFileSync(path, "utf8"));
+  data.mcpServers.selfgraph.env.MY_KEY = "kept";
+  writeFileSync(path, JSON.stringify(data));
+  const current = install(where, ["claude", "--check"]);
+  expect([current.code, current.err]).toEqual([0, [""]]);
+  expect(current.out.every((line) => line.startsWith("claude: current "))).toBe(true);
+  data.mcpServers.selfgraph.command = "old-selfgraph";
+  writeFileSync(path, JSON.stringify(data));
+  const before = snapshot(where.project, where.home);
+  const old = install(where, ["claude", "--check"]);
+  expect([old.code, old.out[0]]).toEqual([1, "claude: outdated .mcp.json"]);
+  expect(old.out.at(-1)).toBe("next: selfgraph install claude --tools write --dry-run");
+  expect(snapshot(where.project, where.home)).toEqual(before);
+  unlinkSync(join(serverFolder(where.home), "node_modules", "@modelcontextprotocol/sdk", "package.json"));
+  data.mcpServers.selfgraph.command = where.server.command;
+  writeFileSync(path, JSON.stringify(data));
+  const packages = install(where, ["claude", "--check"]).out;
+  expect(packages).toContain("claude: missing ~/.selfgraph/mcp packages");
+  expect(packages.at(-1)).toMatch(/^next: npm install --prefix .*@modelcontextprotocol\/sdk/);
+  expect(install(where, ["claude", "--check", "--remove"]).code).toBe(2);
+});
+
+/** Run doctor in a project folder. @return (object): the exit code, the rows, and the last row of each name. */
+function doctorIn(where: Where, args: string[]) {
+  const env = { ...NO_SETTINGS, HOME: where.home, USERPROFILE: where.home };
+  const res = runCli(["doctor", ...args], { cwd: where.project, env });
+  const rows = (res.out as { checks: Array<Record<"name" | "status" | "detail", string>> }).checks;
+  return { code: res.code, rows, checks: Object.fromEntries(rows.map((row) => [row.name, row])) };
+}
+
+it.skipIf(!SQLITE)("checks the settings, store, and agent entries with doctor and writes nothing", () => {
+  const where = dirs();
+  const doctor = (args: string[]) => doctorIn(where, args);
+  const store = ["--store", "sqlite", "--uri", "g.sqlite"];
+  const fresh = doctor(store);
+  expect([fresh.code, fresh.checks.store!.status]).toEqual([0, "warn"]);
+  expect(doctor([]).checks.store).toMatchObject({ status: "warn", detail: expect.stringContaining("not set up yet") });
+  expect(doctor(["--no-start-local"]).checks.store!.status).toBe("fail");
+  expect(snapshot(where.project, where.home)).toEqual({});
+  expect(existsSync(join(where.home, ".selfgraph", "projects"))).toBe(false);
+  runCli(["init", ...store], { cwd: where.project, env: { ...NO_SETTINGS, HOME: where.home } });
+  expect(install(where, ["claude", ...store]).code).toBe(0);
+  const ready = doctor(store);
+  expect(ready.code).toBe(0);
+  for (const name of ["settings", "store", "writable", "agents"]) expect(ready.checks[name]!.status).toBe("ok");
+  unlinkSync(join(where.project, "CLAUDE.md"));
+  writeFileSync(join(where.project, "bad.sqlite"), "not a database, only text that is long enough to be read as one");
+  const bad = doctor(["--store", "sqlite", "--uri", "bad.sqlite"]);
+  expect([bad.code, bad.checks.store!.status]).toEqual([1, "fail"]);
+  expect(bad.checks.agents).toMatchObject({ status: "warn", fix: "selfgraph install claude --dry-run" });
+  const invalid = doctor([...store, "--llm-timeout", "never"]);
+  expect([invalid.code, invalid.checks.settings!.status, invalid.checks.store]).toEqual([1, "fail", undefined]);
+});
+
+it("names a config that does not parse or has no command, and an unreadable store folder, with doctor", () => {
+  const where = dirs();
+  writeFileSync(join(where.project, ".mcp.json"), '{"mcpServers": {"selfgraph": {"command": oops}}}');
+  for (const folder of [".codex", ".cursor"]) mkdirSync(join(where.home, folder));
+  writeFileSync(join(where.home, ".codex/config.toml"), '[mcp_servers.selfgraph]\nargs = ["mcp"]\n');
+  writeFileSync(join(where.home, ".cursor/mcp.json"), '{"mcpServers": {"selfgraph": {"url": "http://h/mcp"}}}');
+  mkdirSync(join(where.project, "shut"), { mode: 0o000 });
+  const { rows } = doctorIn(where, ["--store", "sqlite", "--uri", "shut/g.sqlite"]);
+  chmodSync(join(where.project, "shut"), 0o700);
+  expect(rows.filter((row) => row.status === "fail").map((row) => row.detail)).toEqual([
+    expect.stringContaining("cannot read"),
+    "claude: cannot update '.mcp.json': not valid JSON",
+    "codex: the selfgraph entry in '~/.codex/config.toml' has no command",
+  ]);
+});
+
 it("warns for HydraDB without a token", () => {
   const where = dirs();
   const args = ["install", AGENTS[0]!, "--uri", "bolt://127.0.0.1:7687"];

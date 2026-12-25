@@ -324,7 +324,7 @@ function makeCert(folder: string, openssl: string): void {
  * @return (Promise<boolean>): true once the node replies with its Bolt version, false while nothing completes a TLS
  *   handshake; throws StoreError with code store_not_started when a server answers without the certificate.
  */
-async function listening(port: number, folder: string): Promise<boolean> {
+export async function listening(port: number, folder: string): Promise<boolean> {
   const cert = nodeCert(folder);
   const known = existsSync(cert);
   const answer = await new Promise<boolean | null>((done) => {

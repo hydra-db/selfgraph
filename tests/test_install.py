@@ -763,6 +763,91 @@ def snapshot(*roots):
     return {str(p): p.read_bytes() for root in roots for p in sorted(root.rglob("*")) if p.is_file()}
 
 
+def test_check_reports_each_file_and_writes_nothing(capsys, dirs):
+    project, home = dirs
+    before = snapshot(project, home)
+    code, out, _ = install(capsys, "claude", "--check")
+    assert code == 1 and out[0] == "claude: missing .mcp.json" and snapshot(project, home) == before
+    assert install(capsys, "claude", "--store", "sqlite", "--tools", "write")[0] == 0
+    path = project / ".mcp.json"
+    data = json.loads(path.read_text())
+    data["mcpServers"]["selfgraph"]["env"]["MY_KEY"] = "kept"
+    path.write_text(json.dumps(data))
+    code, out, err = install(capsys, "claude", "--check")
+    assert (code, err) == (0, []) and all(line.startswith("claude: current ") for line in out)
+    data["mcpServers"]["selfgraph"]["command"] = "old-selfgraph"
+    path.write_text(json.dumps(data))
+    before = snapshot(project, home)
+    code, out, err = install(capsys, "claude", "--check")
+    assert (code, err) == (1, []) and out[0] == "claude: outdated .mcp.json"
+    assert out[-1] == "next: selfgraph install claude --tools write --dry-run"
+    assert snapshot(project, home) == before
+    assert install(capsys, "claude", "--check", "--remove")[0] == 2
+
+
+def _doctor(capsys, *argv):
+    code = main(["doctor", *argv])
+    report = json.loads(capsys.readouterr().out)
+    return code, {check["name"]: check for check in report["checks"]}
+
+
+def test_doctor_checks_the_settings_store_and_agent_entries_and_writes_nothing(capsys, dirs, monkeypatch):
+    project, home = dirs
+    monkeypatch.setattr("selfgraph._doctor.server_command", lambda: ("selfgraph", ["mcp"]))
+    store = ("--store", "sqlite", "--uri", "g.sqlite")
+    code, checks = _doctor(capsys, *store)
+    assert code == 0 and checks["store"]["status"] == "warn" and "does not exist yet" in checks["store"]["detail"]
+    assert snapshot(project, home) == {}
+    assert main(["init", *store]) == 0 and install(capsys, "claude", *store)[0] == 0
+    code, checks = _doctor(capsys, *store)
+    assert code == 0 and {checks[name]["status"] for name in ("settings", "store", "writable", "agents")} == {"ok"}
+    (project / "CLAUDE.md").unlink()
+    (project / "bad.sqlite").write_text("not a database, only text that is long enough to be read as one")
+    monkeypatch.setenv("SELFGRAPH_NAMESPCE", "x")
+    code, checks = _doctor(capsys, "--store", "sqlite", "--uri", "bad.sqlite")
+    assert code == 1 and checks["store"]["status"] == "fail" and checks["store"]["fix"]
+    assert checks["agents"]["status"] == "warn" and "CLAUDE.md missing" in checks["agents"]["detail"]
+    assert checks["agents"]["fix"] == "selfgraph install claude --dry-run"
+    code, checks = _doctor(capsys, *store, "--llm-timeout", "never")
+    assert code == 1 and checks["settings"]["status"] == "fail" and "store" not in checks
+
+
+def test_doctor_fails_when_the_store_package_is_missing_and_the_file_does_not_exist(capsys, dirs, monkeypatch):
+    project, home = dirs
+    monkeypatch.setitem(sys.modules, "ladybug", None)
+    code, checks = _doctor(capsys, "--store", "ladybug", "--uri", "g.lbug")
+    assert code == 1 and checks["store"]["status"] == "fail"
+    assert "needs the ladybug package" in checks["store"]["detail"]
+    assert snapshot(project, home) == {}
+
+
+def test_doctor_does_not_start_the_local_node(capsys, dirs, monkeypatch):
+    project, home = dirs
+    monkeypatch.setattr("selfgraph._doctor._can_start_node", lambda: True)
+    code, checks = _doctor(capsys)
+    assert code == 0 and checks["store"]["status"] == "warn" and "not set up yet" in checks["store"]["detail"]
+    code, checks = _doctor(capsys, "--no-start-local")
+    assert code == 1 and checks["store"]["status"] == "fail" and snapshot(project, home) == {}
+
+
+def test_doctor_names_a_config_it_cannot_use_and_check_needs_no_package(capsys, dirs, monkeypatch):
+    project, home = dirs
+    monkeypatch.setattr("selfgraph.cli.missing_server_packages", lambda stores: "no mcp package")
+    assert install(capsys, "claude", "--check")[1][0] == "claude: missing .mcp.json"
+    (project / ".mcp.json").write_text('{"mcpServers": {"selfgraph": {"command": oops}}}')
+    (home / ".codex").mkdir()
+    (home / ".codex/config.toml").write_text('[mcp_servers.selfgraph]\nargs = ["mcp"]\n')
+    (home / ".claude.json").write_text('{"mcpServers": {"selfgraph": {"url": "http://h/mcp"}}}')
+    (project / "shut").mkdir(mode=0o000)
+    assert main(["doctor", "--store", "sqlite", "--uri", "shut/g.sqlite"]) == 1
+    checks = json.loads(capsys.readouterr().out)["checks"]
+    assert [row["detail"] for row in checks if row["status"] == "fail"] == [
+        f"cannot read {str(project / 'shut/g.sqlite')!r}",
+        "claude: cannot update '.mcp.json': not valid JSON",
+        "codex: the selfgraph entry in '~/.codex/config.toml' has no command",
+    ]
+
+
 def test_warns_for_hydradb_without_a_token(capsys, dirs, monkeypatch):
     project, _ = dirs
     args = (_install.AGENTS[0], "--uri", "bolt://127.0.0.1:7687")

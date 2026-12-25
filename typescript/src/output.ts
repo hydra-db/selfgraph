@@ -220,6 +220,17 @@ function recordLines(data: unknown, quiet: boolean, color: boolean): string[] | 
   return cursor ? [...rows, `next cursor: ${cursor}`] : rows;
 }
 
+/** Render a doctor report: one line per check with its fix below; quiet lists only the checks that failed. */
+function doctorLines(data: Json, quiet: boolean, color: boolean): string[] {
+  const styles: Record<string, string> = { ok: "green", warn: "yellow", fail: "red" };
+  return (data.checks as Json[])
+    .filter((row) => !quiet || row.status === "fail")
+    .flatMap((row) => [
+      `${paint(row.status.padEnd(4), styles[row.status], color)}  ${row.name}: ${row.detail}`,
+      ...(row.fix ? [`      fix: ${row.fix}`] : []),
+    ]);
+}
+
 /** Render a command's JSON result as a short text summary, or null when the result has no summary. */
 export function summary(
   data: unknown,
@@ -232,6 +243,7 @@ export function summary(
   else if (Array.isArray(d.sources)) lines = syncLines(d, quiet, color);
   else if (has("files", "totals")) lines = codeLines(d, quiet, color);
   else if (has("ready", "reachable")) lines = readinessLines(d, quiet, color);
+  else if (has("ok", "checks") && Object.keys(d).length === 2) lines = doctorLines(d, quiet, color);
   else if (has("source_version") && Array.isArray(d.entities)) lines = insertLines(d, quiet, color);
   else lines = recordLines(data, quiet, color);
   if (lines === null) return null;

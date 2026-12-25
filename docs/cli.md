@@ -126,6 +126,7 @@ such as `curl URL | selfgraph insert facts -` gets the whole input.
 |---------|------|
 | `init` | Checks the connection, creates the store's indexes or constraints where the backend has them, and prints the store and namespace in use. |
 | `version` | Prints the installed version as JSON. `--version` or `-V` prints it bare. |
+| `doctor` | Checks the version, settings, extras, store, and agent configs, each with a fix, and writes nothing. Exits 1 when a check fails. See [`doctor`](#doctor). |
 | `mcp` | Runs the [MCP](mcp.md) server over stdio with the global flags, or over streamable HTTP with `--transport http`, `--host`, `--port`, `--token`, and `--allowed-host` ([over HTTP](mcp.md#over-http)). `--tools` picks the [tool profile](mcp.md#tool-profiles), `--read-only` serves only its read tools, `--pin-namespace` keeps it in one namespace, and `--allow-remote-code` lets `index_code` fetch remote git URLs. |
 | `studio` | Opens [Studio](studio.md), a web app on `127.0.0.1` to browse and repair the graph, with `--port`, `--no-open`, and `--read-only`. Needs the `mcp` extra; Python only. |
 | `install` | Adds the MCP server to an agent's config. See [`install`](#install). |
@@ -191,9 +192,24 @@ also goes to stderr as `selfgraph: CODE: message`. An LLM insert of more than on
 chunk prints `selfgraph: extracting chunk N/M` on stderr. Hints name CLI flags
 rather than library settings ([errors](errors.md#messages)).
 
+### `doctor`
+
+`doctor` prints `ok` and `checks`. Each check has a `name`, a `status` (`ok`, `warn`, or `fail`), a `detail`,
+and a `fix`, the next command or change, or `null`. It still runs when a setting is not valid, takes the
+[connection flags](#connection-flags), and starts no local node. `-q` prints only the checks that failed.
+
+| Check | What it looks at |
+|-------|------------------|
+| `version` | The selfgraph version and the Python or Node that runs it. |
+| `settings` | Every flag and `SELFGRAPH_*` variable is valid, and no variable is misspelt. |
+| `extras` | Which optional packages are installed. Warns when the configured LLM lacks its package, and in Python when `mcp` is missing. |
+| `store` | The store opens read-only and answers one read. A store file not created yet, a local node that is not running but can be started, and a file another process holds are warnings; a missing store package is a failure. Left out when a setting is not valid. |
+| `writable` | The process may write the SQLite, Kuzu, or Ladybug file and its folder. Warns when `SELFGRAPH_READ_ONLY` is on. A server store has no such check, since only a write can tell. |
+| `agents` | One row per agent config with a `selfgraph` entry, with the state of each file as [`install --check`](#install) reports it. A config that does not parse fails, and so does an entry with no `command` or URL. |
+
 ### `install`
 
-`install [AGENT ...] [--global] [--dry-run] [--remove] [--tools PROFILE] [--read-only] [--force]` writes the `selfgraph`
+`install [AGENT ...] [--global] [--dry-run | --check] [--remove] [--tools PROFILE] [--read-only] [--force]` writes the `selfgraph`
 server entry into each agent's MCP config, and a memory block into its
 instructions file.
 
@@ -202,6 +218,7 @@ instructions file.
 | `AGENT` | `claude`, `cursor`, `vscode`, `gemini`, `windsurf`, or `codex`. Default: every agent whose config folder exists in the scope; in a project with none, the one agent set up in the home folder. |
 | `--global` | Write the user-level file instead of the project's. `vscode` has none. |
 | `--dry-run` | Print what would change and write nothing. |
+| `--check` | Print whether each file is `current`, `outdated`, `missing`, or a skill file you `edited`, then the command to run next, and write nothing. Exits 1 when a file is outdated or missing. The tool profile and any settings you added to the entry do not count as outdated. TypeScript also reports missing server packages. Not with `--dry-run` or `--remove`. |
 | `--remove` | Delete the `selfgraph` entry, the Claude Code skill, and the memory block, keeping the rest. A file left with nothing else is deleted, unless it is a symlink. Only the skill files install wrote are deleted, then the skill folder and `.claude/skills/` if left empty. |
 | `--tools PROFILE` | Serve `core`, `write`, `admin`, or `all`. Default: the profile a `--global` entry already has, else `core`. |
 | `--read-only` | Serve only the read tools. A `--global` entry that already is stays read-only on a rerun. |
@@ -641,7 +658,7 @@ code appears by a `hint:` line from
 | Code | Meaning |
 |------|---------|
 | `0` | Success. |
-| `1` | A check that did not pass, after printing its result: `readiness` with `"ready": false` (the store is unreachable or the namespace is empty), `check-citations` with `"ok": false`, and `sync` with a `"failed"` source. A runtime failure: a missing id (`get`, `update`, `delete`, `not_found`), a conflict (`already_exists`), a backend or connection error (`query_failed` and the other store codes), or an LLM error (`extraction_failed` and the other LLM codes). A `get` for a missing id prints the error on stderr and nothing on stdout. The library and MCP return `null` instead. |
+| `1` | A check that did not pass, after printing its result: `readiness` with `"ready": false` (the store is unreachable or the namespace is empty), `check-citations` and `doctor` with `"ok": false`, `install --check` with a file that is outdated or missing, and `sync` with a `"failed"` source. A runtime failure: a missing id (`get`, `update`, `delete`, `not_found`), a conflict (`already_exists`), a backend or connection error (`query_failed` and the other store codes), or an LLM error (`extraction_failed` and the other LLM codes). A `get` for a missing id prints the error on stderr and nothing on stdout. The library and MCP return `null` instead. |
 | `2` | Invalid input or usage, decided by the error code rather than the class: a bad flag or setting (`invalid_argument`, `unknown_key`, `invalid_setting`), a missing schema or a schema violation, a bad cursor, a missing or unreadable file (`insert facts nofile.json`, `--instructions nofile.json`), invalid JSON or `--schema`, `--instructions`, or `--prompts` content, or a malformed prompt template. `invalid_setting` is 2 even when a `StoreError` raises it, such as a `bolt://` URI that the HydraDB driver rejects. |
 | `130` | Interrupted with Ctrl-C. |
 | `141` | The reader of stdout closed early, as with `head`. |

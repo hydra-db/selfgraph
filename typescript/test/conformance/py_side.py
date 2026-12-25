@@ -43,7 +43,7 @@ from selfgraph import (
 from selfgraph._cypher_guard import lexical_problem
 from selfgraph._diagram import subgraph_dot, subgraph_mermaid
 from selfgraph._human import summary
-from selfgraph._install import _merge_toml, apply_changes, hook_block, merge_hook, plan_install
+from selfgraph._install import _merge_toml, apply_changes, change_states, hook_block, merge_hook, plan_install
 from selfgraph._ops import parse_interval, parse_time, store_schema, stored_schema
 from selfgraph._serde import json_iso
 from selfgraph._telemetry import (
@@ -1523,9 +1523,10 @@ def install_url_credentials():
 
 
 def install_edited_skill():
-    """Install the Claude Code skill, edit its memory reference, then run install again and preview it with force.
+    """Install the Claude Code skill, edit its memory reference, then run install again, preview it with force, and
+    check it.
 
-    @return (list[list[str]]): the rerun's output and the forced dry run's output.
+    @return (list[list[str]]): the rerun's output, the forced dry run's output, and the check's states.
     """
     import tempfile
 
@@ -1537,7 +1538,8 @@ def install_edited_skill():
         memory.write_text(memory.read_text(encoding="utf-8") + "my note\n", encoding="utf-8")
         rerun = apply_changes(plan_install(["claude"], **plan), dry_run=False)
         forced = apply_changes(plan_install(["claude"], **plan, force=True), dry_run=True)
-        return [[line for line in out if "/selfgraph/examples/" not in line] for out in (rerun, forced)]
+        states = [f"{c.shown}: {state}" for c, state, _ in change_states(plan_install(["claude"], **plan, check=True))]
+        return [[line for line in out if "/selfgraph/examples/" not in line] for out in (rerun, forced, states)]
 
 
 INSTALL_SMUGGLED = {

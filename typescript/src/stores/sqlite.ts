@@ -118,7 +118,7 @@ const bind = (value: unknown): SQLInputValue =>
  *
  * @return (typeof import("node:sqlite")): the module.
  */
-function loadSqlite(): typeof import("node:sqlite") {
+export function loadSqlite(): typeof import("node:sqlite") {
   const [major = 0, minor = 0] = process.versions.node.split(".").map(Number);
   let sqlite: typeof import("node:sqlite") | undefined;
   try {
