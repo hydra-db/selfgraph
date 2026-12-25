@@ -961,3 +961,81 @@ def test_an_erased_source_gives_back_the_newest_value_and_not_an_older_hand_writ
     for source, left in (("wiki", "Oslo"), ("crm", "Rome")):
         run(g.sources.erase(source))
         assert {e.properties["city"] for e in run(g.entities.list()).items} == {left}
+
+
+def _jobs(name, steps, erase=None):
+    g = fresh_graph(f"sources-1977-{name}", schema=WORKS_AT_SPEC, contradiction="supersede")
+    for source, company, start in steps:
+        works = {**WORKS, "to_entity": f"company:{company.lower()}"}
+        facts = {"entities": [PEOPLE[0], {"type": "Company", "name": company}], "relations": [works]}
+        run(g.insert.facts(facts, source_id=source, event_time=start))
+    if erase:
+        run(g.sources.erase(erase))
+    now = [(r.to_entity, r.event_time.date().isoformat(), r.source_count) for r in run(g.relations.list()).items]
+    past = [
+        [(r.to_entity, r.event_time.date().isoformat()) for r in run(g.relations.list(as_of=f"{year}-06-01")).items]
+        for year in (2005, 2012, 2021, 2024, 2026)
+    ]
+    return now, past
+
+
+@pytest.mark.parametrize("bad", [("Acme", "2025-01-01"), ("Acme", "2005-01-01"), ("Globex", "2004-01-01")])
+def test_1977_erase_leaves_a_shared_relation_as_if_the_source_was_never_inserted(bad):
+    for last in ("2010-01-01", "2022-01-01"):
+        steps = [("hr", "Globex", "2020-01-01"), ("cv", "Acme", last)]
+        clean = _jobs(f"clean-{last}", steps)
+        for at in range(3):
+            with_bad = [*steps[:at], ("bad", *bad), *steps[at:]]
+            assert _jobs(f"erased-{last}-{at}", with_bad, "bad") == clean, (last, at)
+
+
+def test_1977_erase_takes_the_start_off_every_version():
+    g = fresh_graph("sources-1977-versions")
+    acme = relation_id(**WORKS)
+
+    def state(source, start, **properties):
+        facts = {"entities": PEOPLE[:2], "relations": [{**WORKS, "properties": properties}]}
+        run(g.insert.facts(facts, source_id=source, event_time=start))
+
+    state("cv", "2010-01-01")
+    state("bad", "2025-01-01")
+    state("hr", None, team="red")
+    run(g.sources.erase("bad"))
+    versions = run(g.relations.versions(acme))
+    assert {v.event_time.date().isoformat() for v in versions} == {"2010-01-01"}
+    assert [v.properties for v in versions if v.is_current] == [{"team": "red"}]
+
+
+def test_1977_erase_keeps_a_start_another_source_or_a_hand_write_gave():
+    for way, expected in (("source", "2025-01-01"), ("hand", "2010-01-01"), ("update", "2015-01-01"), ("none", None)):
+        g = fresh_graph(f"sources-1977-{way}")
+        acme = relation_id(**WORKS)
+        facts = {"entities": PEOPLE[:2], "relations": [WORKS]}
+        if way in ("hand", "update"):
+            run(g.entities.create("Ann", "Person"))
+            run(g.entities.create("Acme", "Company"))
+            run(g.relations.create(**WORKS, event_time="2010-01-01"))
+        else:
+            run(g.insert.facts(facts, source_id="cv"))
+        run(g.insert.facts(facts, source_id="bad", event_time="2025-01-01"))
+        if way == "source":
+            run(g.insert.facts(facts, source_id="hr", event_time="2025-01-01"))
+        if way == "update":
+            run(g.relations.update(acme, event_time="2015-01-01"))
+        run(g.sources.erase("bad"))
+        start = run(g.relations.get(acme)).event_time
+        assert (start and start.date().isoformat()) == expected, way
+
+
+def test_1977_erase_ends_again_a_relation_only_the_erased_start_brought_back():
+    g = fresh_graph("sources-1977-ended")
+    acme = relation_id(**WORKS)
+    facts = {"entities": PEOPLE[:2], "relations": [WORKS]}
+    run(g.insert.facts(facts, source_id="cv", event_time="2010-01-01"))
+    run(g.relations.end(acme, at="2015-01-01"))
+    run(g.insert.facts(facts, source_id="bad", event_time="2020-01-01"))
+    assert run(g.relations.get(acme)).is_current
+    run(g.sources.erase("bad"))
+    assert run(g.relations.list()).items == []
+    kept = run(g.relations.versions(acme, newest_first=True))[0]
+    assert (kept.event_time.year, kept.invalidated_at.year, kept.invalidated_by) == (2010, 2015, None)

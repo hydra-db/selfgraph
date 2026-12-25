@@ -335,7 +335,7 @@ export async function mergeRelations(
   const values: ops.StatedValues[] = [];
   for (const rel of found) {
     const rows = await ops.scan(ops.nodeListing(runner, ns, L_EVIDENCE, { equals: { target_id: rel.id } }));
-    if (!rows.length && !rel.source_count) rows.push(ops.handRow(rel.properties));
+    if (!rows.length && !rel.source_count) rows.push(ops.handRow(rel.properties, [], rel.event_time));
     evidence.push(...rows.map(decodeEvidence));
     values.push(...rows.map(ops.evidenceValues));
   }

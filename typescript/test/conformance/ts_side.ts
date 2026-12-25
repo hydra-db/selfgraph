@@ -4510,7 +4510,25 @@ async function sourcesErase(graph: SelfGraph): Promise<object> {
   );
   const undone = await capped.sources.erase("bad");
   const history = await capped.relations.versions(ids.relationId(works.from_entity, works.type, works.to_entity));
+  for (const [company, rel, source_id, event_time] of [
+    [people[2]!, moved, "crm", "2022-01-01"],
+    [people[1]!, works, "late", "2025-01-01"],
+  ] as const) {
+    await capped.insert.facts({ entities: [ann, company], relations: [rel] }, { source_id, event_time });
+  }
+  const dated = (await g.store.matchNodes(capped.namespace, "Evidence")).map(
+    (row) => (row.values_json as string) ?? "",
+  );
+  const restarted = await capped.sources.erase("late");
+  const starts: unknown[] = [];
+  for (const rel of [works, moved]) {
+    for (const v of await capped.relations.versions(ids.relationId(rel.from_entity, rel.type, rel.to_entity))) {
+      const times = [v.event_time, v.invalidated_at].map((t) => (t ? jsonIso(t) : null));
+      starts.push([v.revision, v.is_current, v.source_count, ...times]);
+    }
+  }
   return {
+    restarted: [restarted.erased, restarted.restored_relations, dated.sort(), starts],
     plan: counts(plan),
     done: [...counts(done), done.deleted_relation_versions],
     left: (await g.sources.list()).items.map((s) => s.source_id),

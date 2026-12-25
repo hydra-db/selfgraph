@@ -906,19 +906,20 @@ function handRecord(props: Props): Evidence {
  * @param aliases (readonly string[]): an entity's aliases and name.
  * @return (Props): the row.
  */
-export function handRow(properties: Props, aliases: readonly string[] = []): Props {
-  return { ...HAND, ...valuesProps(statedValues(properties, aliases)) };
+export function handRow(properties: Props, aliases: readonly string[] = [], eventTime: Date | null = null): Props {
+  return { ...HAND, ...valuesProps(statedValues(properties, aliases, eventTime)) };
 }
 
 /**
- * The property values and aliases a hand write gave, read from what the entity or relation it wrote stores.
+ * The property values, aliases, and start a hand write gave, read from what the entity or relation it wrote stores.
  *
  * @param props (Props): the stored entity or relation version.
  * @return (StatedValues): the values, as statedValues gives them.
  */
 function handValues(props: Props): StatedValues {
   const names = "name" in props ? [...((props.aliases as string[] | null) ?? []), props.name as string] : [];
-  return statedValues(loadsStored<JsonObject>(props, "properties_json", {}, "object"), names);
+  const start = fromIso(props.event_time as string | null);
+  return statedValues(loadsStored<JsonObject>(props, "properties_json", {}, "object"), names, start);
 }
 
 /** What a hand update set on an entity or relation, and what it removed. */
@@ -927,6 +928,7 @@ interface HandEdit {
   remove_properties?: readonly string[] | null;
   aliases?: readonly string[] | null;
   remove_aliases?: readonly string[] | null;
+  event_time?: Date | null;
 }
 
 /**
@@ -979,6 +981,7 @@ export async function editHand(runner: Runner, ns: string, edits: ReadonlyMap<st
       {
         properties: mergeProps(had.properties ?? {}, edit.properties, edit.remove_properties ?? []),
         aliases: [...(had.aliases ?? []), ...(edit.aliases ?? [])].filter((a) => !edit.remove_aliases?.includes(a)),
+        event_time: toIso(edit.event_time ?? null) ?? had.event_time,
       },
     );
     if (!deepEqual(values, had)) changed.push([evid, { ...row, values_json: dumps(values) }]);
@@ -1021,22 +1024,27 @@ export function movedVia(row: Props, statements: readonly string[]): string[] {
   return dedupList(evidenceVia(row).flatMap((held) => statements.map((s) => viaOf([...words(held), ...words(s)]))));
 }
 
-/** The property values and aliases one statement gave a target, as its evidence record keeps them. */
+/** The property values, aliases, and start one statement gave a target, as its evidence record keeps them. */
 export interface StatedValues {
   properties?: JsonObject;
   aliases?: string[];
+  event_time?: string | null;
 }
 
 /**
- * The property values and aliases one statement gave a target, as its evidence record keeps them.
+ * The property values, aliases, and start one statement gave a target, as its evidence record keeps them.
  *
  * @param properties (Props | null | undefined): the properties stated; a null value clears a key and is left out.
  * @param aliases (readonly string[]): the aliases and surface names stated.
  * @return (StatedValues): properties and aliases, each left out when empty.
  */
-export function statedValues(properties?: Props | null, aliases: readonly string[] = []): StatedValues {
+export function statedValues(
+  properties?: Props | null,
+  aliases: readonly string[] = [],
+  eventTime: Date | null = null,
+): StatedValues {
   const kept = canonProps(Object.fromEntries(Object.entries(properties ?? {}).filter(([, v]) => v !== null)));
-  return addValues({}, { properties: kept, aliases: [...aliases] });
+  return addValues({}, { properties: kept, aliases: [...aliases], event_time: toIso(eventTime) });
 }
 
 /**
@@ -1049,14 +1057,16 @@ export function statedValues(properties?: Props | null, aliases: readonly string
 function addValues(held: StatedValues, more: StatedValues): StatedValues {
   const properties = { ...held.properties, ...more.properties };
   const aliases = dedupList([...(held.aliases ?? []), ...(more.aliases ?? [])]);
+  const start = more.event_time || held.event_time;
   return {
     ...(Object.keys(properties).length ? { properties } : {}),
     ...(aliases.length ? { aliases } : {}),
+    ...(start ? { event_time: start } : {}),
   };
 }
 
 /**
- * The property values and aliases a stored evidence row's statements gave its target.
+ * The property values, aliases, and start a stored evidence row's statements gave its target.
  *
  * @param props (Props): the stored evidence row.
  * @return (StatedValues): properties and aliases, empty for a row that recorded none.
@@ -5018,7 +5028,7 @@ export async function upsertRelations(
     const rtype = ids.normalizeRelType(rel.type);
     rejectReservedRelType(rtype, rtype);
     const rid = rel.id || ids.relationId(rel.from_entity, rtype, rel.to_entity);
-    const own = evidence.map(() => statedValues(rel.properties));
+    const own = evidence.map(() => statedValues(rel.properties, [], rel.event_time ?? defaultEventTime));
     gave.set(rid, [...(gave.get(rid) ?? []), ...(options.values?.[position] ?? own)]);
     return { rid, rtype, rel, evidence, via: options.via === undefined ? null : [...options.via[position]!] };
   });
@@ -5280,7 +5290,7 @@ export async function createRelation(
     prior === null ? new Set([rid]) : new Set(),
     {
       held: prior === null ? new Map() : new Map([[rid, prior.source_count]]),
-      values: args.evidence.length ? null : [statedValues(properties)],
+      values: args.evidence.length ? null : [statedValues(properties, [], args.event_time ?? null)],
       storedProps: newest ? new Map([[rid, newest.props]]) : new Map(),
     },
   );
@@ -5612,13 +5622,20 @@ export async function updateRelations(
   }
   await writeEvidence(runner, ns, records, createdAt);
   const edits = updates.filter(
-    ([, a]) => !a.values && (Object.keys(a.set_properties ?? {}).length || a.remove_properties.length),
+    ([, a]) => !a.values && (Object.keys(a.set_properties ?? {}).length || a.remove_properties.length || a.event_time),
   );
   await editHand(
     runner,
     ns,
     new Map(
-      edits.map(([rid, a]) => [rid, { properties: a.set_properties ?? null, remove_properties: a.remove_properties }]),
+      edits.map(([rid, a]) => [
+        rid,
+        {
+          properties: a.set_properties ?? null,
+          remove_properties: a.remove_properties,
+          event_time: parseTime(a.event_time, "event_time"),
+        },
+      ]),
     ),
   );
   let settled = false;
@@ -7795,6 +7812,200 @@ function unstated(
   return out;
 }
 
+/** The newest edge rows an erase changed the start of, by how they settle again (see restartRelations). */
+interface Restarted {
+  current: EdgeRow[];
+  again: EdgeRow[];
+  withdrawn: EdgeRow[];
+}
+
+/**
+ * Tell which versions of a relation start when only an erased source said so.
+ *
+ * A write stamps its version and its new evidence with one created_at. A version is the erased source's when that
+ * source had stated its start by then, unless other evidence states the same start: written with the version or while
+ * it was the newest, or earlier, when the version was not the erased source's own write.
+ *
+ * @param edges (readonly EdgeRow[]): the relation's versions, oldest first.
+ * @param erased (readonly Props[]): the erased source's evidence rows of the relation.
+ * @param others (readonly Props[]): its other evidence rows.
+ * @return (boolean[]): for each version, true when its start goes.
+ */
+function erasedStarts(edges: readonly EdgeRow[], erased: readonly Props[], others: readonly Props[]): boolean[] {
+  const stating = (rows: readonly Props[], start: unknown): string[] =>
+    rows.filter((r) => evidenceValues(r).event_time === start).map((r) => (r.created_at as string) ?? "");
+  const out: boolean[] = [];
+  edges.forEach((edge, i) => {
+    const start = edge.props.event_time;
+    const written = edge.props.created_at as string;
+    const until = edges[i + 1]?.props.created_at as string | undefined;
+    const by = start ? stating(erased, start).filter((at) => at <= written) : [];
+    const same = start ? stating(others, start) : [];
+    const carried = by.includes(written) || (i > 0 && out[i - 1]! && edges[i - 1]!.props.event_time === start);
+    const during = same.some((at) => at >= written && (until === undefined || at < until));
+    out.push(by.length > 0 && !during && (carried || !same.some((at) => at < written)));
+  });
+  return out;
+}
+
+/**
+ * Give the versions of a relation that an erased source moved the start they would have without it.
+ *
+ * A version takes the start of the one before it, and that one's retirement when the erased source's later start is
+ * what brought the relation back. The first version takes the start of the next one another source or a hand write
+ * dated, or the newest start other evidence states. One left with no start keeps the created_at it would then take
+ * effect at.
+ *
+ * @param edges (readonly EdgeRow[]): the relation's versions, oldest first.
+ * @param erased (readonly Props[]): the erased source's evidence rows of the relation.
+ * @param given (readonly Props[]): its other evidence rows.
+ * @param gone (ReadonlySet<string>): the ids of the deleted facts, whose retirements do not come back.
+ * @return (EdgeRow[]): the changed edge rows, oldest first.
+ */
+function restartedVersions(
+  edges: readonly EdgeRow[],
+  erased: readonly Props[],
+  given: readonly Props[],
+  gone: ReadonlySet<string>,
+): EdgeRow[] {
+  const moved = erasedStarts(edges, erased, given);
+  const madeAt = (row: Props): string => (row.created_at as string) ?? "";
+  const others = [...given].sort((a, b) => comparePy(madeAt(a), madeAt(b)) || comparePy(idOf(a), idOf(b)));
+  const stated = others.map((r) => evidenceValues(r).event_time).filter(Boolean);
+  const out: EdgeRow[] = [];
+  edges.forEach((edge, i) => {
+    const props = { ...edge.props };
+    if (moved[i] && i === 0) {
+      const later = edges.find((_, at) => !moved[at])?.props;
+      props.event_time = (later ? later.event_time : stated.at(-1)) ?? null;
+      if (props.event_time === null) {
+        const first = madeAt(others[0]!);
+        props.created_at = later ? later.created_at : first > madeAt(props) ? first : props.created_at;
+      }
+    } else if (moved[i]) {
+      const before = out[i - 1]!.props;
+      props.event_time = before.event_time ?? null;
+      if (props.event_time === null && edges[i - 1]!.props.event_time !== edge.props.event_time) {
+        props.created_at = before.created_at;
+      }
+      const end = (before.invalidated_known_at || before.invalidated_at) as string | null | undefined;
+      if (end && !gone.has(before.invalidated_by as string) && !others.some((r) => !isHand(r) && madeAt(r) > end)) {
+        props.invalidated_at = before.invalidated_at ?? null;
+        props.invalidated_by = before.invalidated_by ?? null;
+        props.invalidated_known_at = before.invalidated_known_at ?? null;
+        props.is_current = false;
+      }
+    }
+    out.push({ ...edge, props });
+  });
+  return out.filter((edge, i) => !deepEqual(edge.props, edges[i]!.props));
+}
+
+/**
+ * Take the starts only an erased source stated off the relations that stay, in every version.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param erased (readonly Props[]): the erased source's evidence rows.
+ * @param others (readonly Props[]): the other evidence rows of the targets it backs.
+ * @param gone (ReadonlySet<string>): the ids of the deleted facts.
+ * @param caps (ReadonlyMap<string, RelationCap> | null): the schema's max_count limits, or null without a schema.
+ * @return (Promise<Restarted>): the newest edge rows of the relations changed that are current, that a rival at the
+ *   same max_count endpoint retired, and that went back to being retired. One that was ended otherwise is in none, as
+ *   its end stands.
+ */
+async function restartRelations(
+  runner: Runner,
+  ns: string,
+  erased: readonly Props[],
+  others: readonly Props[],
+  gone: ReadonlySet<string>,
+  caps: ReadonlyMap<string, RelationCap> | null,
+): Promise<Restarted> {
+  const byTarget = (rows: readonly Props[]): Map<string, Props[]> => {
+    const held = new Map<string, Props[]>();
+    for (const row of rows) held.set(row.target_id as string, [...(held.get(row.target_id as string) ?? []), row]);
+    return held;
+  };
+  const [said, also] = [byTarget(erased), byTarget(others)];
+  const rids = [...said.keys()].filter(
+    (t) =>
+      also.has(t) &&
+      lower(t.split(":", 1)[0]!) === "relation" &&
+      said.get(t)!.some((row) => evidenceValues(row).event_time),
+  );
+  const newest: EdgeRow[] = [];
+  const withdrawn: EdgeRow[] = [];
+  const writes: EdgeWrite[] = [];
+  for (const [rid, found] of await relationVersions(runner, ns, rids)) {
+    const edges = [...found].sort((a, b) => revisionOf(a) - revisionOf(b));
+    const changed = restartedVersions(edges, said.get(rid)!, also.get(rid)!, gone);
+    if (!changed.length) continue;
+    for (const e of changed) writes.push([e.type, e.from_id, e.to_id, e.props]);
+    const last = edges.at(-1)!;
+    const head = revisionOf(changed.at(-1)!) === revisionOf(last) ? changed.at(-1)! : last;
+    newest.push(head);
+    if (last.props.is_current && !head.props.is_current) withdrawn.push(head);
+  }
+  if (!writes.length) return { current: [], again: [], withdrawn: [] };
+  writes.sort((a, b) => Number(Boolean(a[3].is_current)) - Number(Boolean(b[3].is_current)));
+  await schedule(
+    runner,
+    ns,
+    writes.map(([, , , props]) => props),
+  );
+  for (const batch of batches(writes)) await runner.createEdges(ns, L_ENTITY, L_ENTITY, batch);
+  const retired = newest.filter((e) => !e.props.is_current);
+  const rivals = dedupList(retired.map((e) => (e.props.invalidated_by as string | null) ?? ""));
+  const versions = await relationVersions(
+    runner,
+    ns,
+    rivals.filter((by) => by && !bySource(by)),
+  );
+  const slots = (edge: EdgeRow): string[] =>
+    capSlots(caps ?? new Map(), edge.type, edge.from_id, edge.to_id).map(([key]) => JSON.stringify(key));
+  const again = retired.filter((e) => {
+    const rival = versions.get(e.props.invalidated_by as string)?.[0];
+    return rival !== undefined && slots(e).some((key) => slots(rival).includes(key));
+  });
+  return { current: newest.filter((e) => e.props.is_current), again, withdrawn };
+}
+
+/**
+ * Settle again the max_count endpoints of the relations whose start an erase took back, and bring back what one of
+ * them had retired before it went back to being retired itself.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param restarted (Restarted): the relations' newest edge rows, as restartRelations gives them.
+ * @param caps (ReadonlyMap<string, RelationCap> | null): the schema's max_count limits, or null without a schema.
+ * @param at (Date): the write's timestamp, the created_at of each restored revision.
+ * @param only (Function): given the ids that would come back, reads those that may.
+ * @return (Promise<number>): how many relations came back.
+ */
+async function settleRestarted(
+  runner: Runner,
+  ns: string,
+  restarted: Restarted,
+  caps: ReadonlyMap<string, RelationCap> | null,
+  at: Date,
+  only: (ids: string[]) => Promise<ReadonlySet<string>>,
+): Promise<number> {
+  const edges = [...restarted.current, ...restarted.again, ...restarted.withdrawn];
+  if (!edges.length) return 0;
+  for (const eid of [...new Set(edges.flatMap((e) => [e.from_id, e.to_id]))].sort(comparePy)) {
+    await runner.lockNode(ns, L_ENTITY, eid);
+  }
+  const versions = await relationVersions(runner, ns, dedupList(edges.map((e) => idOf(e.props))));
+  const newest = new Map([...versions].map(([rid, found]) => [rid, newestEdge(found)!]));
+  const isRetired = (e: EdgeRow): boolean => newest.get(idOf(e.props))?.props.is_current === false;
+  const back = await freedBy(runner, ns, restarted.withdrawn.filter(isRetired), only);
+  const held = new Set(back.map((e) => idOf(e.props)));
+  const waiting = restarted.again.filter((e) => isRetired(e) && !held.has(idOf(e.props)));
+  back.push(...waiting.map((e) => newest.get(idOf(e.props))!));
+  return resettleEndpoints(runner, ns, newest.values(), caps, at, false, only, new Set(), false, back);
+}
+
 /**
  * Take the property values and aliases only an erased source stated off the entities and relations that stay,
  * every relation version and earlier entity property set included.
@@ -7880,10 +8091,11 @@ async function unstate(
 /**
  * Erase a stored source for good: retire it, delete the facts only it wrote and the merges that moved its
  * evidence, settle the max_count endpoints and what the LLM judge retired only after those deletes so a fact they
- * displaced comes back from its own start, take the values only it stated off the facts that stay, then delete its
- * evidence, passages, versions, and node. A fact or entity also written without a source is kept, and so is an entity
- * that a kept fact still references, marked KEPT so the next source is not taken for a second writer. Who first wrote
- * a preference or decision that stays is recorded, as HAND or in the sourced_from of its other evidence, since erasing
+ * displaced comes back from its own start, take the values and starts only it stated off the facts that stay (a
+ * relation's start before that settling, so it settles as if the source never moved it), then delete its evidence,
+ * passages, versions, and node. A fact or entity also written without a source is kept, and so is an entity that a
+ * kept fact still references, marked KEPT so the next source is not taken for a second writer. Who first wrote a
+ * preference or decision that stays is recorded, as HAND or in the sourced_from of its other evidence, since erasing
  * the source takes the proof away.
  *
  * @param runner (Runner): the graph runner.
@@ -7978,6 +8190,7 @@ export async function eraseSource(
   const moved = new Map([...heirs].filter((heir): heir is [string, string] => heir[1] !== null));
   const repointed = newest.filter((e) => moved.has(idOf(e.props)));
   await repointRetired(runner, ns, repointed, moved);
+  const restarted = await restartRelations(runner, ns, rows, others, gone, caps);
   counts.restored_relations += await resettleRetired(runner, ns, kept, caps, known, stated);
   const withdrawn = newest.filter((e) => heirs.get(idOf(e.props)) === null);
   const back = await freedBy(runner, ns, withdrawn, stated);
@@ -7993,6 +8206,12 @@ export async function eraseSource(
     false,
     back,
   );
+  counts.restored_relations += await settleRestarted(runner, ns, restarted, caps, known, stated);
+  if (counts.restored_relations) {
+    const live = await liveSources(runner, ns, others);
+    const rids = [...shared].filter((t) => lower(t.split(":", 1)[0]!) === "relation").sort(comparePy);
+    await writeSourceCounts(runner, ns, new Map(rids.map((rid) => [rid, live.get(rid)?.size ?? 0])));
+  }
   for (const pid of kinds.get("preference")!) {
     if ((await typedEdgeVersions(runner, ns, pid, isPreferenceType)).length) {
       deleted.push(await deletePreference(runner, ns, pid));

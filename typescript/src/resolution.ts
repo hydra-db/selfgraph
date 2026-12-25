@@ -2842,7 +2842,7 @@ export async function mergeEntities(
   const raw = new Map<string, Props[]>();
   for (const r of current) {
     const rows = await rowsOf(r.id);
-    raw.set(r.id, rows.length || r.source_count ? rows : [ops.handRow(r.properties)]);
+    raw.set(r.id, rows.length || r.source_count ? rows : [ops.handRow(r.properties, [], r.event_time)]);
   }
   const evidence = new Map([...raw].map(([rid, rows]) => [rid, rows.map(decodeEvidence)] as const));
   const own = await rowsOf(absorbedId);
@@ -4297,7 +4297,7 @@ export async function unmerge(
     const rows = await ops.nodesWhere(runner, ns, L_EVIDENCE, "target_id", [rw.id]);
     const statement = statementOf(rw, rec.id);
     const split = splitEvidence(rows, statement, rec.id, earlier);
-    const stated = ops.statedValues(properties);
+    const stated = ops.statedValues(properties, [], eventTime);
     if (rw.dropped && rw.evidence_via.length) {
       split.carried = evidenceWithVia(rw).map(([ev, via]) => [ev, via, stated]);
     } else if (rw.dropped) {

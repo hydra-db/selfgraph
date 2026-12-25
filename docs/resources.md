@@ -636,8 +636,11 @@ await graph.sources.erase("crm-export-2024")
   and aliases only this source stated, in every version and in the entity's
   earlier property sets: a property goes back to the newest value another
   source states for it, or is dropped when none does, and a value written
-  later by hand or by another source stays. Each evidence record keeps the
-  values its source stated, which is how erase tells them apart. Then it deletes
+  later by hand or by another source stays. A relation's `event_time` that only
+  this source stated goes back to the start it had before, or to one another
+  source states, and its `max_count` endpoints are settled again from there.
+  Each evidence record keeps the values and the start its source stated, which
+  is how erase tells them apart. Then it deletes
   the source's evidence, passages, versions, and the source itself, so `as_of`
   and `search` no longer see them. The
   `SourceEraseResult` carries the `DeleteResult` counts, `erased` (the ids of

@@ -3318,7 +3318,21 @@ async def sources_erase(graph):
     )
     undone = await capped.sources.erase("bad")
     history = await capped.relations.versions(ids.relation_id(**works))
+    for company, rel, source, start in (
+        (people[2], moved, "crm", "2022-01-01"),
+        (people[1], works, "late", "2025-01-01"),
+    ):
+        facts = {"entities": [ann, company], "relations": [rel]}
+        await capped.insert.facts(facts, source_id=source, event_time=start)
+    dated = sorted(row.get("values_json") or "" for row in await g.store.match_nodes(capped.namespace, "Evidence"))
+    restarted = await capped.sources.erase("late")
+    starts = [
+        [v.revision, v.is_current, v.source_count, json_iso(v.event_time), json_iso(v.invalidated_at)]
+        for rel in (works, moved)
+        for v in await capped.relations.versions(ids.relation_id(**rel))
+    ]
     return {
+        "restarted": [restarted.erased, restarted.restored_relations, dated, starts],
         "plan": counts(plan),
         "done": [*counts(done), done.deleted_relation_versions],
         "left": [s.source_id for s in (await g.sources.list()).items],

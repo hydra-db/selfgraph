@@ -629,7 +629,7 @@ async def merge_relations(
     for rel in found:
         rows = await _ops._paged(partial(runner.match_nodes, ns, L_EVIDENCE, equals={"target_id": rel.id}))
         if not rows and rel is not None and not rel.source_count:
-            rows = [_ops.hand_row(rel.properties)]
+            rows = [_ops.hand_row(rel.properties, event_time=rel.event_time)]
         evidence.extend(decode_evidence(row) for row in rows)
         values.extend(_ops.evidence_values(row) for row in rows)
     merged, conflicts = fold_properties(current, found)

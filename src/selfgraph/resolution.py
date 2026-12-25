@@ -2269,7 +2269,8 @@ async def merge_entities(
         ],
     )
     raw = {
-        r.id: await _evidence_rows(runner, ns, r.id) or ([] if r.source_count else [_ops.hand_row(r.properties)])
+        r.id: await _evidence_rows(runner, ns, r.id)
+        or ([] if r.source_count else [_ops.hand_row(r.properties, event_time=r.event_time)])
         for r in current
     }
     evidence = {rid: [decode_evidence(row) for row in rows] for rid, rows in raw.items()}
@@ -3871,7 +3872,7 @@ async def unmerge(
         rows = await _evidence_rows(runner, ns, rw.id)
         statement = _statement_of(rw, rec.id)
         split = _split_evidence(rows, statement, rec.id, earlier)
-        stated = _ops.stated_values(properties)
+        stated = _ops.stated_values(properties, event_time=event_time)
         if rw.dropped and rw.evidence_via:
             split.carried = [(ev, via, stated) for ev, via in _evidence_with_via(rw)]
         elif rw.dropped:

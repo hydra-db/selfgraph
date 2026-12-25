@@ -22,6 +22,7 @@ under Unreleased here.
 
 - A relation, preference, or decision also written without a source stays when a source that states it is edited, retired, or erased, whichever of the two came first; `sources.erase` also keeps the entities and the values that write gave (#1843).
 - `check_citations` reads a number with a superscript, subscript, or fraction as one number: `10²` is held by `10²`, and not by `102` or by a `10` and a `2` apart, and `1½` not by `11/2` (#1864).
+- `sources.erase` takes the erased source's `event_time` off a relation that another source also states, and settles its `max_count` endpoints again from the start that is left. Evidence written before this release does not record a start, so erase leaves those (#1977).
 
 ## 0.4.0
 
