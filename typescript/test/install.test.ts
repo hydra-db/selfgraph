@@ -174,6 +174,37 @@ it("installs, repairs, and removes the skill directory", () => {
   expect(existsSync(target)).toBe(false);
 });
 
+it("adds the session hook in the background, keeps it on a rerun, and removes it alone", () => {
+  const where = dirs();
+  const path = join(where.project, ".claude/settings.json");
+  const other = { matcher: "startup", hooks: [{ type: "command", command: "echo hi" }] };
+  mkdirSync(dirname(path));
+  writeFileSync(path, JSON.stringify({ model: "x", hooks: { SessionStart: [other], Stop: [] } }));
+  const refused = install(where, ["cursor", "--session-hook"]);
+  expect(refused.code).toBe(2);
+  expect(refused.err.join("\n")).toContain("cursor has no session start hook");
+  const before = readFileSync(path, "utf8");
+  const preview = install(where, ["claude", "--session-hook", "--dry-run"]);
+  expect(preview.code).toBe(0);
+  expect(readFileSync(path, "utf8")).toBe(before);
+  expect(preview.out).toContain("+++ b/.claude/settings.json");
+  expect(install(where, ["claude", "--session-hook"]).code).toBe(0);
+  const data = json(path) as { model: string; hooks: { SessionStart: Array<{ hooks: Array<{ command: string }> }> } };
+  expect(data.model).toBe("x");
+  expect(Object.keys(data.hooks)).toEqual(["SessionStart", "Stop"]);
+  expect(data.hooks.SessionStart[0]).toEqual(other);
+  const command = data.hooks.SessionStart[1]!.hooks[0]!.command;
+  expect(command.startsWith('(cd "${CLAUDE_PROJECT_DIR:-.}" && ')).toBe(true);
+  expect(command.endsWith(" code index .) </dev/null >/dev/null 2>&1 & # selfgraph session hook")).toBe(true);
+  if (process.platform !== "win32") {
+    const env = { ...process.env, CLAUDE_PROJECT_DIR: join(where.project, "missing") };
+    expect(spawnSync("sh", ["-c", command], { env, timeout: 10_000 }).status).toBe(0);
+  }
+  expect(install(where, ["claude", "--session-hook"]).out).toContain("claude: unchanged .claude/settings.json");
+  expect(install(where, ["claude", "--remove"]).code).toBe(0);
+  expect(json(path)).toEqual({ model: "x", hooks: { SessionStart: [other], Stop: [] } });
+});
+
 it("keeps skill files edited since install unless forced", () => {
   const where = dirs();
   const rel = ".claude/skills/selfgraph/references/memory.md";

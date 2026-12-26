@@ -50,6 +50,8 @@ __all__ = [
 
 _SERVER = "selfgraph"
 _SKILL = ".claude/skills/selfgraph/SKILL.md"
+_SESSION = ".claude/settings.json"
+_SESSION_TAG = "# selfgraph session hook"
 _MEMORY = "references/memory.md"
 _READ_ONLY_MEMORY = "references/memory-read-only.md"
 _WRITE_MEMORY = "references/memory-write.md"
@@ -685,13 +687,81 @@ def _readiness_script(text: str, server: Mapping[str, str]) -> str:
     @return (str): the script; a value with a ${VAR} reference, which only the agent expands, or a credential is
         left out.
     """
-    exports = "".join(
-        f"export SELFGRAPH_{key.upper()}={shlex.quote(server[key])}\n"
-        for key in _ARG_SETTINGS
-        if server.get(key) and "${" not in server[key] and _secret({key: server[key]}) is None
-    )
+    exports = "".join(f"export {pair}\n" for pair in _store_vars(server))
     head, _, rest = text.partition("\n")
     return f"{head}\n{exports}{rest}"
+
+
+def _store_vars(server: Mapping[str, str]) -> list[str]:
+    """The server entry's store settings as shell assignments, leaving out a ${VAR} reference or a credential.
+
+    @param server (Mapping[str, str]): the settings the server entry starts with.
+    @return (list[str]): one SELFGRAPH_*=value assignment per setting, the value quoted for sh.
+    """
+    return [
+        f"SELFGRAPH_{key.upper()}={shlex.quote(server[key])}"
+        for key in _ARG_SETTINGS
+        if server.get(key) and "${" not in server[key] and _secret({key: server[key]}) is None
+    ]
+
+
+def _session_line(cli: Sequence[str], server: Mapping[str, str]) -> str:
+    """The command a Claude Code SessionStart hook runs to index the project again in the background, never failing.
+
+    @param cli (Sequence[str]): the command that runs the CLI.
+    @param server (Mapping[str, str]): the settings the server entry starts with, so the index opens the same store.
+    @return (str): the command, ending in the tag that marks it as this install's.
+    """
+    run = " ".join([*_store_vars(server), *(shlex.quote(part) for part in [*cli, "code", "index", "."])])
+    return f'(cd "${{CLAUDE_PROJECT_DIR:-.}}" && {run}) </dev/null >/dev/null 2>&1 & {_SESSION_TAG}'
+
+
+def _merge_session(text: str | None, line: str | None, shown: str, drop: bool) -> str | None:
+    """Set or remove this install's SessionStart hook in a Claude Code settings file, keeping every other setting.
+
+    @param text (str | None): the file's text, or None when it does not exist.
+    @param line (str | None): the hook's command, or None to remove it.
+    @param shown (str): the file as shown to the user.
+    @param drop (bool): return None instead of the emptied text when nothing else is left.
+    @return (str | None): the new text, the old one when nothing changes, or None when nothing else is left.
+    """
+    try:
+        data = _json_object(text, shown)
+        hooks = data.get("hooks", {})
+        if not isinstance(hooks, dict):
+            raise ValidationError(f"cannot update {shown!r}: hooks is not an object")
+        groups = hooks.get("SessionStart", [])
+        if not isinstance(groups, list):
+            raise ValidationError(f"cannot update {shown!r}: hooks.SessionStart is not a list")
+    except ValidationError:
+        if line is None:
+            return text
+        raise
+    placed = line is None
+    kept = []
+    for group in groups:
+        inner = group.get("hooks") if isinstance(group, dict) else None
+        if not isinstance(inner, list):
+            kept.append(group)
+            continue
+        rest = []
+        for hook in inner:
+            if not isinstance(hook, dict) or not str(hook.get("command", "")).endswith(_SESSION_TAG):
+                rest.append(hook)
+            elif not placed:
+                rest.append({**hook, "command": line})
+                placed = True
+        if rest or not inner:
+            kept.append({**group, "hooks": rest})
+    if not placed:
+        kept.append({"hooks": [{"type": "command", "command": line}]})
+    if kept == groups:
+        return text
+    hooks = {**hooks, "SessionStart": kept} if kept else {k: v for k, v in hooks.items() if k != "SessionStart"}
+    new = {**data, "hooks": hooks} if hooks else {k: v for k, v in data.items() if k != "hooks"}
+    if drop and not new:
+        return None
+    return json.dumps(new, indent=2, ensure_ascii=False) + "\n"
 
 
 def _absolute_uri(settings: Mapping[str, str], cwd: Path) -> dict[str, str]:
@@ -874,6 +944,24 @@ def _dropped(old: str, new: str, key: str | None, shown: str, project: bool | No
     return [f"install drops {item} from the selfgraph entry in {shown!r}" for item in dict.fromkeys(items)]
 
 
+def _json_object(text: str | None, shown: str) -> dict[str, Any]:
+    """Parse a JSON config that must hold an object.
+
+    @param text (str | None): the file's text, or None when it does not exist.
+    @param shown (str): the file as shown to the user.
+    @return (dict[str, Any]): the object, empty when the file is missing or blank.
+    """
+    if not text or not text.strip():
+        return {}
+    try:
+        data = parse_json(text)
+    except ValidationError:
+        raise ValidationError(f"cannot update {shown!r}: not valid JSON") from None
+    if not isinstance(data, dict):
+        raise ValidationError(f"cannot update {shown!r}: not a JSON object")
+    return data
+
+
 def _merge(
     text: str | None,
     key: str,
@@ -892,14 +980,7 @@ def _merge(
     @param project (bool | None): a project config, which keeps only enabled and the variables _kept_env allows.
     @return (str | None): the new text, the old one when nothing changes, or None when nothing else is left.
     """
-    data: Any = {}
-    if text and text.strip():
-        try:
-            data = parse_json(text)
-        except ValidationError:
-            raise ValidationError(f"cannot update {shown!r}: not valid JSON") from None
-        if not isinstance(data, dict):
-            raise ValidationError(f"cannot update {shown!r}: not a JSON object")
+    data = _json_object(text, shown)
     servers = data.get(key)
     if servers is not None and not isinstance(servers, dict):
         raise ValidationError(f"cannot update {shown!r}: {key} is not an object")
@@ -1324,6 +1405,31 @@ def _agents(names: Sequence[str], user: bool, roots: Mapping[str, Path]) -> list
     return agents
 
 
+def _session_change(
+    name: str, root: Path, scope: str, cli: Sequence[str], server: Mapping[str, str], remove: bool, session_hook: bool
+) -> list[Change]:
+    """Plan the Claude Code settings file that holds the SessionStart hook, when --session-hook or --remove asks.
+
+    @param name (str): the agent.
+    @param root (Path): the folder of the scope install writes.
+    @param scope (str): project or user.
+    @param cli (Sequence[str]): the command that runs the CLI.
+    @param server (Mapping[str, str]): the settings the server entry starts with.
+    @param remove (bool): take the hook out instead of adding it.
+    @param session_hook (bool): whether --session-hook was passed.
+    @return (list[Change]): the change, or none when the agent or the flags leave the file alone.
+    """
+    if session_hook and name != "claude":
+        raise ValidationError(f"{name} has no session start hook; --session-hook works only for claude", field="agents")
+    if name != "claude" or not (session_hook or remove):
+        return []
+    path = root / _SESSION
+    shown = _SESSION if scope == "project" else f"~/{_SESSION}"
+    old = _read(path, shown)
+    new = _merge_session(old, None if remove else _session_line(cli, server), shown, not path.is_symlink())
+    return [Change(name, path, shown, new, new != old)] if new != old or session_hook else []
+
+
 def plan_install(
     names: Sequence[str],
     *,
@@ -1338,6 +1444,7 @@ def plan_install(
     tools: str | None = None,
     read_only: bool = False,
     force: bool = False,
+    session_hook: bool = False,
 ) -> list[Change]:
     """Work out every file install would write or remove, reading them all before anything is written.
 
@@ -1353,6 +1460,7 @@ def plan_install(
     @param tools (str | None): the tool profile to serve, or None to keep the entry's.
     @param read_only (bool): serve read-only; a user entry that already is stays read-only.
     @param force (bool): overwrite skill files edited since install wrote them.
+    @param session_hook (bool): also add a Claude Code SessionStart hook that indexes the project's code.
     @return (list[Change]): one change per file, in output order.
     """
     settings = _absolute_uri(settings, cwd) if user else settings
@@ -1465,6 +1573,7 @@ def plan_install(
                         name, path, shown, new, changed, files, store, private, holds_secret, server, where, kept, trust
                     )
                 )
+        changes += _session_change(name, roots[scope], scope, [command, *args[:-1]], started, remove, session_hook)
     for warning in dropped:
         write_stderr(f"warning: {warning}")
     if sqlite:

@@ -453,6 +453,32 @@ def test_skill_directory_is_installed_repaired_and_removed(capsys, dirs):
     assert not target.exists()
 
 
+def test_session_hook_is_added_in_the_background_kept_on_rerun_and_removed_alone(capsys, dirs):
+    project, _ = dirs
+    path = project / ".claude/settings.json"
+    other = {"matcher": "startup", "hooks": [{"type": "command", "command": "echo hi"}]}
+    path.parent.mkdir()
+    path.write_text(json.dumps({"model": "x", "hooks": {"SessionStart": [other], "Stop": []}}))
+    code, _, err = install(capsys, "cursor", "--session-hook")
+    assert code == 2 and "cursor has no session start hook" in "\n".join(err)
+    before = path.read_text()
+    code, out, _ = install(capsys, "claude", "--session-hook", "--dry-run")
+    assert code == 0 and path.read_text() == before and "+++ b/.claude/settings.json" in out
+    assert install(capsys, "claude", "--session-hook")[0] == 0
+    data = json.loads(path.read_text())
+    assert data["model"] == "x" and list(data["hooks"]) == ["SessionStart", "Stop"]
+    assert data["hooks"]["SessionStart"][0] == other
+    command = data["hooks"]["SessionStart"][1]["hooks"][0]["command"]
+    assert command.startswith('(cd "${CLAUDE_PROJECT_DIR:-.}" && ')
+    assert command.endswith(" code index .) </dev/null >/dev/null 2>&1 & # selfgraph session hook")
+    if os.name != "nt":
+        env = {**os.environ, "CLAUDE_PROJECT_DIR": str(project / "missing")}
+        assert subprocess.run(["sh", "-c", command], env=env, timeout=10).returncode == 0
+    assert "claude: unchanged .claude/settings.json" in install(capsys, "claude", "--session-hook")[1]
+    assert install(capsys, "claude", "--remove")[0] == 0
+    assert json.loads(path.read_text()) == {"model": "x", "hooks": {"SessionStart": [other], "Stop": []}}
+
+
 def test_rerun_keeps_edited_skill_files_unless_forced(capsys, dirs):
     project, _ = dirs
     rel = ".claude/skills/selfgraph/references/memory.md"
