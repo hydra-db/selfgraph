@@ -18,7 +18,15 @@ from functools import partial
 from typing import Any, TypeVar
 
 from .._serde import L_ENTITY
-from ..errors import StoreError, TransientError, mask_uri, split_scheme, stored_data_error
+from ..errors import (
+    StoreError,
+    TransientError,
+    ValidationError,
+    mask_uri,
+    missing_store,
+    split_scheme,
+    stored_data_error,
+)
 from ..ids import quote_label, require_identifier
 from ..models import CypherResult, JsonValue
 from ..protocols import StorePlan
@@ -284,6 +292,8 @@ class SQLiteStore(AutoCommitStore):
                 code="invalid_setting",
                 field="uri",
             )
+        if "\x00" in path:
+            raise ValidationError("path cannot hold a NUL character", field="uri")
         path = os.path.expanduser(path) or ":memory:"
         self._read_only = read_only and path != ":memory:"
         self.path = path if path == ":memory:" else os.path.abspath(path)
@@ -300,6 +310,8 @@ class SQLiteStore(AutoCommitStore):
         @return (ThreadPoolExecutor): the worker.
         """
         if self._worker is None:
+            if self._conn is None and self._read_only and not os.path.exists(self.path):
+                raise missing_store(f"no store exists at {self.path!r}", "uri")
             worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="selfgraph-sqlite")
             try:
                 if self._conn is None:

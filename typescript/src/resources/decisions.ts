@@ -156,6 +156,7 @@ export class Decisions extends Resource {
   async update(id: string, fields: DecisionUpdateFields): Promise<DecisionTrace> {
     checkOptions("decisions.update", fields, UPDATE_KEYS);
     ops.validateOwnId("decision", id);
+    ops.requireNonNull(fields, null, ops.DECISION_CLEARABLE);
     const out: ops.UpdateTraceFields = {};
     for (const [key, value] of Object.entries(fields)) {
       if (value === undefined) continue;

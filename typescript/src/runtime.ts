@@ -40,7 +40,7 @@ import {
 import { checkPrompts } from "./extraction/prompts.js";
 import type { SyncOptions } from "./insert.js";
 import { casefold } from "./internal/casefold.js";
-import { blankLexicalTokens } from "./internal/cypherGuard.js";
+import { referencedParams } from "./internal/cypherGuard.js";
 import { descriptorPath, realPath } from "./internal/filePath.js";
 import { ANY, DIRS, Glob, literal, NAME_STAR, PATH_STAR, type Token } from "./internal/glob.js";
 import { log } from "./internal/log.js";
@@ -98,6 +98,7 @@ import {
   requireCleanJson,
   requireNamespace,
   suggestKey,
+  typeName,
 } from "./validate.js";
 
 export { version } from "../package.json";
@@ -192,7 +193,6 @@ const IGNORED_BY_STORE: Record<string, ReadonlyArray<IgnorableSetting>> = {
 };
 const FALKOR_SCHEMES = ["redis", "rediss", "falkor", "falkors"];
 const FALKOR_ADDRESS = "host:port or a redis://, rediss://, falkor://, or falkors:// URL";
-const PARAM_REF = new RegExp(`\\$([${PY_WORD_CLASS}]+)`, "gu");
 
 export const NAMESPACE_SOURCES = ["branch", "worktree", "off"];
 export const SETTING_KEYS = Object.keys(DEFAULT_SETTINGS);
@@ -982,12 +982,7 @@ export async function checkedCypher(
  */
 export function bindParams<T>(query: string, params: Record<string, T> | null | undefined): Record<string, T> {
   const given = params ?? {};
-  const referenced = [...new Set(Array.from(blankLexicalTokens(query).matchAll(PARAM_REF), (m) => m[1]!))];
-  const missing = referenced.filter((name) => !Object.hasOwn(given, name));
-  if (missing.length) {
-    const noun = missing.length === 1 ? "parameter" : "parameters";
-    throw new ValidationError(`missing ${noun} ${missing.map((name) => `$${name}`).join(", ")}`);
-  }
+  const referenced = referencedParams(query, given);
   return Object.fromEntries(Object.entries(given).filter(([key]) => referenced.includes(key)));
 }
 
@@ -1139,6 +1134,12 @@ export const STORES: readonly string[] = [...Object.keys(SERVER_STORES), ...FILE
  * @return (string): the lowercase store name.
  */
 export function storeKind(settings: GraphSettings): string {
+  if (settings.store != null && typeof settings.store !== "string") {
+    throw new ValidationError(
+      `store takes a store name such as 'sqlite', got ${typeName(settings.store)}; pass a store object to SelfGraph(...) instead`,
+      { code: "invalid_setting", field: "store" },
+    );
+  }
   return (settings.store || "hydradb").toLowerCase();
 }
 

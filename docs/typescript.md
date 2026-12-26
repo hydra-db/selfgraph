@@ -32,7 +32,9 @@ optional feature is a peer package:
 | `@opentelemetry/api` | OpenTelemetry spans ([Tracing](tracing.md)). |
 | `web-tree-sitter` plus the grammar packages of your languages | [Code](code.md#typescript-install) indexing, at the versions in `package.json`. |
 
-An app that imports the SDK bundles with webpack or esbuild, as ESM or CommonJS.
+The package is for servers: it has no browser build. An app that imports the
+SDK bundles with esbuild, as ESM or CommonJS, which the test suite checks; other
+bundlers are not tested.
 The bundle loads these peers from `node_modules` at run time rather than
 including them, so install the ones you use where the bundle runs. The same goes
 for the `neo4j-driver` dependency, which loads only when a Neo4j, Memgraph, or
@@ -92,7 +94,12 @@ unchanged.
 `await using` needs TypeScript 5.2+ or Node 24+. In plain JavaScript on Node 20
 to 22, call `await graph.close()` in a `finally` block.
 
-**Values.** Timestamps are `Date` objects. Inputs also accept ISO text. A `null`
+**Values.** Timestamps are `Date` objects. Inputs also accept ISO text.
+`JSON.stringify` on a result writes each `Date` with milliseconds only, so the
+microseconds the graph stores are lost; `toJsonable` keeps them. To read stored
+JSON back as a typed result, parse it and turn the time fields back into `Date`
+objects yourself, for example with `new Date(entity.created_at)`; the package has
+no helper for it, and a string property that looks like a time stays a string. A `null`
 inside `properties` removes that key. The `steps`, `alternative_entities`, and
 `remove_properties` options take arrays; a `Set` or generator raises
 `ValidationError`, as a non-list does in Python.

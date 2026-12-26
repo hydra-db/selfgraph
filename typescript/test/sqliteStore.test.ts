@@ -69,6 +69,14 @@ function otherProcess(path: string) {
   };
 }
 
+it.skipIf(sqlite === undefined)("refuses a read-only open of a missing file with database_not_found", () => {
+  const path = join(dir, "none-read-only.sqlite");
+  expect(() => new SQLiteStore(path, { read_only: true })).toThrow(
+    expect.objectContaining({ code: "database_not_found", field: "uri" }),
+  );
+  expect(existsSync(path)).toBe(false);
+});
+
 it("raises missing_package on a Node older than 22.13", () => {
   vi.stubGlobal("process", { ...process, versions: { ...process.versions, node: "22.12.0" } });
   expect(() => new SQLiteStore(":memory:")).toThrow(
@@ -76,7 +84,19 @@ it("raises missing_package on a Node older than 22.13", () => {
       code: "missing_package",
       message:
         "SQLiteStore needs node:sqlite, built into Node 22.13 and later; upgrade Node to use it, " +
-        'or pass store: "kuzu" (or SELFGRAPH_STORE=kuzu)',
+        'or use new KuzuStore(path), or pass store: "kuzu" (or SELFGRAPH_STORE=kuzu)',
+    }),
+  );
+});
+
+it("does not tell a Bun user to upgrade Node when node:sqlite is missing", () => {
+  vi.stubGlobal("process", { ...process, versions: { ...process.versions, node: "22.12.0", bun: "1.2.0" } });
+  expect(() => new SQLiteStore(":memory:")).toThrow(
+    expect.objectContaining({
+      code: "missing_package",
+      message:
+        "SQLiteStore needs node:sqlite, which Bun does not provide; " +
+        'use new KuzuStore(path), or pass store: "kuzu" (or SELFGRAPH_STORE=kuzu)',
     }),
   );
 });

@@ -6,7 +6,7 @@ from typing import Literal, get_args
 from pydantic import TypeAdapter
 
 from ._payload import context_payload, quote_fence
-from .errors import ValidationError
+from .errors import SelfGraphError, ValidationError
 from .extraction.chunking import count_tokens
 from .models import ContextData, ContextRecord
 
@@ -83,7 +83,12 @@ def render_context(renderer: ContextFormat | ContextRenderer, data: ContextData,
         return "\n".join(map(_markdown_line, data.records))
     if renderer == "json":
         return _RECORDS.dump_json(data.records).decode()
-    rendered = renderer(data)
+    try:
+        rendered = renderer(data)
+    except SelfGraphError:
+        raise
+    except Exception as exc:
+        raise ValidationError(f"context renderer failed: {exc}", field="context_format") from exc
     if not isinstance(rendered, str):
         raise ValidationError("context renderer must return a string", field="context_format")
     return rendered

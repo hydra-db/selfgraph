@@ -160,6 +160,14 @@ real path. Symlinks to a folder are not affected.
   in a value was in `missing`, and the verdict was `partial` or `not_answerable`. After: its
   status is `value`, and the verdict can be `answerable` or `uncertain`. To treat it as before,
   look for the status `value` in `terms`.
+- `run_cypher` on Kuzu and LadybugDB fails with `missing parameter $name`. Before: the
+  query ran with the parameter unbound and could return every row. After: pass a value for
+  each `$name` in the query.
+- `SQLiteStore(path, read_only=True)` on a missing file fails with `database_not_found`.
+  Before: `store_unreachable`. After: check for the new code.
+- Python modules log to child loggers such as `selfgraph.retrieval`. Handlers and levels on
+  `selfgraph` still apply. Before: `record.name` was always `selfgraph`. After: a filter
+  that compares the name, or one added to the `selfgraph` logger, has to go on a handler.
 
 ## Changed ids
 

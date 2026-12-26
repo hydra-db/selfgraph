@@ -33,7 +33,7 @@ from ._common import Resource
 
 __all__ = ["Maintenance"]
 
-_log = logging.getLogger("selfgraph")
+_log = logging.getLogger(__name__)
 _SKEW = timedelta(minutes=1)
 _UNSCORED = f"no items have a relevance score yet; {DECAY_HINT}"
 _SURVIVOR_RULE = (

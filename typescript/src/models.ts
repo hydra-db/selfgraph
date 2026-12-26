@@ -17,6 +17,7 @@ import {
   requireNoControl,
   requireUnit,
   suggestKey,
+  typeName,
 } from "./validate.js";
 
 export type JsonValue =
@@ -52,23 +53,27 @@ export const DEFAULT_STATUS: Status = "completed";
 
 export const LLM_DEFAULTS = { temperature: 0, max_retries: 3, timeout: 120, concurrency: 4, max_tokens: 8192 } as const;
 
-export const DateTimeInput = z.union([z.date(), z.string()]).transform((value, ctx) => {
-  if (value instanceof Date) {
-    if (Number.isNaN(value.getTime())) {
-      ctx.addIssue({ code: "custom", message: "invalid date" });
+export const DateTimeInput = z
+  .union([z.date(), z.string()], {
+    error: (issue) => `expected an ISO 8601 string or a datetime, got ${typeName(issue.input)}`,
+  })
+  .transform((value, ctx) => {
+    if (value instanceof Date) {
+      if (Number.isNaN(value.getTime())) {
+        ctx.addIssue({ code: "custom", message: "invalid date" });
+        return z.NEVER;
+      }
+      return value;
+    }
+    try {
+      const parsed = parseIso(value);
+      toIso(parsed);
+      return parsed;
+    } catch {
+      ctx.addIssue({ code: "custom", message: `Invalid ISO 8601 string: ${JSON.stringify(value)}` });
       return z.NEVER;
     }
-    return value;
-  }
-  try {
-    const parsed = parseIso(value);
-    toIso(parsed);
-    return parsed;
-  } catch {
-    ctx.addIssue({ code: "custom", message: `Invalid ISO 8601 string: ${JSON.stringify(value)}` });
-    return z.NEVER;
-  }
-});
+  });
 export type DateTimeInput = z.input<typeof DateTimeInput>;
 
 const nullable = <T extends z.ZodType>(schema: T) => schema.nullish().transform((v) => v ?? null);
@@ -78,6 +83,8 @@ const optNumber = nullable(z.number());
 const optUnit = nullable(z.custom<number>((value) => typeof value === "number", { error: "Expected number" }));
 export const optInt = nullable(z.number().int());
 const optDate = nullable(DateTimeInput);
+/** Any defined value, left to requireCleanJson, so a property takes what entities.update takes, a bigint included. */
+const PropertyValue = z.custom<JsonValue>((value) => value !== undefined);
 const props = <V extends z.ZodType<JsonValue>>(label: string, values?: V) =>
   z.preprocess(
     (value: Record<string, z.input<V>> | undefined) => {
@@ -86,7 +93,7 @@ const props = <V extends z.ZodType<JsonValue>>(label: string, values?: V) =>
       return value;
     },
     z
-      .record(z.string(), values ?? (JsonValue as unknown as V))
+      .record(z.string(), values ?? (PropertyValue as unknown as V))
       .default({})
       .transform((value) => {
         requireCleanJson(label, value);
@@ -1178,8 +1185,11 @@ export interface RelationConflict {
   relations: string[];
 }
 
+export type RetrievalReason = "empty_graph" | "no_seeds_matched" | "no_visible_context";
+export type SearchReason = "empty_graph" | "no_matches";
+
 export interface RetrievalResult {
-  reason: string | null;
+  reason: RetrievalReason | null;
   query: string;
   strategy: string;
   seeds: RetrievalSeed[];
@@ -1224,7 +1234,7 @@ export interface SearchHit {
 }
 
 export interface SearchResult {
-  reason: string | null;
+  reason: SearchReason | null;
   query: string;
   hits: SearchHit[];
   tiers: Record<string, string>;

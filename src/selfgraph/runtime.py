@@ -20,7 +20,7 @@ from typing import Any, TypeVar, cast, overload
 
 from pydantic import BaseModel
 
-from ._cypher_guard import blank_lexical_tokens
+from ._cypher_guard import blank_lexical_tokens, referenced_params
 from ._glob import ANY, DIRS, NAME_STAR, PATH_STAR, Glob, Token
 from ._glob import literal as glob_literal
 from ._human import write_note
@@ -74,6 +74,7 @@ from .ids import (
     _require_clean_json,
     _require_namespace,
     _unstorable,
+    type_name,
 )
 from .llm.tasks import LLMTasks, check_llm_tasks
 from .models import (
@@ -135,7 +136,7 @@ __all__ = [
     "migrate_graph",
 ]
 
-_log = logging.getLogger("selfgraph")
+_log = logging.getLogger(__name__)
 
 _FILE_STORES = ("kuzu", "ladybug", "sqlite")
 STORES = ("neo4j", "cypher", "memgraph", "hydradb", "hydradb-cloud", "falkordb", "postgres", *_FILE_STORES)
@@ -154,7 +155,6 @@ _IGNORED_BY_STORE = {
 _POSTGRES_SCHEMES = ("postgres", "postgresql")
 _FALKOR_SCHEMES = ("redis", "rediss", "falkor", "falkors")
 _FALKOR_ADDRESS = "host:port or a redis://, rediss://, falkor://, or falkors:// URL"
-_PARAM_REF = re.compile(r"\$(\w+)")
 _READ_ONLY_WORDS = {
     **dict.fromkeys(("1", "true", "yes", "on"), True),
     **dict.fromkeys(("", "0", "false", "no", "off"), False),
@@ -547,11 +547,7 @@ def bind_params(query: str, params: Mapping[str, Any] | None) -> dict[str, Any]:
     @return (dict[str, Any]): the supplied parameters the query references.
     """
     given = dict(params or {})
-    referenced = list(dict.fromkeys(_PARAM_REF.findall(blank_lexical_tokens(query))))
-    missing = [name for name in referenced if name not in given]
-    if missing:
-        noun = "parameter" if len(missing) == 1 else "parameters"
-        raise ValidationError(f"missing {noun} {', '.join(f'${name}' for name in missing)}")
+    referenced = referenced_params(query, given)
     return {key: value for key, value in given.items() if key in referenced}
 
 
@@ -614,6 +610,13 @@ def store_kind(settings: GraphSettings) -> str:
     @param settings (GraphSettings): the resolved store configuration.
     @return (str): the lowercase store name.
     """
+    if settings.store is not None and not isinstance(settings.store, str):
+        raise ValidationError(
+            f"store takes a store name such as 'sqlite', got {type_name(settings.store)}; pass a store object to "
+            "SelfGraph(...) instead",
+            code="invalid_setting",
+            field="store",
+        )
     return (settings.store or "hydradb").lower()
 
 

@@ -1091,11 +1091,11 @@ describe("unknown keys and options", () => {
       ],
       [
         () => g.decisions.update(d.id, { steps: null as never }),
-        "nothing to update; pass at least one field to change",
+        "nothing to update; null keeps the stored value of steps; list steps in clear to remove the value",
       ],
       [
         () => g.decisions.update(d.id, { alternative_entities: null as never }),
-        "nothing to update; pass at least one field to change",
+        "nothing to update; null keeps the stored value of alternative_entities; list alternative_entities in clear to remove the value",
       ],
     ];
     for (const [call, message] of listCases) {

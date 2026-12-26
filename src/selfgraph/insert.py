@@ -46,7 +46,7 @@ if TYPE_CHECKING:
 
 __all__ = ["Insert"]
 
-_log = logging.getLogger("selfgraph")
+_log = logging.getLogger(__name__)
 _STOPS_SYNC = frozenset({"llm_auth_failed", "llm_model_not_found", "missing_package"})
 
 

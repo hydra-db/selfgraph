@@ -1,9 +1,10 @@
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import {
   errorMessage,
   maskUri,
+  missingStore,
   STORE_KUZU_HINT,
   StoreError,
   splitScheme,
@@ -106,7 +107,9 @@ const BATCH = 500;
 const BUSY_MS = 5000;
 const MAX_BACKOFF_MS = 100;
 const NO_CYPHER = "the sqlite store cannot run Cypher; it has no Cypher engine, so read through the typed calls";
-const NO_SQLITE = `SQLiteStore needs node:sqlite, built into Node 22.13 and later; upgrade Node to use it, or ${STORE_KUZU_HINT}`;
+const KUZU_INSTEAD = `use new KuzuStore(path), or ${STORE_KUZU_HINT}`;
+const NO_SQLITE = `SQLiteStore needs node:sqlite, built into Node 22.13 and later; upgrade Node to use it, or ${KUZU_INSTEAD}`;
+const BUN_SQLITE = `SQLiteStore needs node:sqlite, which Bun does not provide; ${KUZU_INSTEAD}`;
 
 const jv = (value: unknown): string => pyJsonDumps(value, { ensureAscii: false, default: pyStr });
 const path = (key: string): string => `$.${requireIdentifier(key)}`;
@@ -138,7 +141,9 @@ function loadSqlite(): typeof import("node:sqlite") {
   } catch {
     sqlite = undefined;
   }
-  if (sqlite === undefined) throw new StoreError(NO_SQLITE, { code: "missing_package" });
+  if (sqlite === undefined) {
+    throw new StoreError(process.versions.bun ? BUN_SQLITE : NO_SQLITE, { code: "missing_package" });
+  }
   return sqlite;
 }
 
@@ -270,6 +275,7 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
     const sqlite = loadSqlite();
     this.path = databasePath(file) || ":memory:";
     const readOnly = options.read_only === true && this.path !== ":memory:";
+    if (readOnly && !existsSync(this.path)) throw missingStore(`no store exists at ${pyRepr(this.path)}`, "uri");
     try {
       if (this.path !== ":memory:" && !readOnly) mkdirSync(dirname(this.path), { recursive: true });
       this.db = new sqlite.DatabaseSync(this.path, { readOnly });

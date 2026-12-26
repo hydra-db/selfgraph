@@ -178,7 +178,8 @@ class Resource:
         message = f"{kind} type {new!r} is not in the schema"
         if self._c._schema_mode == "strict":
             raise ValidationError(message, code="schema_violation", field=field)
-        return [InsertWarning(code=f"unknown_{kind}_type", message=message)]
+        code = "unknown_entity_type" if kind == "entity" else "unknown_relation_type"
+        return [InsertWarning(code=code, message=message)]
 
     async def _page(
         self,

@@ -73,7 +73,7 @@ from .models import (
 from .schema import canonical_entity_type, contradiction_caps, entity_type_spellings, relation_type_forms
 from .terms import definition_index, expand_tokens, grounded_terms, relation_phrases, schema_forms, spells, stem
 
-_log = logging.getLogger("selfgraph")
+_log = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from .client import SelfGraph

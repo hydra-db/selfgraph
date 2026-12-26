@@ -17,6 +17,7 @@ import {
   type CypherLimits,
   cypherRowsError,
   cypherTimeoutError,
+  referencedParams,
   timeoutMs,
 } from "../internal/cypherGuard.js";
 import { activeStores } from "../internal/execution.js";
@@ -480,7 +481,9 @@ const KUZU_PACKAGE: EnginePackage = {
   engine: "Kuzu",
   module: "kuzu",
   minimum: [0, 11, 3],
-  missing: "the 'kuzu' package is required for KuzuStore; npm install kuzu, or rerun selfgraph install",
+  missing:
+    "the 'kuzu' package is required for KuzuStore; npm install kuzu, or rerun selfgraph install. Bun and pnpm " +
+    "block its install script by default: allow it with bun pm trust kuzu, or pnpm approve-builds",
   upgrade: "npm install kuzu@^0.11.3",
 };
 
@@ -984,6 +987,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     limits: CypherLimits = {},
   ): Promise<CypherResult> {
     if (nonEmptyStatements(query) > 1) throw new StoreError(MULTI_STATEMENT(this.package.engine));
+    referencedParams(query, params);
     requireTypedParams(params, this.package.engine);
     await this.flushWrites();
     return this.executeQuery(query, params, true, limits);

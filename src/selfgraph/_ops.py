@@ -155,7 +155,7 @@ _MAX_PAGE = 8000
 _TYPE_PREFIXES = 64
 _RELATION_ID_BATCH = 256
 _EXISTS_BATCH = 256
-_log = logging.getLogger("selfgraph")
+_log = logging.getLogger(__name__)
 _T = TypeVar("_T")
 _Version = TypeVar("_Version", bound=Relation | Preference)
 _WRITE_GENERATION_SLOTS = 16
@@ -1693,8 +1693,11 @@ async def missing_entity(runner: GraphPrimitives, ns: str, eid: str) -> NotFound
     @param runner (GraphPrimitives): the store.
     @param ns (str): namespace.
     @param eid (str): the missing entity id.
-    @return (NotFoundError): the error, naming the namespace, and the suggestion when an id is close.
+    @return (NotFoundError): the error, naming the namespace, and the suggestion when an id is close; a deleted id
+        gets no suggestion.
     """
+    if await _nodes_where(runner, ns, L_TOMBSTONE, "target_id", [eid], equals={"kind": "entity"}):
+        return NotFoundError("Entity", eid, f"Entity {eid!r} does not exist in namespace {ns!r}; it was deleted")
     kind, _, name = eid.partition(":")
     ids: dict[str, None] = {}
     for stem in dict.fromkeys(f"{kind}:{part}" for part in (name[:-2], name[:1], "")):
@@ -2052,7 +2055,8 @@ async def create_entity(
     await runner.lock_node(ns, L_ENTITY, eid)
     held = await get_entity(runner, ns, eid)
     if held is not None and not held.placeholder:
-        raise ConflictError("Entity", eid)
+        same = "" if held.name == name else f" as {held.name!r}, which has the same id as {name!r}"
+        raise ConflictError("Entity", eid, f"Entity {eid!r} already exists{same}")
     ts = now()
     props = encode_entity_props(
         ns=ns,

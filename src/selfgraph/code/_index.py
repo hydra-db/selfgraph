@@ -282,6 +282,8 @@ class Code:
         if not isinstance(roots, Sequence):
             raise ValidationError(f"roots must be a path or a list of paths, got {type_name(roots)}")
         paths = [os.fspath(r) if isinstance(r, os.PathLike) else r for r in roots]
+        if any(isinstance(p, str) and "\x00" in p for p in paths):
+            raise ValidationError("roots cannot hold a NUL character", field="roots")
         async with self._c._writing(), prepared_roots(paths, ref) as (paths, remote):
             return await self._index(
                 paths, languages=languages, ignore=ignore, limits=limits, remove_missing=remove_missing, remote=remote

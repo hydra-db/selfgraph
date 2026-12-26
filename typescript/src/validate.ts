@@ -118,8 +118,9 @@ export function requireJsonDepth(name: string, value: unknown): void {
  * @param value (unknown): the JSON-shaped value.
  * @param depth (number): the current nesting depth.
  * @param safeInts (boolean): reject a bigint, or an integer-valued number, outside +/-(2^53 - 1), which JSON.parse would round.
+ * @param key (string | undefined): the top-level key the value sits under, named by the unsafe integer error.
  */
-export function requireCleanJson(name: string, value: unknown, depth = 0, safeInts = true): void {
+export function requireCleanJson(name: string, value: unknown, depth = 0, safeInts = true, key?: string): void {
   if (depth > MAX_JSON_DEPTH) {
     throw new ValidationError(`${name} is nested too deeply; keep it under ${MAX_JSON_DEPTH} levels`);
   }
@@ -128,33 +129,53 @@ export function requireCleanJson(name: string, value: unknown, depth = 0, safeIn
     if (isUnstorable(value)) {
       throw new ValidationError(`${name} values cannot contain NUL or unpaired surrogate characters`);
     }
-  } else if (typeof value === "bigint") {
-    if (safeInts && (value > MAX_SAFE_BIGINT || value < -MAX_SAFE_BIGINT)) {
-      throw new ValidationError(`${name} integer ${value} is outside the safe range; store it as a string`, {
-        field: name,
-      });
-    }
-  } else if (typeof value === "number") {
-    if (!Number.isFinite(value)) {
-      throw new ValidationError(`${name} cannot hold NaN or Infinity; use a finite number or a string`);
-    }
-    if (safeInts && Number.isInteger(value) && !Number.isSafeInteger(value)) {
-      throw new ValidationError(`${name} integer ${BigInt(value)} is outside the safe range; store it as a string`, {
-        field: name,
-      });
-    }
+  } else if (typeof value === "bigint" || typeof value === "number") {
+    requireStorableNumber(name, value, safeInts, key);
   } else if (value instanceof Date) {
     throw new ValidationError(`${name} cannot hold Date values; use an ISO 8601 string`);
   } else if (Array.isArray(value)) {
-    for (const item of value) requireCleanJson(name, item, depth + 1, safeInts);
+    for (const item of value) requireCleanJson(name, item, depth + 1, safeInts, key);
   } else if (isPlainObject(value)) {
-    for (const [key, item] of Object.entries(value)) {
-      if (hasControl(key)) throw new ValidationError(`${name} keys cannot contain control or surrogate characters`);
-      requireCleanJson(name, item, depth + 1, safeInts);
+    for (const [k, item] of Object.entries(value)) {
+      if (hasControl(k)) throw new ValidationError(`${name} keys cannot contain control or surrogate characters`);
+      requireCleanJson(name, item, depth + 1, safeInts, depth ? key : k);
     }
   } else {
     throw new ValidationError(`${name} cannot hold ${typeName(value)} values; use plain JSON`);
   }
+}
+
+/**
+ * Reject NaN, Infinity, and, when safeInts is set, an integer JSON.parse would round.
+ *
+ * @param name (string): the field name for the message.
+ * @param value (bigint | number): the number.
+ * @param safeInts (boolean): reject an integer outside +/-(2^53 - 1).
+ * @param key (string | undefined): the top-level key the number sits under.
+ */
+function requireStorableNumber(name: string, value: bigint | number, safeInts: boolean, key: string | undefined): void {
+  if (typeof value === "bigint") {
+    if (safeInts && (value > MAX_SAFE_BIGINT || value < -MAX_SAFE_BIGINT)) throw unsafeInteger(name, key);
+    return;
+  }
+  if (!Number.isFinite(value)) {
+    throw new ValidationError(`${name} cannot hold NaN or Infinity; use a finite number or a string`);
+  }
+  if (safeInts && Number.isInteger(value) && !Number.isSafeInteger(value)) throw unsafeInteger(name, key);
+}
+
+/**
+ * The error for an integer JSON.parse would round, naming the key it sits under.
+ *
+ * @param name (string): the field name for the message.
+ * @param key (string | undefined): the top-level key the integer sits under.
+ * @return (ValidationError): the error, with that key as its field when there is one.
+ */
+function unsafeInteger(name: string, key: string | undefined): ValidationError {
+  const target = key === undefined ? "it" : pyRepr(key);
+  return new ValidationError(`${name} integer is outside the safe range; store ${target} as a string`, {
+    field: key ?? name,
+  });
 }
 
 /**
