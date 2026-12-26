@@ -6710,7 +6710,7 @@ export async function endRelation(
     r.from_entity,
   ]);
   const start = current.event_time ?? current.created_at;
-  if (when.getTime() <= start.getTime()) {
+  if (epochMicros(when) <= epochMicros(start)) {
     throw new ValidationError(`relation ${rid} took effect at ${jsonIso(start)}, so it can only end after that`, {
       field: "at",
     });

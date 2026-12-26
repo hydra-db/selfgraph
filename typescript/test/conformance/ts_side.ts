@@ -9517,6 +9517,11 @@ export async function supersede(graph: SelfGraph): Promise<Record<string, unknow
     }
   }
   const ended_evidence = (await fixing.relations.evidence(advises.id)).items.map((e) => [e.source_id, e.quote]);
+  const coaches = await fixing.relations.create("person:ann", "COACHES", "company:acme", {
+    event_time: "2020-01-01T00:00:00.000100Z",
+  });
+  const brief = await fixing.relations.end(coaches.id, { at: "2020-01-01T00:00:00.000200Z" });
+  const ended_same_millisecond = jsonIso(brief.invalidated_at!);
   await fixing.relations.create("person:ann", "ADVISES", "company:acme", { event_time: "2023-01-01" });
   const gap = await fixing.relations.list({ type: "ADVISES", as_of: "2022-01-01", include_invalidated: true });
   for (const [source, year] of [
@@ -9591,6 +9596,7 @@ export async function supersede(graph: SelfGraph): Promise<Record<string, unknow
     corrected_too_late,
     ended,
     ended_evidence,
+    ended_same_millisecond,
     retired_before_reassertion: gap.items.map((r) => [r.revision, jsonIso(r.invalidated_at!)]),
     retired_on_future_revision: retired.items.map((r) => [
       r.revision,
