@@ -209,7 +209,7 @@ it("an empty namespace names one that differs only by case or separators", async
     similar: [held],
   });
   expect((await mcpOk<{ lint: unknown[] }>("check_readiness", {})).lint).toEqual([
-    { code: "similar_namespace", count: 1, sample: [held] },
+    { code: "similar_namespace", severity: "warning", count: 1, sample: [held] },
   ]);
   const empty = await mcpOk<{ reason: string; similar: string[] }>("retrieve", { query: "A" });
   expect([empty.reason, empty.similar]).toEqual(["empty_graph", [held]]);

@@ -83,6 +83,7 @@ OPTIONS: dict[str, str] = {
     "new": "Type name to change to.",
     "newest_first": "Order the versions from newest to oldest.",
     "now": f"Time to score against, {_TIME}; default the current time.",
+    "number_passages_only": "With numbered, number only the source passages, for an answer that cites source text.",
     "numbered": "Number each context record so an answer can cite it as [n].",
     "old": "Type name to change, ignoring case.",
     "older_than": f"Remove items last touched before this time, {_TIME}.",

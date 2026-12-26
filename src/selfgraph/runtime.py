@@ -88,6 +88,7 @@ from .models import (
     InsertWarning,
     LLMConfig,
     PruneResult,
+    Readiness,
     Relation,
     SnapshotRow,
     SyncResult,
@@ -882,6 +883,37 @@ def _require_store_file(path: str, read_only: bool) -> None:
     """
     if read_only and path not in ("", ":memory:") and not split_scheme(path)[0] and not os.path.exists(path):
         raise missing_store(f"no store exists at {os.path.abspath(path)!r}", "uri")
+
+
+def absent_store(settings: GraphSettings) -> Readiness | None:
+    """Report an embedded store file that does not exist as unreachable, since opening it to read it would create it.
+
+    @param settings (GraphSettings): the checked settings.
+    @return (Readiness | None): a not ready report whose error names the missing file, or None for a store that has
+        its file, keeps none, or sits below a file, which opening reports.
+    """
+    kind = store_kind(settings)
+    if kind not in _FILE_STORES:
+        return None
+    path = os.path.expanduser(settings.uri or (_kuzu_file() if kind == "kuzu" else _default_store_path(kind)))
+    if path == ":memory:" or split_scheme(path)[0] or os.path.exists(path):
+        return None
+    folder = os.path.dirname(os.path.abspath(path))
+    while not os.path.exists(folder):
+        folder = os.path.dirname(folder)
+    if not os.path.isdir(folder):
+        return None
+    return Readiness(
+        ready=False,
+        store={"kuzu": "KuzuStore", "ladybug": "LadybugStore", "sqlite": "SQLiteStore"}[kind],
+        namespace=_active_namespace(settings),
+        reachable=False,
+        error=(
+            f"no store exists at {os.path.abspath(path)!r}; the first save creates it, so check the path if it should "
+            "hold data"
+        ),
+        has_schema=settings.schema is not None,
+    )
 
 
 def _private_default(path: str, kind: str) -> None:

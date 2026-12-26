@@ -115,7 +115,9 @@ def test_an_empty_namespace_names_one_that_differs_only_by_case_or_separators():
             "empty": True,
             "similar": [held],
         }
-        assert run(srv.check_readiness())["lint"] == [{"code": "similar_namespace", "count": 1, "sample": [held]}]
+        assert run(srv.check_readiness())["lint"] == [
+            {"code": "similar_namespace", "severity": "warning", "count": 1, "sample": [held]}
+        ]
         empty = run(srv.retrieve("A"))
         assert (empty["reason"], empty["similar"]) == ("empty_graph", [held])
         assert "similar" not in run(srv.use_namespace(held))

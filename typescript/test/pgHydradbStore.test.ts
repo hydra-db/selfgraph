@@ -174,6 +174,7 @@ it("readiness lints each display column without a trigram index with the index t
   expect(ready.lint).toEqual([
     {
       code: "missing_trgm_index",
+      severity: "info",
       count: 2,
       sample: [
         'CREATE INDEX "Odd ""T""_say ""hi""_trgm" ON "s"."Odd ""T""" USING gin ("say ""hi""" gin_trgm_ops);',
@@ -328,7 +329,7 @@ describe.skipIf(!OWNER_URI)("PgHydraDBStore", () => {
     );
     const ready = await g.readiness();
     expect([ready.ready, ready.reachable]).toEqual([true, true]);
-    expect(ready.lint).toEqual([{ code: "missing_trgm_index", count: 3, sample: statements }]);
+    expect(ready.lint).toEqual([{ code: "missing_trgm_index", severity: "info", count: 3, sample: statements }]);
     await owner(`CREATE EXTENSION IF NOT EXISTS pg_trgm; ${statements[1]}`);
     expect((await g.readiness()).lint[0]!.sample).toEqual([statements[0], statements[2]]);
   });

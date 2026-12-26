@@ -58,6 +58,20 @@ import { decodeEntity, decodeEvidence, encodeEntityProps, relevanceProps } from 
 const DAY_MS = 86_400_000;
 const SCALE = 1_000_000;
 const LINT_SAMPLE = 5;
+const LINT_SEVERITY: Record<LintIssue["code"], LintIssue["severity"]> = {
+  orphan_entity: "info",
+  unsupported_fact: "warning",
+  stale_decision_step: "warning",
+  type_off_schema: "warning",
+  missing_required_property: "error",
+  property_type_mismatch: "error",
+  property_rule_violation: "error",
+  endpoint_type_violation: "error",
+  cardinality_violation: "error",
+  unresolved_placeholder: "warning",
+  missing_trgm_index: "info",
+  similar_namespace: "warning",
+};
 
 /**
  * The most recent of the given timestamps, ignoring missing ones.
@@ -1340,15 +1354,20 @@ export function lint(
 }
 
 /**
- * Turn each lint code's findings into an issue with their count and the first five in order, skipping empty ones.
+ * Turn each lint code's findings into an issue with its severity, their count and the first five in order.
  *
  * @param found (Array<[LintIssue["code"], string[]]>): each lint code with what it found.
- * @return (LintIssue[]): the issues, in code order.
+ * @return (LintIssue[]): the issues, in code order, empty ones skipped.
  */
 function issues(found: Array<[LintIssue["code"], string[]]>): LintIssue[] {
   return found
     .filter(([, ids]) => ids.length)
-    .map(([code, ids]) => ({ code, count: ids.length, sample: [...ids].sort(comparePy).slice(0, LINT_SAMPLE) }));
+    .map(([code, ids]) => ({
+      code,
+      severity: LINT_SEVERITY[code],
+      count: ids.length,
+      sample: [...ids].sort(comparePy).slice(0, LINT_SAMPLE),
+    }));
 }
 
 /**
@@ -1370,6 +1389,21 @@ export async function indexLint(runner: GraphPrimitives): Promise<LintIssue[]> {
  */
 export async function namespaceLint(runner: GraphPrimitives, ns: string): Promise<LintIssue[]> {
   return issues([["similar_namespace", ops.similarNamespaces(ns, await ops.listNamespaces(runner))]]);
+}
+
+/**
+ * The type of each entity, a placeholder's spelled as a stored entity of the same type, ignoring case, spells it.
+ *
+ * @param entities (Entity[]): the entities.
+ * @return (Array<{ type: string }>): their types, in order.
+ */
+function entityTypes(entities: Entity[]): Array<{ type: string }> {
+  const spelled = new Map<string, string>();
+  for (const e of entities) {
+    const key = ops.entityTypeKey(e.type);
+    if (!e.placeholder && !spelled.has(key)) spelled.set(key, e.type);
+  }
+  return entities.map((e) => ({ type: e.placeholder ? (spelled.get(ops.entityTypeKey(e.type)) ?? e.type) : e.type }));
 }
 
 /**
@@ -1417,7 +1451,7 @@ export async function inspect(
     preferences: preferences.length,
     decisions: inEffect.length,
     sources: sources.filter((row) => live.has(row.source_id)).length,
-    entity_types: byType(entities),
+    entity_types: byType(entityTypes(entities)),
     relation_types: byType(relations),
   };
   const supported = new Set(evidence.map((row) => row.target_id as string));

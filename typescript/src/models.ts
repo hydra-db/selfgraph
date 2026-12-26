@@ -1300,7 +1300,14 @@ export interface MatchedValue {
 }
 
 export interface MissingInformation {
-  reason: "no_terms" | "not_stored" | "schema_only" | "not_connected" | "hub_only" | "no_shared_passage";
+  reason:
+    | "no_terms"
+    | "not_stored"
+    | "stored_later"
+    | "schema_only"
+    | "not_connected"
+    | "hub_only"
+    | "no_shared_passage";
   terms: string[];
 }
 
@@ -1345,6 +1352,7 @@ export interface LintIssue {
     | "unresolved_placeholder"
     | "missing_trgm_index"
     | "similar_namespace";
+  severity: "error" | "warning" | "info";
   count: number;
   sample: string[];
 }
