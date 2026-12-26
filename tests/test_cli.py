@@ -44,6 +44,13 @@ def test_namespaces_prints_the_store_namespaces_and_the_active_one(capsys):
     assert {"namespace": g.namespace, "entities": 2, "relations": 1} in out["namespaces"]
 
 
+def test_retrieve_note_names_the_namespace_and_the_store(capsys, tmp_path):
+    path = str(tmp_path / "empty.sqlite")
+    assert main(["--store", "sqlite", "--uri", path, "--namespace", "notes", "retrieve", "acme", "--context-only"]) == 0
+    note = "note: retrieve found no context: empty_graph (namespace 'notes' in store sqlite at "
+    assert f"{note}{path!r})\n" in capsys.readouterr().err
+
+
 def test_commands_that_found_or_did_nothing_say_so_on_stderr_and_quiet_hides_it(capsys, tmp_path):
     g = fresh_graph("cli-notes")
     note, empty, code = tmp_path / "doc.md", tmp_path / "empty", tmp_path / "code"

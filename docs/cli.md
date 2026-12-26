@@ -148,7 +148,7 @@ such as `curl URL | selfgraph insert facts -` gets the whole input.
 | `schema codegen FILE` | Emits [typed models](schema.md#generating-typed-models) in the CLI's SDK language. `-` reads schema JSON from stdin. |
 | `schema from-tables FILE` | Drafts schema JSON from table metadata, reading no rows and opening no connection. `-` reads stdin. |
 | `schema` | Prints the active schema, `--schema` or else the namespace's stored one, or `null` with a hint on stderr. `schema import FILE` and `schema export` convert from and to a [Neo4j graph schema](schema.md#neo4j-graph-schema-interop); `schema export --to ossie` prints an [Apache Ossie ontology](schema.md#apache-ossie-export-and-import), and `schema import --from ossie FILE` reads one. `schema suggest` [suggests a schema](schema.md#suggesting-a-schema-from-the-graph) from the stored types, with `--extend`, `--min-count N`, `--counts`, and `--format selfgraph` or `neo4j`. Importing a file that is already a SelfGraph schema fails with a hint to pass it as `--schema`. |
-| `readiness` | Prints whether the store is reachable and the namespace holds data, with counts (also by entity and relation type) and lint ([readiness](trust.md#readiness)). Exits 1 when not ready. |
+| `readiness` | Prints whether the store is reachable and the namespace holds data, with counts (also by entity and relation type) and lint ([readiness](trust.md#readiness)). A Kuzu, LadybugDB, or SQLite file that does not exist is reported unreachable and not created. Exits 1 when not ready. |
 | `namespaces` | Prints `active`, the `--namespace` in use, and `namespaces`: each namespace in the store that holds entities, sources, or decisions, with its entity and current relation counts. The MCP `list_namespaces` tool prints the same ([several graphs](mcp.md#several-graphs)). |
 | `check-answerable` | Judges whether the graph holds what a question asks about. Unquoted words join into one question; `--term` (repeatable) checks given phrases instead, with `--as-of`, `--known-at`, and `--depth` ([check_answerable](trust.md#check_answerable)). |
 | `export obsidian DIR` | Writes the namespace into `DIR` as an Obsidian vault and prints the directory, the number of notes written, the number of stale notes removed, and the edited stale notes kept ([Export to Obsidian](retrieval.md#export-to-obsidian)). It refuses a non-empty `DIR` unless `--force` is given. |
@@ -161,7 +161,7 @@ such as `curl URL | selfgraph insert facts -` gets the whole input.
 | `migrate [--from FILE] [--to FILE] [--to-store ladybug]` | Copies every namespace of a Kuzu or SQLite file into this project's [local HydraDB node](backends.md#the-local-hydradb-node) through [snapshots](retrieval.md#snapshot-backup-and-restore), history and timestamps included, and prints the source path, the node's URI, and the node and edge counts of each namespace. The source defaults to this project's [SQLite file, else its Kuzu file, else `~/.selfgraph/default.kuzu`](backends.md#switching-from-kuzu-or-sqlite); name another file with `--from`. With `--store` (or `SELFGRAPH_STORE`) set, it copies into that store at `--uri`, `--auth`, and `--database` instead, only the namespace `--namespace` (or `SELFGRAPH_NAMESPACE`) names when one is set, refuses only the namespaces it would copy that the store already holds, refuses a store file that is the source file, writes no `migrated` mark, and fails with `invalid_argument` when `--to` or `--to-store` is also given ([Moving to a server store](backends.md#moving-to-a-server-store)). It refuses a node where a namespace holds data, deletion records included, and names those namespaces for `drop-namespace`; a copy that fails or is stopped with Ctrl-C drops the namespaces it wrote; and it marks the project migrated once every namespace copied, so the default store becomes HydraDB. `--to` copies into a new or empty SQLite file instead: it copies into a `.migrating` file beside it and renames it over the target only when the copy succeeds, so a failed copy leaves the target as it was, and it refuses a target that already holds data. `--to-store ladybug` copies the same way into a new or empty [LadybugDB](backends.md#ladybugdb) file, `--to` or else this project's `.ladybug` file. A source namespace that holds only deletion records is skipped with a note on stderr. The source file is left as it was. |
 | `query` | Runs one raw Cypher statement in the backend's own dialect. See [`query`](#query). |
 | `retrieve` | Retrieves context for a query. See [`retrieve`](#retrieve). |
-| `check-citations ANSWER_FILE --evidence FILE` | Checks the `[n]` citations in an answer file, or `-` for stdin, against the JSON `retrieve --numbered` printed, and prints the report ([citing the context](retrieval.md#citing-the-context)). It opens no store, and exits 1 when the report is not `ok`. |
+| `check-citations ANSWER_FILE --evidence FILE` | Checks the `[n]` citations in an answer file, or `-` for stdin, against the JSON `retrieve --numbered` printed, or a list of its evidence records, and prints the report ([citing the context](retrieval.md#citing-the-context)). It opens no store, and exits 1 when the report is not `ok`. |
 | `search` | Prints the ranked entities and passages for a query as JSON. See [`search`](#search). |
 | `neighbors`, `path` | List the entities near an entity, or find how two connect. See [`neighbors` and `path`](#neighbors-and-path). |
 | `upsert text` | Extracts from text, or `-` for stdin, with the configured LLM, else spaCy or the regex fallback ([inserting](inserting.md#from-text)). `--metadata` takes a JSON object or `KEY=VALUE` pairs, repeatable and merged in order. `--replace-source` makes the text [replace](inserting.md#replacing-a-source) the earlier versions of `--source-id`. `--chunking markdown` splits it on [headings](inserting.md#markdown), and `--chunk-size` and `--chunk-overlap` set the [chunk size](inserting.md#chunk-size). `--facts FILE` stores the facts in that JSON file with the text instead of extracting ([facts with their text](inserting.md#facts-with-their-text)); `--no-restate` with `--replace-source` finishes a version written over several calls. `--force` extracts text that `--source-id` already holds [again](inserting.md#inserting-the-same-text-again). |
@@ -275,7 +275,10 @@ from the first agent's entry. Run it again at any time; unchanged files are skip
 Unquoted words join into one query, so `retrieve who works at Acme` works.
 `--entity ID` starts from that entity instead of a query; repeat it for more
 than one, and pass no query with it. See [Retrieval](retrieval.md) and
-[From entity ids](retrieval.md#from-entity-ids).
+[From entity ids](retrieval.md#from-entity-ids). When nothing reaches the context,
+a note on stderr gives the `reason` with the namespace and the store read, its URI
+without credentials, such as
+`note: retrieve found no context: empty_graph (namespace 'default' in store sqlite at 'typo.sqlite')`.
 
 | Flag | Default | Meaning |
 |------|---------|---------|
@@ -295,6 +298,7 @@ than one, and pass no query with it. See [Retrieval](retrieval.md) and
 | `--skip-hubs` | | Do not walk through [hubs](trust.md#hubs). |
 | `--context-only` | | Print just the context text instead of the JSON result. |
 | `--numbered` | | Number each context record and list it in `evidence`. See [citing the context](retrieval.md#citing-the-context). |
+| `--number-passages-only` | | With `--numbered`, number and list only the source passages. |
 
 ### `search`
 

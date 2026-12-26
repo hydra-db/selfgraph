@@ -2409,11 +2409,13 @@ TERM_FOLDING_TEXTS = [
     "王\U00020001\U00031350 火 Đà Nẵng ǰ İstanbul Ёлка Ελλάδα",
     "Мой дом, мои книги. Thé à la menthe.",
     "Ｈｙｄｒａ Ｌａｂｓ™",
+    "زرت المدرسة. مدرسة كبيرة.",
 ]
 TERM_FOLDING_QUERIES = [
     *("cafe", "Café", "jose", "zurich", "resume", "naive", "火箭", "安妮", "阿克米公司", "Bob Cafe"),
-    *("thé", "мои", "мой", "hydra", "Ｈｙｄｒａ"),
+    *("thé", "мои", "мой", "hydra", "Ｈｙｄｒａ", "مدرسة", "المدرسة", "بالمدرسة", "🚀🔥"),
 ]
+TERM_FOLDING_EMPTY = ["where is it", "zebra"]
 TERM_FOLDING_QUESTIONS = [
     "Where does Ann Lee work in 2025?",
     "Where did Ann Lee work on March 3rd, 2024?",
@@ -2449,11 +2451,13 @@ async def term_folding():
                     {"type": "Person", "name": "José"},
                     {"type": "Company", "name": "Acme"},
                     {"type": "Drink", "name": "Thé"},
+                    {"type": "Project", "name": "🚀🔥"},
                 ],
                 "relations": [{"from_entity": "person:ann-lee", "type": "WORKS_AT", "to_entity": "company:acme"}],
             }
         )
         hits = [(await g.search(q)).hits for q in TERM_FOLDING_QUERIES]
+        reasons = [[(await g.search(q)).reason, (await g.retrieve(q)).reason] for q in TERM_FOLDING_EMPTY]
         answerable = [await g.check_answerable(q) for q in TERM_FOLDING_QUESTIONS]
         answerable.append(await g.check_answerable("x", terms=["Ann Lee", "2025"]))
         answerable.append(await g.check_answerable("x", terms=["🚀" * 500]))
@@ -2461,6 +2465,7 @@ async def term_folding():
         "tokens": [_token_list(text) for text in TERM_FOLDING_TEXTS],
         "hits": [[[h.kind, h.id, h.score, h.matched] for h in found] for found in hits],
         "answerable": to_jsonable(answerable),
+        "reasons": reasons,
         "keys": [
             sorted(answer_keys([t])) for t in (*TERM_FOLDING_TEXTS, *TERM_FOLDING_QUERIES, *TERM_FOLDING_QUESTIONS)
         ],

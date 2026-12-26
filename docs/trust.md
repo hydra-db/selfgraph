@@ -30,30 +30,35 @@ report = await graph.readiness()
 | `ready` | True when the store is reachable and the namespace has at least one entity. |
 | `reachable`, `error` | Whether the store answered, and its error when it did not. An unreachable store is reported, not raised. A store that refuses to read every item (`unsupported_read`) is reported ready and reachable, with that error, no counts, and only the `missing_trgm_index` lint. |
 | `store`, `namespace`, `has_schema` | The store class, the namespace, and whether a schema is set. |
-| `counts` | Entities, current relations, current preferences, decisions, and sources that still have a version not replaced or removed, then `entity_types` and `relation_types`: each type with its count of entities and of current relations, in type order. A placeholder counts under its type. |
-| `lint` | Each problem found, as `{code, count, sample}`, with up to five ids in id order (for `missing_trgm_index`, up to five statements, and for `similar_namespace`, up to five namespace names). |
+| `counts` | Entities, current relations, current preferences, decisions, and sources that still have a version not replaced or removed, then `entity_types` and `relation_types`: each type with its count of entities and of current relations, in type order. A placeholder counts under its type, spelled as a stored entity of that type spells it, ignoring case, so `person:bob` counts under `Person`. |
+| `lint` | Each problem found, as `{code, severity, count, sample}`, with up to five ids in id order (for `missing_trgm_index`, up to five statements, and for `similar_namespace`, up to five namespace names). |
 
-| Lint code | Means |
-|-----------|-------|
-| `orphan_entity` | No current relation, preference, decision, or live merge record references the entity. A merge survivor is never listed, since deleting it would lose its [unmerge](resolution.md). |
-| `unsupported_fact` | A current relation has no evidence record. |
-| `stale_decision_step` | A decision has a step whose relation is no longer current. |
-| `type_off_schema` | With a schema, an entity or relation type it does not declare. A placeholder is left out. |
-| `missing_required_property` | With a schema, an entity or current relation lacks a required property. |
-| `property_type_mismatch` | With a schema, a stored property value is not of its declared type. |
-| `property_rule_violation` | With a schema, a stored property value breaks its `enum`, `minimum`, `maximum`, or `pattern`. |
-| `endpoint_type_violation` | With a schema, a current relation joins entity types the schema does not allow at that end. |
-| `cardinality_violation` | With a schema, an entity has more current relations of a type than its `max_count`. The sample holds the entity. `min_count` is not checked. |
-| `unresolved_placeholder` | A [placeholder](inserting.md#references-to-entities-not-yet-inserted) that no insert has filled in yet. |
-| `missing_trgm_index` | A display column that a [Postgres store](backends.md#postgres-tables-read-only) finds names in has no pg_trgm index, so each name lookup scans its table. The sample holds the `CREATE INDEX` to run for each column, naming the table and the column. |
-| `similar_namespace` | The namespace holds no entities, and the sample names the namespaces holding data whose names differ from it only by case or by `-`, `_`, `.`, and spaces, such as `Project-A` for `project_a`. |
+`severity` is `error`, `warning`, or `info`, fixed per code, so a script can tell
+a schema violation from an orphan entity:
+
+| Lint code | Severity | Means |
+|-----------|----------|-------|
+| `orphan_entity` | `info` | No current relation, preference, decision, or live merge record references the entity. A merge survivor is never listed, since deleting it would lose its [unmerge](resolution.md). |
+| `unsupported_fact` | `warning` | A current relation has no evidence record. |
+| `stale_decision_step` | `warning` | A decision has a step whose relation is no longer current. |
+| `type_off_schema` | `warning` | With a schema, an entity or relation type it does not declare. A placeholder is left out. |
+| `missing_required_property` | `error` | With a schema, an entity or current relation lacks a required property. |
+| `property_type_mismatch` | `error` | With a schema, a stored property value is not of its declared type. |
+| `property_rule_violation` | `error` | With a schema, a stored property value breaks its `enum`, `minimum`, `maximum`, or `pattern`. |
+| `endpoint_type_violation` | `error` | With a schema, a current relation joins entity types the schema does not allow at that end. |
+| `cardinality_violation` | `error` | With a schema, an entity has more current relations of a type than its `max_count`. The sample holds the entity. `min_count` is not checked. |
+| `unresolved_placeholder` | `warning` | A [placeholder](inserting.md#references-to-entities-not-yet-inserted) that no insert has filled in yet. |
+| `missing_trgm_index` | `info` | A display column that a [Postgres store](backends.md#postgres-tables-read-only) finds names in has no pg_trgm index, so each name lookup scans its table. The sample holds the `CREATE INDEX` to run for each column, naming the table and the column. |
+| `similar_namespace` | `warning` | The namespace holds no entities, and the sample names the namespaces holding data whose names differ from it only by case or by `-`, `_`, `.`, and spaces, such as `Project-A` for `project_a`. |
 
 The five schema codes use the names of the [insert warnings](errors.md#warning-codes) and check
 what is already stored, so you can see what to clean up before you set
 `schema_mode="strict"`. A placeholder is left out of them.
 
 `readiness` reads every item in the namespace and writes nothing. Act on what it
-finds with [prune](maintenance.md#prune) or the typed deletes.
+finds with [prune](maintenance.md#prune) or the typed deletes. `selfgraph readiness`
+on a Kuzu, LadybugDB, or SQLite file that does not exist creates nothing: it reports
+`reachable: false`, with `error` naming the missing path.
 
 ## Which one do I want: check_answerable or search?
 
@@ -158,6 +163,7 @@ The report says why a question falls short, so an agent can tell the user or ask
   | `reason` | Means |
   |----------|-------|
   | `not_stored` | Nothing the check reads holds the term. |
+  | `stored_later` | With `as_of` or `known_at`, an entity of this name was stored only after that time. |
   | `schema_only` | The schema declares the term, but the graph holds nothing of it. |
   | `not_connected` | Both terms are stored, but no path within `depth` hops joins them. |
   | `hub_only` | Only a path through a hub joins the two terms. |
@@ -181,6 +187,11 @@ Each entry of `terms` is `{term, status, matches, certified}`:
 | `status` | `entity`, `type`, `definition`, `relation`, `property`, `passage`, `schema_only`, or `missing` |
 | `matches` | Up to ten matched ids, term names, chunk ids, or decision ids |
 | `certified` | Whether a certified schema term matched. It says nothing about stored facts ([certification](#certification)). A definition several types declare needs all of them certified. |
+
+`connected` is false when two terms matched in the graph have no path within
+`depth` hops, or when no one passage covers every term that passages cover. It
+stays true when the only path runs through a hub, which `hub_only` lists, and when
+fewer than two terms matched, as on an empty graph. Read `verdict` for the answer.
 
 With [embedding seeds](retrieval.md#how-it-works), a report with missing terms carries a
 `note`, since `retrieve` may still find them by meaning. `as_of` and `known_at` judge the

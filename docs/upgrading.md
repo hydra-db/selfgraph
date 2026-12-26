@@ -160,6 +160,14 @@ real path. Symlinks to a folder are not affected.
   in a value was in `missing`, and the verdict was `partial` or `not_answerable`. After: its
   status is `value`, and the verdict can be `answerable` or `uncertain`. To treat it as before,
   look for the status `value` in `terms`.
+- A query of only stopwords gives the reason `no_terms`. Before: `no_seeds_matched` from
+  `retrieve` and `no_matches` from `search`. With `as_of` or `known_at`, a match stored
+  later gives `stored_later`, also in `check_answerable`. Before: `no_seeds_matched` and
+  `not_stored`. After: handle the new values where you compare `reason`.
+- `selfgraph readiness` on a store file that does not exist reports `reachable: false`.
+  Before: it created the file and reported `reachable: true`. The exit code stays 1.
+- `LintIssue` has a required `severity` of `error`, `warning`, or `info`. Python code that
+  builds one by hand passes it.
 
 ## Changed ids
 

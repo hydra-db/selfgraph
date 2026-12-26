@@ -13,7 +13,7 @@ print(result.context)
 
 | Field | Holds |
 |-------|-------|
-| `reason` | `None` (`null` in TypeScript) when any record reached the context, whatever the format; otherwise `empty_graph`, `no_seeds_matched`, or `no_visible_context`. |
+| `reason` | `None` (`null` in TypeScript) when any record reached the context, whatever the format; otherwise `empty_graph`, `no_terms`, `stored_later`, `no_seeds_matched`, or `no_visible_context`. |
 | `query`, `strategy` | The query and strategy used. |
 | `seeds` | The seed entities as `{id, score, entity}`, best first. |
 | `subgraph` | The collected `entities`, `relations`, `preferences`, and `decisions`. A decision is collected when the walk keeps one of its step relations or reaches its actor, outcome, or an alternative entity, at most `max_nodes` of them through entities alone. Decisions come nearest first, by the closest of their actor, outcome, alternatives, and step endpoints, then by id. |
@@ -37,11 +37,15 @@ An empty namespace returns `reason="empty_graph"`, and `similar` names any
 namespace holding data that differs from it only by case or separators, such as
 `Project-A` for `project_a`. Reads and writes still match the name exactly. A
 populated namespace whose
-entities did not match the query returns `reason="no_seeds_matched"`.
+entities did not match the query returns `reason="no_seeds_matched"`. A query of
+only stopwords and question words, such as `where is it`, returns
+`reason="no_terms"`. With `as_of` or `known_at`, a query that matches only entities
+stored after that time returns `reason="stored_later"`.
 `no_visible_context` means seeds were selected but no context survived the read's
 visibility and context limits. `search` also returns a nullable `reason`: it uses
-`empty_graph` for an empty namespace and `no_matches` when its filters or query
-match no hits. A namespace with only sources or decisions is populated.
+`empty_graph` for an empty namespace, `no_terms` for a query with no word to search
+for, and `no_matches` when its filters or query match no hits. A namespace with
+only sources or decisions is populated.
 ### Entity references in result items
 
 Use `item.entity` on `RetrievalSeed`, `SearchHit`, `Neighbor`, `EntityMatch`, and
@@ -240,6 +244,7 @@ await graph.retrieve(
     seeds=None,          # "bm25", "synonyms", or "embeddings"; default by level
     skip_hubs=False,     # do not walk through hubs other than the seeds
     numbered=False,      # True, or the first number, to number the records for citing
+    number_passages_only=False,  # with numbered, number only the source passages
     rerank=None,         # "off", "lexical", or "embeddings"; default by level
     diversity=0.0,       # 0 to 1: move records that repeat a higher one down
 )
@@ -304,7 +309,10 @@ in context order, and lists them in `result.evidence` as
 
 Only records that fit the budget are numbered. A whole number such as
 `numbered=7` starts the numbering there, to continue it across calls. Without
-`numbered`, the context is unchanged and the result has no `evidence`.
+`numbered`, the context is unchanged and the result has no `evidence`. Add
+`number_passages_only=True` to number only the source passages, for an answer that
+must cite source text: the graph lines stay unnumbered and `evidence` lists the
+passages alone.
 
 Ask the model to cite records as `[n]` or `[n, m]`, then check its answer:
 
@@ -530,6 +538,14 @@ found.hits[0].id  # "function:billing.chargecard"
   character pairs, combining marks counted as characters, so `火箭` and `ธนาคาร`
   find a passage that holds them inside a longer run. Tokens are computed when a
   query runs and never stored, so nothing needs reindexing.
+- A plain plural ending is ignored, so `rockets` finds a passage that says
+  `rocket`. A passage matches whole words only, while an entity also matches a
+  query word that is part of its name, so `versicherung` finds the entity
+  `Krankenversicherung` but not a passage that says it.
+- An Arabic query word also matches the same word with and without the article
+  `ال`, so `المدرسة` finds `مدرسة` and the other way round. The article is also
+  taken off a query word after `و`, `ف`, `ب`, or `ك`, and from `لل`.
+- A query of symbols only, such as `🚀🔥`, finds an entity with exactly that name.
 - Matching is code aware: a query word with an inner case change also counts
   as its parts, so `chargeCard` finds `charge_card`, and `charge card` finds
   `chargeCard` as a substring. Passages and the `lexical` rerank split both

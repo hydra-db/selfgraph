@@ -86,6 +86,13 @@ describe("built CLI against Kuzu", () => {
     for (const name of names) cli([...kuzu, ...ns, "entity", "create", "--name", name, "--type", "T"]);
   };
 
+  it("names the namespace and the store in the retrieve note", () => {
+    const path = join(dir, "empty-note.kuzu");
+    const shown = cli(["--store", "kuzu", "--uri", path, "--namespace", "notes", "retrieve", "acme", "--context-only"]);
+    const note = "note: retrieve found no context: empty_graph (namespace 'notes' in store kuzu at ";
+    expect([shown.code, shown.err]).toEqual([0, expect.stringContaining(`${note}${pyRepr(path)})\n`)]);
+  });
+
   it("lists, gets, retires, and erases a source with the source commands", () => {
     const ns = [...kuzu, "--namespace", "cli_sources"];
     const out = (...args: string[]) => cli([...ns, ...args]).out as Record<string, unknown>;

@@ -313,6 +313,7 @@ class _RetrieveOptions(TypedDict, total=False):
     seeds: tiers.SeedTier | None
     skip_hubs: bool
     numbered: bool | int
+    number_passages_only: bool
     rerank: tiers.RerankTier | None
     diversity: float
     context_format: ContextFormat | ContextRenderer
@@ -915,6 +916,7 @@ class SelfGraph:
         seeds: tiers.SeedTier | None = None,
         skip_hubs: bool = False,
         numbered: bool | int = False,
+        number_passages_only: bool = False,
         rerank: tiers.RerankTier | None = None,
         diversity: float = 0.0,
         context_format: ContextFormat | ContextRenderer = "prompt",
@@ -949,6 +951,8 @@ class SelfGraph:
             skip_hubs: do not walk through hubs, entities with at least 50 relations, other than seeds.
             numbered: True to number each context record in its header ("#n") and list it in
                 evidence, or a whole number to start the numbering from.
+            number_passages_only: with numbered, number and list only the source passages, so an answer cites
+                source text; the graph lines stay unnumbered.
             rerank: reorder the context records before the budget: "off", "lexical" for BM25,
                 "embeddings" for embedder similarity, or None for the graph's tier.
             diversity: how far to move a context record that repeats the words of a higher one down before the
@@ -977,6 +981,7 @@ class SelfGraph:
                 "seeds",
                 "skip_hubs",
                 "numbered",
+                "number_passages_only",
                 "rerank",
                 "diversity",
                 "context_format",
@@ -1007,6 +1012,7 @@ class SelfGraph:
         max_nodes = int(max_nodes)
         budget_tokens = int(budget_tokens)
         _ops._require_bool("skip_hubs", skip_hubs)
+        _ops._require_bool("number_passages_only", number_passages_only)
         _require_unit("diversity", diversity, finite=True, field="diversity")
         first = first_number(numbered)
         validate_context_format(context_format)
@@ -1024,6 +1030,7 @@ class SelfGraph:
             seeds=seed_tier,
             skip_hubs=skip_hubs,
             numbered=first,
+            number_passages_only=number_passages_only,
             rerank=rerank_tier,
             diversity=diversity,
             context_format=context_format,

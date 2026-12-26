@@ -169,6 +169,7 @@ def test_readiness_lints_each_display_column_without_a_trigram_index_with_the_in
     assert [issue.model_dump() for issue in ready.lint] == [
         {
             "code": "missing_trgm_index",
+            "severity": "info",
             "count": 2,
             "sample": [
                 'CREATE INDEX "Odd ""T""_say ""hi""_trgm" ON "s"."Odd ""T""" USING gin ("say ""hi""" gin_trgm_ops);',

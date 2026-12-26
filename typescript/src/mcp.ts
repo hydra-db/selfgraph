@@ -1389,7 +1389,7 @@ export const TOOLS: Tool[] = [
       "context_format can be prompt (default), compact, markdown, or json. " +
       "numbered numbers each context record in its header (GRAPH #3 | ...) and lists it in evidence as {n, kind, id, " +
       "text, source_id, source_version, source_ids}, continuing from the last number of this session, so cite records as " +
-      "[n] and check with check_citations. " +
+      "[n] and check with check_citations. number_passages_only numbers only the source passages. " +
       "The result holds context, seeds as {id, score}, hubs, conflicts, tiers, and reason, so its size follows budget_tokens. " +
       "include_subgraph also returns subgraph (every collected record, bounded by max_nodes, not by budget_tokens), " +
       "each seed's entity, and context_records.",
@@ -1409,6 +1409,7 @@ export const TOOLS: Tool[] = [
       seeds,
       skip_hubs: z.boolean().default(false),
       numbered: z.boolean().default(false),
+      number_passages_only: z.boolean().default(false),
       rerank,
       diversity: fraction.default(0),
       context_format: z.enum(CONTEXT_FORMATS).default("prompt"),
@@ -1435,6 +1436,7 @@ export const TOOLS: Tool[] = [
           at_commit: a.at_commit,
           seeds: a.seeds,
           numbered: a.numbered ? held.length + 1 : false,
+          number_passages_only: a.number_passages_only,
           rerank: a.rerank,
           diversity: a.diversity,
           context_format: a.context_format,

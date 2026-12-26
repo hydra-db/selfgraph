@@ -177,6 +177,9 @@ _SEA = (
     "\u0e01-\u0e4e\u0e81-\u0ece\u0edc-\u0edf\u1000-\u103f\u1050-\u108f\u109a-\u109d\u1780-\u17d3\u17d7"
     "\u17dc-\u17dd\ua9e0-\ua9ef\ua9fa-\ua9fe\uaa60-\uaa7f"
 )
+_ARTICLE = LazyPattern(
+    "(?:[\u0648\u0641]?[\u0628\u0643]?\u0627\u0644|[\u0648\u0641]?\u0644\u0644)?([\u0621-\u064a]{2,})"
+)
 _PAIRED_PART = LazyPattern(f"([{_CJK}{_SEA}]+)|[^{_CJK}{_SEA}]+")
 _SEA_CHAR = LazyPattern(f"[{_SEA}]")
 _MARK = LazyPattern(f"[{MARK_CLASS}]")
@@ -407,6 +410,18 @@ def _tokens(text: str) -> set[str]:
     return set(_token_list(text))
 
 
+def _search_tokens(text: str) -> set[str]:
+    """Split a query into search tokens like _tokens, adding each Arabic word both with and without the article.
+
+    @param text (str): the query.
+    @return (set[str]): the distinct content tokens, and for each Arabic word its bare form and its form with the
+        article al, which is also taken off after the prefix wa, fa, bi, or ka, and from lil.
+    """
+    found = _tokens(text)
+    words = [m[1] for m in map(_ARTICLE.fullmatch, found) if m]
+    return found.union(words, ("\u0627\u0644" + w for w in words))
+
+
 def _name_tokens(text: str) -> set[str]:
     """Split text into casefolded letter and digit runs, keeping accents and CJK runs whole, for name similarity.
 
@@ -436,12 +451,15 @@ def _named(rel_type: str, terms: frozenset[str]) -> bool:
 
 
 def _short_tokens(text: str) -> set[str]:
-    """The single-character tokens of a text, stopwords included, for exact matches against entity names.
+    """The single-character tokens of a text, stopwords included, or a text of symbols only, for exact name matches.
 
     @param text (str): the text to tokenize.
-    @return (set[str]): the distinct casefolded one-character tokens.
+    @return (set[str]): the distinct casefolded one-character tokens, or the whole stripped text when it has no letter
+        or digit, such as an emoji name.
     """
-    return {t for t in _word_runs(_CLITIC.sub("", _plain(text))) if len(t) == 1}
+    folded = _plain(text)
+    runs = _word_runs(_CLITIC.sub("", folded))
+    return {t for t in runs if len(t) == 1} if runs else {folded.strip()} - {""}
 
 
 def _accented_runs(text: str) -> set[str]:
@@ -1327,7 +1345,7 @@ async def _seed(
     @return (tuple[list[tuple[Entity, float]], str, set[str]]): the entities with their scores, best first, the tier
         that ran, and the query tokens they were matched on.
     """
-    tokens, exact, tier = _tokens(_code_words(query) if code else query), _short_tokens(query), "bm25"
+    tokens, exact, tier = _search_tokens(_code_words(query) if code else query), _short_tokens(query), "bm25"
     if seeds != "bm25" and graph.schema is not None:
         tokens, tier = expand_tokens(tokens, graph.schema, _tokens), "synonyms"
     scored = (
@@ -2528,6 +2546,7 @@ async def _assemble(
     unsourced: Collection[str] = (),
     terms: frozenset[str] = frozenset(),
     late: Collection[str] = (),
+    passages_only: bool = False,
 ) -> tuple[str, list[ContextRecord]]:
     """Select ordered context records under the prompt token budget.
 
@@ -2553,6 +2572,7 @@ async def _assemble(
         relations they tie with.
     @param late (Collection[str]): the entity ids only weak seeds reach; the relations that touch one, its
         preferences, and the decisions that name no other reached entity come after the others of all three kinds.
+    @param passages_only (bool): number only the passages, from start, and leave the graph records unnumbered.
     @return (tuple[str, list[ContextRecord]]): the budgeted prompt and its complete records.
     """
     lines: list[str] = []
@@ -2562,10 +2582,11 @@ async def _assemble(
     rounding = 0
     boundary = 0
     full = False
+    cited = 0
 
     def add(record: ContextRecord, cap: int) -> bool:
-        nonlocal used, full, rounding, boundary
-        n = start + len(selected) if start else None
+        nonlocal used, full, rounding, boundary, cited
+        n = start + cited if start and (record.kind == "passage" or not passages_only) else None
         line = prompt_line(record, n)
         if not first:
             first.append(line)
@@ -2580,6 +2601,7 @@ async def _assemble(
         lines.append(line)
         record.n = n
         selected.append(record)
+        cited += n is not None
         used += cost
         delta = count_tokens(line + "\n") - plain
         boundary = max(rounding, delta) if rounding else delta
@@ -2808,6 +2830,33 @@ async def _empty_reason(store, ns: str, fallback: str) -> str:
     return fallback if any(counts) else "empty_graph"
 
 
+def _searchable(query: str) -> bool:
+    """Whether a query holds a word or a symbol name to search for, not only stopwords, question words, and punctuation.
+
+    @param query (str): the query.
+    @return (bool): True when it has a search token that is not a question word, or matches a name exactly.
+    """
+    return bool(_search_tokens(_code_words(query)) - _FILLER or _short_tokens(query))
+
+
+async def _unseeded(graph: SelfGraph, ns: str, query: str, seeds: str, as_of: AsOf | None) -> str:
+    """Say why a query seeded nothing: it has no searchable word, it matches only entities stored after as_of, or none.
+
+    @param graph (SelfGraph): the open graph.
+    @param ns (str): the namespace.
+    @param query (str): the query.
+    @param seeds (str): the seeding tier that ran.
+    @param as_of (AsOf | None): the time the read was made at, or None for now.
+    @return (str): "no_terms", "stored_later", or "no_seeds_matched".
+    """
+    if not _searchable(query):
+        return "no_terms"
+    tier = "bm25" if seeds == "bm25" else "synonyms"
+    if as_of is not None and (await _seed(graph, ns, query, 1, tier, None, None))[0]:
+        return "stored_later"
+    return "no_seeds_matched"
+
+
 @_flags_partial
 async def retrieve(
     graph: SelfGraph,
@@ -2823,6 +2872,7 @@ async def retrieve(
     seeds: str = "bm25",
     skip_hubs: bool = False,
     numbered: int = 0,
+    number_passages_only: bool = False,
     rerank: str = "off",
     diversity: float = 0.0,
     context_format: ContextFormat | ContextRenderer = "prompt",
@@ -2862,6 +2912,7 @@ async def retrieve(
     @param skip_hubs (bool): do not walk through hubs other than the seeds.
     @param numbered (int): the number of the first context record, numbering each one and listing it in evidence,
         or 0 to leave the context unnumbered.
+    @param number_passages_only (bool): number only the passages, leaving the graph records unnumbered.
     @param rerank (str): the reranking tier: "off", "lexical", "embeddings", or "custom" for the graph's reranker.
     @param diversity (float): how far a record that repeats the words of a higher one moves down, from 0 to 1.
     @param context_format (ContextFormat | ContextRenderer): a named or caller-supplied renderer.
@@ -2890,7 +2941,7 @@ async def retrieve(
         query_tokens = _tokens(topic)
         seed_tier = "entity_ids"
     else:
-        topic, query_tokens = query, _tokens(_code_words(query))
+        topic, query_tokens = query, _search_tokens(_code_words(query))
         seeds_scored, seed_tier, _ = await _seed(graph, ns, query, k, seeds, asked, valid)
         weak = _weak_seeds(seeds_scored, seed_tier, query_tokens, _short_tokens(query))
         seeds_scored, matched = await _record_seeds(graph, ns, query_tokens, seeds_scored, k, as_of, asked, valid)
@@ -2972,6 +3023,7 @@ async def retrieve(
         {x.id for group in (relations, preferences, decisions) for x in group if x.id not in sources},
         terms,
         late,
+        number_passages_only,
     )
     await _attach_sources(graph, ns, records, sources, read)
     subgraph = Subgraph(entities=entities, relations=relations, preferences=preferences, decisions=decisions)
@@ -2995,7 +3047,7 @@ async def retrieve(
     reason = None
     if not records:
         if not seeds_scored:
-            reason = await _empty_reason(graph.store, ns, "no_seeds_matched")
+            reason = await _empty_reason(graph.store, ns, await _unseeded(graph, ns, query or "", seeds, asked))
         else:
             reason = "no_visible_context"
     similar = _ops.similar_namespaces(ns, await _ops.list_namespaces(graph.store)) if reason == "empty_graph" else []
@@ -3125,7 +3177,7 @@ async def search(
                 SearchHit(kind="entity", id=e.id, score=score, matched=_matched(tokens, folded, _stems(doc)), entity=e)
             )
     if "passage" in kinds:
-        words = _tokens(_code_words(query))
+        words = _search_tokens(_code_words(query))
         hits += await _passage_hits(graph, ns, words, k, as_of, pairs=_query_pairs(query, _stems(words)))
     if rerank != "off" and hits:
         texts = [_entity_text(h.entity) if h.entity else h.passage.text for h in hits]
@@ -3136,7 +3188,9 @@ async def search(
         query=query,
         hits=hits[:k],
         tiers={"seeds": tier, "rerank": rerank},
-        reason=None if hits else await _empty_reason(graph.store, ns, "no_matches"),
+        reason=None
+        if hits
+        else await _empty_reason(graph.store, ns, "no_matches" if _searchable(query) else "no_terms"),
     )
 
 
@@ -4216,7 +4270,11 @@ def _ambiguity(term: str, folded: str, entities: list[Entity]) -> TermAmbiguity 
 
 
 def _missing_information(
-    coverage: list[TermCoverage], apart: list[list[str]], hub_only: list[list[str]], shared: bool
+    coverage: list[TermCoverage],
+    apart: list[list[str]],
+    hub_only: list[list[str]],
+    shared: bool,
+    later: Collection[str] = (),
 ) -> list[MissingInformation]:
     """Say what keeps a question from being answerable: one entry per term, pair, or set of terms at fault.
 
@@ -4224,12 +4282,16 @@ def _missing_information(
     @param apart (list[list[str]]): the pairs of terms whose entities do not connect.
     @param hub_only (list[list[str]]): the pairs joined only through a hub.
     @param shared (bool): one passage covers every term passages cover.
+    @param later (Collection[str]): the missing terms that name an entity stored after the time read.
     @return (list[MissingInformation]): the entries, none when the verdict is answerable.
     """
     if not coverage:
         return [MissingInformation(reason="no_terms")]
     out = [
-        MissingInformation(reason="not_stored" if c.status == "missing" else "schema_only", terms=[c.term])
+        MissingInformation(
+            reason="schema_only" if c.status == "schema_only" else "stored_later" if c.term in later else "not_stored",
+            terms=[c.term],
+        )
         for c in coverage
         if c.status in ("schema_only", "missing")
     ]
@@ -4253,6 +4315,7 @@ def answerability(
     types: tuple[Collection[str], Collection[str]] | None = None,
     has_decisions: bool = False,
     values: Mapping[str, list[MatchedValue]] | None = None,
+    later: Collection[Entity] = (),
 ) -> AnswerabilityReport:
     """Judge whether a graph holds what a question asks about, by lexical matching only.
 
@@ -4273,16 +4336,19 @@ def answerability(
     @param has_decisions (bool): whether the namespace has a decision visible at the requested time.
     @param values (Mapping[str, list[MatchedValue]] | None): the stored values holding each term, from _stored_values;
         they cover a term nothing else does, and the entities that hold them must connect as matched entities do.
+    @param later (Collection[Entity]): the entities stored after the time read; their names still make one term, which
+        is missing as stored_later.
     @return (AnswerabilityReport): the coverage of each term, the connectivity, what is missing, and the verdict.
     """
     entities = [e for e in entities if not e.placeholder]
+    later = [e for e in later if not e.placeholder]
     definitions = definition_index(schema)
     forms = schema_forms(schema, definitions)
     phrases = relation_phrases(schema, _phrase)
     spoken = _phrase(question)
     explicit = terms is not None
     if terms is None:
-        terms = _graph_terms(question, entities, forms)
+        terms = _graph_terms(question, [*entities, *later], forms)
     dates = set() if explicit else _date_words(question)
     entity_types, relation_types = types or ({e.type for e in entities}, {r.type for r in relations})
     held = grounded_terms(schema, entity_types, relation_types)
@@ -4389,6 +4455,7 @@ def answerability(
     missing = [c.term for c in coverage if c.status in ("schema_only", "missing")]
     shared = not quoted or bool(set.intersection(*quoted))
     connected = not apart and shared
+    hidden = {t for t in missing if any(_names_match(e, *_term_parts(t, explicit)) for e in later)}
     if len(missing) == len(coverage):
         verdict = "not_answerable"
     elif missing:
@@ -4405,7 +4472,7 @@ def answerability(
         connected=connected,
         hub_only=hub_only,
         matched_values=[v for term in terms for v in values.get(term, [])[:_MAX_MATCHES]],
-        missing_information=_missing_information(coverage, apart, hub_only, shared),
+        missing_information=_missing_information(coverage, apart, hub_only, shared, hidden),
         ambiguities=ambiguities,
     )
 
@@ -4601,7 +4668,7 @@ async def check_answerable(
     seeded = asked is None and getattr(graph.store, "seed_candidates", None) is not None
     index = await _answer_index(graph, ns) if as_of is None and not seeded else None
     indexed = index is not None
-    types = None
+    types, later = None, []
     if seeded:
         found, _, _ = await _seed(graph, ns, " ".join([question, *(terms or [])]), _MAX_POOL, "bm25", None, None)
         seed_ids = [e.id for e, _ in found]
@@ -4622,11 +4689,12 @@ async def check_answerable(
     else:
         relations = await _ops.relations_as_of(graph.store, ns, asked)
         visible = await _visible_at(graph, ns, entities, asked, preferences)
+        later = [e for e in entities if e.id not in visible]
         entities = await _ops.entities_as_of(graph.store, ns, [e for e in entities if e.id in visible], asked)
     if not indexed:
         keys = [k for item in (*entities, *relations) for k in item.properties]
     keys = [*keys, *(p.key for p in preferences)]
-    report = answerability(question, terms, entities, relations, keys, graph.schema, depth, types=types)
+    report = answerability(question, terms, entities, relations, keys, graph.schema, depth, types=types, later=later)
     if report.missing:
         hits = await _passage_hits(graph, ns, _tokens(" ".join(report.missing)), sys.maxsize, as_of, lone=True)
         passages = {_quoted(h.passage.section, h.passage.text): h.id for h in hits if h.passage is not None}
@@ -4653,6 +4721,7 @@ async def check_answerable(
             types,
             has_decisions=bool(decisions),
             values=values,
+            later=later,
         )
     report.truncated = seeded
     return report

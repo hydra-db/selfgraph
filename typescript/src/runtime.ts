@@ -66,6 +66,7 @@ import {
   type NamespaceInfo,
   type ParsedLLMConfig,
   type PruneResult,
+  type Readiness,
   type Relation,
   type SyncResult,
 } from "./models.js";
@@ -1313,6 +1314,32 @@ function requireStoreFile(path: string, readOnly: boolean): void {
   if (readOnly && path !== "" && path !== ":memory:" && !splitScheme(path)[0] && !existsSync(databasePath(path))) {
     throw missingStore(`no store exists at ${pyRepr(databasePath(path))}`, "uri");
   }
+}
+
+/**
+ * Report an embedded store file that does not exist as unreachable, since opening it to read it would create it.
+ *
+ * @param settings (GraphSettings): the checked settings.
+ * @return (Readiness | null): a not ready report whose error names the missing file, or null for a store that has its file, keeps none, or sits below a file, which opening reports.
+ */
+export function absentStore(settings: GraphSettings): Readiness | null {
+  const kind = storeKind(settings);
+  if (!FILE_STORES.includes(kind)) return null;
+  const path = settings.uri || (kind === "kuzu" ? kuzuFile() : defaultStorePath(kind));
+  if (path === ":memory:" || splitScheme(path)[0] || existsSync(databasePath(path))) return null;
+  let folder = dirname(databasePath(path));
+  while (!existsSync(folder)) folder = dirname(folder);
+  if (!statSync(folder).isDirectory()) return null;
+  return {
+    ready: false,
+    store: { kuzu: "KuzuStore", ladybug: "LadybugStore", sqlite: "SQLiteStore" }[kind] ?? kind,
+    namespace: activeNamespace(settings),
+    reachable: false,
+    error: `no store exists at ${pyRepr(databasePath(path))}; the first save creates it, so check the path if it should hold data`,
+    has_schema: settings.schema != null,
+    counts: {},
+    lint: [],
+  };
 }
 
 /**
