@@ -24,7 +24,8 @@ For another agent, swap `claude` for `cursor`, `codex`, `vscode`, `gemini` or `w
 
 - Agents: start with the [agent guide](agents.md).
 - Python or TypeScript: start with the [quickstart](quickstart.md).
-- Looking something up: see the [reference](reference/index.md).
+- Looking something up: see the [reference](reference/index.md), or the
+  [glossary](naming.md) for a word.
 - Something is wrong: see [troubleshooting](troubleshooting.md).
 
 Coming from 0.3.0? [Upgrading](upgrading.md) lists what to change, and the

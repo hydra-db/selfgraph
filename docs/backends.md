@@ -121,7 +121,7 @@ npm install @ladybugdb/core
   Node loads both.
 - `selfgraph migrate --to-store ladybug` copies a Kuzu or SQLite file into a
   new or empty LadybugDB file through
-  [snapshots](retrieval.md#snapshot-backup-and-restore), history and
+  [snapshots](exports.md#snapshot-backup-and-restore), history and
   timestamps included. `--from` names the source (default this project's
   SQLite file, else its Kuzu file) and `--to` the target (default this
   project's `.ladybug` file). It refuses a target that holds data and leaves
@@ -373,7 +373,7 @@ Both SDKs do the same. Then either:
 - run `selfgraph migrate` once in the project. It copies every namespace of the
   project's SQLite file, else its Kuzu file, else `~/.selfgraph/default.kuzu`,
   into the project's HydraDB node
-  through [snapshots](retrieval.md#snapshot-backup-and-restore), history and
+  through [snapshots](exports.md#snapshot-backup-and-restore), history and
   timestamps included, so `as_of` and `known_at` reads answer as before. It
   refuses a node that holds data, and once every namespace copied it writes
   `migrated` in the node's folder, so the default store becomes HydraDB. `--from`
@@ -407,7 +407,7 @@ A store file that is the source file itself, such as `SELFGRAPH_STORE=sqlite`
 with no `--uri`, is refused with `invalid_argument` on `field: uri` before it
 is opened. Both SDKs' CLIs do the same.
 
-The [snapshot](retrieval.md#snapshot-backup-and-restore) route copies one
+The [snapshot](exports.md#snapshot-backup-and-restore) route copies one
 namespace at a time and also works between any two stores, but an import that
 fails leaves what it wrote:
 
@@ -862,6 +862,34 @@ await graph.run_cypher(
     {"ns": graph.namespace},
 )
 ```
+
+### Cypher notes
+
+The MCP `run_cypher` tool and the CLI `query` command explain a query that
+returns no rows. `warnings` names:
+
+- each label or relationship type the namespace never stored, with the stored
+  ones;
+- each `name` literal no entity has exactly, when one differs only by letter
+  case or spacing;
+- on Kuzu and HydraDB, which keep every relation under one edge type (`R` and
+  `RELATES`), each relationship type used in a pattern, with a note to match that
+  edge type and filter on `r.etype`. On those stores, each relation type that
+  an `r.etype` filter compares to (`=`, `IN [...]`, or `{etype: '...'}`) and the
+  namespace never stored gets the same "not stored" note;
+- each stored entity type used as a label on a store that keeps it out of
+  labels, with the pattern that matches it. Kuzu keeps every entity in table
+  `N`, so `MATCH (n:Person)` gets
+  `match (n:N) and filter on json_extract(n.doc, 'type') = '"Person"'`.
+  HydraDB does the same for a type that is not a valid HydraDB label, such as
+  `Big Co`: `match (n:Entity) and filter on n.type = 'Big Co'`.
+
+When the backend rejects the query instead (Kuzu does for an unknown label), the
+same notes are appended to the error. On a store with a catalog read the notes
+take the stored types from it and look name literals up by their match keys;
+other stores read every entity and relation. Either way they run only for an
+empty or failed query. `graph.run_cypher` in the SDK
+does not add them.
 
 ## Errors
 

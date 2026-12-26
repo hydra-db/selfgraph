@@ -720,7 +720,7 @@ them over the run.
 
 A renamed file shows as `removed` under its old path and `added` under its new
 one, also when only letter case changed, which retires the old path even with
-`remove_missing=False`. Nothing is deleted, so [`diff`](retrieval.md#changes-between-known-times)
+`remove_missing=False`. Nothing is deleted, so [`diff`](diffs.md)
 and `as_of` still show the old code. Pass `remove_missing=False` to keep the
 files a run did not find.
 

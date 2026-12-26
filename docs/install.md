@@ -98,6 +98,8 @@ variable for the key. It wins over `SELFGRAPH_LLM_API_KEY` in the same entry, an
 `--llm-api-key` or `--llm-api-key-env` flag in the entry's arguments wins over both
 ([connection flags](cli.md#connection-flags)). When the
 named variable is unset, empty or blank, startup fails with `llm_auth_failed`, naming the variable.
+For `LLMConfig`, where the key is read from, and the LLM options, see
+[with an LLM](inserting.md#with-an-llm).
 Raw credentials in project flags raise `credential_in_project` with a specific hint.
 A credential is `--auth`, `--llm-api-key`, a user or password in a URI, or a URI query or
 fragment parameter that has a value and a name that contains `key`, `token`, `secret`,
