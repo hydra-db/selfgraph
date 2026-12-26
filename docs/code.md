@@ -136,7 +136,7 @@ what the parser recovered, and each error line is reported as a notice.
 | `Function`, `Method`, `Class`, `Interface`, `Struct`, `Enum`, `Type`, `Namespace` | `<type>:<path>:<qualified name>` | the qualified name, such as `Service.run`; the plain name is an alias | `path`, `language`, `line`, `column`, `end_line`, `end_column`, `signature` (the first line, up to 500 characters) |
 | `Module` | `module:<language>:<name>` | the module as imported; a Python relative import inside a package that sits at the top of a root or of `src/` is named by its dotted module name, so `from .core import x` and `import pkg.core` share one module, and any other relative import by the path it leads to | `language`, `relative` |
 | `Table` | `table:<path>:<model qualified name>` | the mapped table name | `path`, `language` |
-| `CallSite` | `callsite:<path>:<callee>` | the callee as written, such as `self.store.get` | `path`, `language` |
+| `CallSite` | `callsite:<path>:<callee>` | the callee as written, such as `self.store.get`; a chained call leaves out the arguments and comments of the calls before it, such as `fetch().then`, and a second chain in the file with the same name gets `#2` in its id | `path`, `language` |
 | `Endpoint` | `endpoint:<METHOD> <path>` | the method and path, such as `GET /users/{id}` | `method`, `path` |
 
 | Relation | From | To | Properties |

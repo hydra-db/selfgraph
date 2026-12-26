@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import type { Language, Node, Parser, Query } from "web-tree-sitter";
+import { lowerBound } from "../chunking.js";
 import { packageRequire, runtimeImport } from "../internal/optional.js";
 import { comparePy, cpLen, PY_WS_CLASS, pyCollapseWs, pyStrip } from "../internal/py.js";
 import type { CodeNotice } from "../models.js";
@@ -31,6 +32,7 @@ const LIMITS = DATA.excerpts;
 const METHOD_OWNERS = new Set(DATA.method_owners);
 const NAME_TYPES = ["identifier", "simple_identifier", "type_identifier", "word", "object_reference"];
 const DECLARATOR_NAMES = ["identifier", "field_identifier", "operator_name"];
+const DOTS = / ?(\?\.|\.|::|->) ?/g;
 const GENERICS = /<[^<>]*>/g;
 const TRAILING_WS = new RegExp(`[${PY_WS_CLASS}]+$`, "u");
 const QUOTES: Record<string, string> = { '"': '"', "'": "'", "`": "`", "<": ">" };
@@ -483,39 +485,120 @@ function isStub(t: LanguageSpec, node: Node, text: Text): boolean {
 }
 
 /**
+ * The child of a call node that names what it calls; what follows it in the call is arguments.
+ *
+ * @param spec (CallSpec | null): the call table entry, null for the general rule.
+ * @param node (Node): the call node.
+ * @return (Node | null): the child, or null when the node has none.
+ */
+function calledPart(spec: CallSpec | null, node: Node): Node | null {
+  if (spec?.field !== undefined) return node.childForFieldName(spec.field);
+  for (const field of ["function", "method", "target", "name"]) {
+    const target = node.childForFieldName(field);
+    if (target !== null) return target;
+  }
+  return namedChildren(node)[0] ?? null;
+}
+
+/** Reads a call's label: its callee without the arguments and comments of the calls it is chained on. */
+class Labels {
+  private readonly cuts = new Map<number, [number, string]>();
+  private readonly starts: number[];
+  private chained = false;
+
+  /**
+   * Collect what the label of a chained call leaves out: each call's arguments, and the comments before them.
+   *
+   * @param t (LanguageSpec): the language tables.
+   * @param calls (Iterable<Node>): the file's call nodes.
+   * @param text (Text): the file text.
+   */
+  constructor(
+    t: LanguageSpec,
+    calls: Iterable<Node>,
+    private readonly text: Text,
+  ) {
+    for (const call of calls) {
+      const part = calledPart(own(t.calls, call.type) ?? null, call);
+      if (part === null) continue;
+      if (part.endIndex < call.endIndex) this.cuts.set(part.endIndex, [call.endIndex, "()"]);
+      const head = text.text.slice(call.startIndex, part.endIndex);
+      if (!["//", "/*", "#", "--"].some((mark) => head.includes(mark))) continue;
+      const stack = children(call).filter((c) => c.startIndex < part.endIndex);
+      for (let child = stack.pop(); child !== undefined; child = stack.pop()) {
+        if (child.type.endsWith("comment")) this.cuts.set(child.startIndex, [child.endIndex, ""]);
+        else if (own(t.calls, child.type) === undefined) for (const c of children(child)) stack.push(c);
+      }
+    }
+    this.starts = [...this.cuts.keys()].sort((a, b) => a - b);
+  }
+
+  /**
+   * The start of the text a node covers, long enough for a label, with each cut left out.
+   *
+   * @param node (Node): the node.
+   * @return (string): the text, "()" in place of a call's arguments; chained is set when there was one.
+   */
+  private readonly read = (node: Node): string => {
+    let out = "";
+    let at = node.startIndex;
+    let i = lowerBound(this.starts, at);
+    while (at < node.endIndex && out.length <= 4 * LIMITS.callee) {
+      while (i < this.starts.length && this.starts[i]! < at) i += 1;
+      const cut = Math.min(this.starts[i] ?? node.endIndex, node.endIndex);
+      const [end, shown] = cut < node.endIndex ? this.cuts.get(cut)! : [node.endIndex, ""];
+      if (shown) this.chained = true;
+      out += pyCollapseWs(this.text.text.slice(at, cut), " ") + shown;
+      at = end;
+    }
+    return out;
+  };
+
+  /**
+   * The label of a call: its callee, without the arguments and comments of the calls it is chained on.
+   *
+   * @param spec (CallSpec | null): the call table entry, null for the general rule.
+   * @param node (Node): the call node.
+   * @param called (string): the callee as written.
+   * @return (string): the label, the callee itself when it holds no other call.
+   */
+  of(spec: CallSpec | null, node: Node, called: string): string {
+    this.chained = false;
+    const label = pyStrip(pyCollapseWs(callee(spec, node, this.text, this.read), " ")).replace(DOTS, "$1");
+    return this.chained && label ? head(label, LIMITS.callee) : called;
+  }
+}
+
+/**
  * The callee expression of a call node as written, or "" when the node is not a call to report.
  *
  * @param spec (CallSpec | null): the call table entry, null for the general rule.
  * @param node (Node): the call node.
  * @param text (Text): the file text.
+ * @param read ((node: Node) => string): reads the text of a node for the result, text.node by default.
  * @return (string): the callee text.
  */
-function callee(spec: CallSpec | null, node: Node, text: Text): string {
+function callee(spec: CallSpec | null, node: Node, text: Text, read = (n: Node): string => text.node(n)): string {
   if (spec !== null && spec.field !== undefined) {
     const target = node.childForFieldName(spec.field);
     if (target === null || (spec.types !== undefined && !spec.types.includes(target.type))) return "";
     const name = text.node(target);
-    return spec.capitalized && !/^[A-Z]/.test(lastSegment(name)) ? "" : name;
+    return spec.capitalized && !/^[A-Z]/.test(lastSegment(name)) ? "" : read(target);
   }
   if (spec !== null && spec.until !== undefined) {
     const mark = firstOf(node, [spec.until]);
     return mark !== null ? text.text.slice(node.startIndex, mark.endIndex) : "";
   }
-  let target: Node | null = null;
-  for (const field of ["function", "method", "target", "name"]) {
-    target = node.childForFieldName(field);
-    if (target !== null) break;
-  }
-  target ??= namedChildren(node)[0] ?? null;
+  let target = calledPart(null, node);
   if (target === null || (spec?.types !== undefined && !spec.types.includes(target.type))) return "";
   if (spec?.prefix?.includes(target.type)) target = target.childForFieldName("argument") ?? target;
-  let name = text.node(target);
+  let name = read(target);
   const receiver =
     node.childForFieldName("receiver") ?? node.childForFieldName("object") ?? node.childForFieldName("scope");
   const method = node.childForFieldName("method") ?? node.childForFieldName("name");
   if (receiver !== null && method !== null && target.startIndex === method.startIndex) {
     const owner = text.node(receiver);
-    if (owner && (!owner.includes("\n") || spec?.chains)) name = `${owner}.${text.node(method)}`;
+    if (owner && (!owner.includes("\n") || spec?.chains)) name = `${read(receiver)}.${read(method)}`;
   }
   if (spec?.prefix?.length) name = name.replace(/^[!+\-~]+/, "");
   const parent = node.parent;
@@ -1686,6 +1769,11 @@ export async function parseFile(source: SourceFile): Promise<FileModel> {
     const directory = dirname(source.path);
     const relative = t.relative !== undefined ? new RegExp(t.relative, "u") : null;
     const require = t.require;
+    const labels = new Labels(
+      t,
+      ordered.filter(([, kinds]) => kinds.has("call")).map(([node]) => node),
+      text,
+    );
     const module = (raw: string, rel: boolean, node: Node): boolean => {
       const spec = specifier(raw);
       if (spec) {
@@ -1763,6 +1851,7 @@ export async function parseFile(source: SourceFile): Promise<FileModel> {
           excerpt: head(text.node(node), LIMITS.call),
           id: "",
           args: arity(t, node),
+          label: labels.of(own(t.calls, node.type) ?? null, node, called),
         });
       }
       if (kinds.has("import")) {

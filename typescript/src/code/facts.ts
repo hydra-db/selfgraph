@@ -164,10 +164,11 @@ export function assignIds(project: ProjectModel): void {
     });
     const scope = moduleScope(model.source.language);
     for (const ref of model.modules) ref.id = moduleId.get(`${scope}\u0000${ref.module}`)!;
-    const callees = [...new Set(model.calls.map((call) => call.callee))];
-    const ids = unique(callees.map((callee) => `callsite:${path}:${callee}`));
-    const callIds = new Map(callees.map((callee, i) => [callee, ids[i]!]));
-    for (const call of model.calls) call.id = callIds.get(call.callee)!;
+    const keyOf = (call: { callee: string; label?: string }) => `${call.callee}\0${call.label ?? call.callee}`;
+    const labels = new Map(model.calls.map((call) => [keyOf(call), call.label ?? call.callee]));
+    const ids = unique([...labels.values()].map((label) => `callsite:${path}:${label}`));
+    const callIds = new Map([...labels.keys()].map((key, i) => [key, ids[i]!]));
+    for (const call of model.calls) call.id = callIds.get(keyOf(call))!;
     for (const route of model.routes) route.id = endpointId.get(`${route.method}\u0000${route.path}`)!;
   }
 }
@@ -257,7 +258,7 @@ export function fileFacts(model: FileModel, edges: ResolvedEdge[]): FileFacts {
   for (const call of model.calls) {
     if (!seen.has(call.id)) {
       seen.add(call.id);
-      entities.push({ id: call.id, type: "CallSite", name: call.callee, properties: { path, language } });
+      entities.push({ id: call.id, type: "CallSite", name: call.label ?? call.callee, properties: { path, language } });
     }
     const caller = call.caller === null ? model.id : model.declarations[call.caller]!.id;
     relate(caller, "CALL_SITE", call.id, call.span, call.excerpt, true);

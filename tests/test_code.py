@@ -177,6 +177,44 @@ def test_evidence_quotes_the_lines_it_cites():
     assert call.from_entity == "function:app/unicode.py:after" and call.properties["lines"] == [7]
 
 
+CHAINS = {
+    "web.js": 'fetch("/users", /* all */ { cache: "no-store" }).then((r) => r.json())\n'
+    "fetch(url) // why\n  .then(done).catch(log)\nplain.go(1)\n",
+    "A.java": "class A { void f() { a.b(1)/* c */.c(2).d(); new B(3).e(); } }",
+    "a.rb": "user.name.upcase\nitems.map { |x| x + 1 }.join(',')\n",
+}
+CHAIN_IDS = [
+    "callsite:a.java:a.b",
+    "callsite:a.java:a.b().c",
+    "callsite:a.java:a.b().c().d",
+    "callsite:a.java:b",
+    "callsite:a.java:new-b().e",
+    "callsite:a.rb:items.map",
+    "callsite:a.rb:items.map().join",
+    "callsite:a.rb:user.name",
+    "callsite:a.rb:user.name.upcase",
+    "callsite:web.js:fetch",
+    "callsite:web.js:fetch().then",
+    "callsite:web.js:fetch().then#2",
+    "callsite:web.js:fetch().then().catch",
+    "callsite:web.js:plain.go",
+    "callsite:web.js:r.json",
+]
+
+
+def test_a_chained_call_is_named_without_the_arguments_and_comments_of_the_inner_calls(tmp_path):
+    for name, text in CHAINS.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    g = fresh_graph("code-chains")
+    run(g.code.index(str(tmp_path)))
+    sites = {e.id: e.name for e in run(g.entities.list(type="CallSite", limit=50)).items}
+    assert sorted(sites) == CHAIN_IDS
+    assert sites["callsite:web.js:fetch().then#2"] == "fetch().then"
+    (tmp_path / "web.js").write_text(CHAINS["web.js"].replace("no-store", "reload").replace("all", "some"), "utf-8")
+    run(g.code.index(str(tmp_path)))
+    assert sorted(e.id for e in run(g.entities.list(type="CallSite", limit=50)).items) == CHAIN_IDS
+
+
 def test_bad_files_are_skipped_or_noticed_with_reasons():
     g = fresh_graph("code-notices")
     result = run(g.code.index(str(FIXTURE)))
