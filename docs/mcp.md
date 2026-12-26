@@ -678,7 +678,7 @@ It is not scoped to the namespace, so filter on the `ns` property. A
 the query references must be in `params`, else it fails with
 `missing parameter $name`. Unused params are dropped. Results look as described
 in [Raw Cypher](backends.md#raw-cypher). A query that returns no rows, or that
-the backend rejects, comes with [notes](trust.md#cypher-notes) in `warnings` or
+the backend rejects, comes with [notes](backends.md#cypher-notes) in `warnings` or
 in the error.
 
 ## Several graphs
@@ -915,26 +915,27 @@ code.
 
 `graph_diff(since, until=None, entity=None, timeline=False, limit=50, cursor=None)` is a read-only tool. Pass ISO 8601 timestamps or relative
 times such as `7d` for the `(since, until]` known-time window. It returns the same lists as
-`graph.diff`: created entities; added, revised, retired, certified, and
-uncertified relations; added and revised preferences; created and updated
-decisions; merges and unmerges; added source versions; and deleted entities and
-relations. `until` defaults to now. It scans stored records, not a full audit
-log. Entity edits and event time corrections are not visible; `limitations` includes those notes. `entity` keeps only the changes
-that involve that entity id ([one entity](retrieval.md#one-entity)).
+[`graph.diff`](diffs.md), with `limitations`. `until` defaults to now. `entity` keeps only the changes
+that involve that entity id ([one entity](diffs.md#one-entity)).
 `timeline: true` returns `since`, `until`, `events`, `limitations` and
 `next_cursor` instead of the lists, each event `{at, change, record}`, oldest
-first ([timeline](retrieval.md#timeline)). Each call returns one page of up to
+first ([timeline](diffs.md#timeline)). Each call returns one page of up to
 `limit` (default 50) changes in timeline order, with `next_cursor` set while more follow;
 pass it back as `cursor`, with the same `since` and `entity`, for the next page;
 a relative `since` such as `7d` is read from the cursor.
 A cursor from another window or entity fails with `invalid_cursor`
-([pages](retrieval.md#pages)).
-See [diff semantics and limits](retrieval.md#changes-between-known-times).
+([pages](diffs.md#pages)).
+See [diff semantics and limits](diffs.md).
+
+## LLM key
 
 `SELFGRAPH_LLM_API_KEY_ENV` names an environment variable containing the LLM key.
 The MCP runtime resolves it at startup, so a committed server entry can reference a key
 without storing its value. An unset, empty or blank variable fails with `llm_auth_failed`, naming it. `selfgraph llm enable provider/model --api-key-env MY_KEY`
-adds this reference while keeping the existing store and URI.
+adds this reference while keeping the existing store and URI. See
+[enable extraction after setup](install.md#enable-extraction-after-setup).
+
+## Usage telemetry
 
 Anonymous usage reporting is separate and on by default. See [usage telemetry](telemetry.md)
 for turning it off (`SELFGRAPH_TELEMETRY=false` or `DO_NOT_TRACK=1`) and the exact payload.

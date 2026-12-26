@@ -717,7 +717,7 @@ For example, `{"from_entity": {"type": "Person", "name": "Jane Doe"}, "type":
 "WORKS_AT", "to_entity": "company:acme"}` links `person:jane-doe`.
 
 A relation can list `certifications`, each `{by, at, until}`, as an
-[export](retrieval.md#export-as-facts) writes them. They are stored only on a
+[export](exports.md#export-as-facts) writes them. They are stored only on a
 relation the insert creates, and the last one is the [mark](trust.md#certification)
 in force when it has no `until`. An `at` or
 `until` in the future, or an `until` before `at`, fails with
@@ -914,7 +914,7 @@ that is not ISO 8601 raises `ValidationError` with code `invalid_argument`.
 
 One call reads all its relative times against the same now, so
 `graph.diff("7d", "1d")` covers exactly six days. Later diff pages read a
-relative `since` or `until` from the cursor ([pages](retrieval.md#pages)). The `event_time` inside
+relative `since` or `until` from the cursor ([pages](diffs.md#pages)). The `event_time` inside
 facts, schema `datetime` properties, and extracted times take ISO 8601 only.
 
 ## Property values

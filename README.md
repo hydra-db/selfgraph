@@ -182,7 +182,7 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-The retired relation keeps its history and records what replaced it. See [contradictions](https://github.com/hydra-db/selfgraph/blob/main/docs/schema.md#contradictions), and [`graph.diff`](https://github.com/hydra-db/selfgraph/blob/main/docs/retrieval.md#changes-between-known-times) for what changed between two times.
+The retired relation keeps its history and records what replaced it. See [contradictions](https://github.com/hydra-db/selfgraph/blob/main/docs/schema.md#contradictions), and [`graph.diff`](https://github.com/hydra-db/selfgraph/blob/main/docs/diffs.md) for what changed between two times.
 
 ## Ontology
 
