@@ -3954,7 +3954,7 @@ async def pg_store():
         ],
         "answerable": to_jsonable(answerable),
         "relation": to_jsonable(await graph.relations.get("relation:works_at:10")),
-        "readiness": readiness.model_dump(include={"ready", "reachable", "error", "lint"}),
+        "readiness": readiness.model_dump(include={"ready", "reachable", "error", "tiers", "lint"}),
         "draft": to_jsonable(await store.draft_schema()),
         "duplicate_get": (await duplicate.get_node("default", "Entity", "persons:1"))["name"],
         "duplicate_draft": await error_of(duplicate.draft_schema()),

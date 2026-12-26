@@ -126,7 +126,10 @@ describe("read-only MCP server", () => {
       }
       expect(tools.every((t) => t.annotations?.readOnlyHint === true || t.name === "use_namespace")).toBe(true);
       expect(client.getInstructions()).toBe(READ_ONLY_INSTRUCTIONS);
-      expect(READ_ONLY_INSTRUCTIONS.startsWith(INSTRUCTIONS)).toBe(true);
+      expect(READ_ONLY_INSTRUCTIONS).toContain("check_answerable");
+      expect(READ_ONLY_INSTRUCTIONS).toContain("read-only");
+      expect(INSTRUCTIONS).toContain("insert_text");
+      expect(READ_ONLY_INSTRUCTIONS).not.toContain("insert_text");
       for (const name of ["insert_facts", "delete_entity", "maintenance_prune"]) {
         const res = await client.callTool({ name, arguments: {} });
         expect(res.isError).toBe(true);

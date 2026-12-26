@@ -10,6 +10,10 @@ under Unreleased here.
 
 ## Unreleased
 
+### Added
+
+- `readiness` and `check_readiness` report the graph's `tiers`, and the memory block that `selfgraph install` writes tells agents to check them before the first save (#1774).
+
 ### Changed
 
 - The Ossie export uses the keys of the published schema: `concepts` instead of `ontology`, and each concept's `name` instead of `concept` (#1942).

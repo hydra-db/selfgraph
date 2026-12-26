@@ -727,7 +727,7 @@ export class SelfGraph {
    *
    * An unreachable store is reported, not thrown. This reads every item in the namespace and writes nothing. A store that refuses to read every item (unsupported_read) is reported ready and reachable, with no counts and only the index lint.
    *
-   * @return (Readiness): ready, reachable, any connection error, the counts, and the lint issues.
+   * @return (Readiness): ready, reachable, any connection error, the graph's tiers, the counts, and the lint issues.
    */
   async readiness(): Promise<Readiness> {
     const base = { store: this.store.constructor.name, namespace: this.namespace };
@@ -753,6 +753,7 @@ export class SelfGraph {
         reachable: scans,
         error: exc.message,
         has_schema: hasSchema,
+        tiers: this.tiers,
         counts: {},
         lint: indexes,
       };
@@ -763,6 +764,7 @@ export class SelfGraph {
       reachable: true,
       error: null,
       has_schema: hasSchema,
+      tiers: this.tiers,
       counts,
       lint: [...lint, ...indexes, ...similar],
     };

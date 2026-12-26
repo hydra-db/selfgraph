@@ -1345,7 +1345,7 @@ class SelfGraph:
         that refuses to read every item (unsupported_read) is reported ready and reachable, with no counts and only the
         index lint.
 
-        @return (Readiness): ready, reachable, any connection error, the counts, and the lint issues.
+        @return (Readiness): ready, reachable, any connection error, the graph's tiers, the counts, and the lint issues.
         """
         fields = {
             "store": type(self.store).__name__,
@@ -1361,9 +1361,10 @@ class SelfGraph:
             similar = [] if counts["entities"] else await namespace_lint(reader, self.namespace)
         except StoreError as exc:
             scans = exc.code == "unsupported_read"
-            return Readiness(ready=scans, reachable=scans, error=str(exc), lint=indexes, **fields)
+            return Readiness(ready=scans, reachable=scans, error=str(exc), tiers=self.tiers, lint=indexes, **fields)
         lint = [*issues, *indexes, *similar]
-        return Readiness(ready=counts["entities"] > 0, reachable=True, counts=counts, lint=lint, **fields)
+        ready = counts["entities"] > 0
+        return Readiness(ready=ready, reachable=True, tiers=self.tiers, counts=counts, lint=lint, **fields)
 
     @overload
     async def suggest_schema(

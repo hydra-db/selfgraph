@@ -1356,6 +1356,7 @@ export interface Readiness {
   reachable: boolean;
   error: string | null;
   has_schema: boolean;
+  tiers: Record<string, string>;
   counts: Partial<ReadinessCounts>;
   lint: LintIssue[];
 }

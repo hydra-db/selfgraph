@@ -89,6 +89,20 @@ def test_namespace_tools_list_switch_and_scope_every_tool():
         assert run(srv.list_namespaces())["active"] == first
 
 
+@needs_mcp
+def test_the_extraction_tier_is_known_before_the_first_write(server):
+    ready = run(server.call_tool("check_readiness", {})).structured_content
+    assert (ready["ready"], ready["tiers"]["extraction"] in ("regex", "spacy")) == (False, True)
+    [tool] = [t for t in run(server.list_tools()) if t.name == "check_readiness"]
+    assert "tiers.extraction is not llm" in tool.description
+    told = (
+        "Before the first insert_text, read tiers.extraction from check_readiness; when it is not llm, pass facts on "
+        "every insert_text."
+    )
+    assert server.instructions.endswith(told)
+    assert "insert_text" not in srv.READ_ONLY_INSTRUCTIONS
+
+
 def test_use_namespace_leaves_the_namespace_of_the_worktree(tmp_path, monkeypatch):
     (tmp_path / "repo/.git").mkdir(parents=True)
     monkeypatch.chdir(tmp_path / "repo")
