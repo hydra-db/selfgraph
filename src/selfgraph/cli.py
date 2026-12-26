@@ -1688,6 +1688,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="bearer token every HTTP request must send (default $SELFGRAPH_MCP_TOKEN, else a random one printed on "
         "stderr)",
     )
+    mcp.add_argument("--token-file", metavar="PATH", help="read the bearer token from this file instead of --token")
     mcp.add_argument(
         "--allowed-host",
         action="append",
@@ -1695,6 +1696,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="on a loopback host, also accept this Host or Origin name, such as a reverse proxy's public name "
         "(repeatable; default $SELFGRAPH_MCP_ALLOWED_HOSTS, comma-separated)",
     )
+    mcp.add_argument("--access-log", action="store_true", help="log each served HTTP request on stderr")
     mcp.add_argument("--read-only", action="store_true", default=None, help=_READ_ONLY_HELP)
     mcp.add_argument("--pin-namespace", action=argparse.BooleanOptionalAction, default=None, help=_PIN_HELP)
     mcp.add_argument("--allow-remote-code", action="store_true", default=None, help=_REMOTE_CODE_HELP)
@@ -3259,7 +3261,9 @@ def main(argv: list[str] | None = None) -> int:
                     host=args.host,
                     port=args.port,
                     token=args.token,
+                    token_file=args.token_file,
                     allowed_hosts=args.allowed_host,
+                    access_log=args.access_log,
                     **schedule,
                 )
             else:
