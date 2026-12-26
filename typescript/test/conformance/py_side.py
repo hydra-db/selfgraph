@@ -6869,6 +6869,9 @@ async def weak_seeds(graph):
         result = await g.retrieve("Quartz outage", strategy=strategy, max_nodes=9, budget_tokens=80)
         out[strategy] = {"entities": [e.id for e in result.subgraph.entities], "context": result.context}
         out[f"{strategy}_all"] = (await g.retrieve("Quartz outage", strategy=strategy)).context
+        for query in ("NEEDS", "what cites or lists a report"):
+            typed = await g.retrieve(query, strategy=strategy)
+            out[f"{strategy} {query}"] = [[[s.id, s.score] for s in typed.seeds], typed.context]
     return out
 
 
@@ -6898,6 +6901,7 @@ async def plural_seeds(graph):
         "which engineer",
         "statuses",
         "ромашки",
+        "OWNS",
     ]
     out = {}
     for query in queries:

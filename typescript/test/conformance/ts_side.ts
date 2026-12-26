@@ -7390,6 +7390,10 @@ async function weakSeeds(graph: SelfGraph): Promise<Record<string, unknown>> {
     const result = await g.retrieve("Quartz outage", { strategy, max_nodes: 9, budget_tokens: 80 });
     out[strategy] = { entities: result.subgraph.entities.map((e) => e.id), context: result.context };
     out[`${strategy}_all`] = (await g.retrieve("Quartz outage", { strategy })).context;
+    for (const query of ["NEEDS", "what cites or lists a report"]) {
+      const typed = await g.retrieve(query, { strategy });
+      out[`${strategy} ${query}`] = [typed.seeds.map((s) => [s.id, s.score]), typed.context];
+    }
   }
   return out;
 }
@@ -7421,6 +7425,7 @@ async function pluralSeeds(
     "which engineer",
     "statuses",
     "ромашки",
+    "OWNS",
   ];
   const out: Record<string, { seeds: string[]; context: string; verdict: string }> = {};
   for (const query of queries) {
