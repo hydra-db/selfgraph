@@ -525,6 +525,7 @@ export interface GraphDiff {
   entities_deleted: Tombstone[];
   relations_deleted: Tombstone[];
   limitations: string[];
+  limitation_codes: string[];
   next_cursor: string | null;
 }
 
@@ -1355,8 +1356,9 @@ export interface Readiness {
   namespace: string;
   reachable: boolean;
   error: string | null;
+  error_code: string | null;
   has_schema: boolean;
-  counts: Partial<ReadinessCounts>;
+  counts: ReadinessCounts | null;
   lint: LintIssue[];
 }
 

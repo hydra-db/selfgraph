@@ -858,6 +858,9 @@ class GraphDiff(BaseModel):
     limitations: list[str] = Field(
         default_factory=lambda: ["Entity edits are not visible.", "Event time corrections are not visible."]
     )
+    limitation_codes: list[str] = Field(
+        default_factory=lambda: ["entity_edits_not_visible", "event_time_corrections_not_visible"]
+    )
     next_cursor: str | None = None
 
     def timeline(self) -> list[TimelineEvent]:
@@ -1860,8 +1863,9 @@ class Readiness(BaseModel):
     namespace: str
     reachable: bool
     error: str | None = None
+    error_code: str | None = None
     has_schema: bool
-    counts: dict[str, int | dict[str, int]] = Field(default_factory=dict)
+    counts: dict[str, int | dict[str, int]] | None = None
     lint: list[LintIssue] = Field(default_factory=list)
 
 

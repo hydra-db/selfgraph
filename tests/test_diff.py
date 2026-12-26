@@ -91,6 +91,7 @@ def test_diff_entities_empty_window_validation_and_namespace():
     d = run(g.diff(start.isoformat(), end))
     assert [e.id for e in d.entities_created] == ["person:ann", "person:bob"]
     assert d.limitations == ["Entity edits are not visible.", "Event time corrections are not visible."]
+    assert d.limitation_codes == ["entity_edits_not_visible", "event_time_corrections_not_visible"]
     assert d.relations_added == d.relations_retired == d.relations_revised == []
     assert run(g.diff(end, end)).entities_created == []
     assert run(fresh_graph("other").diff(start, end)).entities_created == []
@@ -460,8 +461,13 @@ def test_diff_lists_preference_decision_merge_unmerge_and_source_history():
     assert [m.id for m in late.entities_unmerged] == [record.id]
     after = run(g.diff(end))
     assert after.next_cursor is d.next_cursor is None
-    assert after.model_dump(exclude={"since", "until", "limitations", "next_cursor"}) == {
-        name: [] for name in d.model_dump(exclude={"since", "until", "limitations", "next_cursor"})
+    assert (
+        after.limitation_codes
+        == d.limitation_codes
+        == ["entity_edits_not_visible", "event_time_corrections_not_visible"]
+    )
+    assert after.model_dump(exclude={"since", "until", "limitations", "limitation_codes", "next_cursor"}) == {
+        name: [] for name in d.model_dump(exclude={"since", "until", "limitations", "limitation_codes", "next_cursor"})
     }
 
 
@@ -580,12 +586,13 @@ def test_diff_for_one_entity_keeps_only_the_changes_that_name_it():
         t.id for t in full.decisions_created if t.id in {stepped.id, weighed.id}
     ]
     assert full.source_versions_added and ann.source_versions_added == []
-    assert ann.limitations == full.limitations
+    assert (ann.limitations, ann.limitation_codes) == (full.limitations, full.limitation_codes)
     assert [p.id for p in run(g.diff(start, end, entity="tool:anvil")).preferences_added] == [anvil.id]
     nobody = run(g.diff(start, end, entity="thing:nobody"))
     assert nobody.next_cursor is full.next_cursor is None
-    assert nobody.model_dump(exclude={"since", "until", "limitations", "next_cursor"}) == {
-        name: [] for name in full.model_dump(exclude={"since", "until", "limitations", "next_cursor"})
+    assert nobody.model_dump(exclude={"since", "until", "limitations", "limitation_codes", "next_cursor"}) == {
+        name: []
+        for name in full.model_dump(exclude={"since", "until", "limitations", "limitation_codes", "next_cursor"})
     }
     with pytest.raises(ValidationError, match="entity id must be 'type:name'"):
         run(g.diff(start, end, entity="nobody"))
@@ -652,8 +659,8 @@ def test_timeline_lists_every_change_once_in_time_order():
     end = instant()
     d = run(g.diff(start, end))
     events = d.timeline()
-    assert d.next_cursor is None
-    lists = d.model_dump(exclude={"since", "until", "limitations", "next_cursor"})
+    assert (d.next_cursor, len(d.limitation_codes)) == (None, len(d.limitations))
+    lists = d.model_dump(exclude={"since", "until", "limitations", "limitation_codes", "next_cursor"})
     assert len(events) == sum(len(items) for items in lists.values())
     assert [e.at for e in events] == sorted(e.at for e in events)
     assert all(start < e.at <= end for e in events)
@@ -691,7 +698,17 @@ def test_timeline_on_the_cli_and_mcp(capsys):
         end = instant()
         d = run(g.diff(start, end, entity="tool:anvil"))
         flags = ["diff", "--since", start.isoformat(), "--until", end.isoformat(), "--entity", "tool:anvil"]
-        assert cli(g, [*flags, "--timeline", "--json"], capsys) == to_jsonable(d.timeline())
+        view = to_jsonable(
+            {
+                "since": d.since,
+                "until": d.until,
+                "events": d.timeline(),
+                "limitations": d.limitations,
+                "limitation_codes": ["entity_edits_not_visible", "event_time_corrections_not_visible"],
+                "next_cursor": None,
+            }
+        )
+        assert cli(g, [*flags, "--timeline", "--json"], capsys) == view
         run(dispatch(g, build_parser().parse_args([*flags, "--timeline"])))
         lines = capsys.readouterr().out.splitlines()
         assert lines[1:] == [
@@ -699,15 +716,7 @@ def test_timeline_on_the_cli_and_mcp(capsys):
             f"{rel.created_at.isoformat()} relation_added {rel.id} revision 1",
         ]
         shown = run(server.graph_diff(start.isoformat(), end.isoformat(), entity="tool:anvil", timeline=True))
-        assert shown == to_jsonable(
-            {
-                "since": d.since,
-                "until": d.until,
-                "events": d.timeline(),
-                "limitations": d.limitations,
-                "next_cursor": None,
-            }
-        )
+        assert shown == view
         assert run(server.graph_diff(start.isoformat(), end.isoformat(), entity="tool:anvil")) == to_jsonable(d)
 
 

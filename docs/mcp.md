@@ -919,9 +919,9 @@ times such as `7d` for the `(since, until]` known-time window. It returns the sa
 uncertified relations; added and revised preferences; created and updated
 decisions; merges and unmerges; added source versions; and deleted entities and
 relations. `until` defaults to now. It scans stored records, not a full audit
-log. Entity edits and event time corrections are not visible; `limitations` includes those notes. `entity` keeps only the changes
+log. Entity edits and event time corrections are not visible; `limitations` includes those notes and `limitation_codes` their codes. `entity` keeps only the changes
 that involve that entity id ([one entity](retrieval.md#one-entity)).
-`timeline: true` returns `since`, `until`, `events`, `limitations` and
+`timeline: true` returns `since`, `until`, `events`, `limitations`, `limitation_codes` and
 `next_cursor` instead of the lists, each event `{at, change, record}`, oldest
 first ([timeline](retrieval.md#timeline)). Each call returns one page of up to
 `limit` (default 50) changes in timeline order, with `next_cursor` set while more follow;

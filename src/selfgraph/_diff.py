@@ -279,13 +279,14 @@ def timeline_view(diff: GraphDiff) -> dict[str, Any]:
     """A diff as one time-ordered list of events, the shape graph_diff returns with timeline.
 
     @param diff (GraphDiff): the diff or one page of it.
-    @return (dict[str, Any]): since, until, events, limitations, and next_cursor.
+    @return (dict[str, Any]): since, until, events, limitations, limitation_codes, and next_cursor.
     """
     return {
         "since": diff.since,
         "until": diff.until,
         "events": timeline(diff),
         "limitations": diff.limitations,
+        "limitation_codes": diff.limitation_codes,
         "next_cursor": diff.next_cursor,
     }
 

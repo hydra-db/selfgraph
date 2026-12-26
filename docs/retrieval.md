@@ -1180,7 +1180,8 @@ the others by id.
 
 This scans the namespace's stored records, not an isolated snapshot or an audit
 log. Entity edits and event time corrections are not visible. The result includes
-`limitations: ["Entity edits are not visible.", "Event time corrections are not visible."]`. A deleted entity is listed only as a
+`limitations: ["Entity edits are not visible.", "Event time corrections are not visible."]` and the same
+entries as codes in `limitation_codes: ["entity_edits_not_visible", "event_time_corrections_not_visible"]`. A deleted entity is listed only as a
 tombstone, so its record cannot be recovered, and overwritten retirement history
 is not kept. A delete-triggered restoration is visible as a new relation revision.
 Deleted preferences and decisions are not listed.

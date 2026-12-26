@@ -84,7 +84,7 @@ function suite(spec: StoreSpec): void {
     expect(diffTimeline(all.at(-1)!).length).toBeLessThanOrEqual(limit);
     expect(all.flatMap((p) => changes(diffTimeline(p)))).toEqual(changes(diffTimeline(full)));
     expect(all.every((p) => p.since.getTime() === start.getTime() && p.until.getTime() === end.getTime())).toBe(true);
-    const { since: _s, until: _u, limitations: _l, next_cursor: more, ...lists } = full;
+    const { since: _s, until: _u, limitations: _l, limitation_codes: _c, next_cursor: more, ...lists } = full;
     expect(more).toBeNull();
     for (const name of Object.keys(lists) as Array<keyof typeof lists>) {
       expect(ids(all.flatMap((p) => p[name] as Array<{ id: string }>))).toEqual(

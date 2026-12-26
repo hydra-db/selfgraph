@@ -24,6 +24,7 @@ import { buildGraph, SelfGraph } from "../src/client.js";
 import { surfaceHint, ValidationError, WARNING_HINTS } from "../src/errors.js";
 import { pyRepr } from "../src/internal/py.js";
 import { checkLlmConfig } from "../src/llm/index.js";
+import type { Page } from "../src/models.js";
 import {
   bindParams,
   buildLlm,
@@ -293,8 +294,16 @@ describe("built CLI against Kuzu", () => {
     expect(anvil.entities_created!.map((e) => e.id)).toEqual(["t:anvil"]);
     expect(anvil.relations_added!.map((r) => r.id)).toEqual([rel.id]);
     expect(anvil.decisions_created).toEqual([]);
-    const events = cli([...args, "--entity", "t:anvil", "--timeline", "--json"]).out as Array<{ change: string }>;
-    expect(events.map((e) => e.change)).toEqual([
+    const view = cli([...args, "--entity", "t:anvil", "--timeline", "--json"]).out as {
+      events: Array<{ change: string }>;
+      limitation_codes: string[];
+      next_cursor: string | null;
+    };
+    expect([view.limitation_codes, view.next_cursor]).toEqual([
+      ["entity_edits_not_visible", "event_time_corrections_not_visible"],
+      null,
+    ]);
+    expect(view.events.map((e) => e.change)).toEqual([
       "entity_created",
       "relation_added",
       "relation_certified",
@@ -970,14 +979,28 @@ describe("built CLI against Kuzu", () => {
     expect(out.entity.id).toBe("person:bob");
   });
 
+  it("prints relation and preference versions as one page", () => {
+    const ns = ["--namespace", "cli_versions_page"];
+    seed(ns, "a", "b");
+    const rel = (cli([...kuzu, ...ns, "relation", "create", "t:a", "KNOWS", "t:b"]).out as { id: string }).id;
+    const pref = (cli([...kuzu, ...ns, "preference", "create", "t:a", "likes", "t:b"]).out as { id: string }).id;
+    for (const [kind, id] of [
+      ["relation", rel],
+      ["preference", pref],
+    ]) {
+      const out = cli([...kuzu, ...ns, kind!, "versions", id!]).out as Page<{ id: string }>;
+      expect([out.items.map((v) => v.id), out.next_cursor]).toEqual([[id], null]);
+    }
+  });
+
   it("finds entities by name or alias with entity find", () => {
     const ns = ["--namespace", "cli_find"];
     cli([...kuzu, ...ns, "entity", "create", "--name", "Ann Lee", "--type", "Person", "--alias", "Ann"]);
     cli([...kuzu, ...ns, "entity", "create", "--name", "Ann", "--type", "Company"]);
     const hits = (args: string[]) =>
-      (cli([...kuzu, ...ns, "entity", "find", ...args]).out as Array<{ entity: { id: string }; matched: string }>).map(
-        (m) => [m.entity.id, m.matched],
-      );
+      (
+        cli([...kuzu, ...ns, "entity", "find", ...args]).out as Page<{ entity: { id: string }; matched: string }>
+      ).items.map((m) => [m.entity.id, m.matched]);
     expect(hits(["ANN"])).toEqual([
       ["company:ann", "name"],
       ["person:ann-lee", "alias"],
@@ -1034,8 +1057,9 @@ describe("built CLI against Kuzu", () => {
       s2: null,
       "doc-1": "A knows B",
     });
-    const versions = cli([...ns, "relation", "versions", id, "--oldest-first"]).out as Array<{ revision: number }>;
-    expect(versions.map((v) => v.revision)).toEqual([1, 2]);
+    const versions = cli([...ns, "relation", "versions", id, "--oldest-first"]).out as Page<{ revision: number }>;
+    expect(versions.next_cursor).toBeNull();
+    expect(versions.items.map((v) => v.revision)).toEqual([1, 2]);
     const updated = cli([...ns, "relation", "update", id, "--prop", "v=3", "--remove-prop", "w"]);
     expect(updated.out).toMatchObject({ properties: { v: 3 } });
     const note = '{"source_id": "doc-2", "quote": "A no longer knows B"}';

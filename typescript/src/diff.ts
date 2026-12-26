@@ -183,6 +183,7 @@ export async function graphDiff(runner: GraphPrimitives, ns: string, since: Date
     entities_deleted: [],
     relations_deleted: [],
     limitations: ["Entity edits are not visible.", "Event time corrections are not visible."],
+    limitation_codes: ["entity_edits_not_visible", "event_time_corrections_not_visible"],
     next_cursor: null,
   };
   const within = (stamp: Date | null): boolean =>
@@ -318,17 +319,17 @@ export function diffTimeline(diff: GraphDiff): TimelineEvent[] {
  * A diff as one time-ordered list of events, the shape graph_diff returns with timeline.
  *
  * @param diff (GraphDiff): the diff or one page of it.
- * @return (object): since, until, events, limitations, and next_cursor.
+ * @return (object): since, until, events, limitations, limitation_codes, and next_cursor.
  */
 export function diffTimelineView(diff: GraphDiff) {
-  const { since, until, limitations, next_cursor } = diff;
-  return { since, until, events: diffTimeline(diff), limitations, next_cursor };
+  const { since, until, limitations, limitation_codes, next_cursor } = diff;
+  return { since, until, events: diffTimeline(diff), limitations, limitation_codes, next_cursor };
 }
 
 type Position = Pick<TimelineEvent, "at" | "change"> & { record: { id: string; revision?: number } };
 type ChangeList = Exclude<
   { [K in keyof GraphDiff]: GraphDiff[K] extends unknown[] ? K : never }[keyof GraphDiff],
-  "limitations"
+  "limitations" | "limitation_codes"
 >;
 
 /**

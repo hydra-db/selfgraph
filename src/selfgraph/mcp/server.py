@@ -1824,9 +1824,9 @@ async def graph_diff(
 ) -> dict[str, Any]:
     """List the history stored in the known-time window (since, until], deletes included; entity edits are not visible.
     entity keeps only the changes that involve that entity id, for what changed about it. timeline returns since,
-    until, events (each {at, change, record}, oldest first), limitations and next_cursor instead of the lists.
-    limit (default 50, also when null) pages the changes in timeline order; pass next_cursor back as cursor, with
-    the same since and entity, for the next page.
+    until, events (each {at, change, record}, oldest first), limitations, limitation_codes and next_cursor instead
+    of the lists. limit (default 50, also when null) pages the changes in timeline order; pass next_cursor back as
+    cursor, with the same since and entity, for the next page.
 
     @param since (str): exclusive lower bound as an ISO 8601 or relative known time.
     @param until (str | None): inclusive upper bound, or now; with a cursor, the cursor's.
@@ -1834,7 +1834,7 @@ async def graph_diff(
     @param timeline (bool): return the changes as one time-ordered list of events.
     @param limit (int | None): the most changes in one page, or None for the default page size.
     @param cursor (str | None): the next_cursor of the previous page.
-    @return (dict[str, Any]): the change lists per kind, or the events, limitations, and next_cursor.
+    @return (dict[str, Any]): the change lists per kind, or the events, limitations, limitation codes, and next_cursor.
     """
     g = await _graph_handle()
     page = DEFAULT_PAGE_LIMIT if limit is None else limit
