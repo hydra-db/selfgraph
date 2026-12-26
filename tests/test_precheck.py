@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import shutil
@@ -128,3 +129,82 @@ def test_precheck_fails_a_new_core_dependency_unless_labelled_deps_ok(repo):
     assert code == 0
     assert "[warn] core dependencies" in out
     assert "allowed for this PR (deps-ok)" in out
+
+
+def run_precheck(repo: Path, *args: str, python: str = sys.executable) -> tuple[int, str]:
+    env = {**os.environ, "PRECHECK_REPO": str(repo), "PR_LABELS": ""}
+    script = ROOT / "scripts" / "precheck.py"
+    done = subprocess.run([python, str(script), *args], env=env, capture_output=True, text=True)
+    return done.returncode, done.stdout + done.stderr
+
+
+def test_precheck_checks_untracked_files(repo):
+    (repo / "src/selfgraph/extra.py").write_text("# a comment the rules ban\nx = 1\n")
+    code, out = run_precheck(repo, "--base", "main", "--skip", "tests,docstrings,errors,deps,conformance,size,merge")
+    assert code == 1
+    assert "src/selfgraph/extra.py:1: comment not allowed" in out
+    assert "[info] changed files\n       ? src/selfgraph/extra.py" in out
+
+
+def test_precheck_fails_a_changed_test_that_did_not_run_or_fails_on_the_branch(repo, tmp_path):
+    (repo / "marker.txt").write_text("fixed\n")
+    (repo / "tests").mkdir()
+    (repo / "tests/test_new.py").write_text(
+        "from pathlib import Path\n\n\n"
+        "def test_guards():\n"
+        '    assert (Path(__file__).parents[1] / "marker.txt").exists()\n\n\n'
+        "def test_broken():\n"
+        "    assert False\n"
+    )
+    (repo / "tests/test_typo.py").write_text("import selfgrap\n\n\ndef test_typo():\n    assert selfgrap\n")
+    (repo / "tests/test_extra.py").write_text(
+        'import pytest\n\npytest.importorskip("no_such_extra")\n\n\ndef test_extra():\n    assert True\n'
+    )
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "change")
+    only_tests = ["--base", "main", "--skip", "text,docstrings,errors,deps,conformance,size,merge"]
+    code, out = run_precheck(repo, *only_tests)
+    assert code == 1
+    assert "tests/test_new.py:8: test 'test_broken' fails on this branch" in out
+    assert "tests/test_typo.py:4: test 'test_typo' did not run on this branch" in out
+    assert "tests/test_extra.py:6: test 'test_extra' skips here, so it was not checked on main" in out
+    assert "test_guards" not in out
+    no_pytest = tmp_path / "no-pytest"
+    no_pytest.write_text("#!/bin/sh\necho 'No module named pytest' >&2\nexit 1\n")
+    no_pytest.chmod(0o755)
+    code, out = run_precheck(repo, *only_tests, "--python", str(no_pytest))
+    assert code == 1
+    assert "pytest did not run with " in out and "No module named pytest" in out
+
+
+def test_precheck_reports_the_python_dependency_check_as_skipped_without_tomllib(repo):
+    pyproject = repo / "pyproject.toml"
+    pyproject.write_text(pyproject.read_text().replace('"neo4j>=5.14"]', '"neo4j>=5.14", "httpx"]', 1))
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "change")
+    script = ROOT / "scripts" / "precheck.py"
+    blocked = f"import runpy, sys; sys.modules['tomllib'] = None; sys.argv = sys.argv[1:]; runpy.run_path({str(script)!r}, run_name='__main__')"
+    env = {**os.environ, "PRECHECK_REPO": str(repo), "PR_LABELS": ""}
+    done = subprocess.run(
+        [sys.executable, "-c", blocked, str(script), "--base", "main", *ONLY], env=env, capture_output=True, text=True
+    )
+    assert done.returncode == 0
+    assert "[warn] core dependencies\n       pyproject.toml: not checked, reading it needs tomllib" in done.stdout
+
+
+def test_precheck_fails_a_base_ref_that_does_not_exist(repo):
+    code, out = run_precheck(repo, "--base", "upstream/main", *ONLY)
+    assert code == 1
+    assert "cannot resolve base ref 'upstream/main'" in out
+
+
+def test_precheck_matches_a_parameterized_vitest_title_by_the_values_it_runs_with():
+    spec = importlib.util.spec_from_file_location("precheck", ROOT / "scripts" / "precheck.py")
+    precheck = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(precheck)
+    passed = [('suite > rejects {"limit":0} for ann', "passed")]
+    title = "rejects %j for $name"
+    assert precheck._judge("a.test.ts", title, [], passed, precheck._ts_match) == ("ok", "")
+    assert precheck._judge("a.test.ts", title, passed, passed, precheck._ts_match)[0] == "fail"
+    kind, message = precheck._judge("a.test.ts", "accepts %j", [], passed, precheck._ts_match)
+    assert kind == "fail" and "did not run on this branch" in message
