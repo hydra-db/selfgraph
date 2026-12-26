@@ -12,7 +12,7 @@ from .._telemetry import counted
 from .._unicode import lower
 from ..errors import ValidationError
 from ..ids import _has_control, type_name
-from ..models import InsertWarning, Page
+from ..models import InsertWarning, Page, tool_signatures
 
 if TYPE_CHECKING:
     from ..client import SelfGraph
@@ -163,6 +163,7 @@ class Resource:
         for name, fn in list(vars(cls).items()):
             if not name.startswith("_") and inspect.iscoroutinefunction(fn):
                 setattr(cls, name, counted(f"{cls.__name__.lower()}.{name}")(fn))
+        tool_signatures(cls)
 
     def _type_warnings(self, kind: str, new: str, declared: bool, field: str) -> list[InsertWarning]:
         """Check a new type against the schema: warn when it is not declared, or fail in strict mode.

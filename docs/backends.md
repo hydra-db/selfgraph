@@ -1023,8 +1023,7 @@ You do the setup. Self Graph never changes anything in your database.
    ```python
    import asyncio
 
-   from selfgraph import SelfGraph
-   from selfgraph.stores.pg_hydradb import PgHydraDBStore
+   from selfgraph import PgHydraDBStore, SelfGraph
 
 
    async def main():

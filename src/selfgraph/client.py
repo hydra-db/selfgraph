@@ -97,6 +97,7 @@ from .models import (
     _NoOptions,
     as_input,
     check_options,
+    tool_signatures,
 )
 from .protocols import STORE_METHODS, Extractor, GraphPrimitives, GraphStore, Provider, Reranker
 from .provenance import link_version, record_source
@@ -318,6 +319,7 @@ class _RetrieveOptions(TypedDict, total=False):
     context_format: ContextFormat | ContextRenderer
 
 
+@tool_signatures
 class SelfGraph:
     """Build and query a knowledge graph in one namespace.
 

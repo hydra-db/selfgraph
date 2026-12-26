@@ -5,7 +5,7 @@ import functools
 import inspect
 import threading
 from collections.abc import AsyncIterator, Callable, Coroutine, Iterator
-from typing import Any, Concatenate, ParamSpec, TypeVar, cast
+from typing import Any, Concatenate, ParamSpec, TypeVar, cast, get_args
 
 from typing_extensions import Unpack
 
@@ -47,7 +47,7 @@ def _sync_iter(
         return _drain(self._run, getattr(self._target, method.__name__)(*args, **kwargs))
 
     sig = inspect.signature(method)
-    call.__signature__ = sig.replace(return_annotation=str(sig.return_annotation).removeprefix("Async"))  # type: ignore[attr-defined]
+    call.__signature__ = sig.replace(return_annotation=Iterator[get_args(sig.return_annotation)[0]])  # type: ignore[attr-defined]
     return call
 
 

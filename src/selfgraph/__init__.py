@@ -175,12 +175,14 @@ __version__ = "0.4.0"
 
 if TYPE_CHECKING:
     from .extraction.basic import NERExtractor
+    from .runtime import GraphSettings
     from .stores.cypher import CypherStore, Neo4jStore
     from .stores.falkordb import FalkorDBStore
     from .stores.hydradb import HydraDBStore
     from .stores.hydradb_cloud import HydraDBCloudStore
     from .stores.kuzu import KuzuStore
     from .stores.ladybug import LadybugStore
+    from .stores.pg_hydradb import PgHydraDBStore
     from .stores.sqlite import SQLiteStore
 
 _LAZY = {
@@ -192,6 +194,8 @@ _LAZY = {
     "HydraDBCloudStore": ("selfgraph.stores.hydradb_cloud", "HydraDBCloudStore"),
     "KuzuStore": ("selfgraph.stores.kuzu", "KuzuStore"),
     "LadybugStore": ("selfgraph.stores.ladybug", "LadybugStore"),
+    "PgHydraDBStore": ("selfgraph.stores.pg_hydradb", "PgHydraDBStore"),
+    "GraphSettings": ("selfgraph.runtime", "GraphSettings"),
     "SQLiteStore": ("selfgraph.stores.sqlite", "SQLiteStore"),
 }
 
@@ -221,7 +225,9 @@ __all__ = [
     "HydraDBStore",
     "KuzuStore",
     "LadybugStore",
+    "PgHydraDBStore",
     "SQLiteStore",
+    "GraphSettings",
     "GraphStore",
     "GraphPrimitives",
     "StorePlan",
