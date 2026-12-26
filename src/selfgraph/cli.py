@@ -63,7 +63,7 @@ from .errors import (
 from .extraction.chunking import CHUNKINGS
 from .ids import _has_surrogate
 from .llm.base import summarize_error
-from .mcp.server import bounded_sync
+from .mcp.server import bounded_sync, require_read
 from .models import (
     CodeIndexResult,
     CodeLimits,
@@ -92,6 +92,7 @@ from .runtime import (
     GraphSettings,
     _default_store_path,
     _legacy_file,
+    _switch,
     bind_params,
     build_graph,
     check_settings,
@@ -122,7 +123,6 @@ from .runtime import (
 )
 from .schema import ContradictionMode, Schema, SchemaMode
 from .schema_codegen import generate_schema_types
-from .stores._cypher import parse_auth
 from .tiers import LADDERS, LEVELS
 
 __all__ = ["main", "build_parser"]
@@ -166,11 +166,12 @@ _OBJECT_TYPES = {
     "decisions": "DecisionTrace",
 }
 _CONTRADICTION_HELP = "how to handle a contradicting relation; llm also judges with no max_count (default warn)"
+_NOUNS = {"entities": "entity", "relations": "relation", "preferences": "preference", "decisions": "decision"}
 _RETIRED_HINT = "use relation versions or relation list --include-invalidated"
 _NEO4J_KEYS = ("node_types", "relationship_types", "patterns", "constraints", "nodeTypes", "relationshipTypes")
 _LOGGED_WARNINGS = ("basic_extraction", "ner_extraction", "caseless_script", "extraction_partial_failure")
 _HOLD_LOGGED: ContextVar[bool] = ContextVar("selfgraph_hold_logged", default=False)
-_SCHEMA_HELP = """schema: print the active schema (--schema FILE), or null
+_SCHEMA_HELP = """schema: print the active schema (--schema FILE, else the one stored in the namespace), or null
 schema import [--from neo4j|ossie] FILE: convert a Neo4j graph schema or an Apache Ossie ontology
 schema codegen FILE: generate Python models from schema JSON
 schema from-tables FILE: draft a schema from table metadata without reading rows or opening a connection
@@ -202,6 +203,56 @@ _USAGE_CODES = frozenset(
         "invalid_prompt_template",
     }
 )
+_GLOBALS_NOTE = (
+    "connection and output flags such as --store, --uri, --namespace, and --output\nalso work after the command; "
+    "see selfgraph --help"
+)
+_EXAMPLES = """examples:
+  selfgraph --store sqlite --uri graph.db init
+  selfgraph upsert text "Ada Lovelace works at Acme." --source-id notes
+  selfgraph retrieve who works at Acme --context-only
+  selfgraph entity list --type Person"""
+_TEXT_EXAMPLES = """examples:
+  selfgraph upsert text "Ada Lovelace joined Acme in 2021." --source-id ada.md
+  cat notes.md | selfgraph upsert text - --source-id notes.md"""
+_FACTS_EXAMPLES = """examples:
+  selfgraph upsert facts graph.json --source-id crm
+  echo '{"entities": [{"name": "Ada", "type": "Person"}]}' | selfgraph upsert facts -"""
+_RETRIEVE_EXAMPLES = """examples:
+  selfgraph retrieve who works at Acme
+  selfgraph retrieve --entity person:ada --depth 2 --context-only
+  selfgraph retrieve billing outage --as-of 2026-01-01 --context-format markdown"""
+_QUERY_READ_ONLY_HELP = "run only a single read, with the store opened read-only (default $SELFGRAPH_READ_ONLY)"
+_SECONDS = {"s": 1, "m": 60, "h": 3600}
+_SHELLS = ("bash", "zsh", "fish")
+_BASH_COMPLETION = """_selfgraph_words() {
+  case "$1" in
+%s
+  esac
+}
+_selfgraph() {
+  local path="" word
+  for word in "${COMP_WORDS[@]:1:COMP_CWORD-1}"; do
+    case " $(_selfgraph_words "$path") " in *" $word "*) [[ $word == -* ]] || path="${path:+$path }$word" ;; esac
+  done
+  COMPREPLY=($(compgen -W "$(_selfgraph_words "$path")" -- "${COMP_WORDS[COMP_CWORD]}"))
+}
+complete -F _selfgraph selfgraph"""
+_FISH_COMPLETION = """function __selfgraph_words
+    switch "$argv"
+%s
+    end
+end
+function __selfgraph_complete
+    set -l path ''
+    for word in (commandline -opc)[2..-1]
+        if not string match -q -- '-*' $word; and contains -- $word (string split -- ' ' (__selfgraph_words $path))
+            set path (string trim "$path $word")
+        end
+    end
+    string split -- ' ' (__selfgraph_words $path)
+end
+complete -c selfgraph -f -a '(__selfgraph_complete)'"""
 _EVIDENCE_HELP = (
     "evidence as JSON: {source_id, chunk_id?, quote?, start_offset?, end_offset?, confidence?} or an array of them "
     "(repeatable)"
@@ -277,7 +328,11 @@ class _Parser(argparse.ArgumentParser):
         """
         if isinstance(action, argparse._SubParsersAction) and value not in action.choices:
             _FAILED_COMMAND[0] = self.prog
-            raise ValidationError(f"unknown command {value!r}; choose from {', '.join(sorted(action.choices))}")
+            choices = sorted(action.choices)
+            raise ValidationError(
+                f"unknown command {value!r}; choose from {', '.join(choices)}"
+                f"{did_you_mean(suggest_key(str(value), choices))}"
+            )
         super()._check_value(action, value)
 
     def parse_args(
@@ -332,7 +387,7 @@ def _unquote_choices(choices: str) -> str:
 
 _REQUIRED = "the following arguments are required: "
 _NEGATIVE_NUMBER = re.compile(r"^-\d+$|^-\d*\.\d+$")
-_ARGUMENT_ERROR = re.compile(r"argument (--[\w-]+):")
+_ARGUMENT_ERROR = re.compile(r"argument (--[\w-]+|[a-z_]+):")
 _ARGUMENT_VALUE = re.compile(r"^(?:argument --[\w-]+: )?(?:invalid \w+ value|invalid choice):? ?")
 _SHORT_FLAGS = {"--quiet": "-q", "--verbose": "-v"}
 _SETTING_FLAGS = frozenset({"--store", "--schema-mode", "--resolver", "--contradiction", "--level", "--max-tier"})
@@ -406,6 +461,36 @@ async def _version(graph, args):
     return {"selfgraph": _installed_version()}
 
 
+def _completion_words(parser: argparse.ArgumentParser, path: str = "") -> dict[str, list[str]]:
+    """Map each command path to the subcommands and listed long flags that may follow it.
+
+    @param parser (argparse.ArgumentParser): the parser at this path.
+    @param path (str): the subcommand words so far, such as "entity create".
+    @return (dict[str, list[str]]): the words for this path and every path below it.
+    """
+    sub = _subparsers(parser)
+    flags = {name for a in parser._actions if a.help != argparse.SUPPRESS for name in a.option_strings}
+    table = {path: sorted(sub.choices if sub else []) + sorted(f for f in flags if f.startswith("--"))}
+    for name, child in sub.choices.items() if sub else []:
+        table.update(_completion_words(child, f"{path} {name}".strip()))
+    return table
+
+
+async def _completion(graph, args):
+    """Print a script that completes selfgraph's subcommands and flags in bash, zsh, or fish.
+
+    @param graph (None): unused; completion opens no store.
+    @param args (argparse.Namespace): the parsed command, with shell.
+    @return (_Text): the script.
+    """
+    table = _completion_words(build_parser())
+    if args.shell == "fish":
+        cases = [f"        case '{path}'\n            echo {' '.join(words)}" for path, words in table.items()]
+        return _Text(_FISH_COMPLETION % "\n".join(cases))
+    script = _BASH_COMPLETION % "\n".join(f'    "{path}") echo "{" ".join(words)}" ;;' for path, words in table.items())
+    return _Text(f"autoload -U +X bashcompinit && bashcompinit\n{script}" if args.shell == "zsh" else script)
+
+
 async def _check_citations(graph, args):
     return check_citations(read_text(args.answer), cast(CitationEvidence, read_json(args.evidence)))
 
@@ -441,6 +526,18 @@ async def _retrieve(graph, args):
     if result.reason is not None:
         _note(args, f"retrieve found no context: {result.reason}")
     return _Text(result.context) if args.context_only else result
+
+
+async def _query(graph, args):
+    """Run one raw Cypher statement, refusing one that is not a single read when the read_only setting is on.
+
+    @param graph (SelfGraph): the open graph.
+    @param args (argparse.Namespace): the parsed query command.
+    @return (CypherResult): the rows, with notes when there are none.
+    """
+    if _switch(args.settings.read_only):
+        require_read(args.cypher, "query")
+    return await checked_cypher(graph, args.cypher, bind_params(args.cypher, _kv(args.param, "--param")))
 
 
 async def _drawn(walk, fmt: str):
@@ -648,7 +745,7 @@ def _add_versions(sub: argparse._SubParsersAction, resource: str, noun: str) -> 
     @param noun (str): the resource name for the help, e.g. "relation".
     """
     p = sub.add_parser("versions", help=f"list every version of a {noun}, newest first")
-    p.add_argument("id")
+    p.add_argument("id", help=f"the {noun} id")
     p.add_argument("--oldest-first", action="store_true", help="list the oldest version first")
     p.set_defaults(func=lambda g, a: getattr(g, resource).versions(a.id, newest_first=not a.oldest_first))
 
@@ -1070,17 +1167,20 @@ async def _export_obsidian(graph, args):
 
 
 def _seconds(value: str) -> float:
-    """An argparse type for a positive number of seconds.
+    """An argparse type for a positive number of seconds, bare or with the unit s, m, or h.
 
-    @param value (str): the flag value.
+    @param value (str): the flag value, such as 5, 5s, or 1m.
     @return (float): the seconds.
     """
+    number, scale = (value[:-1], _SECONDS[value[-1]]) if value[-1:] in _SECONDS else (value, 1)
     try:
-        seconds = float(value)
+        seconds = float(number) * scale
     except ValueError:
         seconds = math.nan
     if not seconds > 0 or math.isinf(seconds):
-        raise argparse.ArgumentTypeError(f"--watch-interval expects a positive number of seconds, got {value!r}")
+        raise argparse.ArgumentTypeError(
+            f"--watch-interval expects a positive number of seconds, or one with a unit such as 5s or 1m, got {value!r}"
+        )
     return seconds
 
 
@@ -1388,7 +1488,7 @@ def _id_command(
     """
     given: dict[str, Any] = dict(kwargs)
     p = sub.add_parser(action, **given)
-    p.add_argument("id")
+    p.add_argument("id", help="the merge id" if action == "unmerge" else f"the {_NOUNS[resource]} id")
     if paged:
         _add_list_paging(p)
     if action == "get":
@@ -1425,7 +1525,8 @@ def _add_window(p: argparse.ArgumentParser) -> None:
         "--valid-mode",
         choices=_ops.VALID_MODES,
         default="overlaps",
-        help="overlaps matches versions valid at some time in the range, starts those that took effect in it",
+        help="overlaps matches versions valid at some time in the range, starts those that took effect in it "
+        "(default overlaps)",
     )
 
 
@@ -1507,7 +1608,8 @@ def _add_chunking(p: argparse.ArgumentParser) -> None:
         "--chunking",
         default="tokens",
         choices=CHUNKINGS,
-        help="how source text is chunked: tokens, or markdown to split on headings and keep each chunk's section",
+        help="how source text is chunked: tokens, or markdown to split on headings and keep each chunk's section "
+        "(default tokens)",
     )
     p.add_argument(
         "--chunk-size",
@@ -1581,10 +1683,10 @@ def _add_globals(p: argparse.ArgumentParser, *, nested: bool = False, listed: bo
         ("--telemetry-url", {"help": "usage receiver URL; see docs/telemetry.md"}),
         ("--llm-provider", {"help": "any litellm provider, e.g. anthropic, openai, ollama"}),
         ("--llm-model", {"help": "the model; a provider-prefixed one such as openai/gpt-4o-mini sets the provider"}),
-        ("--llm-api-key", {}),
+        ("--llm-api-key", {"help": "the LLM key; SELFGRAPH_LLM_API_KEY keeps it out of the process list"}),
         ("--llm-api-key-env", {"help": "environment variable holding the LLM key, which must be set"}),
         ("--llm-tasks", {"help": "LLM task settings as inline JSON or a JSON file"}),
-        ("--llm-base-url", {}),
+        ("--llm-base-url", {"help": "the LLM API address, for a proxy or a self-hosted model"}),
         ("--llm-timeout", {"help": "seconds to wait for each LLM call (default 120)"}),
         ("--llm-concurrency", {"help": "chunks to extract at once, each running the enabled LLM passes (default 4)"}),
         ("--llm-max-tokens", {"help": "most output tokens per LLM call (default 8192)"}),
@@ -1658,16 +1760,23 @@ def _finish(p: argparse.ArgumentParser) -> None:
     """
     for action in p._actions:
         if isinstance(action, argparse._SubParsersAction):
-            for child in action.choices.values():
+            helps = {choice.dest: choice.help for choice in action._choices_actions}
+            for name, child in action.choices.items():
                 _add_globals(child, nested=True)
-                _finish(child)
+                if name in helps:
+                    child.description = child.description or helps[name]
+                    if child._option_string_actions["--store"].help == argparse.SUPPRESS:
+                        child.epilog = f"{child.epilog}\n\n{_GLOBALS_NOTE}" if child.epilog else _GLOBALS_NOTE
+                    _finish(child)
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = _Parser(
         prog="selfgraph",
-        description="Build and read a SelfGraph knowledge graph. Connection flags may come before or after the "
+        description="Build and read a SelfGraph knowledge graph. Connection flags may come before or\nafter the "
         "subcommand.",
+        epilog=_EXAMPLES,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("-V", "--version", action="version", version=_installed_version())
     _add_globals(parser)
@@ -1678,6 +1787,9 @@ def build_parser() -> argparse.ArgumentParser:
         "init", help="check the connection and create the store's indexes or constraints where the backend has them"
     ).set_defaults(func=_init)
     sub.add_parser("version", help="print the installed version").set_defaults(func=_version)
+    comp = sub.add_parser("completion", help="print a shell completion script for selfgraph")
+    comp.add_argument("shell", choices=_SHELLS, help="the shell: bash, zsh, or fish")
+    comp.set_defaults(func=_completion)
     mcp_help = "run the MCP server over stdio or streamable HTTP; it honours the global options listed below"
     mcp = sub.add_parser("mcp", help="run the MCP server over stdio or streamable HTTP", description=mcp_help)
     mcp.add_argument("--transport", choices=["stdio", "http"], default="stdio", help="default stdio")
@@ -1742,13 +1854,15 @@ def build_parser() -> argparse.ArgumentParser:
     llm = sub.add_parser("llm", help="configure LLM extraction").add_subparsers(dest="llm_action", required=True)
     enable = llm.add_parser("enable", help="install the LLM extra and merge settings into existing agent entries")
     enable.add_argument("model", help="provider/model")
-    enable.add_argument("agents", nargs="*", metavar="AGENT")
+    enable.add_argument(
+        "agents", nargs="*", metavar="AGENT", help="agents to update (default: each one with a selfgraph entry)"
+    )
     enable.add_argument(
         "--api-key-env",
         help="environment variable holding the key (default: the provider's own, such as OPENAI_API_KEY)",
     )
-    enable.add_argument("--global", dest="user", action="store_true")
-    enable.add_argument("--dry-run", action="store_true")
+    enable.add_argument("--global", dest="user", action="store_true", help="update the user-level config")
+    enable.add_argument("--dry-run", action="store_true", help="print what would change and install or write nothing")
     enable.set_defaults(func=None)
     sc = sub.add_parser(
         "schema",
@@ -1759,25 +1873,31 @@ def build_parser() -> argparse.ArgumentParser:
     sc.set_defaults(func=_schema)
     sca = sc.add_subparsers(dest="schema_action")
     cg = sca.add_parser("codegen", help="generate Python models from schema JSON, or '-' for stdin")
-    cg.add_argument("path")
+    cg.add_argument("path", help="the schema JSON file, or '-' for stdin")
     cg.set_defaults(func=_schema_codegen)
     st = sca.add_parser("from-tables", help="draft a schema from table metadata JSON, or '-' for stdin")
-    st.add_argument("path")
+    st.add_argument("path", help="the table metadata JSON file, or '-' for stdin")
     st.set_defaults(func=_schema_from_tables)
     si = sca.add_parser(
         "import", help="convert a Neo4j graph schema or Ossie ontology JSON file, or '-' for stdin, and print it"
     )
-    si.add_argument("path")
-    si.add_argument("--from", dest="source", choices=["neo4j", "ossie"], default="neo4j", help="the source format")
+    si.add_argument("path", help="the Neo4j graph schema or Ossie ontology JSON file, or '-' for stdin")
+    si.add_argument(
+        "--from", dest="source", choices=["neo4j", "ossie"], default="neo4j", help="the source format (default neo4j)"
+    )
     si.set_defaults(func=_schema_import)
     se = sca.add_parser("export", help="print the active schema (--schema) as a Neo4j graph schema or Ossie ontology")
-    se.add_argument("--to", dest="target", choices=["neo4j", "ossie"], default="neo4j", help="the target format")
+    se.add_argument(
+        "--to", dest="target", choices=["neo4j", "ossie"], default="neo4j", help="the target format (default neo4j)"
+    )
     se.set_defaults(func=_schema_export)
     ss = sca.add_parser("suggest", help="suggest a schema from the types, properties, and endpoints stored")
     ss.add_argument("--extend", action="store_true", help="print only what the active schema (--schema) lacks")
     ss.add_argument("--min-count", type=int, default=1, help="fewest items a type or property needs (default 1)")
     ss.add_argument("--counts", action="store_true", help="also print how many stored items back each suggestion")
-    ss.add_argument("--format", choices=["selfgraph", "neo4j"], default="selfgraph", help="the output format")
+    ss.add_argument(
+        "--format", choices=["selfgraph", "neo4j"], default="selfgraph", help="the output format (default selfgraph)"
+    )
     ss.set_defaults(func=_schema_suggest)
 
     sub.add_parser(
@@ -1835,7 +1955,7 @@ def build_parser() -> argparse.ArgumentParser:
     ca = sub.add_parser(
         "check-answerable", help="judge whether the graph holds what a question asks about; words join into one"
     )
-    ca.add_argument("question", nargs="+")
+    ca.add_argument("question", nargs="+", help="the question; unquoted words join into one")
     ca.add_argument(
         "--term", action="append", help="a key phrase to check instead of the question's words (repeatable)"
     )
@@ -1850,16 +1970,16 @@ def build_parser() -> argparse.ArgumentParser:
     ex = sub.add_parser("export", help="export the graph").add_subparsers(dest="target", required=True)
     for diagram_format in ("mermaid", "dot"):
         diagram = ex.add_parser(diagram_format, help=f"export a namespace or subgraph as {diagram_format}")
-        diagram.add_argument("file", nargs="?")
+        diagram.add_argument("file", nargs="?", help="the file to write, or '-' or none for stdout")
         diagram.add_argument(
             "--type", help="include entities of this type and its subtypes, and their depth-hop neighbors"
         )
         diagram.add_argument("--query", help="retrieve a subgraph for this question")
-        diagram.add_argument("--depth", type=int, default=1)
+        diagram.add_argument("--depth", type=int, default=1, help="hops from each selected entity (default 1)")
         diagram.add_argument("--max-nodes", type=int, default=200, help="node cap (default 200)")
         diagram.set_defaults(func=_diagram_export, format=diagram_format)
     eo = ex.add_parser("obsidian", help="write the namespace as an Obsidian vault of Markdown notes into DIRECTORY")
-    eo.add_argument("directory")
+    eo.add_argument("directory", help="the vault folder to write")
     eo.add_argument(
         "--force",
         action="store_true",
@@ -1868,10 +1988,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     eo.set_defaults(func=_export_obsidian)
     view = sub.add_parser("view", help="write a self-contained interactive HTML graph view")
-    view.add_argument("--out", default="graph.html")
-    view.add_argument("--query")
-    view.add_argument("--entity")
-    view.add_argument("--depth", type=int, default=2)
+    view.add_argument("--out", default="graph.html", help="the HTML file to write (default graph.html)")
+    view.add_argument("--query", help="retrieve a subgraph for this question")
+    view.add_argument("--entity", help="start from this entity id")
+    view.add_argument("--depth", type=int, default=2, help="hops from each start entity (default 2)")
     view.add_argument("--max-nodes", type=int, default=200, help="node cap (default 200)")
     view.add_argument("--as-of", type=_time("as_of"), help=f"read the graph as of this time ({_ISO})")
     view.add_argument("--known-at", type=_time("known_at"), help=f"read only what the graph held at this time ({_ISO})")
@@ -1879,17 +1999,17 @@ def build_parser() -> argparse.ArgumentParser:
     ef = ex.add_parser(
         "facts", help="write the namespace's current state as insert facts JSON to FILE, or '-' or none for stdout"
     )
-    ef.add_argument("file", nargs="?")
+    ef.add_argument("file", nargs="?", help="the file to write, or '-' or none for stdout")
     ef.set_defaults(func=_export_facts)
     es = ex.add_parser(
         "snapshot",
         help="write every stored row of the namespace, history included, as JSONL to FILE, or '-' or none for stdout",
     )
-    es.add_argument("file", nargs="?")
+    es.add_argument("file", nargs="?", help="the file to write, or '-' or none for stdout")
     es.set_defaults(func=_export_snapshot)
     im = sub.add_parser("import", help="restore an export").add_subparsers(dest="target", required=True)
     ims = im.add_parser("snapshot", help="restore snapshot JSONL from FILE ('-' for stdin) into an empty namespace")
-    ims.add_argument("file")
+    ims.add_argument("file", help="the snapshot JSONL file, or '-' for stdin")
     ims.set_defaults(func=_import_snapshot)
 
     query_help = "run one raw Cypher statement; it can write and is not scoped to the namespace"
@@ -1900,9 +2020,10 @@ def build_parser() -> argparse.ArgumentParser:
         epilog=_QUERY_EXAMPLES,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    q.add_argument("cypher")
+    q.add_argument("cypher", help="the statement, in the backend's own Cypher dialect")
+    q.add_argument("--read-only", action="store_true", default=None, help=_QUERY_READ_ONLY_HELP)
     q.add_argument("--param", action="append", metavar="KEY=VALUE", help=f"query parameter (repeatable){_JSON_VALUE}")
-    q.set_defaults(func=lambda g, a: checked_cypher(g, a.cypher, bind_params(a.cypher, _kv(a.param, "--param"))))
+    q.set_defaults(func=_query, settings=GraphSettings())
 
     diff = sub.add_parser("diff", help="list stored changes by known time, in (since, until]")
     diff.add_argument("--since", required=True, type=_time("since"), help=f"exclusive known-time lower bound ({_ISO})")
@@ -1914,8 +2035,13 @@ def build_parser() -> argparse.ArgumentParser:
     diff.add_argument("--json", action="store_true", help="print structured changes instead of a summary")
     diff.set_defaults(func=_diff)
 
-    rt = sub.add_parser("retrieve", help="retrieve graph context for a query; unquoted words join into one query")
-    rt.add_argument("query", nargs="*")
+    rt = sub.add_parser(
+        "retrieve",
+        help="retrieve graph context for a query; unquoted words join into one query",
+        epilog=_RETRIEVE_EXAMPLES,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    rt.add_argument("query", nargs="*", help="the query; unquoted words join into one (none with --entity)")
     rt.add_argument("--entity", action="append", help="start from this entity id instead of a query (repeatable)")
     rt.add_argument("--strategy", choices=STRATEGIES, default=None, help="traversal order, or ppr for PageRank ranking")
     rt.add_argument("--seeds", choices=LADDERS["seeds"], default=None, help="seeding tier (default: the level's)")
@@ -1930,7 +2056,12 @@ def build_parser() -> argparse.ArgumentParser:
     _add_window(rt)
     rt.add_argument("--at-commit", metavar="SHA", help=_AT_COMMIT)
     rt.add_argument("--skip-hubs", action="store_true", help="do not walk through entities with 50 or more relations")
-    rt.add_argument("--context-format", default="prompt", help=f"context format: {', '.join(CONTEXT_FORMATS)}")
+    rt.add_argument(
+        "--context-format",
+        choices=CONTEXT_FORMATS,
+        default="prompt",
+        help="how the context text is laid out (default prompt)",
+    )
     rt.add_argument("--context-only", action="store_true", help="print only the context text, not the JSON result")
     rt.add_argument("--numbered", action="store_true", help="number each context record and list them in evidence")
     rt.set_defaults(func=_retrieve)
@@ -1943,10 +2074,10 @@ def build_parser() -> argparse.ArgumentParser:
     cc.set_defaults(func=_check_citations, passed=attrgetter("ok"))
 
     se = sub.add_parser("search", help="rank the entities and passages matching a query; unquoted words join")
-    se.add_argument("query", nargs="+")
+    se.add_argument("query", nargs="+", help="the query; unquoted words join into one")
     se.add_argument("--type", action="append", help="keep only entities of this type and its subtypes (repeatable)")
     se.add_argument("--kind", choices=KINDS, default=None, help="return only entities or only passages")
-    se.add_argument("--k", type=int, default=20, help="most hits (default 20)")
+    se.add_argument("--k", "--limit", dest="k", type=int, default=20, help="most hits (default 20)")
     se.add_argument("--seeds", choices=LADDERS["seeds"], default=None, help="seeding tier (default: the level's)")
     se.add_argument("--rerank", choices=LADDERS["rerank"], default=None, help="reranking tier (default: the level's)")
     se.add_argument("--as-of", type=_time("as_of"), help=f"read the graph as of this time ({_ISO})")
@@ -1967,7 +2098,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     nb = sub.add_parser("neighbors", help="list the entities within --depth hops of an entity, nearest first")
-    nb.add_argument("id")
+    nb.add_argument("id", help="the entity id to start from")
     nb.add_argument("--depth", type=int, default=1, help=f"hops to walk, 1 to {MAX_DEPTH} (default 1)")
     _add_walk(nb)
     _add_window(nb)
@@ -1990,10 +2121,15 @@ def build_parser() -> argparse.ArgumentParser:
         )
     )
     pt = sub.add_parser("path", help="find one shortest path between two entities")
-    pt.add_argument("from_id", metavar="FROM")
-    pt.add_argument("to_id", metavar="TO")
+    pt.add_argument("from_id", metavar="FROM", help="the entity id to start from")
+    pt.add_argument("to_id", metavar="TO", help="the entity id to reach")
     pt.add_argument(
-        "--max-depth", type=int, default=MAX_DEPTH, help=f"most hops, 1 to {MAX_DEPTH} (default {MAX_DEPTH})"
+        "--max-depth",
+        "--depth",
+        dest="max_depth",
+        type=int,
+        default=MAX_DEPTH,
+        help=f"most hops, 1 to {MAX_DEPTH} (default {MAX_DEPTH})",
     )
     _add_walk(pt)
     pt.set_defaults(
@@ -2047,9 +2183,9 @@ def build_parser() -> argparse.ArgumentParser:
     ma = mta.add_parser("migrate-attributes", help="migrate entity properties; prints the plan unless --apply")
     ma.add_argument("type", help="entity type")
     ma.add_argument("action", help="rename, drop, or default")
-    ma.add_argument("--from-key")
-    ma.add_argument("--to-key")
-    ma.add_argument("--key")
+    ma.add_argument("--from-key", help="with rename: the property to rename")
+    ma.add_argument("--to-key", help="with rename: its new name")
+    ma.add_argument("--key", help="with drop or default: the property")
     ma.add_argument("--value", default="null", help="literal default, parsed as JSON or text")
     ma.add_argument("--apply", action="store_true", help="apply the migration")
     ma.set_defaults(
@@ -2091,9 +2227,14 @@ def build_parser() -> argparse.ArgumentParser:
     ins = sub.add_parser(
         "upsert", aliases=["insert"], help="upsert text or facts; insert is a compatibility alias"
     ).add_subparsers(dest="what", required=True)
-    it = ins.add_parser("text", help="extract and upsert facts from text (LLM if configured, else NER or regex)")
+    it = ins.add_parser(
+        "text",
+        help="extract and upsert facts from text (LLM if configured, else NER or regex)",
+        epilog=_TEXT_EXAMPLES,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     it.add_argument("text", help="the text, or '-' for stdin")
-    it.add_argument("--source-id")
+    it.add_argument("--source-id", help="the stable id of the source the text comes from (default text:<digest>)")
     it.add_argument("--event-time", type=_time("event_time"), help=f"when the text's facts became true ({_ISO})")
     it.add_argument(
         "--metadata",
@@ -2151,9 +2292,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     it.set_defaults(func=insert_text)
 
-    io = ins.add_parser("facts", help="idempotently upsert ready facts (JSON file or '-' for stdin)")
+    io = ins.add_parser(
+        "facts",
+        help="idempotently upsert ready facts (JSON file or '-' for stdin)",
+        epilog=_FACTS_EXAMPLES,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     io.add_argument("path", help="the facts JSON file, or '-' to read it from stdin")
-    io.add_argument("--source-id")
+    io.add_argument("--source-id", help="the source the facts cite; evidence without a source_id cites it")
     io.add_argument(
         "--event-time",
         type=_time("event_time"),
@@ -2185,7 +2331,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="sync a folder of text files into the graph, extracting only the files that changed; exits 1 when a "
         "source failed",
     )
-    sy.add_argument("directory")
+    sy.add_argument("directory", help="the folder to sync")
     sy.add_argument(
         "--glob",
         action="append",
@@ -2214,7 +2360,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--watch-interval",
         type=_seconds,
         metavar="SECONDS",
-        help="seconds between --watch polls (default 2)",
+        help="time between --watch polls, in seconds or with a unit such as 5s or 1m (default 2)",
     )
     sy.add_argument(
         "--full-result",
@@ -2259,7 +2405,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--watch-interval",
         type=_seconds,
         metavar="SECONDS",
-        help="seconds between --watch polls (default 2)",
+        help="time between --watch polls, in seconds or with a unit such as 5s or 1m (default 2)",
     )
     ci.set_defaults(func=_code_index)
     cm = code.add_parser(
@@ -2267,7 +2413,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="follow CALLS, CONSTRUCTS, and REFERENCES, into constructors, from a code entity transitively, "
         "nearest first",
     )
-    cm.add_argument("id", nargs="?")
+    cm.add_argument("id", nargs="?", help="the code entity id to start from, such as function:src/db.py:connect")
     cm.add_argument(
         "--diff",
         nargs="?",
@@ -2309,12 +2455,12 @@ def build_parser() -> argparse.ArgumentParser:
     hi.set_defaults(func=None)
 
     ent = sub.add_parser(
-        "entity", help="create/get/list/find/evidence/merges/merge/unmerge/retype/update/delete entities"
+        "entity", help="create, get, list, find, evidence, merges, merge, unmerge, retype, update, or delete entities"
     ).add_subparsers(dest="action", required=True)
     ec = ent.add_parser("create", help="create an entity; fail if its id exists, except a placeholder is filled")
-    ec.add_argument("--name", required=True)
-    ec.add_argument("--type", required=True)
-    ec.add_argument("--id")
+    ec.add_argument("--name", required=True, help="the entity name")
+    ec.add_argument("--type", required=True, help="the entity type, such as Person")
+    ec.add_argument("--id", help="the id to store it under (default: TYPE:NAME in id form)")
     ec.add_argument("--alias", action="append", help="alias (repeatable)")
     ec.add_argument("--external-id", action="append", metavar="SYSTEM=ID", help="external id (repeatable)")
     ec.add_argument("--prop", action="append", metavar="KEY=VALUE", help=f"property (repeatable){_JSON_VALUE}")
@@ -2330,7 +2476,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _id_command(ent, "entities", "get", help="print one entity")
     el = ent.add_parser("list", help="list entities, filtered by type or name")
-    el.add_argument("--type")
+    el.add_argument("--type", help="only entities of this type")
     el.add_argument("--name", help="exact, case-sensitive match on the current name")
     el.add_argument("--placeholder", action="store_true", help="list only placeholders still waiting for their entity")
     _add_list_paging(el)
@@ -2340,7 +2486,7 @@ def build_parser() -> argparse.ArgumentParser:
         )
     )
     ef = ent.add_parser("find", help="look up the entities a name, an alias, or an external id could mean")
-    ef.add_argument("name", nargs="?")
+    ef.add_argument("name", nargs="?", help="a name or alias, or none with --external-id")
     ef.add_argument("--external-id", action="append", metavar="SYSTEM=ID", help="match this external id instead")
     ef.add_argument("--type", help="keep only this type and its subtypes")
     ef.add_argument("--fuzzy", action="store_true", help="also match similar names, as a fuzzy merge would")
@@ -2357,17 +2503,17 @@ def build_parser() -> argparse.ArgumentParser:
     _id_command(ent, "entities", "evidence", paged=True, help="list the evidence supporting an entity")
     _id_command(ent, "entities", "merges", paged=True, help="list the entities merged into an entity")
     em = ent.add_parser("merge", help="merge ABSORBED into SURVIVOR as entity resolution would")
-    em.add_argument("survivor")
-    em.add_argument("absorbed")
+    em.add_argument("survivor", help="the entity id that stays")
+    em.add_argument("absorbed", help="the entity id merged into it")
     em.set_defaults(func=lambda g, a: g.entities.merge(a.survivor, a.absorbed))
     _id_command(ent, "entities", "unmerge", help="reverse a merge by merge id")
     er = ent.add_parser("retype", help="give one entity a new type and id, keeping its relations and history")
-    er.add_argument("id")
-    er.add_argument("type")
+    er.add_argument("id", help="the entity id")
+    er.add_argument("type", help="the new type")
     er.set_defaults(func=lambda g, a: g.entities.retype(a.id, a.type))
     eu = ent.add_parser("update", help="change an entity's name, type, aliases, external ids, or properties")
-    eu.add_argument("id")
-    eu.add_argument("--name")
+    eu.add_argument("id", help="the entity id")
+    eu.add_argument("--name", help="the new name")
     eu.add_argument("--type", help="change the type's case or spacing only; use entity retype for a new type")
     eu.add_argument("--alias", action="append", help="add an alias (repeatable)")
     eu.add_argument("--external-id", action="append", metavar="SYSTEM=ID", help="set an external id (repeatable)")
@@ -2391,15 +2537,16 @@ def build_parser() -> argparse.ArgumentParser:
     _id_command(ent, "entities", "delete", help="delete an entity with its relations, preferences, and decisions")
 
     rel = sub.add_parser(
-        "relation", help="create/get/list/versions/evidence/update/correct/certify/delete relations"
+        "relation",
+        help="create, get, list, versions, evidence, update, correct, end, certify, uncertify, or delete relations",
     ).add_subparsers(dest="action", required=True)
     rc = rel.add_parser(
         "create", help="create a relation; fail if its current id exists, except a retired relation is reasserted"
     )
-    rc.add_argument("from_entity", metavar="FROM")
-    rc.add_argument("type", metavar="TYPE")
-    rc.add_argument("to_entity", metavar="TO")
-    rc.add_argument("--id")
+    rc.add_argument("from_entity", metavar="FROM", help="the entity id the relation starts at")
+    rc.add_argument("type", metavar="TYPE", help="the relation type, such as WORKS_AT")
+    rc.add_argument("to_entity", metavar="TO", help="the entity id the relation points to")
+    rc.add_argument("--id", help="the id to store it under (default: derived from FROM, TYPE, and TO)")
     rc.add_argument("--prop", action="append", metavar="KEY=VALUE", help=f"property (repeatable){_JSON_VALUE}")
     rc.add_argument("--event-time", type=_time("event_time"), help=f"when the fact became true ({_ISO})")
     _add_evidence(rc)
@@ -2418,9 +2565,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _id_command(rel, "relations", "get", help="print the current version of a relation")
     rl = rel.add_parser("list", help="list current relations, filtered by endpoint or type")
-    rl.add_argument("--from", dest="from_entity")
-    rl.add_argument("--type")
-    rl.add_argument("--to", dest="to_entity")
+    rl.add_argument("--from", dest="from_entity", help="only relations from this entity id")
+    rl.add_argument("--relation-type", "--type", dest="type", help="only relations of this type")
+    rl.add_argument("--to", dest="to_entity", help="only relations to this entity id")
     rl.add_argument("--include-invalidated", action="store_true", help="also list relations a contradiction retired")
     rl.add_argument("--as-of", type=_time("as_of"), help=f"list the relations valid at this time ({_ISO})")
     rl.add_argument("--known-at", type=_time("known_at"), help=f"list only what the graph held at this time ({_ISO})")
@@ -2442,7 +2589,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_versions(rel, "relations", "relation")
     _id_command(rel, "relations", "evidence", paged=True, help="list the evidence supporting a relation")
     ru = rel.add_parser("update", help="make a new version with changed properties")
-    ru.add_argument("id")
+    ru.add_argument("id", help="the relation id")
     ru.add_argument(
         "--set", "--prop", action="append", metavar="KEY=VALUE", help=f"set property (repeatable){_JSON_VALUE}"
     )
@@ -2469,19 +2616,19 @@ def build_parser() -> argparse.ArgumentParser:
         )
     )
     rco = rel.add_parser("correct", help="fix when a relation version took effect, in place, instead of adding one")
-    rco.add_argument("id")
+    rco.add_argument("id", help="the relation id")
     rco.add_argument(
         "--event-time", type=_time("event_time"), required=True, help=f"when the version really took effect ({_ISO})"
     )
     rco.add_argument("--revision", type=int, help="the revision to correct (default: the current one)")
     rco.set_defaults(func=lambda g, a: g.relations.correct(a.id, event_time=a.event_time, revision=a.revision))
     ren = rel.add_parser("end", help="end a relation at a time with nothing replacing it, keeping its history")
-    ren.add_argument("id")
+    ren.add_argument("id", help="the relation id")
     ren.add_argument("--at", type=_time("at"), help=f"when it stopped being true (default: now; {_ISO})")
     _add_evidence(ren, "add ")
     ren.set_defaults(func=lambda g, a: g.relations.end(a.id, at=a.at, evidence=_evidence(a.evidence)))
     rce = rel.add_parser("certify", help="mark a current relation as verified, so nothing retires it automatically")
-    rce.add_argument("id")
+    rce.add_argument("id", help="the relation id")
     rce.add_argument("--by", required=True, help="who verified it")
     rce.set_defaults(func=lambda g, a: g.relations.certify(a.id, by=a.by))
     _id_command(rel, "relations", "uncertify", help="remove a relation's certification")
@@ -2489,17 +2636,22 @@ def build_parser() -> argparse.ArgumentParser:
         rel, "relations", "delete", help="delete a relation, its versions, and decision traces that use it as a step"
     )
 
-    pref = sub.add_parser("preference", help="create/get/list/versions/update/delete preferences").add_subparsers(
-        dest="action", required=True
-    )
+    pref = sub.add_parser(
+        "preference", help="create, get, list, versions, update, or delete preferences"
+    ).add_subparsers(dest="action", required=True)
     pc = pref.add_parser("create", help="create a preference; fail if its id exists; retires its opposite stance")
     pc.add_argument("subject", help="subject entity id")
-    pc.add_argument("key")
+    pc.add_argument("key", help="what the preference is for, such as database")
     pc.add_argument("value", help="value entity id (an existing entity, e.g. tool:hydradb)")
-    pc.add_argument("--id")
-    pc.add_argument("--stance", choices=get_args(Stance), default="preference")
+    pc.add_argument("--id", help="the id to store it under (default: derived from SUBJECT, --stance, KEY, and VALUE)")
+    pc.add_argument(
+        "--stance",
+        choices=get_args(Stance),
+        default="preference",
+        help="preference, or disinterest to record a dislike (default preference)",
+    )
     pc.add_argument("--about", help="entity id the preference is about")
-    pc.add_argument("--strength", type=float)
+    pc.add_argument("--strength", type=float, help="how strong the preference is, from 0 to 1")
     pc.add_argument("--prop", action="append", metavar="KEY=VALUE", help=f"property (repeatable){_JSON_VALUE}")
     pc.add_argument("--event-time", type=_time("event_time"), help=f"when the preference became true ({_ISO})")
     pc.set_defaults(
@@ -2518,15 +2670,15 @@ def build_parser() -> argparse.ArgumentParser:
     _id_command(pref, "preferences", "get", help="print the current version of a preference")
     pl = pref.add_parser("list", help="list current preferences, for one subject or all")
     pl.add_argument("subject", nargs="?", help="subject entity id (omit to list every subject)")
-    pl.add_argument("--key")
-    pl.add_argument("--stance", choices=get_args(Stance))
+    pl.add_argument("--key", help="only preferences with this key")
+    pl.add_argument("--stance", choices=get_args(Stance), help="only preferences with this stance")
     _add_list_paging(pl)
     pl.set_defaults(
         func=lambda g, a: g.preferences.list(a.subject, key=a.key, stance=a.stance, cursor=a.cursor, limit=a.limit)
     )
     pu = pref.add_parser("update", help="make a new version with a changed strength or properties")
-    pu.add_argument("id")
-    pu.add_argument("--strength", type=float)
+    pu.add_argument("id", help="the preference id")
+    pu.add_argument("--strength", type=float, help="the new strength, from 0 to 1")
     pu.add_argument("--prop", action="append", metavar="KEY=VALUE", help=f"set property (repeatable){_JSON_VALUE}")
     pu.add_argument("--remove-prop", action="append", metavar="KEY", help="remove a property (repeatable)")
     pu.add_argument("--event-time", type=_time("event_time"), help=f"when the new version became true ({_ISO})")
@@ -2554,42 +2706,42 @@ def build_parser() -> argparse.ArgumentParser:
     _add_versions(pref, "preferences", "preference")
     _id_command(pref, "preferences", "delete", help="delete a preference and its versions")
 
-    src = sub.add_parser("source", help="list/get/check/retire/erase what one source wrote").add_subparsers(
+    src = sub.add_parser("source", help="list, get, check, retire, or erase what one source wrote").add_subparsers(
         dest="action", required=True
     )
     sl = src.add_parser("list", help="list stored sources with their versions and counts of what each backs")
     _add_list_paging(sl)
     sl.set_defaults(func=lambda g, a: g.sources.list(cursor=a.cursor, limit=a.limit))
     sg = src.add_parser("get", help="print one source")
-    sg.add_argument("id")
+    sg.add_argument("id", help="the source id")
     sg.set_defaults(func=_get_source)
     sq = src.add_parser("check", help="list the evidence quotes that drifted from a source's current text")
-    sq.add_argument("id")
+    sq.add_argument("id", help="the source id")
     sq.add_argument("file", help="the source's current text, or - for stdin")
     sq.set_defaults(func=lambda g, a: g.sources.check_quotes(a.id, read_text(a.file)))
     sr = src.add_parser("retire", help="retire a source: what only it states stops counting, history is kept")
-    sr.add_argument("id")
+    sr.add_argument("id", help="the source id")
     sr.add_argument("--at", type=_time("at"), help=f"when the source stopped stating its facts (default now; {_ISO})")
     sr.set_defaults(func=lambda g, a: g.sources.retire(a.id, at=a.at))
     se = src.add_parser("erase", help="erase a source, its passages, and the facts no other source backs, for good")
-    se.add_argument("id")
+    se.add_argument("id", help="the source id")
     se.add_argument("--yes", action="store_true", help="confirm the erase, which cannot be undone")
     se.add_argument("--dry-run", action="store_true", help="list what the erase would delete and write nothing")
     se.set_defaults(func=_erase_source)
 
-    dec = sub.add_parser("decision", help="create/get/list/update/delete decision traces").add_subparsers(
+    dec = sub.add_parser("decision", help="create, get, list, update, or delete decision traces").add_subparsers(
         dest="action", required=True
     )
     dc = dec.add_parser("create", help="create a decision trace; fail if its id exists")
-    dc.add_argument("title")
+    dc.add_argument("title", help="what was decided, in a few words")
     dc.add_argument("--step", action="append", help="relation id, in order (repeatable; default no steps)")
-    dc.add_argument("--id")
+    dc.add_argument("--id", help="the id to store it under (default: derived from --actor and the title)")
     dc.add_argument("--actor", help="actor entity id")
-    dc.add_argument("--summary")
-    dc.add_argument("--rationale")
+    dc.add_argument("--summary", help="a short account of the decision")
+    dc.add_argument("--rationale", help="why it was made")
     dc.add_argument("--outcome", help="outcome entity id")
     dc.add_argument("--alternative", action="append", help="alternative entity id (repeatable)")
-    dc.add_argument("--status", choices=get_args(Status), default="completed")
+    dc.add_argument("--status", choices=get_args(Status), default="completed", help="its status (default completed)")
     dc.add_argument("--event-time", type=_time("event_time"), help=f"when the decision was made ({_ISO})")
     dc.set_defaults(
         func=lambda g, a: g.decisions.create(
@@ -2608,17 +2760,17 @@ def build_parser() -> argparse.ArgumentParser:
     _id_command(dec, "decisions", "get", help="print one decision trace")
     dl = dec.add_parser("list", help="list decision traces, filtered by actor or status")
     dl.add_argument("--actor", help="actor entity id")
-    dl.add_argument("--status", choices=get_args(Status))
+    dl.add_argument("--status", choices=get_args(Status), help="only decisions with this status")
     _add_list_paging(dl)
     dl.set_defaults(
         func=lambda g, a: g.decisions.list(actor_entity=a.actor, status=a.status, cursor=a.cursor, limit=a.limit)
     )
     dupd = dec.add_parser("update", help="change a decision trace's fields or steps")
-    dupd.add_argument("id")
-    dupd.add_argument("--title")
-    dupd.add_argument("--summary")
-    dupd.add_argument("--rationale")
-    dupd.add_argument("--status", choices=get_args(Status))
+    dupd.add_argument("id", help="the decision id")
+    dupd.add_argument("--title", help="the new title")
+    dupd.add_argument("--summary", help="the new summary")
+    dupd.add_argument("--rationale", help="the new rationale")
+    dupd.add_argument("--status", choices=get_args(Status), help="the new status")
     dupd.add_argument("--step", action="append", help="replace steps (repeatable, ordered; --clear steps empties them)")
     dupd.add_argument("--actor", help="actor entity id")
     dupd.add_argument("--outcome", help="outcome entity id")
@@ -2822,6 +2974,8 @@ def _apply(args: argparse.Namespace, changes: list[Change], settings: GraphSetti
     """
     print("\n".join(apply_changes(changes, dry_run=args.dry_run)), flush=True)
     if changes and not args.remove and settings.uri and store_kind(settings) == "hydradb":
+        from .stores._cypher import parse_auth
+
         auth = parse_auth(settings.auth)
         if auth is None or not auth[1].strip():
             print(f"warning: {HYDRADB_INSTALL_WARNING}", file=sys.stderr)
@@ -3170,7 +3324,7 @@ async def _run_with_diagnostics(args: argparse.Namespace, settings: GraphSetting
     @return (int): the process exit code.
     """
     with _diagnostics(args):
-        if args.command in ("version", "check-citations", "migrate") or args.func in (
+        if args.command in ("version", "completion", "check-citations", "migrate") or args.func in (
             _schema_from_tables,
             _schema_codegen,
         ):
@@ -3211,17 +3365,37 @@ def _color_flag(argv: list[str]) -> str | None:
     return found
 
 
+def _typed(parser: argparse.ArgumentParser, command: str, argv: list[str]) -> str:
+    """Name a command with the words typed, so a failed insert is not reported as upsert, the name its parser has.
+
+    @param parser (argparse.ArgumentParser): the CLI parser.
+    @param command (str): the command as its parsers name it, such as "selfgraph upsert text".
+    @param argv (list[str]): the arguments.
+    @return (str): the command as typed, such as "selfgraph insert text".
+    """
+    words, at = ["selfgraph"], 0
+    for word in command.split()[1:]:
+        sub = _subparsers(parser)
+        if sub is None or word not in sub.choices:
+            return command
+        parser = sub.choices[word]
+        at = next((i + 1 for i in range(at, len(argv)) if sub.choices.get(argv[i]) is parser), at)
+        words.append(argv[at - 1] if at and sub.choices.get(argv[at - 1]) is parser else word)
+    return " ".join(words)
+
+
 def main(argv: list[str] | None = None) -> int:
     _utf8_stdio()
     set_entrypoint("cli")
     parser = build_parser()
+    typed = sys.argv[1:] if argv is None else argv
     try:
         args = parser.parse_args(argv)
     except ValidationError as exc:
         failed = _FAILED_COMMAND[0]
         _FAILED_COMMAND[0] = None
-        colored = color_on(_color_flag(sys.argv[1:] if argv is None else argv), os.environ, sys.stderr.isatty())
-        print(error_text(exc, failed or _command_path(parser, None), colored), file=sys.stderr)
+        colored = color_on(_color_flag(typed), os.environ, sys.stderr.isatty())
+        print(error_text(exc, _typed(parser, failed or _command_path(parser, None), typed), colored), file=sys.stderr)
         return 2
     colored = color_on(args.color, os.environ, sys.stderr.isatty())
     args.color = color_on(args.color, os.environ, sys.stdout.isatty())
@@ -3247,6 +3421,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"warning: {misspelt_env_text(name, meant)}", file=sys.stderr)
         if args.command != "migrate":
             settings = check_settings(settings)
+        if args.command == "diff" and (args.output or os.environ.get("SELFGRAPH_OUTPUT")) == "json":
+            args.json = True
         args.output = output_mode(args.output, os.environ.get("SELFGRAPH_OUTPUT"), sys.stdout.isatty())
         if args.command == "mcp":
             from .mcp.server import run_http, run_stdio

@@ -248,7 +248,8 @@ def test_cli_sync_rejects_a_missing_directory_and_a_bad_interval(tmp_path):
         cli(g, ["sync", str(tmp_path / "nope")], None)
     assert missing.value.field == "directory"
     with pytest.raises(
-        ValidationError, match=r"^--watch-interval expects a positive number of seconds, got '0'$"
+        ValidationError,
+        match=r"^--watch-interval expects a positive number of seconds, or one with a unit such as 5s or 1m, got '0'$",
     ) as bad:
         build_parser().parse_args(["sync", str(tmp_path), "--watch", "--watch-interval", "0"])
     assert bad.value.field == "watch_interval"

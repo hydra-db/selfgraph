@@ -91,7 +91,10 @@ def _score(value: float) -> str:
 
 
 def _record_line(item: object, color: bool) -> str | None:
-    """One line for an entity or a relation, or None for anything else."""
+    """One line for an entity, a relation, or an evidence record, or None for anything else."""
+    if isinstance(item, dict) and "source_version" in item and "quote" in item and "id" not in item:
+        quote = "" if item["quote"] is None else '  "' + item["quote"] + '"'
+        return f"{paint(item['source_id'] or '', 'cyan', color)}  {item['source_version'] or ''}{quote}"
     if not isinstance(item, dict) or not isinstance(item.get("id"), str) or "type" not in item:
         return None
     if "from_entity" in item and "to_entity" in item:
@@ -172,6 +175,52 @@ def _readiness(data: dict[str, Any], quiet: bool, color: bool) -> list[str]:
     return [head, *(f"lint {issue['code']}: {issue['count']}" for issue in data.get("lint") or [])]
 
 
+def _neighbors(data: dict[str, Any], quiet: bool, color: bool) -> list[str]:
+    """Render a neighbors result: one line per entity with its distance, then the count and whether it was cut."""
+    found = data["neighbors"]
+    if quiet:
+        return [n["entity"]["id"] for n in found]
+    lines = [f"{n['distance']}  {_record_line(n['entity'], color)}" for n in found]
+    return [*lines, _count(len(found), "entity") + (", truncated" if data["truncated"] else "")]
+
+
+def _path(data: dict[str, Any], quiet: bool, color: bool) -> list[str]:
+    """Render a path result: the start, then one line per hop with the relation it follows, then the hop count."""
+    if not data["found"]:
+        return [] if quiet else [f"no path from {data['start']['id']} to {data['end']['id']}"]
+    if quiet:
+        return [data["start"]["id"], *(step["entity"]["id"] for step in data["steps"])]
+    lines = [_record_line(data["start"], color) or data["start"]["id"]]
+    for step in data["steps"]:
+        kind = step["relation"]["type"]
+        arrow = f"-[{kind}]->" if step["direction"] == "out" else f"<-[{kind}]-"
+        lines.append(f"  {arrow} {_record_line(step['entity'], color)}")
+    return [*lines, _count(len(data["steps"]), "hop")]
+
+
+def _retrieved(data: dict[str, Any], quiet: bool) -> list[str]:
+    """Render a retrieve result: its context text, then how many entities and relations it holds."""
+    held = data["subgraph"]
+    if quiet:
+        return [item["id"] for key in ("entities", "relations") for item in held.get(key) or []]
+    counts = (
+        f"{_count(len(held.get('entities') or []), 'entity')}, {_count(len(held.get('relations') or []), 'relation')}"
+    )
+    return [data["context"], counts] if data["context"] else [counts]
+
+
+def _namespaces(data: dict[str, Any], quiet: bool, color: bool) -> list[str]:
+    """Render a namespace listing: one line per namespace with its counts, marking the active one."""
+    if quiet:
+        return [n["namespace"] for n in data["namespaces"]]
+    lines = []
+    for n in data["namespaces"]:
+        active = "  " + paint("(active)", "green", color) if n["namespace"] == data["active"] else ""
+        counts = f"{_count(n['entities'], 'entity')}, {_count(n['relations'], 'relation')}"
+        lines.append(f"{paint(n['namespace'], 'cyan', color)}  {counts}{active}")
+    return lines or [f"no namespace holds data; active: {data['active']}"]
+
+
 def _changes(items: list[dict[str, Any]], at: str) -> dict[str, int]:
     """Count the records an insert created, updated, and left unchanged, from their timestamps."""
     counts: dict[str, int] = dict.fromkeys(_CHANGES, 0)
@@ -218,22 +267,31 @@ def _records(data: object, quiet: bool, color: bool) -> list[str] | None:
 def summary(data: object, *, verbose: int = 0, quiet: bool = False, color: bool = False) -> str | None:
     """Render a command's JSON result as a short text summary, or None when the result has no summary."""
     lines: list[str] | None = None
+    logged = False
     if isinstance(data, dict) and "hits" in data and "query" in data:
         lines = _search(data, quiet, color)
     elif isinstance(data, dict) and isinstance(data.get("sources"), list):
-        lines = _sync(data, quiet, color)
+        lines, logged = _sync(data, quiet, color), True
     elif isinstance(data, dict) and "files" in data and "totals" in data:
-        lines = _code(data, quiet, color)
+        lines, logged = _code(data, quiet, color), True
     elif isinstance(data, dict) and "ready" in data and "reachable" in data:
         lines = _readiness(data, quiet, color)
     elif isinstance(data, dict) and "source_version" in data and isinstance(data.get("entities"), list):
-        lines = _insert(data, quiet, color)
+        lines, logged = _insert(data, quiet, color), True
+    elif isinstance(data, dict) and "neighbors" in data and "truncated" in data:
+        lines = _neighbors(data, quiet, color)
+    elif isinstance(data, dict) and "steps" in data and "found" in data:
+        lines = _path(data, quiet, color)
+    elif isinstance(data, dict) and "context" in data and "subgraph" in data:
+        lines = _retrieved(data, quiet)
+    elif isinstance(data, dict) and "namespaces" in data and "active" in data:
+        lines = _namespaces(data, quiet, color)
     else:
         lines = _records(data, quiet, color)
     if lines is None:
         return None
     if verbose and not quiet and isinstance(data, dict):
-        warnings = data.get("warnings") or []
+        warnings = [] if logged else data.get("warnings") or []
         lines += [f"{paint('warning', 'yellow', color)}: {w['code']}: {w['message']}" for w in warnings]
         tiers = data.get("tiers") or {}
         lines += [f"tiers: {', '.join(f'{k}={tiers[k]}' for k in sorted(tiers))}"] if tiers else []

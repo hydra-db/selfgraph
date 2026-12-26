@@ -101,7 +101,6 @@ from .protocols import GraphStore
 from .resolution import require_resolver
 from .retrieval import _fold
 from .schema import Schema, as_schema, require_contradiction_mode, require_schema_mode
-from .stores._cypher import parse_auth
 from .tiers import PRESETS, clamp, require_level
 
 __all__ = [
@@ -753,6 +752,8 @@ def _falkor_credentials(uri: str, auth: object) -> tuple[str | None, str | None]
     """
     parsed, _, _ = _falkor_address(uri)
     if auth:
+        from .stores._cypher import parse_auth
+
         username, password = parse_auth(auth, None)
     else:
         username, password = _url_unquote(parsed.username or ""), _url_unquote(parsed.password or "")

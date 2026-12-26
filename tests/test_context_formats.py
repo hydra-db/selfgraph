@@ -178,7 +178,7 @@ def test_context_format_cli_mcp_and_validation(tmp_path, capsys):
     assert kuzu_main(tmp_path, "retrieve", "unknown", "--context-format", "json", "--context-only") == 0
     assert capsys.readouterr().out.strip() == "[]"
     assert kuzu_main(tmp_path, "retrieve", "unknown", "--context-format", "xml") == 2
-    assert "context_format must be one of prompt, compact, markdown, json or a renderer" in capsys.readouterr().err
+    assert "--context-format got 'xml'; choose from prompt, compact, markdown, json" in capsys.readouterr().err
     with mcp_session("context-formats") as srv:
         assert run(srv.retrieve(query="unknown", context_format="json"))["context"] == "[]"
     graph = fresh_graph("context-format-validation")

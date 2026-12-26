@@ -160,6 +160,12 @@ real path. Symlinks to a folder are not affected.
   in a value was in `missing`, and the verdict was `partial` or `not_answerable`. After: its
   status is `value`, and the verdict can be `answerable` or `uncertain`. To treat it as before,
   look for the status `value` in `terms`.
+- With `SELFGRAPH_READ_ONLY` on, `selfgraph query` runs only a single read. Before: some
+  stores ran a write. After: it fails with `read_only_query`, so unset the variable for a
+  `query` that writes.
+- `--output text` prints text for `neighbors`, `path`, `retrieve`, `namespaces`, and the
+  evidence commands, and `--output json` prints JSON for `diff`. Before: each printed the
+  other format. After: a script that parses these with `--output text` needs `--output json`.
 
 ## Changed ids
 

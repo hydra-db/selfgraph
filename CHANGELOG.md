@@ -12,6 +12,7 @@ under Unreleased here.
 
 ### Changed
 
+- With `SELFGRAPH_READ_ONLY` on, `selfgraph query` runs only a single read on every store and fails with `read_only_query` otherwise. `--output json` makes `diff` print JSON, and `--output text` prints text for `neighbors`, `path`, `retrieve`, `namespaces`, and the evidence commands (#2012).
 - The Ossie export uses the keys of the published schema: `concepts` instead of `ontology`, and each concept's `name` instead of `concept` (#1942).
 - Derived ids drop seven more invisible characters, such as the Hangul filler U+3164, so a name holding one gets a new id. Stored names and aliases drop invisible characters too, and fuzzy matching no longer pairs words that only start alike, such as Austria and Australia (#1913).
 - An MCP token with a character outside ASCII fails at startup. A certification whose `until` is in the future or before its `at` fails with `invalid_argument`. In TypeScript, an unknown option to `SQLiteStore`, `Neo4jStore`, `CypherStore`, or `HydraDBStore` throws `unknown_key` (#1922).
