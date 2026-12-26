@@ -753,8 +753,9 @@ def test_1317_insert_facts_schema_is_typed_and_takes_endpoints_by_type_and_name(
     bare = {"from_entity": "Ann", "type": "WORKS_AT", "to_entity": "Acme"}
     failure = tool_failure(server, "insert_facts", {"facts": {"relations": [bare]}})
     assert failure["error"] == (
-        "relation endpoints not found (from='Ann', to='Acme'); endpoints must be entity ids ('type:name') or "
-        "{type, name} objects naming an entity in these facts or already in the graph"
+        "unknown references (relations[0].from_entity='Ann', relations[0].to_entity='Acme'); entity references must "
+        "be entity ids ('type:name') or {type, name} objects naming an entity in these facts or already in the graph, "
+        "and placeholders stores a placeholder for each missing entity instead"
     )
 
 

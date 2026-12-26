@@ -3431,8 +3431,9 @@ describe("property values", () => {
     }
     const link = (from_entity: string, to_entity: string) =>
       g.insert.facts({ relations: [{ from_entity, type: "R", to_entity }] });
-    await expect(link("person:ann", "t:zz")).rejects.toThrow(/^relation endpoint not found \(to='t:zz'\);/);
-    await expect(link("t:y", "t:zz")).rejects.toThrow(/^relation endpoints not found \(from='t:y', to='t:zz'\);/);
+    await expect(link("person:ann", "t:zz")).rejects.toThrow(
+      /^unknown references \(relations\[0\]\.to_entity='t:zz'\);/,
+    );
     await expect(g.relations.create("t:y", "R", "person:ann")).rejects.toThrow(
       /^relation endpoint not found \(from='t:y'\);/,
     );
@@ -3490,7 +3491,65 @@ describe("property values", () => {
     expect((await g.insert.facts({ relations: [stored] })).relations[0]!.from_entity).toBe("person:ann");
     const missing = { ...stored, from_entity: { type: "Person", name: "Zed" } };
     await expect(g.insert.facts({ relations: [missing] })).rejects.toThrow(
-      /^relation endpoint not found \(from='person:zed'\); .* or \{type, name\}/,
+      /^unknown references \(relations\[0\]\.from_entity='person:zed'\); .* or \{type, name\}/,
+    );
+  });
+
+  it("names every unknown reference with its row and placeholders", async () => {
+    const g = open();
+    await g.insert.facts({ entities: [{ type: "T", name: "A" }] });
+    const facts = {
+      relations: [
+        { from_entity: "t:a", type: "R", to_entity: "t:a" },
+        { from_entity: "t:y", type: "R", to_entity: "t:zz" },
+      ],
+      preferences: [{ subject_entity: "t:p", key: "k", value_entity: "t:a" }],
+      decisions: [{ title: "D", actor_entity: "t:a", steps: ["relation:ghost"], alternative_entities: ["t:q"] }],
+    };
+    await expect(g.insert.facts(facts)).rejects.toMatchObject({
+      code: "unknown_reference",
+      message:
+        "unknown references (relations[1].from_entity='t:y', relations[1].to_entity='t:zz', " +
+        "preferences[0].subject_entity='t:p', decisions[0].steps[0]='relation:ghost', " +
+        "decisions[0].alternative_entities[0]='t:q'); entity references must be entity ids ('type:name') or " +
+        "{type, name} objects naming an entity in these facts or already in the graph, and placeholders stores a " +
+        "placeholder for each missing entity instead",
+    });
+    const many = Array.from({ length: 25 }, (_, i) => ({ from_entity: "t:a", type: "R", to_entity: `t:m${i}` }));
+    await expect(g.insert.facts({ relations: many })).rejects.toThrow(
+      /relations\[19\]\.to_entity='t:m19', and 5 more\); /,
+    );
+  });
+
+  it("replaces what only earlier facts of a source stated and reports progress", async () => {
+    const g = open();
+    const people = ["Ann", "Bob", "Cy"].map((name) => ({ type: "Person", name }));
+    const old = { from_entity: "person:ann", type: "KNOWS", to_entity: "person:bob" };
+    const next = { from_entity: "person:ann", type: "KNOWS", to_entity: "person:cy" };
+    const first = (await g.insert.facts({ entities: people, relations: [old] }, { source_id: "crm" })).relations[0]!.id;
+    const seen: [number, number][] = [];
+    const res = await g.insert.facts(
+      { entities: people, relations: [next] },
+      { source_id: "crm", replace_source: true, progress: (done, total) => seen.push([done, total]) },
+    );
+    expect(res.source_diff).toMatchObject({ retired: [first], added: [res.relations[0]!.id], kept: [] });
+    expect((await g.relations.list()).items.map((r) => r.id)).toEqual([res.relations[0]!.id]);
+    expect(seen).toEqual([
+      [3, 4],
+      [4, 4],
+      [4, 4],
+      [4, 4],
+    ]);
+    const again = await g.insert.facts(
+      { entities: people, relations: [next] },
+      { source_id: "crm", replace_source: true },
+    );
+    expect(again.source_diff?.kept).toEqual([res.relations[0]!.id]);
+    await expect(g.insert.facts({ entities: people }, { replace_source: true })).rejects.toThrow(
+      "replace_source needs a source_id",
+    );
+    await expect(g.insert.facts({ entities: people }, { progress: 3 as never })).rejects.toThrow(
+      "progress must be a function, got number",
     );
   });
 

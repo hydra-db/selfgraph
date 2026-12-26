@@ -159,6 +159,10 @@ export interface InsertFactsOptions {
   placeholders?: boolean;
   /** How relation evidence quotes are masked before they are stored, as insert.text takes it. */
   redact?: Redact | null;
+  /** Treat the facts as a replacement of what source_id stated before; needs source_id. */
+  replace_source?: boolean;
+  /** Called as progress(done, total) after the entities, relations, preferences, and decisions are each written, counting the facts written; on a transactional store a later failure rolls them back. */
+  progress?: ((done: number, total: number) => unknown) | null;
 }
 
 const FACTS_KEYS = keysOf<InsertFactsOptions>({
@@ -170,6 +174,8 @@ const FACTS_KEYS = keysOf<InsertFactsOptions>({
   contradiction: true,
   placeholders: true,
   redact: true,
+  replace_source: true,
+  progress: true,
 });
 const TEXT_KEYS = keysOf<InsertTextOptions>({
   source_id: true,
@@ -211,6 +217,10 @@ export interface SyncOptions {
   force?: boolean;
   /** How each text is masked before it is hashed, stored, or sent to the LLM, as insert.text takes it. */
   redact?: Redact | null;
+  /** Each source id with the default event time of its facts, as insert.text takes it. */
+  event_time?: Record<string, DateTimeInput> | null;
+  /** Each source id with the extra properties to store on its source, as insert.text takes it. */
+  metadata?: Record<string, JsonObject> | null;
 }
 
 const STOPS_SYNC = new Set(["llm_auth_failed", "llm_model_not_found", "missing_package"]);
@@ -229,7 +239,37 @@ const SYNC_KEYS = keysOf<SyncOptions>({
   chunk_overlap: true,
   force: true,
   redact: true,
+  event_time: true,
+  metadata: true,
 });
+
+/**
+ * Check a per-source sync option is a mapping keyed by ids that sources names, and return its entries.
+ *
+ * @param name (string): the option name, for the error.
+ * @param values (Record<string, T> | null | undefined): the option, or null for none.
+ * @param sources (Record<string, unknown>): the sync's sources.
+ * @return ([string, T][]): the source ids with their values.
+ */
+function perSource<T>(
+  name: string,
+  values: Record<string, T> | null | undefined,
+  sources: Record<string, unknown>,
+): [string, T][] {
+  if (values == null) return [];
+  if (!isPlainObject(values)) {
+    throw new ValidationError(`${name} must be a mapping of source id to value, got ${typeName(values)}`, {
+      field: name,
+    });
+  }
+  const unknown = Object.keys(values)
+    .filter((k) => !Object.hasOwn(sources, k))
+    .sort(comparePy);
+  if (unknown.length) {
+    throw new ValidationError(`${name} names sources that sources does not: ${unknown.join(", ")}`, { field: name });
+  }
+  return Object.entries(values);
+}
 
 /**
  * Find another directory, still on disk, that an earlier sync of the folder read a source from.
@@ -403,6 +443,7 @@ export interface Provenance {
   held?: Set<string> | null;
   held_facts?: HeldFact[];
   sizes?: [number, number] | null;
+  progress?: ((done: number, total: number) => unknown) | null;
 }
 
 /**
@@ -577,6 +618,14 @@ export class Insert {
     };
     return this.graph.write(async (tx, ns) => {
       const createdAt = now();
+      const report = (kind: number): void => {
+        const kinds = [resolved.entities, resolved.relations, resolved.preferences, resolved.decisions];
+        const written = kinds.slice(0, kind + 1).reduce((n, items) => n + items.length, 0);
+        source.progress?.(
+          written,
+          kinds.reduce((n, items) => n + items.length, 0),
+        );
+      };
       if (source.replace_source && source.source_id !== null) {
         await ops.lockKeys(tx, ns, [ids.sourceNodeId(source.source_id)]);
         await guard?.(tx);
@@ -677,6 +726,7 @@ export class Insert {
           ? new Map([...resolution.entity_via].map(([eid, s]) => [eid, baseEvidence.map(() => s)]))
           : null,
       );
+      report(0);
       if (missing?.length) {
         found.push(...(await ops.upsertPlaceholders(tx, ns, missing, createdAt)).map(ops.placeholderWarning));
       }
@@ -692,6 +742,7 @@ export class Insert {
         ...(via ? { via } : {}),
       });
       if (judgment !== null) found.push(...(await judgment(createdAt)));
+      report(1);
 
       const written = await ops.upsertPreferences(
         tx,
@@ -704,6 +755,7 @@ export class Insert {
         returned,
       );
       const preferences = await reviseRestated(tx, ns, source.source_id, written, createdAt);
+      report(2);
 
       const decisions = [];
       for (const given of resolved.decisions) {
@@ -729,6 +781,7 @@ export class Insert {
         );
       }
 
+      report(3);
       const stated = new Set([...preferences.map((p) => p.id), ...decisions.map((d) => d.id)]);
       if (baseEvidence.length) await ops.recordEvidence(tx, ns, stated, baseEvidence, createdAt);
 
@@ -1123,10 +1176,11 @@ export class Insert {
    * (llm_auth_failed, llm_model_not_found, missing_package) stops the sync and is thrown once. With a path,
    * remove_missing also retires nothing, with a folder_conflict warning, while a source it would retire was synced
    * from another directory that still exists. Sources whose text is unchanged but whose extraction settings changed
-   * add one extraction_settings_changed warning.
+   * add one extraction_settings_changed warning. A source given an event_time or metadata that differs from the
+   * stored version's is not unchanged.
    *
    * @param sources (Record<string, string | null>): each source id with its full text, empty to retire it; null leaves that source as it is.
-   * @param options (SyncOptions): remove_missing, the folder that scopes it (null is a folder of its own), the path of the directory the sources were read from, force to extract every given source again, and the extraction, schema, resolver, contradiction, and chunking options of insert.text.
+   * @param options (SyncOptions): remove_missing, the folder that scopes it (null is a folder of its own), the path of the directory the sources were read from, force to extract every given source again, event_time and metadata by source id, and the extraction, schema, resolver, contradiction, and chunking options of insert.text.
    * @return (SyncResult): each source's status with its insert result or source diff, and every warning.
    */
   async sync(sources: Record<string, string | null>, options: SyncOptions = {}): Promise<SyncResult> {
@@ -1155,8 +1209,15 @@ export class Insert {
       folder = null,
       path = null,
       force = false,
+      event_time: eventTimes,
+      metadata,
       ...textOptions
     } = options;
+    const times = new Map(
+      perSource("event_time", eventTimes, sources).map(([k, v]) => [k, parseTime(v, `event_time[${pyRepr(k)}]`)]),
+    );
+    const extras = new Map(perSource("metadata", metadata, sources));
+    for (const [k, v] of extras) requireJsonMapping(`metadata[${pyRepr(k)}]`, v);
     requireBool("remove_missing", removeMissing);
     if (folder !== null) requireStr("folder", folder);
     if (path !== null) requireStr("path", path);
@@ -1198,7 +1259,10 @@ export class Insert {
       const version = ids.textVersionId(sourceId, rules === null ? text : rules.mask(text)[0], sizes);
       const [current, stored] = await this.storedVersion(sourceId, version);
       const same = current.length === 1 && current[0] === version;
-      if (same && !force && fresh(stored, settings)) {
+      const fields = versionFields(extras.get(sourceId) ?? null, times.get(sourceId) ?? null);
+      const dated = times.has(sourceId) || extras.has(sourceId);
+      const matches = !dated || Object.entries(fields).every(([k, v]) => (stored?.[k] ?? null) === v);
+      if (same && !force && fresh(stored, settings) && matches) {
         synced.push({
           source_id: sourceId,
           status: "unchanged",
@@ -1213,7 +1277,14 @@ export class Insert {
       try {
         result = await this.tracedText(
           text,
-          { ...textOptions, source_id: sourceId, replace_source: true, force: true },
+          {
+            ...textOptions,
+            source_id: sourceId,
+            event_time: times.get(sourceId) ?? null,
+            metadata: extras.get(sourceId) ?? null,
+            replace_source: true,
+            force: true,
+          },
           same,
           rules,
         );
@@ -1304,9 +1375,13 @@ export class Insert {
    * entity instead of failing the batch, and each one is reported as a "placeholder_created" warning. A later insert
    * or entities.create of an entity with that id fills it in.
    *
+   * With replace_source, the facts are the new content of source_id: every current relation that only earlier inserts
+   * of the source stated, and that these facts do not state, is retired as insert.text retires it, and the result's
+   * source_diff lists what was kept, added, and retired.
+   *
    * @param facts (FactsInput): the facts object; relation evidence may omit source_id to cite the call's.
-   * @param options (InsertFactsOptions): the source id to record provenance under, event_time, the default event time for relations, preferences, and decisions that carry none of their own, and placeholders.
-   * @return (InsertResult): what was inserted.
+   * @param options (InsertFactsOptions): the source id to record provenance under, event_time, the default event time for relations, preferences, and decisions that carry none of their own, placeholders, replace_source, and progress.
+   * @return (InsertResult): what was inserted, with source_diff when replace_source is set.
    */
   async facts(facts: FactsInput, options: InsertFactsOptions = {}): Promise<InsertResult> {
     return traced(
@@ -1329,6 +1404,15 @@ export class Insert {
     requireOptionalText("source_id", options.source_id);
     const placeholders = options.placeholders ?? false;
     requireBool("placeholders", placeholders);
+    const replaceSource = options.replace_source ?? false;
+    requireBool("replace_source", replaceSource);
+    if (replaceSource && options.source_id == null) {
+      throw new ValidationError("replace_source needs a source_id: it replaces that source's earlier versions");
+    }
+    const progress = options.progress ?? null;
+    if (progress !== null && typeof progress !== "function") {
+      throw new ValidationError(`progress must be a function, got ${typeName(progress)}`, { field: "progress" });
+    }
     const rules = this.rules(options.redact);
     const eventTime = parseTime(options.event_time, "event_time");
     const [parsed, secrets, hidden] = masked(
@@ -1344,7 +1428,9 @@ export class Insert {
         metadata: null,
         default_event_time: eventTime,
         warnings: redactedWarning(secrets, hidden),
-        replace_source: false,
+        replace_source: replaceSource,
+        restated: replaceSource,
+        progress,
       },
       asSchema(options.schema),
       options.schema_mode ?? null,

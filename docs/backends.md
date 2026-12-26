@@ -473,7 +473,8 @@ HydraDBStore("bolt://127.0.0.1:7687", auth=("neo4j", "<token>"), tenant="acme") 
 # TypeScript: new HydraDBStore("bolt://127.0.0.1:7687", { auth: ["neo4j", "<token>"], tenant: "acme" })
 ```
 
-For large imports, split `insert.facts` into batches and record progress after
+For large imports, split `insert.facts` into batches, starting at about 100
+entities ([batch size](inserting.md#batch-size)), and record progress after
 each successful call. If HydraDB reports a query timeout, reduce the batch
 size and check the server's query time limit. The graph's `cypher_timeout`
 applies to `run_cypher` and does not extend an insert.

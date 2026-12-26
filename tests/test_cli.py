@@ -91,6 +91,28 @@ def test_insert_facts_then_read(capsys, tmp_path):
         assert {"id": "company:hydradb"} in cli(g, ["query", query], capsys)["rows"]
 
 
+def test_insert_facts_reads_jsonl_in_batches(capsys, tmp_path):
+    g = new_graph()
+    rows = [
+        {"entities": [{"type": "Person", "name": "Ann"}]},
+        {"entities": [{"type": "Person", "name": "Bob"}]},
+        {"relations": [{"from_entity": "person:ann", "type": "KNOWS", "to_entity": "person:bob"}]},
+    ]
+    path = tmp_path / "facts.jsonl"
+    path.write_text("\n".join(json.dumps(r) for r in rows[:2]) + "\n\n" + json.dumps(rows[2]) + "\n", encoding="utf-8")
+    out = cli(g, ["insert", "facts", str(path), "--jsonl", "--batch-size", "2"], capsys)
+    assert [e["id"] for e in out["entities"]] == ["person:ann", "person:bob"]
+    assert len(out["relations"]) == 1 and out["outcomes"]["entities"]["created"] == 2
+    path.write_text(
+        json.dumps({"relations": [{**rows[2]["relations"][0], "to_entity": "person:zed"}]}), encoding="utf-8"
+    )
+    with pytest.raises(ValidationError, match="unknown references"):
+        cli(g, ["insert", "facts", str(path), "--jsonl"], capsys)
+    assert f"lines 1-1 of {str(path)!r} were not written" in capsys.readouterr().err
+    with pytest.raises(ValidationError, match="--replace-source cannot be used with --jsonl"):
+        cli(g, ["insert", "facts", str(path), "--jsonl", "--replace-source", "--source-id", "s"], capsys)
+
+
 def test_source_commands_list_get_retire_and_erase(capsys):
     g = fresh_graph("cli-sources")
     run(g.insert.facts({"entities": [{"type": "Person", "name": "Ann"}]}, source_id="crm"))

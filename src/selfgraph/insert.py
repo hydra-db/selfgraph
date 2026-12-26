@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import os
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import date
 from functools import partial
 from typing import TYPE_CHECKING, Any, cast
@@ -406,6 +406,8 @@ class Insert:
         chunk_overlap: int | None = None,
         force: bool = False,
         redact: Redact | None = None,
+        event_time: Mapping[str, date | str] | None = None,
+        metadata: Mapping[str, dict[str, JsonValue]] | None = None,
         **options: Unpack[_NoOptions],
     ) -> SyncResult:
         """Sync a set of text sources into the graph, extracting only the sources whose text or extraction changed.
@@ -421,7 +423,8 @@ class Insert:
         would hit (llm_auth_failed, llm_model_not_found, missing_package) stops the sync and is raised once. With a
         path, remove_missing also retires nothing, with a folder_conflict warning, while a source it would retire was
         synced from another directory that still exists. Sources whose text is unchanged but whose extraction settings
-        changed add one extraction_settings_changed warning.
+        changed add one extraction_settings_changed warning. A source given an event_time or metadata that differs from
+        the stored version's is not unchanged.
 
         Args:
             sources: each source id with its full text, empty to retire it; None leaves that source as it is.
@@ -439,6 +442,8 @@ class Insert:
             chunk_overlap: the tokens consecutive chunks share, as insert.text takes it.
             force: extract every given source again, even when its text and extraction settings are unchanged.
             redact: how each text is masked before it is hashed, stored, or sent to the LLM, as insert.text takes it.
+            event_time: each source id with the default event time of its facts, as insert.text takes it.
+            metadata: each source id with the extra properties to store on its source, as insert.text takes it.
 
         Returns:
             each source's status with its insert result or source diff, and every warning.
@@ -461,10 +466,16 @@ class Insert:
                 "chunk_overlap",
                 "force",
                 "redact",
+                "event_time",
+                "metadata",
             ],
         )
         if not isinstance(sources, Mapping):
             raise ValidationError(f"sources must be a mapping of source id to text, got {type_name(sources)}")
+        times = {k: parse_time(v, f"event_time[{k!r}]") for k, v in _per_source("event_time", event_time, sources)}
+        extras = {
+            k: _require_json_mapping(f"metadata[{k!r}]", v) for k, v in _per_source("metadata", metadata, sources)
+        }
         _require_bool("remove_missing", remove_missing)
         if folder is not None:
             _require_str("folder", folder)
@@ -501,7 +512,10 @@ class Insert:
                 version = text_version_id(source_id, masked, sizes)
                 current, stored = await self._version(source_id, version)
                 same = current == [version]
-                if same and _fresh(stored, fingerprint) and not force:
+                fields = version_fields(extras.get(source_id), times.get(source_id))
+                dated = source_id in times or source_id in extras
+                matches = not dated or all(stored.get(k) == v for k, v in fields.items())
+                if same and _fresh(stored, fingerprint) and not force and matches:
                     synced.append(SyncedSource(source_id=source_id, status="unchanged", source_version=version))
                     continue
                 _log.info("syncing %s (%d/%d)", source_id, position, len(given))
@@ -509,6 +523,8 @@ class Insert:
                     result = await self._text(
                         text,
                         source_id=source_id,
+                        event_time=times.get(source_id),
+                        metadata=extras.get(source_id),
                         instructions=instructions,
                         prompts=prompts,
                         schema=schema,
@@ -688,6 +704,8 @@ class Insert:
         contradiction: ContradictionMode | None = None,
         placeholders: bool = False,
         redact: Redact | None = None,
+        replace_source: bool = False,
+        progress: Callable[[int, int], object] | None = None,
         **options: Unpack[_NoOptions],
     ) -> InsertResult:
         """Merge ready facts into the graph as idempotent upserts.
@@ -701,6 +719,10 @@ class Insert:
         placeholder entity instead of failing the batch, and each one is reported as a "placeholder_created"
         warning. A later insert or entities.create of an entity with that id fills it in.
 
+        With replace_source, the facts are the new content of source_id: every current relation that only earlier
+        inserts of the source stated, and that these facts do not state, is retired as insert.text retires it, and the
+        result's source_diff lists what was kept, added, and retired.
+
         Args:
             facts: the facts to merge.
             source_id: optional source id to attach as provenance; evidence without a source_id cites it.
@@ -713,17 +735,37 @@ class Insert:
                 or None for the graph's mode.
             placeholders: store a placeholder for each entity reference the graph does not hold yet.
             redact: how relation evidence quotes are masked before they are stored, as insert.text takes it.
+            replace_source: treat the facts as a replacement of what source_id stated before; needs source_id.
+            progress: called as progress(done, total) after the entities, relations, preferences, and decisions are
+                each written, counting the facts written; on a transactional store a later failure rolls them back.
 
         Returns:
-            the inserted entities, relations, preferences, decisions, and merges.
+            the inserted entities, relations, preferences, decisions, and merges, with source_diff when replace_source
+            is set.
         """
         check_options(
             "insert.facts",
             options,
-            ["source_id", "event_time", "schema", "schema_mode", "resolver", "contradiction", "placeholders", "redact"],
+            [
+                "source_id",
+                "event_time",
+                "schema",
+                "schema_mode",
+                "resolver",
+                "contradiction",
+                "placeholders",
+                "redact",
+                "replace_source",
+                "progress",
+            ],
         )
         _require_optional_text("source_id", source_id)
         _require_bool("placeholders", placeholders)
+        _require_bool("replace_source", replace_source)
+        if replace_source and source_id is None:
+            raise ValidationError("replace_source needs a source_id: it replaces that source's earlier versions")
+        if progress is not None and not callable(progress):
+            raise ValidationError(f"progress must be a function, got {type_name(progress)}", field="progress")
         rules = self._rules(redact)
         if facts is None:
             raise ValidationError("invalid facts: expected object")
@@ -742,6 +784,9 @@ class Insert:
                 resolver=resolver,
                 contradiction=contradiction,
                 placeholders=placeholders,
+                replace_source=replace_source,
+                restated=replace_source,
+                progress=progress,
             )
 
     upsert_text = text
@@ -836,6 +881,24 @@ def _masked(facts: Extraction, rules: Redactor | None) -> tuple[Extraction, int,
     @return (tuple[Extraction, int, int]): the facts, the secrets masked, and the private blocks masked.
     """
     return (facts, 0, 0) if rules is None else rules.mask_quotes(facts)
+
+
+def _per_source(name: str, values: Mapping[str, Any] | None, sources: Mapping[str, Any]) -> Iterable[tuple[str, Any]]:
+    """Check a per-source sync option is a mapping keyed by ids that sources names, and return its items.
+
+    @param name (str): the option name, for the error.
+    @param values (Mapping[str, Any] | None): the option, or None for none.
+    @param sources (Mapping[str, Any]): the sync's sources.
+    @return (Iterable[tuple[str, Any]]): the source ids with their values.
+    """
+    if values is None:
+        return ()
+    if not isinstance(values, Mapping):
+        raise ValidationError(f"{name} must be a mapping of source id to value, got {type_name(values)}", field=name)
+    unknown = sorted(str(k) for k in values if k not in sources)
+    if unknown:
+        raise ValidationError(f"{name} names sources that sources does not: {', '.join(unknown)}", field=name)
+    return values.items()
 
 
 def _inherit_source(facts: object, source_id: str | None) -> object:

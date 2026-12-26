@@ -839,6 +839,7 @@ async def insert_facts(
     schema: dict | None = None,
     schema_mode: SchemaMode | None = None,
     placeholders: StrictBool = False,
+    replace_source: StrictBool = False,
     full_result: StrictBool = False,
 ) -> dict[str, Any]:
     """Idempotently upsert ready facts.
@@ -861,11 +862,13 @@ async def insert_facts(
     reference that is neither in the facts nor in the graph, instead of failing, and reports each one as a
     placeholder_created warning; inserting an entity with that id later fills it in. Evidence without a source_id
     cites source_id. To keep the source text for passages and citations, pass it with these facts to insert_text.
+    replace_source (needs source_id and the write tool profile) treats the facts as the new content of that source:
+    relations only its earlier inserts stated are retired, and source_diff lists the kept, added, and retired ids.
     The reply lists the ids of the first 50 entities, relations, preferences, decisions, and merges, the first 50
     held facts, the first 50 warnings with at least one of each code, and the first 50 of source_diff's kept, added, and
     retired, counts every list in counts, and sets truncated when a list was cut; full_result returns every full record.
     """
-    await _check_write_policy(facts, schema, schema_mode, contradiction)
+    await _check_write_policy(facts, schema, schema_mode, contradiction, replace_source)
     at = parse_time(event_time, "event_time")
     g = await _graph_handle()
     data = to_jsonable(
@@ -879,6 +882,7 @@ async def insert_facts(
                 schema=schema,
                 schema_mode=schema_mode,
                 placeholders=placeholders,
+                replace_source=replace_source,
             )
         )
     )
@@ -2024,13 +2028,14 @@ def _annotations(name: str, tools: str = "core", remote: bool = False) -> dict[s
     """The MCP behavior hints for a tool: read-only, destructive, idempotent, and open world.
 
     @param name (str): the tool name.
-    @param tools (str): the tool profile, since insert_text can replace a source from the write profile up.
+    @param tools (str): the tool profile, since insert_text and insert_facts can replace a source from the write
+        profile up.
     @param remote (bool): whether the server allows remote code, so index_code can fetch remote git URLs.
     @return (dict[str, bool]): openWorldHint, plus readOnlyHint, or destructiveHint and idempotentHint.
     """
     if name in _READ_ONLY or name.startswith(("get_", "list_")) or name.endswith("_versions"):
         return {"readOnlyHint": True, "openWorldHint": False}
-    replaces = name in ("insert_text", "upsert_text") and tools != "core"
+    replaces = name in ("insert_text", "upsert_text", "insert_facts", "upsert_facts") and tools != "core"
     destructive = name.startswith("delete_") or name in _DESTRUCTIVE or replaces
     return {
         "destructiveHint": destructive,

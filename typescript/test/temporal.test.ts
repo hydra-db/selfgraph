@@ -429,7 +429,7 @@ function suite(spec: StoreSpec): void {
     expect(created.steps.map((s) => s.relation_id)).toEqual([ACME, GLOBEX]);
     const ghost = "decision step references unknown relation 'relation:ghost'";
     await expect(g.insert.facts({ decisions: [{ ...decision, steps: ["relation:ghost"] }] } as never)).rejects.toThrow(
-      ghost,
+      /^unknown references \(decisions\[0\]\.steps\[0\]='relation:ghost'\)/,
     );
     await expect(
       g.decisions.create("Joined Acme", { steps: ["relation:ghost"], actor_entity: "person:ann" }),

@@ -12,6 +12,16 @@ tools](mcp.md#tool-profiles). In a shell: `selfgraph insert text`, `insert facts
 `insert.sync` keeps a set of texts, such as a folder of notes, in the graph and
 re-extracts only what changed. See [Keeping a folder in sync](#keeping-a-folder-in-sync).
 
+## Which one do I want?
+
+| You have | Call | Notes |
+|----------|------|-------|
+| Text, and want the facts extracted | `insert.text` | Extracts with the LLM, or NER or regex without one. The text is stored for passages. |
+| Text and the facts it holds | `insert.text` with `facts` | Nothing is extracted; the text is still stored, so retrieval can quote it. See [Facts with their text](#facts-with-their-text). |
+| Facts and no text, such as rows from another system | `insert.facts` | Send them in batches, about 100 entities to start. See [Batch size](#batch-size). |
+| A set of texts that change over time, such as a folder of notes | `insert.sync` | Extracts only what changed and retires what a text no longer says. |
+| One record that must not exist yet | `entities.create`, `relations.create`, and the other `create` calls | Fails when the id exists. Use `insert.facts` for anything you may retry. |
+
 Both return an `InsertResult` with the written entities and relations and any
 warnings. Every insert is an upsert keyed on deterministic ids, so inserting the
 same input twice gives the same graph. If a later insert names a stored entity
@@ -31,8 +41,8 @@ print(result.status, result.outcomes["entities"])  # created {'created': 1, 'upd
 
 `outcomes` counts the records per kind. When two writers insert the same facts at once,
 only the first reports them created. Resource writes such as `entities.create` and
-`relations.update` set `outcome` too. Deletes and `sources.retire` return counts and ids
-instead.
+`relations.update` set `outcome` too. Deletes return counts instead, and
+`sources.retire` returns the ids it retired in `source_diff`.
 
 Property and external-id maps reject the key `__proto__` at any nesting depth,
 including inside arrays, with a `ValidationError` in both SDKs. This also applies
@@ -277,6 +287,11 @@ Each source gets one status:
   id, and each text a string without NUL characters, or `None`.
 - `sync` also takes `instructions`, `prompts`, `schema`, `schema_mode`,
   `resolver`, and `contradiction`, passed to each `insert.text`.
+- `event_time` and `metadata` map a source id to that source's default event
+  time and source metadata, passed to its `insert.text`, such as
+  `event_time={"notes/acme.md": "2024-03-01"}`. A key that the sources do not
+  name fails with `invalid_argument`. A source given an event time or metadata
+  that differs from its stored version's is `updated`, not `unchanged`.
 - Each extracted source version stores `extraction_fingerprint`, a digest of the
   extraction settings: the tier (`regex`, `spacy`, `llm`, or `custom`), the
   chunking, and with an LLM each pass's model id and its prompts with the
@@ -751,6 +766,43 @@ CLI `insert facts`, and the MCP `insert_facts` tool give the same errors.
 A [schema](schema.md), passed to the graph or to one insert, guides extraction
 and checks what you write.
 
+`replace_source=True` with a `source_id` (TypeScript `{ replace_source: true }`,
+CLI `insert facts --replace-source`, MCP `insert_facts` with
+`replace_source: true`) makes the facts the new content of that source, as
+[Replacing a source](#replacing-a-source) does for text: every current relation
+that only earlier inserts of the source stated, and that these facts do not
+state, is retired, and the result's `source_diff` lists what was kept, added, and
+retired. Use it to import the same export again, such as a CRM dump, and retire
+what was deleted there. A relation you also wrote by hand is retired with it,
+unless it has [evidence](#replacing-a-source) from you or from another source.
+
+### Batch size
+
+One `insert.facts` call per row is slow, since each call runs its own
+transaction and reference checks. Start with batches of about 100 entities and
+their relations. On SQLite on a laptop, writing new entities ran at:
+
+| Batch size | Entities per second |
+|-----------:|--------------------:|
+| 1 | 199 |
+| 100 | 2,311 |
+| 1,000 | 1,782 |
+
+Kuzu gave 58, 1,950, and 2,514. Server stores add a round trip per call, so one
+row per call costs more there. A batch whose rows name each other must be in one
+call, or the later rows must come after the earlier ones are written.
+
+`progress` (TypeScript `{ progress }`) is called as `progress(done, total)` after
+the entities, relations, preferences, and decisions of a call are each written,
+counting the facts written. On a transactional store a later failure in the
+same call still rolls them back.
+
+`selfgraph insert facts --jsonl FILE` reads one facts object per line and writes
+`--batch-size` lines per call, 100 by default, without reading the whole file
+first. A failed batch stops the run, the batches before it stay written, and a
+note names the lines that were not. `--replace-source` cannot be used with
+`--jsonl`, since each batch would retire what the batches before it wrote.
+
 ### Facts with their text
 
 An agent with no `llm` configured can extract the facts itself. Pass them with
@@ -850,8 +902,10 @@ again.
 ### References to entities not yet inserted
 
 Every entity a relation, preference, or decision names must be in the facts or
-already in the graph. Otherwise the whole batch fails with `relation endpoint not
-found` (or `references unknown entity`) and nothing is written. When facts arrive
+already in the graph, and every decision step must name a relation in the facts or
+the graph. Otherwise the whole batch fails with `unknown_reference` and nothing is
+written. The message lists each missing reference with its row, such as
+`relations[1].to_entity='person:bob'`, up to 20, and counts the rest. When facts arrive
 from several sources, one source often names an entity that another describes
 later. Pass `placeholders=True` (TypeScript `{ placeholders: true }`, CLI
 `insert facts --placeholders`, MCP `insert_facts` with `placeholders: true`) to

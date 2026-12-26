@@ -225,7 +225,7 @@ it("insert_facts takes placeholders and list_entities filters on them", async ()
     entities: [{ type: "Company", name: "Acme" }],
     relations: [{ from_entity: "person:jane-doe", type: "WORKS_AT", to_entity: "company:acme" }],
   };
-  expect((await mcpError("insert_facts", { facts })).error).toContain("relation endpoint not found");
+  expect((await mcpError("insert_facts", { facts })).error).toContain("unknown references");
   const out = await mcpOk<{ warnings: { code: string }[] }>("insert_facts", { facts, placeholders: true });
   expect(out.warnings.map((w) => w.code)).toEqual(["placeholder_created"]);
   const listed = (placeholder: boolean) =>
@@ -782,8 +782,9 @@ describe("MCP tools over Kuzu", () => {
     expect(listed.items[0]!.from_entity).toBe("person:ann");
     const bare = { from_entity: "Ann", type: "WORKS_AT", to_entity: "Acme" };
     expect((await mcpError("insert_facts", { facts: { relations: [bare] } })).error).toBe(
-      "relation endpoints not found (from='Ann', to='Acme'); endpoints must be entity ids ('type:name') or " +
-        "{type, name} objects naming an entity in these facts or already in the graph",
+      "unknown references (relations[0].from_entity='Ann', relations[0].to_entity='Acme'); entity references must " +
+        "be entity ids ('type:name') or {type, name} objects naming an entity in these facts or already in the graph, " +
+        "and placeholders stores a placeholder for each missing entity instead",
     );
   });
 
