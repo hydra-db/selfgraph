@@ -103,6 +103,17 @@ function suite(spec: StoreSpec): void {
     const fused = await g.retrieve(query, { budget_tokens: 60, seeds: "embeddings" });
     expect(fused.context).not.toContain("Dockside -[NEEDS]-> Routekeeper");
   });
+
+  it("leaves out seeds matched only on their type unless the named seed reaches them", async () => {
+    const g = open();
+    const names = ["chargeCard", "parseDate", "renderPage", "sendMail"];
+    const calls = { from_entity: "function:chargecard", type: "CALLS", to_entity: "function:parsedate" };
+    await g.insert.facts({ entities: names.map((name) => ({ type: "Function", name })), relations: [calls] });
+    const result = await g.retrieve("which function charges a card");
+    expect(result.seeds.map((s) => s.id)).toEqual(["function:chargecard", "function:parsedate"]);
+    expect(result.subgraph.entities.map((e) => e.id).sort()).toEqual(["function:chargecard", "function:parsedate"]);
+    expect((await g.retrieve("list the functions")).seeds).toHaveLength(4);
+  });
 }
 
 await forEachStore("weak seeds", suite);

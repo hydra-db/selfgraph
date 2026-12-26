@@ -95,3 +95,14 @@ def test_embedding_seeds_are_all_walked_together():
     lexical = run(g.retrieve(query, budget_tokens=60)).context
     assert "Dockside -[NEEDS]-> Routekeeper" in lexical
     assert "Dockside -[NEEDS]-> Routekeeper" not in run(g.retrieve(query, budget_tokens=60, seeds="embeddings")).context
+
+
+def test_seeds_matched_only_on_their_type_are_left_out_unless_the_named_seed_reaches_them():
+    g = fresh_graph("weak-type")
+    names = ["chargeCard", "parseDate", "renderPage", "sendMail"]
+    calls = {"from_entity": "function:chargecard", "type": "CALLS", "to_entity": "function:parsedate"}
+    run(g.insert.facts({"entities": [{"type": "Function", "name": n} for n in names], "relations": [calls]}))
+    result = run(g.retrieve("which function charges a card"))
+    assert [s.id for s in result.seeds] == ["function:chargecard", "function:parsedate"]
+    assert {e.id for e in result.subgraph.entities} == {"function:chargecard", "function:parsedate"}
+    assert len(run(g.retrieve("list the functions")).seeds) == 4
