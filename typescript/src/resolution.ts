@@ -2901,6 +2901,7 @@ export async function mergeEntities(
     new Set(),
     new Map([[survivorId, own.map((row) => ops.movedVia(row, [merges[0]!.id]))]]),
     new Map([[survivorId, own.map(ops.evidenceValues)]]),
+    true,
   );
   if (found.get(absorbedId)!.manual) {
     const kept = (await runner.getNode(ns, L_ENTITY, survivorId))!;
@@ -2949,6 +2950,7 @@ export async function mergeEntities(
     ),
     values: [...raw.values()].map((rows) => rows.map(ops.evidenceValues)),
     replaces: new Map(left.map((rid) => [rid, fresh.has(rid) ? undefined : liveIds.get(rid)])),
+    moving: true,
   });
   const preferences = await ops.upsertPreferences(
     runner,
@@ -3098,6 +3100,7 @@ async function finishMoves(
     await ops.upsertRelations(runner, ns, [[rel, rows.map(decodeEvidence)]], null, now(), {
       via: [rows.map((r) => ops.movedVia(r, [via]))],
       values: [rows.map(ops.evidenceValues)],
+      moving: true,
     });
   }
   return [kept, recorded];

@@ -2083,6 +2083,55 @@ def test_1979_unmerge_counts_only_live_sources():
         assert len(run(g.entities.evidence(bob)).items) == 1 + live, ended
 
 
+def test_2061_merge_counts_only_live_sources():
+    schema = {
+        "relations": [{"type": "WORKS_AT", "from": {"types": ["Person"], "max_count": 1}, "to": {"types": ["Company"]}}]
+    }
+
+    def facts(name, company, year):
+        ends = {"from_entity": f"person:{name.lower()}", "type": "WORKS_AT", "to_entity": f"company:{company.lower()}"}
+        entities = [{"type": "Person", "name": name}, {"type": "Company", "name": company}]
+        return {"entities": entities, "relations": [{**ends, "event_time": f"{year}-01-01"}]}
+
+    cases = (
+        ("retired", 0, "Acme", 2020, 0, []),
+        ("retired", 1, "Acme", 2020, 2, [("company:acme", True, 2)]),
+        ("replaced", 1, "Acme", 2020, 2, [("company:acme", True, 2)]),
+        ("retired", 1, "Globex", 2022, 2, [("company:acme", False, 1), ("company:globex", True, 1)]),
+        ("retired", 1, "Globex", 2018, 2, [("company:acme", True, 1), ("company:globex", False, 1)]),
+        ("retired", 9, "Acme", 2020, 18, [("company:acme", True, 18)]),
+    )
+    for ended, live, company, year, people, relations in cases:
+        case = (ended, live, company, year)
+        g = fresh_graph("res", schema=schema, contradiction="supersede")
+        for name, stated in (("Ann", facts("Ann", "Acme", 2020)), ("Bob", facts("Bob", company, year))):
+            run(g.insert.text("v1", source_id=f"old {name}", facts=stated, replace_source=True))
+            for i in range(live):
+                run(g.insert.facts(stated, source_id=f"live {name} {i}"))
+            if ended == "retired":
+                run(g.sources.retire(f"old {name}"))
+            else:
+                run(g.insert.text("v2", source_id=f"old {name}", facts={}, replace_source=True))
+        merged = run(g.entities.merge("person:ann", "person:bob"))
+        ann = run(g.entities.get("person:ann"))
+        assert (merged.entities[0].source_count, ann.source_count) == (people, people), case
+        assert len(run(g.entities.evidence("person:ann")).items) == 2 * (1 + live), case
+        if live:
+            found = run(g.relations.list(include_invalidated=True)).items
+            assert sorted((r.to_entity, r.is_current, r.source_count) for r in found) == relations, case
+            stored = {r.id: r.source_count for r in found}
+            assert all(r.source_count == stored[r.id] for r in merged.relations), case
+
+
+def test_2061_merge_leaves_out_a_replaced_version_of_a_source_both_entities_had():
+    g = fresh_graph("res")
+    for text, name in (("v1", "Ann"), ("v2", "Bob")):
+        facts = {"entities": [{"type": "Person", "name": name}]}
+        run(g.insert.text(text, source_id="doc", facts=facts, replace_source=True))
+    run(g.sources.retire("doc"))
+    assert run(g.entities.merge("person:ann", "person:bob")).entities[0].source_count == 0
+
+
 def test_1604_unmerge_retires_again_a_survivor_preference_the_merge_made_current():
     likes, changed, dislikes = ("preference", "globex"), ("preference", "globex", 0.9), ("disinterest", "globex")
     initech, acme = ("preference", "initech"), ("preference", "acme")

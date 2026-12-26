@@ -1054,6 +1054,8 @@ interface PlanOptions {
   count?: boolean;
   /** Each item's stated values, as statedValues gives them; omitted for none. */
   values?: readonly StatedValues[] | null;
+  /** The records already back another target, as in a merge, so one from a replaced source version does not count. */
+  moving?: boolean;
 }
 
 /**
@@ -1082,7 +1084,7 @@ async function planEvidence(
   ns: string,
   items: ReadonlyArray<readonly [string, Evidence]>,
   newTargets: ReadonlySet<string>,
-  { via = null, held = new Map(), count = true, values = null }: PlanOptions = {},
+  { via = null, held = new Map(), count = true, values = null, moving = false }: PlanOptions = {},
 ): Promise<[NodeRow[], Map<string, number>]> {
   const pending = new Map<string, readonly [string, Evidence, Set<string>]>();
   const gave = new Map<string, StatedValues>();
@@ -1106,6 +1108,11 @@ async function planEvidence(
           held,
         )
       : [new Map<string, Set<string>>(), new Map<string, number>()];
+  const replaced = new Set<string | null | undefined>();
+  if (count && moving) {
+    const rows = [...pending].filter(([evid]) => !stored.has(evid)).map(([, [, ev]]) => ({ ...ev }));
+    for (const [sv, props] of await evidenceVersions(runner, ns, rows)) if (props.replaced_by) replaced.add(sv);
+  }
   const records: NodeRow[] = [];
   const counts = new Map<string, number>();
   const added = new Map<string, string[]>();
@@ -1129,7 +1136,7 @@ async function planEvidence(
     added.set(target, [...(added.get(target) ?? []), evid]);
     const sources = sourcesOf.get(target) ?? new Set<string>();
     sourcesOf.set(target, sources);
-    if (count && !sources.has(ev.source_id)) {
+    if (count && !sources.has(ev.source_id) && !replaced.has(ev.source_version)) {
       sources.add(ev.source_id);
       counts.set(target, (unread.get(target) ?? 0) + sources.size);
     }
@@ -1672,6 +1679,7 @@ export async function lockKeys(runner: Runner, ns: string, keys: Iterable<string
  * @param schemaTypes (ReadonlySet<string>): the schema's entity type names, which a stored entity's type may adopt.
  * @param via (ReadonlyMap<string, ReadonlyArray<Iterable<string>>> | null): the statements behind each record of each entity's evidence (see evidenceVia), by entity id; an entity not listed, or null, records direct statements.
  * @param values (ReadonlyMap<string, readonly StatedValues[]> | null): the stated values of each record of each entity's evidence (see statedValues), by entity id; an entity not listed, or null, records the input's own.
+ * @param moving (boolean): the evidence moves from another entity (see planEvidence).
  * @return (Entity[]): each input's stored entity, in input order.
  */
 export async function upsertEntities(
@@ -1683,6 +1691,7 @@ export async function upsertEntities(
   schemaTypes: ReadonlySet<string> = new Set(),
   via: ReadonlyMap<string, ReadonlyArray<Iterable<string>>> | null = null,
   values: ReadonlyMap<string, readonly StatedValues[]> | null = null,
+  moving = false,
 ): Promise<Entity[]> {
   const stated = new Map<string, StatedValues>();
   const keyed = ents.map((ent) => {
@@ -1707,6 +1716,7 @@ export async function upsertEntities(
       via: via === null ? null : eids.flatMap((eid) => evidence.map((_, i) => [...(via.get(eid)?.[i] ?? [DIRECT])])),
       held: new Map([...stored].map(([eid, e]) => [eid, e.source_count])),
       values: eids.flatMap((eid) => evidence.map((_, i) => values?.get(eid)?.[i] ?? stated.get(eid)!)),
+      moving,
     },
   );
 
@@ -4211,6 +4221,8 @@ export interface ContradictionOptions {
   returned?: ReadonlySet<string>;
   /** Each stored relation the caller is about to delete to the input id it moves to, or undefined when nothing replaces it. One counts toward max_count only when it joins a relation that was already current, so the endpoint keeps the place it held. */
   replaces?: ReadonlyMap<string, string | undefined>;
+  /** The evidence moves from other relations (see planEvidence). */
+  moving?: boolean;
 }
 
 /**
@@ -4834,6 +4846,7 @@ export async function upsertRelations(
       via: options.via === undefined ? null : keyed.flatMap((k) => k.via!),
       held: new Map([...stored].map(([rid, edge]) => [rid, relationOf(edge).source_count])),
       values: keyed.flatMap((k) => gave.get(k.rid)!),
+      moving: options.moving,
     },
   );
   const [tracker, existing] = await contradictionCheck(

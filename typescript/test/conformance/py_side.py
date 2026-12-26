@@ -3107,6 +3107,24 @@ async def merge_counts(graph):
     return out
 
 
+async def merge_live_sources(graph):
+    """Merge two people who each have a live and a retired source, on themselves and on their relation.
+
+    @param graph (SelfGraph): the graph whose store holds the isolated case.
+    @return (list): the source counts the merge returned, and the stored ones.
+    """
+    g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_merge_live_sources")
+    for name in ("Ann", "Bob"):
+        entities = [{"type": "Person", "name": name}, {"type": "Company", "name": "Acme"}]
+        works = {"from_entity": f"person:{name.lower()}", "type": "WORKS_AT", "to_entity": "company:acme"}
+        for kind in ("live", "old"):
+            await g.insert.facts({"entities": entities, "relations": [works]}, source_id=f"{kind} {name}")
+        await g.sources.retire(f"old {name}")
+    merged = await g.entities.merge("person:ann", "person:bob")
+    stored = [*(await g.entities.list()).items, *(await g.relations.list()).items]
+    return [[[x.id, x.source_count] for x in found] for found in ([*merged.entities, *merged.relations], stored)]
+
+
 async def merge_key_order(graph):
     """Read back a merge whose rewrite carries evidence and list the keys in the order each SDK prints them.
 
@@ -4674,6 +4692,7 @@ async def write(graph):
     out["sources_erase"] = await sources_erase(graph)
     out["unmerged_by_hand"] = await unmerged_by_hand(graph)
     out["merge_counts"] = await merge_counts(graph)
+    out["merge_live_sources"] = await merge_live_sources(graph)
     out["merge_key_order"] = await merge_key_order(graph)
     out["external_id_errors"] = []
     for bad in ({"crm": ""}, {"crm": " \t"}):

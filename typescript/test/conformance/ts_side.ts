@@ -4137,6 +4137,29 @@ async function unmergedByHand(graph: SelfGraph): Promise<unknown> {
 }
 
 /**
+ * Merge two people who each have a live and a retired source, on themselves and on their relation.
+ *
+ * @param graph (SelfGraph): the graph whose store holds the isolated case.
+ * @return (Promise<unknown[]>): the source counts the merge returned, and the stored ones.
+ */
+async function mergeLiveSources(graph: SelfGraph): Promise<unknown[]> {
+  const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_merge_live_sources` });
+  for (const name of ["Ann", "Bob"]) {
+    const entities = [
+      { type: "Person", name },
+      { type: "Company", name: "Acme" },
+    ];
+    const works = { from_entity: `person:${name.toLowerCase()}`, type: "WORKS_AT", to_entity: "company:acme" };
+    for (const kind of ["live", "old"])
+      await g.insert.facts({ entities, relations: [works] }, { source_id: `${kind} ${name}` });
+    await g.sources.retire(`old ${name}`);
+  }
+  const merged = await g.entities.merge("person:ann", "person:bob");
+  const stored = [...(await g.entities.list()).items, ...(await g.relations.list()).items];
+  return [[...merged.entities, ...merged.relations], stored].map((found) => found.map((x) => [x.id, x.source_count]));
+}
+
+/**
  * Merge under supersede where the absorbed entity's relation at a max_count moves, is dropped, or joins another.
  *
  * @param graph (SelfGraph): the graph whose store holds the isolated cases.
@@ -5716,6 +5739,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   out.sources_erase = await sourcesErase(graph);
   out.unmerged_by_hand = await unmergedByHand(graph);
   out.merge_counts = await mergeCounts(graph);
+  out.merge_live_sources = await mergeLiveSources(graph);
   out.merge_key_order = await mergeKeyOrder(graph);
   const externalIdErrors: unknown[] = [];
   for (const bad of [{ crm: "" }, { crm: " \t" }]) {
