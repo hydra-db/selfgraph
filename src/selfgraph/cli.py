@@ -158,6 +158,9 @@ _MAINTENANCE_PRUNE_HELP = (
 _TOOLS_HELP = "tool profile to serve: core, write, admin, or all (default $SELFGRAPH_TOOLS, else core)"
 _INSTALL_TOOLS_HELP = "tool profile the server serves: core, write, admin, or all (default: a global entry's or core)"
 _INSTALL_READ_ONLY_HELP = "serve only the read tools; a global entry that already is stays read-only"
+_SESSION_HOOK_HELP = (
+    "claude only: add a SessionStart hook to .claude/settings.json that runs selfgraph code index in the background"
+)
 _NO_SCHEMA = "no schema set; pass --schema FILE or SELFGRAPH_SCHEMA"
 _OBJECT_TYPES = {
     "entities": "Entity",
@@ -1726,6 +1729,7 @@ def build_parser() -> argparse.ArgumentParser:
         "and each file and skill folder left empty",
     )
     ins.add_argument("--force", action="store_true", help="overwrite skill files edited since install wrote them")
+    ins.add_argument("--session-hook", action="store_true", help=_SESSION_HOOK_HELP)
     ins.add_argument("--tools", help=_INSTALL_TOOLS_HELP)
     ins.add_argument("--read-only", action="store_true", default=None, help=_INSTALL_READ_ONLY_HELP)
     _add_globals(ins, nested=True, listed=True)
@@ -2786,6 +2790,7 @@ def _planned(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
         tools=settings.tools if getattr(args, "tools", None) is not None else None,
         read_only=getattr(args, "read_only", None) is True,
         force=args.force,
+        session_hook=getattr(args, "session_hook", False),
     )
     missing = None if args.remove else missing_server_packages([c.store for c in changes if c.store])
     if missing:

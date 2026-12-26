@@ -1384,6 +1384,7 @@ type InstallFlags = {
   tools?: string;
   readOnly?: true;
   force?: true;
+  sessionHook?: true;
 };
 
 /**
@@ -1407,6 +1408,7 @@ function plannedInstall(cmd: { optsWithGlobals(): GlobalOptions }, agents: strin
     tools: o.tools === undefined ? null : settings.tools,
     readOnly: o.readOnly === true,
     force: o.force === true,
+    sessionHook: o.sessionHook === true,
   });
   const packages = changes.flatMap((change) => change.packages ?? []);
   if (!o.dryRun && !o.remove && changes.some((change) => change.packages)) installServer(homedir(), packages);
@@ -2551,6 +2553,10 @@ export function buildParser(): Command<[], GlobalOptions> {
     )
     .option("--read-only", "serve only the read tools; a global entry that already is stays read-only")
     .option("--force", "overwrite skill files edited since install wrote them")
+    .option(
+      "--session-hook",
+      "claude only: add a SessionStart hook to .claude/settings.json that runs selfgraph code index in the background",
+    )
     .configureHelp({ showGlobalOptions: true })
     .action(async (agents: string[], o, cmd) => {
       await applyInstall(cmd, plannedInstall(cmd, agents, o), o);

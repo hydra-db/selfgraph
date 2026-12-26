@@ -23,6 +23,7 @@ import {
 } from "node:fs";
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { peerDependencies } from "../package.json";
 import { maskUri, redactUris, ValidationError } from "./errors.js";
 import { log } from "./internal/log.js";
@@ -49,6 +50,8 @@ import { canStartNode } from "./stores/localHydradb.js";
 
 const SERVER = "selfgraph";
 const SKILL = ".claude/skills/selfgraph/SKILL.md";
+const SESSION = ".claude/settings.json";
+const SESSION_TAG = "# selfgraph session hook";
 const MEMORY = "references/memory.md";
 const READ_ONLY_MEMORY = "references/memory-read-only.md";
 const WRITE_MEMORY = "references/memory-write.md";
@@ -354,13 +357,122 @@ function installedSkill(memory: string = MEMORY, server: Record<string, string> 
  *   left out.
  */
 function readinessScript(text: string, server: Record<string, string>): string {
-  const exports = ENTRY_SETTINGS.filter(
-    (key) => server[key] && !server[key].includes("${") && secretOf({ [key]: server[key] }) === undefined,
-  )
-    .map((key) => `export SELFGRAPH_${key.toUpperCase()}=${shellQuote(server[key]!)}\n`)
+  const exports = storeVars(server)
+    .map((pair) => `export ${pair}\n`)
     .join("");
   const end = text.indexOf("\n");
   return end < 0 ? `${text}\n${exports}` : `${text.slice(0, end + 1)}${exports}${text.slice(end + 1)}`;
+}
+
+/**
+ * The server entry's store settings as shell assignments, leaving out a ${VAR} reference or a credential.
+ *
+ * @param server (Record<string, string>): the settings the server entry starts with.
+ * @return (string[]): one SELFGRAPH_*=value assignment per setting, the value quoted for sh.
+ */
+function storeVars(server: Record<string, string>): string[] {
+  return ENTRY_SETTINGS.filter(
+    (key) => server[key] && !server[key].includes("${") && secretOf({ [key]: server[key] }) === undefined,
+  ).map((key) => `SELFGRAPH_${key.toUpperCase()}=${shellQuote(server[key]!)}`);
+}
+
+/**
+ * The command a Claude Code SessionStart hook runs to index the project again in the background, never failing.
+ *
+ * @param cli (string[]): the command that runs the CLI.
+ * @param server (Record<string, string>): the settings the server entry starts with, so the index opens the same store.
+ * @return (string): the command, ending in the tag that marks it as this install's.
+ */
+function sessionLine(cli: string[], server: Record<string, string>): string {
+  const run = [...storeVars(server), ...[...cli, "code", "index", "."].map(shellQuote)].join(" ");
+  return `(cd "\${CLAUDE_PROJECT_DIR:-.}" && ${run}) </dev/null >/dev/null 2>&1 & ${SESSION_TAG}`;
+}
+
+/**
+ * Set or remove this install's SessionStart hook in a Claude Code settings file, keeping every other setting.
+ *
+ * @param text (string | null): the file's text, or null when it does not exist.
+ * @param line (string | null): the hook's command, or null to remove it.
+ * @param shown (string): the file as shown to the user.
+ * @param drop (boolean): return null instead of the emptied text when nothing else is left.
+ * @return (string | null): the new text, the old one when nothing changes, or null when nothing else is left.
+ */
+function mergeSession(text: string | null, line: string | null, shown: string, drop: boolean): string | null {
+  let data: Record<string, unknown>;
+  let hooks: Record<string, unknown>;
+  let groups: unknown[];
+  try {
+    data = jsonObject(text, shown);
+    const found = Object.hasOwn(data, "hooks") ? data.hooks : {};
+    if (!isPlainObject(found)) throw new ValidationError(`cannot update ${pyRepr(shown)}: hooks is not an object`);
+    const listed = Object.hasOwn(found, "SessionStart") ? found.SessionStart : [];
+    if (!Array.isArray(listed))
+      throw new ValidationError(`cannot update ${pyRepr(shown)}: hooks.SessionStart is not a list`);
+    [hooks, groups] = [found, listed];
+  } catch (error) {
+    if (line === null && error instanceof ValidationError) return text;
+    throw error;
+  }
+  let placed = line === null;
+  const kept: unknown[] = [];
+  for (const group of groups) {
+    const inner = isPlainObject(group) ? group.hooks : undefined;
+    if (!isPlainObject(group) || !Array.isArray(inner)) {
+      kept.push(group);
+      continue;
+    }
+    const rest: unknown[] = [];
+    for (const hook of inner) {
+      if (!isPlainObject(hook) || !String(hook.command ?? "").endsWith(SESSION_TAG)) rest.push(hook);
+      else if (!placed) {
+        rest.push({ ...hook, command: line });
+        placed = true;
+      }
+    }
+    if (rest.length || !inner.length) kept.push({ ...group, hooks: rest });
+  }
+  if (!placed) kept.push({ hooks: [{ type: "command", command: line }] });
+  if (isDeepStrictEqual(kept, groups)) return text;
+  const { SessionStart: _, ...others } = hooks;
+  const after = kept.length ? { ...hooks, SessionStart: kept } : others;
+  const { hooks: __, ...rest } = data;
+  const updated = Object.keys(after).length ? { ...data, hooks: after } : rest;
+  if (drop && !Object.keys(updated).length) return null;
+  return `${JSON.stringify(updated, null, 2)}\n`;
+}
+
+/**
+ * Plan the Claude Code settings file that holds the SessionStart hook, when --session-hook or --remove asks.
+ *
+ * @param name (string): the agent.
+ * @param root (string): the folder of the scope install writes.
+ * @param scope (Scope): project or user.
+ * @param cli (string[]): the command that runs the CLI.
+ * @param server (Record<string, string>): the settings the server entry starts with.
+ * @param remove (boolean): take the hook out instead of adding it.
+ * @param sessionHook (boolean): whether --session-hook was passed.
+ * @return (Change[]): the change, or none when the agent or the flags leave the file alone.
+ */
+function sessionChange(
+  name: string,
+  root: string,
+  scope: Scope,
+  cli: string[],
+  server: Record<string, string>,
+  remove: boolean,
+  sessionHook: boolean,
+): Change[] {
+  if (sessionHook && name !== "claude")
+    throw new ValidationError(`${name} has no session start hook; --session-hook works only for claude`, {
+      field: "agents",
+    });
+  if (name !== "claude" || !(sessionHook || remove)) return [];
+  const path = join(root, SESSION);
+  const shown = scope === "project" ? SESSION : `~/${SESSION}`;
+  const old = read(path, shown);
+  const drop = !lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink();
+  const text = mergeSession(old, remove ? null : sessionLine(cli, server), shown, drop);
+  return text !== old || sessionHook ? [{ agent: name, path, shown, text, changed: text !== old }] : [];
 }
 
 /**
@@ -718,6 +830,25 @@ function dropped(old: string, text: string, key: string | null, shown: string, p
 }
 
 /**
+ * Parse a JSON config that must hold an object.
+ *
+ * @param text (string | null): the file's text, or null when it does not exist.
+ * @param shown (string): the file as shown to the user.
+ * @return (Record<string, unknown>): the object, empty when the file is missing or blank.
+ */
+function jsonObject(text: string | null, shown: string): Record<string, unknown> {
+  if (!text?.trim()) return {};
+  let parsed: unknown;
+  try {
+    parsed = parseJson(text, "");
+  } catch {
+    throw new ValidationError(`cannot update ${pyRepr(shown)}: not valid JSON`);
+  }
+  if (!isPlainObject(parsed)) throw new ValidationError(`cannot update ${pyRepr(shown)}: not a JSON object`);
+  return parsed;
+}
+
+/**
  * Merge or remove the selfgraph server in a JSON config, preserving its existing environment.
  *
  * @param text (string | null): the file's text, or null when it does not exist.
@@ -736,17 +867,7 @@ function merge(
   drop = true,
   project: boolean | null = false,
 ): string | null {
-  let data: Record<string, unknown> = {};
-  if (text?.trim()) {
-    let parsed: unknown;
-    try {
-      parsed = parseJson(text, "");
-    } catch {
-      throw new ValidationError(`cannot update ${pyRepr(shown)}: not valid JSON`);
-    }
-    if (!isPlainObject(parsed)) throw new ValidationError(`cannot update ${pyRepr(shown)}: not a JSON object`);
-    data = parsed;
-  }
+  const data = jsonObject(text, shown);
   const servers = data[key] ?? null;
   if (servers !== null && !isPlainObject(servers))
     throw new ValidationError(`cannot update ${pyRepr(shown)}: ${key} is not an object`);
@@ -1171,6 +1292,7 @@ export function planInstall(
     tools?: string | null;
     readOnly?: boolean;
     force?: boolean;
+    sessionHook?: boolean;
   },
 ): Change[] {
   const given = absoluteUri(options.settings, options.cwd, options.user);
@@ -1286,6 +1408,17 @@ export function planInstall(
               : text !== old,
         });
     }
+    changes.push(
+      ...sessionChange(
+        name,
+        roots[scope],
+        scope,
+        [options.command, ...options.args.slice(0, -1)],
+        started,
+        options.remove,
+        options.sessionHook === true,
+      ),
+    );
   }
   process.stderr.write(
     [...warnings.map((warning) => `warning: ${warning}\n`), ...[...printed].map((note) => `note: ${note}\n`)].join(""),
