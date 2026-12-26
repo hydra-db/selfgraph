@@ -1687,9 +1687,28 @@ function weakSeeds(
 }
 
 /**
+ * Pick the seeds that match the query only on their type, when another seed matches on more.
+ *
+ * @param scored ([Entity, number][]): the entities the query matched, with their scores, best first.
+ * @param tier (string): the seeding tier that ran.
+ * @param found (Set<string>): the query tokens the seeds were matched on.
+ * @param short (Set<string>): the query's one-character tokens, which name an entity whose whole name equals one.
+ * @return (Set<string>): the ids of the seeds matched only on their type, empty when every seed is.
+ */
+function typeOnlySeeds(scored: [Entity, number][], tier: string, found: Set<string>, short: Set<string>): Set<string> {
+  if (tier === "embeddings") return new Set();
+  const loose = new Set<string>();
+  for (const [e] of scored) {
+    const rest = entityText({ ...e, type: "" });
+    if (!short.has(plain(e.name)) && !matched(found, plain(rest), stemSet(tokenList(rest))).length) loose.add(e.id);
+  }
+  return loose.size < scored.length ? loose : new Set();
+}
+
+/**
  * Walk the current-relation graph out from the seeds in BFS or DFS order over a per-hop prefetched adjacency cache.
  *
- * A hub is an entity with at least HUB_DEGREE relations. With skipHubs, a hub reached from a seed is kept but not expanded, so the walk never passes through one. An entity's relations whose type the query names are followed first, so maxNodes never cuts them for a hub's other relations. The weak seeds are walked after the others, into the room maxNodes leaves, and what only they reach is placed past depth.
+ * A hub is an entity with at least HUB_DEGREE relations. With skipHubs, a hub reached from a seed is kept but not expanded, so the walk never passes through one. An entity's relations whose type the query names are followed first, so maxNodes never cuts them for a hub's other relations. The weak seeds are walked after the others, into the room maxNodes leaves, and what only they reach is placed past depth. A loose seed is walked last, and only when the others reach it.
  *
  * @param store (GraphPrimitives): the graph reader.
  * @param ns (string): the namespace to traverse.
@@ -1703,6 +1722,7 @@ function weakSeeds(
  * @param detectHubs (boolean): probe the degree of boundary entities whose adjacency was never loaded.
  * @param terms (ReadonlySet<string>): the query's stems.
  * @param weak (ReadonlySet<string>): the seed ids to walk from after the others.
+ * @param loose (ReadonlySet<string>): the weak seed ids to walk from only when the others reach them.
  * @return ([Map<string, number>, Relation[], Set<string>]): visited entity ids with distance, the relations among them, and the visited hubs.
  */
 async function traverse(
@@ -1718,6 +1738,7 @@ async function traverse(
   detectHubs = true,
   terms: ReadonlySet<string> = new Set(),
   weak: ReadonlySet<string> = new Set(),
+  loose: ReadonlySet<string> = new Set(),
 ): Promise<[Map<string, number>, Relation[], Set<string>]> {
   const bfs = strategy === "bfs";
   const strong = seedIds.filter((sid) => !weak.has(sid));
@@ -1726,10 +1747,12 @@ async function traverse(
   const relations = new Map<string, Relation>();
   const phases: Array<[number, string[]]> = [
     [0, strong],
-    [depth + 1, seedIds.filter((sid) => weak.has(sid))],
+    [depth + 1, seedIds.filter((sid) => weak.has(sid) && !loose.has(sid))],
+    [depth + 1, seedIds.filter((sid) => loose.has(sid))],
   ];
   for (const [base, starts] of phases) {
-    const start: Array<[string, number]> = starts.map((sid) => [sid, 0]);
+    const reached = starts.filter((sid) => !loose.has(sid) || dist.has(sid));
+    const start: Array<[string, number]> = reached.map((sid) => [sid, 0]);
     const frontier: Array<[string, number]> = bfs ? start : start.reverse();
     let head = 0;
     const hops = new Map<string, number>();
@@ -3102,7 +3125,7 @@ const RETRIEVE_KEYS = keysOf<RetrieveOptions>({
 });
 
 /**
- * Retrieve graph context for a query via keyword seeds, or from given entities, and bounded traversal, optionally ranked by PageRank. Seeding climbs a ladder: "bm25" scores entities lexically, and every chunk in the namespace by BM25, so a fact held only in passage text is quoted; "synonyms" first adds the name of each schema entity type the query names by alias or synonym; "embeddings" also ranks entities by the graph embedder and fuses the two rankings. While fewer than k entities seed, the preferences whose key and the decisions whose title, summary, or rationale holds a query stem seed the entities they name, and those decisions are collected (see recordSeeds). With entity_ids, those entities are the seeds at score 1, all of them whatever k is, and their names and aliases rank the passages. With as_of, the graph is read on the valid-time axis: each relation and preference at its version valid then, and an entity when it was stored by then or is named by one of those versions or a decision effective then. Decisions effective by then are kept unless they name an entity not visible then, and passages come from source versions stored by then. With known_at, only what was written by that time counts: later versions, invalidations, certifications, entities, decisions, and source versions are left out, so the read shows what the graph held then.
+ * Retrieve graph context for a query via keyword seeds, or from given entities, and bounded traversal, optionally ranked by PageRank. Seeding climbs a ladder: "bm25" scores entities lexically, and every chunk in the namespace by BM25, so a fact held only in passage text is quoted; "synonyms" first adds the name of each schema entity type the query names by alias or synonym; "embeddings" also ranks entities by the graph embedder and fuses the two rankings. While fewer than k entities seed, the preferences whose key and the decisions whose title, summary, or rationale holds a query stem seed the entities they name, and those decisions are collected (see recordSeeds). When a seed matches on more than its type, the seeds that match only on their type are kept only when the walk from the others reaches them. With entity_ids, those entities are the seeds at score 1, all of them whatever k is, and their names and aliases rank the passages. With as_of, the graph is read on the valid-time axis: each relation and preference at its version valid then, and an entity when it was stored by then or is named by one of those versions or a decision effective then. Decisions effective by then are kept unless they name an entity not visible then, and passages come from source versions stored by then. With known_at, only what was written by that time counts: later versions, invalidations, certifications, entities, decisions, and source versions are left out, so the read shows what the graph held then.
  *
  * @param graph (GraphAccess): the graph to read.
  * @param query (string | null): the natural-language query to seed from, or null to seed from options.entity_ids.
@@ -3256,6 +3279,7 @@ async function run(
   let seedsScored: [Entity, number][];
   let matched: DecisionTrace[] = [];
   let weak = new Set<string>();
+  let loose = new Set<string>();
   let queryTokens: Set<string>;
   let seeded: string;
   let topic = query ?? "";
@@ -3266,11 +3290,13 @@ async function run(
     seeded = "entity_ids";
   } else {
     queryTokens = tokens(codeWords(query));
-    [seedsScored, seeded] = await seed(graph, store, ns, query, k, seeds, asked, valid);
-    weak = weakSeeds(seedsScored, seeded, queryTokens, shortTokens(query));
+    let found: Set<string>;
+    [seedsScored, seeded, found] = await seed(graph, store, ns, query, k, seeds, asked, valid);
+    loose = typeOnlySeeds(seedsScored, seeded, found, shortTokens(query));
+    weak = new Set([...weakSeeds(seedsScored, seeded, queryTokens, shortTokens(query)), ...loose]);
     [seedsScored, matched] = await recordSeeds(store, ns, queryTokens, seedsScored, k, asOf, asked, valid);
   }
-  const seedIds = seedsScored.map(([e]) => e.id);
+  let seedIds = seedsScored.map(([e]) => e.id);
   const known = new Map(seedsScored.map(([e]) => [e.id, e]));
 
   const walk = strategy === "dfs" ? "dfs" : "bfs";
@@ -3291,7 +3317,12 @@ async function run(
     true,
     terms,
     weak,
+    loose,
   );
+  if (loose.size) {
+    seedsScored = seedsScored.filter(([e]) => dist.has(e.id) || !loose.has(e.id));
+    seedIds = seedsScored.map(([e]) => e.id);
+  }
   const late = new Set([...dist].filter(([, d]) => d > depth).map(([id]) => id));
   if (strategy === "ppr") {
     const seedSet = new Set(seedIds);

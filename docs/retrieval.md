@@ -726,7 +726,11 @@ cursor carries the range as given, so pass the same range on every page.
    below the best are weak (except with embedding seeds): they are walked last,
    into the room `max_nodes` leaves, and the relations, preferences, and
    decisions only they reach come after all the others in the context. PageRank
-   ranking gives them almost no restart weight.
+   ranking gives them almost no restart weight. When a seed matches on more
+   than its type, a seed that matches only on its type (`function` in `which
+   function charges a card`) is walked last and is kept only when the walk
+   from the other seeds reaches it. A query only about a type, such as `list
+   the functions`, seeds that type as before.
 3. **Assemble.** Order source passages by relevance and graph records by
    distance from the seeds or by rank.
    Among equally close relations, those of the best-ranked seed come

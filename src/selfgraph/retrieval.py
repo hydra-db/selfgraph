@@ -1365,6 +1365,25 @@ def _weak_seeds(scored: list[tuple[Entity, float]], tier: str, tokens: set[str],
     return {e.id for e, score in scored if score < scored[0][1] and e.id not in named}
 
 
+def _type_only_seeds(scored: list[tuple[Entity, float]], tier: str, tokens: set[str], short: set[str]) -> set[str]:
+    """Pick the seeds that match the query only on their type, when another seed matches on more.
+
+    @param scored (list[tuple[Entity, float]]): the entities the query matched, with their scores, best first.
+    @param tier (str): the seeding tier that ran.
+    @param tokens (set[str]): the query tokens the seeds were matched on.
+    @param short (set[str]): the query's one-character tokens, which name an entity whose whole name equals one.
+    @return (set[str]): the ids of the seeds matched only on their type, empty when every seed is.
+    """
+    if tier == "embeddings":
+        return set()
+    loose = set()
+    for e, _ in scored:
+        rest = _entity_text(e.model_copy(update={"type": ""}))
+        if _plain(e.name) not in short and not _matched(tokens, _plain(rest), _stems(_token_list(rest))):
+            loose.add(e.id)
+    return loose if len(loose) < len(scored) else set()
+
+
 async def _traverse(
     graph: SelfGraph,
     ns: str,
@@ -1378,13 +1397,15 @@ async def _traverse(
     detect_hubs: bool = True,
     terms: frozenset[str] = frozenset(),
     weak: Collection[str] = (),
+    loose: Collection[str] = (),
 ) -> tuple[dict[str, int], list[Relation], set[str]]:
     """Walk the current-relation graph out from the seeds in BFS or DFS order over prefetched adjacency.
 
     A hub is an entity with at least HUB_DEGREE relations. With skip_hubs, a hub reached from a seed is kept but
     not expanded, so the walk never passes through one. An entity's relations whose type the query names are
     followed first, so max_nodes never cuts them for a hub's other relations. The weak seeds are walked after the
-    others, into the room max_nodes leaves, and what only they reach is placed past depth.
+    others, into the room max_nodes leaves, and what only they reach is placed past depth. A loose seed is walked last,
+    and only when the others reach it.
 
     @param graph (SelfGraph): the open graph.
     @param ns (str): the namespace to traverse.
@@ -1398,6 +1419,7 @@ async def _traverse(
     @param detect_hubs (bool): probe the degree of boundary entities whose adjacency was never loaded.
     @param terms (frozenset[str]): the query's stems.
     @param weak (Collection[str]): the seed ids to walk from after the others.
+    @param loose (Collection[str]): the weak seed ids to walk from only when the others reach them.
     @return (tuple[dict[str, int], list[Relation], set[str]]): visited entity ids with distance, the relations among
         them, and the visited hubs.
     """
@@ -1405,8 +1427,9 @@ async def _traverse(
     adjacency = await _prefetch(graph, ns, strong, depth, prefetch, as_of)
     dist: dict[str, int] = {}
     relations: dict[str, Relation] = {}
-    for base, starts in ((0, strong), (depth + 1, [sid for sid in seed_ids if sid in weak])):
-        start = [(sid, 0) for sid in starts]
+    later = [sid for sid in seed_ids if sid in weak and sid not in loose]
+    for base, starts in ((0, strong), (depth + 1, later), (depth + 1, [sid for sid in seed_ids if sid in loose])):
+        start = [(sid, 0) for sid in starts if sid not in loose or sid in dist]
         frontier: deque[tuple[str, int]] = deque(start if strategy == "bfs" else list(reversed(start)))
         hops: dict[str, int] = {}
         while frontier and len(dist) < max_nodes:
@@ -2835,7 +2858,8 @@ async def retrieve(
     fuses the two rankings. While fewer than k entities seed, the preferences whose key and the decisions whose title,
     summary, or rationale holds a query stem seed the entities they name, and those decisions are collected (see
     _record_seeds). When the query names a seed, the other matched entities that score below the best are weak: the
-    walk and the context take them last (see _weak_seeds).
+    walk and the context take them last (see _weak_seeds). When a seed matches on more than its type, the seeds that
+    match only on their type are kept only when the walk from the others reaches them.
     With entity_ids, those entities are the seeds at score 1.0, all of them whatever k is.
 
     Entities with at least HUB_DEGREE relations reached by the walk are listed in hubs, and a context line through
@@ -2884,6 +2908,7 @@ async def retrieve(
     valid = None if asked is None else await _ops.preferences_as_of(graph.store, ns, asked)
     matched: list[DecisionTrace] = []
     weak: set[str] = set()
+    loose: set[str] = set()
     if query is None:
         seeds_scored = await _id_seeds(graph, ns, entity_ids or [])
         topic = " ".join(n for e, _ in seeds_scored for n in (e.name, *e.aliases))
@@ -2891,8 +2916,9 @@ async def retrieve(
         seed_tier = "entity_ids"
     else:
         topic, query_tokens = query, _tokens(_code_words(query))
-        seeds_scored, seed_tier, _ = await _seed(graph, ns, query, k, seeds, asked, valid)
-        weak = _weak_seeds(seeds_scored, seed_tier, query_tokens, _short_tokens(query))
+        seeds_scored, seed_tier, seeded = await _seed(graph, ns, query, k, seeds, asked, valid)
+        loose = _type_only_seeds(seeds_scored, seed_tier, seeded, _short_tokens(query))
+        weak = _weak_seeds(seeds_scored, seed_tier, query_tokens, _short_tokens(query)) | loose
         seeds_scored, matched = await _record_seeds(graph, ns, query_tokens, seeds_scored, k, as_of, asked, valid)
     seed_ids = [e.id for e, _ in seeds_scored]
     known = {e.id: e for e, _ in seeds_scored}
@@ -2903,8 +2929,11 @@ async def retrieve(
     prefetch = cap if walk == "bfs" else pool
     terms = frozenset(_stems(query_tokens))
     dist, relations, hubs = await _traverse(
-        graph, ns, seed_ids, walk, depth, cap, prefetch, as_of, skip_hubs, terms=terms, weak=weak
+        graph, ns, seed_ids, walk, depth, cap, prefetch, as_of, skip_hubs, terms=terms, weak=weak, loose=loose
     )
+    if loose:
+        seeds_scored = [(e, s) for e, s in seeds_scored if e.id in dist or e.id not in loose]
+        seed_ids = [e.id for e, _ in seeds_scored]
     late = {eid for eid, d in dist.items() if d > depth}
     if strategy == "ppr":
         blocked = hubs - set(seed_ids) if skip_hubs else set()
