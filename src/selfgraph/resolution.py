@@ -3156,9 +3156,7 @@ async def list_merges(runner: GraphPrimitives, ns: str, entity_id: str, *, skip:
     @return (list[MergeRecord]): the records; raises NotFoundError for an unknown entity with no records.
     """
     entity_id = _ids.canonical_entity_id(entity_id)
-    rows = await runner.match_nodes(
-        ns, L_MERGE, equals={"survivor_id": entity_id}, order_by="id", skip=skip, limit=limit
-    )
+    rows = await runner.match_nodes(ns, L_MERGE, equals={"survivor_id": entity_id}, skip=skip, limit=limit)
     if not rows and skip == 0 and not await runner.node_exists(ns, L_ENTITY, entity_id):
         raise await _ops.missing_entity(runner, ns, entity_id)
     return await decode_merges(runner, ns, rows)

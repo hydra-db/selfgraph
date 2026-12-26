@@ -833,9 +833,7 @@ async def scan_nodes(runner: GraphPrimitives, ns: str, label: str, page: int = _
     if stream is not None:
         pages = stream(ns, label, page=page)
     else:
-        pages = _keyset(
-            lambda after, limit: runner.match_nodes(ns, label, order_by="id", id_gt=after, limit=limit), page=page
-        )
+        pages = _keyset(lambda after, limit: runner.match_nodes(ns, label, id_gt=after, limit=limit), page=page)
     async for rows in pages:
         yield rows
 
@@ -1320,9 +1318,7 @@ async def list_evidence(
         target_id = _ids.canonical_entity_id(target_id)
     else:
         _ids._require_str(f"{kind} id", target_id)
-    rows = await runner.match_nodes(
-        ns, L_EVIDENCE, equals={"target_id": target_id}, order_by="id", skip=skip, limit=limit
-    )
+    rows = await runner.match_nodes(ns, L_EVIDENCE, equals={"target_id": target_id}, skip=skip, limit=limit)
     if not rows:
         if kind == "entity":
             if not await runner.node_exists(ns, L_ENTITY, target_id):
@@ -1698,7 +1694,7 @@ async def missing_entity(runner: GraphPrimitives, ns: str, eid: str) -> NotFound
     kind, _, name = eid.partition(":")
     ids: dict[str, None] = {}
     for stem in dict.fromkeys(f"{kind}:{part}" for part in (name[:-2], name[:1], "")):
-        rows = await runner.match_nodes(ns, L_ENTITY, order_by="id", id_gt=stem, limit=_SUGGEST_SCAN)
+        rows = await runner.match_nodes(ns, L_ENTITY, id_gt=stem, limit=_SUGGEST_SCAN)
         ids.update(dict.fromkeys(r["id"] for r in rows if r["id"].startswith(stem)))
     suggestion = suggest_key(eid, [i for i in ids if i != eid])
     return NotFoundError("Entity", eid, namespace=ns, suggestion=suggestion)
@@ -2362,9 +2358,7 @@ async def _read_prefixes(
         cursor = prefix if after is None else max(after, prefix)
         size = min(_BATCH, want - len(found)) if own else 1
         while True:
-            rows = await runner.match_nodes(
-                ns, L_ENTITY, equals=equals, order_by="id", id_gt=cursor, skip=0, limit=size
-            )
+            rows = await runner.match_nodes(ns, L_ENTITY, equals=equals, id_gt=cursor, skip=0, limit=size)
             inside = [row for row in rows if row["id"].startswith(prefix)]
             found.extend(filter(keep, inside))
             if len(inside) < size or len(found) >= want:
@@ -2414,7 +2408,7 @@ async def list_entities(
     equals: dict[str, Any] = {}
     if name is not None:
         equals["name"] = _clean_text(name)
-    fetch = partial(runner.match_nodes, ns, L_ENTITY, equals=equals, order_by="id", id_gt=after)
+    fetch = partial(runner.match_nodes, ns, L_ENTITY, equals=equals, id_gt=after)
     if type is None and placeholder is None:
         return [decode_entity(r) for r in await fetch(skip=skip, limit=limit)]
 
@@ -2435,7 +2429,7 @@ async def list_entities(
     found = []
     cursor = after
     while len(found) < skip + limit:
-        rows = await runner.match_nodes(ns, L_ENTITY, equals=equals, order_by="id", id_gt=cursor, skip=0, limit=_BATCH)
+        rows = await runner.match_nodes(ns, L_ENTITY, equals=equals, id_gt=cursor, skip=0, limit=_BATCH)
         if not rows:
             break
         cursor = rows[-1]["id"]
@@ -5261,7 +5255,6 @@ async def list_relations(
         from_in=from_in,
         to_in=to_in,
         current_only=not include_invalidated and explicit(at) is None,
-        order_by="id",
         id_gt=after,
     )
     reads = [partial(read, type=t) for t in sorted(types)] or [partial(read, type=None)]
@@ -5878,9 +5871,7 @@ async def relations_as_of(
             Relation,
             lambda r: (from_in is None or r.from_entity in from_in) and (to_in is None or r.to_entity in to_in),
         )
-    fetch = partial(
-        runner.match_edges, ns, from_label=L_ENTITY, to_label=L_ENTITY, from_in=from_in, to_in=to_in, order_by="id"
-    )
+    fetch = partial(runner.match_edges, ns, from_label=L_ENTITY, to_label=L_ENTITY, from_in=from_in, to_in=to_in)
     edges = [e for e in await _paged(fetch) if _is_relation_type(e["type"])]
     picked = _pick_as_of(edges, _relation_of, as_of)
     return await with_known_sources(runner, ns, picked, as_of.known) if count_sources else picked
@@ -5999,7 +5990,7 @@ async def preferences_as_of(runner: GraphPrimitives, ns: str, as_of: AsOf | None
     if asked is None:
         fetch = partial(list_preferences, runner, ns, subject_entity=None, key=None, stance=None)
         return with_scheduled(await _paged(fetch, page=_BATCH), as_of, Preference)
-    fetch = partial(runner.match_edges, ns, from_label=L_PROFILE, to_label=None, order_by="id")
+    fetch = partial(runner.match_edges, ns, from_label=L_PROFILE, to_label=None)
     edges = [e for e in await _paged(fetch) if _is_preference_type(e["type"])]
     return _pick_as_of(edges, _preference_of, asked)
 
@@ -6414,7 +6405,6 @@ async def _opposite_preference_versions(runner: GraphPrimitives, ns: str, pref: 
         from_id=pref.profile_id,
         to_id=pref.value_entity,
         equals={"subject_entity": pref.subject_entity, "key": pref.key},
-        order_by="id",
     )
     groups: dict[str, list[dict]] = {}
     for rival_edge in await _paged(fetch):
@@ -6522,7 +6512,7 @@ async def source_targets(runner: GraphPrimitives, ns: str, source_id: str, only:
     @return (set[str]): the evidence target ids.
     """
     replaced = {row["id"] for row in await _versions(runner, ns, source_id) if row.get("replaced_by") is not None}
-    fetch = partial(runner.match_nodes, ns, L_EVIDENCE, equals={"source_id": source_id}, order_by="id")
+    fetch = partial(runner.match_nodes, ns, L_EVIDENCE, equals={"source_id": source_id})
     rows = [row for row in await _paged(fetch, page=_BATCH) if row.get("source_version") not in replaced]
     if only is None:
         return {row["target_id"] for row in rows}
@@ -6558,7 +6548,7 @@ async def _version_nodes(runner: GraphPrimitives, ns: str, source_id: str) -> li
     @param source_id (str): the source id.
     @return (list[dict]): the version rows, by id.
     """
-    fetch = partial(runner.match_nodes, ns, L_SOURCE_VERSION, equals={"source_id": source_id}, order_by="id")
+    fetch = partial(runner.match_nodes, ns, L_SOURCE_VERSION, equals={"source_id": source_id})
     return await _paged(fetch, page=_BATCH)
 
 
@@ -7067,7 +7057,7 @@ async def erase_source(
     node_id = _ids.source_node_id(source_id)
     if await runner.get_node(ns, L_SOURCE, node_id) is None:
         raise NotFoundError("Source", source_id, namespace=ns)
-    fetch = partial(runner.match_nodes, ns, L_EVIDENCE, equals={"source_id": source_id}, order_by="id")
+    fetch = partial(runner.match_nodes, ns, L_EVIDENCE, equals={"source_id": source_id})
     rows = await _paged(fetch, page=_BATCH)
     evidence = [row["id"] for row in rows]
     targets = _dedup_list(row["target_id"] for row in rows)
@@ -7189,7 +7179,7 @@ async def source_quotes(
     @return (list[tuple[str, Evidence]]): each relation id with its evidence, by evidence id; raises NotFoundError
         when the source is not stored and no evidence cites it.
     """
-    fetch = partial(runner.match_nodes, ns, L_EVIDENCE, equals={"source_id": source_id}, order_by="id")
+    fetch = partial(runner.match_nodes, ns, L_EVIDENCE, equals={"source_id": source_id})
     rows = await _paged(fetch, page=_BATCH)
     if not rows and await runner.get_node(ns, L_SOURCE, _ids.source_node_id(source_id)) is None:
         raise NotFoundError("Source", source_id, namespace=ns)
@@ -7215,7 +7205,7 @@ async def list_sources(
     @param after (str | None): list only sources whose node id sorts after this one, for keyset paging.
     @return (list[SourceInfo]): the sources.
     """
-    rows = await runner.match_nodes(ns, L_SOURCE, order_by="id", skip=skip, limit=limit, id_gt=after)
+    rows = await runner.match_nodes(ns, L_SOURCE, skip=skip, limit=limit, id_gt=after)
     return [await _source_info(runner, ns, row) for row in rows]
 
 
@@ -7314,7 +7304,7 @@ async def _stale_stances(runner: GraphPrimitives, ns: str, retired: list[dict]) 
     found: dict[str, dict] = {}
     for key in _dedup_list((e["props"]["subject_entity"], e["props"]["key"]) for e in retired):
         equals = {"subject_entity": key[0], "key": key[1]}
-        fetch = partial(runner.match_edges, ns, from_label=L_PROFILE, to_label=None, equals=equals, order_by="id")
+        fetch = partial(runner.match_edges, ns, from_label=L_PROFILE, to_label=None, equals=equals)
         for edge in await _paged(fetch):
             if _is_preference_type(edge["type"]):
                 _keep_newest(found, edge)
@@ -7447,7 +7437,7 @@ async def _version_targets(runner: GraphPrimitives, ns: str, source_id: str, ver
     @return (list[str]): the target ids, sorted.
     """
     equals = {"source_id": source_id, "source_version": version}
-    fetch = partial(runner.match_nodes, ns, L_EVIDENCE, equals=equals, order_by="id")
+    fetch = partial(runner.match_nodes, ns, L_EVIDENCE, equals=equals)
     return sorted({row["target_id"] for row in await _paged(fetch, page=_BATCH)})
 
 
@@ -7790,7 +7780,6 @@ async def _key_rivals(runner: GraphPrimitives, ns: str, pref: Preference) -> lis
         to_label=None,
         current_only=True,
         equals={"subject_entity": pref.subject_entity, "key": pref.key},
-        order_by="id",
     )
     return [_preference_of(e) for e in await _paged(fetch) if _is_preference_type(e["type"])]
 
@@ -8371,7 +8360,6 @@ async def list_preferences(
         type=etype,
         current_only=explicit(at) is None,
         equals=equals,
-        order_by="id",
         id_gt=after,
     )
     if at is not None and at.scheduled is not None:
@@ -8412,7 +8400,7 @@ async def delete_preference(runner: GraphPrimitives, ns: str, pid: str) -> dict[
 
 
 async def _read_steps(runner: GraphPrimitives, ns: str, tid: str) -> list[DecisionStep]:
-    return _steps_of(await runner.child_nodes(ns, L_TRACE, tid, R_HAS_STEP, L_STEP, order_by="order"))
+    return _steps_of(await runner.child_nodes(ns, L_TRACE, tid, R_HAS_STEP, L_STEP))
 
 
 def _steps_of(rows: list[dict]) -> list[DecisionStep]:
@@ -8847,7 +8835,7 @@ async def list_traces(
     if status is not None:
         _require_choice("decision status", status, _STATUSES)
         equals["status"] = status
-    rows = await runner.match_nodes(ns, L_TRACE, equals=equals, order_by="id", skip=skip, limit=limit, id_gt=after)
+    rows = await runner.match_nodes(ns, L_TRACE, equals=equals, skip=skip, limit=limit, id_gt=after)
     return await decode_traces(runner, ns, rows)
 
 

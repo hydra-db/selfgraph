@@ -8,6 +8,7 @@ from helpers import fresh_graph, run
 
 from selfgraph import CodeLimits, ValidationError
 from selfgraph.code._languages import LANGUAGES
+from selfgraph.code._parse import available
 
 FIXTURE = Path(__file__).parent / "fixtures" / "code"
 EXPECTED = {
@@ -43,8 +44,18 @@ BY_LANGUAGE = {
     "solidity": ["class:solidity/sample.sol:sample", "method:solidity/sample.sol:sample.total"],
     "julia": ["namespace:julia/sample.jl:fixture", "struct:julia/sample.jl:fixture.counter"],
 }
-for language in ("python", "typescript", "javascript", *BY_LANGUAGE):
+for language in ("python", "typescript", "javascript"):
     pytest.importorskip(LANGUAGES[language]["grammar"]["module"])
+INSTALLED = [language for language in BY_LANGUAGE if available(language)]
+
+
+def installed(**ids) -> set[str]:
+    """Keep the expected ids of the languages whose grammar is installed.
+
+    @param ids (str): an expected id per language id.
+    @return (set[str]): the ids of installed languages.
+    """
+    return {value for language, value in ids.items() if language in INSTALLED}
 
 
 def entity_ids(g) -> set[str]:
@@ -75,6 +86,7 @@ def relations(g, **filters) -> list:
 
 
 def test_julia_definitions_macros_and_includes_are_read_and_resolved():
+    pytest.importorskip(LANGUAGES["julia"]["grammar"]["module"])
     g = fresh_graph("code-julia")
     run(g.code.index(str(FIXTURE)))
     assert {
@@ -103,33 +115,42 @@ def test_elixir_defs_php_members_and_ruby_scala_shell_imports_are_read():
     g = fresh_graph("code-languages-more")
     run(g.code.index(str(FIXTURE)))
     calls = {r.to_entity for r in relations(g, type="CALL_SITE")}
-    assert {"callsite:php/sample.php:$this.format", "callsite:php/sample.php:bar.name"} <= calls
-    assert not {"callsite:elixir/sample.ex:defmodule", "callsite:elixir/sample.ex:alias"} & calls
-    (greet,) = relations(g, to_entity="callsite:elixir/sample.ex:greet", type="CALL_SITE")
-    assert greet.properties["lines"] == [7]
+    if "php" in INSTALLED:
+        assert {"callsite:php/sample.php:$this.format", "callsite:php/sample.php:bar.name"} <= calls
+    if "elixir" in INSTALLED:
+        assert not {"callsite:elixir/sample.ex:defmodule", "callsite:elixir/sample.ex:alias"} & calls
+        (greet,) = relations(g, to_entity="callsite:elixir/sample.ex:greet", type="CALL_SITE")
+        assert greet.properties["lines"] == [7]
     modules = {r.to_entity for r in relations(g, type="USES_MODULE")}
-    assert {
-        "module:ruby:ruby/helpers",
-        "module:scala:scala.collection.mutable",
-        "module:bash:shell/env.sh",
-        "module:elixir:fixture.helpers",
-    } <= modules
+    assert (
+        installed(
+            ruby="module:ruby:ruby/helpers",
+            scala="module:scala:scala.collection.mutable",
+            bash="module:bash:shell/env.sh",
+            elixir="module:elixir:fixture.helpers",
+        )
+        <= modules
+    )
 
 
 def test_java_go_rust_c_cpp_csharp_and_kotlin_yield_their_declarations():
     g = fresh_graph("code-languages")
     result = run(g.code.index(str(FIXTURE)))
     ids = entity_ids(g)
-    assert {language: sorted(set(expected) - ids) for language, expected in BY_LANGUAGE.items()} == {
-        language: [] for language in BY_LANGUAGE
+    assert {language: sorted(set(BY_LANGUAGE[language]) - ids) for language in INSTALLED} == {
+        language: [] for language in INSTALLED
     }
-    assert {f.language for f in result.files} == {"python", "typescript", "tsx", "javascript", *BY_LANGUAGE}
-    go = run(g.entities.get("method:go/sample.go:store.read"))
-    assert go.name == "Store.Read" and go.properties["signature"] == "func (s *Store) Read() string {"
+    assert {f.language for f in result.files} == {"python", "typescript", "tsx", "javascript", *INSTALLED}
+    if "go" in INSTALLED:
+        go = run(g.entities.get("method:go/sample.go:store.read"))
+        assert go.name == "Store.Read" and go.properties["signature"] == "func (s *Store) Read() string {"
     calls = {r.to_entity for r in relations(g, type="CALL_SITE")}
-    assert {"callsite:java/sample.java:names.size", "callsite:go/sample.go:store"} <= calls
+    assert installed(java="callsite:java/sample.java:names.size", go="callsite:go/sample.go:store") <= calls
     modules = {r.to_entity for r in relations(g, type="USES_MODULE")}
-    assert {"module:go:strings", "module:c_sharp:system.collections.generic", "module:c:c/sample.h"} <= modules
+    assert (
+        installed(go="module:go:strings", c_sharp="module:c_sharp:system.collections.generic", c="module:c:c/sample.h")
+        <= modules
+    )
 
 
 def test_the_core_imports_without_the_code_extra():
@@ -180,7 +201,7 @@ def test_evidence_quotes_the_lines_it_cites():
 def test_bad_files_are_skipped_or_noticed_with_reasons():
     g = fresh_graph("code-notices")
     result = run(g.code.index(str(FIXTURE)))
-    assert {s.path: s.reason for s in result.skipped} == {
+    assert {s.path: s.reason for s in result.skipped if s.reason != "grammar_missing"} == {
         "README.md": "unsupported",
         "data/blob.c": "binary",
         "data/latin1.py": "not_utf8",
@@ -188,7 +209,11 @@ def test_bad_files_are_skipped_or_noticed_with_reasons():
         "web/app.min.js": "generated",
     }
     assert [(n.path, n.line, n.code) for n in result.notices] == [("broken/bad.py", 5, "syntax_error")]
-    assert {"function:broken/bad.py:ok", "function:broken/bad.py:broken", "function:c/sample.c:add"} <= entity_ids(g)
+    assert {
+        "function:broken/bad.py:ok",
+        "function:broken/bad.py:broken",
+        *installed(c="function:c/sample.c:add"),
+    } <= entity_ids(g)
     assert "app/keep.tmp.py" in {f.path for f in result.files} and result.ignored == 4
 
 

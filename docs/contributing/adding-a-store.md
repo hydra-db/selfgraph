@@ -68,4 +68,10 @@ the test helpers can open it.
    own namespace (`unique_ns`, `uniqueNs`), and `conftest.py` closes the stores a
    test opened.
 5. Document it in [Backends](../backends.md) and the extra in [Install](../install.md).
-6. Ask a maintainer to add it to the backend jobs in CI.
+6. Add it to the conformance test, which runs the same steps in both SDKs and
+   compares the results: build it in `STORES` in
+   `typescript/test/conformance/py_side.py` and in `conformanceStore` in
+   `typescript/test/conformance/ts_side.ts`, both on the same graph. Each SDK
+   writes its own namespace and then reads both, from separate processes, so the
+   store needs a server or a file that both processes can open.
+7. Ask a maintainer to add it to the backend jobs in CI.
