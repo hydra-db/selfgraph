@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import uuid
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager, nullcontext, suppress
@@ -29,13 +30,22 @@ def _env(*names, default=None):
 TEST_STORES = ("neo4j", "cypher", "memgraph", "falkordb", "kuzu", "ladybug", "sqlite", "hydradb")
 
 
+def heading_slug(heading: str) -> str:
+    """Return the anchor GitHub derives from one Markdown heading, before any repeat suffix.
+
+    @param heading (str): the heading text.
+    @return (str): the slug.
+    """
+    return re.sub(r"[^\w\- ]", "", heading.lower()).replace(" ", "-")
+
+
 def selected_store(environ) -> str:
     """Return the test store named by SELFGRAPH_TEST_STORE or the first of SELFGRAPH_TEST_STORES, raising on an unknown name.
 
     @param environ (Mapping[str, str]): the environment to read.
     @return (str): the store name.
     """
-    raw = environ.get("SELFGRAPH_TEST_STORE") or (environ.get("SELFGRAPH_TEST_STORES") or "neo4j").split(",")[0]
+    raw = environ.get("SELFGRAPH_TEST_STORE") or (environ.get("SELFGRAPH_TEST_STORES") or "sqlite").split(",")[0]
     name = raw.strip().lower()
     if name not in TEST_STORES:
         raise ValueError(f"unknown test store {name!r}; use one of: {', '.join(TEST_STORES)}")

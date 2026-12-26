@@ -16,3 +16,11 @@ it.skipIf(sqlite === undefined)("fails a store that breaks the contract", async 
   const broken = storeContract(() => new Forgetful(":memory:"));
   await expect(broken.deletes_remove_only_the_named_nodes()).rejects.toThrow(/Expected values to be strictly/);
 });
+
+it.skipIf(sqlite === undefined)("fails a store that stays open after close", async () => {
+  class StaysOpen extends SQLiteStore {
+    override async close(): Promise<void> {}
+  }
+  const broken = storeContract(() => new StaysOpen(":memory:"));
+  await expect(broken.a_closed_store_refuses_calls()).rejects.toThrow(/store_closed/);
+});

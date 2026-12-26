@@ -1,6 +1,8 @@
 import re
 from pathlib import Path
 
+from helpers import heading_slug
+
 from selfgraph.mcp import server as srv
 from selfgraph.runtime import GraphSettings, _pinned_namespace
 
@@ -104,7 +106,7 @@ def anchors(text):
     """
     counts, found = {}, set()
     for heading in re.findall(r"^#+ (.+?)\s*$", FENCE.sub("", text), re.M):
-        slug = re.sub(r"[^\w\- ]", "", heading.lower()).replace(" ", "-")
+        slug = heading_slug(heading)
         n = counts[slug] = counts.get(slug, -1) + 1
         found.add(f"{slug}-{n}" if n else slug)
     return found
