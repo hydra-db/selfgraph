@@ -30,7 +30,7 @@ from .._context import ContextFormat
 from .._cypher_guard import _BLANK, blank_lexical_tokens, check_cypher_limits, lexical_problem
 from .._diagram import neighbors_mermaid, subgraph_mermaid
 from .._diff import timeline_view
-from .._human import write_stderr
+from .._human import log_level, write_stderr
 from .._ops import parse_interval, similar_namespaces
 from .._telemetry import set_entrypoint
 from ..citations import check_citations as _check_citations
@@ -2313,18 +2313,20 @@ class _StderrHandler(logging.Handler):
 
 @contextlib.contextmanager
 def _diagnostics() -> Iterator[None]:
-    """Show the server's own log lines on stderr while the block runs.
+    """Show the server's own log lines on stderr while the block runs, and the library's too at SELFGRAPH_LOG_LEVEL.
 
     @return (Iterator[None]): the context.
     """
-    handler, level = _StderrHandler(), _log.level
-    _log.addHandler(handler)
-    _log.setLevel(logging.INFO)
+    shown = log_level(os.environ.get("SELFGRAPH_LOG_LEVEL"))
+    logger = _log if shown is None else logging.getLogger("selfgraph")
+    handler, level = _StderrHandler(), logger.level
+    logger.addHandler(handler)
+    logger.setLevel(shown or logging.INFO)
     try:
         yield
     finally:
-        _log.removeHandler(handler)
-        _log.setLevel(level)
+        logger.removeHandler(handler)
+        logger.setLevel(level)
 
 
 async def _maintained(serve: Callable[[], Awaitable[Any]], schedule: tuple[float, dict[str, Any]] | None) -> None:

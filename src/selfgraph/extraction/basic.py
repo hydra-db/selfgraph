@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass
 
 from .._marks import MARK_CLASS, UPPERCASE_CLASS
+from .._tracing import span
 from .._unicode import CASELESS_LETTER, DECIMAL_CLASS, LETTER_CLASS, WORD_CLASS, LazyPattern, lower, upper
 from ..errors import LLM_HINT
 from ..models import EntityInput, Extraction, InsertWarning, ParsedDocument
@@ -207,7 +208,8 @@ def _nlp() -> object | None:
             return None
         _SPACY.has_lib = True
         try:
-            _SPACY.nlp = spacy.load("en_core_web_sm")
+            with span("selfgraph.spacy.load"):
+                _SPACY.nlp = spacy.load("en_core_web_sm")
         except OSError:  # pragma: no cover
             _SPACY.nlp = None
     return _SPACY.nlp
@@ -330,7 +332,7 @@ class NERExtractor(_WarningSink):
         for warning in self._warnings:
             if warning.code not in self._logged:
                 self._logged.add(warning.code)
-                _log.warning("%s: %s", warning.code, warning.message)
+                _log.warning("%s: %s", warning.code, warning.message, extra={"code": warning.code})
         facts = LLMExtractor._assemble(entities, relations, [], [], self._warnings)
         log_partial_failures(self._warnings)
         return facts

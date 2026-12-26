@@ -100,7 +100,14 @@ These flags also go before or after the subcommand.
 | `--output` | `auto` (default), `json`, or `text`. `auto` prints text when stdout is a terminal and JSON when it is piped or redirected, so scripts get the same JSON as before. Default: `$SELFGRAPH_OUTPUT`, else `auto`; any other value fails with `invalid_setting`. |
 | `--color` | `auto` (default), `always`, or `never`, for text and for the `error[CODE]` prefix of an error on stderr. `auto` colors a terminal, unless `NO_COLOR` is set and not empty or `TERM` is `dumb`; a `FORCE_COLOR` other than `0` colors a pipe or a `dumb` terminal too. The flag also applies to an error in the command line itself, such as a missing argument. |
 | `-q`, `--quiet` | In text mode print only the ids a result holds (the written records, hits, or changed sources), or nothing. In both modes hide the library's progress and warning lines and the notes below on stderr. Errors still print. |
-| `-v`, `--verbose` | In text mode add the result's warnings, its tiers, and a `took 0.12s` line. `-vv` also prints debug messages on stderr (Python only; TypeScript logs none). |
+| `-v`, `--verbose` | In text mode add the result's warnings, its tiers, and a `took 0.12s` line. `-vv` also prints debug messages on stderr. |
+
+Without `-q` or `-vv`, `SELFGRAPH_LOG_LEVEL` sets which library messages print on
+stderr: `debug`, `info` (the default), `warning`, or `error`, in any case.
+`error` prints none, as the library logs no errors. Any other value fails with
+`invalid_setting`. It also applies to `selfgraph mcp`, which otherwise prints the
+library's warnings and the server's own lines. Debug messages hold the text of
+`retrieve` queries.
 
 Text mode summarizes these results, the same way in both CLIs:
 

@@ -160,6 +160,9 @@ real path. Symlinks to a folder are not affected.
   in a value was in `missing`, and the verdict was `partial` or `not_answerable`. After: its
   status is `value`, and the verdict can be `answerable` or `uncertain`. To treat it as before,
   look for the status `value` in `terms`.
+- TypeScript: a function passed to `setLogger` also receives `"debug"` messages, which hold
+  the text of `retrieve` queries. Before: only `"info"` and `"warning"`. After: return early
+  when the level is `"debug"` unless you want them.
 
 ## Changed ids
 

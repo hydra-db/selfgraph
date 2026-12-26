@@ -7,7 +7,7 @@ import { dumps, loads, loadsStored } from "./internal/json.js";
 import { contextPayload } from "./internal/payload.js";
 import { comparePy, cpLen, deepEqual, pyFloatRepr, pyRepr, pySplit, pyStrip } from "./internal/py.js";
 import { epochMicros, fromIso, jsonIso, now, sleep, toIso } from "./internal/time.js";
-import { traced } from "./internal/tracing.js";
+import { llmAttributes, traced } from "./internal/tracing.js";
 import { DECIMAL_CLASS, LETTER_CLASS, UPPERCASE_CLASS } from "./internal/unicode.js";
 import {
   L_ENTITY,
@@ -1072,7 +1072,7 @@ export class LLMResolver implements EntityResolver {
       .filter(([s]) => low <= s && s < high)
       .sort((p, q) => q[0] - p[0] || comparePy(p[1].id, q[1].id));
     for (const [similarity, ent] of band.slice(0, this.max_questions)) {
-      const answer = await traced("selfgraph.llm", { "selfgraph.llm.task": "resolution" }, () =>
+      const answer = await traced("selfgraph.llm", llmAttributes("resolution", this.llm), () =>
         this.llm.generate({ system: LLM_SYSTEM, user: question(candidate, ent), output: SameEntity }),
       );
       const parsed = SameEntity.safeParse(answer);

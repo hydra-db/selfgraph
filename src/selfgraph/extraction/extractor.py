@@ -24,7 +24,7 @@ from .._ops import (
     parse_time,
 )
 from .._serde import EDGE_TYPES, preference_stance_of
-from .._tracing import traced
+from .._tracing import llm_attributes, traced
 from .._unicode import LETTER_CLASS, LazyPattern, lower
 from ..errors import ExtractionError, SetupError, ValidationError
 from ..llm.base import resolve_llm, summarize_error
@@ -279,7 +279,7 @@ def log_partial_failures(warnings: list[InsertWarning]) -> None:
     """
     for warning in warnings:
         if warning.code == "extraction_partial_failure":
-            _log.warning("%s: %s", warning.code, warning.message)
+            _log.warning("%s: %s", warning.code, warning.message, extra={"code": warning.code})
 
 
 _FALLBACK_TYPE = "Thing"
@@ -547,7 +547,7 @@ class LLMExtractor(_WarningSink):
                     system, user = self._messages(kind, chunk.text)
                     result = await traced(
                         "selfgraph.llm",
-                        {"selfgraph.llm.task": "extraction"},
+                        llm_attributes("extraction", model),
                         model.generate(system=system, user=user, output=schema),
                     )
                     return getattr(_checked_output(result, schema, kind), kind)

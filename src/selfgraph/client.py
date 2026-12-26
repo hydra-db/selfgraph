@@ -5,7 +5,7 @@ import logging
 import random
 import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import date, datetime, timezone
 from functools import cache, partial
 from typing import Any, Literal, TypedDict, TypeVar, overload
@@ -33,7 +33,7 @@ from ._serde import L_ENTITY, L_EVIDENCE, L_SOURCE_VERSION, L_TRACE, aware, deco
 from ._snapshot import check_snapshot, drop_rows, restore_rows, snapshot_rows, snapshot_schema
 from ._telemetry import UsageReporter, counted, telemetry_enabled
 from ._telemetry import telemetry_url as check_telemetry_url
-from ._tracing import neighbors_attributes, path_attributes, retrieve_attributes, search_attributes, traced_method
+from ._tracing import neighbors_attributes, path_attributes, retrieve_attributes, search_attributes, span, traced_method
 from ._unicode import warm
 from .citations import CitationEvidence, check_citations
 from .code import Code
@@ -669,6 +669,7 @@ class SelfGraph:
             await self._prepare()
             self._ready = True
 
+    @traced_method("selfgraph.open")
     async def _prepare(self, incoming: object = None) -> None:
         """Initialize the store and load the namespace's stored schema.
 
@@ -1577,7 +1578,10 @@ class SelfGraph:
         attempt = 0
         while True:
             try:
-                async with self.store.transaction() as tx, _ops.claim_scope():
+                async with AsyncExitStack() as stack:
+                    with span("selfgraph.write.lock"):
+                        tx = await stack.enter_async_context(self.store.transaction())
+                    await stack.enter_async_context(_ops.claim_scope())
                     if bump and getattr(self.store, "lock_refreshes_reads", True) is False:
                         await _ops.bump_write_generation(tx, self.namespace)
                     await self._save_schema(tx)
@@ -1596,7 +1600,10 @@ class SelfGraph:
                         code=exc.code,
                     ) from exc
                 backoff = min(_TX_RETRY_BASE_DELAY * 2**attempt, _TX_RETRY_MAX_DELAY)
-                await asyncio.sleep(random.uniform(0, backoff))
+                with span(
+                    "selfgraph.write.retry", {"selfgraph.attempt": attempt + 1, "selfgraph.retry.code": exc.code}
+                ):
+                    await asyncio.sleep(random.uniform(0, backoff))
                 attempt += 1
             finally:
                 self._seed_index.clear()

@@ -71,6 +71,21 @@ export function outputMode(flag: string | undefined, env: string | undefined, tt
   return mode === "auto" ? (tty ? "text" : "json") : (mode as "json" | "text");
 }
 
+const LOG_LEVELS = ["debug", "info", "warning", "error"] as const;
+
+/** Resolve SELFGRAPH_LOG_LEVEL (debug, info, warning, or error, in any case) to a level, null when unset. */
+export function logLevel(env: string | undefined): (typeof LOG_LEVELS)[number] | null {
+  if (!env) return null;
+  const level = LOG_LEVELS.find((l) => l === env.toLowerCase());
+  if (level === undefined) {
+    throw new ValidationError(`log_level must be one of ${LOG_LEVELS.join(", ")}, got ${pyRepr(env)}`, {
+      code: "invalid_setting",
+      field: "log_level",
+    });
+  }
+  return level;
+}
+
 /** Whether to color a stream: --color, else NO_COLOR, else FORCE_COLOR, else a terminal whose TERM is not dumb. */
 export function colorOn(flag: string | undefined, env: Record<string, string | undefined>, tty: boolean): boolean {
   if (flag === "always" || flag === "never") return flag === "always";

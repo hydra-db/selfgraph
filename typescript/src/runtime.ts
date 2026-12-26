@@ -203,6 +203,7 @@ const ENV_KEYS = [
   "maintenance_every",
   "maintenance_prune",
   "output",
+  "log_level",
 ];
 const KEY_SETTINGS: Array<keyof GraphSettings> = ["llm_api_key", "llm_api_key_env"];
 

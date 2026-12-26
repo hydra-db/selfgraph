@@ -70,11 +70,11 @@ import {
   secretOf,
   serverCommand,
 } from "./install.js";
-import { log, setLogger } from "./internal/log.js";
+import { type LogLevel, log, setLogger } from "./internal/log.js";
 import { comparePy, isPlainObject, pyJsonDumps, pyRepr, shellQuote } from "./internal/py.js";
 import { setEntrypoint } from "./internal/telemetry.js";
 import { sleep, toIso } from "./internal/time.js";
-import { flushSpans } from "./internal/tracing.js";
+import { flushSpans, traced } from "./internal/tracing.js";
 import { L_TOMBSTONE } from "./labels.js";
 import { summarizeError } from "./llm/index.js";
 import { boundedSync, type MaintenanceOptions, runHttp, runStdio } from "./mcp.js";
@@ -102,7 +102,7 @@ import {
 } from "./models.js";
 import { fromNeo4jOntology, toNeo4jOntology } from "./neo4jSchema.js";
 import { DECISION_CLEARABLE, missingEntity, PREFERENCE_CLEARABLE, requireChanges, VALID_MODES } from "./ops.js";
-import { COLORS, colorOn, dumps, OUTPUTS, outputMode, paint, summary, toJsonable } from "./output.js";
+import { COLORS, colorOn, dumps, logLevel, OUTPUTS, outputMode, paint, summary, toJsonable } from "./output.js";
 import type { GraphStore } from "./protocols.js";
 import { RESOLVER_MODES, type ResolverMode } from "./resolution.js";
 import { DEFAULT_PAGE_LIMIT, type GetOptions, MAX_PAGE_LIMIT } from "./resources/common.js";
@@ -1177,7 +1177,7 @@ async function migrateGraph(
  */
 function inserted<T extends InsertResult | SyncResult | CodeIndexResult>(result: T): T {
   for (const w of surfaced(result).warnings) {
-    if (!LOGGED_WARNINGS.includes(w.code)) log(`${w.code}: ${w.message}`);
+    if (!LOGGED_WARNINGS.includes(w.code)) log(`${w.code}: ${w.message}`, "warning", w.code);
   }
   return result;
 }
@@ -1277,7 +1277,7 @@ async function syncCliFiles(
   }
   for (const { code, message, sources } of seen.values()) {
     const files = [...sources].filter((source) => source !== null).length;
-    log(`${code}: ${files > 1 ? `${files} files: ${message}` : message}`);
+    log(`${code}: ${files > 1 ? `${files} files: ${message}` : message}`, "warning", code);
   }
   return result;
 }
@@ -2447,7 +2447,8 @@ export function buildParser(): Command<[], GlobalOptions> {
       if (action.name() !== "migrate") checkedSettings.set(action, checkSettings(settingsOf(action)));
       const o: GlobalOptions = action.optsWithGlobals();
       outputMode(o.output, process.env.SELFGRAPH_OUTPUT, process.stdout.isTTY === true);
-      if (o.quiet) setLogger(null);
+      const given = logLevel(process.env.SELFGRAPH_LOG_LEVEL) ?? "info";
+      setLogger(o.quiet ? null : stderrLogger(Number(o.verbose ?? 0) > 1 ? "debug" : given));
     });
 
   program
@@ -3448,11 +3449,14 @@ function errorText(exc: SelfGraphError, command: string, color = false): string 
  * Print a library diagnostic on stderr, with a warning code's hint the first time the code appears, holding back the
  * warnings the library logs per file while a sync runs, since the sync prints them once.
  *
- * @return ((message: string) => void): the logger.
+ * @param shown (LogLevel | "error"): the lowest level to print; error prints none, as the library logs no errors.
+ * @return ((message: string, level: LogLevel) => void): the logger.
  */
-function stderrLogger(): (message: string) => void {
+function stderrLogger(shown: LogLevel | "error" = "info"): (message: string, level: LogLevel) => void {
   const hinted = new Set<string>();
-  return (message) => {
+  const ranks = ["debug", "info", "warning", "error"];
+  return (message, level) => {
+    if (ranks.indexOf(level) < ranks.indexOf(shown)) return;
     const code = message.split(": ")[0]!;
     if (holdLogged && LOGGED_WARNINGS.includes(code)) return;
     const hint = hinted.has(code) || WARNING_HINTS[code] === undefined ? "" : `\nhint: ${WARNING_HINTS[code]}`;
@@ -3716,6 +3720,40 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   const program = buildParser();
   const words = ["selfgraph"];
   prepare(program, words, argv);
+  if (topCommand(program, argv) === "mcp") return run(program, words, argv);
+  return traced(
+    "selfgraph.cli",
+    {},
+    () => run(program, words, argv),
+    (code) => ({ "selfgraph.command": words.join(" "), "selfgraph.exit_code": code }),
+  );
+}
+
+/**
+ * The first argument that names a command, skipping the program's own options and their values.
+ *
+ * @param program (AnyCommand): the CLI parser.
+ * @param argv (readonly string[]): the arguments.
+ * @return (string | undefined): the command, or undefined when there is none.
+ */
+function topCommand(program: AnyCommand, argv: readonly string[]): string | undefined {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (!arg.startsWith("-")) return arg;
+    if (program.options.some((o) => o.required && (o.long === arg || o.short === arg))) i++;
+  }
+  return undefined;
+}
+
+/**
+ * Run the parsed command and report what failed on stderr.
+ *
+ * @param program (Command<[], GlobalOptions>): the CLI parser.
+ * @param words (string[]): the command path, which parsing fills in.
+ * @param argv (string[]): the arguments.
+ * @return (number): the process exit code.
+ */
+async function run(program: Command<[], GlobalOptions>, words: string[], argv: string[]): Promise<number> {
   const previous = setLogger(stderrLogger());
   checkFailed = false;
   try {

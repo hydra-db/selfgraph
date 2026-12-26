@@ -146,7 +146,7 @@ export class NERExtractor extends WarningSink implements Extractor {
     for (const warning of this.warnings) {
       if (this.logged.has(warning.code)) continue;
       this.logged.add(warning.code);
-      log(`${warning.code}: ${warning.message}`);
+      log(`${warning.code}: ${warning.message}`, "warning", warning.code);
     }
     const facts = assembleExtraction(entities, relations, [], [], this.warnings);
     logPartialFailures(this.warnings);

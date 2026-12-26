@@ -12,6 +12,7 @@ from .. import _ops, resolution
 from .. import ids as _ids
 from .._serde import aware, json_iso, to_iso
 from .._serde import now as _now
+from .._tracing import trace_methods
 from ..errors import DECAY_HINT, ValidationError
 from ..ids import normalize_rel_type
 from ..models import (
@@ -620,3 +621,8 @@ class Maintenance(Resource):
         if dry_run:
             return await _m.migrate_attributes(await self._c._reader(), self._c.namespace, *args)
         return await self._c._write(_m.migrate_attributes, *args)
+
+
+trace_methods(
+    Maintenance, ("decay", "prune", "dedupe_relations", "duplicate_entities", "rename_type", "migrate_attributes")
+)
