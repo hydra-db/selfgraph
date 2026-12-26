@@ -543,7 +543,7 @@ const SURFACE_HINTS: ReadonlyArray<readonly [string, string]> = [
   [OTHER_ENGINE_HINT, "pass --store neo4j (or memgraph)"],
   [DECAY_HINT, "run maintenance decay --apply first"],
   [KEY_SOURCES, "--llm-api-key (or SELFGRAPH_LLM_API_KEY)"],
-  ...["uri", "llm_provider", "llm_model", "llm_api_key_env", "llm_max_tokens", "start_local"].map(
+  ...["uri", "auth_env", "llm_provider", "llm_model", "llm_api_key_env", "llm_max_tokens", "start_local"].map(
     (key) => [settingHint(key), `--${key.replaceAll("_", "-")} (or SELFGRAPH_${key.toUpperCase()})`] as const,
   ),
 ];

@@ -63,6 +63,7 @@ export const NO_NODE_LAUNCHER =
 const CONNECTION_ENV = [
   "SELFGRAPH_URI",
   "SELFGRAPH_AUTH",
+  "SELFGRAPH_AUTH_ENV",
   "SELFGRAPH_DATABASE",
   "SELFGRAPH_TENANT",
   "SELFGRAPH_SUB_TENANT",
@@ -114,7 +115,12 @@ type Agent = {
   key: string | null;
   stdio?: boolean;
   notes?: Partial<Record<Scope, string>>;
+  remote?: [key: string, token: string, type: string | null];
 };
+const TOKEN_ENV = "SELFGRAPH_MCP_TOKEN";
+const HTTP_URL = new RegExp("^https?://[^/?#\\s]", "i");
+const STDIO_KEYS = ["type", "command", "args", "env", "cwd", "envFile"];
+const REMOTE_KEYS = ["url", "httpUrl", "serverUrl", "headers", "bearer_token_env_var"];
 
 const AGENT_SPECS: Record<string, Agent> = {
   claude: {
@@ -123,6 +129,7 @@ const AGENT_SPECS: Record<string, Agent> = {
     key: "mcpServers",
     stdio: true,
     notes: { project: "CLAUDE.md", user: ".claude/CLAUDE.md" },
+    remote: ["url", `\${${TOKEN_ENV}}`, "http"],
   },
   cursor: {
     folder: ".cursor",
@@ -137,18 +144,21 @@ const AGENT_SPECS: Record<string, Agent> = {
     key: "servers",
     stdio: true,
     notes: { project: ".github/copilot-instructions.md" },
+    remote: ["url", `\${env:${TOKEN_ENV}}`, "http"],
   },
   gemini: {
     folder: ".gemini",
     files: { project: ".gemini/settings.json", user: ".gemini/settings.json" },
     key: "mcpServers",
     notes: { project: "GEMINI.md", user: ".gemini/GEMINI.md" },
+    remote: ["httpUrl", `\${${TOKEN_ENV}}`, null],
   },
   windsurf: {
     folder: ".codeium/windsurf",
     files: { user: ".codeium/windsurf/mcp_config.json" },
     key: "mcpServers",
     notes: { user: ".codeium/windsurf/memories/global_rules.md" },
+    remote: ["serverUrl", `\${env:${TOKEN_ENV}}`, null],
   },
   codex: {
     folder: ".codex",
@@ -213,6 +223,84 @@ const STORE_PACKAGES: Record<string, string> = {
 };
 
 type ServerEntry = { command: string; args: string[]; env?: Record<string, string | null> };
+type RemoteEntry = Record<string, unknown> & { command?: undefined };
+
+/**
+ * Check that the address install --url connects to is an HTTP or HTTPS URL.
+ *
+ * @param url (string | null | undefined): the address, or nothing when --url is not given.
+ * @return (string | null): the address, or null.
+ */
+function checkedUrl(url: string | null | undefined): string | null {
+  if (url != null && !HTTP_URL.test(url))
+    throw new ValidationError(`--url must be an http:// or https:// address, got ${pyRepr(masked(url))}`, {
+      field: "url",
+    });
+  return url ?? null;
+}
+
+/**
+ * Merge or remove the selfgraph server in a JSON config, or a TOML one when key is null.
+ *
+ * @param text (string | null): the file's text, or null when it does not exist.
+ * @param key (string | null): the object that holds the servers, or null for a TOML file.
+ * @param entry (ServerEntry | RemoteEntry | null): the server entry, or null to remove it.
+ * @param shown (string): the file as shown to the user.
+ * @param drop (boolean): return null instead of the emptied text when nothing else is left.
+ * @param project (boolean | null): a project config, which keeps only enabled and the variables keptEnv allows.
+ * @return (string | null): the new text, the old one when nothing changes, or null when nothing else is left.
+ */
+function mergeEntry(
+  text: string | null,
+  key: string | null,
+  entry: ServerEntry | RemoteEntry | null,
+  shown: string,
+  drop: boolean,
+  project: boolean | null,
+): string | null {
+  return key === null ? mergeToml(text, entry, shown, drop, project) : merge(text, key, entry, shown, drop, project);
+}
+
+/**
+ * The entry install writes: one that starts the server with the settings in its env, or one for a running server.
+ *
+ * @param agent (Agent): the agent.
+ * @param server ({ command: string; args: string[]; remove: boolean }): the command that starts the server, its arguments, and whether install removes the entry instead.
+ * @param settings (Array<[string, string]>): the settings given as flags, written to the env as SELFGRAPH_* variables.
+ * @param url (string | null): the address of a running server, or null to start one.
+ * @return ([ServerEntry | null, RemoteEntry | null]): the entry that starts the server, or the one for a running server, or neither on remove.
+ */
+function serverEntries(
+  agent: Agent,
+  server: { command: string; args: string[]; remove: boolean },
+  settings: Array<[string, string]>,
+  url: string | null,
+): [ServerEntry | null, RemoteEntry | null] {
+  if (server.remove) return [null, null];
+  if (url !== null) return [null, remoteEntry(agent, url)];
+  const entry: ServerEntry = {
+    ...(agent.stdio && { type: "stdio" }),
+    command: server.command,
+    args: [...server.args],
+    ...(settings.length && {
+      env: Object.fromEntries(settings.map(([key, value]) => [`SELFGRAPH_${key.toUpperCase()}`, value])),
+    }),
+  };
+  return [entry, null];
+}
+
+/**
+ * The entry that connects an agent to a running HTTP server, reading the bearer token from the agent's environment.
+ *
+ * @param agent (Agent): the agent.
+ * @param url (string): the server's address.
+ * @return (RemoteEntry): the entry, which holds a reference to SELFGRAPH_MCP_TOKEN and never the token itself.
+ */
+function remoteEntry(agent: Agent, url: string): RemoteEntry {
+  if (agent.key === null) return { url, bearer_token_env_var: TOKEN_ENV };
+  const [key, token, type] = agent.remote ?? ["url", `\${env:${TOKEN_ENV}}`, null];
+  return { ...(type && { type }), [key]: url, headers: { Authorization: `Bearer ${token}` } };
+}
 export type Change = {
   agent: string;
   path: string;
@@ -755,21 +843,29 @@ function merge(
     delete servers[SERVER];
     if (drop && !Object.keys(servers).length && Object.keys(data).length === 1) return null;
   } else {
-    let previous = servers?.[SERVER] ?? {};
+    const previous = servers?.[SERVER] ?? {};
     if (!isPlainObject(previous) || (previous.env !== undefined && !isPlainObject(previous.env)))
       throw new ValidationError(`cannot update ${pyRepr(shown)}: selfgraph and its env must be objects`);
+    const remote = !("command" in entry);
     const env = Object.fromEntries(
       Object.entries({
         ...Object.fromEntries(
-          Object.entries((previous.env ?? {}) as Record<string, unknown>).filter(([name]) => keptEnv(name, project)),
+          Object.entries((remote ? {} : (previous.env ?? {})) as Record<string, unknown>).filter(([name]) =>
+            keptEnv(name, project),
+          ),
         ),
         ...(entry.env as Record<string, unknown> | undefined),
       }).filter(([, value]) => value !== null),
     );
-    if (project !== false)
-      previous = Object.fromEntries(Object.entries(previous).filter(([name]) => PROJECT_KEYS.includes(name)));
-    else entry = { ...entry, args: keepArgs(previous.command, previous.args, entry as ServerEntry) };
-    data[key] = { ...servers, [SERVER]: { ...previous, ...entry, env: Object.keys(env).length ? env : undefined } };
+    const other = remote ? STDIO_KEYS : REMOTE_KEYS;
+    const kept: Record<string, unknown> = Object.fromEntries(
+      Object.entries(previous).filter(([name]) =>
+        project !== false ? PROJECT_KEYS.includes(name) : !other.includes(name) || Object.hasOwn(entry!, name),
+      ),
+    );
+    if (project === false && !remote)
+      entry = { ...entry, args: keepArgs(kept.command, kept.args, entry as ServerEntry) };
+    data[key] = { ...servers, [SERVER]: { ...kept, ...entry, env: Object.keys(env).length ? env : undefined } };
   }
   return `${JSON.stringify(data, null, 2)}\n`;
 }
@@ -783,12 +879,15 @@ const tomlString = (value: string): string => JSON.stringify(value).replace(/\x7
  * @param kept (string[]): the existing table's other lines, placed after args.
  * @return (string): the table text, ending in a newline.
  */
-function tomlBlock(entry: ServerEntry, kept: string[] = []): string {
-  const lines = [
-    `[${TOML_TABLE}]`,
-    `command = ${tomlString(entry.command)}`,
-    `args = [${entry.args.map(tomlString).join(", ")}]`,
-  ];
+function tomlBlock(entry: ServerEntry | RemoteEntry, kept: string[] = []): string {
+  const lines =
+    entry.command === undefined
+      ? [`[${TOML_TABLE}]`, ...Object.entries(entry).map(([key, value]) => `${key} = ${tomlString(String(value))}`)]
+      : [
+          `[${TOML_TABLE}]`,
+          `command = ${tomlString(entry.command)}`,
+          `args = [${entry.args.map(tomlString).join(", ")}]`,
+        ];
   if (kept.length) lines.push(kept.join("").replace(/\n+$/, ""));
   const env = Object.entries(entry.env ?? {}).filter((pair): pair is [string, string] => pair[1] !== null);
   if (env.length) {
@@ -988,16 +1087,17 @@ function keptLines(
   lines: string[],
   headers: Array<[number, string[]]>,
   quiet: boolean[],
-  entry: ServerEntry,
+  entry: ServerEntry | RemoteEntry,
   shown: string,
   project: boolean | null = false,
 ): [string[], string[]] {
   const kept: string[] = [];
   const env: string[] = [];
-  const given = entry.env ?? {};
+  const given = (entry.env ?? {}) as Record<string, unknown>;
+  const other = entry.command === undefined ? STDIO_KEYS : [];
   for (const [index, [first, parts]] of headers.entries()) {
     const sub = parts.join(".") === `${TOML_TABLE}.env`;
-    if (!sub && parts.join(".") !== TOML_TABLE) continue;
+    if ((!sub && parts.join(".") !== TOML_TABLE) || (sub && other.length)) continue;
     const inside = headers[index + 1]?.[1].slice(0, 2).join(".") === TOML_TABLE;
     let end = headers[index + 1]?.[0] ?? lines.length;
     while (end > first + 1 && (inside ? !lines[end - 1]!.trim() : quiet[end - 1])) end--;
@@ -1015,8 +1115,12 @@ function keptLines(
       const text = lines.slice(start, n + 1).join("");
       const names = [...parts.slice(2), ...(key?.[0] ?? [])];
       if (key === null) (sub ? env : kept).push(text);
+      else if (other.includes(names[0]!)) continue;
       else if (names[0] !== "env") {
-        if (names[0] !== "command" && names[0] !== "args" && (project === false || PROJECT_KEYS.includes(names[0]!)))
+        if (
+          !["command", "args", ...REMOTE_KEYS].includes(names[0]!) &&
+          (project === false || PROJECT_KEYS.includes(names[0]!))
+        )
           kept.push(text);
       } else if (names.length === 1)
         env.push(
@@ -1048,14 +1152,14 @@ function keptLines(
  */
 export function mergeToml(
   text: string | null,
-  entry: ServerEntry | null,
+  entry: ServerEntry | RemoteEntry | null,
   shown: string,
   drop = true,
   project: boolean | null = false,
 ): string | null {
   const lines = (text ?? "").match(/[^\n]*\n|[^\n]+$/g) ?? [];
   const [headers, quiet] = tomlLayout(lines, shown);
-  if (entry !== null && project === false && headers.some(([, parts]) => parts.join(".") === TOML_TABLE))
+  if (entry?.command !== undefined && project === false && headers.some(([, parts]) => parts.join(".") === TOML_TABLE))
     entry = { ...entry, args: keepArgs(entryCommand(text ?? "", null), entryArgs(text ?? "", null, shown), entry) };
   const blocks: Array<[number, number]> = [];
   for (const [index, [first, parts]] of headers.entries()) {
@@ -1171,11 +1275,13 @@ export function planInstall(
     tools?: string | null;
     readOnly?: boolean;
     force?: boolean;
+    url?: string | null;
   },
 ): Change[] {
   const given = absoluteUri(options.settings, options.cwd, options.user);
   const settings = Object.entries(given);
-  const secret = secretOf(given);
+  const url = checkedUrl(options.url);
+  const secret = secretOf({ ...given, ...(url && { url }) });
   const roots: Record<Scope, string> = { project: options.cwd, user: options.home };
   const changes: Change[] = [];
   const printed = new Set<string>();
@@ -1207,16 +1313,7 @@ export function planInstall(
           "--global to write the user config, or keep the credential in the agent's environment",
         { code: "credential_in_project", field: secret },
       );
-    const entry: ServerEntry | null = options.remove
-      ? null
-      : {
-          ...(agent.stdio && { type: "stdio" }),
-          command: options.command,
-          args: [...options.args],
-          ...(settings.length && {
-            env: Object.fromEntries(settings.map(([key, value]) => [`SELFGRAPH_${key.toUpperCase()}`, value])),
-          }),
-        };
+    const [entry, remote] = serverEntries(agent, options, settings, url);
     const notes = agent.notes?.[scope];
     let memory = MEMORY;
     let started: Record<string, string> = {};
@@ -1237,17 +1334,14 @@ export function planInstall(
         const head = rel.endsWith(".mdc") ? MDC_HEAD : "";
         text = mergeBlock(old, block, [NOTES_START, NOTES_END], head, shown, drop, true);
       } else if (rel !== SKILL) {
-        const write = (value: ServerEntry | null) =>
-          agent.key === null
-            ? mergeToml(old, value, shown, drop, mode)
-            : merge(old, agent.key!, value, shown, drop, mode);
+        const write = (value: ServerEntry | RemoteEntry | null) => mergeEntry(old, agent.key, value, shown, drop, mode);
         const previous = previousArgs(old, agent.key, shown);
         if (entry)
           entry.args = [
             ...options.args,
             ...profileFlags(project ? [] : previous, options.tools ?? null, options.readOnly === true),
           ];
-        text = write(entry);
+        text = write(entry ?? remote);
         if (entry && text !== null)
           text = settledEntry(entry, old, text, agent.key, write, !options.existingOnly, printed);
         if (entry && text !== null && project && old) warnings.push(...dropped(old, text, agent.key, shown, mode));

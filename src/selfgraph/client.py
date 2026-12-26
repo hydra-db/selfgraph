@@ -239,6 +239,7 @@ class _ConnectionOptions(TypedDict, total=False):
     store: str | None
     uri: str | None
     auth: str | tuple[str, str] | None
+    auth_env: str | None
     database: str | None
     tenant: str | None
     sub_tenant: str | None

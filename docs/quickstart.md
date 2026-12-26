@@ -56,6 +56,8 @@ These entities derive the ids `person:jane-doe` and `company:acme` from their
   the store when the last of them closes.
   `await graph.namespaces()` lists the ones that hold data, with entity and
   relation counts.
+  For one graph per user or request, see
+  [many users in one app](production.md#many-users-in-one-app).
 
 `SyncSelfGraph` has the same API without `await`. Each method, including those
 under `graph.entities` and the other resources, takes the same parameters and

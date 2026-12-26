@@ -27,6 +27,7 @@ import { checkLlmConfig } from "../src/llm/index.js";
 import {
   bindParams,
   buildLlm,
+  buildStore,
   checkSettings,
   DEFAULT_SETTINGS,
   type GraphSettings,
@@ -1323,6 +1324,37 @@ describe("CLI settings", () => {
     const res = cli([...flags, "entity", "list"], { env });
     expect(res.code).toBe(1);
     expect(res.err).toContain("NOPE_UNSET, named by --llm-api-key-env (or SELFGRAPH_LLM_API_KEY_ENV)");
+  });
+
+  it("reads the store login from the variable auth_env names", () => {
+    const env = {
+      SELFGRAPH_AUTH: "neo4j:from-env",
+      SELFGRAPH_AUTH_ENV: "TEAM_DB_LOGIN",
+      TEAM_DB_LOGIN: "neo4j:named",
+    };
+    const pick = (s: GraphSettings) => [s.auth, s.auth_env];
+    expect(pick(settingsFromEnv({}, env))).toEqual(["neo4j:from-env", "TEAM_DB_LOGIN"]);
+    expect(pick(settingsFromEnv({ auth: "neo4j:flag" }, env))).toEqual(["neo4j:flag", null]);
+    const neo4j = settingsFromEnv({ store: "neo4j", uri: "bolt://127.0.0.1:1" }, env);
+    expect(() => checkSettings({ ...neo4j, auth_env: "bad name" })).toThrow(
+      expect.objectContaining({ code: "invalid_setting", field: "auth_env" }),
+    );
+    vi.stubEnv("TEAM_DB_LOGIN", " ");
+    try {
+      expect(() => buildStore(neo4j)).toThrow(
+        expect.objectContaining({ code: "store_auth_failed", field: "auth_env" }),
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    const res = cli(["--store", "neo4j", "--uri", "bolt://127.0.0.1:1", "entity", "list"], {
+      env: { ...env, TEAM_DB_LOGIN: "" },
+    });
+    expect(res.code).toBe(1);
+    expect(res.err).toContain(
+      "no store login: TEAM_DB_LOGIN, named by --auth-env (or SELFGRAPH_AUTH_ENV), is unset, empty or blank",
+    );
+    expect(res.err).not.toContain("from-env");
   });
 
   it("resolves the store kind", () => {

@@ -107,6 +107,7 @@ export interface GraphSettings {
   store: string | null;
   uri: string | null;
   auth: string | readonly [string, string] | null;
+  auth_env?: string | null;
   database: string | null;
   tenant?: string | null;
   sub_tenant?: string | null;
@@ -144,6 +145,7 @@ export const DEFAULT_SETTINGS: Readonly<GraphSettings> = Object.freeze({
   store: null,
   uri: null,
   auth: null,
+  auth_env: null,
   database: null,
   tenant: null,
   sub_tenant: null,
@@ -177,7 +179,7 @@ export const DEFAULT_SETTINGS: Readonly<GraphSettings> = Object.freeze({
   telemetry_url: null,
 });
 
-type IgnorableSetting = "auth" | "database" | "sqlite_busy_timeout" | "tenant" | "sub_tenant";
+type IgnorableSetting = "auth" | "auth_env" | "database" | "sqlite_busy_timeout" | "tenant" | "sub_tenant";
 const TENANT_SETTINGS = ["tenant", "sub_tenant"] as const;
 const IGNORED_BY_STORE: Record<string, ReadonlyArray<IgnorableSetting>> = {
   neo4j: TENANT_SETTINGS,
@@ -185,10 +187,10 @@ const IGNORED_BY_STORE: Record<string, ReadonlyArray<IgnorableSetting>> = {
   memgraph: TENANT_SETTINGS,
   "hydradb-cloud": TENANT_SETTINGS,
   falkordb: TENANT_SETTINGS,
-  kuzu: ["auth", "database", "sqlite_busy_timeout", ...TENANT_SETTINGS],
-  ladybug: ["auth", "database", "sqlite_busy_timeout", ...TENANT_SETTINGS],
-  sqlite: ["auth", "database", ...TENANT_SETTINGS],
-  postgres: ["auth", "sqlite_busy_timeout", ...TENANT_SETTINGS],
+  kuzu: ["auth", "auth_env", "database", "sqlite_busy_timeout", ...TENANT_SETTINGS],
+  ladybug: ["auth", "auth_env", "database", "sqlite_busy_timeout", ...TENANT_SETTINGS],
+  sqlite: ["auth", "auth_env", "database", ...TENANT_SETTINGS],
+  postgres: ["auth", "auth_env", "sqlite_busy_timeout", ...TENANT_SETTINGS],
 };
 const FALKOR_SCHEMES = ["redis", "rediss", "falkor", "falkors"];
 const FALKOR_ADDRESS = "host:port or a redis://, rediss://, falkor://, or falkors:// URL";
@@ -204,7 +206,10 @@ const ENV_KEYS = [
   "maintenance_prune",
   "output",
 ];
-const KEY_SETTINGS: Array<keyof GraphSettings> = ["llm_api_key", "llm_api_key_env"];
+const KEY_SETTINGS: ReadonlyArray<ReadonlyArray<keyof GraphSettings>> = [
+  ["auth", "auth_env"],
+  ["llm_api_key", "llm_api_key_env"],
+];
 
 /**
  * The namespaces of the graph's store with their counts, and the one the graph reads and writes.
@@ -623,11 +628,10 @@ export function settingsFromEnv(
   env: Record<string, string | undefined> = process.env,
 ): GraphSettings {
   checkOptions("settingsFromEnv", overrides, SETTING_KEYS);
-  const keyed = KEY_SETTINGS.some((key) => overrides[key] != null);
+  const keyed = KEY_SETTINGS.filter((pair) => pair.some((key) => overrides[key] != null)).flat();
   const out: GraphSettings = { ...DEFAULT_SETTINGS };
   for (const key of SETTING_KEYS as Array<keyof GraphSettings>) {
-    const value =
-      overrides[key] ?? (keyed && KEY_SETTINGS.includes(key) ? null : env[`SELFGRAPH_${key.toUpperCase()}`]);
+    const value = overrides[key] ?? (keyed.includes(key) ? null : env[`SELFGRAPH_${key.toUpperCase()}`]);
     if (value != null) Object.assign(out, { [key]: value });
   }
   return out;
@@ -1343,12 +1347,43 @@ export function privateDefault(path: string, kind: string): void {
 }
 
 /**
+ * Check that a setting naming an environment variable holds a valid name.
+ *
+ * @param value (unknown): the setting, or null when unset.
+ * @param field (string): the setting's name.
+ * @return (void): nothing; throws ValidationError when the name is not valid.
+ */
+function requireEnvName(value: unknown, field: string): void {
+  if (value != null && (typeof value !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(value)))
+    throw new ValidationError(`${field} must be an environment variable name`, { code: "invalid_setting", field });
+}
+
+/**
+ * Fill auth from the variable auth_env names, failing when it is unset, empty or blank.
+ *
+ * @param settings (GraphSettings): the resolved settings.
+ * @return (GraphSettings): the settings, with auth read from the environment when auth_env is set.
+ */
+function storeLogin(settings: GraphSettings): GraphSettings {
+  const name = settings.auth_env;
+  if (!name || ignoredSettings(settings).includes("auth_env")) return settings;
+  const value = process.env[name] ?? "";
+  if (!pyStrip(value))
+    throw new StoreError(
+      `no store login: ${name}, named by ${settingHint("auth_env")}, is unset, empty or blank; set ${name} to the login`,
+      { code: "store_auth_failed", field: "auth_env" },
+    );
+  return { ...settings, auth: value };
+}
+
+/**
  * Construct the store the settings name without connecting; unnamed, HydraDB: the server at the URI, else this project's local node.
  *
  * @param settings (GraphSettings): the resolved store configuration.
  * @return (GraphStore): the store.
  */
-export function buildStore(settings: GraphSettings): GraphStore {
+export function buildStore(given: GraphSettings): GraphStore {
+  const settings = storeLogin(given);
   const kind = storeKind(settings);
   for (const key of ignoredSettings(settings)) log(`${key} is ignored by store ${resolvedKind(settings)}`);
   const readOnly = switchSetting(settings.read_only);
@@ -1648,14 +1683,7 @@ export function llmMaxTokens(value: number | string | null): number | null {
  * @return (ParsedLLMConfig | null): the LLM configuration.
  */
 export function buildLlm(settings: GraphSettings): ParsedLLMConfig | null {
-  if (
-    settings.llm_api_key_env != null &&
-    (typeof settings.llm_api_key_env !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(settings.llm_api_key_env))
-  )
-    throw new ValidationError("llm_api_key_env must be an environment variable name", {
-      code: "invalid_setting",
-      field: "llm_api_key_env",
-    });
+  requireEnvName(settings.llm_api_key_env, "llm_api_key_env");
   if (!settings.llm_provider && !settings.llm_model) return null;
   const provider =
     settings.llm_provider || (settings.llm_model?.includes("/") ? settings.llm_model.split("/")[0] : null);
@@ -1747,7 +1775,9 @@ export function checkSettings(settings: GraphSettings): GraphSettings {
   }
   const kind = storeKind(settings);
   if (!STORES.includes(kind)) throw unknownStore(settings);
-  if (kind === "hydradb-cloud") cloudStore(settings.uri || CLOUD_URI, settings);
+  requireEnvName(settings.auth_env, "auth_env");
+  if (kind === "hydradb-cloud")
+    cloudStore(settings.uri || CLOUD_URI, settings.auth_env ? { ...settings, auth: settings.auth_env } : settings);
   else if (!FILE_STORES.includes(kind) && (settings.uri || kind !== "hydradb")) requireStoreUri(kind, settings.uri);
   if (kind === "postgres") requirePostgres(settings.uri!, settings.database);
   if (kind === "hydradb") tenantDatabase(settings.database, settings.tenant, settings.sub_tenant);

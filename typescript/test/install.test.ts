@@ -640,6 +640,61 @@ const json = (path: string): unknown => JSON.parse(readFileSync(path, "utf8"));
 
 beforeAll(buildCli);
 
+it("install --url connects an agent to a running server without writing the token", () => {
+  const SERVER_URL = "https://graph.example.com/mcp";
+  const cases: Array<[string, string, object | null]> = [
+    [
+      "claude",
+      ".mcp.json",
+      { type: "http", url: SERVER_URL, headers: { Authorization: "Bearer ${SELFGRAPH_MCP_TOKEN}" } },
+    ],
+    [
+      "cursor",
+      ".cursor/mcp.json",
+      { url: SERVER_URL, headers: { Authorization: "Bearer ${env:SELFGRAPH_MCP_TOKEN}" } },
+    ],
+    [
+      "gemini",
+      ".gemini/settings.json",
+      { httpUrl: SERVER_URL, headers: { Authorization: "Bearer ${SELFGRAPH_MCP_TOKEN}" } },
+    ],
+    ["codex", ".codex/config.toml", null],
+  ];
+  for (const [agent, rel, entry] of cases) {
+    const where = dirs();
+    const neo4j = ["--store", "neo4j", "--uri", "bolt://db:7687"];
+    expect(install(where, [agent, "--url", SERVER_URL]).code).toBe(0);
+    const text = readFileSync(join(where.project, rel), "utf8");
+    if (entry === null)
+      expect(text).toBe(
+        `[mcp_servers.selfgraph]\nurl = "${SERVER_URL}"\nbearer_token_env_var = "SELFGRAPH_MCP_TOKEN"\n`,
+      );
+    else expect((JSON.parse(text) as { mcpServers: Record<string, unknown> }).mcpServers.selfgraph).toEqual(entry);
+    const user = join(where.home, agent === "claude" ? ".claude.json" : rel);
+    expect(install(where, [agent, "--global", ...neo4j]).code).toBe(0);
+    expect(install(where, [agent, "--global", "--url", SERVER_URL]).code).toBe(0);
+    const remote = readFileSync(user, "utf8");
+    expect([remote.includes("command"), remote.includes("SELFGRAPH_URI")]).toEqual([false, false]);
+    expect(remote).toContain(SERVER_URL);
+    expect(install(where, [agent, "--global", ...neo4j]).code).toBe(0);
+    const local = readFileSync(user, "utf8");
+    expect(local).not.toContain(SERVER_URL);
+    expect(local).toContain("SELFGRAPH_URI");
+    expect(install(where, [agent, "--url", SERVER_URL, "--store", "sqlite"]).err[0]).toBe(
+      "error[invalid_argument]: --url connects to a running server, which reads its own settings; drop --store",
+    );
+    const secret = install(where, [agent, "--url", "https://user:private-pw@graph.example.com/mcp"]);
+    expect([secret.code, secret.err[0]!.startsWith("error[credential_in_project]: --url holds a credential")]).toEqual([
+      2,
+      true,
+    ]);
+    expect(secret.err.join("\n")).not.toContain("private-pw");
+    expect(install(where, [agent, "--url", "graph.example.com"]).err[0]).toBe(
+      "error[invalid_argument]: --url must be an http:// or https:// address, got 'graph.example.com'",
+    );
+  }
+});
+
 it("warns for HydraDB without a token", () => {
   const where = dirs();
   const args = ["install", AGENTS[0]!, "--uri", "bolt://127.0.0.1:7687"];

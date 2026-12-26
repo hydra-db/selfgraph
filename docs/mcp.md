@@ -100,7 +100,9 @@ To move from SQLite to the node later, install Docker, then run
 `selfgraph migrate --start-local` and `selfgraph install --store hydradb`.
 
 A credential (`--auth`, `--llm-api-key`, or a URI with a user or password) is never written
-to a project file. Pass `--global` to write it to your user config.
+to a project file. Pass `--global` to write it to your user config, or name the variable
+that holds it with `--auth-env` or `--llm-api-key-env`
+([credentials](#credentials-in-the-client-config)).
 
 ### User and project configs
 
@@ -178,7 +180,7 @@ and exits at once with status 130. The client launches it from its config:
       "env": {
         "SELFGRAPH_STORE": "neo4j",
         "SELFGRAPH_URI": "bolt://localhost:7687",
-        "SELFGRAPH_AUTH": "neo4j:password",
+        "SELFGRAPH_AUTH_ENV": "NEO4J_LOGIN",
         "SELFGRAPH_NAMESPACE": "default"
       }
     }
@@ -204,6 +206,24 @@ The `env` block also keeps secrets out of `args`.
 
 **Flags work too.** The [CLI connection flags](cli.md#connection-flags) work in
 `args` before `mcp`, as in `["--store", "kuzu", "--uri", "graph.kuzu", "mcp"]`.
+
+### Credentials in the client config
+
+A project file such as `.mcp.json` is often committed, so keep the store login out
+of it. `SELFGRAPH_AUTH_ENV` (`--auth-env`) names the environment variable that holds
+the login, as `SELFGRAPH_LLM_API_KEY_ENV` does for the LLM key. The server reads
+`NEO4J_LOGIN` in the example above from the environment the agent starts it in,
+when the store opens. An unset, empty or blank variable fails then with
+[`store_auth_failed`](errors.md#store_auth_failed), naming the variable. An entry
+with `SELFGRAPH_AUTH` itself belongs in your user config (`install --global`), never
+in a file that is committed. When both are set, `SELFGRAPH_AUTH_ENV` wins, and
+`--auth` or `--auth-env` given as a flag ignores both variables.
+
+The variable has to reach the server. Stdio clients start it with only part of
+their own environment (see **Set variables in `env`** above), so check that yours
+passes it; where it does not, keep the entry with `SELFGRAPH_AUTH` in your user
+config. A server you start yourself, such as one [over HTTP](#over-http), reads
+its own environment.
 
 ### Graph diagrams
 
@@ -343,6 +363,136 @@ exits with status 130 (SIGINT) or 143 (SIGTERM).
   `404` with JSON-RPC error `-32600` (`Session not found`), so the client opens a
   new session. While 10,000 are open, a request that would open another gets
   `503` with `-32603` (`Too many open sessions`); open sessions are unaffected.
+
+### A shared server
+
+One HTTP server can serve a team. Pick what each agent may do with the same flags
+as over stdio:
+
+| Flag | For a shared server |
+|------|---------------------|
+| `--tools write` | Also serve the typed write, evidence, merge, and source tools ([tool profiles](#tool-profiles)). The default `core` serves the reads and `insert_text` and `insert_facts`. |
+| `--read-only` | Serve only the read tools of the profile, pinned to the server's namespace ([read-only mode](#read-only-mode)). |
+| `--pin-namespace` | Keep every session in `--namespace`: no `use_namespace`, no `run_cypher`, and `list_namespaces` lists only it ([pinning](#pinning-the-namespace)). Without it, any client can switch to any namespace in the store. |
+
+```bash
+export SELFGRAPH_MCP_TOKEN=$(openssl rand -hex 32)
+selfgraph --store neo4j --uri bolt://db:7687 --auth-env NEO4J_LOGIN --namespace team \
+  mcp --transport http --tools write --pin-namespace --allowed-host graph.example.com
+```
+
+Every client sends the same token, so the server cannot tell them apart. Run one
+server per namespace, or per group that may see the same data.
+
+### Connect an agent
+
+`selfgraph install <agent> --url URL` writes an entry for a running server instead
+of one that starts it. The entry reads the token from `SELFGRAPH_MCP_TOKEN` in the
+agent's environment, so it never holds the token and can go in a project file:
+
+```bash
+selfgraph install claude --url https://graph.example.com/mcp
+```
+
+```json
+{
+  "mcpServers": {
+    "selfgraph": {
+      "type": "http",
+      "url": "https://graph.example.com/mcp",
+      "headers": { "Authorization": "Bearer ${SELFGRAPH_MCP_TOKEN}" }
+    }
+  }
+}
+```
+
+| Agent | Entry |
+|-------|-------|
+| `claude` | `"type": "http"`, `"url"`, and `"headers"` with `${SELFGRAPH_MCP_TOKEN}` |
+| `cursor` | `"url"` and `"headers"` with `${env:SELFGRAPH_MCP_TOKEN}` |
+| `vscode` | `"type": "http"`, `"url"`, and `"headers"` with `${env:SELFGRAPH_MCP_TOKEN}` |
+| `gemini` | `"httpUrl"` and `"headers"` with `${SELFGRAPH_MCP_TOKEN}` |
+| `windsurf` | `"serverUrl"` and `"headers"` with `${env:SELFGRAPH_MCP_TOKEN}` |
+| `codex` | `url` and `bearer_token_env_var = "SELFGRAPH_MCP_TOKEN"` |
+
+Set `SELFGRAPH_MCP_TOKEN` where the agent starts, such as your shell profile. The
+URL must start with `http://` or `https://`; one with a user or password in it is a
+credential and goes only to a user config (`--global`). `--url` takes no connection
+flag, `--tools`, or `--read-only`, since the server has its own. A rerun without
+`--url` turns the entry back into one that starts a local server.
+
+### Connect from code
+
+Any MCP client that speaks streamable HTTP can connect. Send the token in the
+`Authorization` header:
+
+```python
+import os
+
+from mcp import ClientSession
+from mcp.client.streamable_http import streamablehttp_client
+
+
+async def retrieve(question: str) -> str:
+    headers = {"Authorization": f"Bearer {os.environ['SELFGRAPH_MCP_TOKEN']}"}
+    async with streamablehttp_client("https://graph.example.com/mcp", headers=headers) as (read, write, _):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            result = await session.call_tool("retrieve", {"query": question})
+            return result.content[0].text
+```
+
+```ts
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+
+const transport = new StreamableHTTPClientTransport(new URL("https://graph.example.com/mcp"), {
+  requestInit: { headers: { Authorization: `Bearer ${process.env.SELFGRAPH_MCP_TOKEN}` } },
+});
+const client = new Client({ name: "my-app", version: "1.0.0" });
+await client.connect(transport);
+const result = await client.callTool({ name: "retrieve", arguments: { query: "who works at Acme" } });
+await client.close();
+```
+
+### Deploy behind TLS
+
+Keep the server on a loopback address and put a TLS proxy in front, so the token
+never crosses the network in plain text. A systemd unit, with the token and the
+store login in a file only root reads:
+
+```text
+# /etc/systemd/system/selfgraph-mcp.service
+[Unit]
+Description=SelfGraph MCP server
+After=network-online.target
+
+[Service]
+User=selfgraph
+EnvironmentFile=/etc/selfgraph/mcp.env
+ExecStart=/opt/selfgraph/bin/selfgraph --store neo4j --uri bolt://db:7687 --auth-env NEO4J_LOGIN \
+  --namespace team mcp --transport http --port 8765 --tools write --pin-namespace \
+  --allowed-host graph.example.com
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+`/etc/selfgraph/mcp.env` (mode 0600) holds `SELFGRAPH_MCP_TOKEN=...`,
+`NEO4J_LOGIN=neo4j:...`, and `SELFGRAPH_TELEMETRY=false` if you want it off. Caddy
+gets a certificate and forwards to the server:
+
+```text
+graph.example.com {
+    reverse_proxy 127.0.0.1:8765
+}
+```
+
+The server stops on SIGTERM with status 143, which systemd treats as a failure, so
+add `SuccessExitStatus=143` under `[Service]` if you restart it often. The proxy
+forwards `Host: graph.example.com`, which `--allowed-host` accepts. See
+[Running in production](production.md) for the rest of the checklist.
 
 ## Instructions
 

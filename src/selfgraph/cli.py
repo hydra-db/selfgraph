@@ -158,6 +158,10 @@ _MAINTENANCE_PRUNE_HELP = (
 _TOOLS_HELP = "tool profile to serve: core, write, admin, or all (default $SELFGRAPH_TOOLS, else core)"
 _INSTALL_TOOLS_HELP = "tool profile the server serves: core, write, admin, or all (default: a global entry's or core)"
 _INSTALL_READ_ONLY_HELP = "serve only the read tools; a global entry that already is stays read-only"
+_INSTALL_URL_HELP = (
+    "connect to a running HTTP server at this address instead of starting one; the agent sends the bearer token "
+    "from SELFGRAPH_MCP_TOKEN in its own environment"
+)
 _NO_SCHEMA = "no schema set; pass --schema FILE or SELFGRAPH_SCHEMA"
 _OBJECT_TYPES = {
     "entities": "Entity",
@@ -1553,6 +1557,7 @@ def _add_globals(p: argparse.ArgumentParser, *, nested: bool = False, listed: bo
                 "password for the default user; hydradb-cloud takes the API key; ignored by kuzu, ladybug, and sqlite"
             },
         ),
+        ("--auth-env", {"help": "environment variable holding the --auth value, which must be set"}),
         (
             "--database",
             {
@@ -1728,6 +1733,7 @@ def build_parser() -> argparse.ArgumentParser:
     ins.add_argument("--force", action="store_true", help="overwrite skill files edited since install wrote them")
     ins.add_argument("--tools", help=_INSTALL_TOOLS_HELP)
     ins.add_argument("--read-only", action="store_true", default=None, help=_INSTALL_READ_ONLY_HELP)
+    ins.add_argument("--url", help=_INSTALL_URL_HELP)
     _add_globals(ins, nested=True, listed=True)
     ins.set_defaults(func=None)
     analyze_help = "index this folder's code and docs, set up an agent to read the graph, and print a first query"
@@ -2770,6 +2776,12 @@ def _planned(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
     @param settings (GraphSettings): the effective settings, including inherited environment variables.
     @return (list[Change]): the planned changes.
     """
+    url = getattr(args, "url", None)
+    if url is not None and given:
+        flag = next(iter(given)).replace("_", "-")
+        raise ValidationError(
+            f"--url connects to a running server, which reads its own settings; drop --{flag}", field="url"
+        )
     command, server_args = server_command()
     changes = plan_install(
         args.agents,
@@ -2777,7 +2789,9 @@ def _planned(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
         remove=args.remove,
         command=command,
         args=server_args,
-        settings={
+        settings={}
+        if url
+        else {
             **_env_store(given, settings),
             **{key: value for key, value in given.items() if key not in ("tools", "read_only")},
         },
@@ -2786,6 +2800,7 @@ def _planned(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
         tools=settings.tools if getattr(args, "tools", None) is not None else None,
         read_only=getattr(args, "read_only", None) is True,
         force=args.force,
+        url=url,
     )
     missing = None if args.remove else missing_server_packages([c.store for c in changes if c.store])
     if missing:
@@ -2821,7 +2836,8 @@ def _apply(args: argparse.Namespace, changes: list[Change], settings: GraphSetti
     @return (None): nothing.
     """
     print("\n".join(apply_changes(changes, dry_run=args.dry_run)), flush=True)
-    if changes and not args.remove and settings.uri and store_kind(settings) == "hydradb":
+    remote = getattr(args, "url", None) or settings.auth_env
+    if changes and not args.remove and settings.uri and store_kind(settings) == "hydradb" and not remote:
         auth = parse_auth(settings.auth)
         if auth is None or not auth[1].strip():
             print(f"warning: {HYDRADB_INSTALL_WARNING}", file=sys.stderr)
@@ -2865,6 +2881,7 @@ async def _build_first_graph(settings: GraphSettings, cwd: str | None) -> tuple[
 _ANALYZE_KEYS = (
     *_ARG_SETTINGS,
     "auth",
+    "auth_env",
     "start_local",
     "schema",
     "schema_mode",
