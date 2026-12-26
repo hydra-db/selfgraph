@@ -119,8 +119,9 @@ HINTS: dict[ErrorCode, str] = {
     ),
     "schema_required": (
         "Strict schema mode, exporting the schema, or suggesting what it lacks needs a schema. Pass one: the "
-        "`schema` option, `--schema`, or a schema stored in the namespace. Do not switch to schema mode `warn` "
-        "unless the user asks."
+        "`schema` option, or `--schema` when you start the CLI or MCP server. Or store one in the namespace, which "
+        "a graph or server opened later without a schema loads: the first write of a graph opened with a schema "
+        "stores it. Do not switch to schema mode `warn` unless the user asks."
     ),
     "schema_violation": (
         "The write contains facts that do not match the strict schema. Correct the types, properties, "
@@ -336,6 +337,46 @@ HINTS: dict[ErrorCode, str] = {
         "keeps the original error with any credentials masked. Report it with the message if it persists."
     ),
 }
+WarningCode = Literal[
+    "unknown_entity_type",
+    "unknown_relation_type",
+    "endpoint_type_violation",
+    "missing_required_property",
+    "property_type_mismatch",
+    "property_rule_violation",
+    "cardinality_violation",
+    "contradiction",
+    "contradiction_out_of_order",
+    "relation_superseded",
+    "relation_reasserted",
+    "preference_superseded",
+    "preference_value_changed",
+    "dropped_off_schema",
+    "entity_merged",
+    "merge_self_loop",
+    "certified_kept",
+    "certified_dropped",
+    "certified_deleted",
+    "fact_retired_by_source",
+    "placeholder_created",
+    "duplicate_name",
+    "rows_folded",
+    "extraction_partial_failure",
+    "dropped_reserved_relation",
+    "prompts_ignored",
+    "basic_extraction",
+    "ner_extraction",
+    "caseless_script",
+    "source_skipped",
+    "source_failed",
+    "folder_conflict",
+    "extraction_settings_changed",
+    "source_unchanged",
+    "grammar_missing",
+    "credential_file_readable",
+    "redacted",
+    "quote_not_in_source",
+]
 WARNING_HINTS: dict[str, str] = {
     "unknown_entity_type": (
         "An entity's type is not in the schema. Use a type the schema lists, or ask the user to add the type "
@@ -428,7 +469,8 @@ WARNING_HINTS: dict[str, str] = {
     ),
     "extraction_partial_failure": (
         "Some extraction calls or items failed, and the rest was inserted. The message names the failure, the "
-        "source, and the chunk. Insert that chunk again once the cause is fixed."
+        "source, and the chunk. Once the cause is fixed, run the same insert again: it extracts the incomplete "
+        "version again, so the failed chunks are retried."
     ),
     "dropped_reserved_relation": (
         "A relation or decision step used a reserved type, so it was dropped. Use another relation type."

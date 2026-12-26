@@ -44,12 +44,15 @@ breaking change.
   true only for a `TransientError`.
 - `docs`: a link to the code's section below, at the installed release (tag
   `v<version>` for Python, `ts-v<version>` for TypeScript).
-- `agent_guide`: the absolute path of the same section in the copy of this page
+- `agent_guide` (TypeScript `agentGuide`): the absolute path of the same section in the copy of this page
   installed with the package, readable without a network:
   `<site-packages>/selfgraph/errors.md#<code>` for Python,
   `<node_modules>/@hydradb/selfgraph/errors.md#<code>` for TypeScript. Run from
   a source checkout, it points at the checkout's `docs/errors.md`. The
   package also installs `skill/SKILL.md` with task-specific references and examples.
+- In TypeScript, compare `error.code` rather than using `instanceof`: the ESM and
+  CommonJS builds each define their own classes, so an error thrown by one is
+  not an instance of the other's class.
 - `to_dict()` (TypeScript `toJSON()`): the fields above with the message and
   class name, as the MCP server returns them. `field` is left out when there
   is none.
@@ -122,8 +125,10 @@ SDK's `embedder` option. Do not switch to another tier unless the user asks.
 #### `schema_required`
 
 Strict schema mode, exporting the schema, or suggesting what it lacks needs a
-schema. Pass one: the `schema` option, `--schema`, or a schema stored in the
-namespace. Do not switch to schema mode `warn` unless the user asks.
+schema. Pass one: the `schema` option, or `--schema` when you start the CLI or
+MCP server. Or store one in the namespace, which a graph or server opened later
+without a schema loads: the first write of a graph opened with a schema stores
+it. Do not switch to schema mode `warn` unless the user asks.
 
 #### `schema_violation`
 
@@ -531,6 +536,12 @@ name a value's type as JSON does (`string`, `number`, `boolean`, `null`, `array`
 | Any other value JSON cannot hold, such as an instance of a class `Foo` | `<field> cannot hold Foo values; use plain JSON` |
 | A time outside years 1 to 9999 | `<field> is outside the representable datetime range` |
 
+In Python, the input models that go inside another one, such as `EntityInput`
+or `RelationInput`, are plain pydantic models: building one directly with a bad
+value raises pydantic's own `ValidationError`, not SelfGraph's. Pass the same
+values as dicts in `insert.facts`, or build an `Extraction` around them, to get
+SelfGraph's `ValidationError` with its `field`.
+
 ### LLM and prompts
 
 | Situation | Message |
@@ -766,8 +777,9 @@ one, since nothing is lost.
 #### `extraction_partial_failure`
 
 Some extraction calls or items failed, and the rest was inserted. The message
-names the failure, the source, and the chunk. Insert that chunk again once the
-cause is fixed.
+names the failure, the source, and the chunk. Once the cause is fixed, run the
+same insert again: it extracts the incomplete version again, so the failed
+chunks are retried.
 
 A failed extraction call is also logged at WARNING on the `selfgraph` logger.
 
@@ -928,8 +940,13 @@ warnings in warn mode, maintenance summaries, and schema conversion notes.
 | Library | shown | hidden |
 | CLI | stderr | stderr |
 
-- **Python:** the standard `selfgraph` logger. Configure or silence it with
-  `logging.getLogger("selfgraph")`.
+- **Python:** the standard `selfgraph` logger and its children, one per module,
+  such as `selfgraph.retrieval` or `selfgraph.stores.kuzu`. Configure or silence
+  them all with `logging.getLogger("selfgraph")`, or one part with its child.
+  With no logging set up, warnings go to stderr as `selfgraph: <message>`. The
+  SDK leaves the settings of other loggers, such as `neo4j`, `mcp`, and
+  `litellm`, as they are. A graph dropped without `close()` emits a
+  `ResourceWarning` that names its store.
 - **TypeScript:** `setLogger(fn)` receives each `(message, level)`, with level
   `"warning"` or `"info"`. `setLogger(null)` silences it. `setLogger(undefined)`
   restores the default, which writes warnings to stderr as

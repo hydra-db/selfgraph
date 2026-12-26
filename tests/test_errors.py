@@ -1,6 +1,8 @@
 import ast
 import asyncio
 import errno
+import gc
+import logging
 import os
 import pathlib
 import re
@@ -18,6 +20,7 @@ import pytest
 from helpers import DriverError, FakeLLM, error_links, new_graph, rows_cypher, run, skip_without_cypher, unique_ns
 
 from selfgraph import (
+    ConflictError,
     Extraction,
     HydraDBCloudStore,
     HydraDBStore,
@@ -26,6 +29,7 @@ from selfgraph import (
     Neo4jStore,
     NotFoundError,
     SelfGraph,
+    SQLiteStore,
     StoreError,
     TransientError,
     ValidationError,
@@ -162,7 +166,7 @@ def test_falkordb_warns_once_when_it_cannot_read_the_resultset_size(monkeypatch,
     store = _busy_falkordb(monkeypatch, _RowsGraph(), RuntimeError("no permissions"))
     for _ in range(2):
         assert len(run(store.run_cypher("RETURN 1")).rows) == 3
-    assert [(r.levelname, r.getMessage()) for r in caplog.records if r.name == "selfgraph"] == [
+    assert [(r.levelname, r.getMessage()) for r in caplog.records if r.name == "selfgraph.stores.falkordb"] == [
         (
             "WARNING",
             "could not read RESULTSET_SIZE from FalkorDB at localhost:6379, so run_cypher cannot tell when the server "
@@ -290,7 +294,7 @@ def test_a_failed_batch_endpoint_lookup_falls_back_and_is_logged_at_debug(caplog
     relation = RelationInput(from_entity="t:a", type="R", to_entity="t:b")
     with caplog.at_level("DEBUG", logger="selfgraph"):
         assert run(_ops._prefetch_endpoints(probe, "ns", [relation], 0, set())) == (1, None)
-    assert [(r.levelname, r.getMessage()) for r in caplog.records if r.name == "selfgraph"] == [
+    assert [(r.levelname, r.getMessage()) for r in caplog.records if r.name == "selfgraph._ops"] == [
         ("DEBUG", "batch endpoint lookup failed, so endpoints are checked one at a time: batch refused")
     ]
 
@@ -313,7 +317,7 @@ def test_a_failed_kuzu_interrupt_is_logged_at_debug_and_still_cancels(caplog, er
 
     with caplog.at_level("DEBUG", logger="selfgraph"):
         run(go())
-    assert [(r.levelname, r.getMessage()) for r in caplog.records if r.name == "selfgraph"] == [
+    assert [(r.levelname, r.getMessage()) for r in caplog.records if r.name == "selfgraph.stores.kuzu"] == [
         ("DEBUG", "could not interrupt a cancelled statement: no interrupt")
     ]
 
@@ -1029,3 +1033,119 @@ def test_the_install_command_outside_a_tool_installs_into_the_running_interprete
     monkeypatch.setattr(sys, "executable", "/venv/bin/python")
     monkeypatch.setattr("selfgraph.errors.on_path", lambda name: uv if name == "uv" else None)
     assert install_command("kuzu") == expected
+
+
+def test_a_deleted_id_says_it_was_deleted_and_suggests_nothing():
+    g = new_graph(namespace=unique_ns("deleted"))
+    run(g.insert.facts({"entities": [{"type": "Person", "name": n} for n in ("Ann", "Ana")]}))
+    run(g.entities.delete("person:ana"))
+    with pytest.raises(NotFoundError) as raised:
+        run(g.neighbors("person:ana"))
+    assert str(raised.value) == f"Entity 'person:ana' does not exist in namespace {g.namespace!r}; it was deleted"
+    run(g.close())
+
+
+def test_a_create_that_shares_an_id_names_the_stored_entity():
+    g = new_graph(namespace=unique_ns("same-id"))
+    run(g.entities.create(type="Language", name="C++"))
+    with pytest.raises(ConflictError) as raised:
+        run(g.entities.create(type="Language", name="C plus plus"))
+    assert str(raised.value) == (
+        "Entity 'language:c-plus-plus' already exists as 'C++', which has the same id as 'C plus plus'"
+    )
+    run(g.close())
+
+
+def test_a_failing_context_renderer_raises_a_coded_error_with_its_cause():
+    g = new_graph(namespace=unique_ns("renderer"))
+    run(g.insert.facts({"entities": [{"type": "Person", "name": "Ann"}]}))
+    with pytest.raises(ValidationError) as raised:
+        run(g.retrieve("Ann", context_format=lambda data: data.missing))
+    assert (raised.value.field, type(raised.value.__cause__)) == ("context_format", AttributeError)
+    assert str(raised.value).startswith("context renderer failed: ")
+    run(g.close())
+
+
+def test_a_number_as_row_event_time_says_what_is_accepted():
+    g = new_graph(namespace=unique_ns("row-time"))
+    rel = {"from_entity": "person:ann", "type": "KNOWS", "to_entity": "person:bob", "event_time": True}
+    facts = {"entities": [{"type": "Person", "name": n} for n in ("Ann", "Bob")], "relations": [rel]}
+    with pytest.raises(ValidationError, match=r"event_time: expected an ISO 8601 string or a datetime, got boolean"):
+        run(g.insert.facts(facts))
+    run(g.close())
+
+
+def test_an_unsafe_integer_names_its_property_and_no_rounded_value():
+    g = new_graph(namespace=unique_ns("unsafe-int"))
+    entity = {"type": "Person", "name": "Cy", "properties": {"big": 9007199254740993.0}}
+    with pytest.raises(ValidationError) as raised:
+        run(g.insert.facts({"entities": [entity]}))
+    message = "entity property and external id integer is outside the safe range; store 'big' as a string"
+    assert (str(raised.value), raised.value.field) == (message, "big")
+    run(g.close())
+
+
+def test_a_store_object_in_from_env_says_to_pass_it_to_selfgraph():
+    with pytest.raises(ValidationError) as raised:
+        SelfGraph.from_env(store=SQLiteStore(":memory:"))
+    assert (raised.value.code, raised.value.field) == ("invalid_setting", "store")
+    assert str(raised.value) == (
+        "store takes a store name such as 'sqlite', got SQLiteStore; pass a store object to SelfGraph(...) instead"
+    )
+
+
+def test_a_nul_in_a_path_is_a_validation_error(tmp_path):
+    for make in (lambda: SQLiteStore("a\0b"), lambda: KuzuStore("a\0b")):
+        with pytest.raises(ValidationError, match="^path cannot hold a NUL character$"):
+            make()
+    g = SelfGraph(SQLiteStore(":memory:"))
+    with pytest.raises(ValidationError, match="^roots cannot hold a NUL character$"):
+        run(g.code.index(str(tmp_path / "a\0b")))
+    run(g.close())
+
+
+def test_library_warnings_carry_an_origin_and_host_loggers_stay_as_they_are(monkeypatch, capsys):
+    from selfgraph import CypherStore, retrieval
+
+    monkeypatch.setattr(logging.getLogger(), "handlers", [])
+    retrieval._log.warning("kept apart")
+    notifications = logging.getLogger("neo4j.notifications")
+    level = notifications.level
+    CypherStore("bolt://127.0.0.1:1")
+    assert (retrieval._log.name, capsys.readouterr().err, notifications.level) == (
+        "selfgraph.retrieval",
+        "selfgraph: kept apart\n",
+        level,
+    )
+
+
+def test_a_graph_dropped_without_close_warns_naming_its_store():
+    graph = SelfGraph(SQLiteStore(":memory:"))
+    with pytest.warns(ResourceWarning, match="^SelfGraph on SQLiteStore was not closed"):
+        del graph
+        gc.collect()
+
+
+def test_a_record_read_back_prints_without_empty_write_fields():
+    g = new_graph(namespace=unique_ns("repr"))
+    run(g.insert.facts({"entities": [{"type": "Person", "name": "Ann"}]}))
+    shown = repr(run(g.entities.get("person:ann")))
+    assert shown.startswith("Entity(id='person:ann', type='Person', name='Ann'")
+    assert "warnings" not in shown and "outcome" not in shown
+    run(g.close())
+
+
+def test_a_custom_extractor_can_report_its_own_warning_code():
+    from selfgraph import EntityInput, Extraction, InsertWarning
+
+    class Custom:
+        async def extract(self, document):
+            return Extraction(entities=[EntityInput(type="Person", name="Ann")])
+
+        def pop_warnings(self):
+            return [InsertWarning(code="my_check", message="odd text")]
+
+    graph = new_graph(namespace=unique_ns("customcode"), extractor=Custom())
+    result = run(graph.insert.text("Ann is here."))
+    assert [e.id for e in result.entities] == ["person:ann"]
+    assert "my_check" in {w.code for w in result.warnings}

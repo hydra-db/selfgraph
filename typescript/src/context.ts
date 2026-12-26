@@ -1,4 +1,4 @@
-import { ValidationError } from "./errors.js";
+import { errorMessage, SelfGraphError, ValidationError } from "./errors.js";
 import { contextPayload, quoteFence } from "./internal/payload.js";
 import type { ContextData, ContextLabel, ContextRecord } from "./models.js";
 
@@ -50,7 +50,16 @@ function renderContext(format: ContextFormat | ContextRenderer, data: ContextDat
     case "json":
       return JSON.stringify(data.records);
     default: {
-      const rendered = format(data);
+      let rendered: unknown;
+      try {
+        rendered = format(data);
+      } catch (exc) {
+        if (exc instanceof SelfGraphError) throw exc;
+        throw new ValidationError(`context renderer failed: ${errorMessage(exc)}`, {
+          cause: exc,
+          field: "context_format",
+        });
+      }
       if (typeof rendered !== "string") {
         throw new ValidationError("context renderer must return a string", { field: "context_format" });
       }

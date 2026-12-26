@@ -1185,4 +1185,4 @@ tombstone, so its record cannot be recovered, and overwritten retirement history
 is not kept. A delete-triggered restoration is visible as a new relation revision.
 Deleted preferences and decisions are not listed.
 Returned records reflect their stored values, not their historical values.
-TypeScript uses `await graph.diff(since, until, { entity })`. Both SDKs return the same fields.
+TypeScript uses `await graph.diff(since, until, { entity })`, or `await graph.diff(since, { entity })` with no `until`. Both SDKs return the same fields.

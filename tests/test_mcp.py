@@ -427,7 +427,7 @@ def test_source_tools_list_get_retire_and_erase():
 def test_server_metadata_tools_and_annotations(server):
     version = getattr(server, "version", None) or server._mcp_server.version
     assert version == selfgraph.__version__
-    assert logging.getLogger("mcp").getEffectiveLevel() == logging.WARNING
+    assert logging.getLogger("mcp").level == logging.NOTSET
     listed = run(server.list_tools())
     names = [t.name for t in listed]
     assert len(names) == len(TOOL_NAMES) == 63

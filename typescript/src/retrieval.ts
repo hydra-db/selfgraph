@@ -52,6 +52,7 @@ import type {
   Preference,
   Relation,
   RelationConflict,
+  RetrievalReason,
   RetrievalResult,
   SearchHit,
   SearchPassage,
@@ -94,7 +95,11 @@ async function flagsPartial<T extends { truncated?: boolean }>(read: () => Promi
 }
 
 /** Explain an empty read. @param store (GraphPrimitives): reader. @param ns (string): namespace. @param fallback (string): populated reason. @return (Promise<string>): reason. */
-async function emptyReason(store: GraphPrimitives, ns: string, fallback: string): Promise<string> {
+async function emptyReason<T extends string>(
+  store: GraphPrimitives,
+  ns: string,
+  fallback: T,
+): Promise<T | "empty_graph"> {
   if (store.seedCandidates) return fallback;
   const counts = await Promise.all(
     [L_ENTITY, L_SOURCE, L_TRACE].map((label) => store.matchNodes(ns, label, { limit: 1 })),
@@ -3380,7 +3385,7 @@ async function run(
   const [context, records] = fitContext(format, { subgraph, records: admitted }, prompt, budgetTokens, countTokens);
   const evidence = records.flatMap(({ labels: _, n, ...rest }) => (n === null ? [] : [{ n, ...rest }]));
 
-  const reason = records.length
+  const reason: RetrievalReason | null = records.length
     ? null
     : !seedsScored.length
       ? await emptyReason(store, ns, "no_seeds_matched")

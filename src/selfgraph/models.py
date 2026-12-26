@@ -22,7 +22,7 @@ from pydantic import (
 )
 from pydantic import ValidationError as PydanticValidationError
 
-from .errors import ValidationError
+from .errors import ValidationError, WarningCode
 from .ids import (
     _PROTO_KEY_ERROR,
     MAX_SAFE_INTEGER,
@@ -540,15 +540,27 @@ class Evidence(BaseModel):
     )
 
 
+class _ShortRepr(BaseModel):
+    def __repr_args__(self) -> Any:
+        """Name only the fields set away from their default, so a record read back shows no empty write fields.
+
+        @return (Any): the (name, value) pairs repr and str print.
+        """
+        for name, info in type(self).model_fields.items():
+            value = getattr(self, name)
+            if info.repr and (info.is_required() or value != info.get_default(call_default_factory=True)):
+                yield name, value
+
+
 class InsertWarning(BaseModel):
-    code: str = Field(description="The warning code; docs/errors.md has a section for each.")
+    code: SkipValidation[WarningCode] = Field(description="The warning code; docs/errors.md has a section for each.")
     message: str = Field(description="What happened, naming the ids involved.")
     source_id: str | None = Field(default=None, description="The source the warning is about, if any.")
     chunk_id: str | None = Field(default=None, description="The chunk the warning is about, if any.")
     merge_id: str | None = Field(default=None, description="The merge record to pass to unmerge, for entity_merged.")
 
 
-class Entity(BaseModel):
+class Entity(_ShortRepr):
     warnings: list[InsertWarning] = Field(
         default_factory=list, description="Warnings this write call raised; empty when the record is read back."
     )
@@ -587,7 +599,7 @@ class StatusChange(BaseModel):
     at: datetime = Field(description="When the new status was written.")
 
 
-class Relation(BaseModel):
+class Relation(_ShortRepr):
     warnings: list[InsertWarning] = Field(
         default_factory=list, description="Warnings this write call raised; empty when the record is read back."
     )
@@ -630,7 +642,7 @@ class CorrectedRelation(BaseModel):
     )
 
 
-class Preference(BaseModel):
+class Preference(_ShortRepr):
     warnings: list[InsertWarning] = Field(
         default_factory=list, description="Warnings this write call raised; empty when the record is read back."
     )
@@ -678,7 +690,7 @@ class DecisionStep(BaseModel):
     to_entity: str = Field(description="The id of the relation's end entity.")
 
 
-class DecisionTrace(BaseModel):
+class DecisionTrace(_ShortRepr):
     warnings: list[InsertWarning] = Field(
         default_factory=list, description="Warnings this write call raised; empty when the record is read back."
     )
@@ -892,7 +904,7 @@ class HeldFact(BaseModel):
     chunk_id: str | None = Field(default=None, description="The chunk the fact was extracted from.")
 
 
-class InsertResult(BaseModel):
+class InsertResult(_ShortRepr):
     source_id: str | None = Field(default=None, description="The source the facts were read from, if any.")
     source_version: str | None = Field(default=None, description="The version of the source text this insert stored.")
     created_at: datetime = Field(description="When the insert ran.")
@@ -1231,7 +1243,7 @@ def _facts_time(value: object) -> object:
     if value is None or isinstance(value, datetime):
         return value
     if not isinstance(value, str | date):
-        raise ValueError("Invalid input")
+        raise ValueError(f"expected an ISO 8601 string or a datetime, got {type_name(value)}")
     from ._ops import parse_time
 
     try:
@@ -1643,7 +1655,7 @@ class RelationConflict(BaseModel):
     relations: list[str]
 
 
-class RetrievalResult(BaseModel):
+class RetrievalResult(_ShortRepr):
     reason: str | None = None
     query: str
     strategy: str
@@ -1705,7 +1717,7 @@ class SearchHit(BaseModel):
     passage: SearchPassage | None = None
 
 
-class SearchResult(BaseModel):
+class SearchResult(_ShortRepr):
     reason: str | None = None
     query: str
     hits: list[SearchHit] = Field(default_factory=list)

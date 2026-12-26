@@ -310,6 +310,26 @@ export function validateOwnId(kind: string, oid: unknown): void {
 }
 
 /**
+ * Reject an update whose every given field is null, which keeps the stored value, naming the fields and clear.
+ *
+ * @param fields (object): the update options as given.
+ * @param keeps (readonly string[] | null): the fields where null keeps the value, or null for every field.
+ * @param clearable (readonly string[]): the fields the method's clear option removes.
+ */
+export function requireNonNull(
+  fields: object,
+  keeps: readonly string[] | null,
+  clearable: readonly string[] = [],
+): void {
+  const given = Object.entries(fields).filter(([, value]) => value !== undefined);
+  if (!given.length || given.some(([key, value]) => value !== null || (keeps !== null && !keeps.includes(key)))) return;
+  const names = given.map(([key]) => key);
+  const cleared = names.filter((name) => clearable.includes(name));
+  const remove = cleared.length ? `; list ${cleared.join(", ")} in clear to remove the value` : "";
+  throw new ValidationError(`nothing to update; null keeps the stored value of ${names.join(", ")}${remove}`);
+}
+
+/**
  * Reject an update that names no field to change.
  *
  * @param changes (T): the fields the update sets or clears.
@@ -1453,9 +1473,16 @@ const SUGGEST_SCAN = 500;
  * @param runner (Runner): the store.
  * @param ns (string): namespace.
  * @param eid (string): the missing entity id.
- * @return (Promise<NotFoundError>): the error, naming the namespace, and the suggestion when an id is close.
+ * @return (Promise<NotFoundError>): the error, naming the namespace, and the suggestion when an id is close; a deleted id gets no suggestion.
  */
 export async function missingEntity(runner: Runner, ns: string, eid: string): Promise<NotFoundError> {
+  if ((await nodesWhere(runner, ns, L_TOMBSTONE, "target_id", [eid], { kind: "entity" })).length) {
+    return new NotFoundError(
+      "Entity",
+      eid,
+      `Entity ${pyRepr(eid)} does not exist in namespace ${pyRepr(ns)}; it was deleted`,
+    );
+  }
   const cut = eid.indexOf(":");
   const [kind, name] = cut < 0 ? [eid, ""] : [eid.slice(0, cut), eid.slice(cut + 1)];
   const chars = Array.from(name);
@@ -1931,7 +1958,10 @@ export async function createEntity(
   await schemaCheck?.(runner, { entities: [{ id: args.id ? eid : null, type, name, properties }], relations: [] });
   await runner.lockNode(ns, L_ENTITY, eid);
   const held = await getEntity(runner, ns, eid);
-  if (held !== null && !held.placeholder) throw new ConflictError("Entity", eid);
+  if (held !== null && !held.placeholder) {
+    const same = held.name === name ? "" : ` as ${pyRepr(held.name)}, which has the same id as ${pyRepr(name)}`;
+    throw new ConflictError("Entity", eid, `Entity ${pyRepr(eid)} already exists${same}`);
+  }
   const ts = now();
   const props = encodeEntityProps({
     ns,

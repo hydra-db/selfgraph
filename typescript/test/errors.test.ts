@@ -684,6 +684,122 @@ it("stops a FalkorDB write once its lease is not renewed", async () => {
   }
 });
 
+describe("small error and message fixes", () => {
+  const open = freshGraphs(KUZU_SPEC, "small");
+  const failure = async (call: Promise<unknown>) =>
+    (await call.then(
+      () => null,
+      (e: unknown) => e,
+    )) as { message: string; code: string; field?: string; cause?: unknown } | null;
+
+  it("says a deleted id was deleted and suggests nothing", async () => {
+    const g = open();
+    await g.insert.facts({ entities: ["Ann", "Ana"].map((name) => ({ type: "Person", name })) });
+    await g.entities.delete("person:ana");
+    expect((await failure(g.neighbors("person:ana")))?.message).toBe(
+      `Entity 'person:ana' does not exist in namespace '${g.namespace}'; it was deleted`,
+    );
+  });
+
+  it("names the stored entity when a create shares its id", async () => {
+    const g = open();
+    await g.entities.create("C++", "Language");
+    expect((await failure(g.entities.create("C plus plus", "Language")))?.message).toBe(
+      "Entity 'language:c-plus-plus' already exists as 'C++', which has the same id as 'C plus plus'",
+    );
+  });
+
+  it("wraps a failing context renderer with its field and cause", async () => {
+    const g = open();
+    await g.insert.facts({ entities: [{ type: "Person", name: "Ann" }] });
+    const exc = await failure(
+      g.retrieve("Ann", {
+        context_format: () => {
+          throw new RangeError("boom");
+        },
+      }),
+    );
+    expect([exc?.message, exc?.field, exc?.cause instanceof RangeError]).toEqual([
+      "context renderer failed: boom",
+      "context_format",
+      true,
+    ]);
+  });
+
+  it("treats null options as no options", async () => {
+    const g = open();
+    await g.insert.facts({ entities: [{ type: "Person", name: "Ann" }] });
+    expect((await g.retrieve("Ann", null as never)).seeds[0]?.id).toBe("person:ann");
+    expect((await g.search("Ann", null as never)).hits[0]?.id).toBe("person:ann");
+    expect((await g.neighbors("person:ann", null as never)).start.id).toBe("person:ann");
+  });
+
+  it("says what a row event_time takes and stores a BigInt property as entities.update does", async () => {
+    const g = open();
+    const relations = [{ from_entity: "person:ann", type: "KNOWS", to_entity: "person:bob", event_time: 5 as never }];
+    const entities = ["Ann", "Bob"].map((name) => ({ type: "Person", name }));
+    expect((await failure(g.insert.facts({ entities, relations })))?.message).toBe(
+      "invalid facts: relations[0].event_time: expected an ISO 8601 string or a datetime, got number",
+    );
+    await g.insert.facts({ entities: [{ type: "Person", name: "Cy", properties: { n: 5n } as never }] });
+    expect((await g.entities.get("person:cy"))?.properties).toEqual({ n: 5 });
+  });
+
+  it("names the property of an unsafe integer and prints no rounded value", async () => {
+    const g = open();
+    const exc = await failure(
+      g.insert.facts({ entities: [{ type: "Person", name: "Cy", properties: { big: 2 ** 53 + 1 } }] }),
+    );
+    expect([exc?.message, exc?.field]).toEqual([
+      "entity property and external id integer is outside the safe range; store 'big' as a string",
+      "big",
+    ]);
+  });
+
+  it("says null keeps the value in an update, and names clear where it applies", async () => {
+    const g = open();
+    await g.insert.facts({
+      entities: [
+        { type: "Person", name: "Ann" },
+        { type: "Company", name: "Acme" },
+      ],
+    });
+    const rel = await g.relations.create("person:ann", "WORKS_AT", "company:acme");
+    expect((await failure(g.relations.update(rel.id, { event_time: null })))?.message).toBe(
+      "nothing to update; null keeps the stored value of event_time",
+    );
+    const pref = await g.preferences.create("person:ann", "employer", "company:acme");
+    expect((await failure(g.preferences.update(pref.id, { event_time: null })))?.message).toBe(
+      "nothing to update; null keeps the stored value of event_time; list event_time in clear to remove the value",
+    );
+  });
+
+  it("takes the diff options in second place", async () => {
+    const g = open();
+    await g.insert.facts({
+      entities: [
+        { type: "Person", name: "Ann" },
+        { type: "Person", name: "Bob" },
+      ],
+    });
+    const diff = await g.diff(new Date(0), { entity: "person:ann" } as never);
+    expect(diff.entities_created.map((e) => e.id)).toEqual(["person:ann"]);
+  });
+
+  it("says store takes a name when fromEnv gets a store object", () => {
+    let exc: { message: string; field?: string } | null = null;
+    try {
+      SelfGraph.fromEnv({ store: new KuzuStore(":memory:") as never });
+    } catch (e) {
+      exc = e as { message: string; field?: string };
+    }
+    expect([exc?.message, exc?.field]).toEqual([
+      "store takes a store name such as 'sqlite', got KuzuStore; pass a store object to SelfGraph(...) instead",
+      "store",
+    ]);
+  });
+});
+
 it("gives actionable repair guidance for common coded errors", () => {
   for (const [code, hint] of [
     [

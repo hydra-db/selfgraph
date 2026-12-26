@@ -2235,7 +2235,6 @@ def build_server(name: str = "selfgraph"):
         server._mcp_server.version = __version__
     root.handlers[:] = handlers
     root.setLevel(level)
-    logging.getLogger("mcp").setLevel(logging.WARNING)
     options = inspect.signature(server.tool).parameters
     hinted: set[str] = set()
     profile, pinned = _tool_profile(settings.tools), _pinned_namespace(settings)
