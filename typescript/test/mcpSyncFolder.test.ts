@@ -19,6 +19,26 @@ type Synced = {
   warnings: Array<{ code: string; source_id: string; message: string }>;
 };
 
+it("refuses an empty globs list", async () => {
+  const root = join(dir, "no-globs");
+  mkdirSync(join(root, "notes"), { recursive: true });
+  writeFileSync(join(root, "notes", "a.md"), "Alice works at Acme.");
+  await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri, namespace: uniqueNs("mcp_sync_globs") });
+  const cwd = vi.spyOn(process, "cwd").mockReturnValue(root);
+  try {
+    const { result, isError } = await callTool("sync_folder", { directory: "notes", globs: [] });
+    const failure = result as { error: string; field: string };
+    expect([isError, failure.error, failure.field]).toEqual([
+      true,
+      "globs cannot be empty; leave it out to use the default patterns",
+      "globs",
+    ]);
+    expect(((await callTool("list_sources", {})).result as { items?: unknown[] }).items ?? []).toEqual([]);
+  } finally {
+    cwd.mockRestore();
+  }
+});
+
 it("sends each synced insert result as ids and counts unless full_result", async () => {
   const root = join(dir, "ids");
   mkdirSync(join(root, "notes"), { recursive: true });

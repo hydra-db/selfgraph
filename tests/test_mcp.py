@@ -807,6 +807,41 @@ def test_1001_descriptions_are_plain_and_errors_name_mcp_tools(server):
     assert note == "no items have a relevance score yet; call maintenance_decay with dry_run false first"
 
 
+@needs_mcp
+def test_server_announces_only_tools_and_that_their_list_never_changes(server):
+    lowlevel = getattr(server, "_lowlevel_server", None) or server._mcp_server
+    capabilities = lowlevel.create_initialization_options().capabilities.model_dump(by_alias=True, exclude_none=True)
+    assert {key: value for key, value in capabilities.items() if value} == {"tools": {"listChanged": False}}
+
+
+def test_insert_text_and_graph_diff_descriptions_match_what_the_tools_do(server):
+    tools = {t.name: t for t in run(server.list_tools())}
+    assert tools["insert_text"].annotations.model_dump(by_alias=True)["idempotentHint"] is False
+    assert "It is not idempotent" in tools["insert_text"].description
+    assert "Idempotent:" not in tools["insert_text"].description
+    assert "@param" not in tools["graph_diff"].description and "@return" not in tools["graph_diff"].description
+
+
+def test_draft_schema_from_tables_refuses_an_empty_table_list(server):
+    failure = tool_failure(server, "draft_schema_from_tables", {"tables": []})
+    assert (failure["error"], failure["field"], failure["code"]) == (
+        "tables cannot be empty",
+        "tables",
+        "invalid_argument",
+    )
+
+
+def test_maintenance_decay_returns_the_lowest_scores_and_counts_unless_full_result(server):
+    entities = [{"type": "Thing", "name": f"Item {i}"} for i in range(60)]
+    run(server.call_tool("insert_facts", {"facts": {"entities": entities}}))
+    decay = run(server.call_tool("maintenance_decay", {})).structured_content
+    scores = list(decay["entities"].values())
+    assert (len(scores), decay["counts"], decay["truncated"]) == (50, {"entities": 60, "relations": 0}, True)
+    assert scores == sorted(scores)
+    full = run(server.call_tool("maintenance_decay", {"full_result": True})).structured_content
+    assert len(full["entities"]) == 60 and "counts" not in full
+
+
 def test_a_session_gets_each_code_hint_once_and_each_new_warning_code_hint(server):
     schema = {"entities": [{"name": "Person"}]}
     first = run(

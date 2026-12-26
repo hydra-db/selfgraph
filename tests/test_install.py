@@ -155,6 +155,17 @@ def test_dry_run_masks_existing_credentials(capsys, dirs):
     assert any(line.startswith("-") and "host:7687" in line for line in out)
 
 
+def test_dry_run_marks_a_changed_credential(capsys, dirs):
+    neo4j = ["--store", "neo4j", "--uri", "bolt://h:7687"]
+    assert install(capsys, "cursor", "--global", *neo4j, "--auth", "neo4j:old")[0] == 0
+    code, out, _ = install(capsys, "cursor", "--global", *neo4j, "--auth", "neo4j:new", "--dry-run")
+    assert code == 0
+    assert [line.rstrip(",") for line in out if "SELFGRAPH_AUTH" in line] == [
+        '-        "SELFGRAPH_AUTH": "***"',
+        '+        "SELFGRAPH_AUTH": "*** (changed)"',
+    ]
+
+
 QUERY_CREDENTIALS = [
     ["--llm-base-url", "https://llm.example/v1?api_key=secret"],
     ["--llm-base-url", "https://llm.example/v1?%61pi_key=secret"],
@@ -433,6 +444,58 @@ def test_dry_run_reports_a_missing_final_newline(capsys, dirs):
     path = project / ".cursor/mcp.json"
     path.write_text(path.read_text().rstrip("\n"))
     assert "\\ No newline at end of file" in install(capsys, "cursor", "--dry-run")[1]
+
+
+@pytest.mark.parametrize("agent,rel", [("cursor", ".cursor/mcp.json"), ("codex", ".codex/config.toml")])
+def test_unset_drops_a_setting_an_earlier_install_wrote(capsys, dirs, agent, rel):
+    _, home = dirs
+    assert install(capsys, agent, "--global", "--store", "sqlite", "--namespace", "a")[0] == 0
+    assert install(capsys, agent, "--global", "--unset", "namespace")[0] == 0
+    text = (home / rel).read_text(encoding="utf-8")
+    assert "SELFGRAPH_NAMESPACE" not in text and "SELFGRAPH_STORE" in text
+    code, _, err = install(capsys, agent, "--global", "--namespace", "b", "--unset", "namespace")
+    assert code == 2 and err[0] == "error[invalid_argument]: --unset namespace and --namespace cannot be used together"
+    code, _, err = install(capsys, agent, "--global", "--unset", "tools")
+    assert code == 2 and err[0] == "error[invalid_argument]: --unset takes a setting such as namespace, got 'tools'"
+
+
+def test_cursor_global_says_it_writes_no_memory_block(capsys, dirs):
+    code, _, err = install(capsys, "cursor", "--global", "--store", "sqlite")
+    assert code == 0
+    assert (
+        "note: cursor has no user-level rules file, so install wrote no memory block; run install cursor without "
+        "--global in a project to add one"
+    ) in err
+
+
+def test_remove_gives_back_an_instructions_file_without_a_final_newline(capsys, dirs):
+    project, _ = dirs
+    rules = project / "AGENTS.md"
+    rules.write_bytes(b"# My rules")
+    assert install(capsys, "codex", "--store", "sqlite")[0] == 0
+    assert "codex: unchanged AGENTS.md" in install(capsys, "codex", "--store", "sqlite")[1]
+    assert install(capsys, "codex", "--remove")[0] == 0
+    assert rules.read_bytes() == b"# My rules"
+
+
+@pytest.mark.parametrize(
+    "agent,variable,files",
+    [
+        ("codex", "CODEX_HOME", ["config.toml", "AGENTS.md"]),
+        ("claude", "CLAUDE_CONFIG_DIR", [".claude.json", "CLAUDE.md", "skills/selfgraph/SKILL.md"]),
+    ],
+)
+def test_global_install_writes_to_the_folder_the_agents_variable_names(
+    capsys, dirs, monkeypatch, agent, variable, files
+):
+    _, home = dirs
+    folder = home.parent / "config"
+    monkeypatch.setenv(variable, str(folder))
+    code, out, _ = install(capsys, agent, "--global", "--store", "sqlite")
+    assert code == 0
+    assert all((folder / name).is_file() for name in files)
+    assert f"{agent}: wrote {folder / files[0]}" in out
+    assert not (home / f".{agent}").exists() and not (home / ".claude.json").exists()
 
 
 def test_skill_directory_is_installed_repaired_and_removed(capsys, dirs):
@@ -745,6 +808,8 @@ def dirs(tmp_path, monkeypatch):
     monkeypatch.setenv("USERPROFILE", str(home))
     for key in SETTING_KEYS:
         monkeypatch.delenv(f"SELFGRAPH_{key.upper()}", raising=False)
+    for key in ("CODEX_HOME", "CLAUDE_CONFIG_DIR"):
+        monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr("selfgraph.cli.server_command", lambda: ("selfgraph", ["mcp"]))
     monkeypatch.setattr("selfgraph.cli.missing_store_package", lambda store: None)
     monkeypatch.setattr("selfgraph.cli.missing_server_packages", lambda stores: None)
@@ -1388,7 +1453,7 @@ def test_memory_instructions_keep_the_users_text(capsys, dirs, agent, rel, head)
     (project / rel).parent.mkdir(parents=True, exist_ok=True)
     (project / rel).write_text(mine + "\nMore rules.")
     assert install(capsys, agent)[0] == 0
-    assert (project / rel).read_text() == mine + "\nMore rules.\n" + block
+    assert (project / rel).read_text() == mine + "\nMore rules.\n" + block.removesuffix("\n")
     (project / rel).write_text(mine + block.replace("selfgraph`", "old`") + "\nMore rules.\n")
     assert install(capsys, agent)[1][1] == f"{agent}: wrote {rel}"
     assert (project / rel).read_text() == mine + block + "\nMore rules.\n"
@@ -1522,7 +1587,7 @@ def test_global_creates_user_configs_that_only_the_user_can_read(capsys, dirs, m
     code, _, err = umasked(
         mask, capsys, "claude", "cursor", "gemini", "windsurf", "codex", "--global", *NEO4J, "--auth", "neo4j:secret"
     )
-    assert (code, err) == (0, [])
+    assert (code, [line[:46] for line in err]) == (0, ["note: cursor has no user-level rules file, so "])
     assert {rel: (home / rel).stat().st_mode & 0o777 for rel in USER_CONFIGS} == dict.fromkeys(USER_CONFIGS, 0o600)
     skill = home / ".claude/skills/selfgraph/SKILL.md"
     assert skill.stat().st_mode & 0o777 == 0o666 & ~mask

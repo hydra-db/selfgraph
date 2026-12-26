@@ -209,7 +209,7 @@ rather than library settings ([errors](errors.md#messages)).
 
 ### `install`
 
-`install [AGENT ...] [--global] [--dry-run] [--remove] [--tools PROFILE] [--read-only] [--force]` writes the `selfgraph`
+`install [AGENT ...] [--global] [--dry-run] [--remove] [--tools PROFILE] [--read-only] [--force] [--unset SETTING]` writes the `selfgraph`
 server entry into each agent's MCP config, and a memory block into its
 instructions file.
 
@@ -222,6 +222,7 @@ instructions file.
 | `--tools PROFILE` | Serve `core`, `write`, `admin`, or `all`. Default: the profile a `--global` entry already has, else `core`. |
 | `--read-only` | Serve only the read tools. A `--global` entry that already is stays read-only on a rerun. |
 | `--force` | Overwrite Claude Code skill files you edited since install wrote them. Without it, a rerun keeps them. |
+| `--unset SETTING` | Drop a setting an earlier install wrote to the entry, such as `namespace` for `SELFGRAPH_NAMESPACE`. Repeatable. A setting cannot be given and unset in one run. |
 
 Install prints one line per file, such as `claude: wrote .mcp.json`, then a reminder to
 restart the agent. It writes nothing when it fails:

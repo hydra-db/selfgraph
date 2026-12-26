@@ -381,6 +381,66 @@ it("masks credentials in a dry-run diff", () => {
   expect(result.out.some((line) => line.startsWith("-") && line.includes("host:7687"))).toBe(true);
 });
 
+it("says cursor --global writes no memory block", () => {
+  const result = install(dirs(), ["cursor", "--global", "--store", "sqlite"]);
+  expect(result.code).toBe(0);
+  expect(result.err).toContain(
+    "note: cursor has no user-level rules file, so install wrote no memory block; run install cursor without " +
+      "--global in a project to add one",
+  );
+});
+
+it("gives back an instructions file without a final newline on --remove", () => {
+  const where = dirs();
+  const rules = join(where.project, "AGENTS.md");
+  writeFileSync(rules, "# My rules");
+  expect(install(where, ["codex", "--store", "sqlite"]).code).toBe(0);
+  expect(install(where, ["codex", "--store", "sqlite"]).out).toContain("codex: unchanged AGENTS.md");
+  expect(install(where, ["codex", "--remove"]).code).toBe(0);
+  expect(readFileSync(rules, "utf8")).toBe("# My rules");
+});
+
+for (const [agent, rel] of [
+  ["cursor", ".cursor/mcp.json"],
+  ["codex", ".codex/config.toml"],
+] as const) {
+  it(`drops a setting an earlier install wrote with --unset for ${agent}`, () => {
+    const where = dirs();
+    expect(install(where, [agent, "--global", "--store", "sqlite", "--namespace", "a"]).code).toBe(0);
+    expect(install(where, [agent, "--global", "--unset", "namespace"]).code).toBe(0);
+    const text = readFileSync(join(where.home, rel), "utf8");
+    expect([text.includes("SELFGRAPH_NAMESPACE"), text.includes("SELFGRAPH_STORE")]).toEqual([false, true]);
+    const both = install(where, [agent, "--global", "--namespace", "b", "--unset", "namespace"]);
+    expect([both.code, both.err[0]]).toEqual([
+      2,
+      "error[invalid_argument]: --unset namespace and --namespace cannot be used together",
+    ]);
+    const tools = install(where, [agent, "--global", "--unset", "tools"]);
+    expect([tools.code, tools.err[0]]).toEqual([
+      2,
+      "error[invalid_argument]: --unset takes a setting such as namespace, got 'tools'",
+    ]);
+  });
+}
+
+for (const [agent, variable, files] of [
+  ["codex", "CODEX_HOME", ["config.toml", "AGENTS.md"]],
+  ["claude", "CLAUDE_CONFIG_DIR", [".claude.json", "CLAUDE.md", "skills/selfgraph/SKILL.md"]],
+] as const) {
+  it(`writes a global ${agent} install to the folder ${variable} names`, () => {
+    const where = dirs();
+    const folder = join(dirname(where.home), "config");
+    const result = cli(where, ["install", agent, "--global", "--store", "sqlite"], { [variable]: folder });
+    expect(result.code).toBe(0);
+    expect(files.filter((name) => !existsSync(join(folder, name)))).toEqual([]);
+    expect(String(result.out)).toContain(`${agent}: wrote ${join(folder, files[0])}`);
+    expect([existsSync(join(where.home, `.${agent}`)), existsSync(join(where.home, ".claude.json"))]).toEqual([
+      false,
+      false,
+    ]);
+  });
+}
+
 it("keeps a URL query credential out of project files", () => {
   const where = dirs();
   for (const args of [
@@ -550,9 +610,25 @@ it("reports a missing final newline and preserves capability arguments in a tabl
   expect(merged).toContain('SELFGRAPH_NAMESPACE = "second"');
 });
 
+it("marks a changed credential in a dry-run diff", () => {
+  const where = dirs();
+  const neo4j = ["--store", "neo4j", "--uri", "bolt://h:7687"];
+  expect(install(where, ["cursor", "--global", ...neo4j, "--auth", "neo4j:old"]).code).toBe(0);
+  const result = install(where, ["cursor", "--global", ...neo4j, "--auth", "neo4j:new", "--dry-run"]);
+  expect(result.code).toBe(0);
+  expect(result.out.filter((line) => line.includes("SELFGRAPH_AUTH")).map((line) => line.replace(/,$/, ""))).toEqual([
+    '-        "SELFGRAPH_AUTH": "***"',
+    '+        "SELFGRAPH_AUTH": "*** (changed)"',
+  ]);
+});
+
 const CODEX = 'model = "o3"\n\n[mcp_servers.other]\ncommand = "other"\nargs = []\n';
 const base = tempDir("sg-install-");
-const NO_SETTINGS = Object.fromEntries(SETTING_KEYS.map((key) => [`SELFGRAPH_${key.toUpperCase()}`, undefined]));
+const NO_SETTINGS = {
+  ...Object.fromEntries(SETTING_KEYS.map((key) => [`SELFGRAPH_${key.toUpperCase()}`, undefined])),
+  CODEX_HOME: undefined,
+  CLAUDE_CONFIG_DIR: undefined,
+};
 
 type Where = { project: string; home: string; server: { command: string; args: string[] } };
 
@@ -570,7 +646,8 @@ function seed(
   for (const name of names) {
     const dir = join(serverFolder(home), "node_modules", name);
     mkdirSync(dir, { recursive: true });
-    const own = name === "@hydradb/selfgraph" ? version : "1.0.0";
+    const pinned = SERVER_PACKAGES.find((spec) => spec.startsWith(`${name}@`))?.slice(name.length + 1);
+    const own = name === "@hydradb/selfgraph" ? version : (pinned ?? "1.0.0");
     writeFileSync(join(dir, "package.json"), JSON.stringify({ name, version: own }));
   }
 }
@@ -856,7 +933,7 @@ describe("selfgraph install", () => {
     writeFileSync(path, JSON.stringify({ mcpServers: { selfgraph: entry } }));
     const server = () => JSON.parse(readFileSync(path, "utf8")).mcpServers.selfgraph;
     expect(SERVER_PACKAGES).toContain(`@hydradb/selfgraph@${version}`);
-    expect(SERVER_PACKAGES).toContain("@modelcontextprotocol/sdk@1");
+    expect(SERVER_PACKAGES).toContainEqual(expect.stringMatching(/^@modelcontextprotocol\/sdk@\d+\.\d+\.\d+$/));
     const first = install(where, ["claude"]);
     expect(first.code).toBe(0);
     expect(first.err.filter(Boolean)).toEqual(
@@ -1388,7 +1465,7 @@ describe("selfgraph install", () => {
       mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, `${mine}\nMore rules.`);
       expect(install(where, [agent]).code).toBe(0);
-      expect(readFileSync(path, "utf8")).toBe(`${mine}\nMore rules.\n${block}`);
+      expect(readFileSync(path, "utf8")).toBe(`${mine}\nMore rules.\n${block.slice(0, -1)}`);
       writeFileSync(path, `${mine}${block.replace("selfgraph`", "old`")}\nMore rules.\n`);
       expect(install(where, [agent]).out[1]).toBe(`${agent}: wrote ${rel}`);
       expect(readFileSync(path, "utf8")).toBe(`${mine}${block}\nMore rules.\n`);
@@ -1731,7 +1808,10 @@ describe("selfgraph install", () => {
           ...["claude", "cursor", "gemini", "windsurf", "codex", "--global"],
           ...[...neo4j, "--auth", "neo4j:secret"],
         ]);
-        expect([res.code, res.err]).toEqual([0, [""]]);
+        expect([res.code, res.err.map((line) => line.slice(0, 46))]).toEqual([
+          0,
+          ["note: cursor has no user-level rules file, so ", ""],
+        ]);
         expect(userConfigs.map((rel) => mode(join(where.home, rel)))).toEqual(userConfigs.map(() => 0o600));
         expect(mode(join(where.home, ".claude/skills/selfgraph/SKILL.md"))).toBe(0o666 & ~mask);
         expect(umasked(mask, where, ["claude", "cursor", "vscode", "gemini", "codex", "--store", "kuzu"]).code).toBe(0);

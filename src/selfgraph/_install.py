@@ -43,6 +43,7 @@ __all__ = [
     "plan_install",
     "install_llm",
     "installed_settings",
+    "memory_notes",
     "missing_server_packages",
     "missing_store_package",
     "server_command",
@@ -113,6 +114,7 @@ class _Agent:
     key: str | None
     stdio: bool = False
     notes: Mapping[str, str] = field(default_factory=dict)
+    home_env: str | None = None
 
 
 _AGENTS = {
@@ -122,6 +124,7 @@ _AGENTS = {
         "mcpServers",
         stdio=True,
         notes={"project": "CLAUDE.md", "user": ".claude/CLAUDE.md"},
+        home_env="CLAUDE_CONFIG_DIR",
     ),
     "cursor": _Agent(
         ".cursor",
@@ -154,6 +157,7 @@ _AGENTS = {
         {"project": ".codex/config.toml", "user": ".codex/config.toml"},
         None,
         notes={"project": "AGENTS.md", "user": ".codex/AGENTS.md"},
+        home_env="CODEX_HOME",
     ),
 }
 AGENTS = tuple(_AGENTS)
@@ -411,6 +415,25 @@ def entry_settings(text: str, key: str | None) -> dict[str, str]:
     return found
 
 
+def _agent_file(name: str, scope: str, rel: str, roots: Mapping[str, Path]) -> tuple[Path, str]:
+    """Locate an agent's file, a user-level one in the folder the agent's config variable names when that is set.
+
+    @param name (str): the agent.
+    @param scope (str): project or user.
+    @param rel (str): the file relative to the scope's folder, such as .codex/config.toml.
+    @param roots (Mapping[str, Path]): the project and home folders.
+    @return (tuple[Path, str]): the file and how it is shown to the user.
+    """
+    if scope == "project":
+        return roots["project"] / rel, rel
+    agent = _AGENTS[name]
+    base = os.environ.get(agent.home_env) if agent.home_env else None
+    if not base:
+        return roots["user"] / rel, f"~/{rel}"
+    path = Path(os.path.abspath(base)) / ("" if rel == agent.folder else rel.removeprefix(f"{agent.folder}/"))
+    return path, str(path)
+
+
 def agent_entries(project: Path, home: Path) -> dict[str, dict[str, str] | None]:
     """Find which agents start the selfgraph server in a project, from their project config, else their user config.
 
@@ -419,14 +442,15 @@ def agent_entries(project: Path, home: Path) -> dict[str, dict[str, str] | None]
     @return (dict[str, dict[str, str] | None]): each agent and its entry's settings, or None when it has no entry.
     """
     found: dict[str, dict[str, str] | None] = {}
+    roots = {"project": project, "user": home}
     for name, agent in _AGENTS.items():
         found[name] = None
-        for scope, root in (("project", project), ("user", home)):
+        for scope in roots:
             file = agent.files.get(scope)
             if file is None or found[name] is not None:
                 continue
             try:
-                text = _read(root / file, file)
+                text = _read(_agent_file(name, scope, file, roots)[0], file)
                 if text is not None and entry_value(text, agent.key, "command"):
                     found[name] = _absolute_uri(entry_settings(text, agent.key), project)
             except (ValueError, ValidationError):
@@ -1306,7 +1330,11 @@ def _agents(names: Sequence[str], user: bool, roots: Mapping[str, Path]) -> list
         return list(dict.fromkeys(names))
 
     def found(scope: str) -> list[str]:
-        return [name for name, a in _AGENTS.items() if scope in a.files and (roots[scope] / a.folder).is_dir()]
+        return [
+            name
+            for name, a in _AGENTS.items()
+            if scope in a.files and _agent_file(name, scope, a.folder, roots)[0].is_dir()
+        ]
 
     if user:
         place, agents = "your home folder", found("user")
@@ -1324,6 +1352,21 @@ def _agents(names: Sequence[str], user: bool, roots: Mapping[str, Path]) -> list
     return agents
 
 
+def _settings_env(settings: Mapping[str, str], unset: Sequence[str]) -> dict[str, str | None]:
+    """Build an entry's env from the settings given as flags and the settings to drop, refusing a bad --unset.
+
+    @param settings (Mapping[str, str]): the settings given as flags.
+    @param unset (Sequence[str]): the settings to drop.
+    @return (dict[str, str | None]): each SELFGRAPH_* variable, None to drop it.
+    """
+    for key in unset:
+        if key not in SETTING_KEYS or key in ("tools", "read_only"):
+            raise ValidationError(f"--unset takes a setting such as namespace, got {key!r}", field="unset")
+        if key in settings:
+            raise ValidationError(f"--unset {key} and --{key.replace('_', '-')} cannot be used together", field="unset")
+    return {f"SELFGRAPH_{key.upper()}": settings.get(key) for key in [*settings, *unset]}
+
+
 def plan_install(
     names: Sequence[str],
     *,
@@ -1338,6 +1381,7 @@ def plan_install(
     tools: str | None = None,
     read_only: bool = False,
     force: bool = False,
+    unset: Sequence[str] = (),
 ) -> list[Change]:
     """Work out every file install would write or remove, reading them all before anything is written.
 
@@ -1353,9 +1397,11 @@ def plan_install(
     @param tools (str | None): the tool profile to serve, or None to keep the entry's.
     @param read_only (bool): serve read-only; a user entry that already is stays read-only.
     @param force (bool): overwrite skill files edited since install wrote them.
+    @param unset (Sequence[str]): the settings to drop from the entry's env.
     @return (list[Change]): one change per file, in output order.
     """
     settings = _absolute_uri(settings, cwd) if user else settings
+    env = _settings_env(settings, unset)
     secret = _secret(settings)
     roots = {"project": cwd, "user": home}
     changes: list[Change] = []
@@ -1368,7 +1414,7 @@ def plan_install(
         scope = "project" if not user and "project" in agent.files else "user"
         project = scope == "project"
         if existing_only:
-            old = _read(roots[scope] / agent.files[scope], agent.files[scope])
+            old = _read(_agent_file(name, scope, agent.files[scope], roots)[0], agent.files[scope])
             if agent.key:
                 data = parse_json(old or "{}")
                 if not isinstance(data, dict) or not isinstance(data.get(agent.key, {}), dict):
@@ -1390,14 +1436,13 @@ def plan_install(
         if not remove:
             entry = {"type": "stdio"} if agent.stdio else {}
             entry.update(command=command, args=list(args))
-            if settings:
-                entry["env"] = {f"SELFGRAPH_{key.upper()}": value for key, value in settings.items()}
+            if env:
+                entry["env"] = dict(env)
         notes = agent.notes.get(scope)
         memory = _MEMORY
         started: dict[str, str] = {}
         for rel in [agent.files[scope], *([_SKILL] if name == "claude" else []), *([notes] if notes else [])]:
-            path = roots[scope] / rel
-            shown = rel if scope == "project" else f"~/{rel}"
+            path, shown = _agent_file(name, scope, rel, roots)
             old = _read(path, shown)
             drop = not path.is_symlink()
             files = None
@@ -1410,7 +1455,7 @@ def plan_install(
             if rel == notes:
                 block = None if remove else f"{_NOTES_START}\n{_installed_skill(memory)[_MEMORY]}{_NOTES_END}\n"
                 head = _MDC_HEAD if rel.endswith(".mdc") else ""
-                new = _merge_block(old, block, (_NOTES_START, _NOTES_END), head, shown, drop, fenced=True)
+                new = _merge_block(old, block, (_NOTES_START, _NOTES_END), head, shown, drop, fenced=True, exact=True)
             elif rel != _SKILL:
                 if entry is not None:
                     previous = _previous_args(old, agent.key, shown)
@@ -1472,6 +1517,20 @@ def plan_install(
     return changes
 
 
+def memory_notes(changes: Sequence[Change]) -> list[str]:
+    """Say which agents got a server entry in a user config but no memory block, having no user-level rules file.
+
+    @param changes (Sequence[Change]): the planned changes.
+    @return (list[str]): one note per such agent.
+    """
+    return [
+        f"{c.agent} has no user-level rules file, so install wrote no memory block; run install {c.agent} without "
+        "--global in a project to add one"
+        for c in changes
+        if c.store and c.private and "user" not in _AGENTS[c.agent].notes
+    ]
+
+
 def installed_settings(changes: Sequence[Change]) -> list[tuple[dict[str, str], str | None]]:
     """Read the settings and working folder each planned server entry starts with.
 
@@ -1526,13 +1585,22 @@ def _diff(change: Change) -> list[str]:
         pattern = r"(?i)((?:auth|password|token|api_key)[\"']?\s*[:=]\s*)(?!\*\*\*)(" + value + ")"
         return re.sub(pattern, r'\1"***"', line)
 
+    removed = [mask(line) for line in old[start:a]]
+
+    def added(n, line):
+        shown = mask(line)
+        if n < len(removed) and shown == removed[n] and line != old[start + n] and "***" in shown:
+            head, _, tail = shown.rpartition("***")
+            shown = f"{head}*** (changed){tail}"
+        return "+" + shown
+
     return [
         f"--- a/{change.shown}",
         f"+++ b/{change.shown}",
         f"@@ -{start + (a > start)},{a - start} +{start + (b > start)},{b - start} @@",
-        *["-" + mask(line) for line in old[start:a]],
+        *["-" + line for line in removed],
         *(["\\ No newline at end of file"] if a == len(old) and old_text and not old_text.endswith("\n") else []),
-        *["+" + mask(line) for line in new[start:b]],
+        *[added(n, line) for n, line in enumerate(new[start:b])],
         *(["\\ No newline at end of file"] if b == len(new) and new_text and not new_text.endswith("\n") else []),
     ]
 
@@ -1889,6 +1957,7 @@ def _merge_block(
     shown: str,
     drop: bool = True,
     fenced: bool = False,
+    exact: bool = False,
 ) -> str | None:
     """Put a marked block into a file, replacing an earlier one, or take it out.
 
@@ -1899,22 +1968,26 @@ def _merge_block(
     @param shown (str): the file as shown to the user.
     @param drop (bool): return None instead of the emptied text when nothing else is left.
     @param fenced (bool): skip markers inside markdown code fences.
+    @param exact (bool): end an appended block without a newline when the file had none, so removing it gives the
+        file back as it was.
     @return (str | None): the new text, or None when nothing but the head or a shebang would be left.
     """
     found = _find_block(text or "", markers, shown, fenced)
+    last = exact and text is not None and found is not None and found[1] == len(text) and not text.endswith("\n")
     if block is None:
         if found is None or text is None:
             return text
         rest = text[: found[0]] + text[found[1] :]
+        rest = re.sub(r"\r?\n\Z", "", rest) if last else rest
         left = rest.strip().replace("\r\n", "\n")
         return None if drop and (left in ("", head.strip()) or (left.startswith("#!") and "\n" not in left)) else rest
     if found is not None and text is not None:
         if "\r\n" in text[found[0] : found[1]]:
             block = re.sub(r"\r?\n", "\r\n", block)
-        return text[: found[0]] + block + text[found[1] :]
+        return text[: found[0]] + (block.rstrip("\r\n") if last else block) + text[found[1] :]
     if text is None or not text.strip():
         return head + block
-    return text + ("" if text.endswith("\n") else "\n") + block
+    return text + (block if text.endswith("\n") else "\n" + (block.removesuffix("\n") if exact else block))
 
 
 def _git_hooks() -> tuple[str, str, str]:
