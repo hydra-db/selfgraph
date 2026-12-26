@@ -4033,7 +4033,20 @@ async def choice_errors(graph):
     dec = ids.decision_id("person:jane-doe", "Pick HydraDB")
     return {
         "cypher_query_length": await error_of(graph.run_cypher("RETURN 1 // " + "é" * 32_768)),
-        "cypher_keyword_boundary": {"blocked": mcp_server._is_blocked_query("RETURN 42SET")},
+        "mcp_cypher_refusals": [
+            mcp_server._query_refusal(q)
+            for q in (
+                "RETURN 42SET",
+                "MATCH (n) detach DELETE n",
+                "RETURN '\\u0027' AS x",
+                "RETURN \\x",
+                "RETURN 1; VACUUM graph",
+                "(n) RETURN n",
+                "RETURN 'a",
+                "été 1",
+                "RETURN 1",
+            )
+        ],
         "cypher_lexical_problems": [
             lexical_problem(q)
             for q in ("RETURN 1 /***/", "RETURN 1 //\u2028", "RETURN @'a'", "RETURN 'a", "RETURN 's'")

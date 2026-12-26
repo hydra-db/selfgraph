@@ -17,6 +17,7 @@ under Unreleased here.
 - An MCP token with a character outside ASCII fails at startup. A certification whose `until` is in the future or before its `at` fails with `invalid_argument`. In TypeScript, an unknown option to `SQLiteStore`, `Neo4jStore`, `CypherStore`, or `HydraDBStore` throws `unknown_key` (#1922).
 - With a schema that uses `parent`, the type filters of `entities.list`, `entities.iterate`, `entities.find`, and `search`, and `--type` on `export mermaid` and `export dot`, now also return the subtypes of the type you name (#1901).
 - `check_answerable` counts a term as covered when a string property value holds it, so its verdict can change (#1956).
+- The MCP `run_cypher` tool returns 50 rows by default and sets `truncated` when the query returned more; pass `limit` for up to 10,000. A refused query names what was refused. `merge_entities` and `retype_entity` send `destructiveHint: true`, so a client may ask before it runs them (#2019).
 
 ### Fixed
 

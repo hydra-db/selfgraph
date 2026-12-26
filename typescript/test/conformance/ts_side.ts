@@ -134,9 +134,9 @@ import {
   FACTS_SCHEMA,
   httpOptions,
   httpRefusal,
-  isBlockedQuery,
   maintenanceSchedule,
   outputSchema,
+  queryRefusal,
   servedTools,
   TOOLS,
   unknownTool,
@@ -4995,7 +4995,17 @@ async function choiceErrors(graph: SelfGraph): Promise<Record<string, object | s
   const bad = new Opaque() as never;
   return {
     cypher_query_length: await errorOf(() => graph.runCypher(`RETURN 1 // ${"é".repeat(32_768)}`)),
-    cypher_keyword_boundary: { blocked: isBlockedQuery("RETURN 42SET") },
+    mcp_cypher_refusals: [
+      "RETURN 42SET",
+      "MATCH (n) detach DELETE n",
+      "RETURN '\\u0027' AS x",
+      "RETURN \\x",
+      "RETURN 1; VACUUM graph",
+      "(n) RETURN n",
+      "RETURN 'a",
+      "été 1",
+      "RETURN 1",
+    ].map(queryRefusal),
     cypher_lexical_problems: ["RETURN 1 /***/", "RETURN 1 //\u2028", "RETURN @'a'", "RETURN 'a", "RETURN 's'"].map(
       lexicalProblem,
     ),

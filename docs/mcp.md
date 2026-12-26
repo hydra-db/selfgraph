@@ -8,6 +8,16 @@ SelfGraph's MCP server gives an agent the graph as tools. The
 | Python | `pip install "selfgraph[mcp]"` |
 | TypeScript | the `@modelcontextprotocol/sdk` peer package |
 
+The Python server needs `mcp` 2.2 or 2.3, and agent frameworks such as
+`langchain-mcp-adapters` and `crewai` need `mcp` below 2, so do not install them
+in one environment. Run the server from its own, and let the framework start that
+command over stdio or connect [over HTTP](#over-http):
+
+```bash
+uvx --from "selfgraph[mcp]" selfgraph mcp
+pipx run --spec "selfgraph[mcp]" selfgraph mcp
+```
+
 ## Quick setup
 
 `selfgraph install` writes the server entry into an agent's config. Restart the
@@ -494,7 +504,7 @@ default 50) and `[cursor]`.
 | `neighbors` | `entity_id`, `[depth]` (1 to 4, default 1), `[direction]` (`out`, `in`, or `both`), `[types]`, `[limit]` (default 100), `[as_of]`, `[known_at]`, `[valid_from]`, `[valid_to]`, `[valid_mode]`, `[at_commit]`, `[format]` (`json` or `mermaid`, default `json`) ([navigating](retrieval.md#navigating-the-graph)) |
 | `find_path` | `from_id`, `to_id`, `[max_depth]` (1 to 4, default 4), `[direction]` (default `both`), `[types]`, `[as_of]`, `[known_at]`, `[format]` (`json` or `mermaid`, default `json`) |
 | `graph_diff` | `since`, `[until]`, `[entity]`, `[timeline]`, `[limit]` (1 to 1000, default 50), `[cursor]` ([changes between known times](#changes-between-known-times)) |
-| `run_cypher` | `query`, `[params]` |
+| `run_cypher` | `query`, `[params]`, `[limit]` (1 to 10,000, default 50; [run_cypher](#run_cypher)) |
 | `maintenance_decay` | `[half_life_days]`, `[now]`, `[dry_run]` |
 | `maintenance_prune` | `[min_relevance]`, `[older_than]`, `[types]`, `[relation_types]`, `[orphaned]`, `[retired_before]`, `[include_certified]`, `[max_delete]`, `[dry_run]` |
 | `maintenance_dedupe_relations` | `[dry_run]` |
@@ -526,6 +536,8 @@ the most data return a bounded result by default.
   thousands of tokens on a graph of a few thousand entities.
 - `graph_diff` returns one page of 50 changes by default, with `next_cursor`
   set while more follow. A null `limit` also gives a page of 50.
+- `run_cypher` returns the first 50 rows by default. `truncated` is true when the
+  query returned more; pass `limit` to get them.
 - `insert_facts`, `insert_text`, `upsert_facts`, and `upsert_text` return ids
   and counts: `entities`, `relations`, `preferences`, `decisions`, and `merges`
   list the ids of their first 50 records, and `source_diff`'s `kept`, `added`,
@@ -555,7 +567,8 @@ record tools of entities, relations, preferences, and decisions, it describes
 every field of the result, and the error result, so a client can check
 `structuredContent` against it. A list, or a record that may be null, is in the
 `result` field. A field that can be null or empty is never required, since the
-reply leaves it out. The other tools list a plain object.
+reply leaves it out. The other tools list a plain object, and
+`run_cypher` also names `truncated`.
 
 ### Citations
 
@@ -578,7 +591,7 @@ With no numbered evidence in the session, `check_citations` fails with
 | Annotation | Tools |
 |------------|-------|
 | `readOnlyHint` | `check_*`, `get_*`, `list_*`, `*_versions`, `entity_evidence`, `relation_evidence`, `entity_merges`, `find_entities`, `maintenance_duplicate_entities`, `draft_schema_from_tables`, `suggest_schema`, `retrieve`, `search`, `neighbors`, `find_path`, `code_impact`, `graph_diff`, `run_cypher` |
-| `destructiveHint` | Set on every other tool. True on `delete_*`, `forget_source`, `maintenance_prune`, `maintenance_dedupe_relations`, `maintenance_rename_type`, and `maintenance_migrate_attributes`, and on `insert_text` and `upsert_text` from the `write` profile up, where `replace_source` can retire facts. |
+| `destructiveHint` | Set on every other tool. True on `delete_*`, `forget_source`, `merge_entities`, `retype_entity`, `maintenance_prune`, `maintenance_dedupe_relations`, `maintenance_rename_type`, and `maintenance_migrate_attributes`, and on `insert_text` and `upsert_text` from the `write` profile up, where `replace_source` can retire facts. |
 | `idempotentHint` | Set on every other tool. True on `delete_*`, `maintenance_prune`, `maintenance_dedupe_relations`, `maintenance_rename_type`, `maintenance_migrate_attributes`, `upsert_facts`, `insert_facts`, `index_code`, `sync_folder`, `certify_relation`, `uncertify_relation`, and `use_namespace`. |
 | `openWorldHint` | False on every tool, because the tools read and write only the configured graph. A client such as Codex then runs a write that is not destructive without an approval prompt. True on `index_code` when the server [allows remote code](#indexing-code), because it can then fetch remote git URLs. |
 
@@ -655,6 +668,26 @@ absent `remove_properties` key.
 dry-run plan has no `deleted` block. `maintenance_duplicate_entities` never
 writes.
 
+### Inserting
+
+`insert_facts` and `insert_text` behave as [inserting](inserting.md) describes,
+and `upsert_facts` and `upsert_text` are aliases of them.
+
+- Ids are derived from content, so sending the same facts or text again converges
+  on the same graph. A text its source already holds, with the same `event_time`
+  and `metadata` and extracted with the same settings, is not extracted or written
+  again unless `force` is set. Without `source_id`, the id is
+  `text:<digest of the text>`.
+- References are validated before any write. The batch is atomic on Neo4j and
+  Memgraph. HydraDB, Kuzu, and FalkorDB apply writes one by one, so a failure
+  partway can leave earlier writes in place; send the same facts again to finish.
+- `placeholders` reports each placeholder entity it stores as a
+  `placeholder_created` warning. Inserting an entity with that id later fills it in.
+- [Per-call overrides](#argument-rules) lists `resolver`, `contradiction`,
+  `schema`, and the limits of each profile. Under `core`, `contradiction` cannot be
+  `supersede` or `llm` above the server's, and `schema` cannot set a `max_count`
+  while the mode in effect retires relations.
+
 ### `run_cypher`
 
 `run_cypher` runs one read statement. It must begin with `MATCH`,
@@ -662,7 +695,11 @@ writes.
 
 A keyword guard, not a sandbox, rejects:
 
-- any write, schema, transaction, or admin clause, including `INSERT`;
+- any write, schema, transaction, or admin clause: `ALTER`, `ATTACH`, `BEGIN`,
+  `CALL`, `CHECKPOINT`, `COMMENT`, `COMMIT`, `COPY`, `CREATE`, `DELETE`, `DENY`,
+  `DETACH`, `DROP`, `EXPORT`, `FOREACH`, `GRANT`, `IMPORT`, `INSERT`, `INSTALL`,
+  `LOAD`, `MERGE`, `REMOVE`, `RENAME`, `REVOKE`, `ROLLBACK`, `SET`, `TERMINATE`,
+  `TRUNCATE`, `UNINSTALL`, and `USE`;
 - any `SHOW` statement, since `SHOW TRANSACTIONS`, `SHOW SETTINGS`, and the like
   return other clients' queries and parameters, users, and server settings;
 - a write keyword used as a bare alias or variable name (backtick-quote it);
@@ -671,7 +708,13 @@ A keyword guard, not a sandbox, rejects:
 - a comment or string that engines can end at different places: a block comment
   that ends in `**/`, a `//` comment that holds a line break character other than
   `\n` or `\r\n`, a quote right after a lone `s` or `@`, and a string, backtick
-  name, or block comment with no end. The error says what to change.
+  name, or block comment with no end.
+
+The error names what was refused and says what to change.
+
+It returns the first `limit` rows, 50 by default, and sets `truncated` when the
+query returned more. A query that returns over 10,000 rows still fails with
+[`cypher_run_limit`](errors.md#cypher_run_limit), so add a `LIMIT` or an aggregate.
 
 It is not scoped to the namespace, so filter on the `ns` property. A
 [pinned](#pinning-the-namespace) server does not serve it. Every `$name`

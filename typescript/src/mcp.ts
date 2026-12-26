@@ -13,7 +13,13 @@ import { neighborsMermaid, subgraphMermaid } from "./diagram.js";
 import { diffTimelineView } from "./diff.js";
 import { internalError, mcpWarningHints, SelfGraphError, surfaceHint, ValidationError } from "./errors.js";
 import { toOssie } from "./export.js";
-import { BLANK, blankLexicalTokens, checkCypherLimits, lexicalProblem } from "./internal/cypherGuard.js";
+import {
+  BLANK,
+  blankLexicalTokens,
+  CYPHER_MAX_ROWS,
+  checkCypherLimits,
+  lexicalProblem,
+} from "./internal/cypherGuard.js";
 import { realPath } from "./internal/filePath.js";
 import { Lazy } from "./internal/lazy.js";
 import { loadOptional } from "./internal/optional.js";
@@ -115,6 +121,8 @@ const WORD_OR_NUMBER = new RegExp(
 const PARAM = new RegExp(`\\$(?:[0-9]+|[${PY_WORD_CLASS}]+)`, "gu");
 const READ_OPENERS = new RegExp(`^(MATCH|OPTIONAL|WITH|UNWIND|RETURN|EXPLAIN|PROFILE)${WB_END}`, "iu");
 const LEADING_BLANK = new RegExp(`^[${PY_WS_CLASS}\\x00]+`, "u");
+const FIRST_WORD = new RegExp(`^[${PY_WORD_CLASS}]{1,40}`, "u");
+const REFUSED = "run_cypher is read-only and refused";
 
 /**
  * Mask map keys, properties, and labels without masking aliases.
@@ -127,22 +135,36 @@ function maskCypherNames(query: string): string {
 }
 
 /**
- * Reject ambiguous tokens, Unicode escapes, non-read openers, and executable write keywords in raw MCP Cypher.
+ * Name the ambiguous token, Unicode escape, write keyword, or non-read opener that raw MCP Cypher is refused for.
  *
  * @param query (string): the raw Cypher statement.
- * @return (boolean): true when the query must be rejected.
+ * @return (string | null): the error message, or null when the query only reads.
  */
-export function isBlockedQuery(query: string): boolean {
-  if (UNICODE_ESCAPE.test(query) || lexicalProblem(query) !== null) return true;
+export function queryRefusal(query: string): string | null {
+  const problem = lexicalProblem(query);
+  if (problem !== null) return problem;
+  if (UNICODE_ESCAPE.test(query)) return `${REFUSED} a \\u escape; pass text that holds one as a parameter.`;
   const stripped = blankLexicalTokens(query).replace(PARAM, BLANK);
+  if (stripped.includes("\\"))
+    return `${REFUSED} a backslash outside a string; remove it or backtick-quote the name that holds it.`;
   const words = stripped.replace(WORD_OR_NUMBER, (token: string, number?: string) => (number ? BLANK : token));
-  if (stripped.includes("\\") || WRITE_CLAUSE.test(maskCypherNames(words))) return true;
-  return maskCypherNames(stripped)
-    .split(";")
-    .some((statement) => {
-      const head = statement.replace(LEADING_BLANK, "");
-      return head.length > 0 && !READ_OPENERS.test(head);
-    });
+  const clause = WRITE_CLAUSE.exec(maskCypherNames(words));
+  if (clause)
+    return (
+      `${REFUSED} ${clause[1]!.toUpperCase()}; use the typed tools or insert_facts for writes, and backtick-quote a ` +
+      "name that is only an alias. docs/mcp.md lists every blocked keyword."
+    );
+  for (const statement of maskCypherNames(stripped).split(";")) {
+    const head = statement.replace(LEADING_BLANK, "");
+    if (!head || READ_OPENERS.test(head)) continue;
+    const word = FIRST_WORD.exec(head);
+    const opener = word ? `that begins with ${word[0]}` : "with no opening clause";
+    return (
+      `${REFUSED} a statement ${opener}; begin with MATCH, OPTIONAL MATCH, WITH, UNWIND, RETURN, EXPLAIN, ` +
+      "or PROFILE."
+    );
+  }
+  return null;
 }
 
 type Shape = Record<string, z.ZodType>;
@@ -215,19 +237,19 @@ const WHEN = described("string", "When it became true, ISO 8601.");
 export const FACTS_SCHEMA: JsonSchema = {
   type: "object",
   description:
-    "Facts to upsert. Reference an entity by id ('type:name') or by {type, name}, as in " +
-    "{'type': 'Person', 'name': 'Ann'}, which resolves as an entity of that type and name in these facts would.",
+    "Facts to upsert. Reference an entity by id ('type:name') or by {type, name}, which resolves as an entity of " +
+    "that type and name in these facts would.",
   properties: {
     entities: items("Entities.", ["name"], {
-      id: described("string", "Entity id 'type:name'; omit to derive it from type and name."),
-      type: described("string", "Entity type, such as Person; may be left out when id is given."),
+      id: described("string", "'type:name'; omit to derive it from type and name."),
+      type: described("string", "Such as Person; optional when id is given."),
       name: described("string", "Entity name."),
       aliases: described("array", "Other names of the entity.", { items: TEXT }),
       external_ids: described("object", "Ids in other systems, by system.", { additionalProperties: TEXT }),
       properties: PROPS,
     }),
     relations: items("Relations between entities.", ["from_entity", "type", "to_entity"], {
-      id: described("string", "Relation id; omit to derive it."),
+      id: described("string", "Omit to derive it."),
       from_entity: ref("Source entity."),
       type: described("string", "Relation type, such as WORKS_AT."),
       to_entity: ref("Target entity."),
@@ -248,9 +270,9 @@ export const FACTS_SCHEMA: JsonSchema = {
       }),
     }),
     preferences: items("Preferences an entity holds.", ["subject_entity", "key", "value_entity"], {
-      id: described("string", "Preference id; omit to derive it."),
+      id: described("string", "Omit to derive it."),
       subject_entity: ref("Who holds the preference."),
-      stance: described("string", "preference or disinterest.", { enum: [...Stance.options] }),
+      stance: described("string", "Default preference.", { enum: [...Stance.options] }),
       key: described("string", "What the preference is about, such as employer."),
       value_entity: ref("The preferred entity."),
       about_entity: ref("The entity the preference is about."),
@@ -259,7 +281,7 @@ export const FACTS_SCHEMA: JsonSchema = {
       event_time: WHEN,
     }),
     decisions: items("Decision traces.", ["title"], {
-      id: described("string", "Decision id; omit to derive it."),
+      id: described("string", "Omit to derive it."),
       title: described("string", "Decision title."),
       steps: described("array", "Ids of the relations the decision followed.", { items: TEXT }),
       actor_entity: ref("Who decided."),
@@ -267,22 +289,16 @@ export const FACTS_SCHEMA: JsonSchema = {
       rationale: described("string", "Why."),
       outcome_entity: ref("The chosen entity."),
       alternative_entities: described("array", "Entities not chosen.", { items: ref("An alternative.") }),
-      status: described("string", "active, completed or reversed.", { enum: [...Status.options] }),
+      status: described("string", "State of the decision.", { enum: [...Status.options] }),
       event_time: WHEN,
     }),
   },
   additionalProperties: false,
 };
 const factsInput = z.record(z.string(), z.any()).meta(FACTS_SCHEMA);
-const SCHEMA_ARGS =
-  " schema (a SelfGraph schema object) and schema_mode (off, warn, strict) override the server's for this call." +
-  " Below the admin tool profile, schema_mode cannot be looser than the server's, schema is refused when the server" +
-  " has one, and relations in facts cannot list certifications. In the core profile, contradiction cannot be" +
-  " supersede or llm above the server's, and schema cannot set a max_count while the mode in effect retires relations.";
 const INSERT_REPLY =
-  " The reply lists the ids of the first 50 entities, relations, preferences, decisions, and merges, the first 50" +
-  " held facts, the first 50 warnings with at least one of each code, and the first 50 of source_diff's kept, added, and retired, counts every" +
-  " list in counts, and sets truncated when a list was cut; full_result returns every full record.";
+  " The reply lists the first 50 ids of each kind, counts every list in counts, and sets truncated when a list was cut;" +
+  ' full_result returns every full record. See "Inserting" in docs/mcp.md for ids, overrides, and profile limits.';
 /**
  * Refuse write arguments that would loosen the server's policy under its tool profile.
  *
@@ -467,14 +483,6 @@ function present<A extends Record<string, unknown>, K extends keyof A & string>(
 }
 
 const MIN_TOKEN = 16;
-const READ_ONLY_MESSAGE =
-  "run_cypher is read-only: it runs a single read that begins with MATCH, OPTIONAL MATCH, WITH, " +
-  "UNWIND, RETURN, EXPLAIN, or PROFILE and contains no write, schema, transaction, or I/O " +
-  "clause (CREATE, INSERT, MERGE, SET, DELETE, DETACH, REMOVE, DROP, ALTER, RENAME, TRUNCATE, FOREACH, " +
-  "CALL, LOAD, COPY, IMPORT, EXPORT, INSTALL, UNINSTALL, ATTACH, USE, COMMENT, GRANT, REVOKE, DENY, and " +
-  "transaction or admin commands such as BEGIN, COMMIT, TERMINATE, SHOW), even as a bare alias or variable " +
-  "name (backtick-quote it), and no unicode escape (pass such text as a parameter). Use the typed " +
-  "resources or insert for writes.";
 
 export const INSTRUCTIONS =
   "SelfGraph is a knowledge graph built from text. To answer from it: call check_readiness once to confirm the " +
@@ -630,25 +638,14 @@ export const TOOLS: Tool[] = [
   tool({
     name: "insert_text",
     description:
-      "Extract and upsert facts from text. Uses the configured LLM; with none " +
-      "configured, extract the entities and relations yourself and pass them as facts, because the built-in LLM-free extractor " +
-      "is coarse. The text is always stored as a source for passages and citations; without source_id its id is " +
-      "text:<digest of the text>, so the same text maps to one source. With facts, nothing is extracted, evidence " +
-      "without a source_id cites this source, and instructions and prompts must be left out. event_time (ISO 8601 or relative such as 7d) is the default " +
-      "valid time for what is extracted; metadata is stored on the source. Idempotent: ids are derived " +
-      "deterministically from content, so re-inserting the same text converges on the same graph instead of " +
-      "duplicating it. Safe to retry: text a source already holds, with the same event_time and metadata and " +
-      "extracted with the same settings, is not extracted or written again unless force is set. resolver (exact, default, fuzzy, or llm) overrides the server's entity " +
-      "resolution for this call. contradiction (off, warn, supersede, llm) overrides how a relation that breaks " +
-      "a schema max_count is handled." +
-      SCHEMA_ARGS +
-      " instructions and prompts override the extraction instructions and prompt templates for this call." +
-      " replace_source (needs source_id and the write tool profile) treats the text as the new content of that" +
-      " source: relations only its older versions stated are retired, and source_diff lists the kept, added, and" +
-      " retired relation ids. restate false, with replace_source and facts, finishes a version written over" +
-      " several calls with the same text: only what older versions stated is retired." +
-      " chunking markdown splits the stored text on headings and keeps each chunk's section, which retrieve shows" +
-      " above its passages." +
+      "Extract facts from text and upsert them, and store the text as a source for passages and citations. With no LLM " +
+      "configured, extract the entities and relations yourself and pass them as facts, because the built-in LLM-free " +
+      "extractor is coarse. With facts, nothing is extracted, evidence without a source_id cites this source, and " +
+      "instructions and prompts must be left out. Safe to retry: ids are derived from content, and text a source " +
+      "already holds is not extracted or written again unless force is set. replace_source (needs source_id and the " +
+      "write tool profile) treats the text as the new content of that source and retires the relations only its older " +
+      "versions stated. restate false, with replace_source and facts, finishes a version written over several calls " +
+      "with the same text." +
       INSERT_REPLY,
     input: {
       text: str,
@@ -698,22 +695,12 @@ export const TOOLS: Tool[] = [
   tool({
     name: "insert_facts",
     description:
-      "Idempotently upsert ready facts. Every write is an " +
-      "idempotent upsert keyed by deterministic id, so re-sending the same facts never duplicates data. " +
-      "Entity ids are 'type:name' (e.g. 'person:jane'); omit an id to have it derived. Prefer this over the " +
-      "create_* tools for bulk writes and for anything you may retry. References are validated before any " +
-      "write; the batch is atomic on transactional backends (Neo4j, Memgraph), while auto-commit backends " +
-      "(HydraDB, Kuzu, FalkorDB) apply writes incrementally, so a mid-batch failure can leave earlier writes " +
-      "in place. Re-sending the same facts reconciles the graph. event_time (ISO 8601 or relative such as 7d) is the default valid time for " +
-      "relations, preferences, and decisions that carry none of their own. resolver (exact, default, fuzzy, or llm) overrides the " +
-      "server's entity resolution for this call; each merge is in the result's merges. contradiction (off, " +
-      "warn, supersede, llm) overrides how a relation that breaks a schema max_count is handled: warn keeps both " +
-      "and reports it, supersede retires the older relation." +
-      SCHEMA_ARGS +
-      " placeholders stores a placeholder entity for a reference that is neither in the facts nor in the graph, " +
-      "instead of failing, and reports each one as a placeholder_created warning; inserting an entity with that id " +
-      "later fills it in. Evidence without a source_id cites source_id. To keep the source text for passages and " +
-      "citations, pass it with these facts to insert_text." +
+      "Idempotently upsert ready facts: entities, relations, preferences, and decisions. Entity ids are 'type:name' " +
+      "(e.g. 'person:jane'); omit an id to have it derived. References are validated before any write, and re-sending " +
+      "the same facts never duplicates data, so retry a failed call as it was. placeholders stores a placeholder " +
+      "entity for a reference that is neither in the facts nor in the graph, instead of failing. Evidence without a " +
+      "source_id cites source_id. To keep the source text for passages and citations, pass it with these facts to " +
+      "insert_text." +
       INSERT_REPLY,
     input: {
       facts: factsInput,
@@ -1339,14 +1326,19 @@ export const TOOLS: Tool[] = [
       "Run a read Cypher statement and return its rows; a keyword scan rejects writes but is a guard, not a sandbox. " +
       "Not scoped to the namespace: it sees every namespace on the server, so filter on the ns property yourself. " +
       "When no rows come back, warnings name labels and relationship types the namespace never stored and name " +
-      "literals that differ from a stored entity name only by case or spacing.",
-    input: { query: str, params: optObj },
+      "literals that differ from a stored entity name only by case or spacing. " +
+      "Returns the first limit rows; truncated is true when more came back.",
+    input: {
+      query: str,
+      params: optObj,
+      limit: safeInt().min(1).max(CYPHER_MAX_ROWS).default(DEFAULT_PAGE_LIMIT),
+    },
     run: async (g, a) => {
       checkCypherLimits(a.query);
-      if (isBlockedQuery(a.query)) {
-        throw new ValidationError(lexicalProblem(a.query) ?? READ_ONLY_MESSAGE, { code: "read_only_query" });
-      }
-      return checkedCypher(g, a.query, bindParams(a.query, a.params));
+      const refusal = queryRefusal(a.query);
+      if (refusal !== null) throw new ValidationError(refusal, { code: "read_only_query" });
+      const result = await checkedCypher(g, a.query, bindParams(a.query, a.params));
+      return { ...result, rows: result.rows.slice(0, a.limit), truncated: result.rows.length > a.limit };
     },
   }),
   tool({
@@ -1707,7 +1699,8 @@ for (const [original, name] of [
   ["insert_facts", "upsert_facts"],
 ]) {
   const entry = TOOLS.find((t) => t.name === original);
-  if (entry) TOOLS.push({ ...entry, name });
+  if (entry)
+    TOOLS.push({ ...entry, name, description: `Alias of ${original}: the same upsert, arguments, and result.` });
 }
 
 let settings: GraphSettings | null = null;
@@ -1927,12 +1920,17 @@ const ADMIN = [
 const ALIASES = ["upsert_text", "upsert_facts"];
 const DESTRUCTIVE = [
   "forget_source",
+  "merge_entities",
+  "retype_entity",
   "maintenance_prune",
   "maintenance_dedupe_relations",
   "maintenance_rename_type",
   "maintenance_migrate_attributes",
 ];
 const VERBATIM_FIELDS: Record<string, readonly string[]> = { run_cypher: ["rows"] };
+const BEYOND_CORE: Record<string, string> = {
+  insert_facts: " Prefer this over the create_* tools for bulk writes and for anything you may retry.",
+};
 const NULLABLE = ["get_schema", "get_entity", "get_relation", "get_preference", "get_decision", "get_source"];
 const IDEMPOTENT = [
   "insert_facts",
@@ -2144,7 +2142,7 @@ function describedInput(tool: Tool): z.ZodType {
  */
 export function outputSchema(tool: string): Record<string, unknown> {
   const output = TOOL_OUTPUTS[tool];
-  if (!output) return { type: "object" };
+  if (!output?.$defs) return output ?? { type: "object" };
   return { ...output, $defs: Object.fromEntries(output.$defs.map((name) => [name, RESULT_MODELS[name]])) };
 }
 
@@ -2189,7 +2187,7 @@ export async function buildServer(name = "selfgraph"): Promise<McpServerLike> {
     server.registerTool(
       t.name,
       {
-        description: t.description,
+        description: t.description + (profile === "core" ? "" : (BEYOND_CORE[t.name] ?? "")),
         inputSchema: describedInput(t),
         annotations: toolAnnotations(t.name, profile, remote),
       },

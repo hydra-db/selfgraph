@@ -177,6 +177,9 @@ only the fields the message lists. Reshape the plan, or use `neighbors`,
 `run_cypher` runs a single read. Write through the typed tools instead. Do not
 reword the query to get a write past the guard.
 
+The message names the keyword, escape, or opening word that was refused.
+[`run_cypher`](mcp.md#run_cypher) lists every blocked keyword.
+
 #### `remote_code_disabled`
 
 This MCP server does not fetch remote git URLs. Index a directory inside the
