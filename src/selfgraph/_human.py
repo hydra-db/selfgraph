@@ -7,6 +7,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from .errors import ValidationError
+from .ids import number_text
 
 OUTPUTS = ("auto", "json", "text")
 COLORS = ("auto", "always", "never")
@@ -23,6 +24,7 @@ _STATUS_STYLES = {
 _STATUSES = ("added", "updated", "removed", "failed", "unchanged")
 _CHANGES = ("created", "updated", "unchanged")
 _RECORDS = ("entities", "relations", "preferences", "decisions")
+_LOWEST = 10
 
 
 def write_stderr(line: str) -> None:
@@ -201,6 +203,57 @@ def _insert(data: dict[str, Any], quiet: bool, color: bool) -> list[str]:
     return lines + ([f"retired: {_count(len(retired), 'relation')}"] if retired else [])
 
 
+def _plan_item(item_id: str, detail: dict[str, Any] | None, color: bool) -> str:
+    """One entity or relation of a maintenance plan: its id, then its name and type or its endpoints and type."""
+    if detail is None:
+        return paint(item_id, "cyan", color)
+    if "from_entity" in detail:
+        return f"{paint(item_id, 'cyan', color)}  {detail['from_entity']} -[{detail['type']}]-> {detail['to_entity']}"
+    return f"{paint(item_id, 'cyan', color)}  {detail['name']}  ({detail['type']})"
+
+
+def _decay(data: dict[str, Any], quiet: bool, color: bool) -> list[str]:
+    """Render a decay result: the counts scored and written, then the lowest scored entities and relations."""
+    entities, relations = data["entities"], data["relations"]
+    head = f"decay as of {data['now']}, half life {number_text(data['half_life_days'])} days: "
+    head += f"{_count(len(entities), 'entity')}, {_count(len(relations), 'relation')} scored"
+    if not data["dry_run"]:
+        head += f", {data['updated_entities']} entity and {data['updated_relations']} relation scores written"
+    lines = [head]
+    if quiet:
+        return lines
+    for key, noun in (("entities", "entity"), ("relations", "relation")):
+        scores, details = data[key], data.get(f"{noun}_details") or {}
+        lowest = sorted(scores, key=lambda i: (scores[i], i))[:_LOWEST]
+        if lowest:
+            lines.append(f"lowest {key}:")
+        lines += [f"  {_score(scores[i])}  {_plan_item(i, details.get(i), color)}" for i in lowest]
+    return lines
+
+
+def _prune(data: dict[str, Any], quiet: bool, color: bool) -> list[str]:
+    """Render a prune result: what it removes or would remove and why, then what it keeps and trims."""
+    entities, relations = data["entity_ids"], data["relation_ids"]
+    if quiet:
+        return [*entities, *relations]
+    verb = "would remove" if data["dry_run"] else "removed"
+    lines = [f"prune {verb} {_count(len(entities), 'entity')}, {_count(len(relations), 'relation')}"]
+    for key, ids in (("entity_details", entities), ("relation_details", relations)):
+        details = data.get(key) or {}
+        for i in ids:
+            matched = (details.get(i) or {}).get("matched")
+            tail = f"  [{', '.join(matched)}]" if matched else ""
+            lines.append(f"- {_plan_item(i, details.get(i), color)}{tail}")
+    kept = (
+        (len(data["certified"]), "certified relation", "kept"),
+        (len(data["decision_steps"]), "decision step relation", "kept"),
+        (len(data["merge_ids"]), "merge record", "lost"),
+        (len(data["retired_versions"]), "relation", "trimmed"),
+    )
+    lines += [f"{_count(n, noun)} {done}" for n, noun, done in kept if n]
+    return lines + ([f"note: {data['note']}"] if data.get("note") else [])
+
+
 def _records(data: object, quiet: bool, color: bool) -> list[str] | None:
     """Render an entity, a relation, a list or page of them, one line each, else None; quiet lists any result's ids."""
     page = data if isinstance(data, dict) and set(data) == {"items", "next_cursor"} else None
@@ -228,6 +281,10 @@ def summary(data: object, *, verbose: int = 0, quiet: bool = False, color: bool 
         lines = _readiness(data, quiet, color)
     elif isinstance(data, dict) and "source_version" in data and isinstance(data.get("entities"), list):
         lines = _insert(data, quiet, color)
+    elif isinstance(data, dict) and "half_life_days" in data and isinstance(data.get("entities"), dict):
+        lines = _decay(data, quiet, color)
+    elif isinstance(data, dict) and "entity_ids" in data and "retired_versions" in data:
+        lines = _prune(data, quiet, color)
     else:
         lines = _records(data, quiet, color)
     if lines is None:

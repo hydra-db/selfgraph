@@ -7577,6 +7577,8 @@ async function textSummaries(graph: SelfGraph): Promise<unknown> {
     await g.preferences.create("person:zoë", "home", "city:århus"),
     await g.sources.get("s"),
     await g.dropNamespace({ dry_run: true }),
+    await g.maintenance.decay({ now: "2026-01-01T00:00:00Z" }),
+    await g.maintenance.prune({ older_than: new Date() }),
   );
   return results.map((r) => [summary(toJsonable(r), { verbose: 1 }), summary(toJsonable(r), { quiet: true })]);
 }
@@ -7899,6 +7901,7 @@ async function codeAtCommit(graph: SelfGraph): Promise<unknown> {
       await errorOf(() => g.code.impact("function:s.py:total", { at_commit: "aaaa" })),
       await errorOf(() => g.neighbors("function:s.py:total", { at_commit: "deadbeef" })),
       await errorOf(() => g.neighbors("function:s.py:total", { as_of: "bogus", at_commit: "deadbeef" })),
+      await errorOf(() => g.neighbors("function:s.py:total", { known_at: "2999-01-01" })),
     ],
   };
 }

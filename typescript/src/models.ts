@@ -196,6 +196,8 @@ export interface StatusChange {
   at: Date;
 }
 
+export type EndReason = "ended" | "superseded" | "judge" | "source";
+
 export interface Relation {
   /** Warnings this write call raised; empty when the record is read back. */
   warnings: InsertWarning[];
@@ -227,6 +229,8 @@ export interface Relation {
   invalidated_by: string | null;
   /** When the retirement was written. */
   invalidated_known_at: Date | null;
+  /** Why this version was retired: ended by hand, superseded by a rival, retired by the LLM judge, or no longer stated by its source; null while not retired. */
+  invalidated_reason: EndReason | null;
   /** The last stored relevance score; null until maintenance decay runs. */
   relevance: number | null;
   /** When relevance was stored. */
@@ -239,6 +243,18 @@ export interface Relation {
   certifications: Certification[];
   /** Earlier event times this version had, oldest first. */
   corrections: Correction[];
+}
+
+export interface PropertyChange {
+  /** The value before, or null when the key was not set. */
+  old: JsonValue;
+  /** The value after, or null when the key was removed. */
+  new: JsonValue;
+}
+
+export interface RevisedRelation extends Relation {
+  /** Each property key whose value differs from the previous revision; null when that is not stored. */
+  changes: Record<string, PropertyChange> | null;
 }
 
 export interface CorrectedRelation {
@@ -285,8 +301,15 @@ export interface Preference {
   invalidated_by: string | null;
   /** When the retirement was written. */
   invalidated_known_at: Date | null;
+  /** Why this version was retired: ended by hand, superseded by a rival, retired by the LLM judge, or no longer stated by its source; null while not retired. */
+  invalidated_reason: EndReason | null;
   /** Earlier event times this version had, oldest first. */
   corrections: Correction[];
+}
+
+export interface RevisedPreference extends Preference {
+  /** Each property key whose value differs from the previous revision; null when that is not stored. */
+  changes: Record<string, PropertyChange> | null;
 }
 
 export interface CorrectedPreference {
@@ -479,8 +502,22 @@ export interface Tombstone {
   to_entity: string | null;
 }
 
+export interface EntityUpdate {
+  /** The entity id. */
+  id: string;
+  /** The entity type. */
+  type: string;
+  /** The display name. */
+  name: string;
+  /** When the edit was written. */
+  at: Date;
+  /** Each property key the edit changed. */
+  changes: Record<string, PropertyChange>;
+}
+
 export const TIMELINE_CHANGES = [
   "entity_created",
+  "entity_updated",
   "relation_added",
   "relation_revised",
   "relation_retired",
@@ -502,7 +539,7 @@ export type TimelineChange = (typeof TIMELINE_CHANGES)[number];
 export interface TimelineEvent {
   at: Date;
   change: TimelineChange;
-  record: Entity | Relation | Preference | DecisionTrace | MergeRecord | SourceVersion | Tombstone;
+  record: Entity | EntityUpdate | Relation | Preference | DecisionTrace | MergeRecord | SourceVersion | Tombstone;
 }
 
 export interface GraphDiff {
@@ -510,12 +547,13 @@ export interface GraphDiff {
   until: Date;
   relations_added: Relation[];
   relations_retired: Relation[];
-  relations_revised: Relation[];
+  relations_revised: RevisedRelation[];
   entities_created: Entity[];
+  entities_updated: EntityUpdate[];
   relations_certified: Relation[];
   relations_uncertified: Relation[];
   preferences_added: Preference[];
-  preferences_revised: Preference[];
+  preferences_revised: RevisedPreference[];
   preferences_retired: Preference[];
   decisions_created: DecisionTrace[];
   decisions_updated: DecisionTrace[];
@@ -696,12 +734,42 @@ export interface SourceEraseResult extends DeleteResult {
   evidence: number;
 }
 
+export interface EntityLabel {
+  /** The entity type. */
+  type: string;
+  /** The display name. */
+  name: string;
+}
+
+export interface RelationLabel {
+  /** The id of the entity the relation starts at. */
+  from_entity: string;
+  /** The relation type. */
+  type: string;
+  /** The id of the entity the relation ends at. */
+  to_entity: string;
+}
+
+export type PruneCriterion = "min_relevance" | "older_than" | "orphaned" | "retired_before" | "endpoint";
+
+export interface PrunedEntity extends EntityLabel {
+  /** The criteria the entity matched. */
+  matched: PruneCriterion[];
+}
+
+export interface PrunedRelation extends RelationLabel {
+  /** The criteria the relation matched; endpoint when it goes with a removed entity. */
+  matched: PruneCriterion[];
+}
+
 export interface DecayResult {
   dry_run: boolean;
   half_life_days: number;
   now: Date;
   entities: Record<string, number>;
   relations: Record<string, number>;
+  entity_details: Record<string, EntityLabel>;
+  relation_details: Record<string, RelationLabel>;
   updated_entities: number;
   updated_relations: number;
 }
@@ -718,6 +786,10 @@ export interface PruneResult {
   merge_ids: string[];
   /** Each relation that keeps its newest version with how many older versions retired_before removes. */
   retired_versions: Record<string, number>;
+  /** The name, type, and matched criteria of each entity removed. */
+  entity_details: Record<string, PrunedEntity>;
+  /** The endpoints, type, and matched criteria of each relation removed. */
+  relation_details: Record<string, PrunedRelation>;
   /** The delete counts; absent on a dry run. */
   deleted?: DeleteResult;
   note: string | null;

@@ -30,7 +30,9 @@ groups = await graph.maintenance.duplicate_entities(type="Company")
 ## decay
 
 `decay(half_life_days=30, now=None, dry_run=True)` scores every entity and
-current relation. It returns a `DecayResult` with the score per id. With
+current relation. It returns a `DecayResult` with the score per id in
+`entities` and `relations`, and each item's name and type in `entity_details`
+and endpoints and type in `relation_details`. With
 `dry_run=False` it stores each score as `relevance`, and the time as
 `relevance_at`, and counts what it wrote. Both fields are `None` until the first
 applied decay.
@@ -173,7 +175,12 @@ so the merge can no longer be undone. The plan lists those records in
 `merge_ids`; review them in the dry run.
 
 The `PruneResult` lists `entity_ids` and `relation_ids`, including relations
-removed with an endpoint, current or retired. Once applied, it adds `deleted` counts, and one line is
+removed with an endpoint, current or retired. `entity_details` gives each
+removed entity's `name`, `type`, and `matched`, the criteria it met
+(`min_relevance`, `older_than`, `orphaned`), and `relation_details` each
+removed relation's `from_entity`, `type`, `to_entity`, and `matched`:
+`retired_before` for a relation whose history goes, `endpoint` for one that goes
+with a removed entity, else the criteria it met. Once applied, it adds `deleted` counts, and one line is
 logged at INFO on the `selfgraph` logger.
 
 `max_delete` bounds an applied prune. When the plan's `entity_ids` and
@@ -446,6 +453,11 @@ selfgraph maintenance duplicate-entities --type Company --threshold 0.95 --limit
 
 - The CLI writes only with `--apply`. `decay` also takes `--now`, and
   `rename-type` takes `--relation` for `kind="relation"`.
+- With `--output text`, `decay` prints the counts it scored and wrote, then the
+  ten lowest scored entities and relations with their names or endpoints, and
+  `prune` prints how many entities and relations it removes or would remove,
+  one line per item with the criteria it matched, then the counts it kept or
+  trims. `--quiet` prints the decay counts alone and the prune ids alone.
 - The MCP tools `maintenance_decay`, `maintenance_prune`,
   `maintenance_dedupe_relations`, `maintenance_rename_type`, and
   `maintenance_migrate_attributes` take the same

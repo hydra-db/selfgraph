@@ -587,6 +587,9 @@ class StatusChange(BaseModel):
     at: datetime = Field(description="When the new status was written.")
 
 
+EndReason = Literal["ended", "superseded", "judge", "source"]
+
+
 class Relation(BaseModel):
     warnings: list[InsertWarning] = Field(
         default_factory=list, description="Warnings this write call raised; empty when the record is read back."
@@ -609,6 +612,13 @@ class Relation(BaseModel):
     )
     invalidated_by: str | None = Field(default=None, description="The version id that replaced this one.")
     invalidated_known_at: datetime | None = Field(default=None, description="When the retirement was written.")
+    invalidated_reason: EndReason | None = Field(
+        default=None,
+        description=(
+            "Why this version was retired: ended by hand, superseded by a rival, retired by the LLM judge, or no "
+            "longer stated by its source; null while not retired."
+        ),
+    )
     relevance: float | None = Field(
         default=None, description="The last stored relevance score; null until maintenance decay runs."
     )
@@ -620,6 +630,18 @@ class Relation(BaseModel):
     )
     corrections: list[Correction] = Field(
         default_factory=list, description="Earlier event times this version had, oldest first."
+    )
+
+
+class PropertyChange(BaseModel):
+    old: JsonValue = Field(default=None, description="The value before, or null when the key was not set.")
+    new: JsonValue = Field(default=None, description="The value after, or null when the key was removed.")
+
+
+class RevisedRelation(Relation):
+    changes: dict[str, PropertyChange] | None = Field(
+        default=None,
+        description="Each property key whose value differs from the previous revision; null when that is not stored.",
     )
 
 
@@ -659,8 +681,22 @@ class Preference(BaseModel):
     )
     invalidated_by: str | None = Field(default=None, description="The version id that replaced this one.")
     invalidated_known_at: datetime | None = Field(default=None, description="When the retirement was written.")
+    invalidated_reason: EndReason | None = Field(
+        default=None,
+        description=(
+            "Why this version was retired: ended by hand, superseded by a rival, retired by the LLM judge, or no "
+            "longer stated by its source; null while not retired."
+        ),
+    )
     corrections: list[Correction] = Field(
         default_factory=list, description="Earlier event times this version had, oldest first."
+    )
+
+
+class RevisedPreference(Preference):
+    changes: dict[str, PropertyChange] | None = Field(
+        default=None,
+        description="Each property key whose value differs from the previous revision; null when that is not stored.",
     )
 
 
@@ -809,8 +845,17 @@ class Tombstone(BaseModel):
     to_entity: str | None = None
 
 
+class EntityUpdate(BaseModel):
+    id: str = Field(description="The entity id.")
+    type: str = Field(description="The entity type.")
+    name: str = Field(description="The display name.")
+    at: datetime = Field(description="When the edit was written.")
+    changes: dict[str, PropertyChange] = Field(description="Each property key the edit changed.")
+
+
 TimelineChange = Literal[
     "entity_created",
+    "entity_updated",
     "relation_added",
     "relation_revised",
     "relation_retired",
@@ -833,7 +878,18 @@ TIMELINE_CHANGES: tuple[str, ...] = get_args(TimelineChange)
 class TimelineEvent(BaseModel):
     at: datetime
     change: TimelineChange
-    record: Entity | Relation | Preference | DecisionTrace | MergeRecord | SourceVersion | Tombstone
+    record: (
+        Entity
+        | EntityUpdate
+        | RevisedRelation
+        | Relation
+        | RevisedPreference
+        | Preference
+        | DecisionTrace
+        | MergeRecord
+        | SourceVersion
+        | Tombstone
+    )
 
 
 class GraphDiff(BaseModel):
@@ -841,12 +897,13 @@ class GraphDiff(BaseModel):
     until: datetime
     relations_added: list[Relation] = Field(default_factory=list)
     relations_retired: list[Relation] = Field(default_factory=list)
-    relations_revised: list[Relation] = Field(default_factory=list)
+    relations_revised: list[RevisedRelation] = Field(default_factory=list)
     entities_created: list[Entity] = Field(default_factory=list)
+    entities_updated: list[EntityUpdate] = Field(default_factory=list)
     relations_certified: list[Relation] = Field(default_factory=list)
     relations_uncertified: list[Relation] = Field(default_factory=list)
     preferences_added: list[Preference] = Field(default_factory=list)
-    preferences_revised: list[Preference] = Field(default_factory=list)
+    preferences_revised: list[RevisedPreference] = Field(default_factory=list)
     preferences_retired: list[Preference] = Field(default_factory=list)
     decisions_created: list[DecisionTrace] = Field(default_factory=list)
     decisions_updated: list[DecisionTrace] = Field(default_factory=list)
@@ -856,7 +913,10 @@ class GraphDiff(BaseModel):
     entities_deleted: list[Tombstone] = Field(default_factory=list)
     relations_deleted: list[Tombstone] = Field(default_factory=list)
     limitations: list[str] = Field(
-        default_factory=lambda: ["Entity edits are not visible.", "Event time corrections are not visible."]
+        default_factory=lambda: [
+            "Entity edits other than property changes are not visible.",
+            "Event time corrections are not visible.",
+        ]
     )
     next_cursor: str | None = None
 
@@ -1026,12 +1086,38 @@ class SourceEraseResult(DeleteResult):
     evidence: int = 0
 
 
+class EntityLabel(BaseModel):
+    type: str = Field(description="The entity type.")
+    name: str = Field(description="The display name.")
+
+
+class RelationLabel(BaseModel):
+    from_entity: str = Field(description="The id of the entity the relation starts at.")
+    type: str = Field(description="The relation type.")
+    to_entity: str = Field(description="The id of the entity the relation ends at.")
+
+
+PruneCriterion = Literal["min_relevance", "older_than", "orphaned", "retired_before", "endpoint"]
+
+
+class PrunedEntity(EntityLabel):
+    matched: list[PruneCriterion] = Field(description="The criteria the entity matched.")
+
+
+class PrunedRelation(RelationLabel):
+    matched: list[PruneCriterion] = Field(
+        description="The criteria the relation matched; endpoint when it goes with a removed entity."
+    )
+
+
 class DecayResult(BaseModel):
     dry_run: bool
     half_life_days: float
     now: datetime
     entities: dict[str, float] = Field(default_factory=dict)
     relations: dict[str, float] = Field(default_factory=dict)
+    entity_details: dict[str, EntityLabel] = Field(default_factory=dict)
+    relation_details: dict[str, RelationLabel] = Field(default_factory=dict)
     updated_entities: int = 0
     updated_relations: int = 0
 
@@ -1058,6 +1144,8 @@ class PruneResult(_PlanResult):
     decision_steps: list[str] = Field(default_factory=list)
     merge_ids: list[str] = Field(default_factory=list)
     retired_versions: dict[str, int] = Field(default_factory=dict)
+    entity_details: dict[str, PrunedEntity] = Field(default_factory=dict)
+    relation_details: dict[str, PrunedRelation] = Field(default_factory=dict)
     deleted: DeleteResult | None = None
     note: str | None = None
 

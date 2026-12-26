@@ -763,7 +763,7 @@ class SelfGraph:
         reader = await self._reader()
         if at_commit is not None:
             known = await commit_known_at(reader, self.namespace, at_commit, known_at)
-            at = _ops.parse_as_of(as_of, known, valid_from, valid_to, valid_mode)
+            at = _ops.parse_as_of(as_of, min(known, _ops.now()), valid_from, valid_to, valid_mode)
         held = self._schedule if getattr(self.store, "seed_candidates", None) is None else None
         return await _ops.read_at(reader, self.namespace, at, held)
 

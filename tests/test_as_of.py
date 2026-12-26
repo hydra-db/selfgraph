@@ -1160,3 +1160,20 @@ def test_a_decision_reads_with_the_status_stored_at_known_at():
     assert [(d.id, d.status) for d in old.subgraph.decisions] == [(dec.id, "active")]
     assert "[reversed]" not in old.context
     assert "[reversed]" in run(g.retrieve("Ann Hire", known_at=times[1])).context
+
+
+def test_a_known_at_more_than_a_minute_ahead_is_refused():
+    g = employment_graph("asof_future")
+    run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time="2050-01-01"))
+    later = datetime.now(timezone.utc) + timedelta(days=1)
+    reads = (
+        lambda: g.relations.list(known_at=later),
+        lambda: g.entities.get("person:ann", known_at=later),
+        lambda: g.retrieve("Ann", known_at=later),
+    )
+    for read in reads:
+        with pytest.raises(ValidationError, match=r"^known_at \S+ is in the future") as raised:
+            run(read())
+        assert raised.value.field == "known_at"
+    soon = datetime.now(timezone.utc) + timedelta(seconds=30)
+    assert run(g.relations.list(known_at=soon)).items == []

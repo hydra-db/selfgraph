@@ -55,6 +55,7 @@ const STATUS_STYLES: Record<string, string> = {
 const STATUSES = ["added", "updated", "removed", "failed", "unchanged"];
 const CHANGES = ["created", "updated", "unchanged"];
 const RECORDS = ["entities", "relations", "preferences", "decisions"];
+const LOWEST = 10;
 
 // biome-ignore lint/suspicious/noExplicitAny: the summaries read the untyped JSON result of every command.
 type Json = Record<string, any>;
@@ -208,6 +209,69 @@ function insertLines(data: Json, quiet: boolean, color: boolean): string[] {
   return retired.length ? [...lines, `retired: ${count(retired.length, "relation")}`] : lines;
 }
 
+/** One entity or relation of a maintenance plan: its id, then its name and type or its endpoints and type. */
+function planItem(id: string, detail: Json | undefined, color: boolean): string {
+  if (detail === undefined) return paint(id, "cyan", color);
+  if ("from_entity" in detail) {
+    return `${paint(id, "cyan", color)}  ${detail.from_entity} -[${detail.type}]-> ${detail.to_entity}`;
+  }
+  return `${paint(id, "cyan", color)}  ${detail.name}  (${detail.type})`;
+}
+
+/** Render a decay result: the counts scored and written, then the lowest scored entities and relations. */
+function decayLines(data: Json, quiet: boolean, color: boolean): string[] {
+  const entities: Record<string, number> = data.entities;
+  const relations: Record<string, number> = data.relations;
+  let head = `decay as of ${data.now}, half life ${data.half_life_days} days: `;
+  head += `${count(Object.keys(entities).length, "entity")}, ${count(Object.keys(relations).length, "relation")} scored`;
+  if (!data.dry_run) {
+    head += `, ${data.updated_entities} entity and ${data.updated_relations} relation scores written`;
+  }
+  const lines = [head];
+  if (quiet) return lines;
+  for (const [key, noun] of [
+    ["entities", "entity"],
+    ["relations", "relation"],
+  ]) {
+    const scores: Record<string, number> = data[key!];
+    const details: Record<string, Json> = data[`${noun}_details`] ?? {};
+    const lowest = Object.keys(scores)
+      .sort((a, b) => scores[a]! - scores[b]! || comparePy(a, b))
+      .slice(0, LOWEST);
+    if (lowest.length) lines.push(`lowest ${key}:`);
+    for (const i of lowest) lines.push(`  ${(scores[i]! + 0).toFixed(3)}  ${planItem(i, details[i], color)}`);
+  }
+  return lines;
+}
+
+/** Render a prune result: what it removes or would remove and why, then what it keeps and trims. */
+function pruneLines(data: Json, quiet: boolean, color: boolean): string[] {
+  const entities: string[] = data.entity_ids;
+  const relations: string[] = data.relation_ids;
+  if (quiet) return [...entities, ...relations];
+  const verb = data.dry_run ? "would remove" : "removed";
+  const lines = [`prune ${verb} ${count(entities.length, "entity")}, ${count(relations.length, "relation")}`];
+  for (const [key, ids] of [
+    ["entity_details", entities],
+    ["relation_details", relations],
+  ] as const) {
+    const details: Record<string, Json> = data[key] ?? {};
+    for (const i of ids) {
+      const matched: string[] | undefined = details[i]?.matched;
+      const tail = matched?.length ? `  [${matched.join(", ")}]` : "";
+      lines.push(`- ${planItem(i, details[i], color)}${tail}`);
+    }
+  }
+  const kept: Array<[number, string, string]> = [
+    [data.certified.length, "certified relation", "kept"],
+    [data.decision_steps.length, "decision step relation", "kept"],
+    [data.merge_ids.length, "merge record", "lost"],
+    [Object.keys(data.retired_versions).length, "relation", "trimmed"],
+  ];
+  for (const [n, noun, done] of kept) if (n) lines.push(`${count(n, noun)} ${done}`);
+  return data.note ? [...lines, `note: ${data.note}`] : lines;
+}
+
 /** Render an entity, a relation, a list or page of them, one line each, else null; quiet lists any result's ids. */
 function recordLines(data: unknown, quiet: boolean, color: boolean): string[] | null {
   const keys = isPlainObject(data) ? Object.keys(data).sort() : [];
@@ -234,6 +298,8 @@ export function summary(
   else if (has("files", "totals")) lines = codeLines(d, quiet, color);
   else if (has("ready", "reachable")) lines = readinessLines(d, quiet, color);
   else if (has("source_version") && Array.isArray(d.entities)) lines = insertLines(d, quiet, color);
+  else if (has("half_life_days") && isPlainObject(d.entities)) lines = decayLines(d, quiet, color);
+  else if (has("entity_ids", "retired_versions")) lines = pruneLines(d, quiet, color);
   else lines = recordLines(data, quiet, color);
   if (lines === null) return null;
   if (verbose && !quiet && isPlainObject(data)) {

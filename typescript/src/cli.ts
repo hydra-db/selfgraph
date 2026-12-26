@@ -41,7 +41,7 @@ import {
   subgraphDot,
   subgraphMermaid,
 } from "./diagram.js";
-import { diffTimeline, diffTimelineView } from "./diff.js";
+import { field as diffField, diffTimeline, diffTimelineView } from "./diff.js";
 import {
   internalError,
   maskUri,
@@ -70,6 +70,7 @@ import {
   secretOf,
   serverCommand,
 } from "./install.js";
+import { dumps as jsonText } from "./internal/json.js";
 import { log, setLogger } from "./internal/log.js";
 import { comparePy, isPlainObject, pyJsonDumps, pyRepr, shellQuote } from "./internal/py.js";
 import { setEntrypoint } from "./internal/telemetry.js";
@@ -87,10 +88,12 @@ import {
   type Evidence,
   type EvidenceInput,
   type FactsInput,
+  type GraphDiff,
   type InsertResult,
   type JsonObject,
   type NeighborsResult,
   type PathResult,
+  type PropertyChange,
   type RetrievalResult,
   type SourceDiff,
   type SourceEraseResult,
@@ -98,6 +101,7 @@ import {
   Status,
   type Subgraph,
   type SyncResult,
+  TIMELINE_CHANGES,
   type TimelineEvent,
 } from "./models.js";
 import { fromNeo4jOntology, toNeo4jOntology } from "./neo4jSchema.js";
@@ -311,6 +315,79 @@ function drawn(result: NeighborsResult | PathResult, format: DiagramFormat): Nei
 function timelineLine(event: TimelineEvent): string {
   const tail = "revision" in event.record ? ` revision ${event.record.revision}` : "";
   return `${toIso(event.at)} ${event.change} ${event.record.id}${tail}`;
+}
+
+/**
+ * The changes of a diff as summary lines, one per change, then the nonzero counts of each kind.
+ *
+ * @param result (GraphDiff): the diff or one page of it.
+ * @return (string[]): the lines.
+ */
+function diffLines(result: GraphDiff): string[] {
+  const lines: string[] = [];
+  for (const e of result.entities_created) lines.push(`+ entity ${e.id}`);
+  for (const u of result.entities_updated) lines.push(`~ entity ${u.id}${changesText(u.changes)}`);
+  for (const r of result.relations_added)
+    lines.push(`+ relation ${r.id} revision ${r.revision}: ${r.from_entity} -[${r.type}]-> ${r.to_entity}`);
+  for (const r of result.relations_revised)
+    lines.push(
+      `~ relation ${r.id} revision ${r.revision}: ${r.from_entity} -[${r.type}]-> ${r.to_entity}${changesText(r.changes)}`,
+    );
+  for (const r of result.relations_retired)
+    lines.push(
+      `- relation ${r.id}: ${r.from_entity} -[${r.type}]-> ${r.to_entity} invalidated_by=${r.invalidated_by ?? "None"} reason=${r.invalidated_reason ?? "None"}`,
+    );
+  for (const [action, relations] of [
+    ["certified", result.relations_certified],
+    ["uncertified", result.relations_uncertified],
+  ] as const) {
+    for (const r of relations) lines.push(`* ${action} relation ${r.id} revision ${r.revision}`);
+  }
+  for (const [mark, preferences] of [
+    ["+", result.preferences_added],
+    ["~", result.preferences_revised],
+  ] as const) {
+    for (const p of preferences)
+      lines.push(
+        `${mark} preference ${p.id} revision ${p.revision}: ${p.subject_entity} ${p.key} -> ${p.value_entity}${changesText("changes" in p ? p.changes : null)}`,
+      );
+  }
+  for (const p of result.preferences_retired)
+    lines.push(
+      `- preference ${p.id}: ${p.subject_entity} ${p.key} -> ${p.value_entity} invalidated_by=${p.invalidated_by ?? "None"} reason=${p.invalidated_reason ?? "None"}`,
+    );
+  for (const [mark, decisions] of [
+    ["+", result.decisions_created],
+    ["~", result.decisions_updated],
+  ] as const) {
+    for (const d of decisions) lines.push(`${mark} decision ${d.id}: ${d.title}`);
+  }
+  for (const m of result.entities_merged) lines.push(`+ merge ${m.id}: ${m.absorbed_id} into ${m.survivor_id}`);
+  for (const m of result.entities_unmerged) lines.push(`- merge ${m.id}: ${m.absorbed_id} out of ${m.survivor_id}`);
+  for (const v of result.source_versions_added) lines.push(`+ source ${v.source_id} version ${v.id}`);
+  for (const t of result.entities_deleted) lines.push(`x entity ${t.id} (${t.cause})`);
+  for (const t of result.relations_deleted)
+    lines.push(`x relation ${t.id} (${t.cause}): ${t.from_entity} -[${t.type}]-> ${t.to_entity}`);
+  const counts = TIMELINE_CHANGES.map((c) => [result[diffField(c)].length, diffField(c).replaceAll("_", " ")]);
+  lines.push(
+    counts
+      .filter(([n]) => n)
+      .map(([n, label]) => `${n} ${label}`)
+      .join(", ") || "No changes",
+  );
+  return lines;
+}
+
+/**
+ * The property changes of a diff entry as text, such as ': role "dev" -> "lead"', or nothing without changes.
+ *
+ * @param changes (Record<string, PropertyChange> | null): the changes by key, or null when they are not known.
+ * @return (string): the text to append to the entry's line.
+ */
+function changesText(changes: Record<string, PropertyChange> | null): string {
+  const keys = Object.keys(changes ?? {});
+  if (!keys.length) return "";
+  return `: ${keys.map((k) => `${k} ${jsonText(changes![k]!.old)} -> ${jsonText(changes![k]!.new)}`).join("; ")}`;
 }
 
 /**
@@ -2936,63 +3013,7 @@ export function buildParser(): Command<[], GlobalOptions> {
         const lines = [`Changes (${toIso(result.since)}, ${toIso(result.until)}]`];
         const more = result.next_cursor === null ? [] : [`Next cursor: ${result.next_cursor}`];
         if (events !== null) return new Text([...lines, ...events.map(timelineLine), ...more].join("\n"));
-        for (const e of result.entities_created) lines.push(`+ entity ${e.id}`);
-        for (const [mark, relations] of [
-          ["+", result.relations_added],
-          ["~", result.relations_revised],
-        ] as const) {
-          for (const r of relations)
-            lines.push(
-              `${mark} relation ${r.id} revision ${r.revision}: ${r.from_entity} -[${r.type}]-> ${r.to_entity}`,
-            );
-        }
-        for (const r of result.relations_retired)
-          lines.push(
-            `- relation ${r.id}: ${r.from_entity} -[${r.type}]-> ${r.to_entity} invalidated_by=${r.invalidated_by ?? "None"}`,
-          );
-        for (const [action, relations] of [
-          ["certified", result.relations_certified],
-          ["uncertified", result.relations_uncertified],
-        ] as const) {
-          for (const r of relations) lines.push(`* ${action} relation ${r.id} revision ${r.revision}`);
-        }
-        for (const [mark, preferences] of [
-          ["+", result.preferences_added],
-          ["~", result.preferences_revised],
-        ] as const) {
-          for (const p of preferences)
-            lines.push(
-              `${mark} preference ${p.id} revision ${p.revision}: ${p.subject_entity} ${p.key} -> ${p.value_entity}`,
-            );
-        }
-        for (const p of result.preferences_retired)
-          lines.push(
-            `- preference ${p.id}: ${p.subject_entity} ${p.key} -> ${p.value_entity} invalidated_by=${p.invalidated_by ?? "None"}`,
-          );
-        for (const [mark, decisions] of [
-          ["+", result.decisions_created],
-          ["~", result.decisions_updated],
-        ] as const) {
-          for (const d of decisions) lines.push(`${mark} decision ${d.id}: ${d.title}`);
-        }
-        for (const m of result.entities_merged) lines.push(`+ merge ${m.id}: ${m.absorbed_id} into ${m.survivor_id}`);
-        for (const m of result.entities_unmerged)
-          lines.push(`- merge ${m.id}: ${m.absorbed_id} out of ${m.survivor_id}`);
-        for (const v of result.source_versions_added) lines.push(`+ source ${v.source_id} version ${v.id}`);
-        for (const t of result.entities_deleted) lines.push(`x entity ${t.id} (${t.cause})`);
-        for (const t of result.relations_deleted)
-          lines.push(`x relation ${t.id} (${t.cause}): ${t.from_entity} -[${t.type}]-> ${t.to_entity}`);
-        lines.push(
-          `${result.entities_created.length} entities created, ${result.relations_added.length} relations added, ` +
-            `${result.relations_revised.length} revised, ${result.relations_retired.length} retired, ` +
-            `${result.relations_certified.length} certified, ${result.relations_uncertified.length} uncertified, ` +
-            `${result.preferences_added.length} preferences added, ${result.preferences_revised.length} revised, ` +
-            `${result.preferences_retired.length} retired, ` +
-            `${result.decisions_created.length} decisions created, ${result.decisions_updated.length} updated, ` +
-            `${result.entities_merged.length} merges, ${result.entities_unmerged.length} unmerges, ` +
-            `${result.source_versions_added.length} source versions added, ` +
-            `${result.entities_deleted.length} entities deleted, ${result.relations_deleted.length} relations deleted`,
-        );
+        lines.push(...diffLines(result));
         return new Text([...lines, ...more].join("\n"));
       }),
     );

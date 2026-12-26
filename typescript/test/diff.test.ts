@@ -66,6 +66,36 @@ function suite(spec: StoreSpec): void {
     expect(diffTimeline(await g.diff(end))).toEqual([]);
   });
 
+  it("shows property changes and entity edits", async () => {
+    const g = open();
+    await g.insert.facts({
+      entities: [
+        { type: "Person", name: "Ann" },
+        { type: "Tool", name: "Anvil" },
+      ],
+    });
+    const start = await instant();
+    const rel = await g.relations.create("person:ann", "USES", "tool:anvil", {
+      properties: { role: "dev", team: "a" },
+    });
+    await g.relations.update(rel.id, { set_properties: { role: "lead" }, remove_properties: ["team"] });
+    const pref = await g.preferences.create("person:ann", "tool", "tool:anvil", { properties: { why: "fast" } });
+    await g.preferences.update(pref.id, { properties: { why: "cheap" } });
+    await g.entities.update("tool:anvil", { properties: { size: 10 } });
+    const end = await instant();
+    const d = await g.diff(start, end);
+    expect(d.relations_revised[0]!.changes).toEqual({
+      role: { old: "dev", new: "lead" },
+      team: { old: "a", new: null },
+    });
+    expect(d.preferences_revised[0]!.changes).toEqual({ why: { old: "fast", new: "cheap" } });
+    expect(d.entities_updated.map(({ id, name, type, changes }) => ({ id, name, type, changes }))).toEqual([
+      { id: "tool:anvil", name: "Anvil", type: "Tool", changes: { size: { old: null, new: 10 } } },
+    ]);
+    expect(diffTimeline(d).map((e) => `${e.change} ${e.record.id}`)).toContain("entity_updated tool:anvil");
+    expect((await g.diff(start, end, { entity: "person:ann" })).entities_updated).toEqual([]);
+  });
+
   it("keeps only the changes that name one entity", async () => {
     const g = open();
     const start = await instant();
@@ -266,7 +296,10 @@ function suite(spec: StoreSpec): void {
     expect(diff.relations_added.map((r) => [r.id, r.revision])).toEqual([[first.id, 1]]);
     expect(diff.relations_revised.map((r) => [r.id, r.revision])).toEqual([[first.id, 2]]);
     expect(diff.entities_created.map((e) => e.id)).toEqual(["company:acme", "person:ann"]);
-    expect(diff.limitations).toEqual(["Entity edits are not visible.", "Event time corrections are not visible."]);
+    expect(diff.limitations).toEqual([
+      "Entity edits other than property changes are not visible.",
+      "Event time corrections are not visible.",
+    ]);
     const boundary = await g.diff(first.created_at, second.created_at);
     expect(boundary.relations_added).toEqual([]);
     expect(boundary.relations_revised.map((r) => r.revision)).toEqual([2]);
@@ -645,7 +678,10 @@ function suite(spec: StoreSpec): void {
       [likes.id]: ["prune", "person:bob", "LIKES", "company:acme"],
       "relation:x2": ["dedupe", "person:bob", "KNOWS", "company:acme"],
     });
-    expect(d.limitations).toEqual(["Entity edits are not visible.", "Event time corrections are not visible."]);
+    expect(d.limitations).toEqual([
+      "Entity edits other than property changes are not visible.",
+      "Event time corrections are not visible.",
+    ]);
     const changes = diffTimeline(d).map((e) => e.change);
     expect([
       changes.filter((c) => c === "entity_deleted").length,

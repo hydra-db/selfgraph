@@ -160,6 +160,14 @@ real path. Symlinks to a folder are not affected.
   in a value was in `missing`, and the verdict was `partial` or `not_answerable`. After: its
   status is `value`, and the verdict can be `answerable` or `uncertain`. To treat it as before,
   look for the status `value` in `terms`.
+- `known_at` must not be more than a minute ahead of now. Before: a later time was accepted
+  and read scheduled facts as current. After: `invalid_argument` with field `known_at`, so
+  pass `as_of` to read a future date.
+- The last line of `selfgraph diff` lists only kinds that changed, each with its full name,
+  such as `1 relations revised`, or says `No changes`. Before: it always had 16 counts.
+  After: read `selfgraph diff --json` in a script.
+- TypeScript: `Relation` and `Preference` have a required `invalidated_reason`. Code that
+  builds one by hand sets it to `null`.
 
 ## Changed ids
 

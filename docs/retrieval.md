@@ -654,6 +654,11 @@ await graph.retrieve("where does Ann work", as_of="2025-06-01", known_at="2025-0
 await graph.retrieve("where does Ann work", known_at="2025-06-10")                      # the same, as_of defaults to known_at
 ```
 
+`known_at` must not be more than a minute ahead of now, as for the `now` of
+`maintenance.decay`; a later one fails with `invalid_argument` and field
+`known_at`, since nothing is known after now and `as_of`, which defaults to it,
+would read scheduled facts as current.
+
 With `known_at`, the `as_of` rules apply only to what was written by then:
 
 | Record | Counts when |
@@ -1067,13 +1072,14 @@ future, writes follow the clock again instead of the latest time handed out.
 | List | Holds | In the window when |
 |------|-------|--------------------|
 | `entities_created` | `Entity` | `created_at` |
+| `entities_updated` | `EntityUpdate`, one per property edit | `at`, when the edit was written |
 | `relations_added` | `Relation` revision 1 | `created_at` |
-| `relations_revised` | `Relation` revision 2 and later | `created_at` |
+| `relations_revised` | `RevisedRelation`, revision 2 and later | `created_at` |
 | `relations_retired` | `Relation` with `invalidated_by` | `invalidated_known_at` |
 | `relations_certified` | `Relation` version | a certification's `at` |
 | `relations_uncertified` | `Relation` version | a certification's `until` |
 | `preferences_added` | `Preference` revision 1 | `created_at` |
-| `preferences_revised` | `Preference` revision 2 and later | `created_at` |
+| `preferences_revised` | `RevisedPreference`, revision 2 and later | `created_at` |
 | `preferences_retired` | `Preference` with `invalidated_by` | `invalidated_known_at` |
 | `decisions_created` | `DecisionTrace` | `created_at` |
 | `decisions_updated` | `DecisionTrace` | `updated_at`, when later than `created_at` |
@@ -1082,6 +1088,14 @@ future, writes follow the clock again instead of the latest time handed out.
 | `source_versions_added` | `SourceVersion` | `created_at` |
 | `entities_deleted` | `Tombstone` of an entity | `deleted_at` |
 | `relations_deleted` | `Tombstone` of a relation | `deleted_at` |
+
+A `RevisedRelation` or `RevisedPreference` is the version with `changes`: each
+property key whose value differs from the previous revision, as `{"old": ...,
+"new": ...}`, with `null` for a key that was not set or was removed. `changes`
+is `null` when the previous revision is no longer stored, as after a prune with
+`retired_before`. An `EntityUpdate` holds the entity's `id`, `type`, `name`, the
+time `at` the edit was written, and its `changes` in the same form, read from the
+property history the entity keeps for `known_at` reads.
 
 A `SourceVersion` holds the stored `id`, `source_id`, `media_type`, `metadata`,
 `event_time`, and `created_at` of one version of a source.
@@ -1111,7 +1125,7 @@ empty lists rather than an error.
 
 | List | Kept when the entity is |
 |------|-------------------------|
-| `entities_created`, `entities_deleted` | the entity |
+| `entities_created`, `entities_updated`, `entities_deleted` | the entity |
 | `relations_*` | `from_entity` or `to_entity` |
 | `preferences_*` | `subject_entity`, `value_entity`, or `about_entity` |
 | `decisions_*` | `actor_entity`, `outcome_entity`, an alternative, or an endpoint of a step |
@@ -1135,7 +1149,7 @@ for event in d.timeline():
 | Field | Holds |
 |-------|-------|
 | `at` | the known time that put the change in the window: the field in the table above, and for certifications the first `at` or `until` inside the window |
-| `change` | `entity_created`, `relation_added`, `relation_revised`, `relation_retired`, `relation_certified`, `relation_uncertified`, `preference_added`, `preference_revised`, `preference_retired`, `decision_created`, `decision_updated`, `entity_merged`, `entity_unmerged`, `source_version_added`, `entity_deleted`, or `relation_deleted` |
+| `change` | `entity_created`, `entity_updated`, `relation_added`, `relation_revised`, `relation_retired`, `relation_certified`, `relation_uncertified`, `preference_added`, `preference_revised`, `preference_retired`, `decision_created`, `decision_updated`, `entity_merged`, `entity_unmerged`, `source_version_added`, `entity_deleted`, or `relation_deleted` |
 | `record` | the record from the matching list, unchanged |
 
 Events are ordered by `at`, then by `change` in the order above, then id, then
@@ -1179,8 +1193,9 @@ preferences by id and retirement time, deleted entities and relations by id and 
 the others by id.
 
 This scans the namespace's stored records, not an isolated snapshot or an audit
-log. Entity edits and event time corrections are not visible. The result includes
-`limitations: ["Entity edits are not visible.", "Event time corrections are not visible."]`. A deleted entity is listed only as a
+log. Entity edits other than property changes, such as a new alias, and event time
+corrections are not visible. The result includes
+`limitations: ["Entity edits other than property changes are not visible.", "Event time corrections are not visible."]`. A deleted entity is listed only as a
 tombstone, so its record cannot be recovered, and overwritten retirement history
 is not kept. A delete-triggered restoration is visible as a new relation revision.
 Deleted preferences and decisions are not listed.
