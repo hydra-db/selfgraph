@@ -335,7 +335,7 @@ def test_a_running_duplicate_scan_does_not_hold_the_process_open(tmp_path):
 def test_cli_duplicate_entities(capsys):
     g = _graph()
     out = cli(g, ["maintenance", "duplicate-entities", "--type", "person", "--threshold", "1", "--limit", "5"], capsys)
-    assert out == [{"entities": ADA, "reason": "external_id", "confidence": 1.0}]
+    assert out == {"items": [{"entities": ADA, "reason": "external_id", "confidence": 1.0}], "next_cursor": None}
     with pytest.raises(ValidationError) as exc:
         cli(g, ["maintenance", "duplicate-entities", "--max-comparisons", "10"], capsys)
     assert exc.value.code == "scan_too_large"

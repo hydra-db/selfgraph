@@ -1354,7 +1354,8 @@ export const TOOLS: Tool[] = [
     description:
       "List the history stored in the known-time window (since, until], deletes included; entity edits are not visible. " +
       "entity keeps only the changes that involve that entity id, for what changed about it. timeline returns since, " +
-      "until, events (each {at, change, record}, oldest first), limitations and next_cursor instead of the lists. " +
+      "until, events (each {at, change, record}, oldest first), limitations, limitation_codes and next_cursor " +
+      "instead of the lists. " +
       "limit (default 50, also when null) pages the changes in timeline order; pass next_cursor back as cursor, " +
       "with the same since and entity, for the next page.",
     input: {

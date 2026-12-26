@@ -12,6 +12,7 @@ under Unreleased here.
 
 ### Changed
 
+- `entity find`, `relation versions`, `preference versions`, and `maintenance duplicate-entities` print `{"items": [...], "next_cursor": null}` instead of a bare list, and `diff --timeline --json` always prints the object with `events`. `readiness` gives `counts` as null instead of `{}` when the store could not be read (#2013).
 - The Ossie export uses the keys of the published schema: `concepts` instead of `ontology`, and each concept's `name` instead of `concept` (#1942).
 - Derived ids drop seven more invisible characters, such as the Hangul filler U+3164, so a name holding one gets a new id. Stored names and aliases drop invisible characters too, and fuzzy matching no longer pairs words that only start alike, such as Austria and Australia (#1913).
 - An MCP token with a character outside ASCII fails at startup. A certification whose `until` is in the future or before its `at` fails with `invalid_argument`. In TypeScript, an unknown option to `SQLiteStore`, `Neo4jStore`, `CypherStore`, or `HydraDBStore` throws `unknown_key` (#1922).

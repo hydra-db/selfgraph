@@ -8049,6 +8049,7 @@ async def diff_windows(graph):
                 "unmerged": [m.id for m in d.entities_unmerged],
                 "sources": [[v.source_id, v.id] for v in d.source_versions_added],
                 "limitations": d.limitations,
+                "limitation_codes": d.limitation_codes,
             }
         )
     return out

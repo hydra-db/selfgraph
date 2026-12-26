@@ -116,6 +116,10 @@ Text mode summarizes these results, the same way in both CLIs:
 Any other result, and every result in `json` mode, prints the JSON. Errors print
 the same structured lines on stderr in both modes ([exit codes](#exit-codes)).
 
+**Lists.** A command that prints a list prints it as `{"items": [...], "next_cursor": ...}`, with
+`next_cursor` null on the last page or when the command does not page, as for `entity find`,
+`relation versions`, `preference versions`, and `maintenance duplicate-entities`.
+
 **Notes.** A command that succeeds but did nothing, or likely not what you meant,
 says so on stderr in a line that starts with `note:`. The exit code stays 0,
 stdout does not change, and `-q` hides the line.
@@ -793,7 +797,7 @@ One line per change, then a count of each kind:
 | `--entity ID` | Keeps only changes that involve [that entity](retrieval.md#one-entity). |
 | `--timeline` | Prints `AT CHANGE ID` in [time order](retrieval.md#timeline) instead of grouped lines. |
 | `--limit N`, `--cursor C` | Print one [page](retrieval.md#pages), then `Next cursor: CURSOR` while more follow. Keep `--since` and `--entity` the same. |
-| `--json` | Prints the typed result, with `limitations` and `next_cursor`. With `--timeline` it prints `events`. |
+| `--json` | Prints the typed result, with `limitations`, `limitation_codes`, and `next_cursor`. With `--timeline` it prints `since`, `until`, `events`, `limitations`, `limitation_codes`, and `next_cursor`. |
 
 Entity edits and event time corrections are not visible. See
 [diff semantics and limits](retrieval.md#changes-between-known-times).

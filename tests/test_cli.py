@@ -148,7 +148,7 @@ def test_relation_create_update_versions(capsys):
     t_entities(g, "a", "b")
     assert cli(g, ["relation", "create", "t:a", "KNOWS", "t:b", "--id", "relation:r1"], capsys)["id"] == "relation:r1"
     assert cli(g, ["relation", "update", "relation:r1", "--set", "weight=2"], capsys)["properties"]["weight"] == 2
-    assert [v["revision"] for v in cli(g, ["relation", "versions", "relation:r1"], capsys)] == [2, 1]
+    assert [v["revision"] for v in cli(g, ["relation", "versions", "relation:r1"], capsys)["items"]] == [2, 1]
 
 
 @skip_on_generic
@@ -693,6 +693,16 @@ def test_schema_formats_default_to_neo4j_and_bare_schema_hints(capsys, tmp_path)
     captured = capsys.readouterr()
     assert json.loads(captured.out) is None
     assert "no schema set; pass --schema FILE or SELFGRAPH_SCHEMA" in captured.err
+
+
+def test_versions_print_one_page(capsys):
+    g = fresh_graph("cli-versions")
+    t_entities(g, "a", "b")
+    rel = cli(g, ["relation", "create", "t:a", "KNOWS", "t:b"], capsys)["id"]
+    pref = cli(g, ["preference", "create", "t:a", "likes", "t:b"], capsys)["id"]
+    for kind, record in (("relation", rel), ("preference", pref)):
+        out = cli(g, [kind, "versions", record], capsys)
+        assert ([v["id"] for v in out["items"]], out["next_cursor"]) == ([record], None)
 
 
 def test_updates_need_a_change_and_clear_named_fields(capsys):
@@ -1267,7 +1277,9 @@ def test_evidence_commands_and_parity_flags(capsys, tmp_path):
     cli(g, ["relation", "update", "relation:ab", "--set", "w=2", "--evidence", evidence], capsys)
     quotes = {e["source_id"]: e["quote"] for e in cli(g, ["relation", "evidence", "relation:ab"], capsys)["items"]}
     assert quotes == {"s1": None, "s2": None, "doc-1": "A knows B"}
-    assert [v["revision"] for v in cli(g, ["relation", "versions", "relation:ab", "--oldest-first"], capsys)] == [1, 2]
+    assert [
+        v["revision"] for v in cli(g, ["relation", "versions", "relation:ab", "--oldest-first"], capsys)["items"]
+    ] == [1, 2]
     created = cli(g, ["relation", "create", "t:b", "LIKES", "t:a", "--evidence", f"[{evidence}]"], capsys)
     assert cli(g, ["relation", "evidence", created["id"]], capsys)["items"][0]["source_id"] == "doc-1"
     result = cli(g, ["retrieve", "who", "knows", "B", "--k", "5"], capsys)

@@ -1361,7 +1361,7 @@ class SelfGraph:
             similar = [] if counts["entities"] else await namespace_lint(reader, self.namespace)
         except StoreError as exc:
             scans = exc.code == "unsupported_read"
-            return Readiness(ready=scans, reachable=scans, error=str(exc), lint=indexes, **fields)
+            return Readiness(ready=scans, reachable=scans, error=str(exc), error_code=exc.code, lint=indexes, **fields)
         lint = [*issues, *indexes, *similar]
         return Readiness(ready=counts["entities"] > 0, reachable=True, counts=counts, lint=lint, **fields)
 

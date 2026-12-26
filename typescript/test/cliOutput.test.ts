@@ -68,7 +68,14 @@ const NOT_READY = {
   counts: { entities: 0, relations: 0 },
   lint: [{ code: "orphan_entity", count: 2, sample: [] }],
 };
-const UNREACHABLE = { ...NOT_READY, reachable: false, error: "connection refused", counts: {}, lint: [] };
+const UNREACHABLE = {
+  ...NOT_READY,
+  reachable: false,
+  error: "connection refused",
+  error_code: "store_unreachable",
+  counts: null,
+  lint: [],
+};
 const PAGE = { items: [ANN, KNOWS], next_cursor: "c1" };
 const PREF = { id: "preference:1", subject_entity: "person:ann", key: "editor", value_entity: "tool:x" };
 const SOURCE = {

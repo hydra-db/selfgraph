@@ -16,7 +16,7 @@ import stat
 import sys
 import time
 from collections import Counter
-from collections.abc import AsyncIterator, Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from operator import attrgetter
 from pathlib import Path
@@ -68,6 +68,7 @@ from .models import (
     CodeIndexResult,
     CodeLimits,
     InsertResult,
+    Page,
     SourceDiff,
     Stance,
     Status,
@@ -467,13 +468,20 @@ def _timeline_line(event: TimelineEvent) -> str:
     return f"{event.at.isoformat()} {event.change} {event.record.id}{tail}"
 
 
+async def _listed(call: Awaitable[list[Any]]) -> Page[Any]:
+    """A list result as one page with no next page, the shape every CLI list prints.
+
+    @param call (Awaitable[list[Any]]): the library call that returns the list.
+    @return (Page[Any]): the list as items, with next_cursor null.
+    """
+    return Page(items=await call)
+
+
 async def _diff(graph, args):
     result = await graph.diff(args.since, args.until, entity=args.entity, cursor=args.cursor, limit=args.limit)
-    events = result.timeline() if args.timeline else None
-    if args.json and events is not None and (args.limit is not None or args.cursor is not None):
-        return timeline_view(result)
     if args.json:
-        return result if events is None else events
+        return timeline_view(result) if args.timeline else result
+    events = result.timeline() if args.timeline else None
     for limitation in result.limitations:
         _note(args, limitation)
     lines = [f"Changes ({result.since.isoformat()}, {result.until.isoformat()}]"]
@@ -650,7 +658,7 @@ def _add_versions(sub: argparse._SubParsersAction, resource: str, noun: str) -> 
     p = sub.add_parser("versions", help=f"list every version of a {noun}, newest first")
     p.add_argument("id")
     p.add_argument("--oldest-first", action="store_true", help="list the oldest version first")
-    p.set_defaults(func=lambda g, a: getattr(g, resource).versions(a.id, newest_first=not a.oldest_first))
+    p.set_defaults(func=lambda g, a: _listed(getattr(g, resource).versions(a.id, newest_first=not a.oldest_first)))
 
 
 def _inserted(result: _Logged) -> _Logged:
@@ -2083,8 +2091,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="fail with scan_too_large past this many same-type name and alias pairs (default none)",
     )
     mu.set_defaults(
-        func=lambda g, a: g.maintenance.duplicate_entities(
-            type=a.type, threshold=a.threshold, limit=a.limit, max_comparisons=a.max_comparisons
+        func=lambda g, a: _listed(
+            g.maintenance.duplicate_entities(
+                type=a.type, threshold=a.threshold, limit=a.limit, max_comparisons=a.max_comparisons
+            )
         )
     )
 
@@ -2346,12 +2356,14 @@ def build_parser() -> argparse.ArgumentParser:
     ef.add_argument("--fuzzy", action="store_true", help="also match similar names, as a fuzzy merge would")
     ef.add_argument("--limit", type=int, default=10, help="most matches to return (default 10)")
     ef.set_defaults(
-        func=lambda g, a: g.entities.find(
-            a.name,
-            external_id=_kv(a.external_id, "--external-id", text=True),
-            type=a.type,
-            fuzzy=a.fuzzy,
-            limit=a.limit,
+        func=lambda g, a: _listed(
+            g.entities.find(
+                a.name,
+                external_id=_kv(a.external_id, "--external-id", text=True),
+                type=a.type,
+                fuzzy=a.fuzzy,
+                limit=a.limit,
+            )
         )
     )
     _id_command(ent, "entities", "evidence", paged=True, help="list the evidence supporting an entity")
