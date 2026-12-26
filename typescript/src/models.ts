@@ -1122,10 +1122,19 @@ export interface ParsedDocument {
   metadata: JsonObject;
 }
 
+export interface ScoreParts {
+  words: number | null;
+  substring: number | null;
+  phrase: number | null;
+  embedding: number | null;
+  rerank: number | null;
+}
+
 export interface RetrievalSeed {
   id: string;
   score: number;
   entity: Entity | null;
+  parts?: ScoreParts;
 }
 
 export interface Subgraph {
@@ -1140,9 +1149,13 @@ export interface ContextEvidence {
   kind: "passage" | "relation" | "preference" | "decision" | "entity";
   id: string;
   text: string;
+  labels?: ContextLabel[];
   source_id: string | null;
   source_version: string | null;
   source_ids: string[];
+  metadata?: JsonObject | null;
+  start_offset?: number | null;
+  end_offset?: number | null;
 }
 
 export type CitationEvidence =
@@ -1164,6 +1177,10 @@ export interface ContextRecord {
   source_id: string | null;
   source_version: string | null;
   source_ids: string[];
+  metadata?: JsonObject | null;
+  start_offset?: number | null;
+  end_offset?: number | null;
+  score?: number | null;
 }
 
 export interface ContextData {
@@ -1221,6 +1238,7 @@ export interface SearchHit {
   matched: string[];
   entity: Entity | null;
   passage: SearchPassage | null;
+  parts?: ScoreParts;
 }
 
 export interface SearchResult {

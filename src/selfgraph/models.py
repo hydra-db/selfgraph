@@ -87,6 +87,7 @@ __all__ = [
     "ExtractionPrompts",
     "ParsedDocument",
     "RetrievalSeed",
+    "ScoreParts",
     "Subgraph",
     "RetrievalResult",
     "ContextData",
@@ -1593,10 +1594,31 @@ class ParsedDocument(BaseModel):
     metadata: dict[str, JsonValue] = Field(default_factory=dict)
 
 
+class ScoreParts(BaseModel):
+    words: float | None = None
+    substring: float | None = None
+    phrase: float | None = None
+    embedding: float | None = None
+    rerank: float | None = None
+
+
 class RetrievalSeed(BaseModel):
     id: str
     score: float
     entity: Entity | None = None
+    parts: ScoreParts | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_parts(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Serialize the model, leaving out parts when the score was not explained.
+
+        @param handler (SerializerFunctionWrapHandler): pydantic's default serializer.
+        @return (dict[str, Any]): the serialized model.
+        """
+        data = handler(self)
+        if self.parts is None:
+            data.pop("parts", None)
+        return data
 
 
 class Subgraph(BaseModel):
@@ -1615,9 +1637,13 @@ class ContextEvidence(BaseModel):
     kind: ContextKind
     id: str
     text: str
+    labels: list[ContextLabel] = Field(default_factory=list)
     source_id: str | None = None
     source_version: str | None = None
     source_ids: list[str] = Field(default_factory=list)
+    metadata: dict[str, JsonValue] | None = None
+    start_offset: int | None = None
+    end_offset: int | None = None
 
 
 class ContextRecord(BaseModel):
@@ -1629,6 +1655,10 @@ class ContextRecord(BaseModel):
     source_id: str | None = None
     source_version: str | None = None
     source_ids: list[str] = Field(default_factory=list)
+    metadata: dict[str, JsonValue] | None = None
+    start_offset: int | None = None
+    end_offset: int | None = None
+    score: float | None = None
 
 
 class ContextData(BaseModel):
@@ -1703,6 +1733,19 @@ class SearchHit(BaseModel):
     matched: list[str] = Field(default_factory=list)
     entity: Entity | None = None
     passage: SearchPassage | None = None
+    parts: ScoreParts | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_parts(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Serialize the model, leaving out parts when the score was not explained.
+
+        @param handler (SerializerFunctionWrapHandler): pydantic's default serializer.
+        @return (dict[str, Any]): the serialized model.
+        """
+        data = handler(self)
+        if self.parts is None:
+            data.pop("parts", None)
+        return data
 
 
 class SearchResult(BaseModel):

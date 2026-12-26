@@ -295,6 +295,7 @@ than one, and pass no query with it. See [Retrieval](retrieval.md) and
 | `--skip-hubs` | | Do not walk through [hubs](trust.md#hubs). |
 | `--context-only` | | Print just the context text instead of the JSON result. |
 | `--numbered` | | Number each context record and list it in `evidence`. See [citing the context](retrieval.md#citing-the-context). |
+| `--explain` | | Give each seed the parts of its score. See [score parts](retrieval.md#score-parts). |
 
 ### `search`
 
@@ -312,6 +313,7 @@ the hits as JSON, best first, with no walk and no context. See
 | `--as-of` | | Read the graph at this time. |
 | `--known-at` | | Read only what the graph held at this time. |
 | `--valid-from`, `--valid-to`, `--valid-mode` | `overlaps` | Read over a range of event time instead. |
+| `--explain` | | Give each hit the parts of its score. See [score parts](retrieval.md#score-parts). |
 
 ### `neighbors` and `path`
 

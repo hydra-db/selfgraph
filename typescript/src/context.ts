@@ -48,7 +48,9 @@ function renderContext(format: ContextFormat | ContextRenderer, data: ContextDat
     case "markdown":
       return data.records.map(markdownLine).join("\n");
     case "json":
-      return JSON.stringify(data.records);
+      return JSON.stringify(
+        data.records.map(({ metadata: _m, start_offset: _s, end_offset: _e, score: _r, ...rest }) => rest),
+      );
     default: {
       const rendered = format(data);
       if (typeof rendered !== "string") {
