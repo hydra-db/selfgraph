@@ -16,7 +16,7 @@ both SDKs. See [TypeScript](../typescript.md) for differences in names and setup
 | [Code](../code.md) | Indexing source code into files, declarations, imports, and call sites, and resolving which declaration a call reaches. |
 | [Retrieval](../retrieval.md) | `retrieve`, how it seeds and traverses, `neighbors` and `find_path`, raw Cypher, and graph and facts export. |
 | [Answering safely](../trust.md) | Readiness, answerability, hubs, and certified facts, for agents. |
-| [Maintenance](../maintenance.md) | Relevance decay, pruning, and merging duplicate relations. |
+| [Maintenance](../maintenance.md) | Relevance decay, pruning once or on a schedule (`run`), merging duplicate relations, `migrate-attributes`, `rename-type`, and `duplicate-entities`. |
 | [Tracing](../tracing.md) | Spans for inserts, retrieval, code indexing, and LLM calls. |
 | [Backends](../backends.md) | The built-in stores and how to add your own. |
 | [CLI](../cli.md) | The `selfgraph` command. |
