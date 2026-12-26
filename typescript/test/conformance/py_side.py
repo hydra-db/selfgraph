@@ -4019,6 +4019,23 @@ ALLOWED_REQUESTS = [
     {"host": "graph.example.com", "origin": "https://evil.example"},
 ]
 ALLOWED_NAMES = ["https://graph.example.com", "graph.example.com:443", "*", "", "10.0.0.5", "[::2]"]
+TOKEN_FILES = [(None, "fake-token-0123456789\n"), (None, "\n"), (None, "fake-token\r\n"), ("fake-token", "x")]
+
+
+async def token_file_error(token, text):
+    """Read the HTTP server token from a file holding the text, with the file path shown as <file>.
+
+    @param token (str | None): the token also passed, or None.
+    @param text (str): the file's contents.
+    @return (dict | str): the error fields, or "accepted".
+    """
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as temp:
+        path = Path(temp) / "token"
+        path.write_bytes(text.encode())
+        found = await error_of(asyncio.to_thread(mcp_server._http_options, "localhost", 1, token, str(path)))
+        return json.loads(json.dumps(found).replace(str(path), "<file>"))
 
 
 async def choice_errors(graph):
@@ -4042,6 +4059,7 @@ async def choice_errors(graph):
         "mcp_http_options": [
             await error_of(asyncio.to_thread(mcp_server._http_options, host, port, "")) for host, port in HTTP_OPTIONS
         ],
+        "mcp_http_token_files": [await token_file_error(token, text) for token, text in TOKEN_FILES],
         "mcp_http_refusals": [mcp_server._http_refusal(*case) for case in HTTP_REQUESTS],
         "mcp_http_allowed": [
             mcp_server._http_refusal(headers, True, None, mcp_server._allowed_hosts(["Graph.Example.com", "[fd00::1]"]))

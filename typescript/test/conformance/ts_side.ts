@@ -4946,6 +4946,32 @@ const ETYPE_QUERY =
   "MATCH (a)-[r:R {etype: 'A'}]->(b), (b)-[s:R]->(c) WHERE s.etype = \"B\" AND r.etype in ['C', \"D\\\"x\", 'G]H'] " +
   "AND a.name = 'E' AND r.etype <> 'F' RETURN a";
 
+const TOKEN_FILES: [string | undefined, string][] = [
+  [undefined, "fake-token-0123456789\n"],
+  [undefined, "\n"],
+  [undefined, "fake-token\r\n"],
+  ["fake-token", "x"],
+];
+
+/**
+ * Read the HTTP server token from a file holding the text, with the file path shown as <file>.
+ *
+ * @param token (string | undefined): the token also passed, or undefined.
+ * @param text (string): the file's contents.
+ * @return (Promise<unknown>): the error fields, or "accepted".
+ */
+async function tokenFileError(token: string | undefined, text: string): Promise<unknown> {
+  const temp = mkdtempSync(join(tmpdir(), "sg-conf-token-"));
+  try {
+    const path = join(temp, "token");
+    writeFileSync(path, text);
+    const found = await errorOf(async () => httpOptions({ host: "localhost", port: 1, token, tokenFile: path }));
+    return JSON.parse(JSON.stringify(found).replaceAll(path, "<file>"));
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+}
+
 const HTTP_OPTIONS: [string, number | string][] = [
   ["0.0.0.0", 8765],
   ["::", "8765"],
@@ -5003,6 +5029,7 @@ async function choiceErrors(graph: SelfGraph): Promise<Record<string, object | s
     mcp_http_options: await Promise.all(
       HTTP_OPTIONS.map(([host, port]) => errorOf(async () => httpOptions({ host, port, token: "" }))),
     ),
+    mcp_http_token_files: await Promise.all(TOKEN_FILES.map(([token, text]) => tokenFileError(token, text))),
     mcp_http_refusals: HTTP_REQUESTS.map(([headers, loopback, token]) => httpRefusal(headers, loopback, token)),
     mcp_http_allowed: ALLOWED_REQUESTS.map((headers) =>
       httpRefusal(headers, true, null, allowedHosts(["Graph.Example.com", "[fd00::1]"])),

@@ -64,6 +64,7 @@ import {
   namespaceListing,
   parseJson,
   pinnedNamespace,
+  readText,
   SYNC_GLOBS,
   scanFolder,
   scheduledPrune,
@@ -2339,7 +2340,9 @@ export interface HttpOptions extends MaintenanceOptions {
   host?: string;
   port?: number | string;
   token?: string | null;
+  tokenFile?: string | null;
   allowedHosts?: string[] | null;
+  accessLog?: boolean;
 }
 
 /**
@@ -2378,16 +2381,38 @@ function hostAllowed(name: string | undefined, allowed: ReadonlySet<string>): bo
 }
 
 /**
+ * The token from options.token, or from options.tokenFile with one trailing newline dropped, or null for neither.
+ *
+ * @param options (HttpOptions): the HTTP server options.
+ * @return (string | null): the token, or null.
+ */
+function givenToken(options: HttpOptions): string | null {
+  const tokenFile = options.tokenFile ?? null;
+  const token = options.token ?? null;
+  if (token !== null && tokenFile !== null)
+    throw new ValidationError("pass --token or --token-file, not both", { code: "invalid_setting", field: "token" });
+  if (tokenFile === null) return token;
+  const read = readText(tokenFile).replace(/\r\n?$|\n$/, "");
+  if (!read)
+    throw new ValidationError(`the token file ${pyRepr(tokenFile)} is empty`, {
+      code: "invalid_setting",
+      field: "token",
+    });
+  return read;
+}
+
+/**
  * Validate the HTTP server options, refusing a non-loopback host without a token.
  *
- * @param options (HttpOptions): the host, port, and token; a missing token reads SELFGRAPH_MCP_TOKEN.
+ * @param options (HttpOptions): the host, port, and token; a missing token reads tokenFile, one trailing newline
+ *   dropped, or SELFGRAPH_MCP_TOKEN.
  * @return ({host: string; port: number; token: string | null}): the checked options.
  */
 export function httpOptions(options: HttpOptions): { host: string; port: number; token: string | null } {
   const host = options.host ?? "127.0.0.1";
   const port = options.port ?? 8765;
-  const token =
-    (options.token === undefined || options.token === null ? process.env.SELFGRAPH_MCP_TOKEN : options.token) || null;
+  const given = givenToken(options);
+  const token = (given === null ? process.env.SELFGRAPH_MCP_TOKEN : given) || null;
   if (!pyStrip(host)) throw new ValidationError("host cannot be empty", { code: "invalid_setting", field: "host" });
   const text = typeof port === "string" ? pyStrip(port) : port;
   const n = typeof text === "string" && /^\+?[0-9]{1,5}$/.test(text) ? Number(text) : text;
@@ -2413,8 +2438,8 @@ export function httpOptions(options: HttpOptions): { host: string; port: number;
   }
   if (token === null && !isLoopback(host)) {
     throw new ValidationError(
-      `host ${pyRepr(host)} is not a loopback address, so the server needs a token; pass --token ` +
-        "(or SELFGRAPH_MCP_TOKEN)",
+      `host ${pyRepr(host)} is not a loopback address, so the server needs a token; set ` +
+        "SELFGRAPH_MCP_TOKEN (or pass --token-file or --token)",
       { code: "invalid_setting", field: "token" },
     );
   }
@@ -2459,16 +2484,16 @@ export function httpRefusal(
 /**
  * How requests authenticate, as the startup line ends: with the given token, or with a fresh random one when none was set.
  *
- * @param token (string | null): the token from --token or SELFGRAPH_MCP_TOKEN, or null.
+ * @param token (string | null): the token from SELFGRAPH_MCP_TOKEN, --token-file, or --token, or null.
  * @return ([string, string]): the bearer token every request must send and the line's ending.
  */
 function httpToken(token: string | null): [string, string] {
-  if (token !== null) return [token, "every request must send the bearer token from --token or SELFGRAPH_MCP_TOKEN"];
+  if (token !== null) return [token, "every request must send the bearer token that was set"];
   const made = randomBytes(32).toString("base64url");
   return [
     made,
     `no token was set, so every request must send 'Authorization: Bearer ${made}'; ` +
-      "set a fixed token with --token or SELFGRAPH_MCP_TOKEN",
+      "set a fixed token with SELFGRAPH_MCP_TOKEN or --token-file",
   ];
 }
 
@@ -2500,6 +2525,7 @@ interface HttpSession {
  * @param value (GraphSettings | null): the backend settings, or null to read the environment.
  * @param options (HttpOptions): the address to bind, default 127.0.0.1:8765, and the bearer token every request must send;
  *   with none and no SELFGRAPH_MCP_TOKEN on a loopback host, a random token is made and printed once on stderr;
+ *   tokenFile is a file holding the token instead; accessLog logs each served request on stderr;
  *   allowedHosts are names a loopback server also accepts in Host and Origin, default SELFGRAPH_MCP_ALLOWED_HOSTS;
  *   maintenanceEvery and maintenancePrune as for runStdio.
  * @param limits (SessionLimits): how long a session may sit idle and how many may be open, as the Python server's mcp package sets them.
@@ -2552,16 +2578,22 @@ export async function runHttp(
     });
   };
   const serve = async (req: IncomingMessage, res: ServerResponse) => {
+    const path = (req.url ?? "/").split("?")[0]!;
+    if (path === "/healthz") return send(res, 200, { status: "ok" });
     const refusal = httpRefusal(req.headers, loopback, token, allowed);
+    const client = req.socket.remoteAddress ?? "unknown";
     if (refusal !== null) {
       const [status, error] = refusal;
-      process.stderr.write(
-        `selfgraph mcp: refused a request from ${req.socket.remoteAddress ?? "unknown"} with ${status}: ${error}\n`,
-      );
+      process.stderr.write(`selfgraph mcp: refused a request from ${client} with ${status}: ${error}\n`);
       return send(res, status, { error }, status === 401 ? { "www-authenticate": "Bearer" } : {});
     }
-    if (new URL(req.url ?? "/", "http://localhost").pathname !== "/mcp")
-      return res.writeHead(404, { "content-type": "text/plain" }).end("Not Found");
+    if (options.accessLog)
+      res.once("close", () => {
+        if (res.headersSent) {
+          process.stderr.write(`selfgraph mcp: served ${req.method} ${path} from ${client} with ${res.statusCode}\n`);
+        }
+      });
+    if (path !== "/mcp") return res.writeHead(404, { "content-type": "text/plain" }).end("Not Found");
     const id = req.headers["mcp-session-id"];
     const session = typeof id === "string" ? sessions.get(id) : undefined;
     if (session !== undefined) {
@@ -2595,10 +2627,22 @@ export async function runHttp(
   const http = createServer((req, res) => {
     serve(req, res).catch(() => res.headersSent || send(res, 500, { error: "internal error" }));
   });
-  await new Promise<void>((resolve, reject) => {
-    http.once("error", reject);
-    http.listen(port, host, resolve);
-  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      http.once("error", reject);
+      http.listen(port, host, resolve);
+    });
+  } catch (exc) {
+    await close();
+    if ((exc as NodeJS.ErrnoException).code !== "EADDRINUSE") throw exc;
+    throw new ValidationError(
+      `port ${port} on ${host} is already in use; stop what listens there or pass another --port`,
+      {
+        code: "invalid_setting",
+        field: "port",
+      },
+    );
+  }
   const shown = isIPv6(host) ? `[${host}]` : host;
   const url = `http://${shown}:${port}/mcp`;
   process.stderr.write(`selfgraph mcp: serving ${url}; ${auth}\n`);

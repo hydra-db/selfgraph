@@ -2478,12 +2478,14 @@ export function buildParser(): Command<[], GlobalOptions> {
       "--token <token>",
       "bearer token every HTTP request must send (default $SELFGRAPH_MCP_TOKEN, else a random one printed on stderr)",
     )
+    .option("--token-file <PATH>", "read the bearer token from this file instead of --token")
     .option(
       "--allowed-host <host>",
       "on a loopback host, also accept this Host or Origin name, such as a reverse proxy's public name " +
         "(repeatable; default $SELFGRAPH_MCP_ALLOWED_HOSTS, comma-separated)",
       collect,
     )
+    .option("--access-log", "log each served HTTP request on stderr")
     .option(
       "--read-only",
       "serve only the read tools and list_namespaces, plus use_namespace with --no-pin-namespace (default " +
@@ -2521,7 +2523,9 @@ export function buildParser(): Command<[], GlobalOptions> {
           host?: string;
           port?: string;
           token?: string;
+          tokenFile?: string;
           allowedHost?: string[];
+          accessLog?: boolean;
         } & MaintenanceOptions,
         cmd,
       ) => {

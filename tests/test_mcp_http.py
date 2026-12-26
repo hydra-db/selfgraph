@@ -154,14 +154,11 @@ def test_http_server_on_loopback_always_needs_a_token_announces_itself_and_logs_
         assert select.select([proc.stderr], [], [], 30)[0], "no startup line on stderr"
         line = proc.stderr.readline()
         if flags:
-            assert line == (
-                f"selfgraph mcp: serving {url}; every request must send the bearer token from --token or "
-                "SELFGRAPH_MCP_TOKEN\n"
-            )
+            assert line == (f"selfgraph mcp: serving {url}; every request must send the bearer token that was set\n")
         else:
             found = re.fullmatch(
                 rf"selfgraph mcp: serving {url}; no token was set, so every request must send "
-                r"'Authorization: Bearer ([A-Za-z0-9_-]{43})'; set a fixed token with --token or SELFGRAPH_MCP_TOKEN\n",
+                r"'Authorization: Bearer ([A-Za-z0-9_-]{43})'; set a fixed token with SELFGRAPH_MCP_TOKEN or --token-file\n",
                 line,
             )
             assert found, line
@@ -177,6 +174,66 @@ def test_http_server_on_loopback_always_needs_a_token_announces_itself_and_logs_
         rest = proc.communicate(timeout=10)[1]
     assert "selfgraph mcp: refused a request from 127.0.0.1 with 401: a valid bearer token is required" in rest
     assert "no token was set" not in rest and "serving" not in rest
+
+
+@needs_http
+def test_http_server_answers_healthz_without_a_token_and_logs_served_requests_on_request(tmp_path):
+    port = free_port()
+    (tmp_path / "token").write_text("fake-token-0123456789\n")
+    source = os.path.dirname(os.path.dirname(selfgraph.__file__))
+    env = {k: v for k, v in os.environ.items() if k != "SELFGRAPH_MCP_TOKEN"} | {"PYTHONPATH": source}
+    command = [sys.executable, "-m", "selfgraph", "--store", "kuzu", "--uri", str(tmp_path / "g.kuzu"), "mcp"]
+    flags = ["--transport", "http", "--port", str(port), "--token-file", str(tmp_path / "token"), "--access-log"]
+    proc = subprocess.Popen([*command, *flags], env=env, stderr=subprocess.PIPE, text=True)
+    url = f"http://127.0.0.1:{port}"
+    try:
+        deadline = time.monotonic() + 30
+        while not listening(port):
+            assert proc.poll() is None and time.monotonic() < deadline
+            time.sleep(0.1)
+        with urllib.request.urlopen(f"{url}/healthz") as response:
+            assert (response.status, response.read()) == (200, b'{"status":"ok"}')
+        assert post(f"{url}/mcp?x=1", {"Authorization": "Bearer fake-token-0123456789"})[0] != 401
+    finally:
+        proc.terminate()
+        rest = proc.communicate(timeout=10)[1]
+    assert re.search(r"^selfgraph mcp: served POST /mcp from 127\.0\.0\.1 with \d{3}$", rest, re.MULTILINE), rest
+    assert "healthz" not in rest and "fake-token" not in rest and "refused" not in rest
+
+
+@needs_http
+def test_run_http_names_a_port_in_use_before_announcing_itself(tmp_path, capsys):
+    with socket.socket() as held:
+        held.bind(("127.0.0.1", 0))
+        held.listen()
+        port = held.getsockname()[1]
+        with pytest.raises(ValidationError) as caught:
+            srv.run_http(GraphSettings(store="kuzu", uri=str(tmp_path / "g.kuzu")), port=port, token="fake-token")
+    assert (caught.value.code, caught.value.field, str(caught.value).splitlines()[0]) == (
+        "invalid_setting",
+        "port",
+        f"port {port} on 127.0.0.1 is already in use; stop what listens there or pass another --port",
+    )
+    assert "serving" not in capsys.readouterr().err
+
+
+def test_http_options_read_the_token_file(monkeypatch, tmp_path):
+    monkeypatch.setenv("SELFGRAPH_MCP_TOKEN", "from-the-env-0123456789")
+    path = tmp_path / "token"
+    path.write_text("fake-token-0123456789\n")
+    assert srv._http_options("0.0.0.0", 8765, None, str(path)) == ("0.0.0.0", 8765, "fake-token-0123456789")
+    for token, text, message in [
+        ("fake-token-0123456789", "x", "pass --token or --token-file, not both"),
+        (None, "\n", f"the token file {str(path)!r} is empty"),
+    ]:
+        path.write_text(text)
+        with pytest.raises(ValidationError) as caught:
+            srv._http_options("127.0.0.1", 8765, token, str(path))
+        assert (caught.value.code, caught.value.field, str(caught.value).splitlines()[0]) == (
+            "invalid_setting",
+            "token",
+            message,
+        )
 
 
 def test_http_options_refuse_a_short_token_only_off_loopback(monkeypatch):
@@ -284,8 +341,8 @@ def test_cli_mcp_forwards_the_allowed_hosts(monkeypatch):
         (
             {"host": "0.0.0.0"},
             "token",
-            "host '0.0.0.0' is not a loopback address, so the server needs a token; pass --token "
-            "(or SELFGRAPH_MCP_TOKEN)",
+            "host '0.0.0.0' is not a loopback address, so the server needs a token; set SELFGRAPH_MCP_TOKEN "
+            "(or pass --token-file or --token)",
         ),
         ({"port": "http"}, "port", "port must be an integer from 1 to 65535, got 'http'"),
         ({"port": 70000}, "port", "port must be an integer from 1 to 65535, got 70000"),
