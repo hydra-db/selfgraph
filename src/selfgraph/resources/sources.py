@@ -22,7 +22,6 @@ from ..models import (
 )
 from ..provenance import quote_check
 from ._common import DEFAULT_PAGE_LIMIT, Resource
-from .maintenance import _require_not_future
 
 __all__ = ["Sources"]
 
@@ -87,7 +86,7 @@ class Sources(Resource):
         _ops._require_text("source_id", source_id)
         known = now()
         when = _ops.parse_time(at, "at") or known
-        _require_not_future("at", when, "retire a source at")
+        _ops.require_not_future("at", when, "retire a source at")
         mode, caps = self._c._contradiction_for(None, self._c._schema)
         settle = caps if mode in ("supersede", "llm") else None
         op = partial(_ops.retire_source, ns=self._c.namespace, source_id=source_id, at=when, known=known, caps=settle)

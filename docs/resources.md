@@ -383,6 +383,14 @@ relation.
 Creating a retired relation again reasserts it as the next revision, carrying
 nothing over, with a `relation_reasserted` warning on the `selfgraph` logger.
 
+A retired version's `invalidated_reason` says why it ended: `ended` by
+[`end`](#ending-a-relation), `superseded` by a rival relation, `judge` for one
+the [LLM judge](schema.md#llm-judged-contradictions) retired, or `source` when
+its source no longer states it. It is `null` while the version is not retired,
+including an older revision a later revision of the same relation replaced.
+Preference versions carry the same field. A judge retirement written before
+this field existed reads as `superseded`.
+
 ### Correcting a start time
 
 `update(id, event_time=T)` says the new values start at T, so the version
@@ -439,6 +447,7 @@ ended = await graph.relations.end(
     seat.id, at="2004-03-01", evidence=[{"source_id": "doc:filing", "quote": "Ann resigned from the board"}]
 )
 ended.invalidated_at   # 2004-03-01, with no invalidated_by
+ended.invalidated_reason   # "ended"
 ```
 
 - `evidence` takes the same records as `update`, such as the quote saying it

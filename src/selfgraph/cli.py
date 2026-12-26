@@ -25,7 +25,7 @@ from typing import Any, NoReturn, TypeVar, cast, get_args
 from . import _ops
 from ._context import CONTEXT_FORMATS
 from ._diagram import DIAGRAM_FORMATS, graph_html, neighbors_dot, neighbors_mermaid, subgraph_dot, subgraph_mermaid
-from ._diff import timeline_view
+from ._diff import _field, timeline_view
 from ._human import COLORS, OUTPUTS, color_on, output_mode, paint, summary, write_note
 from ._install import (
     _ARG_SETTINGS,
@@ -43,6 +43,7 @@ from ._install import (
     plan_install,
     server_command,
 )
+from ._serde import _dumps
 from ._telemetry import set_entrypoint
 from .citations import CitationEvidence, check_citations
 from .code._changes import git_diff, stale_files
@@ -65,9 +66,11 @@ from .ids import _has_surrogate
 from .llm.base import summarize_error
 from .mcp.server import bounded_sync
 from .models import (
+    TIMELINE_CHANGES,
     CodeIndexResult,
     CodeLimits,
     InsertResult,
+    PropertyChange,
     SourceDiff,
     Stance,
     Status,
@@ -467,6 +470,17 @@ def _timeline_line(event: TimelineEvent) -> str:
     return f"{event.at.isoformat()} {event.change} {event.record.id}{tail}"
 
 
+def _changes_text(changes: dict[str, PropertyChange] | None) -> str:
+    """The property changes of a diff entry as text, such as ': role "dev" -> "lead"', or nothing without changes.
+
+    @param changes (dict[str, PropertyChange] | None): the changes by key, or None when they are not known.
+    @return (str): the text to append to the entry's line.
+    """
+    if not changes:
+        return ""
+    return ": " + "; ".join(f"{k} {_dumps(c.old)} -> {_dumps(c.new)}" for k, c in changes.items())
+
+
 async def _diff(graph, args):
     result = await graph.diff(args.since, args.until, entity=args.entity, cursor=args.cursor, limit=args.limit)
     events = result.timeline() if args.timeline else None
@@ -482,13 +496,19 @@ async def _diff(graph, args):
         lines += [_timeline_line(e) for e in events]
         return _Text("\n".join(lines + more))
     lines += [f"+ entity {e.id}" for e in result.entities_created]
-    for mark, relations in (("+", result.relations_added), ("~", result.relations_revised)):
-        lines += [
-            f"{mark} relation {r.id} revision {r.revision}: {r.from_entity} -[{r.type}]-> {r.to_entity}"
-            for r in relations
-        ]
+    lines += [f"~ entity {u.id}{_changes_text(u.changes)}" for u in result.entities_updated]
     lines += [
-        f"- relation {r.id}: {r.from_entity} -[{r.type}]-> {r.to_entity} invalidated_by={r.invalidated_by}"
+        f"+ relation {r.id} revision {r.revision}: {r.from_entity} -[{r.type}]-> {r.to_entity}"
+        for r in result.relations_added
+    ]
+    lines += [
+        f"~ relation {r.id} revision {r.revision}: {r.from_entity} -[{r.type}]-> {r.to_entity}"
+        f"{_changes_text(r.changes)}"
+        for r in result.relations_revised
+    ]
+    lines += [
+        f"- relation {r.id}: {r.from_entity} -[{r.type}]-> {r.to_entity} invalidated_by={r.invalidated_by} "
+        f"reason={r.invalidated_reason}"
         for r in result.relations_retired
     ]
     for action, relations in (("certified", result.relations_certified), ("uncertified", result.relations_uncertified)):
@@ -496,10 +516,12 @@ async def _diff(graph, args):
     for mark, preferences in (("+", result.preferences_added), ("~", result.preferences_revised)):
         lines += [
             f"{mark} preference {p.id} revision {p.revision}: {p.subject_entity} {p.key} -> {p.value_entity}"
+            f"{_changes_text(getattr(p, 'changes', None))}"
             for p in preferences
         ]
     lines += [
-        f"- preference {p.id}: {p.subject_entity} {p.key} -> {p.value_entity} invalidated_by={p.invalidated_by}"
+        f"- preference {p.id}: {p.subject_entity} {p.key} -> {p.value_entity} invalidated_by={p.invalidated_by} "
+        f"reason={p.invalidated_reason}"
         for p in result.preferences_retired
     ]
     for mark, decisions in (("+", result.decisions_created), ("~", result.decisions_updated)):
@@ -511,17 +533,8 @@ async def _diff(graph, args):
     lines += [
         f"x relation {t.id} ({t.cause}): {t.from_entity} -[{t.type}]-> {t.to_entity}" for t in result.relations_deleted
     ]
-    lines.append(
-        f"{len(result.entities_created)} entities created, {len(result.relations_added)} relations added, "
-        f"{len(result.relations_revised)} revised, {len(result.relations_retired)} retired, "
-        f"{len(result.relations_certified)} certified, {len(result.relations_uncertified)} uncertified, "
-        f"{len(result.preferences_added)} preferences added, {len(result.preferences_revised)} revised, "
-        f"{len(result.preferences_retired)} retired, "
-        f"{len(result.decisions_created)} decisions created, {len(result.decisions_updated)} updated, "
-        f"{len(result.entities_merged)} merges, {len(result.entities_unmerged)} unmerges, "
-        f"{len(result.source_versions_added)} source versions added, "
-        f"{len(result.entities_deleted)} entities deleted, {len(result.relations_deleted)} relations deleted"
-    )
+    counts = [(len(getattr(result, _field(c))), _field(c).replace("_", " ")) for c in TIMELINE_CHANGES]
+    lines.append(", ".join(f"{n} {label}" for n, label in counts if n) or "No changes")
     return _Text("\n".join(lines + more))
 
 

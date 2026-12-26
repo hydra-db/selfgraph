@@ -158,8 +158,8 @@ def test_seed_index_serves_as_of_and_known_at_reads(monkeypatch):
         return [
             (await g.search("ann card", as_of=at)).model_dump(),
             (await g.search("billing", as_of=at, types=["Person"])).model_dump(),
-            (await g.search("ann", known_at=at)).model_dump(),
-            (await g.retrieve("ann acme", k=4, depth=1, as_of=at, known_at=at)).model_dump(),
+            (await g.search("ann", known_at=at if at < "2999" else None)).model_dump(),
+            (await g.retrieve("ann acme", k=4, depth=1, as_of=at, known_at=at if at < "2999" else None)).model_dump(),
         ]
 
     async def check():
@@ -207,8 +207,8 @@ def test_seed_index_drops_histories_over_their_byte_budget(monkeypatch):
         return [
             (await g.search("ann card", as_of=at)).model_dump(),
             (await g.search("billing", as_of=at, types=["Person"])).model_dump(),
-            (await g.search("ann", known_at=at)).model_dump(),
-            (await g.retrieve("ann acme", k=4, depth=1, as_of=at, known_at=at)).model_dump(),
+            (await g.search("ann", known_at=at if at < "2999" else None)).model_dump(),
+            (await g.retrieve("ann acme", k=4, depth=1, as_of=at, known_at=at if at < "2999" else None)).model_dump(),
         ]
 
     async def check():

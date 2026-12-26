@@ -7165,6 +7165,7 @@ async def code_at_commit(graph):
             await error_of(g.code.impact("function:s.py:total", at_commit="aaaa")),
             await error_of(g.neighbors("function:s.py:total", at_commit="deadbeef")),
             await error_of(g.neighbors("function:s.py:total", as_of="bogus", at_commit="deadbeef")),
+            await error_of(g.neighbors("function:s.py:total", known_at="2999-01-01")),
         ],
     }
 
@@ -7586,6 +7587,8 @@ async def text_summaries(graph):
         await g.preferences.create("person:zoë", "home", "city:århus"),
         await g.sources.get("s"),
         await g.drop_namespace(dry_run=True),
+        await g.maintenance.decay(now="2026-01-01T00:00:00Z"),
+        await g.maintenance.prune(older_than=datetime.now(timezone.utc)),
     ]
     return [[summary(to_jsonable(r), verbose=1), summary(to_jsonable(r), quiet=True)] for r in results]
 
@@ -8049,6 +8052,16 @@ async def diff_windows(graph):
                 "unmerged": [m.id for m in d.entities_unmerged],
                 "sources": [[v.source_id, v.id] for v in d.source_versions_added],
                 "limitations": d.limitations,
+                "changes": [
+                    [
+                        r.id,
+                        r.revision,
+                        None if r.changes is None else [[k, c.old, c.new] for k, c in r.changes.items()],
+                    ]
+                    for r in [*d.relations_revised, *d.preferences_revised]
+                ],
+                "updated": [[u.id, [[k, c.old, c.new] for k, c in u.changes.items()]] for u in d.entities_updated],
+                "reasons": [[r.id, r.invalidated_reason] for r in [*d.relations_retired, *d.preferences_retired]],
             }
         )
     return out

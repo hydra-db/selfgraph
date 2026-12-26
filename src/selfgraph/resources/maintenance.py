@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from functools import partial
 from typing import Literal, cast
 
@@ -21,9 +21,14 @@ from ..models import (
     DeleteResult,
     DuplicateEntityGroup,
     Entity,
+    EntityLabel,
     MigrateAttributesResult,
+    PruneCriterion,
+    PrunedEntity,
+    PrunedRelation,
     PruneResult,
     Relation,
+    RelationLabel,
     RenameTypeResult,
     _NoOptions,
     check_options,
@@ -34,24 +39,11 @@ from ._common import Resource
 __all__ = ["Maintenance"]
 
 _log = logging.getLogger("selfgraph")
-_SKEW = timedelta(minutes=1)
 _UNSCORED = f"no items have a relevance score yet; {DECAY_HINT}"
 _SURVIVOR_RULE = (
     "each group keeps its lowest relation id as the survivor and only the survivor's version history; "
     "every version of each duplicate is deleted (versions_lost)"
 )
-
-
-def _require_not_future(name: str, at: datetime, action: str) -> None:
-    """Reject a reference time more than one minute ahead of now, allowing for clock skew.
-
-    @param name (str): the argument name for the error message.
-    @param at (datetime): the timezone-aware reference time.
-    @param action (str): what the operation does relative to the time, for the error message.
-    @return (None): nothing; raises ValidationError otherwise.
-    """
-    if at > _now() + _SKEW:
-        raise ValidationError(f"{name} {json_iso(at)} is in the future; {action} a past or present time")
 
 
 def check_prune(
@@ -85,11 +77,11 @@ def check_prune(
     older_than = _ops.parse_time(older_than, "older_than")
     cutoff = None if older_than is None else aware(older_than)
     if cutoff is not None:
-        _require_not_future("older_than", cutoff, "prune removes items older than")
+        _ops.require_not_future("older_than", cutoff, "prune removes items older than")
     retired_before = _ops.parse_time(retired_before, "retired_before")
     before = None if retired_before is None else aware(retired_before)
     if before is not None:
-        _require_not_future("retired_before", before, "prune removes versions retired before")
+        _ops.require_not_future("retired_before", before, "prune removes versions retired before")
     for name, value in (("types", types), ("relation_types", relation_types)):
         if value is not None:
             _ops._require_list(name, value)
@@ -107,6 +99,15 @@ def check_prune(
             "types and relation_types only narrow them"
         )
     return cutoff, before, current
+
+
+def _plan_relation(relation: Relation) -> RelationLabel:
+    """The endpoints and type of a relation, as a plan lists them.
+
+    @param relation (Relation): the relation version.
+    @return (RelationLabel): its endpoints and type.
+    """
+    return RelationLabel(from_entity=relation.from_entity, type=relation.type, to_entity=relation.to_entity)
 
 
 class Maintenance(Resource):
@@ -137,7 +138,7 @@ class Maintenance(Resource):
         now = _ops.parse_time(now, "now")
         _ops._require_bool("dry_run", dry_run)
         at = aware(now).astimezone(timezone.utc) if now is not None else _now()
-        _require_not_future("now", at, "decay scores items as of")
+        _ops.require_not_future("now", at, "decay scores items as of")
         ns = self._c.namespace
         reader = await self._c._reader()
         relations = await _m.scan_relations(reader, ns)
@@ -157,7 +158,13 @@ class Maintenance(Resource):
             for e in entities
         }
         result = DecayResult(
-            dry_run=dry_run, half_life_days=half_life_days, now=at, entities=ent_scores, relations=rel_scores
+            dry_run=dry_run,
+            half_life_days=half_life_days,
+            now=at,
+            entities=ent_scores,
+            relations=rel_scores,
+            entity_details={e.id: EntityLabel(type=e.type, name=e.name) for e in entities},
+            relation_details={r.id: _plan_relation(r) for r in relations},
         )
         if dry_run:
             return result
@@ -327,6 +334,7 @@ class Maintenance(Resource):
             merge_ids=[m["id"] for m in merges if gone & {m["survivor_id"], m["absorbed_id"]}],
         )
         history: dict[str, list[dict]] = {}
+        whole: list[str] = []
         if before is not None:
             skip = cascaded | set(direct)
             history = {
@@ -346,8 +354,32 @@ class Maintenance(Resource):
             history = {rid: history[rid] for rid in sorted({*whole, *kept_history, *trimmed})}
         if min_relevance is not None and all(item.relevance is None for item in (*entities, *relations)):
             result.note = _UNSCORED
-        if dry_run:
+        named = {e.id: e for e in entities}
+        ends = {r.id: _plan_relation(r) for r in (*relations, *touching)}
+        ends.update({rid: _plan_relation(_ops._relation_of(edges[0])) for rid, edges in history.items()})
+        given = (
+            ("min_relevance", min_relevance is not None),
+            ("older_than", cutoff is not None),
+            ("orphaned", orphaned),
+        )
+        criteria = cast(list[PruneCriterion], [name for name, on in given if on])
+        reasons = {**dict.fromkeys(direct, criteria), **dict.fromkeys(whole, ["retired_before"])}
+
+        def describe() -> PruneResult:
+            result.entity_details = {
+                eid: PrunedEntity(type=named[eid].type, name=named[eid].name, matched=criteria)
+                for eid in result.entity_ids
+                if eid in named
+            }
+            result.relation_details = {
+                rid: PrunedRelation(**dict(ends[rid]), matched=reasons.get(rid, ["endpoint"]))
+                for rid in result.relation_ids
+                if rid in ends
+            }
             return result
+
+        if dry_run:
+            return describe()
         planned = len(result.entity_ids) + len(result.relation_ids)
         if max_delete is not None and planned > max_delete:
             raise ValidationError(
@@ -402,7 +434,7 @@ class Maintenance(Resource):
             orphaned,
             json_iso(before),
         )
-        return result
+        return describe()
 
     async def dedupe_relations(self, *, dry_run: bool = True, **options: Unpack[_NoOptions]) -> DedupeResult:
         """Collapse parallel current relations with the same endpoints and type but different ids into one.

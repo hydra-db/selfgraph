@@ -2188,6 +2188,42 @@ function suite(spec: StoreSpec): void {
     expect((await g.relations.get(ACME))!.is_current).toBe(true);
   });
 
+  it("versions say why a version ended", async () => {
+    const g = await graph("supersede");
+    await insert(g, [annAt("acme", 2000), annAt("globex", 2001)]);
+    const knows = await g.relations.create("person:ann", "KNOWS", "company:acme");
+    await g.relations.end(knows.id);
+    const advises = { from_entity: "person:ann", type: "ADVISES", to_entity: "company:globex" };
+    await g.insert.facts({ relations: [advises] }, { source_id: "crm" });
+    await g.sources.retire("crm");
+    const adviseId = ids.relationId("person:ann", "ADVISES", "company:globex");
+    const reasons: Record<string, string | null> = {};
+    for (const rid of [ACME, GLOBEX, knows.id, adviseId]) {
+      reasons[rid] = (await g.relations.versions(rid))[0]!.invalidated_reason;
+    }
+    expect(reasons).toEqual({ [ACME]: "superseded", [GLOBEX]: null, [knows.id]: "ended", [adviseId]: "source" });
+  });
+
+  it("refuses a known_at more than a minute ahead", async () => {
+    const g = await graph();
+    await insert(g, [annAt("acme", 2050)]);
+    const later = new Date(Date.now() + 86_400_000);
+    for (const read of [
+      () => g.relations.list({ known_at: later }),
+      () => g.entities.get("person:ann", { known_at: later }),
+      () => g.retrieve("Ann", { known_at: later }),
+    ]) {
+      const error = await read().then(
+        () => null,
+        (exc: unknown) => exc as ValidationError,
+      );
+      expect(error).toBeInstanceOf(ValidationError);
+      expect(error!.message).toMatch(/^known_at \S+ is in the future/);
+      expect(error!.field).toBe("known_at");
+    }
+    expect((await g.relations.list({ known_at: new Date(Date.now() + 30_000) })).items).toEqual([]);
+  });
+
   it("end retires a relation with no successor and reads after the end skip it", async () => {
     const g = await graph("supersede");
     await insert(g, [annAt("acme", 2020)]);

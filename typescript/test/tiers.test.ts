@@ -413,6 +413,7 @@ function suite(spec: StoreSpec): void {
       GLOBEX,
       new Date(Date.UTC(2022, 0, 1)),
     ]);
+    expect(old.invalidated_reason).toBe("judge");
     const past = await g.retrieve("Ann", { as_of: "2021-06-01" });
     expect(past.subgraph.relations.map((r) => r.id)).toEqual([ACME]);
   });

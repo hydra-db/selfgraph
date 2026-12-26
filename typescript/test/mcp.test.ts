@@ -257,7 +257,10 @@ it("graph_diff returns stored changes and validates the window", async () => {
     until: "2100-01-01",
   });
   expect(result.entities_created.map((e) => e.id)).toEqual(["person:ann"]);
-  expect(result.limitations).toEqual(["Entity edits are not visible.", "Event time corrections are not visible."]);
+  expect(result.limitations).toEqual([
+    "Entity edits other than property changes are not visible.",
+    "Event time corrections are not visible.",
+  ]);
   expect((await callTool("graph_diff", { since: "2100-01-01", until: "1900-01-01" })).isError).toBe(true);
   await mcpOk("create_entity", { name: "Anvil", type: "Tool" });
   const anvil = await mcpOk<{ entities_created: { id: string }[] }>("graph_diff", {

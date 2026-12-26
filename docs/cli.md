@@ -111,6 +111,8 @@ Text mode summarizes these results, the same way in both CLIs:
 | `sync` and `code commits` | One line per changed source, such as `added notes.md (2 added, 0 kept, 0 retired)`, then a total such as `3 sources: 1 added, 2 unchanged`. |
 | `code index` | One line per changed file, then a total with the file statuses, skipped files, entities, and relations. |
 | `readiness` | `ready:` with the namespace, store, and counts, or `not ready:` with why, then one `lint CODE: COUNT` line per lint issue. |
+| `maintenance decay` | `decay as of NOW, half life N days: ...` with the counts scored and written, then the ten lowest scored entities and relations: score, id, and name and type or endpoints. With `-q`, the first line alone. |
+| `maintenance prune` | `prune would remove N entities, M relations` (`removed` once applied), one `- ID ...  [CRITERIA]` line per item, then the certified and decision step relations kept, merge records lost, and relations trimmed, and any note. |
 | An entity, a relation, or a list or page of them | One line each: `ID  NAME  (TYPE)` or `ID  FROM -[TYPE]-> TO`, then `next cursor: ...` when there is one. |
 
 Any other result, and every result in `json` mode, prints the JSON. Errors print
@@ -777,13 +779,13 @@ selfgraph diff --since 2026-01-01T00:00:00Z --limit 100
 selfgraph diff --since 2026-01-01T00:00:00Z --limit 100 --cursor CURSOR
 ```
 
-One line per change, then a count of each kind:
+One line per change, then a count of each kind that has changes, or `No changes`:
 
 | Mark | Change |
 |------|--------|
 | `+` | Created entities, added relations and preferences, decisions, merges, source versions |
-| `~` | Revised relations and preferences, updated decisions |
-| `-` | Retired relations and preferences (with `invalidated_by`), undone merges |
+| `~` | Entity property edits, revised relations and preferences, updated decisions; an edit or revision ends with each changed property as `key OLD -> NEW` |
+| `-` | Retired relations and preferences (with `invalidated_by` and `reason`), undone merges |
 | `*` | Certified and uncertified relations |
 | `x` | Deleted entities and relations, with the cause |
 
@@ -795,7 +797,8 @@ One line per change, then a count of each kind:
 | `--limit N`, `--cursor C` | Print one [page](retrieval.md#pages), then `Next cursor: CURSOR` while more follow. Keep `--since` and `--entity` the same. |
 | `--json` | Prints the typed result, with `limitations` and `next_cursor`. With `--timeline` it prints `events`. |
 
-Entity edits and event time corrections are not visible. See
+Entity edits other than property changes and event time corrections are not
+visible. See
 [diff semantics and limits](retrieval.md#changes-between-known-times).
 
 `selfgraph llm enable provider/model [AGENT...] --api-key-env MY_KEY` installs the

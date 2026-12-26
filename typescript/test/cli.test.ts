@@ -270,15 +270,13 @@ describe("built CLI against Kuzu", () => {
     expect(summary.out).toContain("+ entity t:ann");
     expect(summary.out).not.toContain("not visible");
     expect(summary.err).toContain(
-      "note: Entity edits are not visible.\nnote: Event time corrections are not visible.\n",
+      "note: Entity edits other than property changes are not visible.\nnote: Event time corrections are not visible.\n",
     );
     expect(summary.out).toContain(`* certified relation ${rel.id} revision 1`);
     expect(summary.out).toContain(`+ preference ${pref.id} revision 1: t:ann tool -> t:anvil`);
     expect(summary.out).toContain(`+ decision ${decision.id}: Pick a tool`);
     expect(summary.out).toContain(
-      "2 entities created, 1 relations added, 0 revised, 0 retired, 1 certified, 0 uncertified, " +
-        "1 preferences added, 0 revised, 0 retired, 1 decisions created, 0 updated, 0 merges, 0 unmerges, " +
-        "0 source versions added",
+      "2 entities created, 1 relations added, 1 relations certified, 1 preferences added, 1 decisions created",
     );
     const json = cli([...args, "--json"]);
     expect(json.code).toBe(0);
@@ -287,7 +285,10 @@ describe("built CLI against Kuzu", () => {
       relations_certified: [{ id: rel.id }],
       preferences_added: [{ id: pref.id }],
       decisions_created: [{ id: decision.id }],
-      limitations: ["Entity edits are not visible.", "Event time corrections are not visible."],
+      limitations: [
+        "Entity edits other than property changes are not visible.",
+        "Event time corrections are not visible.",
+      ],
     });
     const anvil = cli([...args, "--entity", "T:Anvil", "--json"]).out as Record<string, Array<{ id: string }>>;
     expect(anvil.entities_created!.map((e) => e.id)).toEqual(["t:anvil"]);
@@ -361,6 +362,21 @@ describe("built CLI against Kuzu", () => {
     }
   });
 
+  it("prints property changes, entity edits, and only nonzero counts in the diff summary", () => {
+    const ns = ["--namespace", "cli_diff_changes"];
+    seed(ns, "Ann", "Anvil");
+    const since = new Date().toISOString();
+    const rel = cli([...kuzu, ...ns, "relation", "create", "t:ann", "USES", "t:anvil", "--prop", "role=dev"]).out as {
+      id: string;
+    };
+    cli([...kuzu, ...ns, "relation", "update", rel.id, "--set", "role=lead"]);
+    cli([...kuzu, ...ns, "entity", "update", "t:anvil", "--prop", "size=10"]);
+    const lines = (cli([...kuzu, ...ns, "diff", "--since", since]).out as string).trimEnd().split("\n");
+    expect(lines).toContain("~ entity t:anvil: size null -> 10");
+    expect(lines).toContain(`~ relation ${rel.id} revision 2: t:ann -[USES]-> t:anvil: role "dev" -> "lead"`);
+    expect(lines.at(-1)).toBe("1 entities updated, 1 relations added, 1 relations revised");
+  });
+
   it("prints a preference retired by its opposite stance in the diff summary", () => {
     const ns = ["--namespace", "cli_diff_pref_retired"];
     seed(ns, "Jane", "Postgres");
@@ -370,7 +386,7 @@ describe("built CLI against Kuzu", () => {
     const summary = cli([...kuzu, ...ns, "diff", "--since", "1900-01-01", "--until", "2100-01-01"]);
     expect(summary.code).toBe(0);
     expect(summary.out).toContain(`- preference ${old.id}: t:jane database -> t:postgres invalidated_by=${now.id}`);
-    expect(summary.out).toContain("2 preferences added, 0 revised, 1 retired, ");
+    expect(summary.out).toContain("2 preferences added, 1 preferences retired");
   });
 
   it("reports an export filesystem error with a code, a field, and no traceback", () => {
