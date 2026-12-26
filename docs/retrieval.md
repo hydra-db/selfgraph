@@ -15,13 +15,13 @@ print(result.context)
 |-------|-------|
 | `reason` | `None` (`null` in TypeScript) when any record reached the context, whatever the format; otherwise `empty_graph`, `no_seeds_matched`, or `no_visible_context`. |
 | `query`, `strategy` | The query and strategy used. |
-| `seeds` | The seed entities as `{id, score, entity}`, best first. |
+| `seeds` | The seed entities as `{id, score, entity}`, best first. With `explain=True`, each also has `parts`; see [score parts](#score-parts). |
 | `subgraph` | The collected `entities`, `relations`, `preferences`, and `decisions`. A decision is collected when the walk keeps one of its step relations or reaches its actor, outcome, or an alternative entity, at most `max_nodes` of them through entities alone. Decisions come nearest first, by the closest of their actor, outcome, alternatives, and step endpoints, then by id. |
 | `context` | The rendered source passages and graph records. Defaults to the prompt format. |
-| `context_records` | The ordered, complete context records as `{kind, id, text, labels, n, source_id, source_version, source_ids}`. Passage IDs are chunk IDs and `n` is null when unnumbered. See [citing the context](#citing-the-context) for the source fields. |
+| `context_records` | The ordered, complete context records as `{kind, id, text, labels, n, source_id, source_version, source_ids, metadata, start_offset, end_offset, score}`. Passage IDs are chunk IDs and `n` is null when unnumbered. `score` is the [rerank](#reranking) score when a rerank tier ran, else null. See [citing the context](#citing-the-context) for the source fields. |
 | `hubs` | The hubs the walk reached: entities with 50 or more current relations. |
 | `conflicts` | Each endpoint of a collected relation that holds more relations of a type than the schema's `max_count` allows, as `{endpoint, side, type, relations}`, with every such relation id, collected or not, and each subject of collected preferences whose key holds more than one value with the same stance. See [conflicting facts](#conflicting-facts). |
-| `evidence` | Only with `numbered`: each numbered record as `{n, kind, id, text, source_id, source_version, source_ids}`. See [citing the context](#citing-the-context). |
+| `evidence` | Only with `numbered`: each numbered record as `{n, kind, id, text, labels, source_id, source_version, source_ids, metadata, start_offset, end_offset}`. See [citing the context](#citing-the-context). |
 | `similar` | Only with `reason="empty_graph"` and a match: the namespaces holding data whose names differ from this one only by case or by `-`, `_`, `.`, and spaces, in name order. |
 
 Passages come only from `insert.text` calls made with a `source_id`. A graph
@@ -60,7 +60,8 @@ the MCP tool. The CLI flag is `--context-format`. Four names are available.
 - `prompt` emits the default source and graph lines described below.
 - `compact` emits one line with records separated by ` || `.
 - `markdown` emits a list with each record in a code span.
-- `json` emits a JSON array of `context_records` in the context string.
+- `json` emits a JSON array of `context_records` in the context string, without
+  their `metadata`, `start_offset`, `end_offset`, and `score`.
 
 Records are selected by the prompt token budget, after reranking and numbering.
 Every built-in format then stays within `budget_tokens`: `compact`, `markdown`,
@@ -242,6 +243,7 @@ await graph.retrieve(
     numbered=False,      # True, or the first number, to number the records for citing
     rerank=None,         # "off", "lexical", or "embeddings"; default by level
     diversity=0.0,       # 0 to 1: move records that repeat a higher one down
+    explain=False,       # give each seed the parts of its score
 )
 ```
 
@@ -291,7 +293,7 @@ CLI: `selfgraph retrieve --entity ID` (repeatable). MCP: `retrieve` with
 
 `numbered=True` gives each record in `context` a number in its header, from 1,
 in context order, and lists them in `result.evidence` as
-`{n, kind, id, text, source_id, source_version, source_ids}`:
+`{n, kind, id, text, labels, source_id, source_version, source_ids, metadata, start_offset, end_offset}`:
 
 | Field | Holds |
 |-------|-------|
@@ -301,6 +303,9 @@ in context order, and lists them in `result.evidence` as
 | `source_ids` | The sources behind the record, sorted: a passage's source; for a relation, preference, decision, or entity, the sources of its evidence that is current at the read time. Empty for a record with no evidence. |
 | `source_id` | The first of `source_ids`, or `None` (`null` in TypeScript) when there is none. |
 | `source_version` | The source version a passage was quoted from; `None` for other records. |
+| `labels` | The record's [trust labels](#context-format), as in `context_records`. |
+| `metadata` | The `metadata` of the source version a passage was quoted from; `None` for other records. |
+| `start_offset`, `end_offset` | Where the passage's chunk starts and ends in the source text, as stored; `None` for other records. They cover the stored chunk: `text` drops its surrounding whitespace and puts a `section` line above it when it has one. |
 
 Only records that fit the budget are numbered. A whole number such as
 `numbered=7` starts the numbering there, to continue it across calls. Without
@@ -510,7 +515,7 @@ found.hits[0].id  # "function:billing.chargecard"
 
 | Field | Holds |
 |-------|-------|
-| `hits` | Each hit as `{kind, id, score, matched, entity, passage}`, best first, then by id. `kind` is `entity` or `passage`, and the other of `entity` and `passage` is null. `matched` lists the query words the hit holds. |
+| `hits` | Each hit as `{kind, id, score, matched, entity, passage}`, best first, then by id. `kind` is `entity` or `passage`, and the other of `entity` and `passage` is null. `matched` lists the query words the hit holds. With `explain=True`, each also has `parts`; see [score parts](#score-parts). |
 | `tiers` | `seeds` and `rerank`, the tiers that ran. |
 
 - Entities come from the [seeding tiers](#seeding-tiers), with their seed
@@ -550,6 +555,30 @@ later `search` and `retrieve` calls reuse them instead of splitting every chunk
 again. An edited chunk has new text and is counted afresh.
 
 CLI: `selfgraph search QUERY` ([flags](cli.md#search)). MCP: `search`.
+
+### Score parts
+
+`explain=True` on `retrieve` or `search` gives each seed or hit a `parts` object
+that splits its score. Without it, results have no `parts`.
+
+```python
+found = await graph.search("charge card", explain=True)
+found.hits[0].parts  # words, substring, phrase, embedding, rerank
+```
+
+| Part | Holds |
+|------|-------|
+| `words` | The BM25 word match. For an entity it is divided, like the score, by the log of its source count. |
+| `substring` | For an entity, the boost for query words found inside its text and for a short query word equal to its whole name, divided the same way. `0` for a passage. |
+| `phrase` | For a passage, the bonus for query words next to each other. `0` for an entity. |
+| `embedding` | The embedder similarity, when `seeds="embeddings"` ranked the entity. |
+| `rerank` | In `search`, the score the rerank tier gave the hit, which is then its `score`. |
+
+A part is null when that ranking did not score the item. Without embeddings or
+rerank, `words + substring + phrase` is the score, to 9 decimals. With
+`seeds="embeddings"`, an entity's score fuses its place in the two rankings, so
+the parts do not add up to it. A seed from `entity_ids`, or one added from a
+matching preference or decision, has every part null.
 
 ## As of a point in time
 

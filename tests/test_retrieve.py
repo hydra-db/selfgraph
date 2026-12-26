@@ -1107,9 +1107,9 @@ def test_collect_passages_reads_each_version_batch_once(monkeypatch):
     calls = []
     real = retrieval._chunk_texts
 
-    async def counting(graph, ns, versions):
+    async def counting(graph, ns, versions, **kwargs):
         calls.append(len(versions))
-        return await real(graph, ns, versions)
+        return await real(graph, ns, versions, **kwargs)
 
     monkeypatch.setattr(retrieval, "_chunk_texts", counting)
     passages = run(retrieval._collect_passages(g, g.namespace, [entity], {entity.id: 0}, {"person150"}))

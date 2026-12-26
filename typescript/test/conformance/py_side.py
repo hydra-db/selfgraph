@@ -6810,6 +6810,11 @@ async def search_hits(graph):
         out[name] = {"hits": hits, "tiers": result.tiers}
     ranked = await g.retrieve("Ann parser", rerank="lexical", numbered=True)
     out["ranked_context"] = [[e.kind, e.id, e.text] for e in ranked.evidence]
+    explained = await g.search("charge card", rerank="lexical", explain=True)
+    out["explained"] = [[h.id, h.parts and h.parts.model_dump()] for h in explained.hits]
+    seeded = await g.retrieve("charge card", rerank="lexical", explain=True)
+    out["explained_seeds"] = [[s.id, s.parts and s.parts.model_dump()] for s in seeded.seeds]
+    out["rerank_scores"] = [[r.id, r.score, r.start_offset, r.metadata] for r in seeded.context_records]
     acc = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_acc")
     for i, body in enumerate(
         (

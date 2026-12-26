@@ -45,6 +45,7 @@ OPTIONS: dict[str, str] = {
     "entity_ids": "Instead of query: ids of the entities to start from.",
     "event_time": f"When it became true, {_TIME}.",
     "evidence": "Records that support it: {source_id, chunk_id?, quote?, start_offset?, end_offset?, confidence?}.",
+    "explain": "Give each seed or hit the parts of its score.",
     "extend": "Return only what the active schema does not declare yet.",
     "external_id": "Instead of name: one {system: id} pair to match exactly.",
     "external_ids": "Ids of the entity in other systems, by system.",

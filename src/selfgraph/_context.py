@@ -23,6 +23,7 @@ _MARKERS = {
     "reversed": " [reversed]",
 }
 _RECORDS = TypeAdapter(list[ContextRecord])
+_PLACE = {"metadata", "start_offset", "end_offset", "score"}
 
 
 def validate_context_format(value: object) -> None:
@@ -82,7 +83,7 @@ def render_context(renderer: ContextFormat | ContextRenderer, data: ContextData,
     if renderer == "markdown":
         return "\n".join(map(_markdown_line, data.records))
     if renderer == "json":
-        return _RECORDS.dump_json(data.records).decode()
+        return _RECORDS.dump_json(data.records, exclude={"__all__": _PLACE}).decode()
     rendered = renderer(data)
     if not isinstance(rendered, str):
         raise ValidationError("context renderer must return a string", field="context_format")

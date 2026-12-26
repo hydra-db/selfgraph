@@ -7330,6 +7330,11 @@ async function searchHits(graph: SelfGraph): Promise<Record<string, unknown>> {
   }
   const ranked = await g.retrieve("Ann parser", { rerank: "lexical", numbered: true });
   out.ranked_context = ranked.evidence!.map((e) => [e.kind, e.id, e.text]);
+  const explained = await g.search("charge card", { rerank: "lexical", explain: true });
+  out.explained = explained.hits.map((h) => [h.id, h.parts ?? null]);
+  const seeded = await g.retrieve("charge card", { rerank: "lexical", explain: true });
+  out.explained_seeds = seeded.seeds.map((s) => [s.id, s.parts ?? null]);
+  out.rerank_scores = seeded.context_records.map((r) => [r.id, r.score, r.start_offset, r.metadata]);
   const acc = new SelfGraph(graph.store, { namespace: `${graph.namespace}_acc` });
   const corpus = [
     "kappa beta epsilon beta theta theta theta.",

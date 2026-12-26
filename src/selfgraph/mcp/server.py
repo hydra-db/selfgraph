@@ -1520,6 +1520,7 @@ async def retrieve(
     include_subgraph: StrictBool = False,
     format: Literal["json", "mermaid"] = "json",
     at_commit: str | None = None,
+    explain: StrictBool = False,
 ) -> dict[str, Any]:
     """Retrieve graph context for a query by keyword seeds and bounded BFS, DFS, or PageRank ("ppr") ranking.
     as_of (ISO 8601, no offset means UTC, or relative such as 7d) reads the graph as it stood at that time. known_at
@@ -1535,11 +1536,13 @@ async def retrieve(
     find_entities) instead of query to start from those entities as the seeds.
     context_format can be prompt (default), compact, markdown, or json.
     numbered numbers each context record in its header (GRAPH #3 | ...) and lists it in evidence as {n, kind, id,
-    text, source_id, source_version, source_ids}, continuing from the last number of this session, so cite records as
-    [n] and check with check_citations.
+    text, labels, source_id, source_version, source_ids, metadata, start_offset, end_offset}, continuing from the last
+    number of this session, so cite records as [n] and check with check_citations. A passage's metadata is its source
+    version's metadata, and its offsets place its chunk in the source text.
     The result holds context, seeds as {id, score}, hubs, conflicts, tiers, and reason, so its size follows
-    budget_tokens. include_subgraph also returns subgraph (every collected record, bounded by max_nodes, not by
-    budget_tokens), each seed's entity, and context_records."""
+    budget_tokens. explain gives each seed parts: words (BM25), substring, phrase, and embedding. include_subgraph
+    also returns subgraph (every collected record, bounded by max_nodes, not by budget_tokens), each seed's entity,
+    and context_records."""
     g = await _graph_handle()
     held = _session_evidence.get(_state.evidence)
     async with held.lock if numbered else contextlib.nullcontext():
@@ -1563,6 +1566,7 @@ async def retrieve(
             rerank=rerank,
             diversity=diversity,
             context_format=context_format,
+            explain=explain,
         )
         if held.graph is None or held.graph is g:
             held.extend(result.evidence or ())
@@ -1573,7 +1577,7 @@ async def retrieve(
         data["diagram"] = subgraph_mermaid(result.subgraph)
     if not include_subgraph:
         del data["subgraph"], data["context_records"]
-        data["seeds"] = [{"id": seed["id"], "score": seed["score"]} for seed in data["seeds"]]
+        data["seeds"] = [{key: seed[key] for key in ("id", "score", "parts") if key in seed} for seed in data["seeds"]]
     return data
 
 
@@ -1599,13 +1603,15 @@ async def search(
     valid_from: str | None = None,
     valid_to: str | None = None,
     valid_mode: Literal["overlaps", "starts"] = "overlaps",
+    explain: StrictBool = False,
 ) -> dict[str, Any]:
     """Rank the entities and source passages matching a query, best first, without walking the graph or building
     context. Each hit has kind (entity or passage), id, score, matched (the query words it holds), and the entity or
     passage. kinds limits the hit kinds and types the entity types, with their schema subtypes. seeds and rerank are
     tiers as in retrieve. Use it to find ids for neighbors, find_path, or retrieve with entity_ids. Decisions,
     preferences, and relations are not hits, so no hits does not mean the graph holds nothing on the topic: call
-    retrieve for them. as_of, known_at, valid_from, valid_to, and valid_mode work as in retrieve."""
+    retrieve for them. as_of, known_at, valid_from, valid_to, and valid_mode work as in retrieve. explain gives each
+    hit parts: words (BM25), substring, phrase, embedding, and rerank."""
     g = await _graph_handle()
     return to_jsonable(
         await g.search(
@@ -1620,6 +1626,7 @@ async def search(
             valid_from=valid_from,
             valid_to=valid_to,
             valid_mode=valid_mode,
+            explain=explain,
         )
     )
 

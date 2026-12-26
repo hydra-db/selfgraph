@@ -129,6 +129,7 @@ __all__ = ["main", "build_parser"]
 
 _JSON_VALUE = "; KEY=VALUE, VALUE parsed as JSON when valid (so 12345 is a number), else kept as text"
 _ISO = "ISO 8601 such as 2021, 2021-06, or 2021-06-01T09:00, no offset means UTC, or relative such as 7d"
+_EXPLAIN = "give each score its parts: word match, substring, phrase, embedding, and rerank"
 _AT_COMMIT = "read the code graph as indexed at this git commit, or at its nearest indexed ancestor"
 _QUERY_EXAMPLES = """examples, scoped to one namespace (stored property names differ per backend):
   Neo4j, Memgraph, FalkorDB:
@@ -437,6 +438,7 @@ async def _retrieve(graph, args):
         rerank=args.rerank,
         diversity=args.diversity,
         context_format=args.context_format,
+        explain=args.explain,
     )
     if result.reason is not None:
         _note(args, f"retrieve found no context: {result.reason}")
@@ -1933,6 +1935,7 @@ def build_parser() -> argparse.ArgumentParser:
     rt.add_argument("--context-format", default="prompt", help=f"context format: {', '.join(CONTEXT_FORMATS)}")
     rt.add_argument("--context-only", action="store_true", help="print only the context text, not the JSON result")
     rt.add_argument("--numbered", action="store_true", help="number each context record and list them in evidence")
+    rt.add_argument("--explain", action="store_true", help=_EXPLAIN)
     rt.set_defaults(func=_retrieve)
     cc = sub.add_parser(
         "check-citations",
@@ -1952,6 +1955,7 @@ def build_parser() -> argparse.ArgumentParser:
     se.add_argument("--as-of", type=_time("as_of"), help=f"read the graph as of this time ({_ISO})")
     se.add_argument("--known-at", type=_time("known_at"), help=f"read only what the graph held at this time ({_ISO})")
     _add_window(se)
+    se.add_argument("--explain", action="store_true", help=_EXPLAIN)
     se.set_defaults(
         func=lambda g, a: g.search(
             " ".join(a.query),
@@ -1963,6 +1967,7 @@ def build_parser() -> argparse.ArgumentParser:
             as_of=a.as_of,
             known_at=a.known_at,
             **_window(a),
+            explain=a.explain,
         )
     )
 

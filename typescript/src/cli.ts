@@ -176,6 +176,7 @@ const Option = CommanderOption as typeof import("@commander-js/extra-typings").O
 
 const JSON_VALUE = "; KEY=VALUE, VALUE parsed as JSON when valid (so 12345 is a number), else kept as text";
 const ISO = "ISO 8601 such as 2021, 2021-06, or 2021-06-01T09:00, no offset means UTC, or relative such as 7d";
+const EXPLAIN = "give each score its parts: word match, substring, phrase, embedding, and rerank";
 const AT_COMMIT = "read the code graph as indexed at this git commit, or at its nearest indexed ancestor";
 const NO_SCHEMA = "no schema set; pass --schema FILE or SELFGRAPH_SCHEMA";
 const USAGE_CODES: ReadonlySet<string> = new Set([
@@ -3030,6 +3031,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option("--context-format <name>", `context format: ${CONTEXT_FORMATS.join(", ")}`, "prompt")
     .option("--context-only", "print only the context text, not the JSON result")
     .option("--numbered", "number each context record and list them in evidence")
+    .option("--explain", EXPLAIN)
     .action((words, o, cmd) =>
       emit(cmd, async (g) => {
         const result = await g.retrieve(words.length ? words.join(" ") : null, {
@@ -3051,6 +3053,7 @@ export function buildParser(): Command<[], GlobalOptions> {
           rerank: o.rerank,
           diversity: o.diversity,
           context_format: o.contextFormat as ContextFormat,
+          explain: o.explain === true,
         });
         if (result.reason != null) note(cmd, `retrieve found no context: ${result.reason}`);
         return o.contextOnly ? new Text(result.context) : result;
@@ -3091,6 +3094,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option("--valid-from <iso>", `inclusive start of an event-time range (${ISO})`, timeArg("valid_from"))
     .option("--valid-to <iso>", `exclusive end of the event-time range (${ISO})`, timeArg("valid_to"))
     .addOption(validModeOption())
+    .option("--explain", EXPLAIN)
     .action((words, o, cmd) =>
       emit(cmd, (g) =>
         g.search(words.join(" "), {
@@ -3104,6 +3108,7 @@ export function buildParser(): Command<[], GlobalOptions> {
           valid_from: o.validFrom,
           valid_to: o.validTo,
           valid_mode: o.validMode,
+          explain: o.explain === true,
         }),
       ),
     );

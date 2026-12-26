@@ -29,6 +29,7 @@ import {
   type ExtractionInstructions,
   type ExtractionPrompts,
   type FactsInput,
+  type RetrievalSeed,
   Stance,
   Status,
   validationError,
@@ -1388,9 +1389,11 @@ export const TOOLS: Tool[] = [
       "walk at hubs. Pass entity_ids (from find_entities) instead of query to start from those entities as the seeds. " +
       "context_format can be prompt (default), compact, markdown, or json. " +
       "numbered numbers each context record in its header (GRAPH #3 | ...) and lists it in evidence as {n, kind, id, " +
-      "text, source_id, source_version, source_ids}, continuing from the last number of this session, so cite records as " +
-      "[n] and check with check_citations. " +
+      "text, labels, source_id, source_version, source_ids, metadata, start_offset, end_offset}, continuing from the " +
+      "last number of this session, so cite records as [n] and check with check_citations. A passage's metadata is its " +
+      "source version's metadata, and its offsets place its chunk in the source text. " +
       "The result holds context, seeds as {id, score}, hubs, conflicts, tiers, and reason, so its size follows budget_tokens. " +
+      "explain gives each seed parts: words (BM25), substring, phrase, and embedding. " +
       "include_subgraph also returns subgraph (every collected record, bounded by max_nodes, not by budget_tokens), " +
       "each seed's entity, and context_records.",
     input: {
@@ -1415,6 +1418,7 @@ export const TOOLS: Tool[] = [
       include_subgraph: z.boolean().default(false),
       format: z.enum(["json", "mermaid"]).default("json"),
       at_commit: optStr,
+      explain: z.boolean().default(false),
     },
     run: async (g, a) => {
       const held = heldEvidence();
@@ -1438,6 +1442,7 @@ export const TOOLS: Tool[] = [
           rerank: a.rerank,
           diversity: a.diversity,
           context_format: a.context_format,
+          explain: a.explain,
         });
         if ((evidenceGraphs.get(held) ?? g) === g) held.push(...(result.evidence ?? []));
         return result;
@@ -1448,11 +1453,11 @@ export const TOOLS: Tool[] = [
         const diagram = subgraphMermaid(result.subgraph);
         if (a.include_subgraph) return { ...result, diagram };
         const { subgraph: _subgraph, context_records: _records, ...rest } = result;
-        return { ...rest, seeds: result.seeds.map(({ id, score }) => ({ id, score })), diagram };
+        return { ...rest, seeds: result.seeds.map(slimSeed), diagram };
       }
       if (a.include_subgraph) return result;
       const { subgraph: _subgraph, context_records: _records, ...rest } = result;
-      return { ...rest, seeds: result.seeds.map(({ id, score }) => ({ id, score })) };
+      return { ...rest, seeds: result.seeds.map(slimSeed) };
     },
   }),
   tool({
@@ -1477,7 +1482,8 @@ export const TOOLS: Tool[] = [
       "or passage. kinds limits the hit kinds and types the entity types, with their schema subtypes. seeds and " +
       "rerank are tiers as in retrieve. Use it to find ids for neighbors, find_path, or retrieve with entity_ids. " +
       "Decisions, preferences, and relations are not hits, so no hits does not mean the graph holds nothing on the " +
-      "topic: call retrieve for them. as_of, known_at, valid_from, valid_to, and valid_mode work as in retrieve.",
+      "topic: call retrieve for them. as_of, known_at, valid_from, valid_to, and valid_mode work as in retrieve. " +
+      "explain gives each hit parts: words (BM25), substring, phrase, embedding, and rerank.",
     input: {
       query: str,
       types: optList,
@@ -1490,6 +1496,7 @@ export const TOOLS: Tool[] = [
       valid_from: optStr,
       valid_to: optStr,
       valid_mode: z.enum(VALID_MODES).default("overlaps"),
+      explain: z.boolean().default(false),
     },
     run: (g, a) =>
       g.search(a.query, {
@@ -1503,6 +1510,7 @@ export const TOOLS: Tool[] = [
         valid_from: a.valid_from,
         valid_to: a.valid_to,
         valid_mode: a.valid_mode,
+        explain: a.explain,
       }),
   }),
   tool({
@@ -1724,6 +1732,16 @@ const graphScope = new AsyncLocalStorage<{ graph: SelfGraph | null }>();
  */
 function heldEvidence(): ContextEvidence[] {
   return evidenceScope.getStore() ?? sessionEvidence;
+}
+
+/**
+ * Keep a seed's id, score, and the parts of its score when explained, as retrieve returns seeds without include_subgraph.
+ *
+ * @param seed (RetrievalSeed): the seed.
+ * @return (Pick<RetrievalSeed, "id" | "score" | "parts">): the slim seed.
+ */
+function slimSeed({ id, score, parts }: RetrievalSeed): Pick<RetrievalSeed, "id" | "score" | "parts"> {
+  return parts ? { id, score, parts } : { id, score };
 }
 const evidenceTurns = new WeakMap<ContextEvidence[], Promise<unknown>>();
 const evidenceGraphs = new WeakMap<ContextEvidence[], SelfGraph>();
