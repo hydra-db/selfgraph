@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import re
+import sys
 from dataclasses import dataclass
 
 from .._marks import MARK_CLASS, UPPERCASE_CLASS
@@ -320,7 +321,8 @@ class NERExtractor(_WarningSink):
         else:
             entities, relations = _regex_extract(document.text)
             if _SPACY.has_lib:
-                engine = "heuristic regex; run 'python -m spacy download en_core_web_sm' for spaCy NER"
+                python = f'"{sys.executable}"' if " " in sys.executable else sys.executable or "python"
+                engine = f"heuristic regex; run '{python} -m spacy download en_core_web_sm' for spaCy NER"
             else:
                 engine = "heuristic regex; install the 'ner' extra for spaCy NER"
         message = f"extracted without an LLM using {engine}; for model-based extraction, {LLM_HINT}"

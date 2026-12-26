@@ -123,6 +123,15 @@ real path. Symlinks to a folder are not affected.
   `uv.toml` applied to that install. After: it does not, so set `UV_INDEX_URL` or install the extra yourself when
   the command fails with `missing_package`.
 
+## Going back to 0.3.0
+
+After `pip install selfgraph==0.3.0` (or `npm install @hydradb/selfgraph@0.3.0`),
+an MCP entry written by this release does not start: 0.3.0 has no `--tools`
+flag and exits on it. Run 0.3.0's own `selfgraph install` again for each agent
+so it writes an entry that release reads, then restart the agents. 0.3.0 reads
+only `~/.selfgraph/default.kuzu`, which `selfgraph migrate` leaves as it was, so
+what you wrote after the upgrade is not there.
+
 ## Python and TypeScript API
 
 - Python raises `ValidationError` with code `unknown_key` for an unknown option,

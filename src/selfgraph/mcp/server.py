@@ -847,7 +847,7 @@ async def insert_facts(
     same facts never duplicates data. Entity ids are 'type:name' (e.g. 'person:jane');
     omit an id to have it derived. Prefer this over the create_* tools for bulk writes
     and for anything you may retry. References are validated before any write; the batch
-    is atomic on transactional backends (Neo4j, Memgraph), while auto-commit backends
+    is atomic on transactional backends (SQLite, Neo4j, Memgraph), while auto-commit backends
     (HydraDB, Kuzu, FalkorDB) apply writes incrementally, so a mid-batch failure can
     leave earlier writes in place. Re-sending the same facts reconciles the graph. event_time (ISO 8601 or relative such
     as 7d) is the default valid time for relations, preferences, and decisions that carry none of their own. resolver
