@@ -318,6 +318,18 @@ class _RetrieveOptions(TypedDict, total=False):
     context_format: ContextFormat | ContextRenderer
 
 
+def _report(progress: Callable[[int, int], object] | None, kinds: tuple[Sequence[object], ...], kind: int) -> None:
+    """Tell an insert's progress callback how many facts are written after one kind of them is.
+
+    @param progress (Callable[[int, int], object] | None): the callback, or None for none.
+    @param kinds (tuple[Sequence[object], ...]): the entities, relations, preferences, and decisions being written.
+    @param kind (int): the index of the kind just written.
+    @return (None): nothing.
+    """
+    if progress is not None:
+        progress(sum(map(len, kinds[: kind + 1])), sum(map(len, kinds)))
+
+
 class SelfGraph:
     """Build and query a knowledge graph in one namespace.
 
@@ -1792,6 +1804,7 @@ class SelfGraph:
         held_facts: Sequence[HeldFact] = (),
         sizes: tuple[int, int] | None = None,
         guard: Callable[[GraphPrimitives], Awaitable[None]] | None = None,
+        progress: Callable[[int, int], object] | None = None,
     ) -> InsertResult:
         """Validate and write facts, with optional source provenance, in one store transaction.
 
@@ -1821,6 +1834,8 @@ class SelfGraph:
         @param sizes (tuple[int, int] | None): the chunk size and overlap from chunk_sizes, or None for the defaults.
         @param guard (Callable[[GraphPrimitives], Awaitable[None]] | None): run in the transaction before
             replace_source replaces anything; what it raises cancels the write.
+        @param progress (Callable[[int, int], object] | None): called with the facts written so far and the total after
+            each kind of fact is written.
         @return (InsertResult): the insert result.
         """
         await self._ensure_ready()
@@ -1900,6 +1915,9 @@ class SelfGraph:
                     created_at,
                     {ent.id or entity_id(ent.type, ent.name): ent.name for ent in resolved.entities},
                 )
+            report = partial(
+                _report, progress, (resolved.entities, resolved.relations, resolved.preferences, resolved.decisions)
+            )
             source_version: str | None = None
             base_evidence = []
             had = await _ops.current_versions(tx, ns, source_id) if source_id is not None else []
@@ -1952,6 +1970,7 @@ class SelfGraph:
                 if resolution is None
                 else {eid: [list(s)] * len(base_evidence) for eid, s in resolution.entity_via.items()},
             )
+            report(0)
             if missing:
                 found.extend(map(_ops.placeholder_warning, await _ops.upsert_placeholders(tx, ns, missing, created_at)))
             items = [
@@ -1977,6 +1996,7 @@ class SelfGraph:
             )
             if judgment is not None:
                 found.extend(await judgment(created_at))
+            report(1)
 
             preferences = await _ops.upsert_preferences(
                 tx,
@@ -1988,6 +2008,7 @@ class SelfGraph:
                 returned=returned,
             )
             preferences = await revise_restated(tx, ns, source_id, preferences, created_at)
+            report(2)
 
             decisions = []
             for dec in resolved.decisions:
@@ -2014,6 +2035,7 @@ class SelfGraph:
                     )
                 )
 
+            report(3)
             stated = {*(p.id for p in preferences), *(d.id for d in decisions)}
             if base_evidence:
                 await _ops.record_evidence(tx, ns, stated, base_evidence, created_at)

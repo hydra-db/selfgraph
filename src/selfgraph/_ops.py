@@ -1428,24 +1428,20 @@ async def _require_endpoints(
     from_id: str,
     to_id: str,
     hint: str,
-    known: set[str] | frozenset[str] = frozenset(),
-    missing: list[str] | None = None,
 ) -> None:
-    """Raise a ValidationError naming each relation endpoint that is neither in known nor in the graph.
+    """Raise a ValidationError naming each relation endpoint that is not in the graph.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param from_id (str): the source entity id.
     @param to_id (str): the destination entity id.
     @param hint (str): the advice appended to the error.
-    @param known (set[str] | frozenset[str]): entity ids that count as present.
-    @param missing (list[str] | None): receives each absent endpoint instead of the error, for placeholders.
     @return (None): nothing; raises ValidationError when an endpoint is missing.
     """
     absent = [
         f"{end}={eid!r}"
         for end, eid in (("from", from_id), ("to", to_id))
-        if not await _entity_known(runner, ns, eid, known, missing)
+        if not await _entity_known(runner, ns, eid, frozenset())
     ]
     if absent:
         raise ValidationError(
@@ -1459,20 +1455,16 @@ async def _require_entity(
     ns: str,
     eid: str | None,
     context: str,
-    known: set[str] | frozenset[str] = frozenset(),
-    missing: list[str] | None = None,
 ) -> None:
-    """Raise a ValidationError when an optional entity reference is neither known nor in the graph.
+    """Raise a ValidationError when an optional entity reference is not in the graph.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param eid (str | None): the entity reference, or None to skip.
     @param context (str): what holds the reference, named in the error.
-    @param known (set[str] | frozenset[str]): entity ids that count as present.
-    @param missing (list[str] | None): receives the reference instead of the error, for placeholders.
     @return (None): nothing; raises ValidationError when the reference is unknown.
     """
-    if eid is not None and not await _entity_known(runner, ns, eid, known, missing):
+    if eid is not None and not await _entity_known(runner, ns, eid, frozenset()):
         raise ValidationError(f"{context} references unknown entity {eid!r}", code="unknown_reference")
 
 
@@ -1481,21 +1473,17 @@ async def _require_preference_refs(
     ns: str,
     value_entity: str,
     about_entity: str | None,
-    known: set[str] | frozenset[str] = frozenset(),
-    missing: list[str] | None = None,
 ) -> None:
-    """Raise a ValidationError when a preference's value or about entity is neither known nor in the graph.
+    """Raise a ValidationError when a preference's value or about entity is not in the graph.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param value_entity (str): the preferred entity.
     @param about_entity (str | None): the entity the preference is about, if any.
-    @param known (set[str] | frozenset[str]): entity ids that count as present.
-    @param missing (list[str] | None): receives each absent reference instead of the error, for placeholders.
     @return (None): nothing; raises ValidationError on an unknown reference.
     """
-    await _require_entity(runner, ns, value_entity, "preference", known, missing)
-    await _require_entity(runner, ns, about_entity, "preference about_entity", known, missing)
+    await _require_entity(runner, ns, value_entity, "preference")
+    await _require_entity(runner, ns, about_entity, "preference about_entity")
 
 
 async def _require_trace_refs(
@@ -1504,24 +1492,20 @@ async def _require_trace_refs(
     actor_entity: str | None,
     outcome_entity: str | None,
     alternative_entities: Iterable[str],
-    known: set[str] | frozenset[str] = frozenset(),
-    missing: list[str] | None = None,
 ) -> None:
-    """Raise a ValidationError when a decision's actor, outcome, or alternative is neither known nor in the graph.
+    """Raise a ValidationError when a decision's actor, outcome, or alternative is not in the graph.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param actor_entity (str | None): the actor, if any.
     @param outcome_entity (str | None): the outcome, if any.
     @param alternative_entities (Iterable[str]): the alternatives.
-    @param known (set[str] | frozenset[str]): entity ids that count as present.
-    @param missing (list[str] | None): receives each absent reference instead of the error, for placeholders.
     @return (None): nothing; raises ValidationError on an unknown reference.
     """
-    await _require_entity(runner, ns, actor_entity, "decision actor_entity", known, missing)
-    await _require_entity(runner, ns, outcome_entity, "decision outcome_entity", known, missing)
+    await _require_entity(runner, ns, actor_entity, "decision actor_entity")
+    await _require_entity(runner, ns, outcome_entity, "decision outcome_entity")
     for alt in alternative_entities:
-        await _require_entity(runner, ns, alt, "decision alternative_entity", known, missing)
+        await _require_entity(runner, ns, alt, "decision alternative_entity")
 
 
 def _canonical_refs(facts: Extraction) -> Extraction:
@@ -1567,6 +1551,9 @@ def _canonical_refs(facts: Extraction) -> Extraction:
     )
 
 
+_LISTED_REFS = 20
+
+
 async def validate_facts(
     runner: GraphPrimitives,
     ns: str,
@@ -1587,8 +1574,8 @@ async def validate_facts(
         resolve.
     @param placeholders (list[str] | None): receives each entity reference that is neither in the facts nor in the
         graph, in the order first seen, instead of failing on it; None to fail.
-    @return (Extraction): the facts with canonical entity ids; raises ValidationError on the first unresolved
-        reference.
+    @return (Extraction): the facts with canonical entity ids; raises ValidationError naming every unresolved
+        reference with its row.
     """
     for name, collection in (
         ("entities", facts.entities),
@@ -1626,6 +1613,12 @@ async def validate_facts(
         _require_str_mapping("external_ids", ent.external_ids)
         _require_list("entity aliases", ent.aliases)
 
+    unknown: list[str] = []
+
+    async def check(path: str, eid: str | None) -> None:
+        if eid is not None and not await _entity_known(runner, ns, eid, entities, placeholders):
+            unknown.append(f"{path}={eid!r}")
+
     probe = getattr(runner, "nodes_exist", None)
     window = 0
     for at, rel in enumerate(facts.relations):
@@ -1642,30 +1635,19 @@ async def validate_facts(
             and (_unchecked(rel.from_entity, entities) or _unchecked(rel.to_entity, entities))
         ):
             window, probe = await _prefetch_endpoints(probe, ns, facts.relations, at, entities)
-        await _require_endpoints(
-            runner,
-            ns,
-            rel.from_entity,
-            rel.to_entity,
-            "endpoints must be entity ids ('type:name') or {type, name} objects naming an entity in these facts or "
-            "already in the graph",
-            entities,
-            placeholders,
-        )
+        await check(f"relations[{at}].from_entity", rel.from_entity)
+        await check(f"relations[{at}].to_entity", rel.to_entity)
 
-    for pref in facts.preferences:
+    for at, pref in enumerate(facts.preferences):
         _validate_own_id("preference", pref.id)
         _require_datetime("preference event_time", pref.event_time)
         _require_choice("preference stance", pref.stance, _STANCES)
         _require_text("preference key", pref.key)
         _validate_strength(pref.strength)
-        if not await _entity_known(runner, ns, pref.subject_entity, entities, placeholders):
-            raise ValidationError(
-                f"preference references unknown subject entity {pref.subject_entity!r}", code="unknown_reference"
-            )
-        await _require_preference_refs(runner, ns, pref.value_entity, pref.about_entity, entities, placeholders)
+        for field in ("subject_entity", "value_entity", "about_entity"):
+            await check(f"preferences[{at}].{field}", getattr(pref, field))
 
-    for dec in facts.decisions:
+    for at, dec in enumerate(facts.decisions):
         _validate_own_id("decision", dec.id)
         _require_datetime("decision event_time", dec.event_time)
         if dec.status is not None:
@@ -1675,11 +1657,20 @@ async def validate_facts(
         _require_optional_text("decision rationale", dec.rationale, lines=True)
         _require_list("decision steps", dec.steps)
         _require_list("decision alternative_entities", dec.alternative_entities)
-        for rel_id in dec.steps:
+        for step, rel_id in enumerate(dec.steps):
             if rel_id not in relations and not await relation_exists(runner, ns, rel_id):
-                raise ValidationError(f"decision step references unknown relation {rel_id!r}", code="unknown_reference")
-        await _require_trace_refs(
-            runner, ns, dec.actor_entity, dec.outcome_entity, dec.alternative_entities, entities, placeholders
+                unknown.append(f"decisions[{at}].steps[{step}]={rel_id!r}")
+        await check(f"decisions[{at}].actor_entity", dec.actor_entity)
+        await check(f"decisions[{at}].outcome_entity", dec.outcome_entity)
+        for alt, eid in enumerate(dec.alternative_entities):
+            await check(f"decisions[{at}].alternative_entities[{alt}]", eid)
+    if unknown:
+        more = f", and {len(unknown) - _LISTED_REFS} more" if len(unknown) > _LISTED_REFS else ""
+        raise ValidationError(
+            f"unknown references ({', '.join(unknown[:_LISTED_REFS])}{more}); entity references must be entity ids "
+            "('type:name') or {type, name} objects naming an entity in these facts or already in the graph, and "
+            "placeholders stores a placeholder for each missing entity instead",
+            code="unknown_reference",
         )
     return facts
 

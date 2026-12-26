@@ -160,7 +160,12 @@ TOOL_OPTIONS: dict[str, dict[str, str]] = {
     "find_entities": {"limit": "Most matches to return.", "name": "Name or alias to look up, ignoring case."},
     "forget_source": {"dry_run": "With mode erase, return what would be deleted and write nothing."},
     "graph_diff": {"limit": "Most changes on one page."},
-    "insert_facts": _DEFAULT_TIME | {"source_id": "Source that evidence without a source_id cites."},
+    "insert_facts": _DEFAULT_TIME
+    | {
+        "replace_source": "Treat the facts as the new content of source_id and retire what only its earlier inserts "
+        "stated.",
+        "source_id": "Source that evidence without a source_id cites.",
+    },
     "insert_text": _DEFAULT_TIME | {"source_id": "Id to store the text under; default a digest of the text."},
     "list_entities": {"name": "Exact current name to match, case included."},
     "list_preferences": {"key": "Preference key to match."},

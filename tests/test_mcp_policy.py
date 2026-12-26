@@ -72,6 +72,12 @@ def test_core_profile_refuses_arguments_that_loosen_the_server_policy():
             "facts.relations[0] lists certifications",
         ),
         ("insert_text", REPLACE, "replace_source", "replace_source can retire facts other writers stated"),
+        (
+            "insert_facts",
+            {"facts": {"entities": []}, "source_id": "doc2", "replace_source": True},
+            "replace_source",
+            "replace_source can retire facts other writers stated",
+        ),
     ]
     try:
         with mcp_session(prefix="policy", tools=None, schema=SCHEMA, schema_mode="strict"):
@@ -85,6 +91,7 @@ def test_core_profile_refuses_arguments_that_loosen_the_server_policy():
             graph = run(srv._graph_handle())
             assert run(graph.entities.get("weapon:x")) is None and run(graph.relations.list()).items == []
             assert _destructive(server)["insert_text"] is False
+            assert _destructive(server)["insert_facts"] is False
     finally:
         run(srv.configure())
 
@@ -95,7 +102,10 @@ def test_larger_profiles_allow_what_they_cover_and_future_certifications_fail():
         with mcp_session(prefix="policy", tools="write", schema=SCHEMA, schema_mode="strict"):
             server = srv.build_server()
             assert _destructive(server)["insert_text"] is True
+            assert _destructive(server)["insert_facts"] is True
             assert _call(server, "insert_text", REPLACE)[0] is False
+            replace = {"facts": {"entities": PEOPLE}, "source_id": "doc3", "replace_source": True}
+            assert _call(server, "insert_facts", replace)[0] is False
             is_error, body = _call(server, "insert_facts", {"facts": CERTIFIED})
             assert is_error and body["error"] == "facts.relations[0] lists certifications" + NEEDS.format(
                 "admin", "write"

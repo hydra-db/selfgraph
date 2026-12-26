@@ -1344,15 +1344,13 @@ async function prefetchEndpoints(
 }
 
 /**
- * Throw a ValidationError naming each relation endpoint that is neither in known nor in the graph.
+ * Throw a ValidationError naming each relation endpoint that is not in the graph.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
  * @param fromId (unknown): the source entity id.
  * @param toId (unknown): the destination entity id.
  * @param hint (string): the advice appended to the error.
- * @param known (Set<string>): entity ids that count as present.
- * @param missing (string[] | undefined): receives each absent endpoint instead of the error, for placeholders.
  */
 async function requireEndpoints(
   runner: Runner,
@@ -1360,15 +1358,13 @@ async function requireEndpoints(
   fromId: unknown,
   toId: unknown,
   hint: string,
-  known: Set<string> = new Set(),
-  missing?: string[],
 ): Promise<void> {
   const absent: string[] = [];
   for (const [end, eid] of [
     ["from", fromId],
     ["to", toId],
   ] as const) {
-    if (!(await entityKnown(runner, ns, eid, known, missing))) absent.push(`${end}=${pyRepr(eid)}`);
+    if (!(await entityKnown(runner, ns, eid, new Set()))) absent.push(`${end}=${pyRepr(eid)}`);
   }
   if (absent.length) {
     throw new ValidationError(
@@ -1383,11 +1379,9 @@ async function requireEntity(
   ns: string,
   eid: string | null | undefined,
   context: string,
-  known: Set<string> = new Set(),
-  missing?: string[],
 ): Promise<void> {
   if (eid == null) return;
-  if (!(await entityKnown(runner, ns, eid, known, missing))) {
+  if (!(await entityKnown(runner, ns, eid, new Set()))) {
     throw new ValidationError(`${context} references unknown entity ${pyRepr(eid)}`, { code: "unknown_reference" });
   }
 }
@@ -1396,24 +1390,19 @@ async function requirePreferenceRefs(
   runner: Runner,
   ns: string,
   pref: { value_entity: string; about_entity?: string | null },
-  known?: Set<string>,
-  missing?: string[],
 ): Promise<void> {
-  await requireEntity(runner, ns, pref.value_entity, "preference", known, missing);
-  await requireEntity(runner, ns, pref.about_entity, "preference about_entity", known, missing);
+  await requireEntity(runner, ns, pref.value_entity, "preference");
+  await requireEntity(runner, ns, pref.about_entity, "preference about_entity");
 }
 
 async function requireTraceRefs(
   runner: Runner,
   ns: string,
   trace: { actor_entity: string | null; outcome_entity: string | null; alternative_entities: readonly string[] },
-  known?: Set<string>,
-  missing?: string[],
 ): Promise<void> {
-  await requireEntity(runner, ns, trace.actor_entity, "decision actor_entity", known, missing);
-  await requireEntity(runner, ns, trace.outcome_entity, "decision outcome_entity", known, missing);
-  for (const alt of trace.alternative_entities)
-    await requireEntity(runner, ns, alt, "decision alternative_entity", known, missing);
+  await requireEntity(runner, ns, trace.actor_entity, "decision actor_entity");
+  await requireEntity(runner, ns, trace.outcome_entity, "decision outcome_entity");
+  for (const alt of trace.alternative_entities) await requireEntity(runner, ns, alt, "decision alternative_entity");
 }
 
 /**
@@ -1482,6 +1471,8 @@ export async function missingEntity(runner: Runner, ns: string, eid: string): Pr
  * @param placeholders (string[] | undefined): receives each entity reference that is neither in the facts nor in the graph, in the order first seen, instead of failing on it; undefined to fail.
  * @return (ParsedExtraction): the facts with canonical entity ids.
  */
+const LISTED_REFS = 20;
+
 export async function validateFacts(
   runner: Runner,
   ns: string,
@@ -1523,6 +1514,11 @@ export async function validateFacts(
     requireList("entity aliases", ent.aliases);
   }
 
+  const unknown: string[] = [];
+  const check = async (path: string, eid: string | null | undefined): Promise<void> => {
+    if (eid != null && !(await entityKnown(runner, ns, eid, entities, placeholders)))
+      unknown.push(`${path}=${pyRepr(eid)}`);
+  };
   let probe = runner.nodesExist?.bind(runner) ?? null;
   let window = 0;
   for (const [at, rel] of facts.relations.entries()) {
@@ -1535,33 +1531,22 @@ export async function validateFacts(
     if (probe && at >= window && (unchecked(rel.from_entity, entities) || unchecked(rel.to_entity, entities))) {
       [window, probe] = await prefetchEndpoints(probe, ns, facts.relations, at, entities);
     }
-    await requireEndpoints(
-      runner,
-      ns,
-      rel.from_entity,
-      rel.to_entity,
-      "endpoints must be entity ids ('type:name') or {type, name} objects naming an entity in these facts or " +
-        "already in the graph",
-      entities,
-      placeholders,
-    );
+    await check(`relations[${at}].from_entity`, rel.from_entity);
+    await check(`relations[${at}].to_entity`, rel.to_entity);
   }
 
-  for (const pref of facts.preferences) {
+  for (const [at, pref] of facts.preferences.entries()) {
     validateOwnId("preference", pref.id);
     requireDatetime("preference event_time", pref.event_time);
     requireChoice("preference stance", pref.stance, STANCES);
     requireStr("preference key", pref.key);
     validateStrength(pref.strength);
-    if (!(await entityKnown(runner, ns, pref.subject_entity, entities, placeholders))) {
-      throw new ValidationError(`preference references unknown subject entity ${pyRepr(pref.subject_entity)}`, {
-        code: "unknown_reference",
-      });
+    for (const field of ["subject_entity", "value_entity", "about_entity"] as const) {
+      await check(`preferences[${at}].${field}`, pref[field]);
     }
-    await requirePreferenceRefs(runner, ns, pref, entities, placeholders);
   }
 
-  for (const dec of facts.decisions) {
+  for (const [at, dec] of facts.decisions.entries()) {
     validateOwnId("decision", dec.id);
     requireDatetime("decision event_time", dec.event_time);
     if (dec.status !== null) requireChoice("decision status", dec.status, STATUSES);
@@ -1570,14 +1555,25 @@ export async function validateFacts(
     requireOptionalText("decision rationale", dec.rationale, true);
     requireList("decision steps", dec.steps);
     requireList("decision alternative_entities", dec.alternative_entities);
-    for (const relId of dec.steps) {
+    for (const [step, relId] of dec.steps.entries()) {
       if (!relations.has(relId) && !(await relationExists(runner, ns, relId))) {
-        throw new ValidationError(`decision step references unknown relation ${pyRepr(relId)}`, {
-          code: "unknown_reference",
-        });
+        unknown.push(`decisions[${at}].steps[${step}]=${pyRepr(relId)}`);
       }
     }
-    await requireTraceRefs(runner, ns, dec, entities, placeholders);
+    await check(`decisions[${at}].actor_entity`, dec.actor_entity);
+    await check(`decisions[${at}].outcome_entity`, dec.outcome_entity);
+    for (const [alt, eid] of dec.alternative_entities.entries()) {
+      await check(`decisions[${at}].alternative_entities[${alt}]`, eid);
+    }
+  }
+  if (unknown.length) {
+    const more = unknown.length > LISTED_REFS ? `, and ${unknown.length - LISTED_REFS} more` : "";
+    throw new ValidationError(
+      `unknown references (${unknown.slice(0, LISTED_REFS).join(", ")}${more}); entity references must be entity ` +
+        "ids ('type:name') or {type, name} objects naming an entity in these facts or already in the graph, and " +
+        "placeholders stores a placeholder for each missing entity instead",
+      { code: "unknown_reference" },
+    );
   }
   return facts;
 }

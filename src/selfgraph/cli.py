@@ -653,6 +653,60 @@ def _add_versions(sub: argparse._SubParsersAction, resource: str, noun: str) -> 
     p.set_defaults(func=lambda g, a: getattr(g, resource).versions(a.id, newest_first=not a.oldest_first))
 
 
+def _jsonl_batches(path: str, size: int) -> Iterator[tuple[int, int, dict[str, list[Any]]]]:
+    """Read a JSONL file of facts objects, or stdin for '-', a line at a time, and join each size lines into one.
+
+    @param path (str): the file path, or '-'.
+    @param size (int): the most lines to join.
+    @return (Iterator[tuple[int, int, dict[str, list[Any]]]]): the first and last line numbers and the joined facts.
+    """
+    batch: dict[str, list[Any]] = {}
+    first = last = count = 0
+    try:
+        with open(sys.stdin.fileno() if path == "-" else path, encoding="utf-8-sig", closefd=path != "-") as lines:
+            for last, line in enumerate(lines, 1):
+                if not line.strip():
+                    continue
+                facts = parse_json(line, f" on line {last} of {path!r}", "path")
+                if not isinstance(facts, dict) or not all(isinstance(v, list) for v in facts.values()):
+                    raise ValidationError(f"line {last} of {path!r} is not a facts object of lists", field="path")
+                for key, items in facts.items():
+                    batch.setdefault(key, []).extend(items)
+                first, count = first or last, count + 1
+                if count == size:
+                    yield first, last, batch
+                    batch, first, count = {}, 0, 0
+    except UnicodeDecodeError as exc:
+        raise ValidationError(
+            f"cannot read {path!r}: not valid UTF-8; save the file as UTF-8 and try again", field="path"
+        ) from exc
+    except OSError as exc:
+        raise ValidationError(f"cannot read {path!r}: {exc.strerror or exc}") from exc
+    if count:
+        yield first, last, batch
+
+
+def _joined(results: list[InsertResult]) -> InsertResult:
+    """Join the results of several insert.facts calls into one, with each list and count added up.
+
+    @param results (list[InsertResult]): the results, at least one.
+    @return (InsertResult): the last result with the records, warnings, and outcomes of all of them.
+    """
+    lists = ("entities", "relations", "preferences", "decisions", "warnings", "held", "merges")
+    statuses = {r.status for r in results}
+    outcomes = {
+        kind: {name: sum(r.outcomes[kind][name] for r in results) for name in counts}
+        for kind, counts in results[-1].outcomes.items()
+    }
+    return results[-1].model_copy(
+        update={
+            **{name: [item for r in results for item in getattr(r, name)] for name in lists},
+            "status": statuses.pop() if len(statuses) == 1 else "updated",
+            "outcomes": outcomes,
+        }
+    )
+
+
 def _inserted(result: _Logged) -> _Logged:
     """Log each insert warning as one "code: message" line, except those the library already logged.
 
@@ -2152,7 +2206,7 @@ def build_parser() -> argparse.ArgumentParser:
     it.set_defaults(func=insert_text)
 
     io = ins.add_parser("facts", help="idempotently upsert ready facts (JSON file or '-' for stdin)")
-    io.add_argument("path", help="the facts JSON file, or '-' to read it from stdin")
+    io.add_argument("path", help="the facts JSON or JSONL file, or '-' to read it from stdin")
     io.add_argument("--source-id")
     io.add_argument(
         "--event-time",
@@ -2164,19 +2218,49 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="store a placeholder for an entity reference not yet in the graph instead of failing",
     )
+    io.add_argument(
+        "--replace-source",
+        action="store_true",
+        help="the facts replace what --source-id stated before: retire relations only earlier inserts stated",
+    )
+    io.add_argument(
+        "--jsonl",
+        action="store_true",
+        help="read one facts object per line and write --batch-size lines per insert; a failed batch stops the run, "
+        "and the batches before it stay written",
+    )
+    io.add_argument("--batch-size", type=int, default=100, help="with --jsonl, lines per insert (default 100)")
     _add_call_overrides(io)
 
     async def insert_facts(g, a):
-        return _inserted(
-            await g.insert.facts(
-                read_json(a.path, "path"),
-                source_id=a.source_id,
-                event_time=a.event_time,
-                resolver=a.call_resolver,
-                contradiction=a.call_contradiction,
-                placeholders=a.placeholders,
+        options = {
+            "source_id": a.source_id,
+            "event_time": a.event_time,
+            "resolver": a.call_resolver,
+            "contradiction": a.call_contradiction,
+            "placeholders": a.placeholders,
+            "replace_source": a.replace_source,
+        }
+        if not a.jsonl:
+            return _inserted(await g.insert.facts(read_json(a.path, "path"), **options))
+        if a.replace_source:
+            raise ValidationError(
+                "--replace-source cannot be used with --jsonl: each batch would retire what the batches before it "
+                "wrote",
+                field="replace_source",
             )
-        )
+        if a.batch_size < 1:
+            raise ValidationError("--batch-size must be at least 1", field="batch_size")
+        results = []
+        for first, last, batch in _jsonl_batches(a.path, a.batch_size):
+            try:
+                results.append(_inserted(await g.insert.facts(batch, **options)))
+            except SelfGraphError:
+                write_note(f"lines {first}-{last} of {a.path!r} were not written; the lines before them were")
+                raise
+        if not results:
+            raise ValidationError(f"{a.path!r} holds no facts lines", field="path")
+        return _joined(results)
 
     io.set_defaults(func=insert_facts)
 

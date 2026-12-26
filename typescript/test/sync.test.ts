@@ -808,6 +808,28 @@ function suite(spec: StoreSpec): void {
     expect((await g.relations.list()).items.map((r) => r.id)).toEqual([uses]);
   });
 
+  it("stores each source's event time and metadata", async () => {
+    const g = open({ extractor: countingExtractor() });
+    const sources = { a: "x R y", b: "y R z" };
+    const times = { a: "2020-01-02" };
+    const meta = { a: { author: "ann" }, b: { author: "bob" } };
+    const res = await g.insert.sync(sources, { event_time: times, metadata: meta });
+    const stored = await g.store.getNode(g.namespace, "SourceVersion", res.sources[0]!.source_version!);
+    expect(String(stored?.event_time).startsWith("2020-01-02T00:00:00")).toBe(true);
+    expect(stored?.metadata_json).toBe('{"author": "ann"}');
+    expect(res.sources[0]!.result!.relations[0]!.event_time?.getUTCFullYear()).toBe(2020);
+    expect(statuses(await g.insert.sync(sources, { event_time: times, metadata: meta }))).toEqual({
+      a: "unchanged",
+      b: "unchanged",
+    });
+    const moved = await g.insert.sync(sources, { event_time: { a: "2021-01-01" }, metadata: meta });
+    expect(statuses(moved)).toEqual({ a: "updated", b: "unchanged" });
+    await expect(g.insert.sync({ a: "x R y" }, { metadata: { c: {} } })).rejects.toMatchObject({
+      message: "metadata names sources that sources does not: c",
+      field: "metadata",
+    });
+  });
+
   it("keeps one source version across line endings and a BOM", async () => {
     const counter = countingExtractor();
     const g = open({ extractor: counter });

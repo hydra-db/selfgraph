@@ -671,6 +671,25 @@ def test_a_dropped_extracted_decision_keeps_the_facts_of_its_steps():
     assert [r.id for r in run(g.relations.list()).items] == [uses]
 
 
+def test_sync_stores_each_sources_event_time_and_metadata():
+    g = fresh_graph("sync-per-source", extractor=CountingExtractor())
+    times, meta = {"a": "2020-01-02"}, {"a": {"author": "ann"}, "b": {"author": "bob"}}
+    res = run(g.insert.sync({"a": "x R y", "b": "y R z"}, event_time=times, metadata=meta))
+    version = res.sources[0].source_version
+    stored = run(g.store.get_node(g.namespace, "SourceVersion", version))
+    assert stored["event_time"].startswith("2020-01-02T00:00:00") and stored["metadata_json"] == '{"author": "ann"}'
+    assert res.sources[0].result.relations[0].event_time.year == 2020
+    assert statuses(run(g.insert.sync({"a": "x R y", "b": "y R z"}, event_time=times, metadata=meta))) == {
+        "a": "unchanged",
+        "b": "unchanged",
+    }
+    moved = run(g.insert.sync({"a": "x R y", "b": "y R z"}, event_time={"a": "2021-01-01"}, metadata=meta))
+    assert statuses(moved) == {"a": "updated", "b": "unchanged"}
+    with pytest.raises(ValidationError, match="metadata names sources that sources does not: c") as raised:
+        run(g.insert.sync({"a": "x R y"}, metadata={"c": {}}))
+    assert raised.value.field == "metadata"
+
+
 def test_line_endings_and_a_bom_keep_one_source_version():
     counter = CountingExtractor()
     g = fresh_graph("sync-crlf", extractor=counter)

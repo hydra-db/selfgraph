@@ -713,7 +713,9 @@ export const TOOLS: Tool[] = [
       " placeholders stores a placeholder entity for a reference that is neither in the facts nor in the graph, " +
       "instead of failing, and reports each one as a placeholder_created warning; inserting an entity with that id " +
       "later fills it in. Evidence without a source_id cites source_id. To keep the source text for passages and " +
-      "citations, pass it with these facts to insert_text." +
+      "citations, pass it with these facts to insert_text. replace_source (needs source_id and the write tool " +
+      "profile) treats the facts as the new content of that source: relations only its earlier inserts stated are " +
+      "retired, and source_diff lists the kept, added, and retired ids." +
       INSERT_REPLY,
     input: {
       facts: factsInput,
@@ -724,6 +726,7 @@ export const TOOLS: Tool[] = [
       schema: optObj,
       schema_mode: schemaMode,
       placeholders: z.boolean().default(false),
+      replace_source: z.boolean().default(false),
       full_result: z.boolean().default(false),
     },
     run: async (g, a) => {
@@ -739,6 +742,7 @@ export const TOOLS: Tool[] = [
               schema: a.schema as Schema | null | undefined,
               schema_mode: a.schema_mode,
               placeholders: a.placeholders,
+              replace_source: a.replace_source,
             }),
           ),
         ) as Record<string, unknown>,
@@ -1952,7 +1956,7 @@ const IDEMPOTENT = [
  * The MCP behavior hints for a tool: read-only, destructive, idempotent, and open world.
  *
  * @param name (string): the tool name.
- * @param tools (string): the tool profile, since insert_text can replace a source from the write profile up.
+ * @param tools (string): the tool profile, since insert_text and insert_facts can replace a source from the write profile up.
  * @param remote (boolean): whether the server allows remote code, so index_code can fetch remote git URLs.
  * @return (ToolAnnotations): openWorldHint, plus readOnlyHint, or destructiveHint and idempotentHint.
  */
@@ -1960,7 +1964,7 @@ function toolAnnotations(name: string, tools = "core", remote = false): ToolAnno
   if (READ_ONLY.includes(name) || /^(get|list)_/.test(name) || name.endsWith("_versions"))
     return { readOnlyHint: true, openWorldHint: false };
   const deletes = name.startsWith("delete_");
-  const replaces = (name === "insert_text" || name === "upsert_text") && tools !== "core";
+  const replaces = ["insert_text", "upsert_text", "insert_facts", "upsert_facts"].includes(name) && tools !== "core";
   return {
     destructiveHint: deletes || DESTRUCTIVE.includes(name) || replaces,
     idempotentHint: deletes || IDEMPOTENT.includes(name),

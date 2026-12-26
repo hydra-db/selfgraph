@@ -207,12 +207,65 @@ def test_relation_endpoints_are_immutable():
 def test_missing_relation_endpoints_are_named():
     g = fresh_graph("q4")
     run(g.insert.facts({"entities": [{"type": "T", "name": "A"}]}))
-    with pytest.raises(ValidationError, match=r"^relation endpoint not found \(to='t:zz'\);"):
+    with pytest.raises(ValidationError, match=r"^unknown references \(relations\[0\]\.to_entity='t:zz'\);"):
         run(g.insert.facts({"relations": [{"from_entity": "t:a", "type": "R", "to_entity": "t:zz"}]}))
-    with pytest.raises(ValidationError, match=r"^relation endpoints not found \(from='t:y', to='t:zz'\);"):
-        run(g.insert.facts({"relations": [{"from_entity": "t:y", "type": "R", "to_entity": "t:zz"}]}))
     with pytest.raises(ValidationError, match=r"^relation endpoint not found \(from='t:y'\);"):
         run(g.relations.create("t:y", "R", "t:a"))
+
+
+def test_unknown_references_name_every_row_and_placeholders():
+    g = fresh_graph("refs")
+    run(g.insert.facts({"entities": [{"type": "T", "name": "A"}]}))
+    facts = {
+        "relations": [
+            {"from_entity": "t:a", "type": "R", "to_entity": "t:a"},
+            {"from_entity": "t:y", "type": "R", "to_entity": "t:zz"},
+        ],
+        "preferences": [{"subject_entity": "t:p", "key": "k", "value_entity": "t:a"}],
+        "decisions": [
+            {"title": "D", "actor_entity": "t:a", "steps": ["relation:ghost"], "alternative_entities": ["t:q"]}
+        ],
+    }
+    with pytest.raises(ValidationError) as raised:
+        run(g.insert.facts(facts))
+    assert raised.value.code == "unknown_reference"
+    assert str(raised.value) == (
+        "unknown references (relations[1].from_entity='t:y', relations[1].to_entity='t:zz', "
+        "preferences[0].subject_entity='t:p', decisions[0].steps[0]='relation:ghost', "
+        "decisions[0].alternative_entities[0]='t:q'); entity references must be entity ids ('type:name') or "
+        "{type, name} objects naming an entity in these facts or already in the graph, and placeholders stores a "
+        "placeholder for each missing entity instead"
+    )
+    many = [{"from_entity": "t:a", "type": "R", "to_entity": f"t:m{i}"} for i in range(25)]
+    with pytest.raises(ValidationError, match=r"relations\[19\]\.to_entity='t:m19', and 5 more\); "):
+        run(g.insert.facts({"relations": many}))
+
+
+def test_replace_source_retires_what_only_earlier_facts_of_the_source_stated():
+    g = fresh_graph("facts-replace")
+    people = [{"type": "Person", "name": n} for n in ("Ann", "Bob", "Cy")]
+    old = {"from_entity": "person:ann", "type": "KNOWS", "to_entity": "person:bob"}
+    new = {"from_entity": "person:ann", "type": "KNOWS", "to_entity": "person:cy"}
+    first = run(g.insert.facts({"entities": people, "relations": [old]}, source_id="crm")).relations[0].id
+    seen = []
+    res = run(
+        g.insert.facts(
+            {"entities": people, "relations": [new]},
+            source_id="crm",
+            replace_source=True,
+            progress=lambda done, total: seen.append((done, total)),
+        )
+    )
+    assert res.source_diff is not None and res.source_diff.retired == [first]
+    assert res.source_diff.added == [res.relations[0].id] and res.source_diff.kept == []
+    assert [r.id for r in run(g.relations.list()).items] == [res.relations[0].id]
+    assert seen == [(3, 4), (4, 4), (4, 4), (4, 4)]
+    again = run(g.insert.facts({"entities": people, "relations": [new]}, source_id="crm", replace_source=True))
+    assert again.source_diff is not None and again.source_diff.kept == [res.relations[0].id]
+    with pytest.raises(ValidationError, match="replace_source needs a source_id"):
+        run(g.insert.facts({"entities": people}, replace_source=True))
+    with pytest.raises(ValidationError, match="progress must be a function, got number"):
+        run(g.insert.facts({"entities": people}, progress=3))
 
 
 def test_1317_endpoints_given_by_type_and_name_resolve_like_entities_in_the_facts():
@@ -240,7 +293,7 @@ def test_1317_endpoints_given_by_type_and_name_resolve_like_entities_in_the_fact
     assert run(g.insert.facts({"relations": [stored]})).relations[0].from_entity == "person:ann"
     missing = {**stored, "from_entity": {"type": "Person", "name": "Zed"}}
     with pytest.raises(
-        ValidationError, match=r"^relation endpoint not found \(from='person:zed'\); .* or \{type, name\}"
+        ValidationError, match=r"^unknown references \(relations\[0\]\.from_entity='person:zed'\); .* or \{type, name\}"
     ):
         run(g.insert.facts({"relations": [missing]}))
     run(g.close())

@@ -77,6 +77,12 @@ describe("MCP write policy", () => {
         "facts.relations[0] lists certifications",
       ],
       ["insert_text", REPLACE, "replace_source", "replace_source can retire facts other writers stated"],
+      [
+        "insert_facts",
+        { facts: { entities: [] }, source_id: "doc2", replace_source: true },
+        "replace_source",
+        "replace_source can retire facts other writers stated",
+      ],
     ];
     const client = await connect(null);
     try {
@@ -90,6 +96,7 @@ describe("MCP write policy", () => {
         false,
       );
       expect((await client.destructive()).insert_text).toBe(false);
+      expect((await client.destructive()).insert_facts).toBe(false);
     } finally {
       await client.close();
     }
@@ -99,7 +106,10 @@ describe("MCP write policy", () => {
     const write = await connect("write");
     try {
       expect((await write.destructive()).insert_text).toBe(true);
+      expect((await write.destructive()).insert_facts).toBe(true);
       expect((await write.call("insert_text", REPLACE))[0]).toBe(false);
+      const replace = { facts: { entities: PEOPLE }, source_id: "doc3", replace_source: true };
+      expect((await write.call("insert_facts", replace))[0]).toBe(false);
       const [isError, body] = await write.call("insert_facts", { facts: CERTIFIED });
       expect([isError, body.error]).toEqual([
         true,

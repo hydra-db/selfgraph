@@ -92,7 +92,7 @@ def test_376_evidence_rejects_coerced_offsets(offset, value):
         (
             lambda g: g.insert.facts({}, sourse_id="s"),
             "sourse_id",
-            "unknown option 'sourse_id' for insert.facts; did you mean 'source_id'? (valid options: source_id, event_time, schema, schema_mode, resolver, contradiction, placeholders, redact)",
+            "unknown option 'sourse_id' for insert.facts; did you mean 'source_id'?",
         ),
         (
             lambda g: g.insert.text("x", source="notes"),

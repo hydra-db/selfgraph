@@ -184,6 +184,34 @@ describe("built CLI against Kuzu", () => {
     expect((cli([...kuzu, ...ns, "entity", "list"]).out as { items: unknown[] }).items).toHaveLength(2);
   });
 
+  it("reads JSONL facts in batches", () => {
+    const ns = [...kuzu, "--namespace", "cli_jsonl"];
+    const path = join(dir, "facts.jsonl");
+    const rel = { from_entity: "person:ann", type: "KNOWS", to_entity: "person:bob" };
+    const rows = [
+      { entities: [{ type: "Person", name: "Ann" }] },
+      { entities: [{ type: "Person", name: "Bob" }] },
+      { relations: [rel] },
+    ];
+    writeFileSync(path, `${JSON.stringify(rows[0])}\n${JSON.stringify(rows[1])}\n\n${JSON.stringify(rows[2])}\n`);
+    const out = cli([...ns, "insert", "facts", path, "--jsonl", "--batch-size", "2"]);
+    expect(out.code).toBe(0);
+    const result = out.out as {
+      entities: { id: string }[];
+      relations: unknown[];
+      outcomes: Record<string, Record<string, number>>;
+    };
+    expect(result.entities.map((e) => e.id)).toEqual(["person:ann", "person:bob"]);
+    expect([result.relations.length, result.outcomes.entities!.created]).toEqual([1, 2]);
+    writeFileSync(path, JSON.stringify({ relations: [{ ...rel, to_entity: "person:zed" }] }));
+    const failed = cli([...ns, "insert", "facts", path, "--jsonl"]);
+    expect(failed.code).toBe(2);
+    expect(failed.err).toContain(`lines 1-1 of ${pyRepr(path)} were not written`);
+    expect(failed.err).toContain("unknown references");
+    const both = cli([...ns, "insert", "facts", path, "--jsonl", "--replace-source", "--source-id", "s"]);
+    expect(both.err).toContain("--replace-source cannot be used with --jsonl");
+  });
+
   it("reports a non-UTF-8 input file with a coded error", () => {
     const bad = join(dir, "bad-schema.json");
     writeFileSync(bad, Buffer.from([0xff, 0xfe, 0x7b]));
