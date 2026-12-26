@@ -1674,7 +1674,6 @@ async def _degree_as_of(graph: SelfGraph, ns: str, node: str, as_of: AsOf) -> bo
                     from_label=L_ENTITY,
                     to_label=L_ENTITY,
                     from_id=node,
-                    order_by="id",
                     skip=skip,
                     limit=HUB_DEGREE,
                 )
@@ -1684,7 +1683,6 @@ async def _degree_as_of(graph: SelfGraph, ns: str, node: str, as_of: AsOf) -> bo
                     from_label=L_ENTITY,
                     to_label=L_ENTITY,
                     to_id=node,
-                    order_by="id",
                     skip=skip,
                     limit=HUB_DEGREE,
                 )

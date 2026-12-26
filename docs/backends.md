@@ -688,7 +688,11 @@ Implement every `GraphStore` method and pass your store to `SelfGraph`:
 `update_current_edge`, `delete_edges`, `match_edges`, `count_edges_by_ns`,
 `child_nodes`, and `delete_edges_touching_by_type` (camelCase in TypeScript).
 `SelfGraph(store)` raises `ValidationError` with field `store` naming the first
-one missing. The rest are optional, and SelfGraph uses them when present:
+one missing. `match_nodes` returns nodes in `id` order and `match_edges` edges in
+`id` and then `revision` order; `child_nodes` may return children in any order.
+`--store`, `SELFGRAPH_STORE`, and the MCP server open only the built-in stores, so
+a custom store works only through `SelfGraph(store)`. The rest are optional, and
+SelfGraph uses them when present:
 `nodes_exist`, `lock_nodes`, `lock_keys`, `upsert_new_nodes`, `delete_edges_from`,
 `iter_nodes`, `iter_edges`, `edge_versions`, `children_of`, `entities_matching`,
 `seed_candidates`, `read_plan`, `missing_name_indexes`, `check_node_writes`,
