@@ -38,6 +38,7 @@ interface CallSite {
   excerpt: string;
   id: string;
   args: number;
+  label?: string;
 }
 
 export interface Binding {

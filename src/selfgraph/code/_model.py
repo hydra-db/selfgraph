@@ -62,6 +62,7 @@ class CallSite:
     excerpt: str
     id: str = ""
     args: int = -1
+    label: str = ""
 
 
 @dataclass(eq=False)

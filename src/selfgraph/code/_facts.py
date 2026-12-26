@@ -118,10 +118,10 @@ def assign_ids(project: ProjectModel) -> None:
         scope = _module_scope(model.source.language)
         for ref in model.modules:
             ref.id = module_ids[(scope, ref.module)]
-        callees = list(dict.fromkeys(call.callee for call in model.calls))
-        call_ids = dict(zip(callees, _unique(f"callsite:{path}:{callee}" for callee in callees), strict=True))
+        callees = list(dict.fromkeys((call.callee, call.label or call.callee) for call in model.calls))
+        call_ids = dict(zip(callees, _unique(f"callsite:{path}:{label}" for _, label in callees), strict=True))
         for call in model.calls:
-            call.id = call_ids[call.callee]
+            call.id = call_ids[(call.callee, call.label or call.callee)]
         for route in model.routes:
             route.id = endpoint_ids[(route.method, route.path)]
 
@@ -218,7 +218,7 @@ def file_facts(model: FileModel, edges: list[ResolvedEdge]) -> dict[str, Any]:
         if call.id not in seen:
             seen.add(call.id)
             props = {"path": path, "language": language}
-            entities.append({"id": call.id, "type": "CallSite", "name": call.callee, "properties": props})
+            entities.append({"id": call.id, "type": "CallSite", "name": call.label or call.callee, "properties": props})
         caller = model.id if call.caller is None else model.declarations[call.caller].id
         relate(caller, "CALL_SITE", call.id, call.span, call.excerpt, True)
     for route in model.routes:

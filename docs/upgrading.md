@@ -181,3 +181,9 @@ Ids also drop U+034F, U+115F, U+1160, U+17B4, U+17B5, U+3164, and U+FFA0. Before
 Stored names no longer keep invisible characters such as U+200B. An entity stored
 with one keeps it, and `entities.list(name=...)` does not find it, until an insert
 or `entities.update` reaches it and stores the cleaned name.
+
+The id and name of a chained call in the code graph leave out the arguments and
+comments of the calls before it. Before: `callsite:web.js:fetch("/users").then`.
+After: `callsite:web.js:fetch().then`. The next `code index` writes the new ids and
+retires the relations of the old ones. The old `CallSite` entities stay without a
+current relation, as those of a call you delete do.

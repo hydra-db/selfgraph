@@ -4,7 +4,7 @@ import importlib
 import posixpath
 import re
 from bisect import bisect_left
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from functools import cache, partial
 from importlib import resources
 from typing import TYPE_CHECKING, Any, cast
@@ -28,6 +28,7 @@ _METHOD_OWNERS = frozenset(DATA["method_owners"])
 _NAME_TYPES = ("identifier", "simple_identifier", "type_identifier", "word", "object_reference")
 _DECLARATOR_NAMES = ("identifier", "field_identifier", "operator_name")
 _WS = re.compile(r"\s+")
+_DOTS = re.compile(r" ?(\?\.|\.|::|->) ?")
 _GENERICS = re.compile(r"<[^<>]*>")
 _QUOTES = {'"': '"', "'": "'", "`": "`", "<": ">"}
 _FILE_NOTICES = 20
@@ -378,36 +379,111 @@ def _stub(t: dict[str, Any], node: Node, text: _Text) -> bool:
     )
 
 
-def _callee(spec: dict[str, Any] | None, node: Node, text: _Text) -> str:
+def _called_part(spec: dict[str, Any] | None, node: Node) -> Node | None:
+    """The child of a call node that names what it calls; what follows it in the call is arguments.
+
+    @param spec (dict[str, Any] | None): the call table entry, None for the general rule.
+    @param node (Node): the call node.
+    @return (Node | None): the child, or None when the node has none.
+    """
+    if spec is not None and "field" in spec:
+        return node.child_by_field_name(spec["field"])
+    for field in ("function", "method", "target", "name"):
+        target = node.child_by_field_name(field)
+        if target is not None:
+            return target
+    named = node.named_children
+    return named[0] if named else None
+
+
+class _Labels:
+    def __init__(self, t: dict[str, Any], calls: Iterable[Node], text: _Text) -> None:
+        """Collect what the label of a chained call leaves out: each call's arguments, and the comments before them.
+
+        @param t (dict[str, Any]): the language tables.
+        @param calls (Iterable[Node]): the file's call nodes.
+        @param text (_Text): the file text.
+        @return (None): nothing.
+        """
+        self.text = text
+        self.chained = False
+        cuts: dict[int, tuple[int, str]] = {}
+        for call in calls:
+            part = _called_part(t["calls"][call.type], call)
+            if part is None:
+                continue
+            if part.end_byte < call.end_byte:
+                cuts[part.end_byte] = (call.end_byte, "()")
+            head = text.data[call.start_byte : part.end_byte]
+            if not any(mark in head for mark in (b"//", b"/*", b"#", b"--")):
+                continue
+            stack = [c for c in call.children if c.start_byte < part.end_byte]
+            while stack:
+                child = stack.pop()
+                if child.type.endswith("comment"):
+                    cuts[child.start_byte] = (child.end_byte, "")
+                elif child.type not in t["calls"]:
+                    stack.extend(child.children)
+        self.starts = sorted(cuts)
+        self.cuts = cuts
+
+    def read(self, node: Node) -> str:
+        """The start of the text a node covers, long enough for a label, with each cut left out.
+
+        @param node (Node): the node.
+        @return (str): the text, "()" in place of a call's arguments; chained is set when there was one.
+        """
+        out: list[str] = []
+        at, size = node.start_byte, 0
+        while at < node.end_byte and size <= 4 * _LIMITS["callee"]:
+            i = bisect_left(self.starts, at)
+            cut = self.starts[i] if i < len(self.starts) else node.end_byte
+            end, shown = self.cuts[cut] if cut < node.end_byte else (node.end_byte, "")
+            piece = _WS.sub(" ", self.text.data[at : min(cut, node.end_byte)].decode("utf-8")) + shown
+            self.chained = self.chained or bool(shown)
+            size += len(piece)
+            out.append(piece)
+            at = end
+        return "".join(out)
+
+    def of(self, spec: dict[str, Any] | None, node: Node, callee: str) -> str:
+        """The label of a call: its callee, without the arguments and comments of the calls it is chained on.
+
+        @param spec (dict[str, Any] | None): the call table entry, None for the general rule.
+        @param node (Node): the call node.
+        @param callee (str): the callee as written.
+        @return (str): the label, the callee itself when it holds no other call.
+        """
+        self.chained = False
+        label = _DOTS.sub(r"\1", _WS.sub(" ", _callee(spec, node, self.text, self.read)).strip())
+        return label[: _LIMITS["callee"]] if self.chained and label else callee
+
+
+def _callee(spec: dict[str, Any] | None, node: Node, text: _Text, read: Callable[[Node], str] | None = None) -> str:
     """The callee expression of a call node as written, or "" when the node is not a call to report.
 
     @param spec (dict[str, Any] | None): the call table entry, None for the general rule.
     @param node (Node): the call node.
     @param text (_Text): the file text.
+    @param read (Callable[[Node], str] | None): reads the text of a node for the result, None for text.node.
     @return (str): the callee text.
     """
+    read = read or text.node
     if spec is not None and "field" in spec:
         target = node.child_by_field_name(spec["field"])
         if target is None or ("types" in spec and target.type not in spec["types"]):
             return ""
         name = text.node(target)
-        return "" if spec.get("capitalized") and not re.match(r"[A-Z]", _last_segment(name)) else name
+        return "" if spec.get("capitalized") and not re.match(r"[A-Z]", _last_segment(name)) else read(target)
     if spec is not None and "until" in spec:
         mark = _first_of(node, (spec["until"],))
         return text.data[node.start_byte : mark.end_byte].decode("utf-8") if mark is not None else ""
-    target = None
-    for field in ("function", "method", "target", "name"):
-        target = node.child_by_field_name(field)
-        if target is not None:
-            break
-    if target is None:
-        named = node.named_children
-        target = named[0] if named else None
+    target = _called_part(None, node)
     if target is None or (spec is not None and target.type not in spec.get("types", [target.type])):
         return ""
     if spec is not None and target.type in spec.get("prefix", []):
         target = target.child_by_field_name("argument") or target
-    name = text.node(target)
+    name = read(target)
     receiver = None
     for field in ("receiver", "object", "scope"):
         receiver = node.child_by_field_name(field)
@@ -417,7 +493,7 @@ def _callee(spec: dict[str, Any] | None, node: Node, text: _Text) -> str:
     if receiver is not None and method is not None and target.start_byte == method.start_byte:
         owner = text.node(receiver)
         if owner and ("\n" not in owner or (spec or {}).get("chains")):
-            name = owner + "." + text.node(method)
+            name = read(receiver) + "." + read(method)
     if spec is not None and spec.get("prefix"):
         name = re.sub(r"^[!+\-~]+", "", name)
     parent = node.parent
@@ -1466,6 +1542,7 @@ def parse_file(source: SourceFile) -> FileModel:
     directory = posixpath.dirname(source.path)
     relative = re.compile(t["relative"]) if "relative" in t else None
     require = t.get("require")
+    labels = _Labels(t, (node for node, kinds in ordered if "call" in kinds), text)
 
     def called(node: Node) -> str:
         return _clean(_callee(t["calls"][node.type], node, text), _LIMITS["callee"])
@@ -1552,6 +1629,7 @@ def parse_file(source: SourceFile) -> FileModel:
                     span=text.span(node),
                     excerpt=text.node(node)[: _LIMITS["call"]],
                     args=_arity(t, node),
+                    label=labels.of(t["calls"][node.type], node, callee),
                 )
             )
         if "import" in kinds:
