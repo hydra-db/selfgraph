@@ -23,7 +23,7 @@ import {
 } from "node:fs";
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { peerDependencies } from "../package.json";
+import { devDependencies } from "../package.json";
 import { maskUri, redactUris, ValidationError } from "./errors.js";
 import { log } from "./internal/log.js";
 import { moduleUrl } from "./internal/optional.js";
@@ -114,6 +114,7 @@ type Agent = {
   key: string | null;
   stdio?: boolean;
   notes?: Partial<Record<Scope, string>>;
+  homeEnv?: string;
 };
 
 const AGENT_SPECS: Record<string, Agent> = {
@@ -123,6 +124,7 @@ const AGENT_SPECS: Record<string, Agent> = {
     key: "mcpServers",
     stdio: true,
     notes: { project: "CLAUDE.md", user: ".claude/CLAUDE.md" },
+    homeEnv: "CLAUDE_CONFIG_DIR",
   },
   cursor: {
     folder: ".cursor",
@@ -155,6 +157,7 @@ const AGENT_SPECS: Record<string, Agent> = {
     files: { project: ".codex/config.toml", user: ".codex/config.toml" },
     key: null,
     notes: { project: "AGENTS.md", user: ".codex/AGENTS.md" },
+    homeEnv: "CODEX_HOME",
   },
 };
 
@@ -166,7 +169,7 @@ const MCP_PACKAGE = "@modelcontextprotocol/sdk";
 const PLATFORM_PACKAGES = ["darwin", "win32"].includes(process.platform) ? ["koffi"] : [];
 export const SERVER_PACKAGES = [
   `${PACKAGE}@${version}`,
-  `${MCP_PACKAGE}@${peerDependencies[MCP_PACKAGE].match(/\d+/)![0]}`,
+  `${MCP_PACKAGE}@${devDependencies[MCP_PACKAGE].replace(/^\^/, "")}`,
   ...PLATFORM_PACKAGES,
 ];
 
@@ -1124,6 +1127,24 @@ function read(path: string, shown: string): string | null {
  * @param roots (Record<Scope, string>): the project and user folders.
  * @return (string[]): the agents to install for, in a stable order.
  */
+/**
+ * Locate an agent's file, a user-level one in the folder the agent's config variable names when that is set.
+ *
+ * @param name (string): the agent.
+ * @param scope (Scope): project or user.
+ * @param rel (string): the file relative to the scope's folder, such as .codex/config.toml.
+ * @param roots (Record<Scope, string>): the project and home folders.
+ * @return ([string, string]): the file and how it is shown to the user.
+ */
+function agentFile(name: string, scope: Scope, rel: string, roots: Record<Scope, string>): [string, string] {
+  if (scope === "project") return [join(roots.project, rel), rel];
+  const agent = AGENT_SPECS[name]!;
+  const base = agent.homeEnv ? process.env[agent.homeEnv] : undefined;
+  if (!base) return [join(roots.user, rel), `~/${rel}`];
+  const path = join(resolve(base), rel === agent.folder ? "" : rel.replace(`${agent.folder}/`, ""));
+  return [path, path];
+}
+
 function pickAgents(names: string[], user: boolean, roots: Record<Scope, string>): string[] {
   for (const name of names) {
     if (!Object.hasOwn(AGENT_SPECS, name))
@@ -1132,7 +1153,7 @@ function pickAgents(names: string[], user: boolean, roots: Record<Scope, string>
   if (names.length) return [...new Set(names)];
   const found = (scope: Scope): string[] =>
     AGENTS.filter((name) => {
-      const folder = join(roots[scope], AGENT_SPECS[name]!.folder);
+      const folder = agentFile(name, scope, AGENT_SPECS[name]!.folder, roots)[0];
       return AGENT_SPECS[name]!.files[scope] && existsSync(folder) && statSync(folder).isDirectory();
     });
   const place = user ? "your home folder" : "this folder or your home folder";
@@ -1151,10 +1172,32 @@ function pickAgents(names: string[], user: boolean, roots: Record<Scope, string>
 }
 
 /**
+ * Build an entry's env from the settings given as flags and the settings to drop, refusing a bad --unset.
+ *
+ * @param settings (Record<string, string>): the settings given as flags.
+ * @param unset (string[]): the settings to drop.
+ * @return (Record<string, string | null> | undefined): each SELFGRAPH_* variable, null to drop it, or undefined.
+ */
+function settingsEnv(settings: Record<string, string>, unset: string[]): Record<string, string | null> | undefined {
+  for (const key of unset) {
+    if (!SETTING_KEYS.includes(key) || key === "tools" || key === "read_only")
+      throw new ValidationError(`--unset takes a setting such as namespace, got ${pyRepr(key)}`, { field: "unset" });
+    if (Object.hasOwn(settings, key))
+      throw new ValidationError(`--unset ${key} and --${key.replaceAll("_", "-")} cannot be used together`, {
+        field: "unset",
+      });
+  }
+  const pairs = [...Object.entries(settings), ...unset.map((key) => [key, null] as const)];
+  return pairs.length
+    ? Object.fromEntries(pairs.map(([key, value]) => [`SELFGRAPH_${key.toUpperCase()}`, value]))
+    : undefined;
+}
+
+/**
  * Work out every file install would write or remove, reading them all before anything is written.
  *
  * @param names (string[]): the agents named on the command line; none means every detected one.
- * @param options ({ user: boolean; remove: boolean; command: string; args: string[]; settings: Record<string, string>; cwd: string; home: string; force?: boolean }): the scope, whether to remove, the server command, the settings given as flags (written to the env as SELFGRAPH_*), the project and home folders, and whether to overwrite skill files edited since install wrote them.
+ * @param options ({ user: boolean; remove: boolean; command: string; args: string[]; settings: Record<string, string>; cwd: string; home: string; force?: boolean; unset?: string[] }): the scope, whether to remove, the server command, the settings given as flags (written to the env as SELFGRAPH_*), the project and home folders, whether to overwrite skill files edited since install wrote them, and the settings to drop from the env.
  * @return (Change[]): one change per file, in output order.
  */
 export function planInstall(
@@ -1171,10 +1214,11 @@ export function planInstall(
     tools?: string | null;
     readOnly?: boolean;
     force?: boolean;
+    unset?: string[];
   },
 ): Change[] {
   const given = absoluteUri(options.settings, options.cwd, options.user);
-  const settings = Object.entries(given);
+  const env = settingsEnv(given, options.unset ?? []);
   const secret = secretOf(given);
   const roots: Record<Scope, string> = { project: options.cwd, user: options.home };
   const changes: Change[] = [];
@@ -1187,7 +1231,7 @@ export function planInstall(
     const scope: Scope = !options.user && agent.files.project ? "project" : "user";
     const project = scope === "project";
     if (options.existingOnly) {
-      const old = read(join(roots[scope], agent.files[scope]!), agent.files[scope]!);
+      const old = read(agentFile(name, scope, agent.files[scope]!, roots)[0], agent.files[scope]!);
       let present: boolean;
       if (agent.key === null)
         present = tomlLayout((old ?? "").match(/[^\n]*\n|[^\n]+$/g) ?? [], agent.files[scope]!)[0].some(([, parts]) =>
@@ -1213,16 +1257,13 @@ export function planInstall(
           ...(agent.stdio && { type: "stdio" }),
           command: options.command,
           args: [...options.args],
-          ...(settings.length && {
-            env: Object.fromEntries(settings.map(([key, value]) => [`SELFGRAPH_${key.toUpperCase()}`, value])),
-          }),
+          ...(env && { env: { ...env } }),
         };
     const notes = agent.notes?.[scope];
     let memory = MEMORY;
     let started: Record<string, string> = {};
     for (const rel of [agent.files[scope]!, ...(name === "claude" ? [SKILL] : []), ...(notes ? [notes] : [])]) {
-      const path = join(roots[scope], rel);
-      const shown = scope === "project" ? rel : `~/${rel}`;
+      const [path, shown] = agentFile(name, scope, rel, roots);
       const old = read(path, shown);
       const drop = !lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink();
       let text: string | null;
@@ -1235,7 +1276,7 @@ export function planInstall(
       if (rel === notes) {
         const block = options.remove ? null : `${NOTES_START}\n${installedSkill(memory)[MEMORY]}${NOTES_END}\n`;
         const head = rel.endsWith(".mdc") ? MDC_HEAD : "";
-        text = mergeBlock(old, block, [NOTES_START, NOTES_END], head, shown, drop, true);
+        text = mergeBlock(old, block, [NOTES_START, NOTES_END], head, shown, drop, true, true);
       } else if (rel !== SKILL) {
         const write = (value: ServerEntry | null) =>
           agent.key === null
@@ -1291,6 +1332,22 @@ export function planInstall(
     [...warnings.map((warning) => `warning: ${warning}\n`), ...[...printed].map((note) => `note: ${note}\n`)].join(""),
   );
   return changes;
+}
+
+/**
+ * Say which agents got a server entry in a user config but no memory block, having no user-level rules file.
+ *
+ * @param changes (Change[]): the planned changes.
+ * @return (string[]): one note per such agent.
+ */
+export function memoryNotes(changes: Change[]): string[] {
+  return changes
+    .filter((c) => c.packages && c.private && !AGENT_SPECS[c.agent]!.notes?.user)
+    .map(
+      (c) =>
+        `${c.agent} has no user-level rules file, so install wrote no memory block; run install ${c.agent} without ` +
+        "--global in a project to add one",
+    );
 }
 
 /**
@@ -1367,14 +1424,21 @@ function diff(change: Change): string[] {
         /((?:auth|password|token|api_key)["']?\s*[:=]\s*)(?!\*\*\*)("(?:\\.|[^"\\])*"|'[^']*'|[^\s,}\]]+)/i,
         '$1"***"',
       );
+  const removed = old.slice(start, a).map(mask);
+  const added = (line: string, n: number): string => {
+    const shown = mask(line);
+    const at = shown.lastIndexOf("***");
+    const same = n < removed.length && shown === removed[n] && line !== old[start + n];
+    return `+${same && at >= 0 ? `${shown.slice(0, at)}*** (changed)${shown.slice(at + 3)}` : shown}`;
+  };
 
   return [
     `--- a/${change.shown}`,
     `+++ b/${change.shown}`,
     `@@ -${start + Number(a > start)},${a - start} +${start + Number(b > start)},${b - start} @@`,
-    ...old.slice(start, a).map((line) => `-${mask(line)}`),
+    ...removed.map((line) => `-${line}`),
     ...(a === old.length && oldText && !oldText.endsWith("\n") ? ["\\ No newline at end of file"] : []),
-    ...next.slice(start, b).map((line) => `+${mask(line)}`),
+    ...next.slice(start, b).map(added),
     ...(b === next.length && newText && !newText.endsWith("\n") ? ["\\ No newline at end of file"] : []),
   ];
 }
@@ -1767,6 +1831,8 @@ function unpaired(shown: string, markers: [string, string], n: number, start: bo
  * @param shown (string): the file as shown to the user.
  * @param drop (boolean): return null instead of the emptied text when nothing else is left.
  * @param fenced (boolean): skip markers inside markdown code fences.
+ * @param exact (boolean): end an appended block without a newline when the file had none, so removing it gives the
+ *   file back as it was.
  * @return (string | null): the new text, or null when nothing but the head or a shebang would be left.
  */
 function mergeBlock(
@@ -1777,20 +1843,23 @@ function mergeBlock(
   shown: string,
   drop = true,
   fenced = false,
+  exact = false,
 ): string | null {
   const found = findBlock(text ?? "", markers, shown, fenced);
+  const last = exact && text !== null && found !== null && found[1] === text.length && !text.endsWith("\n");
   if (block === null) {
     if (found === null || text === null) return text;
-    const rest = text.slice(0, found[0]) + text.slice(found[1]);
+    let rest = text.slice(0, found[0]) + text.slice(found[1]);
+    if (last) rest = rest.replace(/\r?\n$/, "");
     const left = rest.trim().replaceAll("\r\n", "\n");
     return drop && (!left || left === head.trim() || (left.startsWith("#!") && !left.includes("\n"))) ? null : rest;
   }
   if (found !== null && text !== null) {
     if (text.slice(found[0], found[1]).includes("\r\n")) block = block.replace(/\r?\n/g, "\r\n");
-    return text.slice(0, found[0]) + block + text.slice(found[1]);
+    return text.slice(0, found[0]) + (last ? block.replace(/[\r\n]+$/, "") : block) + text.slice(found[1]);
   }
   if (text === null || !text.trim()) return head + block;
-  return text + (text.endsWith("\n") ? "" : "\n") + block;
+  return text + (text.endsWith("\n") ? block : `\n${exact ? block.replace(/\n$/, "") : block}`);
 }
 
 /**

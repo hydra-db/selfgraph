@@ -403,6 +403,35 @@ export function boundedInsert(data: Record<string, unknown>, fullResult = false)
 }
 
 /**
+ * Keep the DEFAULT_PAGE_LIMIT lowest scores of each decay list, lowest first, and count both lists.
+ *
+ * @param data (Record<string, unknown>): the decay result as JSON.
+ * @return (Record<string, unknown>): the result with the cut entities and relations, counts, and truncated.
+ */
+function boundedDecay(data: Record<string, unknown>): Record<string, unknown> {
+  const counts: Record<string, number> = {};
+  for (const key of ["entities", "relations"]) {
+    const scores = Object.entries(data[key] as Record<string, number>);
+    counts[key] = scores.length;
+    scores.sort(([a, x], [b, y]) => x - y || (a < b ? -1 : a > b ? 1 : 0));
+    data[key] = Object.fromEntries(scores.slice(0, DEFAULT_PAGE_LIMIT));
+  }
+  return { ...data, counts, truncated: Object.values(counts).some((n) => n > DEFAULT_PAGE_LIMIT) };
+}
+
+/**
+ * Draft a schema from the draft_schema_from_tables arguments, refusing an empty table list.
+ *
+ * @param args (Record<string, unknown>): the tool arguments.
+ * @return (Promise<unknown>): the drafted schema.
+ */
+async function draftFromTables(args: Record<string, unknown>): Promise<unknown> {
+  const tables = args.tables as object[];
+  if (tables.length === 0) throw new ValidationError("tables cannot be empty", { field: "tables" });
+  return fromTables(tables, { name: args.name as string | null });
+}
+
+/**
  * Bound a sync result: each insert result as boundedInsert does, each source diff, and the warnings.
  *
  * @param data (Record<string, unknown>): the sync result as JSON.
@@ -560,8 +589,8 @@ export const TOOLS: Tool[] = [
     name: "draft_schema_from_tables",
     description: "Draft a schema from table metadata; read no rows and open no connection.",
     input: { tables: z.array(z.record(z.string(), z.any())), name: optStr },
-    standalone: async (args) => fromTables(args.tables as object[], { name: args.name as string | null }),
-    run: async (_graph, args) => fromTables(args.tables as object[], { name: args.name as string | null }),
+    standalone: async (args) => draftFromTables(args),
+    run: async (_graph, args) => draftFromTables(args),
   },
   tool({
     name: "suggest_schema",
@@ -635,10 +664,10 @@ export const TOOLS: Tool[] = [
       "is coarse. The text is always stored as a source for passages and citations; without source_id its id is " +
       "text:<digest of the text>, so the same text maps to one source. With facts, nothing is extracted, evidence " +
       "without a source_id cites this source, and instructions and prompts must be left out. event_time (ISO 8601 or relative such as 7d) is the default " +
-      "valid time for what is extracted; metadata is stored on the source. Idempotent: ids are derived " +
-      "deterministically from content, so re-inserting the same text converges on the same graph instead of " +
-      "duplicating it. Safe to retry: text a source already holds, with the same event_time and metadata and " +
-      "extracted with the same settings, is not extracted or written again unless force is set. resolver (exact, default, fuzzy, or llm) overrides the server's entity " +
+      "valid time for what is extracted; metadata is stored on the source. Ids are derived from content, so a fact " +
+      "extracted again is not stored twice, and text a source already holds, with the same event_time and metadata " +
+      "and extracted with the same settings, is not extracted or written again unless force is set. It is not " +
+      "idempotent: a new extraction, with force or changed settings, can return other facts. resolver (exact, default, fuzzy, or llm) overrides the server's entity " +
       "resolution for this call. contradiction (off, warn, supersede, llm) overrides how a relation that breaks " +
       "a schema max_count is handled." +
       SCHEMA_ARGS +
@@ -798,6 +827,11 @@ export const TOOLS: Tool[] = [
       full_result: z.boolean().default(false),
     },
     run: async (g, a) => {
+      if (a.globs?.length === 0) {
+        throw new ValidationError("globs cannot be empty; leave it out to use the default patterns", {
+          field: "globs",
+        });
+      }
       const inside = realPath(process.cwd());
       const folder = codeRoots([a.directory], "sync_folder")[0]!;
       let isDirectory = false;
@@ -805,7 +839,7 @@ export const TOOLS: Tool[] = [
         isDirectory = statSync(folder).isDirectory();
       } catch {}
       if (!isDirectory) throw new ValidationError(`${pyRepr(a.directory)} is not a directory`, { field: "directory" });
-      const scan = scanFolder(folder, (a.globs?.length ? a.globs : SYNC_GLOBS).map(globPattern));
+      const scan = scanFolder(folder, (a.globs ?? SYNC_GLOBS).map(globPattern));
       const options = {
         remove_missing: a.remove_missing,
         resolver: a.resolver,
@@ -1578,10 +1612,22 @@ export const TOOLS: Tool[] = [
       "Score every entity and current relation by recency (half-life decay from its latest timestamp) and " +
       "frequency (sources, plus degree for entities) and store it as relevance, without a new version. Never " +
       "deletes. now (ISO 8601 or relative such as 7d) defaults to the current time. Dry run by default: returns the scores; pass " +
-      "dry_run false to write them.",
-    input: { half_life_days: z.number().positive().default(30), now: optStr, dry_run: z.boolean().default(true) },
-    run: (g, a) =>
-      g.maintenance.decay({ half_life_days: a.half_life_days, now: time(a.now, "now"), dry_run: a.dry_run }),
+      "dry_run false to write them. entities and relations hold the 50 lowest scores of each, counts their full " +
+      "lengths, and truncated is set when a list was cut; full_result returns every score.",
+    input: {
+      half_life_days: z.number().positive().default(30),
+      now: optStr,
+      dry_run: z.boolean().default(true),
+      full_result: z.boolean().default(false),
+    },
+    run: async (g, a) => {
+      const data = await g.maintenance.decay({
+        half_life_days: a.half_life_days,
+        now: time(a.now, "now"),
+        dry_run: a.dry_run,
+      });
+      return a.full_result ? data : boundedDecay(toJsonable(data) as Record<string, unknown>);
+    },
   }),
   tool({
     name: "maintenance_prune",
@@ -2051,7 +2097,10 @@ interface CallToolRequest {
 type RequestHandler = (request: CallToolRequest, extra: { signal: AbortSignal }) => unknown;
 
 interface McpServerLike {
-  server: { setRequestHandler(schema: unknown, handler: RequestHandler): void };
+  server: {
+    setRequestHandler(schema: unknown, handler: RequestHandler): void;
+    registerCapabilities(capabilities: { tools: { listChanged: boolean } }): void;
+  };
   registerTool(
     name: string,
     config: { description: string; inputSchema: z.ZodType; annotations: ToolAnnotations },
@@ -2199,6 +2248,7 @@ export async function buildServer(name = "selfgraph"): Promise<McpServerLike> {
   server.server.setRequestHandler(CallToolRequestSchema, (request: CallToolRequest, extra) =>
     respond(request.params.name, request.params.arguments ?? {}, hinted, tools, extra.signal, refuse, profile),
   );
+  server.server.registerCapabilities({ tools: { listChanged: false } });
   return server;
 }
 

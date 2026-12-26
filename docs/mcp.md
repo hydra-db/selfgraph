@@ -28,6 +28,11 @@ selfgraph --store kuzu --uri ./graph.kuzu install --global
 | `windsurf` | none | `~/.codeium/windsurf/mcp_config.json` |
 | `codex` | `.codex/config.toml` | `~/.codex/config.toml` |
 
+With `--global`, a set `CLAUDE_CONFIG_DIR` or `CODEX_HOME` takes the place of
+`~/.claude` or `~/.codex`, as the agent itself reads it: `claude` then writes
+`.claude.json`, `CLAUDE.md`, and `skills/selfgraph/` in `$CLAUDE_CONFIG_DIR`, and
+`codex` writes `config.toml` and `AGENTS.md` in `$CODEX_HOME`.
+
 ### Which agent it picks
 
 With no agent named, install uses the first of these that applies:
@@ -54,6 +59,9 @@ file:
 | `gemini` | `GEMINI.md` | `~/.gemini/GEMINI.md` |
 | `windsurf` | none | `~/.codeium/windsurf/memories/global_rules.md` |
 | `codex` | `AGENTS.md` | `~/.codex/AGENTS.md` |
+
+Cursor has no user-level rules file, so `cursor --global` writes no memory block
+and prints a note that says so.
 
 Both say when to call `retrieve`, what to save, and to keep one namespace per
 project. They name only tools the entry's server serves:
@@ -125,10 +133,15 @@ stops before it writes anything.
   replaces the profile; to lift `--read-only`, edit the entry or remove it. A project
   config keeps neither, so pass them again each time. A file that
   does not parse is left alone, and install fails before it writes.
-- **`--dry-run`.** Prints what would change.
+- **`--dry-run`.** Prints what would change. A credential shows as `***`; a
+  changed one shows as `*** (changed)` on the new line.
+- **`--unset SETTING`.** Drops a setting an earlier install wrote to the entry,
+  such as `--unset namespace` for `SELFGRAPH_NAMESPACE`. Repeat it for more.
+  A setting cannot be given and unset in one run.
 - **`--remove`.** Deletes the entry, the skill files install wrote, and the memory
   block, then any config, instructions file, or skill folder left empty. Other
-  folders stay. A symlinked file is emptied, never deleted.
+  folders stay. A symlinked file is emptied, never deleted. An instructions file
+  that had no final newline before install gets none back.
 
 ### Checks before writing
 
@@ -455,7 +468,7 @@ default 50) and `[cursor]`.
 | `upsert_text`, `insert_text` | `text`, `[source_id]`, `[event_time]`, `[metadata]`, `[resolver]`, `[contradiction]`, `[schema]`, `[schema_mode]`, `[instructions]`, `[prompts]`, `[replace_source]`, `[chunking]` (`tokens` or `markdown`, see [markdown chunking](inserting.md#markdown)), `[facts]` (stored with the text instead of extracting, with the same typed schema as `insert_facts`, see [facts with their text](inserting.md#facts-with-their-text)), `[force]` (extract text the source already holds [again](inserting.md#inserting-the-same-text-again)), `[restate]` (default true; false finishes a version written [over several calls](inserting.md#facts-with-their-text)), `[full_result]` (default false; [result size](#result-size)) |
 | `upsert_facts`, `insert_facts` | `facts` (an object with `entities`, `relations`, `preferences`, `decisions`, each field typed and described in the tool schema; an endpoint is an id or `{type, name}`, see [from facts](inserting.md#from-facts)), `[source_id]`, `[event_time]`, `[resolver]`, `[contradiction]`, `[schema]`, `[schema_mode]`, `[placeholders]` ([placeholders](inserting.md#references-to-entities-not-yet-inserted)), `[full_result]` (default false; [result size](#result-size)) |
 | `index_code` | `[paths]` (local directories inside the working directory or, with `--allow-remote-code`, remote git URLs, default the directory itself), `[ref]` (remote branch, tag or commit), `[languages]`, `[remove_missing]` (default true) ([indexing code](#indexing-code)) |
-| `sync_folder` | `directory` (inside the working directory), `[globs]` (default `**/*.md` and `**/*.txt`), `[remove_missing]` (default false), `[resolver]`, `[contradiction]`, `[chunking]` (`tokens` or `markdown`), `[force]` (default false), `[full_result]` (default false; [result size](#result-size)) ([syncing a folder](#syncing-a-folder)) |
+| `sync_folder` | `directory` (inside the working directory), `[globs]` (default `**/*.md` and `**/*.txt`; an empty list is refused), `[remove_missing]` (default false), `[resolver]`, `[contradiction]`, `[chunking]` (`tokens` or `markdown`), `[force]` (default false), `[full_result]` (default false; [result size](#result-size)) ([syncing a folder](#syncing-a-folder)) |
 | `code_impact` | `entity_id` or `changes` (unified diff text, or each path's `[start, end]` line ranges, [impact of a change](code.md#impact-of-a-change)), `[direction]` (`in`, the default, or `out`), `[types]` (default `CALLS`, `CONSTRUCTS`, and `REFERENCES`), `[max_depth]` (default none), `[limit]` (default 500), `[as_of]`, `[known_at]`, `[at_commit]` ([reading at a commit](code.md#reading-at-a-commit)), `[tests]` (default false, [tests that reach a symbol](code.md#tests-that-reach-a-symbol)) ([impact](code.md#impact)) |
 | `create_entity` | `name`, `type`, `[id]`, `[aliases]`, `[external_ids]`, `[properties]` |
 | `update_entity` | `id`, `[name]`, `[type]`, `[aliases]`, `[external_ids]`, `[properties]`, `[remove_aliases]`, `[remove_properties]` |
@@ -495,7 +508,7 @@ default 50) and `[cursor]`.
 | `find_path` | `from_id`, `to_id`, `[max_depth]` (1 to 4, default 4), `[direction]` (default `both`), `[types]`, `[as_of]`, `[known_at]`, `[format]` (`json` or `mermaid`, default `json`) |
 | `graph_diff` | `since`, `[until]`, `[entity]`, `[timeline]`, `[limit]` (1 to 1000, default 50), `[cursor]` ([changes between known times](#changes-between-known-times)) |
 | `run_cypher` | `query`, `[params]` |
-| `maintenance_decay` | `[half_life_days]`, `[now]`, `[dry_run]` |
+| `maintenance_decay` | `[half_life_days]`, `[now]`, `[dry_run]`, `[full_result]` (default false; [result size](#result-size)) |
 | `maintenance_prune` | `[min_relevance]`, `[older_than]`, `[types]`, `[relation_types]`, `[orphaned]`, `[retired_before]`, `[include_certified]`, `[max_delete]`, `[dry_run]` |
 | `maintenance_dedupe_relations` | `[dry_run]` |
 | `maintenance_migrate_attributes` | `type`, `action` (`rename`, `drop`, or `default`), `[from_key]`, `[to_key]`, `[key]`, `[value]`, `[dry_run]` ([property migrations](maintenance.md#migrate_attributes)) |
@@ -526,6 +539,9 @@ the most data return a bounded result by default.
   thousands of tokens on a graph of a few thousand entities.
 - `graph_diff` returns one page of 50 changes by default, with `next_cursor`
   set while more follow. A null `limit` also gives a page of 50.
+- `maintenance_decay` keeps the 50 lowest scores of `entities` and of
+  `relations`, lowest first, gives their full lengths in `counts`, and sets
+  `truncated` when a list was cut. `full_result: true` returns every score.
 - `insert_facts`, `insert_text`, `upsert_facts`, and `upsert_text` return ids
   and counts: `entities`, `relations`, `preferences`, `decisions`, and `merges`
   list the ids of their first 50 records, and `source_diff`'s `kept`, `added`,
@@ -579,7 +595,7 @@ With no numbered evidence in the session, `check_citations` fails with
 |------------|-------|
 | `readOnlyHint` | `check_*`, `get_*`, `list_*`, `*_versions`, `entity_evidence`, `relation_evidence`, `entity_merges`, `find_entities`, `maintenance_duplicate_entities`, `draft_schema_from_tables`, `suggest_schema`, `retrieve`, `search`, `neighbors`, `find_path`, `code_impact`, `graph_diff`, `run_cypher` |
 | `destructiveHint` | Set on every other tool. True on `delete_*`, `forget_source`, `maintenance_prune`, `maintenance_dedupe_relations`, `maintenance_rename_type`, and `maintenance_migrate_attributes`, and on `insert_text` and `upsert_text` from the `write` profile up, where `replace_source` can retire facts. |
-| `idempotentHint` | Set on every other tool. True on `delete_*`, `maintenance_prune`, `maintenance_dedupe_relations`, `maintenance_rename_type`, `maintenance_migrate_attributes`, `upsert_facts`, `insert_facts`, `index_code`, `sync_folder`, `certify_relation`, `uncertify_relation`, and `use_namespace`. |
+| `idempotentHint` | Set on every other tool. True on `delete_*`, `maintenance_prune`, `maintenance_dedupe_relations`, `maintenance_rename_type`, `maintenance_migrate_attributes`, `upsert_facts`, `insert_facts`, `index_code`, `sync_folder`, `certify_relation`, `uncertify_relation`, and `use_namespace`. Not on `insert_text` and `upsert_text`: a new extraction, with `force` or changed settings, can return other facts. |
 | `openWorldHint` | False on every tool, because the tools read and write only the configured graph. A client such as Codex then runs a write that is not destructive without an approval prompt. True on `index_code` when the server [allows remote code](#indexing-code), because it can then fetch remote git URLs. |
 
 ### Argument rules

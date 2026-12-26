@@ -43,7 +43,7 @@ from selfgraph import (
 from selfgraph._cypher_guard import lexical_problem
 from selfgraph._diagram import subgraph_dot, subgraph_mermaid
 from selfgraph._human import summary
-from selfgraph._install import _merge_toml, apply_changes, hook_line, merge_hook, plan_install
+from selfgraph._install import _merge_toml, apply_changes, hook_line, memory_notes, merge_hook, plan_install
 from selfgraph._ops import parse_interval, parse_time, store_schema, stored_schema
 from selfgraph._serde import json_iso
 from selfgraph._snapshot import with_source_evidence
@@ -1550,6 +1550,7 @@ def schema_warnings():
         "install_codex_env": install_codex_env(),
         "install_edited_skill": install_edited_skill(),
         "install_project_drops": install_project_drops(),
+        "install_unset_and_notes": install_unset_and_notes(),
     }
 
 
@@ -1652,6 +1653,39 @@ INSTALL_SMUGGLED_TOML = (
     '\n[mcp_servers.selfgraph.tools]\nx = 1\n\n[mcp_servers.selfgraph.env]\n"SELFGRAPH_\\u0054OOLS" = "all"\n'
     'SELFGRAPH_NAMESPACE = "team"\n'
 )
+
+
+def install_unset_and_notes():
+    """Change a global cursor entry's credential in a dry run, unset its namespace, and install then remove codex.
+
+    @return (list): the dry run's credential lines, its notes, the env after --unset, both --unset errors, and the
+        AGENTS.md text after install and after removal.
+    """
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as temp:
+        plan = {"user": True, "remove": False, "command": "selfgraph", "args": ["mcp"], "cwd": Path(temp)}
+        plan["home"] = Path(temp)
+        neo4j = {"store": "neo4j", "uri": "bolt://h:7687", "namespace": "a"}
+        apply_changes(plan_install(["cursor"], **plan, settings={**neo4j, "auth": "neo4j:old"}), dry_run=False)
+        changes = plan_install(["cursor"], **plan, settings={**neo4j, "auth": "neo4j:new"})
+        shown = [line for line in apply_changes(changes, dry_run=True) if "SELFGRAPH_AUTH" in line]
+        settings = {"store": "neo4j", "uri": "bolt://h:7687"}
+        apply_changes(plan_install(["cursor"], **plan, settings=settings, unset=["namespace"]), dry_run=False)
+        env = json.loads(Path(temp, ".cursor/mcp.json").read_text(encoding="utf-8"))["mcpServers"]["selfgraph"]["env"]
+        errors = []
+        for given, unset in (({"namespace": "b"}, ["namespace"]), ({}, ["tools"])):
+            try:
+                plan_install(["cursor"], **plan, settings=given, unset=unset)
+            except ValidationError as exc:
+                errors.append([exc.code, exc.field, str(exc)])
+        rules = Path(temp, "AGENTS.md")
+        rules.write_text("# My rules", encoding="utf-8")
+        project = {**plan, "user": False}
+        apply_changes(plan_install(["codex"], **project, settings={"store": "sqlite"}), dry_run=False)
+        installed = rules.read_text(encoding="utf-8").endswith("-->")
+        apply_changes(plan_install(["codex"], **{**project, "remove": True}, settings={}), dry_run=False)
+        return [shown, memory_notes(changes), sorted(env), errors, installed, rules.read_text(encoding="utf-8")]
 
 
 def install_project_drops():

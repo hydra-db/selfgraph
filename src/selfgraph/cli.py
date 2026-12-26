@@ -37,6 +37,7 @@ from ._install import (
     apply_hooks,
     install_llm,
     installed_settings,
+    memory_notes,
     missing_server_packages,
     missing_store_package,
     plan_hooks,
@@ -1728,6 +1729,13 @@ def build_parser() -> argparse.ArgumentParser:
     ins.add_argument("--force", action="store_true", help="overwrite skill files edited since install wrote them")
     ins.add_argument("--tools", help=_INSTALL_TOOLS_HELP)
     ins.add_argument("--read-only", action="store_true", default=None, help=_INSTALL_READ_ONLY_HELP)
+    ins.add_argument(
+        "--unset",
+        action="append",
+        default=[],
+        metavar="SETTING",
+        help="drop a setting an earlier install wrote to the entry, such as namespace (repeatable)",
+    )
     _add_globals(ins, nested=True, listed=True)
     ins.set_defaults(func=None)
     analyze_help = "index this folder's code and docs, set up an agent to read the graph, and print a first query"
@@ -2771,6 +2779,7 @@ def _planned(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
     @return (list[Change]): the planned changes.
     """
     command, server_args = server_command()
+    unset = getattr(args, "unset", [])
     changes = plan_install(
         args.agents,
         user=args.user,
@@ -2778,7 +2787,7 @@ def _planned(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
         command=command,
         args=server_args,
         settings={
-            **_env_store(given, settings),
+            **{key: value for key, value in _env_store(given, settings).items() if key not in unset},
             **{key: value for key, value in given.items() if key not in ("tools", "read_only")},
         },
         cwd=Path.cwd(),
@@ -2786,6 +2795,7 @@ def _planned(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
         tools=settings.tools if getattr(args, "tools", None) is not None else None,
         read_only=getattr(args, "read_only", None) is True,
         force=args.force,
+        unset=unset,
     )
     missing = None if args.remove else missing_server_packages([c.store for c in changes if c.store])
     if missing:
@@ -2821,6 +2831,8 @@ def _apply(args: argparse.Namespace, changes: list[Change], settings: GraphSetti
     @return (None): nothing.
     """
     print("\n".join(apply_changes(changes, dry_run=args.dry_run)), flush=True)
+    for note in memory_notes(changes):
+        print(f"note: {note}", file=sys.stderr)
     if changes and not args.remove and settings.uri and store_kind(settings) == "hydradb":
         auth = parse_auth(settings.auth)
         if auth is None or not auth[1].strip():

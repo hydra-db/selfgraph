@@ -516,6 +516,8 @@ async def get_schema(format: Literal["selfgraph", "neo4j", "ossie"] = "selfgraph
 
 async def draft_schema_from_tables(tables: list[dict[str, Any]], name: str | None = None) -> dict[str, Any]:
     """Draft a schema from table metadata; read no rows and open no connection."""
+    if not tables:
+        raise ValidationError("tables cannot be empty", field="tables")
     return to_jsonable(Schema.from_tables(tables, name=name))
 
 
@@ -784,10 +786,10 @@ async def insert_text(
     be left out. event_time (ISO 8601 or relative such as 7d) is
     the default valid time for what is extracted; metadata is stored on the source.
 
-    Idempotent: ids are derived deterministically from content, so re-inserting the
-    same text converges on the same graph instead of duplicating it. Safe to retry: text a source already holds,
+    Ids are derived from content, so a fact extracted again is not stored twice, and text a source already holds,
     with the same event_time and metadata and extracted with the same settings, is not extracted or written again
-    unless force is set. resolver (exact, default,
+    unless force is set. It is not idempotent: a new extraction, with force or changed settings, can return other
+    facts. resolver (exact, default,
     fuzzy, or llm) overrides the server's entity resolution for this call. contradiction (off, warn, supersede, llm)
     overrides how a relation that breaks a schema max_count is handled. schema (a SelfGraph schema object) and
     schema_mode (off, warn, strict) override the server's for this call. Below the admin tool profile, schema_mode
@@ -935,6 +937,8 @@ async def sync_folder(
     read as text. Each insert result is cut as insert_text's is, each source diff and the warnings are cut the same way
     and counted in counts, and truncated is set when any list was cut; full_result returns every full record.
     """
+    if globs is not None and not globs:
+        raise ValidationError("globs cannot be empty; leave it out to use the default patterns", field="globs")
     folder = Path(code_roots([directory], "sync_folder")[0])
     if not folder.is_dir():
         raise ValidationError(f"{directory!r} is not a directory", field="directory")
@@ -1694,14 +1698,22 @@ async def maintenance_decay(
     half_life_days: Annotated[float, Field(gt=0), BeforeValidator(_json_number)] = 30,
     now: str | None = None,
     dry_run: StrictBool = True,
+    full_result: StrictBool = False,
 ) -> dict[str, Any]:
     """Score every entity and current relation by recency (half-life decay from its latest timestamp) and
     frequency (sources, plus degree for entities) and store it as relevance, without a new version. Never
     deletes. now (ISO 8601 or relative such as 7d) defaults to the current time. Dry run by default: returns the scores;
-    pass dry_run false to write them."""
+    pass dry_run false to write them. entities and relations hold the 50 lowest scores of each, counts their full
+    lengths, and truncated is set when a list was cut; full_result returns every score."""
     g = await _graph_handle()
     at = parse_time(now, "now")
-    return to_jsonable(await g.maintenance.decay(half_life_days=half_life_days, now=at, dry_run=dry_run))
+    data = to_jsonable(await g.maintenance.decay(half_life_days=half_life_days, now=at, dry_run=dry_run))
+    if full_result:
+        return data
+    counts = {key: len(data[key]) for key in ("entities", "relations")}
+    for key in counts:
+        data[key] = dict(sorted(data[key].items(), key=lambda item: (item[1], item[0]))[:DEFAULT_PAGE_LIMIT])
+    return {**data, "counts": counts, "truncated": any(n > DEFAULT_PAGE_LIMIT for n in counts.values())}
 
 
 async def maintenance_prune(
@@ -1826,16 +1838,7 @@ async def graph_diff(
     entity keeps only the changes that involve that entity id, for what changed about it. timeline returns since,
     until, events (each {at, change, record}, oldest first), limitations and next_cursor instead of the lists.
     limit (default 50, also when null) pages the changes in timeline order; pass next_cursor back as cursor, with
-    the same since and entity, for the next page.
-
-    @param since (str): exclusive lower bound as an ISO 8601 or relative known time.
-    @param until (str | None): inclusive upper bound, or now; with a cursor, the cursor's.
-    @param entity (str | None): keep only the changes that involve this entity id.
-    @param timeline (bool): return the changes as one time-ordered list of events.
-    @param limit (int | None): the most changes in one page, or None for the default page size.
-    @param cursor (str | None): the next_cursor of the previous page.
-    @return (dict[str, Any]): the change lists per kind, or the events, limitations, and next_cursor.
-    """
+    the same since and entity, for the next page."""
     g = await _graph_handle()
     page = DEFAULT_PAGE_LIMIT if limit is None else limit
     result = await g.diff(since, until, entity=entity, cursor=cursor, limit=page)
@@ -2249,6 +2252,10 @@ def build_server(name: str = "selfgraph"):
         server.tool(**kwargs)(_tool(fn, hinted, profile))
         _check_arguments(server, fn.__name__, hinted)
     _check_tool_name(server, hinted, lambda name: _unknown_tool(name, read_only, profile, pinned))
+    lowlevel = getattr(server, "_lowlevel_server", None) or server._mcp_server  # type: ignore[attr-defined]
+    handlers = getattr(lowlevel, "_request_handlers", {})
+    for method in [m for m in handlers if m.startswith(("prompts/", "resources/", "subscriptions/"))]:
+        del handlers[method]
     return server
 
 

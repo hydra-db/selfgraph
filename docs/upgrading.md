@@ -160,6 +160,12 @@ real path. Symlinks to a folder are not affected.
   in a value was in `missing`, and the verdict was `partial` or `not_answerable`. After: its
   status is `value`, and the verdict can be `answerable` or `uncertain`. To treat it as before,
   look for the status `value` in `terms`.
+- The MCP `maintenance_decay` tool returns the 50 lowest scores of `entities` and of
+  `relations`, with `counts` and `truncated`. Before: every score. After: pass
+  `full_result: true` for all of them. The library and the CLI still return every score.
+- The MCP tools refuse an empty `globs` on `sync_folder` and an empty `tables` on
+  `draft_schema_from_tables`. Before: the default patterns, and an empty schema. After:
+  leave `globs` out to use the default patterns.
 
 ## Changed ids
 

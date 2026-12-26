@@ -65,6 +65,7 @@ import {
   installedSettings,
   installServer,
   llmServerPackages,
+  memoryNotes,
   planHooks,
   planInstall,
   secretOf,
@@ -1384,6 +1385,7 @@ type InstallFlags = {
   tools?: string;
   readOnly?: true;
   force?: true;
+  unset?: string[];
 };
 
 /**
@@ -1401,12 +1403,16 @@ function plannedInstall(cmd: { optsWithGlobals(): GlobalOptions }, agents: strin
     user: o.global === true,
     remove: o.remove === true,
     ...serverCommand(homedir()),
-    settings: { ...envStore(given, settings), ...given },
+    settings: {
+      ...Object.fromEntries(Object.entries(envStore(given, settings)).filter(([key]) => !o.unset?.includes(key))),
+      ...given,
+    },
     cwd: process.cwd(),
     home: homedir(),
     tools: o.tools === undefined ? null : settings.tools,
     readOnly: o.readOnly === true,
     force: o.force === true,
+    unset: o.unset ?? [],
   });
   const packages = changes.flatMap((change) => change.packages ?? []);
   if (!o.dryRun && !o.remove && changes.some((change) => change.packages)) installServer(homedir(), packages);
@@ -1427,6 +1433,11 @@ async function applyInstall(
 ): Promise<void> {
   const settings = settingsOf(cmd);
   await writeOut(`${applyChanges(changes, o.dryRun === true).join("\n")}\n`);
+  process.stderr.write(
+    memoryNotes(changes)
+      .map((note) => `note: ${note}\n`)
+      .join(""),
+  );
   const remote = settings.uri && storeKind(settings) === "hydradb";
   if (changes.length && !o.remove && remote && !parseAuth(settings.auth)?.[1].trim())
     process.stderr.write(`warning: ${HYDRADB_INSTALL_WARNING}\n`);
@@ -2551,6 +2562,12 @@ export function buildParser(): Command<[], GlobalOptions> {
     )
     .option("--read-only", "serve only the read tools; a global entry that already is stays read-only")
     .option("--force", "overwrite skill files edited since install wrote them")
+    .option(
+      "--unset <SETTING>",
+      "drop a setting an earlier install wrote to the entry, such as namespace (repeatable)",
+      collect,
+      [],
+    )
     .configureHelp({ showGlobalOptions: true })
     .action(async (agents: string[], o, cmd) => {
       await applyInstall(cmd, plannedInstall(cmd, agents, o), o);

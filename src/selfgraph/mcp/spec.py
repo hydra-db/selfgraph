@@ -165,6 +165,7 @@ TOOL_OPTIONS: dict[str, dict[str, str]] = {
     "list_entities": {"name": "Exact current name to match, case included."},
     "list_preferences": {"key": "Preference key to match."},
     "list_relations": {"type": "Relation type to match."},
+    "maintenance_decay": {"full_result": "Return every score instead of the 50 lowest of each list and counts."},
     "maintenance_duplicate_entities": {
         "limit": "Most groups to return.",
         "type": "Entity type to scan; types it may merge with are included.",

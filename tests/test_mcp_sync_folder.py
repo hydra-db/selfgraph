@@ -10,6 +10,19 @@ from selfgraph.mcp.server import bounded_sync
 from selfgraph.runtime import scan_folder, surfaced, sync_files, sync_glob, to_jsonable
 
 
+def test_mcp_sync_folder_refuses_an_empty_globs_list(tmp_path, monkeypatch):
+    (tmp_path / "notes").mkdir()
+    (tmp_path / "notes" / "a.md").write_text("Alice works at Acme.", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    with mcp_session(prefix="mcp-sync-globs") as srv:
+        with pytest.raises(
+            ValidationError, match="^globs cannot be empty; leave it out to use the default patterns$"
+        ) as caught:
+            run(srv.sync_folder("notes", globs=[]))
+        assert caught.value.field == "globs"
+        assert run(srv.list_sources())["items"] == []
+
+
 def test_mcp_sync_folder_syncs_a_folder_inside_the_working_directory(tmp_path, monkeypatch):
     root = tmp_path / "project"
     (root / "notes").mkdir(parents=True)
