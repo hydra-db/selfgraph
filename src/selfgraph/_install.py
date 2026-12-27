@@ -725,6 +725,20 @@ def _differs(path: Path, text: str, shown: str) -> bool:
     return old is None or old.replace("\r\n", "\n") != text
 
 
+def _recorded_skill(folder: Path, shown: str) -> dict[str, Any] | None:
+    """Read the record of what install wrote into a skill folder.
+
+    @param folder (Path): the skill folder.
+    @param shown (str): the skill as shown to the user.
+    @return (dict[str, Any] | None): each file's hash, or None when the record is missing or not a JSON object.
+    """
+    try:
+        record = json.loads(_read(folder / _RECORD, shown) or "null")
+    except (ValueError, ValidationError):
+        return None
+    return record if isinstance(record, dict) else None
+
+
 def _edited_skill(folder: Path, shown: str, files: Mapping[str, str], force: bool) -> tuple[str, ...]:
     """List the skill files changed since install last wrote them, which a rerun keeps unless forced.
 
@@ -736,11 +750,7 @@ def _edited_skill(folder: Path, shown: str, files: Mapping[str, str], force: boo
     """
     if force or not (folder / _RECORD).exists():
         return ()
-    try:
-        record = json.loads(_read(folder / _RECORD, shown) or "{}")
-    except (ValueError, ValidationError):
-        record = {}
-    record = record if isinstance(record, dict) else {}
+    record = _recorded_skill(folder, shown) or {}
     return tuple(
         rel
         for rel, text in files.items()
@@ -1324,28 +1334,33 @@ def _agents(names: Sequence[str], user: bool, roots: Mapping[str, Path]) -> list
     return agents
 
 
-def _refuse_linked_skill(root: Path | None, folder: Path, shown: str, files: Mapping[str, str]) -> None:
+def _refuse_linked_skill(root: Path | None, folder: Path, shown: str, files: Mapping[str, str], force: bool) -> None:
     """Refuse to replace a file a link in the project leads to, as a cloned repository can point one at any file.
 
-    A linked folder stays allowed while it holds no other file under a skill file's name, or an earlier install's.
+    Through a linked folder, install replaces only files the record shows it wrote, with force too.
 
     @param root (Path | None): the project folder, or None for a user install, which may write through links.
     @param folder (Path): the skill folder.
     @param shown (str): its SKILL.md as shown to the user.
     @param files (Mapping[str, str]): the skill files to write, with their text.
+    @param force (bool): whether edited files are overwritten rather than kept.
     @return (None): nothing.
     """
-
     if root is None:
         return
 
     def outside(path: Path) -> bool:
         return path.exists() and not Path(os.path.realpath(path)).is_relative_to(os.path.realpath(root))
 
-    installed = outside(folder / _RECORD)
+    record = _recorded_skill(folder, shown)
+    keeps = not force and (folder / _RECORD).exists()
     for rel in [*files, _RECORD]:
         path = folder / rel
-        other = not installed and rel in files and outside(path) and _differs(path, files[rel], shown)
+        if rel == _RECORD:
+            other = outside(path) and (record is None or (bool(record) and record.keys().isdisjoint(files)))
+        else:
+            other = not keeps and outside(path) and _differs(path, files[rel], shown)
+            other = other and (record or {}).get(rel) != _digest(path)
         if path.is_symlink() or other:
             raise ValidationError(
                 f"cannot write {shown.removesuffix('SKILL.md') + rel!r}: a symlink leads to another file, which "
@@ -1479,7 +1494,7 @@ def plan_install(
                 files = {}
             else:
                 files = _installed_skill(memory, started)
-                _refuse_linked_skill(cwd if project else None, path.parent, shown, files)
+                _refuse_linked_skill(cwd if project else None, path.parent, shown, files, force)
                 new = files["SKILL.md"]
                 kept = _edited_skill(path.parent, shown, files, force)
             if old is not None or new is not None:
