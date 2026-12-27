@@ -637,12 +637,13 @@ await graph.sources.erase("crm-export-2024")
   values its source stated, the ones it later changed included, which is how
   erase tells them apart. The same goes for the relation versions a tombstone
   keeps after a delete or a prune, and for what an undone merge left on its
-  survivor; the record of that merge is deleted. Two values after an unmerge
-  are not found: one on a relation the unmerge restored that another source
-  states too, and one a merge left on a fact that was then deleted or merged
-  again. Tombstones, undone merges,
-  and changed values stored by an earlier release do not say which source
-  stated what, so erase leaves those as they are. Then it deletes
+  survivor; the record of that merge is deleted. Three values after
+  an unmerge are not found: one on a relation the unmerge restored that another
+  source states too, one a source added while the entities were merged that the
+  unmerge copied to a restored relation, and one a merge left on a fact that
+  was then deleted or merged again. Tombstones, undone merges, and changed
+  values stored by an earlier release do not say which source stated what, so
+  erase leaves those as they are. Then it deletes
   the source's evidence, passages, versions, and the source itself, so `as_of`
   and `search` no longer see them. The
   `SourceEraseResult` carries the `DeleteResult` counts, `erased` (the ids of
