@@ -2344,6 +2344,19 @@ function suite(spec: StoreSpec): void {
     expect((await g.relations.list({ as_of: "2100-01-01" })).items).toEqual([]);
   });
 
+  it("end compares times by the microsecond", async () => {
+    const g = await graph();
+    const start = "2024-01-01T00:00:00.000200Z";
+    await g.relations.create("person:ann", "WORKS_AT", "company:acme", { event_time: start });
+    for (const at of ["2024-01-01T00:00:00.000100Z", start]) {
+      await expect(g.relations.end(ACME, { at })).rejects.toThrow(
+        `relation ${ACME} took effect at ${start}, so it can only end after that`,
+      );
+    }
+    const ended = await g.relations.end(ACME, { at: "2024-01-01T00:00:00.000300Z" });
+    expect([ended.is_current, jsonIso(ended.invalidated_at!)]).toEqual([false, "2024-01-01T00:00:00.000300Z"]);
+  });
+
   it("end records its evidence with the relation", async () => {
     const g = await graph();
     await insert(g, [annAt("acme", 2020)]);

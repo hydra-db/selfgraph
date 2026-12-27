@@ -12,6 +12,7 @@ under Unreleased here.
 
 ### Added
 
+- `extraction="off"` on the graph stores texts with their passages and extracts nothing, to load many documents fast (#2085).
 - `readiness` and `check_readiness` report the graph's `tiers`, and the memory block that `selfgraph install` writes tells agents to check them before the first save (#1774).
 
 ### Changed
@@ -21,6 +22,8 @@ under Unreleased here.
 - An MCP token with a character outside ASCII fails at startup. A certification whose `until` is in the future or before its `at` fails with `invalid_argument`. In TypeScript, an unknown option to `SQLiteStore`, `Neo4jStore`, `CypherStore`, or `HydraDBStore` throws `unknown_key` (#1922).
 - With a schema that uses `parent`, the type filters of `entities.list`, `entities.iterate`, `entities.find`, and `search`, and `--type` on `export mermaid` and `export dot`, now also return the subtypes of the type you name (#1901).
 - `check_answerable` counts a term as covered when a string property value holds it, so its verdict can change (#1956).
+- **Python:** `--prop`, `--set`, and `--param` fail with `invalid_argument` on a number too large for a float, such as `1e400`, instead of storing it as text (#2014).
+- `search -`, `retrieve -`, and `query -` read the query from stdin instead of using `-` as the query (#2014).
 
 ### Fixed
 

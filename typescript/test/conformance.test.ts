@@ -415,10 +415,10 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
     expect(exitCodes()).toEqual(py("exit_codes", "-", "-"));
   });
 
-  it("reports an unknown flag, a missing argument, or an unknown command with the same CLI error in both languages, apart from the Python-only studio command", async () => {
+  it("reports an unknown flag, a missing argument, or an unknown command with the same CLI error in both languages, apart from the Python-only studio and TypeScript-only help commands", async () => {
     const result = await cliUsageErrors();
     const shared = JSON.stringify(py("cli_usage_errors", "-", "-")).replaceAll(" studio,", "");
-    expect(result).toEqual(JSON.parse(shared));
+    expect(JSON.parse(JSON.stringify(result).replaceAll(" help,", ""))).toEqual(JSON.parse(shared));
     expect(result[0]).toEqual([
       ["relation", "list", "--from-entity", "person:ann"],
       2,

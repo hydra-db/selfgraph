@@ -3152,6 +3152,14 @@ export const CLI_USAGE_ARGV: string[][] = [
   [],
   ["schema", "frobnicate"],
   ["--bogus", "frobnicate"],
+  ["entity", "--bogus", "x"],
+  ["--bogus", "--store", "sqlite", "x"],
+  ["entity", "--store", "x", "--limt", "x"],
+  ["--bogus", "entity", "--limt", "x"],
+  ["--path", "-5"],
+  ["-vv", "frobnicate"],
+  ["--store", "sqlite", "--uri", ":memory:", "entity", "create", "--name", "A", "--type", "T", "--prop", "v=1e400"],
+  ["--store", "sqlite", "--uri", ":memory:", "relation", "update", "relation:a", "--set", "v=1e400"],
   ["--store", "sqlite", "--uri", ":memory:", "export", "mermaid", "--max-nodes", "0"],
   ["--store", "sqlite", "--uri", ":memory:", "export", "dot", "--query", ""],
   ["--store", "sqlite", "--uri", ":memory:", "view", "--query", ""],
@@ -4134,6 +4142,29 @@ async function unmergedByHand(graph: SelfGraph): Promise<unknown> {
     out.push((await g.relations.list()).items.map((r) => [r.from_entity, r.to_entity]));
   }
   return out;
+}
+
+/**
+ * Merge two people who each have a live and a retired source, on themselves and on their relation.
+ *
+ * @param graph (SelfGraph): the graph whose store holds the isolated case.
+ * @return (Promise<unknown[]>): the source counts the merge returned, and the stored ones.
+ */
+async function mergeLiveSources(graph: SelfGraph): Promise<unknown[]> {
+  const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_merge_live_sources` });
+  for (const name of ["Ann", "Bob"]) {
+    const entities = [
+      { type: "Person", name },
+      { type: "Company", name: "Acme" },
+    ];
+    const works = { from_entity: `person:${name.toLowerCase()}`, type: "WORKS_AT", to_entity: "company:acme" };
+    for (const kind of ["live", "old"])
+      await g.insert.facts({ entities, relations: [works] }, { source_id: `${kind} ${name}` });
+    await g.sources.retire(`old ${name}`);
+  }
+  const merged = await g.entities.merge("person:ann", "person:bob");
+  const stored = [...(await g.entities.list()).items, ...(await g.relations.list()).items];
+  return [[...merged.entities, ...merged.relations], stored].map((found) => found.map((x) => [x.id, x.source_count]));
 }
 
 /**
@@ -5722,6 +5753,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   out.sources_erase = await sourcesErase(graph);
   out.unmerged_by_hand = await unmergedByHand(graph);
   out.merge_counts = await mergeCounts(graph);
+  out.merge_live_sources = await mergeLiveSources(graph);
   out.merge_key_order = await mergeKeyOrder(graph);
   const externalIdErrors: unknown[] = [];
   for (const bad of [{ crm: "" }, { crm: " \t" }]) {
@@ -9523,6 +9555,11 @@ export async function supersede(graph: SelfGraph): Promise<Record<string, unknow
     }
   }
   const ended_evidence = (await fixing.relations.evidence(advises.id)).items.map((e) => [e.source_id, e.quote]);
+  const coaches = await fixing.relations.create("person:ann", "COACHES", "company:acme", {
+    event_time: "2020-01-01T00:00:00.000100Z",
+  });
+  const brief = await fixing.relations.end(coaches.id, { at: "2020-01-01T00:00:00.000200Z" });
+  const ended_same_millisecond = jsonIso(brief.invalidated_at!);
   await fixing.relations.create("person:ann", "ADVISES", "company:acme", { event_time: "2023-01-01" });
   const gap = await fixing.relations.list({ type: "ADVISES", as_of: "2022-01-01", include_invalidated: true });
   for (const [source, year] of [
@@ -9597,6 +9634,7 @@ export async function supersede(graph: SelfGraph): Promise<Record<string, unknow
     corrected_too_late,
     ended,
     ended_evidence,
+    ended_same_millisecond,
     retired_before_reassertion: gap.items.map((r) => [r.revision, jsonIso(r.invalidated_at!)]),
     retired_on_future_revision: retired.items.map((r) => [
       r.revision,

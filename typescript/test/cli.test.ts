@@ -865,14 +865,19 @@ describe("built CLI against Kuzu", () => {
       [["relation", "list", "extra"], "unexpected argument 'extra'", "relation list"],
       [["entity", "frobnicate"], `unknown command 'frobnicate'; choose from ${actions}`, "entity"],
       [["entity"], `missing command; choose from ${actions}`, "entity"],
+      [["--bogus", "x"], "unknown option '--bogus'", "", "bogus"],
+      [["--limt", "--output", "json", "x"], "unknown option '--limt'", "", "limt"],
+      [["entity", "--bogus", "x"], "unknown option '--bogus'", "entity", "bogus"],
+      [["-vv", "entity", "frobnicate"], `unknown command 'frobnicate'; choose from ${actions}`, "entity"],
     ] as Array<[string[], string, string, string?]>) {
       const res = cli([...kuzu, ...args]);
       expect([res.code, res.out, res.err], args.join(" ")).toEqual([
         2,
         "",
-        cliError("invalid_argument", message, `selfgraph ${command}`, field),
+        cliError("invalid_argument", message, `selfgraph ${command}`.trim(), field),
       ]);
     }
+    expect(cli(["frobnicate"]).err).toContain(", export, help, import, ");
     expect(cli([...kuzu, "entity", "list", "--store"]).err).toBe(
       cliError("invalid_setting", "expected one argument", "selfgraph entity list", "store"),
     );
@@ -894,6 +899,29 @@ describe("built CLI against Kuzu", () => {
         expect(bad.err).toContain(`${resource} id must start with '${resource}:', got 'my-id'`);
       }
     }
+  });
+
+  it("reads the query of search, retrieve, and query from stdin on '-'", () => {
+    const ns = ["--namespace", "cli_dash_query"];
+    expect(cli([...kuzu, ...ns, "entity", "create", "--name", "Ann Lee", "--type", "Person"]).code).toBe(0);
+    for (const command of ["search", "retrieve"]) {
+      for (const input of ["Ann Lee\n", "Ann Lee\r\n", "Ann Lee"]) {
+        expect(cli([...kuzu, ...ns, command, "-"], { input }).out).toMatchObject({ query: "Ann Lee", reason: null });
+      }
+    }
+    const res = cli([...kuzu, ...ns, "query", "-", "--param", "v=1"], { input: "RETURN $v AS v\n" });
+    expect(res.out).toMatchObject({ rows: [{ v: 1 }] });
+  });
+
+  it("notes that insert facts '-' reads stdin only when stdin is a terminal", () => {
+    const input = JSON.stringify(A_KNOWS_B);
+    const args = [...kuzu, "--namespace", "cli_facts_tty", "insert", "facts", "-"];
+    const preload = "Object.defineProperty(process.stdin,'isTTY',{value:true})";
+    const env = { NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(preload)}` };
+    const note = "note: reading facts JSON from stdin; end it with Ctrl-D\n";
+    expect(cli(args, { input, env })).toMatchObject({ code: 0, err: note });
+    expect(cli(["-q", ...args], { input, env })).toMatchObject({ code: 0, err: "" });
+    expect(cli(args, { input })).toMatchObject({ code: 0, err: "" });
   });
 
   it("reads insert text '-' from stdin and dates text and facts inserts with an event time", () => {
@@ -1164,7 +1192,10 @@ describe("built CLI against Kuzu", () => {
       sub(group)
         .commands.find((c) => c.name() === action)!
         .options.find((o) => o.long === flag)!.description;
-    expect(sub("maintenance").description()).toBe("decay (score relevance), prune, or deduplicate relations");
+    expect(sub("maintenance").description()).toBe(
+      "score relevance (decay), prune once or on a schedule (run), deduplicate relations, migrate-attributes, rename-type, or list duplicate-entities",
+    );
+    expect(option("entity", "create", "--prop")).toContain("zip='\"12345\"' keeps text");
     expect(option("entity", "list", "--name")).toBe("exact, case-sensitive match on the current name");
     expect(option("entity", "update", "--type")).toBe(
       "change the type's case or spacing only; use entity retype for a new type",

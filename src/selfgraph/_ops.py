@@ -1186,6 +1186,7 @@ async def _plan_evidence(
     held: Mapping[str, int] | None = None,
     count: bool = True,
     values: Sequence[Mapping[str, Any]] | None = None,
+    moving: bool = False,
 ) -> tuple[list[tuple[str, dict]], dict[str, int]]:
     """Find which evidence records are not stored yet and how many distinct sources each target then holds.
 
@@ -1210,6 +1211,8 @@ async def _plan_evidence(
     @param count (bool): count sources; False skips the reads for a caller that stores no count.
     @param values (Sequence[Mapping[str, Any]] | None): each item's stated values, as stated_values gives them; None
         for none.
+    @param moving (bool): the records already back another target, as in a merge, so one from a replaced source version
+        does not count.
     @return (tuple[list[tuple[str, dict]], dict[str, int]]): the records to write, and the source count of each target
         that gains a source.
     """
@@ -1235,6 +1238,11 @@ async def _plan_evidence(
             _dedup_list(pending[evid][1].source_id for evid in unstored),
             held or {},
         )
+    replaced: set[str | None] = set()
+    if count and moving:
+        rows = [{"source_version": ev.source_version} for evid, (_, ev, _) in pending.items() if evid not in stored]
+        versions = await _evidence_versions(runner, ns, rows)
+        replaced = {sv for sv, props in versions.items() if props.get("replaced_by")}
     records: list[tuple[str, dict]] = []
     counts: dict[str, int] = {}
     added: dict[str, list[str]] = {}
@@ -1255,7 +1263,7 @@ async def _plan_evidence(
         records.append((evid, props))
         added.setdefault(target, []).append(evid)
         sources = sources_of.setdefault(target, set())
-        if count and ev.source_id not in sources:
+        if count and ev.source_id not in sources and ev.source_version not in replaced:
             sources.add(ev.source_id)
             counts[target] = unread.get(target, 0) + len(sources)
     marks = [
@@ -1792,6 +1800,7 @@ async def upsert_entities(
     schema_types: Collection[str] = (),
     via: Mapping[str, Sequence[Iterable[str]]] | None = None,
     values: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
+    moving: bool = False,
 ) -> list[Entity]:
     """Insert-semantics upsert of many entities: keep stored names, record new surface forms as aliases, merge the rest.
 
@@ -1807,6 +1816,7 @@ async def upsert_entities(
         evidence (see evidence_via), by entity id; an entity not listed, or None, records direct statements.
     @param values (Mapping[str, Sequence[Mapping[str, Any]]] | None): the stated values of each record of each
         entity's evidence (see stated_values), by entity id; an entity not listed, or None, records the input's own.
+    @param moving (bool): the evidence moves from another entity (see _plan_evidence).
     @return (list[Entity]): each input's stored entity, in input order.
     """
     keyed = []
@@ -1836,6 +1846,7 @@ async def upsert_entities(
             for eid in eids
             for i in range(len(evidence))
         ],
+        moving=moving,
     )
 
     current: dict[str, Entity] = dict(stored)
@@ -4573,6 +4584,7 @@ async def upsert_relations(
     dry_run: bool = False,
     values: list[list[Mapping[str, Any]]] | None = None,
     replaces: Mapping[str, str | None] | None = None,
+    moving: bool = False,
 ) -> list[Relation]:
     """Insert-semantics upsert of many relations: merge properties, versioning on change, recording evidence.
 
@@ -4611,6 +4623,7 @@ async def upsert_relations(
     @param replaces (Mapping[str, str | None] | None): each stored relation the caller is about to delete to the input
         id it moves to, or None when nothing replaces it. One counts toward max_count only when it joins a relation
         that was already current, so the endpoint keeps the place it held.
+    @param moving (bool): the evidence moves from other relations (see _plan_evidence).
     @return (list[Relation]): each input's stored version, in input order.
     """
     inputs = []
@@ -4647,6 +4660,7 @@ async def upsert_relations(
         via=None if via is None else [records for *_, item in folded for records in item],
         held={rid: _relation_of(edge).source_count for rid, edge in stored.items()},
         values=[v for rid, *_ in keyed for v in gave[rid]],
+        moving=moving,
     )
     tracker, existing = await _contradiction_check(
         runner, ns, contradiction, caps, [(rtype, rel.from_entity, rel.to_entity) for _, rtype, rel, _ in keyed], drop

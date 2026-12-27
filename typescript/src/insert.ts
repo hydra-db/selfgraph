@@ -4,7 +4,7 @@ import type { GraphAccess } from "./access.js";
 import { type Chunking, chunkSizes, requireChunking } from "./chunking.js";
 import { judgeContradictions } from "./contradiction.js";
 import { ExtractionError, errorMessage, SelfGraphError, ValidationError } from "./errors.js";
-import { NERExtractor } from "./extraction/basic.js";
+import { NERExtractor, NoExtractor } from "./extraction/basic.js";
 import { LLMExtractor } from "./extraction/extractor.js";
 import * as ids from "./ids.js";
 import { log } from "./internal/log.js";
@@ -333,7 +333,7 @@ function settingsChanged(
   chunking: Chunking,
   sizes: [number, number] | null = null,
 ): InsertWarning {
-  const named = new Map(["custom", "regex", "spacy"].map((t) => [t, fingerprint(null, t, chunking, sizes)]));
+  const named = new Map(["custom", "off", "regex", "spacy"].map((t) => [t, fingerprint(null, t, chunking, sizes)]));
   const digests = new Set(named.values());
   const known = [...named].filter(([, digest]) => stored.includes(digest)).map(([t]) => `tier ${pyRepr(t)}`);
   const was = [...known, ...(stored.some((digest) => !digests.has(digest)) ? ["other chunking or LLM settings"] : [])];
@@ -499,7 +499,7 @@ export class Insert {
   }
 
   /**
-   * Choose the extractor for one insert: custom, then LLM when the extraction tier is llm, then the LLM-free fallback.
+   * Choose the extractor for one insert: custom, then the one of the extraction tier, then the LLM-free fallback.
    *
    * @param callInstructions (ExtractionInstructions | null): per-call extraction instructions.
    * @param callPrompts (ExtractionPrompts | null): per-call prompt overrides.
@@ -519,6 +519,7 @@ export class Insert {
   ): Extractor {
     const { extractor, llm, passes, prompts, instructions, extraction } = this.setup;
     if (extractor !== null) return extractor;
+    if (extraction === "off") return new NoExtractor();
     if (extraction !== "llm") return new NERExtractor(this.extractionLogged);
     return new LLMExtractor(llm, {
       llm_tasks: passes,
