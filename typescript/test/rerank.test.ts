@@ -123,6 +123,16 @@ function suite(spec: StoreSpec): void {
     }
   });
 
+  it("gives context records the rerank score only when a tier ran", async () => {
+    const g = await places({ reranker: reranker() });
+    const ranked = (await g.retrieve("Ann", { numbered: true })).context_records;
+    expect(ranked.map((r) => r.score)).toEqual(ranked.map((r) => r.text.length));
+    for (const options of [{ rerank: "off" as const }, { rerank: "off" as const, diversity: 0.5 }]) {
+      const records = (await g.retrieve("Ann", options)).context_records;
+      expect(new Set(records.map((r) => r.score))).toEqual(new Set([null]));
+    }
+  });
+
   it("diversity scales reranker scores too far apart to subtract", async () => {
     const extractor = { extract: async () => ({ entities: [] }) };
     const g = open({ extractor, reranker: reranker([1e308, 9e307, 8e307, -1e308]) });

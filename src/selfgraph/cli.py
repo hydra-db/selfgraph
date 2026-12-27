@@ -16,7 +16,7 @@ import stat
 import sys
 import time
 from collections import Counter
-from collections.abc import AsyncIterator, Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from operator import attrgetter
 from pathlib import Path
@@ -68,6 +68,7 @@ from .models import (
     CodeIndexResult,
     CodeLimits,
     InsertResult,
+    Page,
     SourceDiff,
     Stance,
     Status,
@@ -133,6 +134,7 @@ _JSON_VALUE = (
     "text"
 )
 _ISO = "ISO 8601 such as 2021, 2021-06, or 2021-06-01T09:00, no offset means UTC, or relative such as 7d"
+_EXPLAIN = "give each score its parts: word match, substring, phrase, embedding, and rerank"
 _AT_COMMIT = "read the code graph as indexed at this git commit, or at its nearest indexed ancestor"
 _QUERY_EXAMPLES = """examples, scoped to one namespace (stored property names differ per backend):
   Neo4j, Memgraph, FalkorDB:
@@ -509,6 +511,7 @@ async def _retrieve(graph, args):
         rerank=args.rerank,
         diversity=args.diversity,
         context_format=args.context_format,
+        explain=args.explain,
     )
     if result.reason is not None:
         _note(args, f"retrieve found no context: {result.reason}")
@@ -539,13 +542,20 @@ def _timeline_line(event: TimelineEvent) -> str:
     return f"{event.at.isoformat()} {event.change} {event.record.id}{tail}"
 
 
+async def _listed(call: Awaitable[list[Any]]) -> Page[Any]:
+    """A list result as one page with no next page, the shape every CLI list prints.
+
+    @param call (Awaitable[list[Any]]): the library call that returns the list.
+    @return (Page[Any]): the list as items, with next_cursor null.
+    """
+    return Page(items=await call)
+
+
 async def _diff(graph, args):
     result = await graph.diff(args.since, args.until, entity=args.entity, cursor=args.cursor, limit=args.limit)
-    events = result.timeline() if args.timeline else None
-    if args.json and events is not None and (args.limit is not None or args.cursor is not None):
-        return timeline_view(result)
     if args.json:
-        return result if events is None else events
+        return timeline_view(result) if args.timeline else result
+    events = result.timeline() if args.timeline else None
     for limitation in result.limitations:
         _note(args, limitation)
     lines = [f"Changes ({result.since.isoformat()}, {result.until.isoformat()}]"]
@@ -722,7 +732,7 @@ def _add_versions(sub: argparse._SubParsersAction, resource: str, noun: str) -> 
     p = sub.add_parser("versions", help=f"list every version of a {noun}, newest first")
     p.add_argument("id")
     p.add_argument("--oldest-first", action="store_true", help="list the oldest version first")
-    p.set_defaults(func=lambda g, a: getattr(g, resource).versions(a.id, newest_first=not a.oldest_first))
+    p.set_defaults(func=lambda g, a: _listed(getattr(g, resource).versions(a.id, newest_first=not a.oldest_first)))
 
 
 def _inserted(result: _Logged) -> _Logged:
@@ -2005,6 +2015,7 @@ def build_parser() -> argparse.ArgumentParser:
     rt.add_argument("--context-format", default="prompt", help=f"context format: {', '.join(CONTEXT_FORMATS)}")
     rt.add_argument("--context-only", action="store_true", help="print only the context text, not the JSON result")
     rt.add_argument("--numbered", action="store_true", help="number each context record and list them in evidence")
+    rt.add_argument("--explain", action="store_true", help=_EXPLAIN)
     rt.set_defaults(func=_retrieve)
     cc = sub.add_parser(
         "check-citations",
@@ -2024,6 +2035,7 @@ def build_parser() -> argparse.ArgumentParser:
     se.add_argument("--as-of", type=_time("as_of"), help=f"read the graph as of this time ({_ISO})")
     se.add_argument("--known-at", type=_time("known_at"), help=f"read only what the graph held at this time ({_ISO})")
     _add_window(se)
+    se.add_argument("--explain", action="store_true", help=_EXPLAIN)
     se.set_defaults(
         func=lambda g, a: g.search(
             _query_text(" ".join(a.query)),
@@ -2035,6 +2047,7 @@ def build_parser() -> argparse.ArgumentParser:
             as_of=a.as_of,
             known_at=a.known_at,
             **_window(a),
+            explain=a.explain,
         )
     )
 
@@ -2161,8 +2174,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="fail with scan_too_large past this many same-type name and alias pairs (default none)",
     )
     mu.set_defaults(
-        func=lambda g, a: g.maintenance.duplicate_entities(
-            type=a.type, threshold=a.threshold, limit=a.limit, max_comparisons=a.max_comparisons
+        func=lambda g, a: _listed(
+            g.maintenance.duplicate_entities(
+                type=a.type, threshold=a.threshold, limit=a.limit, max_comparisons=a.max_comparisons
+            )
         )
     )
 
@@ -2426,12 +2441,14 @@ def build_parser() -> argparse.ArgumentParser:
     ef.add_argument("--fuzzy", action="store_true", help="also match similar names, as a fuzzy merge would")
     ef.add_argument("--limit", type=int, default=10, help="most matches to return (default 10)")
     ef.set_defaults(
-        func=lambda g, a: g.entities.find(
-            a.name,
-            external_id=_kv(a.external_id, "--external-id", text=True),
-            type=a.type,
-            fuzzy=a.fuzzy,
-            limit=a.limit,
+        func=lambda g, a: _listed(
+            g.entities.find(
+                a.name,
+                external_id=_kv(a.external_id, "--external-id", text=True),
+                type=a.type,
+                fuzzy=a.fuzzy,
+                limit=a.limit,
+            )
         )
     )
     _id_command(ent, "entities", "evidence", paged=True, help="list the evidence supporting an entity")

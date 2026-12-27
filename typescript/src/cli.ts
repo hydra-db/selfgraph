@@ -90,6 +90,7 @@ import {
   type InsertResult,
   type JsonObject,
   type NeighborsResult,
+  type Page,
   type PathResult,
   type RetrievalResult,
   type SourceDiff,
@@ -177,6 +178,7 @@ const Option = CommanderOption as typeof import("@commander-js/extra-typings").O
 const JSON_VALUE =
   "; KEY=VALUE, VALUE parsed as JSON when valid (so 12345 is a number and zip='\"12345\"' keeps text), else kept as text";
 const ISO = "ISO 8601 such as 2021, 2021-06, or 2021-06-01T09:00, no offset means UTC, or relative such as 7d";
+const EXPLAIN = "give each score its parts: word match, substring, phrase, embedding, and rerank";
 const AT_COMMIT = "read the code graph as indexed at this git commit, or at its nearest indexed ancestor";
 const NO_SCHEMA = "no schema set; pass --schema FILE or SELFGRAPH_SCHEMA";
 const USAGE_CODES: ReadonlySet<string> = new Set([
@@ -301,6 +303,16 @@ class Text {
 function drawn(result: NeighborsResult | PathResult, format: DiagramFormat): NeighborsResult | PathResult | Text {
   if (format === "json") return result;
   return new Text(format === "mermaid" ? neighborsMermaid(result) : neighborsDot(result));
+}
+
+/**
+ * A list result as one page with no next page, the shape every CLI list prints.
+ *
+ * @param call (Promise<T[]>): the library call that returns the list.
+ * @return (Promise<Page<T>>): the list as items, with next_cursor null.
+ */
+async function listed<T>(call: Promise<T[]>): Promise<Page<T>> {
+  return { items: await call, next_cursor: null };
 }
 
 /**
@@ -1790,12 +1802,14 @@ function entityCommands(program: Command<[], GlobalOptions>): void {
     .option("--limit <n>", "most matches to return (default 10)", intArg("--limit"))
     .action((name, o, cmd) =>
       emit(cmd, (g) =>
-        g.entities.find(name ?? null, {
-          external_id: o.externalId.length ? kv(o.externalId, "--external-id", true) : null,
-          type: o.type,
-          fuzzy: Boolean(o.fuzzy),
-          limit: o.limit,
-        }),
+        listed(
+          g.entities.find(name ?? null, {
+            external_id: o.externalId.length ? kv(o.externalId, "--external-id", true) : null,
+            type: o.type,
+            fuzzy: Boolean(o.fuzzy),
+            limit: o.limit,
+          }),
+        ),
       ),
     );
   paging(ent.command("evidence <id>").description("list the evidence supporting an entity")).action((id, o, cmd) =>
@@ -1909,7 +1923,7 @@ function relationCommands(program: Command<[], GlobalOptions>): void {
     .command("versions <id>")
     .description("list every version of a relation, newest first")
     .option("--oldest-first", "list the oldest version first")
-    .action((id, o, cmd) => emit(cmd, (g) => g.relations.versions(id, { newest_first: !o.oldestFirst })));
+    .action((id, o, cmd) => emit(cmd, (g) => listed(g.relations.versions(id, { newest_first: !o.oldestFirst }))));
   paging(rel.command("evidence <id>").description("list the evidence supporting a relation")).action((id, o, cmd) =>
     emit(cmd, (g) => g.relations.evidence(id, { cursor: o.cursor, limit: o.limit })),
   );
@@ -2032,7 +2046,7 @@ function preferenceCommands(program: Command<[], GlobalOptions>): void {
     .command("versions <id>")
     .description("list every version of a preference, newest first")
     .option("--oldest-first", "list the oldest version first")
-    .action((id, o, cmd) => emit(cmd, (g) => g.preferences.versions(id, { newest_first: !o.oldestFirst })));
+    .action((id, o, cmd) => emit(cmd, (g) => listed(g.preferences.versions(id, { newest_first: !o.oldestFirst }))));
   pref
     .command("delete <id>")
     .description("delete a preference and its versions")
@@ -2326,12 +2340,14 @@ function maintenanceCommands(program: Command<[], GlobalOptions>): void {
     )
     .action((o, cmd) =>
       emit(cmd, (g) =>
-        g.maintenance.duplicateEntities({
-          type: o.type,
-          threshold: o.threshold,
-          limit: o.limit,
-          max_comparisons: o.maxComparisons,
-        }),
+        listed(
+          g.maintenance.duplicateEntities({
+            type: o.type,
+            threshold: o.threshold,
+            limit: o.limit,
+            max_comparisons: o.maxComparisons,
+          }),
+        ),
       ),
     );
 }
@@ -2947,11 +2963,8 @@ export function buildParser(): Command<[], GlobalOptions> {
     .action((o, cmd) =>
       emit(cmd, async (g) => {
         const result = await g.diff(o.since, o.until, { entity: o.entity, cursor: o.cursor, limit: o.limit });
+        if (o.json) return o.timeline ? diffTimelineView(result) : result;
         const events = o.timeline ? diffTimeline(result) : null;
-        if (o.json && events !== null && (o.limit !== undefined || o.cursor !== undefined)) {
-          return diffTimelineView(result);
-        }
-        if (o.json) return events ?? result;
         for (const limitation of result.limitations) note(cmd, limitation);
         const lines = [`Changes (${toIso(result.since)}, ${toIso(result.until)}]`];
         const more = result.next_cursor === null ? [] : [`Next cursor: ${result.next_cursor}`];
@@ -3050,6 +3063,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option("--context-format <name>", `context format: ${CONTEXT_FORMATS.join(", ")}`, "prompt")
     .option("--context-only", "print only the context text, not the JSON result")
     .option("--numbered", "number each context record and list them in evidence")
+    .option("--explain", EXPLAIN)
     .action((words, o, cmd) =>
       emit(cmd, async (g) => {
         const result = await g.retrieve(words.length ? queryText(words.join(" ")) : null, {
@@ -3071,6 +3085,7 @@ export function buildParser(): Command<[], GlobalOptions> {
           rerank: o.rerank,
           diversity: o.diversity,
           context_format: o.contextFormat as ContextFormat,
+          explain: o.explain === true,
         });
         if (result.reason != null) note(cmd, `retrieve found no context: ${result.reason}`);
         return o.contextOnly ? new Text(result.context) : result;
@@ -3111,6 +3126,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option("--valid-from <iso>", `inclusive start of an event-time range (${ISO})`, timeArg("valid_from"))
     .option("--valid-to <iso>", `exclusive end of the event-time range (${ISO})`, timeArg("valid_to"))
     .addOption(validModeOption())
+    .option("--explain", EXPLAIN)
     .action((words, o, cmd) =>
       emit(cmd, (g) =>
         g.search(queryText(words.join(" ")), {
@@ -3124,6 +3140,7 @@ export function buildParser(): Command<[], GlobalOptions> {
           valid_from: o.validFrom,
           valid_to: o.validTo,
           valid_mode: o.validMode,
+          explain: o.explain === true,
         }),
       ),
     );

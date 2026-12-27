@@ -466,10 +466,10 @@ It has an optional `strength` from 0 to 1. Preferences are versioned like
 relations.
 
 ```python
-await graph.preferences.create("person:jane", "database", "company:acme", stance="preference", strength=0.9)
+pref = await graph.preferences.create("person:jane", "database", "company:acme", stance="preference", strength=0.9)
 await graph.preferences.list("person:jane")   # one subject; no argument lists every subject
-await graph.preferences.update("pref-id", strength=0.5)
-await graph.preferences.update("pref-id", clear=["strength", "about_entity"])
+await graph.preferences.update(pref.id, strength=0.5)
+await graph.preferences.update(pref.id, clear=["strength", "about_entity"])
 ```
 
 **Keys.** A key is NFKC-normalized and casefolded like an entity name, with `İ`
@@ -490,9 +490,13 @@ changed mind is a new preference. When a preference is created or upserted:
   the other's effective time, and the other stays current. `get` and `list`
   stop returning it, `versions` still does, and `update` fails with
   `preference_invalidated`. Creating it again reasserts it as its next revision
-  and retires the other stance in turn. When a source edit or removal retires
-  the other stance, it comes back on its own if a current source or a hand
-  write still states it (see [replacing a source](inserting.md#replacing-a-source)).
+  and retires the other stance in turn. So does an undated insert from a source
+  that never stated it. Inserting the same source again, or facts without a
+  source, changes nothing. When `preferences.delete`, a source edit or a source
+  removal takes the other stance away, it comes back on its own if a current
+  source or a hand write still states it (see [replacing a
+  source](inserting.md#replacing-a-source)). If nothing did when the other stance
+  was deleted, the next insert that states it makes it current.
 - Current preferences with the same stance and key but another value stay
   current, and the new one carries a `preference_value_changed` warning naming
   them. `retrieve` marks them as a [conflict](retrieval.md#conflicting-facts).

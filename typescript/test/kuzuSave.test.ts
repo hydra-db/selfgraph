@@ -6,6 +6,7 @@ import { KuzuStore, SelfGraph } from "../src/index.js";
 import { holdKuzuLock, tempKuzu } from "./helpers.js";
 
 const SMALL = { max_db_size: 2 ** 32, buffer_pool_size: 64 << 20 };
+const windows = process.platform === "win32";
 const SCRIPT = `
 import { existsSync, statSync } from "node:fs";
 import { KuzuStore, SelfGraph } from ${JSON.stringify(new URL("../dist/index.js", import.meta.url).href)};
@@ -180,22 +181,19 @@ await after.close();`,
   },
 );
 
-it.skipIf(process.platform === "win32")(
-  "keeps every committed write when the process is killed after a save",
-  async () => {
-    const path = tempKuzu("save-kill-");
-    const done = child(path, `await people();\nawait fill("a", 7);\nprocess.kill(process.pid, "SIGKILL");`);
-    expect(done).toMatchObject({ status: null, signal: "SIGKILL" });
-    const graph = new SelfGraph(new KuzuStore(path, SMALL));
-    const save = vi.spyOn(internal(graph), "save");
-    expect((await graph.readiness()).counts.entities).toBe(10);
-    expect((await graph.relations.list()).items.map((r) => r.to_entity)).toEqual(["person:bob"]);
-    await write(graph, "b");
-    expect(save).toHaveBeenCalled();
-    expect((await graph.readiness()).counts.entities).toBe(14);
-    await graph.close();
-  },
-);
+it.skipIf(windows)("keeps every committed write when the process is killed after a save", async () => {
+  const path = tempKuzu("save-kill-");
+  const done = child(path, `await people();\nawait fill("a", 7);\nprocess.kill(process.pid, "SIGKILL");`);
+  expect(done).toMatchObject({ status: null, signal: "SIGKILL" });
+  const graph = new SelfGraph(new KuzuStore(path, SMALL));
+  const save = vi.spyOn(internal(graph), "save");
+  expect(await graph.readiness()).toMatchObject({ error_code: null, counts: { entities: 10 } });
+  expect((await graph.relations.list()).items.map((r) => r.to_entity)).toEqual(["person:bob"]);
+  await write(graph, "b");
+  expect(save).toHaveBeenCalled();
+  expect((await graph.readiness()).counts?.entities).toBe(14);
+  await graph.close();
+});
 
 it("moves every store on the path to the saved database and keeps what concurrent writers store", async () => {
   const path = tempKuzu("save-shared-");
@@ -262,7 +260,7 @@ it("does not let a nested write on another store split the outer write with a sa
   });
   await write(outer, "c", 1);
   expect(save).toHaveBeenCalledTimes(1);
-  expect((await inner.readiness()).counts.entities).toBe(11);
+  expect(await inner.readiness()).toMatchObject({ error_code: null, counts: { entities: 11 } });
   await outer.close();
   await inner.close();
 });
@@ -324,9 +322,9 @@ it("waits out a short lock, fails one call on a long one, and recovers", async (
   expect(String(failed)).toContain("another process");
   await release();
   const other = new SelfGraph(new KuzuStore(path, SMALL));
-  expect((await other.readiness()).counts.entities).toBe(4 + done);
+  expect(await other.readiness()).toMatchObject({ error_code: null, counts: { entities: 4 + done } });
   await write(graph, "c", 1);
-  expect((await graph.readiness()).counts.entities).toBe(5 + done);
+  expect((await graph.readiness()).counts?.entities).toBe(5 + done);
   await graph.close();
   await other.close();
 });

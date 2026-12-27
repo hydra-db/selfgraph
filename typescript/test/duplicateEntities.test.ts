@@ -363,7 +363,10 @@ it("lists duplicate entities from the CLI", () => {
   });
   expect(insert.code).toBe(0);
   const args = ["maintenance", "duplicate-entities", "--type", "person", "--threshold", "1", "--limit", "5"];
-  expect(runCli([...kuzu, ...args], { env }).out).toEqual([{ entities: ADA, reason: "external_id", confidence: 1 }]);
+  expect(runCli([...kuzu, ...args], { env }).out).toEqual({
+    items: [{ entities: ADA, reason: "external_id", confidence: 1 }],
+    next_cursor: null,
+  });
   const bounded = runCli([...kuzu, "maintenance", "duplicate-entities", "--max-comparisons", "10"], { env });
   expect(bounded.code).not.toBe(0);
   expect(bounded.err).toContain("scan_too_large");

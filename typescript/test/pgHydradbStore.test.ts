@@ -170,7 +170,7 @@ it("readiness lints each display column without a trigram index with the index t
   internals.ready = true;
   internals.starting = Promise.resolve();
   const ready = await new SelfGraph(store).readiness();
-  expect([ready.ready, ready.reachable, ready.counts]).toEqual([true, true, {}]);
+  expect([ready.ready, ready.reachable, ready.counts]).toEqual([true, true, null]);
   expect(ready.lint).toEqual([
     {
       code: "missing_trgm_index",
