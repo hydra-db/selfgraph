@@ -1153,13 +1153,21 @@ function pickAgents(names: string[], user: boolean, roots: Record<Scope, string>
 /**
  * Refuse to replace a file a link in the project leads to, as a cloned repository can point one at any file. A linked folder stays allowed while it holds no other file under a skill file's name, or an earlier install's.
  *
+ * @param project (boolean): false for a user install, which may write through links.
  * @param root (string): the project folder.
  * @param folder (string): the skill folder.
  * @param shown (string): its SKILL.md as shown to the user.
  * @param files (Record<string, string>): the skill files to write, with their text.
  * @return (void): nothing.
  */
-function refuseLinkedSkill(root: string, folder: string, shown: string, files: Record<string, string>): void {
+function refuseLinkedSkill(
+  project: boolean,
+  root: string,
+  folder: string,
+  shown: string,
+  files: Record<string, string>,
+): void {
+  if (!project) return;
   const outside = (path: string): boolean => {
     if (!existsSync(path)) return false;
     const way = relative(realpathSync(root), realpathSync(path));
@@ -1290,7 +1298,7 @@ export function planInstall(
         files = {};
       } else {
         files = installedSkill(memory, started);
-        if (project) refuseLinkedSkill(options.cwd, dirname(path), shown, files);
+        refuseLinkedSkill(project, options.cwd, dirname(path), shown, files);
         text = files["SKILL.md"]!;
         kept = editedSkill(dirname(path), shown, files, options.force === true);
       }
