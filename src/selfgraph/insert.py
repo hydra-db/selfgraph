@@ -507,6 +507,8 @@ class Insert:
         instructions = as_input(ExtractionInstructions, instructions, "instructions")
         prompts = as_input(ExtractionPrompts, prompts, "prompts")
         active = as_schema(schema)
+        if links:
+            await self._c._ensure_ready()
         extractor = self._c._build_extractor(instructions, prompts, schema=active, chunking=chunking, sizes=sizes)
         tier = self._tier(extractor)
         fingerprint = _fingerprint(extractor, tier, chunking, sizes)

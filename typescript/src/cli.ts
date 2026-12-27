@@ -1325,10 +1325,8 @@ export async function* watchFolder(graph: SelfGraph, folder: string, o: SyncFlag
     const scan = scanFolder(folder, globs);
     let found = scan.found;
     const changed = new Set([...found].filter(([path, stamp]) => seen?.get(path) !== stamp).map(([path]) => path));
-    const gone =
-      seen !== null &&
-      (o.removeMissing === true || o.links === true) &&
-      [...seen.keys()].some((path) => !found.has(path));
+    const watchRemovals = o.removeMissing === true || o.links === true;
+    const gone = seen !== null && watchRemovals && [...seen.keys()].some((path) => !found.has(path));
     if (seen === null || changed.size || gone) {
       let result: SyncResult;
       try {

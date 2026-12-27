@@ -1204,6 +1204,7 @@ export class Insert {
       }
     }
     const active = asSchema(textOptions.schema);
+    if (links) await this.graph.ensureReady();
     const extractor = this.extractorFor(
       asInput(ExtractionInstructions, textOptions.instructions, "instructions"),
       asInput(ExtractionPrompts, textOptions.prompts, "prompts"),

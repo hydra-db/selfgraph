@@ -6482,8 +6482,12 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   }
   out.retrieval_named_type = namedContexts;
   out.vault_names = await vaultNames(graph);
-  const linked = new SelfGraph(graph.store, { namespace: `${graph.namespace}_links` });
+  const linkSchema = { entities: [{ name: "Company", aliases: ["Org"] }] };
+  const seed = new SelfGraph(graph.store, { namespace: `${graph.namespace}_links`, schema: linkSchema });
+  await seed.entities.create("Seed", "Company");
+  const linked = new SelfGraph(graph.store, { namespace: seed.namespace });
   const vault = {
+    "Acme.md": "---\ntype: Org\nid: company:acme\n---\n# Acme",
     "Quoted.md":
       "- Example\n\t> ~~~\n\t> - USES [[Fake]]\n\t> ~~~\n\n- Parent\n  > ~~~\n  > code\n  > ~~~\n    See [[Real]].",
     "Lists.md": "- Storage\n\n\tUses [[DB]].\n\n<!-- a ` b --> [[Shown]] `x`\n[[Second]]",

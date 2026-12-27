@@ -5350,8 +5350,12 @@ async def write(graph):
         (await named_type.retrieve("Which package manager does Atlas use?", max_nodes=n)).context for n in (2, 200)
     ]
     out["vault_names"] = await vault_names(graph)
-    linked = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_links")
+    link_schema = {"entities": [{"name": "Company", "aliases": ["Org"]}]}
+    seed = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_links", schema=link_schema)
+    await seed.entities.create("Seed", "Company")
+    linked = SelfGraph(store=graph.store, namespace=seed.namespace)
     vault = {
+        "Acme.md": "---\ntype: Org\nid: company:acme\n---\n# Acme",
         "Quoted.md": "- Example\n\t> ~~~\n\t> - USES [[Fake]]\n\t> ~~~\n\n- Parent\n  > ~~~\n  > code\n  > ~~~\n    See [[Real]].",
         "Lists.md": "- Storage\n\n\tUses [[DB]].\n\n<!-- a ` b --> [[Shown]] `x`\n[[Second]]",
         "Hand.md": '---\nid: "note:hand"\ntype: "Note"\ntags: [dev]\n---\n# Project [[B]]\n\n- Parent\n\t- Child\n\t~~~\n\t- USES [[Fake]]\n\t~~~\n\n[[Real]]\n\n- Parent\n    - Child\n        ~~~\n        code\n        ~~~\n    See [[Real]].\n\n## Properties\n- Owner: [[Alice]]',
