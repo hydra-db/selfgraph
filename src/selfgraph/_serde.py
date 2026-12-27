@@ -47,6 +47,7 @@ L_ENTITY_KEY = "EntityKey"
 L_WRITE_GENERATION = "WriteGeneration"
 L_SCHEDULE = "GraphSchedule"
 L_SOURCE_COUNT = "SourceCountWitness"
+L_CODE_INDEX = "CodeIndexState"
 ABOUT_DROPPED = "about_dropped"
 
 R_HAS_PROFILE = "HAS_PROFILE"
@@ -80,6 +81,7 @@ LABELS = (
     L_WRITE_GENERATION,
     L_SCHEDULE,
     L_SOURCE_COUNT,
+    L_CODE_INDEX,
 )
 EDGE_TYPES = frozenset(
     {

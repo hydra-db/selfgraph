@@ -3582,6 +3582,7 @@ class _Claim(NamedTuple):
 
 _CLAIMS: dict[tuple[Any, str, str], list[int]] = {}
 _HELD: ContextVar[dict[tuple[Any, str, str], _Claim] | None] = ContextVar("selfgraph_claims", default=None)
+_GEN_TRACK: ContextVar[list[Any] | None] = ContextVar("selfgraph_gen_track", default=None)
 
 
 @asynccontextmanager

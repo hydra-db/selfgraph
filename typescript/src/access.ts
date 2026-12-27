@@ -8,7 +8,14 @@ import {
 } from "./errors.js";
 import { namespaceProblem } from "./ids.js";
 import { EmbeddingCache } from "./internal/embeddingCache.js";
-import { activeStores, activeWrites, activeWriteWarnings, warnSchema } from "./internal/execution.js";
+import {
+  activeGenTrack,
+  activeStores,
+  activeWrites,
+  activeWriteWarnings,
+  type GenTrack,
+  warnSchema,
+} from "./internal/execution.js";
 import { Lazy } from "./internal/lazy.js";
 import { log } from "./internal/log.js";
 import { deepEqual, pyRepr } from "./internal/py.js";
@@ -26,6 +33,7 @@ import {
   storedSchema,
   storeSchema,
   withClaims,
+  writeGeneration,
 } from "./ops.js";
 import type { Embedder, GraphPrimitives, GraphStore, LLMClient, Reranker } from "./protocols.js";
 import type { AnswerIndex, SeedDoc } from "./retrieval.js";
@@ -63,6 +71,11 @@ function warnUnisolated(store: GraphStore): void {
       "on other store objects for the same graph can exceed max_count and lose merges, so route writes " +
       "through one store object (docs/backends.md#concurrency)",
   );
+}
+
+/** Read write generation when a tracker is active. @param tx (GraphPrimitives): tx. @param ns (string): ns. @param track (GenTrack | undefined): tracker. @return (Promise<string | null>): generation. */
+function trackGen(tx: GraphPrimitives, ns: string, track: GenTrack | undefined): Promise<string | null> {
+  return track ? writeGeneration(tx, ns) : Promise.resolve(null);
 }
 
 const CLOSED_MESSAGE = "this SelfGraph is closed; create a new SelfGraph to keep using the store";
@@ -503,22 +516,34 @@ export class GraphAccess {
    */
   private async runWrite<T>(op: GraphOp<T>, bump: boolean): Promise<T> {
     const bumps = bump && !this.store.seedCandidates;
+    const held = bumps ? activeGenTrack.getStore() : undefined;
+    const track = held && held[3] === this ? held : undefined;
     for (let attempt = 0; ; attempt++) {
       const locked = await openSpan("selfgraph.write.lock");
       try {
+        let nextGen: string | null = null;
+        let ok = false;
         const written = await this.store.transaction((tx) =>
           withClaims(() => {
             locked();
             const found: InsertWarning[] = [];
             return activeWriteWarnings.run(found, async () => {
+              const cur = await trackGen(tx, this.namespace, track);
+              ok = Boolean(track?.[1] && cur === track[0]);
               if (bumps && this.store.lockRefreshesReads === false) await bumpWriteGeneration(tx, this.namespace);
               await this.saveSchema(tx);
               const result = await this.noted(tx, op, found);
               if (bumps) await bumpWriteGeneration(tx, this.namespace);
+              nextGen = await trackGen(tx, this.namespace, track);
               return result;
             });
           }),
         );
+        if (track) {
+          track[0] = nextGen;
+          track[1] = ok;
+          track[2] = true;
+        }
         this.schemaUnsaved = false;
         return written;
       } catch (exc) {
