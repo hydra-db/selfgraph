@@ -388,7 +388,8 @@ def _person(name, **fields):
 
 async def _end_and_prune(g):
     await g.relations.end(KNOWS_ID)
-    await g.maintenance.prune(retired_before=datetime.now(timezone.utc), dry_run=False)
+    cutoff = datetime.now(timezone.utc) + timedelta(seconds=1)
+    assert (await g.maintenance.prune(retired_before=cutoff, dry_run=False)).relation_ids == [KNOWS_ID]
 
 
 async def _delete_twice(g):
