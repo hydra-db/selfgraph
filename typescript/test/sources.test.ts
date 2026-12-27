@@ -51,12 +51,13 @@ const drifts = (text: string, quote: string, start_offset: number | null, end_of
 const SSN = "SSN-987-65-4321";
 const KNOWS = { from_entity: "person:ann", type: "KNOWS", to_entity: "person:bob" };
 const knowsId = relationId(KNOWS.from_entity, KNOWS.type, KNOWS.to_entity);
-const stated = (properties: Record<string, string> = {}) => ({
+const person = (name: string, fields: object = {}) => ({ entities: [{ type: "Person", name, ...fields }] });
+const stated = (properties: Record<string, string> = {}, relation: object = {}) => ({
   entities: [
     { type: "Person", name: "Ann", properties },
     { type: "Person", name: "Bob" },
   ],
-  relations: [{ ...KNOWS, properties: { ...properties, since: "2019" } }],
+  relations: [{ ...KNOWS, properties: { ...properties, since: "2019" }, ...relation }],
 });
 const again = stated({ ssn: `${SSN}-2` });
 const hidden: Record<string, (g: SelfGraph) => Promise<unknown>> = {
@@ -72,6 +73,10 @@ const hidden: Record<string, (g: SelfGraph) => Promise<unknown>> = {
     await g.insert.facts(again, { source_id: "crm" });
     await g.entities.delete("person:ann");
   },
+  replace: (g) => g.insert.text("Ann knows Bob.", { source_id: "crm", facts: again, replace_source: true }),
+  restate: (g) => g.insert.facts(again, { source_id: "crm" }),
+  resolve: (g) =>
+    g.insert.facts(person("Annie", { aliases: ["Ann"], properties: { ssn: "none" } }), { source_id: "wiki" }),
 };
 
 it("stops looking for a quote once its repeats settle the answer", () => {
@@ -362,6 +367,18 @@ function suite(spec: StoreSpec): void {
     expect((await g.entities.get("company:acme"))!.aliases).toEqual(["Zeta"]);
     await g.sources.erase("hidden");
     expect((await g.entities.get("company:acme"))!.aliases).toEqual([]);
+  });
+
+  it("takes back what a dedupe moved onto the kept relation (#2128)", async () => {
+    const g = open();
+    await g.insert.facts(stated({}, { id: "relation:one" }), { source_id: "wiki" });
+    await g.insert.facts(stated({ ssn: SSN }, { id: "relation:two" }), { source_id: "crm" });
+    await g.maintenance.dedupeRelations({ dry_run: false });
+    const kept = (await g.relations.list()).items;
+    expect(kept.map((rel) => rel.properties)).toEqual([{ ssn: SSN, since: "2019" }]);
+    await g.sources.erase("crm");
+    expect(JSON.stringify(await g.exportSnapshot())).not.toContain(SSN);
+    expect((await g.relations.get(kept[0]!.id))!.properties).toEqual({ since: "2019" });
   });
 
   it("goes back to the newest value left in a tombstone (#2128)", async () => {

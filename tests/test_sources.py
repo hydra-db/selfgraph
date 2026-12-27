@@ -377,10 +377,14 @@ KNOWS = {"from_entity": "person:ann", "type": "KNOWS", "to_entity": "person:bob"
 KNOWS_ID = relation_id(**KNOWS)
 
 
-def _stated(**properties):
+def _stated(relation=None, **properties):
     ann = {"type": "Person", "name": "Ann", "properties": properties}
-    knows = {**KNOWS, "properties": {**properties, "since": "2019"}}
+    knows = {**KNOWS, "properties": {**properties, "since": "2019"}, **(relation or {})}
     return {"entities": [ann, {"type": "Person", "name": "Bob"}], "relations": [knows]}
+
+
+def _person(name, **fields):
+    return {"entities": [{"type": "Person", "name": name, **fields}]}
 
 
 async def _end_and_prune(g):
@@ -400,6 +404,13 @@ HIDDEN = {
     "prune": _end_and_prune,
     "delete-entity": lambda g: g.entities.delete("person:ann"),
     "delete-twice": _delete_twice,
+    "replace": lambda g: g.insert.text(
+        "Ann knows Bob.", source_id="crm", facts=_stated(ssn=f"{SSN}-2"), replace_source=True
+    ),
+    "restate": lambda g: g.insert.facts(_stated(ssn=f"{SSN}-2"), source_id="crm"),
+    "resolve": lambda g: g.insert.facts(
+        _person("Annie", aliases=["Ann"], properties={"ssn": "none"}), source_id="wiki"
+    ),
 }
 
 
@@ -414,6 +425,18 @@ def test_2128_sources_erase_takes_back_values_whose_evidence_an_earlier_write_re
     assert [row for row in rows if SSN in row] == []
     assert SSN not in run(g.diff("2000-01-01")).model_dump_json()
     assert any("2019" in row for row in rows)
+
+
+def test_2128_sources_erase_takes_back_what_a_dedupe_moved_onto_the_kept_relation():
+    g = fresh_graph("sources-erase-dedupe")
+    run(g.insert.facts(_stated({"id": "relation:one"}), source_id="wiki"))
+    run(g.insert.facts(_stated({"id": "relation:two"}, ssn=SSN), source_id="crm"))
+    run(g.maintenance.dedupe_relations(dry_run=False))
+    [kept] = run(g.relations.list()).items
+    assert kept.properties == {"ssn": SSN, "since": "2019"}
+    run(g.sources.erase("crm"))
+    assert [row for row in run(g.export_snapshot()) if SSN in row.model_dump_json()] == []
+    assert run(g.relations.get(kept.id)).properties == {"since": "2019"}
 
 
 def test_2128_sources_erase_goes_back_to_the_newest_value_left_in_a_tombstone():

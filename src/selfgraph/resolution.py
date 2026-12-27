@@ -1191,6 +1191,7 @@ class Resolution:
     warnings: list[InsertWarning] = field(default_factory=list)
     via: dict[str, dict[str, None]] = field(default_factory=dict)
     entity_via: dict[str, dict[str, None]] = field(default_factory=dict)
+    entity_stated: dict[str, dict[str, Any]] = field(default_factory=dict)
     held: list[tuple[MergeRewrite, list[EvidenceInput]]] = field(default_factory=list)
     bridges: list[tuple[str, str, str, float, str]] = field(default_factory=list)
 
@@ -1686,9 +1687,12 @@ async def plan_resolution(
     if not mapping:
         return Resolution(facts)
     entity_via: dict[str, dict[str, None]] = {}
-    for i, (_, eid, _, _) in enumerate(keyed):
-        target, statement = (entities[i].id, redirected[i]) if i in redirected else (eid, _ops.DIRECT)
+    entity_stated: dict[str, dict[str, Any]] = {}
+    for i, (ent, eid, _, ename) in enumerate(keyed):
+        target, statement = (cast(str, entities[i].id), redirected[i]) if i in redirected else (eid, _ops.DIRECT)
         entity_via.setdefault(target, {})[statement] = None
+        said = _ops.stated_values(ent.properties, [*ent.aliases, ename])
+        entity_stated[target] = _ops._add_values(entity_stated.get(target, {}), said)
     warnings: list[InsertWarning] = []
     via: dict[str, dict[str, None]] = {}
     held: list[tuple[MergeRewrite, list[EvidenceInput]]] = []
@@ -1699,6 +1703,7 @@ async def plan_resolution(
         warnings,
         via,
         entity_via,
+        entity_stated,
         held,
         bridges,
     )
@@ -1728,7 +1733,16 @@ def trim_resolution(resolution: Resolution, kept: Extraction) -> Resolution:
     warnings = [w for w in resolution.warnings if any(f"join {eid} to itself" in w.message for eid in entities)]
     candidates = {merge.absorbed_id for merge in merges}
     bridges = [bridge for bridge in resolution.bridges if bridge[0] in candidates]
-    return Resolution(kept, merges, warnings, resolution.via, resolution.entity_via, resolution.held, bridges)
+    return Resolution(
+        kept,
+        merges,
+        warnings,
+        resolution.via,
+        resolution.entity_via,
+        resolution.entity_stated,
+        resolution.held,
+        bridges,
+    )
 
 
 def _rid_of(rel: RelationInput) -> str:

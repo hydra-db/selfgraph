@@ -1055,13 +1055,24 @@ def stated_values(properties: Mapping[str, Any] | None = None, aliases: Iterable
 def _add_values(held: Mapping[str, Any], more: Mapping[str, Any]) -> dict[str, Any]:
     """Add one statement's values to those an evidence record holds, a later property value winning.
 
+    A value that lost to a later one is kept under earlier, since the target's history still holds it.
+
     @param held (Mapping[str, Any]): the values held.
     @param more (Mapping[str, Any]): the values added.
-    @return (dict[str, Any]): properties and aliases, each left out when empty.
+    @return (dict[str, Any]): properties, aliases, and earlier property values, each left out when empty.
     """
     properties = {**held.get("properties", {}), **more.get("properties", {})}
     aliases = _dedup_list([*held.get("aliases", []), *more.get("aliases", [])])
-    return {k: v for k, v in (("properties", properties), ("aliases", aliases)) if v}
+    said, added = _values_by_key(held), _values_by_key(more)
+    earlier = {}
+    for key, value in properties.items():
+        lost: list[Any] = []
+        for old in (*said.get(key, []), *added.get(key, [])):
+            if not any(_json_equal(old, other) for other in (value, *lost)):
+                lost.append(old)
+        if lost:
+            earlier[key] = lost
+    return {k: v for k, v in (("properties", properties), ("aliases", aliases), ("earlier", earlier)) if v}
 
 
 def _values_by_key(values: Mapping[str, Any]) -> dict[str, list[Any]]:
@@ -1070,14 +1081,15 @@ def _values_by_key(values: Mapping[str, Any]) -> dict[str, list[Any]]:
     @param values (Mapping[str, Any]): the values, as _add_values returns them.
     @return (dict[str, list[Any]]): the values by property key.
     """
-    return {key: [value] for key, value in values.get("properties", {}).items()}
+    earlier = values.get("earlier", {})
+    return {key: [*earlier.get(key, []), value] for key, value in values.get("properties", {}).items()}
 
 
 def evidence_values(props: Mapping[str, Any]) -> dict[str, Any]:
     """The property values and aliases a stored evidence row's statements gave its target.
 
     @param props (Mapping[str, Any]): the stored evidence row.
-    @return (dict[str, Any]): properties and aliases, empty for a row that recorded none.
+    @return (dict[str, Any]): properties, aliases, and earlier property values, empty for a row that recorded none.
     """
     return _stored_json(props, "values_json", {}, dict)
 
@@ -4997,6 +5009,7 @@ async def update_relation(
     remove_properties: list[str],
     event_time: datetime | None,
     evidence: list[Evidence] | None,
+    values: list[dict[str, Any]] | None = None,
     schema_check: SchemaCheck | None = None,
     contradiction: str = "off",
     caps: Mapping[str, RelationCap] | None = None,
@@ -5010,6 +5023,7 @@ async def update_relation(
     @param remove_properties (list[str]): property keys to drop.
     @param event_time (datetime | None): new valid time.
     @param evidence (list[Evidence] | None): evidence to merge.
+    @param values (list[dict[str, Any]] | None): the values each evidence record states, or None for none.
     @param schema_check (SchemaCheck | None): checks the resulting relation against the schema before the write.
     @param contradiction (str): the endpoint contradiction mode, as update_relations takes it.
     @param caps (Mapping[str, RelationCap] | None): the schema's max_count limits, or None without a schema.
@@ -5020,6 +5034,7 @@ async def update_relation(
         "remove_properties": remove_properties,
         "event_time": event_time,
         "evidence": evidence,
+        "values": values,
     }
     updated = await update_relations(
         runner, ns, [(rid, change)], schema_check=schema_check, contradiction=contradiction, caps=caps
@@ -5046,7 +5061,8 @@ async def update_relations(
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param updates (list[tuple[str, Mapping[str, Any]]]): (relation id, change) pairs, each id at most once; a change
-        holds set_properties, remove_properties, event_time, and evidence.
+        holds set_properties, remove_properties, event_time, and evidence, with the values each record states in
+        values when there are any.
     @param schema_check (SchemaCheck | None): checks the resulting relations against the schema before the write,
         given the stored versions too so only violations the updates introduce count.
     @param contradiction (str): "supersede" settles the endpoints again when event_time moves or the new revision of
@@ -5080,7 +5096,8 @@ async def update_relations(
 
     async def plan() -> tuple[list[tuple[str, dict]], dict[str, int]]:
         cited = [(rid, ev) for rid, (*_, evidence) in zip(rids, changes, strict=True) for ev in evidence or []]
-        return await _plan_evidence(runner, ns, cited, new_targets=set())
+        values = [v for _, change in updates for v in change.get("values") or [{}] * len(change.get("evidence") or [])]
+        return await _plan_evidence(runner, ns, cited, new_targets=set(), values=values)
 
     stored, planned = await _lock_current_relations(runner, ns, rids, plan)
     currents = {rid: _relation_of(edge) for rid, edge in stored.items()}

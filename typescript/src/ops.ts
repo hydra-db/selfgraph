@@ -904,6 +904,8 @@ export function movedVia(row: Props, statements: readonly string[]): string[] {
 export interface StatedValues {
   properties?: JsonObject;
   aliases?: string[];
+  /** The values that lost to a later one, by key, oldest first. */
+  earlier?: Record<string, JsonObject[string][]>;
 }
 
 /** Property values by key, oldest first. */
@@ -924,16 +926,28 @@ export function statedValues(properties?: Props | null, aliases: readonly string
 /**
  * Add one statement's values to those an evidence record holds, a later property value winning.
  *
+ * A value that lost to a later one is kept under earlier, since the target's history still holds it.
+ *
  * @param held (StatedValues): the values held.
  * @param more (StatedValues): the values added.
- * @return (StatedValues): properties and aliases, each left out when empty.
+ * @return (StatedValues): properties, aliases, and earlier property values, each left out when empty.
  */
-function addValues(held: StatedValues, more: StatedValues): StatedValues {
+export function addValues(held: StatedValues, more: StatedValues): StatedValues {
   const properties = { ...held.properties, ...more.properties };
   const aliases = dedupList([...(held.aliases ?? []), ...(more.aliases ?? [])]);
+  const [said, added] = [valuesByKey(held), valuesByKey(more)];
+  const earlier: ValuesByKey = new Map();
+  for (const [key, value] of Object.entries(properties)) {
+    const lost: JsonObject[string][] = [];
+    for (const old of [...(said.get(key) ?? []), ...(added.get(key) ?? [])]) {
+      if (![value, ...lost].some((other) => deepEqual(old, other))) lost.push(old);
+    }
+    if (lost.length) earlier.set(key, lost);
+  }
   return {
     ...(Object.keys(properties).length ? { properties } : {}),
     ...(aliases.length ? { aliases } : {}),
+    ...(earlier.size ? { earlier: Object.fromEntries(earlier) } : {}),
   };
 }
 
@@ -944,14 +958,17 @@ function addValues(held: StatedValues, more: StatedValues): StatedValues {
  * @return (ValuesByKey): the values by property key.
  */
 function valuesByKey(values: StatedValues): ValuesByKey {
-  return new Map(Object.entries(values.properties ?? {}).map(([key, value]) => [key, [value]]));
+  const earlier = new Map(Object.entries(values.earlier ?? {}));
+  return new Map(
+    Object.entries(values.properties ?? {}).map(([key, value]) => [key, [...(earlier.get(key) ?? []), value]]),
+  );
 }
 
 /**
  * The property values and aliases a stored evidence row's statements gave its target.
  *
  * @param props (Props): the stored evidence row.
- * @return (StatedValues): properties and aliases, empty for a row that recorded none.
+ * @return (StatedValues): properties, aliases, and earlier property values, empty for a row that recorded none.
  */
 export function evidenceValues(props: Props): StatedValues {
   return loadsStored<StatedValues>(props, "values_json", {}, "object");
@@ -5231,6 +5248,8 @@ export interface UpdateRelationArgs {
   remove_properties: readonly string[];
   event_time?: DateTimeInput | null;
   evidence?: Evidence[] | null;
+  /** The values each evidence record states, when there are any. */
+  values?: readonly StatedValues[];
 }
 
 /**
@@ -5386,6 +5405,7 @@ export async function updateRelations(
       ns,
       updates.flatMap(([rid, args]) => (args.evidence ?? []).map((ev) => [rid, ev] as const)),
       new Set(),
+      { values: updates.flatMap(([, args]) => args.values ?? (args.evidence ?? []).map(() => ({}))) },
     );
   const [stored, planned] = await lockCurrentRelations(runner, ns, rids, plan);
   const currents = new Map([...stored].map(([rid, edge]) => [rid, relationOf(edge)]));
