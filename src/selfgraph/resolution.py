@@ -1932,7 +1932,6 @@ def _encode_merge(ns: str, rec: MergeRecord) -> dict[str, Any]:
         "rewrite_entries": len(rec.rewrites),
         "created_at": to_iso(rec.created_at),
         "reverted_at": to_iso(rec.reverted_at),
-        "moved_json": None,
     }
 
 
@@ -2007,7 +2006,7 @@ def _decode_merge(props: dict[str, Any], entries: Sequence[dict[str, Any]] = ())
 
 
 async def _write_merges(
-    runner: GraphPrimitives, ns: str, records: list[MergeRecord], stored: dict[str, list[dict[str, Any]]]
+    runner: GraphPrimitives, ns: str, records: list[MergeRecord], stored: dict[str, list[dict[str, Any]]], **also: Any
 ) -> None:
     """Write merge records, rewriting only the entry rows that are new or changed, so a repeat costs its own rows.
 
@@ -2015,12 +2014,13 @@ async def _write_merges(
     @param ns (str): namespace.
     @param records (list[MergeRecord]): the records to store.
     @param stored (dict[str, list[dict[str, Any]]]): each already stored record's entry rows, by id.
+    @param also (Any): more properties to set on every record node.
     @return (None): nothing.
     """
     nodes, entries = [], []
     for rec in records:
         rows = stored.get(rec.id, [])
-        nodes.append((rec.id, _encode_merge(ns, rec)))
+        nodes.append((rec.id, {**_encode_merge(ns, rec), **also}))
         have = {row["id"]: row.get("value_json") for row in rows}
         entries += [(eid, row) for eid, row in _entry_rows(ns, rec).items() if have.get(eid) != row["value_json"]]
     await _ops._precheck_nodes(runner, ns, L_MERGE_ENTRY, entries)
@@ -2147,7 +2147,7 @@ async def save_merges(
                 }
             )
         records.append(rec)
-    await _write_merges(runner, ns, records, entries)
+    await _write_merges(runner, ns, records, entries, moved_json=None)
     return records
 
 
@@ -3006,7 +3006,8 @@ async def _record_moved(runner: GraphPrimitives, ns: str, node: dict[str, Any], 
     @param ns (str): namespace.
     @param node (dict[str, Any]): the merge record node.
     @param rec (MergeRecord): the record.
-    @return (dict[str, Any]): the node with moved_json: the sources, and the statements each made.
+    @return (dict[str, Any]): the node with moved_json: the sources, the statements each made, and what each target goes
+        back to.
     """
     if node.get("moved_json"):
         return node
@@ -3017,7 +3018,8 @@ async def _record_moved(runner: GraphPrimitives, ns: str, node: dict[str, Any], 
     if not sources:
         return node
     stated = [row for rows_of in _ops._statements(rows).values() for row in rows_of]
-    moved = {"sources": sorted(sources), "rows": stated}
+    back = [[rw.id, _rewrite_key(rw)[2]] for rw in rec.rewrites if rw.kind == "relation"]
+    moved = {"sources": sorted(sources), "rows": stated, "back": [[rec.survivor_id, rec.absorbed_id], *back]}
     node = {**node, "moved_json": _dumps(moved)}
     await runner.upsert_nodes(ns, L_MERGE, [(rec.id, node)])
     return node
@@ -4200,10 +4202,7 @@ async def unmerge(
             remove_external_ids=rec.added_external_ids,
         )
     reverted = rec.model_copy(update={"reverted_at": at})
-    await _write_merges(runner, ns, [reverted], {rec.id: entries})
-    if moved_json or any(part.stay or part.carried for part in planned):
-        node = {**_encode_merge(ns, reverted), "undo_json": None, "moved_json": moved_json}
-        await runner.upsert_nodes(ns, L_MERGE, [(rec.id, node)])
+    await _write_merges(runner, ns, [reverted], {rec.id: entries}, undo_json=None, moved_json=moved_json)
     if held is None:
         entity.outcome = "created"
     _ops.stamp_outcomes([entity, survivor, *relations, *preferences, *decisions], at)

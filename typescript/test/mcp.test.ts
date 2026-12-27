@@ -271,7 +271,14 @@ it("graph_diff returns stored changes and validates the window", async () => {
     { since: "1900-01-01", entity: "tool:anvil", timeline: true },
   );
   expect(timeline.events.map((e) => [e.change, e.record.id])).toEqual([["entity_created", "tool:anvil"]]);
-  expect(Object.keys(timeline).sort()).toEqual(["events", "limitations", "next_cursor", "since", "until"]);
+  expect(Object.keys(timeline).sort()).toEqual([
+    "events",
+    "limitation_codes",
+    "limitations",
+    "next_cursor",
+    "since",
+    "until",
+  ]);
 });
 
 it("retrieve sends context and seed ids, and the subgraph only on request", async () => {

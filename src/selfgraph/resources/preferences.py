@@ -227,6 +227,8 @@ class Preferences(Resource):
     async def delete(self, id: str, **options: Unpack[_NoOptions]) -> DeleteResult:
         """Delete a preference and every version of it.
 
+        The opposite stance it retired is current again when a current source or a hand write still states it.
+
         @param id (str): the preference id.
         @return (DeleteResult): the count of preference versions removed; raises NotFoundError when the id is unknown.
         """

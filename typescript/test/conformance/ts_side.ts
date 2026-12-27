@@ -4688,12 +4688,14 @@ async function sourcesErase(graph: SelfGraph): Promise<object> {
   await past.relations.delete(ids.relationId(works.from_entity, works.type, works.to_entity));
   const recorded = async () => {
     const field = async (label: string, name: string) =>
-      (await past.store.matchNodes(past.namespace, label)).map((row) => (row[name] as string | undefined) ?? "");
+      (await past.store.matchNodes(past.namespace, label))
+        .map((row) => ((row[name] as string | undefined) ?? "").replace(/"(until|created_at)": "[^"]*"/g, ""))
+        .sort(comparePy);
     return [
-      (await field("Evidence", "values_json")).sort(comparePy),
-      (await field("EntityMerge", "moved_json")).sort(comparePy),
-      (await field("Tombstone", "stated_json")).sort(comparePy),
-      (await field("Entity", "history_json")).map((v) => v.replace(/"until": "[^"]*"/g, "")).sort(comparePy),
+      await field("Evidence", "values_json"),
+      await field("EntityMerge", "moved_json"),
+      await field("Tombstone", "stated_json"),
+      await field("Entity", "history_json"),
     ];
   };
   const before = await recorded();
@@ -5595,6 +5597,27 @@ async function sourceRestoreBoundaries(graph: SelfGraph): Promise<unknown[]> {
   return result;
 }
 
+async function restatedStance(graph: SelfGraph): Promise<unknown[]> {
+  const pref = { subject_entity: "person:robert", key: "shell", value_entity: "tool:c" };
+  const out: unknown[] = [];
+  let last = "";
+  for (const [source_id, stance] of [
+    ["a", "preference"],
+    ["b", "disinterest"],
+    ["a", "preference"],
+    ["c", "preference"],
+    ["d", "disinterest"],
+  ] as const) {
+    const stated = await graph.insert.facts({ preferences: [{ ...pref, stance }] }, { source_id });
+    out.push(stated.preferences.map((p) => [p.id, p.revision, p.is_current]));
+    out.push(stated.warnings.map((w) => w.code));
+    last = stated.preferences[0]!.id;
+  }
+  await graph.preferences.delete(last);
+  const listed = (await graph.preferences.list("person:robert", { key: "shell" })).items;
+  return [...out, listed.map((p) => [p.id, p.revision])];
+}
+
 export async function write(graph: SelfGraph): Promise<Record<string, unknown>> {
   const out: Record<string, unknown> = {};
   const storedErrors: unknown[] = [];
@@ -6104,6 +6127,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   });
   const left = await joined.entities.merge("person:robert", "person:rob");
   out.merge_conflicts = left.warnings.map((w) => [w.code, w.message]);
+  out.restated_stance = await restatedStance(joined);
   const keeps = new SelfGraph(graph.store, {
     namespace: `${graph.namespace}_merge_retired`,
     resolver: "exact",
@@ -7009,7 +7033,7 @@ async function placeholders(graph: SelfGraph): Promise<unknown> {
   const actor = await sched.entities.create("Alice", "Person");
   await sched.decisions.create("Ship now", { actor_entity: actor.id, event_time: "2020-01-01" });
   await sched.decisions.create("Use SQLite", { actor_entity: actor.id, event_time: "2099-01-01" });
-  out.scheduled_decision_readiness = (await sched.readiness()).counts.decisions;
+  out.scheduled_decision_readiness = (await sched.readiness()).counts?.decisions;
   out.scheduled_decision_stored = (await sched.decisions.list()).items.map((d) => d.title).sort();
   return toJsonable(out);
 }
@@ -7390,6 +7414,11 @@ async function searchHits(graph: SelfGraph): Promise<Record<string, unknown>> {
   }
   const ranked = await g.retrieve("Ann parser", { rerank: "lexical", numbered: true });
   out.ranked_context = ranked.evidence!.map((e) => [e.kind, e.id, e.text]);
+  const explained = await g.search("charge card", { rerank: "lexical", explain: true });
+  out.explained = explained.hits.map((h) => [h.id, h.parts ?? null]);
+  const seeded = await g.retrieve("charge card", { rerank: "lexical", explain: true });
+  out.explained_seeds = seeded.seeds.map((s) => [s.id, s.parts ?? null]);
+  out.rerank_scores = seeded.context_records.map((r) => [r.id, r.score, r.start_offset, r.metadata]);
   const acc = new SelfGraph(graph.store, { namespace: `${graph.namespace}_acc` });
   const corpus = [
     "kappa beta epsilon beta theta theta theta.",

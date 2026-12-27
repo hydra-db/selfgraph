@@ -1,11 +1,11 @@
 import asyncio
 
-from selfgraph import LLMConfig, Neo4jStore, SelfGraph
+from selfgraph import LLMConfig, SelfGraph, SQLiteStore
 
 
 async def main() -> None:
     async with SelfGraph(
-        store=Neo4jStore("bolt://localhost:7687", auth=("neo4j", "password")),
+        store=SQLiteStore(":memory:"),
         llm=LLMConfig(provider="openai", model="gpt-4o-mini"),
     ) as graph:
         await graph.insert.text(

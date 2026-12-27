@@ -100,6 +100,7 @@ export async function diffWindows(graph: SelfGraph): Promise<unknown> {
       unmerged: d.entities_unmerged.map((m) => m.id),
       sources: d.source_versions_added.map((v) => [v.source_id, v.id]),
       limitations: d.limitations,
+      limitation_codes: d.limitation_codes,
     });
   }
   return out;

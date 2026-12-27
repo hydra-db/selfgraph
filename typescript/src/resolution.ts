@@ -2122,7 +2122,6 @@ function encodeMerge(ns: string, rec: MergeRecord): Props {
     rewrite_entries: rec.rewrites.length,
     created_at: toIso(rec.created_at),
     reverted_at: toIso(rec.reverted_at),
-    moved_json: null,
   };
 }
 
@@ -2223,18 +2222,20 @@ function decodeMerge(props: Props, entries: readonly Props[] = []): MergeRecord 
  * @param ns (string): the namespace.
  * @param records (readonly MergeRecord[]): the records to store.
  * @param stored (ReadonlyMap<string, Props[]>): each already stored record's entry rows, by id.
+ * @param also (Props): more properties to set on every record node.
  */
 async function writeMerges(
   runner: Runner,
   ns: string,
   records: readonly MergeRecord[],
   stored: ReadonlyMap<string, Props[]>,
+  also: Props = {},
 ): Promise<void> {
   const nodes: Array<readonly [string, Props]> = [];
   const entries: Array<readonly [string, Props]> = [];
   for (const rec of records) {
     const rows = stored.get(rec.id) ?? [];
-    nodes.push([rec.id, encodeMerge(ns, rec)]);
+    nodes.push([rec.id, { ...encodeMerge(ns, rec), ...also }]);
     const have = new Map(rows.map((row) => [row.id as string, row.value_json]));
     for (const [id, row] of entryRows(ns, rec)) if (have.get(id) !== row.value_json) entries.push([id, row]);
   }
@@ -2367,7 +2368,7 @@ export async function saveMerges(
     }
     records.push(rec);
   }
-  await writeMerges(runner, ns, records, entries);
+  await writeMerges(runner, ns, records, entries, { moved_json: null });
   return records;
 }
 
@@ -4102,7 +4103,7 @@ async function staysRetired(runner: Runner, ns: string, latest: Relation): Promi
  * @param ns (string): the namespace.
  * @param node (Props): the merge record node.
  * @param rec (MergeRecord): the record.
- * @return (Promise<[Props, string | null]>): the node, and its moved_json: the sources, and the statements each made.
+ * @return (Promise<[Props, string | null]>): the node, and its moved_json: the sources, the statements each made, and what each target goes back to.
  */
 async function recordMoved(runner: Runner, ns: string, node: Props, rec: MergeRecord): Promise<[Props, string | null]> {
   if (node.moved_json) return [node, node.moved_json as string];
@@ -4118,6 +4119,12 @@ async function recordMoved(runner: Runner, ns: string, node: Props, rec: MergeRe
   const moved: ops.MovedValues = {
     sources: [...sources].sort(comparePy),
     rows: [...ops.statementsOf(rows).values()].flat(),
+    back: [
+      [rec.survivor_id, rec.absorbed_id],
+      ...rec.rewrites
+        .filter((rw) => rw.kind === "relation")
+        .map((rw): [string, string] => [rw.id, ridOf(parseOrThrow(RelationInput, rw.original, "relation"))]),
+    ],
   };
   const movedJson = dumps(moved);
   const saved = { ...node, moved_json: movedJson };
@@ -4584,11 +4591,8 @@ export async function unmerge(
       )
     : null;
   const reverted: MergeRecord = { ...rec, reverted_at: at };
-  await writeMerges(runner, ns, [reverted], new Map([[rec.id, entries]]));
-  if (movedJson || plan.some((part) => part.stay.length || part.carried.length)) {
-    const written = { ...encodeMerge(ns, reverted), undo_json: null, moved_json: movedJson };
-    await runner.upsertNodes(ns, L_MERGE, [[rec.id, written]]);
-  }
+  const also = { undo_json: null, moved_json: movedJson };
+  await writeMerges(runner, ns, [reverted], new Map([[rec.id, entries]]), also);
   const restoredRelations: Relation[] = [];
   for (const rid of new Set(relations.map((rel) => rel.id))) {
     const [latest] = await ops.listRelationVersions(runner, ns, rid, true);

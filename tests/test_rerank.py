@@ -123,6 +123,14 @@ def test_diversity_moves_repeated_records_down_before_the_budget(rerank):
     assert all(len(found.context_records) < len(NOTES) for found in tight)
 
 
+def test_context_records_carry_the_rerank_score_only_when_a_tier_ran():
+    g = places(reranker=Reranker())
+    ranked = run(g.retrieve("Ann", numbered=True)).context_records
+    assert [r.score for r in ranked] == [float(len(r.text)) for r in ranked]
+    for options in ({"rerank": "off"}, {"rerank": "off", "diversity": 0.5}):
+        assert {r.score for r in run(g.retrieve("Ann", **options)).context_records} == {None}
+
+
 def test_diversity_scales_reranker_scores_too_far_apart_to_subtract():
     g = notes(fresh_graph("rerank", extractor=NoEntities(), reranker=Reranker([1e308, 9e307, 8e307, -1e308])))
     assert [r.text for r in run(g.retrieve("Ann Paris office", diversity=0.8)).context_records] == VARIED

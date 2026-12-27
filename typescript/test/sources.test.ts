@@ -12,7 +12,7 @@ import {
   ValidationError,
 } from "../src/index.js";
 import { quoteCheck } from "../src/provenance.js";
-import { forEachStore, freshGraphs, SINGLE_EMPLOYER, type StoreSpec } from "./helpers.js";
+import { countStoreWrites, forEachStore, freshGraphs, SINGLE_EMPLOYER, type StoreSpec } from "./helpers.js";
 
 const PEOPLE = [
   { type: "Person", name: "Ann" },
@@ -95,6 +95,28 @@ const hidden: Record<string, (g: SelfGraph) => Promise<unknown>> = {
   },
   resolve: (g) =>
     g.insert.facts(person("Annie", { aliases: ["Ann"], properties: { ssn: "none" } }), { source_id: "wiki" }),
+};
+
+const mergeAnnie = async (g: SelfGraph) => {
+  await g.insert.facts(stated(), { source_id: "wiki" });
+  for (const source_id of ["crm", "hr"]) {
+    const properties = { pin: SSN, [source_id]: `${SSN}-${source_id}` };
+    const relations = [
+      { from_entity: "person:annie", type: source_id.toUpperCase(), to_entity: "person:bob", properties },
+    ];
+    await g.insert.facts({ ...person("Annie", { properties }), relations }, { source_id });
+  }
+  return (await g.entities.merge("person:ann", "person:annie")).merges[0]!.id;
+};
+const eraseBoth = async (g: SelfGraph) => {
+  for (const [source, left] of [
+    ["crm", true],
+    ["hr", false],
+  ] as const) {
+    await g.sources.erase(source);
+    const kept = JSON.stringify(await g.exportSnapshot());
+    expect([kept.includes(`${SSN}-${source}`), kept.includes(SSN)]).toEqual([false, left]);
+  }
 };
 
 it("stops looking for a quote once its repeats settle the answer", () => {
@@ -399,17 +421,33 @@ function suite(spec: StoreSpec): void {
     expect((await g.relations.get(kept[0]!.id))!.properties).toEqual({ since: "2019" });
   });
 
-  it("keeps a value another source states of a deleted relation (#2128)", async () => {
+  it("goes back to the newest value left in a tombstone (#2128)", async () => {
     const g = open();
-    for (const source_id of ["wiki", "crm"]) await g.insert.facts(stated({ desk: "4B" }), { source_id });
+    for (const [source_id, desk] of Object.entries({ "z-old": "1A", "a-new": "2B", crm: SSN })) {
+      await g.insert.facts(stated({ desk }), { source_id });
+    }
     await g.relations.delete(knowsId);
-    await g.sources.erase("crm");
-    const tombstones = (await g.exportSnapshot())
-      .map((row) => JSON.stringify(row))
-      .filter((r) => r.includes("Tombstone"));
-    expect(tombstones.join()).toContain("4B");
-    await g.sources.erase("wiki");
-    expect(JSON.stringify(await g.exportSnapshot())).not.toContain("4B");
+    const left = { crm: ["1A", "2B", "2B"], "a-new": ["1A", "1A", "1A"], "z-old": [undefined, undefined, undefined] };
+    for (const [source, desks] of Object.entries(left)) {
+      await g.sources.erase(source);
+      const rows = (await g.exportSnapshot()) as Array<{ props?: Record<string, unknown> }>;
+      const tombstone = rows.find((row) => row.props?.versions_json)!.props!;
+      const versions = JSON.parse(tombstone.versions_json as string) as Array<{ properties_json: string }>;
+      expect(versions.map((v) => JSON.parse(v.properties_json).desk)).toEqual(desks);
+    }
+  });
+
+  it("takes back what an unmerge left for each source in turn (#2128)", async () => {
+    const clean = open();
+    const id = await mergeAnnie(clean);
+    const writes = await countStoreWrites(clean, null, async () => void (await clean.entities.unmerge(id)));
+    await eraseBoth(clean);
+    for (let cut = 0; cut < (spec.transactional ? 0 : writes.length); cut++) {
+      const g = open();
+      const merge = await mergeAnnie(g);
+      await countStoreWrites(g, cut, () => expect(g.entities.unmerge(merge)).rejects.toThrow("connection lost"));
+      await eraseBoth(g);
+    }
   });
 
   it.each(Object.keys(hidden))("takes back values whose evidence an earlier %s removed (#2128)", async (how) => {

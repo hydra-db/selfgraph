@@ -1,7 +1,8 @@
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from helpers import AUTO_COMMIT, WORKS_AT_SPEC, fresh_graph, run
+from helpers import AUTO_COMMIT, WORKS_AT_SPEC, cut_store_write, fresh_graph, run
 
 import selfgraph.resources.sources as sources_mod
 from selfgraph import (
@@ -461,15 +462,46 @@ def test_2128_sources_erase_takes_back_what_a_dedupe_moved_onto_the_kept_relatio
     assert run(g.relations.get(kept.id)).properties == {"since": "2019"}
 
 
-def test_2128_sources_erase_keeps_a_value_another_source_states_of_a_deleted_relation():
-    g = fresh_graph("sources-erase-shared-tombstone")
-    for source in ("wiki", "crm"):
-        run(g.insert.facts(_stated(desk="4B"), source_id=source))
+def test_2128_sources_erase_goes_back_to_the_newest_value_left_in_a_tombstone():
+    g = fresh_graph("sources-erase-newest")
+    for source, desk in (("z-old", "1A"), ("a-new", "2B"), ("crm", SSN)):
+        run(g.insert.facts(_stated(desk=desk), source_id=source))
     run(g.relations.delete(KNOWS_ID))
-    run(g.sources.erase("crm"))
-    assert "4B" in str([row.model_dump() for row in run(g.export_snapshot()) if "Tombstone" in row.model_dump_json()])
-    run(g.sources.erase("wiki"))
-    assert "4B" not in str([row.model_dump() for row in run(g.export_snapshot())])
+    for source, left in (("crm", ["1A", "2B", "2B"]), ("a-new", ["1A", "1A", "1A"]), ("z-old", [None] * 3)):
+        run(g.sources.erase(source))
+        [tombstone] = [row.props for row in run(g.export_snapshot()) if "versions_json" in row.model_dump_json()]
+        kept = [json.loads(v["properties_json"]).get("desk") for v in json.loads(tombstone["versions_json"])]
+        assert kept == left
+
+
+def _annie(g):
+    run(g.insert.facts(_stated(), source_id="wiki"))
+    for source in ("crm", "hr"):
+        pins = {"pin": SSN, source: f"{SSN}-{source}"}
+        rel = {"from_entity": "person:annie", "type": source.upper(), "to_entity": "person:bob", "properties": pins}
+        run(g.insert.facts({**_person("Annie", properties=pins), "relations": [rel]}, source_id=source))
+    return run(g.entities.merge("person:ann", "person:annie")).merges[0].id
+
+
+def _erase_both(g):
+    for source, left in (("crm", True), ("hr", False)):
+        run(g.sources.erase(source))
+        kept = "".join(row.model_dump_json() for row in run(g.export_snapshot()))
+        assert (f"{SSN}-{source}" in kept, SSN in kept) == (False, left)
+
+
+def test_2128_sources_erase_takes_back_what_an_unmerge_left_for_each_source_in_turn(monkeypatch):
+    g = fresh_graph("sources-erase-undone")
+    merge = _annie(g)
+    with cut_store_write(g, monkeypatch) as writes:
+        run(g.entities.unmerge(merge))
+    _erase_both(g)
+    for cut in range(len(writes) if AUTO_COMMIT else 0):
+        g = fresh_graph("sources-erase-cut")
+        merge = _annie(g)
+        with cut_store_write(g, monkeypatch, cut), pytest.raises(ConnectionError):
+            run(g.entities.unmerge(merge))
+        _erase_both(g)
 
 
 def test_sources_erase_keeps_an_alias_another_source_spells_with_an_invisible_character():
