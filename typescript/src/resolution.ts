@@ -2222,18 +2222,20 @@ function decodeMerge(props: Props, entries: readonly Props[] = []): MergeRecord 
  * @param ns (string): the namespace.
  * @param records (readonly MergeRecord[]): the records to store.
  * @param stored (ReadonlyMap<string, Props[]>): each already stored record's entry rows, by id.
+ * @param also (Props): more properties to set on every record node.
  */
 async function writeMerges(
   runner: Runner,
   ns: string,
   records: readonly MergeRecord[],
   stored: ReadonlyMap<string, Props[]>,
+  also: Props = {},
 ): Promise<void> {
   const nodes: Array<readonly [string, Props]> = [];
   const entries: Array<readonly [string, Props]> = [];
   for (const rec of records) {
     const rows = stored.get(rec.id) ?? [];
-    nodes.push([rec.id, encodeMerge(ns, rec)]);
+    nodes.push([rec.id, { ...encodeMerge(ns, rec), ...also }]);
     const have = new Map(rows.map((row) => [row.id as string, row.value_json]));
     for (const [id, row] of entryRows(ns, rec)) if (have.get(id) !== row.value_json) entries.push([id, row]);
   }
@@ -2366,7 +2368,7 @@ export async function saveMerges(
     }
     records.push(rec);
   }
-  await writeMerges(runner, ns, records, entries);
+  await writeMerges(runner, ns, records, entries, { moved_json: null });
   return records;
 }
 
@@ -4093,6 +4095,44 @@ async function staysRetired(runner: Runner, ns: string, latest: Relation): Promi
 }
 
 /**
+ * Save on a merge record which sources' evidence it moved, before an unmerge takes the merge off that evidence.
+ *
+ * eraseSource finds a live merge through the evidence it moved, and an undone one through this. A retry of a cut-off unmerge keeps what the first try saved.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param node (Props): the merge record node.
+ * @param rec (MergeRecord): the record.
+ * @return (Promise<[Props, string | null]>): the node, and its moved_json: the sources, the statements each made, and what each target goes back to.
+ */
+async function recordMoved(runner: Runner, ns: string, node: Props, rec: MergeRecord): Promise<[Props, string | null]> {
+  if (node.moved_json) return [node, node.moved_json as string];
+  const targets = [...new Set([rec.survivor_id, ...rec.rewrites.map((rw) => rw.id)])];
+  const rows = (await ops.nodesWhere(runner, ns, L_EVIDENCE, "target_id", targets)).filter((row) =>
+    ops.evidenceVia(row).some((entry) => entry.split(" ").includes(rec.id)),
+  );
+  const sources = new Set([
+    ...rec.rewrites.flatMap((rw) => rw.evidence.map((ev) => ev.source_id)),
+    ...rows.map((row) => row.source_id as string),
+  ]);
+  if (!sources.size) return [node, null];
+  const moved: ops.MovedValues = {
+    sources: [...sources].sort(comparePy),
+    rows: [...ops.statementsOf(rows).values()].flat(),
+    back: [
+      [rec.survivor_id, rec.absorbed_id],
+      ...rec.rewrites
+        .filter((rw) => rw.kind === "relation")
+        .map((rw): [string, string] => [rw.id, ridOf(parseOrThrow(RelationInput, rw.original, "relation"))]),
+    ],
+  };
+  const movedJson = dumps(moved);
+  const saved = { ...node, moved_json: movedJson };
+  await runner.upsertNodes(ns, L_MERGE, [[rec.id, saved]]);
+  return [saved, movedJson];
+}
+
+/**
  * Reverse one merge: recreate the absorbed entity, drop what it added to the survivor, and move references back.
  *
  * The record is replayed exactly: the absorbed entity gets back the created_at of the merge and the evidence the merge wrote on the survivor, which restores its source_count and leaves the survivor the evidence it had without the merge, a relation the merge dropped as a self-loop is restored with the evidence its rewrite recorded, and a relation the merge created on the survivor is removed with all its
@@ -4190,12 +4230,13 @@ export async function unmerge(
     }
   }
   const at = now();
+  const [node, movedJson] = await recordMoved(runner, ns, props, stored);
   const parted: Parted[] = [];
   for (const rw of movedBack) {
     const versions = rw.kind === "relation" ? found.get(rw.id) : await storedVersions(runner, ns, rw.kind, rw.id);
     parted.push(await partRetired(runner, ns, rw, versions ?? [], rec.id));
   }
-  const plan = (await planned(runner, ns, props, parted, at)).filter((part) => part.back.length);
+  const plan = (await planned(runner, ns, node, parted, at)).filter((part) => part.back.length);
   const parts = plan.filter((part) => part.rw.kind === "relation");
   const relationsMoved = parts.map((part) => part.rw);
   const owned = splitEvidence(
@@ -4550,10 +4591,8 @@ export async function unmerge(
       )
     : null;
   const reverted: MergeRecord = { ...rec, reverted_at: at };
-  await writeMerges(runner, ns, [reverted], new Map([[rec.id, entries]]));
-  if (plan.some((part) => part.stay.length || part.carried.length)) {
-    await runner.upsertNodes(ns, L_MERGE, [[rec.id, { ...encodeMerge(ns, reverted), undo_json: null }]]);
-  }
+  const also = { undo_json: null, moved_json: movedJson };
+  await writeMerges(runner, ns, [reverted], new Map([[rec.id, entries]]), also);
   const restoredRelations: Relation[] = [];
   for (const rid of new Set(relations.map((rel) => rel.id))) {
     const [latest] = await ops.listRelationVersions(runner, ns, rid, true);

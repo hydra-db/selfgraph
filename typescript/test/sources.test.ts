@@ -12,7 +12,7 @@ import {
   ValidationError,
 } from "../src/index.js";
 import { quoteCheck } from "../src/provenance.js";
-import { forEachStore, freshGraphs, SINGLE_EMPLOYER, type StoreSpec } from "./helpers.js";
+import { countStoreWrites, forEachStore, freshGraphs, SINGLE_EMPLOYER, type StoreSpec } from "./helpers.js";
 
 const PEOPLE = [
   { type: "Person", name: "Ann" },
@@ -75,8 +75,48 @@ const hidden: Record<string, (g: SelfGraph) => Promise<unknown>> = {
   },
   replace: (g) => g.insert.text("Ann knows Bob.", { source_id: "crm", facts: again, replace_source: true }),
   restate: (g) => g.insert.facts(again, { source_id: "crm" }),
+  unmerge: async (g) => {
+    await g.insert.facts(person("Annie"), { source_id: "wiki" });
+    const relations = [{ ...KNOWS, from_entity: "person:annie", properties: { pin: SSN } }];
+    await g.insert.facts({ ...person("Annie", { properties: { pin: SSN } }), relations }, { source_id: "crm" });
+    await g.entities.unmerge((await g.entities.merge("person:ann", "person:annie")).merges[0]!.id);
+  },
+  "unmerge-only": async (g) => {
+    const cy = person("Cy", { properties: { pin: SSN } });
+    await g.insert.text("Cy", { source_id: "crm", facts: cy, replace_source: true });
+    const merge = (await g.entities.merge("person:bob", "person:cy")).merges[0]!.id;
+    await g.insert.text("Bob", { source_id: "crm", facts: person("Bob"), replace_source: true });
+    await g.entities.unmerge(merge);
+  },
+  merge: async (g) => {
+    const relations = [{ ...KNOWS, to_entity: "person:robert" }];
+    await g.insert.facts({ ...person("Robert"), relations }, { source_id: "wiki" });
+    await g.entities.merge("person:bob", "person:robert");
+  },
   resolve: (g) =>
     g.insert.facts(person("Annie", { aliases: ["Ann"], properties: { ssn: "none" } }), { source_id: "wiki" }),
+};
+
+const mergeAnnie = async (g: SelfGraph) => {
+  await g.insert.facts(stated(), { source_id: "wiki" });
+  for (const source_id of ["crm", "hr"]) {
+    const properties = { pin: SSN, [source_id]: `${SSN}-${source_id}` };
+    const relations = [
+      { from_entity: "person:annie", type: source_id.toUpperCase(), to_entity: "person:bob", properties },
+    ];
+    await g.insert.facts({ ...person("Annie", { properties }), relations }, { source_id });
+  }
+  return (await g.entities.merge("person:ann", "person:annie")).merges[0]!.id;
+};
+const eraseBoth = async (g: SelfGraph) => {
+  for (const [source, left] of [
+    ["crm", true],
+    ["hr", false],
+  ] as const) {
+    await g.sources.erase(source);
+    const kept = JSON.stringify(await g.exportSnapshot());
+    expect([kept.includes(`${SSN}-${source}`), kept.includes(SSN)]).toEqual([false, left]);
+  }
 };
 
 it("stops looking for a quote once its repeats settle the answer", () => {
@@ -394,6 +434,19 @@ function suite(spec: StoreSpec): void {
       const tombstone = rows.find((row) => row.props?.versions_json)!.props!;
       const versions = JSON.parse(tombstone.versions_json as string) as Array<{ properties_json: string }>;
       expect(versions.map((v) => JSON.parse(v.properties_json).desk)).toEqual(desks);
+    }
+  });
+
+  it("takes back what an unmerge left for each source in turn (#2128)", async () => {
+    const clean = open();
+    const id = await mergeAnnie(clean);
+    const writes = await countStoreWrites(clean, null, async () => void (await clean.entities.unmerge(id)));
+    await eraseBoth(clean);
+    for (let cut = 0; cut < (spec.transactional ? 0 : writes.length); cut++) {
+      const g = open();
+      const merge = await mergeAnnie(g);
+      await countStoreWrites(g, cut, () => expect(g.entities.unmerge(merge)).rejects.toThrow("connection lost"));
+      await eraseBoth(g);
     }
   });
 

@@ -4672,13 +4672,19 @@ async function sourcesErase(graph: SelfGraph): Promise<object> {
   const undone = await capped.sources.erase("bad");
   const history = await capped.relations.versions(ids.relationId(works.from_entity, works.type, works.to_entity));
   const past = new SelfGraph(graph.store, { namespace: `${graph.namespace}_erase_past` });
-  const plain = { entities: [{ type: "Person", name: "Ann" }, ...people.slice(1)], relations: [works] };
+  const annie = { type: "Person", name: "Annie" };
+  const plain = { entities: [{ type: "Person", name: "Ann" }, annie, ...people.slice(1)], relations: [works] };
   await past.insert.facts(plain, { source_id: "wiki" });
   for (const pin of ["1", "2"]) {
-    const said = { ...people[0]!, properties: { pin, a: 1 } };
-    const relations = [{ ...works, properties: { pin } }];
-    await past.insert.facts({ entities: [said, ...people.slice(1)], relations }, { source_id: "crm" });
+    const said = [people[0]!, annie].map((person) => ({ ...person, properties: { pin, a: 1 } }));
+    const relations = [works, { ...knows, from_entity: "person:annie" }].map((rel) => ({
+      ...rel,
+      properties: { pin },
+    }));
+    await past.insert.facts({ entities: [...said, ...people.slice(1)], relations }, { source_id: "crm" });
   }
+  const merged = await past.entities.merge("person:ann", "person:annie");
+  await past.entities.unmerge(merged.merges[0]!.id);
   await past.relations.delete(ids.relationId(works.from_entity, works.type, works.to_entity));
   const recorded = async () => {
     const field = async (label: string, name: string) =>
@@ -4687,6 +4693,7 @@ async function sourcesErase(graph: SelfGraph): Promise<object> {
         .sort(comparePy);
     return [
       await field("Evidence", "values_json"),
+      await field("EntityMerge", "moved_json"),
       await field("Tombstone", "stated_json"),
       await field("Entity", "history_json"),
     ];

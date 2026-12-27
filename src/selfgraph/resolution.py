@@ -2006,7 +2006,7 @@ def _decode_merge(props: dict[str, Any], entries: Sequence[dict[str, Any]] = ())
 
 
 async def _write_merges(
-    runner: GraphPrimitives, ns: str, records: list[MergeRecord], stored: dict[str, list[dict[str, Any]]]
+    runner: GraphPrimitives, ns: str, records: list[MergeRecord], stored: dict[str, list[dict[str, Any]]], **also: Any
 ) -> None:
     """Write merge records, rewriting only the entry rows that are new or changed, so a repeat costs its own rows.
 
@@ -2014,12 +2014,13 @@ async def _write_merges(
     @param ns (str): namespace.
     @param records (list[MergeRecord]): the records to store.
     @param stored (dict[str, list[dict[str, Any]]]): each already stored record's entry rows, by id.
+    @param also (Any): more properties to set on every record node.
     @return (None): nothing.
     """
     nodes, entries = [], []
     for rec in records:
         rows = stored.get(rec.id, [])
-        nodes.append((rec.id, _encode_merge(ns, rec)))
+        nodes.append((rec.id, {**_encode_merge(ns, rec), **also}))
         have = {row["id"]: row.get("value_json") for row in rows}
         entries += [(eid, row) for eid, row in _entry_rows(ns, rec).items() if have.get(eid) != row["value_json"]]
     await _ops._precheck_nodes(runner, ns, L_MERGE_ENTRY, entries)
@@ -2146,7 +2147,7 @@ async def save_merges(
                 }
             )
         records.append(rec)
-    await _write_merges(runner, ns, records, entries)
+    await _write_merges(runner, ns, records, entries, moved_json=None)
     return records
 
 
@@ -2995,6 +2996,35 @@ async def _planned(
     return out
 
 
+async def _record_moved(runner: GraphPrimitives, ns: str, node: dict[str, Any], rec: MergeRecord) -> dict[str, Any]:
+    """Save on a merge record which sources' evidence it moved, before an unmerge takes the merge off that evidence.
+
+    erase_source finds a live merge through the evidence it moved, and an undone one through this. A retry of a
+    cut-off unmerge keeps what the first try saved.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param node (dict[str, Any]): the merge record node.
+    @param rec (MergeRecord): the record.
+    @return (dict[str, Any]): the node with moved_json: the sources, the statements each made, and what each target goes
+        back to.
+    """
+    if node.get("moved_json"):
+        return node
+    targets = _ops._dedup_list([rec.survivor_id, *(rw.id for rw in rec.rewrites)])
+    rows = await _ops._nodes_where(runner, ns, L_EVIDENCE, "target_id", targets)
+    rows = [row for row in rows if rec.id in " ".join(_ops.evidence_via(row)).split()]
+    sources = {ev.source_id for rw in rec.rewrites for ev in rw.evidence} | {row["source_id"] for row in rows}
+    if not sources:
+        return node
+    stated = [row for rows_of in _ops._statements(rows).values() for row in rows_of]
+    back = [[rw.id, _rewrite_key(rw)[2]] for rw in rec.rewrites if rw.kind == "relation"]
+    moved = {"sources": sorted(sources), "rows": stated, "back": [[rec.survivor_id, rec.absorbed_id], *back]}
+    node = {**node, "moved_json": _dumps(moved)}
+    await runner.upsert_nodes(ns, L_MERGE, [(rec.id, node)])
+    return node
+
+
 async def _part_evidence(runner: GraphPrimitives, ns: str, parts: Sequence[_Parted]) -> None:
     """Put the evidence of some parted moves, all of it moved back, on the original id, the id that stays, or both.
 
@@ -3778,6 +3808,8 @@ async def unmerge(
         if await _restore_taken(runner, ns, rw, absorbed_id, rec.created_at):
             raise ConflictError(rw.kind.capitalize(), str(rw.original["id"]))
     at = now()
+    props = await _record_moved(runner, ns, props, full)
+    moved_json = props.get("moved_json")
     for rw in (rw for rw in moved_back if rw.kind == "preference"):
         found[rw.id] = await _stored_versions(runner, ns, rw.kind, rw.id)
     planned = [await _part_retired(runner, ns, rw, found.get(rw.id, []), rec.id) for rw in moved_back]
@@ -4170,9 +4202,7 @@ async def unmerge(
             remove_external_ids=rec.added_external_ids,
         )
     reverted = rec.model_copy(update={"reverted_at": at})
-    await _write_merges(runner, ns, [reverted], {rec.id: entries})
-    if any(part.stay or part.carried for part in planned):
-        await runner.upsert_nodes(ns, L_MERGE, [(rec.id, {**_encode_merge(ns, reverted), "undo_json": None})])
+    await _write_merges(runner, ns, [reverted], {rec.id: entries}, undo_json=None, moved_json=moved_json)
     if held is None:
         entity.outcome = "created"
     _ops.stamp_outcomes([entity, survivor, *relations, *preferences, *decisions], at)

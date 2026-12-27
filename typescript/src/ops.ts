@@ -3019,7 +3019,7 @@ function saidOf(rows: Iterable<Props>): Map<string, ValuesByKey> {
  * @param evidence (Iterable<Props>): the stored evidence rows.
  * @return (Map<string, Props[]>): each target's rows, oldest first, leaving out rows with no values.
  */
-function statementsOf(evidence: Iterable<Props>): Map<string, Props[]> {
+export function statementsOf(evidence: Iterable<Props>): Map<string, Props[]> {
   const out = new Map<string, Props[]>();
   for (const { id, target_id, source_id, created_at, values_json } of oldestFirst(evidence)) {
     const kept = { id, target_id, source_id, created_at, values_json };
@@ -7602,6 +7602,7 @@ async function entitiesHeld(
  * @param ns (string): the namespace.
  * @param merges (readonly string[]): the merge record ids.
  * @param skip (ReadonlySet<string>): evidence ids about to be deleted, left as they are.
+ * @param left (ReadonlyMap<string, Props>): what to write over a record, by id, instead of deleting it.
  * @return (void): nothing.
  */
 async function dropMerges(
@@ -7609,6 +7610,7 @@ async function dropMerges(
   ns: string,
   merges: readonly string[],
   skip: ReadonlySet<string>,
+  left: ReadonlyMap<string, Props>,
 ): Promise<void> {
   const [records, entries] = await independentReads(
     runner,
@@ -7633,7 +7635,9 @@ async function dropMerges(
   }
   for (const batch of batches(changed)) await runner.upsertNodes(ns, L_EVIDENCE, batch);
   for (const batch of batches(entries.map(idOf))) await runner.deleteNodes(ns, L_MERGE_ENTRY, batch);
-  for (const batch of batches([...records.keys()])) await runner.deleteNodes(ns, L_MERGE, batch);
+  for (const batch of batches([...left])) await runner.upsertNodes(ns, L_MERGE, batch);
+  const unwanted = [...records.keys()].filter((id) => !left.has(id));
+  for (const batch of batches(unwanted)) await runner.deleteNodes(ns, L_MERGE, batch);
 }
 
 /**
@@ -7762,12 +7766,179 @@ async function unstateDeleted(runner: Runner, ns: string, sourceId: string): Pro
   for (const batch of batches(changed)) await runner.upsertNodes(ns, L_TOMBSTONE, batch);
 }
 
+/** The sources whose evidence an undone merge had moved, the statements each made, what each target goes back to, and whether the unmerge was cut off. */
+export interface MovedValues {
+  sources: string[];
+  rows: Props[];
+  back: Array<[target: string, original: string]>;
+  cut_off?: true;
+}
+
+/**
+ * Read what a merge record keeps of the evidence it moved.
+ *
+ * @param record (Props): the stored merge record node.
+ * @return (MovedValues): the sources and statements, empty for a merge no unmerge touched.
+ */
+function movedOf(record: Props): MovedValues {
+  return { sources: [], rows: [], back: [], ...loadsStored<Partial<MovedValues>>(record, "moved_json", {}, "object") };
+}
+
+/**
+ * The merge records an unmerge undid, or began to, that had moved a source's evidence.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param sourceId (string): the source id.
+ * @return (Promise<Props[]>): the stored merge record nodes.
+ */
+async function undoneMerges(runner: Runner, ns: string, sourceId: string): Promise<Props[]> {
+  const found: Props[] = [];
+  for await (const page of scanNodes(runner, ns, L_MERGE)) {
+    for (const row of page) {
+      if (movedOf(row).sources.includes(sourceId)) found.push(row);
+    }
+  }
+  return found;
+}
+
+/**
+ * Tell whether the unmerge of a merge record never finished, so its survivor may still hold what the merge added.
+ *
+ * @param record (Props): the stored merge record node, from undoneMerges.
+ * @return (boolean): true when it was cut off.
+ */
+function cutOff(record: Props): boolean {
+  return record.reverted_at == null || movedOf(record).cut_off === true;
+}
+
+/**
+ * Cut an undone merge record down to the values other sources gave, so erasing them later still finds those.
+ *
+ * @param record (Props): the stored merge record node, from undoneMerges.
+ * @param sourceId (string): the erased source.
+ * @param at (string): when a cut-off unmerge counts as undone, since the record can no longer be replayed.
+ * @return (Props | null): the record without the absorbed entity, or null when no other source gave a value.
+ */
+function movedByOthers(record: Props, sourceId: string, at: string): Props | null {
+  const moved = movedOf(record);
+  const rows = moved.rows.filter((row) => row.source_id !== sourceId);
+  if (!rows.length) return null;
+  const said = new Set(rows.flatMap((row) => [...valuesByKey(evidenceValues(row)).keys()]));
+  const added = loadsStored<string[]>(record, "added_properties_json", [], "array").filter((key) => said.has(key));
+  const sources = [...new Set(rows.map((row) => row.source_id as string))].sort(comparePy);
+  return {
+    ...record,
+    added_aliases_json: "[]",
+    added_external_ids_json: "[]",
+    source_entries: 0,
+    rewrite_entries: 0,
+    absorbed_json: "{}",
+    added_properties_json: dumps(added),
+    reason: "",
+    source_id: null,
+    undo_json: null,
+    reverted_at: record.reverted_at ?? at,
+    moved_json: dumps({ ...moved, sources, rows, ...(cutOff(record) ? { cut_off: true } : {}) }),
+  };
+}
+
+/**
+ * Take the values undone merges brought from an erased source off what stayed with their survivors.
+ *
+ * A relation another source kept on the survivor loses them in every version. The survivor loses them from the
+ * property sets it held while it was merged, for the keys the merge added, or from every set it holds when the unmerge
+ * was cut off, which may also have restored an original without moving its evidence back.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param sourceId (string): the erased source.
+ * @param undone (readonly Props[]): the merge records, from undoneMerges.
+ * @return (Promise<void>): nothing.
+ */
+async function unstateUndone(runner: Runner, ns: string, sourceId: string, undone: readonly Props[]): Promise<void> {
+  const rows: Props[] = undone.flatMap((record) => {
+    const moved = movedOf(record);
+    const mine = moved.rows.map((row): Props => ({ ...row, merge_id: idOf(record) }));
+    if (!cutOff(record)) return mine;
+    const restored = moved.back.flatMap(([target, original]) =>
+      mine.filter((row) => row.target_id === target).map((row) => ({ ...row, target_id: original })),
+    );
+    return [...mine, ...restored];
+  });
+  const unfinished = new Set(undone.filter(cutOff).map(idOf));
+  const survivors = new Set(undone.map((record) => record.survivor_id as string));
+  const targets = dedupList([...[...survivors].sort(comparePy), ...rows.map((row) => row.target_id as string)]);
+  const stored = await nodesWhere(runner, ns, L_EVIDENCE, "target_id", targets);
+  const others = [...rows, ...stored].filter((row) => row.source_id !== sourceId);
+  const erased = rows.filter((row) => row.source_id === sourceId);
+  const whole = erased.filter(
+    (row) => !survivors.has(row.target_id as string) || unfinished.has(row.merge_id as string),
+  );
+  await unstate(runner, ns, whole, others, new Set(targets));
+  const micros = (value: unknown): number => epochMicros(fromIso(value as string)!);
+  for (const record of undone.filter((row) => !unfinished.has(idOf(row)))) {
+    const survivor = record.survivor_id as string;
+    const node = await runner.getNode(ns, L_ENTITY, survivor);
+    const history = node === null ? [] : loadsStored<PropertyVersion[]>(node, "history_json", [], "array");
+    if (node === null || !history.length) continue;
+    const added = new Set(loadsStored<string[]>(record, "added_properties_json", [], "array"));
+    const said = saidOf(erased.filter((row) => row.merge_id === record.id && row.target_id === survivor)).get(survivor);
+    const gone = new Map([...(said ?? [])].filter(([key]) => added.has(key)));
+    const kept = saidOf(others).get(survivor) ?? new Map();
+    const [mergedAt, revertedAt] = [micros(record.created_at), micros(record.reverted_at)];
+    const starts = [micros(node.created_at), ...history.map((h) => micros(h.until))];
+    const left = history.map((h, i) =>
+      starts[i]! < revertedAt && starts[i + 1]! > mergedAt
+        ? { ...h, properties: unstated(h.properties, gone, kept, false) }
+        : h,
+    );
+    if (deepEqual(left, history)) continue;
+    const props = { ...node, history_json: dumps(left) };
+    await runner.upsertNodes(ns, L_ENTITY, [[survivor, props]], { extra_label: node.type as string });
+  }
+}
+
+/**
+ * Take the values only an erased source stated of a relation off the merge records that joined another to it.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param erased (readonly Props[]): the erased source's evidence rows.
+ * @param others (readonly Props[]): the other evidence rows of the targets it backs.
+ * @return (Promise<void>): nothing.
+ */
+async function unstateRewrites(
+  runner: Runner,
+  ns: string,
+  erased: readonly Props[],
+  others: readonly Props[],
+): Promise<void> {
+  const [gone, kept] = [saidOf(erased), saidOf(others)];
+  const changed: NodeRow[] = [];
+  for await (const page of scanNodes(runner, ns, L_MERGE_ENTRY)) {
+    for (const row of page) {
+      if (row.kind !== "rewrite") continue;
+      const rewrite = loadsStored<Props>(row, "value_json", {}, "object");
+      const said = gone.get(rewrite.id as string);
+      if (rewrite.kind !== "relation" || said === undefined) continue;
+      const written = rewrite.rewritten as { properties?: JsonObject };
+      const old = written.properties ?? {};
+      const left = unstated(old, said, kept.get(rewrite.id as string) ?? new Map(), true);
+      if (deepEqual(left, old)) continue;
+      const value = { ...rewrite, rewritten: { ...written, properties: left } };
+      changed.push([idOf(row), { ...row, value_json: dumps(value) }]);
+    }
+  }
+  for (const batch of batches(changed)) await runner.upsertNodes(ns, L_MERGE_ENTRY, batch);
+}
+
 /**
  * Erase a stored source for good: retire it, delete the facts no other source backs and the merges that moved its
  * evidence, settle the max_count endpoints and what the LLM judge retired only after those deletes so a fact they
- * displaced comes back from its own start, take the values only it stated off the facts that stay and the tombstones, then
- * delete its evidence, passages, versions, and node. An entity that entities.create made or that a kept fact still
- * references is kept.
+ * displaced comes back from its own start, take the values only it stated off the facts that stay, the tombstones,
+ * and what undone merges left, then delete its evidence, passages, versions, and node. An entity that entities.create
+ * made or that a kept fact still references is kept.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
@@ -7865,6 +8036,8 @@ export async function eraseSource(
     }
   }
   for (const tid of decisions) if (await deleteTraceQuietly(runner, ns, tid)) counts.deleted_decisions += 1;
+  const undone = await undoneMerges(runner, ns, sourceId);
+  await unstateUndone(runner, ns, sourceId, undone);
   deleted.push(await deleteEntities(runner, ns, entities, caps));
   for (const result of deleted) {
     for (const key of Object.keys(NO_DELETES).filter((k) => k !== "warnings") as DeleteCount[]) {
@@ -7874,7 +8047,13 @@ export async function eraseSource(
   }
   await unstate(runner, ns, rows, others, new Set([...shared, ...held]));
   await unstateDeleted(runner, ns, sourceId);
-  await dropMerges(runner, ns, merges, new Set(evidence));
+  await unstateRewrites(runner, ns, rows, others);
+  const left = new Map<string, Props>();
+  for (const row of undone.filter((record) => !entities.includes(record.survivor_id as string))) {
+    const cut = movedByOthers(row, sourceId, toIso(known)!);
+    if (cut) left.set(idOf(row), cut);
+  }
+  await dropMerges(runner, ns, dedupList([...merges, ...undone.map(idOf)]), new Set(evidence), left);
   const doomed: Array<[string, string[]]> = [
     [L_EVIDENCE, evidence],
     [L_CHUNK, chunks.map((edge) => edge.to_id)],
