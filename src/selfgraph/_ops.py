@@ -7324,6 +7324,8 @@ async def erase_source(
     for tid in kinds["decision"]:
         if await _delete_trace_quietly(runner, ns, tid):
             counts["deleted_decisions"] += 1
+    undone = await _undone_merges(runner, ns, source_id)
+    await _unstate_undone(runner, ns, source_id, undone)
     deleted.append(await delete_entities(runner, ns, kinds["entity"], caps))
     for result in deleted:
         for key in _NO_DELETES:
@@ -7332,8 +7334,6 @@ async def erase_source(
     await _unstate(runner, ns, rows, others, shared.union(held))
     await _unstate_deleted(runner, ns, source_id)
     await _unstate_rewrites(runner, ns, rows, others)
-    undone = await _undone_merges(runner, ns, source_id)
-    await _unstate_undone(runner, ns, source_id, undone)
     await _drop_merges(runner, ns, _dedup_list([*merges, *(row["id"] for row in undone)]), set(evidence))
     for label, ids in ((L_EVIDENCE, evidence), (L_CHUNK, [e["to_id"] for e in chunks]), (L_SOURCE_VERSION, versions)):
         for batch in _batches(ids):

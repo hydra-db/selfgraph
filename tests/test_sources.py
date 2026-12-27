@@ -404,6 +404,13 @@ async def _unmerge(g):
     await g.entities.unmerge((await g.entities.merge("person:ann", "person:annie")).merges[0].id)
 
 
+async def _unmerge_what_only_it_states(g):
+    await g.insert.text("Cy", source_id="crm", facts=_person("Cy", properties={"pin": SSN}), replace_source=True)
+    merge = (await g.entities.merge("person:bob", "person:cy")).merges[0].id
+    await g.insert.text("Bob", source_id="crm", facts=_person("Bob"), replace_source=True)
+    await g.entities.unmerge(merge)
+
+
 async def _merge_onto_its_relation(g):
     robert = {**KNOWS, "to_entity": "person:robert"}
     await g.insert.facts({**_person("Robert"), "relations": [robert]}, source_id="wiki")
@@ -420,6 +427,7 @@ HIDDEN = {
     ),
     "restate": lambda g: g.insert.facts(_stated(ssn=f"{SSN}-2"), source_id="crm"),
     "unmerge": _unmerge,
+    "unmerge-only": _unmerge_what_only_it_states,
     "merge": _merge_onto_its_relation,
     "resolve": lambda g: g.insert.facts(
         _person("Annie", aliases=["Ann"], properties={"ssn": "none"}), source_id="wiki"

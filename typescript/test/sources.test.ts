@@ -371,6 +371,13 @@ function suite(spec: StoreSpec): void {
       await g.insert.facts({ ...person("Annie", { properties: { pin: SSN } }), relations }, { source_id: "crm" });
       await g.entities.unmerge((await g.entities.merge("person:ann", "person:annie")).merges[0]!.id);
     },
+    "unmerge-only": async (g) => {
+      const cy = person("Cy", { properties: { pin: SSN } });
+      await g.insert.text("Cy", { source_id: "crm", facts: cy, replace_source: true });
+      const merge = (await g.entities.merge("person:bob", "person:cy")).merges[0]!.id;
+      await g.insert.text("Bob", { source_id: "crm", facts: person("Bob"), replace_source: true });
+      await g.entities.unmerge(merge);
+    },
     merge: async (g) => {
       const relations = [{ ...KNOWS, to_entity: "person:robert" }];
       await g.insert.facts({ ...person("Robert"), relations }, { source_id: "wiki" });

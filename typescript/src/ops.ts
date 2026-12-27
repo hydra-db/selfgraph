@@ -7989,6 +7989,8 @@ export async function eraseSource(
     }
   }
   for (const tid of decisions) if (await deleteTraceQuietly(runner, ns, tid)) counts.deleted_decisions += 1;
+  const undone = await undoneMerges(runner, ns, sourceId);
+  await unstateUndone(runner, ns, sourceId, undone);
   deleted.push(await deleteEntities(runner, ns, entities, caps));
   for (const result of deleted) {
     for (const key of Object.keys(NO_DELETES).filter((k) => k !== "warnings") as DeleteCount[]) {
@@ -7999,8 +8001,6 @@ export async function eraseSource(
   await unstate(runner, ns, rows, others, new Set([...shared, ...held]));
   await unstateDeleted(runner, ns, sourceId);
   await unstateRewrites(runner, ns, rows, others);
-  const undone = await undoneMerges(runner, ns, sourceId);
-  await unstateUndone(runner, ns, sourceId, undone);
   await dropMerges(runner, ns, dedupList([...merges, ...undone.map(idOf)]), new Set(evidence));
   const doomed: Array<[string, string[]]> = [
     [L_EVIDENCE, evidence],
