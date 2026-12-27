@@ -27,6 +27,7 @@ under Unreleased here.
 ### Fixed
 
 - `check_citations` reads a number with a superscript, subscript, or fraction as one number: `10²` is held by `10²`, and not by `102` or by a `10` and a `2` apart, and `1½` not by `11/2` (#1864).
+- `install claude` no longer writes a project's skill files through a symlink to another file, which it used to overwrite (#2146).
 
 ## 0.4.0
 

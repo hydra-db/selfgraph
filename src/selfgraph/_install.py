@@ -1324,6 +1324,35 @@ def _agents(names: Sequence[str], user: bool, roots: Mapping[str, Path]) -> list
     return agents
 
 
+def _refuse_linked_skill(root: Path | None, folder: Path, shown: str, files: Mapping[str, str]) -> None:
+    """Refuse to replace a file a link in the project leads to, as a cloned repository can point one at any file.
+
+    A linked folder stays allowed while it holds no other file under a skill file's name, or an earlier install's.
+
+    @param root (Path | None): the project folder, or None for a user install, which may write through links.
+    @param folder (Path): the skill folder.
+    @param shown (str): its SKILL.md as shown to the user.
+    @param files (Mapping[str, str]): the skill files to write, with their text.
+    @return (None): nothing.
+    """
+
+    if root is None:
+        return
+
+    def outside(path: Path) -> bool:
+        return path.exists() and not Path(os.path.realpath(path)).is_relative_to(os.path.realpath(root))
+
+    installed = outside(folder / _RECORD)
+    for rel in [*files, _RECORD]:
+        path = folder / rel
+        other = not installed and rel in files and outside(path) and _differs(path, files[rel], shown)
+        if path.is_symlink() or other:
+            raise ValidationError(
+                f"cannot write {shown.removesuffix('SKILL.md') + rel!r}: a symlink leads to another file, which "
+                "install would overwrite; delete the link and try again"
+            )
+
+
 def plan_install(
     names: Sequence[str],
     *,
@@ -1450,6 +1479,7 @@ def plan_install(
                 files = {}
             else:
                 files = _installed_skill(memory, started)
+                _refuse_linked_skill(cwd if project else None, path.parent, shown, files)
                 new = files["SKILL.md"]
                 kept = _edited_skill(path.parent, shown, files, force)
             if old is not None or new is not None:

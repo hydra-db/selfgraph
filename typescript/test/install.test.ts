@@ -1469,6 +1469,25 @@ describe("selfgraph install", () => {
     expect(readFileSync(join(where.project, ".codex/config.toml"), "utf8")).toBe("  \n");
   });
 
+  it("never overwrites a file a link in the project leads to", () => {
+    for (const link of ["SKILL.md", "scripts/readiness.sh", ".selfgraph-install.json", "references", ""]) {
+      const where = dirs();
+      const target = join(dirname(where.home), "mine");
+      const path = join(where.project, ".claude/skills/selfgraph", link);
+      const folder = link === "" || link === "references";
+      if (folder) mkdirSync(target);
+      const file = folder ? join(target, link ? "memory.md" : "SKILL.md") : target;
+      writeFileSync(file, "mine\n");
+      mkdirSync(dirname(path), { recursive: true });
+      symlinkSync(target, path);
+      const res = install(where, ["claude"]);
+      expect(res.code, link).not.toBe(0);
+      expect(res.err.join("")).toContain("a symlink leads to another file");
+      expect(readFileSync(file, "utf8")).toBe("mine\n");
+      expect(existsSync(join(where.project, ".mcp.json"))).toBe(false);
+    }
+  });
+
   it("keeps symlinks on --remove", () => {
     const where = dirs();
     const shared = dirname(where.home);

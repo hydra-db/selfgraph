@@ -71,6 +71,9 @@ itself, with an example, and pass them as `facts` to `insert_text` or alone to
 **Edited skill files are kept.** Install records a hash of each file in
 `.selfgraph-install.json`. On a rerun it keeps a file you changed and names it;
 `--force` overwrites it. A skill folder with no record is overwritten.
+In a project, install refuses a skill file that is a symlink, and a linked folder
+outside the project that holds other files under the same names, because a cloned
+repository can point such a link at your own files.
 
 **The rest of an instructions file is kept.** The block sits between
 `<!-- >>> selfgraph memory >>> -->` and `<!-- <<< selfgraph memory <<< -->`, each on

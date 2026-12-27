@@ -6,6 +6,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -1267,6 +1268,34 @@ def test_remove_keeps_symlinks(capsys, dirs, tmp_path):
     assert json.loads((tmp_path / "mcp.json").read_text()) == {"mcpServers": {}}
     assert not (tmp_path / "t").read_text().strip()
     assert not any((tmp_path / "skills").iterdir()) and not any((tmp_path / "github").iterdir())
+
+
+@pytest.mark.parametrize("link", ["SKILL.md", "scripts/readiness.sh", ".selfgraph-install.json", "references", ""])
+def test_never_overwrites_a_file_a_link_in_the_project_leads_to(capsys, dirs, tmp_path, link):
+    project, home = dirs
+    target = tmp_path / "mine"
+    skill = project / ".claude/skills/selfgraph"
+    if link in ("", "references"):
+        target.mkdir()
+        (target / ("memory.md" if link else "SKILL.md")).write_text("mine\n")
+    else:
+        target.write_text("mine\n")
+    (skill / link).parent.mkdir(parents=True)
+    (skill / link).symlink_to(target)
+    before = snapshot(project, home, tmp_path)
+    code, out, err = install(capsys, "claude")
+    assert code != 0 and "a symlink leads to another file" in "".join(err) and not out
+    assert snapshot(project, home, tmp_path) == before
+    if not link:
+        (target / "SKILL.md").unlink()
+        assert install(capsys, "claude")[0] == 0
+        current = (target / "SKILL.md").read_text()
+        (target / "SKILL.md").write_text("an older release\n")
+        record = json.loads((target / ".selfgraph-install.json").read_text())
+        record["SKILL.md"] = sha256(b"an older release\n").hexdigest()
+        (target / ".selfgraph-install.json").write_text(json.dumps(record))
+        assert install(capsys, "claude")[0] == 0
+        assert (target / "SKILL.md").read_text() == current
 
 
 def test_remove_leaves_a_symlinked_skill_folder_alone(capsys, dirs, tmp_path):

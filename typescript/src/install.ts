@@ -21,7 +21,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { peerDependencies } from "../package.json";
 import { maskUri, redactUris, ValidationError } from "./errors.js";
@@ -1151,6 +1151,34 @@ function pickAgents(names: string[], user: boolean, roots: Record<Scope, string>
 }
 
 /**
+ * Refuse to replace a file a link in the project leads to, as a cloned repository can point one at any file. A linked folder stays allowed while it holds no other file under a skill file's name, or an earlier install's.
+ *
+ * @param root (string): the project folder.
+ * @param folder (string): the skill folder.
+ * @param shown (string): its SKILL.md as shown to the user.
+ * @param files (Record<string, string>): the skill files to write, with their text.
+ * @return (void): nothing.
+ */
+function refuseLinkedSkill(root: string, folder: string, shown: string, files: Record<string, string>): void {
+  const outside = (path: string): boolean => {
+    if (!existsSync(path)) return false;
+    const way = relative(realpathSync(root), realpathSync(path));
+    return way === ".." || way.startsWith(`..${sep}`) || isAbsolute(way);
+  };
+  const installed = outside(join(folder, RECORD));
+  for (const rel of [...Object.keys(files), RECORD]) {
+    const path = join(folder, rel);
+    const text = files[rel];
+    const other = !installed && text !== undefined && outside(path) && differs(path, text, shown);
+    if (other || lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink())
+      throw new ValidationError(
+        `cannot write ${pyRepr(shown.slice(0, -"SKILL.md".length) + rel)}: a symlink leads to another file, which ` +
+          "install would overwrite; delete the link and try again",
+      );
+  }
+}
+
+/**
  * Work out every file install would write or remove, reading them all before anything is written.
  *
  * @param names (string[]): the agents named on the command line; none means every detected one.
@@ -1262,6 +1290,7 @@ export function planInstall(
         files = {};
       } else {
         files = installedSkill(memory, started);
+        if (project) refuseLinkedSkill(options.cwd, dirname(path), shown, files);
         text = files["SKILL.md"]!;
         kept = editedSkill(dirname(path), shown, files, options.force === true);
       }
