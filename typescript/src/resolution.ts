@@ -4102,7 +4102,7 @@ async function staysRetired(runner: Runner, ns: string, latest: Relation): Promi
  * @param ns (string): the namespace.
  * @param node (Props): the merge record node.
  * @param rec (MergeRecord): the record.
- * @return (Promise<[Props, string | null]>): the node, and its moved_json: the sources, and the values each stated by target.
+ * @return (Promise<[Props, string | null]>): the node, and its moved_json: the sources, and the statements each made.
  */
 async function recordMoved(runner: Runner, ns: string, node: Props, rec: MergeRecord): Promise<[Props, string | null]> {
   if (node.moved_json) return [node, node.moved_json as string];
@@ -4117,7 +4117,7 @@ async function recordMoved(runner: Runner, ns: string, node: Props, rec: MergeRe
   if (!sources.size) return [node, null];
   const moved: ops.MovedValues = {
     sources: [...sources].sort(comparePy),
-    values: Object.fromEntries(ops.statedBySource(rows)),
+    rows: [...ops.statementsOf(rows).values()].flat(),
   };
   const movedJson = dumps(moved);
   const saved = { ...node, moved_json: movedJson };

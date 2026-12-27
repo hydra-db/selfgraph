@@ -3006,7 +3006,7 @@ async def _record_moved(runner: GraphPrimitives, ns: str, node: dict[str, Any], 
     @param ns (str): namespace.
     @param node (dict[str, Any]): the merge record node.
     @param rec (MergeRecord): the record.
-    @return (dict[str, Any]): the node with moved_json: the sources, and the values each stated by target.
+    @return (dict[str, Any]): the node with moved_json: the sources, and the statements each made.
     """
     if node.get("moved_json"):
         return node
@@ -3016,7 +3016,8 @@ async def _record_moved(runner: GraphPrimitives, ns: str, node: dict[str, Any], 
     sources = {ev.source_id for rw in rec.rewrites for ev in rw.evidence} | {row["source_id"] for row in rows}
     if not sources:
         return node
-    moved = {"sources": sorted(sources), "values": _ops._stated_by_source(rows)}
+    stated = [row for rows_of in _ops._statements(rows).values() for row in rows_of]
+    moved = {"sources": sorted(sources), "rows": stated}
     node = {**node, "moved_json": _dumps(moved)}
     await runner.upsert_nodes(ns, L_MERGE, [(rec.id, node)])
     return node
