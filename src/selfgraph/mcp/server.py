@@ -808,12 +808,11 @@ async def insert_text(
     replace_source (needs source_id and the write tool profile) treats the text as the new content of that source and
     retires the relations only its older versions stated. restate false, with replace_source and facts, finishes a
     version written over several calls with the same text.
-    Below the admin tool profile, schema_mode cannot be looser than the server's, schema is refused when the server has
-    one, and relations in facts cannot list certifications; in core, contradiction also cannot be supersede or llm above
-    the server's, and schema cannot set a max_count while the mode in effect retires relations.
+    Below the admin profile, schema_mode cannot be looser than the server's, schema cannot replace the server's, and
+    relations cannot list certifications; in core, contradiction also cannot be supersede or llm above the server's, nor
+    schema set a max_count while the mode in effect retires relations.
     The reply lists the first 50 ids of each kind, counts every list in counts, and sets truncated when a list was cut;
-    full_result returns every full record. See "Inserting" in
-    https://github.com/hydra-db/selfgraph/blob/main/docs/mcp.md for ids and overrides.
+    full_result returns every full record.
     """
     await _check_write_policy(facts, schema, schema_mode, contradiction, replace_source)
     g = await _graph_handle()
@@ -858,12 +857,11 @@ async def insert_facts(
     (retryable: false) first. placeholders stores a placeholder entity for a reference that is neither in the facts nor
     in the graph, instead of failing. Evidence without a source_id cites source_id. To keep the source text for passages
     and citations, pass it with these facts to insert_text.
-    Below the admin tool profile, schema_mode cannot be looser than the server's, schema is refused when the server has
-    one, and relations in facts cannot list certifications; in core, contradiction also cannot be supersede or llm above
-    the server's, and schema cannot set a max_count while the mode in effect retires relations.
+    Below the admin profile, schema_mode cannot be looser than the server's, schema cannot replace the server's, and
+    relations cannot list certifications; in core, contradiction also cannot be supersede or llm above the server's, nor
+    schema set a max_count while the mode in effect retires relations.
     The reply lists the first 50 ids of each kind, counts every list in counts, and sets truncated when a list was cut;
-    full_result returns every full record. See "Inserting" in
-    https://github.com/hydra-db/selfgraph/blob/main/docs/mcp.md for ids and overrides.
+    full_result returns every full record.
     """
     await _check_write_policy(facts, schema, schema_mode, contradiction)
     at = parse_time(event_time, "event_time")

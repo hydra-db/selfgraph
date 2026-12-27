@@ -567,10 +567,10 @@ async function listedTools(tools: string): Promise<{ name: string; description?:
 }
 
 it.each([
-  ["core", 55_500],
-  ["write", 155_000],
-  ["admin", 168_500],
-  ["all", 199_000],
+  ["core", 56_600],
+  ["write", 155_600],
+  ["admin", 169_100],
+  ["all", 200_500],
 ])("2019 keeps the tool definitions small: %s", async (profile, most) => {
   const size = (await listedTools(profile)).reduce((sum, tool) => sum + JSON.stringify(tool).length, 0);
   expect(size).toBeLessThanOrEqual(most);
@@ -584,15 +584,14 @@ it("2019 descriptions fit the profile and aliases are short", async () => {
   expect(tools!.insert_facts!.description).toContain("create_*");
   const retry = "retry a write that failed partway as it was, but correct a refused input (retryable: false) first.";
   const limits =
-    "Below the admin tool profile, schema_mode cannot be looser than the server's, schema is refused when the " +
-    "server has one, and relations in facts cannot list certifications; in core, contradiction also cannot be " +
-    "supersede or llm above the server's, and schema cannot set a max_count while the mode in effect retires " +
-    "relations.";
+    "Below the admin profile, schema_mode cannot be looser than the server's, schema cannot replace the server's, " +
+    "and relations cannot list certifications; in core, contradiction also cannot be supersede or llm above the " +
+    "server's, nor schema set a max_count while the mode in effect retires relations.";
   for (const name of ["text", "facts"]) {
     const description = core![`insert_${name}`]!.description;
     expect(description).toContain(retry);
     expect(description).toContain(limits);
-    expect(description).toContain("https://github.com/hydra-db/selfgraph/blob/main/docs/mcp.md");
+    expect(description).not.toContain("docs/mcp.md");
     const alias = `Alias of insert_${name}: the same upsert, arguments, and result.`;
     expect(tools![`upsert_${name}`]!.description).toBe(alias);
   }

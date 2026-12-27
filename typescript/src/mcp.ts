@@ -299,12 +299,11 @@ export const FACTS_SCHEMA: JsonSchema = {
 };
 const factsInput = z.record(z.string(), z.any()).meta(FACTS_SCHEMA);
 const INSERT_REPLY =
-  " Below the admin tool profile, schema_mode cannot be looser than the server's, schema is refused when the server " +
-  "has one, and relations in facts cannot list certifications; in core, contradiction also cannot be supersede or llm " +
-  "above the server's, and schema cannot set a max_count while the mode in effect retires relations." +
+  " Below the admin profile, schema_mode cannot be looser than the server's, schema cannot replace the server's, and " +
+  "relations cannot list certifications; in core, contradiction also cannot be supersede or llm above the server's, nor " +
+  "schema set a max_count while the mode in effect retires relations." +
   " The reply lists the first 50 ids of each kind, counts every list in counts, and sets truncated when a list was cut;" +
-  ' full_result returns every full record. See "Inserting" in ' +
-  "https://github.com/hydra-db/selfgraph/blob/main/docs/mcp.md for ids and overrides.";
+  " full_result returns every full record.";
 /**
  * Refuse write arguments that would loosen the server's policy under its tool profile.
  *

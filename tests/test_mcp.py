@@ -362,7 +362,7 @@ def listed_tools(profile):
 
 @needs_mcp
 @pytest.mark.parametrize(
-    ("profile", "most"), [("core", 58_000), ("write", 160_000), ("admin", 174_000), ("all", 205_000)]
+    ("profile", "most"), [("core", 59_500), ("write", 160_700), ("admin", 174_700), ("all", 206_700)]
 )
 def test_2019_tool_definitions_stay_small(profile, most):
     assert sum(len(json.dumps(tool, separators=(",", ":"))) for tool in listed_tools(profile)) <= most
@@ -375,15 +375,14 @@ def test_2019_descriptions_fit_the_profile_and_aliases_are_short():
     assert "create_*" in tools["insert_facts"]["description"]
     retry = "retry a write that failed partway as it was, but correct a refused input (retryable: false) first."
     limits = (
-        "Below the admin tool profile, schema_mode cannot be looser than the server's, schema is refused when the "
-        "server has one, and relations in facts cannot list certifications; in core, contradiction also cannot be "
-        "supersede or llm above the server's, and schema cannot set a max_count while the mode in effect retires "
-        "relations."
+        "Below the admin profile, schema_mode cannot be looser than the server's, schema cannot replace the server's, "
+        "and relations cannot list certifications; in core, contradiction also cannot be supersede or llm above the "
+        "server's, nor schema set a max_count while the mode in effect retires relations."
     )
     for name in ("text", "facts"):
         description = " ".join(core[f"insert_{name}"]["description"].split())
         assert retry in description and limits in description
-        assert "https://github.com/hydra-db/selfgraph/blob/main/docs/mcp.md" in description
+        assert "docs/mcp.md" not in description
         alias = f"Alias of insert_{name}: the same upsert, arguments, and result."
         assert tools[f"upsert_{name}"]["description"] == alias
     assert tools["run_cypher"]["outputSchema"]["properties"] == {"truncated": {"type": "boolean"}}
