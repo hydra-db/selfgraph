@@ -735,7 +735,7 @@ function suite(spec: StoreSpec): void {
     const bob = await g.entities.create("Bob", "Person");
     await g.decisions.create("Move office", { actor_entity: bob.id, event_time: "2099-01-01" });
     const report = await g.readiness();
-    expect(report.counts.decisions).toBe(1);
+    expect([report.error_code, report.counts?.decisions]).toEqual([null, 1]);
     expect(report.lint.filter((i) => i.code === "orphan_entity")).toEqual([]);
     expect((await g.decisions.list()).items.map((d) => d.title).sort()).toEqual([
       "Move office",
@@ -1344,13 +1344,15 @@ describe("readiness of an unreachable store", () => {
     const run = runCli(["--store", "neo4j", "--uri", "bolt://127.0.0.1:1", "readiness"], {
       env: { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined, SELFGRAPH_AUTH: "neo4j:x" },
     });
-    expect([run.code, (run.out as Readiness).reachable]).toEqual([1, false]);
+    const out = run.out as Readiness;
+    expect([run.code, out.reachable, out.error_code, out.counts]).toEqual([1, false, "store_unreachable", null]);
   });
 
   it("reports it instead of throwing", async () => {
     const g = new SelfGraph(new Neo4jStore("bolt://127.0.0.1:1", { auth: ["neo4j", "x"] }));
     const report = await g.readiness();
     expect([report.ready, report.reachable, report.store]).toEqual([false, false, "Neo4jStore"]);
+    expect([report.error_code, report.counts]).toEqual(["store_unreachable", null]);
     expect(report.error).toContain("127.0.0.1:1");
     await g.close();
   });
@@ -1389,7 +1391,8 @@ describe("agent trust over the CLI and MCP", () => {
     const ontology = join(dir, "ann.json");
     writeFileSync(ontology, JSON.stringify({ ...ANN_AT_ACME, relations: [worksAt("person:ann", "company:acme")] }));
     const rel = (cli(["insert", "facts", ontology]).out as { relations: Array<{ id: string }> }).relations[0]!;
-    expect((cli(["readiness"]).out as Readiness).counts.relation_types).toEqual({ WORKS_AT: 1 });
+    const ready = cli(["readiness"]).out as Readiness;
+    expect([ready.error_code, ready.counts?.relation_types]).toEqual([null, { WORKS_AT: 1 }]);
     expect((cli(["check-answerable", "where", "does", "Ann", "work"]).out as { verdict: string }).verdict).toBe(
       "answerable",
     );

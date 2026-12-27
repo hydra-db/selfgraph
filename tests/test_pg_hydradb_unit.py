@@ -165,7 +165,7 @@ def test_readiness_lints_each_display_column_without_a_trigram_index_with_the_in
     run(store._load_registry())
     store._ready = True
     ready = run(SelfGraph(store).readiness())
-    assert (ready.ready, ready.reachable, ready.counts) == (True, True, {})
+    assert (ready.ready, ready.reachable, ready.counts) == (True, True, None)
     assert [issue.model_dump() for issue in ready.lint] == [
         {
             "code": "missing_trgm_index",

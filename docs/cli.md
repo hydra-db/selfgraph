@@ -116,6 +116,10 @@ Text mode summarizes these results, the same way in both CLIs:
 Any other result, and every result in `json` mode, prints the JSON. Errors print
 the same structured lines on stderr in both modes ([exit codes](#exit-codes)).
 
+**Lists.** A command that prints a list prints it as `{"items": [...], "next_cursor": ...}`, with
+`next_cursor` null on the last page or when the command does not page, as for `entity find`,
+`relation versions`, `preference versions`, and `maintenance duplicate-entities`.
+
 **Notes.** A command that succeeds but did nothing, or likely not what you meant,
 says so on stderr in a line that starts with `note:`. The exit code stays 0,
 stdout does not change, and `-q` hides the line.
@@ -127,7 +131,13 @@ stdout does not change, and `-q` hides the line.
 | `code impact ID` | `ID` is a file and no call was followed from it. |
 | `drop-namespace` | The namespace holds nothing, as when its name is misspelt. |
 | `insert text TEXT` | `TEXT` is the path of a file, since only the path is stored as text. |
+| `insert facts -` | Stdin is a terminal, so it waits for you to type the JSON. |
 | `diff` without `--json` | Always, one for each kind of change it cannot show. |
+
+**Output stability.** Any release can add a field to the JSON, so ignore the
+fields you do not know. Removing or renaming a field, or changing its type, is a
+breaking change: it gets a line in the [changelog](../CHANGELOG.md) and a before
+and after in [Upgrading](upgrading.md).
 
 Output is always UTF-8. An argument that is not valid UTF-8 fails with
 `invalid_argument` in Python; the TypeScript CLI reads such bytes as U+FFFD.
@@ -135,7 +145,9 @@ Output is always UTF-8. An argument that is not valid UTF-8 fails with
 ## Commands
 
 A `-` file argument reads stdin to its end, so a pipe from a slow writer
-such as `curl URL | selfgraph insert facts -` gets the whole input.
+such as `curl URL | selfgraph insert facts -` gets the whole input. `search -`,
+`retrieve -`, and `query -` read the query from stdin the same way, without its
+last line break.
 
 | Command | Does |
 |---------|------|
@@ -176,7 +188,7 @@ such as `curl URL | selfgraph insert facts -` gets the whole input.
 | `preference` | `create`, `get`, `list`, `versions`, `update`, `delete`. |
 | `source` | `list`, `get ID`, `check ID FILE`, `retire ID [--at TIME]`, `erase ID --yes` ([Sources](resources.md#sources)). `erase` needs `--yes`, or `--dry-run` to print what it would delete and write nothing. `check` compares the stored evidence quotes with the text in `FILE`, or `-` for stdin, and prints the ones that drifted. |
 | `decision` | `create`, `get`, `list`, `update`, `delete`. `create` without `--step` records no steps. |
-| `maintenance` | `decay`, `prune`, `run --every INTERVAL` ([prune on a schedule](maintenance.md#schedule)), `dedupe-relations`, `migrate-attributes TYPE ACTION [--from-key KEY --to-key KEY] [--key KEY --value LITERAL]`, `rename-type OLD NEW [--relation]`, `duplicate-entities`. The five write operations print the plan or scores, and write only with `--apply`. A plan has no `deleted` counts. A prune `note` appears only in the JSON. `prune` and `run` also take `--max-delete N`, which fails an apply with `delete_limit` when the plan lists more than N entities and relations. `duplicate-entities` takes `--type`, `--threshold`, and `--limit` and never writes. See [Maintenance](maintenance.md). |
+| `maintenance` | `decay`, `prune`, `run --every INTERVAL` ([prune on a schedule](maintenance.md#schedule)), `dedupe-relations`, `migrate-attributes TYPE ACTION [--from-key KEY --to-key KEY] [--key KEY --value LITERAL]`, `rename-type OLD NEW [--relation]`, `duplicate-entities`. The five write operations print the plan or scores, and write only with `--apply`. A plan has no `deleted` counts. A prune `note` appears only in the JSON. `prune` and `run` also take `--max-delete N`, which fails an apply with `delete_limit` when the plan lists more than N entities and relations. `duplicate-entities` takes `--type`, `--threshold`, `--limit`, and `--max-comparisons` and never writes. See [Maintenance](maintenance.md). |
 
 Table metadata for `schema from-tables` is a JSON list. Each table has `name`,
 `columns`, and optional `description`. Each column has `name` and optional `type`,
@@ -199,6 +211,7 @@ Flags are never abbreviated, so `--nam` is an unknown flag, not `--namespace`:
 | `entity create` | `the following arguments are required: --name, --type` |
 | `entity list --limit` | `expected one argument` (`field: limit`) |
 | `relation list X` | `unexpected argument 'X'` |
+| `--bogus x` | `unknown option '--bogus'` (`field: bogus`) |
 | `entity frobnicate` | `unknown command 'frobnicate'; choose from create, delete, ...` |
 | `entity` | `missing command; choose from create, delete, ...` |
 
@@ -295,6 +308,7 @@ than one, and pass no query with it. See [Retrieval](retrieval.md) and
 | `--skip-hubs` | | Do not walk through [hubs](trust.md#hubs). |
 | `--context-only` | | Print just the context text instead of the JSON result. |
 | `--numbered` | | Number each context record and list it in `evidence`. See [citing the context](retrieval.md#citing-the-context). |
+| `--explain` | | Give each seed the parts of its score. See [score parts](retrieval.md#score-parts). |
 
 ### `search`
 
@@ -312,6 +326,7 @@ the hits as JSON, best first, with no walk and no context. See
 | `--as-of` | | Read the graph at this time. |
 | `--known-at` | | Read only what the graph held at this time. |
 | `--valid-from`, `--valid-to`, `--valid-mode` | `overlaps` | Read over a range of event time instead. |
+| `--explain` | | Give each hit the parts of its score. See [score parts](retrieval.md#score-parts). |
 
 ### `neighbors` and `path`
 
@@ -454,7 +469,7 @@ in [Code](code.md#table-mappings). No extra flags are needed.
 
 ```bash
 selfgraph --store kuzu --uri code.kuzu --namespace myapp code index ./myapp
-selfgraph --store kuzu --uri code.kuzu --namespace myapp code index ./api ./lib --language python --watch
+selfgraph --store kuzu --uri code.kuzu --namespace backend code index ./api ./lib --language python --watch
 ```
 
 Runs [`graph.code.index`](code.md) on one directory or remote git URL, or up to
@@ -793,7 +808,7 @@ One line per change, then a count of each kind:
 | `--entity ID` | Keeps only changes that involve [that entity](retrieval.md#one-entity). |
 | `--timeline` | Prints `AT CHANGE ID` in [time order](retrieval.md#timeline) instead of grouped lines. |
 | `--limit N`, `--cursor C` | Print one [page](retrieval.md#pages), then `Next cursor: CURSOR` while more follow. Keep `--since` and `--entity` the same. |
-| `--json` | Prints the typed result, with `limitations` and `next_cursor`. With `--timeline` it prints `events`. |
+| `--json` | Prints the typed result, with `limitations`, `limitation_codes`, and `next_cursor`. With `--timeline` it prints `since`, `until`, `events`, `limitations`, `limitation_codes`, and `next_cursor`. |
 
 Entity edits and event time corrections are not visible. See
 [diff semantics and limits](retrieval.md#changes-between-known-times).

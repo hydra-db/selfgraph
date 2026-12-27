@@ -8,11 +8,12 @@ import time
 from dataclasses import replace
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 
 import pytest
 from helpers import empty_reply, fresh_graph, run
 
-from selfgraph import ExtractionError, LLMConfig, SelfGraph, ValidationError
+from selfgraph import ExtractionError, LLMConfig, SelfGraph, SQLiteStore, ValidationError
 from selfgraph._ops import _require_text
 from selfgraph.errors import error_reason, mask_uri, redact_urls, surface_hint
 from selfgraph.extraction import chunking
@@ -86,6 +87,39 @@ def test_non_retryable_errors_map_to_one_clear_message():
         "or set the provider's OPENAI_API_KEY variable"
     )
     assert _fatal(RuntimeError("rate limited"), config, "gemini/x") is None
+
+
+def test_missing_provider_key_warns_when_the_graph_opens_and_fails_at_the_call(monkeypatch, caplog):
+    for name in ("ANTHROPIC_API_KEY", "OLLAMA_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(llm_base.importlib.util, "find_spec", lambda name: object())
+    message = (
+        "no API key for LLM provider anthropic: pass api_key in the llm config (or SELFGRAPH_LLM_API_KEY), "
+        "or set the provider's ANTHROPIC_API_KEY variable"
+    )
+
+    class MissingKey:
+        async def create(self, **kwargs):
+            raise RuntimeError("litellm.AuthenticationError: Missing Anthropic API Key")
+
+    async def scenario():
+        async with SelfGraph(store=SQLiteStore(":memory:"), llm=LLMConfig(provider="anthropic", model="x")) as graph:
+            assert await graph.entities.get("person:nobody") is None
+            graph._llm._built = SimpleNamespace(chat=SimpleNamespace(completions=MissingKey()))
+            with pytest.raises(ExtractionError) as caught:
+                await graph._llm.generate(system="", user="hi", output=_EntitiesOut)
+            assert (caught.value.code, str(caught.value)) == ("llm_auth_failed", message)
+
+    with caplog.at_level("WARNING", logger="selfgraph"):
+        run(scenario())
+    assert [r.getMessage() for r in caplog.records if r.name == "selfgraph"] == [message]
+    caplog.clear()
+    with caplog.at_level("WARNING", logger="selfgraph"):
+        resolve_llm(LLMConfig(provider="ollama", model="llama3"))
+        resolve_llm(LLMConfig(provider="anthropic", model="x", base_url="http://gateway.test"))
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+        resolve_llm(LLMConfig(provider="anthropic", model="x"))
+    assert caplog.records == []
 
 
 def test_llm_model_not_found_masks_base_url_credentials():
