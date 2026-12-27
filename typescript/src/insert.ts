@@ -674,9 +674,8 @@ export class Insert {
         [...baseEvidence],
         createdAt,
         new Set(activeSchema?.entities.map((t) => t.name) ?? []),
-        resolution?.entity_via
-          ? new Map([...resolution.entity_via].map(([eid, s]) => [eid, baseEvidence.map(() => s)]))
-          : null,
+        perRecord(resolution?.entity_via, baseEvidence.length),
+        perRecord(resolution?.entity_stated, baseEvidence.length),
       );
       if (missing?.length) {
         found.push(...(await ops.upsertPlaceholders(tx, ns, missing, createdAt)).map(ops.placeholderWarning));
@@ -1356,6 +1355,18 @@ export class Insert {
       placeholders,
     );
   }
+}
+
+/**
+ * Give every evidence record of an insert the value its entity has.
+ *
+ * @param byEntity (ReadonlyMap<string, T> | undefined): the values by entity id.
+ * @param records (number): how many evidence records each entity gets.
+ * @return (Map<string, T[]> | null): each entity's value once per record, or null without values.
+ */
+function perRecord<T>(byEntity: ReadonlyMap<string, T> | undefined, records: number): Map<string, T[]> | null {
+  if (byEntity === undefined) return null;
+  return new Map([...byEntity].map(([eid, value]) => [eid, new Array<T>(records).fill(value)]));
 }
 
 /**

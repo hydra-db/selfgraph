@@ -3426,8 +3426,9 @@ async def sources_erase(graph):
 
     @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
     @return (dict): the dry run and erase counts, the sources left, the shared relation's count, the created entity's
-        count, the values the evidence keeps, what the shared facts keep, the errors, and the erase of a source that
-        superseded a capped relation with that relation's versions after it.
+        count, the values the evidence keeps, what the shared facts keep, the errors, the erase of a source that
+        superseded a capped relation with that relation's versions after it, and the values that edits, a delete, and
+        an unmerge record, before and after an erase.
     """
     g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_erase")
     ann = {"type": "Person", "name": "Ann", "aliases": ["Annie"], "properties": {"ssn": "1", "team": "red"}}
@@ -3463,7 +3464,32 @@ async def sources_erase(graph):
     )
     undone = await capped.sources.erase("bad")
     history = await capped.relations.versions(ids.relation_id(**works))
+    past = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_erase_past")
+    annie = {"type": "Person", "name": "Annie"}
+    plain = {"entities": [{"type": "Person", "name": "Ann"}, annie, *people[1:]], "relations": [{**works}]}
+    await past.insert.facts(plain, source_id="wiki")
+    for pin in ("1", "2"):
+        said = [{**person, "properties": {"pin": pin, "a": 1}} for person in (people[0], annie)]
+        rels = [{**rel, "properties": {"pin": pin}} for rel in (works, {**knows, "from_entity": "person:annie"})]
+        await past.insert.facts({"entities": [*said, *people[1:]], "relations": rels}, source_id="crm")
+    merged = await past.entities.merge("person:ann", "person:annie")
+    await past.entities.unmerge(merged.merges[0].id)
+    await past.relations.delete(ids.relation_id(**works))
+
+    async def recorded():
+        fields = (("Evidence", "values_json"), ("EntityMerge", "moved_json"), ("Tombstone", "stated_json"))
+        rows = [
+            [row.get(field) or "" for row in await past.store.match_nodes(past.namespace, name)]
+            for name, field in fields
+        ]
+        nodes = await past.store.match_nodes(past.namespace, "Entity")
+        held = [re.sub('"until": "[^"]*"', "", row.get("history_json") or "") for row in nodes]
+        return [sorted(values) for values in (*rows, held)]
+
+    before = await recorded()
+    await past.sources.erase("crm")
     return {
+        "past": [before, await recorded()],
         "plan": counts(plan),
         "done": [*counts(done), done.deleted_relation_versions],
         "left": [s.source_id for s in (await g.sources.list()).items],

@@ -4671,7 +4671,35 @@ async function sourcesErase(graph: SelfGraph): Promise<object> {
   );
   const undone = await capped.sources.erase("bad");
   const history = await capped.relations.versions(ids.relationId(works.from_entity, works.type, works.to_entity));
+  const past = new SelfGraph(graph.store, { namespace: `${graph.namespace}_erase_past` });
+  const annie = { type: "Person", name: "Annie" };
+  const plain = { entities: [{ type: "Person", name: "Ann" }, annie, ...people.slice(1)], relations: [works] };
+  await past.insert.facts(plain, { source_id: "wiki" });
+  for (const pin of ["1", "2"]) {
+    const said = [people[0]!, annie].map((person) => ({ ...person, properties: { pin, a: 1 } }));
+    const relations = [works, { ...knows, from_entity: "person:annie" }].map((rel) => ({
+      ...rel,
+      properties: { pin },
+    }));
+    await past.insert.facts({ entities: [...said, ...people.slice(1)], relations }, { source_id: "crm" });
+  }
+  const merged = await past.entities.merge("person:ann", "person:annie");
+  await past.entities.unmerge(merged.merges[0]!.id);
+  await past.relations.delete(ids.relationId(works.from_entity, works.type, works.to_entity));
+  const recorded = async () => {
+    const field = async (label: string, name: string) =>
+      (await past.store.matchNodes(past.namespace, label)).map((row) => (row[name] as string | undefined) ?? "");
+    return [
+      (await field("Evidence", "values_json")).sort(comparePy),
+      (await field("EntityMerge", "moved_json")).sort(comparePy),
+      (await field("Tombstone", "stated_json")).sort(comparePy),
+      (await field("Entity", "history_json")).map((v) => v.replace(/"until": "[^"]*"/g, "")).sort(comparePy),
+    ];
+  };
+  const before = await recorded();
+  await past.sources.erase("crm");
   return {
+    past: [before, await recorded()],
     plan: counts(plan),
     done: [...counts(done), done.deleted_relation_versions],
     left: (await g.sources.list()).items.map((s) => s.source_id),
