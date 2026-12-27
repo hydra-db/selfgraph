@@ -3107,6 +3107,24 @@ async def merge_counts(graph):
     return out
 
 
+async def merge_live_sources(graph):
+    """Merge two people who each have a live and a retired source, on themselves and on their relation.
+
+    @param graph (SelfGraph): the graph whose store holds the isolated case.
+    @return (list): the source counts the merge returned, and the stored ones.
+    """
+    g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_merge_live_sources")
+    for name in ("Ann", "Bob"):
+        entities = [{"type": "Person", "name": name}, {"type": "Company", "name": "Acme"}]
+        works = {"from_entity": f"person:{name.lower()}", "type": "WORKS_AT", "to_entity": "company:acme"}
+        for kind in ("live", "old"):
+            await g.insert.facts({"entities": entities, "relations": [works]}, source_id=f"{kind} {name}")
+        await g.sources.retire(f"old {name}")
+    merged = await g.entities.merge("person:ann", "person:bob")
+    stored = [*(await g.entities.list()).items, *(await g.relations.list()).items]
+    return [[[x.id, x.source_count] for x in found] for found in ([*merged.entities, *merged.relations], stored)]
+
+
 async def merge_key_order(graph):
     """Read back a merge whose rewrite carries evidence and list the keys in the order each SDK prints them.
 
@@ -4503,6 +4521,29 @@ async def _source_restore_boundaries(graph):
     return result
 
 
+async def restated_stance(graph):
+    """State a stance, its opposite, and the stance again from an old and a new source, then delete the opposite one.
+
+    @param graph (SelfGraph): a graph that holds person:robert and tool:c.
+    @return (list): the preferences and warning codes of each insert, then the preferences current after the delete.
+    """
+    pref = {"subject_entity": "person:robert", "key": "shell", "value_entity": "tool:c"}
+    out = []
+    for source, stance in (
+        ("a", "preference"),
+        ("b", "disinterest"),
+        ("a", "preference"),
+        ("c", "preference"),
+        ("d", "disinterest"),
+    ):
+        stated = await graph.insert.facts({"preferences": [{**pref, "stance": stance}]}, source_id=source)
+        out.append([[p.id, p.revision, p.is_current] for p in stated.preferences])
+        out.append([w.code for w in stated.warnings])
+    await graph.preferences.delete(stated.preferences[0].id)
+    listed = (await graph.preferences.list("person:robert", key="shell")).items
+    return [*out, [[p.id, p.revision] for p in listed]]
+
+
 async def write(graph):
     from selfgraph.models import CypherResult
 
@@ -4687,6 +4728,7 @@ async def write(graph):
     out["sources_erase"] = await sources_erase(graph)
     out["unmerged_by_hand"] = await unmerged_by_hand(graph)
     out["merge_counts"] = await merge_counts(graph)
+    out["merge_live_sources"] = await merge_live_sources(graph)
     out["merge_key_order"] = await merge_key_order(graph)
     out["external_id_errors"] = []
     for bad in ({"crm": ""}, {"crm": " \t"}):
@@ -4984,6 +5026,7 @@ async def write(graph):
     )
     left = await joined.entities.merge("person:robert", "person:rob")
     out["merge_conflicts"] = [[w.code, w.message] for w in left.warnings]
+    out["restated_stance"] = await restated_stance(joined)
     keeps = SelfGraph(
         store=graph.store,
         namespace=f"{graph.namespace}_merge_retired",
@@ -6449,6 +6492,11 @@ async def supersede(graph):
         except ValidationError as exc:
             out["ended"].append([exc.code, exc.field, str(exc)])
     out["ended_evidence"] = [[e.source_id, e.quote] for e in (await fixing.relations.evidence(advises.id)).items]
+    coaches = await fixing.relations.create(
+        "person:ann", "COACHES", "company:acme", event_time="2020-01-01T00:00:00.000100Z"
+    )
+    brief = await fixing.relations.end(coaches.id, at="2020-01-01T00:00:00.000200Z")
+    out["ended_same_millisecond"] = _serde.json_iso(brief.invalidated_at)
     await fixing.relations.create("person:ann", "ADVISES", "company:acme", event_time="2023-01-01")
     gap = await fixing.relations.list(type="ADVISES", as_of="2022-01-01", include_invalidated=True)
     out["retired_before_reassertion"] = [[r.revision, _serde.json_iso(r.invalidated_at)] for r in gap.items]
@@ -6823,6 +6871,11 @@ async def search_hits(graph):
         out[name] = {"hits": hits, "tiers": result.tiers}
     ranked = await g.retrieve("Ann parser", rerank="lexical", numbered=True)
     out["ranked_context"] = [[e.kind, e.id, e.text] for e in ranked.evidence]
+    explained = await g.search("charge card", rerank="lexical", explain=True)
+    out["explained"] = [[h.id, h.parts and h.parts.model_dump()] for h in explained.hits]
+    seeded = await g.retrieve("charge card", rerank="lexical", explain=True)
+    out["explained_seeds"] = [[s.id, s.parts and s.parts.model_dump()] for s in seeded.seeds]
+    out["rerank_scores"] = [[r.id, r.score, r.start_offset, r.metadata] for r in seeded.context_records]
     acc = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_acc")
     for i, body in enumerate(
         (
@@ -8062,6 +8115,7 @@ async def diff_windows(graph):
                 "unmerged": [m.id for m in d.entities_unmerged],
                 "sources": [[v.source_id, v.id] for v in d.source_versions_added],
                 "limitations": d.limitations,
+                "limitation_codes": d.limitation_codes,
             }
         )
     return out
@@ -8489,6 +8543,14 @@ CLI_USAGE_ARGV = [
     [],
     ["schema", "frobnicate"],
     ["--bogus", "frobnicate"],
+    ["entity", "--bogus", "x"],
+    ["--bogus", "--store", "sqlite", "x"],
+    ["entity", "--store", "x", "--limt", "x"],
+    ["--bogus", "entity", "--limt", "x"],
+    ["--path", "-5"],
+    ["-vv", "frobnicate"],
+    ["--store", "sqlite", "--uri", ":memory:", "entity", "create", "--name", "A", "--type", "T", "--prop", "v=1e400"],
+    ["--store", "sqlite", "--uri", ":memory:", "relation", "update", "relation:a", "--set", "v=1e400"],
     ["--store", "sqlite", "--uri", ":memory:", "export", "mermaid", "--max-nodes", "0"],
     ["--store", "sqlite", "--uri", ":memory:", "export", "dot", "--query", ""],
     ["--store", "sqlite", "--uri", ":memory:", "view", "--query", ""],

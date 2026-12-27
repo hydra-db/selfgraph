@@ -241,6 +241,14 @@ export class Preferences extends Resource {
     );
   }
 
+  /**
+   * Delete a preference and every version of it.
+   *
+   * The opposite stance it retired is current again when a current source or a hand write still states it.
+   *
+   * @param id (string): the preference id.
+   * @return (DeleteResult): the count of preference versions removed; throws NotFoundError when the id is unknown.
+   */
   async delete(id: string): Promise<DeleteResult> {
     ops.validateOwnId("preference", id);
     return this.graph.write((tx, ns) => ops.deletePreference(tx, ns, id));

@@ -46,9 +46,14 @@ async function state(g: SelfGraph): Promise<unknown> {
     const found = await g.relations.get(r.id);
     const evidence = sorted((await g.relations.evidence(r.id)).items.map((e) => [e.source_id, e.quote]));
     relations.push([r.id, r.from_entity, r.type, r.to_entity, r.revision, r.is_current, r.properties, evidence]);
-    relations.push([r.id, found === null ? null : [found.from_entity, found.to_entity, found.revision]]);
+    relations.push([r.id, found && [found.from_entity, found.to_entity, found.revision, found.source_count]]);
   }
-  const entities = (await g.entities.list({ limit: 1000 })).items.map((e) => [e.id, e.type, [...e.aliases].sort()]);
+  const entities = (await g.entities.list({ limit: 1000 })).items.map((e) => [
+    e.id,
+    e.type,
+    [...e.aliases].sort(),
+    e.source_count,
+  ]);
   const merges: unknown[] = [];
   for (const [id] of sorted(entities)) {
     for (const m of (await g.entities.merges(id as string)).items) {
@@ -118,6 +123,8 @@ function suite(spec: StoreSpec) {
     };
     await g.insert.facts(facts, { source_id: "s2" });
     await g.insert.facts({ relations: [{ ...partner, properties: { since: 2021 } }] }, { source_id: "s3" });
+    await g.insert.facts({ relations: [supply] }, { source_id: "s0" });
+    await g.sources.retire("s0");
     return g;
   };
 

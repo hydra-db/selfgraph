@@ -148,7 +148,7 @@ def test_relation_create_update_versions(capsys):
     t_entities(g, "a", "b")
     assert cli(g, ["relation", "create", "t:a", "KNOWS", "t:b", "--id", "relation:r1"], capsys)["id"] == "relation:r1"
     assert cli(g, ["relation", "update", "relation:r1", "--set", "weight=2"], capsys)["properties"]["weight"] == 2
-    assert [v["revision"] for v in cli(g, ["relation", "versions", "relation:r1"], capsys)] == [2, 1]
+    assert [v["revision"] for v in cli(g, ["relation", "versions", "relation:r1"], capsys)["items"]] == [2, 1]
 
 
 @skip_on_generic
@@ -165,6 +165,48 @@ def test_insert_text_dash_reads_stdin(capsys, monkeypatch):
     out = cli(g, ["insert", "text", "-", "--event-time", "2024-01-02T03:04:05+00:00"], capsys)
     assert {e["name"] for e in out["entities"]} >= {"Acme Corp", "Jane Doe"}
     assert out["relations"] and all(r["event_time"] == "2024-01-02T03:04:05Z" for r in out["relations"])
+
+
+def test_search_and_retrieve_dash_read_the_query_from_stdin(capsys, monkeypatch):
+    g = new_graph()
+    cli(g, ["entity", "create", "--name", "Ann Lee", "--type", "Person"], capsys)
+    for command in ("search", "retrieve"):
+        for typed in ("Ann Lee\n", "Ann Lee\r\n", "Ann Lee"):
+            monkeypatch.setattr("sys.stdin", io.StringIO(typed))
+            out = cli(g, [command, "-"], capsys)
+            assert (out["query"], out["reason"]) == ("Ann Lee", None)
+
+
+def test_query_dash_reads_the_statement_from_stdin(capsys, monkeypatch, tmp_path):
+    monkeypatch.setattr("sys.stdin", io.StringIO("RETURN $v AS v\n"))
+    assert kuzu_main(tmp_path, "query", "-", "--param", "v=1") == 0
+    assert json.loads(capsys.readouterr().out)["rows"] == [{"v": 1}]
+
+
+def test_insert_facts_dash_says_it_reads_stdin_only_on_a_terminal(capsys, monkeypatch):
+    g = new_graph()
+    note = "note: reading facts JSON from stdin; end it with Ctrl-D\n"
+    for terminal, flags, expected in ((True, [], note), (True, ["-q"], ""), (False, [], "")):
+        stdin = io.StringIO(json.dumps(AB_FACTS))
+        monkeypatch.setattr(stdin, "isatty", lambda terminal=terminal: terminal)
+        monkeypatch.setattr("sys.stdin", stdin)
+        assert run(dispatch(g, build_parser().parse_args([*flags, "insert", "facts", "-"]))) == 0
+        assert capsys.readouterr().err == expected
+
+
+@pytest.mark.parametrize(
+    ("argv", "name", "command"),
+    [
+        (["entity", "create", "--name", "Big", "--type", "T", "--prop", "v=1e400"], "properties", "entity create"),
+        (["relation", "update", "relation:r1", "--set", "v=1e400"], "set_properties", "relation update"),
+        (["query", "RETURN $v AS v", "--param", "v=1e400"], "params", "query"),
+    ],
+)
+def test_a_flag_value_too_large_for_a_float_fails_instead_of_staying_text(capsys, tmp_path, argv, name, command):
+    assert kuzu_main(tmp_path, *argv) == 2
+    out, err = capsys.readouterr()
+    message = f"{name} cannot hold NaN or Infinity; use a finite number or a string"
+    assert (out, err) == ("", cli_error("invalid_argument", message, f"selfgraph {command}"))
 
 
 def test_decision_event_time_and_alternatives(capsys):
@@ -695,6 +737,16 @@ def test_schema_formats_default_to_neo4j_and_bare_schema_hints(capsys, tmp_path)
     assert "no schema set; pass --schema FILE or SELFGRAPH_SCHEMA" in captured.err
 
 
+def test_versions_print_one_page(capsys):
+    g = fresh_graph("cli-versions")
+    t_entities(g, "a", "b")
+    rel = cli(g, ["relation", "create", "t:a", "KNOWS", "t:b"], capsys)["id"]
+    pref = cli(g, ["preference", "create", "t:a", "likes", "t:b"], capsys)["id"]
+    for kind, record in (("relation", rel), ("preference", pref)):
+        out = cli(g, [kind, "versions", record], capsys)
+        assert ([v["id"] for v in out["items"]], out["next_cursor"]) == ([record], None)
+
+
 def test_updates_need_a_change_and_clear_named_fields(capsys):
     g = fresh_graph("cli-update")
     t_entities(g, "a", "b")
@@ -1168,6 +1220,20 @@ def test_unknown_flags_arguments_and_commands_report_the_same_coded_error_as_typ
     assert (out, err) == ("", cli_error("invalid_argument", text, f"selfgraph {command}", field))
 
 
+@pytest.mark.parametrize(
+    ("argv", "command", "field"),
+    [
+        (["--bogus", "x"], "selfgraph", "bogus"),
+        (["--limt", "--store", "sqlite", "x"], "selfgraph", "limt"),
+        (["entity", "--bogus", "x"], "selfgraph entity", "bogus"),
+    ],
+)
+def test_an_unknown_flag_before_the_command_is_reported_instead_of_its_value(capsys, argv, command, field):
+    assert main(argv) == 2
+    out, err = capsys.readouterr()
+    assert (out, err) == ("", cli_error("invalid_argument", f"unknown option '--{field}'", command, field))
+
+
 def test_arguments_that_are_not_utf8_are_rejected_before_the_command_runs(capsys, tmp_path):
     base = ["--store", "sqlite", "--uri", str(tmp_path / "g.sqlite")]
     for argv, field, command in (
@@ -1199,7 +1265,10 @@ def test_version_and_help_text(capsys):
         assert set(helps) == set(sub.choices)
         assert all(helps.values()), helps
     helps = {a.dest: a.help for a in top._choices_actions}
-    assert helps["maintenance"] == "decay (score relevance), prune, or deduplicate relations"
+    assert helps["maintenance"] == (
+        "score relevance (decay), prune once or on a schedule (run), deduplicate relations, "
+        "migrate-attributes, rename-type, or list duplicate-entities"
+    )
 
     def flag_help(group, action, flag):
         return _subcommands(top.choices[group]).choices[action]._option_string_actions[flag].help
@@ -1210,6 +1279,7 @@ def test_version_and_help_text(capsys):
     )
     assert "ignored if absent" in flag_help("relation", "update", "--remove")
     assert "KEY=VALUE, VALUE parsed as JSON" in flag_help("entity", "create", "--prop")
+    assert "zip='\"12345\"' keeps text" in flag_help("entity", "create", "--prop")
     assert "\nschema import" in top.choices["schema"].format_help()
 
 
@@ -1267,7 +1337,9 @@ def test_evidence_commands_and_parity_flags(capsys, tmp_path):
     cli(g, ["relation", "update", "relation:ab", "--set", "w=2", "--evidence", evidence], capsys)
     quotes = {e["source_id"]: e["quote"] for e in cli(g, ["relation", "evidence", "relation:ab"], capsys)["items"]}
     assert quotes == {"s1": None, "s2": None, "doc-1": "A knows B"}
-    assert [v["revision"] for v in cli(g, ["relation", "versions", "relation:ab", "--oldest-first"], capsys)] == [1, 2]
+    assert [
+        v["revision"] for v in cli(g, ["relation", "versions", "relation:ab", "--oldest-first"], capsys)["items"]
+    ] == [1, 2]
     created = cli(g, ["relation", "create", "t:b", "LIKES", "t:a", "--evidence", f"[{evidence}]"], capsys)
     assert cli(g, ["relation", "evidence", created["id"]], capsys)["items"][0]["source_id"] == "doc-1"
     result = cli(g, ["retrieve", "who", "knows", "B", "--k", "5"], capsys)

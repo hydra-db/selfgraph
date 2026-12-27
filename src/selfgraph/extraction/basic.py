@@ -12,7 +12,7 @@ from .extractor import _FALLBACK_TYPE, LLMExtractor, _RelOut, _WarningSink, log_
 
 _log = logging.getLogger("selfgraph")
 
-__all__ = ["NERExtractor"]
+__all__ = ["NERExtractor", "NoExtractor"]
 
 
 @dataclass
@@ -293,6 +293,18 @@ def _caseless_warning() -> InsertWarning:
         f"such as Chinese, Japanese, Arabic, or Hindi; for model-based extraction, {LLM_HINT}"
     )
     return InsertWarning(code="caseless_script", message=message)
+
+
+class NoExtractor:
+    tier = "off"
+
+    async def extract(self, document: ParsedDocument) -> Extraction:
+        """Extract nothing, so a text is stored with its source and passages only.
+
+        @param document (ParsedDocument): the document, left unread.
+        @return (Extraction): no facts.
+        """
+        return Extraction()
 
 
 class NERExtractor(_WarningSink):

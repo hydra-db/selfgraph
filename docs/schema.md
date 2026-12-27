@@ -512,7 +512,7 @@ page at a time, writes nothing, and calls no LLM.
 
 ```python
 draft = await graph.suggest_schema()                  # TypeScript: await graph.suggestSchema()
-missing = await graph.suggest_schema(extend=True)     # { extend: true }
+missing = await graph.suggest_schema(extend=True)     # { extend: true }; needs a graph schema
 common = await graph.suggest_schema(min_count=3)      # { min_count: 3 }
 found = await graph.suggest_schema(counts=True)       # { counts: true }
 found.counts.entities["Person"].properties            # {"age": 998, "agee": 1}

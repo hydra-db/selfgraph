@@ -198,7 +198,7 @@ function suite(spec: StoreSpec): void {
         },
       });
       const ready = await new SelfGraph(unindexed, { namespace: base.namespace }).readiness();
-      expect([ready.ready, ready.reachable, Object.keys(ready.counts).length > 0]).toEqual([true, true, scans]);
+      expect([ready.ready, ready.reachable, ready.counts !== null]).toEqual([true, true, scans]);
       expect(ready.lint.at(-1)).toEqual(issue);
       expect(ready.lint.slice(0, -1).map((i) => i.code)).toEqual(scans ? ["orphan_entity", "unsupported_fact"] : []);
     }
@@ -220,7 +220,7 @@ function suite(spec: StoreSpec): void {
       },
     });
     const ready = await new SelfGraph(noScans, { namespace: base.namespace }).readiness();
-    expect([ready.ready, ready.reachable, ready.counts]).toEqual([true, true, {}]);
+    expect([ready.ready, ready.reachable, ready.counts]).toEqual([true, true, null]);
     expect(ready.error?.startsWith("the postgres store cannot list every entity")).toBe(true);
   });
 }

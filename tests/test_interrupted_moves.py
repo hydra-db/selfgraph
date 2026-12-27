@@ -52,6 +52,8 @@ def _graph():
     }
     run(g.insert.facts(facts, source_id="s2"))
     run(g.insert.facts({"relations": [{**partner, "properties": {"since": 2021}}]}, source_id="s3"))
+    run(g.insert.facts({"relations": [supply]}, source_id="s0"))
+    run(g.sources.retire("s0"))
     return g
 
 
@@ -61,8 +63,10 @@ def _state(g):
         found = run(g.relations.get(r.id))
         evidence = sorted((e.source_id, e.quote) for e in run(g.relations.evidence(r.id)).items)
         relations.append((r.id, r.from_entity, r.type, r.to_entity, r.revision, r.is_current, r.properties, evidence))
-        relations.append((r.id, None if found is None else (found.from_entity, found.to_entity, found.revision)))
-    entities = [(e.id, e.type, sorted(e.aliases)) for e in run(g.entities.list(limit=1000)).items]
+        relations.append(
+            (r.id, None if found is None else (found.from_entity, found.to_entity, found.revision, found.source_count))
+        )
+    entities = [(e.id, e.type, sorted(e.aliases), e.source_count) for e in run(g.entities.list(limit=1000)).items]
     merges = [
         (m.id, [(rw.kind, rw.id, rw.existed, rw.dropped) for rw in m.rewrites])
         for e in entities
