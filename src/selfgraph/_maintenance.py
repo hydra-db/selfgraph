@@ -623,11 +623,10 @@ async def merge_relations(
         return counts, True, None
     if not found:
         return counts, False, None
-    evidence, values = [], []
+    evidence = []
     for rel in found:
         rows = await _ops._paged(partial(runner.match_nodes, ns, L_EVIDENCE, equals={"target_id": rel.id}))
         evidence.extend(decode_evidence(row) for row in rows)
-        values.extend(_ops.evidence_values(row) for row in rows)
     merged, conflicts = fold_properties(current, found)
     first = min((aware(r.event_time) for r in (current, *found) if r.event_time is not None), default=None)
     same_time = to_iso(first) == to_iso(current.event_time)
@@ -639,7 +638,6 @@ async def merge_relations(
         remove_properties=[],
         event_time=None if same_time else first,
         evidence=evidence,
-        values=values,
     )
     gone = [
         {

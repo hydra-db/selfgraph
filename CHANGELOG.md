@@ -27,7 +27,7 @@ under Unreleased here.
 
 ### Fixed
 
-- `sources.erase` also takes the source's values out of the versions kept by tombstones, the earlier values of an entity or relation the source changed, and what an undone merge left. Tombstones, undone merges, and changed values stored before this release do not name their source and stay as they are (#2128).
+- `sources.erase` also takes the source's values out of the versions kept by tombstones. Tombstones stored before this release do not name their source and stay as they are (#2128).
 - `check_citations` reads a number with a superscript, subscript, or fraction as one number: `10²` is held by `10²`, and not by `102` or by a `10` and a `2` apart, and `1½` not by `11/2` (#1864).
 
 ## 0.4.0

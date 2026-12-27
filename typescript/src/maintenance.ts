@@ -332,11 +332,9 @@ export async function mergeRelations(
   if ([current, ...found].some((rel) => rel.certified_at !== null)) return [counts, true, null];
   if (!found.length) return [counts, false, null];
   const evidence: Evidence[] = [];
-  const values: ops.StatedValues[] = [];
   for (const rel of found) {
     const rows = await ops.scan(ops.nodeListing(runner, ns, L_EVIDENCE, { equals: { target_id: rel.id } }));
     evidence.push(...rows.map(decodeEvidence));
-    values.push(...rows.map(ops.evidenceValues));
   }
   const [merged, conflicts] = foldProperties(current, found);
   const first = earliest([current.event_time, ...found.map((rel) => rel.event_time)]);
@@ -347,7 +345,6 @@ export async function mergeRelations(
     remove_properties: [],
     event_time: toIso(first) === toIso(current.event_time) ? null : first,
     evidence,
-    values,
   });
   const gone = found.map((rel) => ({
     props: { id: rel.id, created_at: toIso(rel.created_at) },

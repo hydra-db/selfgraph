@@ -1977,9 +1977,6 @@ class SelfGraph:
                 via=None
                 if resolution is None
                 else {eid: [list(s)] * len(base_evidence) for eid, s in resolution.entity_via.items()},
-                values=None
-                if resolution is None
-                else {eid: [said] * len(base_evidence) for eid, said in resolution.entity_stated.items()},
             )
             if missing:
                 found.extend(map(_ops.placeholder_warning, await _ops.upsert_placeholders(tx, ns, missing, created_at)))
