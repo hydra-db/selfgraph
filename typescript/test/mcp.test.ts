@@ -462,7 +462,7 @@ describe("MCP run_cypher guard", () => {
       [
         "MATCH (n) set n.x = 1",
         "SET; use the typed tools or insert_facts for writes, and backtick-quote a name that is only an alias. " +
-          "docs/mcp.md lists every blocked keyword.",
+          "https://github.com/hydra-db/selfgraph/blob/main/docs/mcp.md lists every blocked keyword.",
       ],
       ["RETURN '\\u0027' AS x", "a \\u escape; pass text that holds one as a parameter."],
       ["RETURN \\x", "a backslash outside a string; remove it or backtick-quote the name that holds it."],
@@ -575,7 +575,17 @@ it("2019 descriptions fit the profile and aliases are short", async () => {
   );
   expect(core!.insert_facts!.description).not.toContain("create_*");
   expect(tools!.insert_facts!.description).toContain("create_*");
+  const retry = "retry a write that failed partway as it was, but correct a refused input (retryable: false) first.";
+  const limits =
+    "Below the admin tool profile, schema_mode cannot be looser than the server's, schema is refused when the " +
+    "server has one, and relations in facts cannot list certifications; in core, contradiction also cannot be " +
+    "supersede or llm above the server's, and schema cannot set a max_count while the mode in effect retires " +
+    "relations.";
   for (const name of ["text", "facts"]) {
+    const description = core![`insert_${name}`]!.description;
+    expect(description).toContain(retry);
+    expect(description).toContain(limits);
+    expect(description).toContain("https://github.com/hydra-db/selfgraph/blob/main/docs/mcp.md");
     const alias = `Alias of insert_${name}: the same upsert, arguments, and result.`;
     expect(tools![`upsert_${name}`]!.description).toBe(alias);
   }

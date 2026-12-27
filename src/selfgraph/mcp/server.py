@@ -162,7 +162,8 @@ def _query_refusal(query: str) -> str | None:
     if clause := _WRITE_CLAUSE.search(_mask_cypher_names(words)):
         return (
             f"{_REFUSED} {clause[1].upper()}; use the typed tools or insert_facts for writes, and backtick-quote a "
-            "name that is only an alias. docs/mcp.md lists every blocked keyword."
+            "name that is only an alias. https://github.com/hydra-db/selfgraph/blob/main/docs/mcp.md lists "
+            "every blocked keyword."
         )
     for statement in _mask_cypher_names(stripped).split(";"):
         head = _LEADING_BLANK.sub("", statement)
@@ -802,12 +803,17 @@ async def insert_text(
     extractor is coarse. With facts, nothing is extracted, evidence without a source_id cites this source, and
     instructions and prompts must be left out.
 
-    Safe to retry: ids are derived from content, and text a source already holds is not extracted or written again
-    unless force is set. replace_source (needs source_id and the write tool profile) treats the text as the new content
-    of that source and retires the relations only its older versions stated. restate false, with replace_source and
-    facts, finishes a version written over several calls with the same text.
+    Ids are derived from content, and text a source already holds is not extracted or written again unless force is
+    set, so retry a write that failed partway as it was, but correct a refused input (retryable: false) first.
+    replace_source (needs source_id and the write tool profile) treats the text as the new content of that source and
+    retires the relations only its older versions stated. restate false, with replace_source and facts, finishes a
+    version written over several calls with the same text.
+    Below the admin tool profile, schema_mode cannot be looser than the server's, schema is refused when the server has
+    one, and relations in facts cannot list certifications; in core, contradiction also cannot be supersede or llm above
+    the server's, and schema cannot set a max_count while the mode in effect retires relations.
     The reply lists the first 50 ids of each kind, counts every list in counts, and sets truncated when a list was cut;
-    full_result returns every full record. See "Inserting" in docs/mcp.md for ids, overrides, and profile limits.
+    full_result returns every full record. See "Inserting" in
+    https://github.com/hydra-db/selfgraph/blob/main/docs/mcp.md for ids and overrides.
     """
     await _check_write_policy(facts, schema, schema_mode, contradiction, replace_source)
     g = await _graph_handle()
@@ -848,11 +854,16 @@ async def insert_facts(
 ) -> dict[str, Any]:
     """Idempotently upsert ready facts: entities, relations, preferences, and decisions. Entity ids are 'type:name'
     (e.g. 'person:jane'); omit an id to have it derived. References are validated before any write, and re-sending the
-    same facts never duplicates data, so retry a failed call as it was. placeholders stores a placeholder entity for a
-    reference that is neither in the facts nor in the graph, instead of failing. Evidence without a source_id cites
-    source_id. To keep the source text for passages and citations, pass it with these facts to insert_text.
+    same facts never duplicates data, so retry a write that failed partway as it was, but correct a refused input
+    (retryable: false) first. placeholders stores a placeholder entity for a reference that is neither in the facts nor
+    in the graph, instead of failing. Evidence without a source_id cites source_id. To keep the source text for passages
+    and citations, pass it with these facts to insert_text.
+    Below the admin tool profile, schema_mode cannot be looser than the server's, schema is refused when the server has
+    one, and relations in facts cannot list certifications; in core, contradiction also cannot be supersede or llm above
+    the server's, and schema cannot set a max_count while the mode in effect retires relations.
     The reply lists the first 50 ids of each kind, counts every list in counts, and sets truncated when a list was cut;
-    full_result returns every full record. See "Inserting" in docs/mcp.md for ids, overrides, and profile limits.
+    full_result returns every full record. See "Inserting" in
+    https://github.com/hydra-db/selfgraph/blob/main/docs/mcp.md for ids and overrides.
     """
     await _check_write_policy(facts, schema, schema_mode, contradiction)
     at = parse_time(event_time, "event_time")

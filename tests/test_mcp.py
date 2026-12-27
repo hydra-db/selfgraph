@@ -322,7 +322,7 @@ def test_run_cypher_refuses_only_tokens_that_engines_end_at_different_places():
 
 REFUSALS = {
     "MATCH (n) set n.x = 1": "SET; use the typed tools or insert_facts for writes, and backtick-quote a name that is "
-    "only an alias. docs/mcp.md lists every blocked keyword.",
+    "only an alias. https://github.com/hydra-db/selfgraph/blob/main/docs/mcp.md lists every blocked keyword.",
     "RETURN '\\u0027' AS x": "a \\u escape; pass text that holds one as a parameter.",
     "RETURN \\x": "a backslash outside a string; remove it or backtick-quote the name that holds it.",
     "RETURN 1; VACUUM graph": "a statement that begins with VACUUM; begin with MATCH, OPTIONAL MATCH, WITH, UNWIND, "
@@ -373,7 +373,17 @@ def test_2019_descriptions_fit_the_profile_and_aliases_are_short():
     core, tools = ({t["name"]: t for t in listed_tools(profile)} for profile in ("core", "all"))
     assert "create_*" not in core["insert_facts"]["description"]
     assert "create_*" in tools["insert_facts"]["description"]
+    retry = "retry a write that failed partway as it was, but correct a refused input (retryable: false) first."
+    limits = (
+        "Below the admin tool profile, schema_mode cannot be looser than the server's, schema is refused when the "
+        "server has one, and relations in facts cannot list certifications; in core, contradiction also cannot be "
+        "supersede or llm above the server's, and schema cannot set a max_count while the mode in effect retires "
+        "relations."
+    )
     for name in ("text", "facts"):
+        description = " ".join(core[f"insert_{name}"]["description"].split())
+        assert retry in description and limits in description
+        assert "https://github.com/hydra-db/selfgraph/blob/main/docs/mcp.md" in description
         alias = f"Alias of insert_{name}: the same upsert, arguments, and result."
         assert tools[f"upsert_{name}"]["description"] == alias
     assert tools["run_cypher"]["outputSchema"]["properties"] == {"truncated": {"type": "boolean"}}

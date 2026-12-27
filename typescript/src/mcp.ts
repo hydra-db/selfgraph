@@ -152,7 +152,8 @@ export function queryRefusal(query: string): string | null {
   if (clause)
     return (
       `${REFUSED} ${clause[1]!.toUpperCase()}; use the typed tools or insert_facts for writes, and backtick-quote a ` +
-      "name that is only an alias. docs/mcp.md lists every blocked keyword."
+      "name that is only an alias. https://github.com/hydra-db/selfgraph/blob/main/docs/mcp.md lists " +
+      "every blocked keyword."
     );
   for (const statement of maskCypherNames(stripped).split(";")) {
     const head = statement.replace(LEADING_BLANK, "");
@@ -297,8 +298,12 @@ export const FACTS_SCHEMA: JsonSchema = {
 };
 const factsInput = z.record(z.string(), z.any()).meta(FACTS_SCHEMA);
 const INSERT_REPLY =
+  " Below the admin tool profile, schema_mode cannot be looser than the server's, schema is refused when the server " +
+  "has one, and relations in facts cannot list certifications; in core, contradiction also cannot be supersede or llm " +
+  "above the server's, and schema cannot set a max_count while the mode in effect retires relations." +
   " The reply lists the first 50 ids of each kind, counts every list in counts, and sets truncated when a list was cut;" +
-  ' full_result returns every full record. See "Inserting" in docs/mcp.md for ids, overrides, and profile limits.';
+  ' full_result returns every full record. See "Inserting" in ' +
+  "https://github.com/hydra-db/selfgraph/blob/main/docs/mcp.md for ids and overrides.";
 /**
  * Refuse write arguments that would loosen the server's policy under its tool profile.
  *
@@ -641,11 +646,11 @@ export const TOOLS: Tool[] = [
       "Extract facts from text and upsert them, and store the text as a source for passages and citations. With no LLM " +
       "configured, extract the entities and relations yourself and pass them as facts, because the built-in LLM-free " +
       "extractor is coarse. With facts, nothing is extracted, evidence without a source_id cites this source, and " +
-      "instructions and prompts must be left out. Safe to retry: ids are derived from content, and text a source " +
-      "already holds is not extracted or written again unless force is set. replace_source (needs source_id and the " +
-      "write tool profile) treats the text as the new content of that source and retires the relations only its older " +
-      "versions stated. restate false, with replace_source and facts, finishes a version written over several calls " +
-      "with the same text." +
+      "instructions and prompts must be left out. Ids are derived from content, and text a source already holds is " +
+      "not extracted or written again unless force is set, so retry a write that failed partway as it was, but " +
+      "correct a refused input (retryable: false) first. replace_source (needs source_id and the write tool profile) " +
+      "treats the text as the new content of that source and retires the relations only its older versions stated. " +
+      "restate false, with replace_source and facts, finishes a version written over several calls with the same text." +
       INSERT_REPLY,
     input: {
       text: str,
@@ -697,10 +702,10 @@ export const TOOLS: Tool[] = [
     description:
       "Idempotently upsert ready facts: entities, relations, preferences, and decisions. Entity ids are 'type:name' " +
       "(e.g. 'person:jane'); omit an id to have it derived. References are validated before any write, and re-sending " +
-      "the same facts never duplicates data, so retry a failed call as it was. placeholders stores a placeholder " +
-      "entity for a reference that is neither in the facts nor in the graph, instead of failing. Evidence without a " +
-      "source_id cites source_id. To keep the source text for passages and citations, pass it with these facts to " +
-      "insert_text." +
+      "the same facts never duplicates data, so retry a write that failed partway as it was, but correct a refused " +
+      "input (retryable: false) first. placeholders stores a placeholder entity for a reference that is neither in " +
+      "the facts nor in the graph, instead of failing. Evidence without a source_id cites source_id. To keep the " +
+      "source text for passages and citations, pass it with these facts to insert_text." +
       INSERT_REPLY,
     input: {
       facts: factsInput,
