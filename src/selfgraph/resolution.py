@@ -2320,6 +2320,7 @@ async def merge_entities(
         created_at=at,
         via={survivor_id: [_ops.moved_via(row, [records[0].id]) for row in own_rows]},
         values={survivor_id: [_ops.evidence_values(row) for row in own_rows]},
+        moving=True,
     )
     if found[absorbed_id].get("manual"):
         kept = cast(dict, await runner.get_node(ns, L_ENTITY, survivor_id))
@@ -2361,6 +2362,7 @@ async def merge_entities(
         ],
         values=[[_ops.evidence_values(row) for row in raw[rid]] for rid in raw],
         replaces={rid: None if rid in fresh else live_ids.get(rid) for rid in left},
+        moving=True,
     )
     preferences = await _ops.upsert_preferences(
         runner,
@@ -2769,6 +2771,7 @@ async def _finish_moves(
             created_at=now(),
             via=[[_ops.moved_via(r, [via]) for r in rows]],
             values=[[_ops.evidence_values(r) for r in rows]],
+            moving=True,
         )
     return kept, recorded
 
@@ -4134,6 +4137,8 @@ async def unmerge(
         if e["props"].get("invalidated_known_at") == to_iso(rec.created_at)
     ]
     await _ops.resettle_endpoints(runner, ns, gone, caps, at, in_place=True, back=judged)
+    recounted = _ops._dedup_list([absorbed_id, rec.survivor_id, *restored.values(), *restored])
+    entity.source_count = (await _ops.recount_sources(runner, ns, recounted))[absorbed_id]
     if moved:
         await _forward_siblings(runner, ns, rec.id, moved, deleted, handed, live=live_merges, entries=live_entries)
     newest = [

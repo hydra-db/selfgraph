@@ -415,10 +415,10 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
     expect(exitCodes()).toEqual(py("exit_codes", "-", "-"));
   });
 
-  it("reports an unknown flag, a missing argument, or an unknown command with the same CLI error in both languages, apart from the Python-only studio command", async () => {
+  it("reports an unknown flag, a missing argument, or an unknown command with the same CLI error in both languages, apart from the Python-only studio and TypeScript-only help commands", async () => {
     const result = await cliUsageErrors();
     const shared = JSON.stringify(py("cli_usage_errors", "-", "-")).replaceAll(" studio,", "");
-    expect(result).toEqual(JSON.parse(shared));
+    expect(JSON.parse(JSON.stringify(result).replaceAll(" help,", ""))).toEqual(JSON.parse(shared));
     expect(result[0]).toEqual([
       ["relation", "list", "--from-entity", "person:ann"],
       2,
@@ -531,6 +531,11 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
         contradiction: "supersede",
       });
       expect(mask(fromTs)).toEqual(mask(fromPy));
+      expect(fromTs).toMatchObject({ retired_before_reassertion: [[1, "2021-01-01T00:00:00Z"]] });
+      expect(fromTs).toMatchObject({
+        retired_on_future_revision: [[1, { role: "retirement:one" }, "2024-01-01T00:00:00Z", false]],
+        retired_before_start: [[1, "2090-01-01T00:00:00Z", "2024-01-01T00:00:00Z", false]],
+      });
       expect(fromTs).toMatchObject({
         custom_preference_correction: [
           ["preference:a-note", "preference:review", "preference:z-survey"],

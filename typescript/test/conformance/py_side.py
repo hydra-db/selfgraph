@@ -3107,6 +3107,24 @@ async def merge_counts(graph):
     return out
 
 
+async def merge_live_sources(graph):
+    """Merge two people who each have a live and a retired source, on themselves and on their relation.
+
+    @param graph (SelfGraph): the graph whose store holds the isolated case.
+    @return (list): the source counts the merge returned, and the stored ones.
+    """
+    g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_merge_live_sources")
+    for name in ("Ann", "Bob"):
+        entities = [{"type": "Person", "name": name}, {"type": "Company", "name": "Acme"}]
+        works = {"from_entity": f"person:{name.lower()}", "type": "WORKS_AT", "to_entity": "company:acme"}
+        for kind in ("live", "old"):
+            await g.insert.facts({"entities": entities, "relations": [works]}, source_id=f"{kind} {name}")
+        await g.sources.retire(f"old {name}")
+    merged = await g.entities.merge("person:ann", "person:bob")
+    stored = [*(await g.entities.list()).items, *(await g.relations.list()).items]
+    return [[[x.id, x.source_count] for x in found] for found in ([*merged.entities, *merged.relations], stored)]
+
+
 async def merge_key_order(graph):
     """Read back a merge whose rewrite carries evidence and list the keys in the order each SDK prints them.
 
@@ -3229,7 +3247,137 @@ async def sources_retire(graph):
         await g.sources.retire("nope")
     except NotFoundError as exc:
         error = [exc.code, str(exc).replace(g.namespace, "NS")]
+    scheduled = SelfGraph(
+        store=graph.store,
+        namespace=f"{graph.namespace}_scheduled_source",
+        schema={
+            "entities": [{"name": "Person"}, {"name": "Company"}],
+            "relations": [{"type": "WORKS_AT", "from": {"types": ["Person"], "max_count": 1}}],
+        },
+        contradiction="supersede",
+    )
+    liked = {
+        "subject_entity": "person:ann",
+        "key": "company",
+        "value_entity": "company:acme",
+        "event_time": "2020-01-01",
+    }
+    first = await scheduled.insert.facts(
+        {
+            "entities": [*people, {"type": "Company", "name": "Globex"}],
+            "relations": [{**works, "event_time": "2020-01-01"}],
+            "preferences": [liked],
+        },
+        source_id="crm",
+    )
+    later = await scheduled.relations.create("person:ann", "WORKS_AT", "company:globex", event_time="2099-01-01")
+    opposite = await scheduled.preferences.create(
+        "person:ann", "company", "company:acme", stance="disinterest", event_time="2099-01-01"
+    )
+    removed = await scheduled.sources.retire("crm", at="2024-01-01")
+    rid, pid = first.relations[0].id, first.preferences[0].id
+    latest_rel = (await scheduled.relations.versions(rid))[0]
+    latest_pref = (await scheduled.preferences.versions(pid))[0]
+    timed = {
+        "retired": removed.source_diff.retired,
+        "warnings": [w.code for w in removed.warnings],
+        "now": [(await scheduled.relations.get(rid)) is None, (await scheduled.preferences.get(pid)) is None],
+        "past": [
+            (await scheduled.relations.get(rid, as_of="2023-01-01")).id,
+            (await scheduled.preferences.get(pid, as_of="2023-01-01")).id,
+        ],
+        "before_known": [
+            (await scheduled.relations.get(rid, as_of="2025-01-01", known_at=opposite.created_at)).id,
+            (await scheduled.preferences.get(pid, as_of="2025-01-01", known_at=opposite.created_at)).id,
+        ],
+        "later": [
+            (await scheduled.relations.get(later.id, as_of="2099-01-01")).id,
+            (await scheduled.preferences.get(opposite.id, as_of="2099-01-01")).id,
+        ],
+        "ended": [
+            [latest_rel.revision, json_iso(latest_rel.invalidated_at)],
+            [latest_pref.revision, json_iso(latest_pref.invalidated_at)],
+        ],
+    }
+    previous = await scheduled.insert.facts(
+        {
+            "entities": [{"type": "Person", "name": "Bob"}, {"type": "Company", "name": "Initech"}],
+            "relations": [{**works, "from_entity": "person:bob", "event_time": "2020-01-01"}],
+        },
+        source_id="previous",
+    )
+    await scheduled.insert.facts(
+        {
+            "relations": [
+                {**works, "from_entity": "person:bob", "to_entity": "company:globex", "event_time": "2022-01-01"}
+            ]
+        },
+        source_id="middle",
+    )
+    successor = await scheduled.relations.create("person:bob", "WORKS_AT", "company:initech", event_time="2099-01-01")
+    retired_middle = await scheduled.sources.retire("middle", at="2024-01-01")
+    earlier = previous.relations[0]
+    restored = await scheduled.relations.versions(earlier.id)
+
+    async def related(as_of, **when):
+        result = await scheduled.retrieve(entity_ids=["person:bob"], as_of=as_of, **when)
+        return sorted(rel.id for rel in result.subgraph.relations)
+
+    timed["bounded_restore"] = {
+        "retired": retired_middle.source_diff.retired,
+        "before": await related("2023-01-01"),
+        "during": await related("2024-01-01"),
+        "end": await related("2099-01-01"),
+        "before_known": await related("2025-01-01", known_at=successor.created_at),
+        "versions": [
+            [r.revision, json_iso(r.event_time), json_iso(r.invalidated_at), r.invalidated_by] for r in restored
+        ],
+    }
+
+    class Judge:
+        async def generate(self, *, system, user, output):
+            return output(retired=[1])
+
+    judged = SelfGraph(
+        store=graph.store,
+        namespace=f"{graph.namespace}_judged_scheduled",
+        schema={
+            "entities": [{"name": "Person"}, {"name": "Company"}],
+            "relations": [{"type": "WORKS_AT", "from": {"types": ["Person"], "max_count": 1}}, {"type": "LEFT"}],
+        },
+        contradiction="llm",
+        llm=Judge(),
+        extraction="regex",
+    )
+    first = await judged.insert.facts(
+        {"entities": [*people, {"type": "Company", "name": "Initech"}], "relations": [works]},
+        source_id="wiki",
+        event_time="2020-01-01",
+    )
+    await judged.insert.text(
+        "Ann left Acme.", source_id="crm", facts={"relations": [{**works, "type": "LEFT"}]}, event_time="2022-01-01"
+    )
+    later = await judged.relations.create("person:ann", "WORKS_AT", "company:initech", event_time="2099-01-01")
+    withdrawn = await judged.sources.retire("crm", at="2024-01-01")
+    timed["judged_restore"] = {
+        "retired": withdrawn.source_diff.retired,
+        "timeline": [
+            sorted(r.id for r in (await judged.retrieve(entity_ids=["person:ann"], as_of=t)).subgraph.relations)
+            for t in ("2021-01-01", "2023-01-01", "2024-01-01", "2099-01-01")
+        ],
+        "before_known": sorted(
+            r.id
+            for r in (
+                await judged.retrieve(entity_ids=["person:ann"], as_of="2025-01-01", known_at=later.created_at)
+            ).subgraph.relations
+        ),
+        "versions": [
+            [r.revision, json_iso(r.event_time), json_iso(r.invalidated_at), r.invalidated_by]
+            for r in await judged.relations.versions(first.relations[0].id)
+        ],
+    }
     return {
+        "scheduled": timed,
         "listed": listed,
         "retired": result.source_diff.retired,
         "warnings": [[w.code, w.source_id, w.message] for w in result.warnings],
@@ -4544,6 +4692,7 @@ async def write(graph):
     out["sources_erase"] = await sources_erase(graph)
     out["unmerged_by_hand"] = await unmerged_by_hand(graph)
     out["merge_counts"] = await merge_counts(graph)
+    out["merge_live_sources"] = await merge_live_sources(graph)
     out["merge_key_order"] = await merge_key_order(graph)
     out["external_id_errors"] = []
     for bad in ({"crm": ""}, {"crm": " \t"}):
@@ -6325,6 +6474,48 @@ async def supersede(graph):
         except ValidationError as exc:
             out["ended"].append([exc.code, exc.field, str(exc)])
     out["ended_evidence"] = [[e.source_id, e.quote] for e in (await fixing.relations.evidence(advises.id)).items]
+    coaches = await fixing.relations.create(
+        "person:ann", "COACHES", "company:acme", event_time="2020-01-01T00:00:00.000100Z"
+    )
+    brief = await fixing.relations.end(coaches.id, at="2020-01-01T00:00:00.000200Z")
+    out["ended_same_millisecond"] = _serde.json_iso(brief.invalidated_at)
+    await fixing.relations.create("person:ann", "ADVISES", "company:acme", event_time="2023-01-01")
+    gap = await fixing.relations.list(type="ADVISES", as_of="2022-01-01", include_invalidated=True)
+    out["retired_before_reassertion"] = [[r.revision, _serde.json_iso(r.invalidated_at)] for r in gap.items]
+    for source, year in (("retirement:one", 2020), ("retirement:two", 2035)):
+        fact = {
+            "from_entity": "person:ann",
+            "type": "CONSULTS",
+            "to_entity": "company:acme",
+            "event_time": f"{year}-01-01",
+            "properties": {"role": source},
+        }
+        await fixing.insert.facts({"relations": [fact]}, source_id=source)
+    for source in ("retirement:one", "retirement:two"):
+        await fixing.sources.retire(source, at="2024-01-01")
+    retired = await fixing.relations.list(type="CONSULTS", as_of="2030-01-01", include_invalidated=True)
+    out["retired_on_future_revision"] = [
+        [r.revision, r.properties, _serde.json_iso(r.invalidated_at), r.is_current] for r in retired.items
+    ]
+    await fixing.insert.facts(
+        {
+            "relations": [
+                {
+                    "from_entity": "person:ann",
+                    "type": "CONTRACTS",
+                    "to_entity": "company:acme",
+                    "event_time": "2090-01-01",
+                }
+            ]
+        },
+        source_id="retirement:future",
+    )
+    await fixing.sources.retire("retirement:future", at="2024-01-01")
+    future = await fixing.relations.list(type="CONTRACTS", as_of="2030-01-01", include_invalidated=True)
+    out["retired_before_start"] = [
+        [r.revision, _serde.json_iso(r.event_time), _serde.json_iso(r.invalidated_at), r.is_current]
+        for r in future.items
+    ]
     pref_args = ("person:ann", "employer", "company:acme")
     earlier_pref = await fixing.preferences.create(*pref_args, id="preference:z-survey", event_time="2020-01-01")
     next_pref = await fixing.preferences.create(*pref_args, id="preference:a-note", event_time="2021-01-01")
@@ -6891,20 +7082,24 @@ async def renamed_types(graph):
     await g.relations.update(first.id, set_properties={"role": "dev"})
     await g.relations.create("person:ann", "WORKS_AT", "company:globex", event_time="2024-01-01T00:00:00Z")
     await g.preferences.create("person:ann", "employer", "company:globex", about_entity="company:acme")
-    await g.decisions.create(
-        "Join", steps=[first.id], actor_entity="company:acme", alternative_entities=["company:globex"]
+    join = await g.decisions.create(
+        "Join", steps=[first.id], actor_entity="company:acme", alternative_entities=["company:globex"], status="active"
     )
     await g.entities.create("Acme Corp", "Company", id="company:acme-corp")
     await g.entities.merge("company:acme", "company:acme-corp")
     await g.entities.create("Ann", "Employer")
+    await g.decisions.update(join.id, status="completed")
     plan = await g.maintenance.rename_type("company", "Employer")
     done = await g.maintenance.rename_type("company", "Employer", dry_run=False)
+    moved = await g.decisions.get(ids.decision_id("employer:acme", "Join"))
+    earlier = await g.decisions.get(moved.id, known_at=join.created_at)
     relation_noop = await g.maintenance.rename_type("works at", "WORKS_AT", kind="relation", dry_run=False)
     relation = await g.maintenance.rename_type("works at", "employed_by", kind="relation", dry_run=False)
     return to_jsonable(
         {
             "plan": plan,
             "done": done,
+            "decision": [moved.status, [c.status for c in moved.status_history], earlier.status],
             "relation": relation,
             "relation_noop": relation_noop,
             "edges": [
@@ -8324,6 +8519,14 @@ CLI_USAGE_ARGV = [
     [],
     ["schema", "frobnicate"],
     ["--bogus", "frobnicate"],
+    ["entity", "--bogus", "x"],
+    ["--bogus", "--store", "sqlite", "x"],
+    ["entity", "--store", "x", "--limt", "x"],
+    ["--bogus", "entity", "--limt", "x"],
+    ["--path", "-5"],
+    ["-vv", "frobnicate"],
+    ["--store", "sqlite", "--uri", ":memory:", "entity", "create", "--name", "A", "--type", "T", "--prop", "v=1e400"],
+    ["--store", "sqlite", "--uri", ":memory:", "relation", "update", "relation:a", "--set", "v=1e400"],
     ["--store", "sqlite", "--uri", ":memory:", "export", "mermaid", "--max-nodes", "0"],
     ["--store", "sqlite", "--uri", ":memory:", "export", "dot", "--query", ""],
     ["--store", "sqlite", "--uri", ":memory:", "view", "--query", ""],
