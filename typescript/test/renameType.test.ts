@@ -47,6 +47,27 @@ async function state(g: SelfGraph): Promise<unknown> {
 await forEachStore("maintenance.renameType", (spec) => {
   const open = freshGraphs(spec, "rename");
 
+  async function checkDecisionHistory(how: "retype" | "renameType") {
+    const g = open();
+    await g.entities.create("Ann", "Person");
+    const hire = await g.decisions.create("Hire", {
+      actor_entity: "person:ann",
+      status: "active",
+      event_time: "2020-01-01",
+    });
+    const reversed = await g.decisions.update(hire.id, { status: "reversed" });
+    const completed = await g.decisions.update(hire.id, { status: "completed" });
+
+    if (how === "retype") await g.entities.retype("person:ann", "Employee");
+    else await g.maintenance.renameType("Person", "Employee", { dry_run: false });
+
+    const moved = (await g.decisions.get(decisionId("employee:ann", "Hire")))!;
+    expect(moved.status).toBe("completed");
+    expect(moved.status_history).toEqual(completed.status_history);
+    expect((await g.decisions.get(moved.id, { known_at: hire.created_at }))!.status).toBe("active");
+    expect((await g.decisions.get(moved.id, { known_at: reversed.updated_at }))!.status).toBe("reversed");
+  }
+
   it("renames a relation type with its versions, evidence, steps, and retirements", async () => {
     const g = open({ schema: SINGLE_EMPLOYER, contradiction: "supersede" });
     await g.insert.facts({ entities: ANN_AT_ACME.entities });
@@ -218,6 +239,14 @@ await forEachStore("maintenance.renameType", (spec) => {
     await expect(g.maintenance.renameType("Company", "Relation")).rejects.toThrow(/reserved/);
     const strict = open({ schema: { entities: [{ name: "Person" }] }, schema_mode: "strict" });
     await expect(strict.maintenance.renameType("person", "Human")).rejects.toMatchObject({ code: "schema_violation" });
+  });
+
+  it("preserves decision status history when the actor changes type (retype)", async () => {
+    await checkDecisionHistory("retype");
+  });
+
+  it("preserves decision status history when the actor changes type (renameType)", async () => {
+    await checkDecisionHistory("renameType");
   });
 
   it.each(["retype", "renameType"])(

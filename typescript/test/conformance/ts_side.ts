@@ -4137,6 +4137,29 @@ async function unmergedByHand(graph: SelfGraph): Promise<unknown> {
 }
 
 /**
+ * Merge two people who each have a live and a retired source, on themselves and on their relation.
+ *
+ * @param graph (SelfGraph): the graph whose store holds the isolated case.
+ * @return (Promise<unknown[]>): the source counts the merge returned, and the stored ones.
+ */
+async function mergeLiveSources(graph: SelfGraph): Promise<unknown[]> {
+  const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_merge_live_sources` });
+  for (const name of ["Ann", "Bob"]) {
+    const entities = [
+      { type: "Person", name },
+      { type: "Company", name: "Acme" },
+    ];
+    const works = { from_entity: `person:${name.toLowerCase()}`, type: "WORKS_AT", to_entity: "company:acme" };
+    for (const kind of ["live", "old"])
+      await g.insert.facts({ entities, relations: [works] }, { source_id: `${kind} ${name}` });
+    await g.sources.retire(`old ${name}`);
+  }
+  const merged = await g.entities.merge("person:ann", "person:bob");
+  const stored = [...(await g.entities.list()).items, ...(await g.relations.list()).items];
+  return [[...merged.entities, ...merged.relations], stored].map((found) => found.map((x) => [x.id, x.source_count]));
+}
+
+/**
  * Merge under supersede where the absorbed entity's relation at a max_count moves, is dropped, or joins another.
  *
  * @param graph (SelfGraph): the graph whose store holds the isolated cases.
@@ -4395,7 +4418,141 @@ async function sourcesRetire(graph: SelfGraph): Promise<object> {
     () => null,
     (exc: NotFoundError) => [exc.code, exc.message.replace(g.namespace, "NS")],
   );
+  const scheduled = new SelfGraph(graph.store, {
+    namespace: `${graph.namespace}_scheduled_source`,
+    schema: {
+      entities: [{ name: "Person" }, { name: "Company" }],
+      relations: [{ type: "WORKS_AT", from: { types: ["Person"], max_count: 1 } }],
+    },
+    contradiction: "supersede",
+  });
+  const liked = {
+    subject_entity: "person:ann",
+    key: "company",
+    value_entity: "company:acme",
+    event_time: "2020-01-01",
+  };
+  const first = await scheduled.insert.facts(
+    {
+      entities: [...people, { type: "Company", name: "Globex" }],
+      relations: [{ ...works, event_time: "2020-01-01" }],
+      preferences: [liked],
+    },
+    { source_id: "crm" },
+  );
+  const later = await scheduled.relations.create("person:ann", "WORKS_AT", "company:globex", {
+    event_time: "2099-01-01",
+  });
+  const opposite = await scheduled.preferences.create("person:ann", "company", "company:acme", {
+    stance: "disinterest",
+    event_time: "2099-01-01",
+  });
+  const removed = await scheduled.sources.retire("crm", { at: "2024-01-01" });
+  const rid = first.relations[0]!.id;
+  const pid = first.preferences[0]!.id;
+  const latestRel = (await scheduled.relations.versions(rid))[0]!;
+  const latestPref = (await scheduled.preferences.versions(pid))[0]!;
+  const timed = {
+    retired: removed.source_diff.retired,
+    warnings: removed.warnings.map((w) => w.code),
+    now: [(await scheduled.relations.get(rid)) === null, (await scheduled.preferences.get(pid)) === null],
+    past: [
+      (await scheduled.relations.get(rid, { as_of: "2023-01-01" }))!.id,
+      (await scheduled.preferences.get(pid, { as_of: "2023-01-01" }))!.id,
+    ],
+    before_known: [
+      (await scheduled.relations.get(rid, { as_of: "2025-01-01", known_at: opposite.created_at }))!.id,
+      (await scheduled.preferences.get(pid, { as_of: "2025-01-01", known_at: opposite.created_at }))!.id,
+    ],
+    later: [
+      (await scheduled.relations.get(later.id, { as_of: "2099-01-01" }))!.id,
+      (await scheduled.preferences.get(opposite.id, { as_of: "2099-01-01" }))!.id,
+    ],
+    ended: [
+      [latestRel.revision, latestRel.invalidated_at ? jsonIso(latestRel.invalidated_at) : null],
+      [latestPref.revision, latestPref.invalidated_at ? jsonIso(latestPref.invalidated_at) : null],
+    ],
+  };
+  const previous = await scheduled.insert.facts(
+    {
+      entities: [
+        { type: "Person", name: "Bob" },
+        { type: "Company", name: "Initech" },
+      ],
+      relations: [{ ...works, from_entity: "person:bob", event_time: "2020-01-01" }],
+    },
+    { source_id: "previous" },
+  );
+  await scheduled.insert.facts(
+    {
+      relations: [{ ...works, from_entity: "person:bob", to_entity: "company:globex", event_time: "2022-01-01" }],
+    },
+    { source_id: "middle" },
+  );
+  const successor = await scheduled.relations.create("person:bob", "WORKS_AT", "company:initech", {
+    event_time: "2099-01-01",
+  });
+  const retiredMiddle = await scheduled.sources.retire("middle", { at: "2024-01-01" });
+  const restored = await scheduled.relations.versions(previous.relations[0]!.id);
+  const related = async (as_of: string, known_at?: Date) =>
+    (await scheduled.retrieve(null, { entity_ids: ["person:bob"], as_of, known_at })).subgraph.relations
+      .map((r) => r.id)
+      .sort();
+  const bounded = {
+    retired: retiredMiddle.source_diff.retired,
+    before: await related("2023-01-01"),
+    during: await related("2024-01-01"),
+    end: await related("2099-01-01"),
+    before_known: await related("2025-01-01", successor.created_at),
+    versions: restored.map((r) => [
+      r.revision,
+      r.event_time ? jsonIso(r.event_time) : null,
+      r.invalidated_at ? jsonIso(r.invalidated_at) : null,
+      r.invalidated_by,
+    ]),
+  };
+  const judged = new SelfGraph(graph.store, {
+    namespace: `${graph.namespace}_judged_scheduled`,
+    schema: {
+      entities: [{ name: "Person" }, { name: "Company" }],
+      relations: [{ type: "WORKS_AT", from: { types: ["Person"], max_count: 1 } }, { type: "LEFT" }],
+    },
+    contradiction: "llm",
+    llm: { generate: async (args) => args.output.parse({ retired: [1] }) },
+    extraction: "regex",
+  });
+  const original = await judged.insert.facts(
+    { entities: [...people, { type: "Company", name: "Initech" }], relations: [works] },
+    { source_id: "wiki", event_time: "2020-01-01" },
+  );
+  await judged.insert.text("Ann left Acme.", {
+    source_id: "crm",
+    facts: { relations: [{ ...works, type: "LEFT" }] },
+    event_time: "2022-01-01",
+  });
+  const future = await judged.relations.create("person:ann", "WORKS_AT", "company:initech", {
+    event_time: "2099-01-01",
+  });
+  const withdrawn = await judged.sources.retire("crm", { at: "2024-01-01" });
+  const judgedAt = async (as_of: string, known_at?: Date) =>
+    (await judged.retrieve(null, { entity_ids: ["person:ann"], as_of, known_at })).subgraph.relations
+      .map((r) => r.id)
+      .sort();
+  const timeline = [];
+  for (const t of ["2021-01-01", "2023-01-01", "2024-01-01", "2099-01-01"]) timeline.push(await judgedAt(t));
+  const judgedRestore = {
+    retired: withdrawn.source_diff.retired,
+    timeline,
+    before_known: await judgedAt("2025-01-01", future.created_at),
+    versions: (await judged.relations.versions(original.relations[0]!.id)).map((r) => [
+      r.revision,
+      r.event_time ? jsonIso(r.event_time) : null,
+      r.invalidated_at ? jsonIso(r.invalidated_at) : null,
+      r.invalidated_by,
+    ]),
+  };
   return {
+    scheduled: { ...timed, bounded_restore: bounded, judged_restore: judgedRestore },
     listed,
     retired: result.source_diff.retired,
     warnings: result.warnings.map((w) => [w.code, w.source_id, w.message]),
@@ -5587,6 +5744,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   out.sources_erase = await sourcesErase(graph);
   out.unmerged_by_hand = await unmergedByHand(graph);
   out.merge_counts = await mergeCounts(graph);
+  out.merge_live_sources = await mergeLiveSources(graph);
   out.merge_key_order = await mergeKeyOrder(graph);
   const externalIdErrors: unknown[] = [];
   for (const bad of [{ crm: "" }, { crm: " \t" }]) {
@@ -8050,16 +8208,20 @@ async function renamedTypes(graph: SelfGraph): Promise<unknown> {
   await g.relations.update(first.id, { set_properties: { role: "dev" } });
   await g.relations.create("person:ann", "WORKS_AT", "company:globex", { event_time: "2024-01-01T00:00:00Z" });
   await g.preferences.create("person:ann", "employer", "company:globex", { about_entity: "company:acme" });
-  await g.decisions.create("Join", {
+  const join = await g.decisions.create("Join", {
     steps: [first.id],
     actor_entity: "company:acme",
     alternative_entities: ["company:globex"],
+    status: "active",
   });
   await g.entities.create("Acme Corp", "Company", { id: "company:acme-corp" });
   await g.entities.merge("company:acme", "company:acme-corp");
   await g.entities.create("Ann", "Employer");
+  await g.decisions.update(join.id, { status: "completed" });
   const plan = await g.maintenance.renameType("company", "Employer");
   const done = await g.maintenance.renameType("company", "Employer", { dry_run: false });
+  const moved = (await g.decisions.get(ids.decisionId("employer:acme", "Join")))!;
+  const earlier = (await g.decisions.get(moved.id, { known_at: join.created_at }))!;
   const relation_noop = await g.maintenance.renameType("works at", "WORKS_AT", { kind: "relation", dry_run: false });
   const relation = await g.maintenance.renameType("works at", "employed_by", { kind: "relation", dry_run: false });
   const edges = [];
@@ -8071,6 +8233,7 @@ async function renamedTypes(graph: SelfGraph): Promise<unknown> {
   return toJsonable({
     plan,
     done,
+    decision: [moved.status, moved.status_history.map((c) => c.status), earlier.status],
     relation,
     relation_noop,
     edges,
@@ -9383,6 +9546,40 @@ export async function supersede(graph: SelfGraph): Promise<Record<string, unknow
     }
   }
   const ended_evidence = (await fixing.relations.evidence(advises.id)).items.map((e) => [e.source_id, e.quote]);
+  const coaches = await fixing.relations.create("person:ann", "COACHES", "company:acme", {
+    event_time: "2020-01-01T00:00:00.000100Z",
+  });
+  const brief = await fixing.relations.end(coaches.id, { at: "2020-01-01T00:00:00.000200Z" });
+  const ended_same_millisecond = jsonIso(brief.invalidated_at!);
+  await fixing.relations.create("person:ann", "ADVISES", "company:acme", { event_time: "2023-01-01" });
+  const gap = await fixing.relations.list({ type: "ADVISES", as_of: "2022-01-01", include_invalidated: true });
+  for (const [source, year] of [
+    ["retirement:one", 2020],
+    ["retirement:two", 2035],
+  ] as const) {
+    const fact = {
+      from_entity: "person:ann",
+      type: "CONSULTS",
+      to_entity: "company:acme",
+      event_time: `${year}-01-01`,
+      properties: { role: source },
+    };
+    await fixing.insert.facts({ relations: [fact] }, { source_id: source });
+  }
+  for (const source of ["retirement:one", "retirement:two"]) {
+    await fixing.sources.retire(source, { at: "2024-01-01" });
+  }
+  const retired = await fixing.relations.list({ type: "CONSULTS", as_of: "2030-01-01", include_invalidated: true });
+  await fixing.insert.facts(
+    {
+      relations: [
+        { from_entity: "person:ann", type: "CONTRACTS", to_entity: "company:acme", event_time: "2090-01-01" },
+      ],
+    },
+    { source_id: "retirement:future" },
+  );
+  await fixing.sources.retire("retirement:future", { at: "2024-01-01" });
+  const future = await fixing.relations.list({ type: "CONTRACTS", as_of: "2030-01-01", include_invalidated: true });
   const prefArgs = ["person:ann", "employer", "company:acme"] as const;
   const earlierPref = await fixing.preferences.create(...prefArgs, {
     id: "preference:z-survey",
@@ -9428,6 +9625,20 @@ export async function supersede(graph: SelfGraph): Promise<Record<string, unknow
     corrected_too_late,
     ended,
     ended_evidence,
+    ended_same_millisecond,
+    retired_before_reassertion: gap.items.map((r) => [r.revision, jsonIso(r.invalidated_at!)]),
+    retired_on_future_revision: retired.items.map((r) => [
+      r.revision,
+      r.properties,
+      jsonIso(r.invalidated_at!),
+      r.is_current,
+    ]),
+    retired_before_start: future.items.map((r) => [
+      r.revision,
+      jsonIso(r.event_time!),
+      jsonIso(r.invalidated_at!),
+      r.is_current,
+    ]),
     custom_preference_correction: customPreferenceCorrection,
   };
 }

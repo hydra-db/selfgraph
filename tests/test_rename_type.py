@@ -224,6 +224,26 @@ def test_unmerge_after_retype_retires_the_moved_relation(rename):
 
 
 @pytest.mark.parametrize("how", ["retype", "rename_type"])
+def test_type_change_preserves_decision_status_history(how):
+    g = fresh_graph("rn")
+    run(g.entities.create("Ann", "Person"))
+    hire = run(g.decisions.create("Hire", actor_entity="person:ann", status="active", event_time="2020-01-01"))
+    reversed_ = run(g.decisions.update(hire.id, status="reversed"))
+    completed = run(g.decisions.update(hire.id, status="completed"))
+
+    if how == "retype":
+        run(g.entities.retype("person:ann", "Employee"))
+    else:
+        run(g.maintenance.rename_type("Person", "Employee", dry_run=False))
+
+    moved = run(g.decisions.get(decision_id("employee:ann", "Hire")))
+    assert moved.status == "completed"
+    assert moved.status_history == completed.status_history
+    assert run(g.decisions.get(moved.id, known_at=hire.created_at)).status == "active"
+    assert run(g.decisions.get(moved.id, known_at=reversed_.updated_at)).status == "reversed"
+
+
+@pytest.mark.parametrize("how", ["retype", "rename_type"])
 def test_sources_retire_reaches_the_preferences_and_decisions_a_type_change_moved(how):
     g = fresh_graph("rn")
     facts = {
