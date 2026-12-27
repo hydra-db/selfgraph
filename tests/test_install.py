@@ -6,6 +6,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -1287,7 +1288,7 @@ def test_never_overwrites_a_file_a_link_in_the_project_leads_to(capsys, dirs, tm
     assert snapshot(project, home, tmp_path) == before
 
 
-@pytest.mark.parametrize("record", [None, "not json", "[]", '{"other.md": "1"}', '{"SKILL.md": "1"}'])
+@pytest.mark.parametrize("record", [None, "not json", "[]", "{}", '{"other.md": "1"}', '{"SKILL.md": "1"}'])
 def test_force_never_overwrites_a_file_install_did_not_write_through_a_linked_folder(capsys, dirs, tmp_path, record):
     project, _ = dirs
     (project / ".claude/skills").mkdir(parents=True)
@@ -1300,6 +1301,36 @@ def test_force_never_overwrites_a_file_install_did_not_write_through_a_linked_fo
     code, _, err = install(capsys, "claude", "--force")
     assert code != 0 and "a symlink leads to another file" in "".join(err)
     assert snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("flags", [(), ("--force",)])
+def test_a_record_inside_the_project_does_not_make_an_outside_file_ours(capsys, dirs, tmp_path, flags):
+    project, _ = dirs
+    skill = project / ".claude/skills/selfgraph"
+    skill.mkdir(parents=True)
+    (tmp_path / "mine").mkdir()
+    (tmp_path / "mine/memory.md").write_text("mine\n")
+    (skill / "references").symlink_to(tmp_path / "mine")
+    (skill / ".selfgraph-install.json").write_text(json.dumps({"references/memory.md": sha256(b"mine\n").hexdigest()}))
+    before = snapshot(tmp_path)
+    code, _, err = install(capsys, "claude", *flags)
+    assert code != 0 and "a symlink leads to another file" in "".join(err)
+    assert snapshot(tmp_path) == before
+
+
+def test_a_linked_skill_folder_takes_a_new_release(capsys, dirs, tmp_path):
+    project, _ = dirs
+    (project / ".claude/skills").mkdir(parents=True)
+    (tmp_path / "shared").mkdir()
+    (project / ".claude/skills/selfgraph").symlink_to(tmp_path / "shared")
+    (tmp_path / "shared/SKILL.md").write_text("an older release\n")
+    record = {"SKILL.md": sha256(b"an older release\n").hexdigest()}
+    (tmp_path / "shared/.selfgraph-install.json").write_text(json.dumps(record))
+    assert install(capsys, "claude")[0] == 0
+    assert (tmp_path / "shared/SKILL.md").read_text().startswith("---")
+    (tmp_path / "shared/SKILL.md").write_text("my edit\n")
+    assert install(capsys, "claude")[0] == 0 and install(capsys, "claude", "--force")[0] != 0
+    assert (tmp_path / "shared/SKILL.md").read_text() == "my edit\n"
 
 
 def test_updates_and_keeps_its_own_files_in_a_linked_folder(capsys, dirs, tmp_path):

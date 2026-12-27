@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -1489,7 +1490,7 @@ describe("selfgraph install", () => {
   });
 
   it("never overwrites with --force a file it did not write through a linked folder", () => {
-    for (const record of [null, "not json", "[]", '{"other.md": "1"}', '{"SKILL.md": "1"}']) {
+    for (const record of [null, "not json", "[]", "{}", '{"other.md": "1"}', '{"SKILL.md": "1"}']) {
       const where = dirs();
       const target = join(dirname(where.home), "mine");
       mkdirSync(target);
@@ -1503,6 +1504,25 @@ describe("selfgraph install", () => {
       expect(res.err.join("")).toContain("a symlink leads to another file");
       expect(tree(target)).toEqual(before);
       expect(readFileSync(join(target, "SKILL.md"), "utf8")).toBe("mine\n");
+    }
+  });
+
+  it("does not take a record inside the project as proof for an outside file", () => {
+    for (const flags of [[], ["--force"]]) {
+      const where = dirs();
+      const target = join(dirname(where.home), "mine");
+      const skill = join(where.project, ".claude/skills/selfgraph");
+      mkdirSync(target);
+      mkdirSync(skill, { recursive: true });
+      writeFileSync(join(target, "memory.md"), "mine\n");
+      symlinkSync(target, join(skill, "references"));
+      const hash = createHash("sha256").update("mine\n").digest("hex");
+      writeFileSync(join(skill, ".selfgraph-install.json"), JSON.stringify({ "references/memory.md": hash }));
+      const res = install(where, ["claude", ...flags]);
+      expect(res.code).not.toBe(0);
+      expect(res.err.join("")).toContain("a symlink leads to another file");
+      expect(readFileSync(join(target, "memory.md"), "utf8")).toBe("mine\n");
+      expect(existsSync(join(where.project, ".mcp.json"))).toBe(false);
     }
   });
 

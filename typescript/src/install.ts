@@ -1163,7 +1163,7 @@ function pickAgents(names: string[], user: boolean, roots: Record<Scope, string>
 }
 
 /**
- * Refuse to replace a file a link in the project leads to, as a cloned repository can point one at any file. Through a linked folder, install replaces only files the record shows it wrote, with force too.
+ * Refuse to replace a file a link in the project leads to, as a cloned repository can point one at any file. Through a linked folder, install replaces only its own files, with force too: one whose hash is in a record that is outside the project as well, as the repository can write any other record, or one with a text this release ships.
  *
  * @param project (boolean): false for a user install, which may write through links.
  * @param root (string): the project folder.
@@ -1187,13 +1187,14 @@ function refuseLinkedSkill(
     const way = relative(realpathSync(root), realpathSync(path));
     return way === ".." || way.startsWith(`..${sep}`) || isAbsolute(way);
   };
-  const record = recordedSkill(folder, shown);
-  const keeps = !force && existsSync(join(folder, RECORD));
-  const known = Object.keys(record ?? {});
-  const ours = record !== null && (!known.length || known.some((rel) => Object.hasOwn(files, rel)));
+  const record = recordedSkill(folder, shown) ?? {};
+  const proof = outside(join(folder, RECORD)) ? record : {};
+  const kept = editedSkill(folder, shown, files, force);
+  const shipped = [files, ...[MEMORY, READ_ONLY_MEMORY, WRITE_MEMORY].map((memory) => installedSkill(memory))];
   const other = (rel: string, path: string): boolean => {
-    if (rel === RECORD) return outside(path) && !ours;
-    return !keeps && outside(path) && differs(path, files[rel]!, shown) && record?.[rel] !== digest(path);
+    if (!outside(path) || kept.includes(rel)) return false;
+    if (rel === RECORD) return !Object.keys(record).some((known) => Object.hasOwn(files, known));
+    return proof[rel] !== digest(path) && shipped.every((texts) => differs(path, texts[rel]!, shown));
   };
   for (const rel of [...Object.keys(files), RECORD]) {
     const path = join(folder, rel);

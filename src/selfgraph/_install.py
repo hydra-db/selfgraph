@@ -1337,7 +1337,8 @@ def _agents(names: Sequence[str], user: bool, roots: Mapping[str, Path]) -> list
 def _refuse_linked_skill(root: Path | None, folder: Path, shown: str, files: Mapping[str, str], force: bool) -> None:
     """Refuse to replace a file a link in the project leads to, as a cloned repository can point one at any file.
 
-    Through a linked folder, install replaces only files the record shows it wrote, with force too.
+    Through a linked folder, install replaces only its own files, with force too: one whose hash is in a record that is
+    outside the project as well, as the repository can write any other record, or one with a text this release ships.
 
     @param root (Path | None): the project folder, or None for a user install, which may write through links.
     @param folder (Path): the skill folder.
@@ -1352,16 +1353,21 @@ def _refuse_linked_skill(root: Path | None, folder: Path, shown: str, files: Map
     def outside(path: Path) -> bool:
         return path.exists() and not Path(os.path.realpath(path)).is_relative_to(os.path.realpath(root))
 
-    record = _recorded_skill(folder, shown)
-    keeps = not force and (folder / _RECORD).exists()
-    for rel in [*files, _RECORD]:
+    record = _recorded_skill(folder, shown) or {}
+    proof = record if outside(folder / _RECORD) else {}
+    kept = _edited_skill(folder, shown, files, force)
+    shipped = [files, *(_installed_skill(memory) for memory in (_MEMORY, _READ_ONLY_MEMORY, _WRITE_MEMORY))]
+
+    def other(rel: str) -> bool:
         path = folder / rel
+        if not outside(path) or rel in kept:
+            return False
         if rel == _RECORD:
-            other = outside(path) and (record is None or (bool(record) and record.keys().isdisjoint(files)))
-        else:
-            other = not keeps and outside(path) and _differs(path, files[rel], shown)
-            other = other and (record or {}).get(rel) != _digest(path)
-        if path.is_symlink() or other:
+            return record.keys().isdisjoint(files)
+        return proof.get(rel) != _digest(path) and all(_differs(path, texts[rel], shown) for texts in shipped)
+
+    for rel in [*files, _RECORD]:
+        if (folder / rel).is_symlink() or other(rel):
             raise ValidationError(
                 f"cannot write {shown.removesuffix('SKILL.md') + rel!r}: a symlink leads to another file, which "
                 "install would overwrite; delete the link and try again"
