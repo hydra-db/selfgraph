@@ -48,6 +48,55 @@ const drifts = (text: string, quote: string, start_offset: number | null, end_of
   return found.drifted.map((d) => d.status);
 };
 
+const SSN = "SSN-987-65-4321";
+const KNOWS = { from_entity: "person:ann", type: "KNOWS", to_entity: "person:bob" };
+const knowsId = relationId(KNOWS.from_entity, KNOWS.type, KNOWS.to_entity);
+const person = (name: string, fields: object = {}) => ({ entities: [{ type: "Person", name, ...fields }] });
+const stated = (properties: Record<string, string> = {}, relation: object = {}) => ({
+  entities: [
+    { type: "Person", name: "Ann", properties },
+    { type: "Person", name: "Bob" },
+  ],
+  relations: [{ ...KNOWS, properties: { ...properties, since: "2019" }, ...relation }],
+});
+const again = stated({ ssn: `${SSN}-2` });
+const hidden: Record<string, (g: SelfGraph) => Promise<unknown>> = {
+  delete: (g) => g.relations.delete(knowsId),
+  prune: async (g) => {
+    await g.relations.end(knowsId);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await g.maintenance.prune({ retired_before: new Date(), dry_run: false });
+  },
+  "delete-entity": (g) => g.entities.delete("person:ann"),
+  "delete-twice": async (g) => {
+    await g.relations.delete(knowsId);
+    await g.insert.facts(again, { source_id: "crm" });
+    await g.entities.delete("person:ann");
+  },
+  replace: (g) => g.insert.text("Ann knows Bob.", { source_id: "crm", facts: again, replace_source: true }),
+  restate: (g) => g.insert.facts(again, { source_id: "crm" }),
+  unmerge: async (g) => {
+    await g.insert.facts(person("Annie"), { source_id: "wiki" });
+    const relations = [{ ...KNOWS, from_entity: "person:annie", properties: { pin: SSN } }];
+    await g.insert.facts({ ...person("Annie", { properties: { pin: SSN } }), relations }, { source_id: "crm" });
+    await g.entities.unmerge((await g.entities.merge("person:ann", "person:annie")).merges[0]!.id);
+  },
+  "unmerge-only": async (g) => {
+    const cy = person("Cy", { properties: { pin: SSN } });
+    await g.insert.text("Cy", { source_id: "crm", facts: cy, replace_source: true });
+    const merge = (await g.entities.merge("person:bob", "person:cy")).merges[0]!.id;
+    await g.insert.text("Bob", { source_id: "crm", facts: person("Bob"), replace_source: true });
+    await g.entities.unmerge(merge);
+  },
+  merge: async (g) => {
+    const relations = [{ ...KNOWS, to_entity: "person:robert" }];
+    await g.insert.facts({ ...person("Robert"), relations }, { source_id: "wiki" });
+    await g.entities.merge("person:bob", "person:robert");
+  },
+  resolve: (g) =>
+    g.insert.facts(person("Annie", { aliases: ["Ann"], properties: { ssn: "none" } }), { source_id: "wiki" }),
+};
+
 it("stops looking for a quote once its repeats settle the answer", () => {
   const text = "ab ".repeat(1000);
   for (const [start, end, statuses, most] of [
@@ -338,67 +387,6 @@ function suite(spec: StoreSpec): void {
     expect((await g.entities.get("company:acme"))!.aliases).toEqual([]);
   });
 
-  const SSN = "SSN-987-65-4321";
-  const KNOWS = { from_entity: "person:ann", type: "KNOWS", to_entity: "person:bob" };
-  const knowsId = relationId(KNOWS.from_entity, KNOWS.type, KNOWS.to_entity);
-  const person = (name: string, fields: object = {}) => ({ entities: [{ type: "Person", name, ...fields }] });
-  const stated = (properties: Record<string, string> = {}, relation: object = {}) => ({
-    entities: [
-      { type: "Person", name: "Ann", properties },
-      { type: "Person", name: "Bob" },
-    ],
-    relations: [{ ...KNOWS, properties: { ...properties, since: "2019" }, ...relation }],
-  });
-  const again = stated({ ssn: `${SSN}-2` });
-  const hidden: Record<string, (g: SelfGraph) => Promise<unknown>> = {
-    delete: (g) => g.relations.delete(knowsId),
-    prune: async (g) => {
-      await g.relations.end(knowsId);
-      await new Promise((resolve) => setTimeout(resolve, 5));
-      await g.maintenance.prune({ retired_before: new Date(), dry_run: false });
-    },
-    "delete-entity": (g) => g.entities.delete("person:ann"),
-    "delete-twice": async (g) => {
-      await g.relations.delete(knowsId);
-      await g.insert.facts(again, { source_id: "crm" });
-      await g.entities.delete("person:ann");
-    },
-    replace: (g) => g.insert.text("Ann knows Bob.", { source_id: "crm", facts: again, replace_source: true }),
-    restate: (g) => g.insert.facts(again, { source_id: "crm" }),
-    unmerge: async (g) => {
-      await g.insert.facts(person("Annie"), { source_id: "wiki" });
-      const relations = [{ ...KNOWS, from_entity: "person:annie", properties: { pin: SSN } }];
-      await g.insert.facts({ ...person("Annie", { properties: { pin: SSN } }), relations }, { source_id: "crm" });
-      await g.entities.unmerge((await g.entities.merge("person:ann", "person:annie")).merges[0]!.id);
-    },
-    "unmerge-only": async (g) => {
-      const cy = person("Cy", { properties: { pin: SSN } });
-      await g.insert.text("Cy", { source_id: "crm", facts: cy, replace_source: true });
-      const merge = (await g.entities.merge("person:bob", "person:cy")).merges[0]!.id;
-      await g.insert.text("Bob", { source_id: "crm", facts: person("Bob"), replace_source: true });
-      await g.entities.unmerge(merge);
-    },
-    merge: async (g) => {
-      const relations = [{ ...KNOWS, to_entity: "person:robert" }];
-      await g.insert.facts({ ...person("Robert"), relations }, { source_id: "wiki" });
-      await g.entities.merge("person:bob", "person:robert");
-    },
-    resolve: (g) =>
-      g.insert.facts(person("Annie", { aliases: ["Ann"], properties: { ssn: "none" } }), { source_id: "wiki" }),
-  };
-
-  it.each(Object.keys(hidden))("takes back values whose evidence an earlier %s removed (#2128)", async (how) => {
-    const g = open();
-    await g.insert.facts(stated(), { source_id: "wiki" });
-    await g.insert.facts(stated({ ssn: SSN }), { source_id: "crm" });
-    await hidden[how]!(g);
-    await g.sources.erase("crm");
-    const rows = (await g.exportSnapshot()).map((row) => JSON.stringify(row));
-    expect(rows.filter((row) => row.includes(SSN))).toEqual([]);
-    expect(JSON.stringify(await g.diff("2000-01-01"))).not.toContain(SSN);
-    expect(rows.some((row) => row.includes("2019"))).toBe(true);
-  });
-
   it("takes back what a dedupe moved onto the kept relation (#2128)", async () => {
     const g = open();
     await g.insert.facts(stated({}, { id: "relation:one" }), { source_id: "wiki" });
@@ -422,6 +410,18 @@ function suite(spec: StoreSpec): void {
     expect(tombstones.join()).toContain("4B");
     await g.sources.erase("wiki");
     expect(JSON.stringify(await g.exportSnapshot())).not.toContain("4B");
+  });
+
+  it.each(Object.keys(hidden))("takes back values whose evidence an earlier %s removed (#2128)", async (how) => {
+    const g = open();
+    await g.insert.facts(stated(), { source_id: "wiki" });
+    await g.insert.facts(stated({ ssn: SSN }), { source_id: "crm" });
+    await hidden[how]!(g);
+    await g.sources.erase("crm");
+    const rows = (await g.exportSnapshot()).map((row) => JSON.stringify(row));
+    expect(rows.filter((row) => row.includes(SSN))).toEqual([]);
+    expect(JSON.stringify(await g.diff("2000-01-01"))).not.toContain(SSN);
+    expect(rows.some((row) => row.includes("2019"))).toBe(true);
   });
 
   it("takes back the values only the erased source wrote", async () => {
