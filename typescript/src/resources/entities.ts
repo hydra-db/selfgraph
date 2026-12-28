@@ -314,8 +314,8 @@ export class Entities extends Resource {
    * Update many entities in one write, reading and writing them in batches, as update does for one.
    *
    * Every id is read and every field checked before anything is written, so a missing entity or an invalid field
-   * leaves the batch unwritten. Each id may appear once. On the auto-commit backends (HydraDB, Kuzu, FalkorDB) a
-   * store failure partway through the writes can leave earlier batches written.
+   * leaves the batch unwritten. Each id may appear once. On the auto-commit backends (HydraDB, Kuzu, LadybugDB,
+   * FalkorDB) a store failure partway through the writes can leave earlier batches written.
    *
    * @param updates (ReadonlyArray<EntityUpdateFields & { id: string }>): each entity's id with the fields update takes.
    * @return (Entity[]): the updated entities, in the order given.
