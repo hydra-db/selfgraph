@@ -1896,6 +1896,8 @@ function relationCommands(program: Command<[], GlobalOptions>): void {
       .option("--from <id>")
       .option("--type <type>")
       .option("--to <id>")
+      .option("--certified", "list only certified relations")
+      .option("--no-certified", "list only relations that are not certified")
       .option("--include-invalidated", "also list relations a contradiction retired")
       .option("--as-of <iso>", `list the relations valid at this time (${ISO})`, timeArg("as_of"))
       .option("--known-at <iso>", `list only what the graph held at this time (${ISO})`, timeArg("known_at"))
@@ -1910,6 +1912,7 @@ function relationCommands(program: Command<[], GlobalOptions>): void {
         to_entity: o.to,
         cursor: o.cursor,
         limit: o.limit,
+        certified: o.certified,
         include_invalidated: o.includeInvalidated === true,
         as_of: o.asOf,
         known_at: o.knownAt,
@@ -1969,10 +1972,13 @@ function relationCommands(program: Command<[], GlobalOptions>): void {
     .command("certify <id>")
     .description("mark a current relation as verified, so nothing retires it automatically")
     .requiredOption("--by <name>", "who verified it")
-    .action((id, o, cmd) => emit(cmd, (g) => g.relations.certify(id, { by: o.by })));
+    .option("--note <text>", "why, kept with the certification")
+    .action((id, o, cmd) => emit(cmd, (g) => g.relations.certify(id, { by: o.by, note: o.note })));
   rel
     .command("uncertify <id>")
-    .description("remove a relation's certification")
+    .description(
+      "remove a relation's certification; under supersede this retires it when newer facts fill its max_count",
+    )
     .action((id, _o, cmd) => emit(cmd, (g) => g.relations.uncertify(id)));
   rel
     .command("delete <id>")
@@ -2509,12 +2515,14 @@ export function buildParser(): Command<[], GlobalOptions> {
       "--token <token>",
       "bearer token every HTTP request must send (default $SELFGRAPH_MCP_TOKEN, else a random one printed on stderr)",
     )
+    .option("--token-file <PATH>", "read the bearer token from this file instead of --token")
     .option(
       "--allowed-host <host>",
       "on a loopback host, also accept this Host or Origin name, such as a reverse proxy's public name " +
         "(repeatable; default $SELFGRAPH_MCP_ALLOWED_HOSTS, comma-separated)",
       collect,
     )
+    .option("--access-log", "log each served HTTP request on stderr")
     .option(
       "--read-only",
       "serve only the read tools and list_namespaces, plus use_namespace with --no-pin-namespace (default " +
@@ -2552,7 +2560,9 @@ export function buildParser(): Command<[], GlobalOptions> {
           host?: string;
           port?: string;
           token?: string;
+          tokenFile?: string;
           allowedHost?: string[];
+          accessLog?: boolean;
         } & MaintenanceOptions,
         cmd,
       ) => {
