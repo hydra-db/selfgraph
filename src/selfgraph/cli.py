@@ -43,6 +43,7 @@ from ._install import (
     plan_install,
     server_command,
 )
+from ._serde import json_iso
 from ._telemetry import set_entrypoint
 from .citations import CitationEvidence, check_citations
 from .code._changes import git_diff, stale_files
@@ -69,12 +70,14 @@ from .models import (
     CodeLimits,
     InsertResult,
     Page,
+    Relation,
     SourceDiff,
     Stance,
     Status,
     Subgraph,
     SyncResult,
     TimelineEvent,
+    Tombstone,
     did_you_mean,
     suggest_key,
 )
@@ -533,14 +536,17 @@ async def _drawn(walk, fmt: str):
 
 
 def _timeline_line(event: TimelineEvent) -> str:
-    """One timeline event as a CLI line: its known time, change kind, record id, and revision when it has one.
+    """One timeline event as a CLI line: its known time, change kind, record id, revision when it has one, and a
+    relation's endpoints and type.
 
     @param event (TimelineEvent): the event.
     @return (str): the line.
     """
     revision = getattr(event.record, "revision", None)
     tail = "" if revision is None else f" revision {revision}"
-    return f"{event.at.isoformat()} {event.change} {event.record.id}{tail}"
+    if isinstance(event.record, Relation | Tombstone) and event.change.startswith("relation_"):
+        tail += f": {event.record.from_entity} -[{event.record.type}]-> {event.record.to_entity}"
+    return f"{json_iso(event.at)} {event.change} {event.record.id}{tail}"
 
 
 async def _listed(call: Awaitable[list[Any]]) -> Page[Any]:
@@ -559,7 +565,7 @@ async def _diff(graph, args):
     events = result.timeline() if args.timeline else None
     for limitation in result.limitations:
         _note(args, limitation)
-    lines = [f"Changes ({result.since.isoformat()}, {result.until.isoformat()}]"]
+    lines = [f"Changes ({json_iso(result.since)}, {json_iso(result.until)}]"]
     more = [] if result.next_cursor is None else [f"Next cursor: {result.next_cursor}"]
     if events is not None:
         lines += [_timeline_line(e) for e in events]

@@ -181,6 +181,13 @@ real path. Symlinks to a folder are not affected.
 
 ## Python and TypeScript API
 
+- `llm_tasks` cannot disable all four extraction passes. Before: `insert.text` stored nothing and
+  the next sync retired the source's facts. After: the graph fails to open with `invalid_setting`,
+  so set `extraction="regex"` or enable a pass.
+- A decision's outcome cannot also be an alternative. Before: `decisions.create` stored both.
+  After: it raises `ValidationError`, so list only the entities not chosen.
+- `selfgraph diff` prints times with `Z` instead of `+00:00`, and `diff --timeline` ends a relation
+  line with its endpoints and type. Adjust a script that parses these lines.
 - Python raises `ValidationError` with code `unknown_key` for an unknown option,
   where 0.3.0 raised `TypeError`. Catch `ValidationError`, or fix the option the
   message names.

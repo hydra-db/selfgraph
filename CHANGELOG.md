@@ -16,6 +16,7 @@ under Unreleased here.
 
 ### Changed
 
+- A graph that extracts with an LLM and disables all four extraction passes in `llm_tasks` fails with `invalid_setting`. `decisions.create` and `decisions.update` refuse an outcome that is also an alternative. `entity_merged` warns only for a new merge. `selfgraph diff` prints times with `Z`, and `--timeline` adds a relation's endpoints and type (#1997).
 - `entity find`, `relation versions`, `preference versions`, and `maintenance duplicate-entities` print `{"items": [...], "next_cursor": null}` instead of a bare list, and `diff --timeline --json` always prints the object with `events`. `readiness` gives `counts` as null instead of `{}` when the store could not be read (#2013).
 - An insert with a `source_id` no longer changes a decision written by hand. It keeps the stored values and warns `stored_kept`. A blank `by` in `relations.certify` fails with `field` `by` (#1994).
 - An empty `SELFGRAPH_*` variable counts as unset, except `SELFGRAPH_URI` and `SELFGRAPH_NAMESPACE`. So `SELFGRAPH_START_LOCAL=` no longer turns the local node off (#2006).
