@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib
 import posixpath
 import re
+import unicodedata
 from bisect import bisect_left
 from collections.abc import Callable, Iterable
 from functools import cache, partial
@@ -26,6 +27,7 @@ _BLOCKS = ("block", "statement_block")
 _SPREADS = ("spread_element", "list_splat", "dictionary_splat", "keyword_argument")
 _LIMITS = DATA["excerpts"]
 _METHOD_OWNERS = frozenset(DATA["method_owners"])
+_EXPORTS = re.compile(r"(?:module\.)?exports(?=$|[.\[])")
 _NAME_TYPES = ("identifier", "simple_identifier", "type_identifier", "word", "object_reference")
 _DECLARATOR_NAMES = ("identifier", "field_identifier", "operator_name")
 _WS = re.compile(r"\s+")
@@ -372,6 +374,126 @@ def _declaration(t: dict[str, Any], node: Node, text: _Text) -> tuple[str, str, 
     else:
         name = _identifier(node)
     return kind, spec.get("prefix", "") + text.node(name) if name is not None else "", call
+
+
+def _listed_exports(t: dict[str, Any], root: Node, text: _Text) -> set[str] | None:
+    """Read the names a file exports away from their declarations: Python's __all__, or export {a} and module.exports.
+
+    @param t (dict[str, Any]): the language tables, whose "exports" entry says what the language lists.
+    @param root (Node): the file's root node.
+    @param text (_Text): the file text.
+    @return (set[str] | None): the names, or None when the file has no list or one that is not all string literals.
+    """
+    rule = t.get("exports", {})
+    names: set[str] = set()
+    if "list" in rule:
+        found = False
+        for statement in root.named_children:
+            if statement.type != "expression_statement" or not re.match(rule["list"], text.node(statement)):
+                continue
+            change = statement.named_children[0]
+            held = change.child_by_field_name("right")
+            items = [c for c in held.named_children if c.type != "comment"] if held is not None else []
+            if held is None or held.type not in ("list", "tuple") or any(c.type != "string" for c in items):
+                return None
+            found = True
+            if change.type == "assignment":
+                names.clear()
+            names.update(text.node(c).strip("\"'") for c in items)
+        return names if found else None
+    for statement in root.named_children if rule.get("statements") else []:
+        if statement.type == "export_statement" and statement.child_by_field_name("source") is None:
+            for child in statement.named_children:
+                if child.type == "identifier":
+                    names.add(text.node(child))
+                for spec in child.named_children if child.type == "export_clause" else []:
+                    local = spec.child_by_field_name("name")
+                    names.update([text.node(local)] if local is not None else [])
+        elif statement.type == "expression_statement" and statement.named_children:
+            held = statement.named_children[0]
+            shared = False
+            while held is not None and held.type == "assignment_expression":
+                shared = shared or _to_exports(held, text)
+                held = held.child_by_field_name("right")
+            if shared and held is not None:
+                values = [c.child_by_field_name("value") or c for c in held.named_children]
+                names.update(
+                    text.node(c)
+                    for c in ([held] if held.type == "identifier" else values if held.type == "object" else [])
+                    if c.type in ("identifier", "shorthand_property_identifier")
+                )
+    return names or None
+
+
+def _to_exports(node: Node, text: _Text) -> bool:
+    """Tell whether an assignment sets a CommonJS module's exports.
+
+    @param node (Node): the assignment.
+    @param text (_Text): the file text.
+    @return (bool): True for module.exports, exports, or a member of either.
+    """
+    left = node.child_by_field_name("left")
+    return left is not None and _EXPORTS.match(text.node(left)) is not None
+
+
+def _in_export(node: Node, text: _Text) -> bool:
+    """Tell whether a JavaScript declaration sits in an export statement or in a value assigned to module.exports.
+
+    @param node (Node): the declaration node.
+    @param text (_Text): the file text.
+    @return (bool): True when the innermost block or the file exports it where it stands.
+    """
+    held: Node | None = node
+    while held is not None and held.type != "statement_block":
+        if held.type == "export_statement" or (held.type == "assignment_expression" and _to_exports(held, text)):
+            return True
+        held = held.parent
+    return False
+
+
+def _exported(
+    t: dict[str, Any],
+    node: Node,
+    text: _Text,
+    named: tuple[str, str],
+    owner: Declaration | None,
+    listed: set[str] | None,
+) -> bool:
+    """Tell whether code outside a declaration's file or package can use it by its language's rule, or it is a main.
+
+    @param t (dict[str, Any]): the language tables, whose "exports" entry holds the rule.
+    @param node (Node): the declaration node.
+    @param text (_Text): the file text.
+    @param named (tuple[str, str]): the declaration's kind and plain name.
+    @param owner (Declaration | None): the declaration it is nested in, or None.
+    @param listed (set[str] | None): the names the file exports in a list, from _listed_exports.
+    @return (bool): True when it is exported.
+    """
+    rule = t.get("exports", {})
+    kind, name = named
+    if owner is not None and owner.kind in ("function", "method"):
+        return False
+    if "entry" in rule and re.search(rule["entry"], name):
+        return True
+    member = owner is not None and owner.kind in _METHOD_OWNERS
+    if member and not cast(Declaration, owner).visible:
+        return False
+    parts = [p for child in node.children for p in (child, *(child.children if child.type == "modifiers" else []))]
+    words = [text.data[p.start_byte : min(p.end_byte, p.start_byte + 32)].decode("utf-8", "ignore") for p in parts]
+    hides = [rule[key] for key in ("hides", *(["local"] if kind == "function" else [])) if key in rule]
+    if any(re.search(pattern, word) for pattern in hides for word in words):
+        return False
+    if rule.get("statements"):
+        return member or _in_export(node, text) or (owner is None and name in (listed or ()))
+    if not member and "list" in rule and listed is not None:
+        return name in listed
+    if rule.get("upper"):
+        return unicodedata.category(name[0]) == "Lu"
+    if "names" in rule:
+        return re.search(rule["names"], name) is not None
+    if "needs" not in rule or (owner is not None and owner.kind == "interface"):
+        return True
+    return any(re.search(rule["needs"], word) for word in words)
 
 
 def _stub(t: dict[str, Any], node: Node, text: _Text) -> bool:
@@ -1614,6 +1736,7 @@ def parse_file(source: SourceFile) -> FileModel:
             )
         return bool(spec)
 
+    listed = _listed_exports(t, root, text)
     stack: list[tuple[int, int]] = []
     heads: set[int] = set()
     specs: list[tuple[Node, int]] = []
@@ -1653,6 +1776,7 @@ def parse_file(source: SourceFile) -> FileModel:
                         excerpt=body[: _LIMITS["declaration"]],
                         stub=_stub(t, node, text),
                         exported=isinstance(spec, dict) and "patterns" in spec,
+                        visible=_exported(t, node, text, (kind, name), owner, listed),
                     )
                 )
                 specs.append((node, len(model.declarations) - 1))

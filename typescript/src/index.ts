@@ -22,6 +22,7 @@ export {
   type SuggestSchemaOptions,
 } from "./client.js";
 export type { Code, CodeCommitsOptions, CodeIndexOptions } from "./code/index.js";
+export type { CodeEndpointsOptions, CodeUnusedOptions } from "./code/unused.js";
 export type { ContextFormat, ContextRenderer } from "./context.js";
 export { Verdict } from "./contradiction.js";
 export { neighborsDot, neighborsMermaid } from "./diagram.js";
@@ -98,6 +99,7 @@ export {
   type DeleteResult,
   type DropNamespaceResult,
   type DuplicateEntityGroup,
+  type EndpointsResult,
   type EndReason,
   type Entity,
   EntityInput,
@@ -158,6 +160,7 @@ export {
   type QueryResult,
   type QuoteCheck,
   type QuoteDrift,
+  type ReachedEndpoint,
   type Readiness,
   type ReadinessCounts,
   type Relation,
@@ -195,6 +198,8 @@ export {
   type Tombstone,
   type UnmergeResult,
   type UnsupportedSentence,
+  type UnusedFunction,
+  type UnusedResult,
 } from "./models.js";
 export { fromNeo4jOntology, toNeo4jOntology } from "./neo4jSchema.js";
 export { dumps, toJsonable } from "./output.js";

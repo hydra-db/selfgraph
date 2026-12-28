@@ -419,7 +419,7 @@ definitions it needs. Each profile adds to the one before it.
 | Profile | Adds |
 |---------|------|
 | `core` (default) | `check_readiness`, `check_answerable`, `check_citations`, `find_entities`, `retrieve`, `search`, `neighbors`, `find_path`, `graph_diff`, `insert_text`, `insert_facts`, `list_namespaces`, `use_namespace` |
-| `write` | The typed entity, relation, preference, and decision tools, their evidence and version tools, merges, the source tools `list_sources`, `get_source`, and `forget_source`, `get_schema`, `index_code`, `sync_folder`, and `code_impact` |
+| `write` | The typed entity, relation, preference, and decision tools, their evidence and version tools, merges, the source tools `list_sources`, `get_source`, and `forget_source`, `get_schema`, `index_code`, `sync_folder`, `code_impact`, `code_unused`, and `code_endpoints` |
 | `admin` | `run_cypher`, `certify_relation`, `uncertify_relation`, `update_entities`, `delete_entities`, `update_relations`, `delete_relations`, `draft_schema_from_tables`, `suggest_schema`, and the `maintenance_*` tools |
 | `all` | The aliases `upsert_text` and `upsert_facts` |
 
@@ -472,7 +472,7 @@ read the graph but not change it.
 
 ## Tools
 
-Both servers register the same 67 tools with `--tools all`. Read-only mode serves 30 of them.
+Both servers register the same 69 tools with `--tools all`. Read-only mode serves 32 of them.
 With `--no-pin-namespace` it also serves `use_namespace` and `run_cypher`.
 Arguments keep the library's names.
 Optional ones are in brackets.
@@ -497,6 +497,8 @@ default 50) and `[cursor]`.
 | `index_code` | `[paths]` (local directories inside the working directory or, with `--allow-remote-code`, remote git URLs, default the directory itself), `[ref]` (remote branch, tag or commit), `[languages]`, `[remove_missing]` (default true) ([indexing code](#indexing-code)) |
 | `sync_folder` | `directory` (inside the working directory), `[globs]` (default `**/*.md` and `**/*.txt`), `[remove_missing]` (default false), `[resolver]`, `[contradiction]`, `[chunking]` (`tokens` or `markdown`), `[force]` (default false), `[dry_run]` (default false), `[full_result]` (default false; [result size](#result-size)) ([syncing a folder](#syncing-a-folder)) |
 | `code_impact` | `entity_id` or `changes` (unified diff text, or each path's `[start, end]` line ranges, [impact of a change](code.md#impact-of-a-change)), `[direction]` (`in`, the default, or `out`), `[types]` (default `CALLS`, `CONSTRUCTS`, and `REFERENCES`), `[max_depth]` (default none), `[limit]` (default 500), `[as_of]`, `[known_at]`, `[at_commit]` ([reading at a commit](code.md#reading-at-a-commit)), `[tests]` (default false, [tests that reach a symbol](code.md#tests-that-reach-a-symbol)) ([impact](code.md#impact)) |
+| `code_unused` | `[skip_handlers]`, `[skip_tests]`, `[skip_exported]` (each default false), `[limit]` (default 500) ([unused functions](code.md#unused-functions)) |
+| `code_endpoints` | `entity_id`, `[limit]` (default 500) ([endpoints that reach a symbol](code.md#endpoints-that-reach-a-symbol)) |
 | `create_entity` | `name`, `type`, `[id]`, `[aliases]`, `[external_ids]`, `[properties]` |
 | `update_entity` | `id`, `[name]`, `[type]`, `[aliases]`, `[external_ids]`, `[properties]`, `[remove_aliases]`, `[remove_properties]` |
 | `list_entities` | `[type]`, `[name]`, `[placeholder]` (true for placeholders only, false for the rest) |
@@ -621,7 +623,7 @@ With no numbered evidence in the session, `check_citations` fails with
 
 | Annotation | Tools |
 |------------|-------|
-| `readOnlyHint` | `check_*`, `get_*`, `list_*`, `*_versions`, `entity_evidence`, `relation_evidence`, `entity_merges`, `find_entities`, `maintenance_duplicate_entities`, `draft_schema_from_tables`, `suggest_schema`, `retrieve`, `search`, `neighbors`, `find_path`, `code_impact`, `graph_diff`, `run_cypher` |
+| `readOnlyHint` | `check_*`, `get_*`, `list_*`, `*_versions`, `entity_evidence`, `relation_evidence`, `entity_merges`, `find_entities`, `maintenance_duplicate_entities`, `draft_schema_from_tables`, `suggest_schema`, `retrieve`, `search`, `neighbors`, `find_path`, `code_impact`, `code_unused`, `code_endpoints`, `graph_diff`, `run_cypher` |
 | `destructiveHint` | Set on every other tool. True on `delete_*`, `forget_source`, `maintenance_prune`, `maintenance_dedupe_relations`, `maintenance_rename_type`, and `maintenance_migrate_attributes`, and on `insert_text`, `upsert_text`, `insert_facts`, and `upsert_facts` from the `write` profile up, where `replace_source` can retire facts. |
 | `idempotentHint` | Set on every other tool. True on `delete_*`, `maintenance_prune`, `maintenance_dedupe_relations`, `maintenance_rename_type`, `maintenance_migrate_attributes`, `upsert_facts`, `insert_facts`, `index_code`, `sync_folder`, `certify_relation`, `uncertify_relation`, and `use_namespace`. |
 | `openWorldHint` | False on every tool, because the tools read and write only the configured graph. A client such as Codex then runs a write that is not destructive without an approval prompt. True on `index_code` when the server [allows remote code](#indexing-code), because it can then fetch remote git URLs. |

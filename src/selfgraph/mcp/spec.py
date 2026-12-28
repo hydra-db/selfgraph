@@ -164,12 +164,19 @@ _NEW_VERSION_TIME = {"event_time": f"When the new version became true, {_TIME}; 
 TOOL_OPTIONS: dict[str, dict[str, str]] = {
     "certify_relation": {"note": "Why the relation was verified, kept with the certification."},
     "check_answerable": {"depth": "Most hops between matched entities that still count as connected."},
+    "code_endpoints": {"limit": "Most endpoints to return."},
     "code_impact": {
         "direction": "in lists what reaches the entity, out what it reaches.",
         "limit": "Most entities to return.",
         "max_depth": "Most hops to follow; default until nothing new is reached.",
         "tests": "true lists only what is in test code.",
         "types": "Relation types to follow; default CALLS, CONSTRUCTS, and REFERENCES.",
+    },
+    "code_unused": {
+        "limit": "Most functions to return.",
+        "skip_exported": "true leaves out what code outside its file or package can use, and a program's main.",
+        "skip_handlers": "true leaves out route handlers.",
+        "skip_tests": "true leaves out test code.",
     },
     "correct_relation": {"event_time": f"When the version really took effect, {_TIME}."},
     "create_decision": {"event_time": f"When the decision was made, {_TIME}."},

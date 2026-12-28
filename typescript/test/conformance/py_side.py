@@ -5452,6 +5452,7 @@ async def write(graph):
     out["query_plans"] = await query_plans(graph)
     out["code_impact"] = await code_impact(graph)
     out["code_change_impact"] = await code_change_impact(graph)
+    out["code_unused"] = await code_unused(graph)
     out["code_at_commit"] = await code_at_commit(graph)
     out["code_commits"] = await code_commits(graph)
     out["diagrams"] = await diagrams(graph)
@@ -7659,6 +7660,42 @@ async def code_impact(graph):
                 await error_of(g.code.impact("function:a", limit=0)),
                 await error_of(g.code.impact("function:a", types=[])),
                 await error_of(g.code.impact("nocolon")),
+            ],
+        }
+    )
+
+
+async def code_unused(graph):
+    """List unused functions with each flag, the endpoints that reach a symbol, and what each language exports.
+
+    @param graph (SelfGraph): the conformance graph, whose store holds separate namespaces for this case.
+    @return (dict): the results, each declaration's exported mark, and the errors.
+    """
+    fixtures = Path(__file__).parents[3] / "tests" / "fixtures"
+    g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_unused")
+    await g.code.index(str(fixtures / "code-unused"))
+    marked = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_exports")
+    await marked.code.index(str(fixtures / "code-exports"))
+    listed = (await marked.entities.list(limit=500)).items
+    return to_jsonable(
+        {
+            "unused": [
+                await g.code.unused(),
+                await g.code.unused(limit=2),
+                await g.code.unused(skip_handlers=True, skip_tests=True),
+                await g.code.unused(skip_exported=True),
+            ],
+            "endpoints": [
+                await g.code.endpoints("function:store.py:_row"),
+                await g.code.endpoints("function:store.py:_row", limit=1),
+            ],
+            "exported": [[e.id, e.properties["exported"]] for e in listed if "exported" in e.properties],
+            "errors": [
+                await error_of(g.code.unused(limit=0)),
+                await error_of(g.code.unused(skip_exported=1)),
+                await error_of(g.code.unused(skip_test=True)),
+                await error_of(g.code.endpoints("function:zed")),
+                await error_of(g.code.endpoints("function:store.py:_row", limit=0)),
             ],
         }
     )

@@ -3640,6 +3640,30 @@ export function buildParser(): Command<[], GlobalOptions> {
     );
 
   codeGroup
+    .command("unused")
+    .description("list the functions and methods nothing calls, constructs, or references")
+    .option("--skip-handlers", "leave out route handlers")
+    .option("--skip-tests", "leave out test code")
+    .option("--skip-exported", "leave out what code outside its file or package can use")
+    .option("--limit <n>", "most functions to return", intArg("--limit"), IMPACT_DEFAULTS.limit)
+    .action((o, cmd) =>
+      emit(cmd, (g) =>
+        g.code.unused({
+          limit: o.limit,
+          skip_handlers: o.skipHandlers === true,
+          skip_tests: o.skipTests === true,
+          skip_exported: o.skipExported === true,
+        }),
+      ),
+    );
+
+  codeGroup
+    .command("endpoints <id>")
+    .description("list the endpoints whose handlers reach a code entity, nearest first")
+    .option("--limit <n>", "most endpoints to return", intArg("--limit"), IMPACT_DEFAULTS.limit)
+    .action((id, o, cmd) => emit(cmd, (g) => g.code.endpoints(id, { limit: o.limit })));
+
+  codeGroup
     .command("commits [DIRECTORY...]")
     .description("record the commits of a git folder as sources linked to the code they change")
     .option("--revisions <RANGE>", "revision or range git log takes (default HEAD)", "HEAD")

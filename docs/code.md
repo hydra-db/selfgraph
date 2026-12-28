@@ -5,8 +5,9 @@ and HTTP endpoints. Every fact quotes the lines it came from, so an answer can c
 file and a line. Read it with `retrieve`, `neighbors`, and `find_path`, and follow calls
 with [`graph.code.impact`](#impact).
 
-Over MCP, with the [`write` tools](mcp.md#tool-profiles): `index_code` and
-`code_impact`. In a shell: `selfgraph code index <folder>`, `code impact`, `code commits`.
+Over MCP, with the [`write` tools](mcp.md#tool-profiles): `index_code`,
+`code_impact`, `code_unused`, and `code_endpoints`. In a shell:
+`selfgraph code index <folder>`, `code impact`, `code unused`, `code endpoints`, `code commits`.
 
 The indexer parses source files without executing them. It never runs the
 project, installs its dependencies, starts a language server, or runs a build.
@@ -137,7 +138,7 @@ what the parser recovered, and each error line is reported as a notice.
 | Entity type | Id | Name | Properties |
 |-------------|----|------|------------|
 | `File` | `file:<path>` | the path | `path`, `language`, `lines`, `digest` |
-| `Function`, `Method`, `Class`, `Interface`, `Struct`, `Enum`, `Type`, `Namespace` | `<type>:<path>:<qualified name>` | the qualified name, such as `Service.run`; the plain name is an alias | `path`, `language`, `line`, `column`, `end_line`, `end_column`, `signature` (the first line, up to 500 characters) |
+| `Function`, `Method`, `Class`, `Interface`, `Struct`, `Enum`, `Type`, `Namespace` | `<type>:<path>:<qualified name>` | the qualified name, such as `Service.run`; the plain name is an alias | `path`, `language`, `line`, `column`, `end_line`, `end_column`, `signature` (the first line, up to 500 characters), and on a `Function` or `Method` `exported` ([what counts](#what-counts-as-exported)) |
 | `Module` | `module:<language>:<name>` | the module as imported; a Python relative import inside a package that sits at the top of a root or of `src/` is named by its dotted module name, so `from .core import x` and `import pkg.core` share one module, and any other relative import by the path it leads to | `language`, `relative` |
 | `Table` | `table:<path>:<model qualified name>` | the mapped table name | `path`, `language` |
 | `CallSite` | `callsite:<path>:<callee>` | the callee as written, such as `self.store.get`; a chained call leaves out the arguments and comments of the calls before it, such as `fetch().then`, and further chains in the file with the same name get `#2`, `#3` in their ids, in document order | `path`, `language` |
@@ -149,7 +150,7 @@ what the parser recovered, and each error line is reported as a notice.
 | `USES_MODULE` | a file | a module it imports | `lines` |
 | `IMPORTS` | a file | an indexed file one of its imports names | `lines`, `resolution` |
 | `REEXPORTS` | a file | an indexed file it re-exports from, as in `export * from "./helpers"` or `export * as ns from "./helpers"` | `lines`, `resolution` |
-| `CALL_SITE` | the innermost declaration around the call, or the file for top-level code | the call site | `lines` |
+| `CALL_SITE` | the innermost declaration around the call, or the file for top-level code | the call site | `lines`, and `unresolved`, the number of these calls with no `CALLS` or `CONSTRUCTS` relation, when there are any |
 | `CALLS` | the caller, as for `CALL_SITE` | the function or method the call reaches | `lines`, `resolution` |
 | `CONSTRUCTS` | the caller, as for `CALL_SITE` | the class or other type the call builds | `lines`, `resolution` |
 | `REFERENCES` | the innermost declaration around a function passed as an argument or assigned by name, as in `map(helper, xs)` or `p.then(helper)`, or the file for top-level code | the function or method the name resolves to | `lines`, `resolution` |
@@ -438,6 +439,36 @@ in a callback, such as `it("...", () => ...)`, belong to the file, so the test
 `File` is listed. Only calls the index resolved are followed, so an empty list
 does not prove that no test covers the symbol.
 
+### Endpoints that reach a symbol
+
+`graph.code.endpoints` lists the [endpoints](#endpoints) whose route handler is
+the symbol or reaches it, following the same relations as `impact`.
+
+```python
+hits = await graph.code.endpoints("function:src/db.py:load")
+for hit in hits.endpoints:
+    print(hit.distance, hit.endpoint.name, hit.handler.id)
+```
+
+```ts
+const hits = await graph.code.endpoints("function:src/db.py:load");
+```
+
+This can print `1 GET /users/{id} function:src/app.py:get_user`. `distance`
+counts hops from the symbol to the handler, and is 0 when the symbol is the
+handler. An endpoint with several handlers is listed once, with the nearest.
+Entries come nearest first, then by id. `limit` (default 500) bounds the list,
+and `truncated` is true when more were found. A missing start raises
+`NotFoundError`.
+
+An inline handler, such as `app.get("/x", () => load())`, stands for the
+function or file around it, so a symbol that file reaches at its top level lists
+every endpoint registered inline there. Only calls the index resolved are
+followed, so an empty list does not prove that no endpoint reaches the symbol.
+
+From the CLI, run `selfgraph code endpoints ID`
+([CLI](cli.md#code-endpoints)). The MCP tool is the read-only `code_endpoints`.
+
 ### Impact of a change
 
 `graph.code.change_impact` (`changeImpact` in TypeScript) starts from a diff
@@ -521,6 +552,77 @@ commit. With no recorded ancestor, or outside the repository, it raises
 From the CLI, pass `--at-commit SHA` to `code impact`, `neighbors`, and
 `retrieve`; the MCP `code_impact`, `neighbors`, and `retrieve` tools take
 `at_commit`.
+
+## Unused functions
+
+`graph.code.unused` lists the functions and methods in the index with no
+incoming `CALLS`, `CONSTRUCTS`, or `REFERENCES`, by id.
+
+```python
+result = await graph.code.unused(skip_handlers=True, skip_tests=True, skip_exported=True)
+for hit in result.unused:
+    print(hit.entity.id, hit.unresolved_calls)
+```
+
+```ts
+const result = await graph.code.unused({ skip_handlers: true, skip_tests: true, skip_exported: true });
+```
+
+This can print `method:src/store.py:store._drop 2`: nothing links to
+`Store._drop`, but two calls such as `item._drop()` have a receiver the index
+could not resolve, so it may still be in use.
+
+| Option | Default | Meaning |
+|--------|---------|---------|
+| `skip_handlers` | `false` | Leave out what exposes an [endpoint](#endpoints). |
+| `skip_tests` | `false` | Leave out test code, told as in [Tests that reach a symbol](#tests-that-reach-a-symbol). |
+| `skip_exported` | `false` | Leave out what is [exported](#what-counts-as-exported). |
+| `limit` | 500 | The most functions to return. `truncated` is true when there are more. |
+
+`unresolved_calls` counts the unresolved calls whose last name is the
+function's, from the `unresolved` count of each `CALL_SITE`.
+
+The list is where to look, not what to delete. It also holds functions that run
+without a call the index can link:
+
+- Dynamic calls, such as `getattr(obj, name)()`, and functions kept in a list or
+  returned. `unresolved_calls` does not count these.
+- An override called through its base: the call links to the base's method.
+- Methods the language calls, such as `__enter__` or `toString`.
+- Constructors: building a class links to the class, not to its constructor.
+- Overload signatures and interface methods.
+
+A function that only calls itself, or two that only call each other, have a
+caller and are not listed.
+
+From the CLI, run `selfgraph code unused` ([CLI](cli.md#code-unused)). The MCP
+tool is the read-only `code_unused`.
+
+### What counts as exported
+
+The index stores `exported` on each function and method: true when code outside
+its file or package can use it by the language's own rule. A member also needs
+its class to be exported, and a function inside a function never is.
+
+| Language | Exported |
+|----------|----------|
+| TypeScript, JavaScript | In or named by an `export` statement, or assigned to `module.exports` or `exports`; class members that are not `private`, `protected`, or `#name` |
+| Python | Named in the file's `__all__`; without a literal `__all__`, and for methods, a name that does not start with `_`, or a `__name__` |
+| Java, C# | `public`, or a member of an exported interface; and `main` or `Main` |
+| Go | A name that starts with a capital; and `main` and `init` |
+| Rust | `pub`, not `pub(crate)`, or a member of a `pub` trait; and `main` |
+| Kotlin, Scala, PHP | Not `private`, `protected`, or `internal` |
+| C, C++ | Not a `static` function; every member of a C++ class, as access labels are not read |
+| Elixir | `def` and `defmacro` |
+| Solidity | `public` and `external` |
+| Lua | Not `local` |
+| Ruby, Shell, Julia | Every one; Ruby's `private` is not read |
+
+In a language where names are public by default, such as Python, `skip_exported`
+leaves out most functions, so leave it off for an application that nothing
+imports. A graph indexed before these properties existed has no marks and no `unresolved`
+counts, so `skip_exported` leaves out nothing and `unresolved_calls` is 0 until
+`code.index` runs again.
 
 ## Commits
 

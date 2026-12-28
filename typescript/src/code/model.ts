@@ -21,6 +21,7 @@ export interface Declaration {
   excerpt: string;
   stub: boolean;
   exported?: boolean;
+  visible: boolean;
   id: string;
 }
 

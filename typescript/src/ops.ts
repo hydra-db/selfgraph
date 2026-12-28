@@ -2440,7 +2440,7 @@ function idPrefixes(types: readonly string[]): Array<[string, boolean]> | null {
  * @param keep ((row: Props) => boolean): the filter an entity must pass.
  * @return (Props[]): the entities, in id order.
  */
-async function readPrefixes(
+export async function readPrefixes(
   runner: Runner,
   ns: string,
   equals: Props,

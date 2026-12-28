@@ -16,7 +16,7 @@ import {
   type LanguageSpec,
   tables,
 } from "./languages.js";
-import type { Binding, FileModel, Request, Route, SourceFile, Span } from "./model.js";
+import type { Binding, Declaration, FileModel, Request, Route, SourceFile, Span } from "./model.js";
 import { QUERIES } from "./queries.js";
 import { cleanType, shapeType } from "./resolve.js";
 
@@ -31,6 +31,7 @@ const EXTENDS = new RegExp(
 );
 const LIMITS = DATA.excerpts;
 const METHOD_OWNERS = new Set(DATA.method_owners);
+const EXPORTS = /^(?:module\.)?exports(?=$|[.[])/;
 const NAME_TYPES = ["identifier", "simple_identifier", "type_identifier", "word", "object_reference"];
 const DECLARATOR_NAMES = ["identifier", "field_identifier", "operator_name"];
 const DOTS = / ?(\?\.|\.|::|->) ?/g;
@@ -480,6 +481,140 @@ function declaration(t: LanguageSpec, node: Node, text: Text): [string, string, 
   } else if (spec.name_types !== undefined) name = firstOf(node, spec.name_types);
   else name = identifier(node);
   return [kind, name !== null ? (spec.prefix ?? "") + text.node(name) : "", call];
+}
+
+/**
+ * Read the names a Python file lists in __all__.
+ *
+ * @param list (string): the pattern of the list's name.
+ * @param root (Node): the file's root node.
+ * @param text (Text): the file text.
+ * @return (Set<string> | null): the names, or null when the file has no list or one that is not all string literals.
+ */
+function listedNames(list: string, root: Node, text: Text): Set<string> | null {
+  const matcher = new RegExp(`^${list}`);
+  let names: Set<string> | null = null;
+  for (const statement of namedChildren(root)) {
+    if (statement.type !== "expression_statement" || !matcher.test(text.node(statement))) continue;
+    const change = namedChildren(statement)[0]!;
+    const held = change.childForFieldName("right");
+    const items = held === null ? [] : namedChildren(held).filter((c) => c.type !== "comment");
+    if (held === null || !["list", "tuple"].includes(held.type) || items.some((c) => c.type !== "string")) return null;
+    if (names === null || change.type === "assignment") names = new Set();
+    for (const item of items)
+      names.add(
+        text
+          .node(item)
+          .replace(/^["']+/, "")
+          .replace(/["']+$/, ""),
+      );
+  }
+  return names;
+}
+
+/**
+ * Read the names a file exports away from their declarations: Python's __all__, or export {a} and module.exports.
+ *
+ * @param t (LanguageSpec): the language tables, whose "exports" entry says what the language lists.
+ * @param root (Node): the file's root node.
+ * @param text (Text): the file text.
+ * @return (Set<string> | null): the names, or null when the file lists none.
+ */
+function listedExports(t: LanguageSpec, root: Node, text: Text): Set<string> | null {
+  if (t.exports?.list !== undefined) return listedNames(t.exports.list, root, text);
+  const names = new Set<string>();
+  for (const statement of t.exports?.statements ? namedChildren(root) : []) {
+    if (statement.type === "export_statement" && statement.childForFieldName("source") === null) {
+      for (const child of namedChildren(statement)) {
+        if (child.type === "identifier") names.add(text.node(child));
+        for (const spec of child.type === "export_clause" ? namedChildren(child) : []) {
+          const local = spec.childForFieldName("name");
+          if (local !== null) names.add(text.node(local));
+        }
+      }
+    } else if (statement.type === "expression_statement") {
+      let held: Node | null = namedChildren(statement)[0] ?? null;
+      let shared = false;
+      while (held?.type === "assignment_expression") {
+        shared ||= toExports(held, text);
+        held = held.childForFieldName("right");
+      }
+      if (!shared || held === null) continue;
+      const values = namedChildren(held).map((c) => c.childForFieldName("value") ?? c);
+      for (const c of held.type === "identifier" ? [held] : held.type === "object" ? values : []) {
+        if (["identifier", "shorthand_property_identifier"].includes(c.type)) names.add(text.node(c));
+      }
+    }
+  }
+  return names.size ? names : null;
+}
+
+/**
+ * Tell whether an assignment sets a CommonJS module's exports.
+ *
+ * @param node (Node): the assignment.
+ * @param text (Text): the file text.
+ * @return (boolean): true for module.exports, exports, or a member of either.
+ */
+function toExports(node: Node, text: Text): boolean {
+  const left = node.childForFieldName("left");
+  return left !== null && EXPORTS.test(text.node(left));
+}
+
+/**
+ * Tell whether a JavaScript declaration sits in an export statement or in a value assigned to module.exports.
+ *
+ * @param node (Node): the declaration node.
+ * @param text (Text): the file text.
+ * @return (boolean): true when the innermost block or the file exports it where it stands.
+ */
+function inExport(node: Node, text: Text): boolean {
+  let held: Node | null = node;
+  while (held !== null && held.type !== "statement_block") {
+    if (held.type === "export_statement") return true;
+    if (held.type === "assignment_expression" && toExports(held, text)) return true;
+    held = held.parent;
+  }
+  return false;
+}
+
+/**
+ * Tell whether code outside a declaration's file or package can use it by its language's rule, or it is a main.
+ *
+ * @param t (LanguageSpec): the language tables, whose "exports" entry holds the rule.
+ * @param node (Node): the declaration node.
+ * @param text (Text): the file text.
+ * @param named ([string, string]): the declaration's kind and plain name.
+ * @param owner (Declaration | null): the declaration it is nested in, or null.
+ * @param listed (Set<string> | null): the names the file exports in a list, from listedExports.
+ * @return (boolean): true when it is exported.
+ */
+function isExported(
+  t: LanguageSpec,
+  node: Node,
+  text: Text,
+  named: [string, string],
+  owner: Declaration | null,
+  listed: Set<string> | null,
+): boolean {
+  const rule = t.exports ?? {};
+  const [kind, name] = named;
+  if (owner?.kind === "function" || owner?.kind === "method") return false;
+  if (rule.entry !== undefined && new RegExp(rule.entry).test(name)) return true;
+  const member = owner !== null && METHOD_OWNERS.has(owner.kind);
+  if (member && !owner.visible) return false;
+  const parts = children(node).flatMap((child) => [child, ...(child.type === "modifiers" ? children(child) : [])]);
+  const words = parts.map((p) => text.text.slice(p.startIndex, Math.min(p.endIndex, p.startIndex + 32)));
+  const has = (pattern: string | undefined) => {
+    const matcher = pattern === undefined ? null : new RegExp(pattern);
+    return matcher !== null && words.some((word) => matcher.test(word));
+  };
+  if (has(rule.hides) || (kind === "function" && has(rule.local))) return false;
+  if (rule.statements) return member || inExport(node, text) || (owner === null && listed?.has(name) === true);
+  if (!member && rule.list !== undefined && listed !== null) return listed.has(name);
+  if (rule.upper) return /^\p{Lu}/u.test(name);
+  if (rule.names !== undefined) return new RegExp(rule.names).test(name);
+  return rule.needs === undefined || owner?.kind === "interface" || has(rule.needs);
 }
 
 /**
@@ -1858,6 +1993,7 @@ export async function parseFile(source: SourceFile): Promise<FileModel> {
       }
       return spec !== "";
     };
+    const listed = listedExports(t, root, text);
     const stack: [number, number][] = [];
     const heads = new Set<number>();
     const specs: [Node, number][] = [];
@@ -1893,6 +2029,7 @@ export async function parseFile(source: SourceFile): Promise<FileModel> {
             excerpt: head(body, LIMITS.declaration),
             stub: isStub(t, node, text),
             exported: typeof spec === "object" && spec.patterns !== undefined,
+            visible: isExported(t, node, text, [kind, name], owner, listed),
             id: "",
           });
           specs.push([node, model.declarations.length - 1]);

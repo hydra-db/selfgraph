@@ -2625,6 +2625,22 @@ def build_parser() -> argparse.ArgumentParser:
         "each entity to its id, name, type, path, and line",
     )
     cm.set_defaults(func=_code_impact)
+    un = code.add_parser("unused", help="list the functions and methods nothing calls, constructs, or references")
+    un.add_argument("--skip-handlers", action="store_true", help="leave out route handlers")
+    un.add_argument("--skip-tests", action="store_true", help="leave out test code")
+    un.add_argument(
+        "--skip-exported", action="store_true", help="leave out what code outside its file or package can use"
+    )
+    un.add_argument("--limit", type=int, default=500, help="most functions to return (default 500)")
+    un.set_defaults(
+        func=lambda g, a: g.code.unused(
+            limit=a.limit, skip_handlers=a.skip_handlers, skip_tests=a.skip_tests, skip_exported=a.skip_exported
+        )
+    )
+    en = code.add_parser("endpoints", help="list the endpoints whose handlers reach a code entity, nearest first")
+    en.add_argument("id")
+    en.add_argument("--limit", type=int, default=500, help="most endpoints to return (default 500)")
+    en.set_defaults(func=lambda g, a: g.code.endpoints(a.id, limit=a.limit))
     co = code.add_parser("commits", help="record the commits of a git folder as sources linked to the code they change")
     co.add_argument("directories", nargs="*", metavar="DIRECTORY", help="roots in a git working tree (default: .)")
     co.add_argument("--revisions", default="HEAD", help="revision or range git log takes (default HEAD)")

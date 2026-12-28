@@ -7,7 +7,7 @@ import type { Binding, Declaration, FileModel, ModuleRef, ProjectModel, Request,
 import { dirname, norm, Projects, partition, stem } from "./projects.js";
 
 const TYPE_KINDS = new Set(["class", "struct", "interface", "enum", "type"]);
-const FUNC_KINDS = new Set(["function", "method"]);
+export const FUNC_KINDS = new Set(["function", "method"]);
 const DEPTH = 6;
 export const PLACES: Record<string, string> = { root: "", lib: "lib", src: "src" };
 const WS = "[ \\t\\n\\r\\f\\v]";

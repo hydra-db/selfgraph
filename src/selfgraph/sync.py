@@ -167,6 +167,8 @@ class _SyncCode(_SyncResource):
     commits = _sync(Code.commits)
     impact = _sync(Code.impact)
     change_impact = _sync(Code.change_impact)
+    unused = _sync(Code.unused)
+    endpoints = _sync(Code.endpoints)
 
 
 class SyncSelfGraph:

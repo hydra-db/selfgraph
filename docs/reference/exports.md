@@ -121,3 +121,6 @@ exported name appears on no page, or when a mark here is wrong.
 | `CodeLimits` | The size limits of an index run ([limits and exclusions](../code.md#limits-and-exclusions)). |
 | `CODE_LIMITS` (TypeScript) | Their defaults. |
 | `ImpactResult`, `ImpactedEntity`, `ChangeImpactResult` | The result of `code.impact`, one entity it reaches, and the impact of a change ([impact](../code.md#impact), [impact of a change](../code.md#impact-of-a-change)). |
+| `CodeUnusedOptions`, `CodeEndpointsOptions` (TypeScript) | The options of `code.unused` and `code.endpoints`. |
+| `UnusedResult`, `UnusedFunction` | The result of `code.unused` and one function in it. |
+| `EndpointsResult`, `ReachedEndpoint` | The result of `code.endpoints` and one endpoint in it. |

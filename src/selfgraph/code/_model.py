@@ -46,6 +46,7 @@ class Declaration:
     excerpt: str
     stub: bool = False
     exported: bool = False
+    visible: bool = False
     id: str = ""
 
 

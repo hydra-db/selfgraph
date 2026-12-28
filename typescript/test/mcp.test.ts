@@ -42,7 +42,7 @@ const BYPASSES = [
 const READS = ["MATCH (n) RETURN n.set AS x;", "RETURN 1; MATCH (n) RETURN n"];
 
 const TOOL_NAMES =
-  `certify_relation check_answerable check_citations check_readiness code_impact correct_relation create_decision create_entity create_preference
+  `certify_relation check_answerable check_citations check_readiness code_endpoints code_impact code_unused correct_relation create_decision create_entity create_preference
   create_relation delete_decision delete_entities delete_entity delete_preference delete_relation delete_relations draft_schema_from_tables end_relation entity_evidence entity_merges
   find_entities find_path forget_source get_decision get_entity get_preference get_relation get_schema get_source graph_diff index_code insert_facts insert_text
   list_decisions list_entities list_namespaces list_preferences list_relations list_sources maintenance_decay maintenance_dedupe_relations maintenance_duplicate_entities

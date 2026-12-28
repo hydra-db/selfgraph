@@ -63,6 +63,7 @@ vi.mock("../src/code/parse.js", async (original) => {
             signature: line,
             excerpt: line,
             stub: false,
+            visible: true,
             id: "",
           });
         }

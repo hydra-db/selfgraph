@@ -6628,6 +6628,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   out.query_plans = await queryPlans(graph);
   out.code_impact = await codeImpact(graph);
   out.code_change_impact = await codeChangeImpact(graph);
+  out.code_unused = await codeUnused(graph);
   out.code_at_commit = await codeAtCommit(graph);
   out.code_commits = await codeCommits(graph);
   out.diagrams = await diagrams(graph);
@@ -8208,6 +8209,41 @@ async function codeAtCommit(graph: SelfGraph): Promise<unknown> {
       await errorOf(() => g.neighbors("function:s.py:total", { known_at: "2999-01-01" })),
     ],
   };
+}
+
+/**
+ * List unused functions with each flag, the endpoints that reach a symbol, and what each language exports.
+ *
+ * @param graph (SelfGraph): the conformance graph, whose store holds separate namespaces for this case.
+ * @return (Promise<unknown>): the results, each declaration's exported mark, and the errors.
+ */
+async function codeUnused(graph: SelfGraph): Promise<unknown> {
+  const fixture = (name: string) => fileURLToPath(new URL(`../../../tests/fixtures/${name}`, import.meta.url));
+  const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_unused` });
+  await g.code.index(fixture("code-unused"));
+  const marked = new SelfGraph(graph.store, { namespace: `${graph.namespace}_exports` });
+  await marked.code.index(fixture("code-exports"));
+  const listed = (await marked.entities.list({ limit: 500 })).items;
+  return toJsonable({
+    unused: [
+      await g.code.unused(),
+      await g.code.unused({ limit: 2 }),
+      await g.code.unused({ skip_handlers: true, skip_tests: true }),
+      await g.code.unused({ skip_exported: true }),
+    ],
+    endpoints: [
+      await g.code.endpoints("function:store.py:_row"),
+      await g.code.endpoints("function:store.py:_row", { limit: 1 }),
+    ],
+    exported: listed.filter((e) => "exported" in e.properties).map((e) => [e.id, e.properties.exported]),
+    errors: [
+      await errorOf(() => g.code.unused({ limit: 0 })),
+      await errorOf(() => g.code.unused({ skip_exported: 1 as never })),
+      await errorOf(() => g.code.unused({ skip_test: true } as never)),
+      await errorOf(() => g.code.endpoints("function:zed")),
+      await errorOf(() => g.code.endpoints("function:store.py:_row", { limit: 0 })),
+    ],
+  });
 }
 
 /**

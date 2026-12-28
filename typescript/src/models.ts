@@ -1411,6 +1411,28 @@ export interface ChangeImpactResult {
   truncated: boolean;
 }
 
+export interface UnusedFunction {
+  entity: Entity;
+  unresolved_calls: number;
+}
+
+export interface UnusedResult {
+  unused: UnusedFunction[];
+  truncated: boolean;
+}
+
+export interface ReachedEndpoint {
+  endpoint: Entity;
+  handler: Entity;
+  distance: number;
+}
+
+export interface EndpointsResult {
+  start: Entity;
+  endpoints: ReachedEndpoint[];
+  truncated: boolean;
+}
+
 export interface PathStep {
   relation: Relation;
   direction: "out" | "in";

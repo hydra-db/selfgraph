@@ -214,6 +214,8 @@ last line break.
 | `code commits [DIR...]` | Records the commits of git folders as sources linked to the code they change. See [`code commits`](#code-commits). |
 | `code hook install [DIR...]` | Writes git hooks that index the code again after each commit, merge, and checkout. See [`code hook install`](#code-hook-install). |
 | `code impact ID` | Follows calls from a code entity, or with `--diff [RANGE]` from what a git range changes, transitively. See [`code impact`](#code-impact). |
+| `code unused` | Lists the functions and methods nothing calls, constructs, or references. See [`code unused`](#code-unused). |
+| `code endpoints ID` | Lists the endpoints whose handlers reach a code entity. See [`code endpoints`](#code-endpoints). |
 | `entity` | `create`, `get`, `list`, `find`, `evidence`, `merges`, `unmerge`, `retype ID TYPE`, `update`, `update-many FILE`, `delete`, `delete-many ID...`. `list --placeholder` lists only placeholders. See [listing](#listing) and [bulk updates and deletes](#bulk-updates-and-deletes). |
 | `relation` | `create`, `get`, `list`, `versions`, `evidence`, `update`, `update-many FILE`, `certify ID --by NAME [--note TEXT]`, `uncertify`, `delete`, `delete-many ID...`. |
 | `preference` | `create`, `get`, `list`, `versions`, `update`, `delete`. |
@@ -701,6 +703,33 @@ declarations the range changes. Give one of an id, `--diff`, or `--since`.
 | `--as-of`, `--known-at` | now | Walk the graph as of a time, or only what it held then. |
 | `--at-commit SHA` | | Walk the graph as indexed at this git commit, or its nearest indexed ancestor. See [Reading at a commit](code.md#reading-at-a-commit). |
 | `--full-result` | | Print every entity and relation in full. Without it, each list is cut to its first 50 entries and each entity to its id, name, type, path, and line. |
+
+### `code unused`
+
+```bash
+selfgraph --store kuzu --uri code.kuzu --namespace myapp code unused --skip-handlers --skip-tests
+```
+
+Runs [`graph.code.unused`](code.md#unused-functions) and prints the result as
+JSON: each function with its `unresolved_calls`, and `truncated`.
+
+| Flag | Default | Meaning |
+|------|---------|---------|
+| `--skip-handlers` | | Leave out route handlers. |
+| `--skip-tests` | | Leave out test code. |
+| `--skip-exported` | | Leave out what code outside its file or package can use. See [What counts as exported](code.md#what-counts-as-exported). |
+| `--limit N` | 500 | Most functions to print. |
+
+### `code endpoints`
+
+```bash
+selfgraph --store kuzu --uri code.kuzu --namespace myapp code endpoints function:src/db.py:connect
+```
+
+Runs [`graph.code.endpoints`](code.md#endpoints-that-reach-a-symbol) and prints
+the result as JSON: the start, each endpoint with its nearest `handler` and
+`distance`, and `truncated`. `--limit N` sets the most endpoints to print
+(default 500).
 
 ### `code commits`
 

@@ -76,6 +76,7 @@ These sit outside `resolve`:
 | `within`, on a declaration entry | The parent node types a node must have, nearest first, to declare something |
 | `prefix`, on a call entry | The unary node a callee unwraps |
 | `stubs` | The decorators that mark a signature-only declaration |
+| `exports` | What [counts as exported](../code.md#what-counts-as-exported), as patterns: `entry` for names the language runs itself, `names` for exported names, `upper` for names that start with an uppercase letter, `needs` and `hides` for modifiers that export or hide, and `local` for ones that hide a function outside a type. `list` names a Python-style export list, and `statements` reads JavaScript export statements. Without it everything is exported |
 | `branches` | Keep only the first branch of each `#if` block |
 
 The top-level `tests` entry holds the path pattern, and the declaration name

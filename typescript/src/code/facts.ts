@@ -2,10 +2,11 @@ import { basename } from "node:path";
 import { canonicalEntityId, contentHash } from "../ids.js";
 import { comparePy, cpLen, pyJsonDumps, utf8 } from "../internal/py.js";
 import { DATA, tables } from "./languages.js";
-import type { FileModel, ProjectModel, ResolvedEdge, Span } from "./model.js";
+import type { Declaration, FileModel, ProjectModel, ResolvedEdge, Span } from "./model.js";
 import { dirname } from "./projects.js";
-import { PLACES } from "./resolve.js";
+import { FUNC_KINDS, PLACES } from "./resolve.js";
 
+export const CALL_EDGES: ReadonlySet<string> = new Set(["CALLS", "CONSTRUCTS"]);
 export const MAX_ID_BYTES = 1000;
 
 interface EvidenceFact {
@@ -27,7 +28,7 @@ interface RelationFact {
   from_entity: string;
   type: string;
   to_entity: string;
-  properties: { line?: number; lines?: number[]; resolution?: string };
+  properties: { line?: number; lines?: number[]; resolution?: string | null; unresolved?: number | null };
   evidence: EvidenceFact[];
 }
 
@@ -191,6 +192,16 @@ function evidence(path: string, span: Span, quote: string): EvidenceFact {
 }
 
 /**
+ * The property that says whether a function or method is exported.
+ *
+ * @param decl (Declaration): the declaration.
+ * @return (Record<string, boolean>): the property, or nothing for another declaration.
+ */
+function exportMark(decl: Declaration): Record<string, boolean> {
+  return FUNC_KINDS.has(decl.kind) ? { exported: decl.visible } : {};
+}
+
+/**
  * Build the facts one file states, with its File entity carrying a digest of them and of the file text.
  *
  * @param model (FileModel): the parsed file, with ids assigned.
@@ -212,19 +223,21 @@ export function fileFacts(model: FileModel, edges: ResolvedEdge[]): FileFacts {
   const relate = (fromId: string, type: string, toId: string, span: Span, quote: string, many: boolean, how = "") => {
     const ev = evidence(path, span, quote);
     const key = `${fromId}\u0000${type}\u0000${toId}`;
-    const rel = relations.get(key);
+    let rel = relations.get(key);
     if (rel === undefined) {
-      relations.set(key, {
+      rel = {
         from_entity: fromId,
         type,
         to_entity: toId,
         properties: { ...(many ? { lines: [span.line] } : { line: span.line }), ...(how ? { resolution: how } : {}) },
         evidence: [ev],
-      });
+      };
+      relations.set(key, rel);
     } else if (!rel.evidence.some((e) => e.start_offset === ev.start_offset && e.quote === ev.quote)) {
       rel.evidence.push(ev);
       if (many && !rel.properties.lines!.includes(span.line)) rel.properties.lines!.push(span.line);
     }
+    return rel.properties;
   };
   for (const decl of model.declarations) {
     const entity: EntityFact = {
@@ -239,6 +252,7 @@ export function fileFacts(model: FileModel, edges: ResolvedEdge[]): FileFacts {
         end_line: decl.span.end_line,
         end_column: decl.span.end_column,
         signature: decl.signature,
+        ...exportMark(decl),
       },
     };
     if (decl.name !== decl.qualified) entity.aliases = [decl.name];
@@ -260,13 +274,15 @@ export function fileFacts(model: FileModel, edges: ResolvedEdge[]): FileFacts {
     }
     relate(model.id, "USES_MODULE", ref.id, ref.span, ref.excerpt, true);
   }
+  const linked = new Set(edges.filter((e) => CALL_EDGES.has(e.type)).map((e) => `${e.span.start}:${e.span.end}`));
   for (const call of model.calls) {
     if (!seen.has(call.id)) {
       seen.add(call.id);
       entities.push({ id: call.id, type: "CallSite", name: call.label || call.callee, properties: { path, language } });
     }
     const caller = call.caller === null ? model.id : model.declarations[call.caller]!.id;
-    relate(caller, "CALL_SITE", call.id, call.span, call.excerpt, true);
+    const stated = relate(caller, "CALL_SITE", call.id, call.span, call.excerpt, true);
+    if (!linked.has(`${call.span.start}:${call.span.end}`)) stated.unresolved = (stated.unresolved ?? 0) + 1;
   }
   for (const route of model.routes) {
     if (!seen.has(route.id)) {

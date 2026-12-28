@@ -84,6 +84,7 @@ unchanged.
 | `neighbors_mermaid(result)`, `neighbors_dot(result)` | `neighborsMermaid(result)`, `neighborsDot(result)` |
 | `graph.code.impact(id, direction="out", max_depth=3)` | `graph.code.impact(id, { direction: "out", max_depth: 3 })` |
 | `graph.code.change_impact(diff, max_depth=3)` | `graph.code.changeImpact(diff, { max_depth: 3 })` |
+| `graph.code.unused(skip_tests=True)` | `graph.code.unused({ skip_tests: true })` |
 | `graph.code.commits(roots, revisions="main..HEAD")` | `graph.code.commits(roots, { revisions: "main..HEAD" })` |
 | `async for e in graph.entities.iterate()` | `for await (const e of graph.entities.iterate())` |
 | `async with SelfGraph(...) as graph` | `await using graph = new SelfGraph(...)` |

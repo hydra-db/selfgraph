@@ -26,7 +26,10 @@ declaration a unified diff or `{path: [[start, end]]}` touches and adds `changed
 CLI `selfgraph code impact ID [--out] [--tests] [--depth N]`, or `--diff main...HEAD` / `--since REF`; `--diff` alone
 reads what is not committed yet, so run `code index` first (a `stale_index` notice names each file it lacks). Both CLI
 commands print the first 50 of each list, impact entities as `{id, name, type, path, line}`, with `counts` and `truncated`;
-`--full-result` prints everything. To get an id by name, `selfgraph entity find NAME --type Function`. An index run in a git
+`--full-result` prints everything. `graph.code.endpoints(id)` lists the endpoints whose handlers
+reach a symbol as `{endpoint, handler, distance}`, and `graph.code.unused(skip_handlers=, skip_tests=, skip_exported=)`
+the functions nothing links to as `{entity, unresolved_calls}` (CLI `code endpoints ID`, `code unused`). To get an id by
+name, `selfgraph entity find NAME --type Function`. An index run in a git
 work tree with no uncommitted changes records its HEAD commit as source `git-commit:<sha>`; `at_commit=SHA` on
 `code.impact`, `neighbors`, and `retrieve` (CLI `--at-commit`) reads the graph as indexed at that commit or its
 nearest indexed ancestor. See `docs/code.md`.

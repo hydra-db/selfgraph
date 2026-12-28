@@ -15,6 +15,7 @@ import {
   type CodeNotice,
   type CodeSkip,
   type CodeTotals,
+  type EndpointsResult,
   Extraction,
   type ImpactResult,
   type InsertWarning,
@@ -22,6 +23,7 @@ import {
   parseOrThrow,
   type SyncedSource,
   type SyncResult,
+  type UnusedResult,
 } from "../models.js";
 import * as ops from "../ops.js";
 import type { GraphPrimitives } from "../protocols.js";
@@ -56,6 +58,7 @@ import type { FileModel, ResolvedEdge } from "./model.js";
 import { available, parseFile } from "./parse.js";
 import { withRoots } from "./remote.js";
 import { resolve } from "./resolve.js";
+import { type CodeEndpointsOptions, type CodeUnusedOptions, codeEndpoints, codeUnused } from "./unused.js";
 
 /**
  * Replace a file's per-relation fact_retired_by_source warnings with one that counts them.
@@ -120,6 +123,10 @@ export interface CodeCommitsOptions {
 }
 
 const COMMITS_KEYS = keysOf<CodeCommitsOptions>({ revisions: true, limit: true, pull_request: true });
+const LAPSING: Readonly<Record<string, "unresolved" | "resolution">> = {
+  CALL_SITE: "unresolved",
+  EXPOSES: "resolution",
+};
 const KEPT_SKIPS = new Set(["not_selected", "no_grammar", "grammar_missing", "unreadable", "source_taken"]);
 const INDEX_KEYS = keysOf<CodeIndexOptions>({
   ref: true,
@@ -277,6 +284,27 @@ export class Code {
     options: CodeImpactOptions = {},
   ): Promise<ChangeImpactResult> {
     return this.graph.tracked(() => codeChangeImpact(this.graph, changes, options), true);
+  }
+
+  /**
+   * List the indexed functions and methods with no incoming CALLS, CONSTRUCTS, or REFERENCES, by id.
+   *
+   * @param options (CodeUnusedOptions): limit (default 500), skip_handlers, true to leave out route handlers, skip_tests, true to leave out test code, by file path or Rust test module, and skip_exported, true to leave out what code outside its file or package can use by its language's rule, and a program's main.
+   * @return (UnusedResult): each function with how many unresolved calls use its name, since it may still be in use, and whether limit cut the list.
+   */
+  async unused(options: CodeUnusedOptions = {}): Promise<UnusedResult> {
+    return codeUnused(this.graph, options);
+  }
+
+  /**
+   * List the endpoints whose route handler is a code entity or reaches it, nearest first, then by id.
+   *
+   * @param entityId (string): the declaration or file to start from.
+   * @param options (CodeEndpointsOptions): limit, the most endpoints to return (default 500).
+   * @return (EndpointsResult): the start, each endpoint with its nearest handler and how many hops, as impact counts them, that handler is from the start, and whether limit cut the list; throws NotFoundError when the entity does not exist.
+   */
+  async endpoints(entityId: string, options: CodeEndpointsOptions = {}): Promise<EndpointsResult> {
+    return codeEndpoints(this.graph, entityId, options);
   }
 
   /**
@@ -669,6 +697,10 @@ export class Code {
           source_diff: null,
         });
         continue;
+      }
+      for (const rel of fact.relations) {
+        const key = LAPSING[rel.type];
+        if (key !== undefined) rel.properties[key] ??= null;
       }
       const result = await unlessTaken(
         path,

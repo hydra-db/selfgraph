@@ -1948,6 +1948,28 @@ class ChangeImpactResult(BaseModel):
     truncated: bool = False
 
 
+class UnusedFunction(BaseModel):
+    entity: Entity
+    unresolved_calls: int = 0
+
+
+class UnusedResult(BaseModel):
+    unused: list[UnusedFunction] = Field(default_factory=list)
+    truncated: bool = False
+
+
+class ReachedEndpoint(BaseModel):
+    endpoint: Entity
+    handler: Entity
+    distance: int
+
+
+class EndpointsResult(BaseModel):
+    start: Entity
+    endpoints: list[ReachedEndpoint] = Field(default_factory=list)
+    truncated: bool = False
+
+
 class PathStep(BaseModel):
     relation: Relation
     direction: Literal["out", "in"]

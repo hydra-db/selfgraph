@@ -970,6 +970,31 @@ export const TOOLS: Tool[] = [
     },
   }),
   tool({
+    name: "code_unused",
+    description:
+      "List the functions and methods index_code stored that no CALLS, CONSTRUCTS, or REFERENCES reaches, by id. " +
+      "unused lists {entity, unresolved_calls}: unresolved_calls counts the calls of that name the index could not link, " +
+      "so above 0 the function may still be in use. Overrides called through a base, constructors, and methods the " +
+      "language calls are listed too, so read the code before removing one. truncated is true when limit cut the list.",
+    input: {
+      skip_handlers: z.boolean().default(false),
+      skip_tests: z.boolean().default(false),
+      skip_exported: z.boolean().default(false),
+      limit: safeInt().min(1).default(IMPACT_DEFAULTS.limit),
+    },
+    run: (g, a) => g.code.unused(a),
+  }),
+  tool({
+    name: "code_endpoints",
+    description:
+      "List the HTTP endpoints a change to a code entity can affect: those whose route handler is the entity or reaches " +
+      "it, as code_impact follows calls. endpoints lists {endpoint, handler, distance}, nearest first, then by id, where " +
+      "distance is the hops from the entity to the nearest handler, 0 when it is the handler; truncated is true when " +
+      "limit cut the list.",
+    input: { entity_id: str, limit: safeInt().min(1).default(IMPACT_DEFAULTS.limit) },
+    run: (g, a) => g.code.endpoints(a.entity_id, { limit: a.limit }),
+  }),
+  tool({
     name: "create_entity",
     description:
       "Create an entity (node). Ids are deterministic 'type:name' (e.g. 'person:jane'); omit id to derive one " +
@@ -2069,6 +2094,8 @@ const READ_ONLY = [
   "neighbors",
   "find_path",
   "code_impact",
+  "code_unused",
+  "code_endpoints",
   "run_cypher",
   "entity_evidence",
   "entity_merges",

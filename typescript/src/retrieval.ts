@@ -3,7 +3,7 @@ import { type GraphAccess, rerankTier, seedTier } from "./access.js";
 import { loadTokenizer } from "./chunking.js";
 import { locate, readChanges } from "./code/changes.js";
 import { readAtCommit } from "./code/git.js";
-import { constructs, inherits, inTests } from "./code/languages.js";
+import { type Bridge, CONSTRUCTION, inTests } from "./code/languages.js";
 import { type ContextFormat, type ContextRenderer, fitContext, promptLine, validateContextFormat } from "./context.js";
 import { StoreError, ValidationError } from "./errors.js";
 import {
@@ -88,7 +88,7 @@ export function markPartial(): void {
  * @param read (() => Promise<T>): the read, returning a result with a truncated field.
  * @return (Promise<T>): the result.
  */
-async function flagsPartial<T extends { truncated?: boolean }>(read: () => Promise<T>): Promise<T> {
+export async function flagsPartial<T extends { truncated?: boolean }>(read: () => Promise<T>): Promise<T> {
   const flags: boolean[] = [];
   const result = await PARTIAL.run(flags, read);
   if (flags.length) result.truncated = true;
@@ -2325,7 +2325,7 @@ export function pprRank(
  * @param known (Map<string, Entity>): the entities loaded so far, by id, updated in place.
  * @param eids (Iterable<string>): the entity ids needed.
  */
-async function load(
+export async function load(
   store: GraphPrimitives,
   ns: string,
   known: Map<string, Entity>,
@@ -4348,7 +4348,7 @@ export function requireHops(name: string, value: unknown): asserts value is numb
  * @param schema (ParsedSchema | null): the active schema; a type or alias follows its type and every alias of it.
  * @return (Set<string> | null): the normalized relation types, or null for every type.
  */
-function followed(
+export function followed(
   direction: unknown,
   types: readonly string[] | null,
   schema: ParsedSchema | null,
@@ -4395,7 +4395,7 @@ function* steps(
  * @param asOf (AsOf | null): when explicit, require the entity to be visible at that point in time.
  * @return (Entity): the entity; throws NotFoundError when it does not exist or is not visible at asOf.
  */
-async function endpoint(
+export async function endpoint(
   store: GraphPrimitives,
   ns: string,
   eid: string,
@@ -4443,9 +4443,6 @@ async function firstStored(
   return stored;
 }
 
-type Check = (from: Entity, to: Entity) => boolean;
-type Bridge = [holds: string, constructs: Check, extend: string, inherits: Check];
-
 interface Walk {
   entities: Entity[];
   dist: Map<string, number>;
@@ -4480,7 +4477,7 @@ async function bridged(
   bridge: Bridge,
 ): Promise<Array<[Relation, string]>> {
   const [holds, builds, extend, passes] = bridge;
-  const holdsFor = (check: Check, rel: Relation) => {
+  const holdsFor = (check: Bridge[1], rel: Relation) => {
     const [from, to] = [known.get(rel.from_entity), known.get(rel.to_entity)];
     return from !== undefined && to !== undefined && check(from, to);
   };
@@ -4524,7 +4521,7 @@ async function bridged(
  * @param keep (((entity: Entity) => boolean) | null): return, and count toward limit, only the entities reached that pass this check, while still walking through the others, or null for all.
  * @return (Walk): the starts and the entities reached in order, each one's distance, every relation walked by id, the lowest id relation that first reached each entity, and whether limit cut the walk.
  */
-async function walk(
+export async function walk(
   store: GraphPrimitives,
   ns: string,
   starts: Entity[],
@@ -4634,7 +4631,7 @@ export async function listNeighbors(
   );
 }
 
-const IMPACT_TYPES = ["CALLS", "CONSTRUCTS", "REFERENCES"] as const;
+export const IMPACT_TYPES = ["CALLS", "CONSTRUCTS", "REFERENCES"] as const;
 
 export const IMPACT_DEFAULTS = { direction: "in", limit: 500 } as const;
 
@@ -4780,7 +4777,7 @@ function impactFrom(
   asOf: ops.AsOf | null,
 ): Promise<Walk> {
   const { direction, types, maxDepth, limit, tests } = options;
-  const bridge: Bridge | null = types.has("CONSTRUCTS") ? ["CONTAINS", constructs, "EXTENDS", inherits] : null;
+  const bridge = types.has("CONSTRUCTS") ? CONSTRUCTION : null;
   return walk(store, ns, starts, maxDepth, direction, types, limit, asOf, bridge, tests ? inTests : null);
 }
 
