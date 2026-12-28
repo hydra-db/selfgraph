@@ -313,6 +313,22 @@ def test_http_options_refuse_a_token_no_client_can_send(monkeypatch, token):
     assert srv._http_options("127.0.0.1", 8765, "fake token") == ("127.0.0.1", 8765, "fake token")
 
 
+def test_run_http_names_the_variable_a_bad_token_or_host_came_from(monkeypatch, tmp_path):
+    settings = GraphSettings(store="sqlite", uri=":memory:")
+    for name, value, field in [("TOKEN", "fake token ", "token"), ("ALLOWED_HOSTS", "a.example,b/c", "allowed_hosts")]:
+        monkeypatch.setenv(f"SELFGRAPH_MCP_{name}", value)
+        with pytest.raises(ValidationError, match=rf" \(from SELFGRAPH_MCP_{name}\)$") as caught:
+            srv.run_http(settings)
+        assert caught.value.field == field and "fake token" not in str(caught.value)
+        monkeypatch.delenv(f"SELFGRAPH_MCP_{name}")
+    path = tmp_path / "token"
+    path.write_text("fake token \n")
+    monkeypatch.setenv("SELFGRAPH_MCP_TOKEN", "fake token ")
+    with pytest.raises(ValidationError, match="the token has leading or trailing whitespace") as caught:
+        srv.run_http(settings, token_file=str(path))
+    assert "from SELFGRAPH_MCP_TOKEN" not in str(caught.value)
+
+
 def test_http_options_refuse_a_token_outside_ascii():
     with pytest.raises(ValidationError) as caught:
         srv._http_options("127.0.0.1", 8765, "fake-t\u00f6ken-0123456789")

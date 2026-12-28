@@ -138,6 +138,7 @@ import {
   misspeltEnvText,
   NAMESPACE_SOURCES,
   namespaceListing,
+  namingVariable,
   parseJson,
   privateDefault,
   type Reporting,
@@ -1132,7 +1133,8 @@ async function migrateGraph(
     const address = settings.uri ?? (store as { uri?: string }).uri;
     const uri = file || (address ? maskUri(address) : `bolt://127.0.0.1:${(store as LocalHydraDBStore).port}`);
     const hint =
-      "drop each there with selfgraph drop-namespace --yes and the same --store and --namespace, or copy into another store";
+      "drop each there with selfgraph drop-namespace --yes and the same --store and --namespace, copy into another " +
+      "store, or copy one into a new namespace with selfgraph export snapshot and import snapshot";
     return { from: source, to: uri, namespaces: await copyGraph(reader, store, uri, hint, only, true, options) };
   }
   const ladybug = toStore === "ladybug";
@@ -2480,10 +2482,16 @@ export function buildParser(): Command<[], GlobalOptions> {
           field: meant.slice("SELFGRAPH_".length).toLowerCase(),
         });
       }
-      for (const [name, meant] of misspelt) process.stderr.write(`warning: ${misspeltEnvText(name, meant)}\n`);
+      const flagged = ["host", "port", "transport"]
+        .map((key) => [`SELFGRAPH_${key.toUpperCase()}`, `--${key}`] as [string, string])
+        .filter(([name]) => action.name() === "mcp" && process.env[name] !== undefined);
+      for (const [name, meant] of [...misspelt, ...flagged]) {
+        process.stderr.write(`warning: ${misspeltEnvText(name, meant)}\n`);
+      }
       if (action.name() !== "migrate") checkedSettings.set(action, checkSettings(settingsOf(action)));
       const o: GlobalOptions = action.optsWithGlobals();
-      outputMode(o.output, process.env.SELFGRAPH_OUTPUT, process.stdout.isTTY === true);
+      const output = process.env.SELFGRAPH_OUTPUT;
+      namingVariable({ output: o.output || output }, () => outputMode(o.output, output, process.stdout.isTTY === true));
       if (o.quiet) setLogger(null);
     });
 
@@ -2528,6 +2536,7 @@ export function buildParser(): Command<[], GlobalOptions> {
       "serve only the read tools and list_namespaces, plus use_namespace with --no-pin-namespace (default " +
         "$SELFGRAPH_READ_ONLY)",
     )
+    .option("--no-read-only", "serve the write tools even with SELFGRAPH_READ_ONLY on")
     .option(
       "--pin-namespace",
       "keep every session in --namespace: list only it and drop use_namespace and run_cypher (default " +
@@ -2538,6 +2547,7 @@ export function buildParser(): Command<[], GlobalOptions> {
       "--allow-remote-code",
       "let index_code fetch remote git URLs as the server user (default $SELFGRAPH_ALLOW_REMOTE_CODE)",
     )
+    .option("--no-allow-remote-code", "refuse remote git URLs even with SELFGRAPH_ALLOW_REMOTE_CODE on")
     .option(
       "--tools <profile>",
       "tool profile to serve: core, write, admin, or all (default $SELFGRAPH_TOOLS, else core)",

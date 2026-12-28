@@ -228,6 +228,8 @@ real path. Symlinks to a folder are not affected.
   `stored_kept`, so call `decisions.update` when the note is right.
 - A blank `by` in `relations.certify` says `by must be a non-empty string`, with `field` `by`.
   Before: `certified_by must be a non-empty string`, with no `field`.
+- An empty `SELFGRAPH_START_LOCAL` counts as unset. Before: it turned the local HydraDB node off.
+  After: the default applies, which is on, so set it to `0`.
 
 ## Changed ids
 

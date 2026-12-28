@@ -1113,7 +1113,8 @@ def require_resolver(value: object) -> None:
         return
     if not callable(getattr(value, "resolve", None)):
         raise ValidationError(
-            f"resolver must be 'exact', 'default', 'fuzzy', 'llm', or an EntityResolver, got {_ids.type_name(value)}"
+            f"resolver must be 'exact', 'default', 'fuzzy', 'llm', or an EntityResolver, got {_ids.type_name(value)}",
+            field="resolver",
         )
 
 
