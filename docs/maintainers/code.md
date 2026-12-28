@@ -54,6 +54,7 @@ The rest of the entry is data:
 | `implicit`, `implicit_fields` | Whether a call without a receiver reaches the class's members, and a bare name its fields |
 | `private_class_scope` | Whether methods see class-level names |
 | `package`, `package_vars` | The package scope, and whether it shares top-level variables |
+| `structural` | That types satisfy interfaces by their methods, compared in `_go.py` and `go.ts`, with the predeclared types and the system and machine names Go reads in file names |
 | `traits` | Whether generic bounds and impls type receivers |
 | `shadows` | Whether a `let` shadows an earlier one |
 | `overloads` | Whether argument counts pick overloads |
@@ -70,6 +71,7 @@ These sit outside `resolve`:
 | Key | Says |
 |-----|------|
 | `arguments` | The argument list and trailing lambda nodes a call counts |
+| `within`, on a declaration entry | The parent node types a node must have, nearest first, to declare something |
 | `prefix`, on a call entry | The unary node a callee unwraps |
 | `stubs` | The decorators that mark a signature-only declaration |
 | `branches` | Keep only the first branch of each `#if` block |

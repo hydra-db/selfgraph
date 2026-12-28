@@ -9,6 +9,7 @@ from collections.abc import Callable
 from typing import Any, TypeVar
 
 from ..models import CodeNotice
+from ._go import satisfied
 from ._languages import tables
 from ._model import Binding, Declaration, FileModel, ModuleRef, ProjectModel, Request, ResolvedEdge
 
@@ -33,6 +34,7 @@ _ELEMS = re.compile(
 _SPACES = re.compile(r"(?a)\s+")
 _NULLS = frozenset({"None", "null", "undefined", "nil"})
 _SLOT = re.compile(r"(?a)\{\w+\}")
+_GO_ALIAS = re.compile(r"(?:type\s+)?[^\s=\[]+\s*(?:\[[^\]]*\]\s*)?=")
 _CLASS = re.compile(r"(?a)^(?:typeof\s+([\w$.]+)|(?:typing\.)?(?:type|Type)\s*\[\s*([\w$.]+)\s*\])$")
 _TUPLE = re.compile(r"(?a)^(?:typing\.)?(?:tuple|Tuple)\s*\[(.*)\]$", re.S)
 _MEMBER = re.compile(r"(?a)^(?:readonly\s+)?([A-Za-z_$][A-Za-z0-9_$]*)\??\s*:(.*)$", re.S)
@@ -327,6 +329,15 @@ def _fits(request: Request, method: str, template: tuple[str, ...]) -> bool:
     return all(t == s or (s != "" and _SLOT.fullmatch(t) is not None) for t, s in zip(template, segs, strict=True))
 
 
+def _stands_in(sym: _Sym) -> bool:
+    """Whether a type with a written target is only another name for it, as every one is but a Go type definition.
+
+    @param sym (_Sym): the type.
+    @return (bool): False for a Go type such as "type A B", which has none of the methods of B.
+    """
+    return not sym.file.r.get("structural") or _GO_ALIAS.match(sym.decl.signature) is not None
+
+
 def _strongest(kinds: set[str]) -> str:
     """Pick the best settled of the ways a caller's client calls reached one endpoint.
 
@@ -564,7 +575,7 @@ class _Resolver:
                 decl.exported
                 or decl.owner_type
                 or (sym.kind == "method" and not parted and not loose)
-                or (parted and f.r.get("traits"))
+                or (parted and (f.r.get("traits") or f.r.get("structural")))
             ):
                 continue
             if parted and f.r.get("package") == "declared" and sym.kind == "method" and sym.name == sym.parent.name:
@@ -730,12 +741,19 @@ class _Resolver:
         return sym.local or sym.decl.signature.startswith("static ")
 
     def _reopened(self, sym: _Sym) -> list[_Sym]:
-        """The other declarations that reopen a class or module, in languages whose classes and modules are open.
+        """The other declarations that reopen a class or module, in languages whose classes and modules are open, the
+        type a Go alias stands for, and the interface a Go type is defined from.
 
-        @param sym (_Sym): the class or module.
-        @return (list[_Sym]): the declarations of the same name in the other files of its root.
+        @param sym (_Sym): the class, module, or type.
+        @return (list[_Sym]): the declarations of the same name in the other files of its root, or the Go type.
         """
         f = sym.file
+        if f.r.get("structural"):
+            if sym.kind == "type" and sym.returns.startswith("type:") and _stands_in(sym):
+                found = self._type(f, sym.decl.span.start, sym.returns[5:])
+                return [found[0]] if found is not None and found[0] is not sym else []
+            held = self._defined(sym)
+            return [held] if held is not None and held.kind == "interface" else []
         if f.r.get("companions") and sym.kind in TYPE_KINDS:
             return [
                 o
@@ -750,6 +768,35 @@ class _Resolver:
                 o.spaces[sym.key] for o in self.files if o.root == f.root and o.r is f.r and sym.key in o.spaces
             ]
         return [o for o in self.cache[key] if o is not sym]
+
+    def _defined(self, sym: _Sym) -> _Sym | None:
+        """The struct or interface a Go type is defined from, through other defined types.
+
+        @param sym (_Sym): the type.
+        @return (_Sym | None): the struct or interface, or None for an alias or when the chain does not reach one.
+        """
+        if not sym.file.r.get("structural") or _stands_in(sym):
+            return None
+        held = sym
+        for _ in range(_DEPTH):
+            if held.kind != "type" or not held.returns.startswith("type:"):
+                break
+            found = self._type(held.file, held.decl.span.start, held.returns[5:])
+            if found is None:
+                return None
+            held = found[0]
+        return held if held is not sym and held.kind in ("struct", "interface") else None
+
+    def _lent(self, sym: _Sym) -> list[_Sym]:
+        """Where a type finds methods besides itself and its bases: what reopens it, and for a Go type defined from a
+        struct, the types that struct embeds.
+
+        @param sym (_Sym): the class, module, or type.
+        @return (list[_Sym]): the declarations.
+        """
+        held = self._defined(sym)
+        embedded = self._bases(held) if held is not None and held.kind == "struct" else []
+        return [*self._reopened(sym), *(base[0] for base in embedded)]
 
     def _near(self, f: _File, key: str) -> _Sym | None:
         """Find a namespace member by its dotted path in a file or the files it includes, a global in a C header too.
@@ -1406,7 +1453,8 @@ class _Resolver:
             if found is not None and found[0][0] == "sym" and found[0][1].kind in TYPE_KINDS:
                 sym = found[0][1]
                 alias = self._type(sym.file, sym.decl.span.start, sym.returns[5:]) if sym.kind == "type" else None
-                result = (alias[0] if alias is not None and sym.returns[:5] == "type:" else sym, found[1])
+                follows = sym.returns[:5] == "type:" and _stands_in(sym)
+                result = (alias[0] if alias is not None and follows else sym, found[1])
             elif found is None and len(segs) == 1 and f.r.get("traits"):
                 bound = self._bound(f, offset, segs[0])
                 result = (bound, "scope") if bound is not None else None
@@ -1684,7 +1732,7 @@ class _Resolver:
                 return None
             fits, group = self._fitting(current, name, args)
             fits = [s for s in fits if static is None or s.decl.signature.startswith("static ") == static]
-            pending.extend([*(base[0] for base in bases), *self._reopened(current)])
+            pending.extend([*(base[0] for base in bases), *self._lent(current)])
             if fits:
                 return None if self._rival(pending, seen, name, args, fits) else fits[0]
             nearest = nearest or group
@@ -1711,13 +1759,14 @@ class _Resolver:
                 return None
             fits, group = self._fitting(current, name, args)
             if fits:
-                later = [*pending, *(base[0] for base in bases), *self._reopened(current)]
+                later = [*pending, *(base[0] for base in bases), *self._lent(current)]
                 return None if self._rival(later, seen, name, args, fits) else fits[0]
             if group:
                 nearest = nearest or group
-                pending.extend([*(base[0] for base in bases), *self._reopened(current)])
+                pending.extend([*(base[0] for base in bases), *self._lent(current)])
                 continue
-            held = current.fields.get(name)
+            under = self._defined(current)
+            held = current.fields.get(name) or (under.fields.get(name) if under is not None else None)
             if held:
                 key = ("method", current.id, name)
                 if key in self.active:
@@ -1727,7 +1776,7 @@ class _Resolver:
                 self.active.discard(key)
                 found = self._declared([b for _, b in held], outcomes) or self._agree(outcomes)
                 return found[1] if found is not None and found[0] == "sym" and found[1].kind in FUNC_KINDS else None
-            pending.extend([*(base[0] for base in bases), *self._reopened(current)])
+            pending.extend([*(base[0] for base in bases), *self._lent(current)])
         return nearest[0] if len(nearest) == 1 else None
 
     def _clashed(self, cls: _Sym, name: str) -> bool:
@@ -1795,6 +1844,9 @@ class _Resolver:
             if held:
                 return found if found is not None and found[0] in ("obj", "elems") else None
             pending.extend(base[0] for base in self._bases(current))
+            if current.file.r.get("structural"):
+                under = self._defined(current)
+                pending.extend([*self._reopened(current), *([under] if under is not None else [])])
         return None
 
     def _declared(self, held: list[Binding], outcomes: list[tuple[str, Any] | None]) -> tuple[str, Any] | None:
@@ -2474,10 +2526,22 @@ class _Resolver:
             return "name"
         return "method" if not request.method else "host" if request.host else "route"
 
-    def edges(self) -> list[ResolvedEdge]:
-        """Resolve every import, base, call, function reference, route handler, and client call of the project.
+    def _go_package(self, model: FileModel, path: str) -> list[FileModel] | None:
+        """The indexed files of the Go package an import path names.
 
-        @return (list[ResolvedEdge]): the edges, file by file in path order, each in document order.
+        @param model (FileModel): the importing file.
+        @param path (str): the import path.
+        @return (list[FileModel] | None): the files, or None when several roots hold the module it is in.
+        """
+        f = self.by_path[(model.source.root, model.source.path)]
+        if len({root for root, _ in self._configured(f, path)}) > 1:
+            return None
+        return [other.model for other in self._files(f, path, False)]
+
+    def _heritage(self) -> dict[str, list[ResolvedEdge]]:
+        """Link each type to the bases it names, and each Go type to the interfaces its methods satisfy.
+
+        @return (dict[str, list[ResolvedEdge]]): the edges, by the source id of the file that states them.
         """
         heritage: dict[str, list[ResolvedEdge]] = {}
         for owner in self.files:
@@ -2488,6 +2552,18 @@ class _Resolver:
                     heritage.setdefault(f.sid, []).append(
                         ResolvedEdge(f.sid, sym.id, rtype, base.id, b.span, quote, how)
                     )
+        named = {(e.from_id, e.type, e.to_id) for held in heritage.values() for e in held}
+        for edge in satisfied([f.model for f in self.files], self._go_package):
+            if (edge.from_id, edge.type, edge.to_id) not in named:
+                heritage.setdefault(edge.source_id, []).append(edge)
+        return heritage
+
+    def edges(self) -> list[ResolvedEdge]:
+        """Resolve every import, base, call, function reference, route handler, and client call of the project.
+
+        @return (list[ResolvedEdge]): the edges, file by file in path order, each in document order.
+        """
+        heritage = self._heritage()
         mappings = {
             f.syms[b.owner]: b
             for f in self.files

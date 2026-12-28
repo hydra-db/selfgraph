@@ -145,10 +145,11 @@
       "name": "Go",
       "extensions": [".go"],
       "grammar": {"pypi": "tree-sitter-go", "module": "tree_sitter_go", "function": "language", "npm": "tree-sitter-go", "wasm": "tree-sitter-go.wasm", "version": "0.25.0"},
-      "resolve": {"queries": ["go"], "split": "\\.", "package": "directory", "package_vars": true, "modules": {"separator": "/", "directory": true, "configs": ["go.mod"], "local": "last", "version": "^v[0-9]+$"}},
+      "resolve": {"queries": ["go"], "split": "\\.", "package": "directory", "package_vars": true, "structural": {"basic": "bool string int int8 int16 int32 int64 uint uint8 uint16 uint32 uint64 uintptr float32 float64 complex64 complex128 error", "systems": "aix android darwin dragonfly freebsd hurd illumos ios js linux nacl netbsd openbsd plan9 solaris wasip1 windows zos", "machines": "386 amd64 amd64p32 arm armbe arm64 arm64be loong64 mips mipsle mips64 mips64le mips64p32 mips64p32le ppc ppc64 ppc64le riscv riscv64 s390 s390x sparc sparc64 wasm"}, "modules": {"separator": "/", "directory": true, "configs": ["go.mod"], "local": "last", "version": "^v[0-9]+$"}},
       "declarations": {
         "function_declaration": "function",
         "method_declaration": "method",
+        "method_elem": {"kind": "method", "within": ["interface_type", "type_spec"]},
         "type_spec": {"field": "type", "kinds": {"struct_type": "struct", "interface_type": "interface"}, "kind": "type"},
         "type_alias": "type"
       },

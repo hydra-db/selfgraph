@@ -44,6 +44,7 @@ export function py(
     | "code_cpp"
     | "code_ruby_php"
     | "code_go"
+    | "code_go_methods"
     | "code_rust"
     | "code_jvm"
     | "code_scala_csharp"

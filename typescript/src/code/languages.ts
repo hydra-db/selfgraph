@@ -23,6 +23,7 @@ export type DeclarationSpec =
       field?: string;
       kinds?: Record<string, string>;
       requires?: string;
+      within?: string[];
       tokens?: Record<string, string>;
       name?: string;
       name_types?: string[];
@@ -102,6 +103,7 @@ export interface ResolveSpec {
   suffixes?: string;
   builtins?: string[];
   package_vars?: boolean;
+  structural?: { basic: string; systems: string; machines: string };
   traits?: boolean;
   shadows?: boolean;
   overloads?: boolean;

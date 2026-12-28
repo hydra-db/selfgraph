@@ -2497,14 +2497,15 @@ const CODE_PARSE_FILES: [string, string][] = [
 export async function codeParse(): Promise<Record<string, unknown>> {
   const files = [];
   for (const [path, text] of [...CODE_PARSE_SOURCES.map((text) => ["m.py", text] as const), ...CODE_PARSE_FILES]) {
-    const { source, ...parsed } = await parseFile({
+    const { source, go, ...parsed } = await parseFile({
       root: 0,
       path,
       source_id: path,
       language: languageFor(path)!.id,
       text,
     });
-    files.push(parsed);
+    const plain = (_key: string, value: unknown) => (value instanceof Set ? [...value].sort(comparePy) : value);
+    files.push(go === undefined ? parsed : { ...parsed, go: JSON.parse(JSON.stringify(go, plain)) });
   }
   return {
     available: ["python", "typescript", "tsx", "javascript", "swift", "dart"].map(available),
@@ -2579,6 +2580,7 @@ export const CALLBACKS_FIXTURE = `${CODE_FIXTURE}-callbacks`;
 export const CPP_FIXTURE = `${CODE_FIXTURE}-cpp`;
 export const SCRIPTS_FIXTURE = `${CODE_FIXTURE}-ruby-php`;
 export const GO_FIXTURE = `${CODE_FIXTURE}-go`;
+export const GO_METHODS_FIXTURE = `${CODE_FIXTURE}-go-methods`;
 export const RUST_FIXTURE = `${CODE_FIXTURE}-rust`;
 export const JVM_FIXTURE = `${CODE_FIXTURE}-jvm`;
 export const SCALA_CSHARP_FIXTURE = `${CODE_FIXTURE}-scala-csharp`;

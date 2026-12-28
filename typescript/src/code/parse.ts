@@ -4,6 +4,7 @@ import { packageRequire, runtimeImport } from "../internal/optional.js";
 import { comparePy, cpLen, PY_WS_CLASS, pyCollapseWs, pyStrip } from "../internal/py.js";
 import type { CodeNotice } from "../models.js";
 import { hasControl } from "../validate.js";
+import { readTypes } from "./go.js";
 import {
   type CallSpec,
   DATA,
@@ -445,6 +446,11 @@ function declaration(t: LanguageSpec, node: Node, text: Text): [string, string, 
   const found: DeclarationSpec | undefined = own(t.declarations, node.type);
   if (found === undefined) return null;
   const spec = typeof found === "string" ? { kind: found } : found;
+  let outer: Node | null = node;
+  for (const within of spec.within ?? []) {
+    outer = outer.parent;
+    if (outer === null || outer.type !== within) return null;
+  }
   if (spec.requires !== undefined && node.childForFieldName(spec.requires) === null) return null;
   let kind: string | undefined = spec.kind;
   if (spec.field !== undefined) {
@@ -1760,6 +1766,7 @@ export async function parseFile(source: SourceFile): Promise<FileModel> {
     };
     const stack: [number, number][] = [];
     const heads = new Set<number>();
+    const specs: [Node, number][] = [];
     for (const [node, kinds] of ordered) {
       while (stack.length && stack[stack.length - 1]![1] <= node.startIndex) stack.pop();
       const parent = stack.length ? stack[stack.length - 1]![0] : null;
@@ -1794,6 +1801,7 @@ export async function parseFile(source: SourceFile): Promise<FileModel> {
             exported: typeof spec === "object" && spec.patterns !== undefined,
             id: "",
           });
+          specs.push([node, model.declarations.length - 1]);
           if (kind === "class") {
             const mapping = tableMapping(source.language, node, text, name, model.declarations.length - 1);
             if (mapping !== null) model.bindings.push(mapping);
@@ -1833,6 +1841,7 @@ export async function parseFile(source: SourceFile): Promise<FileModel> {
       }
     }
     await resolution(source.language, t, root, text, model);
+    if (source.language === "go") model.go = readTypes(root, specs, source.path, (node) => text.node(node));
     return model;
   } finally {
     tree?.delete();

@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from ..ids import _has_control
 from ..models import CodeNotice
+from ._go import read_types
 from ._languages import DATA, LANGUAGES, tables
 from ._model import Binding, CallSite, Declaration, FileModel, ModuleRef, Reference, Request, Route, SourceFile, Span
 from ._resolve import clean_type, shape_type
@@ -336,6 +337,11 @@ def _declaration(t: dict[str, Any], node: Node, text: _Text) -> tuple[str, str, 
         return None
     if isinstance(spec, str):
         spec = cast(dict[str, Any], {"kind": spec})
+    outer: Node | None = node
+    for within in spec.get("within", []):
+        outer = outer.parent if outer is not None else None
+        if outer is None or outer.type != within:
+            return None
     if "requires" in spec and node.child_by_field_name(spec["requires"]) is None:
         return None
     kind = spec.get("kind")
@@ -1527,6 +1533,7 @@ def parse_file(source: SourceFile) -> FileModel:
 
     stack: list[tuple[int, int]] = []
     heads: set[int] = set()
+    specs: list[tuple[Node, int]] = []
     for node, kinds in ordered:
         while stack and stack[-1][1] <= node.start_byte:
             stack.pop()
@@ -1565,6 +1572,7 @@ def parse_file(source: SourceFile) -> FileModel:
                         exported=isinstance(spec, dict) and "patterns" in spec,
                     )
                 )
+                specs.append((node, len(model.declarations) - 1))
                 if kind == "class":
                     mapping = _table(node, text, model)
                     if mapping is not None:
@@ -1605,4 +1613,6 @@ def parse_file(source: SourceFile) -> FileModel:
             for raw in raws:
                 module(raw, bool(relative and relative.search(raw.strip())), node)
     _resolution(source.language, t, root, text, model, called)
+    if source.language == "go":
+        model.go = read_types(root, specs, source.path, text.node)
     return model

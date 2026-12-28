@@ -1,6 +1,7 @@
 import { basename, normalize } from "node:path";
 import { comparePy, cpLen, isPlainObject, PY_WS_CLASS, pyStrip } from "../internal/py.js";
 import type { CodeNotice } from "../models.js";
+import { satisfied } from "./go.js";
 import { type ModuleSpec, type ResolveSpec, tables } from "./languages.js";
 import type { Binding, Declaration, FileModel, ModuleRef, ProjectModel, Request, ResolvedEdge } from "./model.js";
 
@@ -23,6 +24,7 @@ const SPACES = new RegExp(`${WS}+`, "g");
 const TRAILING = new RegExp(`[${PY_WS_CLASS}]+$`, "u");
 const NULLS = new Set(["None", "null", "undefined", "nil"]);
 const SLOT = /^\{\w+\}$/;
+const GO_ALIAS = /^(?:type\s+)?[^\s=[]+\s*(?:\[[^\]]*\]\s*)?=/;
 const NEW = new RegExp(`^new${WS}`);
 const CLASS = new RegExp(
   `^(?:typeof${WS}+([A-Za-z0-9_$.]+)|(?:typing\\.)?(?:type|Type)${WS}*\\[${WS}*([A-Za-z0-9_$.]+)${WS}*\\])$`,
@@ -429,6 +431,16 @@ function fits(request: Request, method: string, template: string[]): boolean {
 }
 
 /**
+ * Whether a type with a written target is only another name for it, as every one is but a Go type definition.
+ *
+ * @param sym (Sym): the type.
+ * @return (boolean): false for a Go type such as "type A B", which has none of the methods of B.
+ */
+function standsIn(sym: Sym): boolean {
+  return !sym.file.r.structural || GO_ALIAS.test(sym.decl.signature);
+}
+
+/**
  * Pick the best settled of the ways a caller's client calls reached one endpoint.
  *
  * @param kinds (Set<string>): the resolution kinds, at least one.
@@ -760,8 +772,8 @@ class Resolver {
       const own = spans.get(`${decl.span.start}:${decl.span.end}`);
       if (own !== undefined) own.decl = sym;
       const parted = sym.parent !== null && TYPE_KINDS.has(sym.parent.kind);
-      if (decl.exported || decl.owner_type || (sym.kind === "method" && !parted && !loose) || (parted && f.r.traits))
-        continue;
+      const kept = parted && (f.r.traits || f.r.structural);
+      if (decl.exported || decl.owner_type || (sym.kind === "method" && !parted && !loose) || kept) continue;
       if (parted && f.r.package === "declared" && sym.kind === "method" && sym.name === sym.parent!.name) continue;
       let scope = this.scopeAt(f, decl.span.start);
       while (scope.parent !== null && scope.start >= decl.span.start && scope.end <= decl.span.end) {
@@ -952,13 +964,52 @@ class Resolver {
   }
 
   /**
-   * The other declarations that reopen a class or module, in languages whose classes and modules are open.
+   * The struct or interface a Go type is defined from, through other defined types.
    *
-   * @param sym (Sym): the class or module.
-   * @return (Sym[]): the declarations of the same name in the other files of its root.
+   * @param sym (Sym): the type.
+   * @return (Sym | null): the struct or interface, or null for an alias or when the chain does not reach one.
+   */
+  defined(sym: Sym): Sym | null {
+    if (!sym.file.r.structural || standsIn(sym)) return null;
+    let held = sym;
+    for (let i = 0; i < DEPTH && held.kind === "type" && held.returns.startsWith("type:"); i++) {
+      const found = this.type(held.file, held.decl.span.start, held.returns.slice(5))?.[0];
+      if (found === undefined) return null;
+      held = found;
+    }
+    return held !== sym && (held.kind === "struct" || held.kind === "interface") ? held : null;
+  }
+
+  /**
+   * Where a type finds methods besides itself and its bases: what reopens it, and for a Go type defined from a struct,
+   * the types that struct embeds.
+   *
+   * @param sym (Sym): the class, module, or type.
+   * @return (Sym[]): the declarations.
+   */
+  lent(sym: Sym): Sym[] {
+    const held = this.defined(sym);
+    const embedded = held?.kind === "struct" ? this.basesOf(held) : [];
+    return [...this.reopened(sym), ...embedded.map((base) => base[0])];
+  }
+
+  /**
+   * The other declarations that reopen a class or module, in languages whose classes and modules are open, the type a
+   * Go alias stands for, and the interface a Go type is defined from.
+   *
+   * @param sym (Sym): the class, module, or type.
+   * @return (Sym[]): the declarations of the same name in the other files of its root, or the Go type.
    */
   reopened(sym: Sym): Sym[] {
     const f = sym.file;
+    if (f.r.structural) {
+      if (sym.kind === "type" && sym.returns.startsWith("type:") && standsIn(sym)) {
+        const found = this.type(f, sym.decl.span.start, sym.returns.slice(5))?.[0];
+        return found !== undefined && found !== sym ? [found] : [];
+      }
+      const held = this.defined(sym);
+      return held?.kind === "interface" ? [held] : [];
+    }
     if (f.r.companions && TYPE_KINDS.has(sym.kind)) {
       return f.syms.filter(
         (o) => o !== sym && o.name === sym.name && o.parent === sym.parent && TYPE_KINDS.has(o.kind),
@@ -1717,7 +1768,8 @@ class Resolver {
       if (found !== null && found[0][0] === "sym" && TYPE_KINDS.has(found[0][1].kind)) {
         const sym = found[0][1];
         const alias = sym.kind === "type" ? this.type(sym.file, sym.decl.span.start, sym.returns.slice(5)) : null;
-        result = [alias !== null && sym.returns.startsWith("type:") ? alias[0] : sym, found[1]];
+        const follows = sym.returns.startsWith("type:") && standsIn(sym);
+        result = [alias !== null && follows ? alias[0] : sym, found[1]];
       } else if (found === null && segs.length === 1 && f.r.traits) {
         const bound = this.bound(f, offset, segs[0]!);
         result = bound !== null ? [bound, "scope"] : null;
@@ -2015,7 +2067,7 @@ class Resolver {
       if (current.clashes.has(name)) return null;
       const [all, group] = this.fitting(current, name, args);
       const fits = all.filter((s) => wantStatic === null || s.decl.signature.startsWith("static ") === wantStatic);
-      pending.push(...bases.map((base) => base[0]), ...this.reopened(current));
+      pending.push(...bases.map((base) => base[0]), ...this.lent(current));
       if (fits.length) return this.rival(pending, seen, name, args, fits) ? null : fits[0]!;
       if (!nearest.length) nearest = group;
     }
@@ -2042,15 +2094,15 @@ class Resolver {
       if (current.clashes.has(name)) return null;
       const [fits, group] = this.fitting(current, name, args);
       if (fits.length) {
-        const later = [...pending, ...bases.map((base) => base[0]), ...this.reopened(current)];
+        const later = [...pending, ...bases.map((base) => base[0]), ...this.lent(current)];
         return this.rival(later, seen, name, args, fits) ? null : fits[0]!;
       }
       if (group.length) {
         if (!nearest.length) nearest = group;
-        pending.push(...bases.map((base) => base[0]), ...this.reopened(current));
+        pending.push(...bases.map((base) => base[0]), ...this.lent(current));
         continue;
       }
-      const held = current.fields.get(name);
+      const held = current.fields.get(name) ?? this.defined(current)?.fields.get(name);
       if (held?.length) {
         const key = `method\0${current.id}\0${name}`;
         if (this.active.has(key)) return null;
@@ -2064,7 +2116,7 @@ class Resolver {
           ) ?? this.agree(outcomes);
         return found !== null && found[0] === "sym" && FUNC_KINDS.has(found[1].kind) ? found[1] : null;
       }
-      pending.push(...bases.map((base) => base[0]), ...this.reopened(current));
+      pending.push(...bases.map((base) => base[0]), ...this.lent(current));
     }
     return nearest.length === 1 ? nearest[0]! : null;
   }
@@ -2138,6 +2190,10 @@ class Resolver {
         ) ?? this.agree(outcomes);
       if (held.length) return found !== null && (found[0] === "obj" || found[0] === "elems") ? found : null;
       pending.push(...this.basesOf(current).map((base) => base[0]));
+      if (current.file.r.structural) {
+        const under = this.defined(current);
+        pending.push(...this.reopened(current), ...(under === null ? [] : [under]));
+      }
     }
     return null;
   }
@@ -2906,6 +2962,19 @@ class Resolver {
   }
 
   /**
+   * The indexed files of the Go package an import path names.
+   *
+   * @param model (FileModel): the importing file.
+   * @param path (string): the import path.
+   * @return (FileModel[] | null): the files, or null when several roots hold the module it is in.
+   */
+  goPackage(model: FileModel, path: string): FileModel[] | null {
+    const f = this.byPath.get(`${model.source.root}\0${model.source.path}`)!;
+    if (new Set(this.configured(f, path).map(([root]) => root)).size > 1) return null;
+    return this.filesOf(f, path, false).map((other) => other.model);
+  }
+
+  /**
    * Resolve every import, base, call, function reference, route handler, and client call of the project.
    *
    * @return (ResolvedEdge[]): the edges, file by file in path order, each in document order.
@@ -2928,6 +2997,14 @@ class Resolver {
           heritage.set(f.sid, [...(heritage.get(f.sid) ?? []), edge]);
         }
       }
+    }
+    const named = new Set([...heritage.values()].flat().map((e) => `${e.from_id}\0${e.type}\0${e.to_id}`));
+    const models = this.files.map((f) => f.model);
+    for (const edge of satisfied(models, (model, path) => this.goPackage(model, path))) {
+      if (named.has(`${edge.from_id}\0${edge.type}\0${edge.to_id}`)) continue;
+      const held = heritage.get(edge.source_id);
+      if (held === undefined) heritage.set(edge.source_id, [edge]);
+      else held.push(edge);
     }
     const mappings = new Map<Sym, Binding>();
     for (const f of this.files)

@@ -7,6 +7,7 @@ import {
   codeRemoteGraph,
   ENDPOINTS_FIXTURE,
   GO_FIXTURE,
+  GO_METHODS_FIXTURE,
   JVM_FIXTURE,
   NARROW_FIXTURE,
   RESOLVE_FIXTURE,
@@ -43,7 +44,7 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
       languages: unknown[];
     };
     expect(fromTs).toEqual(py("code", "kuzu", uniqueNs("conf_code_py")));
-    expect([fromTs.entities.length, fromTs.languages.length]).toEqual([204, 19]);
+    expect([fromTs.entities.length, fromTs.languages.length]).toEqual([205, 19]);
     expect([...new Set(fromTs.second.files.map((f) => f.status))]).toEqual(["unchanged"]);
   });
 
@@ -150,6 +151,14 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
     };
     expect(fromTs).toEqual(py("code_go", "kuzu", uniqueNs("conf_go_py")));
     expect(fromTs.relations.filter((r) => r[4].resolution === "member").length).toBe(5);
+  });
+
+  it.skipIf(!live.get("kuzu"))("kuzu: both languages link Go types to interfaces by their methods alike", async () => {
+    const fromTs = (await ts("kuzu", uniqueNs("conf_go_methods_ts"), (g) => codeGraph(g, GO_METHODS_FIXTURE))) as {
+      relations: [string, string, string, string, { resolution?: string }][];
+    };
+    expect(fromTs).toEqual(py("code_go_methods", "kuzu", uniqueNs("conf_go_methods_py")));
+    expect(fromTs.relations.filter((r) => r[4].resolution === "methods").length).toBe(19);
   });
 
   it.skipIf(!live.get("kuzu"))(

@@ -99,7 +99,7 @@ to check. Git output and URLs are omitted from errors.
 | JavaScript | `javascript` | `.js` `.jsx` `.mjs` `.cjs` | functions, classes, methods, `const f = () => ...`, class fields holding a function, CommonJS exports as in TypeScript | same as TypeScript | calls, `new`, JSX elements as in TypeScript |
 | Python | `python` | `.py` `.pyi` | functions, classes; a function in a class is a method | `import`, `from ... import` | calls |
 | Java | `java` | `.java` | classes, records, interfaces, annotation types, enums, methods, constructors | `import` | method calls, `new` |
-| Go | `go` | `.go` | functions, methods (named by receiver type), structs, interfaces, other types | `import` | calls, exported composite literals |
+| Go | `go` | `.go` | functions, methods (named by receiver type), structs, interfaces and the methods they list, other types | `import` | calls, exported composite literals |
 | Rust | `rust` | `.rs` | functions (methods inside `impl`, named by its type), structs, unions, enums, traits, type aliases, modules | `use` | calls |
 | C | `c` | `.c` `.h` | function definitions, structs, unions, enums with a body, typedefs | `#include` | calls |
 | C++ | `cpp` | `.cc` `.cpp` `.cxx` `.hpp` `.hh` `.hxx` `.cu` `.cuh` | as C, plus classes, namespaces, and `Type::method` definitions | `#include` | calls |
@@ -156,7 +156,7 @@ what the parser recovered, and each error line is reported as a notice.
 | `EXTENDS` | a type | an indexed type it names as a base | `lines`, `resolution` |
 | `MAPS` | a recognized model class | its table | `lines`, `resolution` (`declaration`) |
 | `READS`, `WRITES` | a function or method | a table reached through a recognized model surface | `lines`, `resolution` (`member`) |
-| `IMPLEMENTS` | a type that is not an interface | an indexed interface it names as a base | `lines`, `resolution` |
+| `IMPLEMENTS` | a type that is not an interface | an indexed interface it names as a base, or in Go one its methods satisfy, see [Go interfaces](#go-interfaces) | `lines`, `resolution` |
 | `EXPOSES` | the handler of an HTTP route, see [Endpoints](#endpoints) | the endpoint | `lines`, and `resolution` for a handler passed by name |
 | `REQUESTS` | the caller of an HTTP client call, as for `CALL_SITE` | the one endpoint its literal path matches | `lines`, and `resolution`, see [Client calls](#client-calls) |
 
@@ -172,7 +172,7 @@ language `javascript`, and C and C++ share `c`.
 
 Resolution never guesses: a call or import is linked only when what the source
 and the project files say settles its target, and `resolution` records how
-(`scope`, `import`, `member`, or `path`; client calls have [their own](#client-calls)). Anything else stays a call site or a
+(`scope`, `import`, `member`, `path`, or `methods`; client calls have [their own](#client-calls)). Anything else stays a call site or a
 module. Nothing is matched by a name's spelling alone.
 
 ### Imports
@@ -238,6 +238,47 @@ A type that names a base declared inside the roots links to it with
 `IMPLEMENTS` when the base is an interface and the type is not, and with
 `EXTENDS` otherwise. The evidence quotes the base as written, and `resolution`
 says how its name was bound.
+
+### Go interfaces
+
+A Go type satisfies an interface without naming it, so the index compares their methods as
+the compiler does. A type gets `IMPLEMENTS` with `resolution` `methods` to each indexed
+interface whose methods it all has, with the same parameter and result types.
+
+- Methods with a pointer receiver count, and so do methods of embedded structs,
+  interfaces, and aliases of a pointer, such as `type P = *Base`. A field or method nearer to the type hides one of the same name, and two at
+  the same depth cancel out.
+- Types are compared by what they resolve to. `Item` in its own package and `model.Item`
+  elsewhere are one type, two packages that each declare `Item` have two, and renamed
+  imports, aliases, `byte` and `uint8`, and `any` and `interface{}` are followed.
+- An unexported method matches only one of the same package.
+- An alias, such as `type A = Server`, is the type it stands for: a call on its value links to the methods of
+  `Server`. A type defined from a struct, such as `type D Server`, has the fields of `Server` and the
+  methods its embedded types promote, but not the methods declared on `Server`.
+- A type defined from an interface, such as `type Saver Store`, is linked like the
+  interface, and a call on its value links to the method the interface lists.
+- The evidence quotes the first line of the type's declaration, in the file that declares
+  it. The type is what gains the link, and it has such a line even when every method comes
+  from elsewhere. When a method in another file changes, the next run updates both files.
+
+There is no link when the source does not settle the match:
+
+- The interface is empty, generic, or a constraint such as `~int | string`, or it embeds
+  one from outside the roots, such as `io.Reader`.
+- A signature uses a type parameter, a struct or interface written in place, an array length
+  that is not a plain number, or a type of a cgo package.
+- The method would come through an embedded type from outside the roots, or the type's package
+  has a syntax error that could hide a nearer one.
+- The method is in a file for one system, a test, or a build constraint, and the type is not
+  in a file with the same one. Such a method still blocks an embedded method of its name with
+  another signature.
+
+An interface that satisfies another gets no link, and neither does an alias. A run checks up
+to 1,000,000 pairs of a type and an interface that share a method.
+
+A call on a value whose declared type is an interface links to the interface's method with
+`CALLS`, not to the methods of the types that satisfy it, since the source does not say which
+one runs. The `IMPLEMENTS` links into the interface list the candidates.
 
 ### Other languages
 

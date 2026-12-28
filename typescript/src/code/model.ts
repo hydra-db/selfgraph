@@ -1,4 +1,5 @@
 import type { CodeNotice } from "../models.js";
+import type { GoFile } from "./go.js";
 
 export interface Span {
   start: number;
@@ -98,6 +99,7 @@ export interface FileModel {
   requests: Request[];
   references?: Reference[];
   notices: CodeNotice[];
+  go?: GoFile;
   id: string;
 }
 
