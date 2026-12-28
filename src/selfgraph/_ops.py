@@ -154,6 +154,7 @@ DECISION_CLEARABLE = (
     "event_time",
 )
 _MAX_ID_BYTES = 1024
+_SKEW = timedelta(minutes=1)
 _PAGE = 500
 _BATCH = 1000
 _MAX_PAGE = 8000
@@ -4295,7 +4296,9 @@ async def require_max_count(
         admitted.add(rid)
 
 
-def _retired(edge: dict, by: str | None, at: datetime, known: datetime, *, in_place: bool = False) -> dict:
+def _retired(
+    edge: dict, by: str | None, at: datetime, known: datetime, *, in_place: bool = False, judged: bool = False
+) -> dict:
     """Mark a relation or preference version as no longer current.
 
     @param edge (dict): the edge row, current or already retired.
@@ -4303,14 +4306,16 @@ def _retired(edge: dict, by: str | None, at: datetime, known: datetime, *, in_pl
     @param at (datetime): when the version ceased to be valid.
     @param known (datetime): when the retirement is written, for reads with known_at.
     @param in_place (bool): rewrite an already retired version under its own revision instead of adding one.
+    @param judged (bool): mark the retirement as made by the LLM contradiction judge.
     @return (dict): the edge row with its version retired.
     """
     props = {
-        **edge["props"],
+        **{k: v for k, v in edge["props"].items() if k != "invalidated_reason"},
         "is_current": False,
         "invalidated_at": to_iso(at),
         "invalidated_by": by,
         "invalidated_known_at": to_iso(known),
+        **({"invalidated_reason": "judge"} if judged else {}),
     }
     if not edge["props"]["is_current"] and not in_place:
         props.update(
@@ -4457,7 +4462,12 @@ async def rival_relations(
 
 
 async def retire_relations(
-    runner: GraphPrimitives, ns: str, retirements: Iterable[tuple[dict, str | None, datetime]], known: datetime
+    runner: GraphPrimitives,
+    ns: str,
+    retirements: Iterable[tuple[dict, str | None, datetime]],
+    known: datetime,
+    *,
+    judged: bool = False,
 ) -> list[Relation]:
     """Retire current relations, each once, by the first retirement named for it.
 
@@ -4466,11 +4476,12 @@ async def retire_relations(
     @param retirements (Iterable[tuple[dict, str | None, datetime]]): each current edge row with what retired it (a
         relation or source version id, or None for an end) and when.
     @param known (datetime): the timestamp of the write that retires them.
+    @param judged (bool): mark the retirements as made by the LLM contradiction judge.
     @return (list[Relation]): the retired versions.
     """
     gone: dict[str, dict] = {}
     for edge, by, at in retirements:
-        gone.setdefault(edge["props"]["id"], _retired(edge, by, at, known))
+        gone.setdefault(edge["props"]["id"], _retired(edge, by, at, known, judged=judged))
     rows = [(e["type"], e["from_id"], e["to_id"], e["props"]) for e in gone.values()]
     await _precheck_edges(runner, ns, L_ENTITY, L_ENTITY, rows)
     if rows:
@@ -5073,6 +5084,7 @@ async def upsert_relations(
                     invalidated_at=None if prev.is_current or reassert else prev.invalidated_at,
                     invalidated_by=None if prev.is_current or reassert else prev.invalidated_by,
                     invalidated_known_at=None if prev.is_current or reassert else prev.invalidated_known_at,
+                    invalidated_reason=None if prev.is_current or reassert else prev.invalidated_reason,
                 )
             edge = {**edge, "props": props}
         if tracker is not None and props["is_current"]:
@@ -5418,6 +5430,7 @@ async def update_relations(
             invalidated_at=current.invalidated_at,
             invalidated_by=current.invalidated_by,
             invalidated_known_at=current.invalidated_known_at,
+            invalidated_reason=current.invalidated_reason,
         )
         if current.is_current:
             rows.append((*ends, {**stored[rid]["props"], **_certifications(current, created_at), "is_current": False}))
@@ -5775,8 +5788,26 @@ async def _scheduled_page(
     return page[skip : skip + limit]
 
 
+def require_not_future(name: str, at: datetime, action: str) -> None:
+    """Reject a reference time more than one minute ahead of now, allowing for clock skew.
+
+    @param name (str): the argument name for the error message.
+    @param at (datetime): the timezone-aware reference time.
+    @param action (str): what the operation does relative to the time, for the error message.
+    @return (None): nothing; raises ValidationError otherwise.
+    """
+    if at > now() + _SKEW:
+        raise ValidationError(f"{name} {json_iso(at)} is in the future; {action} a past or present time", field=name)
+
+
 def parse_as_of(
-    as_of: object, known_at: object, valid_from: object = None, valid_to: object = None, valid_mode: object = "overlaps"
+    as_of: object,
+    known_at: object,
+    valid_from: object = None,
+    valid_to: object = None,
+    valid_mode: object = "overlaps",
+    *,
+    stored: bool = False,
 ) -> AsOf | None:
     """Parse as_of, known_at, and a valid_from to valid_to range, reading a naive time as UTC; known_at alone sets both.
 
@@ -5788,6 +5819,7 @@ def parse_as_of(
     @param valid_to (object): the exclusive end of the range, or None.
     @param valid_mode (object): "overlaps" (or None) to match versions valid at some time in the range, "starts" to
         match those that took effect in it.
+    @param stored (bool): known_at is a stored write time, which may be ahead of this machine's clock.
     @return (AsOf | None): the times to read at, or None to read the current graph.
     """
     at = now()
@@ -5796,6 +5828,8 @@ def parse_as_of(
     if valid_mode is not None and (not isinstance(valid_mode, str) or valid_mode not in VALID_MODES):
         raise ValidationError(f"valid_mode must be overlaps or starts, got {valid_mode!r}", field="valid_mode")
     known = None if known is None else aware(known)
+    if known is not None and not stored:
+        require_not_future("known_at", known, "read what the graph knew at")
     if known and isinstance(known_at, str) and not is_relative_time(known_at) and known.microsecond % 1000 == 0:
         known += timedelta(microseconds=999)
     if start is None and end is None:
@@ -6191,7 +6225,7 @@ def version_as_of(versions: Iterable[_Version], as_of: AsOf) -> _Version | None:
         if _known_by(picked.invalidated_known_at, as_of.known):
             update["is_current"] = False
         else:
-            update.update(invalidated_at=None, invalidated_by=None, invalidated_known_at=None)
+            update.update(invalidated_at=None, invalidated_by=None, invalidated_known_at=None, invalidated_reason=None)
     certifications = getattr(picked, "certifications", None)
     if certifications is not None:
         seen = [
@@ -6278,6 +6312,7 @@ def _retired_as_of(versions: list[_Version], as_of: AsOf) -> _Version | None:
             "invalidated_at": retirement.invalidated_at,
             "invalidated_by": retirement.invalidated_by,
             "invalidated_known_at": retirement.invalidated_known_at,
+            "invalidated_reason": retirement.invalidated_reason,
         }
     )
 

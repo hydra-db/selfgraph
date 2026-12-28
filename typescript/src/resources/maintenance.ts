@@ -3,7 +3,7 @@ import { entityId, normalizeRelType } from "../ids.js";
 import { log } from "../internal/log.js";
 import { comparePy, pyRepr } from "../internal/py.js";
 import { countMethods } from "../internal/telemetry.js";
-import { jsonIso, toIso, now as utcNow } from "../internal/time.js";
+import { toIso, now as utcNow } from "../internal/time.js";
 import * as m from "../maintenance.js";
 import type {
   DateTimeInput,
@@ -15,8 +15,12 @@ import type {
   InsertWarning,
   JsonValue,
   MigrateAttributesResult,
+  PruneCriterion,
+  PrunedEntity,
+  PrunedRelation,
   PruneResult,
   Relation,
+  RelationLabel,
   RenameTypeResult,
 } from "../models.js";
 import { insertWarning } from "../models.js";
@@ -102,24 +106,10 @@ const DUPLICATE_ENTITIES_KEYS = keysOf<Omit<DuplicateEntitiesOptions, "signal">>
   limit: true,
   max_comparisons: true,
 });
-const SKEW_MS = 60_000;
 const UNSCORED = `no items have a relevance score yet; ${DECAY_HINT}`;
 const SURVIVOR_RULE =
   "each group keeps its lowest relation id as the survivor and only the survivor's version history; " +
   "every version of each duplicate is deleted (versions_lost)";
-
-/**
- * Reject a reference time more than one minute ahead of now, allowing for clock skew.
- *
- * @param name (string): the argument name for the error message.
- * @param at (Date): the reference time.
- * @param action (string): what the operation does relative to the time, for the error message.
- */
-export function requireNotFuture(name: string, at: Date, action: string): void {
-  if (at.getTime() > Date.now() + SKEW_MS) {
-    throw new ValidationError(`${name} ${jsonIso(at)} is in the future; ${action} a past or present time`);
-  }
-}
 
 /**
  * Validate the arguments of Maintenance.prune and fill in their defaults.
@@ -131,9 +121,9 @@ export function checkPrune(options: PruneOptions) {
   const minRelevance = options.min_relevance ?? null;
   if (minRelevance !== null) m.requireNumber("min_relevance", minRelevance, false, 1);
   const olderThan = parseTime(options.older_than, "older_than");
-  if (olderThan !== null) requireNotFuture("older_than", olderThan, "prune removes items older than");
+  if (olderThan !== null) ops.requireNotFuture("older_than", olderThan, "prune removes items older than");
   const before = parseTime(options.retired_before, "retired_before");
-  if (before !== null) requireNotFuture("retired_before", before, "prune removes versions retired before");
+  if (before !== null) ops.requireNotFuture("retired_before", before, "prune removes versions retired before");
   const types = options.types ?? null;
   const relTypes = options.relation_types ?? null;
   if (types !== null) requireList("types", types);
@@ -185,6 +175,48 @@ async function unstoredType(
   return [insertWarning("type_not_stored", message)];
 }
 
+/**
+ * The endpoints and type of a relation, as a plan lists them.
+ *
+ * @param relation (Relation): the relation version.
+ * @return (RelationLabel): its endpoints and type.
+ */
+const planRelation = (relation: Relation): RelationLabel => ({
+  from_entity: relation.from_entity,
+  type: relation.type,
+  to_entity: relation.to_entity,
+});
+
+/**
+ * The name, type, or endpoints of each entity and relation a prune removes, with the criteria it matched.
+ *
+ * @param ids ({ entity_ids: string[]; relation_ids: string[] }): the entities and relations removed.
+ * @param named (Map<string, Entity>): the entities read, by id.
+ * @param ends (Map<string, RelationLabel>): the relations read, by id.
+ * @param criteria (PruneCriterion[]): the criteria an entity or a directly matched relation met.
+ * @param reasons (Map<string, PruneCriterion[]>): the criteria of each directly matched or compacted relation.
+ * @return (object): entity_details and relation_details.
+ */
+function pruneDetails(
+  ids: { entity_ids: string[]; relation_ids: string[] },
+  named: Map<string, Entity>,
+  ends: Map<string, RelationLabel>,
+  criteria: PruneCriterion[],
+  reasons: Map<string, PruneCriterion[]>,
+): { entity_details: Record<string, PrunedEntity>; relation_details: Record<string, PrunedRelation> } {
+  const entity_details: Record<string, PrunedEntity> = {};
+  for (const eid of ids.entity_ids) {
+    const e = named.get(eid);
+    if (e) entity_details[eid] = { type: e.type, name: e.name, matched: criteria };
+  }
+  const relation_details: Record<string, PrunedRelation> = {};
+  for (const rid of ids.relation_ids) {
+    const label = ends.get(rid);
+    if (label) relation_details[rid] = { ...label, matched: reasons.get(rid) ?? ["endpoint"] };
+  }
+  return { entity_details, relation_details };
+}
+
 export class Maintenance extends Resource {
   /**
    * Score every entity and current relation by recency and frequency and store it as relevance.
@@ -212,7 +244,7 @@ export class Maintenance extends Resource {
     const dryRun = options.dry_run ?? true;
     requireBool("dry_run", dryRun);
     const at = now ?? utcNow();
-    requireNotFuture("now", at, "decay scores items as of");
+    ops.requireNotFuture("now", at, "decay scores items as of");
     const [relations, entities] = await this.graph.read(async (store, ns) => [
       await m.scanRelations(store, ns),
       await m.scanEntities(store, ns),
@@ -236,6 +268,8 @@ export class Maintenance extends Resource {
       now: at,
       entities: Object.fromEntries(entScores),
       relations: Object.fromEntries(relScores),
+      entity_details: Object.fromEntries(entities.map((e) => [e.id, { type: e.type, name: e.name }])),
+      relation_details: Object.fromEntries(relations.map((r) => [r.id, planRelation(r)])),
       updated_entities: 0,
       updated_relations: 0,
     };
@@ -384,7 +418,19 @@ export class Maintenance extends Resource {
         [...trimmed].map(([rid, edges]) => [rid, history.get(rid)!.length - edges.length]),
       ),
     };
-    if (dryRun) return { ...plan, note };
+    const ends = new Map([...relations, ...touching].map((r) => [r.id, planRelation(r)]));
+    for (const [rid, [edge]] of history) ends.set(rid, planRelation(ops.relationOf(edge!)));
+    const given = [
+      ["min_relevance", minRelevance !== null],
+      ["older_than", olderThan !== null],
+      ["orphaned", orphaned],
+    ] as const;
+    const criteria = given.filter(([, on]) => on).map(([name]) => name);
+    const reasons = new Map<string, PruneCriterion[]>(direct.map((rid) => [rid, criteria]));
+    for (const rid of whole) reasons.set(rid, ["retired_before"]);
+    const describe = (ids: { entity_ids: string[]; relation_ids: string[] }) =>
+      pruneDetails(ids, new Map(entities.map((e) => [e.id, e])), ends, criteria, reasons);
+    if (dryRun) return { ...plan, ...describe(plan), note };
     const planned = doomed.length + relationIds.length;
     if (maxDelete !== null && planned > maxDelete) {
       throw new ValidationError(
@@ -442,7 +488,7 @@ export class Maintenance extends Resource {
       `pruned ${result.entity_ids.length} entities and ${result.relation_ids.length} relations in namespace '${ns}'`,
       "info",
     );
-    return { ...result, deleted, note };
+    return { ...result, ...describe(result), deleted, note };
   }
 
   /**

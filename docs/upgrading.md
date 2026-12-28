@@ -306,6 +306,14 @@ point it at one this release has written to
 - A schema with a blank synonym, a synonym of only stopwords, or a mapping with neither `source` nor
   `table` fails with a validation error, also when it is stored in a namespace. Before: it loaded.
   Remove those entries. To repair a stored one, pass the corrected schema; the next write stores it.
+- `known_at` must not be more than a minute ahead of now. Before: a later time was accepted
+  and read scheduled facts as current. After: `invalid_argument` with field `known_at`, so
+  pass `as_of` to read a future date.
+- The last line of `selfgraph diff` lists only kinds that changed, each with its full name,
+  such as `1 relations revised`, or says `No changes`. Before: it always had 16 counts.
+  After: read `selfgraph diff --json` in a script.
+- TypeScript: `Relation` and `Preference` have a required `invalidated_reason`. Code that
+  builds one by hand sets it to `null`.
 
 ## Changed ids
 
