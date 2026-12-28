@@ -1842,6 +1842,7 @@ def parse_file(source: SourceFile) -> FileModel:
                         stub=_stub(t, node, text),
                         exported=isinstance(spec, dict) and "patterns" in spec,
                         visible=_exported(t, node, text, (kind, name), owner, listed),
+                        bodyless=node.type.endswith("_signature"),
                     )
                 )
                 specs.append((node, len(model.declarations) - 1))

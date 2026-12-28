@@ -2596,6 +2596,7 @@ export const RUST_FIXTURE = `${CODE_FIXTURE}-rust`;
 export const JVM_FIXTURE = `${CODE_FIXTURE}-jvm`;
 export const SCALA_CSHARP_FIXTURE = `${CODE_FIXTURE}-scala-csharp`;
 export const WORKSPACE_FIXTURE = `${CODE_FIXTURE}-workspace`;
+export const SCIP_FIXTURE = join(`${CODE_FIXTURE}-scip`, "go");
 export const SELF_FIXTURE = ["pkg", "web"].map((name) => join(`${CODE_FIXTURE}-self`, name));
 
 /**
@@ -2603,11 +2604,16 @@ export const SELF_FIXTURE = ["pkg", "web"].map((name) => join(`${CODE_FIXTURE}-s
  *
  * @param graph (SelfGraph): the graph, in a fresh namespace.
  * @param fixture (string | string[]): the fixture folder, or several roots.
+ * @param scip (string[] | null): SCIP index files.
  * @return (Promise<unknown>): the index result, the second run's result, the languages it parsed, and the stored graph.
  */
-export async function codeGraph(graph: SelfGraph, fixture: string | string[] = CODE_FIXTURE): Promise<unknown> {
-  const result = await graph.code.index(fixture);
-  const second = await graph.code.index(fixture);
+export async function codeGraph(
+  graph: SelfGraph,
+  fixture: string | string[] = CODE_FIXTURE,
+  scip: string[] | null = null,
+): Promise<unknown> {
+  const result = await graph.code.index(fixture, { scip });
+  const second = await graph.code.index(fixture, { scip });
   const byId = (a: { id: string }, b: { id: string }) => comparePy(a.id, b.id);
   const entities = (await collect(graph.entities.iterate())).sort(byId);
   const rows: unknown[] = [];

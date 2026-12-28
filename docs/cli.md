@@ -667,6 +667,7 @@ local repository URL sources for containment before any fetch.
 | `--language LANGUAGE` | every language with a grammar | Index only this language id, repeatable. |
 | `--ignore PATTERN` | | Extra ignore pattern in `.gitignore` syntax, repeatable. |
 | `--keep-missing` | | Keep every file indexed before that this run did not index, not only the ones skipped for their language or grammar. |
+| `--scip FILE` | | A [SCIP index](code.md#exact-references-from-a-scip-index) built for the project beforehand, repeatable. The calls it settles are linked as it says. |
 | `--limit-files`, `--limit-file-bytes`, `--limit-total-bytes`, `--limit-entries`, `--limit-entities`, `--limit-relations N` | see [limits](code.md#limits-and-exclusions) | Change one bound of the run. |
 | `--watch` | | Keep polling and index again when a file changes, until interrupted. |
 | `--watch-interval SECONDS` | 2 seconds | Seconds between `--watch` polls; requires `--watch`. |
@@ -677,7 +678,8 @@ each file under the roots, outside hidden and dependency folders, every
 `--watch-interval` seconds. When one changed, appeared, or went away, it indexes again, which
 writes only the changed files. It prints one line per file that changed, such
 as `updated src/app.py (1 added, 22 kept, 0 retired)`, and runs until
-interrupted. A `--watch-interval` that is not a positive number or comes
+interrupted. Each run reads the `--scip` files again, but a new one starts a run only
+when it is under the roots. A `--watch-interval` that is not a positive number or comes
 without `--watch`, or a limit that is not an integer, fails with exit code 2.
 
 ### `code impact`

@@ -73,6 +73,7 @@ from ..runtime import (
     require_changes,
     scan_folder,
     scheduled_prune,
+    scip_files,
     settings_from_env,
     surfaced,
     sync_files,
@@ -970,6 +971,7 @@ async def index_code(
     languages: list[str] | None = None,
     remove_missing: StrictBool = True,
     ref: str | None = None,
+    scip: list[str] | None = None,
 ) -> dict[str, Any]:
     """Index source code into the graph: files, declarations such as Function and Class, module references, and call
     sites, each cited by file and line. A module reference that names an indexed file links the two files with IMPORTS,
@@ -981,14 +983,16 @@ async def index_code(
     itself) or, when the server allows it, remote git URLs, and ref selects the branch, tag or commit to fetch for a
     remote root; nothing outside the working directory is read, and the project is never run or built. Unchanged
     files cost no write. languages limits the run to these language ids. remove_missing retires the files indexed
-    before that this run did not index, except the ones skipped for their language or grammar. Returns counts by
-    status, the files that changed, and the skipped files and notices.
+    before that this run did not index, except the ones skipped for their language or grammar. scip names SCIP index
+    files a compiler-based indexer already wrote for the project; the calls they settle link with resolution scip.
+    Returns counts by status, the files that changed, and the skipped files and notices.
     """
     allowed = _switch((_state.settings or settings_from_env()).allow_remote_code, "allow_remote_code")
     roots = code_roots(paths, allow_remote=allowed)
+    exact = cast(Any, await asyncio.to_thread(scip_files, scip))
     g = await _graph_handle()
     return code_summary(
-        surfaced(await g.code.index(roots, languages=languages, remove_missing=remove_missing, ref=ref))
+        surfaced(await g.code.index(roots, languages=languages, remove_missing=remove_missing, ref=ref, scip=exact))
     )
 
 

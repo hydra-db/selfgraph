@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import re
 import stat
+import sys
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -152,18 +153,51 @@ def is_directory(entry: os.DirEntry[str]) -> bool:
         return False
 
 
-def _read(path: str, limit: int) -> bytes | None:
+def _opened_path(fd: int) -> str:
+    """Get the path of an open descriptor without reopening its original pathname.
+
+    @param fd (int): an open file descriptor.
+    @return (str): its current filesystem path; raises OSError when verification fails.
+    """
+    if sys.platform == "darwin":
+        import fcntl
+
+        return os.fsdecode(fcntl.fcntl(fd, 50, bytes(1024)).split(b"\0", 1)[0])
+    if os.name == "nt":
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+
+        resolve = ctypes.WinDLL("kernel32", use_last_error=True).GetFinalPathNameByHandleW
+        resolve.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]
+        resolve.restype = wintypes.DWORD
+        buffer = ctypes.create_unicode_buffer(32768)
+        length = resolve(msvcrt.get_osfhandle(fd), buffer, len(buffer), 0)
+        if length == 0 or length >= len(buffer):
+            raise OSError("cannot resolve the open file")
+        path = buffer.value
+        if path.startswith("\\\\?\\UNC\\"):
+            return "\\\\" + path[8:]
+        return path.removeprefix("\\\\?\\")
+    return os.path.realpath(f"/proc/self/fd/{fd}", strict=True)
+
+
+def _read(path: str, limit: int, base: str | None = None) -> bytes | None:
     """Read a regular file without following a link or waiting on a pipe, or None when it is larger than the limit.
 
     @param path (str): the file path.
     @param limit (int): the most bytes to read.
+    @param base (str | None): the real path of the directory the opened file must be in, or None for any.
     @return (bytes | None): the content, or None when the file holds more than limit bytes.
     """
-    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0))
+    flags = (getattr(os, name, 0) for name in ("O_NONBLOCK", "O_NOFOLLOW", "O_BINARY"))
+    fd = os.open(path, os.O_RDONLY | sum(flags))
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             raise OSError("not a regular file")
+        if base is not None and not _opened_path(fd).startswith(base.rstrip(os.sep) + os.sep):
+            raise OSError("outside the directory")
         if info.st_size > limit:
             return None
         chunks: list[bytes] = []

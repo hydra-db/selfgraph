@@ -1554,6 +1554,7 @@ def _code_options(args) -> dict[str, Any]:
         "limits": {key: value for key, value in limits.items() if value is not None} or None,
         "remove_missing": not args.keep_missing,
         "ref": args.ref,
+        "scip": args.scip,
     }
 
 
@@ -2682,6 +2683,12 @@ def build_parser() -> argparse.ArgumentParser:
             "keep every file indexed before that this run did not index, not only the ones skipped for their "
             "language or grammar"
         ),
+    )
+    ci.add_argument(
+        "--scip",
+        action="append",
+        metavar="FILE",
+        help="SCIP index file of the project; the calls it settles are linked as it says (repeatable)",
     )
     for key, default in CodeLimits().model_dump().items():
         flag = f"--limit-{key.replace('_', '-')}"

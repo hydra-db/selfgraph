@@ -1817,6 +1817,7 @@ type CodeFlags = {
   language: string[];
   ignore: string[];
   keepMissing?: true;
+  scip?: string[];
   watch?: true;
   watchInterval?: number;
   fullResult?: true;
@@ -1840,6 +1841,7 @@ function codeOptions(o: CodeFlags) {
     limits: Object.keys(limits).length ? limits : null,
     remove_missing: o.keepMissing !== true,
     ref: o.ref,
+    scip: o.scip?.length ? o.scip : null,
   };
 }
 
@@ -3713,6 +3715,12 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option(
       "--keep-missing",
       "keep every file indexed before that this run did not index, not only the ones skipped for their language or grammar",
+    )
+    .option(
+      "--scip <FILE>",
+      "SCIP index file of the project; the calls it settles are linked as it says (repeatable)",
+      collect,
+      [],
     );
   for (const [key, value] of Object.entries(CODE_LIMITS)) {
     const flag = `--limit-${key.replaceAll("_", "-")}`;

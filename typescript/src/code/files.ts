@@ -24,6 +24,7 @@ import type { SourceFile } from "./model.js";
 import { CONFIG_FILES, extended, namesCode } from "./projects.js";
 
 export const MAX_ROOTS = 8;
+const READ_BYTES = 1024 * 1024;
 export const SKIPPED_NAMES: ReadonlySet<string> = new Set([
   ".git",
   ".hg",
@@ -132,6 +133,12 @@ export function limitsOf(value: unknown): CodeLimits {
   return out;
 }
 
+/** A directory's real path, and how to get the real path of an open descriptor. */
+export interface Inside {
+  base: string;
+  pathOf: (fd: number) => string;
+}
+
 /**
  * Find the merge conflict markers git leaves in a file: <<<<<<<, then =======, then >>>>>>>, each at a line start.
  *
@@ -156,22 +163,28 @@ function conflictLine(text: string): number | null {
  *
  * @param path (string): the file path.
  * @param limit (number): the most bytes to read.
+ * @param inside (Inside | null): the directory the opened file must be in, or null for any.
  * @return (Uint8Array | null): the content, or null when the file holds more than limit bytes.
  */
-function readBounded(path: string, limit: number): Uint8Array | null {
+export function readBounded(path: string, limit: number, inside: Inside | null = null): Uint8Array | null {
   const fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0));
   try {
     const info = fstatSync(fd);
     if (!info.isFile()) throw new Error("not a regular file");
+    if (inside !== null && !inside.pathOf(fd).startsWith(inside.base.replace(/[\\/]+$/, "") + sep)) {
+      throw new Error("outside the directory");
+    }
     if (info.size > limit) return null;
-    const buffer = Buffer.alloc(limit + 1);
+    const chunks: Uint8Array[] = [];
     let size = 0;
     while (size <= limit) {
-      const bytesRead = readSync(fd, buffer, size, limit + 1 - size, null);
+      const chunk = Buffer.alloc(Math.min(limit + 1 - size, READ_BYTES));
+      const bytesRead = readSync(fd, chunk, 0, chunk.length, null);
       if (!bytesRead) break;
+      chunks.push(chunk.subarray(0, bytesRead));
       size += bytesRead;
     }
-    return size > limit ? null : buffer.subarray(0, size);
+    return size > limit ? null : Buffer.concat(chunks, size);
   } finally {
     closeSync(fd);
   }

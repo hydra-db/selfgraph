@@ -45,6 +45,7 @@ namespace.
 | `languages` | every language whose grammar is installed | Language ids to index, such as `["python", "typescript"]`; `typescript` also selects `.tsx` files. Files of other languages are skipped as `not_selected`; one that an earlier run indexed is still read, so edges to what is stored of it stay, and `files` and `total_bytes` bound these files apart from the selected ones. |
 | `ignore` | none | Extra patterns in `.gitignore` syntax, applied at each root after its `.gitignore` and `.selfgraphignore` files. |
 | `remove_missing` | `True` | Retire the files indexed before that this run did not index, except the ones skipped for their language, grammar, or being unreadable, and files under an unreadable directory. See [Incremental runs](#incremental-runs). |
+| `scip` | none | SCIP index files built for the roots beforehand. See [Exact references from a SCIP index](#exact-references-from-a-scip-index). |
 | `limits` | `files` 5000, `file_bytes` 1 MiB, `total_bytes` 50 MiB, `entries` 200000, `entities` 200000, `relations` 500000 | Bounds on the run. Pass only the ones to change. A file over `file_bytes` is skipped; going over any other bound raises before anything is written. |
 
 ## Remote repositories
@@ -193,7 +194,9 @@ module are a `Namespace`.
 
 Resolution never guesses: a call or import is linked only when what the source
 and the project files say settles its target, and `resolution` records how
-(`scope`, `import`, `member`, `path`, or `methods`; client calls have [their own](#client-calls)). Anything else stays a call site or a
+(`scope`, `import`, `member`, `path`, or `methods`, and `scip` for a call that a
+[SCIP index](#exact-references-from-a-scip-index) settled; client calls have
+[their own](#client-calls)). Anything else stays a call site or a
 module. Nothing is matched by a name's spelling alone.
 
 ### Imports
@@ -381,6 +384,58 @@ A project file over 256 KiB or not in UTF-8 is not used. A nested one gives a `n
 a `go.mod` with no module path or a `Cargo.toml` with neither a crate name nor a `[workspace]`. The
 files read count toward `total_bytes`. When only a project file changes, the next run updates the links in the
 files it affects.
+
+### Exact references from a SCIP index
+
+[SCIP](https://github.com/scip-code/scip) is a file format in which a compiler or
+type checker records what each name in a project refers to. Pass such a file and
+the calls it settles are linked as it says, also those on an untyped parameter.
+SelfGraph only reads the file. Build it first with the indexer for your language,
+in the folder you index or one above it, for example `scip-python index .`,
+`scip-typescript index`, `scip-go`, or `rust-analyzer scip .`.
+
+```bash
+selfgraph code index . --scip index.scip
+```
+
+```python
+result = await graph.code.index(".", scip=["index.scip"])
+```
+
+```ts
+const result = await graph.code.index(".", { scip: ["index.scip"] });
+```
+
+- A call whose name the index ties to one function or type declared in the roots
+  links to it with `resolution` `scip`, whatever the usual rules say. A
+  constructor call links to its type.
+- When the index names several declarations and the usual rules chose none of
+  them, or it names a function of the same name in another package, the call gets
+  no link.
+- In every other case, and in every file the index does not cover, the usual rules
+  decide: the index has no entry for the call, it names a variable or a macro, or
+  it has no definition for the symbol. A callee of 200 characters or more is not
+  looked up.
+- Only `CALLS` and `CONSTRUCTS` change. Entities, ids, evidence, and lines stay
+  the same. The next run without `scip` retires the links only the index gave.
+- Pass several files for several projects. Paths are matched by the index's
+  `project_root`, or, for an index built in a copy elsewhere such as a container,
+  by the folder names around the roots. A path that fits files of two roots is not
+  used. An index that names no indexed file gives a `scip_unmatched` notice.
+
+An index describes the text it was built from. Each document is checked against
+its file: the text at every position has to fit the symbol recorded there. When
+one does not, as after an edit that moves or renames something, the document is
+left out, the file is resolved as usual, and a `scip_stale` notice names it. The
+check cannot see an edit that leaves the recorded names in place, such as a
+changed string, a new type for a variable, or in TypeScript the same import from
+another module, and it cannot see that an edit in another file changed what a call
+reaches. Build the index again after changing code.
+
+A SCIP file that is missing, damaged, or not a regular file fails with
+`invalid_argument` and `field="scip"` before anything is written. So do files over
+128 MiB, 100,000 documents, or 2,000,000 occurrences together. SelfGraph never
+opens a path the file names.
 
 ## Impact
 

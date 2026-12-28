@@ -18,7 +18,8 @@ costs nothing), and `remove_missing` retires deleted ones. CLI `selfgraph code i
 and MCP, or `--ref` on the CLI, fetch a fresh depth 1 checkout, prefix sources with the repository name, and
 clean up after indexing. MCP resolves file URLs before fetching and rejects sources outside its working
 directory, including symlink and `.git` pointer escapes. SDK and CLI file URLs remain user controlled. Local
-roots never fetch; `--watch` requires local roots. Walk it with `neighbors` and `find_path`. For the impact of
+roots never fetch; `--watch` requires local roots. `scip=["index.scip"]` (CLI `--scip FILE`) takes
+exact call targets, with `resolution` `scip`, from a SCIP index the user built with their own indexer; SelfGraph never runs one. Walk it with `neighbors` and `find_path`. For the impact of
 a change, `graph.code.impact(id)` follows `CALLS`, `CONSTRUCTS`, and `REFERENCES` inward to a fixpoint, past the 4 hop cap
 (`direction="out"` for callees, `types`, `max_depth`, `limit` 500, `as_of`, `known_at`, `tests=True` for only the tests that reach it); `reached` lists
 `{entity, distance, via}` nearest first, then by id. `graph.code.change_impact(diff_or_ranges)` starts from every

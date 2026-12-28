@@ -65,6 +65,8 @@ from ._model import FileModel, ProjectModel, ResolvedEdge, SourceFile
 from ._parse import available, parse_file
 from ._remote import prepared_roots
 from ._resolve import resolve
+from ._scip import ReadIndexes, read_indexes
+from ._scip_links import settle
 from ._unused import _plain_name, _unresolved
 from ._unused import endpoints as _endpoints
 from ._unused import unused as _unused
@@ -302,6 +304,7 @@ class Code:
         limits: CodeLimits | Mapping[str, Any] | None = None,
         remove_missing: bool = True,
         ref: str | None = None,
+        scip: Sequence[str | os.PathLike[str]] | None = None,
         **options: Unpack[_NoOptions],
     ) -> CodeIndexResult:
         """Index local directories or shallow remote repositories without executing them.
@@ -327,9 +330,11 @@ class Code:
         @param remove_missing (bool): retire the files indexed before that this run did not index, except the ones
             skipped for their language, grammar, or being unreadable, and files under an unreadable directory.
         @param ref (str | None): the branch, tag or commit to fetch for remote roots.
+        @param scip (Sequence[str | os.PathLike[str]] | None): SCIP index files built for the roots beforehand. A call
+            one settles links to that declaration with resolution "scip"; the usual rules decide the others.
         @return (CodeIndexResult): each file's status, the skipped files with reasons, the notices, and the warnings.
         """
-        check_options("code.index", options, ["ref", "languages", "ignore", "limits", "remove_missing"])
+        check_options("code.index", options, ["ref", "languages", "ignore", "limits", "remove_missing", "scip"])
         if isinstance(roots, str | os.PathLike):
             roots = [roots]
         if not isinstance(roots, Sequence):
@@ -339,7 +344,13 @@ class Code:
             raise ValidationError("roots cannot hold a NUL character", field="roots")
         async with self._c._writing(), prepared_roots(paths, ref) as (paths, remote):
             return await self._index(
-                paths, languages=languages, ignore=ignore, limits=limits, remove_missing=remove_missing, remote=remote
+                paths,
+                languages=languages,
+                ignore=ignore,
+                limits=limits,
+                remove_missing=remove_missing,
+                remote=remote,
+                scip=scip,
             )
 
     async def _index(
@@ -351,6 +362,7 @@ class Code:
         limits: CodeLimits | Mapping[str, Any] | None,
         remove_missing: bool,
         remote: dict[str, str],
+        scip: Sequence[str | os.PathLike[str]] | ReadIndexes | None,
     ) -> CodeIndexResult:
         """Index prepared roots through the shared parser and writer.
 
@@ -360,6 +372,7 @@ class Code:
         @param limits (CodeLimits | Mapping | None): bounds.
         @param remove_missing (bool): retire missing sources.
         @param remote (dict): stable remote names.
+        @param scip (Sequence | ReadIndexes | None): SCIP index files, or the indexes already read from them.
         @return (CodeIndexResult): the run result.
         """
         selected = _strings("languages", languages)
@@ -373,6 +386,12 @@ class Code:
         bounds = check_limits(limits)
         _ops._require_bool("remove_missing", remove_missing)
         real, prefixes = check_roots(roots)
+        if isinstance(scip, Sequence) and not isinstance(scip, str):
+            scip = [os.fspath(p) if isinstance(p, os.PathLike) else p for p in scip]
+        if isinstance(scip, ReadIndexes):
+            indexes = scip.indexes
+        else:
+            indexes = await asyncio.to_thread(read_indexes, _strings("scip", scip))
         prefixes = [
             remote[path] + "/" if path in remote else prefix for path, prefix in zip(real, prefixes, strict=True)
         ]
@@ -420,7 +439,10 @@ class Code:
         parsed_paths = {model.source.source_id for model in models}
         assign_ids(project, {eid for eid, path in indexed.items() if eid not in gone and path not in parsed_paths})
         edges: dict[str, list[ResolvedEdge]] = {}
-        for edge in await self._stored_edges(models, await asyncio.to_thread(resolve, project)):
+        resolved = await asyncio.to_thread(resolve, project)
+        resolved, unused = await asyncio.to_thread(settle, project, resolved, indexes)
+        notices.extend(unused)
+        for edge in await self._stored_edges(models, resolved):
             edges.setdefault(edge.source_id, []).append(edge)
         models = [model for model in models if not model.source.context]
         notices.extend(notice for model in models for notice in model.notices)

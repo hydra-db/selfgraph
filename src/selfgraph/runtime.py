@@ -42,10 +42,11 @@ from ._snapshot import ImportReceipt, holds_rows, migration_receipt, with_source
 from ._telemetry import telemetry_enabled, telemetry_url
 from ._unicode import casefold
 from .client import SelfGraph
-from .code._files import ignore_rules, is_directory, outer_rules
+from .code._files import _opened_path, ignore_rules, is_directory, outer_rules
 from .code._git import git_bytes
 from .code._ignore import Rule, ignored
 from .code._remote import checked_source, remote_name
+from .code._scip import ReadIndexes, read_indexes
 from .errors import (
     MALFORMED_USERINFO_ESCAPE,
     STORE_HYDRADB_HINT,
@@ -2031,6 +2032,27 @@ def code_roots(paths: list[str] | None, tool: str = "index_code", allow_remote: 
     return roots
 
 
+def scip_files(paths: list[str] | None) -> ReadIndexes | None:
+    """Read the SCIP files an MCP index_code call names, only when they are inside the working directory.
+
+    @param paths (list[str] | None): files relative to the working directory, or None for none.
+    @return (ReadIndexes | None): the indexes; raises ValidationError when a file is outside the working directory or
+        is no longer the one checked when it is opened.
+    """
+    if paths is None:
+        return None
+    base = os.path.realpath(os.getcwd())
+    files = [os.path.realpath(os.path.join(base, path)) for path in paths]
+    for path, real in zip(paths, files, strict=True):
+        if not real.startswith(base + os.sep):
+            raise ValidationError(
+                f"index_code reads only SCIP files inside the server's working directory; {mask_uri(path)!r} is "
+                "outside it",
+                field="scip",
+            )
+    return ReadIndexes(read_indexes(files, base))
+
+
 def code_summary(result: CodeIndexResult) -> dict[str, Any]:
     """Shorten a code index result for an agent: counts by status, calls, the files that changed, and every skip and
     notice.
@@ -2222,35 +2244,6 @@ def _shown_name(path: str) -> str:
     except UnicodeEncodeError:
         pass
     return escape_controls(path)
-
-
-def _opened_path(fd: int) -> str:
-    """Get the path of an open descriptor without reopening its original pathname.
-
-    @param fd (int): an open file descriptor.
-    @return (str): its current filesystem path; raises OSError when verification fails.
-    """
-    if sys.platform == "darwin":
-        import fcntl
-
-        return os.fsdecode(fcntl.fcntl(fd, 50, bytes(1024)).split(b"\0", 1)[0])
-    if os.name == "nt":
-        import ctypes
-        import msvcrt
-        from ctypes import wintypes
-
-        resolve = ctypes.WinDLL("kernel32", use_last_error=True).GetFinalPathNameByHandleW
-        resolve.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]
-        resolve.restype = wintypes.DWORD
-        buffer = ctypes.create_unicode_buffer(32768)
-        length = resolve(msvcrt.get_osfhandle(fd), buffer, len(buffer), 0)
-        if length == 0 or length >= len(buffer):
-            raise OSError("cannot resolve the open file")
-        path = buffer.value
-        if path.startswith("\\\\?\\UNC\\"):
-            return "\\\\" + path[8:]
-        return path.removeprefix("\\\\?\\")
-    return os.path.realpath(f"/proc/self/fd/{fd}", strict=True)
 
 
 def _source_text(folder: Path, path: str, inside: str | None) -> tuple[str | None, str | None]:

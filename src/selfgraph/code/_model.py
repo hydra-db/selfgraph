@@ -47,6 +47,7 @@ class Declaration:
     stub: bool = False
     exported: bool = False
     visible: bool = False
+    bodyless: bool = False
     id: str = ""
 
 

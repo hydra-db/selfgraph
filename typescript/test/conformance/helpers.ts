@@ -49,6 +49,7 @@ export function py(
     | "code_rust"
     | "code_jvm"
     | "code_scala_csharp"
+    | "code_scip"
     | "pinned_unicode"
     | "term_folding"
     | "answerable_passages"

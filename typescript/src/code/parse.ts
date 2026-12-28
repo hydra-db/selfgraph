@@ -2094,6 +2094,7 @@ export async function parseFile(source: SourceFile): Promise<FileModel> {
             stub: isStub(t, node, text),
             exported: typeof spec === "object" && spec.patterns !== undefined,
             visible: isExported(t, node, text, [kind, name], owner, exportList),
+            bodyless: node.type.endsWith("_signature"),
             id: "",
           });
           specs.push([node, model.declarations.length - 1]);

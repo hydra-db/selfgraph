@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { live, PY, py, ts } from "./conformance/helpers.js";
 import {
@@ -13,6 +14,7 @@ import {
   RESOLVE_FIXTURE,
   RUST_FIXTURE,
   SCALA_CSHARP_FIXTURE,
+  SCIP_FIXTURE,
   SCRIPTS_FIXTURE,
   SELF_FIXTURE,
   TYPES_FIXTURE,
@@ -180,6 +182,15 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
       expect(fromTs.relations.filter((r) => r[4].resolution === "member").length).toBe(4);
     },
   );
+
+  it.skipIf(!live.get("kuzu"))("kuzu: both languages take the calls a SCIP index settles alike", async () => {
+    const scip = [join(SCIP_FIXTURE, "index.scip")];
+    const fromTs = (await ts("kuzu", uniqueNs("conf_scip_ts"), (g) => codeGraph(g, SCIP_FIXTURE, scip))) as {
+      relations: [string, string, string, string, { resolution?: string }][];
+    };
+    expect(fromTs).toEqual(py("code_scip", "kuzu", uniqueNs("conf_scip_py")));
+    expect(fromTs.relations.filter((r) => r[4].resolution === "scip").length).toBe(6);
+  });
 
   it.skipIf(!live.get("kuzu"))("kuzu: both languages type callbacks and destructured names alike", async () => {
     const fromTs = (await ts("kuzu", uniqueNs("conf_callbacks_ts"), (g) => codeGraph(g, CALLBACKS_FIXTURE))) as {

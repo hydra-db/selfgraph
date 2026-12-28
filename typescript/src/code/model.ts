@@ -22,6 +22,7 @@ export interface Declaration {
   stub: boolean;
   exported?: boolean;
   visible: boolean;
+  bodyless?: boolean;
   id: string;
 }
 
