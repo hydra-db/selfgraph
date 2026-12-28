@@ -180,7 +180,9 @@ describe("read-only MCP server", () => {
       "--tools",
       "all",
     ];
-    await client.connect(new StdioClientTransport({ command: process.execPath, args }));
+    await client.connect(
+      new StdioClientTransport({ command: process.execPath, args, env: { ...process.env } as Record<string, string> }),
+    );
     try {
       expect((await client.listTools()).tools).toHaveLength(30);
       expect(client.getInstructions()).toBe(READ_ONLY_INSTRUCTIONS);
@@ -304,7 +306,13 @@ describe("MCP namespace pin", () => {
     ] as const) {
       const client = new Client({ name: "test", version: "0" });
       const args = [CLI, "--store", "kuzu", "--uri", tempKuzu("selfgraph-mcp-pin-cli-"), "mcp", ...flags];
-      await client.connect(new StdioClientTransport({ command: process.execPath, args: [...args, "--tools", "all"] }));
+      await client.connect(
+        new StdioClientTransport({
+          command: process.execPath,
+          args: [...args, "--tools", "all"],
+          env: { ...process.env } as Record<string, string>,
+        }),
+      );
       try {
         expect((await client.listTools()).tools).toHaveLength(count);
       } finally {
@@ -447,7 +455,9 @@ describe("MCP tool profiles", () => {
     const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
     const client = new Client({ name: "test", version: "0" });
     const args = [CLI, "--store", "kuzu", "--uri", tempKuzu("selfgraph-mcp-tools-cli-"), "mcp", "--tools", "write"];
-    await client.connect(new StdioClientTransport({ command: process.execPath, args }));
+    await client.connect(
+      new StdioClientTransport({ command: process.execPath, args, env: { ...process.env } as Record<string, string> }),
+    );
     try {
       expect((await client.listTools()).tools.map((t) => t.name)).toEqual(
         servedTools(false, "write").map((t) => t.name),
