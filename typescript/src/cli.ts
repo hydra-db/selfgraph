@@ -73,11 +73,11 @@ import {
 import { log, setLogger } from "./internal/log.js";
 import { comparePy, isPlainObject, pyJsonDumps, pyRepr, shellQuote } from "./internal/py.js";
 import { setEntrypoint } from "./internal/telemetry.js";
-import { sleep, toIso } from "./internal/time.js";
+import { jsonIso, sleep } from "./internal/time.js";
 import { flushSpans } from "./internal/tracing.js";
 import { L_TOMBSTONE } from "./labels.js";
 import { summarizeError } from "./llm/index.js";
-import { boundedSync, type MaintenanceOptions, runHttp, runStdio } from "./mcp.js";
+import { boundedCodeIndex, boundedImpact, boundedSync, type MaintenanceOptions, runHttp, runStdio } from "./mcp.js";
 import {
   CODE_LIMITS,
   type CodeIndexResult,
@@ -100,6 +100,7 @@ import {
   type Subgraph,
   type SyncResult,
   type TimelineEvent,
+  type Tombstone,
 } from "./models.js";
 import { fromNeo4jOntology, toNeo4jOntology } from "./neo4jSchema.js";
 import { DECISION_CLEARABLE, missingEntity, PREFERENCE_CLEARABLE, requireChanges, VALID_MODES } from "./ops.js";
@@ -138,6 +139,7 @@ import {
   misspeltEnvText,
   NAMESPACE_SOURCES,
   namespaceListing,
+  namingVariable,
   parseJson,
   privateDefault,
   type Reporting,
@@ -316,14 +318,16 @@ async function listed<T>(call: Promise<T[]>): Promise<Page<T>> {
 }
 
 /**
- * One timeline event as a CLI line: its known time, change kind, record id, and revision when it has one.
+ * One timeline event as a CLI line: its known time, change kind, record id, revision when it has one, and a relation's endpoints and type.
  *
  * @param event (TimelineEvent): the event.
  * @return (string): the line.
  */
 function timelineLine(event: TimelineEvent): string {
-  const tail = "revision" in event.record ? ` revision ${event.record.revision}` : "";
-  return `${toIso(event.at)} ${event.change} ${event.record.id}${tail}`;
+  const revision = "revision" in event.record ? ` revision ${event.record.revision}` : "";
+  const { from_entity, type, to_entity } = event.record as Partial<Tombstone>;
+  const ends = event.change.startsWith("relation_") ? `: ${from_entity} -[${type}]-> ${to_entity}` : "";
+  return `${jsonIso(event.at)} ${event.change} ${event.record.id}${revision}${ends}`;
 }
 
 /**
@@ -856,13 +860,18 @@ async function exportObsidian(g: SelfGraph, directory: string, force: boolean) {
   };
 }
 
+/** Whether a command prints text rather than JSON. */
+function inText(cmd: { optsWithGlobals(): GlobalOptions }): boolean {
+  return (
+    outputMode(cmd.optsWithGlobals().output, process.env.SELFGRAPH_OUTPUT, process.stdout.isTTY === true) === "text"
+  );
+}
+
 /** Print a command's result: its JSON, or in text mode its summary, falling back to JSON when it has none. */
 function printResult(cmd: { optsWithGlobals(): GlobalOptions }, result: unknown, started: number): Promise<void> {
   const o = cmd.optsWithGlobals();
   if (result instanceof Text) return writeOut(`${result.text}\n`);
-  if (outputMode(o.output, process.env.SELFGRAPH_OUTPUT, process.stdout.isTTY === true) !== "text") {
-    return writeOut(`${dumps(result)}\n`);
-  }
+  if (!inText(cmd)) return writeOut(`${dumps(result)}\n`);
   const verbose = Number(o.verbose ?? 0);
   const quiet = o.quiet === true;
   const color = colorOn(o.color, process.env, process.stdout.isTTY === true);
@@ -1132,7 +1141,8 @@ async function migrateGraph(
     const address = settings.uri ?? (store as { uri?: string }).uri;
     const uri = file || (address ? maskUri(address) : `bolt://127.0.0.1:${(store as LocalHydraDBStore).port}`);
     const hint =
-      "drop each there with selfgraph drop-namespace --yes and the same --store and --namespace, or copy into another store";
+      "drop each there with selfgraph drop-namespace --yes and the same --store and --namespace, copy into another " +
+      "store, or copy one into a new namespace with selfgraph export snapshot and import snapshot";
     return { from: source, to: uri, namespaces: await copyGraph(reader, store, uri, hint, only, true, options) };
   }
   const ladybug = toStore === "ladybug";
@@ -1585,6 +1595,7 @@ type CodeFlags = {
   keepMissing?: true;
   watch?: true;
   watchInterval?: number;
+  fullResult?: true;
 } & Record<string, unknown>;
 
 /**
@@ -1702,7 +1713,7 @@ async function codeCommand(cmd: { optsWithGlobals(): GlobalOptions }, directorie
     return emit(cmd, async (g) => {
       const result = inserted(await g.code.index(directories, codeOptions(o)));
       if (!result.files.length) note(cmd, "code index found no file it can index");
-      return result;
+      return boundedCodeIndex(toJsonable(result) as Record<string, unknown>, o.fullResult === true || inText(cmd));
     });
   }
   const graph = SelfGraph.connect(connectSettings(cmd));
@@ -2480,10 +2491,16 @@ export function buildParser(): Command<[], GlobalOptions> {
           field: meant.slice("SELFGRAPH_".length).toLowerCase(),
         });
       }
-      for (const [name, meant] of misspelt) process.stderr.write(`warning: ${misspeltEnvText(name, meant)}\n`);
+      const flagged = ["host", "port", "transport"]
+        .map((key) => [`SELFGRAPH_${key.toUpperCase()}`, `--${key}`] as [string, string])
+        .filter(([name]) => action.name() === "mcp" && process.env[name] !== undefined);
+      for (const [name, meant] of [...misspelt, ...flagged]) {
+        process.stderr.write(`warning: ${misspeltEnvText(name, meant)}\n`);
+      }
       if (action.name() !== "migrate") checkedSettings.set(action, checkSettings(settingsOf(action)));
       const o: GlobalOptions = action.optsWithGlobals();
-      outputMode(o.output, process.env.SELFGRAPH_OUTPUT, process.stdout.isTTY === true);
+      const output = process.env.SELFGRAPH_OUTPUT;
+      namingVariable({ output: o.output || output }, () => outputMode(o.output, output, process.stdout.isTTY === true));
       if (o.quiet) setLogger(null);
     });
 
@@ -2515,17 +2532,20 @@ export function buildParser(): Command<[], GlobalOptions> {
       "--token <token>",
       "bearer token every HTTP request must send (default $SELFGRAPH_MCP_TOKEN, else a random one printed on stderr)",
     )
+    .option("--token-file <PATH>", "read the bearer token from this file instead of --token")
     .option(
       "--allowed-host <host>",
       "on a loopback host, also accept this Host or Origin name, such as a reverse proxy's public name " +
         "(repeatable; default $SELFGRAPH_MCP_ALLOWED_HOSTS, comma-separated)",
       collect,
     )
+    .option("--access-log", "log each served HTTP request on stderr")
     .option(
       "--read-only",
       "serve only the read tools and list_namespaces, plus use_namespace with --no-pin-namespace (default " +
         "$SELFGRAPH_READ_ONLY)",
     )
+    .option("--no-read-only", "serve the write tools even with SELFGRAPH_READ_ONLY on")
     .option(
       "--pin-namespace",
       "keep every session in --namespace: list only it and drop use_namespace and run_cypher (default " +
@@ -2536,6 +2556,7 @@ export function buildParser(): Command<[], GlobalOptions> {
       "--allow-remote-code",
       "let index_code fetch remote git URLs as the server user (default $SELFGRAPH_ALLOW_REMOTE_CODE)",
     )
+    .option("--no-allow-remote-code", "refuse remote git URLs even with SELFGRAPH_ALLOW_REMOTE_CODE on")
     .option(
       "--tools <profile>",
       "tool profile to serve: core, write, admin, or all (default $SELFGRAPH_TOOLS, else core)",
@@ -2558,7 +2579,9 @@ export function buildParser(): Command<[], GlobalOptions> {
           host?: string;
           port?: string;
           token?: string;
+          tokenFile?: string;
           allowedHost?: string[];
+          accessLog?: boolean;
         } & MaintenanceOptions,
         cmd,
       ) => {
@@ -2972,7 +2995,7 @@ export function buildParser(): Command<[], GlobalOptions> {
         if (o.json) return o.timeline ? diffTimelineView(result) : result;
         const events = o.timeline ? diffTimeline(result) : null;
         for (const limitation of result.limitations) note(cmd, limitation);
-        const lines = [`Changes (${toIso(result.since)}, ${toIso(result.until)}]`];
+        const lines = [`Changes (${jsonIso(result.since)}, ${jsonIso(result.until)}]`];
         const more = result.next_cursor === null ? [] : [`Next cursor: ${result.next_cursor}`];
         if (events !== null) return new Text([...lines, ...events.map(timelineLine), ...more].join("\n"));
         for (const e of result.entities_created) lines.push(`+ entity ${e.id}`);
@@ -3358,6 +3381,10 @@ export function buildParser(): Command<[], GlobalOptions> {
   code
     .option("--watch", "keep polling the directories and index again when a file changes, until interrupted")
     .option("--watch-interval <SECONDS>", "seconds between --watch polls (default 2)", secondsArg)
+    .option(
+      "--full-result",
+      "print every file and source diff in the JSON instead of the first 50 of each list and their counts",
+    )
     .action((directories: string[], o: CodeFlags, cmd) => codeCommand(cmd, directories, o));
   codeGroup
     .command("impact [id]")
@@ -3378,6 +3405,10 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option("--as-of <iso>", `walk the graph as of this time (${ISO})`, timeArg("as_of"))
     .option("--known-at <iso>", `walk only what the graph held at this time (${ISO})`, timeArg("known_at"))
     .option("--at-commit <SHA>", AT_COMMIT)
+    .option(
+      "--full-result",
+      "print every entity and relation in full; without it, each list is cut to its first 50 entries and each entity to its id, name, type, path, and line",
+    )
     .action((id: string | undefined, o, cmd) =>
       emit(cmd, async (g) => {
         if ([id, o.diff, o.since].filter((v) => v === undefined).length !== 2) {
@@ -3403,14 +3434,14 @@ export function buildParser(): Command<[], GlobalOptions> {
               `${pyRepr(result.start.id)} is a file, and impact found no calls to follow from it; pass --relation-type IMPORTS, or the id of a declaration in it`,
             );
           }
-          return result;
+          return boundedImpact(toJsonable(result) as Record<string, unknown>, o.fullResult === true);
         }
         const range = o.diff === true ? "HEAD" : o.diff!;
         const [revisions, field] = o.since === undefined ? [range, "diff"] : [`${o.since}...HEAD`, "since"];
         const diff = gitDiff(revisions, field);
         const result = await g.code.changeImpact(diff, options);
         if (!revisions.includes("..")) result.notices.unshift(...(await staleFiles(g, diff)));
-        return result;
+        return boundedImpact(toJsonable(result) as Record<string, unknown>, o.fullResult === true);
       }),
     );
 

@@ -273,7 +273,8 @@ await graph.maintenance.migrate_attributes("Person", "default", key="status", va
 
 ```ts
 await graph.maintenance.migrateAttributes("Person", "rename", { from_key: "role", to_key: "title" });
-await graph.maintenance.migrateAttributes("Person", "default", { key: "status", value: null, dry_run: false });
+await graph.maintenance.migrateAttributes("Person", "drop", { key: "old", dry_run: false });
+await graph.maintenance.migrateAttributes("Person", "default", { key: "status", value: "active", dry_run: false });
 ```
 
 The sync client exposes the same Python method. CLI:
@@ -341,7 +342,7 @@ would merge one into the other.
 | `reason` | When | `confidence` |
 |----------|------|--------------|
 | `external_id` | They share an external id. | 1.0 |
-| `alias` | A name or alias of one equals a name or alias of the other, ignoring case. | 0.95 |
+| `alias` | A name or alias of one equals a name or alias of the other, ignoring case, or both names derive the same id, as `Acme Corp` and `Acme Corporation` do. | 0.95 |
 | `similarity` | Same type, the similarity of a name or alias of one and a name or alias of the other reaches `threshold`, and `distinct_names` keeps that pair together. | the similarity |
 
 - Only entities whose types may merge pair: the same type ignoring case, or

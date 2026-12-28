@@ -12,6 +12,7 @@ import type {
   DeleteResult,
   Evidence,
   EvidenceInput,
+  EvidenceRecord,
   InsertWarning,
   JsonObject,
   Page,
@@ -305,8 +306,8 @@ export class Relations extends Resource {
    * Create a new version of many relations in one write, reading and writing them in batches, as update does.
    *
    * Every relation is read and every change checked before anything is written, so a missing relation or an invalid
-   * change leaves the batch unwritten. Each id may appear once. On the auto-commit backends (HydraDB, Kuzu, FalkorDB)
-   * a store failure partway through the writes can leave earlier batches written.
+   * change leaves the batch unwritten. Each id may appear once. On the auto-commit backends (HydraDB, Kuzu, LadybugDB,
+   * FalkorDB) a store failure partway through the writes can leave earlier batches written.
    *
    * @param updates (ReadonlyArray<RelationUpdateOptions & { id: string }>): each relation's id with the options update takes.
    * @return (Relation[]): the new versions, in the order given.
@@ -330,9 +331,9 @@ export class Relations extends Resource {
    *
    * @param id (string): the relation id.
    * @param options (PageOptions): the cursor and page size.
-   * @return (Page<Evidence>): evidence ordered by evidence id; throws NotFoundError for an unknown relation.
+   * @return (Page<EvidenceRecord>): evidence ordered by evidence id; throws NotFoundError for an unknown relation.
    */
-  async evidence(id: string, options: PageOptions = {}): Promise<Page<Evidence>> {
+  async evidence(id: string, options: PageOptions = {}): Promise<Page<EvidenceRecord>> {
     checkOptions("relations.evidence", options, PAGE_KEYS);
     ops.validateOwnId("relation", id);
     return this.page(options, (store, ns, window) =>

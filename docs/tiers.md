@@ -128,7 +128,9 @@ The `relations`, `preferences`, and `decisions` passes also take `quotes`. Set i
 The extraction passes use `llm` as their fallback. On the LLM extraction tier
 all four passes start enabled. Setting any pass to `enabled: true` selects LLM
 extraction by default, so provide a model for each remaining enabled pass or
-set the graph's `llm`. Configure custom extraction through `extractor`.
+set the graph's `llm`. LLM extraction with all four passes disabled raises
+`ValidationError` (`invalid_setting`) when the graph is built; set `extraction`
+to `regex` to extract without an LLM. Configure custom extraction through `extractor`.
 
 Resolution and contradiction also fall back to the graph's `llm`. Seeding and
 reranking fall back to `embedder`, with independent model overrides. For these
@@ -178,4 +180,6 @@ it in `invalidated_by`.
 | Cost cap | `--max-tier` | `SELFGRAPH_MAX_TIER` |
 
 The MCP server reads the same settings. The CLI and MCP server take no
-`embedder`, so `embeddings` seeding and reranking are SDK-only.
+`embedder` object, but a `seeds` or `rerank` task with a `model` in
+[`--llm-tasks`](#model-backed-tasks) or `SELFGRAPH_LLM_TASKS` gives them
+`embeddings` seeding and reranking.

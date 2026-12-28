@@ -15,6 +15,7 @@ from ..models import (
     DeleteResult,
     Evidence,
     EvidenceInput,
+    EvidenceRecord,
     JsonValue,
     Page,
     Relation,
@@ -303,7 +304,7 @@ class Relations(Resource):
 
         Every relation is read and every change checked before anything is written, so a missing relation or an
         invalid change leaves the batch unwritten. Each id may appear once. On the auto-commit backends (HydraDB,
-        Kuzu, FalkorDB) a store failure partway through the writes can leave earlier batches written.
+        Kuzu, LadybugDB, FalkorDB) a store failure partway through the writes can leave earlier batches written.
 
         @param updates (list[Mapping[str, Any]]): each relation's id with the options update takes
             (set_properties, remove_properties, event_time, evidence).
@@ -329,13 +330,13 @@ class Relations(Resource):
 
     async def evidence(
         self, id: str, *, cursor: str | None = None, limit: int = DEFAULT_PAGE_LIMIT, **options: Unpack[_NoOptions]
-    ) -> Page[Evidence]:
+    ) -> Page[EvidenceRecord]:
         """List the evidence records supporting a relation across all its versions.
 
         @param id (str): the relation id.
         @param cursor (str | None): the cursor from a previous page, or None to start.
         @param limit (int): page size.
-        @return (Page[Evidence]): evidence ordered by evidence id; raises NotFoundError for an unknown relation.
+        @return (Page[EvidenceRecord]): evidence ordered by evidence id; raises NotFoundError for an unknown relation.
         """
         check_options("relations.evidence", options, ["cursor", "limit"])
         _ops._validate_own_id("relation", id)

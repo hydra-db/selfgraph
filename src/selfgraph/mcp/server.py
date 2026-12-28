@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import functools
 import hmac
 import inspect
@@ -12,6 +13,7 @@ import os
 import re
 import secrets
 import signal
+import socket
 import sys
 from collections.abc import Awaitable, Callable, Iterator
 from contextvars import ContextVar
@@ -62,9 +64,11 @@ from ..runtime import (
     current_relation,
     maintain,
     namespace_listing,
+    naming_variable,
     parse_json,
     parse_time,
     present,
+    read_text,
     require_changes,
     scan_folder,
     scheduled_prune,
@@ -83,7 +87,7 @@ if TYPE_CHECKING:
     from mcp.server.mcpserver.tools import Tool
     from mcp.shared._stream_protocols import ReadStream, WriteStream
     from mcp.types import CallToolResult
-    from starlette.types import ASGIApp, Receive, Scope, Send
+    from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 
 _log = logging.getLogger("selfgraph.mcp")
@@ -622,6 +626,8 @@ async def check_answerable(
 _INSERT_RECORDS = ("entities", "relations", "preferences", "decisions", "merges")
 _INSERT_LISTS = (*_INSERT_RECORDS, "held", "warnings")
 _SOURCE_DIFF_LISTS = ("kept", "added", "retired")
+_CODE_LISTS = ("files", "skipped", "notices", "warnings")
+_IMPACT_LISTS = ("changed", "reached", "deleted", "notices")
 
 
 def _first_warnings(warnings: list[dict[str, Any]], always: str | None = None) -> list[dict[str, Any]]:
@@ -702,6 +708,66 @@ def bounded_sync(data: dict[str, Any], full_result: bool = False) -> dict[str, A
     counts = {"warnings": len(data["warnings"])}
     data["warnings"] = _first_warnings(data["warnings"], "source_failed")
     truncated = truncated or len(data["warnings"]) < counts["warnings"]
+    return {**data, "counts": counts, "truncated": truncated}
+
+
+def bounded_code_index(data: dict[str, Any], full_result: bool = False) -> dict[str, Any]:
+    """Bound a code index result: the changed files first, each list cut to one page, each source diff as sync cuts it.
+
+    @param data (dict[str, Any]): the code index result as JSON.
+    @param full_result (bool): return the result as is.
+    @return (dict[str, Any]): the result with the first DEFAULT_PAGE_LIMIT files, skips, notices, and warnings, each
+        file's source diff cut with its counts, the count of every list, and truncated true when any list was cut.
+    """
+    if full_result:
+        return data
+    data["files"].sort(key=lambda entry: entry["status"] == "unchanged")
+    counts = {key: len(data[key]) for key in _CODE_LISTS}
+    for key in _CODE_LISTS:
+        data[key] = data[key][:DEFAULT_PAGE_LIMIT]
+    truncated = any(len(data[key]) < counts[key] for key in _CODE_LISTS)
+    for entry in data["files"]:
+        if entry["source_diff"] is not None:
+            entry["counts"] = {"source_diff": _cut_diff(entry["source_diff"])}
+            truncated = truncated or any(
+                count > DEFAULT_PAGE_LIMIT for count in entry["counts"]["source_diff"].values()
+            )
+    return {**data, "counts": counts, "truncated": truncated}
+
+
+def _brief(entity: dict[str, Any]) -> dict[str, Any]:
+    """Reduce an entity to its id, name, type, and the path and line of its code.
+
+    @param entity (dict[str, Any]): the entity as JSON.
+    @return (dict[str, Any]): the short entity; path and line are None for an entity that is not code.
+    """
+    props = entity["properties"]
+    return {k: entity[k] for k in ("id", "name", "type")} | {"path": props.get("path"), "line": props.get("line")}
+
+
+def bounded_impact(data: dict[str, Any], full_result: bool = False) -> dict[str, Any]:
+    """Bound a code impact or change impact result: short entities, each list cut to one page.
+
+    @param data (dict[str, Any]): the impact or change impact result as JSON.
+    @param full_result (bool): return the result as is.
+    @return (dict[str, Any]): the result with each entity reduced to its id, name, type, path, and line, each via
+        relation to its id and type, the first DEFAULT_PAGE_LIMIT entries of each list, their counts, and truncated
+        true when limit or the page cut a list.
+    """
+    if full_result:
+        return data
+    counts = {key: len(data[key]) for key in _IMPACT_LISTS if key in data}
+    for key in counts:
+        data[key] = data[key][:DEFAULT_PAGE_LIMIT]
+    if "start" in data:
+        data["start"] = _brief(data["start"])
+    data["reached"] = [
+        {"entity": _brief(r["entity"]), "distance": r["distance"], "via": {k: r["via"][k] for k in ("id", "type")}}
+        for r in data["reached"]
+    ]
+    if "changed" in data:
+        data["changed"] = [_brief(entity) for entity in data["changed"]]
+    truncated = data["truncated"] or any(count > DEFAULT_PAGE_LIMIT for count in counts.values())
     return {**data, "counts": counts, "truncated": truncated}
 
 
@@ -848,8 +914,8 @@ async def insert_facts(
     same facts never duplicates data. Entity ids are 'type:name' (e.g. 'person:jane');
     omit an id to have it derived. Prefer this over the create_* tools for bulk writes
     and for anything you may retry. References are validated before any write; the batch
-    is atomic on transactional backends (Neo4j, Memgraph), while auto-commit backends
-    (HydraDB, Kuzu, FalkorDB) apply writes incrementally, so a mid-batch failure can
+    is atomic on transactional backends (SQLite, Neo4j, Memgraph), while auto-commit backends
+    (HydraDB, Kuzu, LadybugDB, FalkorDB) apply writes incrementally, so a mid-batch failure can
     leave earlier writes in place. Re-sending the same facts reconciles the graph. event_time (ISO 8601 or relative such
     as 7d) is the default valid time for relations, preferences, and decisions that carry none of their own. resolver
     (exact, default, fuzzy, or llm) overrides the server's entity resolution for this call; each merge is in the
@@ -2277,22 +2343,24 @@ def _schedule(settings: GraphSettings, every: str | None, prune: str | None) -> 
     every = os.environ.get("SELFGRAPH_MAINTENANCE_EVERY") if every is None else every
     if not every:
         return None
-    seconds = parse_interval(every, "maintenance_every")
+    with naming_variable({"maintenance_every": every}):
+        seconds = parse_interval(every, "maintenance_every")
     prune = os.environ.get("SELFGRAPH_MAINTENANCE_PRUNE") if prune is None else prune
-    options = parse_json(prune, " in maintenance_prune", "maintenance_prune") if prune else {}
-    if not isinstance(options, dict):
-        raise ValidationError(
-            "maintenance_prune must be a JSON object", code="invalid_setting", field="maintenance_prune"
-        )
-    check_options("maintenance_prune", options, inspect.signature(maintenance_prune).parameters)
-    if options.get("dry_run") is False and _switch(settings.read_only):
-        raise ValidationError(
-            "a read-only server cannot apply maintenance; drop dry_run false from maintenance_prune",
-            code="invalid_setting",
-            field="maintenance_prune",
-        )
-    planned = scheduled_prune(options)
-    check_prune(**planned)
+    with naming_variable({"maintenance_prune": prune}, "maintenance_prune"):
+        options = parse_json(prune, " in maintenance_prune", "maintenance_prune") if prune else {}
+        if not isinstance(options, dict):
+            raise ValidationError(
+                "maintenance_prune must be a JSON object", code="invalid_setting", field="maintenance_prune"
+            )
+        check_options("maintenance_prune", options, inspect.signature(maintenance_prune).parameters)
+        if options.get("dry_run") is False and _switch(settings.read_only):
+            raise ValidationError(
+                "a read-only server cannot apply maintenance; drop dry_run false from maintenance_prune",
+                code="invalid_setting",
+                field="maintenance_prune",
+            )
+        planned = scheduled_prune(options)
+        check_prune(**planned)
     return seconds, planned
 
 
@@ -2511,14 +2579,23 @@ def _header_host(value: str) -> str:
     return value.partition(":")[0] if value.count(":") == 1 else value
 
 
-def _http_options(host: str, port: int | str, token: str | None) -> tuple[str, int, str | None]:
+def _http_options(
+    host: str, port: int | str, token: str | None, token_file: str | None = None
+) -> tuple[str, int, str | None]:
     """Validate the HTTP server options, refusing a non-loopback host without a token.
 
     @param host (str): the address to bind.
     @param port (int | str): the port, from 1 to 65535.
-    @param token (str | None): the bearer token, or None to read SELFGRAPH_MCP_TOKEN.
+    @param token (str | None): the bearer token, or None to read token_file or SELFGRAPH_MCP_TOKEN.
+    @param token_file (str | None): a file holding the token, one trailing newline dropped, or None.
     @return (tuple[str, int, str | None]): the host, the port, and the token or None.
     """
+    if token is not None and token_file is not None:
+        raise ValidationError("pass --token or --token-file, not both", code="invalid_setting", field="token")
+    if token_file is not None:
+        token = read_text(token_file).removesuffix("\n")
+        if not token:
+            raise ValidationError(f"the token file {token_file!r} is empty", code="invalid_setting", field="token")
     token = (os.environ.get("SELFGRAPH_MCP_TOKEN") if token is None else token) or None
     if not host.strip():
         raise ValidationError("host cannot be empty", code="invalid_setting", field="host")
@@ -2544,8 +2621,8 @@ def _http_options(host: str, port: int | str, token: str | None) -> tuple[str, i
         )
     if token is None and not _is_loopback(host):
         raise ValidationError(
-            f"host {host!r} is not a loopback address, so the server needs a token; pass --token "
-            "(or SELFGRAPH_MCP_TOKEN)",
+            f"host {host!r} is not a loopback address, so the server needs a token; set "
+            "SELFGRAPH_MCP_TOKEN (or pass --token-file or --token)",
             code="invalid_setting",
             field="token",
         )
@@ -2616,28 +2693,47 @@ def _http_refusal(
     return None
 
 
-def _guarded(app: ASGIApp, loopback: bool, token: str, allowed: frozenset[str]) -> ASGIApp:
-    """Wrap an ASGI app so each HTTP request passes the Host, Origin, and token checks first, logging each refusal.
+def _guarded(app: ASGIApp, loopback: bool, token: str, allowed: frozenset[str], access_log: bool = False) -> ASGIApp:
+    """Wrap an ASGI app so each HTTP request passes the Host, Origin, and token checks first, logging each refusal,
+    and /healthz answers without them.
 
     @param app (ASGIApp): the MCP ASGI app.
     @param loopback (bool): whether the server is bound to a loopback host.
     @param token (str): the bearer token the server needs.
     @param allowed (frozenset[str]): the names from --allowed-host or SELFGRAPH_MCP_ALLOWED_HOSTS.
+    @param access_log (bool): whether to log each served request's method, path, client, and status.
     @return (ASGIApp): the guarded ASGI app.
     """
     from starlette.responses import JSONResponse
 
     async def guarded(scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "http":
-            headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope["headers"]}
-            refusal = _http_refusal(headers, loopback, token, allowed)
-            if refusal is not None:
-                status, message = refusal
-                client = (scope.get("client") or ("unknown",))[0]
-                _log.warning("refused a request from %s with %s: %s", client, status, message)
-                extra = {"WWW-Authenticate": "Bearer"} if status == 401 else None
-                return await JSONResponse({"error": message}, status, extra)(scope, receive, send)
-        await app(scope, receive, send)
+        if scope["type"] != "http":
+            return await app(scope, receive, send)
+        path = (scope.get("raw_path") or b"").decode("latin-1") or scope["path"]
+        if path == "/healthz":
+            return await JSONResponse({"status": "ok"})(scope, receive, send)
+        headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope["headers"]}
+        refusal = _http_refusal(headers, loopback, token, allowed)
+        client = (scope.get("client") or ("unknown",))[0]
+        if refusal is not None:
+            status, message = refusal
+            _log.warning("refused a request from %s with %s: %s", client, status, message)
+            extra = {"WWW-Authenticate": "Bearer"} if status == 401 else None
+            return await JSONResponse({"error": message}, status, extra)(scope, receive, send)
+        if not access_log:
+            return await app(scope, receive, send)
+        sent: list[int] = []
+
+        async def noted(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                sent.append(int(message["status"]))
+            await send(message)
+
+        try:
+            await app(scope, receive, noted)
+        finally:
+            if sent:
+                _log.info("served %s %s from %s with %s", scope["method"], path, client, sent[0])
 
     return guarded
 
@@ -2648,7 +2744,7 @@ def _http_banner(host: str, port: int, token: str | None) -> tuple[str, str]:
 
     @param host (str): the address the server binds.
     @param port (int): the port.
-    @param token (str | None): the token from --token or SELFGRAPH_MCP_TOKEN, or None.
+    @param token (str | None): the token from SELFGRAPH_MCP_TOKEN, --token-file, or --token, or None.
     @return (tuple[str, str]): the token and the line.
     """
     bare = host.removeprefix("[").removesuffix("]")
@@ -2658,12 +2754,62 @@ def _http_banner(host: str, port: int, token: str | None) -> tuple[str, str]:
         shown = host
     url = f"selfgraph mcp: serving http://{shown}:{port}/mcp; "
     if token is not None:
-        return token, f"{url}every request must send the bearer token from --token or SELFGRAPH_MCP_TOKEN"
+        return token, f"{url}every request must send the bearer token that was set"
     made = secrets.token_urlsafe(32)
     return made, (
         f"{url}no token was set, so every request must send 'Authorization: Bearer {made}'; "
-        "set a fixed token with --token or SELFGRAPH_MCP_TOKEN"
+        "set a fixed token with SELFGRAPH_MCP_TOKEN or --token-file"
     )
+
+
+def _listen(host: str, port: int) -> list[socket.socket]:
+    """Open a listening socket for each address the host resolves to, skipping those this machine does not have.
+
+    @param host (str): the address to bind.
+    @param port (int): the port.
+    @return (list[socket.socket]): the listening sockets, at least one.
+    """
+    bound: list[socket.socket] = []
+    missing: OSError | None = None
+    try:
+        for family, kind, proto, _, address in dict.fromkeys(
+            socket.getaddrinfo(host, port, type=socket.SOCK_STREAM, flags=socket.AI_PASSIVE)
+        ):
+            try:
+                sock = socket.socket(family, kind, proto)
+            except OSError as exc:
+                missing = exc
+                continue
+            bound.append(sock)
+            if os.name == "posix":
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if family == socket.AF_INET6:
+                sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            try:
+                sock.bind(address)
+                sock.listen()
+            except OSError as exc:
+                if exc.errno != errno.EADDRNOTAVAIL:
+                    raise
+                bound.pop().close()
+                missing = exc
+        if not bound and missing is not None:
+            raise missing
+    except OSError as exc:
+        for sock in bound:
+            sock.close()
+        if exc.errno != errno.EADDRINUSE:
+            raise ValidationError(
+                f"cannot listen on port {port} of {host}; pass a --host this machine has and a --port you may open",
+                code="invalid_setting",
+                field="host",
+            ) from exc
+        raise ValidationError(
+            f"port {port} on {host} is already in use; stop what listens there or pass another --port",
+            code="invalid_setting",
+            field="port",
+        ) from None
+    return bound
 
 
 async def _serve_http(
@@ -2673,6 +2819,7 @@ async def _serve_http(
     token: str | None,
     allowed: frozenset[str],
     schedule: tuple[float, dict[str, Any]] | None,
+    access_log: bool = False,
 ) -> None:
     """Serve the tools over streamable HTTP at /mcp until interrupted, announcing the endpoint once on stderr.
 
@@ -2682,6 +2829,7 @@ async def _serve_http(
     @param token (str | None): the bearer token the server needs, or None to make one.
     @param allowed (frozenset[str]): the names from --allowed-host or SELFGRAPH_MCP_ALLOWED_HOSTS.
     @param schedule (tuple[float, dict[str, Any]] | None): the background maintenance, or None.
+    @param access_log (bool): whether to log each served request.
     @return (None): nothing.
     """
     import uvicorn
@@ -2691,12 +2839,17 @@ async def _serve_http(
     await configure(settings)
     security = TransportSecuritySettings(enable_dns_rebinding_protection=False)
     set_entrypoint("mcp")
-    app = _guarded(build_server().streamable_http_app(transport_security=security), _is_loopback(host), token, allowed)
+    mcp_app = build_server().streamable_http_app(transport_security=security)
+    app = _guarded(mcp_app, _is_loopback(host), token, allowed, access_log)
+    sockets: list[socket.socket] = []
     try:
+        sockets = _listen(host, port)
         server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning"))
         write_stderr(line)
-        await _maintained(server.serve, schedule)
+        await _maintained(functools.partial(server.serve, sockets), schedule)
     finally:
+        for sock in sockets:
+            sock.close()
         await close()
 
 
@@ -2706,7 +2859,9 @@ def run_http(
     host: str = "127.0.0.1",
     port: int | str = 8765,
     token: str | None = None,
+    token_file: str | None = None,
     allowed_hosts: list[str] | None = None,
+    access_log: bool = False,
     maintenance_every: str | None = None,
     maintenance_prune: str | None = None,
 ) -> None:
@@ -2717,13 +2872,19 @@ def run_http(
     @param port (int | str): the port.
     @param token (str | None): the bearer token every request must send, or None to read SELFGRAPH_MCP_TOKEN; with
         neither on a loopback host, a random token is made and printed once on stderr.
+    @param token_file (str | None): a file holding the token instead, one trailing newline dropped.
     @param allowed_hosts (list[str] | None): names a loopback server also accepts in Host and Origin, such as a
         reverse proxy's public name, or None to read SELFGRAPH_MCP_ALLOWED_HOSTS.
+    @param access_log (bool): log each served request's method, path, client, and status on stderr.
     @param maintenance_every (str | None): as for run_stdio.
     @param maintenance_prune (str | None): as for run_stdio.
     """
     checked = check_settings(settings or settings_from_env())
-    host, number, token = _http_options(host, port, token)
-    allowed = _allowed_hosts(allowed_hosts)
+    hosts = os.environ.get("SELFGRAPH_MCP_ALLOWED_HOSTS") if allowed_hosts is None else None
+    named = token if token is not None or token_file is not None else os.environ.get("SELFGRAPH_MCP_TOKEN")
+    given = {"token": named, "allowed_hosts": hosts}
+    with naming_variable(given, prefix="MCP_"):
+        host, number, token = _http_options(host, port, token, token_file)
+        allowed = _allowed_hosts(allowed_hosts)
     schedule = _schedule(checked, maintenance_every, maintenance_prune)
-    asyncio.run(_serve_http(checked, host, number, token, allowed, schedule))
+    asyncio.run(_serve_http(checked, host, number, token, allowed, schedule, access_log))

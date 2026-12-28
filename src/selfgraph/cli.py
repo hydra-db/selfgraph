@@ -43,6 +43,7 @@ from ._install import (
     plan_install,
     server_command,
 )
+from ._serde import json_iso
 from ._telemetry import set_entrypoint
 from .citations import CitationEvidence, check_citations
 from .code._changes import git_diff, stale_files
@@ -63,18 +64,20 @@ from .errors import (
 from .extraction.chunking import CHUNKINGS
 from .ids import _has_surrogate
 from .llm.base import summarize_error
-from .mcp.server import bounded_sync
+from .mcp.server import bounded_code_index, bounded_impact, bounded_sync
 from .models import (
     CodeIndexResult,
     CodeLimits,
     InsertResult,
     Page,
+    Relation,
     SourceDiff,
     Stance,
     Status,
     Subgraph,
     SyncResult,
     TimelineEvent,
+    Tombstone,
     did_you_mean,
     suggest_key,
 )
@@ -106,6 +109,7 @@ from .runtime import (
     misspelt_env,
     misspelt_env_text,
     namespace_listing,
+    naming_variable,
     parse_json,
     parse_time,
     present,
@@ -532,14 +536,17 @@ async def _drawn(walk, fmt: str):
 
 
 def _timeline_line(event: TimelineEvent) -> str:
-    """One timeline event as a CLI line: its known time, change kind, record id, and revision when it has one.
+    """One timeline event as a CLI line: its known time, change kind, record id, revision when it has one, and a
+    relation's endpoints and type.
 
     @param event (TimelineEvent): the event.
     @return (str): the line.
     """
     revision = getattr(event.record, "revision", None)
     tail = "" if revision is None else f" revision {revision}"
-    return f"{event.at.isoformat()} {event.change} {event.record.id}{tail}"
+    if isinstance(event.record, Relation | Tombstone) and event.change.startswith("relation_"):
+        tail += f": {event.record.from_entity} -[{event.record.type}]-> {event.record.to_entity}"
+    return f"{json_iso(event.at)} {event.change} {event.record.id}{tail}"
 
 
 async def _listed(call: Awaitable[list[Any]]) -> Page[Any]:
@@ -558,7 +565,7 @@ async def _diff(graph, args):
     events = result.timeline() if args.timeline else None
     for limitation in result.limitations:
         _note(args, limitation)
-    lines = [f"Changes ({result.since.isoformat()}, {result.until.isoformat()}]"]
+    lines = [f"Changes ({json_iso(result.since)}, {json_iso(result.until)}]"]
     more = [] if result.next_cursor is None else [f"Next cursor: {result.next_cursor}"]
     if events is not None:
         lines += [_timeline_line(e) for e in events]
@@ -1381,8 +1388,8 @@ async def _code_impact(graph, args):
 
     @param graph (SelfGraph): the open graph.
     @param args (argparse.Namespace): the code impact arguments.
-    @return (ImpactResult | ChangeImpactResult): the impact, or the change impact for --diff and --since, with a notice
-        per file whose indexed text is not the one a work tree diff reads.
+    @return (dict[str, Any]): the impact, or the change impact for --diff and --since, with a notice per file whose
+        indexed text is not the one a work tree diff reads, bounded unless --full-result.
     """
     if [args.id, args.diff, args.since].count(None) != 2:
         raise ValidationError("code impact takes an id, --diff, or --since, exactly one of them", field="id")
@@ -1404,13 +1411,13 @@ async def _code_impact(graph, args):
                 f"{result.start.id!r} is a file, and impact found no calls to follow from it; pass --relation-type "
                 "IMPORTS, or the id of a declaration in it",
             )
-        return result
+        return bounded_impact(to_jsonable(result), args.full_result)
     revisions, field = (args.diff, "diff") if args.since is None else (f"{args.since}...HEAD", "since")
     diff = git_diff(revisions, field)
     result = await graph.code.change_impact(diff, **options)
     if ".." not in revisions:
         result.notices[:0] = await stale_files(graph, diff)
-    return result
+    return bounded_impact(to_jsonable(result), args.full_result)
 
 
 async def _code_commits(graph, args):
@@ -1433,7 +1440,8 @@ async def _code_index(graph, args):
 
     @param graph (SelfGraph): the open graph.
     @param args (argparse.Namespace): the parsed code index command.
-    @return (CodeIndexResult | None): the result, or None with --watch.
+    @return (dict[str, Any] | None): the result, whole for text output and --full-result, else bounded, or None
+        with --watch.
     """
     _check_watch(args)
     if args.watch and any(remote_name(root) is not None for root in args.directories):
@@ -1442,7 +1450,8 @@ async def _code_index(graph, args):
         result = _inserted(await graph.code.index(args.directories, **_code_options(args)))
         if not result.files:
             _note(args, "code index found no file it can index")
-        return result
+        full = args.full_result or getattr(args, "output", "json") == "text"
+        return bounded_code_index(to_jsonable(result), full)
     async for line in _code_watch(graph, args):
         print(line, flush=True)
 
@@ -1770,6 +1779,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="bearer token every HTTP request must send (default $SELFGRAPH_MCP_TOKEN, else a random one printed on "
         "stderr)",
     )
+    mcp.add_argument("--token-file", metavar="PATH", help="read the bearer token from this file instead of --token")
     mcp.add_argument(
         "--allowed-host",
         action="append",
@@ -1777,9 +1787,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="on a loopback host, also accept this Host or Origin name, such as a reverse proxy's public name "
         "(repeatable; default $SELFGRAPH_MCP_ALLOWED_HOSTS, comma-separated)",
     )
-    mcp.add_argument("--read-only", action="store_true", default=None, help=_READ_ONLY_HELP)
+    mcp.add_argument("--access-log", action="store_true", help="log each served HTTP request on stderr")
+    mcp.add_argument("--read-only", action=argparse.BooleanOptionalAction, default=None, help=_READ_ONLY_HELP)
     mcp.add_argument("--pin-namespace", action=argparse.BooleanOptionalAction, default=None, help=_PIN_HELP)
-    mcp.add_argument("--allow-remote-code", action="store_true", default=None, help=_REMOTE_CODE_HELP)
+    mcp.add_argument("--allow-remote-code", action=argparse.BooleanOptionalAction, default=None, help=_REMOTE_CODE_HELP)
     mcp.add_argument("--tools", help=_TOOLS_HELP)
     mcp.add_argument("--maintenance-every", metavar="INTERVAL", help=_MAINTENANCE_EVERY_HELP)
     mcp.add_argument("--maintenance-prune", metavar="JSON", help=_MAINTENANCE_PRUNE_HELP)
@@ -1789,7 +1800,7 @@ def build_parser() -> argparse.ArgumentParser:
     studio = sub.add_parser("studio", help=studio_help, description=f"{studio_help}; it serves 127.0.0.1 only")
     studio.add_argument("--port", default="4747", help="port on 127.0.0.1 (default 4747)")
     studio.add_argument("--no-open", action="store_true", help="print the link without opening a browser")
-    studio.add_argument("--read-only", action="store_true", default=None, help=_STUDIO_READ_ONLY_HELP)
+    studio.add_argument("--read-only", action=argparse.BooleanOptionalAction, default=None, help=_STUDIO_READ_ONLY_HELP)
     _add_globals(studio, nested=True, listed=True)
     studio.set_defaults(func=None)
     install_help = (
@@ -2356,6 +2367,11 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="SECONDS",
         help="seconds between --watch polls (default 2)",
     )
+    ci.add_argument(
+        "--full-result",
+        action="store_true",
+        help="print every file and source diff in the JSON instead of the first 50 of each list and their counts",
+    )
     ci.set_defaults(func=_code_index)
     cm = code.add_parser(
         "impact",
@@ -2380,6 +2396,12 @@ def build_parser() -> argparse.ArgumentParser:
     cm.add_argument("--as-of", type=_time("as_of"), help=f"walk the graph as of this time ({_ISO})")
     cm.add_argument("--known-at", type=_time("known_at"), help=f"walk only what the graph held at this time ({_ISO})")
     cm.add_argument("--at-commit", metavar="SHA", help=_AT_COMMIT)
+    cm.add_argument(
+        "--full-result",
+        action="store_true",
+        help="print every entity and relation in full; without it, each list is cut to its first 50 entries and "
+        "each entity to its id, name, type, path, and line",
+    )
     cm.set_defaults(func=_code_impact)
     co = code.add_parser("commits", help="record the commits of a git folder as sources linked to the code they change")
     co.add_argument("directories", nargs="*", metavar="DIRECTORY", help="roots in a git working tree (default: .)")
@@ -3353,11 +3375,15 @@ def main(argv: list[str] | None = None) -> int:
                 code="invalid_setting",
                 field=meant[len("SELFGRAPH_") :].lower(),
             )
-        for name, meant in misspelt:
+        flags_only = [(f"SELFGRAPH_{key.upper()}", f"--{key}") for key in ("host", "port", "transport")]
+        flagged = [(name, flag) for name, flag in flags_only if args.command == "mcp" and name in os.environ]
+        for name, meant in [*misspelt, *flagged]:
             print(f"warning: {misspelt_env_text(name, meant)}", file=sys.stderr)
         if args.command != "migrate":
             settings = check_settings(settings)
-        args.output = output_mode(args.output, os.environ.get("SELFGRAPH_OUTPUT"), sys.stdout.isatty())
+        output = os.environ.get("SELFGRAPH_OUTPUT")
+        with naming_variable({"output": args.output or output}):
+            args.output = output_mode(args.output, output, sys.stdout.isatty())
         if args.command == "mcp":
             from .mcp.server import run_http, run_stdio
 
@@ -3369,7 +3395,9 @@ def main(argv: list[str] | None = None) -> int:
                     host=args.host,
                     port=args.port,
                     token=args.token,
+                    token_file=args.token_file,
                     allowed_hosts=args.allowed_host,
+                    access_log=args.access_log,
                     **schedule,
                 )
             else:

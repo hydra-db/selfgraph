@@ -356,7 +356,25 @@ function covered(mine: string[], others: string[], threshold: number, strict: bo
 }
 
 /**
- * Report whether two similar names carry different distinguishing tokens, so they must not merge by similarity. Names differ when their digit runs, each with the letters right after it, differ as multisets (Employee1 and Employee2, Project 12 and Project 13, GPT-4 and GPT-4o), when their generational suffixes (Jr, Sr, II to XXXIX) differ (Bobby Tables Jr and Bobby Tables, Henry VII and Henry VIII), when their + and # symbols or word-leading dots differ (C, C++, and C#; .NET and NET), when both have single letters and those differ (Model A and Model B, CompanyA and CompanyB), or when both have several words and a word of the shorter name (of either, at equal length) has no counterpart in the other, so Katherine Zorkfuzzy and Katherine Zorkdefault differ while Jon Smithers and Jonathan Smithers do not. A strict check, for a merge no LLM confirms, also tells apart one-word names and words that only start alike, so Austria and Australia differ while Microsoft and Microsft do not.
+ * Report whether one of two names has a word that the other lacks, read without an organization's legal form.
+ *
+ * @param a (string): the first name.
+ * @param b (string): the second name.
+ * @param threshold (number): the per-word similarity a counterpart needs.
+ * @return (boolean): true when a word other than a corporate suffix or an initial before another word has no strict counterpart, unless the names only space the same letters differently.
+ */
+function extraWord(a: string, b: string, threshold: number): boolean {
+  const [coreA, coreB] = [words(ids.canonicalName("company", a)), words(ids.canonicalName("company", b))];
+  const needed = (core: string[]): string[] =>
+    core.filter((w, i) => (cpLen(w) > 1 || i === core.length - 1) && !ids.ENTITY_SUFFIXES.has(w));
+  return (
+    coreA.join("") !== coreB.join("") &&
+    !(covered(needed(coreA), coreB, threshold, true) && covered(needed(coreB), coreA, threshold, true))
+  );
+}
+
+/**
+ * Report whether two similar names carry different distinguishing tokens, so they must not merge by similarity. Names differ when their digit runs, each with the letters right after it, differ as multisets (Employee1 and Employee2, Project 12 and Project 13, GPT-4 and GPT-4o), when their generational suffixes (Jr, Sr, II to XXXIX) differ (Bobby Tables Jr and Bobby Tables, Henry VII and Henry VIII), when their + and # symbols or word-leading dots differ (C, C++, and C#; .NET and NET), when both have single letters and those differ (Model A and Model B, CompanyA and CompanyB), or when both have several words and a word of the shorter name (of either, at equal length) has no counterpart in the other, so Katherine Zorkfuzzy and Katherine Zorkdefault differ while Jon Smithers and Jonathan Smithers do not. A strict check, for a merge no LLM confirms, also tells apart one-word names and words that only start alike, so Austria and Australia differ while Microsoft and Microsft do not, and needs every word of both names but initials before another word and corporate suffixes to have a counterpart, so Windows 10 Pro and Windows 10 differ while John F Kennedy and John Kennedy, or Wal Mart Stores and Walmart Stores, do not.
  *
  * @param a (string): the first name.
  * @param b (string): the second name.
@@ -373,11 +391,13 @@ export function distinctNames(a: string, b: string, threshold: number = DEFAULT_
   if (!same(digitsA, digitsB) || !same(suffixesA, suffixesB)) return true;
   if (lettersA.length > 0 && lettersB.length > 0 && !same(lettersA, lettersB)) return true;
   if (wordsA.length === 1 && wordsB.length === 1) return strict && !misspelled(wordsA[0]!, wordsB[0]!, threshold);
-  if (wordsA.length < 2 || wordsB.length < 2) return false;
-  return (
-    (wordsA.length <= wordsB.length && !covered(wordsA, wordsB, threshold, strict)) ||
-    (wordsB.length <= wordsA.length && !covered(wordsB, wordsA, threshold, strict))
-  );
+  if (
+    Math.min(wordsA.length, wordsB.length) > 1 &&
+    ((wordsA.length <= wordsB.length && !covered(wordsA, wordsB, threshold, strict)) ||
+      (wordsB.length <= wordsA.length && !covered(wordsB, wordsA, threshold, strict)))
+  )
+    return true;
+  return strict && extraWord(a, b, threshold);
 }
 
 const candidateId = (candidate: ParsedEntityInput): string =>
@@ -777,7 +797,7 @@ function lookupIndex(name: string, types: string[] | null): string[] {
  * @param ns (string): the namespace.
  * @param name (string | null): the cleaned name to look up, or null to look up args.external_id.
  * @param args ({ type, fuzzy, limit, canonical, spellings, external_id }): the type to keep or null for every type, whether to also return names whose similarity reaches the default resolver threshold, the most matches to return, the schema type mapping, every type a stored entity can carry and still match the filter, and the system and id to match exactly when name is null.
- * @return (EntityMatch[]): the matches, highest score first, then by id.
+ * @return (EntityMatch[]): the matches, highest score first, then declarations before call sites, then by id.
  */
 export async function findEntities(
   runner: Runner,
@@ -821,7 +841,12 @@ export async function findEntities(
       if (hit !== null) found.push(hit);
     }
   }
-  found.sort((a, b) => b.score - a.score || comparePy(a.entity.id, b.entity.id));
+  found.sort(
+    (a, b) =>
+      b.score - a.score ||
+      Number(a.entity.type === "CallSite") - Number(b.entity.type === "CallSite") ||
+      comparePy(a.entity.id, b.entity.id),
+  );
   return ops.liveRanked(runner, ns, found, args.limit, (m) => m.entity.id);
 }
 
@@ -905,6 +930,29 @@ function* similarLater(bucket: Entity[], floor: number): Generator<Set<number>> 
 }
 
 /**
+ * The key of the id a stored entity's name derives under its type.
+ *
+ * @param ent (Entity): the stored entity.
+ * @return (string): the key, shared by entities whose names derive one id.
+ */
+const derivedKey = (ent: Entity): string => `id:${ids.entityId(ent.type, ent.name)}`;
+
+/**
+ * Pair two stored entities whose names derive one id, as an alias match, unless their external ids conflict.
+ *
+ * @param a (Entity): the first entity.
+ * @param b (Entity): the second entity.
+ * @return ([number, string] | null): the alias confidence and reason, or null.
+ */
+function derivedPair(a: Entity, b: Entity): [number, string] | null {
+  if (derivedKey(a) !== derivedKey(b)) return null;
+  const conflict = Object.entries(a.external_ids).some(
+    ([k, v]) => Object.hasOwn(b.external_ids, k) && b.external_ids[k] !== v,
+  );
+  return conflict ? null : [ALIAS_CONFIDENCE, "alias"];
+}
+
+/**
  * Group the stored entities a fuzzy default resolver would merge, reading every entity in id order. Two entities pair when their types are compatible and the resolver scores one against the other; a group is a connected set of pairs and takes the confidence and reason of its strongest pair. Placeholders never pair. The pair loop yields to the event loop every SCORE_SLICE_MS, so other calls keep running.
  *
  * @param runner (Runner): the graph runner.
@@ -933,7 +981,7 @@ export async function duplicateEntities(
     for (const ent of rows.map(decodeEntity)) {
       const tkey = ops.entityTypeKey(ent.type);
       if (ent.placeholder || (wanted !== null && !wanted.has(tkey))) continue;
-      for (const key of [`type:${tkey}`, ...matchKeys(ent.name, ent.aliases, ent.external_ids)]) {
+      for (const key of [`type:${tkey}`, derivedKey(ent), ...matchKeys(ent.name, ent.aliases, ent.external_ids)]) {
         const bucket = buckets.get(key);
         if (bucket === undefined) buckets.set(key, [ent]);
         else bucket.push(ent);
@@ -977,7 +1025,7 @@ export async function duplicateEntities(
       if (similar !== null) {
         if (Date.now() - slice >= SCORE_SLICE_MS) await breathe();
         const near = similar.next().value as Set<number>;
-        for (const k of matchKeys(a.name, a.aliases, a.external_ids)) {
+        for (const k of [derivedKey(a), ...matchKeys(a.name, a.aliases, a.external_ids)]) {
           for (const e of buckets.get(k)!) if ((at.get(e.id) ?? -1) > i) near.add(at.get(e.id)!);
         }
         later = [...near].sort((x, y) => x - y).map((j) => bucket[j]!);
@@ -990,7 +1038,7 @@ export async function duplicateEntities(
           if (bkey === ops.entityTypeKey(a.type) || !compatible.get(a.type)!.has(bkey) || seen.has(pair)) continue;
           seen.add(pair);
         }
-        const hit = resolver.score(a, b);
+        const hit = resolver.score(a, b) ?? derivedPair(a, b);
         if (hit === null) continue;
         links.push([a.id, b.id, hit]);
         const [ra, rb] = [root(parent, a.id), root(parent, b.id)].sort(comparePy) as [string, string];
@@ -1101,6 +1149,7 @@ export function requireResolver(value: unknown): void {
   if (typeof (value as { resolve?: unknown } | null)?.resolve !== "function") {
     throw new ValidationError(
       `resolver must be 'exact', 'default', 'fuzzy', 'llm', or an EntityResolver, got ${typeName(value)}`,
+      { field: "resolver" },
     );
   }
 }
@@ -3194,7 +3243,7 @@ async function storedVersions(runner: Runner, ns: string, kind: string, rid: str
 /**
  * Whether a version written after a merge only continues the one before it, instead of stating the fact again.
  *
- * It does when the version before was not retired, or when what retired that one was deleted, or was itself retired in the same write by something else, which brings the fact back.
+ * It does when the version before was not retired, when it only changes what retired that one or when, or when what retired that one was deleted, or was itself retired in the same write by something else, which brings the fact back.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
@@ -3211,6 +3260,14 @@ async function broughtBack(
   version: EdgeRow,
 ): Promise<boolean> {
   if (!before.props.invalidated_at) return true;
+  const [old, now] = [before.props, version.props];
+  if (
+    now.invalidated_known_at === now.created_at &&
+    now.event_time === (old.event_time || old.created_at) &&
+    ["properties_json", "strength", "about_entity"].every((key) => now[key] === old[key]) &&
+    ["invalidated_by", "invalidated_at"].some((key) => now[key] !== old[key])
+  )
+    return true;
   const by = before.props.invalidated_by as string | null | undefined;
   if (!by || (await runner.nodeExists(ns, L_SOURCE_VERSION, by))) return false;
   const retirers = await storedVersions(runner, ns, rw.kind, by);
@@ -4301,7 +4358,7 @@ export async function unmerge(
   const handed = new Set<string>();
   const gone: EdgeRow[] = [];
   const undone: EdgeRow[] = [];
-  const superseded: Array<[Relation, Relation]> = [];
+  const superseded: string[] = [];
   const mergedAt = toIso(rec.created_at)!;
   const stood = new Map<string, string>();
   let relations: Relation[] = [];
@@ -4384,8 +4441,7 @@ export async function unmerge(
     if (withdrawn && (await staysRetired(runner, ns, latest))) {
       const edge = await runner.getCurrentEdge(ns, rel!.id);
       [rel] = await ops.retireRelations(runner, ns, [[edge!, latest!.invalidated_by, latest!.invalidated_at!]], at);
-    }
-    if (withdrawn) superseded.push([rel!, latest]);
+    } else if (withdrawn) superseded.push(rel!.id);
     const rewrote = latest?.is_current && !keep ? toIso(latest.created_at)! : mergedAt;
     stood.set(rel!.id, [rewrote, stood.get(rel!.id) ?? mergedAt].sort().at(-1)!);
     restored.set(rw.id, rel!.id);
@@ -4395,16 +4451,6 @@ export async function unmerge(
     await ops.repointSteps(runner, ns, touching.keys(), deleted);
   }
 
-  const slots = (rel: Relation): Set<string> =>
-    new Set(
-      ops.capSlots(caps ?? new Map(), rel.type, rel.from_entity, rel.to_entity).map(([slot]) => JSON.stringify(slot)),
-    );
-  for (const [rel, old] of superseded) {
-    const by = relations.find((r) => r.id === restored.get(old.invalidated_by!));
-    if (by === undefined || ![...slots(rel)].some((key) => slots(by).has(key))) continue;
-    const edge = await runner.getCurrentEdge(ns, rel.id);
-    await ops.retireRelations(runner, ns, [[edge!, by.id, old.invalidated_at!]], at);
-  }
   for (const rid of new Set([...restored.values(), ...restored.keys()])) {
     const edge = await runner.getCurrentEdge(ns, rid);
     if (edge === null || (edge.props.certified_at ?? null) !== null) continue;
@@ -4561,7 +4607,14 @@ export async function unmerge(
   const judged = await ops.retiredBy(runner, ns, gone, new Set(gone.map((edge) => edge.props.id as string)));
   const undid = await ops.retiredBy(runner, ns, undone, new Set(undone.map((edge) => edge.props.id as string)));
   judged.push(...undid.filter((edge) => edge.props.invalidated_known_at === toIso(rec.created_at)));
-  await ops.resettleEndpoints(runner, ns, gone, caps, at, true, null, new Set(), false, judged);
+  const revived = await Promise.all(superseded.map((rid) => runner.getCurrentEdge(ns, rid)));
+  const touched = [...gone, ...undone, ...parts.map((part) => part.back.at(-1)!)];
+  judged.push(
+    ...revived.filter((edge) => edge !== null),
+    ...(await ops.retiredSince(runner, ns, touched, caps, mergedAt)),
+  );
+  const again = [...new Map(judged.map((edge) => [edge.props.id, edge])).values()];
+  await ops.resettleEndpoints(runner, ns, gone, caps, at, true, null, new Set(), false, again);
   const recounted = ops.dedupList([absorbedId, rec.survivor_id, ...restored.values(), ...restored.keys()]);
   entity!.source_count = (await ops.recountSources(runner, ns, recounted)).get(absorbedId)!;
   if (moved.length) await forwardSiblings(runner, ns, rec.id, moved, deleted, handed, liveMerges, liveEntries);
