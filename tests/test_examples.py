@@ -6,7 +6,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 EMBEDDED_EXAMPLES = sorted(
-    p for p in (ROOT / "examples").glob("*.py") if "Neo4jStore(" not in p.read_text(encoding="utf-8")
+    p for p in (ROOT / "examples").glob("*.py") if "LLMConfig(" not in p.read_text(encoding="utf-8")
 )
 WITHOUT_KUZU = "import runpy, sys; sys.modules['kuzu'] = None; sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')"
 
@@ -39,7 +39,7 @@ def run_example(path, cwd, *args):
 
 
 def test_examples_run_twice_in_one_directory_without_kuzu(tmp_path):
-    assert {"quickstart.py", "sync_quickstart.py", "read_at_time.py"} <= {p.name for p in EMBEDDED_EXAMPLES}
+    assert {"quickstart.py", "blocking_quickstart.py", "read_at_time.py"} <= {p.name for p in EMBEDDED_EXAMPLES}
     for path in EMBEDDED_EXAMPLES:
         cwd = tmp_path / path.stem
         cwd.mkdir()

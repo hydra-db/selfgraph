@@ -191,6 +191,19 @@ function suite(spec: StoreSpec) {
     ]);
   });
 
+  it("pairs names that derive one id at any threshold", async () => {
+    const g = open({ resolver: "exact" });
+    await g.insert.facts({
+      entities: [
+        { id: "company:a1", type: "Company", name: "Acme Corp" },
+        { id: "company:a2", type: "Company", name: "Acme Corporation" },
+        { id: "company:b1", type: "Company", name: "Bolt SAS", external_ids: { crm: "1" } },
+        { id: "company:b2", type: "Company", name: "Bolt", external_ids: { crm: "2" } },
+      ],
+    });
+    expect(await groups(g, { threshold: 1 })).toEqual([[["company:a1", "company:a2"], "alias", 0.95]]);
+  });
+
   it("refuses a similarity pass over max_comparisons", async () => {
     const g = open({ resolver: "exact" });
     await g.insert.facts(FACTS, { placeholders: true });
@@ -363,7 +376,10 @@ it("lists duplicate entities from the CLI", () => {
   });
   expect(insert.code).toBe(0);
   const args = ["maintenance", "duplicate-entities", "--type", "person", "--threshold", "1", "--limit", "5"];
-  expect(runCli([...kuzu, ...args], { env }).out).toEqual([{ entities: ADA, reason: "external_id", confidence: 1 }]);
+  expect(runCli([...kuzu, ...args], { env }).out).toEqual({
+    items: [{ entities: ADA, reason: "external_id", confidence: 1 }],
+    next_cursor: null,
+  });
   const bounded = runCli([...kuzu, "maintenance", "duplicate-entities", "--max-comparisons", "10"], { env });
   expect(bounded.code).not.toBe(0);
   expect(bounded.err).toContain("scan_too_large");

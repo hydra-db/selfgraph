@@ -104,6 +104,24 @@ function suite(spec: StoreSpec): void {
     expect((await g.retrieve("Ann Paris", { budget_tokens: 22 })).context).not.toContain("GRAPH | Paris [City]");
   });
 
+  it("lexical rerank does not score the entity type label", async () => {
+    const g = open();
+    const firms = [0, 1, 2, 3, 4, 5].map((i) => `Firm${i}`);
+    const entities = [
+      { type: "Person", name: "Ann" },
+      ...["Acme", ...firms].map((name) => ({ type: "Company", name })),
+    ];
+    const links = [["WORKS_AT", "Acme"], ...firms.map((n) => ["VISITED", n])];
+    const relations = links.map(([type, n]) => ({
+      from_entity: "person:ann",
+      type: type!,
+      to_entity: `company:${n!.toLowerCase()}`,
+    }));
+    await g.insert.facts({ entities, relations });
+    const result = await g.retrieve("which company employs Ann", { rerank: "lexical", budget_tokens: 60 });
+    expect(result.context).toContain("Ann -[WORKS_AT]-> Acme");
+  });
+
   it.each(["off", "lexical"] as const)("diversity moves repeats down before the budget: %s", async (rerank) => {
     const g = open({ rerank, extractor: { extract: async () => ({ entities: [] }) } });
     for (const [i, text] of NOTES.entries()) await g.insert.text(text, { source_id: `note${i}` });
@@ -120,6 +138,16 @@ function suite(spec: StoreSpec): void {
       const tight = (await g.retrieve("Ann Paris office", { budget_tokens: 40, diversity })).context_records;
       expect(tight.map((r) => r.text).slice(0, 2)).toEqual(order.slice(0, 2));
       expect(tight.length).toBeLessThan(NOTES.length);
+    }
+  });
+
+  it("gives context records the rerank score only when a tier ran", async () => {
+    const g = await places({ reranker: reranker() });
+    const ranked = (await g.retrieve("Ann", { numbered: true })).context_records;
+    expect(ranked.map((r) => r.score)).toEqual(ranked.map((r) => r.text.length));
+    for (const options of [{ rerank: "off" as const }, { rerank: "off" as const, diversity: 0.5 }]) {
+      const records = (await g.retrieve("Ann", options)).context_records;
+      expect(new Set(records.map((r) => r.score))).toEqual(new Set([null]));
     }
   });
 

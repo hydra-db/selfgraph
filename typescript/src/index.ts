@@ -102,6 +102,7 @@ export {
   type EntityMatch,
   type Evidence,
   EvidenceInput,
+  type EvidenceRecord,
   type ExportFacts,
   Extraction,
   ExtractionInstructions,
@@ -158,6 +159,7 @@ export {
   type RetrievalResult,
   type RetrievalSeed,
   type RetypeResult,
+  type ScoreParts,
   type SearchHit,
   type SearchPassage,
   type SearchResult,
@@ -216,6 +218,7 @@ export {
   SameEntity,
 } from "./resolution.js";
 export type {
+  CertifyOptions,
   CorrectOptions,
   DecayOptions,
   DecisionCreateOptions,

@@ -13,6 +13,17 @@ async function seed(g: SelfGraph): Promise<void> {
 
 function suite(spec: StoreSpec) {
   const open = freshGraphs(spec, "ps");
+  const stateStance = async (
+    g: SelfGraph,
+    source_id: string,
+    stance: "preference" | "disinterest" = "preference",
+    fields: { id?: string; key?: string; event_time?: string } = {},
+  ) => {
+    const pref = { subject_entity: "person:soham", key: "database", value_entity: "company:neo4j", stance, ...fields };
+    const result = await g.insert.facts({ preferences: [pref] }, { source_id });
+    return { pref: result.preferences[0]!, codes: codes(result) };
+  };
+  const currentIds = async (g: SelfGraph) => (await g.preferences.list("person:soham")).items.map((p) => p.id);
 
   it("supersedes a preference with its opposite stance and reasserts it when created again", async () => {
     const g = open();
@@ -255,6 +266,70 @@ function suite(spec: StoreSpec) {
     expect(await g.preferences.get(liked.id)).toBeNull();
     expect((await g.insert.facts(flipped)).warnings).toEqual([]);
   });
+
+  it("makes a retired stance current when a new source states it, and not when an old one does", async () => {
+    const g = open();
+    await seed(g);
+    const liked = (await stateStance(g, "mon")).pref;
+    const avoided = (await stateStance(g, "tue", "disinterest")).pref;
+    const replayed = await stateStance(g, "mon");
+    expect([replayed.codes, replayed.pref.is_current]).toEqual([[], false]);
+    const again = await stateStance(g, "wed");
+    expect(again.codes).toEqual(["preference_superseded"]);
+    expect([again.pref.id, again.pref.revision]).toEqual([liked.id, 2]);
+    for (const [source, stance] of [
+      ["mon", "preference"],
+      ["tue", "disinterest"],
+      ["wed", "preference"],
+    ] as const) {
+      expect((await stateStance(g, source, stance)).codes).toEqual([]);
+    }
+    expect(await currentIds(g)).toEqual([liked.id]);
+    expect((await g.preferences.versions(liked.id)).map((p) => p.revision)).toEqual([2, 1]);
+    expect((await g.preferences.versions(avoided.id)).map((p) => p.revision)).toEqual([1]);
+    const later = (await stateStance(g, "mon", "preference", { key: "ide" })).pref;
+    await stateStance(g, "tue", "disinterest", { key: "ide", event_time: "2999-01-01" });
+    expect((await stateStance(g, "wed", "preference", { key: "ide" })).codes).toEqual([]);
+    expect(await g.preferences.versions(later.id)).toHaveLength(1);
+  });
+
+  it("brings back the opposite stance still stated, from its own start, when a preference is deleted", async () => {
+    const g = open();
+    await seed(g);
+    const liked = (await stateStance(g, "a", "preference", { event_time: "2020-01-01" })).pref;
+    const avoided = (await stateStance(g, "b", "disinterest", { event_time: "2022-01-01" })).pref;
+    expect((await g.preferences.delete(avoided.id)).deleted_preference_versions).toBe(1);
+    const [back] = (await g.preferences.list("person:soham")).items;
+    expect([back!.id, back!.revision, back!.event_time]).toEqual([liked.id, 2, liked.event_time]);
+    expect((await g.retrieve("Soham", { as_of: "2023-01-01" })).context).toContain("prefers Neo4j");
+    const first = (await stateStance(g, "b", "disinterest", { event_time: "2022-01-01" })).pref;
+    const other = { id: "preference:other", event_time: "2023-01-01" };
+    const second = (await stateStance(g, "c", "disinterest", other)).pref;
+    await g.preferences.delete(first.id);
+    expect(await currentIds(g)).toEqual([second.id]);
+    await g.preferences.delete(second.id);
+    expect(await currentIds(g)).toEqual([liked.id]);
+    const made = await g.preferences.create("person:soham", "ide", "company:neo4j");
+    const flipped = await g.preferences.create("person:soham", "ide", "company:neo4j", { stance: "disinterest" });
+    await g.preferences.delete(flipped.id);
+    expect((await g.preferences.get(made.id))!.is_current).toBe(true);
+  });
+
+  it.each([undefined, "2021-01-01"])(
+    "makes a stance whose rival was deleted current once a note states it (event_time %s)",
+    async (event_time) => {
+      const g = open();
+      await seed(g);
+      const liked = (await stateStance(g, "a")).pref;
+      const avoided = (await stateStance(g, "b", "disinterest")).pref;
+      await g.sources.retire("a");
+      await g.preferences.delete(avoided.id);
+      expect(await currentIds(g)).toEqual([]);
+      const stated = await stateStance(g, "c", "preference", event_time ? { event_time } : {});
+      expect([stated.pref.id, stated.codes]).toEqual([liked.id, []]);
+      expect(await currentIds(g)).toEqual([liked.id]);
+    },
+  );
 
   it("reasserts a superseded preference on a changed insert from now, not its old event time", async () => {
     const g = open();

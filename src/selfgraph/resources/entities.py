@@ -16,7 +16,7 @@ from ..models import (
     DeleteResult,
     Entity,
     EntityMatch,
-    Evidence,
+    EvidenceRecord,
     InsertResult,
     InsertWarning,
     JsonValue,
@@ -199,8 +199,8 @@ class Entities(Resource):
 
         Returns:
             each entity with its score and whether its name, an alias, a similar name, or the
-            external id matched; highest score first, then by id. An entity only removed or replaced sources
-            state, with no current relation, is left out.
+            external id matched; highest score first, then declarations before call sites, then by id. An entity
+            only removed or replaced sources state, with no current relation, is left out.
         """
         check_options("entities.find", options, ["external_id", "type", "fuzzy", "limit"])
         if name is None and external_id is None:
@@ -240,13 +240,13 @@ class Entities(Resource):
 
     async def evidence(
         self, id: str, *, cursor: str | None = None, limit: int = DEFAULT_PAGE_LIMIT, **options: Unpack[_NoOptions]
-    ) -> Page[Evidence]:
+    ) -> Page[EvidenceRecord]:
         """List the evidence records supporting an entity, one per source, version, chunk, and quote.
 
         @param id (str): the entity id.
         @param cursor (str | None): the cursor from a previous page, or None to start.
         @param limit (int): page size.
-        @return (Page[Evidence]): evidence ordered by evidence id; raises NotFoundError for an unknown entity.
+        @return (Page[EvidenceRecord]): evidence ordered by evidence id; raises NotFoundError for an unknown entity.
         """
         check_options("entities.evidence", options, ["cursor", "limit"])
         return await self._page(_ops.list_evidence, id, kind="entity", cursor=cursor, limit=limit)
@@ -362,8 +362,8 @@ class Entities(Resource):
         change it.
 
         This is a read-modify-write, serialized per entity on the transactional backends
-        (Neo4j, Memgraph). The auto-commit backends (HydraDB, Kuzu, FalkorDB) run one
-        write at a time per graph object, so concurrent updates in one process all apply;
+        (Neo4j, Memgraph). The auto-commit backends (HydraDB, Kuzu, LadybugDB, FalkorDB)
+        run one write at a time per graph object, so concurrent updates in one process all apply;
         writers in separate processes are not serialized there and can lose updates.
 
         A type that differs only in case or spacing keeps the stored type; with a schema, a
@@ -392,7 +392,7 @@ class Entities(Resource):
 
         Every id is read and every field checked before anything is written, so a missing entity or an invalid
         field leaves the batch unwritten. Each id may appear once. On the auto-commit backends (HydraDB, Kuzu,
-        FalkorDB) a store failure partway through the writes can leave earlier batches written.
+        LadybugDB, FalkorDB) a store failure partway through the writes can leave earlier batches written.
 
         @param updates (list[Mapping[str, Any]]): each entity's id with the fields update takes (name, type,
             aliases, external_ids, properties, remove_aliases, remove_properties).

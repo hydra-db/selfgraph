@@ -206,18 +206,19 @@ def type_name(value: object) -> str:
     return type(value).__name__
 
 
-def _require_str(label: str, value: object) -> None:
+def _require_str(label: str, value: object, field: str | None = None) -> None:
     """Validate a value is a non-empty string with no control or surrogate characters.
 
     @param label (str): the field name for the error message.
     @param value (object): the value to check.
+    @param field (str | None): the argument at fault, for the error's field.
     @return (None): nothing; raises ValidationError when not a clean, non-empty string.
     """
     if not isinstance(value, str):
-        raise ValidationError(f"{label} must be a string, got {type_name(value)}")
+        raise ValidationError(f"{label} must be a string, got {type_name(value)}", field=field)
     if _is_blank(value):
-        raise ValidationError(f"{label} cannot be empty")
-    _require_no_control(label, value)
+        raise ValidationError(f"{label} cannot be empty", field=field)
+    _require_no_control(label, value, field)
 
 
 def _require_unit(label: str, value: object, *, finite: bool = False, field: str | None = None) -> None:
@@ -243,20 +244,21 @@ def _require_namespace(value: object) -> None:
     @param value (object): the namespace.
     @return (None): nothing; raises ValidationError on a bad namespace.
     """
-    _require_str("namespace", value)
+    _require_str("namespace", value, "namespace")
     if value != value.strip():  # type: ignore[union-attr]
-        raise ValidationError("namespace cannot start or end with whitespace")
+        raise ValidationError("namespace cannot start or end with whitespace", field="namespace")
 
 
-def _require_no_control(label: str, value: str) -> None:
+def _require_no_control(label: str, value: str, field: str | None = None) -> None:
     """Reject text holding a control or surrogate character.
 
     @param label (str): the field name for the error message.
     @param value (str): the text to check.
+    @param field (str | None): the argument at fault, for the error's field.
     @return (None): nothing; raises ValidationError when a control or surrogate character is present.
     """
     if _has_control(value):
-        raise ValidationError(f"{label} cannot contain control or surrogate characters")
+        raise ValidationError(f"{label} cannot contain control or surrogate characters", field=field)
 
 
 _WS = re.compile(r"\s+")
@@ -265,6 +267,9 @@ _MARK = LazyPattern(f"[{MARK_CLASS}]")
 _FORMAT = LazyPattern(f"[{FORMAT_CLASS}]")
 _PUNCT = LazyPattern(rf"[^{WORD_CLASS}\s{MARK_CLASS}{SYMBOL_CLASS}]+")
 _SYMBOL = LazyPattern(f"[{SYMBOL_CLASS}]+")
+_LEGAL_SPA = re.compile(r"(?<![^\s,])(?:SpA|S\.[Pp]\.A)\.?$")
+_ALNUM = LazyPattern(f"[{ALNUM_CLASS}]")
+_APOSTROPHE = LazyPattern(f"(?<=[{WORD_CLASS}{MARK_CLASS}])['\u2019](?=[{WORD_CLASS}])")
 _HIDDEN = re.compile("[\u00ad\u17b4\u17b5\u200b\u2060\u3164\ufeff\uffa0]")
 _TRADE_MARKS = re.compile("[\u00a9\u00ae\u2120\u2122]")
 _NON_IDENT = LazyPattern(rf"[^{WORD_CLASS}{MARK_CLASS}]+")
@@ -299,6 +304,14 @@ _ENTITY_SUFFIXES = frozenset(
         "ag",
         "sa",
         "nv",
+        "sas",
+        "pty",
+        "kk",
+        "bv",
+        "ab",
+        "oy",
+        "srl",
+        "pvt",
         "the",
     }
 )
@@ -466,16 +479,27 @@ def _undot_suffix(match: re.Match[str]) -> str:
     return joined if joined in _ENTITY_SUFFIXES else match.group()
 
 
+def _cut_legal_spa(name: str) -> str:
+    """Cut the Italian legal form from the end of a name, only as written SpA, S.p.A., or S.P.A., so Day Spa keeps spa.
+
+    @param name (str): the stripped name, before folding.
+    @return (str): the name without the legal form, or unchanged when it has none or nothing else is left.
+    """
+    match = _LEGAL_SPA.search(name)
+    return name[: match.start()] if match and _ALNUM.search(name[: match.start()]) else name
+
+
 def _canonical_name(type: str, name: str) -> str:
     """Canonicalise an entity name so cross-document surface variants collapse.
 
     @param type (str): the entity type, which scopes suffix and article stripping.
     @param name (str): the raw entity name.
-    @return (str): the canonical hyphenated form; a spelled word-leading dot stays one word with the word after it,
-        so suffix stripping keeps .Co as dot-co.
+    @return (str): the canonical hyphenated form; an apostrophe inside a word is dropped, so O'Reilly is oreilly, and a
+        spelled word-leading dot stays one word with the word after it, so suffix stripping keeps .Co as dot-co.
     """
     name = _FORMAT.sub("", name)
-    folded = _fold_name(_TRADE_MARKS.sub("", name).strip())
+    stripped = _TRADE_MARKS.sub("", name).strip()
+    folded = _APOSTROPHE.sub("", _fold_name(_cut_legal_spa(stripped) if _is_org_type(type) else stripped))
     if _is_org_type(type):
         folded = _DOTTED.sub(_undot_suffix, folded)
     words: list[str] = []

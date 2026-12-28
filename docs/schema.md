@@ -30,7 +30,7 @@ The schema defines types; stored items only name them. `EntityType` and
 are the plain type names on stored items, such as `"Person"` or `"WORKS_AT"`.
 Without a schema, any name is accepted.
 
-### Schema versions
+## Schema versions
 
 `version` is optional. When the schema passed and the stored one both have a
 `version` made of dot-separated digits, such as `"2"` or `"1.4.0"`, they are
@@ -102,7 +102,8 @@ the keys for each surface.
         {"name": "Company", "aliases": ["org"], "synonyms": ["employer"]}
     ],
     "relations": [
-        {"type": "WORKS_AT", "from": {"types": ["Person"], "max_count": 1},
+        {"type": "WORKS_AT", "aliases": ["employed by"],
+         "from": {"types": ["Person"], "max_count": 1},
          "to": {"types": ["Company"], "min_count": 1}}
     ]
 }
@@ -300,7 +301,9 @@ result full of `dropped_off_schema` warnings.
 | `relation_reasserted` | `relations.create` recreated a relation a contradiction retired, as its next revision. Logged on the `selfgraph` logger. |
 | `dropped_off_schema` | In strict mode, `insert.text` dropped an extracted item that breaks the schema or references a dropped one. |
 | `entity_merged` | Entity resolution folded an entity into another. See [Entity resolution](resolution.md). |
+| `outcome_in_alternatives` | A decision listed its outcome among its alternatives, so that alternative was dropped. |
 | `merge_self_loop` | A merge would have joined both ends of a relation, so the relation was dropped. Unmerging restores it. |
+| `stored_kept` | A source gave other values to a [decision written by hand](resources.md#decisions), which keeps its own. |
 | `certified_kept` | A [certified](trust.md#certification) relation stayed current where a contradiction or a replaced source would have retired it. |
 | `certified_dropped` | A write, an insert or `relations.update`, changed a certified relation, so its new revision is not certified. |
 | `certified_deleted` | A relation or entity delete removed a certified relation. Returned in the delete result. |
@@ -512,7 +515,7 @@ page at a time, writes nothing, and calls no LLM.
 
 ```python
 draft = await graph.suggest_schema()                  # TypeScript: await graph.suggestSchema()
-missing = await graph.suggest_schema(extend=True)     # { extend: true }
+missing = await graph.suggest_schema(extend=True)     # { extend: true }; needs a graph schema
 common = await graph.suggest_schema(min_count=3)      # { min_count: 3 }
 found = await graph.suggest_schema(counts=True)       # { counts: true }
 found.counts.entities["Person"].properties            # {"age": 998, "agee": 1}

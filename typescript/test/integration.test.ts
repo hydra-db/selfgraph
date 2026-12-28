@@ -6,7 +6,15 @@ import neo4j from "neo4j-driver";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as chunking from "../src/chunking.js";
 import { maskUri, redactUri, requireEncodedUserinfo, splitScheme, surfaceHint } from "../src/errors.js";
-import type { Extractor, GraphPrimitives, GraphStore, JsonObject, Relation, Strategy } from "../src/index.js";
+import type {
+  Extractor,
+  GraphPrimitives,
+  GraphStore,
+  JsonObject,
+  Relation,
+  RetrieveOptions,
+  Strategy,
+} from "../src/index.js";
 import {
   ConflictError,
   CypherStore,
@@ -1493,7 +1501,7 @@ function suite(spec: StoreSpec) {
         ["thing:sam-altman", "thing:altman", "thing:globex"],
       ],
       ["OpenAI's 2023 plan named OpenAI 2023. It's late.", ["thing:openai-2023"]],
-      ["Sam Altman's Board met James' team.", ["thing:sam-altman-s-board", "thing:james"]],
+      ["Sam Altman's Board met James' team.", ["thing:sam-altmans-board", "thing:james"]],
     ];
     for (const [text, expected] of cases) {
       const res = await graph.insert.text(text, { source_id: "possessive" });
@@ -2506,6 +2514,24 @@ describe("write retry", () => {
 describe("store setup errors", () => {
   const err = (code: string, message: string) => Object.assign(new Error(message), { code });
 
+  it("says no credentials were given when a Bolt store without auth fails its login", async () => {
+    const messages: string[] = [];
+    for (const auth of [undefined, "neo4j:pw"]) {
+      const store = new CypherStore("bolt://h:1", { auth });
+      const refused = err("Neo.ClientError.Security.Unauthorized", "invalid credentials");
+      Object.assign(store, {
+        session: () => ({ run: () => ({ keys: () => Promise.reject(refused) }), close: async () => {} }),
+      });
+      const caught = await (store as unknown as { _run(q: string): Promise<unknown> })._run("RETURN 1").catch((e) => e);
+      await store.close();
+      messages.push(`${(caught as StoreError).code}: ${(caught as StoreError).message}`);
+    }
+    expect(messages).toEqual([
+      "store_auth_failed: authentication failed for bolt://h:1: no credentials were given; pass the auth option (or SELFGRAPH_AUTH)",
+      "store_auth_failed: authentication failed for bolt://h:1: check the token/password",
+    ]);
+  });
+
   it("maps Bolt login, missing-database, and unreachable errors to plain messages", () => {
     const auth = err("Neo.ClientError.Security.Unauthorized", "{neo4j_code: ...} invalid credentials");
     expect(boltError(auth, "bolt://h:1", "default")?.message).toBe(
@@ -3397,6 +3423,31 @@ describe("property values", () => {
     expect(tiny.subgraph.entities.length).toBeGreaterThan(0);
     expect(tiny.context.split("\n")).toHaveLength(1);
     expect((await h.retrieve("A")).seeds.map((s) => s.id)).toEqual(["person:a"]);
+  });
+
+  it("a seed matched only on a property number gives way to a word match", async () => {
+    const g = open();
+    const ann = { type: "Person", name: "Ann", properties: { phone: "555 2024" } };
+    await g.insert.facts({ entities: [{ type: "Report", name: "Revenue report" }, ann] });
+    const seeds = (await g.retrieve("revenue in 2024")).seeds;
+    expect(seeds.map((s) => [s.id, s.matched])).toEqual([["report:revenue-report", ["revenue"]]]);
+    expect((await g.retrieve("2024")).seeds.map((s) => [s.id, s.matched])).toEqual([["person:ann", ["2024"]]]);
+  });
+
+  it("property numbers do not take the places of word matches or drop embedding seeds", async () => {
+    const embed = async (texts: string[]) => texts.map((t) => (/phone|revenue 2024/.test(t) ? [1, 0] : [0, 1]));
+    const g = open({ embedder: { embed } });
+    const ann = { type: "Person", name: "Ann", properties: { line: "phone 2024" } };
+    const name = "Revenue report for every region and quarter of the year";
+    await g.insert.facts({ entities: [ann, { type: "Report", name }] });
+    const report = "report:revenue-report-for-every-region-and-quarter-of-the-year";
+    const seeds = async (query: string, options: RetrieveOptions) =>
+      (await g.retrieve(query, options)).seeds.map((s) => s.id);
+    expect(await seeds("revenue 2024", { k: 1, seeds: "bm25" })).toEqual([report]);
+    expect(await seeds("2024", { k: 1, seeds: "bm25" })).toEqual(["person:ann"]);
+    const hits = (await g.search("revenue 2024", { k: 1, kinds: ["entity"], seeds: "bm25" })).hits;
+    expect(hits.map((h) => h.id)).toEqual(["person:ann"]);
+    expect((await seeds("revenue 2024", { seeds: "embeddings" })).sort()).toEqual(["person:ann", report]);
   });
 
   it("rejects empty updates, bad list filters, and missing endpoints, and clears named fields", async () => {

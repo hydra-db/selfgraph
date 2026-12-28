@@ -413,6 +413,36 @@ def test_retrieve_ranks_a_passage_by_the_plural_form_of_a_query_word():
     assert _passages(run(g.retrieve("Ann poems")).context)[0] == "SOURCE | Ann reads one poem."
 
 
+def test_a_seed_matched_only_on_a_property_number_gives_way_to_a_word_match():
+    g = fresh_graph("weak-numbers")
+    ann = {"type": "Person", "name": "Ann", "properties": {"phone": "555 2024"}}
+    run(g.insert.facts({"entities": [{"type": "Report", "name": "Revenue report"}, ann]}))
+    seeds = run(g.retrieve("revenue in 2024")).seeds
+    assert [(s.id, s.matched) for s in seeds] == [("report:revenue-report", ["revenue"])]
+    assert [(s.id, s.matched) for s in run(g.retrieve("2024")).seeds] == [("person:ann", ["2024"])]
+
+
+@pytest.mark.parametrize("indexed", [True, False])
+def test_property_numbers_do_not_take_the_places_of_word_matches_or_drop_embedding_seeds(indexed, monkeypatch):
+    if not indexed:
+        monkeypatch.setattr("selfgraph.retrieval._SEED_INDEX_MAX", 0)
+
+    class Calls:
+        async def embed(self, texts):
+            return [[1.0, 0.0] if "phone" in t or "revenue 2024" in t else [0.0, 1.0] for t in texts]
+
+    g = fresh_graph("weak-numbers-k", embedder=Calls())
+    ann = {"type": "Person", "name": "Ann", "properties": {"line": "phone 2024"}}
+    name = "Revenue report for every region and quarter of the year"
+    run(g.insert.facts({"entities": [ann, {"type": "Report", "name": name}]}))
+    report = "report:revenue-report-for-every-region-and-quarter-of-the-year"
+    assert [s.id for s in run(g.retrieve("revenue 2024", k=1, seeds="bm25")).seeds] == [report]
+    assert [s.id for s in run(g.retrieve("2024", k=1, seeds="bm25")).seeds] == ["person:ann"]
+    assert [h.id for h in run(g.search("revenue 2024", k=1, kinds=("entity",), seeds="bm25")).hits] == ["person:ann"]
+    found = {s.id for s in run(g.retrieve("revenue 2024", seeds="embeddings")).seeds}
+    assert found == {"person:ann", report}
+
+
 def test_tiny_budgets_cut_to_fit_and_one_letter_names_seed():
     g = fresh_graph("q4")
     run(g.entities.create("A", "Person", id="person:a"))
@@ -1107,9 +1137,9 @@ def test_collect_passages_reads_each_version_batch_once(monkeypatch):
     calls = []
     real = retrieval._chunk_texts
 
-    async def counting(graph, ns, versions):
+    async def counting(graph, ns, versions, **kwargs):
         calls.append(len(versions))
-        return await real(graph, ns, versions)
+        return await real(graph, ns, versions, **kwargs)
 
     monkeypatch.setattr(retrieval, "_chunk_texts", counting)
     passages = run(retrieval._collect_passages(g, g.namespace, [entity], {entity.id: 0}, {"person150"}))

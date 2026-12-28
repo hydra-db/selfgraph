@@ -271,7 +271,14 @@ it("graph_diff returns stored changes and validates the window", async () => {
     { since: "1900-01-01", entity: "tool:anvil", timeline: true },
   );
   expect(timeline.events.map((e) => [e.change, e.record.id])).toEqual([["entity_created", "tool:anvil"]]);
-  expect(Object.keys(timeline).sort()).toEqual(["events", "limitations", "next_cursor", "since", "until"]);
+  expect(Object.keys(timeline).sort()).toEqual([
+    "events",
+    "limitation_codes",
+    "limitations",
+    "next_cursor",
+    "since",
+    "until",
+  ]);
 });
 
 it("retrieve sends context and seed ids, and the subgraph only on request", async () => {
@@ -280,13 +287,14 @@ it("retrieve sends context and seed ids, and the subgraph only on request", asyn
   const args = { query: "A", budget_tokens: 50 };
   const lean = await mcpOk<Record<string, unknown>>("retrieve", args);
   const full = await mcpOk<{
-    seeds: { id: string; score: number }[];
+    seeds: { id: string; score: number; matched: string[] }[];
     subgraph: { relations: { id: string }[] };
     context_records: unknown[];
   }>("retrieve", { ...args, include_subgraph: true });
   expect(Object.keys(lean)).toEqual(["reason", "query", "strategy", "seeds", "context", "tiers", "hubs", "conflicts"]);
   const { subgraph: _subgraph, context_records: _records, ...rest } = full;
-  expect(lean).toEqual({ ...rest, seeds: full.seeds.map(({ id, score }) => ({ id, score })) });
+  expect(lean).toEqual({ ...rest, seeds: full.seeds.map(({ id, score, matched }) => ({ id, score, matched })) });
+  expect((lean.seeds as { matched: string[] }[]).map((s) => s.matched)).toEqual([["a"]]);
   expect(full.subgraph.relations.map((r) => r.id)).toEqual(["relation:ab"]);
   const mermaid = await mcpOk<Record<string, unknown>>("retrieve", { ...args, format: "mermaid" });
   expect(mermaid.diagram).toContain("flowchart LR");
@@ -821,6 +829,10 @@ describe("MCP tools over Kuzu", () => {
       k: 1,
     });
     expect(found.hits.map((h) => h.id)).toEqual(["function:billing.chargecard"]);
+  });
+
+  it("names SQLite with the stores that roll a failed insert_facts batch back", () => {
+    expect(mcpTool("insert_facts").description).toContain("atomic on transactional backends (SQLite, Neo4j, Memgraph)");
   });
 
   it("skips a decision in search, and the search description points to retrieve", async () => {

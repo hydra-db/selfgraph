@@ -33,7 +33,8 @@ async def main() -> None:
             print(" -", company.name)
 
         result = await graph.retrieve("who runs Acme and what did they acquire")
-        print("\ncontext:\n", result.context)
+        print("\ncontext:")
+        print(result.context)
 
 
 asyncio.run(main())

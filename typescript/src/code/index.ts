@@ -30,7 +30,16 @@ import type { GraphPrimitives } from "../protocols.js";
 import { type Redactor, redactedWarning } from "../redact.js";
 import { type CodeImpactOptions, codeChangeImpact, codeImpact, neighbors } from "../retrieval.js";
 import { decodeEntity } from "../serde.js";
-import { checkOptions, keyHint, keysOf, parseTime, requireBool, requireInt, typeName } from "../validate.js";
+import {
+  checkOptions,
+  didYouMean,
+  keysOf,
+  parseTime,
+  requireBool,
+  requireInt,
+  suggestKey,
+  typeName,
+} from "../validate.js";
 import {
   type CommitFacts,
   commitFacts,
@@ -59,8 +68,13 @@ import { CONFIG_FILES, resolve } from "./resolve.js";
  * @param reason (string): why, after the source id, such as "no longer states them".
  * @return (InsertWarning[]): the other warnings, then the count, if any relation was retired.
  */
-function retiredNotes(path: string, warnings: InsertWarning[], retired: number, reason: string): InsertWarning[] {
-  const kept = warnings.filter((w) => w.code !== "fact_retired_by_source");
+export function retiredNotes(
+  path: string,
+  warnings: InsertWarning[],
+  retired: number,
+  reason: string,
+): InsertWarning[] {
+  const kept = warnings.filter((w) => w.code !== "fact_retired_by_source" || !w.message.startsWith("relation "));
   if (retired) {
     const noun = retired === 1 ? "1 relation was" : `${retired} relations were`;
     kept.push({
@@ -176,7 +190,7 @@ type SourceState = [Map<string, Record<string, unknown>>, Map<string, string[]>]
  * @param sourceIds (string[]): the source ids.
  * @return (Map<string, string[]>): each source's current version ids, for the sources that have any.
  */
-async function currentVersions(
+export async function currentVersions(
   store: GraphPrimitives,
   ns: string,
   sourceIds: string[],
@@ -497,7 +511,8 @@ export class Code {
     for (const language of selected ?? []) {
       if (!LANGUAGES.has(language)) {
         throw new ValidationError(
-          `unknown language ${pyRepr(language)}${keyHint(language, [...LANGUAGES.keys()], "languages")}`,
+          `unknown language ${pyRepr(language)}${didYouMean(suggestKey(language, [...LANGUAGES.keys()]))}` +
+            ` (valid languages: ${[...LANGUAGES.keys()].join(", ")})`,
         );
       }
     }

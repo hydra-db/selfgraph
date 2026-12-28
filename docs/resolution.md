@@ -133,6 +133,7 @@ the same distinguishing tokens (`distinct_names`). Id derivation is unaffected.
 | A dot that starts a word, read as the word `dot`, must match. | `.NET` and `NET` (but `.NET` and `Dot NET` can merge) |
 | When both names have several words, every word of the shorter one (of both, at equal length) needs a counterpart in the other. | `Katherine Zorkfuzzy` and `Katherine Zorkdefault` |
 | Without an LLM to confirm it, two one-word names, or two similar words, must differ by a misspelling, not only start alike. | `Austria` and `Australia`, `Niger` and `Nigeria`, `Bank of Austria` and `Bank of Australia` (but `Microsoft` and `Microsft` can merge) |
+| Without an LLM to confirm it, every word of both names needs a counterpart in the other, one-word names included, except an initial before another word and the corporate suffixes of [organization names](resources.md#ids). Names that differ only in where the words are split pass. | `Photoshop Pro` and `Photoshop`, `Windows 10 S` and `Windows 10`, `Mary Smith-Jones` and `Mary Smith`, `John Fitzgerald Kennedy` and `John Kennedy` (but `John F Kennedy` and `John Kennedy`, or `Wal Mart Stores` and `Walmart Stores`, can merge) |
 
 A counterpart is a word it starts with or that starts with it, such as `Jon` and
 `Jonathan` or the initial `J`. It can also be a word whose Jaro-Winkler
@@ -154,6 +155,11 @@ Examples:
   below the default 0.92. They merge only with a lower threshold, such as
   `DefaultResolver(fuzzy=True, threshold=0.85)`, or when an `LLMResolver`
   confirms them.
+
+Spelling alone never ties a nickname or an acronym to the full name, so `Bob Smith`
+and `Robert Smith`, or `IBM` and `International Business Machines`, stay two
+entities under `fuzzy`. Give one an alias that names the other, the same external
+id, or join them with [`entities.merge`](#merging-stored-entities-by-hand).
 
 ## LLMResolver
 
@@ -225,8 +231,9 @@ confidence, reason }`, or `{ target_id: null }` for no merge.
 - `result.entities` lists each stored entity once, at its first input's
   position.
 
-Each merge adds a record to `result.merges` and an `entity_merged` warning with
-the id in its `merge_id`:
+Each merge adds a record to `result.merges`. A new merge also adds an
+`entity_merged` warning with the id in its `merge_id`; an insert that repeats a
+stored merge does not:
 
 ```text
 entity person:jd merged into person:jane-doe (alias, confidence 0.95, merge id entitymerge:...); undo with unmerge
@@ -283,8 +290,8 @@ absorbed id would fold them, so unmerging restores them too.
 - Never brings back a fact a [replaced source](inserting.md#replacing-a-source) withdrew
   or [`relations.end`](resources.md#ending-a-relation) ended.
   One stated by hand after that stays current.
-- Makes current again what the merge retired on the survivor: relations retired by a
-  `max_count` cap, a contradiction, or the [LLM judge](schema.md#llm-judged-contradictions),
+- Makes current again what the merge retired: relations retired by a `max_count` cap
+  that their endpoint is no longer over, by a contradiction, or the [LLM judge](schema.md#llm-judged-contradictions),
   and preferences superseded by a moved opposite stance.
 - Retires again a preference that only `entities.merge` had made current, unless it was
   stated again after the merge.
@@ -384,7 +391,8 @@ Each match is `{entity, score, matched}`:
 | `name` or `alias` | They are equal only once accents on Latin letters are dropped: `Jose Muller` finds `José Müller`. | 0.95 |
 | `similarity` | Only with `fuzzy`: the lexical similarity of the names reaches 0.92 and `distinct_names` keeps them together. | the similarity |
 
-Matches come highest score first, then by id. `type` keeps one type and its
+Matches come highest score first, then declarations before `CallSite` entities, then by id, so a function
+comes before the calls that use its name. `type` keeps one type and its
 schema subtypes, ignoring case, and a schema alias matches its type. Deleted entities are never returned,
 and neither is an entity whose evidence all comes from replaced source versions
 and that no current relation names, such as a function of a deleted file.

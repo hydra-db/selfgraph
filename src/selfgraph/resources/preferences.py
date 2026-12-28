@@ -179,8 +179,8 @@ class Preferences(Resource):
         None keeps a field; name it in clear to remove its value instead.
 
         This is a read-modify-write, serialized per preference on the transactional
-        backends (Neo4j, Memgraph). The auto-commit backends (HydraDB, Kuzu, FalkorDB) run one
-        write at a time per graph object, so concurrent updates in one process all apply;
+        backends (Neo4j, Memgraph). The auto-commit backends (HydraDB, Kuzu, LadybugDB, FalkorDB)
+        run one write at a time per graph object, so concurrent updates in one process all apply;
         writers in separate processes are not serialized there and can lose updates.
 
         @param id (str): the preference id.
@@ -226,6 +226,8 @@ class Preferences(Resource):
 
     async def delete(self, id: str, **options: Unpack[_NoOptions]) -> DeleteResult:
         """Delete a preference and every version of it.
+
+        The opposite stance it retired is current again when a current source or a hand write still states it.
 
         @param id (str): the preference id.
         @return (DeleteResult): the count of preference versions removed; raises NotFoundError when the id is unknown.

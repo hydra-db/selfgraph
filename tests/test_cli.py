@@ -148,7 +148,7 @@ def test_relation_create_update_versions(capsys):
     t_entities(g, "a", "b")
     assert cli(g, ["relation", "create", "t:a", "KNOWS", "t:b", "--id", "relation:r1"], capsys)["id"] == "relation:r1"
     assert cli(g, ["relation", "update", "relation:r1", "--set", "weight=2"], capsys)["properties"]["weight"] == 2
-    assert [v["revision"] for v in cli(g, ["relation", "versions", "relation:r1"], capsys)] == [2, 1]
+    assert [v["revision"] for v in cli(g, ["relation", "versions", "relation:r1"], capsys)["items"]] == [2, 1]
 
 
 @skip_on_generic
@@ -276,7 +276,7 @@ def _subcommands(parser):
         (
             [],
             {"SELFGRAPH_PROMPTS": '{"entities": {"system": "s", "user": "{text}"}}'},
-            "error[invalid_argument]: invalid prompts: entities.version: field required\n",
+            "error[invalid_argument]: invalid prompts: entities.version: field required (from SELFGRAPH_PROMPTS)\n",
         ),
         (["--instructions", "{nope"], {}, "invalid JSON in the inline instructions"),
         (["--instructions", "/nonexistent/instructions.json"], {}, "cannot read"),
@@ -467,6 +467,21 @@ def test_misspelt_env_warns_and_drop_namespace_refuses(capsys, monkeypatch, tmp_
     assert [n["namespace"] for n in json.loads(listing.out)["namespaces"]] == ["default", "work"]
     assert listing.err == (
         "warning: SELFGRAPH_READONLY is not a selfgraph setting and is ignored; did you mean 'SELFGRAPH_READ_ONLY'?\n"
+    )
+
+
+def test_mcp_warns_about_host_port_and_transport_variables(capsys, monkeypatch):
+    import selfgraph.mcp.server as srv
+
+    monkeypatch.setattr(srv, "run_stdio", lambda settings, **schedule: None)
+    for key in ("HOST", "PORT", "TRANSPORT"):
+        monkeypatch.setenv(f"SELFGRAPH_{key}", "x")
+    assert main(["--store", "kuzu", "--uri", "x.kuzu", "version"]) == 0
+    assert capsys.readouterr().err == ""
+    assert main(["--store", "kuzu", "--uri", "x.kuzu", "mcp"]) == 0
+    assert capsys.readouterr().err == "".join(
+        f"warning: SELFGRAPH_{key.upper()} is not a selfgraph setting and is ignored; did you mean '--{key}'?\n"
+        for key in ("host", "port", "transport")
     )
 
 
@@ -735,6 +750,16 @@ def test_schema_formats_default_to_neo4j_and_bare_schema_hints(capsys, tmp_path)
     captured = capsys.readouterr()
     assert json.loads(captured.out) is None
     assert "no schema set; pass --schema FILE or SELFGRAPH_SCHEMA" in captured.err
+
+
+def test_versions_print_one_page(capsys):
+    g = fresh_graph("cli-versions")
+    t_entities(g, "a", "b")
+    rel = cli(g, ["relation", "create", "t:a", "KNOWS", "t:b"], capsys)["id"]
+    pref = cli(g, ["preference", "create", "t:a", "likes", "t:b"], capsys)["id"]
+    for kind, record in (("relation", rel), ("preference", pref)):
+        out = cli(g, [kind, "versions", record], capsys)
+        assert ([v["id"] for v in out["items"]], out["next_cursor"]) == ([record], None)
 
 
 def test_updates_need_a_change_and_clear_named_fields(capsys):
@@ -1058,7 +1083,7 @@ def test_a_non_utf8_input_file_reports_a_coded_error(capsys, tmp_path):
     assert (
         f"error[invalid_argument]: cannot read {str(bad)!r}: not valid UTF-8; save the file as UTF-8 and try again"
     ) in err
-    assert "field: path" in err
+    assert "field: schema" in err
     assert "Traceback" not in err
 
 
@@ -1089,7 +1114,7 @@ def test_a_non_utf8_stdin_schema_reports_a_coded_error_under_surrogateescape():
     assert result.returncode == 2, result.stderr
     err = result.stderr.decode("utf-8", "replace")
     assert "error[invalid_argument]: cannot read '-': not valid UTF-8" in err
-    assert "field: path" in err
+    assert "field: schema" in err
     assert "Traceback" not in err
 
 
@@ -1327,7 +1352,9 @@ def test_evidence_commands_and_parity_flags(capsys, tmp_path):
     cli(g, ["relation", "update", "relation:ab", "--set", "w=2", "--evidence", evidence], capsys)
     quotes = {e["source_id"]: e["quote"] for e in cli(g, ["relation", "evidence", "relation:ab"], capsys)["items"]}
     assert quotes == {"s1": None, "s2": None, "doc-1": "A knows B"}
-    assert [v["revision"] for v in cli(g, ["relation", "versions", "relation:ab", "--oldest-first"], capsys)] == [1, 2]
+    assert [
+        v["revision"] for v in cli(g, ["relation", "versions", "relation:ab", "--oldest-first"], capsys)["items"]
+    ] == [1, 2]
     created = cli(g, ["relation", "create", "t:b", "LIKES", "t:a", "--evidence", f"[{evidence}]"], capsys)
     assert cli(g, ["relation", "evidence", created["id"]], capsys)["items"][0]["source_id"] == "doc-1"
     result = cli(g, ["retrieve", "who", "knows", "B", "--k", "5"], capsys)

@@ -36,7 +36,8 @@ from ..models import (
     _NoOptions,
     as_input,
     check_options,
-    key_hint,
+    did_you_mean,
+    suggest_key,
 )
 from ..protocols import GraphPrimitives
 from ..retrieval import followed
@@ -81,7 +82,7 @@ def _retired(path: str, warnings: list[InsertWarning], retired: int, reason: str
     @param reason (str): why, after the source id, such as "no longer states them".
     @return (list[InsertWarning]): the other warnings, then the count, if any relation was retired.
     """
-    kept = [w for w in warnings if w.code != "fact_retired_by_source"]
+    kept = [w for w in warnings if w.code != "fact_retired_by_source" or not w.message.startswith("relation ")]
     if retired:
         noun = "1 relation was" if retired == 1 else f"{retired} relations were"
         message = f"{noun} retired: source {path} {reason}; its source_diff.retired lists them"
@@ -311,7 +312,8 @@ class Code:
         for language in selected or []:
             if language not in LANGUAGES:
                 raise ValidationError(
-                    f"unknown language {language!r}{key_hint(language, list(LANGUAGES), 'languages')}"
+                    f"unknown language {language!r}{did_you_mean(suggest_key(language, list(LANGUAGES)))}"
+                    f" (valid languages: {', '.join(LANGUAGES)})"
                 )
         patterns = _strings("ignore", ignore) or []
         bounds = check_limits(limits)

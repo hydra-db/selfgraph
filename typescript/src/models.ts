@@ -7,6 +7,7 @@ import { STANCES } from "./labels.js";
 import { Redactor } from "./redact.js";
 import {
   didYouMean,
+  hasControl,
   isBlank,
   isUnstorable,
   keyHint,
@@ -131,6 +132,11 @@ export interface Evidence {
   alignment: QuoteAlignment | null;
 }
 
+export interface EvidenceRecord extends Evidence {
+  /** False once the source was retired or its text replaced, so it no longer states the fact. */
+  is_current: boolean;
+}
+
 export const EvidenceSchema = z.object({
   source_id: z.string(),
   source_version: z.string(),
@@ -180,6 +186,8 @@ export interface Certification {
   at: Date;
   /** When the certification ended; null while it is in force. */
   until: Date | null;
+  /** Why the relation was certified, if a reason was given. */
+  note: string | null;
 }
 
 export interface Correction {
@@ -525,6 +533,7 @@ export interface GraphDiff {
   entities_deleted: Tombstone[];
   relations_deleted: Tombstone[];
   limitations: string[];
+  limitation_codes: string[];
   next_cursor: string | null;
 }
 
@@ -877,6 +886,15 @@ export const CertificationInput = z
     }),
     at: optDate,
     until: optDate,
+    note: nullable(z.string()).transform((value) => {
+      if (value !== null && !pyStrip(value)) {
+        throw new ValidationError("certification note must be a non-empty string");
+      }
+      if (value !== null && hasControl(value, true)) {
+        throw new ValidationError("certification note cannot contain control or surrogate characters");
+      }
+      return value;
+    }),
   })
   .transform((value) => {
     if (value.at === null) throw new ValidationError("certification at must be a datetime or ISO 8601 text");
@@ -1122,10 +1140,20 @@ export interface ParsedDocument {
   metadata: JsonObject;
 }
 
+export interface ScoreParts {
+  words: number | null;
+  substring: number | null;
+  phrase: number | null;
+  embedding: number | null;
+  rerank: number | null;
+}
+
 export interface RetrievalSeed {
   id: string;
   score: number;
+  matched: string[];
   entity: Entity | null;
+  parts?: ScoreParts;
 }
 
 export interface Subgraph {
@@ -1140,9 +1168,13 @@ export interface ContextEvidence {
   kind: "passage" | "relation" | "preference" | "decision" | "entity";
   id: string;
   text: string;
+  labels?: ContextLabel[];
   source_id: string | null;
   source_version: string | null;
   source_ids: string[];
+  metadata?: JsonObject | null;
+  start_offset?: number | null;
+  end_offset?: number | null;
 }
 
 export type CitationEvidence =
@@ -1164,6 +1196,10 @@ export interface ContextRecord {
   source_id: string | null;
   source_version: string | null;
   source_ids: string[];
+  metadata?: JsonObject | null;
+  start_offset?: number | null;
+  end_offset?: number | null;
+  score?: number | null;
 }
 
 export interface ContextData {
@@ -1221,6 +1257,7 @@ export interface SearchHit {
   matched: string[];
   entity: Entity | null;
   passage: SearchPassage | null;
+  parts?: ScoreParts;
 }
 
 export interface SearchResult {
@@ -1355,8 +1392,9 @@ export interface Readiness {
   namespace: string;
   reachable: boolean;
   error: string | null;
+  error_code: string | null;
   has_schema: boolean;
-  counts: Partial<ReadinessCounts>;
+  counts: ReadinessCounts | null;
   lint: LintIssue[];
 }
 

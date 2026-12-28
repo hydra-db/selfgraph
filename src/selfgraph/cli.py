@@ -16,7 +16,7 @@ import stat
 import sys
 import time
 from collections import Counter
-from collections.abc import AsyncIterator, Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from operator import attrgetter
 from pathlib import Path
@@ -43,6 +43,7 @@ from ._install import (
     plan_install,
     server_command,
 )
+from ._serde import json_iso
 from ._telemetry import set_entrypoint
 from .citations import CitationEvidence, check_citations
 from .code._changes import git_diff, stale_files
@@ -63,17 +64,20 @@ from .errors import (
 from .extraction.chunking import CHUNKINGS
 from .ids import _has_surrogate
 from .llm.base import summarize_error
-from .mcp.server import bounded_sync
+from .mcp.server import bounded_code_index, bounded_impact, bounded_sync
 from .models import (
     CodeIndexResult,
     CodeLimits,
     InsertResult,
+    Page,
+    Relation,
     SourceDiff,
     Stance,
     Status,
     Subgraph,
     SyncResult,
     TimelineEvent,
+    Tombstone,
     did_you_mean,
     suggest_key,
 )
@@ -105,6 +109,7 @@ from .runtime import (
     misspelt_env,
     misspelt_env_text,
     namespace_listing,
+    naming_variable,
     parse_json,
     parse_time,
     present,
@@ -133,6 +138,7 @@ _JSON_VALUE = (
     "text"
 )
 _ISO = "ISO 8601 such as 2021, 2021-06, or 2021-06-01T09:00, no offset means UTC, or relative such as 7d"
+_EXPLAIN = "give each score its parts: word match, substring, phrase, embedding, and rerank"
 _AT_COMMIT = "read the code graph as indexed at this git commit, or at its nearest indexed ancestor"
 _QUERY_EXAMPLES = """examples, scoped to one namespace (stored property names differ per backend):
   Neo4j, Memgraph, FalkorDB:
@@ -509,6 +515,7 @@ async def _retrieve(graph, args):
         rerank=args.rerank,
         diversity=args.diversity,
         context_format=args.context_format,
+        explain=args.explain,
     )
     if result.reason is not None:
         _note(args, f"retrieve found no context: {result.reason}")
@@ -529,26 +536,36 @@ async def _drawn(walk, fmt: str):
 
 
 def _timeline_line(event: TimelineEvent) -> str:
-    """One timeline event as a CLI line: its known time, change kind, record id, and revision when it has one.
+    """One timeline event as a CLI line: its known time, change kind, record id, revision when it has one, and a
+    relation's endpoints and type.
 
     @param event (TimelineEvent): the event.
     @return (str): the line.
     """
     revision = getattr(event.record, "revision", None)
     tail = "" if revision is None else f" revision {revision}"
-    return f"{event.at.isoformat()} {event.change} {event.record.id}{tail}"
+    if isinstance(event.record, Relation | Tombstone) and event.change.startswith("relation_"):
+        tail += f": {event.record.from_entity} -[{event.record.type}]-> {event.record.to_entity}"
+    return f"{json_iso(event.at)} {event.change} {event.record.id}{tail}"
+
+
+async def _listed(call: Awaitable[list[Any]]) -> Page[Any]:
+    """A list result as one page with no next page, the shape every CLI list prints.
+
+    @param call (Awaitable[list[Any]]): the library call that returns the list.
+    @return (Page[Any]): the list as items, with next_cursor null.
+    """
+    return Page(items=await call)
 
 
 async def _diff(graph, args):
     result = await graph.diff(args.since, args.until, entity=args.entity, cursor=args.cursor, limit=args.limit)
-    events = result.timeline() if args.timeline else None
-    if args.json and events is not None and (args.limit is not None or args.cursor is not None):
-        return timeline_view(result)
     if args.json:
-        return result if events is None else events
+        return timeline_view(result) if args.timeline else result
+    events = result.timeline() if args.timeline else None
     for limitation in result.limitations:
         _note(args, limitation)
-    lines = [f"Changes ({result.since.isoformat()}, {result.until.isoformat()}]"]
+    lines = [f"Changes ({json_iso(result.since)}, {json_iso(result.until)}]"]
     more = [] if result.next_cursor is None else [f"Next cursor: {result.next_cursor}"]
     if events is not None:
         lines += [_timeline_line(e) for e in events]
@@ -722,7 +739,7 @@ def _add_versions(sub: argparse._SubParsersAction, resource: str, noun: str) -> 
     p = sub.add_parser("versions", help=f"list every version of a {noun}, newest first")
     p.add_argument("id")
     p.add_argument("--oldest-first", action="store_true", help="list the oldest version first")
-    p.set_defaults(func=lambda g, a: getattr(g, resource).versions(a.id, newest_first=not a.oldest_first))
+    p.set_defaults(func=lambda g, a: _listed(getattr(g, resource).versions(a.id, newest_first=not a.oldest_first)))
 
 
 def _inserted(result: _Logged) -> _Logged:
@@ -1193,6 +1210,7 @@ async def _sync_files(graph, args, folder: Path, scan: FolderScan, changed: Coll
             chunk_size=args.chunk_size,
             chunk_overlap=args.chunk_overlap,
             force=args.force,
+            dry_run=args.dry_run,
         )
     finally:
         _HOLD_LOGGED.reset(held)
@@ -1203,6 +1221,28 @@ async def _sync_files(graph, args, folder: Path, scan: FolderScan, changed: Coll
         files = len(given - {None})
         logging.getLogger("selfgraph").warning("%s: %s", code, f"{files} files: {message}" if files > 1 else message)
     return result
+
+
+async def _still_current(graph, args, folder: Path, scan: FolderScan) -> None:
+    """Without --remove-missing, warn on stderr about the synced files that are gone or now ignored.
+
+    @param graph (SelfGraph): the open graph.
+    @param args (argparse.Namespace): the parsed sync command.
+    @param folder (Path): the synced folder.
+    @param scan (FolderScan): the folder's scan.
+    @return (None): nothing.
+    """
+    if args.remove_missing:
+        return
+    plan = await sync_files(graph, folder, scan, (), remove_missing=True, dry_run=True)
+    gone = [source.source_id for source in plan.sources if source.status == "removed"]
+    if gone:
+        more = f" and {len(gone) - 5} more" if len(gone) > 5 else ""
+        logging.getLogger("selfgraph").warning(
+            "sources of files gone or now ignored stay current: %s%s; --remove-missing retires them",
+            ", ".join(gone[:5]),
+            more,
+        )
 
 
 def _changed_line(status: str, name: str, diff: SourceDiff | None) -> str:
@@ -1232,11 +1272,14 @@ async def _watch(graph, args) -> AsyncIterator[str]:
 
     @param graph (SelfGraph): the open graph.
     @param args (argparse.Namespace): the parsed sync command; watch_interval holds the poll seconds or None.
-    @return (AsyncIterator[str]): one line per source each sync added, updated, removed, or failed.
+    @return (AsyncIterator[str]): a line with the folder, its file count, and the poll seconds, then one line per source
+        each sync added, updated, removed, or failed.
     """
     folder = Path(args.directory)
     globs = [sync_glob(pattern) for pattern in args.glob or SYNC_GLOBS]
     seen: dict[str, tuple[int, int]] | None = None
+    files = len(scan_folder(folder, globs).found)
+    yield f"watching {args.directory}: {files} file{'' if files == 1 else 's'}, every {args.watch_interval or 2.0:g}s"
     while True:
         scan = scan_folder(folder, globs)
         found = scan.found
@@ -1245,6 +1288,8 @@ async def _watch(graph, args) -> AsyncIterator[str]:
         if seen is None or changed or gone:
             try:
                 result = await _sync_files(graph, args, folder, scan, changed)
+                if seen is None:
+                    await _still_current(graph, args, folder, scan)
             except Exception as exc:  # noqa: BLE001
                 logging.getLogger("selfgraph").warning("sync failed: %s", summarize_error(exc))
                 await asyncio.sleep(args.watch_interval or 2.0)
@@ -1275,6 +1320,7 @@ async def _sync(graph, args):
     if not args.watch:
         scan = scan_folder(folder, [sync_glob(pattern) for pattern in args.glob or SYNC_GLOBS])
         result = await _sync_files(graph, args, folder, scan, scan.found.keys())
+        await _still_current(graph, args, folder, scan)
         return bounded_sync(to_jsonable(result), args.full_result)
     async for line in _watch(graph, args):
         print(line, flush=True)
@@ -1371,8 +1417,8 @@ async def _code_impact(graph, args):
 
     @param graph (SelfGraph): the open graph.
     @param args (argparse.Namespace): the code impact arguments.
-    @return (ImpactResult | ChangeImpactResult): the impact, or the change impact for --diff and --since, with a notice
-        per file whose indexed text is not the one a work tree diff reads.
+    @return (dict[str, Any]): the impact, or the change impact for --diff and --since, with a notice per file whose
+        indexed text is not the one a work tree diff reads, bounded unless --full-result.
     """
     if [args.id, args.diff, args.since].count(None) != 2:
         raise ValidationError("code impact takes an id, --diff, or --since, exactly one of them", field="id")
@@ -1394,13 +1440,13 @@ async def _code_impact(graph, args):
                 f"{result.start.id!r} is a file, and impact found no calls to follow from it; pass --relation-type "
                 "IMPORTS, or the id of a declaration in it",
             )
-        return result
+        return bounded_impact(to_jsonable(result), args.full_result)
     revisions, field = (args.diff, "diff") if args.since is None else (f"{args.since}...HEAD", "since")
     diff = git_diff(revisions, field)
     result = await graph.code.change_impact(diff, **options)
     if ".." not in revisions:
         result.notices[:0] = await stale_files(graph, diff)
-    return result
+    return bounded_impact(to_jsonable(result), args.full_result)
 
 
 async def _code_commits(graph, args):
@@ -1423,7 +1469,8 @@ async def _code_index(graph, args):
 
     @param graph (SelfGraph): the open graph.
     @param args (argparse.Namespace): the parsed code index command.
-    @return (CodeIndexResult | None): the result, or None with --watch.
+    @return (dict[str, Any] | None): the result, whole for text output and --full-result, else bounded, or None
+        with --watch.
     """
     _check_watch(args)
     if args.watch and any(remote_name(root) is not None for root in args.directories):
@@ -1432,7 +1479,8 @@ async def _code_index(graph, args):
         result = _inserted(await graph.code.index(args.directories, **_code_options(args)))
         if not result.files:
             _note(args, "code index found no file it can index")
-        return result
+        full = args.full_result or getattr(args, "output", "json") == "text"
+        return bounded_code_index(to_jsonable(result), full)
     async for line in _code_watch(graph, args):
         print(line, flush=True)
 
@@ -1760,6 +1808,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="bearer token every HTTP request must send (default $SELFGRAPH_MCP_TOKEN, else a random one printed on "
         "stderr)",
     )
+    mcp.add_argument("--token-file", metavar="PATH", help="read the bearer token from this file instead of --token")
     mcp.add_argument(
         "--allowed-host",
         action="append",
@@ -1767,9 +1816,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="on a loopback host, also accept this Host or Origin name, such as a reverse proxy's public name "
         "(repeatable; default $SELFGRAPH_MCP_ALLOWED_HOSTS, comma-separated)",
     )
-    mcp.add_argument("--read-only", action="store_true", default=None, help=_READ_ONLY_HELP)
+    mcp.add_argument("--access-log", action="store_true", help="log each served HTTP request on stderr")
+    mcp.add_argument("--read-only", action=argparse.BooleanOptionalAction, default=None, help=_READ_ONLY_HELP)
     mcp.add_argument("--pin-namespace", action=argparse.BooleanOptionalAction, default=None, help=_PIN_HELP)
-    mcp.add_argument("--allow-remote-code", action="store_true", default=None, help=_REMOTE_CODE_HELP)
+    mcp.add_argument("--allow-remote-code", action=argparse.BooleanOptionalAction, default=None, help=_REMOTE_CODE_HELP)
     mcp.add_argument("--tools", help=_TOOLS_HELP)
     mcp.add_argument("--maintenance-every", metavar="INTERVAL", help=_MAINTENANCE_EVERY_HELP)
     mcp.add_argument("--maintenance-prune", metavar="JSON", help=_MAINTENANCE_PRUNE_HELP)
@@ -1779,7 +1829,7 @@ def build_parser() -> argparse.ArgumentParser:
     studio = sub.add_parser("studio", help=studio_help, description=f"{studio_help}; it serves 127.0.0.1 only")
     studio.add_argument("--port", default="4747", help="port on 127.0.0.1 (default 4747)")
     studio.add_argument("--no-open", action="store_true", help="print the link without opening a browser")
-    studio.add_argument("--read-only", action="store_true", default=None, help=_STUDIO_READ_ONLY_HELP)
+    studio.add_argument("--read-only", action=argparse.BooleanOptionalAction, default=None, help=_STUDIO_READ_ONLY_HELP)
     _add_globals(studio, nested=True, listed=True)
     studio.set_defaults(func=None)
     install_help = (
@@ -2005,6 +2055,7 @@ def build_parser() -> argparse.ArgumentParser:
     rt.add_argument("--context-format", default="prompt", help=f"context format: {', '.join(CONTEXT_FORMATS)}")
     rt.add_argument("--context-only", action="store_true", help="print only the context text, not the JSON result")
     rt.add_argument("--numbered", action="store_true", help="number each context record and list them in evidence")
+    rt.add_argument("--explain", action="store_true", help=_EXPLAIN)
     rt.set_defaults(func=_retrieve)
     cc = sub.add_parser(
         "check-citations",
@@ -2016,7 +2067,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     se = sub.add_parser("search", help="rank the entities and passages matching a query; unquoted words join")
     se.add_argument("query", nargs="+")
-    se.add_argument("--type", action="append", help="keep only entities of this type and its subtypes (repeatable)")
+    se.add_argument(
+        "--type",
+        action="append",
+        help="keep only entities of this type and its subtypes, passages stay unless --kind entity (repeatable)",
+    )
     se.add_argument("--kind", choices=KINDS, default=None, help="return only entities or only passages")
     se.add_argument("--k", type=int, default=20, help="most hits (default 20)")
     se.add_argument("--seeds", choices=LADDERS["seeds"], default=None, help="seeding tier (default: the level's)")
@@ -2024,6 +2079,7 @@ def build_parser() -> argparse.ArgumentParser:
     se.add_argument("--as-of", type=_time("as_of"), help=f"read the graph as of this time ({_ISO})")
     se.add_argument("--known-at", type=_time("known_at"), help=f"read only what the graph held at this time ({_ISO})")
     _add_window(se)
+    se.add_argument("--explain", action="store_true", help=_EXPLAIN)
     se.set_defaults(
         func=lambda g, a: g.search(
             _query_text(" ".join(a.query)),
@@ -2035,6 +2091,7 @@ def build_parser() -> argparse.ArgumentParser:
             as_of=a.as_of,
             known_at=a.known_at,
             **_window(a),
+            explain=a.explain,
         )
     )
 
@@ -2161,8 +2218,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="fail with scan_too_large past this many same-type name and alias pairs (default none)",
     )
     mu.set_defaults(
-        func=lambda g, a: g.maintenance.duplicate_entities(
-            type=a.type, threshold=a.threshold, limit=a.limit, max_comparisons=a.max_comparisons
+        func=lambda g, a: _listed(
+            g.maintenance.duplicate_entities(
+                type=a.type, threshold=a.threshold, limit=a.limit, max_comparisons=a.max_comparisons
+            )
         )
     )
 
@@ -2276,9 +2335,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--remove-missing",
         action="store_true",
         help=(
-            "retire the sources of files gone since an earlier sync of DIRECTORY, whatever --glob matches: relations "
-            "only they stated are invalidated"
+            "retire the sources of files gone or now ignored since an earlier sync of DIRECTORY, whatever --glob "
+            "matches: relations only they stated are invalidated"
         ),
+    )
+    sy.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="list the sources that would be added, updated, and removed, with no LLM call and no write",
     )
     sy.add_argument(
         "--force",
@@ -2341,6 +2405,11 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="SECONDS",
         help="seconds between --watch polls (default 2)",
     )
+    ci.add_argument(
+        "--full-result",
+        action="store_true",
+        help="print every file and source diff in the JSON instead of the first 50 of each list and their counts",
+    )
     ci.set_defaults(func=_code_index)
     cm = code.add_parser(
         "impact",
@@ -2365,6 +2434,12 @@ def build_parser() -> argparse.ArgumentParser:
     cm.add_argument("--as-of", type=_time("as_of"), help=f"walk the graph as of this time ({_ISO})")
     cm.add_argument("--known-at", type=_time("known_at"), help=f"walk only what the graph held at this time ({_ISO})")
     cm.add_argument("--at-commit", metavar="SHA", help=_AT_COMMIT)
+    cm.add_argument(
+        "--full-result",
+        action="store_true",
+        help="print every entity and relation in full; without it, each list is cut to its first 50 entries and "
+        "each entity to its id, name, type, path, and line",
+    )
     cm.set_defaults(func=_code_impact)
     co = code.add_parser("commits", help="record the commits of a git folder as sources linked to the code they change")
     co.add_argument("directories", nargs="*", metavar="DIRECTORY", help="roots in a git working tree (default: .)")
@@ -2426,12 +2501,14 @@ def build_parser() -> argparse.ArgumentParser:
     ef.add_argument("--fuzzy", action="store_true", help="also match similar names, as a fuzzy merge would")
     ef.add_argument("--limit", type=int, default=10, help="most matches to return (default 10)")
     ef.set_defaults(
-        func=lambda g, a: g.entities.find(
-            a.name,
-            external_id=_kv(a.external_id, "--external-id", text=True),
-            type=a.type,
-            fuzzy=a.fuzzy,
-            limit=a.limit,
+        func=lambda g, a: _listed(
+            g.entities.find(
+                a.name,
+                external_id=_kv(a.external_id, "--external-id", text=True),
+                type=a.type,
+                fuzzy=a.fuzzy,
+                limit=a.limit,
+            )
         )
     )
     _id_command(ent, "entities", "evidence", paged=True, help="list the evidence supporting an entity")
@@ -2501,6 +2578,12 @@ def build_parser() -> argparse.ArgumentParser:
     rl.add_argument("--from", dest="from_entity")
     rl.add_argument("--type")
     rl.add_argument("--to", dest="to_entity")
+    rl.add_argument(
+        "--certified",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="list only certified relations, or only those not certified",
+    )
     rl.add_argument("--include-invalidated", action="store_true", help="also list relations a contradiction retired")
     rl.add_argument("--as-of", type=_time("as_of"), help=f"list the relations valid at this time ({_ISO})")
     rl.add_argument("--known-at", type=_time("known_at"), help=f"list only what the graph held at this time ({_ISO})")
@@ -2513,6 +2596,7 @@ def build_parser() -> argparse.ArgumentParser:
             to_entity=a.to_entity,
             cursor=a.cursor,
             limit=a.limit,
+            certified=a.certified,
             include_invalidated=a.include_invalidated,
             as_of=a.as_of,
             known_at=a.known_at,
@@ -2563,8 +2647,14 @@ def build_parser() -> argparse.ArgumentParser:
     rce = rel.add_parser("certify", help="mark a current relation as verified, so nothing retires it automatically")
     rce.add_argument("id")
     rce.add_argument("--by", required=True, help="who verified it")
-    rce.set_defaults(func=lambda g, a: g.relations.certify(a.id, by=a.by))
-    _id_command(rel, "relations", "uncertify", help="remove a relation's certification")
+    rce.add_argument("--note", help="why, kept with the certification")
+    rce.set_defaults(func=lambda g, a: g.relations.certify(a.id, by=a.by, note=a.note))
+    _id_command(
+        rel,
+        "relations",
+        "uncertify",
+        help="remove a relation's certification; under supersede this retires it when newer facts fill its max_count",
+    )
     _id_command(
         rel, "relations", "delete", help="delete a relation, its versions, and decision traces that use it as a step"
     )
@@ -3323,11 +3413,15 @@ def main(argv: list[str] | None = None) -> int:
                 code="invalid_setting",
                 field=meant[len("SELFGRAPH_") :].lower(),
             )
-        for name, meant in misspelt:
+        flags_only = [(f"SELFGRAPH_{key.upper()}", f"--{key}") for key in ("host", "port", "transport")]
+        flagged = [(name, flag) for name, flag in flags_only if args.command == "mcp" and name in os.environ]
+        for name, meant in [*misspelt, *flagged]:
             print(f"warning: {misspelt_env_text(name, meant)}", file=sys.stderr)
         if args.command != "migrate":
             settings = check_settings(settings)
-        args.output = output_mode(args.output, os.environ.get("SELFGRAPH_OUTPUT"), sys.stdout.isatty())
+        output = os.environ.get("SELFGRAPH_OUTPUT")
+        with naming_variable({"output": args.output or output}):
+            args.output = output_mode(args.output, output, sys.stdout.isatty())
         if args.command == "mcp":
             from .mcp.server import run_http, run_stdio
 
@@ -3339,7 +3433,9 @@ def main(argv: list[str] | None = None) -> int:
                     host=args.host,
                     port=args.port,
                     token=args.token,
+                    token_file=args.token_file,
                     allowed_hosts=args.allowed_host,
+                    access_log=args.access_log,
                     **schedule,
                 )
             else:

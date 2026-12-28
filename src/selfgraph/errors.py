@@ -398,6 +398,10 @@ WARNING_HINTS: dict[str, str] = {
     "merge_self_loop": (
         "A merge would have joined both ends of a relation, so the relation was dropped. Unmerging restores it."
     ),
+    "stored_kept": (
+        "A source states other values for a decision that was written by hand, so the stored ones stayed. Ask the user "
+        "which hold, and update the decision if the source is right."
+    ),
     "certified_kept": (
         "A certified relation stayed current where a contradiction or a replaced source would have retired "
         "it. Ask the user whether the certification still holds."
@@ -413,6 +417,10 @@ WARNING_HINTS: dict[str, str] = {
     "fact_retired_by_source": (
         "A replaced source no longer states a relation, preference, or decision, so it was retired, or marked "
         "reversed for a decision. Nothing to fix if the source changed on purpose."
+    ),
+    "outcome_in_alternatives": (
+        "A decision listed its outcome among its alternatives, so that alternative was dropped. List only the "
+        "entities not chosen in `alternative_entities`."
     ),
     "placeholder_created": (
         "With `placeholders`, a reference named an entity the graph did not hold, so a placeholder was stored under "
@@ -449,9 +457,9 @@ WARNING_HINTS: dict[str, str] = {
     ),
     "source_skipped": (
         "`sync` skipped a directory or file that cannot be read, a file that is not valid UTF-8 or holds a NUL "
-        "character, or a directory or file whose name is not valid UTF-8 or holds a control character, and left its "
-        "sources as they are. Fix its permissions, save the file as UTF-8 text, or rename it, or narrow `--glob` to "
-        "leave a file out."
+        "character, a new file that is empty, or a directory or file whose name is not valid UTF-8 or holds a "
+        "control character, and left its sources as they are. Fix its permissions, save the file as UTF-8 text, add "
+        "text to it, or rename it, or narrow `--glob` to leave a file out."
     ),
     "source_failed": (
         "`insert.sync` could not sync a source, so it was left as it is and `remove_missing` retired nothing in that "
@@ -535,9 +543,9 @@ _MCP_WARNING_HINTS: dict[str, str] = {
     ),
     "source_skipped": (
         "A sync skipped a directory or file that cannot be read, a file that is not valid UTF-8 or holds a NUL "
-        "character, or a directory or file whose name is not valid UTF-8 or holds a control character, and left its "
-        "sources as they are. Fix its permissions, save the file as UTF-8 text, or rename it, or narrow `globs` to "
-        "leave a file out."
+        "character, a new file that is empty, or a directory or file whose name is not valid UTF-8 or holds a "
+        "control character, and left its sources as they are. Fix its permissions, save the file as UTF-8 text, add "
+        "text to it, or rename it, or narrow `globs` to leave a file out."
     ),
     "source_failed": (
         "A source could not be synced, so it was left as it is and `remove_missing` retired nothing in that call. The "
@@ -819,6 +827,19 @@ def pip_command(*, isolated: bool = False) -> list[str]:
     return [sys.executable, *safe, "-m", "pip", "install"]
 
 
+def shell_command(parts: list[str], *, quote: str = "") -> str:
+    """Join a command for a message, naming PowerShell on Windows when a quoted program needs its call operator.
+
+    @param parts (list[str]): the program and its arguments.
+    @param quote (str): the mark to put around the whole command, such as an apostrophe.
+    @return (str): the command, such as `& "C:\\Program Files\\python.exe" -m pip in PowerShell`.
+    """
+    line = " ".join(f'"{part}"' if re.search(r"[\s\[]", part) else part for part in parts)
+    if sys.platform == "win32" and line.startswith('"'):
+        return f"{quote}& {line}{quote} in PowerShell"
+    return f"{quote}{line}{quote}"
+
+
 def install_command(*extras: str) -> str:
     """The shell command that adds selfgraph extras the way this selfgraph was installed: uv tool, pipx, or pip.
 
@@ -853,8 +874,7 @@ def install_command(*extras: str) -> str:
             if any(re.search(rf"extra\s*==\s*['\"]{re.escape(extra)}['\"]", requirement) for extra in extras)
         ]
         return "pipx inject selfgraph " + " ".join(f'"{name}"' for name in wanted or extras)
-    pip = " ".join(f'"{part}"' if " " in part else part for part in pip_command())
-    return f'{pip} "selfgraph[{",".join(extras)}]"'
+    return shell_command([*pip_command(), f"selfgraph[{','.join(extras)}]"])
 
 
 def needs_llm(what: str) -> ValidationError:
@@ -941,7 +961,7 @@ _SURFACE_HINTS = (
     (KEY_SOURCES, "--llm-api-key (or SELFGRAPH_LLM_API_KEY)"),
     *(
         (setting_hint(key), f"--{key.replace('_', '-')} (or SELFGRAPH_{key.upper()})")
-        for key in ("uri", "llm_provider", "llm_model", "llm_api_key_env", "llm_max_tokens", "start_local")
+        for key in ("uri", "auth", "llm_provider", "llm_model", "llm_api_key_env", "llm_max_tokens", "start_local")
     ),
 )
 _MCP_HINTS = (

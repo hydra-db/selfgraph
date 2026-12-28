@@ -6,14 +6,17 @@ import {
   type Extraction,
   ids,
   type Reranker,
+  type RetrievalResult,
   type Schema,
   type SearchResult,
   type SelfGraph,
   type SelfGraphOptions,
 } from "../src/index.js";
 import { comparePy } from "../src/internal/py.js";
+import { callTool, close, configure } from "../src/mcp.js";
 import { passageDocs, remember } from "../src/retrieval.js";
-import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempDir } from "./helpers.js";
+import { DEFAULT_SETTINGS } from "../src/runtime.js";
+import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempDir, tempKuzu } from "./helpers.js";
 
 const SIGNATURE = { signature: "def chargeCard(card)", path: "billing/cards.py" };
 const CODE = [
@@ -43,6 +46,34 @@ it("prints the search hits from the CLI", () => {
     [["function:billing.charge_card", null]],
   ]);
 });
+
+it("passes explain from the CLI and MCP", async () => {
+  const kuzu = ["--store", "kuzu", "--uri", join(tempDir("sg-explain-"), "cli.kuzu")];
+  const env = { env: { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined } };
+  expect(runCli([...kuzu, "insert", "facts", "-"], { ...env, input: JSON.stringify({ entities: CODE }) }).code).toBe(0);
+  const parts = (rows: Array<{ parts?: object }>) => rows.every((r) => r.parts && "words" in r.parts);
+  const searched = runCli([...kuzu, "search", "charge", "card", "--explain"], env).out as SearchResult;
+  expect(parts(searched.hits)).toBe(true);
+  const retrieved = runCli([...kuzu, "retrieve", "charge", "card", "--explain"], env).out as RetrievalResult;
+  expect(parts(retrieved.seeds)).toBe(true);
+  await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri: tempKuzu("sg-explain-mcp-") });
+  try {
+    expect((await callTool("insert_facts", { facts: { entities: CODE } })).isError).toBe(false);
+    const hits = ((await callTool("search", { query: "charge card", explain: true })).result as SearchResult).hits;
+    expect(parts(hits)).toBe(true);
+    const seeds = async (explain: boolean) =>
+      ((await callTool("retrieve", { query: "charge card", explain })).result as RetrievalResult).seeds;
+    expect((await seeds(true)).length).toBeGreaterThan(0);
+    expect((await seeds(true)).map((s) => Object.keys(s).sort())).toEqual(
+      (await seeds(false)).map(() => ["id", "matched", "parts", "score"]),
+    );
+    expect((await seeds(false)).map((s) => Object.keys(s).sort())).toEqual(
+      (await seeds(false)).map(() => ["id", "matched", "score"]),
+    );
+  } finally {
+    await close();
+  }
+}, 120_000);
 
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "search");
@@ -83,6 +114,32 @@ function suite(spec: StoreSpec): void {
     await g.insert.text("Мой дом.", { source_id: "ru", facts: none });
     expect((await g.search("мой")).hits.map((h) => h.kind)).toEqual(["passage"]);
     expect((await g.search("мои")).hits).toEqual([]);
+  });
+
+  it("search and retrieve find a one-character CJK query", async () => {
+    const g = open();
+    await g.insert.text("猫が好きです。", {
+      source_id: "note",
+      facts: { entities: [{ type: "Person", name: "Taro" }] },
+    });
+    expect((await g.search("猫")).hits.map((h) => [h.kind, h.matched])).toEqual([["passage", ["猫"]]]);
+    expect((await g.retrieve("猫")).context).toContain("猫が好きです。");
+  });
+
+  it("a one-character query counts every use alike", async () => {
+    for (const [query, texts] of [
+      ["猫", ["猫 猫咪", "猫咪 猫咪"]],
+      ["カ", ["カタカナ", "ｶﾀｶﾅ"]],
+      ["人", ["人。人工のもの", "人。大工のもの"]],
+    ] as const) {
+      const g = open();
+      for (const [i, text] of texts.entries()) {
+        await g.insert.text(text, { source_id: `s${i}`, facts: { entities: [], relations: [] } });
+      }
+      const scores = (await g.search(query, { kinds: ["passage"] })).hits.map((h) => h.score);
+      expect([scores.length, scores[0]], query).toEqual([2, scores[1]]);
+      expect(scores[0]).toBeGreaterThan(0);
+    }
   });
 
   it("finds words inside unspaced Thai, Lao, Khmer, and Burmese text", async () => {
@@ -404,6 +461,26 @@ function suite(spec: StoreSpec): void {
     expect(scores(lexical)).not.toEqual(scores(off));
   });
 
+  it("explain splits each score into its parts", async () => {
+    const g = await codeGraph();
+    await g.insert.text("Ann pays with the charge card on Monday.", { source_id: "long" });
+    const found = (await g.search("charge card", { explain: true })).hits;
+    expect(new Set(found.map((h) => h.kind))).toEqual(new Set(["entity", "passage"]));
+    for (const { parts, score } of found) {
+      expect([parts!.embedding, parts!.rerank]).toEqual([null, null]);
+      expect(parts!.words! + parts!.substring! + parts!.phrase!).toBeCloseTo(score, 6);
+    }
+    expect(found.some((h) => h.kind === "entity" && h.parts!.substring)).toBe(true);
+    expect(found.some((h) => h.kind === "passage" && h.parts!.phrase)).toBe(true);
+    const seeds = (await g.retrieve("charge card", { explain: true })).seeds;
+    const entityParts = found.filter((h) => h.kind === "entity").map((h) => h.parts);
+    expect(seeds.map((s) => s.parts)).toEqual(entityParts.slice(0, seeds.length));
+    const ranked = (await g.search("charge card", { rerank: "lexical", explain: true })).hits;
+    expect(ranked.every((h) => h.parts!.rerank === h.score)).toBe(true);
+    expect("parts" in (await g.search("charge card")).hits[0]!).toBe(false);
+    expect("parts" in (await g.retrieve("charge card")).seeds[0]!).toBe(false);
+  });
+
   it("search reads the graph as of a time and skips replaced passages", async () => {
     const g = open();
     await g.insert.text("Ann paints murals.", { source_id: "note" });
@@ -494,6 +571,7 @@ function suite(spec: StoreSpec): void {
       ["a", { kinds: ["edge"] }, "kinds must be entity or passage, got 'edge'"],
       ["a", { types: [] }, "types must name at least one type"],
       ["a", { k: 0 }, "k must be >= 1, got 0"],
+      ["a", { explain: 1 }, "explain must be a boolean, got number"],
     ];
     for (const [query, options, message] of cases) await expect(g.search(query, options)).rejects.toThrow(message);
   });

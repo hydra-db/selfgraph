@@ -6,7 +6,17 @@ from typing import Any, cast
 
 from pydantic import BaseModel, Field, TypeAdapter, create_model
 
-from ..models import DecisionTrace, Entity, EntityMatch, Evidence, InsertResult, MergeRecord, Page, Preference, Relation
+from ..models import (
+    DecisionTrace,
+    Entity,
+    EntityMatch,
+    EvidenceRecord,
+    InsertResult,
+    MergeRecord,
+    Page,
+    Preference,
+    Relation,
+)
 
 _TIME = "ISO 8601 or relative such as 7d"
 _RECORDS = {
@@ -28,6 +38,7 @@ OPTIONS: dict[str, str] = {
     "at_commit": "Read the code graph as indexed at this git commit SHA, or a unique prefix of it.",
     "budget_tokens": "Most tokens of context to return.",
     "by": "Who verified the relation.",
+    "certified": "true lists only certified relations, false only those not certified; default both.",
     "changes": "Instead of entity_id: unified diff text, or each path's changed [start, end] line ranges.",
     "chunking": "How to split the text: tokens, or markdown to split on headings and keep each chunk's section.",
     "clear": "Names of the fields to clear.",
@@ -45,6 +56,7 @@ OPTIONS: dict[str, str] = {
     "entity_ids": "Instead of query: ids of the entities to start from.",
     "event_time": f"When it became true, {_TIME}.",
     "evidence": "Records that support it: {source_id, chunk_id?, quote?, start_offset?, end_offset?, confidence?}.",
+    "explain": "Give each seed or hit the parts of its score.",
     "extend": "Return only what the active schema does not declare yet.",
     "external_id": "Instead of name: one {system: id} pair to match exactly.",
     "external_ids": "Ids of the entity in other systems, by system.",
@@ -82,6 +94,7 @@ OPTIONS: dict[str, str] = {
     "namespace": "Namespace to switch to; one with no data starts a new graph.",
     "new": "Type name to change to.",
     "newest_first": "Order the versions from newest to oldest.",
+    "note": "Why the relation was verified, kept with the certification.",
     "now": f"Time to score against, {_TIME}; default the current time.",
     "numbered": "Number each context record so an answer can cite it as [n].",
     "old": "Type name to change, ignoring case.",
@@ -159,6 +172,7 @@ TOOL_OPTIONS: dict[str, dict[str, str]] = {
     "end_relation": {"evidence": "Records that say it ended, shaped as in create_relation."},
     "find_entities": {"limit": "Most matches to return.", "name": "Name or alias to look up, ignoring case."},
     "forget_source": {"dry_run": "With mode erase, return what would be deleted and write nothing."},
+    "sync_folder": {"dry_run": "List the sources that would be added, updated, and removed, and write nothing."},
     "graph_diff": {"limit": "Most changes on one page."},
     "insert_facts": _DEFAULT_TIME | {"source_id": "Source that evidence without a source_id cites."},
     "insert_text": _DEFAULT_TIME | {"source_id": "Id to store the text under; default a digest of the text."},
@@ -177,7 +191,10 @@ TOOL_OPTIONS: dict[str, dict[str, str]] = {
     "neighbors": {"limit": "Most entities to return."},
     "retype_entity": {"type": "New entity type."},
     "run_cypher": {"query": "Cypher statement that only reads."},
-    "search": {"k": "Most hits to return.", "types": "Entity types to return; default all."},
+    "search": {
+        "k": "Most hits to return.",
+        "types": "Entity types to return; default all. Passages stay; set kinds to entity for entities only.",
+    },
     "update_decision": {"event_time": f"When the decision was made, {_TIME}."},
     "update_entity": {"type": "The entity's type with a new case or spacing; use retype_entity for another type."},
     "update_preference": _NEW_VERSION_TIME,
@@ -256,12 +273,12 @@ TOOL_RESULTS: dict[str, Any] = {
     "get_entity": Entity | None,
     "list_entities": Page[Entity],
     "find_entities": list[EntityMatch],
-    "entity_evidence": Page[Evidence],
+    "entity_evidence": Page[EvidenceRecord],
     "entity_merges": Page[MergeRecord],
     "get_relation": Relation | None,
     "list_relations": Page[Relation],
     "relation_versions": list[Relation],
-    "relation_evidence": Page[Evidence],
+    "relation_evidence": Page[EvidenceRecord],
     "get_preference": Preference | None,
     "list_preferences": Page[Preference],
     "preference_versions": list[Preference],

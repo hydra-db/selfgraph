@@ -126,6 +126,18 @@ def test_duplicate_entities_keeps_names_ending_in_different_capitals_apart():
     ]
 
 
+def test_duplicate_entities_pairs_names_that_derive_one_id_at_any_threshold():
+    g = fresh_graph("dupes", resolver="exact")
+    companies = [
+        {"id": "company:a1", "type": "Company", "name": "Acme Corp"},
+        {"id": "company:a2", "type": "Company", "name": "Acme Corporation"},
+        {"id": "company:b1", "type": "Company", "name": "Bolt SAS", "external_ids": {"crm": "1"}},
+        {"id": "company:b2", "type": "Company", "name": "Bolt", "external_ids": {"crm": "2"}},
+    ]
+    run(g.insert.facts({"entities": companies}))
+    assert _groups(g, threshold=1.0) == [(["company:a1", "company:a2"], "alias", 0.95)]
+
+
 def test_duplicate_entities_follows_schema_type_compatibility_and_feeds_merge():
     schema = {"entities": [{"name": "Org"}, {"name": "Company", "parent": "Org"}, {"name": "Person"}]}
     g = fresh_graph("dupes", schema=schema, resolver="exact")
@@ -335,7 +347,7 @@ def test_a_running_duplicate_scan_does_not_hold_the_process_open(tmp_path):
 def test_cli_duplicate_entities(capsys):
     g = _graph()
     out = cli(g, ["maintenance", "duplicate-entities", "--type", "person", "--threshold", "1", "--limit", "5"], capsys)
-    assert out == [{"entities": ADA, "reason": "external_id", "confidence": 1.0}]
+    assert out == {"items": [{"entities": ADA, "reason": "external_id", "confidence": 1.0}], "next_cursor": None}
     with pytest.raises(ValidationError) as exc:
         cli(g, ["maintenance", "duplicate-entities", "--max-comparisons", "10"], capsys)
     assert exc.value.code == "scan_too_large"

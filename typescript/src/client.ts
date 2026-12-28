@@ -17,6 +17,7 @@ import {
   cypherWrites,
 } from "./internal/cypherGuard.js";
 import { EmbeddingCache } from "./internal/embeddingCache.js";
+import { log } from "./internal/log.js";
 import { cpLen, isPlainObject, pyRepr, pyStrip } from "./internal/py.js";
 import { countMethods, telemetryOwners, usageReporter } from "./internal/telemetry.js";
 import { epochMicros, now } from "./internal/time.js";
@@ -102,6 +103,8 @@ import {
   DEFAULT_SETTINGS,
   type GraphSettings,
   keyedLlm,
+  misspeltEnv,
+  misspeltEnvText,
   redactSetting,
   SETTING_KEYS,
   settingsFromEnv,
@@ -456,7 +459,9 @@ export class SelfGraph {
    * @return (SelfGraph): the constructed graph.
    */
   static fromEnv(overrides: Partial<GraphSettings> = {}): SelfGraph {
-    return buildGraph(settingsFromEnv(overrides));
+    const settings = settingsFromEnv(overrides);
+    for (const [name, meant] of misspeltEnv(settings.llm_api_key_env)) log(misspeltEnvText(name, meant));
+    return buildGraph(settings);
   }
 
   /**
@@ -752,8 +757,9 @@ export class SelfGraph {
         ...base,
         reachable: scans,
         error: exc.message,
+        error_code: exc.code,
         has_schema: hasSchema,
-        counts: {},
+        counts: null,
         lint: indexes,
       };
     }
@@ -762,6 +768,7 @@ export class SelfGraph {
       ...base,
       reachable: true,
       error: null,
+      error_code: null,
       has_schema: hasSchema,
       counts,
       lint: [...lint, ...indexes, ...similar],
