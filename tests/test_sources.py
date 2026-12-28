@@ -400,6 +400,7 @@ HIDDEN = {
     "prune": _end_and_prune,
     "delete-entity": lambda g: g.entities.delete("person:ann"),
     "delete-twice": _delete_twice,
+    "restate": lambda g: g.insert.facts(_stated(ssn=f"{SSN}-2"), source_id="crm"),
 }
 
 
@@ -426,6 +427,35 @@ def test_2128_sources_erase_goes_back_to_the_newest_value_left_in_a_tombstone():
         [tombstone] = [row.props for row in run(g.export_snapshot()) if "versions_json" in row.model_dump_json()]
         kept = [json.loads(v["properties_json"]).get("desk") for v in json.loads(tombstone["versions_json"])]
         assert kept == left
+
+
+def test_2128_sources_erase_goes_back_to_a_value_its_source_stated_again_last():
+    g = fresh_graph("sources-erase-restated")
+    for source, desk in (("a", "1"), ("b", "2"), ("a", "3"), ("crm", SSN)):
+        run(g.insert.facts(_stated(desk=desk), source_id=source))
+    last = run(g.export_snapshot())
+    run(g.sources.erase("crm"))
+    assert run(g.relations.get(KNOWS_ID)).properties["desk"] == "3"
+    assert run(g.entities.get("person:ann")).properties["desk"] == "3"
+    g = fresh_graph("sources-erase-restated-deleted")
+    run(g.import_snapshot(last))
+    run(g.relations.delete(KNOWS_ID))
+    run(g.sources.erase("crm"))
+    [tombstone] = [row.props for row in run(g.export_snapshot()) if "versions_json" in row.model_dump_json()]
+    kept = [json.loads(v["properties_json"])["desk"] for v in json.loads(tombstone["versions_json"])]
+    assert kept == ["1", "2", "3", "3"]
+
+
+def test_2128_evidence_keeps_each_distinct_earlier_value_once():
+    g = fresh_graph("sources-erase-earlier")
+    for value in (1, True, {"a": [1], "b": 2}, {"b": 2, "a": [True]}, {"b": 2, "a": [1]}, 1, "x", "x"):
+        run(g.insert.facts(_stated(pin=value), source_id="crm"))
+    rows = run(g.store.match_nodes(g.namespace, "Evidence", equals={"target_id": KNOWS_ID}))
+    [values] = [json.loads(row["values_json"]) for row in rows]
+    assert values["properties"]["pin"] == "x"
+    assert json.dumps(values["earlier"]["pin"], sort_keys=True) == json.dumps(
+        [True, {"a": [True], "b": 2}, {"a": [1], "b": 2}, 1], sort_keys=True
+    )
 
 
 def test_sources_erase_keeps_an_alias_another_source_spells_with_an_invisible_character():

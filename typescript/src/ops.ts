@@ -15,7 +15,7 @@ import { casefold, unfold } from "./internal/casefold.js";
 import { warnSchema } from "./internal/execution.js";
 import { dumps, loads, loadsStored } from "./internal/json.js";
 import { log } from "./internal/log.js";
-import { comparePy, deepEqual, isPlainObject, pyRepr, pyStrip, utf8 } from "./internal/py.js";
+import { comparePy, deepEqual, isPlainObject, pyJsonDumps, pyRepr, pyStrip, utf8 } from "./internal/py.js";
 import { endOfMilli, epochMicros, fromIso, jsonIso, now, toIso } from "./internal/time.js";
 import { ALNUM_CLASS, lower } from "./internal/unicode.js";
 import {
@@ -904,10 +904,20 @@ export function movedVia(row: Props, statements: readonly string[]): string[] {
 export interface StatedValues {
   properties?: JsonObject;
   aliases?: string[];
+  /** The values that lost to a later one, by key, oldest first. */
+  earlier?: Record<string, JsonObject[string][]>;
 }
 
-/** Property values by key, oldest first. */
-type ValuesByKey = Map<string, JsonObject[string][]>;
+/** Property values by key, oldest first, each under its jsonKey. */
+type ValuesByKey = Map<string, Map<string, JsonObject[string]>>;
+
+/**
+ * Index a stored JSON value, so two values share a key exactly when deepEqual finds them equal.
+ *
+ * @param value (unknown): the JSON value.
+ * @return (string): the key.
+ */
+const jsonKey = (value: unknown): string => pyJsonDumps(value, { sortKeys: true });
 
 /**
  * The property values and aliases one statement gave a target, as its evidence record keeps them.
@@ -924,16 +934,26 @@ export function statedValues(properties?: Props | null, aliases: readonly string
 /**
  * Add one statement's values to those an evidence record holds, a later property value winning.
  *
+ * A value that lost to a later one is kept under earlier, since the target's history still holds it.
+ *
  * @param held (StatedValues): the values held.
  * @param more (StatedValues): the values added.
- * @return (StatedValues): properties and aliases, each left out when empty.
+ * @return (StatedValues): properties, aliases, and earlier property values, each left out when empty.
  */
 function addValues(held: StatedValues, more: StatedValues): StatedValues {
   const properties = { ...held.properties, ...more.properties };
   const aliases = dedupList([...(held.aliases ?? []), ...(more.aliases ?? [])]);
+  const [said, added] = [valuesByKey(held), valuesByKey(more)];
+  const earlier = new Map<string, JsonObject[string][]>();
+  for (const [key, value] of Object.entries(properties)) {
+    const lost = new Map([...(said.get(key) ?? []), ...(added.get(key) ?? [])]);
+    lost.delete(jsonKey(value));
+    if (lost.size) earlier.set(key, [...lost.values()]);
+  }
   return {
     ...(Object.keys(properties).length ? { properties } : {}),
     ...(aliases.length ? { aliases } : {}),
+    ...(earlier.size ? { earlier: Object.fromEntries(earlier) } : {}),
   };
 }
 
@@ -944,14 +964,20 @@ function addValues(held: StatedValues, more: StatedValues): StatedValues {
  * @return (ValuesByKey): the values by property key.
  */
 function valuesByKey(values: StatedValues): ValuesByKey {
-  return new Map(Object.entries(values.properties ?? {}).map(([key, value]) => [key, [value]]));
+  const earlier = new Map(Object.entries(values.earlier ?? {}));
+  return new Map(
+    Object.entries(values.properties ?? {}).map(([key, value]) => [
+      key,
+      new Map([...(earlier.get(key) ?? []), value].map((v) => [jsonKey(v), v])),
+    ]),
+  );
 }
 
 /**
  * The property values and aliases a stored evidence row's statements gave its target.
  *
  * @param props (Props): the stored evidence row.
- * @return (StatedValues): properties and aliases, empty for a row that recorded none.
+ * @return (StatedValues): properties, aliases, and earlier property values, empty for a row that recorded none.
  */
 export function evidenceValues(props: Props): StatedValues {
   return loadsStored<StatedValues>(props, "values_json", {}, "object");
@@ -2990,10 +3016,38 @@ function saidOf(rows: Iterable<Props>): Map<string, ValuesByKey> {
     const byKey: ValuesByKey = said.get(target) ?? new Map();
     said.set(target, byKey);
     for (const [key, values] of valuesByKey(evidenceValues(row))) {
-      byKey.set(key, [...(byKey.get(key) ?? []), ...values]);
+      const held = byKey.get(key) ?? new Map<string, JsonObject[string]>();
+      byKey.set(key, held);
+      for (const [index, value] of values) {
+        held.delete(index);
+        held.set(index, value);
+      }
     }
   }
   return said;
+}
+
+/**
+ * Order the values some evidence states of a target by when the target last held them.
+ *
+ * An evidence row keeps its first created_at when its source states a new value, so only the target's own property sets
+ * tell which value came last. A value the target never held stays before those it did.
+ *
+ * @param said (ValuesByKey | undefined): the values by property key, from saidOf.
+ * @param sets (Iterable<JsonObject>): the property sets the target held, oldest first.
+ * @return (ValuesByKey): the same values, the newest last.
+ */
+function heldLast(said: ValuesByKey | undefined, sets: Iterable<JsonObject>): ValuesByKey {
+  const out: ValuesByKey = new Map([...(said ?? [])].map(([key, values]) => [key, new Map(values)]));
+  for (const properties of sets) {
+    for (const [key, values] of out) {
+      if (!Object.hasOwn(properties, key)) continue;
+      const index = jsonKey(properties[key]);
+      const value = values.get(index);
+      if (value !== undefined && values.delete(index)) values.set(index, value);
+    }
+  }
+  return out;
 }
 
 /**
@@ -7632,10 +7686,11 @@ async function dropMerges(
 function unstated(properties: JsonObject, gone: ValuesByKey, kept: ValuesByKey, restore: boolean): JsonObject {
   const out: JsonObject = { ...properties };
   for (const [key, values] of gone) {
-    if (!Object.hasOwn(out, key) || !values.some((value) => deepEqual(out[key], value))) continue;
-    const others = kept.get(key) ?? [];
-    if (others.some((other) => deepEqual(other, out[key]))) continue;
-    if (restore && others.length) out[key] = others.at(-1)!;
+    if (!Object.hasOwn(out, key)) continue;
+    const index = jsonKey(out[key]);
+    const others = kept.get(key);
+    if (!values.has(index) || others?.has(index)) continue;
+    if (restore && others?.size) out[key] = [...others.values()].at(-1)!;
     else delete out[key];
   }
   return out;
@@ -7675,10 +7730,13 @@ async function unstate(
   for (const [target, values] of gone) if (!Object.keys(values).length) gone.delete(target);
   const rids = [...gone.keys()].filter((t) => lower(t.split(":", 1)[0]!) === "relation");
   const edges: EdgeWrite[] = [];
-  for (const [rid, versions] of await relationVersions(runner, ns, rids)) {
-    for (const edge of versions) {
-      const old = loadsStored<JsonObject>(edge.props, "properties_json", {}, "object");
-      const fresh = unstated(old, valuesByKey(gone.get(rid)!), kept.get(rid) ?? new Map(), true);
+  for (const [rid, found] of await relationVersions(runner, ns, rids)) {
+    const versions = [...found].sort((a, b) => revisionOf(a) - revisionOf(b));
+    const sets = versions.map((edge) => loadsStored<JsonObject>(edge.props, "properties_json", {}, "object"));
+    const [values, also] = [valuesByKey(gone.get(rid)!), heldLast(kept.get(rid), sets)];
+    for (const [i, edge] of versions.entries()) {
+      const old = sets[i]!;
+      const fresh = unstated(old, values, also, true);
       if (!deepEqual(fresh, old)) {
         edges.push([edge.type, edge.from_id, edge.to_id, { ...edge.props, properties_json: dumps(fresh) }]);
       }
@@ -7690,11 +7748,11 @@ async function unstate(
   for (const [eid, node] of await nodesById(runner, ns, L_ENTITY, eids)) {
     const said = gone.get(eid)!;
     const values = valuesByKey(said);
-    const also = kept.get(eid) ?? new Map();
     const restated = named.get(eid) ?? new Set<string>();
     const dropped = new Set((said.aliases ?? []).map((a) => casefold(cleanText(a))).filter((a) => !restated.has(a)));
     const old = loadsStored<JsonObject>(node, "properties_json", {}, "object");
     const history = loadsStored<PropertyVersion[]>(node, "history_json", [], "array");
+    const also = heldLast(kept.get(eid), [...history.map((h) => h.properties), old]);
     const props: Props = {
       ...node,
       aliases: ((node.aliases as string[] | null) ?? []).filter((a) => !dropped.has(casefold(cleanText(a)))),
@@ -7731,10 +7789,12 @@ async function unstateDeleted(runner: Runner, ns: string, sourceId: string): Pro
       if (others.length === stated.length) continue;
       const target = row.target_id as string;
       const gone = saidOf(stated.filter((r) => r.source_id === sourceId)).get(target)!;
-      const kept = saidOf(others).get(target) ?? new Map();
-      const versions = loadsStored<Props[]>(row, "versions_json", [], "array").map((v) => ({
+      const held = loadsStored<Props[]>(row, "versions_json", [], "array");
+      const sets = held.map((v) => loads<JsonObject>(v.properties_json, {}));
+      const kept = heldLast(saidOf(others).get(target), sets);
+      const versions = held.map((v, i) => ({
         ...v,
-        properties_json: dumps(unstated(loads<JsonObject>(v.properties_json, {}), gone, kept, true)),
+        properties_json: dumps(unstated(sets[i]!, gone, kept, true)),
       }));
       changed.push([idOf(row), { ...row, versions_json: dumps(versions), stated_json: dumps(others) }]);
     }

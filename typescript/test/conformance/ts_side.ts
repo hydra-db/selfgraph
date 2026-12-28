@@ -4680,10 +4680,17 @@ async function sourcesErase(graph: SelfGraph): Promise<object> {
     await past.insert.facts({ entities: [said, ...people.slice(1)], relations }, { source_id: "crm" });
   }
   await past.relations.delete(ids.relationId(works.from_entity, works.type, works.to_entity));
-  const recorded = async () =>
-    (await past.store.matchNodes(past.namespace, "Tombstone"))
-      .map((row) => ((row.stated_json as string | undefined) ?? "").replace(/"created_at": "[^"]*"/g, ""))
-      .sort(comparePy);
+  const recorded = async () => {
+    const field = async (label: string, name: string) =>
+      (await past.store.matchNodes(past.namespace, label))
+        .map((row) => ((row[name] as string | undefined) ?? "").replace(/"(until|created_at)": "[^"]*"/g, ""))
+        .sort(comparePy);
+    return [
+      await field("Evidence", "values_json"),
+      await field("Tombstone", "stated_json"),
+      await field("Entity", "history_json"),
+    ];
+  };
   const before = await recorded();
   await past.sources.erase("crm");
   return {
