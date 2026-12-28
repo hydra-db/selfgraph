@@ -67,6 +67,10 @@ def _ossie_range(prop: PropertySpec) -> dict[str, list[str]]:
     return {"requires": requires} if requires else {}
 
 
+def _ossie_concept(prop):
+    return "Json" if prop.type == "json" else _OSSIE_TYPES[prop.type]
+
+
 def to_ossie(schema: Schema) -> dict[str, Any]:
     """Render a schema as an Apache Ossie ontology document (spec 0.3.0.dev0).
 
@@ -95,9 +99,9 @@ def to_ossie(schema: Schema) -> dict[str, Any]:
             {
                 "name": prop.name,
                 **({"description": prop.description} if prop.description else {}),
-                "roles": [{"concept": _OSSIE_TYPES[prop.type]}],
+                "roles": [{"concept": _ossie_concept(prop)}],
                 "multiplicity": "ManyToOne",
-                "verbalizes": [f"{{{entity.name}}} has {prop.name} {{{_OSSIE_TYPES[prop.type]}}}"],
+                "verbalizes": [f"{{{entity.name}}} has {prop.name} {{{_ossie_concept(prop)}}}"],
                 **_ossie_range(prop),
             }
             for prop in entity.properties
@@ -161,6 +165,10 @@ def to_ossie(schema: Schema) -> dict[str, Any]:
         if not concept["relationships"]:
             del concept["relationships"]
         components.append(concept)
+    if any(prop.type == "json" for entity in schema.entities for prop in entity.properties):
+        # Ossie has no json value type. A Json value type that extends String keeps the
+        # property distinct from string, so from_ossie can restore json.
+        components.append({"name": "Json", "type": "ValueType", "extends": ["String"]})
     return {"version": OSSIE_VERSION, "name": schema.name or "selfgraph", "concepts": components}
 
 

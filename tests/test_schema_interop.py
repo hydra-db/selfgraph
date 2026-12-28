@@ -416,3 +416,12 @@ def test_cli_and_mcp_convert_schemas(capsys, tmp_path):
     with mcp_session("si", schema=ours) as srv:
         assert run(srv.get_schema(format="neo4j")) == CANONICAL
         assert run(srv.get_schema())["entities"][0]["name"] == "Person"
+
+
+def test_ossie_round_trip_keeps_json_properties():
+    schema = Schema.model_validate(
+        {"entities": [{"name": "Person", "properties": [{"name": "meta", "type": "json"}, {"name": "name", "type": "string"}]}]}
+    )
+    back, warnings = Schema.from_ossie(schema.to_ossie())
+    assert warnings == []
+    assert [prop.type for prop in back.entities[0].properties] == ["json", "string"]

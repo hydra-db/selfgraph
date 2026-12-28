@@ -207,7 +207,8 @@ def from_ossie(data: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
         for name, raw in concepts["ValueType"]
     }
     for name, raw in concepts["ValueType"]:
-        warnings.append(f"value type {name}: read as {_value_type(name, values, warnings)}")
+        if name != "Json":
+            warnings.append(f"value type {name}: read as {_value_type(name, values, warnings)}")
         _lost(f"value type {name}", (k for k in raw if k not in ("name", "concept", "type", "extends")), warnings)
     entities = []
     links: dict[str, list[_Link]] = {}
@@ -242,7 +243,7 @@ def from_ossie(data: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
                 link.targets = [target] if target in entity_names else []
                 links.setdefault(rtype, []).append(link)
             elif target in values or target in _OSSIE_VALUES:
-                mapped = _value_type(target, values, [])
+                mapped = "json" if target == "Json" else _value_type(target, values, [])
                 if roles and multiplicity is None:
                     warnings.append(f"{where}: may hold several values, so it is read as json")
                     mapped = "json"

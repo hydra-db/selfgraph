@@ -87,9 +87,9 @@ export function toOssie(raw: Schema | ParsedSchema): Obj {
     concept.relationships = entity.properties.map((prop) => ({
       name: prop.name,
       ...(prop.description ? { description: prop.description } : {}),
-      roles: [{ concept: OSSIE_TYPES[prop.type] }],
+      roles: [{ concept: prop.type === "json" ? "Json" : OSSIE_TYPES[prop.type] }],
       multiplicity: "ManyToOne",
-      verbalizes: [`{${entity.name}} has ${prop.name} {${OSSIE_TYPES[prop.type]}}`],
+      verbalizes: [`{${entity.name}} has ${prop.name} {${prop.type === "json" ? "Json" : OSSIE_TYPES[prop.type]}}`],
       ...ossieRange(prop),
     }));
     concepts.set(entity.name, concept as Obj & { relationships: Obj[] });
@@ -148,6 +148,11 @@ export function toOssie(raw: Schema | ParsedSchema): Obj {
     const out: Obj = { ...concept };
     if (!concept.relationships.length) delete out.relationships;
     components.push(out);
+  }
+  if (schema.entities.some((entity) => entity.properties.some((prop) => prop.type === "json"))) {
+    // Ossie has no json value type. A Json value type that extends String keeps the
+    // property distinct from string, so fromOssie can restore json.
+    components.push({ name: "Json", type: "ValueType", extends: ["String"] });
   }
   return { version: OSSIE_VERSION, name: schema.name || "selfgraph", concepts: components };
 }

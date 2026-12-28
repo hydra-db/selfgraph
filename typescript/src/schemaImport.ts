@@ -220,7 +220,7 @@ function ossieProperty(
   warnings: string[],
 ): Obj {
   const role = items(relationship, "roles", `${owner}.${name}`)[0] as Obj | undefined;
-  let type = valueType(target, values, []);
+  let type = target === "Json" ? "json" : valueType(target, values, []);
   if (role && relationship.multiplicity == null) {
     warnings.push(`${owner}.${name}: may hold several values, so it is read as json`);
     type = "json";
@@ -273,8 +273,8 @@ export function fromOssie(document: unknown): SchemaImport {
   const values = new Map(valueConcepts.map(([name, raw]) => [name, extended(name, raw)]));
   const entityNames = new Set(entityConcepts.map(([name]) => name));
   for (const [name, raw] of valueConcepts) {
-    const type = valueType(name, values, warnings);
-    warnings.push(`value type ${name}: read as ${type}`);
+    const type = name === "Json" ? "json" : valueType(name, values, warnings);
+    if (name !== "Json") warnings.push(`value type ${name}: read as ${type}`);
     addLost(`value type ${name}`, others(raw, VALUE_KEYS), warnings);
   }
   const links = new Map<string, Link[]>();
