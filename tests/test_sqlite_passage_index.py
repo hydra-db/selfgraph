@@ -77,7 +77,10 @@ def words_in(path, *words):
     try:
         ((salt,),) = conn.execute("SELECT salt FROM passage_salt_v2")
         keys = {int.from_bytes(hashlib.sha256(salt + w.encode()).digest()[:6], "big"): w for w in words}
-        held = "SELECT word FROM passage_words_v2 UNION SELECT word FROM passage_vocabulary_v2"
+        held = (
+            "SELECT v.word FROM passage_words_v2 w LEFT JOIN passage_vocabulary_v2 v ON v.no = w.word "
+            "UNION SELECT word FROM passage_vocabulary_v2"
+        )
         return {keys.get(k, k) for (k,) in conn.execute(held)}
     finally:
         conn.close()
@@ -349,9 +352,7 @@ def test_erasing_one_source_reads_only_its_own_words(tmp_path):
     ]
     conn.close()
     assert len(steps) == 5
-    assert plans and not [
-        p for p in plans if p.startswith("SCAN") and p != "SCAN h" and not re.search("VIRTUAL|subquery", p)
-    ]
+    assert plans and not [p for p in plans if p.startswith("SCAN") and not re.search("VIRTUAL|subquery", p)]
 
 
 def test_the_passage_index_reads_only_the_words_of_its_own_current_passages(tmp_path):

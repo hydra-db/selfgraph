@@ -100,14 +100,13 @@ _WORD_DIRTY = (
 )
 _WORDS_WAIT = "SELECT count(*) AS n FROM passage_chunks_v2_dirty WHERE ns = ?"
 _WORDS_OF = (
-    "SELECT sum(w.value) OVER (PARTITION BY o.chunk ORDER BY w.key) AS no, o.chunk AS chunk FROM passage_orders_v2 o, "
-    "json_each('[' || o.words || ']') w WHERE o.chunk IN (SELECT no FROM passage_chunks_v2 WHERE {0})"
+    "(SELECT sum(w.value) OVER (PARTITION BY o.chunk ORDER BY w.key) AS no, o.chunk AS chunk FROM passage_orders_v2 o, "
+    "json_each('[' || o.words || ']') w WHERE o.chunk IN (SELECT no FROM passage_chunks_v2 WHERE {0}))"
 )
 _WORD_DROP = (
-    "DELETE FROM passage_words_v2 WHERE (word, chunk) IN "
-    f"(SELECT v.word, h.chunk FROM ({_WORDS_OF}) h CROSS JOIN passage_vocabulary_v2 v ON v.no = h.no)",
-    f"DELETE FROM passage_vocabulary_v2 WHERE no IN (SELECT no FROM ({_WORDS_OF})) "
-    "AND NOT EXISTS (SELECT 1 FROM passage_words_v2 w WHERE w.word = passage_vocabulary_v2.word)",
+    f"DELETE FROM passage_words_v2 WHERE (word, chunk) IN (SELECT no, chunk FROM {_WORDS_OF})",
+    f"DELETE FROM passage_vocabulary_v2 WHERE no IN (SELECT no FROM {_WORDS_OF}) "
+    "AND NOT EXISTS (SELECT 1 FROM passage_words_v2 w WHERE w.word = passage_vocabulary_v2.no)",
     "DELETE FROM passage_orders_v2 WHERE chunk IN (SELECT no FROM passage_chunks_v2 WHERE {0})",
     "DELETE FROM passage_chunks_v2 WHERE {0}",
     "DELETE FROM passage_chunks_v2_dirty WHERE {0}",
@@ -755,39 +754,39 @@ class SQLiteStore(AutoCommitStore):
                 (ns, id, version, *digests, length),
             )
             counted.append((cast(int, row.lastrowid), counts, order))
-        keys = self._word_keys({word for _, counts, _ in counted for word in counts})
-        words = ((keys[word], no, n, at) for no, counts, _ in counted for at, (word, n) in enumerate(counts.items()))
-        numbers = self._number_words(set(keys.values()))
+        numbers = self._number_words({word for _, counts, _ in counted for word in counts})
+        words = ((numbers[word], no, n, at) for no, counts, _ in counted for at, (word, n) in enumerate(counts.items()))
         orders = (
-            (no, _gaps(numbers[keys[word]] for word in counts), _narrow(order, len(counts)))
-            for no, counts, order in counted
+            (no, _gaps(numbers[word] for word in counts), _narrow(order, len(counts))) for no, counts, order in counted
         )
         self._sqlite(self._conn.executemany, "INSERT INTO passage_words_v2 VALUES (?, ?, ?, ?)", sorted(words))
         self._sqlite(self._conn.executemany, "INSERT INTO passage_orders_v2 VALUES (?, ?, ?)", orders)
 
-    def _word_numbers(self, keys: Iterable[int]) -> dict[int, int]:
-        """Look up the short numbers of some words in the word index.
+    def _word_numbers(self, words: Iterable[str]) -> dict[str, int]:
+        """Look up the short numbers of some word stems in the word index.
 
-        @param keys (Iterable[int]): the words' digests, from _word_keys.
-        @return (dict[int, int]): the number of each digest the index holds.
+        @param words (Iterable[str]): the word stems.
+        @return (dict[str, int]): the number of each stem the index holds.
         """
-        wanted = list(keys)
+        keys = self._word_keys(words)
+        wanted = list(keys.values())
         found: dict[int, int] = {}
         for i in range(0, len(wanted), _BATCH):
             batch = wanted[i : i + _BATCH]
             sql = f"SELECT word, no FROM passage_vocabulary_v2 WHERE word IN ({_marks(batch)})"
             found.update((r["word"], r["no"]) for r in self._fetch(sql, batch))
-        return found
+        return {word: found[key] for word, key in keys.items() if key in found}
 
-    def _number_words(self, keys: set[int]) -> dict[int, int]:
-        """Give each word of the word index a short number, adding the words it does not hold yet.
+    def _number_words(self, words: set[str]) -> dict[str, int]:
+        """Give each word stem a short number, adding the stems the word index does not hold yet.
 
-        @param keys (set[int]): the words' digests, from _word_keys.
-        @return (dict[int, int]): each digest's number.
+        @param words (set[str]): the word stems.
+        @return (dict[str, int]): each stem's number.
         """
-        found = self._word_numbers(keys)
-        new = sorted(keys - found.keys())
-        self._sqlite(self._conn.executemany, "INSERT INTO passage_vocabulary_v2(word) VALUES (?)", [(k,) for k in new])
+        found = self._word_numbers(words)
+        new = words - found.keys()
+        rows = [(key,) for key in sorted(set(self._word_keys(new).values()))]
+        self._sqlite(self._conn.executemany, "INSERT INTO passage_vocabulary_v2(word) VALUES (?)", rows)
         return found | self._word_numbers(new)
 
     async def passage_index(self, ns: str, words: list[str]) -> PassageIndex | None:
@@ -816,10 +815,10 @@ class SQLiteStore(AutoCommitStore):
                 for r in self._fetch(f"SELECT * {here}", (ns, ns))
             }
             held: dict[int, list[tuple[int, str, int]]] = {}
-            named = {key: word for word, key in self._word_keys(words).items()}
-            keys = list(named)
-            for i in range(0, len(keys), _BATCH):
-                batch = keys[i : i + _BATCH]
+            named = {no: word for word, no in self._word_numbers(words).items()}
+            numbers = list(named)
+            for i in range(0, len(numbers), _BATCH):
+                batch = numbers[i : i + _BATCH]
                 sql = (
                     f"SELECT word, chunk, n, first FROM passage_words_v2 WHERE word IN ({_marks(batch)}) "
                     f"AND +chunk IN (SELECT no {here})"
@@ -860,11 +859,14 @@ class SQLiteStore(AutoCommitStore):
         also = " AND EXISTS (SELECT 1 FROM passage_words_v2 o WHERE o.word = ? AND o.chunk = w.chunk)"
 
         def read() -> list[set[int]]:
-            keys = self._word_keys({w for name in names for w in name})
-            held = {word: self._fetch(counted, (key,))[0]["n"] for word, key in keys.items()}
-            found = []
+            numbers = self._word_numbers({w for name in names for w in name})
+            held = {word: self._fetch(counted, (no,))[0]["n"] for word, no in numbers.items()}
+            found: list[set[int]] = []
             for name in names:
-                rarest, *others = (keys[word] for word in sorted(name, key=lambda word: (held[word], word)))
+                if not numbers.keys() >= set(name):
+                    found.append(set())
+                    continue
+                rarest, *others = (numbers[word] for word in sorted(name, key=lambda word: (held[word], word)))
                 sql = f"{current}{also * len(others)} LIMIT ?"
                 found.append({r["chunk"] for r in self._fetch(sql, (rarest, ns, *others, most + 1))})
             return found
