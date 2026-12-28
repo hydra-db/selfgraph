@@ -26,6 +26,17 @@ Only the issue author or a person assigned to the issue can open the PR for it.
 To work on an issue that another person opened, comment on the issue and ask a
 maintainer to assign it to you.
 
+An assignment ends 7 days after it is made when no open PR links the issue.
+The issue is then free again. `/take` does not work in this repository: ask on
+the issue again and a maintainer will `/assign` you.
+
+Issues and PRs that wait on their author close on their own:
+
+- An issue where a maintainer replied last is marked stale after 14 days and closed 7 days later. Approved issues and issues with an open PR are not closed.
+- A PR with changes requested and no push since is marked stale after 5 days and closed 2 days later.
+- A PR with merge conflicts and no activity is marked stale after 7 days and closed 7 days later.
+- A closed issue or PR with no activity for 30 days is locked.
+
 A maintainer is a person in the `maintainers` list of
 [`.github/vouched.json`](.github/vouched.json), or a person with write access
 to this repository.
