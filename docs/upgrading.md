@@ -321,6 +321,12 @@ Fuzzy matching no longer merges a name into one with an extra word. Before: with
 do `John Fitzgerald Kennedy` and `John Kennedy`, unless they share an alias or an
 external id.
 
+The id and name of a chained call in the code graph leave out the arguments and
+comments of the calls before it. Before: `callsite:web.js:fetch("/users").then`.
+After: `callsite:web.js:fetch().then`. The next `code index` writes the new ids and
+retires the relations of the old ones. The old `CallSite` entities stay without a
+current relation, as those of a call you delete do.
+
 ## Deprecated names
 
 The table below lists the old names that still work. A rename that is not in it

@@ -658,7 +658,7 @@ function markdownWindows(text: string, size: number, overlap: number, table = fa
 }
 
 /** Find the first boundary at or beyond an offset. @param values (number[]): boundaries. @param target (number): offset. @return (number): index. */
-function lowerBound(values: number[], target: number): number {
+export function lowerBound(values: number[], target: number): number {
   let low = 0;
   let high = values.length;
   while (low < high) {
