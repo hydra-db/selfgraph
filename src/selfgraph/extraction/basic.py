@@ -10,6 +10,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 
 from .._marks import MARK_CLASS, UPPERCASE_CLASS
+from .._tracing import span
 from .._unicode import CASELESS_LETTER, DECIMAL_CLASS, LETTER_CLASS, WORD_CLASS, LazyPattern, lower, upper
 from ..errors import LLM_HINT, shell_command
 from ..models import EntityInput, Extraction, InsertWarning, ParsedDocument
@@ -279,7 +280,7 @@ def _nlp() -> object | None:
                 _SPACY.has_lib = False
             else:
                 _SPACY.has_lib = True
-                with suppress(OSError):
+                with suppress(OSError), span("selfgraph.spacy.load"):
                     model = spacy.load(name)
             _SPACY.models[name] = model
         return _SPACY.models[name]
@@ -487,7 +488,7 @@ class NERExtractor(_WarningSink):
         for warning in self._warnings:
             if warning.code not in self._logged:
                 self._logged.add(warning.code)
-                _log.warning("%s: %s", warning.code, warning.message)
+                _log.warning("%s: %s", warning.code, warning.message, extra={"code": warning.code})
         facts = LLMExtractor._assemble(entities, relations, [], [], self._warnings)
         log_partial_failures(self._warnings)
         return facts

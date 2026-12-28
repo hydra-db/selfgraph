@@ -27,7 +27,7 @@ from . import _ops
 from ._context import CONTEXT_FORMATS
 from ._diagram import DIAGRAM_FORMATS, graph_html, neighbors_dot, neighbors_mermaid, subgraph_dot, subgraph_mermaid
 from ._diff import _field, timeline_view
-from ._human import COLORS, OUTPUTS, _count, color_on, output_mode, paint, summary, write_note
+from ._human import COLORS, OUTPUTS, _count, color_on, log_level, output_mode, paint, summary, write_note
 from ._install import (
     _ARG_SETTINGS,
     AGENTS,
@@ -50,6 +50,7 @@ from ._install import (
 )
 from ._serde import _dumps, json_iso
 from ._telemetry import set_entrypoint
+from ._tracing import span
 from .citations import CitationEvidence, check_citations
 from .code._changes import git_diff, stale_files
 from .code._files import SKIPPED_RULES, check_roots, ignore_rules, is_directory, outer_rules
@@ -914,7 +915,7 @@ def _inserted(result: _Logged) -> _Logged:
     """
     for w in surfaced(result).warnings:
         if w.code not in _LOGGED_WARNINGS:
-            logging.getLogger("selfgraph").warning("%s: %s", w.code, w.message)
+            logging.getLogger("selfgraph").warning("%s: %s", w.code, w.message, extra={"code": w.code})
     return result
 
 
@@ -1425,7 +1426,8 @@ async def _sync_files(graph, args, folder: Path, scan: FolderScan, changed: Coll
         sources.setdefault((w.code, w.message), set()).add(w.source_id)
     for (code, message), given in sources.items():
         files = len(given - {None})
-        logging.getLogger("selfgraph").warning("%s: %s", code, f"{files} files: {message}" if files > 1 else message)
+        text = f"{files} files: {message}" if files > 1 else message
+        logging.getLogger("selfgraph").warning("%s: %s", code, text, extra={"code": code})
     return result
 
 
@@ -3685,10 +3687,14 @@ def _code_hook(args: argparse.Namespace, given: dict[str, str], settings: GraphS
 def _diagnostics(args: argparse.Namespace) -> Iterator[None]:
     """Show the library's warnings and progress (such as 'extracting chunk 3/12') on stderr while the block runs.
 
-    @param args (argparse.Namespace): the parsed command; -q shows only errors and -vv adds debug messages.
+    @param args (argparse.Namespace): the parsed command; -q shows only errors and -vv adds debug messages, and
+        without either SELFGRAPH_LOG_LEVEL sets the level.
     @return (Iterator[None]): the context.
     """
-    shown = logging.ERROR if args.quiet else logging.DEBUG if (args.verbose or 0) > 1 else logging.INFO
+    level = os.environ.get("SELFGRAPH_LOG_LEVEL")
+    with naming_variable({"log_level": level}):
+        given = log_level(level) or logging.INFO
+    shown = logging.ERROR if args.quiet else logging.DEBUG if (args.verbose or 0) > 1 else given
     logger = logging.getLogger("selfgraph")
     handler, level = _StderrHandler(shown), logger.level
     logger.addHandler(handler)
@@ -3762,6 +3768,21 @@ def main(argv: list[str] | None = None) -> int:
         colored = color_on(_color_flag(sys.argv[1:] if argv is None else argv), os.environ, sys.stderr.isatty())
         print(error_text(exc, failed or _command_path(parser, None), colored), file=sys.stderr)
         return 2
+    if args.command in ("mcp", "studio"):
+        return _run(parser, args)
+    with span("selfgraph.cli", {"selfgraph.command": _command_path(parser, args)}) as note:
+        code = _run(parser, args)
+        note({"selfgraph.exit_code": code})
+    return code
+
+
+def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
+    """Run a parsed command and report what failed on stderr.
+
+    @param parser (argparse.ArgumentParser): the CLI parser.
+    @param args (argparse.Namespace): the parsed command.
+    @return (int): the process exit code.
+    """
     colored = color_on(args.color, os.environ, sys.stderr.isatty())
     args.color = color_on(args.color, os.environ, sys.stdout.isatty())
     flags = {key: getattr(args, key, None) for key in SETTING_KEYS}
@@ -3795,8 +3816,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "mcp":
             from .mcp.server import run_http, run_stdio
 
+            level = "error" if args.quiet else "debug" if (args.verbose or 0) > 1 else None
             given = {"maintenance_every": args.maintenance_every, "maintenance_prune": args.maintenance_prune}
-            schedule = {key: value for key, value in given.items() if value is not None}
+            schedule = {key: value for key, value in {**given, "level": level}.items() if value is not None}
             if args.transport == "http":
                 run_http(
                     settings,

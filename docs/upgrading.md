@@ -291,6 +291,9 @@ point it at one this release has written to
 - TypeScript `insert.upsert_text` and `insert.upsert_facts` are now `upsertText` and
   `upsertFacts`, also on `graph.content`. Before: `graph.content.upsert_text(text)`. After:
   `graph.content.upsertText(text)`.
+- TypeScript: a function passed to `setLogger` also receives `"debug"` messages.
+  Before: only `"info"` and `"warning"`. After: return early
+  when the level is `"debug"` unless you want them.
 - TypeScript store constructors refuse unknown options. Before:
   `new SQLiteStore(path, { readonly: true })` opened a writable store. After: it throws
   `unknown_key`, so write `read_only: true`.

@@ -249,6 +249,31 @@ def test_a_flag_value_too_large_for_a_float_fails_instead_of_staying_text(capsys
     assert (out, err) == ("", cli_error("invalid_argument", message, f"selfgraph {command}"))
 
 
+def test_selfgraph_log_level_sets_what_the_cli_prints_and_refuses_an_unknown_level(capsys, monkeypatch, tmp_path):
+    monkeypatch.setenv("SELFGRAPH_STORE", "sqlite")
+    monkeypatch.setenv("SELFGRAPH_URI", str(tmp_path / "cli.sqlite"))
+    monkeypatch.delenv("SELFGRAPH_LLM_PROVIDER", raising=False)
+    assert main(["entity", "create", "--name", "Ann", "--type", "Person"]) == 0
+    monkeypatch.setenv("SELFGRAPH_LOG_LEVEL", "DEBUG")
+    capsys.readouterr()
+    assert main(["retrieve", "Ann"]) == 0
+    err = capsys.readouterr().err
+    assert "selfgraph: retrieve: 1 seeds" in err and "Ann" not in err
+    monkeypatch.setattr("sys.stdin", io.StringIO("Bob works at Beta."))
+    monkeypatch.delenv("SELFGRAPH_LOG_LEVEL")
+    assert main(["insert", "text", "-"]) == 0
+    assert "selfgraph: basic_extraction:" in capsys.readouterr().err
+    monkeypatch.setattr("sys.stdin", io.StringIO("Bob works at Beta."))
+    monkeypatch.setenv("SELFGRAPH_LOG_LEVEL", "error")
+    assert main(["insert", "text", "-"]) == 0
+    assert capsys.readouterr().err == ""
+    monkeypatch.setenv("SELFGRAPH_LOG_LEVEL", "loud")
+    assert main(["retrieve", "Ann"]) == 2
+    assert capsys.readouterr().err.splitlines()[0] == (
+        "error[invalid_setting]: log_level must be one of debug, info, warning, error, got 'loud' (from SELFGRAPH_LOG_LEVEL)"
+    )
+
+
 def test_decision_event_time_and_alternatives(capsys):
     g = new_graph()
     t_entities(g, "a", "b", "c")

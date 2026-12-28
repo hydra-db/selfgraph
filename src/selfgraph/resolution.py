@@ -41,7 +41,7 @@ from ._serde import (
     now,
     to_iso,
 )
-from ._tracing import traced
+from ._tracing import llm_attributes, traced
 from ._unicode import DECIMAL_CLASS, LETTER_CLASS, LazyPattern, casefold
 from .errors import ConflictError, ExtractionError, NotFoundError, ValidationError, needs_llm, stored_data_error
 from .extraction.extractor import _FALLBACK_TYPE
@@ -1135,7 +1135,7 @@ class LLMResolver:
         for similarity, ent in band[: self.max_questions]:
             answer = await traced(
                 "selfgraph.llm",
-                {"selfgraph.llm.task": "resolution"},
+                llm_attributes("resolution", self._llm),
                 self._llm.generate(system=_LLM_SYSTEM, user=_question(candidate, ent), output=SameEntity),
             )
             same = answer.get("same") if isinstance(answer, Mapping) else getattr(answer, "same", None)

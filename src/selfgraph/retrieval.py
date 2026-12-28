@@ -3603,8 +3603,7 @@ async def retrieve(
     )
 
     _log.debug(
-        "retrieve %r: %d seeds, %d entities, %d relations, %d passages",
-        query,
+        "retrieve: %d seeds, %d entities, %d relations, %d passages",
         len(seed_ids),
         len(entities),
         len(relations),

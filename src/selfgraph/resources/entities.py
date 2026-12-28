@@ -12,6 +12,7 @@ from .. import _maintenance as _m
 from .. import _ops, resolution
 from .. import ids as _ids
 from .._execution import _store_call
+from .._tracing import trace_methods
 from ..errors import ValidationError
 from ..models import (
     DeleteResult,
@@ -564,3 +565,6 @@ class Entities(Resource):
             return DeleteResult()
         await self._c._ensure_ready()
         return DeleteResult(**await self._c._write(_ops.delete_entities, eids, self._c._caps()))
+
+
+trace_methods(Entities, ("create", "list", "update", "delete"))
