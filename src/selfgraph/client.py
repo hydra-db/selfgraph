@@ -108,6 +108,7 @@ from .models import (
     _NoOptions,
     as_input,
     check_options,
+    tool_signatures,
 )
 from .protocols import STORE_METHODS, Extractor, GraphPrimitives, GraphStore, Provider, Reranker
 from .provenance import insert_version, link_version, record_source, version_fields
@@ -480,6 +481,7 @@ def _report(progress: Callable[[int, int], object] | None, kinds: tuple[Sequence
         progress(sum(map(len, kinds[: kind + 1])), sum(map(len, kinds)))
 
 
+@tool_signatures
 class SelfGraph:
     """Build and query a knowledge graph in one namespace.
 

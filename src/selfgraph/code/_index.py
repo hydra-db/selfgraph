@@ -42,6 +42,7 @@ from ..models import (
     check_options,
     did_you_mean,
     suggest_key,
+    tool_signatures,
 )
 from ..protocols import GraphPrimitives
 from ..retrieval import _neighbors, followed
@@ -310,6 +311,7 @@ def _taken_skip(path: str) -> CodeSkip:
     return CodeSkip(path=path, reason="source_taken", message=message)
 
 
+@tool_signatures
 class Code:
     def __init__(self, client: SelfGraph) -> None:
         self._c = client
