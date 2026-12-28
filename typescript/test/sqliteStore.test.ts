@@ -69,6 +69,38 @@ function otherProcess(path: string) {
   };
 }
 
+type Edge = [type: string, from: string, to: string];
+
+const TOUCHING_A: Edge[] = [
+  ["LINKS", "a", "b"],
+  ["LINKS", "b", "a"],
+  ["LINKS", "a", "a"],
+];
+
+async function storeWithEdges(namespaces: string[], edges: Edge[]): Promise<SQLiteStore> {
+  const store = new SQLiteStore(":memory:");
+  await store.initialize();
+  for (const ns of namespaces) {
+    await store.upsertNodes(
+      ns,
+      "Entity",
+      ["a", "b", "c"].map((id) => [id, { id, ns }]),
+    );
+    await store.createEdges(
+      ns,
+      "Entity",
+      "Entity",
+      edges.map(([type, a, b]) => [type, a, b, { id: `${a}-${type}-${b}`, ns, revision: 1, is_current: true }]),
+    );
+  }
+  return store;
+}
+
+async function storedEdges(store: SQLiteStore, ns: string): Promise<Set<string>> {
+  const rows = await store.matchEdges(ns, { from_label: "Entity" });
+  return new Set(rows.map((e) => String([e.type, e.from_id, e.to_id])));
+}
+
 it("raises missing_package on a Node older than 22.13", () => {
   vi.stubGlobal("process", { ...process, versions: { ...process.versions, node: "22.12.0" } });
   expect(() => new SQLiteStore(":memory:")).toThrow(
@@ -315,6 +347,45 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
       expect([sql, plan]).toEqual([sql, expect.stringMatching(/INDEX edges_(from|to) /)]);
     }
     await g.close();
+  });
+
+  it("deletes the edges of a type at each end of an entity through that end's index", async () => {
+    const others: Edge[] = [
+      ["LINKS", "b", "c"],
+      ["LIKES", "a", "b"],
+      ["LIKES", "b", "a"],
+    ];
+    const store = await storeWithEdges(["sq", "other"], [...TOUCHING_A, ...others]);
+    const seen = await recorded(store, () => store.deleteEdgesTouchingByType("sq", "Entity", "a", "LINKS"));
+    expect(await storedEdges(store, "sq")).toEqual(new Set(others.map(String)));
+    expect(await storedEdges(store, "other")).toEqual(new Set([...TOUCHING_A, ...others].map(String)));
+    const plans = seen.flatMap(([sql, params]) =>
+      (store as unknown as RawSqlite).db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params),
+    );
+    expect(plans.map((row) => row.detail.split(" INDEX ")[1]).sort()).toEqual([
+      "edges_from (ns=? AND from_id=? AND etype=?)",
+      "edges_to (ns=? AND to_id=? AND etype=?)",
+    ]);
+    await store.close();
+  });
+
+  it("keeps every edge of an entity when the delete at its second end fails", async () => {
+    const store = await storeWithEdges(["sq"], TOUCHING_A);
+    const raw = store as unknown as RawSqlite;
+    const execute = raw.execute;
+    let calls = 0;
+    raw.execute = function (sql, params = [], write = false) {
+      calls += 1;
+      if (calls === 2) throw new Error("boom");
+      return execute.call(this, sql, params, write);
+    };
+    try {
+      await expect(store.deleteEdgesTouchingByType("sq", "Entity", "a", "LINKS")).rejects.toThrow(/^boom$/);
+    } finally {
+      raw.execute = execute;
+    }
+    expect(await storedEdges(store, "sq")).toEqual(new Set(TOUCHING_A.map(String)));
+    await store.close();
   });
 
   it.skipIf(process.platform === "win32")("creates the default folders 0700 and a new default file 0600", async () => {

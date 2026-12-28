@@ -1097,8 +1097,9 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
   }
 
   async deleteEdgesTouchingByType(ns: string, _label: string, id: string, type: string): Promise<void> {
-    await this.atomic(() =>
-      this.write("DELETE FROM edges WHERE ns = ? AND etype = ? AND (from_id = ? OR to_id = ?)", [ns, type, id, id]),
-    );
+    await this.atomic(() => {
+      for (const end of ["from_id", "to_id"])
+        this.write(`DELETE FROM edges WHERE ns = ? AND etype = ? AND ${end} = ?`, [ns, type, id]);
+    });
   }
 }

@@ -724,6 +724,55 @@ def test_sqlite_store_reads_the_edges_of_one_entity_through_the_endpoint_indexes
     run(g.close())
 
 
+_TOUCHING_A = [("LINKS", "a", "b"), ("LINKS", "b", "a"), ("LINKS", "a", "a")]
+
+
+def _store_with_edges(namespaces, edges):
+    store = SQLiteStore(":memory:")
+    run(store.initialize())
+    for ns in namespaces:
+        run(store.upsert_nodes(ns, "Entity", [(i, {"id": i, "ns": ns}) for i in "abc"]))
+        rows = [(t, a, b, {"id": f"{a}-{t}-{b}", "ns": ns, "revision": 1, "is_current": True}) for t, a, b in edges]
+        run(store.create_edges(ns, "Entity", "Entity", rows))
+    return store
+
+
+def _stored_edges(store, ns):
+    return {(e["type"], e["from_id"], e["to_id"]) for e in run(store.match_edges(ns, from_label="Entity"))}
+
+
+def test_sqlite_deletes_the_edges_of_a_type_at_each_end_of_an_entity_through_that_ends_index():
+    others = [("LINKS", "b", "c"), ("LIKES", "a", "b"), ("LIKES", "b", "a")]
+    store = _store_with_edges(("sq", "other"), _TOUCHING_A + others)
+    with _recorded(store) as seen:
+        run(store.delete_edges_touching_by_type("sq", "Entity", "a", "LINKS"))
+    assert _stored_edges(store, "sq") == set(others)
+    assert _stored_edges(store, "other") == {*_TOUCHING_A, *others}
+    plans = [row[3] for sql, params in seen for row in store._conn.execute(f"EXPLAIN QUERY PLAN {sql}", params)]
+    assert sorted(plan.partition(" INDEX ")[2] for plan in plans) == [
+        "edges_from (ns=? AND from_id=? AND etype=?)",
+        "edges_to (ns=? AND to_id=? AND etype=?)",
+    ]
+    run(store.close())
+
+
+def test_sqlite_keeps_every_edge_of_an_entity_when_the_delete_at_its_second_end_fails(monkeypatch):
+    store = _store_with_edges(("sq",), _TOUCHING_A)
+    execute, calls = store._execute, []
+
+    def fail_second(sql, params=()):
+        calls.append(sql)
+        if len(calls) == 2:
+            raise RuntimeError("boom")
+        return execute(sql, params)
+
+    with monkeypatch.context() as patch, pytest.raises(RuntimeError, match="^boom$"):
+        patch.setattr(store, "_execute", fail_second)
+        run(store.delete_edges_touching_by_type("sq", "Entity", "a", "LINKS"))
+    assert _stored_edges(store, "sq") == set(_TOUCHING_A)
+    run(store.close())
+
+
 def test_catalog_skips_malformed_and_non_string_types(tmp_path):
     path = str(tmp_path / "graph.sqlite")
     g = SelfGraph(store=SQLiteStore(path), namespace="sq")
