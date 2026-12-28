@@ -4033,11 +4033,14 @@ export async function insertWithFacts(): Promise<object> {
       guard = [exc.code, exc.field, exc.message];
     }
     const extracted = await graph.insert.extract(text, { source_id: "doc1", chunk_size: 32 });
+    await graph.sources.retire("doc1");
+    const withdrawn = await graph.relations.evidence(inserted.relations[0]!.id);
     return {
       entities: inserted.entities.map((entity) => [entity.id, entity.type]),
       relations: inserted.relations.map((relation) => [relation.id, relation.type]),
       tiers: inserted.tiers,
-      evidence: page.items.map((ev) => [ev.source_id, ev.source_version, ev.quote ?? null]),
+      evidence: page.items.map((ev) => [ev.source_id, ev.source_version, ev.quote ?? null, ev.is_current]),
+      withdrawn: withdrawn.items.map((ev) => [ev.source_id, ev.is_current]),
       context,
       guard,
       fingerprint: extracted.extraction_fingerprint,
@@ -4168,7 +4171,7 @@ async function mergeLiveSources(graph: SelfGraph): Promise<unknown[]> {
 }
 
 /**
- * Merge under supersede where the absorbed entity's relation at a max_count moves, is dropped, or joins another.
+ * Merge under supersede where the absorbed relation at a max_count moves, is dropped, joins another, or is retired.
  *
  * @param graph (SelfGraph): the graph whose store holds the isolated cases.
  * @return (Promise<unknown[]>): per case, the current relations and warnings after the merge, and the relations after unmerge.
@@ -4202,6 +4205,15 @@ async function mergeCounts(graph: SelfGraph): Promise<unknown[]> {
         ["annie", "carl", 2019],
       ],
     ],
+    [
+      "over",
+      "from",
+      [
+        ["annie", "dan", 2000],
+        ["ann", "bob", 2003],
+        ["annie", "carl", 2015],
+      ],
+    ],
   ];
   for (const [label, side, stated] of cases) {
     const g = new SelfGraph(graph.store, {
@@ -4213,7 +4225,7 @@ async function mergeCounts(graph: SelfGraph): Promise<unknown[]> {
       (await g.relations.list()).items
         .map((r) => [r.from_entity, r.to_entity])
         .sort((a, b) => comparePy(a.join(" "), b.join(" ")));
-    for (const name of ["Ann", "Annie", "Bob", "Carl"]) await g.entities.create(name, "Person");
+    for (const name of ["Ann", "Annie", "Bob", "Carl", "Dan"]) await g.entities.create(name, "Person");
     for (const [from, to, year] of stated)
       await g.relations.create(`person:${from}`, "KNOWS", `person:${to}`, { event_time: `${year}-01-01` });
     const merged = await g.entities.merge("person:ann", "person:annie");
@@ -5212,6 +5224,9 @@ async function choiceErrors(graph: SelfGraph): Promise<Record<string, object | s
       await errorOf(() => graph.insert.extract(" ", { chunk_size: 8, chunk_overlap: 8 })),
     ],
     dec_create_status: await errorOf(() => graph.decisions.create("Bad status", { status: "weird" as never })),
+    dec_create_chosen: await errorOf(() =>
+      graph.decisions.create("Bad pick", { outcome_entity: "t:a", alternative_entities: ["T:A"] }),
+    ),
     dec_list_status: await errorOf(() => graph.decisions.list({ status: "weird" as never })),
     dec_update_status: await errorOf(() => graph.decisions.update(dec, { status: "weird" as never })),
     dec_update_missing: await errorOf(() => graph.decisions.update("decision:nope", { status: "weird" as never })),
@@ -5447,7 +5462,7 @@ async function repeatedIdReplays(graph: SelfGraph): Promise<unknown[]> {
 }
 
 /**
- * Insert rows of one call that share an id, and report the rows_folded warnings of each case.
+ * Insert rows of one call that share an id, or a decision whose outcome is an alternative, and report each case.
  *
  * @param graph (SelfGraph): the graph whose store hosts the isolated case.
  * @return (Promise<Record<string, unknown>>): the warning codes and messages, by case.
@@ -5476,6 +5491,9 @@ async function rowsFolded(graph: SelfGraph): Promise<Record<string, unknown>> {
       relations: [0, 1].map((n) => ({ ...rel, evidence: [{ source_id: `doc-${n}`, quote: `q ${n}` }] })),
     },
     explicit_id: { entities: [{ ...ann, id: "person:ann" }, ann, pasta], relations: [{ ...rel, id: rid }, rel] },
+    outcome_in_alternatives: {
+      decisions: [{ title: "Pick", outcome_entity: "food:pasta", alternative_entities: ["Food:Pasta", "person:ann"] }],
+    },
   };
   const out: Record<string, unknown> = {};
   for (const [name, facts] of Object.entries(cases)) {

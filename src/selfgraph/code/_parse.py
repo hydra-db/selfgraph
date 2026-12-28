@@ -956,8 +956,20 @@ def _same(a: Node | None, b: Node | None) -> bool:
     )
 
 
+def _plain(name: str, node: Node) -> bool:
+    """Whether a client call's options, captured as not readable, are an object literal or absent after all.
+
+    @param name (str): the capture name.
+    @param node (Node): the captured node.
+    @return (bool): True when the capture says nothing about the call.
+    """
+    opened = name in ("request.unknown", "request.dynamic", "request.opaque")
+    return opened and node.type in ("object", "null", "undefined")
+
+
 def _requests(found: dict[int, dict[str, Any]], text: _Text) -> list[Request]:
-    """Turn the client call captures of a file into requests, keeping those whose URL is a literal with a path.
+    """Turn the client call captures of a file into requests, keeping those whose URL is a literal with a path that
+    nothing else in the call can change.
 
     @param found (dict[int, dict[str, Any]]): the client call captures, by the start of their verb.
     @param text (_Text): the file text.
@@ -970,7 +982,7 @@ def _requests(found: dict[int, dict[str, Any]], text: _Text) -> list[Request]:
         path = cast(re.Match[str], _UNTIL_QUERY.match(url[origin.end() :] if origin and url else url or ""))[0]
         if origin and not path:
             path = "/"
-        if url is None or not path.startswith("/"):
+        if url is None or not path.startswith("/") or "request.dynamic" in caps:
             continue
         method = _HTTP["verbs"][text.node(caps["request.verb"])]
         if "request.method" in caps:
@@ -978,7 +990,9 @@ def _requests(found: dict[int, dict[str, Any]], text: _Text) -> list[Request]:
             method = listed[0] if listed is not None and len(listed) == 1 else ""
         line, quote = _line(text, caps["request.verb"])
         at = text.span(caps["request.verb"]).start
-        out.append(Request("" if "request.unknown" in caps else method, path, at, line, quote))
+        client = text.node(caps["request.client"]) if "request.client" in caps else ""
+        host = origin is not None or "request.opaque" in caps
+        out.append(Request("" if "request.unknown" in caps else method, path, client, host, at, line, quote))
     return out
 
 
@@ -1192,7 +1206,7 @@ def _resolution(
         verb = one("request.verb")
         if verb is not None:
             requests.setdefault(verb.start_byte, {}).update(
-                {k: v[0] for k, v in caps.items() if k.startswith("request.")}
+                {k: v[0] for k, v in caps.items() if k.startswith("request.") and not _plain(k, v[0])}
             )
             continue
         module = one("import.module") or one("import.path")
