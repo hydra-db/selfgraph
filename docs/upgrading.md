@@ -242,6 +242,12 @@ point it at one this release has written to
   After: it raises `ValidationError`, so list only the entities not chosen.
 - `selfgraph diff` prints times with `Z` instead of `+00:00`, and `diff --timeline` ends a relation
   line with its endpoints and type. Adjust a script that parses these lines.
+- With `SELFGRAPH_READ_ONLY` on, `selfgraph query` runs only a single read. Before: some
+  stores ran a write. After: it fails with `read_only_query`, so unset the variable for a
+  `query` that writes.
+- `--output text` prints text for `neighbors`, `path`, `retrieve`, `namespaces`, and the
+  evidence commands, and `--output json` prints JSON for `diff`. Before: each printed the
+  other format. After: a script that parses these with `--output text` needs `--output json`.
 - Python sends `openai` with a `base_url` a `json_schema` response format. Before: a forced tool
   call. After: a gateway that supports only tool calls fails, as it did in TypeScript, so use one
   that takes `json_schema`.

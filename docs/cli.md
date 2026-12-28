@@ -32,7 +32,10 @@ starts with `graph-node` or Docker. For a single file instead, pass
 keeps using it. One with an older Kuzu graph fails with `store_migration_required`
 until you [switch](backends.md#switching-from-kuzu-or-sqlite).
 
-Run any command with `--help` for its arguments.
+Run any command with `--help` for what it does and its arguments.
+`selfgraph completion bash` (or `zsh`, `fish`) prints a script that completes
+commands and flags; add `source <(selfgraph completion bash)` to `~/.bashrc`,
+or save the fish one as `~/.config/fish/completions/selfgraph.fish`.
 
 ## Connection flags
 
@@ -76,7 +79,7 @@ The store login works the same way with `--auth` and `--auth-env`.
 | `--redact` | Mask secrets and `<private>` blocks in inserted and synced text before it is stored or sent to the LLM: `true` (default), `false`, or a JSON list of extra regular expressions ([redacting secrets](inserting.md#redacting-secrets)). `SELFGRAPH_REDACT` takes the same values; an empty one keeps the default. |
 | `--start-local`, `--no-start-local` | Start this project's [local HydraDB node](backends.md#the-local-hydradb-node) with `graph-node` or Docker when the store is HydraDB with no `--uri` and no node answers, with one line on stderr. On by default. `SELFGRAPH_START_LOCAL` takes the same words as `SELFGRAPH_READ_ONLY`, or `volume` to keep a new store in a Docker volume ([details](backends.md#the-local-hydradb-node)). |
 | `--sqlite-busy-timeout` | Seconds a SQLite statement waits for another writer's lock before `write_conflict`, default 5. A non-negative decimal or exponent number in ASCII digits, such as `30`, `1.5`, or `1e1`; 0 waits not at all. Only the SQLite store reads it ([SQLite](backends.md#sqlite)). |
-| `--read-only`, `--no-read-only` | After `mcp` only: serve only the read tools ([read-only mode](mcp.md#read-only-mode)). `--no-read-only` turns off a `SELFGRAPH_READ_ONLY` that is on. `SELFGRAPH_READ_ONLY` takes `1`, `true`, `yes`, or `on`, and `0`, `false`, `no`, or `off`, in any letter case. |
+| `--read-only`, `--no-read-only` | After `mcp`: serve only the read tools ([read-only mode](mcp.md#read-only-mode)); `--no-read-only` turns off a `SELFGRAPH_READ_ONLY` that is on. After `query`: run only a single read, with the store opened read-only, as the MCP `run_cypher` tool does. `SELFGRAPH_READ_ONLY` takes `1`, `true`, `yes`, or `on`, and `0`, `false`, `no`, or `off`, in any letter case. |
 | `--pin-namespace`, `--no-pin-namespace` | After `mcp` only: keep every session in `--namespace`, listing only it and serving neither `use_namespace` nor `run_cypher` ([pinning](mcp.md#pinning-the-namespace)). Default: `$SELFGRAPH_PIN_NAMESPACE`, else on with `--read-only`. The variable takes the same words as `SELFGRAPH_READ_ONLY`. |
 | `--allow-remote-code`, `--no-allow-remote-code` | After `mcp` only: let `index_code` fetch remote git URLs as the server's user ([indexing code](mcp.md#indexing-code)). Off by default, and `--no-allow-remote-code` turns off a `SELFGRAPH_ALLOW_REMOTE_CODE` that is on. `SELFGRAPH_ALLOW_REMOTE_CODE` takes the same words as `SELFGRAPH_READ_ONLY`. |
 | `--maintenance-every`, `--maintenance-prune` | After `mcp` only: prune in the background every interval, with these `maintenance_prune` arguments as JSON ([background maintenance](mcp.md#background-maintenance)). Default: `$SELFGRAPH_MAINTENANCE_EVERY` and `$SELFGRAPH_MAINTENANCE_PRUNE`, else off. |
@@ -130,7 +133,7 @@ These flags also go before or after the subcommand.
 | `--output` | `auto` (default), `json`, or `text`. `auto` prints text when stdout is a terminal and JSON when it is piped or redirected, so scripts get the same JSON as before. Default: `$SELFGRAPH_OUTPUT`, else `auto`; any other value fails with `invalid_setting`. |
 | `--color` | `auto` (default), `always`, or `never`, for text and for the `error[CODE]` prefix of an error on stderr. `auto` colors a terminal, unless `NO_COLOR` is set and not empty or `TERM` is `dumb`; a `FORCE_COLOR` other than `0` colors a pipe or a `dumb` terminal too. The flag also applies to an error in the command line itself, such as a missing argument. |
 | `-q`, `--quiet` | In text mode print only the ids a result holds (the written records, hits, or changed sources), or nothing. In both modes hide the library's progress and warning lines and the notes below on stderr. Errors still print. |
-| `-v`, `--verbose` | In text mode add the result's warnings, its tiers, and a `took 0.12s` line. `-vv` also prints debug messages on stderr. |
+| `-v`, `--verbose` | In text mode add the result's warnings (those not already on stderr, as an insert's are), its tiers, and a `took 0.12s` line. The TypeScript CLI also prints the `js-tiktoken is not installed` warning only with `-v`. `-vv` also prints debug messages on stderr. |
 
 Without `-q` or `-vv`, `SELFGRAPH_LOG_LEVEL` sets which library messages print on
 stderr: `debug`, `info` (the default), `warning`, or `error`, in any case.
@@ -150,8 +153,15 @@ Text mode summarizes these results, the same way in both CLIs:
 | `maintenance decay` | `decay as of NOW, half life N days: ...` with the counts scored and written, then the ten lowest scored entities and relations: score, id, and name and type or endpoints. With `-q`, the first line alone. |
 | `maintenance prune` | `prune would remove N entities, M relations` (`removed` once applied), one `- ID ...  [CRITERIA]` line per item, then the certified and decision step relations kept, merge records lost, and relations trimmed, and any note. |
 | An entity, a relation, or a list or page of them | One line each: `ID  NAME  (TYPE)` or `ID  FROM -[TYPE]-> TO`, then `next cursor: ...` when there is one. |
+| `entity evidence`, `relation evidence` | One line per record: `SOURCE  VERSION  "QUOTE"`, then `next cursor: ...` when there is one. |
+| `neighbors` | One line per entity: its distance, then `ID  NAME  (TYPE)`; then `N entities`, with `truncated` when more were reachable. |
+| `path` | The start, then one line per hop such as `  -[WORKS_AT]-> ID  NAME  (TYPE)`, then `N hops`; or `no path from A to B`. `truncated` follows when a store cut a read short. |
+| `retrieve` | The context text, then `N entities, M relations`, with `truncated` when a store cut a read short. |
+| `namespaces` | One line per namespace with its entity and relation counts, the active one marked `(active)`. |
 
-Any other result, and every result in `json` mode, prints the JSON. Errors print
+Any other result, and every result in `json` mode, prints the JSON. `diff`
+prints its summary unless `--json`, `--output json`, or `SELFGRAPH_OUTPUT=json`
+is given. Errors print
 the same structured lines on stderr in both modes ([exit codes](#exit-codes)).
 
 **Lists.** A command that prints a list prints it as `{"items": [...], "next_cursor": ...}`, with
@@ -192,6 +202,7 @@ last line break.
 | `init` | Checks the connection, creates the store's indexes or constraints where the backend has them, and prints the store and namespace in use. |
 | `version` | Prints the installed version as JSON. `--version` or `-V` prints it bare. |
 | `doctor` | Checks the version, settings, extras, store, and agent configs, each with a fix, and writes nothing. Exits 1 when a check fails. See [`doctor`](#doctor). |
+| `completion SHELL` | Prints a completion script for `bash`, `zsh`, or `fish`. |
 | `mcp` | Runs the [MCP](mcp.md) server over stdio with the global flags, or over streamable HTTP with `--transport http`, `--host`, `--port`, `--token`, `--token-file`, `--allowed-host`, and `--access-log` ([over HTTP](mcp.md#over-http)). `--tools` picks the [tool profile](mcp.md#tool-profiles), `--read-only` serves only its read tools, `--pin-namespace` keeps it in one namespace, and `--allow-remote-code` lets `index_code` fetch remote git URLs. |
 | `studio` | Opens [Studio](studio.md), a web app on `127.0.0.1` to browse and repair the graph, with `--port`, `--no-open`, and `--read-only`. Needs the `mcp` extra; Python only. |
 | `install` | Adds the MCP server to an agent's config. See [`install`](#install). |
@@ -225,8 +236,8 @@ last line break.
 | `code impact ID` | Follows calls from a code entity, or with `--diff [RANGE]` from what a git range changes, transitively. See [`code impact`](#code-impact). |
 | `code unused` | Lists the functions and methods nothing calls, constructs, or references. See [`code unused`](#code-unused). |
 | `code endpoints ID` | Lists the endpoints whose handlers reach a code entity. See [`code endpoints`](#code-endpoints). |
-| `entity` | `create`, `get`, `list`, `find`, `evidence`, `merges`, `unmerge`, `retype ID TYPE`, `update`, `update-many FILE`, `delete`, `delete-many ID...`. `list --placeholder` lists only placeholders. See [listing](#listing) and [bulk updates and deletes](#bulk-updates-and-deletes). |
-| `relation` | `create`, `get`, `list`, `versions`, `evidence`, `update`, `update-many FILE`, `certify ID --by NAME [--note TEXT]`, `uncertify`, `delete`, `delete-many ID...`. |
+| `entity` | `create`, `get`, `list`, `find`, `evidence`, `merges`, `merge SURVIVOR ABSORBED`, `unmerge`, `retype ID TYPE`, `update`, `update-many FILE`, `delete`, `delete-many ID...`. `list --placeholder` lists only placeholders. See [listing](#listing) and [bulk updates and deletes](#bulk-updates-and-deletes). |
+| `relation` | `create`, `get`, `list`, `versions`, `evidence`, `update`, `update-many FILE`, `correct ID --event-time T`, `end ID [--at T]`, `certify ID --by NAME [--note TEXT]`, `uncertify`, `delete`, `delete-many ID...`. `list --relation-type TYPE` filters by type; `--type` is the same flag. |
 | `preference` | `create`, `get`, `list`, `versions`, `update`, `delete`. |
 | `source` | `list`, `get ID`, `check ID FILE`, `retire ID [--at TIME]`, `erase ID --yes` ([Sources](resources.md#sources)). `erase` needs `--yes`, or `--dry-run` to print what it would delete and write nothing. `check` compares the stored evidence quotes with the text in `FILE`, or `-` for stdin, and prints the ones that drifted. |
 | `decision` | `create`, `get`, `list`, `update`, `delete`. `create` without `--step` records no steps. |
@@ -255,6 +266,7 @@ Flags are never abbreviated, so `--nam` is an unknown flag, not `--namespace`:
 | `relation list X` | `unexpected argument 'X'` |
 | `--bogus x` | `unknown option '--bogus'` (`field: bogus`) |
 | `entity frobnicate` | `unknown command 'frobnicate'; choose from create, delete, ...` |
+| `serch x` | `unknown command 'serch'; choose from analyze, ...; did you mean 'search'?` |
 | `entity` | `missing command; choose from create, delete, ...` |
 
 **Insert output.** Both inserts print the result JSON on stdout. Each warning
@@ -438,8 +450,8 @@ without credentials, such as
 |------|---------|---------|
 | `--entity` | | An entity id to start from instead of a query (repeatable). |
 | `--strategy` | by level | `bfs`, `dfs`, or `ppr`. |
-| `--seeds` | by level | `bm25` or `synonyms`. See [seeding tiers](retrieval.md#seeding-tiers). |
-| `--rerank` | by level | `off` or `lexical`. See [reranking](retrieval.md#reranking). |
+| `--seeds` | by level | `bm25`, `synonyms`, or `embeddings`. See [seeding tiers](retrieval.md#seeding-tiers). `embeddings` needs an embedder, which only the SDK takes, so the CLI fails with `embedder_required`. |
+| `--rerank` | by level | `off`, `lexical`, or `embeddings`. See [reranking](retrieval.md#reranking). `embeddings` needs an embedder, as for `--seeds`. |
 | `--diversity` | 0 | Move records that repeat a higher one down, from 0 to 1. See [diversity](retrieval.md#diversity). |
 | `--depth` | 3 | Hops from each seed. |
 | `--k` | 20 | Seed entities. |
@@ -454,6 +466,7 @@ without credentials, such as
 | `--valid-from`, `--valid-to`, `--valid-mode` | `overlaps` | Read over a range of event time instead. See [Over a range of event time](retrieval.md#over-a-range-of-event-time). |
 | `--at-commit SHA` | | Read the code graph as indexed at this git commit, or its nearest indexed ancestor. See [Reading at a commit](code.md#reading-at-a-commit). |
 | `--skip-hubs` | | Do not walk through [hubs](trust.md#hubs). |
+| `--context-format` | `prompt` | `prompt`, `compact`, `markdown`, or `json`: how the context text is laid out. See [context formats](retrieval.md#context-format). |
 | `--context-only` | | Print just the context text instead of the JSON result. |
 | `--numbered` | | Number each context record and list it in `evidence`. See [citing the context](retrieval.md#citing-the-context). |
 | `--number-passages-only` | | With `--numbered`, number and list only the source passages. |
@@ -470,9 +483,9 @@ the hits as JSON, best first, with no walk and no context. See
 | `--type` | | Keep only entities of this type and its subtypes (repeatable). Passages are kept; add `--kind entity` for entities only. |
 | `--kind` | both | `entity` or `passage`. |
 | `--source-id` | | Keep only the passages of this source and the entities with evidence from it (repeatable). |
-| `--k` | 20 | Most hits. |
-| `--seeds` | by level | `bm25` or `synonyms`. |
-| `--rerank` | by level | `off` or `lexical`. |
+| `--k`, `--limit` | 20 | Most hits. |
+| `--seeds` | by level | `bm25`, `synonyms`, or `embeddings` (SDK only, see [`retrieve`](#retrieve)). |
+| `--rerank` | by level | `off`, `lexical`, or `embeddings` (SDK only). |
 | `--as-of` | | Read the graph at this time. |
 | `--known-at` | | Read only what the graph held at this time. |
 | `--valid-from`, `--valid-to`, `--valid-mode` | `overlaps` | Read over a range of event time instead. |
@@ -513,7 +526,7 @@ adds a note on stderr that suggests `--format dot` or a lower `--limit` or
 |------|---------|---------|---------|
 | `--depth` | `neighbors` | 1 | Hops to walk, 1 to 4. |
 | `--limit` | `neighbors` | 100 | Most entities to print. `truncated` is true when more were reachable. |
-| `--max-depth` | `path` | 4 | Most hops, 1 to 4. |
+| `--max-depth`, `--depth` | `path` | 4 | Most hops, 1 to 4. |
 | `--direction` | both | `both` | `out`, `in`, or `both`. |
 | `--relation-type` | both | | Follow only relations of this type (repeatable). `--type` is a deprecated alias that prints a warning, since elsewhere `--type` names an entity type. |
 | `--as-of` | both | | Walk the graph at this time. |
@@ -544,7 +557,7 @@ as `notes/meetings/jan.md` for `meetings/jan.md` inside a `DIR` named `notes`. T
 | `--dry-run` | | List the sources that would be `added`, `updated`, and `removed`, and the `unchanged` count, with no LLM call and no write. |
 | `--force` | | Extract every file again, even when its text and extraction settings are unchanged. |
 | `--watch` | | Keep polling and sync what changed, until interrupted. |
-| `--watch-interval SECONDS` | 2 seconds | Seconds between `--watch` polls; requires `--watch`. |
+| `--watch-interval SECONDS` | 2 seconds | Time between `--watch` polls, in seconds or with a unit, such as `5`, `5s`, `1m`, or `1h`; requires `--watch`. |
 | `--full-result` | | Print each insert result in full, every entity and relation record, instead of ids and counts. |
 | `--chunking MODE` | `tokens` | `markdown` splits each changed file on [headings](inserting.md#markdown). |
 | `--chunk-size N`, `--chunk-overlap N` | 512, `min(64, N / 4)` | Tokens per chunk and tokens consecutive chunks share. Another size extracts every file again ([chunk size](inserting.md#chunk-size)). |
@@ -676,7 +689,7 @@ local repository URL sources for containment before any fetch.
 | `--scip FILE` | | A [SCIP index](code.md#exact-references-from-a-scip-index) built for the project beforehand, repeatable. The calls it settles are linked as it says. |
 | `--limit-files`, `--limit-file-bytes`, `--limit-total-bytes`, `--limit-entries`, `--limit-entities`, `--limit-relations N` | see [limits](code.md#limits-and-exclusions) | Change one bound of the run. |
 | `--watch` | | Keep polling and index again when a file changes, until interrupted. |
-| `--watch-interval SECONDS` | 2 seconds | Seconds between `--watch` polls; requires `--watch`. |
+| `--watch-interval SECONDS` | 2 seconds | Time between `--watch` polls, in seconds or with a unit, such as `5`, `5s`, `1m`, or `1h`; requires `--watch`. |
 | `--full-result` | | Print every file and source diff in the JSON instead of the first 50 of each list and their counts. |
 
 With `--watch`, it indexes once, then checks the modification time and size of
@@ -890,8 +903,10 @@ counts of each namespace.
 
 `query CYPHER --param KEY=VALUE` runs one statement.
 
-- Unlike the MCP `run_cypher` tool, it can write. Neither is scoped to the
-  namespace.
+- Unlike the MCP `run_cypher` tool, it can write, even delete the whole graph.
+  Neither is scoped to the namespace. `--read-only`, or `SELFGRAPH_READ_ONLY=1`,
+  opens the store read-only and refuses a statement that is not a single read
+  with `read_only_query`, the same check `run_cypher` makes.
 - `query --help` shows a namespace-scoped example per backend.
 - Every `$name` the query references (outside literals and comments) needs a
   `--param`, else it fails with `missing parameter $name`. Unreferenced params
@@ -974,7 +989,8 @@ docs: https://github.com/hydra-db/selfgraph/blob/v<version>/docs/errors.md#not_f
 agent guide: /path/to/site-packages/selfgraph/errors.md#not_found
 ```
 
-An error that is not a SelfGraph error prints `error: <message>` alone. A
+A missing file prints `error: <message>` alone. Any other error that is not a
+SelfGraph error prints `error[internal_error]` with the same lines. A
 warning prints as `selfgraph: <code>: <message>`, followed the first time its
 code appears by a `hint:` line from
 [Warning codes](errors.md#warning-codes).
@@ -1084,7 +1100,7 @@ One line per change, then a count of each kind that has changes, or `No changes`
 | `--entity ID` | Keeps only changes that involve [that entity](diffs.md#one-entity). |
 | `--timeline` | Prints `AT CHANGE ID`, with the endpoints and type of a relation, in [time order](diffs.md#timeline) instead of grouped lines. |
 | `--limit N`, `--cursor C` | Print one [page](diffs.md#pages), then `Next cursor: CURSOR` while more follow. Keep `--since` and `--entity` the same. |
-| `--json` | Prints the typed result, with `limitations`, `limitation_codes`, and `next_cursor`. With `--timeline` it prints `since`, `until`, `events`, `limitations`, `limitation_codes`, and `next_cursor`. |
+| `--json` | Prints the typed result, with `limitations`, `limitation_codes`, and `next_cursor`. With `--timeline` it prints `since`, `until`, `events`, `limitations`, `limitation_codes`, and `next_cursor`. `--output json` and `SELFGRAPH_OUTPUT=json` do the same. |
 
 Entity edits other than property changes and event time corrections are not
 visible. See
