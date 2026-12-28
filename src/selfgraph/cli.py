@@ -16,7 +16,7 @@ import stat
 import sys
 import time
 from collections import Counter
-from collections.abc import AsyncIterator, Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from operator import attrgetter
 from pathlib import Path
@@ -68,6 +68,7 @@ from .models import (
     CodeIndexResult,
     CodeLimits,
     InsertResult,
+    Page,
     SourceDiff,
     Stance,
     Status,
@@ -92,6 +93,7 @@ from .runtime import (
     GraphSettings,
     _default_store_path,
     _legacy_file,
+    _reject_constant,
     bind_params,
     build_graph,
     check_settings,
@@ -127,8 +129,12 @@ from .tiers import LADDERS, LEVELS
 
 __all__ = ["main", "build_parser"]
 
-_JSON_VALUE = "; KEY=VALUE, VALUE parsed as JSON when valid (so 12345 is a number), else kept as text"
+_JSON_VALUE = (
+    "; KEY=VALUE, VALUE parsed as JSON when valid (so 12345 is a number and zip='\"12345\"' keeps text), else kept as "
+    "text"
+)
 _ISO = "ISO 8601 such as 2021, 2021-06, or 2021-06-01T09:00, no offset means UTC, or relative such as 7d"
+_EXPLAIN = "give each score its parts: word match, substring, phrase, embedding, and rerank"
 _AT_COMMIT = "read the code graph as indexed at this git commit, or at its nearest indexed ancestor"
 _QUERY_EXAMPLES = """examples, scoped to one namespace (stored property names differ per backend):
   Neo4j, Memgraph, FalkorDB:
@@ -232,6 +238,7 @@ class _Parser(argparse.ArgumentParser):
         given: dict[str, Any] = dict(kwargs)
         super().__init__(**given, allow_abbrev=False)
         self._negative_number_matcher = _NEGATIVE_NUMBER
+        self._given: list[str] = []
 
     def error(self, message: str) -> NoReturn:
         """Raise a coded error for an invalid flag value instead of printing usage.
@@ -277,8 +284,22 @@ class _Parser(argparse.ArgumentParser):
         """
         if isinstance(action, argparse._SubParsersAction) and value not in action.choices:
             _FAILED_COMMAND[0] = self.prog
+            flag = _unknown_option_before(self, value)
+            if flag is not None:
+                raise _unknown_option(self, flag)
             raise ValidationError(f"unknown command {value!r}; choose from {', '.join(sorted(action.choices))}")
         super()._check_value(action, value)
+
+    def _parse_known_args(self, arg_strings: list[str], *args: Any, **kwargs: Any) -> Any:
+        """Keep the arguments this parser was given, to find an unknown flag before the command.
+
+        @param arg_strings (list[str]): the arguments.
+        @param args (Any): argparse's other arguments.
+        @param kwargs (Any): argparse's other keyword arguments.
+        @return (Any): what argparse returns.
+        """
+        self._given = list(arg_strings)
+        return super()._parse_known_args(arg_strings, *args, **kwargs)
 
     def parse_args(
         self, args: Sequence[str] | None = None, namespace: argparse.Namespace | None = None
@@ -300,11 +321,44 @@ class _Parser(argparse.ArgumentParser):
         flag = next((extra.partition("=")[0] for extra in options if extra.startswith("-") and len(extra) > 1), None)
         if flag is None:
             raise ValidationError(f"unexpected argument {rest[0]!r}")
-        flags = sorted({name for action in leaf._actions for name in action.option_strings if name.startswith("--")})
-        raise ValidationError(
-            f"unknown option {flag!r}{did_you_mean(suggest_key(flag, flags))}",
-            field=flag.lstrip("-").replace("-", "_"),
-        )
+        raise _unknown_option(leaf, flag)
+
+
+def _unknown_option(parser: argparse.ArgumentParser, flag: str) -> ValidationError:
+    """The error for a flag a command does not have, with the closest flag it has.
+
+    @param parser (argparse.ArgumentParser): the command's parser.
+    @param flag (str): the unknown flag, such as "--limt".
+    @return (ValidationError): the coded error.
+    """
+    flags = sorted({name for action in parser._actions for name in action.option_strings if name.startswith("--")})
+    return ValidationError(
+        f"unknown option {flag!r}{did_you_mean(suggest_key(flag, flags))}",
+        field=flag.lstrip("-").replace("-", "_"),
+    )
+
+
+def _unknown_option_before(parser: _Parser, command: object) -> str | None:
+    """Find the first unknown flag before the word taken as the command, which is then likely that flag's value.
+
+    @param parser (_Parser): the parser that looked the command up.
+    @param command (object): the word taken as the command.
+    @return (str | None): the flag, or None when a known flag or nothing comes before the word.
+    """
+    unknown, skip = None, False
+    for arg in parser._given:
+        if skip:
+            skip = False
+            continue
+        if arg in (command, "--"):
+            break
+        name, inline, _ = arg.partition("=")
+        action = parser._option_string_actions.get(name) or parser._option_string_actions.get(arg[:2])
+        if action is None:
+            unknown = unknown or name
+        else:
+            skip = not inline and action.nargs != 0
+    return unknown
 
 
 def _reject_undecodable(parser: argparse.ArgumentParser, parsed: argparse.Namespace) -> None:
@@ -374,8 +428,8 @@ def _kv(pairs: list[str] | None, flag: str, *, text: bool = False) -> dict[str, 
             out[key] = value
             continue
         try:
-            out[key] = parse_json(value, field=key)
-        except ValidationError:
+            out[key] = json.loads(value, parse_constant=_reject_constant)
+        except ValueError:
             out[key] = value
     return out
 
@@ -418,9 +472,29 @@ async def _schema(graph, args):
     return graph.schema
 
 
+def _query_text(text: str) -> str:
+    """The query a command was given, or stdin without its last line break when it is '-'.
+
+    @param text (str): the query, or '-'.
+    @return (str): the query to run.
+    """
+    return re.sub(r"\r?\n\Z", "", read_text("-")) if text == "-" else text
+
+
+async def _query(graph, args):
+    """Run the query command, reading the statement from stdin when it is '-'.
+
+    @param graph (SelfGraph): the open graph.
+    @param args (argparse.Namespace): the parsed command.
+    @return (CypherResult): the result.
+    """
+    cypher = _query_text(args.cypher)
+    return await checked_cypher(graph, cypher, bind_params(cypher, _kv(args.param, "--param")))
+
+
 async def _retrieve(graph, args):
     result = await graph.retrieve(
-        " ".join(args.query) if args.query else None,
+        _query_text(" ".join(args.query)) if args.query else None,
         entity_ids=args.entity,
         strategy=args.strategy,
         depth=args.depth,
@@ -437,6 +511,7 @@ async def _retrieve(graph, args):
         rerank=args.rerank,
         diversity=args.diversity,
         context_format=args.context_format,
+        explain=args.explain,
     )
     if result.reason is not None:
         _note(args, f"retrieve found no context: {result.reason}")
@@ -467,13 +542,20 @@ def _timeline_line(event: TimelineEvent) -> str:
     return f"{event.at.isoformat()} {event.change} {event.record.id}{tail}"
 
 
+async def _listed(call: Awaitable[list[Any]]) -> Page[Any]:
+    """A list result as one page with no next page, the shape every CLI list prints.
+
+    @param call (Awaitable[list[Any]]): the library call that returns the list.
+    @return (Page[Any]): the list as items, with next_cursor null.
+    """
+    return Page(items=await call)
+
+
 async def _diff(graph, args):
     result = await graph.diff(args.since, args.until, entity=args.entity, cursor=args.cursor, limit=args.limit)
-    events = result.timeline() if args.timeline else None
-    if args.json and events is not None and (args.limit is not None or args.cursor is not None):
-        return timeline_view(result)
     if args.json:
-        return result if events is None else events
+        return timeline_view(result) if args.timeline else result
+    events = result.timeline() if args.timeline else None
     for limitation in result.limitations:
         _note(args, limitation)
     lines = [f"Changes ({result.since.isoformat()}, {result.until.isoformat()}]"]
@@ -650,7 +732,7 @@ def _add_versions(sub: argparse._SubParsersAction, resource: str, noun: str) -> 
     p = sub.add_parser("versions", help=f"list every version of a {noun}, newest first")
     p.add_argument("id")
     p.add_argument("--oldest-first", action="store_true", help="list the oldest version first")
-    p.set_defaults(func=lambda g, a: getattr(g, resource).versions(a.id, newest_first=not a.oldest_first))
+    p.set_defaults(func=lambda g, a: _listed(getattr(g, resource).versions(a.id, newest_first=not a.oldest_first)))
 
 
 def _inserted(result: _Logged) -> _Logged:
@@ -1902,7 +1984,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     q.add_argument("cypher")
     q.add_argument("--param", action="append", metavar="KEY=VALUE", help=f"query parameter (repeatable){_JSON_VALUE}")
-    q.set_defaults(func=lambda g, a: checked_cypher(g, a.cypher, bind_params(a.cypher, _kv(a.param, "--param"))))
+    q.set_defaults(func=_query)
 
     diff = sub.add_parser("diff", help="list stored changes by known time, in (since, until]")
     diff.add_argument("--since", required=True, type=_time("since"), help=f"exclusive known-time lower bound ({_ISO})")
@@ -1933,6 +2015,7 @@ def build_parser() -> argparse.ArgumentParser:
     rt.add_argument("--context-format", default="prompt", help=f"context format: {', '.join(CONTEXT_FORMATS)}")
     rt.add_argument("--context-only", action="store_true", help="print only the context text, not the JSON result")
     rt.add_argument("--numbered", action="store_true", help="number each context record and list them in evidence")
+    rt.add_argument("--explain", action="store_true", help=_EXPLAIN)
     rt.set_defaults(func=_retrieve)
     cc = sub.add_parser(
         "check-citations",
@@ -1952,9 +2035,10 @@ def build_parser() -> argparse.ArgumentParser:
     se.add_argument("--as-of", type=_time("as_of"), help=f"read the graph as of this time ({_ISO})")
     se.add_argument("--known-at", type=_time("known_at"), help=f"read only what the graph held at this time ({_ISO})")
     _add_window(se)
+    se.add_argument("--explain", action="store_true", help=_EXPLAIN)
     se.set_defaults(
         func=lambda g, a: g.search(
-            " ".join(a.query),
+            _query_text(" ".join(a.query)),
             types=a.type,
             kinds=a.kind and [a.kind],
             k=a.k,
@@ -1963,6 +2047,7 @@ def build_parser() -> argparse.ArgumentParser:
             as_of=a.as_of,
             known_at=a.known_at,
             **_window(a),
+            explain=a.explain,
         )
     )
 
@@ -2011,7 +2096,13 @@ def build_parser() -> argparse.ArgumentParser:
         )
     )
 
-    mt = sub.add_parser("maintenance", help="decay (score relevance), prune, or deduplicate relations")
+    mt = sub.add_parser(
+        "maintenance",
+        help=(
+            "score relevance (decay), prune once or on a schedule (run), deduplicate relations, "
+            "migrate-attributes, rename-type, or list duplicate-entities"
+        ),
+    )
     mta = mt.add_subparsers(dest="maintenance_action", required=True)
     md = mta.add_parser(
         "decay", help="score every entity and relation by recency and frequency; prints them unless --apply"
@@ -2083,8 +2174,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="fail with scan_too_large past this many same-type name and alias pairs (default none)",
     )
     mu.set_defaults(
-        func=lambda g, a: g.maintenance.duplicate_entities(
-            type=a.type, threshold=a.threshold, limit=a.limit, max_comparisons=a.max_comparisons
+        func=lambda g, a: _listed(
+            g.maintenance.duplicate_entities(
+                type=a.type, threshold=a.threshold, limit=a.limit, max_comparisons=a.max_comparisons
+            )
         )
     )
 
@@ -2167,6 +2260,8 @@ def build_parser() -> argparse.ArgumentParser:
     _add_call_overrides(io)
 
     async def insert_facts(g, a):
+        if a.path == "-" and sys.stdin.isatty():
+            _note(a, "reading facts JSON from stdin; end it with Ctrl-D")
         return _inserted(
             await g.insert.facts(
                 read_json(a.path, "path"),
@@ -2346,12 +2441,14 @@ def build_parser() -> argparse.ArgumentParser:
     ef.add_argument("--fuzzy", action="store_true", help="also match similar names, as a fuzzy merge would")
     ef.add_argument("--limit", type=int, default=10, help="most matches to return (default 10)")
     ef.set_defaults(
-        func=lambda g, a: g.entities.find(
-            a.name,
-            external_id=_kv(a.external_id, "--external-id", text=True),
-            type=a.type,
-            fuzzy=a.fuzzy,
-            limit=a.limit,
+        func=lambda g, a: _listed(
+            g.entities.find(
+                a.name,
+                external_id=_kv(a.external_id, "--external-id", text=True),
+                type=a.type,
+                fuzzy=a.fuzzy,
+                limit=a.limit,
+            )
         )
     )
     _id_command(ent, "entities", "evidence", paged=True, help="list the evidence supporting an entity")

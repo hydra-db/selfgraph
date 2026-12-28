@@ -200,6 +200,40 @@ def test_search_reranks_the_hits_on_one_scale():
     assert {h.id: h.score for h in lexical.hits} != {h.id: h.score for h in off.hits}
 
 
+def test_explain_splits_each_score_into_its_parts(tmp_path, capsys):
+    g = code_graph()
+    run(g.insert.text("Ann pays with the charge card on Monday.", source_id="long"))
+    found = run(g.search("charge card", explain=True)).hits
+    assert {h.kind for h in found} == {"entity", "passage"}
+    for h in found:
+        p = h.parts
+        assert (p.embedding, p.rerank) == (None, None)
+        assert round(p.words + p.substring + p.phrase, 6) == round(h.score, 6)
+    assert any(h.parts.substring for h in found if h.kind == "entity")
+    assert any(h.parts.phrase for h in found if h.kind == "passage")
+    seeds = run(g.retrieve("charge card", explain=True)).seeds
+    assert [s.parts for s in seeds] == [h.parts for h in found if h.kind == "entity"][: len(seeds)]
+    ranked = run(g.search("charge card", rerank="lexical", explain=True)).hits
+    assert all(h.parts.rerank == h.score for h in ranked)
+    assert "parts" not in run(g.search("charge card")).model_dump()["hits"][0]
+    assert "parts" not in run(g.retrieve("charge card")).model_dump()["seeds"][0]
+
+    assert kuzu_main(tmp_path, "insert", "facts", json_file(tmp_path, "code.json", {"entities": CODE})) == 0
+    capsys.readouterr()
+    assert kuzu_main(tmp_path, "search", "charge", "card", "--explain") == 0
+    assert all("words" in h["parts"] for h in json.loads(capsys.readouterr().out)["hits"])
+    assert kuzu_main(tmp_path, "retrieve", "charge", "card", "--explain") == 0
+    assert all("words" in s["parts"] for s in json.loads(capsys.readouterr().out)["seeds"])
+    with mcp_session("search") as srv:
+        run(srv.insert_facts({"entities": CODE}))
+        hits = run(srv.search("charge card", explain=True))["hits"]
+        seeds = run(srv.retrieve("charge card", explain=True))["seeds"]
+        plain = run(srv.retrieve("charge card"))["seeds"]
+    assert all("words" in h["parts"] for h in hits)
+    assert [set(s) for s in seeds] == [{"id", "score", "parts"}] * len(seeds)
+    assert [set(s) for s in plain] == [{"id", "score"}] * len(plain)
+
+
 def test_search_reads_the_graph_as_of_a_time_and_skips_replaced_passages():
     g = fresh_graph("search")
     run(g.insert.text("Ann paints murals.", source_id="note"))
@@ -221,6 +255,7 @@ def test_search_reads_the_graph_as_of_a_time_and_skips_replaced_passages():
         ({"query": "a", "kinds": ["edge"]}, "kinds must be entity or passage, got 'edge'"),
         ({"query": "a", "types": []}, "types must name at least one type"),
         ({"query": "a", "k": 0}, "k must be >= 1, got 0"),
+        ({"query": "a", "explain": 1}, "explain must be a boolean, got number"),
     ],
 )
 def test_search_validates_its_arguments(kwargs, message):

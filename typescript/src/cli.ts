@@ -90,6 +90,7 @@ import {
   type InsertResult,
   type JsonObject,
   type NeighborsResult,
+  type Page,
   type PathResult,
   type RetrievalResult,
   type SourceDiff,
@@ -174,8 +175,10 @@ const Program = CommanderCommand as typeof import("@commander-js/extra-typings")
 type Option = import("@commander-js/extra-typings").Option;
 const Option = CommanderOption as typeof import("@commander-js/extra-typings").Option;
 
-const JSON_VALUE = "; KEY=VALUE, VALUE parsed as JSON when valid (so 12345 is a number), else kept as text";
+const JSON_VALUE =
+  "; KEY=VALUE, VALUE parsed as JSON when valid (so 12345 is a number and zip='\"12345\"' keeps text), else kept as text";
 const ISO = "ISO 8601 such as 2021, 2021-06, or 2021-06-01T09:00, no offset means UTC, or relative such as 7d";
+const EXPLAIN = "give each score its parts: word match, substring, phrase, embedding, and rerank";
 const AT_COMMIT = "read the code graph as indexed at this git commit, or at its nearest indexed ancestor";
 const NO_SCHEMA = "no schema set; pass --schema FILE or SELFGRAPH_SCHEMA";
 const USAGE_CODES: ReadonlySet<string> = new Set([
@@ -300,6 +303,16 @@ class Text {
 function drawn(result: NeighborsResult | PathResult, format: DiagramFormat): NeighborsResult | PathResult | Text {
   if (format === "json") return result;
   return new Text(format === "mermaid" ? neighborsMermaid(result) : neighborsDot(result));
+}
+
+/**
+ * A list result as one page with no next page, the shape every CLI list prints.
+ *
+ * @param call (Promise<T[]>): the library call that returns the list.
+ * @return (Promise<Page<T>>): the list as items, with next_cursor null.
+ */
+async function listed<T>(call: Promise<T[]>): Promise<Page<T>> {
+  return { items: await call, next_cursor: null };
 }
 
 /**
@@ -609,6 +622,16 @@ function writeNote(text: string): void {
  */
 function note(cmd: { optsWithGlobals(): GlobalOptions }, text: string): void {
   if (cmd.optsWithGlobals().quiet !== true) writeNote(text);
+}
+
+/**
+ * The query a command was given, or stdin without its last line break when it is "-".
+ *
+ * @param text (string): the query, or "-".
+ * @return (string): the query to run.
+ */
+function queryText(text: string): string {
+  return text === "-" ? readText("-").replace(/\r?\n$/, "") : text;
 }
 
 const flag = (key: string) => key.replace(/_(\w)/g, (_, c: string) => c.toUpperCase());
@@ -1779,12 +1802,14 @@ function entityCommands(program: Command<[], GlobalOptions>): void {
     .option("--limit <n>", "most matches to return (default 10)", intArg("--limit"))
     .action((name, o, cmd) =>
       emit(cmd, (g) =>
-        g.entities.find(name ?? null, {
-          external_id: o.externalId.length ? kv(o.externalId, "--external-id", true) : null,
-          type: o.type,
-          fuzzy: Boolean(o.fuzzy),
-          limit: o.limit,
-        }),
+        listed(
+          g.entities.find(name ?? null, {
+            external_id: o.externalId.length ? kv(o.externalId, "--external-id", true) : null,
+            type: o.type,
+            fuzzy: Boolean(o.fuzzy),
+            limit: o.limit,
+          }),
+        ),
       ),
     );
   paging(ent.command("evidence <id>").description("list the evidence supporting an entity")).action((id, o, cmd) =>
@@ -1898,7 +1923,7 @@ function relationCommands(program: Command<[], GlobalOptions>): void {
     .command("versions <id>")
     .description("list every version of a relation, newest first")
     .option("--oldest-first", "list the oldest version first")
-    .action((id, o, cmd) => emit(cmd, (g) => g.relations.versions(id, { newest_first: !o.oldestFirst })));
+    .action((id, o, cmd) => emit(cmd, (g) => listed(g.relations.versions(id, { newest_first: !o.oldestFirst }))));
   paging(rel.command("evidence <id>").description("list the evidence supporting a relation")).action((id, o, cmd) =>
     emit(cmd, (g) => g.relations.evidence(id, { cursor: o.cursor, limit: o.limit })),
   );
@@ -2021,7 +2046,7 @@ function preferenceCommands(program: Command<[], GlobalOptions>): void {
     .command("versions <id>")
     .description("list every version of a preference, newest first")
     .option("--oldest-first", "list the oldest version first")
-    .action((id, o, cmd) => emit(cmd, (g) => g.preferences.versions(id, { newest_first: !o.oldestFirst })));
+    .action((id, o, cmd) => emit(cmd, (g) => listed(g.preferences.versions(id, { newest_first: !o.oldestFirst }))));
   pref
     .command("delete <id>")
     .description("delete a preference and its versions")
@@ -2230,7 +2255,11 @@ export async function* maintenanceLoop(
 }
 
 function maintenanceCommands(program: Command<[], GlobalOptions>): void {
-  const mt = program.command("maintenance").description("decay (score relevance), prune, or deduplicate relations");
+  const mt = program
+    .command("maintenance")
+    .description(
+      "score relevance (decay), prune once or on a schedule (run), deduplicate relations, migrate-attributes, rename-type, or list duplicate-entities",
+    );
   mt.command("decay")
     .description("score every entity and relation by recency and frequency; prints them unless --apply")
     .option("--half-life-days <days>", "days after which recency halves", floatArg("--half-life-days"), 30)
@@ -2311,12 +2340,14 @@ function maintenanceCommands(program: Command<[], GlobalOptions>): void {
     )
     .action((o, cmd) =>
       emit(cmd, (g) =>
-        g.maintenance.duplicateEntities({
-          type: o.type,
-          threshold: o.threshold,
-          limit: o.limit,
-          max_comparisons: o.maxComparisons,
-        }),
+        listed(
+          g.maintenance.duplicateEntities({
+            type: o.type,
+            threshold: o.threshold,
+            limit: o.limit,
+            max_comparisons: o.maxComparisons,
+          }),
+        ),
       ),
     );
 }
@@ -2913,7 +2944,12 @@ export function buildParser(): Command<[], GlobalOptions> {
     .description("run one raw Cypher statement; it can write and is not scoped to the namespace")
     .addHelpText("after", QUERY_EXAMPLES)
     .option("--param <KEY=VALUE>", `query parameter (repeatable)${JSON_VALUE}`, collect, [])
-    .action((cypher, o, cmd) => emit(cmd, (g) => checkedCypher(g, cypher, bindParams(cypher, kv(o.param, "--param")))));
+    .action((cypher, o, cmd) =>
+      emit(cmd, (g) => {
+        const query = queryText(cypher);
+        return checkedCypher(g, query, bindParams(query, kv(o.param, "--param")));
+      }),
+    );
   program
     .command("diff")
     .description("list stored changes by known time, in (since, until]")
@@ -2927,11 +2963,8 @@ export function buildParser(): Command<[], GlobalOptions> {
     .action((o, cmd) =>
       emit(cmd, async (g) => {
         const result = await g.diff(o.since, o.until, { entity: o.entity, cursor: o.cursor, limit: o.limit });
+        if (o.json) return o.timeline ? diffTimelineView(result) : result;
         const events = o.timeline ? diffTimeline(result) : null;
-        if (o.json && events !== null && (o.limit !== undefined || o.cursor !== undefined)) {
-          return diffTimelineView(result);
-        }
-        if (o.json) return events ?? result;
         for (const limitation of result.limitations) note(cmd, limitation);
         const lines = [`Changes (${toIso(result.since)}, ${toIso(result.until)}]`];
         const more = result.next_cursor === null ? [] : [`Next cursor: ${result.next_cursor}`];
@@ -3030,9 +3063,10 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option("--context-format <name>", `context format: ${CONTEXT_FORMATS.join(", ")}`, "prompt")
     .option("--context-only", "print only the context text, not the JSON result")
     .option("--numbered", "number each context record and list them in evidence")
+    .option("--explain", EXPLAIN)
     .action((words, o, cmd) =>
       emit(cmd, async (g) => {
-        const result = await g.retrieve(words.length ? words.join(" ") : null, {
+        const result = await g.retrieve(words.length ? queryText(words.join(" ")) : null, {
           entity_ids: listOrNull(o.entity),
           strategy: o.strategy,
           depth: o.depth,
@@ -3051,6 +3085,7 @@ export function buildParser(): Command<[], GlobalOptions> {
           rerank: o.rerank,
           diversity: o.diversity,
           context_format: o.contextFormat as ContextFormat,
+          explain: o.explain === true,
         });
         if (result.reason != null) note(cmd, `retrieve found no context: ${result.reason}`);
         return o.contextOnly ? new Text(result.context) : result;
@@ -3091,9 +3126,10 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option("--valid-from <iso>", `inclusive start of an event-time range (${ISO})`, timeArg("valid_from"))
     .option("--valid-to <iso>", `exclusive end of the event-time range (${ISO})`, timeArg("valid_to"))
     .addOption(validModeOption())
+    .option("--explain", EXPLAIN)
     .action((words, o, cmd) =>
       emit(cmd, (g) =>
-        g.search(words.join(" "), {
+        g.search(queryText(words.join(" ")), {
           types: listOrNull(o.type),
           kinds: o.kind ? [o.kind] : null,
           k: o.k,
@@ -3104,6 +3140,7 @@ export function buildParser(): Command<[], GlobalOptions> {
           valid_from: o.validFrom,
           valid_to: o.validTo,
           valid_mode: o.validMode,
+          explain: o.explain === true,
         }),
       ),
     );
@@ -3244,8 +3281,9 @@ export function buildParser(): Command<[], GlobalOptions> {
     .addOption(callResolver())
     .addOption(contradictionOption())
     .action((path, o, cmd) =>
-      emit(cmd, (g) =>
-        g.insert
+      emit(cmd, (g) => {
+        if (path === "-" && process.stdin.isTTY) note(cmd, "reading facts JSON from stdin; end it with Ctrl-D");
+        return g.insert
           .facts(readJson(path) as FactsInput, {
             source_id: o.sourceId,
             event_time: o.eventTime,
@@ -3253,8 +3291,8 @@ export function buildParser(): Command<[], GlobalOptions> {
             contradiction: o.contradiction as ContradictionMode | undefined,
             placeholders: Boolean(o.placeholders),
           })
-          .then(inserted),
-      ),
+          .then(inserted);
+      }),
     );
 
   program
@@ -3582,9 +3620,29 @@ function missingParsed(cmd: AnyCommand): string[] {
  * @return (ValidationError): the error.
  */
 function commandError(cmd: AnyCommand, name: string | undefined): ValidationError {
-  const names = cmd.commands.flatMap((sub) => [sub.name(), ...sub.aliases()]).sort();
+  const names = cmd.commands.flatMap((sub) => [sub.name(), ...sub.aliases()]);
+  if (cmd.parent === null) names.push("help");
+  names.sort();
   const what = name === undefined ? "missing command" : `unknown command ${pyRepr(name)}`;
   return new ValidationError(`${what}; choose from ${names.join(", ")}`);
+}
+
+/**
+ * The error for a flag a command does not have, with the closest flag it or a parent has.
+ *
+ * @param cmd (AnyCommand): the command.
+ * @param arg (string): the unknown flag as typed, such as "--limt" or "--limt=5".
+ * @return (ValidationError): the coded error.
+ */
+function unknownOption(cmd: AnyCommand, arg: string): ValidationError {
+  const flag = arg.split("=")[0]!;
+  const flags = new Set(["--help"]);
+  for (let c: AnyCommand | null = cmd; c !== null; c = c.parent) {
+    for (const option of c.options) if (option.long) flags.add(option.long);
+  }
+  return new ValidationError(`unknown option ${pyRepr(flag)}${didYouMean(suggestKey(flag, [...flags].sort()))}`, {
+    field: flagField(flag),
+  });
 }
 
 /**
@@ -3602,10 +3660,13 @@ function usageError(cmd: AnyCommand, err: CommanderError, words: string[], argv:
       let leaf = cmd;
       let rest = cmd.args;
       for (const [i, token] of cmd.args.entries()) {
-        if (token.startsWith("-")) continue;
+        if (FLAG_LIKE.test(token)) continue;
         if (leaf.commands.length === 0) break;
         const sub = leaf.commands.find((c) => c.name() === token || c.aliases().includes(token));
-        if (sub === undefined) return commandError(leaf, token);
+        if (sub === undefined) {
+          const before = cmd.args.slice(cmd.args.length - rest.length, i);
+          return before.length > 0 ? unknownOption(leaf, before[0]!) : commandError(leaf, token);
+        }
         words.push(token);
         leaf = sub;
         rest = cmd.args.slice(i + 1);
@@ -3618,14 +3679,7 @@ function usageError(cmd: AnyCommand, err: CommanderError, words: string[], argv:
               rest.some((arg) => arg === option.long || arg === option.short || arg.startsWith(`${option.long}=`)),
             );
       if (missing.length > 0) return new ValidationError(`the following arguments are required: ${missing.join(", ")}`);
-      const flag = (/^error: unknown option '(.*)'$/m.exec(err.message)?.[1] ?? "").split("=")[0]!;
-      const flags = new Set(["--help"]);
-      for (let c: AnyCommand | null = leaf; c !== null; c = c.parent) {
-        for (const option of c.options) if (option.long) flags.add(option.long);
-      }
-      return new ValidationError(`unknown option ${pyRepr(flag)}${didYouMean(suggestKey(flag, [...flags].sort()))}`, {
-        field: flagField(flag),
-      });
+      return unknownOption(leaf, /^error: unknown option '(.*)'$/m.exec(err.message)?.[1] ?? "");
     }
     case "commander.excessArguments":
       if (cmd.commands.length > 0) return commandError(cmd, cmd.args[0]);

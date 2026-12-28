@@ -3152,6 +3152,14 @@ export const CLI_USAGE_ARGV: string[][] = [
   [],
   ["schema", "frobnicate"],
   ["--bogus", "frobnicate"],
+  ["entity", "--bogus", "x"],
+  ["--bogus", "--store", "sqlite", "x"],
+  ["entity", "--store", "x", "--limt", "x"],
+  ["--bogus", "entity", "--limt", "x"],
+  ["--path", "-5"],
+  ["-vv", "frobnicate"],
+  ["--store", "sqlite", "--uri", ":memory:", "entity", "create", "--name", "A", "--type", "T", "--prop", "v=1e400"],
+  ["--store", "sqlite", "--uri", ":memory:", "relation", "update", "relation:a", "--set", "v=1e400"],
   ["--store", "sqlite", "--uri", ":memory:", "export", "mermaid", "--max-nodes", "0"],
   ["--store", "sqlite", "--uri", ":memory:", "export", "dot", "--query", ""],
   ["--store", "sqlite", "--uri", ":memory:", "view", "--query", ""],
@@ -4134,6 +4142,29 @@ async function unmergedByHand(graph: SelfGraph): Promise<unknown> {
     out.push((await g.relations.list()).items.map((r) => [r.from_entity, r.to_entity]));
   }
   return out;
+}
+
+/**
+ * Merge two people who each have a live and a retired source, on themselves and on their relation.
+ *
+ * @param graph (SelfGraph): the graph whose store holds the isolated case.
+ * @return (Promise<unknown[]>): the source counts the merge returned, and the stored ones.
+ */
+async function mergeLiveSources(graph: SelfGraph): Promise<unknown[]> {
+  const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_merge_live_sources` });
+  for (const name of ["Ann", "Bob"]) {
+    const entities = [
+      { type: "Person", name },
+      { type: "Company", name: "Acme" },
+    ];
+    const works = { from_entity: `person:${name.toLowerCase()}`, type: "WORKS_AT", to_entity: "company:acme" };
+    for (const kind of ["live", "old"])
+      await g.insert.facts({ entities, relations: [works] }, { source_id: `${kind} ${name}` });
+    await g.sources.retire(`old ${name}`);
+  }
+  const merged = await g.entities.merge("person:ann", "person:bob");
+  const stored = [...(await g.entities.list()).items, ...(await g.relations.list()).items];
+  return [[...merged.entities, ...merged.relations], stored].map((found) => found.map((x) => [x.id, x.source_count]));
 }
 
 /**
@@ -5536,6 +5567,27 @@ async function sourceRestoreBoundaries(graph: SelfGraph): Promise<unknown[]> {
   return result;
 }
 
+async function restatedStance(graph: SelfGraph): Promise<unknown[]> {
+  const pref = { subject_entity: "person:robert", key: "shell", value_entity: "tool:c" };
+  const out: unknown[] = [];
+  let last = "";
+  for (const [source_id, stance] of [
+    ["a", "preference"],
+    ["b", "disinterest"],
+    ["a", "preference"],
+    ["c", "preference"],
+    ["d", "disinterest"],
+  ] as const) {
+    const stated = await graph.insert.facts({ preferences: [{ ...pref, stance }] }, { source_id });
+    out.push(stated.preferences.map((p) => [p.id, p.revision, p.is_current]));
+    out.push(stated.warnings.map((w) => w.code));
+    last = stated.preferences[0]!.id;
+  }
+  await graph.preferences.delete(last);
+  const listed = (await graph.preferences.list("person:robert", { key: "shell" })).items;
+  return [...out, listed.map((p) => [p.id, p.revision])];
+}
+
 export async function write(graph: SelfGraph): Promise<Record<string, unknown>> {
   const out: Record<string, unknown> = {};
   const storedErrors: unknown[] = [];
@@ -5716,6 +5768,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   out.sources_erase = await sourcesErase(graph);
   out.unmerged_by_hand = await unmergedByHand(graph);
   out.merge_counts = await mergeCounts(graph);
+  out.merge_live_sources = await mergeLiveSources(graph);
   out.merge_key_order = await mergeKeyOrder(graph);
   const externalIdErrors: unknown[] = [];
   for (const bad of [{ crm: "" }, { crm: " \t" }]) {
@@ -6044,6 +6097,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   });
   const left = await joined.entities.merge("person:robert", "person:rob");
   out.merge_conflicts = left.warnings.map((w) => [w.code, w.message]);
+  out.restated_stance = await restatedStance(joined);
   const keeps = new SelfGraph(graph.store, {
     namespace: `${graph.namespace}_merge_retired`,
     resolver: "exact",
@@ -6949,7 +7003,7 @@ async function placeholders(graph: SelfGraph): Promise<unknown> {
   const actor = await sched.entities.create("Alice", "Person");
   await sched.decisions.create("Ship now", { actor_entity: actor.id, event_time: "2020-01-01" });
   await sched.decisions.create("Use SQLite", { actor_entity: actor.id, event_time: "2099-01-01" });
-  out.scheduled_decision_readiness = (await sched.readiness()).counts.decisions;
+  out.scheduled_decision_readiness = (await sched.readiness()).counts?.decisions;
   out.scheduled_decision_stored = (await sched.decisions.list()).items.map((d) => d.title).sort();
   return toJsonable(out);
 }
@@ -7330,6 +7384,11 @@ async function searchHits(graph: SelfGraph): Promise<Record<string, unknown>> {
   }
   const ranked = await g.retrieve("Ann parser", { rerank: "lexical", numbered: true });
   out.ranked_context = ranked.evidence!.map((e) => [e.kind, e.id, e.text]);
+  const explained = await g.search("charge card", { rerank: "lexical", explain: true });
+  out.explained = explained.hits.map((h) => [h.id, h.parts ?? null]);
+  const seeded = await g.retrieve("charge card", { rerank: "lexical", explain: true });
+  out.explained_seeds = seeded.seeds.map((s) => [s.id, s.parts ?? null]);
+  out.rerank_scores = seeded.context_records.map((r) => [r.id, r.score, r.start_offset, r.metadata]);
   const acc = new SelfGraph(graph.store, { namespace: `${graph.namespace}_acc` });
   const corpus = [
     "kappa beta epsilon beta theta theta theta.",
@@ -9517,6 +9576,11 @@ export async function supersede(graph: SelfGraph): Promise<Record<string, unknow
     }
   }
   const ended_evidence = (await fixing.relations.evidence(advises.id)).items.map((e) => [e.source_id, e.quote]);
+  const coaches = await fixing.relations.create("person:ann", "COACHES", "company:acme", {
+    event_time: "2020-01-01T00:00:00.000100Z",
+  });
+  const brief = await fixing.relations.end(coaches.id, { at: "2020-01-01T00:00:00.000200Z" });
+  const ended_same_millisecond = jsonIso(brief.invalidated_at!);
   await fixing.relations.create("person:ann", "ADVISES", "company:acme", { event_time: "2023-01-01" });
   const gap = await fixing.relations.list({ type: "ADVISES", as_of: "2022-01-01", include_invalidated: true });
   for (const [source, year] of [
@@ -9591,6 +9655,7 @@ export async function supersede(graph: SelfGraph): Promise<Record<string, unknow
     corrected_too_late,
     ended,
     ended_evidence,
+    ended_same_millisecond,
     retired_before_reassertion: gap.items.map((r) => [r.revision, jsonIso(r.invalidated_at!)]),
     retired_on_future_revision: retired.items.map((r) => [
       r.revision,

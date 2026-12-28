@@ -160,6 +160,13 @@ real path. Symlinks to a folder are not affected.
   in a value was in `missing`, and the verdict was `partial` or `not_answerable`. After: its
   status is `value`, and the verdict can be `answerable` or `uncertain`. To treat it as before,
   look for the status `value` in `terms`.
+- `selfgraph entity find`, `relation versions`, `preference versions`, and
+  `maintenance duplicate-entities` print `{"items": [...], "next_cursor": null}`. Before: a
+  bare list. After: read `items`. The library calls still return a list.
+- `selfgraph diff --timeline --json` always prints an object. Before: a bare list of events
+  without `--limit`. After: read `events`.
+- `Readiness.counts` is null when the store could not be read. Before: `{}`. After: check
+  `reachable` or `error_code` before you read a count.
 
 ## Changed ids
 
