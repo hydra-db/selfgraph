@@ -41,7 +41,8 @@ def test_namespaces_prints_the_store_namespaces_and_the_active_one(capsys):
     run(g.insert.facts(AB_FACTS))
     out = cli(g, ["namespaces"], capsys)
     assert out["active"] == g.namespace
-    assert {"namespace": g.namespace, "entities": 2, "relations": 1} in out["namespaces"]
+    counts = {"relation_history": 0, "preferences": 0, "preference_history": 0, "decisions": 0, "sources": 0}
+    assert {"namespace": g.namespace, "entities": 2, "relations": 1, **counts, "passages": 0} in out["namespaces"]
 
 
 def test_commands_that_found_or_did_nothing_say_so_on_stderr_and_quiet_hides_it(capsys, tmp_path):

@@ -249,6 +249,21 @@ await forEachStore("maintenance.renameType", (spec) => {
     await checkDecisionHistory("renameType");
   });
 
+  it("warns when no stored entity or relation has the type", async () => {
+    const g = open();
+    await g.entities.create("Acme", "Company");
+    await g.entities.create("Ann", "Person");
+    await g.relations.create("person:ann", "WORKS_AT", "company:acme");
+    expect((await g.maintenance.renameType("Compnay", "Firm")).warnings).toMatchObject([
+      { code: "type_not_stored", message: "no stored entity has type 'Compnay'; did you mean 'Company'?" },
+    ]);
+    const plan = await g.maintenance.renameType("WORK_AT", "EMPLOYED_BY", { kind: "relation" });
+    expect(plan.warnings.map((w) => w.message)).toEqual([
+      "no stored relation has type 'WORK_AT'; did you mean 'WORKS_AT'?",
+    ]);
+    expect((await g.maintenance.renameType("works at", "EMPLOYED_BY", { kind: "relation" })).warnings).toEqual([]);
+  });
+
   it.each(["retype", "renameType"])(
     "lets sources.retire reach the preferences and decisions a type change moved (%s)",
     async (how) => {

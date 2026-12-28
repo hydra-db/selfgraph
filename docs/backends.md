@@ -203,6 +203,11 @@ same ids and records as every other store.
   node table note each entity any writer adds, changes, or deletes, older
   releases included, and the next `check_answerable` updates their rows first.
   A read-only file with such notes pending reads every entity.
+- The file does not shrink after `maintenance.prune`, `drop_namespace`, or
+  `sources.erase`: SQLite keeps the freed pages and reuses them for later
+  writes. To give the space back, close every graph and process that has the
+  file open and run `sqlite3 graph.sqlite VACUUM`, or
+  `python -c "import sqlite3; sqlite3.connect('graph.sqlite').execute('VACUUM')"`.
 - It has no Cypher engine. `run_cypher` raises
   [`unsupported_read`](errors.md#unsupported_read); read through the typed calls.
 - It expands a leading `~` and creates the file's folder if needed. `:memory:`
@@ -406,6 +411,24 @@ use the copy. `--to` and `--to-store` cannot be combined with a store setting.
 A store file that is the source file itself, such as `SELFGRAPH_STORE=sqlite`
 with no `--uri`, is refused with `invalid_argument` on `field: uri` before it
 is opened. Both SDKs' CLIs do the same.
+
+In code, `migrate(source, target)` copies every namespace of one store into
+another, with the same checks and the same cleanup on failure, and returns the
+`namespace`, `nodes`, and `edges` of each one it copied. It refuses a target
+that holds data in a namespace it would copy, and closes both stores when done
+unless an open graph still holds them:
+
+```python
+from selfgraph import Neo4jStore, SQLiteStore, migrate
+
+copied = await migrate(SQLiteStore("old.sqlite"), Neo4jStore("bolt://localhost:7687", auth=("neo4j", "secret")))
+```
+
+```ts
+import { migrate, Neo4jStore, SQLiteStore } from "@hydradb/selfgraph";
+
+const copied = await migrate(new SQLiteStore("old.sqlite"), new Neo4jStore("bolt://localhost:7687", { auth: ["neo4j", "secret"] }));
+```
 
 The [snapshot](retrieval.md#snapshot-backup-and-restore) route copies one
 namespace at a time and also works between any two stores, but an import that

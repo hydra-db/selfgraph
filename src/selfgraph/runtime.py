@@ -1182,6 +1182,21 @@ async def _read_apart(path: str, options: dict[str, Any]) -> AsyncIterator[_Read
         await child.wait()
 
 
+@asynccontextmanager
+async def _held(store: GraphStore, options: dict[str, Any]) -> AsyncIterator[SelfGraph]:
+    """Hold a store through a graph that is closed even when nothing ever opened it.
+
+    @param store (GraphStore): the store to hold.
+    @param options (dict[str, Any]): the telemetry options of the graph.
+    @return (AsyncIterator[SelfGraph]): the graph, not yet initialized.
+    """
+    graph = SelfGraph(store=store, **options)
+    try:
+        yield graph
+    finally:
+        await graph.close()
+
+
 async def _copy_graph(
     source: GraphStore | str,
     target: GraphStore,
@@ -1204,7 +1219,8 @@ async def _copy_graph(
     """
     options = options or {}
     reading = _read_apart(source, options) if isinstance(source, str) else _read_store(source, options)
-    async with reading as (names, skipped, export), SelfGraph(store=target, **options) as writer:
+    async with _held(target, options) as writer, reading as (names, skipped, export):
+        await writer.initialize()
         if only is not None:
             if only not in names and only not in skipped:
                 raise ValidationError(
@@ -1358,6 +1374,23 @@ async def migrate_graph(
     _remove_files(target, sidecars[1:])
     os.replace(work, target)
     return {"from": source, "to": target, "namespaces": copied}
+
+
+async def migrate(source: GraphStore, target: GraphStore) -> list[dict[str, Any]]:
+    """Copy every namespace of one store, history included, into another store that holds none of those namespaces.
+
+    Each namespace goes through export_snapshot and import_snapshot. A failure removes the rows already copied
+    that nothing changed since. Both stores are closed afterwards unless an open SelfGraph still holds them.
+
+    Args:
+        source: the store to copy from.
+        target: the store to copy into; a namespace it already holds data in fails before anything is written.
+
+    Returns:
+        the namespace and the nodes and edges written, for each namespace copied.
+    """
+    hint = "drop each there first, or copy into another store"
+    return await _copy_graph(source, target, type(target).__name__, hint, shared=True)
 
 
 _LLM_TIMEOUT_NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")

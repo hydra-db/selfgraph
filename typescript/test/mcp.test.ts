@@ -163,9 +163,10 @@ it("list_namespaces and use_namespace switch every tool to another graph on the 
   expect(await mcpOk("check_readiness", {})).toMatchObject({ namespace: second });
   const listed = await mcpOk<{ active: string; namespaces: { namespace: string }[] }>("list_namespaces", {});
   expect(listed.active).toBe(second);
+  const none = { relation_history: 0, preferences: 0, preference_history: 0, decisions: 0, sources: 0, passages: 0 };
   expect(listed.namespaces.filter((n) => [first, second].includes(n.namespace))).toEqual([
-    { namespace: first, entities: 2, relations: 1 },
-    { namespace: second, entities: 1, relations: 0 },
+    { namespace: first, entities: 2, relations: 1, ...none },
+    { namespace: second, entities: 1, relations: 0, ...none },
   ]);
   const closeStore = vi.spyOn(KuzuStore.prototype, "close");
   await close();

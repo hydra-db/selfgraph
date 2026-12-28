@@ -28,6 +28,21 @@ def test_namespaces_lists_each_graph_with_counts():
         assert b.namespace in [n.namespace for n in sync.namespaces()]
 
 
+def test_namespaces_count_what_each_namespace_holds_by_kind():
+    store = make_store()
+    a, b = (SelfGraph(store=store, namespace=unique_ns(f"kinds-{x}")) for x in "ab")
+    run(a.insert.text("plain words only", source_id="note"))
+    run(b.insert.facts(AB_FACTS))
+    run(b.relations.update("relation:ab", set_properties={"w": 1}))
+    run(b.preferences.create("t:a", "likes", "t:b"))
+    run(b.decisions.create("Only a decision"))
+    listed = {n.namespace: n.model_dump(exclude={"namespace"}) for n in run(a.namespaces())}
+    kinds = ("entities", "relations", "relation_history", "preferences", "preference_history", "decisions")
+    assert listed[a.namespace] == {**dict.fromkeys(kinds, 0), "sources": 1, "passages": 1}
+    assert listed[b.namespace] == {**listed[b.namespace], "relations": 1, "preferences": 1, "decisions": 1}
+    assert listed[b.namespace]["sources"] == 0
+
+
 def test_namespaces_isolate_reads_and_writes():
     store = make_store()
     a = SelfGraph(store=store, namespace="tenant-a")

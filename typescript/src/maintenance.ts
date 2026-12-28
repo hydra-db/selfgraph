@@ -1454,7 +1454,7 @@ export async function migrateAttributes(
   canonical?: (type: string) => string,
   schemaCheck?: ops.SchemaCheck,
 ): Promise<MigrateAttributesResult> {
-  const result: MigrateAttributesResult = { dry_run: !apply, entities: 0, conflicts: [] };
+  const result: MigrateAttributesResult = { dry_run: !apply, entities: 0, conflicts: [], warnings: [] };
   const planned: Array<{ id: string; updates: JsonObject; removes: string[]; row: NodeRow; type: string }> = [];
   const subjects: SchemaSubject["entities"][number][] = [];
   const befores: SchemaSubject["entities"][number][] = [];

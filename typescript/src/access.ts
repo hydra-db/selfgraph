@@ -39,6 +39,7 @@ import {
   requireSchemaNotOlder,
   type SchemaMode,
 } from "./schema.js";
+import { dropRows } from "./snapshot.js";
 import { clamp, type Level, type RerankTier, requireTier, type SeedTier } from "./tiers.js";
 
 const MAX_TX_RETRIES = 12;
@@ -404,13 +405,20 @@ export class GraphAccess {
    *
    * @param op (GraphOp<T>): the write, given the transaction and the namespace.
    * @param incoming (unknown): the schema the snapshot carries, or null.
+   * @param replace (boolean): drop the namespace first in the same transaction, storing this graph's schema again when it has one.
    * @return (T): the write's result.
    */
-  async restore<T>(op: GraphOp<T>, incoming: unknown): Promise<T> {
+  async restore<T>(op: GraphOp<T>, incoming: unknown, replace = false): Promise<T> {
     return this.tracked(async () => {
       if (incoming === null || this.schemaMode !== "strict" || this.schema !== null) await this.ensureReady();
       else await this.prepare(incoming);
-      const written = await this.runWrite(op, true);
+      const written = await this.runWrite(async (tx, ns) => {
+        if (replace) {
+          await dropRows(tx, ns);
+          await this.saveSchema(tx);
+        }
+        return op(tx, ns);
+      }, true);
       if (this.schema === null) await this.loadSchema();
       this.ready.set(undefined);
       return written;

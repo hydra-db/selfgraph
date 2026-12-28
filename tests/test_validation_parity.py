@@ -236,8 +236,8 @@ def test_unknown_option_is_coded_on_every_public_method():
         ),
         (lambda g: g.relations.delete_many([], dry_run=True), "unknown option 'dry_run' for relations.deleteMany"),
         (
-            lambda g: g.import_snapshot([], replace=True),
-            "unknown option 'replace' for import_snapshot",
+            lambda g: g.import_snapshot([], replce=True),
+            "unknown option 'replce' for import_snapshot; did you mean 'replace'? (valid options: replace)",
         ),
     ],
     ids=["search", "run_cypher", "diff", "entities.get", "relations.deleteMany", "import_snapshot"],

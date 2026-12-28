@@ -756,6 +756,7 @@ export interface MigrateAttributesResult {
   dry_run: boolean;
   entities: number;
   conflicts: string[];
+  warnings: InsertWarning[];
 }
 
 export interface RenameTypeResult {
@@ -1411,6 +1412,12 @@ export interface NamespaceInfo {
   namespace: string;
   entities: number;
   relations: number;
+  relation_history: number;
+  preferences: number;
+  preference_history: number;
+  decisions: number;
+  sources: number;
+  passages: number;
 }
 
 export interface DropNamespaceResult {
