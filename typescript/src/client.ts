@@ -840,6 +840,7 @@ export class SelfGraph {
    * @return (ExportFacts): the facts, as JSON-ready data.
    */
   async exportFacts(): Promise<ExportFacts> {
+    const exportedAt = now();
     return this.graph.read(async (store, ns) => {
       const evidence = new Map<string, Evidence[]>();
       for (const row of await ops.scan(ops.nodeListing(store, ns, L_EVIDENCE, {}))) {
@@ -853,6 +854,7 @@ export class SelfGraph {
         evidence,
         await ops.scan((skip, limit) => ops.listPreferences(store, ns, { skip, limit })),
         await ops.scan((skip, limit) => ops.listTraces(store, ns, { skip, limit })),
+        exportedAt,
       );
     });
   }

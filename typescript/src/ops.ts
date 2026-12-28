@@ -1862,6 +1862,164 @@ export function foldedWarnings(facts: ParsedExtraction): InsertWarning[] {
   });
 }
 
+const storedKept = (kind: string, id: string, fields: readonly string[]): InsertWarning =>
+  insertWarning(
+    "stored_kept",
+    `${kind} ${id} was written after these facts were exported, so it keeps its stored ${fields.join(", ")}`,
+  );
+
+/**
+ * Whether a relation or preference changed after an export, with the warning when it was retired since.
+ *
+ * @param kind (string): "relation" or "preference".
+ * @param prev (Relation | Preference | null): the newest stored version, or null when there is none.
+ * @param at (number): when the facts were exported, in epoch microseconds.
+ * @return ([boolean, InsertWarning | null]): whether it changed since, and the warning for a retired one.
+ */
+function newerEdge(kind: string, prev: Relation | Preference | null, at: number): [boolean, InsertWarning | null] {
+  if (prev === null) return [false, null];
+  if (!prev.is_current && prev.invalidated_known_at != null && epochMicros(prev.invalidated_known_at) > at) {
+    const message = `${kind} ${prev.id} was retired after these facts were exported, so it stays retired`;
+    return [true, insertWarning("stored_kept", message)];
+  }
+  return [prev.is_current && epochMicros(prev.created_at) > at, null];
+}
+
+/**
+ * Take out of exported facts what would undo a later write to an entity, relation, or preference.
+ *
+ * A record written since the export keeps its stored values, and one retired since is left out. The locks the writes of these facts take are held before anything is read, entities first. Decisions are checked as they are written (see keepDecision).
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param facts (ParsedExtraction): the validated facts, with canonical entity ids.
+ * @param defaultEventTime (Date | null): the insert's event time, given to every item without one but a kept one, whose stored version may have none on purpose.
+ * @param caps (ReadonlyMap<string, RelationCap> | null): the schema's max_count limits, or null without a schema.
+ * @return ([ParsedExtraction, InsertWarning[], Date | null]): the facts to write, a "stored_kept" warning per record whose stored values differ, and the event time left to apply; facts with no exported_at come back unchanged.
+ */
+export async function keepNewer(
+  runner: Runner,
+  ns: string,
+  facts: ParsedExtraction,
+  defaultEventTime: Date | null = null,
+  caps: ReadonlyMap<string, RelationCap> | null = null,
+): Promise<[ParsedExtraction, InsertWarning[], Date | null]> {
+  if (facts.exported_at === null) return [facts, [], defaultEventTime];
+  const at = epochMicros(facts.exported_at);
+  const found: InsertWarning[] = [];
+  const keyed = facts.entities.map((ent) => [ent.id || ids.entityId(ent.type, ent.name), ent] as const);
+  const ends = facts.relations.map((r) => [ids.normalizeRelType(r.type), r.from_entity, r.to_entity] as const);
+  const locked = dedupList([...keyed.map(([eid]) => eid), ...relationLockIds(caps, ends)]);
+  await lockNodes(runner, ns, L_ENTITY, locked.sort(comparePy));
+  const profiles = dedupList(facts.preferences.map((p) => ids.profileId(p.subject_entity)));
+  await lockNodes(runner, ns, L_PROFILE, profiles.sort(comparePy));
+  const nodes = await nodesById(runner, ns, L_ENTITY, dedupList(keyed.map(([eid]) => eid)));
+  const entities = keyed.map(([eid, ent]) => {
+    const held = nodes.has(eid) ? decodeEntity(nodes.get(eid)!) : null;
+    if (held === null || held.placeholder || epochMicros(held.updated_at) <= at) return ent;
+    const merged = {
+      aliases: aliasList(held.name, [...held.aliases, ...ent.aliases, ent.name]),
+      external_ids: { ...held.external_ids, ...ent.external_ids },
+      properties: mergeProps(held.properties, ent.properties),
+    };
+    const differ = (["aliases", "external_ids", "properties"] as const).filter((f) => !deepEqual(merged[f], held[f]));
+    if (differ.length) found.push(storedKept("entity", eid, differ));
+    return { ...ent, id: eid, name: held.name, aliases: [], external_ids: {}, properties: {} };
+  });
+
+  const pairs = facts.relations.map((r) => [r.id || ids.relationId(r.from_entity, r.type, r.to_entity), r] as const);
+  const edges = await currentRelations(runner, ns, pairs);
+  const relations: ParsedRelationInput[] = [];
+  for (const [rid, rel] of pairs) {
+    const prev = edges.has(rid) ? relationOf(edges.get(rid)!) : null;
+    const [newer, retired] = newerEdge("relation", prev, at);
+    if (retired !== null) {
+      found.push(retired);
+    } else if (prev !== null && newer) {
+      const differ = deepEqual(mergeProps(prev.properties, rel.properties), prev.properties) ? [] : ["properties"];
+      if (rel.event_time !== null && toIso(rel.event_time) !== toIso(prev.event_time)) differ.push("event_time");
+      if (differ.length) found.push(storedKept("relation", rid, differ));
+      relations.push({ ...rel, properties: {}, event_time: prev.event_time });
+    } else {
+      relations.push({ ...rel, event_time: rel.event_time ?? defaultEventTime });
+    }
+  }
+
+  const preferences: ParsedPreferenceInput[] = [];
+  for (const pref of facts.preferences) {
+    const pid = pref.id || ids.preferenceId(pref.subject_entity, pref.stance, pref.key, pref.value_entity);
+    const base = await newestPreference(runner, ns, pid);
+    const [newer, retired] = newerEdge("preference", base, at);
+    if (retired !== null) {
+      found.push(retired);
+    } else if (base !== null && newer) {
+      const differ: string[] = (["strength", "about_entity"] as const).filter(
+        (f) => pref[f] !== null && pref[f] !== base[f],
+      );
+      if (!deepEqual(mergeProps(base.properties, pref.properties), base.properties)) differ.push("properties");
+      if (pref.event_time !== null && toIso(pref.event_time) !== toIso(base.event_time)) differ.push("event_time");
+      if (differ.length) found.push(storedKept("preference", pid, differ));
+      preferences.push({ ...pref, strength: null, about_entity: null, properties: {}, event_time: base.event_time });
+    } else {
+      preferences.push({ ...pref, event_time: pref.event_time ?? defaultEventTime });
+    }
+  }
+  return [{ ...facts, entities, relations, preferences }, found, null];
+}
+
+/**
+ * Keep a stored decision's values over an insert that may not replace them.
+ *
+ * A decision written after the facts were exported keeps every field. Otherwise an insert that only adds may fill an empty field, and bring back a decision its sources dropped, but not change a value.
+ *
+ * @param dec (T): the decision to write, already merged over the stored one.
+ * @param stored (DecisionTrace | null): the trace as stored before the insert, or null when it is new.
+ * @param revived (boolean): the stored trace was reversed only because its sources stopped stating it.
+ * @param exportedAt (Date | null): when the facts were exported, or null.
+ * @param addsOnly (boolean): the graph's inserts may not change a stored decision.
+ * @return ([T, InsertWarning[]]): the decision to write, with a "stored_kept" warning when a stored value was kept over another.
+ */
+export function keepDecision<T extends ParsedDecisionTraceInput>(
+  dec: T,
+  stored: DecisionTrace | null,
+  revived: boolean,
+  exportedAt: Date | null,
+  addsOnly: boolean,
+): [T, InsertWarning[]] {
+  if (stored === null) return [dec, []];
+  const newer = exportedAt !== null && epochMicros(stored.updated_at) > epochMicros(exportedAt);
+  if (!newer && !addsOnly) return [dec, []];
+  const given: Record<string, unknown> = {
+    ...dec,
+    title: ids.normalizeText(dec.title),
+    alternative_entities: dedupList(dec.alternative_entities),
+  };
+  const held = {
+    title: stored.title,
+    steps: stored.steps.map((s) => s.relation_id),
+    actor_entity: stored.actor_entity,
+    summary: stored.summary,
+    rationale: stored.rationale,
+    outcome_entity: stored.outcome_entity,
+    alternative_entities: stored.alternative_entities,
+    status: stored.status,
+    event_time: stored.event_time,
+  };
+  const plain = (value: unknown) => (value instanceof Date ? toIso(value) : value);
+  const empty = (value: unknown) => value === null || (Array.isArray(value) && value.length === 0);
+  const kept = Object.entries(held).filter(
+    ([name, value]) =>
+      !(name === "status" && revived && !newer) &&
+      !deepEqual(plain(given[name]), plain(value)) &&
+      (newer || !empty(value)),
+  );
+  if (!kept.length) return [dec, []];
+  const fields = kept.map(([name]) => name);
+  const message = `decision ${stored.id} keeps its stored ${fields.join(", ")}, because the core tool profile cannot change a stored decision`;
+  const warning = newer ? storedKept("decision", stored.id, fields) : insertWarning("stored_kept", message);
+  return [{ ...dec, ...Object.fromEntries(kept) }, [warning]];
+}
+
 /**
  * Store a placeholder entity, with no evidence, for each id the graph does not hold yet.
  *

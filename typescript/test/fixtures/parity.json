@@ -7016,7 +7016,8 @@
     ],
     "preferences": [],
     "decisions": [],
-    "extraction_fingerprint": null
+    "extraction_fingerprint": null,
+    "exported_at": null
    }
   },
   {
@@ -7061,7 +7062,8 @@
     ],
     "preferences": [],
     "decisions": [],
-    "extraction_fingerprint": null
+    "extraction_fingerprint": null,
+    "exported_at": null
    }
   },
   {
@@ -7071,7 +7073,8 @@
     "relations": [],
     "preferences": [],
     "decisions": [],
-    "extraction_fingerprint": null
+    "extraction_fingerprint": null,
+    "exported_at": null
    }
   },
   {
@@ -7132,7 +7135,8 @@
     ],
     "preferences": [],
     "decisions": [],
-    "extraction_fingerprint": null
+    "extraction_fingerprint": null,
+    "exported_at": null
    }
   },
   {
@@ -7177,7 +7181,8 @@
     ],
     "preferences": [],
     "decisions": [],
-    "extraction_fingerprint": null
+    "extraction_fingerprint": null,
+    "exported_at": null
    }
   },
   {
@@ -7239,7 +7244,8 @@
     ],
     "preferences": [],
     "decisions": [],
-    "extraction_fingerprint": null
+    "extraction_fingerprint": null,
+    "exported_at": null
    }
   },
   {
@@ -7335,7 +7341,8 @@
     ],
     "preferences": [],
     "decisions": [],
-    "extraction_fingerprint": null
+    "extraction_fingerprint": null,
+    "exported_at": null
    }
   },
   {
@@ -7414,7 +7421,8 @@
     ],
     "preferences": [],
     "decisions": [],
-    "extraction_fingerprint": null
+    "extraction_fingerprint": null,
+    "exported_at": null
    }
   },
   {
@@ -7502,7 +7510,8 @@
     ],
     "preferences": [],
     "decisions": [],
-    "extraction_fingerprint": null
+    "extraction_fingerprint": null,
+    "exported_at": null
    }
   },
   {
@@ -7556,7 +7565,8 @@
     ],
     "preferences": [],
     "decisions": [],
-    "extraction_fingerprint": null
+    "extraction_fingerprint": null,
+    "exported_at": null
    }
   },
   {
@@ -7677,7 +7687,8 @@
     ],
     "preferences": [],
     "decisions": [],
-    "extraction_fingerprint": null
+    "extraction_fingerprint": null,
+    "exported_at": null
    }
   },
   {
@@ -7748,7 +7759,8 @@
     ],
     "preferences": [],
     "decisions": [],
-    "extraction_fingerprint": null
+    "extraction_fingerprint": null,
+    "exported_at": null
    }
   },
   {
@@ -7921,7 +7933,8 @@
     ],
     "preferences": [],
     "decisions": [],
-    "extraction_fingerprint": null
+    "extraction_fingerprint": null,
+    "exported_at": null
    }
   },
   {
@@ -7974,7 +7987,8 @@
     ],
     "preferences": [],
     "decisions": [],
-    "extraction_fingerprint": null
+    "extraction_fingerprint": null,
+    "exported_at": null
    }
   },
   {
@@ -8078,7 +8092,8 @@
     ],
     "preferences": [],
     "decisions": [],
-    "extraction_fingerprint": null
+    "extraction_fingerprint": null,
+    "exported_at": null
    }
   },
   {
@@ -8149,7 +8164,8 @@
     ],
     "preferences": [],
     "decisions": [],
-    "extraction_fingerprint": null
+    "extraction_fingerprint": null,
+    "exported_at": null
    }
   },
   {
@@ -8168,7 +8184,8 @@
     "relations": [],
     "preferences": [],
     "decisions": [],
-    "extraction_fingerprint": null
+    "extraction_fingerprint": null,
+    "exported_at": null
    }
   },
   {
@@ -8195,7 +8212,8 @@
     "relations": [],
     "preferences": [],
     "decisions": [],
-    "extraction_fingerprint": null
+    "extraction_fingerprint": null,
+    "exported_at": null
    }
   },
   {
@@ -8266,7 +8284,8 @@
     ],
     "preferences": [],
     "decisions": [],
-    "extraction_fingerprint": null
+    "extraction_fingerprint": null,
+    "exported_at": null
    }
   },
   {
@@ -8353,7 +8372,8 @@
     ],
     "preferences": [],
     "decisions": [],
-    "extraction_fingerprint": null
+    "extraction_fingerprint": null,
+    "exported_at": null
    }
   },
   {
@@ -8440,7 +8460,8 @@
     ],
     "preferences": [],
     "decisions": [],
-    "extraction_fingerprint": null
+    "extraction_fingerprint": null,
+    "exported_at": null
    }
   },
   {
@@ -8527,7 +8548,8 @@
     ],
     "preferences": [],
     "decisions": [],
-    "extraction_fingerprint": null
+    "extraction_fingerprint": null,
+    "exported_at": null
    }
   }
  ],
@@ -8604,7 +8626,8 @@
    ],
    "preferences": [],
    "decisions": [],
-   "extraction_fingerprint": null
+   "extraction_fingerprint": null,
+   "exported_at": null
   }
  },
  "as_of": {

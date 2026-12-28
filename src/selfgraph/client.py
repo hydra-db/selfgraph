@@ -310,8 +310,12 @@ async def _over_stored(
     default_event_time: datetime | None,
     created_at: datetime,
     original: DecisionTraceInput | None,
+    exported_at: datetime | None,
+    adds_only: bool,
+    before: dict[str, tuple[DecisionTrace | None, bool]],
 ) -> tuple[DecisionTraceInput, list[InsertWarning]]:
-    """Merge an inserted decision over the stored one, keeping one written by hand as it is when a source states it.
+    """Merge an inserted decision over the stored one, keeping the stored values the insert may not replace: those of
+    one written by hand that a source states, and those keep_decision keeps.
 
     @param tx (GraphPrimitives): the transaction.
     @param ns (str): the namespace.
@@ -322,6 +326,10 @@ async def _over_stored(
     @param created_at (datetime): the insert's timestamp, which a decision this insert created carries.
     @param original (DecisionTraceInput | None): the decision before the merges of this insert, or None when none
         rewrote it.
+    @param exported_at (datetime | None): when the facts were exported, or None.
+    @param adds_only (bool): the graph's inserts may not change a stored decision.
+    @param before (dict[str, tuple[DecisionTrace | None, bool]]): each decision of this insert as stored before it, and
+        whether only its sources reversed it; added to, so a repeated id is judged by what was stored.
     @return (tuple[DecisionTraceInput, list[InsertWarning]]): the decision to write, and its warnings.
     """
     stored = await _ops.get_trace(tx, ns, tid)
@@ -330,7 +338,12 @@ async def _over_stored(
         if kept is not None:
             return kept
     revived = stored is not None and await _ops.reversed_by_source(tx, ns, stored)
-    return _drop_chosen(_restated(dec, stored, default_event_time, revived), tid, stored, original)
+    held, was_revived = before.setdefault(tid, (stored, revived))
+    dec = _restated(dec, stored, default_event_time, revived)
+    kept, notes = _ops.keep_decision(dec, held, was_revived, exported_at, adds_only)
+    same = (kept.outcome_entity, kept.alternative_entities) == (dec.outcome_entity, dec.alternative_entities)
+    kept, dropped = _drop_chosen(kept, tid, stored, original if same else None)
+    return kept, [*notes, *dropped]
 
 
 class _ConnectionOptions(TypedDict, total=False):
@@ -628,7 +641,7 @@ class SelfGraph:
         self._schema = as_schema(schema)
         self._schema_unsaved = self._schema is not None
         self._schema_mode: SchemaMode = schema_mode
-        self._finishes_incomplete = True
+        self._adds_only = False
         self._ready = False
         self._closed = False
         self._writes: set[asyncio.Future[None]] = set()
@@ -1601,10 +1614,11 @@ class SelfGraph:
         Entities come with aliases, external ids, and properties; current relations with properties, evidence, and
         certifications; then current preferences, and decisions with their steps. Ids are kept, and retired versions
         and source history are left out, so inserting the export into an empty namespace and exporting again gives
-        the same JSON.
+        the same JSON but for exported_at, the time that keeps a later insert from undoing newer writes.
 
         @return (ExportFacts): the facts, whose model_dump keeps only the fields each record sets.
         """
+        exported_at = now()
         reader = await self._reader()
         ns = self.namespace
         evidence: dict[str, list] = {}
@@ -1616,6 +1630,7 @@ class SelfGraph:
             evidence,
             await _ops._paged(partial(_ops.list_preferences, reader, ns, subject_entity=None, key=None, stance=None)),
             await _ops._paged(partial(_ops.list_traces, reader, ns, actor_entity=None, status=None)),
+            exported_at,
         )
 
     @_store_call
@@ -2032,10 +2047,11 @@ class SelfGraph:
                 rewrite=partial(canonicalize_stored_types, tx, ns, schema=active_schema),
                 placeholders=missing,
             )
+            canonical, outdated, start = await _ops.keep_newer(tx, ns, canonical, default_event_time, caps)
             resolution = None
             if active_resolver is not None:
                 dated = [
-                    r if r.event_time is not None else r.model_copy(update={"event_time": default_event_time})
+                    r if r.event_time is not None else r.model_copy(update={"event_time": start})
                     for r in canonical.relations
                 ]
                 stamped = canonical.model_copy(update={"relations": dated})
@@ -2048,9 +2064,9 @@ class SelfGraph:
                     resolution = trim_resolution(resolution, resolved)
             max_count = mode == "strict" and conflicts != "off"
             checked = await enforce_schema(tx, ns, resolved, active_schema, mode, max_count=max_count, upsert=True)
-            found = [] if extracted else _ops.folded_warnings(canonical)
+            found = [*outdated, *([] if extracted else _ops.folded_warnings(canonical))]
             if mode == "strict" and conflicts == "warn":
-                await _ops.require_max_count(tx, ns, caps, resolved.relations, default_event_time, created_at)
+                await _ops.require_max_count(tx, ns, caps, resolved.relations, start, created_at)
             await _ops.require_relation_identities(tx, ns, resolved.relations)
             await _ops.require_preference_identities(tx, ns, resolved.preferences)
             replaced = source_id if replace_source else None
@@ -2062,7 +2078,7 @@ class SelfGraph:
                     tx,
                     ns,
                     [(rel, []) for rel in resolved.relations],
-                    default_event_time=default_event_time,
+                    default_event_time=start,
                     created_at=created_at,
                     contradiction=conflicts,
                     caps=caps,
@@ -2150,7 +2166,7 @@ class SelfGraph:
                 tx,
                 ns,
                 items,
-                default_event_time=default_event_time,
+                default_event_time=start,
                 created_at=created_at,
                 contradiction=conflicts,
                 caps=caps,
@@ -2166,7 +2182,7 @@ class SelfGraph:
                 tx,
                 ns,
                 list(resolved.preferences),
-                default_event_time=default_event_time,
+                default_event_time=start,
                 created_at=created_at,
                 warnings=found,
                 returned=returned,
@@ -2177,11 +2193,22 @@ class SelfGraph:
 
             decisions = []
             originals = _before_merges(resolution)
+            earlier: dict[str, tuple[DecisionTrace | None, bool]] = {}
             for dec in resolved.decisions:
                 tid = dec.id or decision_id(dec.actor_entity, dec.title)
                 await tx.lock_node(ns, L_TRACE, tid)
                 dec, notes = await _over_stored(
-                    tx, ns, tid, dec, source_id, default_event_time, created_at, originals.get(_decision_key(tid, dec))
+                    tx,
+                    ns,
+                    tid,
+                    dec,
+                    source_id,
+                    default_event_time,
+                    created_at,
+                    originals.get(_decision_key(tid, dec)),
+                    facts.exported_at,
+                    self._adds_only,
+                    earlier,
                 )
                 found.extend(notes)
                 decisions.append(
@@ -2227,7 +2254,7 @@ class SelfGraph:
                 produced = {r.id for r in relations}
                 at = aware(default_event_time or created_at)
                 stale = prior - produced - stated
-                if stale and not replace_source and not self._finishes_incomplete:
+                if stale and not replace_source and self._adds_only:
                     withheld = bool(stale - (await _ops._nodes_by_id(tx, ns, L_ENTITY, sorted(stale))).keys())
                 kept = (
                     await _ops.held_targets(tx, ns, prior, [held], titles=held_titles)

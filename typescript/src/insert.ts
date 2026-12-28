@@ -387,8 +387,10 @@ function settingsChanged(
   return insertWarning("extraction_settings_changed", message);
 }
 
+type StoredBefore = Map<string, [DecisionTrace | null, boolean]>;
+
 /**
- * Merge an inserted decision over the stored one, keeping one written by hand as it is when a source states it.
+ * Merge an inserted decision over the stored one, keeping the stored values the insert may not replace: those of one written by hand that a source states, and those keepDecision keeps.
  *
  * @param tx (GraphPrimitives): the transaction.
  * @param ns (string): the namespace.
@@ -398,6 +400,9 @@ function settingsChanged(
  * @param defaultEventTime (Date | null): the insert's event_time, for a decision that names none.
  * @param createdAt (Date): the insert's timestamp, which a decision this insert created carries.
  * @param original (JsonObject | undefined): the decision before the merges of this insert, when one rewrote it.
+ * @param exportedAt (Date | null): when the facts were exported, or null.
+ * @param addsOnly (boolean): the graph's inserts may not change a stored decision.
+ * @param before (StoredBefore): each decision of this insert as stored before it, and whether only its sources reversed it; added to, so a repeated id is judged by what was stored.
  * @return ([ParsedDecisionTraceInput & { status: Status }, InsertWarning[]]): the decision to write, and its warnings.
  */
 async function overStored(
@@ -409,6 +414,9 @@ async function overStored(
   defaultEventTime: Date | null,
   createdAt: Date,
   original: JsonObject | undefined,
+  exportedAt: Date | null,
+  addsOnly: boolean,
+  before: StoredBefore,
 ): Promise<[ParsedDecisionTraceInput & { status: Status }, InsertWarning[]]> {
   const stored = await ops.getTrace(tx, ns, tid);
   if (sourceId !== null && stored !== null && epochMicros(stored.created_at) !== epochMicros(createdAt)) {
@@ -416,7 +424,14 @@ async function overStored(
     if (kept !== null) return kept;
   }
   const revived = stored !== null && (await ops.reversedBySource(tx, ns, stored));
-  return dropChosen(restated(dec, stored, defaultEventTime, revived), tid, stored, original);
+  if (!before.has(tid)) before.set(tid, [stored, revived]);
+  const [held, wasRevived] = before.get(tid)!;
+  const merged = restated(dec, stored, defaultEventTime, revived);
+  const [kept, notes] = ops.keepDecision(merged, held, wasRevived, exportedAt, addsOnly);
+  const same =
+    kept.outcome_entity === merged.outcome_entity && deepEqual(kept.alternative_entities, merged.alternative_entities);
+  const [written, dropped] = dropChosen(kept, tid, stored, same ? original : undefined);
+  return [written, [...notes, ...dropped]];
 }
 
 /**
@@ -747,16 +762,17 @@ export class Insert {
         await guard?.(tx);
       }
       const missing: string[] | undefined = placeholders ? [] : undefined;
-      const canonical = await ops.validateFacts(
+      const valid = await ops.validateFacts(
         tx,
         ns,
         facts,
         (o) => canonicalizeStoredTypes(tx, ns, o, activeSchema),
         missing,
       );
+      const [canonical, outdated, start] = await ops.keepNewer(tx, ns, valid, source.default_event_time, caps);
       const stamped = {
         ...canonical,
-        relations: canonical.relations.map((r) => ({ ...r, event_time: r.event_time ?? source.default_event_time })),
+        relations: canonical.relations.map((r) => ({ ...r, event_time: r.event_time ?? start })),
       };
       let resolution =
         activeResolver === null ? null : await planResolution(tx, ns, stamped, activeResolver, activeSchema, createdAt);
@@ -768,9 +784,9 @@ export class Insert {
       }
       const maxCount = mode === "strict" && conflicts !== "off";
       const checked = await enforceSchema(tx, ns, resolved, activeSchema, mode, true, maxCount, null, true);
-      const found = extracted ? [] : ops.foldedWarnings(canonical);
+      const found = [...outdated, ...(extracted ? [] : ops.foldedWarnings(canonical))];
       if (mode === "strict" && conflicts === "warn")
-        await ops.requireMaxCount(tx, ns, caps, resolved.relations, source.default_event_time, createdAt);
+        await ops.requireMaxCount(tx, ns, caps, resolved.relations, start, createdAt);
       await ops.requireRelationIdentities(tx, ns, resolved.relations);
       await ops.requirePreferenceIdentities(tx, ns, resolved.preferences);
       const replaced = source.replace_source ? source.source_id : null;
@@ -782,7 +798,7 @@ export class Insert {
           tx,
           ns,
           resolved.relations.map((rel) => [rel, []] as const),
-          source.default_event_time,
+          start,
           createdAt,
           { contradiction: conflicts, caps, returned, dry_run: true },
         );
@@ -846,7 +862,7 @@ export class Insert {
         (rel) => [rel, ops.relationEvidence(rel.evidence, baseEvidence, source.source_id, sourceVersion)] as const,
       );
       const via = resolution && items.map(([rel, ev]) => ev.map(() => statementsOf(resolution, rel)));
-      let relations = await ops.upsertRelations(tx, ns, items, source.default_event_time, createdAt, {
+      let relations = await ops.upsertRelations(tx, ns, items, start, createdAt, {
         contradiction: conflicts,
         caps,
         warnings: found,
@@ -860,7 +876,7 @@ export class Insert {
         tx,
         ns,
         resolved.preferences,
-        source.default_event_time,
+        start,
         createdAt,
         found,
         true,
@@ -872,6 +888,7 @@ export class Insert {
 
       const decisions = [];
       const originals = beforeMerges(resolution);
+      const earlier: StoredBefore = new Map();
       for (const given of resolved.decisions) {
         const tid = given.id || ids.decisionId(given.actor_entity, given.title);
         await tx.lockNode(ns, L_TRACE, tid);
@@ -884,6 +901,9 @@ export class Insert {
           source.default_event_time,
           createdAt,
           originals.get(decisionKey(tid, given)),
+          facts.exported_at,
+          this.graph.adds_only,
+          earlier,
         );
         found.push(...notes);
         decisions.push(
@@ -924,7 +944,7 @@ export class Insert {
           source_id: source.source_id,
           source_version: sourceVersion,
           replace: source.replace_source === true,
-          finishes: this.graph.finishes_incomplete,
+          finishes: !this.graph.adds_only,
           prior: source.replace_source ? prior : await ops.sourceTargets(tx, ns, source.source_id, sourceVersion),
           entities,
           relations,

@@ -30,6 +30,8 @@ under Unreleased here.
 - With a schema that uses `parent`, the type filters of `entities.list`, `entities.iterate`, `entities.find`, and `search`, and `--type` on `export mermaid` and `export dot`, now also return the subtypes of the type you name (#1901).
 - With a schema that lists relation types, the relations prompt asks only for relationships the text states, in the direction it states them, and for a type of the model's own when no listed type fits. With an LLM and such a schema, the next insert or `sync` of a stored source extracts it again, and types outside your schema appear more often; `schema_mode="strict"` drops those (#1975).
 - `check_answerable` counts a term as covered when a string property value holds it, so its verdict can change (#1956).
+- `export_facts` records `exported_at`, and inserting those facts keeps any record written or retired since, with a `stored_kept` warning. Remove `exported_at` to go back to the exported values; 0.4.0 and older reject the field (#1905).
+- On an MCP server with the default `core` tool profile, `insert_facts` and `insert_text` no longer change a value of a stored decision, such as its `status`. Start the server with `--tools write` to allow it (#1905).
 - The JSON of `selfgraph sync` and MCP `sync_folder` counts unchanged sources instead of listing them, and gives each source's diff once. `insert.sync` gives one `fact_retired_by_source` warning per source. `sync --watch` prints a start line (#2007).
 - **Python:** `--prop`, `--set`, and `--param` fail with `invalid_argument` on a number too large for a float, such as `1e400`, instead of storing it as text (#2014).
 - `search -`, `retrieve -`, and `query -` read the query from stdin instead of using `-` as the query (#2014).

@@ -716,9 +716,11 @@ Unmerging restores it.
 
 #### `stored_kept`
 
-A source states other values for a decision that was written by hand, so the
-stored ones stayed. Ask the user which hold, and update the decision if the
-source is right.
+An insert gave a stored record other values and the stored ones stayed, because
+a decision was written by hand and a source states others, the record changed
+after the facts were exported, or the `core` tool profile cannot change a stored
+decision. Ask the user which hold, and update the record if the insert was
+right.
 
 #### `certified_kept`
 
