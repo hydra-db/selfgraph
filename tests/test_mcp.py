@@ -1065,7 +1065,9 @@ def test_retrieve_tool_sends_context_and_seed_ids_and_the_subgraph_only_on_reque
     result = run(server.call_tool("retrieve", {"query": "A", "budget_tokens": 50}))
     assert json.loads(result.content[0].text) == result.structured_content
     assert list(result.structured_content) == ["query", "strategy", "seeds", "context", "tiers"]
-    assert result.structured_content["seeds"] == [{"id": s.id, "score": s.score} for s in sdk.seeds]
+    assert result.structured_content["seeds"] == [
+        {"id": s.id, "score": s.score, "matched": s.matched} for s in sdk.seeds
+    ]
     assert result.structured_content["context"] == sdk.context
     diagram = run(server.call_tool("retrieve", {"query": "A", "budget_tokens": 50, "format": "mermaid"}))
     assert "diagram" in diagram.structured_content and "subgraph" not in diagram.structured_content

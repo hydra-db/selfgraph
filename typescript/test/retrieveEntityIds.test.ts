@@ -40,7 +40,9 @@ function suite(spec: StoreSpec): void {
     const g = await graph();
     await g.insert.text("Auth keeps sessions short.", { source_id: "note" });
     const result = await g.retrieve(null, { entity_ids: ["Service:Auth", "service:auth"], depth: 1 });
-    expect(result.seeds).toEqual([{ id: "service:auth", score: 1, entity: await g.entities.get("service:auth") }]);
+    expect(result.seeds).toEqual([
+      { id: "service:auth", score: 1, matched: [], entity: await g.entities.get("service:auth") },
+    ]);
     expect([result.query, result.tiers]).toEqual(["", { seeds: "entity_ids", traversal: "bfs", rerank: "off" }]);
     expect(result.subgraph.entities.map((e) => e.id).sort()).toEqual(["service:auth", "service:db", "team:core"]);
     expect(result.context).toContain("GRAPH [certified] [unsourced] | Core -[OWNS]-> Auth");
@@ -50,8 +52,8 @@ function suite(spec: StoreSpec): void {
     expect(deep.context).toContain("GRAPH [unsourced] | DB -[RUNS_ON]-> H1");
     const both = await g.retrieve(null, { entity_ids: ["host:h1", "team:core"], k: 1, depth: 0, strategy: "ppr" });
     expect(both.seeds).toEqual([
-      { id: "host:h1", score: 1, entity: await g.entities.get("host:h1") },
-      { id: "team:core", score: 1, entity: await g.entities.get("team:core") },
+      { id: "host:h1", score: 1, matched: [], entity: await g.entities.get("host:h1") },
+      { id: "team:core", score: 1, matched: [], entity: await g.entities.get("team:core") },
     ]);
     expect(both.subgraph.entities.map((e) => e.id).sort()).toEqual(["host:h1", "team:core"]);
   });

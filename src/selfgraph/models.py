@@ -1620,6 +1620,7 @@ class ScoreParts(BaseModel):
 class RetrievalSeed(BaseModel):
     id: str
     score: float
+    matched: list[str] = Field(default_factory=list)
     entity: Entity | None = None
     parts: ScoreParts | None = None
 

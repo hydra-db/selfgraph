@@ -1547,7 +1547,7 @@ async def retrieve(
     text, labels, source_id, source_version, source_ids, metadata, start_offset, end_offset}, continuing from the last
     number of this session, so cite records as [n] and check with check_citations. A passage's metadata is its source
     version's metadata, and its offsets place its chunk in the source text.
-    The result holds context, seeds as {id, score}, hubs, conflicts, tiers, and reason, so its size follows
+    The result holds context, seeds as {id, score, matched}, hubs, conflicts, tiers, and reason, so its size follows
     budget_tokens. explain gives each seed parts: words (BM25), substring, phrase, and embedding. include_subgraph
     also returns subgraph (every collected record, bounded by max_nodes, not by budget_tokens), each seed's entity,
     and context_records."""
@@ -1585,7 +1585,9 @@ async def retrieve(
         data["diagram"] = subgraph_mermaid(result.subgraph)
     if not include_subgraph:
         del data["subgraph"], data["context_records"]
-        data["seeds"] = [{key: seed[key] for key in ("id", "score", "parts") if key in seed} for seed in data["seeds"]]
+        data["seeds"] = [
+            {key: seed[key] for key in ("id", "score", "matched", "parts") if key in seed} for seed in data["seeds"]
+        ]
     return data
 
 

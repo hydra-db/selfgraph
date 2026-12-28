@@ -1146,6 +1146,7 @@ export interface ScoreParts {
 export interface RetrievalSeed {
   id: string;
   score: number;
+  matched: string[];
   entity: Entity | null;
   parts?: ScoreParts;
 }

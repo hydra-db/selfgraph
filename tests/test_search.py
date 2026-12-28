@@ -63,6 +63,26 @@ def test_search_folds_accents_and_finds_cjk_words():
     assert run(g.search("мои")).hits == []
 
 
+def test_search_and_retrieve_find_a_one_character_cjk_query():
+    g = fresh_graph("search")
+    run(g.insert.text("猫が好きです。", source_id="note", facts={"entities": [{"type": "Person", "name": "Taro"}]}))
+    assert [(h.kind, h.matched) for h in run(g.search("猫")).hits] == [("passage", ["猫"])]
+    assert "猫が好きです。" in run(g.retrieve("猫")).context
+
+
+def test_a_one_character_query_counts_every_use_alike():
+    for query, texts in (
+        ("猫", ["猫 猫咪", "猫咪 猫咪"]),
+        ("カ", ["カタカナ", "ｶﾀｶﾅ"]),
+        ("人", ["人。人工のもの", "人。大工のもの"]),
+    ):
+        g = fresh_graph("search-lone")
+        for i, text in enumerate(texts):
+            run(g.insert.text(text, source_id=f"s{i}", facts={"entities": [], "relations": []}))
+        scores = [h.score for h in run(g.search(query, kinds=("passage",))).hits]
+        assert len(scores) == 2 and scores[0] == scores[1] > 0, query
+
+
 UNSPACED = [
     ("สมชายทำงานที่ธนาคารกรุงเทพ", "ธนาคาร"),
     ("ສົມພອນເຮັດວຽກຢູ່ທະນາຄານ", "ທະນາຄານ"),
@@ -230,8 +250,8 @@ def test_explain_splits_each_score_into_its_parts(tmp_path, capsys):
         seeds = run(srv.retrieve("charge card", explain=True))["seeds"]
         plain = run(srv.retrieve("charge card"))["seeds"]
     assert all("words" in h["parts"] for h in hits)
-    assert [set(s) for s in seeds] == [{"id", "score", "parts"}] * len(seeds)
-    assert [set(s) for s in plain] == [{"id", "score"}] * len(plain)
+    assert [set(s) for s in seeds] == [{"id", "score", "matched", "parts"}] * len(seeds)
+    assert [set(s) for s in plain] == [{"id", "score", "matched"}] * len(plain)
 
 
 def test_search_reads_the_graph_as_of_a_time_and_skips_replaced_passages():

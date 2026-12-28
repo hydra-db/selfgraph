@@ -6,7 +6,15 @@ import neo4j from "neo4j-driver";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as chunking from "../src/chunking.js";
 import { maskUri, redactUri, requireEncodedUserinfo, splitScheme, surfaceHint } from "../src/errors.js";
-import type { Extractor, GraphPrimitives, GraphStore, JsonObject, Relation, Strategy } from "../src/index.js";
+import type {
+  Extractor,
+  GraphPrimitives,
+  GraphStore,
+  JsonObject,
+  Relation,
+  RetrieveOptions,
+  Strategy,
+} from "../src/index.js";
 import {
   ConflictError,
   CypherStore,
@@ -3397,6 +3405,31 @@ describe("property values", () => {
     expect(tiny.subgraph.entities.length).toBeGreaterThan(0);
     expect(tiny.context.split("\n")).toHaveLength(1);
     expect((await h.retrieve("A")).seeds.map((s) => s.id)).toEqual(["person:a"]);
+  });
+
+  it("a seed matched only on a property number gives way to a word match", async () => {
+    const g = open();
+    const ann = { type: "Person", name: "Ann", properties: { phone: "555 2024" } };
+    await g.insert.facts({ entities: [{ type: "Report", name: "Revenue report" }, ann] });
+    const seeds = (await g.retrieve("revenue in 2024")).seeds;
+    expect(seeds.map((s) => [s.id, s.matched])).toEqual([["report:revenue-report", ["revenue"]]]);
+    expect((await g.retrieve("2024")).seeds.map((s) => [s.id, s.matched])).toEqual([["person:ann", ["2024"]]]);
+  });
+
+  it("property numbers do not take the places of word matches or drop embedding seeds", async () => {
+    const embed = async (texts: string[]) => texts.map((t) => (/phone|revenue 2024/.test(t) ? [1, 0] : [0, 1]));
+    const g = open({ embedder: { embed } });
+    const ann = { type: "Person", name: "Ann", properties: { line: "phone 2024" } };
+    const name = "Revenue report for every region and quarter of the year";
+    await g.insert.facts({ entities: [ann, { type: "Report", name }] });
+    const report = "report:revenue-report-for-every-region-and-quarter-of-the-year";
+    const seeds = async (query: string, options: RetrieveOptions) =>
+      (await g.retrieve(query, options)).seeds.map((s) => s.id);
+    expect(await seeds("revenue 2024", { k: 1, seeds: "bm25" })).toEqual([report]);
+    expect(await seeds("2024", { k: 1, seeds: "bm25" })).toEqual(["person:ann"]);
+    const hits = (await g.search("revenue 2024", { k: 1, kinds: ["entity"], seeds: "bm25" })).hits;
+    expect(hits.map((h) => h.id)).toEqual(["person:ann"]);
+    expect((await seeds("revenue 2024", { seeds: "embeddings" })).sort()).toEqual(["person:ann", report]);
   });
 
   it("rejects empty updates, bad list filters, and missing endpoints, and clears named fields", async () => {
