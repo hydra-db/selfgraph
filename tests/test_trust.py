@@ -8,6 +8,7 @@ from helpers import (
     HYDRADB,
     KUZU,
     RAW_CYPHER,
+    RELATION_EDGE,
     cli,
     employment_graph,
     fresh_graph,
@@ -724,7 +725,7 @@ def test_cypher_etypes_reads_the_strings_an_etype_filter_compares():
 
 
 def test_checked_cypher_explains_an_etype_filter_on_a_relation_the_namespace_never_stored():
-    edge = "R" if KUZU else "RELATES" if HYDRADB else None
+    edge = RELATION_EDGE
     if edge is None:
         pytest.skip("the store keeps each relation type as its own edge type")
     g = employment_graph("etype-notes")
@@ -812,7 +813,7 @@ def test_checked_cypher_notes_do_not_read_every_entity():
 
 
 def test_checked_cypher_points_a_typed_edge_at_the_store_relation_edge():
-    edge = "R" if KUZU else "RELATES" if HYDRADB else None
+    edge = RELATION_EDGE
     if edge is None:
         pytest.skip("the store keeps each relation type as its own edge type")
     g = employment_graph("edge-notes")
