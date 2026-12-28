@@ -94,7 +94,7 @@ the commit hooks on every file. The Python hooks use `SELFGRAPH_PY`, then
 
 - New tests must fail on main; assert the new behaviour or stored state, not just that a call raises.
 - Reuse existing helpers; grep for the literal, regex, or Cypher before you write a new function.
-- No dead, defensive, backward-compatibility, legacy-data, or migration code.
+- No dead, defensive, backward-compatibility, legacy-data, or migration code. The one exception is the old name of a renamed public name, kept as an alias and listed in [deprecated names](docs/upgrading.md#deprecated-names).
 - One-line doxygen docstrings only; give the TypeScript side the same `@return`; no narration comments, em dashes, or BOMs.
 - A result field covered by `scripts/gen_spec.py` needs a `Field(description=...)` in Python; run `python scripts/gen_spec.py` to write the TypeScript JSDoc from it. A new MCP tool option needs a line in `src/selfgraph/mcp/spec.py`, which the same script copies to TypeScript.
 - Change Python and TypeScript together (results, ids, encoding, error text, warning codes, flags, MCP shapes); any change to parsing, validation, error text, or ordering needs a case in both `py_side.py` and `ts_side.ts`.
