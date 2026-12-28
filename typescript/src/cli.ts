@@ -29,6 +29,8 @@ import { SelfGraph } from "./client.js";
 import { gitDiff, staleFiles } from "./code/changes.js";
 import { checkRoots, ignoreRules, outerRules, SKIPPED_RULES } from "./code/files.js";
 import { ignored, parseRules, type Rule } from "./code/ignore.js";
+import { LANGUAGES } from "./code/languages.js";
+import { available } from "./code/parse.js";
 import { inside, remoteName } from "./code/remote.js";
 import { CONTEXT_FORMATS, type ContextFormat } from "./context.js";
 import {
@@ -65,6 +67,7 @@ import {
   installedSettings,
   installServer,
   llmServerPackages,
+  MISSING_CODE_GRAMMAR,
   planHooks,
   planInstall,
   secretOf,
@@ -1412,6 +1415,7 @@ type InstallFlags = {
   tools?: string;
   readOnly?: true;
   force?: true;
+  sessionHook?: true;
 };
 
 /**
@@ -1435,7 +1439,10 @@ function plannedInstall(cmd: { optsWithGlobals(): GlobalOptions }, agents: strin
     tools: o.tools === undefined ? null : settings.tools,
     readOnly: o.readOnly === true,
     force: o.force === true,
+    sessionHook: o.sessionHook ? hookCommand(process.argv[1] ?? "") : null,
   });
+  if (o.sessionHook && !o.remove && ![...LANGUAGES.keys()].some(available))
+    throw new ValidationError(MISSING_CODE_GRAMMAR, { code: "missing_package" });
   const packages = changes.flatMap((change) => change.packages ?? []);
   if (!o.dryRun && !o.remove && changes.some((change) => change.packages)) installServer(homedir(), packages);
   return changes;
@@ -2605,6 +2612,10 @@ export function buildParser(): Command<[], GlobalOptions> {
     )
     .option("--read-only", "serve only the read tools; a global entry that already is stays read-only")
     .option("--force", "overwrite skill files edited since install wrote them")
+    .option(
+      "--session-hook",
+      "claude only: add a SessionStart hook to .claude/settings.json that runs selfgraph code index in the background",
+    )
     .configureHelp({ showGlobalOptions: true })
     .action(async (agents: string[], o, cmd) => {
       await applyInstall(cmd, plannedInstall(cmd, agents, o), o);

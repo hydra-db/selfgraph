@@ -6,6 +6,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -451,6 +452,116 @@ def test_skill_directory_is_installed_repaired_and_removed(capsys, dirs):
     assert reference.read_text() == text
     assert install(capsys, "claude", "--remove")[0] == 0
     assert not target.exists()
+
+
+def test_session_hook_is_added_in_the_background_kept_on_rerun_and_removed_alone(capsys, dirs):
+    project, _ = dirs
+    path = project / ".claude/settings.json"
+    other = {"matcher": "startup", "hooks": [{"type": "command", "command": "echo hi"}]}
+    path.parent.mkdir()
+    path.write_text(json.dumps({"model": "x", "hooks": {"SessionStart": [other], "Stop": []}}))
+    code, _, err = install(capsys, "cursor", "--session-hook")
+    assert code == 2 and "cursor has no session start hook" in "\n".join(err)
+    before = path.read_text()
+    code, out, _ = install(capsys, "claude", "--session-hook", "--dry-run")
+    assert code == 0 and path.read_text() == before and "+++ b/.claude/settings.json" in out
+    assert install(capsys, "claude", "--session-hook")[0] == 0
+    data = json.loads(path.read_text())
+    assert data["model"] == "x" and list(data["hooks"]) == ["SessionStart", "Stop"]
+    assert data["hooks"]["SessionStart"][0] == other
+    command = data["hooks"]["SessionStart"][1]["hooks"][0]["command"]
+    assert ' 2>&1; cd "${CLAUDE_PROJECT_DIR:-.}" && ' in command
+    assert command.endswith(" code index .) </dev/null >/dev/null 2>&1 & # selfgraph session hook")
+    if os.name != "nt":
+        env = {**os.environ, "CLAUDE_PROJECT_DIR": str(project / "missing")}
+        assert subprocess.run(["sh", "-c", command], env=env, timeout=10).returncode == 0
+    assert "claude: unchanged .claude/settings.json" in install(capsys, "claude", "--session-hook")[1]
+    assert install(capsys, "claude", "--remove")[0] == 0
+    assert json.loads(path.read_text()) == {"model": "x", "hooks": {"SessionStart": [other], "Stop": []}}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the hook is a POSIX shell command")
+def test_session_hook_indexes_the_project_and_keeps_hooks_whose_command_is_no_text(capsys, dirs, monkeypatch):
+    pytest.importorskip("tree_sitter_python")
+    project, home = dirs
+    monkeypatch.setattr("selfgraph.cli.server_command", lambda: (sys.executable, ["-m", "selfgraph", "mcp"]))
+    monkeypatch.setenv("PYTHONPATH", str(Path(_install.__file__).parents[1]))
+    (project / "app.py").write_text("def ship():\n    pass\n")
+    path = project / ".claude/settings.json"
+    path.parent.mkdir()
+    odd = {"hooks": [{"type": "command", "command": ["x", "# selfgraph session hook"]}]}
+    path.write_text(json.dumps({"hooks": {"SessionStart": [odd]}}))
+    assert install(capsys, "claude", "--store", "sqlite", "--session-hook")[0] == 0
+    first, added = json.loads(path.read_text())["hooks"]["SessionStart"]
+    assert first == odd
+    env = {**os.environ, "CLAUDE_PROJECT_DIR": str(project)}
+    subprocess.run(["sh", "-c", added["hooks"][0]["command"]], env=env, check=True, timeout=10)
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        assert main(["--store", "sqlite", "entity", "list", "--type", "Function"]) == 0
+        if [e["id"] for e in json.loads(capsys.readouterr().out)["items"]] == ["function:app.py:ship"]:
+            break
+        time.sleep(0.2)
+    else:
+        pytest.fail("the hook indexed nothing")
+    log = home / ".selfgraph/session-hook.log"
+    while "function:app.py:ship" not in log.read_text() and '"files"' not in log.read_text():
+        assert time.monotonic() < deadline
+        time.sleep(0.2)
+    subprocess.run(["sh", "-c", added["hooks"][0]["command"].replace(" code index .", " code index nowhere")], env=env)
+    while "nowhere" not in log.read_text():
+        assert time.monotonic() < deadline
+        time.sleep(0.2)
+
+
+def test_global_session_hook_refuses_a_graph_every_project_shares(capsys, dirs):
+    _, home = dirs
+    path = home / ".claude/settings.json"
+
+    def run(*argv):
+        code, _, err = install(capsys, "claude", "--global", "--session-hook", *argv)
+        assert path.exists() == (code == 0)
+        assert code == 0 or "would index every project into one graph" in err[0]
+        if code == 0:
+            assert install(capsys, "claude", "--global", "--remove")[0] == 0
+        return code
+
+    assert run("--store", "sqlite", "--uri", "g.sqlite") == 2
+    assert run("--store", "neo4j", "--uri", "bolt://db:7687") == 2
+    assert run("--store", "neo4j", "--uri", "bolt://db:7687", "--namespace-from", "worktree") == 0
+    assert run("--store", "sqlite") == 0
+    assert run("--store", "kuzu") == 0
+    (home / ".selfgraph").mkdir(exist_ok=True)
+    (home / ".selfgraph/default.kuzu").touch()
+    assert run("--store", "kuzu") == 2
+
+
+def test_session_hook_refuses_a_login_only_the_server_entry_holds(capsys, dirs, monkeypatch):
+    _, home = dirs
+    neo4j = ["--store", "neo4j", "--uri", "bolt://db:7687", "--namespace-from", "worktree"]
+    path = home / ".claude/settings.json"
+
+    def hook(*argv):
+        code, _, err = install(capsys, "claude", "--global", "--session-hook", *argv)
+        assert path.exists() == (code == 0) and "private-pw" not in "\n".join(err)
+        return err[0].partition(" cannot read ")[2].partition(", which only")[0] if code else ""
+
+    assert hook(*neo4j, "--auth", "neo4j:private-pw") == "SELFGRAPH_AUTH"
+    assert hook(*neo4j[:2], "--uri", "bolt://u:private-pw@db:7687", *neo4j[4:]) == "SELFGRAPH_URI"
+    assert hook("--store", "sqlite", "--namespace", "${TEAM}") == "SELFGRAPH_NAMESPACE"
+    assert install(capsys, "claude", "--global", *neo4j, "--auth", "neo4j:private-pw")[0] == 0
+    assert hook() == "SELFGRAPH_AUTH"
+    monkeypatch.setenv("SELFGRAPH_AUTH", "neo4j:private-pw")
+    assert hook() == ""
+    assert "private-pw" not in path.read_text() and "SELFGRAPH_STORE=neo4j" in path.read_text()
+
+
+def test_session_hook_needs_a_code_grammar(capsys, dirs, monkeypatch):
+    project, _ = dirs
+    monkeypatch.setattr(_install, "available", lambda language: False)
+    code, _, err = install(capsys, "claude", "--session-hook")
+    assert code == 1 and err[0].startswith("error[missing_package]: --session-hook runs code index")
+    assert not (project / ".mcp.json").exists()
 
 
 def test_rerun_keeps_edited_skill_files_unless_forced(capsys, dirs):

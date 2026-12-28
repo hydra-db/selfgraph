@@ -174,6 +174,114 @@ it("installs, repairs, and removes the skill directory", () => {
   expect(existsSync(target)).toBe(false);
 });
 
+it("adds the session hook in the background, keeps it on a rerun, and removes it alone", () => {
+  const where = dirs();
+  const path = join(where.project, ".claude/settings.json");
+  const other = { matcher: "startup", hooks: [{ type: "command", command: "echo hi" }] };
+  mkdirSync(dirname(path));
+  writeFileSync(path, JSON.stringify({ model: "x", hooks: { SessionStart: [other], Stop: [] } }));
+  const refused = install(where, ["cursor", "--session-hook"]);
+  expect(refused.code).toBe(2);
+  expect(refused.err.join("\n")).toContain("cursor has no session start hook");
+  const before = readFileSync(path, "utf8");
+  const preview = install(where, ["claude", "--session-hook", "--dry-run"]);
+  expect(preview.code).toBe(0);
+  expect(readFileSync(path, "utf8")).toBe(before);
+  expect(preview.out).toContain("+++ b/.claude/settings.json");
+  expect(install(where, ["claude", "--session-hook"]).code).toBe(0);
+  const data = json(path) as { model: string; hooks: { SessionStart: Array<{ hooks: Array<{ command: string }> }> } };
+  expect(data.model).toBe("x");
+  expect(Object.keys(data.hooks)).toEqual(["SessionStart", "Stop"]);
+  expect(data.hooks.SessionStart[0]).toEqual(other);
+  const command = data.hooks.SessionStart[1]!.hooks[0]!.command;
+  expect(command).toContain(' 2>&1; cd "${CLAUDE_PROJECT_DIR:-.}" && ');
+  expect(command).toContain(" SELFGRAPH_START_LOCAL=1 ");
+  expect(command.endsWith(" code index .) </dev/null >/dev/null 2>&1 & # selfgraph session hook")).toBe(true);
+  if (process.platform !== "win32") {
+    const env = { ...process.env, CLAUDE_PROJECT_DIR: join(where.project, "missing") };
+    expect(spawnSync("sh", ["-c", command], { env, timeout: 10_000 }).status).toBe(0);
+  }
+  expect(install(where, ["claude", "--session-hook"]).out).toContain("claude: unchanged .claude/settings.json");
+  expect(install(where, ["claude", "--remove"]).code).toBe(0);
+  expect(json(path)).toEqual({ model: "x", hooks: { SessionStart: [other], Stop: [] } });
+});
+
+it.skipIf(process.platform === "win32" || process.getBuiltinModule?.("node:sqlite") === undefined)(
+  "the session hook indexes the project, and hooks whose command is no text stay",
+  async () => {
+    const where = dirs();
+    const path = join(where.project, ".claude/settings.json");
+    writeFileSync(join(where.project, "app.py"), "def ship():\n    pass\n");
+    mkdirSync(dirname(path));
+    const odd = { hooks: [{ type: "command", command: ["x", "# selfgraph session hook"] }] };
+    writeFileSync(path, JSON.stringify({ hooks: { SessionStart: [odd] } }));
+    expect(install(where, ["claude", "--store", "sqlite", "--session-hook"]).code).toBe(0);
+    const [first, added] = (json(path) as { hooks: { SessionStart: Array<{ hooks: Array<{ command: string }> }> } })
+      .hooks.SessionStart;
+    expect(first).toEqual(odd);
+    const env = { ...process.env, ...NO_SETTINGS, HOME: where.home, USERPROFILE: where.home };
+    const ran = spawnSync("sh", ["-c", added!.hooks[0]!.command], {
+      env: { ...env, CLAUDE_PROJECT_DIR: where.project },
+      timeout: 10_000,
+    });
+    expect(ran.status).toBe(0);
+    await vi.waitFor(
+      () => {
+        const listed = cli(where, ["--store", "sqlite", "entity", "list", "--type", "Function"]);
+        expect((listed.out as { items: Array<{ id: string }> }).items.map((e) => e.id)).toEqual([
+          "function:app.py:ship",
+        ]);
+      },
+      { timeout: 60_000, interval: 300 },
+    );
+    const missing = added!.hooks[0]!.command.replace(" code index .", " code index nowhere");
+    expect(spawnSync("sh", ["-c", missing], { env: { ...env, CLAUDE_PROJECT_DIR: where.project } }).status).toBe(0);
+    const log = join(where.home, ".selfgraph/session-hook.log");
+    await vi.waitFor(() => expect(readFileSync(log, "utf8")).toContain("nowhere"), { timeout: 20_000, interval: 200 });
+  },
+  90_000,
+);
+
+it("refuses a session hook for a login only the server entry holds", () => {
+  const where = dirs();
+  const path = join(where.home, ".claude/settings.json");
+  const uri = (address: string) => ["--store", "neo4j", "--uri", address, "--namespace-from", "worktree"];
+  const hook = (args: string[], env: Record<string, string> = {}) => {
+    const res = cli(where, ["install", "claude", "--global", "--session-hook", ...args], env);
+    expect([existsSync(path), res.err.includes("private-pw")]).toEqual([res.code === 0, false]);
+    return res.code ? / cannot read (.*?), which only/.exec(res.err)?.[1] : "";
+  };
+  const login = ["--auth", "neo4j:private-pw"];
+  expect(hook([...uri("bolt://db:7687"), ...login])).toBe("SELFGRAPH_AUTH");
+  expect(hook(uri("bolt://u:private-pw@db:7687"))).toBe("SELFGRAPH_URI");
+  expect(hook(["--store", "sqlite", "--namespace", "${TEAM}"])).toBe("SELFGRAPH_NAMESPACE");
+  expect(install(where, ["claude", "--global", ...uri("bolt://db:7687"), ...login]).code).toBe(0);
+  expect(hook([])).toBe("SELFGRAPH_AUTH");
+  expect(hook([], { SELFGRAPH_AUTH: "neo4j:private-pw" })).toBe("");
+  const text = readFileSync(path, "utf8");
+  expect([text.includes("private-pw"), text.includes("SELFGRAPH_STORE=neo4j")]).toEqual([false, true]);
+});
+
+it("refuses a global session hook for a graph every project shares", () => {
+  const where = dirs();
+  const path = join(where.home, ".claude/settings.json");
+  const run = (...args: string[]) => {
+    const res = install(where, ["claude", "--global", "--session-hook", ...args]);
+    expect(existsSync(path)).toBe(res.code === 0);
+    if (res.code) expect(res.err[0]).toContain("would index every project into one graph");
+    else expect(install(where, ["claude", "--global", "--remove"]).code).toBe(0);
+    return res.code;
+  };
+  expect(run("--store", "sqlite", "--uri", "g.sqlite")).toBe(2);
+  expect(run("--store", "neo4j", "--uri", "bolt://db:7687")).toBe(2);
+  expect(run("--store", "neo4j", "--uri", "bolt://db:7687", "--namespace-from", "worktree")).toBe(0);
+  expect(run("--store", "sqlite")).toBe(0);
+  expect(run("--store", "kuzu")).toBe(0);
+  mkdirSync(join(where.home, ".selfgraph"), { recursive: true });
+  writeFileSync(join(where.home, ".selfgraph/default.kuzu"), "");
+  expect(run("--store", "kuzu")).toBe(2);
+});
+
 it("keeps skill files edited since install unless forced", () => {
   const where = dirs();
   const rel = ".claude/skills/selfgraph/references/memory.md";

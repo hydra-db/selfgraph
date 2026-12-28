@@ -233,7 +233,7 @@ rather than library settings ([errors](errors.md#messages)).
 
 ### `install`
 
-`install [AGENT ...] [--global] [--dry-run] [--remove] [--tools PROFILE] [--read-only] [--force]` writes the `selfgraph`
+`install [AGENT ...] [--global] [--dry-run] [--remove] [--tools PROFILE] [--read-only] [--force] [--session-hook]` writes the `selfgraph`
 server entry into each agent's MCP config, and a memory block into its
 instructions file.
 
@@ -242,10 +242,11 @@ instructions file.
 | `AGENT` | `claude`, `cursor`, `vscode`, `gemini`, `windsurf`, or `codex`. Default: every agent whose config folder exists in the scope; in a project with none, the one agent set up in the home folder. |
 | `--global` | Write the user-level file instead of the project's. `vscode` has none. |
 | `--dry-run` | Print what would change and write nothing. |
-| `--remove` | Delete the `selfgraph` entry, the Claude Code skill, and the memory block, keeping the rest. A file left with nothing else is deleted, unless it is a symlink. Only the skill files install wrote are deleted, then the skill folder and `.claude/skills/` if left empty. |
+| `--remove` | Delete the `selfgraph` entry, the Claude Code skill, the memory block, and the session hook, keeping the rest. A file left with nothing else is deleted, unless it is a symlink. Only the skill files install wrote are deleted, then the skill folder and `.claude/skills/` if left empty. |
 | `--tools PROFILE` | Serve `core`, `write`, `admin`, or `all`. Default: the profile a `--global` entry already has, else `core`. |
 | `--read-only` | Serve only the read tools. A `--global` entry that already is stays read-only on a rerun. |
 | `--force` | Overwrite Claude Code skill files you edited since install wrote them. Without it, a rerun keeps them. |
+| `--session-hook` | `claude` only. Also add a `SessionStart` hook to `.claude/settings.json` (`~/.claude/settings.json` with `--global`) that runs `selfgraph code index .` in the project in the background. See [session hook](#session-hook). Any other agent fails with `invalid_argument`. |
 
 Install prints one line per file, such as `claude: wrote .mcp.json`, then a reminder to
 restart the agent. It writes nothing when it fails:
@@ -268,6 +269,55 @@ install ran in, so every project opens the same file. The Claude Code skill's
 `scripts/readiness.sh` exports the entry's store, uri, database, tenant, sub-tenant, namespace, and namespace source, so it checks
 the store the server opens. A value that holds a credential is never written there; the
 script reads it from the environment it runs in.
+
+#### Session hook
+
+The [git hooks](#code-hook-install) run only on commit, merge, and checkout, so a
+`git reset --hard`, a `git stash pop`, or an uncommitted edit leaves the code graph
+stale. `selfgraph install claude --session-hook` adds one `SessionStart` hook that
+indexes the project again each time a Claude Code session starts:
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "(mkdir -p ~/.selfgraph; exec >~/.selfgraph/session-hook.log 2>&1; cd \"${CLAUDE_PROJECT_DIR:-.}\" && SELFGRAPH_STORE=sqlite selfgraph code index .) </dev/null >/dev/null 2>&1 & # selfgraph session hook"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+The index runs in the background, so the session starts at once and a failed run does
+not stop it. `~/.selfgraph/session-hook.log` holds the output of the last run, errors
+included. The hook sets the same store variables as `scripts/readiness.sh`, so it indexes
+the store the server opens. A credential or a `${VAR}` reference is never written there:
+the hook reads its variable, such as `SELFGRAPH_AUTH`, from the environment Claude Code
+runs in. When only the server entry holds one, install refuses the hook with
+`invalid_argument` and names the variables to set. Install keeps every
+other setting and hook in the file. A rerun updates the hook in place, and
+`install --remove` takes out only this hook, found by its `# selfgraph session hook`
+ending. Without `--session-hook`, install leaves the file alone.
+
+- With `--global`, the hook runs in every project, so install refuses it with
+  `invalid_argument` when the server opens one graph everywhere: a store with a `--uri`,
+  a server store, or the `~/.selfgraph/default.kuzu` file of earlier releases. Indexing
+  one project would take the others' code out of that graph. Use a store that keeps one
+  graph per project, such as `--store sqlite` without a `--uri`, pass
+  `--namespace-from worktree`, or install in each project without `--global`.
+- The hook runs the `selfgraph` you ran install with, which needs a code grammar
+  ([code graph](code.md)). Without one, install fails with `missing_package`.
+- A Kuzu or LadybugDB file is open in one process at a time. When the MCP server has it
+  open, the run fails and the graph stays as it was; while the hook indexes, the server's
+  calls fail with [`store_locked`](errors.md#store_locked). Use SQLite or HydraDB with
+  this hook.
+- The hook is a POSIX shell command, so on Windows Claude Code needs Git Bash to run it.
 
 ### `analyze`
 
