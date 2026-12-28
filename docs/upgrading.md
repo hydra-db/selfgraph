@@ -225,6 +225,10 @@ point it at one this release has written to
   After: it raises `ValidationError`, so list only the entities not chosen.
 - `selfgraph diff` prints times with `Z` instead of `+00:00`, and `diff --timeline` ends a relation
   line with its endpoints and type. Adjust a script that parses these lines.
+- The `llm` and `all` extras of the Python package need `litellm>=1.108.1`. Before: `litellm>=1.40`.
+  If your project pins an older `litellm`, raise the pin, or the install fails to resolve. If an
+  environment ever had `litellm` 1.82.7, 1.82.8, or 1.107.0, which were published with malware,
+  replace the credentials it could read.
 - Python raises `ValidationError` with code `unknown_key` for an unknown option,
   where 0.3.0 raised `TypeError`. Catch `ValidationError`, or fix the option the
   message names.
