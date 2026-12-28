@@ -2857,6 +2857,27 @@ async def sqlite_files(ts_path, py_path):
     }
 
 
+async def sqlite_turns(path):
+    """Take turns with the TypeScript SDK on one SQLite file: apply each step read from stdin, then answer.
+
+    @param path (str): the database file, kept open from the first step to the last.
+    @return (None): a line per step on stdout, the hits and contexts of each query.
+    """
+    async with SelfGraph(store=SQLiteStore(path), namespace="turns", extraction="off") as g:
+        while line := await asyncio.to_thread(sys.stdin.readline):
+            op, source, text, queries = json.loads(line)
+            if op == "write":
+                await g.insert.text(text, source_id=source, replace_source=True)
+            elif op != "read":
+                await getattr(g.sources, op)(source)
+            out = []
+            for query in queries:
+                hits = (await g.search(query, kinds=["passage"], k=20)).hits
+                context = (await g.retrieve(query, budget_tokens=600)).context
+                out.append([[[h.id, h.score, h.matched] for h in hits], context])
+            print(json.dumps(out), flush=True)
+
+
 SUPERSEDE_SCHEMA = {
     "entities": [{"name": "Person"}, {"name": "Company"}],
     "relations": [
@@ -9598,6 +9619,9 @@ async def main():
         return
     if cmd == "sqlite_files":
         json.dump(await sqlite_files(sys.argv[2], sys.argv[3]), sys.stdout, ensure_ascii=False)
+        return
+    if cmd == "sqlite_turns":
+        await sqlite_turns(sys.argv[2])
         return
     if cmd == "sqlite_busy_timeout":
         json.dump(await sqlite_busy_timeout(sys.argv[2]), sys.stdout, ensure_ascii=False)

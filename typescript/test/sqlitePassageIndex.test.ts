@@ -1,10 +1,11 @@
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { SelfGraph, SQLiteStore } from "../src/index.js";
 import type { PassageSource } from "../src/protocols.js";
 import { PassageScan, passageDocs, passageWords } from "../src/retrieval.js";
+import { narrow, widen } from "../src/stores/sqlite.js";
 import { runCli } from "./helpers.js";
 
 const sqlite = process.getBuiltinModule?.("node:sqlite");
@@ -21,10 +22,10 @@ const WORDS = ["invoice", "retry", "policy", "acme", "zurich", "owner", "日本"
 
 describe.skipIf(!sqlite)("the SQLite passage index", () => {
   let dir: string;
-  beforeAll(() => {
+  beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "passage-index-"));
   });
-  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
   const open = (name: string): [SelfGraph, SQLiteStore] => {
     const store = new SQLiteStore(join(dir, name));
@@ -74,7 +75,7 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
   const indexed = (name: string): unknown[] => {
     const db = new sqlite!.DatabaseSync(join(dir, name));
     const rows = db
-      .prepare("SELECT no, id, (SELECT count(*) FROM passage_chunks_v1_dirty) AS n FROM passage_chunks_v1")
+      .prepare("SELECT no, id, (SELECT count(*) FROM passage_chunks_v2_dirty) AS n FROM passage_chunks_v2")
       .all();
     db.close();
     return rows;
@@ -114,7 +115,8 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
     expect(edited).not.toEqual(before);
     await g.close();
     const db = new sqlite!.DatabaseSync(join(dir, "edits.sqlite"));
-    const names = db.prepare("SELECT type, name FROM sqlite_master WHERE name GLOB 'passage_*_v1*'").all();
+    const names = db.prepare("SELECT type, name FROM sqlite_master WHERE name GLOB 'passage_*_v2*'").all();
+    expect(names.length).toBeGreaterThan(5);
     for (const { type, name } of names.reverse()) if (type !== "index") db.exec(`DROP ${type} IF EXISTS ${name}`);
     db.close();
     const [again, rebuilt] = open("edits.sqlite");
@@ -210,21 +212,53 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
     const [g, store] = open("numbered.sqlite");
     await store.initialize();
     const db = new sqlite!.DatabaseSync(join(dir, "numbered.sqlite"));
-    db.prepare("UPDATE passage_salt_v1 SET salt = ?").run(Uint8Array.from({ length: 16 }, (_, i) => i));
+    db.prepare("UPDATE passage_salt_v2 SET salt = ?").run(Uint8Array.from({ length: 16 }, (_, i) => i));
     await g.insert.text("invoice 日本", { source_id: "s" });
     expect((await store.passageIndex("words", ["invoice", "日本"]))![1].size).toBe(1);
-    const held = db.prepare("SELECT word FROM passage_words_v1 ORDER BY first").all();
-    expect(held.map((r) => r.word)).toEqual([4592393271973, 15707920101857]);
-    expect(db.prepare("SELECT words FROM passage_orders_v1").get()!.words).toBe("[4592393271973, 15707920101857]");
+    const held = db.prepare(
+      "SELECT v.word FROM passage_words_v2 w JOIN passage_vocabulary_v2 v ON v.no = w.word ORDER BY w.first",
+    );
+    expect(held.all().map((r) => r.word)).toEqual([4592393271973, 15707920101857]);
+    expect(db.prepare("SELECT words FROM passage_orders_v2").get()!.words).toBe("1,1");
     db.close();
     await g.close();
+  });
+
+  it("indexes a file with the older layout anew", async () => {
+    const [g] = open("older.sqlite");
+    await load(g);
+    const before = await answers(g);
+    await g.close();
+    const db = new sqlite!.DatabaseSync(join(dir, "older.sqlite"));
+    const named = (): Array<{ type: string; name: string; sql: string }> =>
+      db.prepare("SELECT type, name, sql FROM sqlite_master WHERE sql LIKE '%passage\\_%' ESCAPE '\\'").all() as never;
+    const now = named();
+    for (const { type, name } of [...now].reverse()) db.exec(`DROP ${type} IF EXISTS ${name}`);
+    const rank = ["table", "index", "trigger"];
+    for (const { sql } of now.sort((a, b) => rank.indexOf(a.type) - rank.indexOf(b.type))) {
+      db.exec(sql.replaceAll("_v2", "_v1"));
+    }
+    const [again] = open("older.sqlite");
+    expect(await answers(again)).toEqual(before);
+    await again.sources.erase("s3");
+    await again.close();
+    expect(named().filter(({ sql }) => sql.includes("_v1"))).toEqual([]);
+    expect(named()).toHaveLength(now.length);
+    db.close();
+  });
+
+  it.each([3, 65_534, 65_535, 70_000])("packs and unpacks the stem order of %i different words", (words) => {
+    const order = Uint32Array.from([0, 0xffffffff, ...Array(words).keys()]);
+    const packed = narrow(order, words);
+    expect(packed.length).toBe(words < 0xffff ? order.length * 2 : order.length * 4 + 1);
+    expect(widen(packed)).toEqual(order);
   });
 
   it("lets timers run between the batches that build the index", async () => {
     const [g, store] = open("batches.sqlite");
     for (let i = 0; i < 1100; i++) await g.insert.text(`invoice number ${i}`, { source_id: `s${i}` });
     const waiting = new sqlite!.DatabaseSync(join(dir, "batches.sqlite"));
-    const left = waiting.prepare("SELECT count(*) AS n FROM passage_chunks_v1_dirty");
+    const left = waiting.prepare("SELECT count(*) AS n FROM passage_chunks_v2_dirty");
     const seen = new Set<unknown>();
     const timer = setInterval(() => seen.add(left.get()!.n), 0);
     const [rows] = (await store.passageIndex("words", ["invoice"]))!;
@@ -289,7 +323,7 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
     const [g, store] = open(file);
     await g.insert.text("invoice number one", { source_id: "one" });
     const other = new sqlite!.DatabaseSync(join(dir, file), { timeout: 0 });
-    const left = other.prepare("SELECT count(*) AS n FROM passage_chunks_v1_dirty");
+    const left = other.prepare("SELECT count(*) AS n FROM passage_chunks_v2_dirty");
     other.exec("CREATE TABLE beside(n)");
     const between: number[] = [];
     const timer = setInterval(() => {
@@ -331,9 +365,9 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
     let reads = 0;
     let turns = 0;
     inner.rows = (sql, params) => {
-      if (sql.startsWith("SELECT * FROM passage_chunks_v1")) {
+      if (sql.startsWith("SELECT * FROM passage_chunks_v2")) {
         reads++;
-        if (rows("SELECT count(*) AS n FROM passage_chunks_v1_dirty")[0]!.n) stale.push(turns);
+        if (rows("SELECT count(*) AS n FROM passage_chunks_v2_dirty")[0]!.n) stale.push(turns);
       }
       return rows(sql, params);
     };
@@ -356,7 +390,7 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
     const marked: unknown[] = [];
     for (const label of ["Chunk", "Other", "Chunk"]) {
       db.prepare("UPDATE nodes SET label = ? WHERE id = ?").run(label, [...before.keys()][0]!);
-      marked.push(db.prepare("SELECT count(*) AS n FROM passage_chunks_v1_dirty").get()!.n);
+      marked.push(db.prepare("SELECT count(*) AS n FROM passage_chunks_v2_dirty").get()!.n);
       expect(await snapshot(store)).toEqual(label === "Chunk" ? before : new Map());
     }
     db.close();
