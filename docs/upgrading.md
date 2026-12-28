@@ -230,6 +230,9 @@ real path. Symlinks to a folder are not affected.
   Before: `certified_by must be a non-empty string`, with no `field`.
 - An empty `SELFGRAPH_START_LOCAL` counts as unset. Before: it turned the local HydraDB node off.
   After: the default applies, which is on, so set it to `0`.
+- `selfgraph code index` and `code impact` cut their JSON output. Before: every record in full. After: the
+  first 50 of each list with `counts` and `truncated`, and `code impact` shows an entity as `id`,
+  `name`, `type`, `path` and `line`. Pass `--full-result` in a script that needs the rest.
 
 ## Changed ids
 
