@@ -38,6 +38,7 @@ export function py(
     | "code_remote"
     | "code_endpoints"
     | "code_self"
+    | "code_workspace"
     | "code_types"
     | "code_narrow"
     | "code_callbacks"

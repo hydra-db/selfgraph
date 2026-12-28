@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import stat
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
@@ -60,7 +59,7 @@ from ._languages import CONSTRUCTION, LANGUAGES, in_tests, language_for
 from ._model import FileModel, ProjectModel, ResolvedEdge, SourceFile
 from ._parse import available, parse_file
 from ._remote import prepared_roots
-from ._resolve import CONFIG_FILES, resolve
+from ._resolve import resolve
 
 if TYPE_CHECKING:
     from ..client import SelfGraph
@@ -69,7 +68,6 @@ __all__ = ["Code", "PARSE_WORKERS"]
 
 PARSE_WORKERS = max(1, min(4, os.cpu_count() or 1))
 IMPACT_TYPES = ("CALLS", "CONSTRUCTS", "REFERENCES")
-_CONFIG_BYTES = 262_144
 _KEPT_SKIPS = frozenset({"not_selected", "no_grammar", "grammar_missing", "unreadable", "source_taken"})
 
 
@@ -124,30 +122,6 @@ def _strings(name: str, value: object) -> list[str] | None:
         if not isinstance(item, str):
             raise ValidationError(f"{name} must be a list of strings, got an item of type {type_name(item)}")
     return list(value)
-
-
-def _configs(roots: list[str]) -> list[dict[str, str]]:
-    """Read the project files that guide resolution at the top of each root: tsconfig.json, jsconfig.json,
-    package.json, go.mod, and Cargo.toml.
-
-    @param roots (list[str]): the real root paths.
-    @return (list[dict[str, str]]): per root, each such file that is a regular UTF-8 file within the size bound.
-    """
-    out: list[dict[str, str]] = []
-    for root in roots:
-        found: dict[str, str] = {}
-        for name in CONFIG_FILES:
-            path = os.path.join(root, name)
-            try:
-                info = os.lstat(path)
-                if not stat.S_ISREG(info.st_mode) or info.st_size > _CONFIG_BYTES:
-                    continue
-                with open(path, "rb") as handle:
-                    found[name] = handle.read(_CONFIG_BYTES).decode("utf-8")
-            except (OSError, UnicodeDecodeError):
-                continue
-        out.append(found)
-    return out
 
 
 def _work_tree_commits(roots: list[str]) -> list[tuple[str, frozenset[str], frozenset[str]] | None]:
@@ -351,8 +325,7 @@ class Code:
         skipped.extend(_taken_skip(path) for path in taken)
         for model in selected_models:
             model.source.context = model.source.source_id in taken
-        configs = await asyncio.to_thread(_configs, real)
-        project = ProjectModel(roots=real, names=prefixes, files=models, configs=configs)
+        project = ProjectModel(roots=real, names=prefixes, files=models, configs=found.configs)
         assign_ids(project)
         edges: dict[str, list[ResolvedEdge]] = {}
         for edge in await self._stored_edges(models, await asyncio.to_thread(resolve, project)):

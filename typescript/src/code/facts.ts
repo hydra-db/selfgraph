@@ -3,7 +3,8 @@ import { canonicalEntityId, contentHash } from "../ids.js";
 import { comparePy, cpLen, pyJsonDumps, utf8 } from "../internal/py.js";
 import { DATA, tables } from "./languages.js";
 import type { FileModel, ProjectModel, ResolvedEdge, Span } from "./model.js";
-import { dirname, PLACES } from "./resolve.js";
+import { dirname } from "./projects.js";
+import { PLACES } from "./resolve.js";
 
 export const MAX_ID_BYTES = 1000;
 

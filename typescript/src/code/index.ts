@@ -1,5 +1,3 @@
-import { lstat, readFile } from "node:fs/promises";
-import { join } from "node:path";
 import type { GraphAccess } from "../access.js";
 import { ValidationError } from "../errors.js";
 import { canonicalEntityId, contentHash, sourceNodeId, sourceVersionId } from "../ids.js";
@@ -57,7 +55,7 @@ import { LANGUAGES, languageFor } from "./languages.js";
 import type { FileModel, ResolvedEdge } from "./model.js";
 import { available, parseFile } from "./parse.js";
 import { withRoots } from "./remote.js";
-import { CONFIG_FILES, resolve } from "./resolve.js";
+import { resolve } from "./resolve.js";
 
 /**
  * Replace a file's per-relation fact_retired_by_source warnings with one that counts them.
@@ -117,7 +115,6 @@ export interface CodeCommitsOptions {
 }
 
 const COMMITS_KEYS = keysOf<CodeCommitsOptions>({ revisions: true, limit: true, pull_request: true });
-const CONFIG_BYTES = 262_144;
 const KEPT_SKIPS = new Set(["not_selected", "no_grammar", "grammar_missing", "unreadable", "source_taken"]);
 const INDEX_KEYS = keysOf<CodeIndexOptions>({
   ref: true,
@@ -143,30 +140,6 @@ function strings(name: string, value: unknown): string[] | null {
     }
   }
   return [...value];
-}
-
-/**
- * Read the project files that guide resolution at the top of each root: tsconfig.json, jsconfig.json, package.json,
- * go.mod, and Cargo.toml.
- *
- * @param roots (string[]): the real root paths.
- * @return (Promise<Record<string, string>[]>): per root, each such file that is a regular UTF-8 file within the size bound.
- */
-async function configsOf(roots: string[]): Promise<Record<string, string>[]> {
-  const out: Record<string, string>[] = [];
-  for (const root of roots) {
-    const found: Record<string, string> = {};
-    for (const name of CONFIG_FILES) {
-      try {
-        const path = join(root, name);
-        const info = await lstat(path);
-        if (!info.isFile() || info.size > CONFIG_BYTES) continue;
-        found[name] = new TextDecoder("utf-8", { fatal: true }).decode(await readFile(path));
-      } catch {}
-    }
-    out.push(found);
-  }
-  return out;
 }
 
 interface RunOutput {
@@ -543,7 +516,7 @@ export class Code {
     skipped.push(...taken.map(takenSkip));
     const foreign = new Set(taken);
     for (const model of chosen) model.source.context = foreign.has(model.source.source_id);
-    const project = { roots: real, names: prefixes, files: parsed, configs: await configsOf(real) };
+    const project = { roots: real, names: prefixes, files: parsed, configs: found.configs };
     assignIds(project);
     const edges = new Map<string, ResolvedEdge[]>();
     for (const edge of await this.storedEdges(parsed, resolve(project))) {

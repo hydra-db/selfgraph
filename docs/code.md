@@ -243,13 +243,13 @@ says how its name was bound.
 
 | Language | How an import finds its file |
 |----------|------------------------------|
-| Go | Reads the module path in `go.mod`. An import names every file of a package directory, by the last path segment before a version suffix such as `/v5`. |
-| Rust | Follows `crate::`, `self::`, and `super::`, `mod.rs` files, inline modules, nested `use` groups, and the names in `Cargo.toml`, so tests and examples reach `src/lib.rs`. |
+| Go | Reads the module path in the nearest `go.mod`, and in the others of the index. An import names every file of a package directory, by the last path segment before a version suffix such as `/v5`. |
+| Rust | Follows `crate::`, `self::`, and `super::`, `mod.rs` files, inline modules, nested `use` groups, and the crate names in the `Cargo.toml` files, so tests and examples reach `src/lib.rs`. |
 | Java, Kotlin, Scala, C# | Group files by declared package or namespace, so `src/test/java` sees `src/main/java`. An import names a package, a class, or a nested class. Scala also looks in the enclosing packages. C# `using static`, `global using`, and aliases work. |
 | PHP | Maps a namespace to folders. |
 | C, C++, Ruby, Shell, Lua, Solidity | Look next to the file and at each root. |
 | Julia | `include("file.jl")` names a file. `using` and `import` name modules. |
-| TypeScript, JavaScript | `paths` and `baseUrl` in `tsconfig.json` or `jsconfig.json` map aliases; comments and trailing commas in them are accepted. A `package.json` `name` maps to its `source`, `module`, or `main` file, so roots indexed together resolve across each other. |
+| TypeScript, JavaScript | `paths` and `baseUrl` in the nearest `tsconfig.json` or `jsconfig.json` map aliases; comments and trailing commas in them are accepted. A `package.json` `name` maps to the file the package names as its entry, so workspace packages, and roots indexed together, resolve across each other. |
 
 - A Rust generic receiver resolves to the one trait inside the roots that bounds it. A
   method defined in impls in several files stays ambiguous. A call never resolves to a type
@@ -257,9 +257,9 @@ says how its name was bound.
 - A C# `#if` block keeps only its first branch. A Kotlin `context(...)` line before a
   declaration is read as blank.
 
-Project files are read only at the top of each root, and never run. A `go.mod` or `Cargo.toml`
-deeper in a root, as in a monorepo indexed from its top, is not read and gives a
-`nested_project_file` notice; index its folder as a root of its own.
+Project files are read at the top of each root and in every folder below it that no ignore
+rule skips. They are never run, and nothing outside the root is read. See
+[Packages of a monorepo](#packages-of-a-monorepo).
 
 A plain name that no enclosing scope or import binds is looked up in the
 language's package, with `resolution` `scope`:
@@ -284,6 +284,39 @@ A call on another call's result, such as `make().render()` or
 `member`. A Lua module that returns a table, as in `local M = {}` and
 `return M`, exposes the functions defined on it, so `util.helper()` after
 `local util = require("util")` reaches `M.helper`.
+
+### Packages of a monorepo
+
+One root can hold many packages. An import from one to another links like any other import:
+
+| Project file | What it does |
+|--------------|--------------|
+| `package.json` with `workspaces` (a list, or `packages` in an object), `pnpm-workspace.yaml` | Each package it names resolves by its `name` for the files at or below that workspace file, and for other roots. |
+| `tsconfig.json`, `jsconfig.json` | A file uses the nearest one at or above it. `paths` and `baseUrl` also come from the files it `extends` by a relative path; the last file that states one wins, also with `{}` or `null`. |
+| `go.mod` | A Go file belongs to the nearest one. Modules resolve each other by module path, the longest match first, and a folder with its own `go.mod` is not part of the module above it. |
+| `Cargo.toml` | A Rust file belongs to the nearest one. Crates resolve each other by crate name. |
+
+- A name that two packages share links to neither, except inside a package of that name.
+- A package's entry is its `source`, its `exports`, its `module`, then its `main`. `exports` counts where a
+  key without `*` spells out paths, also under conditions such as `import`; when the
+  conditions lead to different indexed files, the import stays unlinked, and so does one that only a `*` key covers.
+  An `exports` entry with no path, such as `null`, closes the package to that import.
+- When a path names a built file outside the index, such as `dist/index.js`, it stands for the source file of the
+  same name, `index.ts` or `src/index.ts`. Only an output folder such as `dist`, `build`, `lib`, or `dist/esm` is left
+  out, so `dist/react/index.js` stands for `src/react.tsx` or `src/react/index.ts`, never for `src/index.ts`. With both, the import stays unlinked; with neither, the next field
+  counts. A path over 256 characters stands only for itself.
+- `@s/ui/button` is `button` in the package, then `src/button`, unless `exports` has a key for it.
+- Workspace patterns take `*`, `**`, `?`, `[a-z]`, and a leading `!`, which excludes a package wherever it stands in the
+  list. `{a,b}` is not expanded. A pattern that leaves the folder of its file names nothing. A file with over 500
+  patterns, or one over 256 characters, names no package.
+- `pnpm-workspace.yaml` is read only as a `packages:` list with one `- pattern` to a line, plain or quoted, with
+  comments. A `[a, b]` list, an anchor, an escape, or a block value makes the whole list unread.
+- An `extends` that names a package, a `go.work`, `replace` lines, renamed Cargo dependencies, and lock files are not read.
+
+A project file over 256 KiB or not in UTF-8 is not used. A nested one gives a `nested_project_file` notice, and so does
+a `go.mod` with no module path or a `Cargo.toml` with neither a crate name nor a `[workspace]`. The
+files read count toward `total_bytes`. When only a project file changes, the next run updates the links in the
+files it affects.
 
 ## Impact
 

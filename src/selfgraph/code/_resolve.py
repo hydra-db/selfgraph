@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import os
 import posixpath
 import re
@@ -11,10 +10,10 @@ from typing import Any, TypeVar
 from ..models import CodeNotice
 from ._languages import tables
 from ._model import Binding, Declaration, FileModel, ModuleRef, ProjectModel, Request, ResolvedEdge
+from ._projects import Projects, norm
 
-__all__ = ["CONFIG_FILES", "PLACES", "clean_type", "resolve", "shape_type"]
+__all__ = ["PLACES", "clean_type", "resolve", "shape_type"]
 
-CONFIG_FILES = ("tsconfig.json", "jsconfig.json", "package.json", "go.mod", "Cargo.toml")
 TYPE_KINDS = frozenset({"class", "struct", "interface", "enum", "type"})
 FUNC_KINDS = frozenset({"function", "method"})
 _T = TypeVar("_T")
@@ -184,70 +183,6 @@ def shape_type(text: str) -> list[tuple[str, str]]:
     else:
         return []
     return [(key, desc) for key, desc in ((k, clean_type(v)) for k, v in pairs) if desc]
-
-
-def _norm(path: str) -> str:
-    """Collapse "." and ".." segments of a slash-separated path.
-
-    @param path (str): the path.
-    @return (str): the normalized path, "" for the root itself.
-    """
-    parts: list[str] = []
-    for part in path.split("/"):
-        if part in ("", "."):
-            continue
-        if part == ".." and parts and parts[-1] != "..":
-            parts.pop()
-        else:
-            parts.append(part)
-    return "/".join(parts)
-
-
-def _json(text: str) -> object:
-    """Parse a JSON file that may hold comments and trailing commas, as tsconfig.json does.
-
-    @param text (str): the file text.
-    @return (object): the parsed value, or None.
-    """
-    out: list[str] = []
-    i, n = 0, len(text)
-    while i < n:
-        if text[i] == '"':
-            j = i + 1
-            while j < n and text[j] != '"':
-                j += 2 if text[j] == "\\" else 1
-            out.append(text[i : j + 1])
-            i = j + 1
-        elif text.startswith("//", i):
-            i = n if text.find("\n", i) < 0 else text.find("\n", i)
-        elif text.startswith("/*", i):
-            i = n if text.find("*/", i) < 0 else text.find("*/", i) + 2
-        else:
-            out.append(text[i])
-            i += 1
-    try:
-        return json.loads(re.sub(r"(?a),(\s*[}\]])", r"\1", "".join(out)))
-    except ValueError:
-        return None
-
-
-def _crates(text: str) -> list[tuple[str, str]]:
-    """Read the names a Cargo.toml gives its library crate and the file that is the crate's root.
-
-    @param text (str): the Cargo.toml text.
-    @return (list[tuple[str, str]]): (crate name as code writes it, root file) pairs, the package name first.
-    """
-    section, values = "", {}
-    for line in text.split("\n"):
-        head = re.match(r"(?a)^\s*\[([^\]]*)\]", line)
-        found = re.match(r'(?a)^\s*(name|path)\s*=\s*"([^"]+)"', line)
-        if head:
-            section = head.group(1).strip()
-        elif found and section in ("package", "lib"):
-            values.setdefault((section, found.group(1)), found.group(2))
-    lib = values.get(("lib", "path"), "src/lib.rs")
-    names = [values.get(("package", "name")), values.get(("lib", "name"))]
-    return [(name.replace("-", "_"), lib) for name in dict.fromkeys(n for n in names if n)]
 
 
 def _counts(text: str) -> tuple[int, int]:
@@ -463,7 +398,7 @@ def _innermost(starts: list[int], items: list[_T], offset: int, up: Callable[[_T
 class _Resolver:
     def __init__(self, project: ProjectModel) -> None:
         self.roots = project.roots
-        self.configs = project.configs or [{} for _ in project.roots]
+        self.projects = Projects(project.configs or [{} for _ in project.roots])
         self.files = [_File(m) for m in sorted(project.files, key=lambda m: m.source.source_id)]
         self.by_path = {(f.root, f.path): f for f in self.files}
         self.cache: dict[Any, Any] = {}
@@ -1271,28 +1206,33 @@ class _Resolver:
                     bases.append((f.root, place if place is not None else self._anchor(f, where)))
             if "root" in search:
                 bases.extend((i, "") for i in range(len(self.roots)) if i != f.root)
-        candidates = [(root, _norm(f"{base}/{path}")) for root, base in bases] + self._configured(f, text)
+        candidates = [(root, norm(f"{base}/{path}")) for root, base in bases] + self._configured(f, text)
         candidates += self._own(f, text)
-        out: list[_File] = []
-        for root, full in candidates:
-            if full.startswith(".."):
-                continue
-            if m.get("directory"):
-                out = [o for o in self.files if o.root == root and o.dir == full and o.r is f.r]
-            else:
-                suffixes = m.get("suffixes", [""])
-                if text in (".", ".."):
-                    suffixes = [s for s in suffixes if s.startswith("/")]
-                names = [(full + s).removeprefix("/") for s in suffixes]
-                compiled = m.get("compiled")
-                if compiled and re.search(compiled, full):
-                    stem = re.sub(compiled, "", full)
-                    names = [stem + s for s in m["suffixes"] if s and "/" not in s] + names
-                out = [self.by_path[(root, n)] for n in names if (root, n) in self.by_path][:1]
-            if out:
-                break
+        out = next(filter(None, (self._at(f, root, full, text in (".", "..")) for root, full in candidates)), [])
         self.cache[key] = out
         return out
+
+    def _at(self, f: _File, root: int, full: str, folder: bool = False) -> list[_File]:
+        """The indexed files a path stands for in a language, through its file suffixes or as a package directory.
+
+        @param f (_File): a file of the language.
+        @param root (int): the root's position.
+        @param full (str): the path, relative to the root.
+        @param folder (bool): whether the path can only name a directory.
+        @return (list[_File]): the files, empty for a path outside the root.
+        """
+        m = f.m
+        if full.startswith(".."):
+            return []
+        if m.get("directory"):
+            return [o for o in self.files if o.root == root and o.dir == full and o.r is f.r]
+        suffixes = [s for s in m.get("suffixes", [""]) if not folder or s.startswith("/")]
+        names = [(full + s).removeprefix("/") for s in suffixes]
+        compiled = m.get("compiled")
+        if compiled and re.search(compiled, full):
+            stem = re.sub(compiled, "", full)
+            names = [stem + s for s in m["suffixes"] if s and "/" not in s] + names
+        return [self.by_path[(root, n)] for n in names if (root, n) in self.by_path][:1]
 
     def _own(self, f: _File, text: str) -> list[tuple[int, str]]:
         """The paths a module name maps to when its first segment names a root that is itself a package.
@@ -1330,53 +1270,25 @@ class _Resolver:
         return ""
 
     def _configured(self, f: _File, text: str) -> list[tuple[int, str]]:
-        """The paths a module name maps to through the project files the language reads: tsconfig paths and
-        baseUrl, package.json names, the go.mod module path, and the Cargo package name.
+        """The paths a module name maps to through the project files the language reads.
 
         @param f (_File): the file.
         @param text (str): the module name.
         @return (list[tuple[int, str]]): (root index, path) pairs to try.
         """
-        out: list[tuple[int, str]] = []
-        for kind in f.m.get("configs", []):
-            if kind == "tsconfig":
-                config = self.configs[f.root]
-                data = _json(config.get("tsconfig.json") or config.get("jsconfig.json") or "")
-                options = data.get("compilerOptions") if isinstance(data, dict) else None
-                if not isinstance(options, dict):
-                    continue
-                base = options["baseUrl"] if isinstance(options.get("baseUrl"), str) else "."
-                paths = options.get("paths") if isinstance(options.get("paths"), dict) else {}
-                for pattern, targets in paths.items():
-                    head, star, tail = pattern.partition("*")
-                    if text == pattern or (star and text.startswith(head) and text.endswith(tail)):
-                        middle = text[len(head) : len(text) - len(tail)] if star else ""
-                        for target in targets if isinstance(targets, list) else []:
-                            if isinstance(target, str):
-                                out.append((f.root, _norm(f"{base}/{target.replace('*', middle)}")))
-                if "baseUrl" in options:
-                    out.append((f.root, _norm(f"{base}/{text}")))
-                continue
-            for index, config in enumerate(self.configs):
-                if kind == "package.json":
-                    parsed = _json(config.get("package.json", ""))
-                    data = parsed if isinstance(parsed, dict) else {}
-                    name = data.get("name")
-                    if isinstance(name, str) and name and (text == name or text.startswith(name + "/")):
-                        sub = text[len(name) + 1 :]
-                        entries = [sub, "src/" + sub] if sub else [data.get(k) for k in ("source", "module", "main")]
-                        out.extend((index, _norm(e)) for e in [*entries, "index", "src/index"] if isinstance(e, str))
-                elif kind == "go.mod":
-                    found = re.search(r"(?am)^\s*module\s+(\S+)", config.get("go.mod", ""))
-                    if found and (text == found.group(1) or text.startswith(found.group(1) + "/")):
-                        out.append((index, text[len(found.group(1)) + 1 :]))
-                elif kind == "Cargo.toml":
-                    head, _, rest = text.partition("::")
-                    for crate, lib in _crates(config.get("Cargo.toml", "")):
-                        if crate == head:
-                            where = posixpath.join(posixpath.dirname(lib), rest.replace("::", "/"))
-                            out.append((index, _norm(where if rest else posixpath.splitext(lib)[0])))
-        return out
+
+        def find(root: int, full: str) -> str | None:
+            """The first indexed file a path stands for.
+
+            @param root (int): the root's position.
+            @param full (str): the path, relative to the root.
+            @return (str | None): the file's path, or None.
+            """
+            return next((o.path for o in self._at(f, root, full)), None)
+
+        sep = f.m.get("separator", "/")
+        kinds = f.m.get("configs", [])
+        return [c for kind in kinds for c in self.projects.candidates(kind, f.root, f.dir, text, sep, find)]
 
     def _type(self, f: _File, offset: int, text: str) -> tuple[_Sym, str] | None:
         """Resolve a type name, plain or qualified, written at an offset.

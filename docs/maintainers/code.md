@@ -16,7 +16,9 @@ A run has the same steps in both SDKs:
    `parse.ts`) into a `ProjectModel` (`_model.py`, `model.ts`): per file its
    declarations with their parent and owner type, its module references, its
    call sites with the callee as written and the caller, and the scopes and
-   bindings its resolution queries capture. Python parses in a thread pool of up
+   bindings its resolution queries capture. The walk also collects each root's
+   project files, which `_projects.py` and `projects.ts` turn into the paths a
+   package name or alias stands for. Python parses in a thread pool of up
    to four workers.
 2. Give every file, declaration, module, and call site its id (`assign_ids` in
    `_facts.py`, `facts.ts`).

@@ -3,8 +3,8 @@ import { comparePy, cpLen, isPlainObject, PY_WS_CLASS, pyStrip } from "../intern
 import type { CodeNotice } from "../models.js";
 import { type ModuleSpec, type ResolveSpec, tables } from "./languages.js";
 import type { Binding, Declaration, FileModel, ModuleRef, ProjectModel, Request, ResolvedEdge } from "./model.js";
+import { dirname, norm, Projects, partition, stem } from "./projects.js";
 
-export const CONFIG_FILES = ["tsconfig.json", "jsconfig.json", "package.json", "go.mod", "Cargo.toml"] as const;
 const TYPE_KINDS = new Set(["class", "struct", "interface", "enum", "type"]);
 const FUNC_KINDS = new Set(["function", "method"]);
 const DEPTH = 6;
@@ -227,115 +227,6 @@ export function shapeType(text: string): [string, string][] {
     return [];
   }
   return pairs.map(([key, kind]): [string, string] => [key, cleanType(kind)]).filter(([, desc]) => desc);
-}
-
-/**
- * Collapse "." and ".." segments of a slash-separated path.
- *
- * @param path (string): the path.
- * @return (string): the normalized path, "" for the root itself.
- */
-function norm(path: string): string {
-  const parts: string[] = [];
-  for (const part of path.split("/")) {
-    if (part === "" || part === ".") continue;
-    if (part === ".." && parts.length && parts[parts.length - 1] !== "..") parts.pop();
-    else parts.push(part);
-  }
-  return parts.join("/");
-}
-
-/**
- * The directory part of a slash-separated path.
- *
- * @param path (string): the path.
- * @return (string): everything before the last slash, or "".
- */
-export function dirname(path: string): string {
-  const slash = path.lastIndexOf("/");
-  return slash < 0 ? "" : path.slice(0, slash);
-}
-
-/**
- * A path without its last extension.
- *
- * @param path (string): the path.
- * @return (string): the path without the extension of its last segment.
- */
-function stem(path: string): string {
-  const base = path.slice(path.lastIndexOf("/") + 1);
-  const dot = base.lastIndexOf(".");
-  if (dot <= 0 || /^\.+$/.test(base.slice(0, dot))) return path;
-  return path.slice(0, path.length - base.length + dot);
-}
-
-/**
- * Read the names a Cargo.toml gives its library crate and the file that is the crate's root.
- *
- * @param text (string): the Cargo.toml text.
- * @return ([string, string][]): (crate name as code writes it, root file) pairs, the package name first.
- */
-function crates(text: string): [string, string][] {
-  let section = "";
-  const values = new Map<string, string>();
-  for (const line of text.split("\n")) {
-    const head = new RegExp(`^${WS}*\\[([^\\]]*)\\]`).exec(line);
-    const found = new RegExp(`^${WS}*(name|path)${WS}*=${WS}*"([^"]+)"`).exec(line);
-    if (head) section = pyStrip(head[1]!);
-    else if (found && (section === "package" || section === "lib")) {
-      const key = `${section}.${found[1]}`;
-      if (!values.has(key)) values.set(key, found[2]!);
-    }
-  }
-  const lib = values.get("lib.path") ?? "src/lib.rs";
-  const names = [values.get("package.name"), values.get("lib.name")].filter((n): n is string => !!n);
-  return [...new Set(names)].map((name) => [name.replaceAll("-", "_"), lib]);
-}
-
-/**
- * Split text at the first or last occurrence of a separator.
- *
- * @param text (string): the text.
- * @param sep (string): the separator.
- * @param last (boolean): split at the last occurrence.
- * @return ([string, string, string]): the part before, the separator or "", and the part after.
- */
-function partition(text: string, sep: string, last = false): [string, string, string] {
-  const at = last ? text.lastIndexOf(sep) : text.indexOf(sep);
-  if (at < 0) return last ? ["", "", text] : [text, "", ""];
-  return [text.slice(0, at), sep, text.slice(at + sep.length)];
-}
-
-/**
- * Parse a JSON file that may hold comments and trailing commas, as tsconfig.json does.
- *
- * @param text (string): the file text.
- * @return (unknown): the parsed value, or null.
- */
-function parseJson(text: string): unknown {
-  const out: string[] = [];
-  let i = 0;
-  const n = text.length;
-  while (i < n) {
-    if (text[i] === '"') {
-      let j = i + 1;
-      while (j < n && text[j] !== '"') j += text[j] === "\\" ? 2 : 1;
-      out.push(text.slice(i, j + 1));
-      i = j + 1;
-    } else if (text.startsWith("//", i)) {
-      i = text.indexOf("\n", i) < 0 ? n : text.indexOf("\n", i);
-    } else if (text.startsWith("/*", i)) {
-      i = text.indexOf("*/", i) < 0 ? n : text.indexOf("*/", i) + 2;
-    } else {
-      out.push(text[i]!);
-      i += 1;
-    }
-  }
-  try {
-    return JSON.parse(out.join("").replace(new RegExp(`,(${WS}*[}\\]])`, "g"), "$1"));
-  } catch {
-    return null;
-  }
 }
 
 /**
@@ -643,7 +534,7 @@ function same(a: Value, b: Value): boolean {
 
 class Resolver {
   readonly roots: string[];
-  readonly configs: Record<string, string>[];
+  readonly projects: Projects;
   readonly files: File[];
   readonly byPath = new Map<string, File>();
   readonly cache = new Map<string, unknown>();
@@ -658,7 +549,7 @@ class Resolver {
 
   constructor(project: ProjectModel) {
     this.roots = project.roots;
-    this.configs = project.configs?.length ? project.configs : project.roots.map(() => ({}));
+    this.projects = new Projects(project.configs?.length ? project.configs : project.roots.map(() => ({})));
     this.files = [...project.files]
       .sort((a, b) => comparePy(a.source.source_id, b.source.source_id))
       .map((m) => new File(m));
@@ -1568,26 +1459,34 @@ class Resolver {
     ];
     let out: File[] = [];
     for (const [root, full] of candidates) {
-      if (full.startsWith("..")) continue;
-      if (m.directory) {
-        out = this.files.filter((o) => o.root === root && o.dir === full && o.r === f.r);
-      } else {
-        let suffixes = m.suffixes ?? [""];
-        if (text === "." || text === "..") suffixes = suffixes.filter((s) => s.startsWith("/"));
-        let names = suffixes.map((s) => (full + s).replace(/^[/]/, ""));
-        if (m.compiled && new RegExp(m.compiled).test(full)) {
-          const base = full.replace(new RegExp(m.compiled), "");
-          names = [...suffixes.filter((s) => s && !s.includes("/")).map((s) => base + s), ...names];
-        }
-        out = names
-          .filter((n) => this.byPath.has(`${root}\0${n}`))
-          .slice(0, 1)
-          .map((n) => this.byPath.get(`${root}\0${n}`)!);
-      }
+      out = this.at(f, root, full, text === "." || text === "..");
       if (out.length) break;
     }
     this.cache.set(key, out);
     return out;
+  }
+
+  /**
+   * The indexed files a path stands for in a language, through its file suffixes or as a package directory.
+   *
+   * @param f (File): a file of the language.
+   * @param root (number): the root's position.
+   * @param full (string): the path, relative to the root.
+   * @param folder (boolean): whether the path can only name a directory.
+   * @return (File[]): the files, empty for a path outside the root.
+   */
+  at(f: File, root: number, full: string, folder = false): File[] {
+    const m = f.m;
+    if (full.startsWith("..")) return [];
+    if (m.directory) return this.files.filter((o) => o.root === root && o.dir === full && o.r === f.r);
+    const suffixes = (m.suffixes ?? [""]).filter((s) => !folder || s.startsWith("/"));
+    let names = suffixes.map((s) => (full + s).replace(/^[/]/, ""));
+    if (m.compiled && new RegExp(m.compiled).test(full)) {
+      const base = full.replace(new RegExp(m.compiled), "");
+      names = [...suffixes.filter((s) => s && !s.includes("/")).map((s) => base + s), ...names];
+    }
+    const found = names.find((n) => this.byPath.has(`${root}\0${n}`));
+    return found === undefined ? [] : [this.byPath.get(`${root}\0${found}`)!];
   }
 
   /**
@@ -1633,61 +1532,16 @@ class Resolver {
   }
 
   /**
-   * The paths a module name maps to through the project files the language reads: tsconfig paths and baseUrl,
-   * package.json names, the go.mod module path, and the Cargo package name.
+   * The paths a module name maps to through the project files the language reads.
    *
    * @param f (File): the file.
    * @param text (string): the module name.
    * @return ([number, string][]): (root index, path) pairs to try.
    */
   configured(f: File, text: string): [number, string][] {
-    const out: [number, string][] = [];
-    for (const kind of f.m.configs ?? []) {
-      if (kind === "tsconfig") {
-        const config = this.configs[f.root]!;
-        const data = parseJson(config["tsconfig.json"] || config["jsconfig.json"] || "");
-        const options = isPlainObject(data) ? data.compilerOptions : null;
-        if (!isPlainObject(options)) continue;
-        const base = typeof options.baseUrl === "string" ? options.baseUrl : ".";
-        const paths = isPlainObject(options.paths) ? options.paths : {};
-        for (const [pattern, targets] of Object.entries(paths)) {
-          const [head, star, tail] = partition(pattern, "*");
-          if (text === pattern || (star && text.startsWith(head) && text.endsWith(tail))) {
-            const middle = star ? text.slice(head.length, text.length - tail.length) : "";
-            for (const target of Array.isArray(targets) ? targets : []) {
-              if (typeof target === "string") out.push([f.root, norm(`${base}/${target.replaceAll("*", middle)}`)]);
-            }
-          }
-        }
-        if (Object.hasOwn(options, "baseUrl")) out.push([f.root, norm(`${base}/${text}`)]);
-        continue;
-      }
-      this.configs.forEach((config, index) => {
-        if (kind === "package.json") {
-          const data = parseJson(config["package.json"] ?? "");
-          const name = isPlainObject(data) ? data.name : null;
-          if (typeof name === "string" && name && (text === name || text.startsWith(`${name}/`))) {
-            const sub = text.slice(name.length + 1);
-            const entries = sub
-              ? [sub, `src/${sub}`]
-              : ["source", "module", "main"].map((k) => (data as Record<string, unknown>)[k]);
-            for (const e of [...entries, "index", "src/index"]) if (typeof e === "string") out.push([index, norm(e)]);
-          }
-        } else if (kind === "go.mod") {
-          const found = new RegExp(`^${WS}*module${WS}+([^ \\t\\n\\r\\f\\v]+)`, "m").exec(config["go.mod"] ?? "");
-          if (found && (text === found[1] || text.startsWith(`${found[1]}/`)))
-            out.push([index, text.slice(found[1]!.length + 1)]);
-        } else if (kind === "Cargo.toml") {
-          const [head, , rest] = partition(text, "::");
-          for (const [crate, lib] of crates(config["Cargo.toml"] ?? "")) {
-            if (crate !== head) continue;
-            const where = [dirname(lib), rest.replaceAll("::", "/")].filter((part) => part).join("/");
-            out.push([index, norm(rest ? where : stem(lib))]);
-          }
-        }
-      });
-    }
-    return out;
+    const find = (root: number, full: string) => this.at(f, root, full)[0]?.path ?? null;
+    const sep = f.m.separator ?? "/";
+    return (f.m.configs ?? []).flatMap((kind) => this.projects.candidates(kind, f.root, f.dir, text, sep, find));
   }
 
   /**

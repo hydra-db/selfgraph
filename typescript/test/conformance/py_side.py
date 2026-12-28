@@ -2295,6 +2295,7 @@ GO_FIXTURE = CODE_FIXTURE + "-go"
 RUST_FIXTURE = CODE_FIXTURE + "-rust"
 JVM_FIXTURE = CODE_FIXTURE + "-jvm"
 SCALA_CSHARP_FIXTURE = CODE_FIXTURE + "-scala-csharp"
+WORKSPACE_FIXTURE = CODE_FIXTURE + "-workspace"
 SELF_FIXTURE = [os.path.join(CODE_FIXTURE + "-self", name) for name in ("pkg", "web")]
 
 
@@ -9378,6 +9379,8 @@ async def main():
             result = await code_graph(graph, ENDPOINTS_FIXTURE)
         elif cmd == "code_self":
             result = await code_graph(graph, SELF_FIXTURE)
+        elif cmd == "code_workspace":
+            result = await code_graph(graph, WORKSPACE_FIXTURE)
         elif cmd == "code_types":
             result = await code_graph(graph, TYPES_FIXTURE)
         elif cmd == "code_narrow":
