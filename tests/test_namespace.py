@@ -247,6 +247,26 @@ def test_close_waits_for_a_running_read():
     assert run(body()).name == "A"
 
 
+@pytest.mark.parametrize(
+    ("call", "found"),
+    [
+        (lambda g: g.entities.get_many(["t:a"]), 1),
+        (lambda g: g.entities.count(), 2),
+        (lambda g: g.relations.count(), 1),
+    ],
+)
+def test_close_waits_for_a_running_count_or_get_many(call, found):
+    g = new_graph(namespace=unique_ns("close-count"))
+
+    async def body():
+        await g.insert.facts(AB_FACTS)
+        entered, gate = _held(g, "_reader")
+        return await _close_while_held(call(g), entered, gate, g)
+
+    got = run(body())
+    assert (got if isinstance(got, int) else len(got)) == found
+
+
 @pytest.mark.parametrize("kind", ["relations", "preferences"])
 def test_close_waits_for_a_listing_still_reading_its_schedule(kind):
     g = new_graph(namespace=unique_ns("close-list"))

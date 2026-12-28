@@ -214,8 +214,8 @@ last line break.
 | `code commits [DIR...]` | Records the commits of git folders as sources linked to the code they change. See [`code commits`](#code-commits). |
 | `code hook install [DIR...]` | Writes git hooks that index the code again after each commit, merge, and checkout. See [`code hook install`](#code-hook-install). |
 | `code impact ID` | Follows calls from a code entity, or with `--diff [RANGE]` from what a git range changes, transitively. See [`code impact`](#code-impact). |
-| `entity` | `create`, `get`, `list`, `find`, `evidence`, `merges`, `unmerge`, `retype ID TYPE`, `update`, `delete`. `list --placeholder` lists only placeholders. |
-| `relation` | `create`, `get`, `list`, `versions`, `evidence`, `update`, `certify ID --by NAME [--note TEXT]`, `uncertify`, `delete`. |
+| `entity` | `create`, `get`, `list`, `find`, `evidence`, `merges`, `unmerge`, `retype ID TYPE`, `update`, `update-many FILE`, `delete`, `delete-many ID...`. `list --placeholder` lists only placeholders. See [listing](#listing) and [bulk updates and deletes](#bulk-updates-and-deletes). |
+| `relation` | `create`, `get`, `list`, `versions`, `evidence`, `update`, `update-many FILE`, `certify ID --by NAME [--note TEXT]`, `uncertify`, `delete`, `delete-many ID...`. |
 | `preference` | `create`, `get`, `list`, `versions`, `update`, `delete`. |
 | `source` | `list`, `get ID`, `check ID FILE`, `retire ID [--at TIME]`, `erase ID --yes` ([Sources](resources.md#sources)). `erase` needs `--yes`, or `--dry-run` to print what it would delete and write nothing. `check` compares the stored evidence quotes with the text in `FILE`, or `-` for stdin, and prints the ones that drifted. |
 | `decision` | `create`, `get`, `list`, `update`, `delete`. `create` without `--step` records no steps. |
@@ -265,6 +265,37 @@ and a `fix`, the next command or change, or `null`. It still runs when a setting
 | `store` | The store opens read-only and answers one read. A store file not created yet, a local node that is not running but can be started, and a file another process holds are warnings; a missing store package is a failure. Left out when a setting is not valid. |
 | `writable` | The process may write the SQLite, Kuzu, or Ladybug file and its folder. Warns when `SELFGRAPH_READ_ONLY` is on. A server store has no such check, since only a write can tell. |
 | `agents` | One row per agent config with a `selfgraph` entry, with the state of each file as [`install --check`](#install) reports it. A config that does not parse fails, and so does an entry with no `command` or URL. |
+
+### Listing
+
+The `list` commands take these flags, and print one page as `{items, next_cursor}`
+with no total:
+
+| Command | Filters |
+|---------|---------|
+| `entity list` | `--type`, `--name` (exact, case-sensitive), `--placeholder` |
+| `relation list` | `--from`, `--type`, `--to`, `--certified` or `--no-certified`, `--include-invalidated`, `--as-of`, `--known-at`, `--valid-from`, `--valid-to`, `--valid-mode` |
+| `preference list` | `SUBJECT` (optional entity id), `--key`, `--stance` |
+| `decision list` | `--actor`, `--status` |
+| `source list` | none |
+
+Each also takes `--limit`, the page size from 1 to 1000 (default 50), and
+`--cursor`, the `next_cursor` of the previous page with the same filters. A
+`next_cursor` of `null` marks the last page.
+
+### Bulk updates and deletes
+
+`entity update-many FILE` and `relation update-many FILE` read a JSON list from
+`FILE`, or `-` for stdin, with one object per record: its `id` and the fields
+`update` takes, as `update_many` does in the SDK ([resources](resources.md)).
+Every id is read and checked before anything is written. `entity delete-many
+ID...` and `relation delete-many ID...` delete every id given in one write, skip
+the ones not stored, and print one summed result.
+
+```bash
+echo '[{"id": "person:ann", "aliases": ["Annie"]}]' | selfgraph entity update-many -
+selfgraph relation delete-many relation:ab12 relation:cd34
+```
 
 ### `install`
 

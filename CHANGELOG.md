@@ -41,6 +41,7 @@ under Unreleased here.
 - On an MCP server with the default `core` tool profile, `insert_facts` and `insert_text` no longer change a value of a stored decision, such as its `status`. Start the server with `--tools write` to allow it (#1905).
 - The JSON of `selfgraph sync` and MCP `sync_folder` counts unchanged sources instead of listing them, and gives each source's diff once. `insert.sync` gives one `fact_retired_by_source` warning per source. `sync --watch` prints a start line (#2007).
 - **Python:** `--prop`, `--set`, and `--param` fail with `invalid_argument` on a number too large for a float, such as `1e400`, instead of storing it as text (#2014).
+- A list `Page` has a length and iterates over its items, so in Python an empty page is falsy. The `catalog` method of the SQLite, Kuzu, and Cypher stores returns counts by type instead of lists of type names (#2022).
 - `search -`, `retrieve -`, and `query -` read the query from stdin instead of using `-` as the query (#2014).
 
 ### Fixed

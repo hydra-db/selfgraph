@@ -173,6 +173,25 @@ it.skipIf(sqlite === undefined)("close waits for a whole listing, its first-use 
   await seed.close();
 });
 
+it.skipIf(sqlite === undefined).each(["entities", "relations"] as const)(
+  "close waits for a whole count of %s, its first-use setup included",
+  async (kind) => {
+    const store = new SQLiteStore(":memory:");
+    const seed = new SelfGraph(store);
+    const [ann, bob] = [await seed.entities.create("Ann", "Person"), await seed.entities.create("Bob", "Person")];
+    await seed.relations.create(ann.id, "KNOWS", bob.id);
+    const g = new SelfGraph(store);
+    const held = gate();
+    const initialize = store.initialize.bind(store);
+    store.initialize = async () => {
+      await held.hold();
+      return initialize();
+    };
+    expect(await closeWhileHeld(g, g[kind].count(), held)).toBe(kind === "entities" ? 2 : 1);
+    await seed.close();
+  },
+);
+
 it.skipIf(sqlite === undefined)("a closed graph still reports a bad argument first", async () => {
   const g = new SelfGraph(new SQLiteStore(":memory:"));
   await g.close();

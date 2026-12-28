@@ -888,7 +888,7 @@ async function candidateNames(store: GraphStore, ns: string, literals: readonly 
  */
 async function noteCatalog(
   graph: SelfGraph,
-  catalog: ((ns: string) => Promise<[string[], string[]]>) | undefined,
+  catalog: ((ns: string) => Promise<[Map<string, number>, Map<string, number>]>) | undefined,
   ns: string,
   at: AsOf | null,
   literals: readonly string[],
@@ -896,8 +896,8 @@ async function noteCatalog(
   if (catalog && at === null) {
     const [types, relations] = await catalog.call(graph.store, ns);
     return {
-      entityTypes: [...types].sort(comparePy),
-      storedTypes: [...relations].sort(comparePy),
+      entityTypes: [...types.keys()].sort(comparePy),
+      storedTypes: [...relations.keys()].sort(comparePy),
       names: await candidateNames(graph.store, ns, literals),
     };
   }
@@ -924,7 +924,7 @@ async function cypherNotes(graph: SelfGraph, query: string): Promise<string[]> {
     relationEdge?: string;
     typeMatch?: string;
     typeLabel?: RegExp;
-    catalog?: (ns: string) => Promise<[string[], string[]]>;
+    catalog?: (ns: string) => Promise<[Map<string, number>, Map<string, number>]>;
   };
   const edge = store.relationEdge;
   const etypes = edge ? cypherEtypes(query) : [];

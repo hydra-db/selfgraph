@@ -301,6 +301,11 @@ point it at one this release has written to
 - `selfgraph entity find`, `relation versions`, `preference versions`, and
   `maintenance duplicate-entities` print `{"items": [...], "next_cursor": null}`. Before: a
   bare list. After: read `items`. The library calls still return a list.
+- In Python an empty list `Page` is falsy, and iterating a page gives its items. Before: `if page:`
+  was true for every page, and `for x in page` gave field pairs. After: use `if page is not None:`
+  to test for a page.
+- `catalog(ns)` on the SQLite, Kuzu, and Cypher stores returns the count of each type by name. Before:
+  two lists of type names. After: two dicts (`Map` in TypeScript); read their keys for the names.
 - `selfgraph diff --timeline --json` always prints an object. Before: a bare list of events
   without `--limit`. After: read `events`.
 - `Readiness.counts` is null when the store could not be read. Before: `{}`. After: check
