@@ -132,9 +132,11 @@ const MASKED: Record<string, string> = {
   sync_folder: "<folder>",
   sync_path: "<path>",
   message: "<message>",
+  move_id: "<move>",
+  moved_in: "<move>",
 };
 
-/** Mask what legitimately differs between two runs: wall-clock timestamps, the namespace, and timestamp-hashed source version ids. */
+/** Mask what legitimately differs between two runs: wall-clock timestamps, the namespace, random move ids, and timestamp-hashed source version ids. */
 export function mask(value: unknown): unknown {
   if (typeof value === "string") return value.replace(/sv:[0-9a-f]{24}/g, "sv:<sv>");
   if (Array.isArray(value)) return value.map(mask);

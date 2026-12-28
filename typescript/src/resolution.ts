@@ -2318,18 +2318,21 @@ function decodeMerge(props: Props, entries: readonly Props[] = []): MergeRecord 
  * @param ns (string): the namespace.
  * @param records (readonly MergeRecord[]): the records to store.
  * @param stored (ReadonlyMap<string, Props[]>): each already stored record's entry rows, by id.
+ * @param moves (ReadonlyMap<string, unknown>): the move_id of the merge that writes or wrote each record, by id.
  */
 async function writeMerges(
   runner: Runner,
   ns: string,
   records: readonly MergeRecord[],
   stored: ReadonlyMap<string, Props[]>,
+  moves: ReadonlyMap<string, unknown> = new Map(),
 ): Promise<void> {
   const nodes: Array<readonly [string, Props]> = [];
   const entries: Array<readonly [string, Props]> = [];
   for (const rec of records) {
     const rows = stored.get(rec.id) ?? [];
-    nodes.push([rec.id, encodeMerge(ns, rec)]);
+    const move_id = moves.get(rec.id);
+    nodes.push([rec.id, { ...encodeMerge(ns, rec), ...(move_id ? { move_id } : {}) }]);
     const have = new Map(rows.map((row) => [row.id as string, row.value_json]));
     for (const [id, row] of entryRows(ns, rec)) if (have.get(id) !== row.value_json) entries.push([id, row]);
   }
@@ -2408,6 +2411,7 @@ function evidenceWithVia(rw: MergeRewrite): Array<[Evidence, string[]]> {
  * @param createdAt (Date): the insert time.
  * @param note (string | null): why a merge by hand was made.
  * @param actor (string | null): who made a merge by hand.
+ * @param moveId (string | null): the attempt of a merge of stored entities, or null to keep the one of each record.
  * @return (MergeRecord[]): the stored records, in candidate order.
  */
 export async function saveMerges(
@@ -2420,6 +2424,7 @@ export async function saveMerges(
   createdAt: Date,
   note: string | null = null,
   actor: string | null = null,
+  moveId: string | null = null,
 ): Promise<MergeRecord[]> {
   if (!resolution.merges.length) return [];
   for (const [rewrite, own] of resolution.held ?? []) {
@@ -2471,7 +2476,8 @@ export async function saveMerges(
     }
     records.push(rec);
   }
-  await writeMerges(runner, ns, records, entries);
+  const moves = new Map(keyed.map(([mid]) => [mid, moveId ?? stored.get(mid)?.move_id] as const));
+  await writeMerges(runner, ns, records, entries, moves);
   return records;
 }
 
@@ -2850,6 +2856,7 @@ export async function mergeEntities(
       { field: "absorbed_id" },
     );
   }
+  await ops.requireFinished(runner, ns, found, new Map([[absorbedId, ["merge_to", survivorId]]]));
   const edges: EdgeRow[] = [];
   for (const side of ["from_in", "to_in"] as const) {
     const rows = await ops.edgesAt(runner, ns, { from_label: L_ENTITY, to_label: L_ENTITY }, side, [absorbedId]);
@@ -3003,7 +3010,9 @@ export async function mergeEntities(
     raw.delete(rid);
   }
   merge.rewrites.push(...[...retired, ...stancesRetired].map(([rw]) => rw));
-  const merges = await saveMerges(runner, ns, resolution, sourceId, null, [], at, note, actor);
+  const leaving = ops.beginMove(found.get(absorbedId)!, "merge_to", survivorId);
+  await runner.upsertNodes(ns, L_ENTITY, [[absorbedId, leaving]]);
+  const merges = await saveMerges(runner, ns, resolution, sourceId, null, [], at, note, actor, leaving.move_id);
   const liveIds = new Map([...evidence.keys()].map((rid, i) => [rid, ridOf(rewritten.relations[i]!)] as const));
   const livePids = new Map([...prefs.keys()].sort(comparePy).map((pid, i) => [pid, pidOf(rewritten.preferences[i]!)]));
   await tagEvidence(runner, ns, [...retired, ...stancesRetired], merges[0]!.id);
@@ -4132,7 +4141,7 @@ async function forwardSiblings(
     const rewrites = sib.rewrites.map((rw) => forward(rw, moved, restored, handed));
     if (rewrites.every((rw, i) => rw === sib.rewrites[i])) continue;
     await runner.lockNode(ns, L_MERGE, sib.id);
-    await writeMerges(runner, ns, [{ ...sib, rewrites }], entries);
+    await writeMerges(runner, ns, [{ ...sib, rewrites }], entries, new Map([[sib.id, props.move_id]]));
   }
 }
 

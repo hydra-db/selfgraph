@@ -945,7 +945,7 @@ export async function retypeEntity(
 /**
  * Give some entities a new type and id, and move everything that references them to the new ids.
  *
- * Each old entity is first marked with its new id, everything is written at its new id before the old one is deleted, and the old entities go last, so a run cut off part way leaves them for the next run to finish; the new id of a marked entity is that unfinished run, not a conflict.
+ * Each old entity is first marked with its new id, everything is written at its new id before the old one is deleted, and the old entities go last, so a run cut off part way leaves them for the next run to finish; the new id of a marked entity is that unfinished run, not a conflict. Another unfinished move of one of them is refused.
  *
  * @param runner (GraphPrimitives): the graph runner.
  * @param ns (string): the namespace.
@@ -1010,7 +1010,18 @@ async function retype(
     L_ENTITY,
     entities.map((e) => e.id),
   );
+  await ops.requireFinished(
+    runner,
+    ns,
+    stored,
+    new Map([...moved].map(([eid, nid]) => [eid, ["retype_to", nid] as const])),
+  );
   const taken = await ops.nodesById(runner, ns, L_ENTITY, [...moved.values()]);
+  const begun = new Map([...moved].map(([eid, nid]) => [eid, ops.beginMove(stored.get(eid)!, "retype_to", nid)]));
+  const own = (eid: string, found: Props): boolean => {
+    const from = stored.get(eid)!;
+    return from.retype_to === found.id && (from.move_id ?? null) === (found.moved_in ?? null);
+  };
   const result: RenameTypeResult = {
     dry_run: !apply,
     old,
@@ -1020,7 +1031,7 @@ async function retype(
     preferences: new Set(prefs.map((e) => e.props.id)).size,
     decisions: tids.size,
     conflicts: [...moved]
-      .filter(([eid, nid]) => taken.has(nid) && stored.get(eid)?.retype_to !== nid)
+      .filter(([eid, nid]) => taken.has(nid) && !own(eid, taken.get(nid)!))
       .map(([, nid]) => nid)
       .sort(comparePy),
     warnings: [],
@@ -1028,16 +1039,16 @@ async function retype(
   if (!apply) return [result, newIds];
   if (result.conflicts.length) throw new ConflictError("Entity", result.conflicts[0]!);
   for (const e of entities) if (!moved.has(e.id)) await runner.removeNodeLabel(ns, L_ENTITY, e.id, e.type);
-  const rows: NodeRow[] = entities.map((e) => [
-    swap(e.id),
-    { ...encodeEntityProps({ ...e, ns, id: swap(e.id), type }), ...ops.propertyHistory(stored.get(e.id)) },
-  ]);
+  const rows: NodeRow[] = entities.map((e) => {
+    const kept = ops.propertyHistory(stored.get(e.id));
+    if (begun.has(e.id)) {
+      for (const mark of Object.keys(ops.moveMarks(kept))) delete kept[mark];
+      kept.moved_in = begun.get(e.id)!.move_id;
+    }
+    return [swap(e.id), { ...encodeEntityProps({ ...e, ns, id: swap(e.id), type }), ...kept }];
+  });
   ops.precheckNodes(runner, ns, L_ENTITY, rows);
-  await runner.upsertNodes(
-    ns,
-    L_ENTITY,
-    [...moved].map(([eid, nid]) => [eid, { ...stored.get(eid), retype_to: nid }]),
-  );
+  await runner.upsertNodes(ns, L_ENTITY, [...begun]);
   await runner.upsertNodes(ns, L_ENTITY, rows, { extra_label: type });
   rids = await moveRelations(runner, ns, edges, moved);
   await moveEvidence(runner, ns, moved);

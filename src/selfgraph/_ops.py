@@ -2109,7 +2109,7 @@ async def upsert_entities(
 
     for eid, props in writes.items():
         if eid in stored and stored[eid].placeholder:
-            props["placeholder"] = None
+            props.update(placeholder=None, **move_marks(raw[eid]))
     await _precheck_nodes(runner, ns, L_ENTITY, list(writes.items()))
     for eid, props in writes.items():
         if eid in stored and props["type"] != stored[eid].type:
@@ -2263,7 +2263,8 @@ async def create_entity(
         subject = EntityInput(id=eid if id else None, type=type, name=name, properties=properties)
         await schema_check(runner, Extraction(entities=[subject]))
     await runner.lock_node(ns, L_ENTITY, eid)
-    held = await get_entity(runner, ns, eid)
+    stored = await runner.get_node(ns, L_ENTITY, eid)
+    held = decode_entity(stored) if stored else None
     if held is not None and not held.placeholder:
         raise ConflictError("Entity", eid)
     ts = now()
@@ -2282,8 +2283,8 @@ async def create_entity(
         relevance_at=None if held is None else held.relevance_at,
     )
     props["manual"] = True
-    if held is not None:
-        props["placeholder"] = None
+    if stored and held is not None:
+        props.update(placeholder=None, **move_marks(stored))
         await _precheck_nodes(runner, ns, L_ENTITY, [(eid, props)])
         if held.type != type:
             await runner.remove_node_label(ns, L_ENTITY, eid, held.type)
@@ -6331,6 +6332,31 @@ def _replaced_by(version: dict | None, known: datetime) -> bool:
     )
 
 
+MOVE_MARKS = {"merge_to": ("merge", L_MERGE), "retype_to": ("retype", L_ENTITY)}
+
+
+def move_marks(stored: Mapping[str, Any]) -> dict[str, str]:
+    """The marks of a merge or retype of an entity that has not finished, to write with it again.
+
+    @param stored (Mapping[str, Any]): the entity as stored.
+    @return (dict[str, str]): merge_to or retype_to, the id the entity moves to, move_id, the attempt, and moved_in, the
+        attempt that wrote the entity at its new id.
+    """
+    return {mark: stored[mark] for mark in (*MOVE_MARKS, "move_id", "moved_in") if stored.get(mark)}
+
+
+def begin_move(stored: Mapping[str, Any], mark: str, target: str) -> dict[str, Any]:
+    """Mark an entity with the move out of it that begins, or that a second run finishes.
+
+    @param stored (Mapping[str, Any]): the entity as stored.
+    @param mark (str): "merge_to" or "retype_to".
+    @param target (str): the id it moves to.
+    @return (dict[str, Any]): the entity to write; an unfinished run of the same move keeps its move_id.
+    """
+    same = stored.get(mark) == target and stored.get("move_id")
+    return {**stored, **dict.fromkeys(MOVE_MARKS), mark: target, "move_id": same or secrets.token_hex(8)}
+
+
 def property_history(
     stored: Mapping[str, Any] | None, properties: dict[str, Any] | None = None, at: datetime | None = None
 ) -> dict[str, Any]:
@@ -6340,8 +6366,8 @@ def property_history(
     @param stored (Mapping[str, Any] | None): the entity as stored, or None when it is new.
     @param properties (dict[str, Any] | None): the properties written, or None to carry the history unchanged.
     @param at (datetime | None): when the write happens, which ends the stored properties.
-    @return (dict[str, Any]): history_json with each earlier set of properties and when it ended, and manual when
-        entities.create made the entity, or nothing.
+    @return (dict[str, Any]): history_json with each earlier set of properties and when it ended, manual when
+        entities.create made the entity, and the marks of a move that has not finished, or nothing.
     """
     if stored is None:
         return {}
@@ -6352,7 +6378,41 @@ def property_history(
     return {
         **({"history_json": _dumps(history)} if history else {}),
         **({"manual": True} if stored.get("manual") else {}),
+        **move_marks(stored),
     }
+
+
+async def require_finished(
+    runner: GraphPrimitives, ns: str, stored: Mapping[str, dict], moves: Mapping[str, tuple[str, str]]
+) -> None:
+    """Refuse a move while another merge or retype out of one of its entities, or into one that leaves, is unfinished.
+
+    A merge has moved nothing before its record is stored, nor a retype before its new entity is, and a reverted merge
+    is over, so a mark left by any of those does not count. The record or entity must carry the move_id of the mark, so
+    one that another call wrote does not count either.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param stored (Mapping[str, dict]): the stored rows of the entities the move takes part in, by id.
+    @param moves (Mapping[str, tuple[str, str]]): each entity that leaves its id to the mark and target of its move.
+    @return (None): nothing; raises ValidationError with code unfinished_move.
+    """
+    rows = list(stored.values())
+    for mark in MOVE_MARKS:
+        rows += await _nodes_where(runner, ns, L_ENTITY, mark, list(moves))
+    for row in rows:
+        for mark, (kind, label) in MOVE_MARKS.items():
+            eid, target = row["id"], row.get(mark)
+            if not target or moves.get(eid) == (mark, target):
+                continue
+            written = await runner.get_node(ns, label, _ids.entity_merge_id(target, eid) if kind == "merge" else target)
+            attempt = None if written is None else written.get("move_id" if kind == "merge" else "moved_in")
+            if written is not None and attempt == row.get("move_id") and not written.get("reverted_at"):
+                raise ValidationError(
+                    f"entity {eid!r} has an unfinished {kind} into {target!r}; "
+                    f"run that {kind} again to finish it first",
+                    code="unfinished_move",
+                )
 
 
 async def entities_as_of(runner: GraphPrimitives, ns: str, entities: list[Entity], as_of: AsOf) -> list[Entity]:

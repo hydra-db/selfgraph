@@ -2082,7 +2082,11 @@ def _decode_merge(props: dict[str, Any], entries: Sequence[dict[str, Any]] = ())
 
 
 async def _write_merges(
-    runner: GraphPrimitives, ns: str, records: list[MergeRecord], stored: dict[str, list[dict[str, Any]]]
+    runner: GraphPrimitives,
+    ns: str,
+    records: list[MergeRecord],
+    stored: dict[str, list[dict[str, Any]]],
+    moves: Mapping[str, str | None] | None = None,
 ) -> None:
     """Write merge records, rewriting only the entry rows that are new or changed, so a repeat costs its own rows.
 
@@ -2090,12 +2094,14 @@ async def _write_merges(
     @param ns (str): namespace.
     @param records (list[MergeRecord]): the records to store.
     @param stored (dict[str, list[dict[str, Any]]]): each already stored record's entry rows, by id.
+    @param moves (Mapping[str, str | None] | None): the move_id of the merge that writes or wrote each record, by id.
     @return (None): nothing.
     """
     nodes, entries = [], []
     for rec in records:
         rows = stored.get(rec.id, [])
-        nodes.append((rec.id, _encode_merge(ns, rec)))
+        attempt = (moves or {}).get(rec.id)
+        nodes.append((rec.id, {**_encode_merge(ns, rec), **({"move_id": attempt} if attempt else {})}))
         have = {row["id"]: row.get("value_json") for row in rows}
         entries += [(eid, row) for eid, row in _entry_rows(ns, rec).items() if have.get(eid) != row["value_json"]]
     await _ops._precheck_nodes(runner, ns, L_MERGE_ENTRY, entries)
@@ -2171,6 +2177,7 @@ async def save_merges(
     created_at: datetime,
     note: str | None = None,
     actor: str | None = None,
+    move_id: str | None = None,
 ) -> list[MergeRecord]:
     """Write one record per merge, folding a repeat of the same merge into its live record so inserts stay idempotent.
 
@@ -2185,6 +2192,7 @@ async def save_merges(
     @param created_at (datetime): the insert time.
     @param note (str | None): why a merge by hand was made.
     @param actor (str | None): who made a merge by hand.
+    @param move_id (str | None): the attempt of a merge of stored entities, or None to keep the one of each record.
     @return (list[MergeRecord]): the stored records, in candidate order.
     """
     if not resolution.merges:
@@ -2231,7 +2239,8 @@ async def save_merges(
                 }
             )
         records.append(rec)
-    await _write_merges(runner, ns, records, entries)
+    moves = {mid: move_id or stored[mid].get("move_id") if mid in stored else move_id for mid, _ in keyed}
+    await _write_merges(runner, ns, records, entries, moves)
     return records
 
 
@@ -2312,6 +2321,7 @@ async def merge_entities(
             "the types are not compatible; declare one type as a parent or alias of the other in the schema",
             field="absorbed_id",
         )
+    await _ops.require_finished(runner, ns, found, {absorbed_id: ("merge_to", survivor_id)})
     edges = [
         e
         for side in ("from_in", "to_in")
@@ -2409,6 +2419,8 @@ async def merge_entities(
         rw.evidence, vias = evidence.pop(rid), [_ops.evidence_via(row) for row in raw.pop(rid)]
         rw.evidence_via = vias if any(v != [_ops.DIRECT] for v in vias) else []
     merge.rewrites.extend(rw for rw, _ in [*retired, *stances_retired])
+    begun = _ops.begin_move(found[absorbed_id], "merge_to", survivor_id)
+    await runner.upsert_nodes(ns, L_ENTITY, [(absorbed_id, begun)])
     records = await save_merges(
         runner,
         ns,
@@ -2419,6 +2431,7 @@ async def merge_entities(
         created_at=at,
         note=note,
         actor=actor,
+        move_id=begun["move_id"],
     )
     live_ids = {rid: _rid_of(rel) for rid, rel in zip(evidence, rewritten.relations, strict=True)}
     pids = [
@@ -3766,7 +3779,7 @@ async def _forward_siblings(
         if rewrites != sib.rewrites:
             await runner.lock_node(ns, L_MERGE, sib.id)
             updated = sib.model_copy(update={"rewrites": rewrites})
-            await _write_merges(runner, ns, [updated], entries)
+            await _write_merges(runner, ns, [updated], entries, {sib.id: props.get("move_id")})
 
 
 def _later_merges(

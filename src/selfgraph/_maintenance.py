@@ -834,7 +834,7 @@ async def _retype(
 
     Each old entity is first marked with its new id, everything is written at its new id before the old one is deleted,
     and the old entities go last, so a run cut off part way leaves them for the next run to finish; the new id of a
-    marked entity is that unfinished run, not a conflict.
+    marked entity is that unfinished run, not a conflict. Another unfinished move of one of them is refused.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
@@ -881,7 +881,14 @@ async def _retype(
     dids = _decision_ids(await _ops.get_traces(runner, ns, sorted(tids)), swap)
     new_ids = dict(sorted({**rids, **pids, **dids}.items()))
     stored = await _ops._nodes_by_id(runner, ns, L_ENTITY, [e.id for e in entities])
+    await _ops.require_finished(runner, ns, stored, {eid: ("retype_to", nid) for eid, nid in moved.items()})
     taken = await _ops._nodes_by_id(runner, ns, L_ENTITY, list(moved.values()))
+
+    def own(eid: str, found: dict) -> bool:
+        return stored[eid].get("retype_to") == found["id"] and stored[eid].get("move_id") == found.get("moved_in")
+
+    begun = {eid: _ops.begin_move(stored[eid], "retype_to", nid) for eid, nid in moved.items()}
+    gone = {eid: _ops.move_marks(stored[eid]) for eid in moved}
     result = RenameTypeResult(
         dry_run=not apply,
         old=old,
@@ -890,7 +897,7 @@ async def _retype(
         relations=len(rids),
         preferences=len({e["props"]["id"] for e in prefs}),
         decisions=len(tids),
-        conflicts=sorted(nid for eid, nid in moved.items() if nid in taken and stored[eid].get("retype_to") != nid),
+        conflicts=sorted(nid for eid, nid in moved.items() if nid in taken and not own(eid, taken[nid])),
     )
     if not apply:
         return result, new_ids
@@ -905,12 +912,13 @@ async def _retype(
             encode_entity_props(
                 ns=ns, **{**e.model_dump(exclude={"warnings", "outcome"}), "id": swap(e.id), "type": new}
             )
-            | _ops.property_history(stored.get(e.id)),
+            | {k: v for k, v in _ops.property_history(stored[e.id]).items() if k not in gone.get(e.id, ())}
+            | ({"moved_in": begun[e.id]["move_id"]} if e.id in begun else {}),
         )
         for e in entities
     ]
     await _ops._precheck_nodes(runner, ns, L_ENTITY, rows)
-    await runner.upsert_nodes(ns, L_ENTITY, [(eid, {**stored[eid], "retype_to": nid}) for eid, nid in moved.items()])
+    await runner.upsert_nodes(ns, L_ENTITY, list(begun.items()))
     await runner.upsert_nodes(ns, L_ENTITY, rows, extra_label=new)
     rids = await move_relations(runner, ns, edges, moved)
     await _move_evidence(runner, ns, moved)
