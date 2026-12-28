@@ -1770,6 +1770,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="bearer token every HTTP request must send (default $SELFGRAPH_MCP_TOKEN, else a random one printed on "
         "stderr)",
     )
+    mcp.add_argument("--token-file", metavar="PATH", help="read the bearer token from this file instead of --token")
     mcp.add_argument(
         "--allowed-host",
         action="append",
@@ -1777,6 +1778,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="on a loopback host, also accept this Host or Origin name, such as a reverse proxy's public name "
         "(repeatable; default $SELFGRAPH_MCP_ALLOWED_HOSTS, comma-separated)",
     )
+    mcp.add_argument("--access-log", action="store_true", help="log each served HTTP request on stderr")
     mcp.add_argument("--read-only", action="store_true", default=None, help=_READ_ONLY_HELP)
     mcp.add_argument("--pin-namespace", action=argparse.BooleanOptionalAction, default=None, help=_PIN_HELP)
     mcp.add_argument("--allow-remote-code", action="store_true", default=None, help=_REMOTE_CODE_HELP)
@@ -2518,6 +2520,12 @@ def build_parser() -> argparse.ArgumentParser:
     rl.add_argument("--from", dest="from_entity")
     rl.add_argument("--type")
     rl.add_argument("--to", dest="to_entity")
+    rl.add_argument(
+        "--certified",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="list only certified relations, or only those not certified",
+    )
     rl.add_argument("--include-invalidated", action="store_true", help="also list relations a contradiction retired")
     rl.add_argument("--as-of", type=_time("as_of"), help=f"list the relations valid at this time ({_ISO})")
     rl.add_argument("--known-at", type=_time("known_at"), help=f"list only what the graph held at this time ({_ISO})")
@@ -2530,6 +2538,7 @@ def build_parser() -> argparse.ArgumentParser:
             to_entity=a.to_entity,
             cursor=a.cursor,
             limit=a.limit,
+            certified=a.certified,
             include_invalidated=a.include_invalidated,
             as_of=a.as_of,
             known_at=a.known_at,
@@ -2580,8 +2589,14 @@ def build_parser() -> argparse.ArgumentParser:
     rce = rel.add_parser("certify", help="mark a current relation as verified, so nothing retires it automatically")
     rce.add_argument("id")
     rce.add_argument("--by", required=True, help="who verified it")
-    rce.set_defaults(func=lambda g, a: g.relations.certify(a.id, by=a.by))
-    _id_command(rel, "relations", "uncertify", help="remove a relation's certification")
+    rce.add_argument("--note", help="why, kept with the certification")
+    rce.set_defaults(func=lambda g, a: g.relations.certify(a.id, by=a.by, note=a.note))
+    _id_command(
+        rel,
+        "relations",
+        "uncertify",
+        help="remove a relation's certification; under supersede this retires it when newer facts fill its max_count",
+    )
     _id_command(
         rel, "relations", "delete", help="delete a relation, its versions, and decision traces that use it as a step"
     )
@@ -3356,7 +3371,9 @@ def main(argv: list[str] | None = None) -> int:
                     host=args.host,
                     port=args.port,
                     token=args.token,
+                    token_file=args.token_file,
                     allowed_hosts=args.allowed_host,
+                    access_log=args.access_log,
                     **schedule,
                 )
             else:

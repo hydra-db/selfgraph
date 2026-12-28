@@ -152,6 +152,8 @@ export const WARNING_HINTS: Readonly<Record<string, string>> = {
     "Entity resolution folded an entity into another. Use the survivor's id. Unmerge it if the two are different things.",
   merge_self_loop:
     "A merge would have joined both ends of a relation, so the relation was dropped. Unmerging restores it.",
+  stored_kept:
+    "A source states other values for a decision that was written by hand, so the stored ones stayed. Ask the user which hold, and update the decision if the source is right.",
   certified_kept:
     "A certified relation stayed current where a contradiction or a replaced source would have retired it. Ask the user whether the certification still holds.",
   certified_dropped:
