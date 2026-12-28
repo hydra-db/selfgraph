@@ -351,7 +351,7 @@ name marked kept has no removal planned.
 
 | Old name | Use | Status |
 |----------|-----|--------|
-| `graph.insert.text`, `graph.insert.facts` | `graph.content.upsert_text`, `graph.content.upsert_facts` | kept |
+| `graph.content.upsert_text`, `graph.content.upsert_facts` | `graph.insert.text`, `graph.insert.facts` | kept |
 | `selfgraph insert text`, `selfgraph insert facts` | `selfgraph upsert text`, `selfgraph upsert facts` | kept |
 | MCP `upsert_text`, `upsert_facts` (only with `--tools all`) | `insert_text`, `insert_facts` | kept |
 | `remove_properties` on `relations.update` and `relations.update_many` | `clear` | kept |

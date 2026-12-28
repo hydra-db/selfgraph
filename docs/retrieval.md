@@ -15,6 +15,7 @@ print(result.context)
 |-------|-------|
 | `reason` | `None` (`null` in TypeScript) when any record reached the context, whatever the format; otherwise `empty_graph`, `no_seeds_matched`, or `no_visible_context`. |
 | `query`, `strategy` | The query and strategy used. |
+| `tiers` | The [tier](tiers.md#which-tier-ran) that ran for each step, as `{seeds, traversal, rerank}`, such as `{"seeds": "bm25", "traversal": "bfs", "rerank": "off"}`. |
 | `seeds` | The seed entities as `{id, score, matched, entity}`, best first. `matched` lists the query words the entity holds, empty for a seed found another way. With `explain=True`, each also has `parts`; see [score parts](#score-parts). |
 | `subgraph` | The collected `entities`, `relations`, `preferences`, and `decisions`. A decision is collected when the walk keeps one of its step relations or reaches its actor, outcome, or an alternative entity, at most `max_nodes` of them through entities alone. Decisions come nearest first, by the closest of their actor, outcome, alternatives, and step endpoints, then by id. |
 | `context` | The rendered source passages and graph records. Defaults to the prompt format. |
@@ -22,6 +23,7 @@ print(result.context)
 | `hubs` | The ids of the hubs the walk reached, as strings: entities with 50 or more current relations. |
 | `conflicts` | Each endpoint of a collected relation that holds more relations of a type than the schema's `max_count` allows, as `{endpoint, side, type, relations}`, with every such relation id, collected or not, and each subject of collected preferences whose key holds more than one value with the same stance. See [conflicting facts](#conflicting-facts). |
 | `evidence` | Only with `numbered`: each numbered record as `{n, kind, id, text, labels, source_id, source_version, source_ids, metadata, start_offset, end_offset}`. See [citing the context](#citing-the-context). |
+| `truncated` | Only when true: a store cut one of the walk's reads short at an engine limit, so the subgraph and context are partial. See [optional store primitives](backends.md#optional-store-primitives). |
 | `similar` | Only with `reason="empty_graph"` and a match: the namespaces holding data whose names differ from this one only by case or by `-`, `_`, `.`, and spaces, in name order. |
 
 Passages come only from `insert.text` calls made with a `source_id`. A graph
@@ -247,6 +249,20 @@ await graph.retrieve(
     explain=False,       # give each seed the parts of its score
 )
 ```
+
+Pick `strategy` by the shape of the question:
+
+- `bfs` takes the entities nearest the seeds first. Use it for questions about
+  the seeds and what sits right next to them. It is the default at the `light`
+  and `balanced` levels.
+- `dfs` follows each path to `depth` before its siblings, so `max_nodes` fills
+  along chains rather than with near neighbours. Use it for chains such as
+  dependencies, reporting lines, or a sequence of events.
+- `ppr` walks up to four times `max_nodes` entities (at most 5000) breadth
+  first, then keeps the `max_nodes` that PageRank from the seeds ranks highest.
+  Use it when a query names several entities, or the seeds sit next to hubs,
+  and the best context is what links them rather than what is nearest. It is
+  the default at the `max` level.
 
 `query` and `entity_ids` are mutually exclusive. Supply exactly one.
 Passing both or neither raises `ValidationError`, as does an empty `query`

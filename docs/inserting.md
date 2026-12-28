@@ -806,6 +806,13 @@ writing rolls back as one unit on SQLite, Neo4j, and Memgraph. On HydraDB, Kuzu,
 LadybugDB, and FalkorDB it can leave part of the batch stored; run the same call
 again to finish it ([concurrency](backends.md#concurrency)).
 
+`source_id` (CLI `--source-id`) stores a [source](resources.md#sources) with that
+id and a new version, and links each entity, relation, preference, and decision
+the call writes to it with [evidence](resources.md#evidence) that has no passage
+and no quote. `sources.get` then counts them, and retiring or erasing the source
+takes back what only it stated. No passages are stored, so `retrieve` quotes no
+text for these facts; to keep the text, use [facts with their text](#facts-with-their-text).
+
 `event_time` (CLI `--event-time`) is the default for relations, preferences, and
 decisions that carry none. Time arguments take a datetime, ISO 8601 text, or a
 [relative time](#relative-times) such as `7d`. No offset means UTC. In Python a
@@ -1139,9 +1146,11 @@ unknown key 'nmae' in facts.entities[0]; did you mean 'name'?
 Triple names from other tools get the matching key: `subject`, `predicate`, and
 `object` on a relation suggest `from_entity`, `type`, and `to_entity`.
 
-Use `graph.content.upsert_text(text)` to extract and upsert text and
-`graph.content.upsert_facts(facts)` for idempotent ready-fact upserts in either SDK.
-`graph.insert.text` and `graph.insert.facts` remain compatibility aliases.
+Use `graph.insert.text(text)` to extract and upsert text and
+`graph.insert.facts(facts)` for idempotent ready-fact upserts in either SDK.
+`graph.content` is the same object as `graph.insert`, and `upsert_text` and
+`upsert_facts` are aliases of `text` and `facts`, so
+`graph.content.upsert_text(text)` runs `graph.insert.text(text)`.
 The CLI uses `selfgraph upsert text` and `selfgraph upsert facts`, with `insert`
 as a compatibility alias. MCP serves `insert_text` and `insert_facts` in every
 [tool profile](mcp.md#tool-profiles), and their aliases `upsert_text` and
