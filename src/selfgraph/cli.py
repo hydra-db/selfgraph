@@ -181,6 +181,10 @@ _INSTALL_READ_ONLY_HELP = "serve only the read tools; a global entry that alread
 _SESSION_HOOK_HELP = (
     "claude only: add a SessionStart hook to .claude/settings.json that runs selfgraph code index in the background"
 )
+_INSTALL_URL_HELP = (
+    "connect to a running HTTP server at this address instead of starting one; the agent sends the bearer token "
+    "from SELFGRAPH_MCP_TOKEN in its own environment"
+)
 _NO_SCHEMA = "no schema set; pass --schema FILE or SELFGRAPH_SCHEMA"
 _OBJECT_TYPES = {
     "entities": "Entity",
@@ -1830,6 +1834,7 @@ def _add_globals(p: argparse.ArgumentParser, *, nested: bool = False, listed: bo
                 "password for the default user; hydradb-cloud takes the API key; ignored by kuzu, ladybug, and sqlite"
             },
         ),
+        ("--auth-env", {"help": "environment variable holding the --auth value, which must be set"}),
         (
             "--database",
             {
@@ -2021,6 +2026,7 @@ def build_parser() -> argparse.ArgumentParser:
     ins.add_argument("--session-hook", action="store_true", help=_SESSION_HOOK_HELP)
     ins.add_argument("--tools", help=_INSTALL_TOOLS_HELP)
     ins.add_argument("--read-only", action="store_true", default=None, help=_INSTALL_READ_ONLY_HELP)
+    ins.add_argument("--url", help=_INSTALL_URL_HELP)
     _add_globals(ins, nested=True, listed=True)
     ins.set_defaults(func=None)
     analyze_help = "index this folder's code and docs, set up an agent to read the graph, and print a first query"
@@ -3191,6 +3197,12 @@ def _planned(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
     @return (list[Change]): the planned changes.
     """
     check = getattr(args, "check", False)
+    url = getattr(args, "url", None)
+    if url is not None and given:
+        flag = next(iter(given)).replace("_", "-")
+        raise ValidationError(
+            f"--url connects to a running server, which reads its own settings; drop --{flag}", field="url"
+        )
     command, server_args = server_command()
     changes = plan_install(
         args.agents,
@@ -3198,7 +3210,9 @@ def _planned(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
         remove=args.remove,
         command=command,
         args=server_args,
-        settings={
+        settings={}
+        if url
+        else {
             **_env_store(given, settings),
             **{key: value for key, value in given.items() if key not in ("tools", "read_only")},
         },
@@ -3209,9 +3223,11 @@ def _planned(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
         force=args.force,
         session_hook=getattr(args, "session_hook", False),
         check=check,
+        url=url,
     )
-    missing = None if args.remove or check else missing_server_packages([c.store for c in changes if c.store])
-    if not missing and not args.remove and not check and getattr(args, "session_hook", False):
+    skipped = args.remove or check or url
+    missing = None if skipped else missing_server_packages([c.store for c in changes if c.store])
+    if not missing and not skipped and getattr(args, "session_hook", False):
         missing = missing_code_grammar()
     if missing:
         raise ValidationError(missing, code="missing_package")
@@ -3254,7 +3270,8 @@ def _apply(args: argparse.Namespace, changes: list[Change], settings: GraphSetti
     @return (None): nothing.
     """
     print("\n".join(apply_changes(changes, dry_run=args.dry_run)), flush=True)
-    if changes and not args.remove and settings.uri and store_kind(settings) == "hydradb":
+    remote = getattr(args, "url", None) or settings.auth_env
+    if changes and not args.remove and settings.uri and store_kind(settings) == "hydradb" and not remote:
         auth = parse_auth(settings.auth)
         if auth is None or not auth[1].strip():
             print(f"warning: {HYDRADB_INSTALL_WARNING}", file=sys.stderr)
@@ -3298,6 +3315,7 @@ async def _build_first_graph(settings: GraphSettings, cwd: str | None) -> tuple[
 _ANALYZE_KEYS = (
     *_ARG_SETTINGS,
     "auth",
+    "auth_env",
     "start_local",
     "schema",
     "schema_mode",
@@ -3663,12 +3681,13 @@ def main(argv: list[str] | None = None) -> int:
     settings = settings_from_env(**flags)
     args.settings, args.only_namespace = settings, flags["namespace"] or os.environ.get("SELFGRAPH_NAMESPACE")
     args.store = resolved_kind(settings)
-    ignored = ignored_settings(settings) if args.command not in ("version", "migrate") else []
+    remote = args.command == "install" and args.url is not None
+    ignored = ignored_settings(settings) if args.command not in ("version", "migrate") and not remote else []
     for key in ignored:
         if getattr(args, key, None) is not None:
             print(f"warning: --{key.replace('_', '-')} is ignored by store {args.store}", file=sys.stderr)
+    misspelt = misspelt_env(settings.llm_api_key_env, auth_env=settings.auth_env)
     settings = dataclasses.replace(settings, **dict.fromkeys(ignored))
-    misspelt = misspelt_env(settings.llm_api_key_env)
     try:
         if args.command == "drop-namespace" and misspelt:
             name, meant = misspelt[0]
@@ -3681,7 +3700,7 @@ def main(argv: list[str] | None = None) -> int:
         flagged = [(name, flag) for name, flag in flags_only if args.command == "mcp" and name in os.environ]
         for name, meant in () if args.command == "doctor" else [*misspelt, *flagged]:
             print(f"warning: {misspelt_env_text(name, meant)}", file=sys.stderr)
-        if args.command not in _UNCHECKED:
+        if args.command not in _UNCHECKED and not remote:
             settings = check_settings(settings)
         output = os.environ.get("SELFGRAPH_OUTPUT")
         with naming_variable({"output": args.output or output}):

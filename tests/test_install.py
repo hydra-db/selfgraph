@@ -33,6 +33,7 @@ SKILL = (ROOT / ("skill/SKILL.md" if (ROOT / "skill/SKILL.md").is_file() else "S
 MEMORY = (ROOT / ("skill/" if (ROOT / "skill").is_dir() else "") / "references/memory.md").read_text(encoding="utf-8")
 READ_ONLY_MEMORY = (ROOT / "skill/references/memory-read-only.md").read_text(encoding="utf-8")
 SKILL_FILES = [f".claude/skills/selfgraph/{rel}" for rel in _install._installed_skill()]
+URL = "https://graph.example.com/mcp"
 CODEX = 'model = "o3"\n\n[mcp_servers.other]\ncommand = "other"\nargs = []\n'
 
 
@@ -1016,6 +1017,113 @@ def test_doctor_only_warns_about_a_config_with_comments_and_no_selfgraph_entry(c
     assert main(["doctor", "--store", "sqlite", "--uri", "g.sqlite"]) == 0
     [row] = [row for row in json.loads(capsys.readouterr().out)["checks"] if "vscode" in row["detail"]]
     assert (row["status"], row["detail"]) == ("warn", "vscode: cannot update '.vscode/mcp.json': not valid JSON")
+
+
+@pytest.mark.parametrize(
+    ("agent", "rel", "entry"),
+    [
+        (
+            "claude",
+            ".mcp.json",
+            {"type": "http", "url": URL, "headers": {"Authorization": "Bearer ${SELFGRAPH_MCP_TOKEN}"}},
+        ),
+        ("cursor", ".cursor/mcp.json", {"url": URL, "headers": {"Authorization": "Bearer ${env:SELFGRAPH_MCP_TOKEN}"}}),
+        (
+            "gemini",
+            ".gemini/settings.json",
+            {"httpUrl": URL, "headers": {"Authorization": "Bearer ${SELFGRAPH_MCP_TOKEN}"}},
+        ),
+        ("codex", ".codex/config.toml", None),
+    ],
+)
+def test_install_url_connects_to_a_running_server_without_writing_the_token(
+    capsys, dirs, monkeypatch, agent, rel, entry
+):
+    project, home = dirs
+    monkeypatch.setenv("SELFGRAPH_MCP_TOKEN", "a-long-random-secret")
+    assert install(capsys, agent, "--url", URL)[0] == 0
+    text = (project / rel).read_text()
+    assert "a-long-random-secret" not in text
+    if entry is None:
+        assert text == f'[mcp_servers.selfgraph]\nurl = "{URL}"\nbearer_token_env_var = "SELFGRAPH_MCP_TOKEN"\n'
+    else:
+        assert json.loads(text)["mcpServers"]["selfgraph"] == entry
+    user = home / (".claude.json" if agent == "claude" else rel)
+    assert install(capsys, agent, "--global", *NEO4J)[0] == 0
+    assert install(capsys, agent, "--global", "--url", URL)[0] == 0
+    text = user.read_text()
+    assert "command" not in text and "SELFGRAPH_URI" not in text and URL in text
+    assert install(capsys, agent, "--global", *NEO4J)[0] == 0
+    text = user.read_text()
+    assert URL not in text and "SELFGRAPH_URI" in text
+    code, _, err = install(capsys, agent, "--url", URL, "--store", "sqlite")
+    assert (code, err[0]) == (
+        2,
+        "error[invalid_argument]: --url connects to a running server, which reads its own settings; drop --store",
+    )
+    code, _, err = install(capsys, agent, "--url", "https://user:private-pw@graph.example.com/mcp")
+    assert code == 2 and err[0].startswith("error[credential_in_project]: --url holds a credential")
+    assert "private-pw" not in "\n".join(err)
+    code, _, err = install(capsys, agent, "--url", "graph.example.com")
+    assert (code, err[0]) == (
+        2,
+        "error[invalid_argument]: --url must be an http:// or https:// address, got 'graph.example.com'",
+    )
+
+
+def test_install_url_needs_no_server_package_or_store_and_guards_a_login_in_the_address(capsys, dirs, monkeypatch):
+    _, home = dirs
+    monkeypatch.setattr("selfgraph.cli.missing_server_packages", lambda stores: "the mcp package is missing")
+    monkeypatch.setenv("SELFGRAPH_STORE", "neo4j")
+    for agent, rel in (("claude", ".claude.json"), ("codex", ".codex/config.toml")):
+        path = home / rel
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("")
+        path.chmod(0o644)
+        assert install(capsys, agent, "--global", "--url", "https://user:private-pw@graph.example.com/mcp")[0] == 0
+        assert "private-pw" in path.read_text()
+        assert os.name == "nt" or path.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["https://:", "https://", "http://a b/mcp", "http://a/m cp", "http://a:0/", "http://a:99999/", "http://a:b/"]
+    + ["http://[::zz]/", "http://[1:2]/", "http://a\n", "ftp://a/", "https://user@/mcp", ""],
+)
+def test_install_url_refuses_an_address_that_is_no_http_url(capsys, dirs, url):
+    project, _ = dirs
+    code, _, err = install(capsys, "claude", "--url", url)
+    assert code == 2 and err[0].startswith("error[invalid_argument]: --url must be an http:// or https:// address")
+    assert not (project / ".mcp.json").exists()
+    for plain in ("http://graph.example.com/mcp", "HTTP://10.0.0.5:8765/mcp", "http://[2001:db8::1]/mcp"):
+        code, _, err = install(capsys, "claude", "--url", plain)
+        assert (code, err[0]) == (
+            2,
+            f"error[invalid_argument]: --url {plain!r} would send the token to another machine in plain text; "
+            "use an https:// address",
+        )
+    for good in (
+        "http://[::1]:8765/mcp",
+        "HTTPS://graph.example.com?a=1",
+        "http://localhost:8765",
+        "http://127.0.0.2/",
+    ):
+        assert install(capsys, "claude", "--url", good, "--dry-run")[0] == 0
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_a_new_login_replaces_the_one_an_earlier_install_wrote(capsys, dirs, agent):
+    _, home = dirs
+    path = home / (".claude.json" if agent == "claude" else ".codex/config.toml")
+    path.parent.mkdir(exist_ok=True)
+    assert install(capsys, agent, "--global", *NEO4J, "--auth-env", "OLD_LOGIN")[0] == 0
+    assert "OLD_LOGIN" in path.read_text()
+    assert install(capsys, agent, "--global", *NEO4J, "--auth", "neo4j:new")[0] == 0
+    text = path.read_text()
+    assert "neo4j:new" in text and "AUTH_ENV" not in text
+    assert install(capsys, agent, "--global", *NEO4J, "--auth-env", "NEXT_LOGIN")[0] == 0
+    text = path.read_text()
+    assert "NEXT_LOGIN" in text and "neo4j:new" not in text
 
 
 def test_warns_for_hydradb_without_a_token(capsys, dirs, monkeypatch):
@@ -2313,3 +2421,47 @@ def test_analyze_shares_one_store_and_keeps_other_code_in_it(capsys, dirs):
     assert main([*flags, "analyze", "claude"]) == 0
     assert "what calls" not in capsys.readouterr().out
     assert main([*flags, "code", "impact", "function:old.py:kept"]) == 0
+
+
+def test_check_and_doctor_compare_a_running_server_entry_at_its_own_address(capsys, dirs, monkeypatch):
+    project, home = dirs
+    address = "https://graph.example.com/mcp"
+    assert install(capsys, "claude", "--url", address)[0] == 0
+    before = snapshot(project, home)
+    for flags in ((), ("--url", address)):
+        code, out, err = install(capsys, "claude", "--check", *flags)
+        assert (code, err) == (0, []) and all(line.startswith("claude: current ") for line in out)
+    code, out, _ = install(capsys, "claude", "--check", "--url", "https://other.example.com/mcp")
+    assert code == 1 and out[0] == "claude: outdated .mcp.json"
+    assert out[-1] == "next: selfgraph install claude --url https://other.example.com/mcp --dry-run"
+    assert snapshot(project, home) == before
+    assert install(capsys, "claude", "--global", "--url", "https://user:private-pw@graph.example.com/mcp")[0] == 0
+    path = home / ".claude.json"
+    path.write_text(path.read_text().replace("SELFGRAPH_MCP_TOKEN", "OTHER_TOKEN"))
+    code, out, err = install(capsys, "claude", "--global", "--check")
+    assert code == 1 and out[-1] == "next: selfgraph install claude --global --url URL --dry-run"
+    assert "private-pw" not in "\n".join([*out, *err])
+    assert main(["doctor", "--store", "sqlite", "--uri", "g.sqlite"]) == 0
+    printed = capsys.readouterr().out
+    assert "private-pw" not in printed
+    shared, stale = (row for row in json.loads(printed)["checks"] if row["name"] == "agents")
+    assert (shared["status"], shared["detail"].partition(",")[0]) == ("ok", "claude: .mcp.json current")
+    assert (stale["status"], stale["detail"].partition(",")[0]) == ("warn", "claude: ~/.claude.json outdated")
+    assert stale["fix"] == "selfgraph install claude --global --url URL --dry-run"
+    code, _, err = install(capsys, "claude", "--url", address, "--session-hook")
+    assert code == 2 and "drop --session-hook" in err[0]
+
+
+def test_session_hook_and_doctor_use_the_login_auth_env_names(capsys, dirs, monkeypatch):
+    project, _ = dirs
+    neo4j = ("--store", "neo4j", "--uri", "bolt://127.0.0.1:1")
+    monkeypatch.delenv("GRAPH_LOGIN", raising=False)
+    code, _, err = install(capsys, "claude", *neo4j, "--auth-env", "GRAPH_LOGIN", "--session-hook")
+    assert code == 2 and "GRAPH_LOGIN" in err[0]
+    monkeypatch.setenv("SELFGRAPH_AUT", "neo4j:pw")
+    assert main(["doctor", *neo4j, "--auth-env", "SELFGRAPH_AUT"]) == 1
+    rows = json.loads(capsys.readouterr().out)["checks"]
+    assert not [row for row in rows if "rename SELFGRAPH_AUT " in str(row["fix"])]
+    assert main(["doctor", *neo4j, "--auth-env", "GRAPH_LOGIN"]) == 1
+    rows = json.loads(capsys.readouterr().out)["checks"]
+    assert [row for row in rows if row["name"] == "store" and "GRAPH_LOGIN" in row["detail"]]

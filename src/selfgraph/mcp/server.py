@@ -62,6 +62,7 @@ from ..runtime import (
     code_roots,
     code_summary,
     current_relation,
+    is_loopback,
     maintain,
     namespace_listing,
     naming_variable,
@@ -2666,22 +2667,6 @@ def run_stdio(
     asyncio.run(_until_interrupted(functools.partial(_maintained, serve, schedule)))
 
 
-def _is_loopback(name: str | None) -> bool:
-    """Whether a host name or address names this machine: localhost, an address in 127.0.0.0/8, or ::1.
-
-    @param name (str | None): the name, with or without IPv6 brackets.
-    @return (bool): True for a loopback name.
-    """
-    name = (name or "").lower().removeprefix("[").removesuffix("]")
-    if name == "localhost":
-        return True
-    try:
-        address = ipaddress.ip_address(name)
-    except ValueError:
-        return False
-    return str(address) == "::1" or (address.version == 4 and address.is_loopback)
-
-
 def _header_host(value: str) -> str:
     """The host part of a Host header, without its port.
 
@@ -2733,14 +2718,14 @@ def _http_options(
             code="invalid_setting",
             field="token",
         )
-    if token is None and not _is_loopback(host):
+    if token is None and not is_loopback(host):
         raise ValidationError(
             f"host {host!r} is not a loopback address, so the server needs a token; set "
             "SELFGRAPH_MCP_TOKEN (or pass --token-file or --token)",
             code="invalid_setting",
             field="token",
         )
-    if token is not None and len(token) < _MIN_TOKEN and not _is_loopback(host):
+    if token is not None and len(token) < _MIN_TOKEN and not is_loopback(host):
         raise ValidationError(
             f"host {host!r} is not a loopback address, so the token must be at least {_MIN_TOKEN} characters, got "
             f"{len(token)}; pass a random one, such as the output of openssl rand -hex 32",
@@ -2782,7 +2767,7 @@ def _host_allowed(name: str | None, allowed: frozenset[str]) -> bool:
     @param allowed (frozenset[str]): the allowed names from _allowed_hosts.
     @return (bool): True when the name may reach a loopback server.
     """
-    return _is_loopback(name) or (name or "").lower().removeprefix("[").removesuffix("]") in allowed
+    return is_loopback(name) or (name or "").lower().removeprefix("[").removesuffix("]") in allowed
 
 
 def _http_refusal(
@@ -2954,7 +2939,7 @@ async def _serve_http(
     security = TransportSecuritySettings(enable_dns_rebinding_protection=False)
     set_entrypoint("mcp")
     mcp_app = build_server().streamable_http_app(transport_security=security)
-    app = _guarded(mcp_app, _is_loopback(host), token, allowed, access_log)
+    app = _guarded(mcp_app, is_loopback(host), token, allowed, access_log)
     sockets: list[socket.socket] = []
     try:
         sockets = _listen(host, port)

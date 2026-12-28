@@ -46,12 +46,14 @@ which fail. SelfGraph reads no `.env` file; load one into the shell first, such 
 The LLM key is one setting with two forms, `--llm-api-key` and `--llm-api-key-env`:
 either flag ignores both `SELFGRAPH_LLM_API_KEY` and `SELFGRAPH_LLM_API_KEY_ENV`.
 When both forms come from the same place, `--llm-api-key-env` wins.
+The store login works the same way with `--auth` and `--auth-env`.
 
 | Flag | Meaning |
 |------|---------|
 | `--store` | `hydradb`, `hydradb-cloud` ([hosted HydraDB](backends.md#hosted-hydradb)), `neo4j`, `cypher`, `memgraph`, `falkordb`, `postgres` (read-only Postgres tables, see [Backends](backends.md#postgres-tables-read-only)), `kuzu`, `ladybug` ([LadybugDB](backends.md#ladybugdb)), or `sqlite` ([SQLite](backends.md#sqlite)). Default: `hydradb`, this project's [local HydraDB node](backends.md#the-local-hydradb-node), or the server at `--uri` when it is given. So a file path needs its store too: `--store sqlite --uri graph.sqlite` or `--store kuzu --uri graph.kuzu`. |
 | `--uri` | Bolt URI for the Bolt stores. File path for `kuzu`, `ladybug`, and `sqlite`, default one per project. `host:port` or a `redis://`, `rediss://`, `falkor://`, or `falkors://` URL for `falkordb` ([details](backends.md#from-settings)). A `postgresql://` URI with the login for `postgres`. API address for `hydradb-cloud`, default `https://api.hydradb.com`. |
 | `--auth` | `user:password`, or a bare token with user `neo4j`. For `falkordb`, `user:password` or a bare password for the default user; it wins over credentials in the URI. For `hydradb-cloud`, the API key. |
+| `--auth-env` | The name of an environment variable that holds the `--auth` value, read when the store opens. An unset, empty or blank variable fails then with `store_auth_failed`. Use it to keep the login out of a config file ([credentials](mcp.md#credentials-in-the-client-config)). |
 | `--database` | Bolt: database name (default: the server default). FalkorDB: graph name (default `selfgraph`). Postgres: the pg_hydradb graph name, required. Hosted HydraDB: the database name, required. |
 | `--tenant`, `--sub-tenant` | HydraDB only: the [tenant scope](backends.md#store-options) the store connects to inside `--database`. `--sub-tenant` needs `--tenant`. |
 | `--namespace` | Graph namespace, default `default`. |
@@ -301,7 +303,7 @@ selfgraph relation delete-many relation:ab12 relation:cd34
 
 ### `install`
 
-`install [AGENT ...] [--global] [--dry-run | --check] [--remove] [--tools PROFILE] [--read-only] [--force] [--session-hook]` writes the `selfgraph`
+`install [AGENT ...] [--global] [--dry-run | --check] [--remove] [--tools PROFILE] [--read-only] [--force] [--session-hook] [--url URL]` writes the `selfgraph`
 server entry into each agent's MCP config, and a memory block into its
 instructions file.
 
@@ -310,12 +312,13 @@ instructions file.
 | `AGENT` | `claude`, `cursor`, `vscode`, `gemini`, `windsurf`, or `codex`. Default: every agent whose config folder exists in the scope; in a project with none, the one agent set up in the home folder. |
 | `--global` | Write the user-level file instead of the project's. `vscode` has none. |
 | `--dry-run` | Print what would change and write nothing. |
-| `--check` | Print whether each file is `current`, `outdated`, `missing`, or a skill file you `edited`, then the command to run next, and write nothing. Exits 1 when a file is outdated or missing. The tool profile and any settings you added to the entry do not count as outdated. TypeScript also reports missing server packages. With `--session-hook`, the hook is checked too. Not with `--dry-run` or `--remove`. |
+| `--check` | Print whether each file is `current`, `outdated`, `missing`, or a skill file you `edited`, then the command to run next, and write nothing. Exits 1 when a file is outdated or missing. The tool profile and any settings you added to the entry do not count as outdated. TypeScript also reports missing server packages. With `--session-hook`, the hook is checked too. Without `--url`, an entry that connects to a running server is checked at the address it holds. Not with `--dry-run` or `--remove`. |
 | `--remove` | Delete the `selfgraph` entry, the Claude Code skill, the memory block, and the session hook, keeping the rest. A file left with nothing else is deleted, unless it is a symlink. Only the skill files install wrote are deleted, then the skill folder and `.claude/skills/` if left empty. |
 | `--tools PROFILE` | Serve `core`, `write`, `admin`, or `all`. Default: the profile a `--global` entry already has, else `core`. |
 | `--read-only` | Serve only the read tools. A `--global` entry that already is stays read-only on a rerun. |
 | `--force` | Overwrite Claude Code skill files you edited since install wrote them. Without it, a rerun keeps them. |
 | `--session-hook` | `claude` only. Also add a `SessionStart` hook to `.claude/settings.json` (`~/.claude/settings.json` with `--global`) that runs `selfgraph code index .` in the project in the background. See [session hook](#session-hook). Any other agent fails with `invalid_argument`. |
+| `--url URL` | Connect to a running [HTTP server](mcp.md#over-http) at this `https://` address, or `http://` on this machine, instead of starting one. The entry reads the token from `SELFGRAPH_MCP_TOKEN` in the agent's environment and never holds it ([details](mcp.md#connect-an-agent)). Takes no connection flag, `--tools`, `--read-only`, or `--session-hook`: the server has its own. |
 
 Install prints one line per file, such as `claude: wrote .mcp.json`, then a reminder to
 restart the agent. It writes nothing when it fails:

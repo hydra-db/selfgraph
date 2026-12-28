@@ -268,6 +268,7 @@ type GlobalOptions = {
   store?: string;
   uri?: string;
   auth?: string;
+  authEnv?: string;
   database?: string;
   tenant?: string;
   subTenant?: string;
@@ -1520,6 +1521,7 @@ async function syncCommand(cmd: { optsWithGlobals(): GlobalOptions }, directory:
 const ANALYZE_KEYS = [
   ...ENTRY_SETTINGS,
   "auth",
+  "auth_env",
   "start_local",
   "schema",
   "schema_mode",
@@ -1538,6 +1540,7 @@ type InstallFlags = {
   force?: true;
   sessionHook?: true;
   check?: true;
+  url?: string;
 };
 
 /**
@@ -1549,13 +1552,22 @@ type InstallFlags = {
  * @return (Change[]): the planned changes.
  */
 function plannedInstall(cmd: { optsWithGlobals(): GlobalOptions }, agents: string[], o: InstallFlags): Change[] {
-  const settings = connectSettings(cmd);
-  const { tools: _, read_only: __, ...given } = givenSettings(cmd, settings);
+  const settings = o.url === undefined ? connectSettings(cmd) : settingsOf(cmd);
+  const all = givenSettings(cmd, settings);
+  const { tools: _, read_only: __, ...given } = all;
+  const url = o.url ?? null;
+  const first = Object.keys(all)[0];
+  if (url !== null && first !== undefined)
+    throw new ValidationError(
+      `--url connects to a running server, which reads its own settings; drop --${first.replaceAll("_", "-")}`,
+      { field: "url" },
+    );
   const changes = planInstall(agents, {
     user: o.global === true,
     remove: o.remove === true,
     ...serverCommand(homedir()),
-    settings: { ...envStore(given, settings), ...given },
+    settings: url === null ? { ...envStore(given, settings), ...given } : {},
+    url,
     cwd: process.cwd(),
     home: homedir(),
     tools: o.tools === undefined ? null : settings.tools,
@@ -1587,7 +1599,7 @@ async function applyInstall(
   const settings = settingsOf(cmd);
   await writeOut(`${applyChanges(changes, o.dryRun === true).join("\n")}\n`);
   const remote = settings.uri && storeKind(settings) === "hydradb";
-  if (changes.length && !o.remove && remote && !parseAuth(settings.auth)?.[1].trim())
+  if (changes.length && !o.remove && remote && !o.url && !settings.auth_env && !parseAuth(settings.auth)?.[1].trim())
     process.stderr.write(`warning: ${HYDRADB_INSTALL_WARNING}\n`);
 }
 
@@ -2556,6 +2568,7 @@ export function buildParser(): Command<[], GlobalOptions> {
       "--auth <auth>",
       "'user:password', or a bare token (user neo4j); falkordb takes 'user:password' or a bare password for the default user; hydradb-cloud takes the API key; ignored by kuzu, ladybug, and sqlite",
     )
+    .option("--auth-env <name>", "environment variable holding the --auth value, which must be set")
     .option(
       "--database <db>",
       "Bolt: database name (default: server default); FalkorDB: graph name (default selfgraph); hydradb-cloud: database name, required; ignored by kuzu, ladybug, and sqlite",
@@ -2650,7 +2663,8 @@ export function buildParser(): Command<[], GlobalOptions> {
       "seconds a SQLite statement waits for another writer's lock before write_conflict (default 5; 0 waits not at all)",
     )
     .hook("preAction", (_program, action) => {
-      const misspelt = misspeltEnv(settingsOf(action).llm_api_key_env);
+      const { llm_api_key_env, auth_env } = settingsOf(action);
+      const misspelt = misspeltEnv(llm_api_key_env, process.env, auth_env ?? null);
       if (action.name() === "drop-namespace" && misspelt.length > 0) {
         const [name, meant] = misspelt[0]!;
         throw new ValidationError(`not dropping a namespace: ${misspeltEnvText(name, meant)}`, {
@@ -2664,7 +2678,8 @@ export function buildParser(): Command<[], GlobalOptions> {
       for (const [name, meant] of action.name() === "doctor" ? [] : [...misspelt, ...flagged]) {
         process.stderr.write(`warning: ${misspeltEnvText(name, meant)}\n`);
       }
-      if (!UNCHECKED.has(action.name())) checkedSettings.set(action, checkSettings(settingsOf(action)));
+      const remote = action.name() === "install" && action.opts().url !== undefined;
+      if (!UNCHECKED.has(action.name()) && !remote) checkedSettings.set(action, checkSettings(settingsOf(action)));
       const o: GlobalOptions = action.optsWithGlobals();
       const output = process.env.SELFGRAPH_OUTPUT;
       namingVariable({ output: o.output || output }, () => outputMode(o.output, output, process.stdout.isTTY === true));
@@ -2792,6 +2807,10 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option(
       "--session-hook",
       "claude only: add a SessionStart hook to .claude/settings.json that runs selfgraph code index in the background",
+    )
+    .option(
+      "--url <url>",
+      "connect to a running HTTP server at this address instead of starting one; the agent sends the bearer token from SELFGRAPH_MCP_TOKEN in its own environment",
     )
     .configureHelp({ showGlobalOptions: true })
     .action(async (agents: string[], o, cmd) => {

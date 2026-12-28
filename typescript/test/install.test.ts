@@ -799,7 +799,7 @@ it("reports each file with --check and writes nothing", () => {
 function doctorIn(where: Where, args: string[]) {
   const env = { ...NO_SETTINGS, HOME: where.home, USERPROFILE: where.home };
   const res = runCli(["doctor", ...args], { cwd: where.project, env });
-  const rows = (res.out as { checks: Array<Record<"name" | "status" | "detail", string>> }).checks;
+  const rows = (res.out as { checks: Array<Record<"name" | "status" | "detail" | "fix", string>> }).checks;
   return { code: res.code, rows, checks: Object.fromEntries(rows.map((row) => [row.name, row])) };
 }
 
@@ -858,6 +858,129 @@ it("only warns about a config with comments and no selfgraph entry, with doctor"
   const { code, rows } = doctorIn(where, ["--store", "kuzu", "--uri", "g.kuzu"]);
   const found = rows.filter((row) => row.detail.includes("vscode")).map((row) => [row.status, row.detail]);
   expect([code, found]).toEqual([0, [["warn", "vscode: cannot update '.vscode/mcp.json': not valid JSON"]]]);
+});
+
+it("install --url connects an agent to a running server without writing the token", () => {
+  const SERVER_URL = "https://graph.example.com/mcp";
+  const cases: Array<[string, string, object | null]> = [
+    [
+      "claude",
+      ".mcp.json",
+      { type: "http", url: SERVER_URL, headers: { Authorization: "Bearer ${SELFGRAPH_MCP_TOKEN}" } },
+    ],
+    [
+      "cursor",
+      ".cursor/mcp.json",
+      { url: SERVER_URL, headers: { Authorization: "Bearer ${env:SELFGRAPH_MCP_TOKEN}" } },
+    ],
+    [
+      "gemini",
+      ".gemini/settings.json",
+      { httpUrl: SERVER_URL, headers: { Authorization: "Bearer ${SELFGRAPH_MCP_TOKEN}" } },
+    ],
+    ["codex", ".codex/config.toml", null],
+  ];
+  for (const [agent, rel, entry] of cases) {
+    const where = dirs();
+    const neo4j = ["--store", "neo4j", "--uri", "bolt://db:7687"];
+    expect(install(where, [agent, "--url", SERVER_URL]).code).toBe(0);
+    const text = readFileSync(join(where.project, rel), "utf8");
+    if (entry === null)
+      expect(text).toBe(
+        `[mcp_servers.selfgraph]\nurl = "${SERVER_URL}"\nbearer_token_env_var = "SELFGRAPH_MCP_TOKEN"\n`,
+      );
+    else expect((JSON.parse(text) as { mcpServers: Record<string, unknown> }).mcpServers.selfgraph).toEqual(entry);
+    const user = join(where.home, agent === "claude" ? ".claude.json" : rel);
+    expect(install(where, [agent, "--global", ...neo4j]).code).toBe(0);
+    expect(install(where, [agent, "--global", "--url", SERVER_URL]).code).toBe(0);
+    const remote = readFileSync(user, "utf8");
+    expect([remote.includes("command"), remote.includes("SELFGRAPH_URI")]).toEqual([false, false]);
+    expect(remote).toContain(SERVER_URL);
+    expect(install(where, [agent, "--global", ...neo4j]).code).toBe(0);
+    const local = readFileSync(user, "utf8");
+    expect(local).not.toContain(SERVER_URL);
+    expect(local).toContain("SELFGRAPH_URI");
+    expect(install(where, [agent, "--url", SERVER_URL, "--store", "sqlite"]).err[0]).toBe(
+      "error[invalid_argument]: --url connects to a running server, which reads its own settings; drop --store",
+    );
+    const secret = install(where, [agent, "--url", "https://user:private-pw@graph.example.com/mcp"]);
+    expect([secret.code, secret.err[0]!.startsWith("error[credential_in_project]: --url holds a credential")]).toEqual([
+      2,
+      true,
+    ]);
+    expect(secret.err.join("\n")).not.toContain("private-pw");
+    expect(install(where, [agent, "--url", "graph.example.com"]).err[0]).toBe(
+      "error[invalid_argument]: --url must be an http:// or https:// address, got 'graph.example.com'",
+    );
+  }
+});
+
+it("install --url needs no valid store setting and guards a login in the address", () => {
+  const where = dirs();
+  const address = "https://user:private-pw@graph.example.com/mcp";
+  for (const [agent, rel] of [
+    ["claude", ".claude.json"],
+    ["codex", ".codex/config.toml"],
+  ] as const) {
+    const path = join(where.home, rel);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "");
+    chmodSync(path, 0o644);
+    const res = cli(where, ["install", agent, "--global", "--url", address], { SELFGRAPH_STORE: "neo4j" });
+    expect([res.code, res.err]).toEqual([0, ""]);
+    expect(readFileSync(path, "utf8")).toContain("private-pw");
+    if (process.platform !== "win32") expect(statSync(path).mode & 0o777).toBe(0o600);
+  }
+});
+
+it("install --url refuses an address that is no HTTP URL", () => {
+  const plan = (url: string) => {
+    const where = dirs();
+    const options = { user: false, remove: false, command: "x", args: ["mcp"], settings: {}, url };
+    return planInstall(["claude"], { ...options, cwd: where.project, home: where.home });
+  };
+  const bad = ["https://:", "https://", "http://a b/mcp", "http://a/m cp", "http://a:0/", "http://a:99999/"];
+  for (const url of [
+    ...bad,
+    "http://a:b/",
+    "http://[::zz]/",
+    "http://[1:2]/",
+    "http://a\n",
+    "ftp://a/",
+    "https://user@/mcp",
+    "",
+  ])
+    expect(() => plan(url), url).toThrow("--url must be an http:// or https:// address");
+  for (const url of ["http://graph.example.com/mcp", "HTTP://10.0.0.5:8765/mcp", "http://[2001:db8::1]/mcp"])
+    expect(() => plan(url), url).toThrow(
+      `--url '${url}' would send the token to another machine in plain text; use an https:// address`,
+    );
+  for (const url of [
+    "http://[::1]:8765/mcp",
+    "HTTPS://graph.example.com?a=1",
+    "http://localhost:8765",
+    "http://127.0.0.2/",
+  ])
+    expect(plan(url).length).toBeGreaterThan(0);
+});
+
+it("a new login replaces the one an earlier install wrote", () => {
+  for (const [agent, rel] of [
+    ["claude", ".claude.json"],
+    ["codex", ".codex/config.toml"],
+  ] as const) {
+    const where = dirs();
+    const text = (...login: string[]) => {
+      const flags = ["--global", "--store", "neo4j", "--uri", "bolt://db:7687", ...login];
+      expect(install(where, [agent, ...flags]).code).toBe(0);
+      return readFileSync(join(where.home, rel), "utf8");
+    };
+    expect(text("--auth-env", "OLD_LOGIN")).toContain("OLD_LOGIN");
+    const given = text("--auth", "neo4j:new");
+    expect([given.includes("neo4j:new"), given.includes("AUTH_ENV")]).toEqual([true, false]);
+    const named = text("--auth-env", "NEXT_LOGIN");
+    expect([named.includes("NEXT_LOGIN"), named.includes("neo4j:new")]).toEqual([true, false]);
+  }
 });
 
 it("warns for HydraDB without a token", () => {
@@ -2381,4 +2504,45 @@ it.skipIf(!process.getBuiltinModule?.("node:sqlite"))("shares one store and keep
   expect(second.code, second.err).toBe(0);
   expect(second.out).not.toContain("what calls");
   expect(cli(where, [...flags, "code", "impact", "function:old.py:kept"]).code).toBe(0);
+});
+
+it("checks and diagnoses a running server entry at its own address", () => {
+  const where = dirs();
+  const address = "https://graph.example.com/mcp";
+  expect(install(where, ["claude", "--url", address]).code).toBe(0);
+  const before = snapshot(where.project, where.home);
+  for (const flags of [[], ["--url", address]]) {
+    const current = install(where, ["claude", "--check", ...flags]);
+    expect([current.code, current.err]).toEqual([0, [""]]);
+    expect(current.out.every((line) => line.startsWith("claude: current "))).toBe(true);
+  }
+  const other = install(where, ["claude", "--check", "--url", "https://other.example.com/mcp"]);
+  expect([other.code, other.out[0]]).toEqual([1, "claude: outdated .mcp.json"]);
+  expect(other.out.at(-1)).toBe("next: selfgraph install claude --url https://other.example.com/mcp --dry-run");
+  expect(snapshot(where.project, where.home)).toEqual(before);
+  const secret = "https://user:private-pw@graph.example.com/mcp";
+  expect(install(where, ["claude", "--global", "--url", secret]).code).toBe(0);
+  const path = join(where.home, ".claude.json");
+  writeFileSync(path, readFileSync(path, "utf8").replace("SELFGRAPH_MCP_TOKEN", "OTHER_TOKEN"));
+  const stale = install(where, ["claude", "--global", "--check"]);
+  expect([stale.code, stale.out.at(-1)]).toEqual([1, "next: selfgraph install claude --global --url URL --dry-run"]);
+  expect([...stale.out, ...stale.err].join("\n")).not.toContain("private-pw");
+  const rows = doctorIn(where, ["--store", "kuzu", "--uri", "g.kuzu"]).rows;
+  expect(JSON.stringify(rows)).not.toContain("private-pw");
+  const agents = rows.filter((row) => row.name === "agents");
+  expect(agents.map((row) => [row.status, row.detail.split(",")[0], row.fix])).toEqual([
+    ["ok", "claude: .mcp.json current", null],
+    ["warn", "claude: ~/.claude.json outdated", "selfgraph install claude --global --url URL --dry-run"],
+  ]);
+  const refused = install(where, ["claude", "--url", address, "--session-hook"]);
+  expect([refused.code, refused.err[0]!.includes("drop --session-hook")]).toEqual([2, true]);
+});
+
+it("uses the login auth_env names in the session hook check and in doctor", () => {
+  const where = dirs();
+  const neo4j = ["--store", "neo4j", "--uri", "bolt://127.0.0.1:1"];
+  const refused = install(where, ["claude", ...neo4j, "--auth-env", "GRAPH_LOGIN", "--session-hook"]);
+  expect([refused.code, refused.err[0]!.includes("GRAPH_LOGIN")]).toEqual([2, true]);
+  const rows = doctorIn(where, [...neo4j, "--auth-env", "GRAPH_LOGIN"]).rows;
+  expect(rows.filter((row) => row.name === "store" && row.detail.includes("GRAPH_LOGIN"))).toHaveLength(1);
 });

@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { statSync } from "node:fs";
 import { createServer, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from "node:http";
-import { isIPv4, isIPv6 } from "node:net";
+import { isIPv6 } from "node:net";
 import { z } from "zod";
 import { releaseStore } from "./access.js";
 import { CHUNKINGS } from "./chunking.js";
@@ -61,6 +61,7 @@ import {
   currentRelation,
   type GraphSettings,
   globPattern,
+  isLoopback,
   maintain,
   namespaceListing,
   namingVariable,
@@ -2526,19 +2527,6 @@ export async function runStdio(value: GraphSettings | null = null, options: Main
   await new Promise<void>((resolve) => process.stdin.once("close", resolve));
   await stop();
   await close();
-}
-
-/**
- * Whether a host name or address names this machine: localhost, an address in 127.0.0.0/8, or ::1.
- *
- * @param name (string | undefined): the name, with or without IPv6 brackets.
- * @return (boolean): true for a loopback name.
- */
-function isLoopback(name: string | undefined): boolean {
-  const host = (name ?? "").toLowerCase().replace(/^\[/, "").replace(/\]$/, "");
-  if (host === "localhost") return true;
-  if (isIPv4(host)) return host.startsWith("127.");
-  return isIPv6(host) && !host.includes("%") && new URL(`http://[${host}]`).hostname === "[::1]";
 }
 
 /**
