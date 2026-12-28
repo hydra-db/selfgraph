@@ -90,6 +90,7 @@ def test_non_retryable_errors_map_to_one_clear_message():
 
 
 def test_missing_provider_key_warns_when_the_graph_opens_and_fails_at_the_call(monkeypatch, caplog):
+    pytest.importorskip("tenacity")
     for name in ("ANTHROPIC_API_KEY", "OLLAMA_API_KEY"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(llm_base.importlib.util, "find_spec", lambda name: object())
