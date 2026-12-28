@@ -1,5 +1,6 @@
 import type { CodeNotice } from "../models.js";
 import type { GoFile } from "./go.js";
+import type { Emitters, Pointers } from "./possible.js";
 
 export interface Span {
   start: number;
@@ -35,7 +36,7 @@ export interface ModuleRef {
   id: string;
 }
 
-interface CallSite {
+export interface CallSite {
   callee: string;
   caller: number | null;
   span: Span;
@@ -103,6 +104,7 @@ export interface FileModel {
   references?: Reference[];
   notices: CodeNotice[];
   go?: GoFile;
+  possible?: Emitters | Pointers;
   id: string;
 }
 

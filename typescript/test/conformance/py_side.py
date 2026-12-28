@@ -2313,6 +2313,7 @@ TYPES_FIXTURE = CODE_FIXTURE + "-types"
 NARROW_FIXTURE = CODE_FIXTURE + "-narrow"
 CALLBACKS_FIXTURE = CODE_FIXTURE + "-callbacks"
 CPP_FIXTURE = CODE_FIXTURE + "-cpp"
+MAY_CALL_FIXTURE = CODE_FIXTURE + "-may-call"
 SCRIPTS_FIXTURE = CODE_FIXTURE + "-ruby-php"
 GO_FIXTURE = CODE_FIXTURE + "-go"
 GO_METHODS_FIXTURE = CODE_FIXTURE + "-go-methods"
@@ -9665,6 +9666,8 @@ async def main():
             result = await code_graph(graph, CALLBACKS_FIXTURE)
         elif cmd == "code_cpp":
             result = await code_graph(graph, CPP_FIXTURE)
+        elif cmd == "code_may_call":
+            result = await code_graph(graph, MAY_CALL_FIXTURE)
         elif cmd == "code_ruby_php":
             result = await code_graph(graph, SCRIPTS_FIXTURE)
         elif cmd == "code_go":

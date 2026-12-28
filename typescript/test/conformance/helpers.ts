@@ -43,6 +43,7 @@ export function py(
     | "code_narrow"
     | "code_callbacks"
     | "code_cpp"
+    | "code_may_call"
     | "code_ruby_php"
     | "code_go"
     | "code_go_methods"

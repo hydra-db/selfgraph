@@ -17,6 +17,7 @@ import {
   tables,
 } from "./languages.js";
 import type { Binding, Declaration, FileModel, Request, Route, SourceFile, Span } from "./model.js";
+import { readEmitters, readPointers } from "./possible.js";
 import { QUERIES } from "./queries.js";
 import { cleanType, shapeType } from "./resolve.js";
 
@@ -132,16 +133,17 @@ function grammar(language: string): Promise<[Language, Query]> {
  * repository's.
  *
  * @param language (string): the language id.
+ * @param key ("queries" | "possible"): the resolution table's entry that lists them.
  * @return (Promise<Query | null>): the compiled query, or null when the language names none.
  */
-function resolutionQuery(language: string): Promise<Query | null> {
-  let loading = resolutionQueries.get(language);
+function resolutionQuery(language: string, key: "queries" | "possible" = "queries"): Promise<Query | null> {
+  let loading = resolutionQueries.get(`${key}:${language}`);
   if (loading === undefined) {
     loading = (async () => {
       const [lang] = await grammar(language);
       const { Query } = await runtime!;
       const sources: string[] = [];
-      for (const name of tables(language).resolve?.queries ?? []) {
+      for (const name of tables(language).resolve?.[key] ?? []) {
         const slash = name.indexOf("/");
         if (slash < 0) {
           sources.push(QUERIES[name]!);
@@ -154,7 +156,7 @@ function resolutionQuery(language: string): Promise<Query | null> {
       }
       return sources.length ? new Query(lang, sources.join("\n")) : null;
     })();
-    resolutionQueries.set(language, loading);
+    resolutionQueries.set(`${key}:${language}`, loading);
   }
   return loading;
 }
@@ -2139,6 +2141,12 @@ export async function parseFile(source: SourceFile): Promise<FileModel> {
     }
     await resolution(source.language, t, root, text, model);
     if (source.language === "go") model.go = readTypes(root, specs, source.path, (node) => text.node(node));
+    const possible = await resolutionQuery(source.language, "possible");
+    if (possible !== null) {
+      model.possible = t.preprocessor
+        ? readPointers(possible, root, text, t.id === "cpp")
+        : readEmitters(possible, root, text, literal);
+    }
     return model;
   } finally {
     tree?.delete();

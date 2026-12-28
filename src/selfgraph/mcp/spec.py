@@ -172,7 +172,7 @@ TOOL_OPTIONS: dict[str, dict[str, str]] = {
         "limit": "Most entities to return.",
         "max_depth": "Most hops to follow; default until nothing new is reached.",
         "tests": "true lists only what is in test code.",
-        "types": "Relation types to follow; default CALLS, CONSTRUCTS, and REFERENCES.",
+        "types": "Relation types to follow; default CALLS, CONSTRUCTS, and REFERENCES. MAY_CALL holds possible calls.",
     },
     "code_unused": {
         "limit": "Most functions to return.",

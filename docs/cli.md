@@ -716,7 +716,7 @@ declarations the range changes. Give one of an id, `--diff`, or `--since`.
 | `--out` | | Follow what the entity reaches instead of what reaches it. |
 | `--tests` | | Print only what is in test code. See [Tests that reach a symbol](code.md#tests-that-reach-a-symbol). |
 | `--depth N` | none | Most hops. Without it the walk goes on until nothing new is reached. |
-| `--relation-type TYPE` | `CALLS`, `CONSTRUCTS` | Follow this relation type instead, repeatable. `--type` is a deprecated alias that prints a warning. |
+| `--relation-type TYPE` | `CALLS`, `CONSTRUCTS` | Follow this relation type instead, repeatable, such as `--relation-type CALLS --relation-type MAY_CALL` to add [possible calls](code.md#possible-calls). `--type` is a deprecated alias that prints a warning. |
 | `--limit N` | 500 | Most entities to reach. `truncated` is true when more were reachable. Without `--full-result`, the first 50 are printed. |
 | `--as-of`, `--known-at` | now | Walk the graph as of a time, or only what it held then. |
 | `--at-commit SHA` | | Walk the graph as indexed at this git commit, or its nearest indexed ancestor. See [Reading at a commit](code.md#reading-at-a-commit). |

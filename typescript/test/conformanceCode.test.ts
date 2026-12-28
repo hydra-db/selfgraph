@@ -10,6 +10,7 @@ import {
   GO_FIXTURE,
   GO_METHODS_FIXTURE,
   JVM_FIXTURE,
+  MAY_CALL_FIXTURE,
   NARROW_FIXTURE,
   RESOLVE_FIXTURE,
   RUST_FIXTURE,
@@ -119,6 +120,15 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
     };
     expect(fromTs).toEqual(py("code_cpp", "kuzu", uniqueNs("conf_cpp_py")));
     expect(fromTs.relations.filter((r) => r[4].resolution === "member").length).toBe(3);
+  });
+
+  it.skipIf(!live.get("kuzu"))("kuzu: both languages link possible calls alike", async () => {
+    const fromTs = (await ts("kuzu", uniqueNs("conf_may_call_ts"), (g) => codeGraph(g, MAY_CALL_FIXTURE))) as {
+      relations: [string, string, string, string, { resolution?: string }][];
+    };
+    expect(fromTs).toEqual(py("code_may_call", "kuzu", uniqueNs("conf_may_call_py")));
+    const found = fromTs.relations.filter((r) => r[2] === "MAY_CALL").map((r) => r[4].resolution);
+    expect(["event", "field"].map((how) => found.filter((one) => one === how).length)).toEqual([19, 18]);
   });
 
   it.skipIf(!live.get("kuzu"))(

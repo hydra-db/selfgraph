@@ -8,6 +8,8 @@ result = await graph.code.index("./myapp", languages=["python"], remove_missing=
 and `CallSite` entities linked by `CONTAINS`, `USES_MODULE`, and `CALL_SITE`, plus `IMPORTS` and `REEXPORTS`
 between files, `CALLS` and `CONSTRUCTS` where scopes, imports, and receiver types determine a call's target,
 `REFERENCES` to a function passed or assigned by name,
+`MAY_CALL` from an `emit` or a call through a C struct field to each function registered there (possible calls;
+`impact` follows them only with `types=["CALLS", "MAY_CALL"]`),
 and `EXTENDS` and `IMPLEMENTS` from a type to its bases (a Go type gets `IMPLEMENTS` to each interface its methods satisfy), and `EXPOSES` from an HTTP route's handler to its
 `Endpoint` (`endpoint:<method>-<path>`, such as `endpoint:get-/users/{id}`), and `REQUESTS` from a client call with a literal URL to the one
 endpoint it matches, whose `resolution` (`route`, `host`, `method`, or `name`, best first) says how well the call

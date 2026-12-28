@@ -164,6 +164,7 @@ A value named `unique` after `<` only gives the notice.
 | `CALL_SITE` | the innermost declaration around the call, or the file for top-level code | the call site | `lines`, and `unresolved`, the number of these calls with no `CALLS` or `CONSTRUCTS` relation, when there are any |
 | `CALLS` | the caller, as for `CALL_SITE` | the function or method the call reaches | `lines`, `resolution` |
 | `CONSTRUCTS` | the caller, as for `CALL_SITE` | the class or other type the call builds | `lines`, `resolution` |
+| `MAY_CALL` | the caller, as for `CALL_SITE` | a function the call may reach, see [Possible calls](#possible-calls) | `lines`, `resolution` (`event` or `field`) |
 | `REFERENCES` | the innermost declaration around a function passed as an argument or assigned by name, as in `map(helper, xs)` or `p.then(helper)`, or the file for top-level code | the function or method the name resolves to | `lines`, `resolution` |
 | `EXTENDS` | a type | an indexed type it names as a base | `lines`, `resolution` |
 | `MAPS` | a recognized model class | its table | `lines`, `resolution` (`declaration`) |
@@ -305,6 +306,52 @@ to 1,000,000 pairs of a type and an interface that share a method.
 A call on a value whose declared type is an interface links to the interface's method with
 `CALLS`, not to the methods of the types that satisfy it, since the source does not say which
 one runs. The `IMPLEMENTS` links into the interface list the candidates.
+
+### Possible calls
+
+Some calls run whatever was registered before. They are stored as `MAY_CALL`,
+apart from `CALLS`, from the code that triggers the call to each function it may
+run. The evidence quotes the trigger, and a link is retired when the trigger or
+the registration is gone, also when they are in different files.
+
+```ts
+import { EventEmitter } from "node:events";
+
+const bus = new EventEmitter();
+function onSave() {}
+bus.on("save", onSave);
+export function fire() { bus.emit("save") } // fire MAY_CALL onSave
+```
+
+| Trigger | Links to | `resolution` |
+|---------|----------|--------------|
+| `emit("name")` in JavaScript and TypeScript | Each named function passed to `on`, `once`, or `addListener` for the same literal name on the same emitter | `event` |
+| `p->fn(...)` or `t.fn(...)` in C and C++ | Each function stored in that field of that struct type | `field` |
+
+- **The same emitter** is the same variable where it is declared, also through an import
+  of it, or the same field of the same class, such as `this.bus`. A field that a base
+  class sets is shared with its subclasses, except a private `#field`. An `emit` on it reaches the handlers registered
+  in the same class, in the classes it extends, and in the classes that extend it, never those of another subclass of
+  the same base. Two emitters never mix, whatever they are called.
+- **Nothing checks that the object is an emitter.** The `emit` of a socket client sends to
+  the other side, but still links to the handlers of that name on the same variable.
+- **`off` and `removeListener` are not read**, so a handler that is removed again keeps its
+  link. Inline functions, `handler.bind(this)`, chained `.on(...).on(...)` calls after the
+  first, and `on` or `emit` on `this` itself give no link.
+- **A struct type** comes from declared types: of variables, parameters, fields, casts, and
+  typedefs, in the file and the headers it includes. Structs that share a field name, or
+  even their own name in different files, stay apart. `auto` and the result of a call have
+  no declared type here, and fields inherited from a C++ base class are not followed, nor taken for a variable of the same name.
+- **A field is filled** by a designated initializer, by position, or by an assignment such as
+  `p->fn = add`. Position counts only while each value surely fills one field. It stops at a
+  macro call, a macro that holds a comma, a nested struct without its own braces, or a value
+  for a field whose type is not indexed, and is not used when an `#if` sits inside the struct
+  or its initializer.
+- One call links to at most 64 functions. A `possible_calls_cut` notice gives the line and
+  the full count when there are more.
+
+`impact` does not follow `MAY_CALL` unless `types` names it. `neighbors` and `find_path`
+walk every relation type unless you give them `types`, and `retrieve` always reads them all.
 
 ### Other languages
 
@@ -471,7 +518,7 @@ const callees = await graph.code.impact("function:src/app/main.py:main", { direc
 | Option | Default | Meaning |
 |--------|---------|---------|
 | `direction` | `"in"` | `"in"` for what reaches the entity, `"out"` for what it reaches. |
-| `types` | `CALLS`, `CONSTRUCTS`, `REFERENCES` | The relation types to follow instead, such as `["CALLS", "IMPORTS"]`; with a schema, an alias matches its type. |
+| `types` | `CALLS`, `CONSTRUCTS`, `REFERENCES` | The relation types to follow instead, such as `["CALLS", "IMPORTS"]`; with a schema, an alias matches its type. Add `MAY_CALL` to follow [possible calls](#possible-calls) too: `["CALLS", "CONSTRUCTS", "REFERENCES", "MAY_CALL"]`. |
 | `max_depth` | none | The most hops. Without it the walk goes on until nothing new is reached. |
 | `limit` | 500 | The most entities to return. `truncated` is true when more were reachable. |
 | `as_of`, `known_at` | now | Walk the relations valid then, or only what the graph held then, as `neighbors` does. |
@@ -644,6 +691,8 @@ From the CLI, pass `--at-commit SHA` to `code impact`, `neighbors`, and
 
 `graph.code.unused` lists the functions and methods in the index with no
 incoming `CALLS`, `CONSTRUCTS`, or `REFERENCES`, by id.
+A [possible call](#possible-calls) does not count, so a function that only a
+table or an event runs is listed too.
 
 ```python
 result = await graph.code.unused(skip_handlers=True, skip_tests=True, skip_exported=True)
