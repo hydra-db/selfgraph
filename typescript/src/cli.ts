@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
   closeSync,
   constants,
+  createReadStream,
   existsSync,
   fstatSync,
   lstatSync,
@@ -71,7 +72,7 @@ import {
   serverCommand,
 } from "./install.js";
 import { log, setLogger } from "./internal/log.js";
-import { comparePy, isPlainObject, pyJsonDumps, pyRepr, shellQuote } from "./internal/py.js";
+import { comparePy, isPlainObject, pyJsonDumps, pyRepr, pyStrip, shellQuote } from "./internal/py.js";
 import { setEntrypoint } from "./internal/telemetry.js";
 import { jsonIso, sleep } from "./internal/time.js";
 import { flushSpans } from "./internal/tracing.js";
@@ -90,6 +91,7 @@ import {
   type InsertResult,
   type JsonObject,
   type NeighborsResult,
+  type Outcome,
   type Page,
   type PathResult,
   type RetrievalResult,
@@ -1213,6 +1215,111 @@ function inserted<T extends InsertResult | SyncResult | CodeIndexResult>(result:
     if (!LOGGED_WARNINGS.includes(w.code)) log(`${w.code}: ${w.message}`);
   }
   return result;
+}
+
+/**
+ * Split UTF-8 bytes into lines at each LF, CR, or CRLF, as Python reads a file, and no other separator.
+ *
+ * @param input (AsyncIterable<Buffer | string>): the UTF-8 bytes; a line with invalid ones throws when it is reached.
+ * @return (AsyncGenerator<string>): the lines without their ends.
+ */
+async function* textLines(input: AsyncIterable<Buffer | string>): AsyncGenerator<string> {
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  let first = true;
+  const decode = (bytes: string) => {
+    const text = decoder.decode(Buffer.from(bytes, "latin1"));
+    const line = first ? text.replace(/^\uFEFF/, "") : text;
+    first = false;
+    return line;
+  };
+  let held: string[] = [];
+  let cr = false;
+  for await (const chunk of input) {
+    const text = (chunk as Buffer).toString("latin1");
+    if (!text) continue;
+    const parts = (cr && text.startsWith("\n") ? text.slice(1) : text).split(/\r\n|\n|\r/);
+    cr = text.endsWith("\r");
+    const tail = parts.pop()!;
+    for (const part of parts) {
+      yield decode(held.join("") + part);
+      held = [];
+    }
+    held.push(tail);
+  }
+  const rest = decode(held.join(""));
+  if (rest) yield rest;
+}
+
+/**
+ * Read a JSONL file of facts objects, or stdin for "-", a line at a time, and join each size lines into one.
+ *
+ * @param path (string): the file path, or "-".
+ * @param size (number): the most lines to join.
+ * @return (AsyncGenerator<[number, Record<string, unknown[]>]>): the last line number of each batch and its joined facts; the file is closed when the caller stops early too.
+ */
+export async function* jsonlBatches(path: string, size: number): AsyncGenerator<[number, Record<string, unknown[]>]> {
+  const input = path === "-" ? process.stdin : createReadStream(path);
+  let batch: Record<string, unknown[]> = Object.create(null);
+  let [last, count] = [0, 0];
+  try {
+    for await (const line of textLines(input)) {
+      last += 1;
+      if (!pyStrip(line)) continue;
+      const facts = parseJson(line, ` on line ${last} of ${pyRepr(path)}`, "path");
+      if (!isPlainObject(facts) || !Object.values(facts).every(Array.isArray)) {
+        throw new ValidationError(`line ${last} of ${pyRepr(path)} is not a facts object of lists`, { field: "path" });
+      }
+      for (const [key, items] of Object.entries(facts)) {
+        batch[key] ??= [];
+        for (const item of items as unknown[]) batch[key].push(item);
+      }
+      count += 1;
+      if (count === size) {
+        yield [last, { ...batch }];
+        [batch, count] = [Object.create(null), 0];
+      }
+    }
+  } catch (exc) {
+    if (exc instanceof SelfGraphError) throw exc;
+    if ((exc as { code?: string }).code === "ERR_ENCODING_INVALID_ENCODED_DATA") {
+      throw new ValidationError(`cannot read ${pyRepr(path)}: not valid UTF-8; save the file as UTF-8 and try again`, {
+        field: "path",
+      });
+    }
+    throw new ValidationError(`cannot read ${pyRepr(path)}: ${(exc as Error).message}`);
+  } finally {
+    if (input !== process.stdin) input.destroy();
+  }
+  if (count) yield [last, { ...batch }];
+}
+
+/**
+ * Join the results of several insert.facts calls into one, with each list and count added up.
+ *
+ * @param results (InsertResult[]): the results, at least one.
+ * @return (InsertResult): the last result with the records, warnings, and outcomes of all of them.
+ */
+function joined(results: InsertResult[]): InsertResult {
+  const last = results.at(-1) as InsertResult;
+  const added = results[0]!.source_id !== null && results[0]!.status === "created";
+  const lists = ["entities", "relations", "preferences", "decisions", "warnings", "held", "merges"] as const;
+  const outcomes = Object.fromEntries(
+    Object.entries(last.outcomes).map(([kind, counts]) => [
+      kind,
+      Object.fromEntries(
+        Object.keys(counts).map((name) => [
+          name,
+          results.reduce((n, r) => n + (r.outcomes[kind]?.[name as Outcome] ?? 0), 0),
+        ]),
+      ),
+    ]),
+  );
+  return {
+    ...last,
+    ...Object.fromEntries(lists.map((name) => [name, results.flatMap((r) => r[name] as unknown[])])),
+    status: new Set(results.map((r) => r.status)).size === 1 ? last.status : added ? "created" : "updated",
+    outcomes,
+  } as InsertResult;
 }
 
 type PruneFlags = {
@@ -3325,7 +3432,7 @@ export function buildParser(): Command<[], GlobalOptions> {
   insert
     .command("facts")
     .description("idempotently upsert ready facts (JSON file or '-' for stdin)")
-    .argument("<path>", "the facts JSON file, or '-' to read it from stdin")
+    .argument("<path>", "the facts JSON or JSONL file, or '-' to read it from stdin")
     .option("--source-id <id>")
     .option(
       "--event-time <iso>",
@@ -3333,20 +3440,50 @@ export function buildParser(): Command<[], GlobalOptions> {
       timeArg("event_time"),
     )
     .option("--placeholders", "store a placeholder for an entity reference not yet in the graph instead of failing")
+    .option(
+      "--replace-source",
+      "the facts replace what --source-id stated before: retire relations only earlier inserts stated",
+    )
+    .option(
+      "--jsonl",
+      "read one facts object per line and write --batch-size lines per insert; a failed batch stops the run, and the batches before it stay written",
+    )
+    .option("--batch-size <n>", "with --jsonl, lines per insert (default 100)", intArg("--batch-size"), 100)
     .addOption(callResolver())
     .addOption(contradictionOption())
     .action((path, o, cmd) =>
-      emit(cmd, (g) => {
+      emit(cmd, async (g) => {
         if (path === "-" && process.stdin.isTTY) note(cmd, "reading facts JSON from stdin; end it with Ctrl-D");
-        return g.insert
-          .facts(readJson(path) as FactsInput, {
-            source_id: o.sourceId,
-            event_time: o.eventTime,
-            resolver: (o.resolver as ResolverMode | undefined) ?? null,
-            contradiction: o.contradiction as ContradictionMode | undefined,
-            placeholders: Boolean(o.placeholders),
-          })
-          .then(inserted);
+        const options = {
+          source_id: o.sourceId,
+          event_time: o.eventTime,
+          resolver: (o.resolver as ResolverMode | undefined) ?? null,
+          contradiction: o.contradiction as ContradictionMode | undefined,
+          placeholders: Boolean(o.placeholders),
+          replace_source: Boolean(o.replaceSource),
+        };
+        if (!o.jsonl) return inserted(await g.insert.facts(readJson(path) as FactsInput, options));
+        if (o.replaceSource) {
+          throw new ValidationError(
+            "--replace-source cannot be used with --jsonl: each batch would retire what the batches before it wrote",
+            { field: "replace_source" },
+          );
+        }
+        if (o.batchSize < 1) throw new ValidationError("--batch-size must be at least 1", { field: "batch_size" });
+        const results: InsertResult[] = [];
+        let done = 0;
+        try {
+          for await (const [last, batch] of jsonlBatches(path, o.batchSize)) {
+            results.push(inserted(await g.insert.facts(batch as FactsInput, options)));
+            done = last;
+          }
+        } catch (exc) {
+          const kept = `lines 1-${done} of ${pyRepr(path)} were written, but none after them`;
+          writeNote(done ? kept : `no line of ${pyRepr(path)} was written`);
+          throw exc;
+        }
+        if (!results.length) throw new ValidationError(`${pyRepr(path)} holds no facts lines`, { field: "path" });
+        return joined(results);
       }),
     );
 

@@ -30,6 +30,7 @@ from helpers import (
 
 import selfgraph
 import selfgraph.cli as cli_module
+from selfgraph._human import summary
 from selfgraph._serde import from_iso
 from selfgraph.cli import _USAGE_CODES, _metadata, build_parser, dispatch, main
 from selfgraph.errors import WARNING_HINTS, SelfGraphError, ValidationError, install_command
@@ -89,6 +90,37 @@ def test_insert_facts_then_read(capsys, tmp_path):
     if RAW_CYPHER:
         query = "MATCH (e:Entity {id:'company:hydradb', ns:'default'}) RETURN e.id AS id"
         assert {"id": "company:hydradb"} in cli(g, ["query", query], capsys)["rows"]
+
+
+def test_insert_facts_reads_jsonl_in_batches(capsys, tmp_path):
+    g = new_graph()
+    rows = [
+        {"entities": [{"type": "Person", "name": "Ann"}]},
+        {"entities": [{"type": "Person", "name": "Bob"}]},
+        {"relations": [{"from_entity": "person:ann", "type": "KNOWS", "to_entity": "person:bob"}]},
+    ]
+    path = tmp_path / "facts.jsonl"
+    path.write_text("\n".join(json.dumps(r) for r in rows[:2]) + "\n\n" + json.dumps(rows[2]) + "\n", encoding="utf-8")
+    out = cli(g, ["insert", "facts", str(path), "--jsonl", "--batch-size", "2", "--source-id", "crm"], capsys)
+    assert out["status"] == "created"
+    assert [e["id"] for e in out["entities"]] == ["person:ann", "person:bob"]
+    assert len(out["relations"]) == 1 and out["outcomes"]["entities"]["created"] == 2
+    assert "entities: 2 created\nrelations: 1 created" in str(summary(out))
+    path.write_text(
+        json.dumps({"relations": [{**rows[2]["relations"][0], "to_entity": "person:zed"}]}), encoding="utf-8"
+    )
+    with pytest.raises(ValidationError, match="unknown references"):
+        cli(g, ["insert", "facts", str(path), "--jsonl"], capsys)
+    assert f"no line of {str(path)!r} was written" in capsys.readouterr().err
+    names = [json.dumps({"entities": [{"type": "Person", "name": n}]}) for n in ("Cy\u2028D", "Dee", "Eve")]
+    for bad in (b"{nope", b'{"entities": 1}', b'{"entities": [{"type": 1}]}', b'"\xff"'):
+        path.write_bytes("\n".join([*names, ""]).encode() + bad)
+        with pytest.raises(ValidationError):
+            cli(g, ["insert", "facts", str(path), "--jsonl", "--batch-size", "2"], capsys)
+        assert f"lines 1-2 of {str(path)!r} were written, but none after them" in capsys.readouterr().err
+    assert run(g.entities.get("person:dee")) and run(g.entities.get("person:eve")) is None
+    with pytest.raises(ValidationError, match="--replace-source cannot be used with --jsonl"):
+        cli(g, ["insert", "facts", str(path), "--jsonl", "--replace-source", "--source-id", "s"], capsys)
 
 
 def test_source_commands_list_get_retire_and_erase(capsys):

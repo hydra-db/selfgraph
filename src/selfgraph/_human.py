@@ -177,16 +177,13 @@ def _readiness(data: dict[str, Any], quiet: bool, color: bool) -> list[str]:
 
 
 def _changes(items: list[dict[str, Any]], at: str) -> dict[str, int]:
-    """Count the records an insert created, updated, and left unchanged, from their timestamps."""
+    """Count the records created, updated, and left unchanged, from their timestamps when a merge set no outcome."""
     counts: dict[str, int] = dict.fromkeys(_CHANGES, 0)
     for item in items:
         new = item.get("created_at") == at
-        if new and item.get("revision", 1) == 1:
-            counts["created"] += 1
-        elif new or item.get("updated_at") == at:
-            counts["updated"] += 1
-        else:
-            counts["unchanged"] += 1
+        edited = new or item.get("updated_at") == at
+        stamped = "created" if new and item.get("revision", 1) == 1 else "updated" if edited else "unchanged"
+        counts[item.get("outcome") or stamped] += 1
     return counts
 
 

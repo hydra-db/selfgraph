@@ -11,6 +11,8 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
+  realpathSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
@@ -19,13 +21,14 @@ import { devNull } from "node:os";
 import { join } from "node:path";
 
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { buildParser, main } from "../src/cli.js";
+import { buildParser, jsonlBatches, main } from "../src/cli.js";
 import { buildGraph, SelfGraph } from "../src/client.js";
 import { surfaceHint, ValidationError, WARNING_HINTS } from "../src/errors.js";
 import { setLogger } from "../src/internal/log.js";
 import { pyRepr } from "../src/internal/py.js";
 import { checkLlmConfig } from "../src/llm/index.js";
 import type { Page } from "../src/models.js";
+import { summary } from "../src/output.js";
 import {
   bindParams,
   buildLlm,
@@ -184,6 +187,60 @@ describe("built CLI against Kuzu", () => {
       { id: "person:jane-doe", placeholder: true },
     ]);
     expect((cli([...kuzu, ...ns, "entity", "list"]).out as { items: unknown[] }).items).toHaveLength(2);
+  });
+
+  it("reads JSONL facts in batches", () => {
+    const ns = [...kuzu, "--namespace", "cli_jsonl"];
+    const path = join(dir, "facts.jsonl");
+    const rel = { from_entity: "person:ann", type: "KNOWS", to_entity: "person:bob" };
+    const rows = [
+      { entities: [{ type: "Person", name: "Ann" }] },
+      { entities: [{ type: "Person", name: "Bob" }] },
+      { relations: [rel] },
+    ];
+    writeFileSync(path, `${JSON.stringify(rows[0])}\n${JSON.stringify(rows[1])}\n\n${JSON.stringify(rows[2])}\n`);
+    const out = cli([...ns, "insert", "facts", path, "--jsonl", "--batch-size", "2", "--source-id", "crm"]);
+    expect([out.code, (out.out as { status: string }).status]).toEqual([0, "created"]);
+    const result = out.out as {
+      entities: { id: string }[];
+      relations: unknown[];
+      outcomes: Record<string, Record<string, number>>;
+    };
+    expect(result.entities.map((e) => e.id)).toEqual(["person:ann", "person:bob"]);
+    expect([result.relations.length, result.outcomes.entities!.created]).toEqual([1, 2]);
+    expect(summary(result)).toContain("entities: 2 created\nrelations: 1 created");
+    writeFileSync(path, JSON.stringify({ relations: [{ ...rel, to_entity: "person:zed" }] }));
+    const failed = cli([...ns, "insert", "facts", path, "--jsonl"]);
+    expect(failed.code).toBe(2);
+    expect(failed.err).toContain(`no line of ${pyRepr(path)} was written`);
+    expect(failed.err).toContain("unknown references");
+    const names = ["Cy\u2028D", "Dee", "Eve"].map((name) => JSON.stringify({ entities: [{ type: "Person", name }] }));
+    for (const bad of ["{nope", '{"entities": 1}', '{"entities": [{"type": 1}]}', '"\xff"']) {
+      writeFileSync(path, Buffer.concat([Buffer.from([...names, ""].join("\n")), Buffer.from(bad, "latin1")]));
+      const stopped = cli([...ns, "insert", "facts", path, "--jsonl", "--batch-size", "2"]);
+      expect(stopped.code).toBe(2);
+      expect(stopped.err).toContain(`lines 1-2 of ${pyRepr(path)} were written, but none after them`);
+    }
+    const both = cli([...ns, "insert", "facts", path, "--jsonl", "--replace-source", "--source-id", "s"]);
+    expect(both.err).toContain("--replace-source cannot be used with --jsonl");
+  });
+
+  it.skipIf(process.platform !== "linux")("closes a JSONL file that a failed batch stops reading", async () => {
+    const path = join(dir, "large.jsonl");
+    writeFileSync(path, `${JSON.stringify({ entities: [{ type: "Person", name: "Ann" }] })}\n`.repeat(20_000));
+    const held = () =>
+      readdirSync("/proc/self/fd").filter((fd) => {
+        try {
+          return readlinkSync(`/proc/self/fd/${fd}`) === realpathSync(path);
+        } catch {
+          return false;
+        }
+      }).length;
+    const batches = jsonlBatches(path, 1);
+    await batches.next();
+    expect(held()).toBe(1);
+    await batches.return(undefined);
+    await expect.poll(held).toBe(0);
   });
 
   it("reports a non-UTF-8 input file with a coded error", () => {

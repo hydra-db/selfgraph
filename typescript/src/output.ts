@@ -182,14 +182,14 @@ function readinessLines(data: Json, quiet: boolean, color: boolean): string[] {
   return [head, ...((data.lint ?? []) as Json[]).map((issue) => `lint ${issue.code}: ${issue.count}`)];
 }
 
-/** Count the records an insert created, updated, and left unchanged, from their timestamps. */
+/** Count the records created, updated, and left unchanged, from their timestamps when a merge set no outcome. */
 function changes(items: Json[], at: string): Record<string, number> {
   const counts: Record<string, number> = { created: 0, updated: 0, unchanged: 0 };
   for (const item of items) {
     const fresh = item.created_at === at;
-    if (fresh && (item.revision ?? 1) === 1) counts.created! += 1;
-    else if (fresh || item.updated_at === at) counts.updated! += 1;
-    else counts.unchanged! += 1;
+    const edited = fresh || item.updated_at === at;
+    const stamped = fresh && (item.revision ?? 1) === 1 ? "created" : edited ? "updated" : "unchanged";
+    counts[item.outcome ?? stamped]! += 1;
   }
   return counts;
 }

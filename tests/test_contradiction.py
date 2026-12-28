@@ -291,7 +291,7 @@ def test_decision_steps_may_name_a_retired_relation():
     assert [(s.relation_id, s.to_entity) for s in dec.steps] == [(ACME, "company:acme")]
     created = run(g.decisions.create("Left Acme", steps=[ACME, GLOBEX], actor_entity="person:ann"))
     assert [s.relation_id for s in created.steps] == [ACME, GLOBEX]
-    with pytest.raises(ValidationError, match="decision step references unknown relation 'relation:ghost'"):
+    with pytest.raises(ValidationError, match=r"^unknown references \(decisions\[0\]\.steps\[0\]='relation:ghost'\)"):
         run(g.insert.facts({"decisions": [{**decision, "steps": ["relation:ghost"]}]}))
     with pytest.raises(ValidationError, match="decision step references unknown relation 'relation:ghost'"):
         run(g.decisions.create("Joined Acme", steps=["relation:ghost"], actor_entity="person:ann"))
