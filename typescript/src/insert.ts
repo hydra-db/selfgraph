@@ -6,7 +6,7 @@ import { currentVersions, retiredNotes } from "./code/index.js";
 import { judgeContradictions } from "./contradiction.js";
 import { ExtractionError, errorMessage, SelfGraphError, ValidationError } from "./errors.js";
 import { NERExtractor, NoExtractor } from "./extraction/basic.js";
-import { LLMExtractor } from "./extraction/extractor.js";
+import { FALLBACK_TYPE, LLMExtractor } from "./extraction/extractor.js";
 import * as ids from "./ids.js";
 import { log } from "./internal/log.js";
 import { comparePy, deepEqual, isPlainObject, pyJsonDumps, pyRepr, pyStrip, utf8 } from "./internal/py.js";
@@ -512,7 +512,7 @@ export interface Provenance {
  *
  * @param tx (GraphPrimitives): the active write runner.
  * @param ns (string): the namespace.
- * @param args (object): source, version, whether it replaces the other versions, whether the graph may finish an incomplete version, prior targets, entities, relations, stated ids, flags, caps, and timestamps.
+ * @param args (object): source, version, whether it replaces the other versions, whether the graph may finish an incomplete version, prior targets, entities, relations, stated ids, flags, caps, timestamps, and whether the insert completes a version stored incomplete.
  * @return (Promise<[Entity[], Relation[], SourceDiff, InsertWarning[], boolean]>): the updated entities and relations, source diff, warnings, and whether stale facts were kept because the graph may not finish the version.
  */
 async function finishSourceReplacement(
@@ -537,6 +537,7 @@ async function finishSourceReplacement(
     restates: boolean;
     was_current: boolean;
     conflicts: string;
+    completes: boolean;
     caps: Parameters<typeof ops.restoreStated>[5];
   },
 ): Promise<[Entity[], Relation[], SourceDiff, InsertWarning[], boolean]> {
@@ -572,6 +573,11 @@ async function finishSourceReplacement(
     args.conflicts === "supersede" && retired.length
       ? await ops.restoreStated(tx, ns, args.source_id, retired, args.relations, args.caps, args.created_at)
       : args.relations;
+  if (args.completes && !withheld && !(args.incomplete && args.held === null)) {
+    const inserted = new Set(args.entities.map((e) => e.id));
+    const loose = stale.filter((id) => !kept.has(id) && !inserted.has(id));
+    await ops.dropStandIns(tx, ns, args.source_id, loose, FALLBACK_TYPE);
+  }
   if (args.replace && marks.length) {
     const [trimmed, revised, certified] = await ops.withdrawValues(tx, ns, args.source_id, marks, args.created_at);
     written = written.map((e) => trimmed.get(e.id) ?? e);
@@ -891,6 +897,7 @@ export class Insert {
           was_current: had.includes(sourceVersion),
           conflicts,
           caps,
+          completes,
         });
         if (source.replace_source) diff = restatedDiff;
         found.splice(0, found.length, ...(await ops.recheckValueChanges(tx, ns, preferences, found)), ...notes);

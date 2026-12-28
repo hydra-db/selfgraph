@@ -205,6 +205,34 @@ it.each([false, true])(
   },
 );
 
+it("a retry of a failed entities pass keeps a Thing another source states", async () => {
+  const llm = failingEntities();
+  const g = graph({ llm, extraction: "llm" });
+  await g.insert.text("Ann works at Acme.", { source_id: "doc" });
+  await g.insert.facts({ entities: [{ type: "Thing", name: "Ann" }] }, { source_id: "other" });
+  llm.fail = false;
+  await g.insert.text("Ann works at Acme.", { source_id: "doc" });
+  expect((await g.entities.list()).items.map((e) => e.id).sort()).toEqual([
+    "company:acme",
+    "person:ann",
+    "person:bo",
+    "thing:ann",
+  ]);
+});
+
+it("a retry of a failed entities pass keeps a Thing edited or considered since", async () => {
+  const llm = failingEntities(true);
+  const g = graph({ llm, extraction: "llm" });
+  await g.insert.text("Ann works at Acme and knows Bo.", { source_id: "doc" });
+  await g.entities.update("thing:ann", { properties: { team: "Core" } });
+  await g.entities.create("Zed", "Team");
+  await g.decisions.create("Pick a vendor", { outcome_entity: "team:zed", alternative_entities: ["thing:acme"] });
+  llm.fail = false;
+  await g.insert.text("Ann works at Acme and knows Bo.", { source_id: "doc" });
+  const things = (await g.entities.list({ type: "Thing" })).items.map((e) => e.id).sort();
+  expect(things).toEqual(["thing:acme", "thing:ann"]);
+});
+
 it("1566 a retry of a failed entities pass keeps what another version of the source states", async () => {
   const llm = failingEntities(true);
   const g = graph({ llm, extraction: "llm" });

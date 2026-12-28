@@ -50,7 +50,7 @@ from .errors import (
     needs_llm,
 )
 from .extraction.chunking import Chunking
-from .extraction.extractor import LLMExtractor
+from .extraction.extractor import _FALLBACK_TYPE, LLMExtractor
 from .extraction.prompts import check_prompts
 from .ids import (
     _require_namespace,
@@ -2208,6 +2208,9 @@ class SelfGraph:
                 found[:] = [*await _ops.recheck_value_changes(tx, ns, preferences, found), *notes]
                 if conflicts == "supersede" and retired:
                     relations = await _ops.restore_stated(tx, ns, source_id, retired, relations, caps, created_at)
+                retried = completes and not withheld and not (incomplete and held is None)
+                loose = stale - kept - {e.id for e in entities} if retried else set()
+                await _ops.drop_stand_ins(tx, ns, source_id, loose, _FALLBACK_TYPE)
                 if replace_source:
                     if marks:
                         changed, notes = await _ops.withdraw_values(tx, ns, source_id, marks, created_at)
