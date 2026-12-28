@@ -5,6 +5,7 @@ import { FALLBACK_TYPE } from "./extraction/extractor.js";
 import * as ids from "./ids.js";
 import { dumps, loads, loadsStored } from "./internal/json.js";
 import { contextPayload } from "./internal/payload.js";
+import { edgePreview } from "./internal/preview.js";
 import { comparePy, cpLen, deepEqual, pyFloatRepr, pyRepr, pySplit, pyStrip } from "./internal/py.js";
 import { epochMicros, fromIso, jsonIso, now, sleep, toIso } from "./internal/time.js";
 import { traced } from "./internal/tracing.js";
@@ -92,6 +93,7 @@ export interface ResolutionDecision {
   target_id?: string | null;
   confidence?: number | null;
   reason?: string | null;
+  matched?: string[];
 }
 
 export interface EntityResolver {
@@ -577,7 +579,7 @@ export function lookupKeys(
   ]);
 }
 
-const noMatch = (): ResolutionDecision => ({ target_id: null, confidence: 0, reason: "no_match" });
+const noMatch = (): ResolutionDecision => ({ target_id: null, confidence: 0, reason: "no_match", matched: [] });
 
 /**
  * Validate a number lies in the unit interval, optionally excluding zero.
@@ -668,7 +670,7 @@ export class DefaultResolver implements EntityResolver {
       }
       if (aliasBinds(candidate, ent)) return [ALIAS_CONFIDENCE, "alias"];
       if (this.fuzzy && ekey === ckey) {
-        const similarity = this.similarity(names, [ent.name, ...mergeableAliases(ent.aliases)]);
+        const [similarity] = this.similarity(names, [ent.name, ...mergeableAliases(ent.aliases)]);
         if (similarity >= this.threshold) return [similarity, "similarity"];
       }
       return null;
@@ -680,22 +682,55 @@ export class DefaultResolver implements EntityResolver {
    *
    * @param names (readonly string[]): the candidate's name and aliases.
    * @param others (readonly string[]): the existing entity's name and aliases.
-   * @return (number): the highest similarity of a pair that may merge, 0 when none may. Forms that fold alike belong to the alias signal and never score here.
+   * @return ([number, string[]]): the highest similarity of a pair that may merge and that pair, 0 and no pair when none may. Forms that fold alike belong to the alias signal and never score here.
    */
-  private similarity(names: readonly string[], others: readonly string[]): number {
+  private similarity(names: readonly string[], others: readonly string[]): [number, string[]] {
     const theirs = others.map((b) => [b, surfaceOf(b)] as const);
     const pair = [names[0]!, others[0]!] as const;
     let best = 0;
+    let closest: string[] = [];
     for (const [i, a] of names.entries()) {
       const mine = surfaceOf(a);
       for (const [j, [b, form]] of theirs.entries()) {
         const sim = scored(mine, form, this.threshold);
         if (sim <= best || sim < this.threshold || mine.folded === form.folded) continue;
         if ((i && genericAlias(a, pair)) || (j && genericAlias(b, pair))) continue;
-        if (!distinctNames(a, b, this.threshold, true)) best = sim;
+        if (!distinctNames(a, b, this.threshold, true)) [best, closest] = [sim, [a, b]];
       }
     }
-    return best;
+    return [best, closest];
+  }
+
+  /**
+   * The forms behind a match: the id, the external id as system=id, or the candidate's and the entity's form.
+   *
+   * @param candidate (ParsedEntityInput): the candidate entity.
+   * @param ent (Entity): the entity it matched.
+   * @param reason (string): the signal that fired.
+   * @return (string[]): what matched.
+   */
+  private matched(candidate: ParsedEntityInput, ent: Entity, reason: string): string[] {
+    if (reason === "id") return [ent.id];
+    if (reason === "external_id") {
+      const [key, value] = Object.entries(ent.external_ids)
+        .sort(([a], [b]) => comparePy(a, b))
+        .find(([k, v]) => candidate.external_ids[k] === v)!;
+      return [`${key}=${value}`];
+    }
+    const mine = [candidate.name, ...mergeableAliases(candidate.aliases)];
+    const theirs = [ent.name, ...mergeableAliases(ent.aliases)];
+    if (reason === "similarity") return this.similarity(mine, theirs)[1];
+    const formOf = (f: string): string => [...formsOf(f, [])][0]!;
+    const own = new Set(mine.map(formOf));
+    const shared = new Set(theirs.map(formOf).filter((f) => own.has(f)));
+    const names: [string, string] = [candidate.name, ent.name];
+    const named = names.filter((f) => shared.has(formOf(f)));
+    const picks = named.length
+      ? named
+      : [...candidate.aliases, ...ent.aliases].filter((raw) => shared.has(formOf(raw)) && !genericAlias(raw, names));
+    if (!picks.length) return [];
+    const key = formOf(picks[0]!);
+    return [mine, theirs].map((side) => side.find((f) => formOf(f) === key)!);
   }
 
   /**
@@ -726,7 +761,9 @@ export class DefaultResolver implements EntityResolver {
    */
   decide(candidate: ParsedEntityInput, existing: readonly Entity[]): ResolutionDecision {
     const best = this.matches(candidate, existing)[0];
-    return best === undefined ? noMatch() : { target_id: best[1], confidence: best[0], reason: best[2] };
+    if (best === undefined) return noMatch();
+    const matched = this.matched(candidate, existing.find((e) => e.id === best[1])!, best[2]);
+    return { target_id: best[1], confidence: best[0], reason: best[2], matched };
   }
 }
 
@@ -1130,7 +1167,8 @@ export class LLMResolver implements EntityResolver {
           field: "same",
         });
       }
-      if (parsed.data.same) return { target_id: ent.id, confidence: similarity, reason: "llm" };
+      if (parsed.data.same)
+        return { target_id: ent.id, confidence: similarity, reason: "llm", matched: [candidate.name, ent.name] };
     }
     return noMatch();
   }
@@ -1219,11 +1257,17 @@ function compatibleTypes(etype: string, schema: ParsedSchema | null): Set<string
   return out;
 }
 
+export interface ManualMerge {
+  note?: string | null;
+  actor?: string | null;
+  dry_run?: boolean;
+}
+
 interface PendingMerge {
   absorbed_id: string;
   survivor_id: string;
   candidate: ParsedEntityInput;
-  decision: { confidence: number; reason: string };
+  decision: { confidence: number; reason: string; matched: string[] };
   added_aliases: string[];
   added_external_ids: string[];
   added_properties: string[];
@@ -1898,7 +1942,11 @@ export async function planResolution(
       absorbed_id: eid,
       survivor_id: target.id,
       candidate: ent,
-      decision: { confidence: decision.confidence as number, reason: decision.reason as string },
+      decision: {
+        confidence: decision.confidence as number,
+        reason: decision.reason as string,
+        matched: [...(decision.matched ?? [])],
+      },
       added_aliases: [],
       added_external_ids: [],
       added_properties: [],
@@ -2155,6 +2203,9 @@ function encodeMerge(ns: string, rec: MergeRecord): Props {
     absorbed_id: rec.absorbed_id,
     reason: rec.reason,
     confidence: rec.confidence,
+    matched_json: dumps(rec.matched),
+    note: rec.note,
+    actor: rec.actor,
     source_id: rec.source_id,
     absorbed_json: dumps(rec.absorbed),
     added_aliases_json: dumps(rec.added_aliases),
@@ -2235,6 +2286,9 @@ function decodeMerge(props: Props, entries: readonly Props[] = []): MergeRecord 
     absorbed: loadsStored<JsonObject>(props, "absorbed_json", {}, "object"),
     reason: (props.reason as string | null) || "",
     confidence: Number(props.confidence ?? 0) || 0,
+    matched: loadsStored<string[]>(props, "matched_json", [], "array"),
+    note: (props.note as string | null | undefined) ?? null,
+    actor: (props.actor as string | null | undefined) ?? null,
     source_id: (props.source_id as string | null | undefined) ?? null,
     source_ids: listed.source as string[],
     added_aliases: loadsStored<string[]>(props, "added_aliases_json", [], "array"),
@@ -2352,6 +2406,8 @@ function evidenceWithVia(rw: MergeRewrite): Array<[Evidence, string[]]> {
  * @param sourceVersion (string | null): the inserted source's version, if any.
  * @param evidence (readonly Evidence[]): the insert's source-level evidence, empty without a source.
  * @param createdAt (Date): the insert time.
+ * @param note (string | null): why a merge by hand was made.
+ * @param actor (string | null): who made a merge by hand.
  * @return (MergeRecord[]): the stored records, in candidate order.
  */
 export async function saveMerges(
@@ -2362,6 +2418,8 @@ export async function saveMerges(
   sourceVersion: string | null,
   evidence: readonly Evidence[],
   createdAt: Date,
+  note: string | null = null,
+  actor: string | null = null,
 ): Promise<MergeRecord[]> {
   if (!resolution.merges.length) return [];
   for (const [rewrite, own] of resolution.held ?? []) {
@@ -2384,6 +2442,9 @@ export async function saveMerges(
       absorbed: { ...dumpEntity(merge.candidate), id: merge.absorbed_id },
       reason: merge.decision.reason,
       confidence: merge.decision.confidence,
+      matched: merge.decision.matched,
+      note,
+      actor,
       source_id: sourceId,
       source_ids: sourceId === null ? [] : [sourceId],
       added_aliases: merge.added_aliases,
@@ -2398,6 +2459,8 @@ export async function saveMerges(
     if (prev !== null && prev.reverted_at === null) {
       rec = {
         ...prev,
+        note: note ?? prev.note,
+        actor: actor ?? prev.actor,
         source_ids: ops.dedupList([...prev.source_ids, ...rec.source_ids]),
         absorbed: dumpEntity(foldAbsorbed(parseOrThrow(EntityInput, prev.absorbed, "entity"), merge.candidate)),
         added_aliases: ops.dedupList([...prev.added_aliases, ...merge.added_aliases]),
@@ -2748,6 +2811,7 @@ async function moveRetired(
  * @param sourceId (string | null): source of the merge.
  * @param contradiction (string): "supersede" settles contradictions on moved facts, "warn" keeps both and reports them, and "off" skips the check.
  * @param caps (ReadonlyMap<string, ops.RelationCap> | null): relation limits.
+ * @param manual (ManualMerge): the note and actor kept on the record, and dry_run to only read: return the survivor as it would be and the unstored record of what would move.
  * @return (Promise<InsertResult>): merged facts, warnings, and merge record.
  */
 export async function mergeEntities(
@@ -2760,12 +2824,15 @@ export async function mergeEntities(
   sourceId: string | null = null,
   contradiction = "off",
   caps: ReadonlyMap<string, ops.RelationCap> | null = null,
+  manual: ManualMerge = {},
 ): Promise<InsertResult> {
+  const { note = null, actor = null, dry_run: dryRun = false } = manual;
   const pair = [ids.canonicalEntityId(survivorId), ids.canonicalEntityId(absorbedId)] as const;
   [survivorId, absorbedId] = pair;
   if (survivorId === absorbedId) {
     throw new ValidationError(`cannot merge entity ${pyRepr(absorbedId)} into itself`, { field: "absorbed_id" });
   }
+  if (dryRun) runner = edgePreview(runner);
   for (const eid of [...pair].sort(comparePy)) await runner.lockNode(ns, L_ENTITY, eid);
   const found = await ops.nodesById(runner, ns, L_ENTITY, [...pair]);
   for (const eid of pair) if (!found.has(eid)) throw await ops.missingEntity(runner, ns, eid);
@@ -2779,7 +2846,7 @@ export async function mergeEntities(
   if (!compatibleTypes(absorbed.type, schema).has(ops.entityTypeKey(survivor.type))) {
     throw new ValidationError(
       `cannot merge ${absorbed.type} ${pyRepr(absorbedId)} into ${survivor.type} ${pyRepr(survivorId)}: ` +
-        "the types are not compatible",
+        "the types are not compatible; declare one type as a parent or alias of the other in the schema",
       { field: "absorbed_id" },
     );
   }
@@ -2903,7 +2970,7 @@ export async function mergeEntities(
     absorbed_id: absorbedId,
     survivor_id: survivorId,
     candidate,
-    decision: { confidence: decision[0], reason: decision[1] },
+    decision: { confidence: decision[0], reason: decision[1], matched: [] },
     added_aliases: [],
     added_external_ids: [],
     added_properties: [],
@@ -2935,7 +3002,7 @@ export async function mergeEntities(
     raw.delete(rid);
   }
   merge.rewrites.push(...[...retired, ...stancesRetired].map(([rw]) => rw));
-  const merges = await saveMerges(runner, ns, resolution, sourceId, null, [], at);
+  const merges = await saveMerges(runner, ns, resolution, sourceId, null, [], at, note, actor);
   const liveIds = new Map([...evidence.keys()].map((rid, i) => [rid, ridOf(rewritten.relations[i]!)] as const));
   const livePids = new Map([...prefs.keys()].sort(comparePy).map((pid, i) => [pid, pidOf(rewritten.preferences[i]!)]));
   await tagEvidence(runner, ns, [...retired, ...stancesRetired], merges[0]!.id);
@@ -3026,7 +3093,7 @@ export async function mergeEntities(
   for (const pref of preferences)
     stored.push(ops.preferenceOf((await ops.preferenceEdges(runner, ns, pref.id)).at(-1)!));
   const decisions: DecisionTrace[] = [];
-  for (const [i, d] of rewritten.decisions.entries()) {
+  for (const [i, d] of dryRun ? [] : rewritten.decisions.entries()) {
     decisions.push(
       await ops.upsertTrace(runner, ns, {
         ...pick(d, ["title", "actor_entity", "summary", "rationale", "outcome_entity", "event_time"]),
@@ -3039,7 +3106,7 @@ export async function mergeEntities(
     );
   }
   await moveEvidence(runner, ns, moved);
-  for (const tid of [...tids].sort(comparePy))
+  for (const tid of dryRun ? [] : [...tids].sort(comparePy))
     if (moved.get(tid) !== tid) await ops.deleteMovedTrace(runner, ns, tid, touching.get(tid));
   for (const pid of oldPids) if (moved.get(pid) !== pid) await runner.deleteEdges(ns, pid);
   for (const rid of left) {
@@ -3069,7 +3136,7 @@ export async function mergeEntities(
     outcomes: noOutcomes(),
   };
   if (contradiction === "warn") await warnConflicts(runner, ns, [result], sourceId, caps);
-  return result;
+  return dryRun ? { ...result, entities: [survivor], relations: [], preferences: [] } : result;
 }
 
 /**

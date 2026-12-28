@@ -222,6 +222,21 @@ def test_alias_merge_and_type_gating_with_and_without_schema():
     assert run(g.insert.facts({"entities": [{"type": "Manager", "name": "Ken"}]})).merges == []
 
 
+def test_a_merge_record_says_which_names_or_external_id_matched():
+    g = fresh_graph("res", resolver="default")
+    _seed(g, {"type": "Company", "name": "International Business Machines", "aliases": ["IBM", "Big Blue"]})
+    _seed(g, {"type": "Company", "name": "Globex", "external_ids": {"crm": "42"}})
+    res = run(g.insert.facts({"entities": [{"type": "Company", "name": "Big Blue", "aliases": ["IBM"]}]}))
+    assert [(m.reason, m.confidence, m.matched) for m in res.merges] == [("alias", 0.95, ["Big Blue", "Big Blue"])]
+    assert run(g.entities.merges(res.merges[0].survivor_id)).items[0].matched == ["Big Blue", "Big Blue"]
+    res = run(g.insert.facts({"entities": [{"type": "Company", "name": "Initrode", "external_ids": {"crm": "42"}}]}))
+    assert [(m.reason, m.matched) for m in res.merges] == [("external_id", ["crm=42"])]
+    g = fresh_graph("res", resolver="fuzzy")
+    _seed(g, {"type": "Person", "name": "Jonathan Smith"})
+    res = run(g.insert.facts({"entities": [{"type": "Person", "name": "Jonathon Smith"}]}))
+    assert [(m.reason, m.matched) for m in res.merges] == [("similarity", ["Jonathon Smith", "Jonathan Smith"])]
+
+
 def test_484_fuzzy_keeps_plus_and_sharp_names_apart():
     assert max(name_similarity(a, b) for a, b in [("C++", "C#"), ("C++", "C"), ("C#", "C")]) < 0.92
     g = fresh_graph("res", resolver="fuzzy")

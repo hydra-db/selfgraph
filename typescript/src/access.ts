@@ -147,6 +147,17 @@ export function rerankTier(rerank: unknown, embedder: Embedder | null, maxTier: 
 
 export type GraphOp<T> = (store: GraphPrimitives, ns: string) => Promise<T>;
 
+/**
+ * Whether two warnings say the same about the same records.
+ *
+ * @param a (InsertWarning): one warning.
+ * @param b (InsertWarning): the other.
+ * @return (boolean): true when every field matches.
+ */
+function sameWarning(a: InsertWarning, b: InsertWarning): boolean {
+  return (["code", "message", "source_id", "chunk_id", "merge_id"] as const).every((key) => a[key] === b[key]);
+}
+
 export class GraphAccess {
   private readonly ready: Lazy<void>;
   private closed = false;
@@ -418,6 +429,28 @@ export class GraphAccess {
   }
 
   /**
+   * Run a write, or the plan of one, and add the warnings it raised to the records it returns.
+   *
+   * @param runner (GraphPrimitives): the transaction, or a reader for a plan.
+   * @param op (GraphOp<T>): the operation, given the runner and the namespace.
+   * @param found (InsertWarning[]): the warnings raised so far, added to as the operation runs.
+   * @return (T): its result.
+   */
+  async noted<T>(runner: GraphPrimitives, op: GraphOp<T>, found: InsertWarning[] = []): Promise<T> {
+    const since = upcoming();
+    const result = await activeWriteWarnings.run(found, () => op(runner, this.namespace));
+    const records: unknown[] = Array.isArray(result) ? result : [result];
+    stampOutcomes(records, since);
+    for (const record of records) {
+      if (!record || typeof record !== "object" || !("warnings" in record) || !Array.isArray(record.warnings)) continue;
+      const warnings: InsertWarning[] = [...record.warnings];
+      for (const w of found) if (!warnings.some((old) => sameWarning(old, w))) warnings.push(w);
+      record.warnings = warnings;
+    }
+    return result;
+  }
+
+  /**
    * Run a write in a transaction, retrying a TransientError with jittered exponential backoff.
    *
    * @param op (GraphOp<T>): the write, given the transaction and the namespace.
@@ -434,30 +467,7 @@ export class GraphAccess {
             return activeWriteWarnings.run(found, async () => {
               if (bumps && this.store.lockRefreshesReads === false) await bumpWriteGeneration(tx, this.namespace);
               await this.saveSchema(tx);
-              const since = upcoming();
-              const result = await op(tx, this.namespace);
-              const records: unknown[] = Array.isArray(result) ? result : [result];
-              stampOutcomes(records, since);
-              for (const record of records) {
-                if (record && typeof record === "object" && "warnings" in record && Array.isArray(record.warnings)) {
-                  const warnings: InsertWarning[] = [...record.warnings];
-                  for (const w of found) {
-                    if (
-                      !warnings.some(
-                        (old) =>
-                          old.code === w.code &&
-                          old.message === w.message &&
-                          old.source_id === w.source_id &&
-                          old.chunk_id === w.chunk_id &&
-                          old.merge_id === w.merge_id,
-                      )
-                    ) {
-                      warnings.push(w);
-                    }
-                  }
-                  record.warnings = warnings;
-                }
-              }
+              const result = await this.noted(tx, op, found);
               if (bumps) await bumpWriteGeneration(tx, this.namespace);
               return result;
             });

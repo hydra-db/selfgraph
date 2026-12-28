@@ -1736,23 +1736,30 @@ class SelfGraph:
         @return (_T): the op's result.
         """
 
-        async def write(tx: GraphPrimitives) -> _T:
-            """Collect one write attempt's warnings. @param tx (GraphPrimitives): transaction. @return (_T): result."""
-            found: list[InsertWarning] = []
-            token = _WRITE_WARNINGS.set(found)
-            try:
-                since = now()
-                result = await op(tx, self.namespace, *args, **kwargs)
-                records: list[Any] = result if isinstance(result, list) else [result]
-                _ops.stamp_outcomes(records, since)
-                for record in records:
-                    if hasattr(record, "warnings"):
-                        record.warnings.extend(w for w in found if w not in record.warnings)
-                return result
-            finally:
-                _WRITE_WARNINGS.reset(token)
+        return await self._in_tx(lambda tx: self._noted(tx, op, *args, **kwargs))
 
-        return await self._in_tx(write)
+    async def _noted(self, runner: GraphPrimitives, op: Callable[..., Awaitable[_T]], *args: Any, **kwargs: Any) -> _T:
+        """Run a write, or the plan of one, and add the warnings it raised to the records it returns.
+
+        @param runner (GraphPrimitives): the transaction, or a reader for a plan.
+        @param op (Callable[..., Awaitable[_T]]): the operation, given the runner, the namespace, and the arguments.
+        @param args (Any): its positional arguments.
+        @param kwargs (Any): its keyword arguments.
+        @return (_T): its result.
+        """
+        found: list[InsertWarning] = []
+        token = _WRITE_WARNINGS.set(found)
+        try:
+            since = now()
+            result = await op(runner, self.namespace, *args, **kwargs)
+            records: list[Any] = result if isinstance(result, list) else [result]
+            _ops.stamp_outcomes(records, since)
+            for record in records:
+                if hasattr(record, "warnings"):
+                    record.warnings.extend(w for w in found if w not in record.warnings)
+            return result
+        finally:
+            _WRITE_WARNINGS.reset(token)
 
     async def _schema_check(self, runner: GraphPrimitives, facts: Extraction, before: Extraction | None = None) -> None:
         """Check a single entity or relation write against the graph schema, logging warnings in warn mode.

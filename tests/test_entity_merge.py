@@ -1,7 +1,7 @@
 from contextlib import suppress
 
 import pytest
-from helpers import AUTO_COMMIT, cli, cut_store_write, fresh_graph, mcp_session, run
+from helpers import AUTO_COMMIT, cli, cut_store_write, fresh_graph, instant, mcp_session, run
 
 from selfgraph import ConflictError, NotFoundError, ValidationError, preference_id, relation_id
 from selfgraph._serde import L_STEP
@@ -109,6 +109,88 @@ def test_merge_refuses_missing_same_incompatible_and_placeholder_entities(surviv
     with pytest.raises(error) as exc:
         run(g.entities.merge(survivor, absorbed))
     assert getattr(exc.value, "field", None) == field
+
+
+def test_merge_of_one_name_under_two_types_names_the_schema_route():
+    g = fresh_graph("merge")
+    run(g.insert.facts({"entities": [{"type": "Company", "name": "Acme"}, {"type": "Organization", "name": "Acme"}]}))
+    with pytest.raises(ValidationError, match="declare one type as a parent or alias of the other in the schema"):
+        run(g.entities.merge(ACME, "organization:acme"))
+
+
+def test_merge_dry_run_writes_nothing_and_lists_what_would_move(capsys):
+    g = _graph()
+    before = _state(g)
+    plan = run(g.entities.merge(ACME, ACME_INC, dry_run=True))
+    assert _state(g) == before and run(g.entities.merges(ACME)).items == []
+    assert cli(g, ["entity", "merge", ACME, ACME_INC, "--dry-run"], capsys)["merges"][0]["id"] == plan.merges[0].id
+    assert _state(g) == before
+    done = run(g.entities.merge(ACME, ACME_INC))
+    assert [(rw.kind, rw.id) for rw in plan.merges[0].rewrites] == [(rw.kind, rw.id) for rw in done.merges[0].rewrites]
+    assert sorted(plan.entities[0].aliases) == sorted(done.entities[0].aliases)
+    assert [w.code for w in plan.warnings] == ["entity_merged", "merge_self_loop"]
+    with pytest.raises(NotFoundError):
+        run(g.entities.merge(ACME, ACME_INC, dry_run=True))
+
+
+@pytest.mark.parametrize(
+    ("mode", "codes"),
+    [
+        ("warn", {"entity_merged", "merge_self_loop", "contradiction", "preference_value_changed"}),
+        ("supersede", {"entity_merged", "relation_superseded", "preference_superseded"}),
+        ("off", {"entity_merged", "merge_self_loop"}),
+    ],
+)
+def test_merge_dry_run_gives_the_warnings_of_the_merge(mode, codes):
+    schema = {"relations": [{"type": "WORKS_AT", "from": {"max_count": 1}}, {"type": "LEADS", "to": {"max_count": 1}}]}
+    g = fresh_graph("merge", schema=schema, contradiction=mode)
+    ann, two = "person:ann", "person:ann-two"
+    people = [{"type": "Person", "name": name} for name in ("Ann", "Ann Two", "Bob")]
+    firms = [{"type": "Company", "name": name} for name in ("Acme", "Globex")]
+    ends = [
+        (ann, "WORKS_AT", "company:acme", 2020),
+        (two, "WORKS_AT", "company:globex", 2021),
+        ("person:bob", "LEADS", ann, 2022),
+        (ann, "LEADS", two, 2023),
+        (two, "KNOWS", "person:bob", 2023),
+    ]
+    relations = [{"from_entity": a, "type": t, "to_entity": b, "event_time": f"{year}-01-01"} for a, t, b, year in ends]
+    relations.append({**relations[1], "id": "relation:own", "type": "KNOWS"})
+    likes = {"subject_entity": ann, "key": "firm", "value_entity": "company:acme"}
+    preferences = [likes, {**likes, "subject_entity": two, "stance": "disinterest"}]
+    preferences.append({**likes, "subject_entity": two, "value_entity": "company:globex"})
+    run(g.insert.facts({"entities": [*people, *firms], "relations": relations, "preferences": preferences}))
+    if mode == "supersede":
+        run(g.relations.create("person:bob", "LEADS", two, event_time="2024-01-01"))
+    before = _state(g)
+    plan = run(g.entities.merge(ann, two, dry_run=True))
+    assert _state(g) == before
+    done = run(g.entities.merge(ann, two))
+    assert [(w.code, w.message) for w in plan.warnings] == [(w.code, w.message) for w in done.warnings]
+    assert {w.code for w in plan.warnings} == codes
+
+
+def test_merge_keeps_its_note_and_actor_on_the_record(capsys):
+    g = _graph()
+    start = instant()
+    done = run(g.entities.merge(ACME, ACME_INC, note="same company", actor="ops"))
+    assert (done.merges[0].note, done.merges[0].actor, done.merges[0].matched) == ("same company", "ops", [])
+    [listed] = run(g.entities.merges(ACME)).items
+    assert (listed.note, listed.actor) == ("same company", "ops")
+    assert [(m.note, m.actor) for m in run(g.diff(start)).entities_merged] == [("same company", "ops")]
+    for given, kept in (({}, ("same company", "ops")), ({"note": "", "actor": ""}, ("", ""))):
+        run(g.entities.create("Acme Inc", "Company", id=ACME_INC))
+        again = run(g.entities.merge(ACME, ACME_INC, **given)).merges[0]
+        assert (again.note, again.actor) == kept
+    run(g.entities.create("Globex Two", "Company"))
+    out = cli(g, ["entity", "merge", GLOBEX, "company:globex-two", "--note", "dup", "--actor", "ana"], capsys)
+    assert (out["merges"][0]["note"], out["merges"][0]["actor"]) == ("dup", "ana")
+    with mcp_session("mergenote") as srv:
+        run(srv.insert_facts({"entities": FACTS["entities"]}))
+        assert run(srv.merge_entities(ACME, ACME_INC, dry_run=True))["merges"][0]["note"] is None
+        res = run(srv.merge_entities(ACME, ACME_INC, note="n", actor="a"))
+        assert [(m["note"], m["actor"]) for m in run(srv.entity_merges(ACME))["items"]] == [("n", "a")]
+        assert res["merges"][0]["actor"] == "a"
 
 
 def test_merge_follows_schema_type_compatibility():

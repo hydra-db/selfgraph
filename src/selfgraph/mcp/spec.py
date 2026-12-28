@@ -29,6 +29,7 @@ OPTIONS: dict[str, str] = {
     "about_entity": "Id of an entity the preference is about.",
     "absorbed_id": "Id of the entity to fold into the survivor.",
     "action": "What to do with the property: rename it, drop it, or default it where it is missing.",
+    "actor": "Who made the merge, kept on its record.",
     "actor_entity": "Id of the entity that made the decision.",
     "aliases": "Other names of the entity.",
     "alternative_entities": "Ids of the options considered and not chosen.",
@@ -94,7 +95,7 @@ OPTIONS: dict[str, str] = {
     "namespace": "Namespace to switch to; one with no data starts a new graph.",
     "new": "Type name to change to.",
     "newest_first": "Order the versions from newest to oldest.",
-    "note": "Why the relation was verified, kept with the certification.",
+    "note": "Why the entities are merged, kept on the merge record.",
     "now": f"Time to score against, {_TIME}; default the current time.",
     "numbered": "Number each context record so an answer can cite it as [n].",
     "old": "Type name to change, ignoring case.",
@@ -157,6 +158,7 @@ OPTIONS: dict[str, str] = {
 _DEFAULT_TIME = {"event_time": f"Default time the facts became true, {_TIME}, for those with none of their own."}
 _NEW_VERSION_TIME = {"event_time": f"When the new version became true, {_TIME}; omit it to keep the current time."}
 TOOL_OPTIONS: dict[str, dict[str, str]] = {
+    "certify_relation": {"note": "Why the relation was verified, kept with the certification."},
     "check_answerable": {"depth": "Most hops between matched entities that still count as connected."},
     "code_impact": {
         "direction": "in lists what reaches the entity, out what it reaches.",
