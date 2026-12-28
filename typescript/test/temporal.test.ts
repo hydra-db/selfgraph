@@ -16,7 +16,7 @@ import { jsonIso } from "../src/internal/time.js";
 import { L_SCHEDULE } from "../src/labels.js";
 import { missingEntity } from "../src/ops.js";
 import type { ContradictionMode, Schema, SchemaMode } from "../src/schema.js";
-import { asRead, captureWarnings, forEachStore, freshGraphs, type StoreSpec, worksAt } from "./helpers.js";
+import { asRead, captureWarnings, forEachStore, freshGraphs, type StoreSpec, storeCalls, worksAt } from "./helpers.js";
 
 const SPEC: Schema = {
   entities: [{ name: "Person" }, { name: "Company" }],
@@ -2679,6 +2679,48 @@ function suite(spec: StoreSpec): void {
       ]).toEqual([["company:globex"], ["company:acme"], ["company:acme"]]);
     },
   );
+
+  it("reads the versions of each page of past relations once", async () => {
+    const g = open();
+    const ids = Array.from({ length: 24 }, (_, i) => `relation:r${String(i).padStart(2, "0")}`);
+    const relations = ids.map((id, i) => {
+      return { id, from_entity: `t:${i}`, type: i % 2 ? "LIKES" : "KNOWS", to_entity: "t:hub" };
+    });
+    const entities = ["hub", ...ids.map((_, i) => String(i))].map((name) => ({ type: "T", name }));
+    await g.insert.facts({ entities, relations }, { event_time: "2020-01-01" });
+    for (let role = 0; role < 3; role++) {
+      await g.relations.updateMany(ids.slice(0, 12).map((id) => ({ id, set_properties: { role } })));
+    }
+    await g.relations.end(ids[3]!, { at: "2021-01-01" });
+    await g.relations.certify(ids[7]!, { by: "ann" });
+    const drain = async (options: Parameters<typeof g.relations.iterate>[0]) => {
+      const found: [string, number][] = [];
+      for await (const r of g.relations.iterate(options)) found.push([r.id, r.revision]);
+      return found;
+    };
+    for (const mode of [{ as_of: "2040-01-01" }, { known_at: new Date() }, { include_invalidated: true }] as const) {
+      const alive = ids
+        .filter((id) => id !== ids[3] || "include_invalidated" in mode)
+        .map((id) => [id, ids.indexOf(id) < 12 ? 4 : 1]);
+      for (const limit of [1, 7, 100]) {
+        expect(await drain({ ...mode, limit })).toEqual(alive);
+        const likes = alive.filter(([id]) => ids.indexOf(id as string) % 2);
+        expect(await drain({ ...mode, limit, type: "LIKES" })).toEqual(likes);
+        expect(await drain({ ...mode, limit, certified: true })).toEqual([[ids[7], 4]]);
+      }
+      const calls = await storeCalls(g, () => drain({ ...mode, limit: 3 }));
+      const read = calls.flatMap(([name, rows]) => (name === "matchEdges" ? (rows as unknown[]) : []));
+      expect(read.length).toBeLessThan(4 * (12 * 4 + 12));
+    }
+    const seen: string[] = [];
+    for await (const r of g.relations.iterate({ as_of: "2040-01-01", limit: 2 })) {
+      seen.push(r.id);
+      if (r.id !== ids[1]) continue;
+      await g.relations.delete(ids[9]!);
+      await g.relations.create("t:1", "KNOWS", "t:2", { id: "relation:r99", event_time: "2020-01-01" });
+    }
+    expect(seen).toEqual([...ids.filter((id) => id !== ids[3] && id !== ids[9]), "relation:r99"]);
+  });
 
   it("correct refuses a start at or after the next revision or the end", async () => {
     const g = await graph("supersede");

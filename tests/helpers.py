@@ -17,6 +17,7 @@ from selfgraph import KuzuStore, LadybugStore, Neo4jStore, SelfGraph
 from selfgraph._serde import now
 from selfgraph.client import _UNISOLATED_WARNED
 from selfgraph.errors import HINTS, _agent_guide
+from selfgraph.protocols import STORE_METHODS
 
 
 def _env(*names, default=None):
@@ -334,6 +335,42 @@ def cut_store_write(g: SelfGraph, monkeypatch: Any, cut: int | None = None) -> I
         for name in STORE_WRITES:
             patch.setattr(g.store, name, counting(name))
         yield calls
+
+
+def store_calls(g: SelfGraph, monkeypatch: Any, work: Callable[[], Awaitable[Any]]) -> list[tuple[str, Any]]:
+    """Run some work and record each store method it calls, but the lock of one node, which embedded stores skip.
+
+    @param g (SelfGraph): the graph.
+    @param monkeypatch (Any): the pytest monkeypatch fixture.
+    @param work (Callable[[], Awaitable[Any]]): the work.
+    @return (list[tuple[str, Any]]): the method and result of each call.
+    """
+    calls: list[tuple[str, Any]] = []
+
+    def recording(name: str, original: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+        async def recorded(*args: Any, **kwargs: Any) -> Any:
+            result = await original(*args, **kwargs)
+            calls.append((name, result))
+            return result
+
+        return recorded
+
+    async def go() -> None:
+        async with g.store.transaction() as tx:
+            owners = {type(g.store), type(tx)}
+        with monkeypatch.context() as patch:
+            for name in {*STORE_METHODS, "edge_versions", "nodes_exist", "lock_nodes"} - {
+                "initialize",
+                "transaction",
+                "lock_node",
+            }:
+                for owner in owners:
+                    if hasattr(owner, name):
+                        patch.setattr(owner, name, recording(name, getattr(owner, name)))
+            await work()
+
+    run(go())
+    return calls
 
 
 def overlap_reads(monkeypatch: Any, store: Any, *methods: str) -> dict[str, Any]:

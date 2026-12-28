@@ -12,7 +12,7 @@ import {
   ValidationError,
 } from "../src/index.js";
 import { quoteCheck } from "../src/provenance.js";
-import { forEachStore, freshGraphs, SINGLE_EMPLOYER, type StoreSpec } from "./helpers.js";
+import { forEachStore, freshGraphs, SINGLE_EMPLOYER, type StoreSpec, storeCalls } from "./helpers.js";
 
 const PEOPLE = [
   { type: "Person", name: "Ann" },
@@ -918,6 +918,29 @@ function suite(spec: StoreSpec): void {
       const result = await g.insert.facts({ decisions: [{ ...stated, status }] }, { source_id });
       expect([result.warnings, result.decisions[0]!.status]).toEqual([[], status]);
     }
+  });
+
+  it("reads a page of sources together as it reads each source alone", async () => {
+    const counts: number[] = [];
+    for (const size of [4, 16]) {
+      const g = open();
+      for (let i = 0; i < size; i++) {
+        const to_entity = i % 2 ? "company:acme" : "company:globex";
+        const relations = [{ from_entity: "person:ann", type: "WORKS_AT", to_entity }];
+        await g.insert.facts({ entities: PEOPLE, relations }, { source_id: `s${i}` });
+      }
+      const facts = { entities: PEOPLE };
+      await g.insert.text("Ann works at Acme.", { source_id: "s0", facts, replace_source: true });
+      await g.sources.retire("s1");
+      let items: Awaited<ReturnType<typeof g.sources.list>>["items"] = [];
+      const read = async () => {
+        ({ items } = await g.sources.list());
+      };
+      counts.push((await storeCalls(g, read)).length);
+      expect(items).toHaveLength(size);
+      for (const source of items) expect(source).toEqual(await g.sources.get(source.source_id));
+    }
+    expect(counts[0]).toBe(counts[1]);
   });
 
   it.runIf(!spec.transactional)(

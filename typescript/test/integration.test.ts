@@ -1137,6 +1137,7 @@ function suite(spec: StoreSpec) {
           ? () => g.insert.facts({ preferences: [{ ...facts, strength: 1 }] })
           : () => g.preferences.update(pref.id, { strength: 1 });
       await interruptWrite(g, write, {
+        method: by === "insert" ? "createEdges" : "createEdge",
         whileStuck: async () => {
           await expect(g.preferences.update(pref.id, { strength: 0.9 })).rejects.toSatisfy(concurrentWrite);
           await expect(g.insert.facts({ preferences: [{ ...facts, strength: 0.9 }] })).rejects.toSatisfy(

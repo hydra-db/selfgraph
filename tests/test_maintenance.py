@@ -655,9 +655,9 @@ def test_applied_prune_does_not_read_the_history_of_unrelated_scheduled_relation
     run(g.preferences.create("t:c", "tool", "t:d", about_entity="t:e", event_time=_later(30)))
     real, read = _ops._relation_versions, []
 
-    async def versions(runner, ns, rids):
+    async def versions(runner, ns, rids, *kind):
         read.extend(rids)
-        return await real(runner, ns, rids)
+        return await real(runner, ns, rids, *kind)
 
     monkeypatch.setattr(_ops, "_relation_versions", versions)
     done = run(g.maintenance.prune(orphaned=True, dry_run=False))

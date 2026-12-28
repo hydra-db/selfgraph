@@ -2776,8 +2776,7 @@ async def _move_retired_preferences(
                 props["invalidated_by"] = {**(refs or {}), **pids}.get(by, by)
             rows.append((e["type"], _ids.profile_id(props["subject_entity"]), end(e["to_id"], "value_entity"), props))
     if rows:
-        for subject in sorted({props["subject_entity"] for *_, props in rows}):
-            await _ops._ensure_profile(runner, ns, subject, created_at)
+        await _ops._ensure_profiles(runner, ns, sorted({props["subject_entity"] for *_, props in rows}), created_at)
         await _ops._precheck_edges(runner, ns, L_PROFILE, L_ENTITY, rows)
         await _ops.schedule(runner, ns, [props for *_, props in rows])
         copies = [(*row, {**props, "id": parked[props["id"]]}) for *row, props in rows if props["id"] in parked]
@@ -3586,12 +3585,13 @@ async def revise_restated(
     if source_id is not None:
         return preferences
     revised: dict[str, Preference] = {}
-    for pref in preferences:
-        if pref.id in revised or pref.revision < 2 or not pref.is_current or pref.created_at == at:
-            continue
-        wrote = {"created_at": to_iso(pref.created_at), "reason": "manual"}
-        edge = await runner.get_current_edge(ns, pref.id)
-        if edge is None or not await runner.match_nodes(ns, L_MERGE, equals=wrote, limit=1):
+    kept = {p.id: p for p in preferences if p.revision >= 2 and p.is_current and p.created_at != at}
+    times = list({to_iso(p.created_at) for p in kept.values()})
+    merges = await _ops._nodes_where(runner, ns, L_MERGE, "created_at", times, equals={"reason": "manual"})
+    merged = {row["created_at"] for row in merges}
+    for pref in kept.values():
+        edge = await runner.get_current_edge(ns, pref.id) if to_iso(pref.created_at) in merged else None
+        if edge is None:
             continue
         props = {**edge["props"], "revision": pref.revision + 1, "created_at": to_iso(at)}
         revised[pref.id] = await _ops._write_preference_version(
@@ -4208,7 +4208,7 @@ async def unmerge(
         )
         pid = back.id or _ids.preference_id(back.subject_entity, back.stance, back.key, back.value_entity)
         existed = await _ops.preference_exists(runner, ns, pid)
-        pref = await _ops.upsert_preference(runner, ns, back, default_event_time=None, created_at=at, settle=False)
+        [pref] = await _ops.upsert_preferences(runner, ns, [back], default_event_time=None, created_at=at, settle=False)
         preferences.append(pref)
         moved.append((rw, _moved_to(rw, pref.id, _dump(back), existed)))
     await _ops.reinstate_stances(runner, ns, removed)

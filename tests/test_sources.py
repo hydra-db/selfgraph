@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from helpers import AUTO_COMMIT, WORKS_AT_SPEC, extracting_llm, fresh_graph, run
+from helpers import AUTO_COMMIT, WORKS_AT_SPEC, extracting_llm, fresh_graph, run, store_calls
 
 import selfgraph.resources.sources as sources_mod
 from selfgraph import (
@@ -936,3 +936,22 @@ def test_a_preference_retire_cut_off_before_restore_keeps_retirement_time(monkey
     assert restored is not None
     assert restored.event_time == t1
     assert "prefers Acme" in run(g.retrieve("Ann", as_of=between)).context
+
+
+def test_a_page_of_sources_is_read_together_as_each_source_is_read_alone(monkeypatch):
+    counts = []
+    for size in (4, 16):
+        g = fresh_graph("sources_page")
+        for i in range(size):
+            run(g.insert.facts({"entities": PEOPLE, "relations": [WORKS] if i % 2 else [ADVISES]}, source_id=f"s{i}"))
+        run(g.insert.text("Ann works at Acme.", source_id="s0", facts={"entities": PEOPLE}, replace_source=True))
+        run(g.sources.retire("s1"))
+        pages = []
+
+        async def read(g=g, pages=pages):
+            pages.append(await g.sources.list())
+
+        counts.append(len(store_calls(g, monkeypatch, read)))
+        assert len(pages[0].items) == size
+        assert pages[0].items == [run(g.sources.get(source.source_id)) for source in pages[0].items]
+    assert counts[0] == counts[1]

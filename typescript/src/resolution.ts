@@ -2747,7 +2747,7 @@ async function moveRetiredPreferences(
   }
   if (rows.length === 0) return;
   const subjects = [...new Set(rows.map(([, , , props]) => props.subject_entity as string))].sort(comparePy);
-  for (const subject of subjects) await ops.ensureProfile(runner, ns, subject, createdAt);
+  await ops.ensureProfiles(runner, ns, subjects, createdAt);
   ops.precheckEdges(runner, ns, L_PROFILE, L_ENTITY, rows);
   await ops.schedule(
     runner,
@@ -3932,12 +3932,15 @@ export async function reviseRestated(
 ): Promise<Preference[]> {
   if (sourceId !== null) return preferences;
   const revised = new Map<string, Preference>();
-  for (const pref of preferences) {
-    const wrote = toIso(pref.created_at);
-    if (revised.has(pref.id) || pref.revision < 2 || !pref.is_current || wrote === toIso(at)) continue;
+  const wrote = (pref: Preference) => toIso(pref.created_at)!;
+  const kept = preferences.filter((p) => p.revision >= 2 && p.is_current && wrote(p) !== toIso(at));
+  const times = ops.dedupList(kept.map(wrote));
+  const merges = await ops.nodesWhere(runner, ns, L_MERGE, "created_at", times, { reason: "manual" });
+  const merged = new Set(merges.map((row) => row.created_at));
+  for (const pref of kept) {
+    if (revised.has(pref.id) || !merged.has(wrote(pref))) continue;
     const edge = await runner.getCurrentEdge(ns, pref.id);
-    const equals = { created_at: wrote, reason: "manual" };
-    if (edge === null || !(await runner.matchNodes(ns, L_MERGE, { equals, limit: 1 })).length) continue;
+    if (edge === null) continue;
     const props = { ...edge.props, revision: pref.revision + 1, created_at: toIso(at) };
     const ends = { value_entity: edge.to_id, profile_id: edge.from_id, stance: pref.stance };
     revised.set(pref.id, await ops.writePreferenceVersion(runner, ns, ends, props, true));
@@ -4617,7 +4620,7 @@ export async function unmerge(
       event_time: kept.event_time,
     };
     const existed = await ops.preferenceExists(runner, ns, pidOf(back));
-    const pref = await ops.upsertPreference(runner, ns, back, null, at, null, false);
+    const pref = (await ops.upsertPreferences(runner, ns, [back], null, at, null, false))[0]!;
     preferences.push(pref);
     moved.push([rw, { ...rw, id: pref.id, rewritten: dumpPreference(back), existed, dropped: false }]);
   }
