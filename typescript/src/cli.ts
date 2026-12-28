@@ -45,6 +45,7 @@ import {
   subgraphMermaid,
 } from "./diagram.js";
 import { diffTimeline, diffTimelineView } from "./diff.js";
+import { doctorReport } from "./doctor.js";
 import {
   internalError,
   maskUri,
@@ -62,6 +63,7 @@ import {
   applyChanges,
   applyHooks,
   type Change,
+  changeStates,
   ENTRY_SETTINGS,
   HYDRADB_INSTALL_WARNING,
   hookCommand,
@@ -590,6 +592,7 @@ const relationTypes = (o: { relationType: string[]; type: string[] }, command: s
   return listOrNull([...o.relationType, ...o.type]);
 };
 
+const UNCHECKED = new Set(["migrate", "doctor"]);
 const checkedSettings = new WeakMap<object, GraphSettings>();
 
 let lastSettings: GraphSettings | null = null;
@@ -1324,6 +1327,7 @@ type InstallFlags = {
   readOnly?: true;
   force?: true;
   sessionHook?: true;
+  check?: true;
 };
 
 /**
@@ -1348,11 +1352,13 @@ function plannedInstall(cmd: { optsWithGlobals(): GlobalOptions }, agents: strin
     readOnly: o.readOnly === true,
     force: o.force === true,
     sessionHook: o.sessionHook ? hookCommand(process.argv[1] ?? "") : null,
+    check: o.check === true,
   });
-  if (o.sessionHook && !o.remove && ![...LANGUAGES.keys()].some(available))
+  if (o.sessionHook && !o.remove && !o.check && ![...LANGUAGES.keys()].some(available))
     throw new ValidationError(MISSING_CODE_GRAMMAR, { code: "missing_package" });
   const packages = changes.flatMap((change) => change.packages ?? []);
-  if (!o.dryRun && !o.remove && changes.some((change) => change.packages)) installServer(homedir(), packages);
+  if (!o.dryRun && !o.remove && !o.check && changes.some((change) => change.packages))
+    installServer(homedir(), packages);
   return changes;
 }
 
@@ -2404,10 +2410,10 @@ export function buildParser(): Command<[], GlobalOptions> {
       const flagged = ["host", "port", "transport"]
         .map((key) => [`SELFGRAPH_${key.toUpperCase()}`, `--${key}`] as [string, string])
         .filter(([name]) => action.name() === "mcp" && process.env[name] !== undefined);
-      for (const [name, meant] of [...misspelt, ...flagged]) {
+      for (const [name, meant] of action.name() === "doctor" ? [] : [...misspelt, ...flagged]) {
         process.stderr.write(`warning: ${misspeltEnvText(name, meant)}\n`);
       }
-      if (action.name() !== "migrate") checkedSettings.set(action, checkSettings(settingsOf(action)));
+      if (!UNCHECKED.has(action.name())) checkedSettings.set(action, checkSettings(settingsOf(action)));
       const o: GlobalOptions = action.optsWithGlobals();
       const output = process.env.SELFGRAPH_OUTPUT;
       namingVariable({ output: o.output || output }, () => outputMode(o.output, output, process.stdout.isTTY === true));
@@ -2428,6 +2434,16 @@ export function buildParser(): Command<[], GlobalOptions> {
     .command("version")
     .description("print the installed version")
     .action((_o, cmd) => printResult(cmd, { selfgraph: version }, performance.now()));
+  program
+    .command("doctor")
+    .description(
+      "check the version, settings, extras, store, and agent configs, each with a fix; writes nothing and exits 1 when a check fails",
+    )
+    .action(async (_o, cmd) => {
+      const started = performance.now();
+      const report = await doctorReport(settingsOf(cmd));
+      await printResult(cmd, checked(report, report.ok), started);
+    });
   program
     .command("mcp")
     .description("run the MCP server over stdio or streamable HTTP; it honours the global options listed below")
@@ -2511,6 +2527,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     .argument("[AGENT...]", `${AGENTS.join(", ")} (default: every agent whose config folder exists)`)
     .option("--global", "write the user-level config")
     .option("--dry-run", "print what would change and write nothing")
+    .option("--check", "print whether each file is what this version writes, write nothing, and exit 1 when one is not")
     .option(
       "--remove",
       "remove the selfgraph server, the Claude Code skill, and the memory instructions, and each file and skill folder left empty",
@@ -2527,7 +2544,15 @@ export function buildParser(): Command<[], GlobalOptions> {
     )
     .configureHelp({ showGlobalOptions: true })
     .action(async (agents: string[], o, cmd) => {
-      await applyInstall(cmd, plannedInstall(cmd, agents, o), o);
+      if (o.check && (o.dryRun || o.remove))
+        throw new ValidationError("--check cannot be combined with --dry-run or --remove", { field: "check" });
+      const changes = plannedInstall(cmd, agents, o);
+      if (!o.check) return applyInstall(cmd, changes, o);
+      const states = changeStates(changes, homedir());
+      const fixes = new Set(states.flatMap((row) => row.fix ?? []));
+      checked(states, !fixes.size);
+      const lines = states.map((row) => `${row.agent}: ${row.state} ${row.shown}`);
+      return writeOut(`${[...lines, ...[...fixes].map((fix) => `next: ${fix}`)].join("\n")}\n`);
     });
   program
     .command("analyze")

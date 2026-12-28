@@ -18,7 +18,7 @@ import time
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Mapping, Sequence
 from contextvars import ContextVar
-from operator import attrgetter
+from operator import attrgetter, itemgetter
 from pathlib import Path
 from typing import Any, NoReturn, TypeVar, cast, get_args
 
@@ -35,6 +35,7 @@ from ._install import (
     _secret,
     apply_changes,
     apply_hooks,
+    change_states,
     install_llm,
     installed_settings,
     missing_code_grammar,
@@ -466,6 +467,18 @@ def _note(args: argparse.Namespace, text: str) -> None:
 
 async def _version(graph, args):
     return {"selfgraph": _installed_version()}
+
+
+async def _doctor(graph, args):
+    """Run every doctor check.
+
+    @param graph (None): not opened, since a check may be that it does not open.
+    @param args (argparse.Namespace): the parsed command, with its settings.
+    @return (dict[str, Any]): the report.
+    """
+    from ._doctor import doctor_report
+
+    return await doctor_report(args.settings)
 
 
 async def _check_citations(graph, args):
@@ -1808,6 +1821,11 @@ def build_parser() -> argparse.ArgumentParser:
         "init", help="check the connection and create the store's indexes or constraints where the backend has them"
     ).set_defaults(func=_init)
     sub.add_parser("version", help="print the installed version").set_defaults(func=_version)
+    sub.add_parser(
+        "doctor",
+        help="check the version, settings, extras, store, and agent configs, each with a fix; writes nothing and "
+        "exits 1 when a check fails",
+    ).set_defaults(func=_doctor, passed=itemgetter("ok"))
     mcp_help = "run the MCP server over stdio or streamable HTTP; it honours the global options listed below"
     mcp = sub.add_parser("mcp", help="run the MCP server over stdio or streamable HTTP", description=mcp_help)
     mcp.add_argument("--transport", choices=["stdio", "http"], default="stdio", help="default stdio")
@@ -1851,6 +1869,11 @@ def build_parser() -> argparse.ArgumentParser:
     ins.add_argument("agents", nargs="*", metavar="AGENT", help=agents_help)
     ins.add_argument("--global", dest="user", action="store_true", help="write the user-level config")
     ins.add_argument("--dry-run", action="store_true", help="print what would change and write nothing")
+    ins.add_argument(
+        "--check",
+        action="store_true",
+        help="print whether each file is what this version writes, write nothing, and exit 1 when one is not",
+    )
     ins.add_argument(
         "--remove",
         action="store_true",
@@ -2958,6 +2981,7 @@ def _planned(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
     @param settings (GraphSettings): the effective settings, including inherited environment variables.
     @return (list[Change]): the planned changes.
     """
+    check = getattr(args, "check", False)
     command, server_args = server_command()
     changes = plan_install(
         args.agents,
@@ -2975,9 +2999,10 @@ def _planned(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
         read_only=getattr(args, "read_only", None) is True,
         force=args.force,
         session_hook=getattr(args, "session_hook", False),
+        check=check,
     )
-    missing = None if args.remove else missing_server_packages([c.store for c in changes if c.store])
-    if not missing and not args.remove and getattr(args, "session_hook", False):
+    missing = None if args.remove or check else missing_server_packages([c.store for c in changes if c.store])
+    if not missing and not args.remove and not check and getattr(args, "session_hook", False):
         missing = missing_code_grammar()
     if missing:
         raise ValidationError(missing, code="missing_package")
@@ -2992,7 +3017,15 @@ def _install(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
     @param settings (GraphSettings): the effective settings, including inherited environment variables.
     @return (int): the process exit code.
     """
+    if args.check and (args.dry_run or args.remove):
+        raise ValidationError("--check cannot be combined with --dry-run or --remove", field="check")
     changes = _planned(args, given, settings)
+    if args.check:
+        states = change_states(changes)
+        lines = [f"{c.agent}: {state} {c.shown}" for c, state, _ in states]
+        lines += dict.fromkeys(f"next: {fix}" for *_, fix in states if fix)
+        print("\n".join(lines), flush=True)
+        return 1 if any(fix for *_, fix in states) else 0
     if not args.remove and not args.dry_run:
         inherited = {k: v for k in _INHERITED_KEYS if (v := os.environ.get(f"SELFGRAPH_{k.upper()}")) is not None}
         for server, cwd in dict.fromkeys(
@@ -3132,6 +3165,7 @@ def _analyze(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
 
 
 _CHECKED_STORES = ("sqlite", "kuzu")
+_UNCHECKED = ("migrate", "doctor")
 
 
 def _env_store(given: Mapping[str, str], settings: GraphSettings) -> dict[str, str]:
@@ -3361,7 +3395,7 @@ async def _run_with_diagnostics(args: argparse.Namespace, settings: GraphSetting
     @return (int): the process exit code.
     """
     with _diagnostics(args):
-        if args.command in ("version", "check-citations", "migrate") or args.func in (
+        if args.command in (*_UNCHECKED, "version", "check-citations") or args.func in (
             _schema_from_tables,
             _schema_codegen,
         ):
@@ -3436,9 +3470,9 @@ def main(argv: list[str] | None = None) -> int:
             )
         flags_only = [(f"SELFGRAPH_{key.upper()}", f"--{key}") for key in ("host", "port", "transport")]
         flagged = [(name, flag) for name, flag in flags_only if args.command == "mcp" and name in os.environ]
-        for name, meant in [*misspelt, *flagged]:
+        for name, meant in () if args.command == "doctor" else [*misspelt, *flagged]:
             print(f"warning: {misspelt_env_text(name, meant)}", file=sys.stderr)
-        if args.command != "migrate":
+        if args.command not in _UNCHECKED:
             settings = check_settings(settings)
         output = os.environ.get("SELFGRAPH_OUTPUT")
         with naming_variable({"output": args.output or output}):

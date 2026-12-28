@@ -39,6 +39,8 @@ __all__ = [
     "Change",
     "apply_changes",
     "apply_hooks",
+    "change_states",
+    "entry_states",
     "hook_line",
     "merge_hook",
     "plan_hooks",
@@ -1508,6 +1510,7 @@ def plan_install(
     read_only: bool = False,
     force: bool = False,
     session_hook: bool = False,
+    check: bool = False,
 ) -> list[Change]:
     """Work out every file install would write or remove, reading them all before anything is written.
 
@@ -1524,6 +1527,7 @@ def plan_install(
     @param read_only (bool): serve read-only; a user entry that already is stays read-only.
     @param force (bool): overwrite skill files edited since install wrote them.
     @param session_hook (bool): also add a Claude Code SessionStart hook that indexes the project's code.
+    @param check (bool): only compare: keep the tool profile, keys, and env of a project entry too, and warn of nothing.
     @return (list[Change]): one change per file, in output order.
     """
     settings = _absolute_uri(settings, cwd) if user else settings
@@ -1538,6 +1542,7 @@ def plan_install(
             raise ValidationError(f"{name} has no user-level config; run install {name} without --global")
         scope = "project" if not user and "project" in agent.files else "user"
         project = scope == "project"
+        strict = project and not check
         if existing_only:
             old = _read(roots[scope] / agent.files[scope], agent.files[scope])
             if agent.key:
@@ -1577,7 +1582,7 @@ def plan_install(
             where = None
             kept: tuple[str, ...] = ()
             trust = None
-            mode: bool | None = None if project and not _trusted(path, old, agent.key) else project
+            mode: bool | None = None if strict and not _trusted(path, old, agent.key) else strict
             if rel == notes:
                 block = None if remove else f"{_NOTES_START}\n{_installed_skill(memory)[_MEMORY]}{_NOTES_END}\n"
                 head = _MDC_HEAD if rel.endswith(".mdc") else ""
@@ -1585,7 +1590,7 @@ def plan_install(
             elif rel != _SKILL:
                 if entry is not None:
                     previous = _previous_args(old, agent.key, shown)
-                    entry["args"] = [*args, *_profile_flags([] if project else previous, tools, read_only)]
+                    entry["args"] = [*args, *_profile_flags([] if strict else previous, tools, read_only)]
                 new = _merge_entry(old, agent.key, entry, shown, drop, mode)
                 moved = (
                     new is not None
@@ -1637,9 +1642,9 @@ def plan_install(
                     )
                 )
         changes += _session_change(name, roots[scope], scope, [command, *args[:-1]], started, remove, session_hook)
-    for warning in dropped:
+    for warning in () if check else dropped:
         write_stderr(f"warning: {warning}")
-    if sqlite:
+    if sqlite and not check:
         write_stderr(f"note: {NO_NODE_LAUNCHER}")
     return changes
 
@@ -1655,6 +1660,72 @@ def installed_settings(changes: Sequence[Change]) -> list[tuple[dict[str, str], 
         cwd = entry_value(text, key, "cwd")
         found.append((entry_settings(text, key), cwd if isinstance(cwd, str) and cwd else None))
     return found
+
+
+def change_states(changes: Sequence[Change]) -> list[tuple[Change, str, str | None]]:
+    """Say how each file of a check compares with what install would write.
+
+    @param changes (Sequence[Change]): the changes plan_install worked out with check.
+    @return (list[tuple[Change, str, str | None]]): each change, its state (current, edited, outdated, or missing), and
+        for the last two the install command that previews the update.
+    """
+    rows = []
+    flags: list[str] = []
+    hooked = {c.agent for c in changes if c.shown.removeprefix("~/") == _SESSION}
+    for c in changes:
+        key = _AGENTS[c.agent].key
+        old = _read(c.path, c.shown) or ""
+        present = bool(old.strip())
+        if c.store is not None:
+            present = present and entry_value(old, key, "command") is not None
+            flags = _profile_flags(_previous_args(old, key, c.shown), None, False) if present else []
+        elif c.files is None:
+            present = (_SESSION_TAG if c.shown.removeprefix("~/") == _SESSION else _NOTES_START) in old
+        same = c.store is not None and key is not None and present and json.loads(old) == json.loads(c.text or "{}")
+        changed = c.changed and not same
+        state = ("outdated" if present else "missing") if changed else "edited" if c.kept else "current"
+        scope = ["--global"] if c.shown.startswith("~/") else []
+        hook = ["--session-hook"] if c.agent in hooked else []
+        fix = " ".join(["selfgraph install", c.agent, *scope, *map(shlex.quote, flags), *hook, "--dry-run"])
+        rows.append((c, state, fix if changed else None))
+    return rows
+
+
+def entry_states(project: Path, home: Path, command: str, args: Sequence[str]) -> list[tuple[str, str, str | None]]:
+    """Check each agent config that has a selfgraph entry, the project's and the user's, as rows of selfgraph doctor.
+
+    @param project (Path): the project folder.
+    @param home (Path): the user's home folder.
+    @param command (str): the command install would write.
+    @param args (Sequence[str]): its arguments.
+    @return (list[tuple[str, str, str | None]]): each row's status, its agent with the state of each file, and the fix,
+        the command that previews an update, or None when the files are current.
+    """
+    rows = []
+    for name, agent in _AGENTS.items():
+        for scope, root in (("project", project), ("user", home)):
+            file = agent.files.get(scope)
+            if file is None or (scope == "user" and home == project and file == agent.files.get("project")):
+                continue
+            shown, text = file if scope == "project" else f"~/{file}", None
+            try:
+                text = _read(root / file, shown)
+                if not text or not text.strip() or _merge_entry(text, agent.key, None, shown, True, False) == text:
+                    continue
+                plan = {"user": scope == "user", "remove": False, "command": command, "args": args, "settings": {}}
+                states = change_states(plan_install([name], **plan, cwd=project, home=home, check=True))
+                fix = next((fix for *_, fix in states if fix), None)
+                if not isinstance(entry_value(text, agent.key, "command"), str):
+                    if not any(key.lower().endswith("url") for key in _entry_names(text, agent.key)[0]):
+                        rows.append(("fail", f"{name}: the selfgraph entry in {shown!r} has no command", fix))
+                    continue
+            except ValidationError as exc:
+                status = "fail" if text is None or "selfgraph" in text else "warn"
+                rows.append((status, f"{name}: {exc}", f"correct {shown}, then run selfgraph doctor again"))
+                continue
+            files = ", ".join(f"{c.shown} {state}" for c, state, _ in states)
+            rows.append(("warn" if fix else "ok", f"{name}: {files}", fix))
+    return rows
 
 
 def _diff(change: Change) -> list[str]:

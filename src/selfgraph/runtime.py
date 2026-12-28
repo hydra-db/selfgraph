@@ -1030,12 +1030,14 @@ def _local_store(settings: GraphSettings, read_only: bool) -> GraphStore:
     _require_store_file(folder, read_only)
     if not read_only:
         _private_default(folder, "hydradb")
+    start = _start_local(settings.start_local)
     local = LocalHydraDBStore(
         folder,
         database=settings.database,
         tenant=settings.tenant,
         sub_tenant=settings.sub_tenant,
-        start=_start_local(settings.start_local),
+        start=start,
+        setup=not read_only or bool(start),
     )
     if not settings.store and not read_only:
         opened = local.initialize

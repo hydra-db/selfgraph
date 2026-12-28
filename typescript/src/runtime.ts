@@ -1471,12 +1471,14 @@ function localStore(settings: GraphSettings, readOnly: boolean): GraphStore {
   const folder = defaultStorePath("hydradb");
   requireStoreFile(folder, readOnly);
   if (!readOnly) privateDefault(folder, "hydradb");
+  const start = startLocalSetting(settings.start_local);
   const local = new LocalHydraDBStore(
     folder,
     settings.database,
-    startLocalSetting(settings.start_local),
+    start,
     settings.tenant,
     settings.sub_tenant,
+    !readOnly || start !== false,
   );
   if (!settings.store && !readOnly) {
     const opened = local.initialize.bind(local);

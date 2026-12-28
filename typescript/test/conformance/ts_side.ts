@@ -96,7 +96,7 @@ import {
   toOssie,
   ValidationError,
 } from "../../src/index.js";
-import { applyChanges, hookLine, mergeHook, mergeToml, planInstall } from "../../src/install.js";
+import { applyChanges, changeStates, hookLine, mergeHook, mergeToml, planInstall } from "../../src/install.js";
 import { casefold } from "../../src/internal/casefold.js";
 import { lexicalProblem } from "../../src/internal/cypherGuard.js";
 import { loadsStored } from "../../src/internal/json.js";
@@ -1827,7 +1827,10 @@ function installEditedSkill(): string[][] {
     const memory = join(temp, ".claude/skills/selfgraph/references/memory.md");
     writeFileSync(memory, `${readFileSync(memory, "utf8")}my note\n`);
     const rerun = applyChanges(planInstall(["claude"], plan), false);
-    return [rerun, applyChanges(planInstall(["claude"], { ...plan, force: true }), true)];
+    const forced = applyChanges(planInstall(["claude"], { ...plan, force: true }), true);
+    const states = changeStates(planInstall(["claude"], { ...plan, check: true }), temp);
+    const files = states.filter((row) => !row.shown.endsWith(" packages"));
+    return [rerun, forced, files.map((row) => `${row.shown}: ${row.state}`)];
   } finally {
     rmSync(temp, { recursive: true });
   }

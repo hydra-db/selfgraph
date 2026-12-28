@@ -21,7 +21,8 @@ pipx install "selfgraph[llm,mcp]"
 ```
 
 To add the MCP server to an agent such as Claude Code or Cursor, run
-`selfgraph install` ([quick setup](mcp.md#quick-setup)).
+`selfgraph install` ([quick setup](mcp.md#quick-setup)). If something does not work, run
+[`selfgraph doctor`](cli.md#doctor), which names what is wrong and what to run next.
 
 Upgrading from 0.3 with a graph in `~/.selfgraph/default.kuzu`? Add the `kuzu`
 extra, run `selfgraph migrate` in each project, then run `selfgraph install`
