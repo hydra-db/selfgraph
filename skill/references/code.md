@@ -9,7 +9,7 @@ and `CallSite` entities linked by `CONTAINS`, `USES_MODULE`, and `CALL_SITE`, pl
 between files, `CALLS` and `CONSTRUCTS` where scopes, imports, and receiver types determine a call's target,
 `REFERENCES` to a function passed or assigned by name,
 and `EXTENDS` and `IMPLEMENTS` from a type to its bases (a Go type gets `IMPLEMENTS` to each interface its methods satisfy), and `EXPOSES` from an HTTP route's handler to its
-`Endpoint` (`endpoint:<METHOD> <path>`), and `REQUESTS` from a client call with a literal URL to the one
+`Endpoint` (`endpoint:<method>-<path>`, such as `endpoint:get-/users/{id}`), and `REQUESTS` from a client call with a literal URL to the one
 endpoint it matches, whose `resolution` (`route`, `host`, `method`, or `name`, best first) says how well the call
 settles it, each with evidence quoting the file. Ids look like `file:<path>` and
 `function:<path>:<qualified name>`. Each file is a source: a rerun writes only changed files (`unchanged`

@@ -70,6 +70,7 @@ from .extraction.prompts import check_prompts
 from .ids import (
     _MAX_JSON_DEPTH,
     MAX_SAFE_INTEGER,
+    _fold_name,
     _has_control,
     _is_blank,
     _require_clean_json,
@@ -2098,8 +2099,33 @@ def _could_sync(name: str, path: str, is_dir: bool, globs: list[Glob]) -> bool:
     return not name.startswith(".") if is_dir else any(glob.fullmatch(path) for glob in globs)
 
 
+def _repeats(folder: Path, links: list[str], found: Collection[str]) -> list[str]:
+    """List the links whose target is a file the scan also found, whatever letter case the link spells it in.
+
+    @param folder (Path): the scanned folder.
+    @param links (list[str]): the relative paths of the found links.
+    @param found (Collection[str]): the relative path of every found file.
+    @return (list[str]): the links to leave out.
+    """
+    files: dict[str, list[str]] = {}
+    for path in set(found).difference(links):
+        files.setdefault(_fold_name(path), []).append(path)
+    real = os.path.realpath(folder)
+    out = []
+    for path in links:
+        try:
+            target = os.path.realpath(folder / path)
+            spelled = files.get(_fold_name(os.path.relpath(target, real).replace(os.sep, "/")), [])
+            if any(os.path.samefile(target, folder / file) for file in spelled):
+                out.append(path)
+        except (OSError, ValueError):
+            continue
+    return out
+
+
 def scan_folder(folder: Path, globs: list[Glob]) -> FolderScan:
-    """Find the files under a folder whose relative path matches a glob, skipping hidden, ignored, and unreadable ones.
+    """Find the files under a folder whose relative path matches a glob, skipping hidden, ignored, and unreadable ones
+    and links to a file it also finds.
 
     @param folder (Path): the folder.
     @param globs (list[Glob]): the compiled globs.
@@ -2111,13 +2137,16 @@ def scan_folder(folder: Path, globs: list[Glob]) -> FolderScan:
     """
     scan = FolderScan()
     lead, outer, excluded, unread, _depends = outer_rules(str(folder))
-    scan.unreadable += [("", f"{name} above it is a link, over 64 KiB, or cannot be read") for name in unread]
+    for name in unread:
+        limit = "4 MiB" if name.endswith("config file") else "64 KiB"
+        scan.unreadable.append(("", f"{name} above it is a link, over {limit}, or cannot be read"))
     if excluded and not unread:
         scan.unreadable.append(("", "an ignore rule above it excludes it"))
     if excluded or unread:
         return scan
     at = lead + "/" if lead else ""
     masked = False
+    links: list[str] = []
     pending: list[tuple[Path, str, list[Rule]]] = [(folder, "", outer)]
     while pending:
         directory, prefix, rules = pending.pop()
@@ -2157,11 +2186,29 @@ def scan_folder(folder: Path, globs: list[Glob]) -> FolderScan:
                     scan.failed.append(path)
             if info is not None and stat.S_ISREG(info.st_mode):
                 scan.found[path] = (info.st_mtime_ns, info.st_size)
+                if entry.is_symlink():
+                    links.append(path)
             else:
                 scan.kept.add(path)
+    for path in _repeats(folder, links, scan.found) if links else ():
+        del scan.found[path]
     if masked and not scan.found and not scan.failed and not scan.unreadable and not scan.named:
         scan.unreadable.append(("", "an ignore rule excludes every file it would sync"))
     return scan
+
+
+def _disk_name(real: str) -> str:
+    """Get the name of a real directory as its parent lists it, which differs in letter case on some file systems.
+
+    @param real (str): the real path.
+    @return (str): the name as stored on disk.
+    """
+    parent, name = os.path.split(real)
+    try:
+        names = os.listdir(parent)
+    except OSError:
+        return name
+    return name if name in names else next((n for n in names if n.casefold() == name.casefold()), name)
 
 
 def _shown_name(path: str) -> str:
@@ -2268,7 +2315,7 @@ async def sync_files(
     if scan.unreadable:
         given["remove_missing"] = False
     real = os.path.realpath(folder)
-    name = os.path.basename(real)
+    name = _disk_name(real)
     prefix = f"{name}/" if name else ""
     kept = scan.kept if given.get("remove_missing") is True else ()
     sources: dict[str, str | None] = dict.fromkeys(prefix + p for p in kept if not _is_blank(p) and not _has_control(p))

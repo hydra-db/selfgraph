@@ -381,6 +381,25 @@ it("reads the word after --watch as the directory", () => {
   ]);
 });
 
+it.skipIf(process.platform === "win32")("keeps watching a folder that is removed for a while", async () => {
+  const folder = join(dir, "watch-away");
+  mkdirSync(folder);
+  writeFileSync(join(folder, "a.md"), "Alice works at Acme.");
+  const lines = watchFolder(open({ extraction: "regex" }), folder, { glob: [], watch: true, watchInterval: 0.01 });
+  try {
+    expect((await lines.next()).value).toMatch(/^watching /);
+    expect((await lines.next()).value).toMatch(/^added watch-away\/a\.md/);
+    rmSync(folder, { recursive: true });
+    const next = lines.next();
+    await new Promise((done) => setTimeout(done, 60));
+    mkdirSync(folder);
+    writeFileSync(join(folder, "b.md"), "Bob knows Carol.");
+    expect((await next).value).toMatch(/^added watch-away\/b\.md/);
+  } finally {
+    await lines.return(undefined);
+  }
+});
+
 it("logs a failed sync while watching and keeps going", async () => {
   const folder = join(dir, "watch-fail");
   mkdirSync(folder);

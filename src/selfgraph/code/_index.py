@@ -78,7 +78,9 @@ PARSE_WORKERS = max(1, min(4, os.cpu_count() or 1))
 IMPACT_TYPES = ("CALLS", "CONSTRUCTS", "REFERENCES")
 _DECLARATIONS = frozenset(DATA["types"].values())
 _LAPSING = {"CALL_SITE": "unresolved", "EXPOSES": "resolution"}
-_KEPT_SKIPS = frozenset({"not_selected", "no_grammar", "grammar_missing", "unreadable", "source_taken"})
+_KEPT_SKIPS = frozenset(
+    {"not_selected", "no_grammar", "grammar_missing", "unreadable", "source_taken", "merge_conflict"}
+)
 
 
 def _retired(path: str, warnings: list[InsertWarning], retired: int, reason: str) -> list[InsertWarning]:
@@ -404,7 +406,19 @@ class Code:
         for model in selected_models:
             model.source.context = model.source.source_id in taken
         project = ProjectModel(roots=real, names=prefixes, files=models, configs=found.configs)
-        assign_ids(project)
+        kept = {model.source.source_id for model in selected_models if not model.source.context} | {
+            s.path for s in skipped if s.reason in _KEPT_SKIPS
+        }
+        unreadable = [n.path for n in notices if n.code == "unreadable_directory"]
+        unreadable.extend(s.path for s in skipped if s.reason == "unreadable")
+        unreadable_dirs = tuple(path if not path or path.endswith("/") else f"{path}/" for path in unreadable)
+        gone = {
+            eid: path
+            for eid, path in indexed.items()
+            if path not in kept and not any(d == "" or path.startswith(d) for d in unreadable_dirs)
+        }
+        parsed_paths = {model.source.source_id for model in models}
+        assign_ids(project, {eid for eid, path in indexed.items() if eid not in gone and path not in parsed_paths})
         edges: dict[str, list[ResolvedEdge]] = {}
         for edge in await self._stored_edges(models, await asyncio.to_thread(resolve, project)):
             edges.setdefault(edge.source_id, []).append(edge)
@@ -419,18 +433,15 @@ class Code:
                     f"code index exceeds {bound} {kind}; index a narrower folder or raise the {kind} limit"
                 )
         commits = await asyncio.to_thread(_work_tree_commits, real)
-        kept = {model.source.source_id for model in models} | {s.path for s in skipped if s.reason in _KEPT_SKIPS}
-        unreadable = [n.path for n in notices if n.code == "unreadable_directory"]
-        unreadable.extend(s.path for s in skipped if s.reason == "unreadable")
-        unreadable_dirs = tuple(path if not path or path.endswith("/") else f"{path}/" for path in unreadable)
-        gone = {
-            eid: path
-            for eid, path in indexed.items()
-            if path not in kept and not any(d == "" or path.startswith(d) for d in unreadable_dirs)
-        }
         files: list[CodeFile] = []
         warnings: list[InsertWarning] = []
         out = (files, warnings, skipped)
+        if remove_missing and selected_models and indexed and set(indexed.values()) <= set(gone.values()):
+            message = (
+                f"every file an earlier run indexed is retired, {len(set(indexed.values()))} in all, as when a "
+                "subfolder or a file:// URL of the same code is indexed; index the earlier root to keep them"
+            )
+            warnings.append(InsertWarning(code="code_root_changed", message=message))
         await self._write(facts, gone, out)
         if remove_missing:
             await self._remove(list(dict.fromkeys(gone.values())), out)

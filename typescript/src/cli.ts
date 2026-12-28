@@ -192,6 +192,7 @@ const JSON_VALUE =
 const ISO = "ISO 8601 such as 2021, 2021-06, or 2021-06-01T09:00, no offset means UTC, or relative such as 7d";
 const EXPLAIN = "give each score its parts: word match, substring, phrase, embedding, and rerank";
 const AT_COMMIT = "read the code graph as indexed at this git commit, or at its nearest indexed ancestor";
+const MERMAID_EDGES = 500;
 const NO_SCHEMA = "no schema set; pass --schema FILE or SELFGRAPH_SCHEMA";
 const STDIO_NOTE =
   "selfgraph mcp: serving MCP over stdio, waiting for a client on stdin; run `selfgraph install` to set up an agent " +
@@ -326,15 +327,41 @@ class Text {
 }
 
 /**
+ * Note on stderr when a Mermaid diagram holds more edges than Mermaid draws by default.
+ *
+ * @param cmd (Command): the command being run.
+ * @param text (string): the flowchart text.
+ * @param flag (string): the flag that bounds the diagram.
+ * @return (string): the text.
+ */
+function mermaidNote(cmd: { optsWithGlobals(): GlobalOptions }, text: string, flag: string): string {
+  const edges = text.split(" -->|").length - 1;
+  if (edges > MERMAID_EDGES) {
+    note(
+      cmd,
+      `the diagram has ${edges} edges and Mermaid draws at most ${MERMAID_EDGES} by default; ` +
+        `use --format dot or a lower ${flag}`,
+    );
+  }
+  return text;
+}
+
+/**
  * Render a neighbors or path walk as --format asks: the result as JSON, or a diagram's text.
  *
  * @param result (NeighborsResult | PathResult): the walk.
  * @param format (DiagramFormat): json, mermaid, or dot.
+ * @param cmd (Command): the command being run.
  * @return (NeighborsResult | PathResult | Text): the result, or its diagram.
  */
-function drawn(result: NeighborsResult | PathResult, format: DiagramFormat): NeighborsResult | PathResult | Text {
+function drawn(
+  result: NeighborsResult | PathResult,
+  format: DiagramFormat,
+  cmd: { optsWithGlobals(): GlobalOptions },
+): NeighborsResult | PathResult | Text {
   if (format === "json") return result;
-  return new Text(format === "mermaid" ? neighborsMermaid(result) : neighborsDot(result));
+  if (format === "mermaid") return new Text(mermaidNote(cmd, neighborsMermaid(result), "--limit"));
+  return new Text(neighborsDot(result));
 }
 
 /**
@@ -3138,7 +3165,8 @@ export function buildParser(): Command<[], GlobalOptions> {
                     max_nodes: o.maxNodes,
                   })
                 ).subgraph;
-          const text = format === "mermaid" ? subgraphMermaid(subgraph) : subgraphDot(subgraph);
+          const text =
+            format === "mermaid" ? mermaidNote(cmd, subgraphMermaid(subgraph), "--max-nodes") : subgraphDot(subgraph);
           if (file === undefined || file === "-") return new Text(text);
           writeCliFile(file, `${text}\n`, "diagram", "file");
           return { file, entities: subgraph.entities.length, relations: subgraph.relations.length };
@@ -3475,6 +3503,7 @@ export function buildParser(): Command<[], GlobalOptions> {
             at_commit: o.atCommit,
           }),
           o.format,
+          cmd,
         ),
       ),
     );
@@ -3499,6 +3528,7 @@ export function buildParser(): Command<[], GlobalOptions> {
             known_at: o.knownAt,
           }),
           o.format,
+          cmd,
         ),
       ),
     );

@@ -390,6 +390,7 @@ WarningCode = Literal[
     "outcome_in_alternatives",
     "stored_kept",
     "type_not_stored",
+    "code_root_changed",
 ]
 WARNING_HINTS: dict[str, str] = {
     "unknown_entity_type": (
@@ -544,6 +545,11 @@ WARNING_HINTS: dict[str, str] = {
         "`code.index` skipped files because no grammar is installed for their language. The message names each such "
         'language with its file count. Install them with `pip install "selfgraph[code]"` in Python, or '
         "`web-tree-sitter` and the grammar packages of your languages in TypeScript."
+    ),
+    "code_root_changed": (
+        "`code.index` retired every file an earlier run indexed, as happens when the same code is indexed from a "
+        "subfolder or as a `file://` URL, since paths are relative to the root. Index the root the earlier run used. "
+        "Nothing to fix if the old files are gone on purpose."
     ),
     "credential_file_readable": (
         "A user config file that holds a credential can be read by other users on this machine. Run `chmod 600` on "

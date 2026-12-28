@@ -130,6 +130,52 @@ def test_a_case_only_rename_retires_the_old_path(tmp_path, remove_missing):
     assert statuses(run(g.code.index(str(root)))) == {}
 
 
+def test_a_file_with_merge_conflict_markers_is_skipped_and_keeps_its_last_index(tmp_path):
+    root = tree(tmp_path, {"a.py": "def f():\n    return 1\n"})
+    g = fresh_graph("code-conflict")
+    run(g.code.index(str(root)))
+    conflict = "<<<<<<< HEAD\ndef f():\n    return 1\n=======\ndef f():\n    return 2\n>>>>>>> other\n"
+    (root / "a.py").write_text("x = 1\n" + conflict, encoding="utf-8")
+    result = run(g.code.index(str(root)))
+    skip = ("a.py", "merge_conflict", "line 2 starts a merge conflict; resolve it and index again")
+    assert ([(s.path, s.reason, s.message) for s in result.skipped], statuses(result), result.notices) == (
+        [skip],
+        {},
+        [],
+    )
+    assert current(g, "CONTAINS") == [("file:a.py", "function:a.py:f")]
+
+
+def test_a_conflicted_file_keeps_its_ids_from_a_path_that_differs_only_in_case(tmp_path):
+    root = tree(tmp_path, {"Util.py": "def f():\n    return 1\n"})
+    if (root / "util.py").exists():
+        pytest.skip("the file system ignores case")
+    (root / "util.py").write_text("def f():\n    return 2\n", encoding="utf-8")
+    g = fresh_graph("code-twin")
+    run(g.code.index(str(root)))
+    held = [("file:util.py", "function:util.py:f"), ("file:util.py#2", "function:util.py#2:f")]
+    assert current(g, "CONTAINS") == held
+    (root / "Util.py").write_text("<<<<<<< HEAD\n=======\n>>>>>>> other\n", encoding="utf-8")
+    (root / "util.py").write_text("\n\ndef f():\n    return 3\n", encoding="utf-8")
+    assert statuses(run(g.code.index(str(root)))) == {"util.py": "updated"}
+    assert current(g, "CONTAINS") == held
+    places = [run(g.entities.get(eid)).properties for _, eid in held]
+    assert [(p["path"], p["line"]) for p in places] == [("Util.py", 1), ("util.py", 3)]
+
+
+def test_a_run_that_retires_every_file_an_earlier_root_indexed_warns(tmp_path):
+    root = tree(tmp_path / "app", {"a.py": "x = 1\n", "src/b.py": "y = 2\n"})
+    g = fresh_graph("code-root")
+    assert "code_root_changed" not in [w.code for w in run(g.code.index(str(root))).warnings]
+    narrowed = run(g.code.index(str(root / "src")))
+    assert statuses(narrowed) == {"a.py": "removed", "b.py": "added", "src/b.py": "removed"}
+    assert [w.message for w in narrowed.warnings if w.code == "code_root_changed"] == [
+        "every file an earlier run indexed is retired, 2 in all, as when a subfolder or a file:// URL of the same "
+        "code is indexed; index the earlier root to keep them"
+    ]
+    assert "code_root_changed" not in [w.code for w in run(g.code.index(str(root / "src"))).warnings]
+
+
 def test_a_source_another_insert_stored_under_a_code_path_is_never_retired(tmp_path):
     root = tree(tmp_path, {"app.py": "def main():\n    pass\n", "b.py": "def b():\n    pass\n"})
     g = fresh_graph("code-taken")

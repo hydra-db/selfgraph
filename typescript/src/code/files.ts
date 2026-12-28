@@ -14,6 +14,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { maskUri, ValidationError } from "../errors.js";
 import { normalizeSourceText } from "../ids.js";
+import { realTarget } from "../internal/filePath.js";
 import { comparePy, isPlainObject, pyRepr } from "../internal/py.js";
 import { CODE_LIMITS, type CodeLimits, type CodeNotice, type CodeSkip } from "../models.js";
 import { checkOptions, requireInt, typeName } from "../validate.js";
@@ -45,6 +46,7 @@ export const SKIPPED_NAMES: ReadonlySet<string> = new Set([
 const IGNORE_FILES = [".gitignore", ".selfgraphignore"] as const;
 export const SKIPPED_RULES = parseRules([...SKIPPED_NAMES].join("\n"), "");
 const GENERATED = /(?:\.min\.[cm]?js|\.d\.[cm]?ts|\.generated\.[jt]sx?)$/i;
+const CONFLICT = [/^<{7}(?: |$)/gm, /^={7}$/gm, /^>{7}(?: |$)/gm];
 const IGNORE_FILE_BYTES = 65_536;
 const GIT_CONFIG_BYTES = 4 << 20;
 const CONFIG_BYTES = 262_144;
@@ -128,6 +130,25 @@ export function limitsOf(value: unknown): CodeLimits {
     out[key as keyof CodeLimits] = count;
   }
   return out;
+}
+
+/**
+ * Find the merge conflict markers git leaves in a file: <<<<<<<, then =======, then >>>>>>>, each at a line start.
+ *
+ * @param text (string): the file text, with LF line endings.
+ * @return (number | null): the line of the first <<<<<<< marker, or null when the file holds no conflict.
+ */
+function conflictLine(text: string): number | null {
+  let at = 0;
+  let first: number | null = null;
+  for (const marker of CONFLICT) {
+    marker.lastIndex = at;
+    const found = marker.exec(text);
+    if (found === null) return null;
+    at = found.index + found[0].length;
+    first ??= found.index;
+  }
+  return text.slice(0, first!).split("\n").length;
 }
 
 /**
@@ -321,7 +342,7 @@ function gitRules(root: string): [Rule[], string[], string[]] {
  * @return ([string, Rule[], boolean, string[], string[]]): the folder's path relative to the repository root ("" outside a repository or at its root); the global excludes, info/exclude, and ancestor ignore file rules with bases relative to that root; whether the folder or a directory above it is ignored; the ignore files that could not be read; and the path of each file the rules depend on, whether it exists or not.
  */
 export function outerRules(folder: string): [string, Rule[], boolean, string[], string[]] {
-  const real = realpathSync(folder);
+  const real = realTarget(resolve(folder));
   let root = real;
   while (!lexists(join(root, ".git"))) {
     if (dirname(root) === root) return ["", [], false, [], []];
@@ -607,6 +628,11 @@ export async function walk(roots: string[], prefixes: string[], options: WalkOpt
         text = normalizeSourceText(UTF8.decode(data));
       } catch {
         skip(sourceId, "not_utf8", "the file is not valid UTF-8 text");
+        continue;
+      }
+      const line = conflictLine(text);
+      if (line !== null) {
+        skip(sourceId, "merge_conflict", `line ${line} starts a merge conflict; resolve it and index again`);
         continue;
       }
       addBytes(out, data.length, limits);

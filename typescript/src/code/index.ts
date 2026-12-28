@@ -62,6 +62,30 @@ import { resolve } from "./resolve.js";
 import { type CodeEndpointsOptions, type CodeUnusedOptions, codeEndpoints, codeUnused } from "./unused.js";
 
 /**
+ * Warn when a run retires every file an earlier run indexed, as a subfolder or a file URL of the same code does.
+ *
+ * @param stored (Map<string, string>): each indexed file id with its path.
+ * @param gone (Map<string, string>): each file id this run retires with its path.
+ * @param removeMissing (boolean): whether the run retires the files it did not find.
+ * @param parsed (number): the files the run parsed.
+ * @return (InsertWarning[]): the code_root_changed warning, or nothing.
+ */
+function rootChanged(
+  stored: Map<string, string>,
+  gone: Map<string, string>,
+  removeMissing: boolean,
+  parsed: number,
+): InsertWarning[] {
+  const earlier = new Set(stored.values());
+  const retiring = new Set(gone.values());
+  if (!removeMissing || !parsed || !earlier.size || ![...earlier].every((path) => retiring.has(path))) return [];
+  const message =
+    `every file an earlier run indexed is retired, ${earlier.size} in all, as when a ` +
+    "subfolder or a file:// URL of the same code is indexed; index the earlier root to keep them";
+  return [{ code: "code_root_changed", message, source_id: null, chunk_id: null, merge_id: null }];
+}
+
+/**
  * Replace a file's per-relation fact_retired_by_source warnings with one that counts them.
  *
  * @param path (string): the file's source id.
@@ -164,7 +188,14 @@ const LAPSING: Readonly<Record<string, "unresolved" | "resolution">> = {
   CALL_SITE: "unresolved",
   EXPOSES: "resolution",
 };
-const KEPT_SKIPS = new Set(["not_selected", "no_grammar", "grammar_missing", "unreadable", "source_taken"]);
+const KEPT_SKIPS = new Set([
+  "not_selected",
+  "no_grammar",
+  "grammar_missing",
+  "unreadable",
+  "source_taken",
+  "merge_conflict",
+]);
 const INDEX_KEYS = keysOf<CodeIndexOptions>({
   ref: true,
   languages: true,
@@ -587,7 +618,20 @@ export class Code {
     const foreign = new Set(taken);
     for (const model of chosen) model.source.context = foreign.has(model.source.source_id);
     const project = { roots: real, names: prefixes, files: parsed, configs: found.configs };
-    assignIds(project);
+    const kept = new Set([...ids, ...skipped.filter((s) => KEPT_SKIPS.has(s.reason)).map((s) => s.path)]);
+    const unreadableDirs = [
+      ...notices.filter((n) => n.code === "unreadable_directory"),
+      ...skipped.filter((s) => s.reason === "unreadable"),
+    ].map(({ path }) => (!path || path.endsWith("/") ? path : `${path}/`));
+    const gone = new Map(
+      [...stored].filter(([, path]) => !kept.has(path) && !unreadableDirs.some((d) => d === "" || path.startsWith(d))),
+    );
+    const read = new Set(parsed.map((model) => model.source.source_id));
+    const held = [...stored].filter(([id, path]) => !gone.has(id) && !read.has(path));
+    assignIds(
+      project,
+      held.map(([id]) => id),
+    );
     const edges = new Map<string, ResolvedEdge[]>();
     for (const edge of await this.storedEdges(parsed, resolve(project))) {
       edges.set(edge.source_id, [...(edges.get(edge.source_id) ?? []), edge]);
@@ -608,20 +652,10 @@ export class Code {
       }
     }
     const commits = withUserConfig((config) => real.map((root) => workTreeCommit(root, config)));
-    const kept = new Set([
-      ...models.map((model) => model.source.source_id),
-      ...skipped.filter((s) => KEPT_SKIPS.has(s.reason)).map((s) => s.path),
-    ]);
-    const unreadableDirs = [
-      ...notices.filter((n) => n.code === "unreadable_directory"),
-      ...skipped.filter((s) => s.reason === "unreadable"),
-    ].map(({ path }) => (!path || path.endsWith("/") ? path : `${path}/`));
-    const gone = new Map(
-      [...stored].filter(([, path]) => !kept.has(path) && !unreadableDirs.some((d) => d === "" || path.startsWith(d))),
-    );
     const files: CodeFile[] = [];
     const warnings: InsertWarning[] = [];
     const out: RunOutput = { files, warnings, skipped };
+    warnings.push(...rootChanged(stored, gone, removeMissing, chosen.length));
     await this.write(facts, gone, out);
     if (removeMissing) await this.remove([...new Set(gone.values())], out);
     await this.mark(chosen, commits, patterns);

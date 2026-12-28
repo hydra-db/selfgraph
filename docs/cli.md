@@ -494,7 +494,13 @@ edges follow in relation id order, so both SDKs print the same text. The start
 is marked (Mermaid class `start`, DOT `style=bold`), and on `path` so is the end
 (class `finish`, `peripheries=2`). Mermaid labels write `"`, `#`, `&`, `<`, `>`,
 brackets, `|`, backticks, and control characters as `#code;` entities. DOT labels
-escape `\`, `"`, and line breaks with a backslash.
+escape `\`, `"`, and line breaks with a backslash. Direction marks, zero-width
+characters, and other invisible characters become `#code;` in Mermaid and a shown
+`\uXXXX` in DOT, as in `retrieve` context. When `path` finds nothing, the diagram
+starts with the comment line `no path was found`. Mermaid draws at most 500 edges
+by default, so a larger `--format mermaid` diagram, here or from `export mermaid`,
+adds a note on stderr that suggests `--format dot` or a lower `--limit` or
+`--max-nodes`.
 
 | Flag | Command | Default | Meaning |
 |------|---------|---------|---------|
@@ -520,13 +526,13 @@ selfgraph --store kuzu --uri graph.kuzu sync notes --remove-missing --watch --wa
 
 Syncs the files under `DIR` with
 [`insert.sync`](inserting.md#keeping-a-folder-in-sync). A file's source id is
-the name of `DIR`, a slash, and its path inside `DIR` with forward slashes, such
+the name of `DIR` as it is on disk, in its stored letter case, a slash, and its path inside `DIR` with forward slashes, such
 as `notes/meetings/jan.md` for `meetings/jan.md` inside a `DIR` named `notes`. Two folders that each hold a `README.md` keep two sources, and moving
 `DIR` elsewhere keeps its source ids.
 
 | Flag | Default | Meaning |
 |------|---------|---------|
-| `--glob PATTERN` | `**/*.md` and `**/*.txt` | Files to sync, repeatable. `**/` matches any number of directories, while `*` and `?` stay within one name, so `*.md` matches only the top level. A leading `./` is ignored and a backslash reads as a slash, so `.\notes\*.md` means `notes/*.md`. Matching takes time linear in the path length, whatever the glob. |
+| `--glob PATTERN` | `**/*.md` and `**/*.txt` | Files to sync, repeatable. `**/` matches any number of directories, while `*` and `?` stay within one name, so `*.md` matches only the top level. A leading `./` is ignored and a backslash reads as a slash, so `.\notes\*.md` means `notes/*.md`. Matching is case sensitive, so `**/*.md` skips `B.MD`; add `--glob '**/*.MD'` for those. Matching takes time linear in the path length, whatever the glob. |
 | `--remove-missing` | | Retire the sources an earlier sync of `DIR` wrote for files now gone or ignored, such as a deleted file. A file still on disk keeps its source, even when `--glob` no longer matches it. |
 | `--dry-run` | | List the sources that would be `added`, `updated`, and `removed`, and the `unchanged` count, with no LLM call and no write. |
 | `--force` | | Extract every file again, even when its text and extraction settings are unchanged. |
@@ -539,7 +545,8 @@ as `notes/meetings/jan.md` for `meetings/jan.md` inside a `DIR` named `notes`. T
 
 - Hidden directories, whose names start with `.`, are skipped. Hidden files,
   such as `.draft.md`, are synced when a glob matches them. A link to a file
-  is followed, a link or a Windows junction to a directory is not.
+  is followed, a link or a Windows junction to a directory is not. A link to a
+  file that `DIR` also syncs is skipped, so the file counts as one source.
 - Files and directories that a `.gitignore` or `.selfgraphignore` file in `DIR`
   or below it excludes are skipped, as in [`code index`](code.md), so a
   gitignored `private/` or `*.local.md` is never read or sent to the LLM. With

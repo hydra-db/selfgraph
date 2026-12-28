@@ -1,4 +1,13 @@
-import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -121,6 +130,54 @@ describe.skipIf(!available("python"))("incremental code index", () => {
     expect(await current(g, "CALLS")).toEqual([]);
     expect(await current(g, "CONTAINS")).toHaveLength(2);
     expect(statuses(await g.code.index(root))).toEqual({});
+  });
+
+  it("skips a file with merge conflict markers and keeps its last index", async () => {
+    const root = tree(join(dir, "conflict"), { "a.py": "def f():\n    return 1\n" });
+    const g = open();
+    await g.code.index(root);
+    const conflict = "<<<<<<< HEAD\ndef f():\n    return 1\n=======\ndef f():\n    return 2\n>>>>>>> other\n";
+    writeFileSync(join(root, "a.py"), `x = 1\n${conflict}`);
+    const result = await g.code.index(root);
+    const skip = ["a.py", "merge_conflict", "line 2 starts a merge conflict; resolve it and index again"];
+    expect([result.skipped.map((s) => [s.path, s.reason, s.message]), statuses(result), result.notices]).toEqual([
+      [skip],
+      {},
+      [],
+    ]);
+    expect(await current(g, "CONTAINS")).toEqual(["file:a.py -> function:a.py:f"]);
+  });
+
+  it("keeps the ids of a conflicted file from a path that differs only in case", async (ctx) => {
+    const root = tree(join(dir, "twin"), { "Util.py": "def f():\n    return 1\n" });
+    if (existsSync(join(root, "util.py"))) ctx.skip();
+    writeFileSync(join(root, "util.py"), "def f():\n    return 2\n");
+    const g = open();
+    await g.code.index(root);
+    const held = ["file:util.py -> function:util.py:f", "file:util.py#2 -> function:util.py#2:f"];
+    expect(await current(g, "CONTAINS")).toEqual(held);
+    writeFileSync(join(root, "Util.py"), "<<<<<<< HEAD\n=======\n>>>>>>> other\n");
+    writeFileSync(join(root, "util.py"), "\n\ndef f():\n    return 3\n");
+    expect(statuses(await g.code.index(root))).toEqual({ "util.py": "updated" });
+    expect(await current(g, "CONTAINS")).toEqual(held);
+    const places = await Promise.all(["util.py", "util.py#2"].map((path) => g.entities.get(`function:${path}:f`)));
+    expect(places.map((e) => [e!.properties.path, e!.properties.line])).toEqual([
+      ["Util.py", 1],
+      ["util.py", 3],
+    ]);
+  });
+
+  it("warns when a run retires every file an earlier root indexed", async () => {
+    const root = tree(join(dir, "app"), { "a.py": "x = 1\n", "src/b.py": "y = 2\n" });
+    const g = open();
+    expect((await g.code.index(root)).warnings.map((w) => w.code)).not.toContain("code_root_changed");
+    const narrowed = await g.code.index(join(root, "src"));
+    expect(statuses(narrowed)).toEqual({ "a.py": "removed", "b.py": "added", "src/b.py": "removed" });
+    expect(narrowed.warnings.filter((w) => w.code === "code_root_changed").map((w) => w.message)).toEqual([
+      "every file an earlier run indexed is retired, 2 in all, as when a subfolder or a file:// URL of the same " +
+        "code is indexed; index the earlier root to keep them",
+    ]);
+    expect((await g.code.index(join(root, "src"))).warnings.map((w) => w.code)).not.toContain("code_root_changed");
   });
 
   it("never retires a source another insert stored under a code path", async () => {
