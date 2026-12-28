@@ -15,7 +15,7 @@ import secrets
 import signal
 import socket
 import sys
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -41,7 +41,16 @@ from ..errors import SelfGraphError, ValidationError, install_command, internal_
 from ..extraction.chunking import Chunking
 from ..ids import MAX_SAFE_INTEGER, _has_control, _has_surrogate, _require_namespace, type_name
 from ..llm.base import summarize_error
-from ..models import ContextEvidence, Stance, Status, check_options, did_you_mean, suggest_key, validation_error
+from ..models import (
+    ContextEvidence,
+    ContextKind,
+    Stance,
+    Status,
+    check_options,
+    did_you_mean,
+    suggest_key,
+    validation_error,
+)
 from ..resolution import ResolverMode
 from ..resources._common import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT
 from ..resources.maintenance import check_prune
@@ -94,13 +103,35 @@ _log = logging.getLogger("selfgraph.mcp")
 __all__ = ["configure", "close", "build_server", "run_stdio", "run_http", "TOOLS"]
 
 
-class _Evidence(list[ContextEvidence]):
+_HeldRecord = tuple[ContextKind, str, str]
+
+
+class _Evidence(list[_HeldRecord]):
     def __init__(self) -> None:
-        """A session's numbered evidence, the graph it last switched to, and the lock that runs its numbered retrieves
-        one at a time."""
+        """A session's numbered evidence as (kind, id, text) in number order, the one copy kept of each record, the
+        graph it last switched to, and the lock that runs its numbered retrieves one at a time."""
         super().__init__()
+        self.kept: dict[_HeldRecord, _HeldRecord] = {}
         self.lock = asyncio.Lock()
         self.graph: SelfGraph | None = None
+
+    def hold(self, evidence: Iterable[ContextEvidence]) -> None:
+        """Hold a numbered retrieve's records in number order, sharing one copy of a record already held.
+
+        @param evidence (Iterable[ContextEvidence]): the records, numbered on from the last one held.
+        @return (None): nothing.
+        """
+        for r in evidence:
+            record = (r.kind, r.id, r.text)
+            self.append(self.kept.setdefault(record, record))
+
+    def clear(self) -> None:
+        """Drop every record, so the next number is 1.
+
+        @return (None): nothing.
+        """
+        super().clear()
+        self.kept.clear()
 
 
 @dataclass
@@ -1577,7 +1608,7 @@ async def retrieve(
             explain=explain,
         )
         if held.graph is None or held.graph is g:
-            held.extend(result.evidence or ())
+            held.hold(result.evidence or ())
     if _pinned_namespace(_state.settings or settings_from_env()):
         result.similar = []
     data = to_jsonable(result)
@@ -1596,7 +1627,11 @@ async def check_citations(answer: str) -> dict[str, Any]:
     held = _session_evidence.get(_state.evidence)
     if not held:
         raise ValidationError("no numbered retrieve in this session; call retrieve with numbered true first")
-    return to_jsonable(_check_citations(answer, held))
+    return to_jsonable(
+        _check_citations(
+            answer, [{"n": n, "kind": kind, "id": id, "text": text} for n, (kind, id, text) in enumerate(held, 1)]
+        )
+    )
 
 
 async def search(

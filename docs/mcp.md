@@ -596,7 +596,8 @@ reply leaves it out. The other tools list a plain object.
 server session the numbers continue: a second numbered `retrieve` starts after the
 last number the first returned, so every number names one record. Numbered
 `retrieve` calls a client sends in parallel run one at a time, so they still
-get distinct numbers.
+get distinct numbers. A record returned again gets a new number and its earlier
+numbers stay valid, but the server keeps one copy of it.
 `check_citations` checks an answer against all the evidence numbered
 `retrieve` calls returned in the session. Each client session, over stdio or
 [HTTP](#over-http), keeps its own. `use_namespace` and `configure()` clear it.
