@@ -215,6 +215,11 @@ real path. Symlinks to a folder are not affected.
   `unknown_key`, so write `read_only: true`.
 - An MCP token must be ASCII. Before: the server started with a token such as `töken`.
   After: it stops with `invalid_setting`, so make one with `openssl rand -hex 32`.
+- `selfgraph sync` and MCP `sync_folder` leave unchanged sources out of `sources`. Before: one record
+  for each. After: `counts.unchanged` has their number, and a source's `result` no longer repeats
+  `source_diff`. Pass `--full-result` (`full_result`) for the old JSON.
+- `insert.sync` gives one `fact_retired_by_source` warning per source, with a count. Before: one for
+  each retired relation. After: read the ids from `source_diff.retired`.
 - With a schema that gives `Manager` the parent `Person`, a type filter now includes
   subtypes. Before: `entities.list(type="Person")` left managers out. After: it returns
   them too, so check `entity.type == "Person"` where you want only that type.

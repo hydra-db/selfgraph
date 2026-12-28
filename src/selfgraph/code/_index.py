@@ -81,7 +81,7 @@ def _retired(path: str, warnings: list[InsertWarning], retired: int, reason: str
     @param reason (str): why, after the source id, such as "no longer states them".
     @return (list[InsertWarning]): the other warnings, then the count, if any relation was retired.
     """
-    kept = [w for w in warnings if w.code != "fact_retired_by_source"]
+    kept = [w for w in warnings if w.code != "fact_retired_by_source" or not w.message.startswith("relation ")]
     if retired:
         noun = "1 relation was" if retired == 1 else f"{retired} relations were"
         message = f"{noun} retired: source {path} {reason}; its source_diff.retired lists them"
