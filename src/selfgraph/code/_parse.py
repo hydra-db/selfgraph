@@ -40,6 +40,7 @@ _VERB_PATH = re.compile(r"([A-Z]+) +(/.*)", re.S)
 _CHAIN_VERBS = ("get", "post", "put", "patch", "delete")
 _ORIGIN = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]*:)?//[^/?#]*")
 _UNTIL_QUERY = re.compile(r"[^?#]*")
+_CLOSER = re.compile(r"(?<=[^\s{;])(?<!->)(?<!\*/)[ \t](?=\})")
 _DIRECTIVE = re.compile(r"[ \t]*#[ \t]*(if|ifdef|ifndef|elif|elifdef|elifndef|else|endif)(?![A-Za-z0-9_])")
 _USING = re.compile(
     r"using[ \t\r\n]+((?:[A-Za-z_][A-Za-z0-9_]*[ \t\r\n]*::[ \t\r\n]*)+([A-Za-z_][A-Za-z0-9_]*))[ \t\r\n]*;"
@@ -64,8 +65,11 @@ def _grammar(language: str) -> tuple[Language, Query] | None:
     t = tables(language)
     parts = []
     for name, key in (("decl", "declarations"), ("call", "calls"), ("import", "imports")):
-        if t.get(key):
-            parts.append("[" + " ".join(f"({node})" for node in t[key]) + "] @" + name)
+        nodes = [node for node in t.get(key, {}) if lang.id_for_node_kind(node, True)]
+        plain = [node for node in nodes if not isinstance(t[key][node], dict) or "patterns" not in t[key][node]]
+        if plain:
+            parts.append("[" + " ".join(f"({node})" for node in plain) + "] @" + name)
+        parts.extend(pattern for node in nodes if node not in plain for pattern in t[key][node]["patterns"])
     return lang, tree_sitter.Query(lang, "\n".join(parts))
 
 
@@ -351,7 +355,11 @@ def _declaration(t: dict[str, Any], node: Node, text: _Text) -> tuple[str, str, 
             return None
         name, call = found
     elif "name" in spec:
-        name = node.child_by_field_name(spec["name"])
+        name = node
+        for field in spec["name"].split("."):
+            name = name.child_by_field_name(field) if name is not None else None
+        if name is not None and name.type == "string":
+            name = name.named_children[0]
     elif "name_types" in spec:
         name = _first_of(node, spec["name_types"])
     else:
@@ -391,7 +399,8 @@ def _callee(spec: dict[str, Any] | None, node: Node, text: _Text) -> str:
         if target is None or ("types" in spec and target.type not in spec["types"]):
             return ""
         name = text.node(target)
-        return "" if spec.get("capitalized") and not re.match(r"[A-Z]", _last_segment(name)) else name
+        capitalized = spec.get("capitalized") or (spec.get("element") and target.type == "identifier")
+        return "" if capitalized and not re.match(r"[A-Z]", _last_segment(name)) else name
     if spec is not None and "until" in spec:
         mark = _first_of(node, (spec["until"],))
         return text.data[node.start_byte : mark.end_byte].decode("utf-8") if mark is not None else ""
@@ -594,7 +603,7 @@ def _describe(t: dict[str, Any], node: Node, text: _Text, called: Callable[[Node
         nothing is known.
     """
     if node.type in t["calls"]:
-        callee = called(node)
+        callee = "" if (t["calls"][node.type] or {}).get("element") else called(node)
         return "call:" + callee if callee else ""
     if node.type == "class":
         found = re.match(r"(?a)class(?:\s+[A-Za-z_$][\w$]*)?\s+extends\s+([A-Za-z_$][\w$]*)\s*\{", text.node(node))
@@ -1384,6 +1393,18 @@ def _masked(t: dict[str, Any], text: str) -> str:
     return _unguarded(text) if t.get("preprocessor") else text
 
 
+def _closed(t: dict[str, Any], text: str) -> str:
+    """Put a ";" in place of the space before each brace that closes a one-line body, for a grammar that needs it.
+
+    @param t (dict[str, Any]): the language tables, whose "closers" patterns match the lines with such bodies.
+    @param text (str): the file text.
+    @return (str): the text, with the same offsets.
+    """
+    for pattern in t.get("closers", []):
+        text = re.sub(pattern, lambda line: _CLOSER.sub(";", line[0]), text)
+    return text
+
+
 def _first_branch(text: str) -> str:
     """Keep only the first branch of each conditional directive block, blanking the directives and the other branches.
 
@@ -1451,13 +1472,19 @@ def parse_file(source: SourceFile) -> FileModel:
     t = tables(source.language)
     data = source.text.encode("utf-8")
     text = _Text(source.text, data)
-    tree = tree_sitter.Parser(lang).parse(_masked(t, source.text).encode("utf-8"))
+    masked = _masked(t, source.text)
+    tree = tree_sitter.Parser(lang).parse(masked.encode("utf-8"))
     if tree is None:
         raise RuntimeError("the parser returned no tree")
     model = FileModel(source=source, lines=len(text.line_starts))
     root = tree.root_node
     if root.has_error:
         model.notices.extend(_errors(root, source.source_id))
+        closed = _closed(t, masked)
+        retried = tree_sitter.Parser(lang).parse(closed.encode("utf-8")) if closed != masked else None
+        left = _errors(retried.root_node, source.source_id) if retried is not None else model.notices
+        if retried is not None and len(left) < len(model.notices):
+            root, model.notices = retried.root_node, left
     roles: dict[int, tuple[Any, set[str]]] = {}
     for role, nodes in tree_sitter.QueryCursor(query).captures(root).items():
         for node in nodes:
@@ -1521,6 +1548,7 @@ def parse_file(source: SourceFile) -> FileModel:
                         signature=body.split("\n", 1)[0].rstrip()[: _LIMITS["signature"]],
                         excerpt=body[: _LIMITS["declaration"]],
                         stub=_stub(t, node, text),
+                        exported=isinstance(spec, dict) and "patterns" in spec,
                     )
                 )
                 if kind == "class":

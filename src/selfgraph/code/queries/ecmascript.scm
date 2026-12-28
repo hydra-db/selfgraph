@@ -4,6 +4,8 @@
 (shorthand_property_identifier_pattern) @local.definition
 (rest_pattern (identifier) @local.definition)
 (arrow_function parameter: (identifier) @local.definition)
+(assignment_expression right: (function_expression name: (identifier) @local.definition))
+(pair value: (function_expression name: (identifier) @local.definition))
 (method_definition "get" name: (property_identifier) @local.definition.field)
 
 (variable_declarator name: (identifier) @local.definition value: (_) @local.value)

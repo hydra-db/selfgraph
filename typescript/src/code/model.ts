@@ -19,6 +19,7 @@ export interface Declaration {
   signature: string;
   excerpt: string;
   stub: boolean;
+  exported?: boolean;
   id: string;
 }
 

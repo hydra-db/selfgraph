@@ -531,6 +531,7 @@ class File {
   readonly narrows: Binding[] = [];
   readonly typing: Binding[] = [];
   readonly spaces = new Map<string, Sym>();
+  readonly exports = new Map<string, Sym[]>();
   readonly scopes: Scope[];
   readonly scopeStarts: number[];
   readonly comprehensions: Set<string>;
@@ -548,6 +549,9 @@ class File {
     this.selfs = this.r.self ?? [];
     this.supers = this.r.super ?? [];
     this.syms = model.declarations.map((decl) => new Sym(this, decl));
+    for (const sym of this.syms) {
+      if (sym.decl.exported) this.exports.set(sym.name, [...(this.exports.get(sym.name) ?? []), sym]);
+    }
     this.order = [...this.syms].sort(
       (a, b) => a.decl.span.start - b.decl.span.start || b.decl.span.end - a.decl.span.end,
     );
@@ -746,7 +750,8 @@ class Resolver {
       const own = spans.get(`${decl.span.start}:${decl.span.end}`);
       if (own !== undefined) own.decl = sym;
       const parted = sym.parent !== null && TYPE_KINDS.has(sym.parent.kind);
-      if (decl.owner_type || (sym.kind === "method" && !parted && !loose) || (parted && f.r.traits)) continue;
+      if (decl.exported || decl.owner_type || (sym.kind === "method" && !parted && !loose) || (parted && f.r.traits))
+        continue;
       if (parted && f.r.package === "declared" && sym.kind === "method" && sym.name === sym.parent!.name) continue;
       let scope = this.scopeAt(f, decl.span.start);
       while (scope.parent !== null && scope.start >= decl.span.start && scope.end <= decl.span.end) {
@@ -1410,7 +1415,7 @@ class Resolver {
       let hit: Value | null;
       if (name === "default") {
         const exported = m.model.bindings.filter((b) => b.kind === "default").map((b) => b.name);
-        const held = exported[0] ?? (m.top.names.has(name) ? name : null);
+        const held = exported[0] ?? (m.top.names.has(name) || m.exports.has(name) ? name : null);
         hit = held !== null ? this.top(m, held, types) : null;
       } else {
         hit = this.top(m, name, types);
@@ -1422,7 +1427,7 @@ class Resolver {
   }
 
   /**
-   * What a file's top level binds under a name, including what it imports or re-exports and a returned table's fields.
+   * What a file gives another under a name: a function assigned to its CommonJS exports, else what its top level binds, including what it imports or re-exports and a returned table's fields.
    *
    * @param m (File): the file.
    * @param name (string): the name.
@@ -1430,6 +1435,8 @@ class Resolver {
    * @return (Value | null): the binding, or null.
    */
   top(m: File, name: string, types = false): Value | null {
+    const exported = types ? undefined : m.exports.get(name);
+    if (exported !== undefined) return exported.length === 1 ? ["sym", exported[0]!] : null;
     const entries = m.top.names.get(name) ?? [];
     const sym = pick(entries, types);
     if (sym !== null) return ["sym", sym];

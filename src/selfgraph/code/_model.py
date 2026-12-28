@@ -41,6 +41,7 @@ class Declaration:
     signature: str
     excerpt: str
     stub: bool = False
+    exported: bool = False
     id: str = ""
 
 

@@ -95,8 +95,8 @@ to check. Git output and URLs are omitted from errors.
 
 | Language | Id | Extensions | Declarations | Imports | Calls |
 |----------|----|------------|--------------|---------|-------|
-| TypeScript | `typescript`, `tsx` | `.ts` `.mts` `.cts`, `.tsx` | functions, generator functions, declared functions, classes, methods and method signatures, interfaces, type aliases, enums, namespaces, `const f = () => ...` and class fields holding a function | `import`, `export ... from`, `require()`, `import()` | calls, `new` |
-| JavaScript | `javascript` | `.js` `.jsx` `.mjs` `.cjs` | functions, classes, methods, `const f = () => ...`, class fields holding a function | same as TypeScript | calls, `new` |
+| TypeScript | `typescript`, `tsx` | `.ts` `.mts` `.cts`, `.tsx` | functions, generator functions, declared functions, classes, methods and method signatures, interfaces, type aliases, enums, namespaces, `const f = () => ...`, class fields holding a function, and functions assigned to `exports.f`, `module.exports.f`, or a key of `module.exports = {...}`, quoted or not | `import`, `export ... from`, `require()`, `import()` | calls, `new`, JSX elements whose name starts with a capital, such as `<Widget/>`, or is a member, such as `<ui.button/>` |
+| JavaScript | `javascript` | `.js` `.jsx` `.mjs` `.cjs` | functions, classes, methods, `const f = () => ...`, class fields holding a function, CommonJS exports as in TypeScript | same as TypeScript | calls, `new`, JSX elements as in TypeScript |
 | Python | `python` | `.py` `.pyi` | functions, classes; a function in a class is a method | `import`, `from ... import` | calls |
 | Java | `java` | `.java` | classes, records, interfaces, annotation types, enums, methods, constructors | `import` | method calls, `new` |
 | Go | `go` | `.go` | functions, methods (named by receiver type), structs, interfaces, other types | `import` | calls, exported composite literals |
@@ -119,6 +119,10 @@ C++ syntax, such as a class, a namespace, or a template. Export and annotation
 macros the grammar cannot parse, such as `class EXPORT Name` or a trailing
 `GUARDED_BY(mu)`, are read as blank space, and so are the directives of an `#if`
 block without an `#else`, so its body parses as plain code.
+
+A Kotlin file that does not parse as written is read again with a `;` before the
+closing brace of each body on one line, such as `class A { fun go() = 1 }`, which
+the grammar needs there.
 
 Swift (`.swift`), Dart (`.dart`), R (`.r`), and SQL (`.sql`) are recognized but
 not parsed yet: no grammar for them is published at one version on both PyPI and
@@ -296,6 +300,11 @@ its class, as in Java and C#. In those languages the walk also takes the
 `EXTENDS` relation between a class that declares no constructor and its bases, so a
 change to a base constructor reaches the code that builds such a subclass. With
 several bases it takes each one, whichever constructor runs.
+
+A call through a base type links only to the base's method, since the receiver's
+runtime type is not known. So `impact` on an override, such as `Child.run`, leaves
+out the callers of `Base.run` that may reach it. Run `impact` on the base method
+too to see them.
 
 ```python
 callers = await graph.code.impact("function:src/app/models.py:format_name")

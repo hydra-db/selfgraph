@@ -407,6 +407,10 @@ class _File:
         self.selfs: list[str] = self.r.get("self", [])
         self.supers: list[str] = self.r.get("super", [])
         self.syms = [_Sym(self, decl) for decl in model.declarations]
+        self.exports: dict[str, list[_Sym]] = {}
+        for sym in self.syms:
+            if sym.decl.exported:
+                self.exports.setdefault(sym.name, []).append(sym)
         self.order = sorted(self.syms, key=lambda s: (s.decl.span.start, -s.decl.span.end))
         self.arities = {(c.span.start, c.callee): c.args for c in model.calls}
         self.narrows: list[Binding] = []
@@ -547,7 +551,12 @@ class _Resolver:
             if own is not None:
                 own.decl = sym
             parted = sym.parent is not None and sym.parent.kind in TYPE_KINDS
-            if decl.owner_type or (sym.kind == "method" and not parted and not loose) or (parted and f.r.get("traits")):
+            if (
+                decl.exported
+                or decl.owner_type
+                or (sym.kind == "method" and not parted and not loose)
+                or (parted and f.r.get("traits"))
+            ):
                 continue
             if parted and f.r.get("package") == "declared" and sym.kind == "method" and sym.name == sym.parent.name:
                 continue
@@ -1139,7 +1148,7 @@ class _Resolver:
         for m in files:
             if name == "default":
                 exported = [b.name for b in m.model.bindings if b.kind == "default"]
-                held = exported[0] if exported else name if name in m.top.names else None
+                held = exported[0] if exported else name if name in m.top.names or name in m.exports else None
                 hit = self._top(m, held, types) if held is not None else None
             else:
                 hit = self._top(m, name, types)
@@ -1150,14 +1159,16 @@ class _Resolver:
         return found[0] if len(found) == 1 else None
 
     def _top(self, m: _File, name: str, types: bool = False) -> tuple[str, Any] | None:
-        """What a file's top level binds under a name, including what it imports or re-exports and a returned
-        table's fields.
+        """What a file gives another under a name: a function assigned to its CommonJS exports, else what its top
+        level binds, including what it imports or re-exports and a returned table's fields.
 
         @param m (_File): the file.
         @param name (str): the name.
         @param types (bool): whether the name is in a type position.
         @return (tuple[str, Any] | None): the binding, or None.
         """
+        if not types and name in m.exports:
+            return ("sym", m.exports[name][0]) if len(m.exports[name]) == 1 else None
         entries = m.top.names.get(name, [])
         sym = _pick(entries, types)
         if sym is not None:
