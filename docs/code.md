@@ -942,7 +942,7 @@ and `relations` the indexed files state, and the relations `retired`), and
 | `not_utf8` | The file is not valid UTF-8. |
 | `unreadable` | The file cannot be read. |
 | `unparsable` | The parser could not read the file. |
-| `merge_conflict` | The file holds merge conflict markers; the message names the line. |
+| `merge_conflict` | The file holds git conflict markers, lines starting with `<<<<<<<`, `=======`, and `>>>>>>>` in that order; the message names the line. |
 | `source_taken` | Another insert, such as `insert.text`, stored a source under the file's path. [Retire it](resources.md#sources) or store it under another id. |
 
 ## Incremental runs
@@ -998,7 +998,8 @@ From the command line, `selfgraph code index DIR --watch` indexes again each tim
 a file changes, including an ignore file above the root
 ([CLI](cli.md#code-index)), and `selfgraph code hook install`
 writes git hooks that index this working tree again after each commit, merge, and checkout
-([CLI](cli.md#code-hook-install)). The MCP `index_code` tool runs the same
+([CLI](cli.md#code-hook-install)). `git reset --hard`, `git stash pop`, and
+`git rebase --abort` run none of those hooks, so run `code index` after them. The MCP `index_code` tool runs the same
 index on local directories inside the server's working directory or, when the server is started with
 `--allow-remote-code`, remote git URLs ([MCP](mcp.md#indexing-code)).
 

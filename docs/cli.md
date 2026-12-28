@@ -215,6 +215,7 @@ last line break.
 | `code index DIR...` | Indexes source code into the graph, writing only the files that changed, once or with `--watch` until interrupted. See [`code index`](#code-index). |
 | `code commits [DIR...]` | Records the commits of git folders as sources linked to the code they change. See [`code commits`](#code-commits). |
 | `code hook install [DIR...]` | Writes git hooks that index the code again after each commit, merge, and checkout. See [`code hook install`](#code-hook-install). |
+| `code hook status` | Shows what each git hook runs in this working tree and how the last run ended. See [`code hook status`](#code-hook-status). |
 | `code impact ID` | Follows calls from a code entity, or with `--diff [RANGE]` from what a git range changes, transitively. See [`code impact`](#code-impact). |
 | `code unused` | Lists the functions and methods nothing calls, constructs, or references. See [`code unused`](#code-unused). |
 | `code endpoints ID` | Lists the endpoints whose handlers reach a code entity. See [`code endpoints`](#code-endpoints). |
@@ -313,7 +314,7 @@ instructions file.
 | `--global` | Write the user-level file instead of the project's. `vscode` has none. |
 | `--dry-run` | Print what would change and write nothing. |
 | `--check` | Print whether each file is `current`, `outdated`, `missing`, or a skill file you `edited`, then the command to run next, and write nothing. Exits 1 when a file is outdated or missing. The tool profile and any settings you added to the entry do not count as outdated. TypeScript also reports missing server packages. With `--session-hook`, the hook is checked too. Without `--url`, an entry that connects to a running server is checked at the address it holds. Not with `--dry-run` or `--remove`. |
-| `--remove` | Delete the `selfgraph` entry, the skill, the memory block, and the session hook, keeping the rest. A file left with nothing else is deleted, unless it is a symlink. Only the skill files install wrote are deleted, then the skill folder and its `skills/` folder if left empty. |
+| `--remove` | Delete the `selfgraph` entry, the skill, the memory block, and the session hook, keeping the rest. A file left with nothing else is deleted, unless it is a symlink. Only the skill files install wrote are deleted, then the skill folder and its `skills/` folder if left empty. Git hooks that [`code hook install`](#code-hook-install) wrote for the current working tree stay; a warning names them and the command that removes them. |
 | `--tools PROFILE` | Serve `core`, `write`, `admin`, or `all`. Default: the profile a `--global` entry already has, else `core`. |
 | `--read-only` | Serve only the read tools. A `--global` entry that already is stays read-only on a rerun. |
 | `--pin-namespace`, `--no-pin-namespace` | Write `SELFGRAPH_PIN_NAMESPACE=1` or `0` into the entry's `env`, to keep every session in `--namespace` or let a read-only server switch ([pinning](mcp.md#pinning-the-namespace)). |
@@ -785,8 +786,14 @@ from its own environment. It calls this install by its absolute path, so it runs
 or git client that lacks your virtual environment on `PATH`. It runs in the
 background, so a commit never waits for it and never fails because of it; its
 output goes to `selfgraph-hook.log` in the git folder, such as
-`.git/selfgraph-hook.log`, replaced on each run.
+`.git/selfgraph-hook.log`, a new file for each run that ends with `exit N`, the run's exit status.
 It prints one line per hook, such as `post-commit: wrote .git/hooks/post-commit`.
+
+Some git commands change files without running any of these hooks:
+`git reset --hard`, `git stash pop`, and `git rebase --abort`. The graph keeps
+the old code until the next commit, merge, or checkout, so run `code index`
+after them. While a merge or rebase stops on a conflict, a file with conflict
+markers is skipped as `merge_conflict` and keeps what was indexed for it before.
 
 The index runs only for the working tree you ran install in. Repositories that
 share a `core.hooksPath` folder, and the linked worktrees of one repository,
@@ -813,7 +820,8 @@ repository, run install again.
 - `--commits` also runs `code commits` on the same roots once `code index` is done.
 - `--remove` takes this working tree's line out, the block with its last line,
   and deletes a hook only when nothing but a shebang is left. Run it before you
-  delete a worktree.
+  delete a worktree. A hook that keeps other lines prints
+  `post-commit: removed the selfgraph lines from .git/hooks/post-commit`.
 - Outside a git working tree, with a `DIR` that is not a directory, or with a
   credential (`--auth`, `--llm-api-key`, or a URI with a user or password), it
   fails with exit code 2 before writing anything. Set the credential as a
@@ -822,6 +830,19 @@ repository, run install again.
   TypeScript writes the absolute paths of the Node and the `selfgraph` script
   that ran the install, so it runs that copy with its grammars, never downloads
   one, and never runs a copy that a checked out branch puts in `node_modules`.
+
+### `code hook status`
+
+```bash
+selfgraph code hook status
+```
+
+Prints one line per hook with the command it runs for this working tree, such as
+`post-commit: runs selfgraph code index . from .git/hooks/post-commit`, or
+`post-commit: not set in .git/hooks/post-commit`, or what keeps a damaged hook from being read, then how the newest run ended
+and where its log is: `last run: ok, log .git/selfgraph-hook.log`,
+`failed with exit N`, `still running or no exit status`, or `none`. Outside a
+git working tree it fails with exit code 2.
 
 ### `migrate`
 

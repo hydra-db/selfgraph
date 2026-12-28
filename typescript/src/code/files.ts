@@ -46,7 +46,7 @@ export const SKIPPED_NAMES: ReadonlySet<string> = new Set([
 const IGNORE_FILES = [".gitignore", ".selfgraphignore"] as const;
 export const SKIPPED_RULES = parseRules([...SKIPPED_NAMES].join("\n"), "");
 const GENERATED = /(?:\.min\.[cm]?js|\.d\.[cm]?ts|\.generated\.[jt]sx?)$/i;
-const CONFLICT = [/^<{7}(?: |$)/gm, /^={7}$/gm, /^>{7}(?: |$)/gm];
+const CONFLICT = [/(?<![^\n])<{7}(?![^ \n])/g, /(?<![^\n])={7}(?![^\n])/g, /(?<![^\n])>{7}(?![^ \n])/g];
 const IGNORE_FILE_BYTES = 65_536;
 const GIT_CONFIG_BYTES = 4 << 20;
 const CONFIG_BYTES = 262_144;
