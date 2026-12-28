@@ -222,6 +222,9 @@ point it at one this release has written to
 
 ## Python and TypeScript API
 
+- `store_contract` (`storeContract`) has a new case, `a_closed_store_refuses_calls`. Before: a
+  custom store could answer after `close()`. After: a read or write on it must raise
+  `StoreError` with code `store_closed`. A store without a `close()` passes the case.
 - `llm_tasks` cannot disable all four extraction passes. Before: `insert.text` stored nothing and
   the next sync retired the source's facts. After: the graph fails to open with `invalid_setting`,
   so set `extraction="regex"` or enable a pass.

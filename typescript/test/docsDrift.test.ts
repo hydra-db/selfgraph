@@ -1,6 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { expect, it } from "vitest";
 import { DEFAULT_SETTINGS } from "../src/index.js";
@@ -219,4 +221,23 @@ it.skipIf(SQLITE === undefined)("runs the tutorial's TypeScript steps and prints
   });
   expect(run.stderr).toBe("");
   expect(run.stdout).toBe([...tutorial.matchAll(/^```text\n(.*?)^```/gms)].map(([, out]) => out).join(""));
+});
+
+it.skipIf(SQLITE === undefined)("runs every TypeScript example that needs no LLM", () => {
+  const dir = new URL("../examples/", import.meta.url);
+  const failed = readdirSync(dir)
+    .filter((f) => f.endsWith(".mjs") && !/\bllm:/.test(readFileSync(new URL(f, dir), "utf8")))
+    .flatMap((f) => {
+      const cwd = mkdtempSync(join(tmpdir(), "selfgraph-example-"));
+      try {
+        const run = spawnSync(process.execPath, ["--no-warnings", fileURLToPath(new URL(f, dir))], {
+          cwd,
+          encoding: "utf8",
+        });
+        return run.status === 0 ? [] : [`${f}: ${run.stderr}`];
+      } finally {
+        rmSync(cwd, { recursive: true, force: true });
+      }
+    });
+  expect(failed).toEqual([]);
 });

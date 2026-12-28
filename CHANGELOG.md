@@ -25,6 +25,7 @@ under Unreleased here.
 - Derived ids drop more legal forms from organization names (`SAS`, `Pty`, `KK`, `BV`, `AB`, `Oy`, `SRL`, `SpA`, `Pvt`) and an apostrophe inside a word, so such a name gets a new id. Fuzzy matching keeps names apart when one has an extra word, such as `Windows 10` and `Windows 10 Pro` (#1987).
 - An empty `SELFGRAPH_*` variable counts as unset, except `SELFGRAPH_URI` and `SELFGRAPH_NAMESPACE`. So `SELFGRAPH_START_LOCAL=` no longer turns the local node off (#2006).
 - The id and name of a chained `CallSite` leave out the arguments and comments of the calls before it, such as `callsite:web.js:fetch().then` ([changed ids](docs/upgrading.md#changed-ids)) (#2063).
+- `store_contract` (`storeContract` in TypeScript) checks that a closed store raises `StoreError` with code `store_closed` on a read and a write (#2034).
 - The JSON of `selfgraph code index` and `code impact` holds at most 50 entries per list, short entities in `code impact`, and `counts` and `truncated`. `--full-result` prints everything (#2010).
 - Generated `create` helpers return the generated model, take typed endpoint ids, and refuse an undeclared property. A schema with a blank or stopword-only synonym, or a mapping with neither `source` nor `table`, is refused. `Schema.from_neo4j_ontology` refuses a list of labels and a `required` that is not a boolean (#2004).
 - The Ossie export uses the keys of the published schema: `concepts` instead of `ontology`, and each concept's `name` instead of `concept` (#1942).
