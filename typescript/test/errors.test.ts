@@ -267,6 +267,7 @@ describe("error codes", () => {
     await new SelfGraph(g.store, { namespace: versioned, schema: { version: "2" } }).entities.create("Ann", "Person");
     const outdated = new SelfGraph(g.store, { namespace: versioned, schema: { version: "1" } });
     const failing = { generate: () => Promise.reject(new Error("boom")) };
+    const limited = { generate: () => Promise.reject(Object.assign(new Error("slow down"), { statusCode: 429 })) };
     const resolver = { resolve: async () => ({ target_id: "person:nobody", confidence: 1, reason: "test" }) };
     const triggers: Record<string, () => unknown> = {
       credential_in_project: () =>
@@ -335,6 +336,7 @@ describe("error codes", () => {
       not_found: () => g.entities.delete("person:nobody"),
       already_exists: () => g.entities.create("Ada", "Person"),
       extraction_failed: () => new SelfGraph(g.store, { llm: failing }).insert.text("Ada."),
+      llm_rate_limited: () => new SelfGraph(g.store, { llm: limited }).insert.text("Ada."),
       llm_auth_failed: () => callProvider(401),
       llm_model_not_found: () => callProvider(404),
       invalid_llm_output: () =>

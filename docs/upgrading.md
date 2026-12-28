@@ -225,6 +225,13 @@ point it at one this release has written to
   After: it raises `ValidationError`, so list only the entities not chosen.
 - `selfgraph diff` prints times with `Z` instead of `+00:00`, and `diff --timeline` ends a relation
   line with its endpoints and type. Adjust a script that parses these lines.
+- Python sends `openai` with a `base_url` a `json_schema` response format. Before: a forced tool
+  call. After: a gateway that supports only tool calls fails, as it did in TypeScript, so use one
+  that takes `json_schema`.
+- TypeScript adds `/v1` to an Anthropic `base_url` that does not end in it. Before:
+  `http://gw/messages`. After: `http://gw/v1/messages`, as in Python.
+- The entities prompt asks to keep names in the language of the text. With an LLM, the next insert
+  or sync of a stored source extracts it again, so upgrade every host that syncs one graph together.
 - The `llm` and `all` extras of the Python package need `litellm>=1.108.1`. Before: `litellm>=1.40`.
   If your project pins an older `litellm`, raise the pin, or the install fails to resolve. If an
   environment ever had `litellm` 1.82.7, 1.82.8, or 1.107.0, which were published with malware,

@@ -595,6 +595,8 @@ export interface InsertResult {
   status: Outcome;
   /** Per record kind, how many records were created, updated, or unchanged. */
   outcomes: Record<string, Record<Outcome, number>>;
+  /** The input_tokens and output_tokens of the LLM calls, when the provider reported them. */
+  usage: Record<string, number> | null;
 }
 
 export type SyncStatus = "unchanged" | "added" | "updated" | "removed" | "failed";
@@ -1086,12 +1088,20 @@ export class SecretStr {
   }
 }
 
+const unwrapSecret = (v: string | SecretStr) => (v instanceof SecretStr ? v.getSecretValue() : v);
 const optSecret = nullable(
   z
-    .preprocess((v: string | SecretStr) => (v instanceof SecretStr ? v.getSecretValue() : v), z.string())
+    .preprocess(unwrapSecret, z.string())
     .refine((v) => v !== MASK, "the masked placeholder is not a key; pass the real key")
     .transform((v) => new SecretStr(v)),
 );
+const secretHeaders = z
+  .record(z.string(), z.preprocess(unwrapSecret, z.string()))
+  .refine(
+    (headers) => !Object.values(headers).includes(MASK),
+    "the masked placeholder is not a header value; pass the real value",
+  )
+  .transform((headers) => Object.fromEntries(Object.entries(headers).map(([k, v]) => [k, new SecretStr(v)])));
 
 export const LLMConfig = z
   .strictObject({
@@ -1104,6 +1114,9 @@ export const LLMConfig = z
     timeout: z.number().positive().nullable().default(LLM_DEFAULTS.timeout),
     concurrency: z.number().int().min(1).default(LLM_DEFAULTS.concurrency),
     max_tokens: z.number().int().min(1).nullable().default(null),
+    requests_per_minute: z.number().int().min(1).nullable().default(null),
+    extra_headers: secretHeaders.nullable().default(null),
+    extra_body: z.record(z.string(), z.unknown()).nullable().default(null),
   })
   .superRefine((config) => {
     requireMatchingPrefix(config.provider, config.model, config.base_url);
