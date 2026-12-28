@@ -315,12 +315,6 @@ export class SelfGraph {
    * @param store (GraphStore): the graph store.
    * @param options (SelfGraphOptions): the LLM, extraction instructions and prompts, a custom extractor, the namespace, an optional schema, the schema mode, the level that sets every capability's default tier, the max_tier cost cap, per-capability overrides (resolver, contradiction, extraction, seeds, rerank), an embedder for embedding seeds and reranking, and a reranker object that scores context records.
    */
-  /**
-   * Configure a graph and its defaults for inserts and queries.
-   *
-   * @param store - Backend that holds the graph.
-   * @param options - Namespace, schema, and capability defaults for this graph.
-   */
   constructor(store: GraphStore, options: SelfGraphOptions = {}) {
     checkOptions("SelfGraph", options, OPTION_KEYS);
     const namespace = options.namespace ?? DEFAULT_SETTINGS.namespace;
@@ -632,11 +626,16 @@ export class SelfGraph {
    * List the history stored in the known-time window (since, until], defaulting until to now.
    *
    * @param since (DateTimeInput): exclusive lower bound, with no offset read as UTC.
-   * @param until (DateTimeInput | null): inclusive upper bound, or now.
+   * @param until (DateTimeInput | DiffOptions | null): inclusive upper bound, or now; the options may come here instead.
    * @param options (DiffOptions): entity, to keep only the changes that involve this entity id; limit, the most changes in one page (1 to 1000) in timeline order; cursor, the next_cursor of a previous page of the same window and entity, whose until applies when until is null, and whose since and until replace a relative since or until so every page keeps one window.
    * @return (GraphDiff): entities created; relations added, revised, retired, certified, and uncertified; preferences added, revised, and retired; decisions created and updated; merges and unmerges; source versions added; entities and relations deleted; next_cursor when a later page holds more.
    */
-  async diff(since: DateTimeInput, until?: DateTimeInput | null, options: DiffOptions = {}): Promise<GraphDiff> {
+  async diff(
+    since: DateTimeInput,
+    until?: DateTimeInput | DiffOptions | null,
+    options: DiffOptions = {},
+  ): Promise<GraphDiff> {
+    if (isPlainObject(until)) [until, options] = [null, { ...until, ...options }];
     checkOptions("diff", options, DIFF_KEYS);
     const at = now();
     const start = parseTime(since, "since", at);
@@ -665,7 +664,7 @@ export class SelfGraph {
     return traced(
       "selfgraph.retrieve",
       { "selfgraph.namespace": this.graph.namespace },
-      () => abortable(options, (rest) => this.graph.tracked(() => retrieve(this.graph, query, rest), true)),
+      () => abortable(options ?? {}, (rest) => this.graph.tracked(() => retrieve(this.graph, query, rest), true)),
       retrieveAttributes,
     );
   }
@@ -747,7 +746,7 @@ export class SelfGraph {
     return traced(
       "selfgraph.search",
       { "selfgraph.namespace": this.graph.namespace },
-      () => abortable(options, (rest) => this.graph.tracked(() => search(this.graph, query, rest), true)),
+      () => abortable(options ?? {}, (rest) => this.graph.tracked(() => search(this.graph, query, rest), true)),
       searchAttributes,
     );
   }
@@ -762,7 +761,7 @@ export class SelfGraph {
    * @return (NeighborsResult): the start, each entity reached with its distance, the relations walked, and whether limit cut the list; throws NotFoundError when the entity does not exist.
    */
   async neighbors(entityId: string, options: NeighborsOptions = {}): Promise<NeighborsResult> {
-    const run = () => this.graph.tracked(() => listNeighbors(this.graph, entityId, options), true);
+    const run = () => this.graph.tracked(() => listNeighbors(this.graph, entityId, options ?? {}), true);
     return traced("selfgraph.neighbors", { "selfgraph.namespace": this.graph.namespace }, run, neighborsAttributes);
   }
 

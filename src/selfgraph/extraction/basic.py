@@ -15,7 +15,7 @@ from ..errors import LLM_HINT, shell_command
 from ..models import EntityInput, Extraction, InsertWarning, ParsedDocument
 from .extractor import _FALLBACK_TYPE, LLMExtractor, _RelOut, _WarningSink, log_partial_failures
 
-_log = logging.getLogger("selfgraph")
+_log = logging.getLogger(__name__)
 
 __all__ = ["NERExtractor", "NoExtractor"]
 

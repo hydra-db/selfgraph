@@ -63,7 +63,7 @@ PropertyType = Literal["string", "integer", "float", "boolean", "datetime", "jso
 SchemaMode = Literal["off", "warn", "strict"]
 ContradictionMode = Literal["off", "warn", "supersede", "llm"]
 
-_log = logging.getLogger("selfgraph")
+_log = logging.getLogger(__name__)
 _T = TypeVar("_T")
 
 

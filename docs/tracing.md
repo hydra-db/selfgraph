@@ -8,7 +8,10 @@ pip install "selfgraph[otel]"     # Python: opentelemetry-api
 npm install @opentelemetry/api    # TypeScript: an optional peer
 ```
 
-Without the API package nothing is traced and nothing fails. SelfGraph only
+Without the API package nothing is traced and nothing fails. In TypeScript the
+same holds when the app's copy of `@opentelemetry/api` is older than the one
+SelfGraph loads: the API refuses the older global provider, so the spans are
+dropped without an error. Keep one version of the package in the app. SelfGraph only
 calls the API with the tracer `selfgraph`. You set up the SDK and an exporter;
 until you do, the spans cost next to nothing and go nowhere.
 
@@ -34,8 +37,9 @@ trace.setGlobalTracerProvider(
 ```
 
 The CLI and the MCP server run the same code, so they emit the same spans once a
-provider is set, for example by `opentelemetry-instrument selfgraph mcp` in Python,
-or in Node by putting the setup above in `tracing.mjs` and running
+provider is set, for example by `opentelemetry-instrument selfgraph mcp` in Python
+(`opentelemetry-instrument` comes with `pip install opentelemetry-distro`, which the
+`otel` extra does not install), or in Node by putting the setup above in `tracing.mjs` and running
 `NODE_OPTIONS=--import=./tracing.mjs selfgraph mcp`. Both flush the spans a batch
 processor still holds before they exit; the Node CLI waits at most two seconds for
 the exporter.
@@ -44,10 +48,10 @@ the exporter.
 
 | Span | Wraps | Attributes |
 |------|-------|------------|
-| `selfgraph.insert.text` | `insert.text` | `selfgraph.entities`, `selfgraph.relations`, `selfgraph.preferences`, `selfgraph.decisions`, `selfgraph.merges`, `selfgraph.warnings`, and `selfgraph.tier.<name>` for each tier in the result |
+| `selfgraph.insert.text` | `insert.text` | `selfgraph.entities`, `selfgraph.relations`, `selfgraph.preferences`, `selfgraph.decisions`, `selfgraph.merges`, `selfgraph.warnings`, and `selfgraph.tier.extraction`, `selfgraph.tier.resolution`, and `selfgraph.tier.contradiction` for the tiers in the result |
 | `selfgraph.insert.facts` | `insert.facts` | the same as `insert.text` |
 | `selfgraph.insert.sync` | `insert.sync` | `selfgraph.sources`, `selfgraph.sources.added`, `.updated`, `.unchanged`, `.removed`, and `selfgraph.warnings` |
-| `selfgraph.retrieve` | `retrieve` | `selfgraph.seeds`, `selfgraph.entities`, `selfgraph.relations`, `selfgraph.hubs`, `selfgraph.tier.seeds`, `selfgraph.tier.traversal` |
+| `selfgraph.retrieve` | `retrieve` | `selfgraph.seeds`, `selfgraph.entities`, `selfgraph.relations`, `selfgraph.hubs`, `selfgraph.tier.seeds`, `selfgraph.tier.traversal`, `selfgraph.tier.rerank` |
 | `selfgraph.search` | `search` | `selfgraph.hits`, `selfgraph.entities`, `selfgraph.passages`, `selfgraph.tier.seeds`, `selfgraph.tier.rerank` |
 | `selfgraph.neighbors` | `neighbors` | `selfgraph.entities`, `selfgraph.relations`, `selfgraph.truncated` |
 | `selfgraph.find_path` | `find_path` (`findPath`) | `selfgraph.found`, `selfgraph.steps` |

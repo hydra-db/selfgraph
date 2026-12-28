@@ -53,6 +53,7 @@ import type {
   Preference,
   Relation,
   RelationConflict,
+  RetrievalReason,
   RetrievalResult,
   ScoreParts,
   SearchHit,
@@ -96,7 +97,11 @@ export async function flagsPartial<T extends { truncated?: boolean }>(read: () =
 }
 
 /** Explain an empty read. @param store (GraphPrimitives): reader. @param ns (string): namespace. @param fallback (string): populated reason. @return (Promise<string>): reason. */
-async function emptyReason(store: GraphPrimitives, ns: string, fallback: string): Promise<string> {
+async function emptyReason<T extends string>(
+  store: GraphPrimitives,
+  ns: string,
+  fallback: T,
+): Promise<T | "empty_graph"> {
   if (store.seedCandidates) return fallback;
   const counts = await Promise.all(
     [L_ENTITY, L_SOURCE, L_TRACE].map((label) => store.matchNodes(ns, label, { limit: 1 })),
@@ -1594,7 +1599,7 @@ function searchable(query: string): boolean {
  * @param query (string): the query.
  * @param seeds (SeedTier): the seeding tier that ran.
  * @param asOf (ops.AsOf | null): the time the read was made at, or null for now.
- * @return (Promise<string>): "no_terms", "stored_later", or "no_seeds_matched".
+ * @return (Promise<RetrievalReason>): "no_terms", "stored_later", or "no_seeds_matched".
  */
 async function unseeded(
   graph: GraphAccess,
@@ -1603,7 +1608,7 @@ async function unseeded(
   query: string,
   seeds: SeedTier,
   asOf: ops.AsOf | null,
-): Promise<string> {
+): Promise<RetrievalReason> {
   if (asOf !== null) {
     const words = searchTokens(codeWords(query));
     if (
@@ -4075,7 +4080,7 @@ async function run(
   const [context, records] = fitContext(format, { subgraph, records: admitted }, prompt, budgetTokens, countTokens);
   const evidence = records.flatMap(({ score: _, n, ...rest }) => (n === null ? [] : [{ n, ...rest }]));
 
-  const reason = records.length
+  const reason: RetrievalReason | null = records.length
     ? null
     : !seedsScored.length
       ? await emptyReason(store, ns, await unseeded(graph, store, ns, query ?? "", seeds, asked))

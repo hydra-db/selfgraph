@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 
 from ._context import ContextFormat, ContextRenderer
 from ._diagram import neighbors_dot, neighbors_mermaid
+from ._log import install_fallback
 from .citations import check_citations
 from .client import SelfGraph
 from .contradiction import Verdict
@@ -428,3 +429,5 @@ __all__ = [
     "TransientError",
     "__version__",
 ]
+
+install_fallback()

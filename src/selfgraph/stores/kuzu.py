@@ -23,7 +23,7 @@ from decimal import InvalidOperation
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
-from .._cypher_guard import cypher_rows_error, cypher_timeout_error, timeout_ms
+from .._cypher_guard import cypher_rows_error, cypher_timeout_error, referenced_params, timeout_ms
 from .._execution import _ACTIVE
 from .._ops import _PAGE, _batches
 from .._serde import L_ENTITY, L_WRITE_GENERATION
@@ -62,7 +62,7 @@ if TYPE_CHECKING:
 
 __all__ = ["KuzuStore"]
 
-_log = logging.getLogger("selfgraph")
+_log = logging.getLogger(__name__)
 _T = TypeVar("_T")
 
 
@@ -617,6 +617,8 @@ class KuzuStore(AutoCommitStore):
             a second store on the path must not pass different values.
         @return (None): nothing.
         """
+        if "\x00" in path:
+            raise ValidationError("path cannot hold a NUL character", field="uri")
         name = type(self).__name__
         installed = self.package not in sys.modules and importlib.util.find_spec(self.package) is not None
         loaded = next((p for p, native in _NATIVE.items() if p != self.package and native in sys.modules), None)
@@ -1096,6 +1098,7 @@ class KuzuStore(AutoCommitStore):
         """
         if _non_empty_statements(query) > 1:
             raise StoreError(_MULTI_STATEMENT.format(self.engine))
+        referenced_params(query, params)
         _require_typed_params(params, self.engine)
         await self._flush_writes()
         return await self._execute(query, params, raw=True, timeout=timeout, max_rows=max_rows)

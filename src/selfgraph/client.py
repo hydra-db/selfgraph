@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import warnings
 import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from concurrent.futures import Future
@@ -153,7 +154,7 @@ _TX_RETRY_MAX_DELAY = 1.0
 _CLOSE_WAIT = 30.0
 _LEXICAL_NOTE = "the check is lexical; embedding seeds may still find what the missing terms ask about"
 
-_log = logging.getLogger("selfgraph")
+_log = logging.getLogger(__name__)
 _UNISOLATED_WARNED: weakref.WeakValueDictionary[int, Any] = weakref.WeakValueDictionary()
 _STORE_HOLDS: dict[int, int] = {}
 
@@ -949,6 +950,16 @@ class SelfGraph:
             at = _ops.parse_as_of(as_of, known, valid_from, valid_to, valid_mode, stored=True)
         held = self._schedule if getattr(self.store, "seed_candidates", None) is None else None
         return await _ops.read_at(reader, self.namespace, at, held)
+
+    def __del__(self) -> None:
+        """Warn when a graph is dropped without close(), naming its store."""
+        if not getattr(self, "_closed", True):
+            warnings.warn(
+                f"SelfGraph on {type(self.store).__name__} was not closed; call close() or use async with",
+                ResourceWarning,
+                stacklevel=1,
+                source=self,
+            )
 
     async def close(self) -> None:
         """Wait for running reads and writes, close the store if no other open SelfGraph holds it; later calls fail."""

@@ -10,7 +10,7 @@ from .ids import type_name
 if TYPE_CHECKING:
     from .schema import EntityType, RelationType, Schema
 
-_log = logging.getLogger("selfgraph")
+_log = logging.getLogger(__name__)
 
 IMPORT_TYPES = {
     "STRING": "string",

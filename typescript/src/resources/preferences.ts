@@ -212,6 +212,7 @@ export class Preferences extends Resource {
   async update(id: string, options: PreferenceUpdateOptions = {}): Promise<Preference> {
     checkOptions("preferences.update", options, UPDATE_KEYS);
     ops.validateOwnId("preference", id);
+    ops.requireNonNull(options, ["strength", "properties", "event_time"], ops.PREFERENCE_CLEARABLE);
     const eventTime = parseTime(options.event_time, "event_time");
     return this.graph.write((tx, ns) =>
       ops.updatePreference(tx, ns, id, {

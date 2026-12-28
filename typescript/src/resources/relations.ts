@@ -91,6 +91,7 @@ const LIST_KEYS = keysOf<RelationListOptions>({
   valid_to: true,
   valid_mode: true,
 });
+const NULL_KEEPS = ["set_properties", "event_time", "evidence"];
 const UPDATE_KEYS = keysOf<RelationUpdateOptions>({
   set_properties: true,
   remove_properties: true,
@@ -315,6 +316,7 @@ export class Relations extends Resource {
   async update(id: string, options: RelationUpdateOptions = {}): Promise<Relation> {
     checkOptions("relations.update", options, UPDATE_KEYS);
     ops.validateOwnId("relation", id);
+    ops.requireNonNull(options, NULL_KEEPS);
     const args = updateArgs(options, this.redact);
     await this.graph.ensureReady();
     const { contradiction, caps } = this.graph.contradictionFor(null, this.graph.schema);
@@ -356,6 +358,7 @@ export class Relations extends Resource {
     const pairs = ops.splitUpdates(updates).map(([id, options]) => {
       checkOptions("relations.updateMany", options, UPDATE_KEYS);
       ops.validateOwnId("relation", id);
+      ops.requireNonNull(options, NULL_KEEPS);
       return [id as string, updateArgs(options as RelationUpdateOptions, this.redact)] as const;
     });
     if (!pairs.length) return [];

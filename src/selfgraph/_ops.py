@@ -161,7 +161,7 @@ _TYPE_PREFIXES = 64
 _RELATION_ID_BATCH = 256
 _EXISTS_BATCH = 256
 _KEY_READS = 4
-_log = logging.getLogger("selfgraph")
+_log = logging.getLogger(__name__)
 _T = TypeVar("_T")
 _Version = TypeVar("_Version", bound=Relation | Preference)
 _WRITE_GENERATION_SLOTS = 16
@@ -1931,16 +1931,24 @@ async def missing_entity(runner: GraphPrimitives, ns: str, eid: str) -> NotFound
     @param ns (str): namespace.
     @param eid (str): the missing entity id.
     @return (NotFoundError): the error, naming the namespace, and the survivor and merge id of a live merge that
-        absorbed the id, or else the suggestion when an id is close.
+        absorbed the id, or that it was deleted, or else the suggestion when an id is close.
     """
-    try:
-        merges = await _nodes_where(runner, ns, L_MERGE, "absorbed_id", [eid])
-    except StoreError:
-        merges = []
+
+    async def held(label: str, field: str, **filters: Any) -> list[dict[str, Any]]:
+        """Read the nodes that name the id, or none from a store that cannot."""
+        try:
+            return await _nodes_where(runner, ns, label, field, [eid], **filters)
+        except StoreError:
+            return []
+
+    merges = await held(L_MERGE, "absorbed_id")
     live = sorted((m for m in merges if not m.get("reverted_at")), key=lambda m: (m["created_at"], m["id"]))
     if live:
         survivor, mid = live[-1]["survivor_id"], live[-1]["id"]
         message = f"Entity {eid!r} does not exist in namespace {ns!r}; it was merged into {survivor!r} by merge {mid}"
+        return NotFoundError("Entity", eid, message, namespace=ns)
+    if await held(L_TOMBSTONE, "target_id", equals={"kind": "entity"}):
+        message = f"Entity {eid!r} does not exist in namespace {ns!r}; it was deleted"
         return NotFoundError("Entity", eid, message, namespace=ns)
     kind, _, name = eid.partition(":")
     ids: dict[str, None] = {}
@@ -2324,7 +2332,8 @@ async def create_entity(
     stored = await runner.get_node(ns, L_ENTITY, eid)
     held = decode_entity(stored) if stored else None
     if held is not None and not held.placeholder:
-        raise ConflictError("Entity", eid)
+        same = "" if held.name == name else f" as {held.name!r}, which has the same id as {name!r}"
+        raise ConflictError("Entity", eid, f"Entity {eid!r} already exists{same}")
     ts = now()
     props = encode_entity_props(
         ns=ns,

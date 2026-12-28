@@ -28,7 +28,7 @@ from .models import (
 if TYPE_CHECKING:
     from .schema import PropertySpec, Schema
 
-_log = logging.getLogger("selfgraph")
+_log = logging.getLogger(__name__)
 
 OSSIE_VERSION = "0.3.0.dev0"
 _OSSIE_TYPES = {

@@ -285,7 +285,7 @@ _DecOut = DecisionOut
 _DecisionsOut = DecisionsOut
 
 
-_log = logging.getLogger("selfgraph")
+_log = logging.getLogger(__name__)
 
 
 def log_partial_failures(warnings: list[InsertWarning]) -> None:

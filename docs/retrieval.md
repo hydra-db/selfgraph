@@ -15,7 +15,7 @@ print(result.context)
 
 | Field | Holds |
 |-------|-------|
-| `reason` | `None` (`null` in TypeScript) when any record reached the context, whatever the format; otherwise `empty_graph`, `no_terms`, `stored_later`, `no_seeds_matched`, or `no_visible_context`. |
+| `reason` | `None` (`null` in TypeScript) when any record reached the context, whatever the format; otherwise `empty_graph`, `no_terms`, `stored_later`, `no_seeds_matched`, or `no_visible_context` (TypeScript type `RetrievalReason`; `SearchReason` for `search`). |
 | `query`, `strategy` | The query and strategy used. |
 | `tiers` | The [tier](tiers.md#which-tier-ran) that ran for each step, as `{seeds, traversal, rerank}`, such as `{"seeds": "bm25", "traversal": "bfs", "rerank": "off"}`. |
 | `seeds` | The seed entities as `{id, score, matched, entity}`, best first. `matched` lists the query words the entity holds, empty for a seed found another way. With `explain=True`, each also has `parts`; see [score parts](#score-parts). |

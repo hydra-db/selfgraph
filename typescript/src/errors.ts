@@ -19,7 +19,7 @@ export const HINTS = {
   embedder_required:
     "The `embeddings` seeds or rerank tier needs an embedder. Pass one with the SDK's `embedder` option. Do not switch to another tier unless the user asks.",
   schema_required:
-    "Strict schema mode, exporting the schema, or suggesting what it lacks needs a schema. Pass one: the `schema` option, `--schema`, or a schema stored in the namespace. Do not switch to schema mode `warn` unless the user asks.",
+    "Strict schema mode, exporting the schema, or suggesting what it lacks needs a schema. Pass one: the `schema` option, or `--schema` when you start the CLI or MCP server. Or store one in the namespace, which a graph or server opened later without a schema loads: the first write of a graph opened with a schema stores it. Do not switch to schema mode `warn` unless the user asks.",
   schema_violation:
     "The write contains facts that do not match the strict schema. Correct the types, properties, endpoints, or relation counts identified in the message and retry the write. Ask the user before changing the schema or its mode.",
   schema_outdated:
@@ -176,7 +176,7 @@ export const WARNING_HINTS: Readonly<Record<string, string>> = {
   rows_folded:
     "Differing entity or relation rows in one insert share an id, so they were stored as one and later properties won. Give each row its own `id` to keep them apart, or merge the rows yourself.",
   extraction_partial_failure:
-    "Some extraction calls or items failed, and the rest was inserted. The message names the failure, the source, and the chunk. Insert that chunk again once the cause is fixed.",
+    "Some extraction calls or items failed, and the rest was inserted. The message names the failure, the source, and the chunk. Once the cause is fixed, run the same insert again: it extracts the incomplete version again, so the failed chunks are retried.",
   dropped_reserved_relation:
     "A relation or decision step used a reserved type, so it was dropped. Use another relation type.",
   prompts_ignored:
@@ -384,6 +384,18 @@ export class ObjectError extends SelfGraphError {
   ) {
     super(message || `${object_type} ${pyRepr(object_id)} ${state}`);
   }
+}
+
+/**
+ * Whether a caught value is an SDK error of this build, or of the ESM or CommonJS build this one is not.
+ *
+ * @param exc (unknown): the caught value.
+ * @return (boolean): true for an SDK error, whose code and retryable can be read.
+ */
+export function isSelfGraphError(exc: unknown): exc is SelfGraphError {
+  if (exc instanceof SelfGraphError) return true;
+  const { code, retryable } = (exc instanceof Error ? exc : {}) as { code?: unknown; retryable?: unknown };
+  return typeof code === "string" && Object.hasOwn(HINTS, code) && typeof retryable === "boolean";
 }
 
 export class NotFoundError extends ObjectError {
