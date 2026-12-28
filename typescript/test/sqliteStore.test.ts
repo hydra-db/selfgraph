@@ -96,9 +96,30 @@ async function storeWithEdges(namespaces: string[], edges: Edge[]): Promise<SQLi
   return store;
 }
 
-async function storedEdges(store: SQLiteStore, ns: string): Promise<Set<string>> {
-  const rows = await store.matchEdges(ns, { from_label: "Entity" });
-  return new Set(rows.map((e) => String([e.type, e.from_id, e.to_id])));
+function storedEdges(store: SQLiteStore, ns: string): Set<string> {
+  const { db } = store as unknown as { db: { prepare: (sql: string) => { all: (ns: string) => Edge[] } } };
+  const rows = db.prepare("SELECT etype, from_id, to_id FROM edges WHERE ns = ?").all(ns);
+  return new Set(rows.map((row) => String(Object.values(row))));
+}
+
+async function storedEntities(store: SQLiteStore, ns: string): Promise<Set<unknown>> {
+  return new Set((await store.matchNodes(ns, "Entity")).map((n) => n.id));
+}
+
+async function failSecondEdgeDelete(store: SQLiteStore, work: () => Promise<void>): Promise<void> {
+  const raw = store as unknown as RawSqlite;
+  const execute = raw.execute;
+  let deletes = 0;
+  raw.execute = function (sql, params = [], write = false) {
+    if (sql.startsWith("DELETE FROM edges ")) deletes += 1;
+    if (deletes === 2) throw new Error("boom");
+    return execute.call(this, sql, params, write);
+  };
+  try {
+    await expect(work()).rejects.toThrow(/^boom$/);
+  } finally {
+    raw.execute = execute;
+  }
 }
 
 it("raises missing_package on a Node older than 22.13", () => {
@@ -357,8 +378,8 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     ];
     const store = await storeWithEdges(["sq", "other"], [...TOUCHING_A, ...others]);
     const seen = await recorded(store, () => store.deleteEdgesTouchingByType("sq", "Entity", "a", "LINKS"));
-    expect(await storedEdges(store, "sq")).toEqual(new Set(others.map(String)));
-    expect(await storedEdges(store, "other")).toEqual(new Set([...TOUCHING_A, ...others].map(String)));
+    expect(storedEdges(store, "sq")).toEqual(new Set(others.map(String)));
+    expect(storedEdges(store, "other")).toEqual(new Set([...TOUCHING_A, ...others].map(String)));
     const plans = seen.flatMap(([sql, params]) =>
       (store as unknown as RawSqlite).db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params),
     );
@@ -371,20 +392,43 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
 
   it("keeps every edge of an entity when the delete at its second end fails", async () => {
     const store = await storeWithEdges(["sq"], TOUCHING_A);
-    const raw = store as unknown as RawSqlite;
-    const execute = raw.execute;
-    let calls = 0;
-    raw.execute = function (sql, params = [], write = false) {
-      calls += 1;
-      if (calls === 2) throw new Error("boom");
-      return execute.call(this, sql, params, write);
-    };
-    try {
-      await expect(store.deleteEdgesTouchingByType("sq", "Entity", "a", "LINKS")).rejects.toThrow(/^boom$/);
-    } finally {
-      raw.execute = execute;
-    }
-    expect(await storedEdges(store, "sq")).toEqual(new Set(TOUCHING_A.map(String)));
+    await failSecondEdgeDelete(store, () => store.deleteEdgesTouchingByType("sq", "Entity", "a", "LINKS"));
+    expect(storedEdges(store, "sq")).toEqual(new Set(TOUCHING_A.map(String)));
+    await store.close();
+  });
+
+  it("deletes the edges at each end of several entities through that end's index", async () => {
+    const edges: Edge[] = [
+      ...TOUCHING_A,
+      ["LINKS", "a", "c"],
+      ["LINKS", "c", "b"],
+      ["LIKES", "c", "a"],
+      ["LINKS", "c", "c"],
+    ];
+    const store = await storeWithEdges(["sq", "other"], edges);
+    const seen = await recorded(store, () => store.deleteNodes("sq", "Entity", ["a", "b"]));
+    expect(storedEdges(store, "sq")).toEqual(new Set(["LINKS,c,c"]));
+    expect(await storedEntities(store, "sq")).toEqual(new Set(["c"]));
+    expect(storedEdges(store, "other")).toEqual(new Set(edges.map(String)));
+    expect(await storedEntities(store, "other")).toEqual(new Set(["a", "b", "c"]));
+    const plans = seen
+      .filter(([sql]) => sql.startsWith("DELETE FROM edges "))
+      .flatMap(([sql, params]) =>
+        (store as unknown as RawSqlite).db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params),
+      );
+    expect(plans.map((row) => row.detail.split(" INDEX ")[1]).sort()).toEqual([
+      "edges_from (ns=? AND from_id=?)",
+      "edges_to (ns=? AND to_id=?)",
+    ]);
+    await store.close();
+  });
+
+  it("keeps several entities and their edges when the delete at their second end fails", async () => {
+    const edges: Edge[] = [...TOUCHING_A, ["LINKS", "a", "c"], ["LINKS", "c", "b"]];
+    const store = await storeWithEdges(["sq"], edges);
+    await failSecondEdgeDelete(store, () => store.deleteNodes("sq", "Entity", ["a", "b"]));
+    expect(storedEdges(store, "sq")).toEqual(new Set(edges.map(String)));
+    expect(await storedEntities(store, "sq")).toEqual(new Set(["a", "b", "c"]));
     await store.close();
   });
 
