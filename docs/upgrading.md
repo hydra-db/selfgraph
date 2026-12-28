@@ -167,6 +167,11 @@ real path. Symlinks to a folder are not affected.
   without `--limit`. After: read `events`.
 - `Readiness.counts` is null when the store could not be read. Before: `{}`. After: check
   `reachable` or `error_code` before you read a count.
+- A note no longer changes a decision you wrote by hand. Before: `insert.text` with a `source_id`
+  replaced its status and rationale. After: the decision stays as written and the insert warns
+  `stored_kept`, so call `decisions.update` when the note is right.
+- A blank `by` in `relations.certify` says `by must be a non-empty string`, with `field` `by`.
+  Before: `certified_by must be a non-empty string`, with no `field`.
 
 ## Changed ids
 
