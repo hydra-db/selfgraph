@@ -21,7 +21,7 @@ from contextvars import ContextVar
 from operator import attrgetter, itemgetter
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, NoReturn, TypeVar, cast, get_args
+from typing import Any, NoReturn, TextIO, TypeVar, cast, get_args
 
 from . import _ops
 from ._context import CONTEXT_FORMATS
@@ -419,6 +419,19 @@ class _Parser(argparse.ArgumentParser):
         """
         self._given = list(arg_strings)
         return super()._parse_known_args(arg_strings, *args, **kwargs)
+
+    def _get_value(self, action: argparse.Action, arg_string: str) -> Any:
+        """Convert a flag's value, naming this parser's command when the converter raises a coded error.
+
+        @param action (argparse.Action): the flag.
+        @param arg_string (str): its value as given.
+        @return (Any): the converted value; a ValidationError from the converter is raised as it is.
+        """
+        try:
+            return super()._get_value(action, arg_string)
+        except ValidationError:
+            _FAILED_COMMAND[0] = self.prog
+            raise
 
     def parse_args(
         self, args: Sequence[str] | None = None, namespace: argparse.Namespace | None = None
@@ -1145,7 +1158,7 @@ def _write_cli_file(path: str, content: str, label: str, field: str) -> None:
     @return (None): nothing.
     """
     try:
-        Path(path).write_text(content, encoding="utf-8")
+        Path(path).write_text(content, encoding="utf-8", newline="\n")
     except OSError as exc:
         kind = _WRITE_ERRORS.get(exc.errno) or exc.strerror or exc
         raise ValidationError(f"cannot write the {label} to {path!r}: {kind}", field=field) from exc
@@ -1329,7 +1342,7 @@ async def _export_snapshot(graph, args):
             field="file",
         )
     try:
-        Path(args.file).write_text(f"{text}\n", encoding="utf-8")
+        Path(args.file).write_text(f"{text}\n", encoding="utf-8", newline="\n")
     except OSError as exc:
         kind = _WRITE_ERRORS.get(exc.errno) or exc.strerror or exc
         raise ValidationError(f"cannot write the snapshot to {args.file!r}: {kind}", field="file") from exc
@@ -1344,8 +1357,20 @@ async def _import_snapshot(graph, args):
     @return (dict): the file and the node and edge counts.
     """
     lines = read_text(args.file).split("\n")
-    rows = [parse_json(line, f" in {args.file!r} line {i}", "file") for i, line in enumerate(lines, 1) if line.strip()]
-    return {"file": args.file, **(await graph.import_snapshot(rows, replace=args.replace)).model_dump()}
+    numbers = [i for i, line in enumerate(lines, 1) if line.strip()]
+    rows = [parse_json(lines[i - 1], f" in {args.file!r} line {i}", "file") for i in numbers]
+    try:
+        counts = await graph.import_snapshot(rows, replace=args.replace)
+    except ValidationError as exc:
+        row = re.match(r"snapshot row ([0-9]+) ", str(exc))
+        if row is None or int(row[1]) >= len(numbers):
+            raise
+        line = numbers[int(row[1])]
+        raise ValidationError(f"{exc} (line {line} of {args.file!r})", code=exc.code, field=exc.field) from exc
+    source = rows[0].get("namespace") if isinstance(rows[0], dict) else None
+    if isinstance(source, str) and source != graph.namespace:
+        _note(args, f"the snapshot was exported from namespace {source!r} and is now in {graph.namespace!r}")
+    return {"file": args.file, "namespace": graph.namespace, **counts.model_dump()}
 
 
 async def _drop_namespace(graph, args):
@@ -1472,7 +1497,7 @@ async def _export_obsidian(graph, args):
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(content)
         digests = {path: hashlib.sha256(notes[path]).hexdigest() for path in sorted(notes)}
-        (folder / _VAULT_MANIFEST).write_text(f"{dumps({'notes': digests})}\n", encoding="utf-8")
+        (folder / _VAULT_MANIFEST).write_text(f"{dumps({'notes': digests})}\n", encoding="utf-8", newline="\n")
         kept = [path for path, digest in edited.items() if _note_digest(folder / path) == digest]
     except OSError as exc:
         code = exc.errno
@@ -2176,8 +2201,8 @@ def build_parser() -> argparse.ArgumentParser:
     mcp_help = "run the MCP server over stdio or streamable HTTP; it honours the global options listed below"
     mcp = sub.add_parser("mcp", help="run the MCP server over stdio or streamable HTTP", description=mcp_help)
     mcp.add_argument("--transport", choices=["stdio", "http"], default="stdio", help="default stdio")
-    mcp.add_argument("--host", default="127.0.0.1", help="HTTP address to bind (default 127.0.0.1)")
-    mcp.add_argument("--port", default="8765", help="HTTP port (default 8765)")
+    mcp.add_argument("--host", help="HTTP address to bind (default 127.0.0.1)")
+    mcp.add_argument("--port", help="HTTP port (default 8765)")
     mcp.add_argument(
         "--token",
         help="bearer token every HTTP request must send (default $SELFGRAPH_MCP_TOKEN, else a random one printed on "
@@ -3990,8 +4015,76 @@ def _typed(parser: argparse.ArgumentParser, command: str, argv: list[str]) -> st
     return " ".join(words)
 
 
+class _OutputError(OSError):
+    pass
+
+
+class _Output:
+    def __init__(self, stream: TextIO) -> None:
+        """Wrap stdout so that a write it refuses, such as on a full disk, is told apart from any other OSError.
+
+        @param stream (TextIO): the real stdout, which every other attribute comes from.
+        """
+        self._stream = stream
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._stream, name)
+
+    def _wrote(self, call: Callable[..., Any], *args: object) -> Any:
+        try:
+            return call(*args)
+        except BrokenPipeError:
+            raise
+        except OSError as exc:
+            raise _OutputError(exc.errno, exc.strerror) from exc
+
+    def write(self, text: str) -> int:
+        return self._wrote(self._stream.write, text)
+
+    def flush(self) -> None:
+        self._wrote(self._stream.flush)
+
+
+def _mute_stdout() -> None:
+    """Point stdout at the null device, so the output it still buffers does not fail again at exit."""
+    null = os.open(os.devnull, os.O_WRONLY)
+    try:
+        os.dup2(null, sys.stdout.fileno())
+    finally:
+        os.close(null)
+
+
 def main(argv: list[str] | None = None) -> int:
+    """Run the CLI, ending with one line and exit code 1 when stdout refuses the output, or with 141 on a closed pipe.
+
+    @param argv (list[str] | None): the arguments, or None for the process's own.
+    @return (int): the exit code.
+    """
     _utf8_stdio()
+    stdout = sys.stdout
+    sys.stdout = cast(TextIO, _Output(stdout))
+    try:
+        try:
+            return _main(argv)
+        finally:
+            sys.stdout.flush()
+    except BrokenPipeError:
+        _mute_stdout()
+        return 141
+    except _OutputError as exc:
+        _mute_stdout()
+        print(f"error: cannot write the output to stdout ({errno.errorcode.get(exc.errno or 0, exc)})", file=sys.stderr)
+        return 1
+    finally:
+        sys.stdout = stdout
+
+
+def _main(argv: list[str] | None = None) -> int:
+    """Parse the arguments and run the command, printing a coded error on failure.
+
+    @param argv (list[str] | None): the arguments, or None for the process's own.
+    @return (int): the exit code.
+    """
     set_entrypoint("cli")
     parser = build_parser()
     typed = sys.argv[1:] if argv is None else argv
@@ -4056,11 +4149,15 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
             level = "error" if args.quiet else "debug" if (args.verbose or 0) > 1 else None
             given = {"maintenance_every": args.maintenance_every, "maintenance_prune": args.maintenance_prune}
             schedule = {key: value for key, value in {**given, "level": level}.items() if value is not None}
+            unused = [f"--{key}" for key in ("host", "port") if getattr(args, key) is not None]
+            if args.transport != "http" and unused:
+                verb = "is" if len(unused) == 1 else "are"
+                print(f"warning: {' and '.join(unused)} {verb} ignored without --transport http", file=sys.stderr)
             if args.transport == "http":
                 run_http(
                     settings,
-                    host=args.host,
-                    port=args.port,
+                    host="127.0.0.1" if args.host is None else args.host,
+                    port="8765" if args.port is None else args.port,
                     token=args.token,
                     token_file=args.token_file,
                     allowed_hosts=args.allowed_host,
@@ -4090,9 +4187,6 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
         if args.command == "code" and args.action == "hook":
             return _code_hook(args, given, settings)
         return asyncio.run(_run_with_diagnostics(args, settings))
-    except BrokenPipeError:
-        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
-        return 141
     except KeyboardInterrupt:
         return 130
     except (SelfGraphError, FileNotFoundError, RuntimeError) as exc:

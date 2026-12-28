@@ -8,6 +8,7 @@ import {
   preferenceId,
   profileId,
   relationId,
+  requireIdSize,
   slug,
 } from "./ids.js";
 import { dumps, loadsStored } from "./internal/json.js";
@@ -980,7 +981,7 @@ async function retype(
 ): Promise<[RenameTypeResult, Record<string, string>]> {
   await ops.lockNodes(runner, ns, L_ENTITY, apply ? entities.map((e) => e.id) : []);
   const renamed = entities.map((e) => [e.id, `${slug(type)}:${e.id.slice(e.id.indexOf(":") + 1)}`] as const);
-  for (const [, nid] of renamed) ops.requireIdSize("entity", nid);
+  for (const [, nid] of renamed) requireIdSize("entity", nid);
   const moved = new Map(renamed.filter(([eid, nid]) => eid !== nid));
   const eids = [...moved.keys()];
   const swap = <T extends string | null>(eid: T): T => (moved.get(eid as string) as T) ?? eid;
