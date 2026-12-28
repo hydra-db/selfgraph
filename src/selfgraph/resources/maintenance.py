@@ -10,6 +10,7 @@ from typing_extensions import Unpack
 from .. import _maintenance as _m
 from .. import _ops, resolution
 from .. import ids as _ids
+from .._execution import _running, _store_call
 from .._serde import aware, json_iso, to_iso
 from .._serde import now as _now
 from ..errors import DECAY_HINT, ValidationError
@@ -110,6 +111,7 @@ def check_prune(
 
 
 class Maintenance(Resource):
+    @_running
     async def decay(
         self,
         *,
@@ -178,6 +180,7 @@ class Maintenance(Resource):
         )
         return result
 
+    @_running
     async def prune(
         self,
         *,
@@ -410,6 +413,7 @@ class Maintenance(Resource):
         )
         return result
 
+    @_running
     async def dedupe_relations(self, *, dry_run: bool = True, **options: Unpack[_NoOptions]) -> DedupeResult:
         """Collapse parallel current relations with the same endpoints and type but different ids into one.
 
@@ -483,6 +487,7 @@ class Maintenance(Resource):
         )
         return result
 
+    @_store_call
     async def duplicate_entities(
         self,
         *,
@@ -529,6 +534,7 @@ class Maintenance(Resource):
             max_comparisons=None if max_comparisons is None else int(max_comparisons),
         )
 
+    @_running
     async def rename_type(
         self,
         old: str,
@@ -582,6 +588,7 @@ class Maintenance(Resource):
         result.warnings = warnings
         return result
 
+    @_running
     async def migrate_attributes(
         self,
         type: str,

@@ -6,6 +6,7 @@ from functools import partial
 from typing_extensions import Unpack
 
 from .. import _ops
+from .._execution import _running, _store_call
 from .._redact import Redact, redactor
 from .._serde import now
 from ..errors import ValidationError
@@ -40,6 +41,7 @@ class Sources(Resource):
         check_options("sources.list", options, ["cursor", "limit"])
         return await self._page(_ops.list_sources, cursor=cursor, limit=limit, by_id="source")
 
+    @_store_call
     async def get(self, source_id: str, **options: Unpack[_NoOptions]) -> SourceInfo | None:
         """Look up a stored source by its id.
 
@@ -50,6 +52,7 @@ class Sources(Resource):
         _ops._require_text("source_id", source_id)
         return await _ops.get_source(await self._c._reader(), self._c.namespace, source_id)
 
+    @_store_call
     async def check_quotes(
         self, source_id: str, text: str, *, redact: Redact | None = None, **options: Unpack[_NoOptions]
     ) -> QuoteCheck:
@@ -98,6 +101,7 @@ class Sources(Resource):
         warnings = [w.model_copy(update={"source_id": source_id}) for w in notes]
         return SourceRetireResult(source_id=source_id, source_diff=SourceDiff(retired=retired), warnings=warnings)
 
+    @_running
     async def erase(self, source_id: str, *, dry_run: bool = False, **options: Unpack[_NoOptions]) -> SourceEraseResult:
         """Erase a source for good: its versions, passages, and evidence, and the facts no other source backs.
 

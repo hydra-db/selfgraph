@@ -208,6 +208,16 @@ export class Relations extends Resource {
    * @return (Page<Relation>): relations ordered by id.
    */
   async list(options: RelationListOptions = {}): Promise<Page<Relation>> {
+    return this.graph.tracked(() => this.readList(options), true);
+  }
+
+  /**
+   * The body of list, which close waits for as a whole.
+   *
+   * @param options (RelationListOptions): as for list.
+   * @return (Page<Relation>): as for list.
+   */
+  private async readList(options: RelationListOptions): Promise<Page<Relation>> {
     checkOptions("relations.list", options, LIST_KEYS);
     requireBool("include_invalidated", options.include_invalidated ?? false);
     const certified = options.certified ?? null;

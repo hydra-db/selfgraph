@@ -111,6 +111,16 @@ export class Entities extends Resource {
    * @return (Page<Entity>): entities ordered by id.
    */
   async list(options: EntityListOptions = {}): Promise<Page<Entity>> {
+    return this.graph.tracked(() => this.readList(options), true);
+  }
+
+  /**
+   * The body of list, which close waits for as a whole.
+   *
+   * @param options (EntityListOptions): as for list.
+   * @return (Page<Entity>): as for list.
+   */
+  private async readList(options: EntityListOptions): Promise<Page<Entity>> {
     checkOptions("entities.list", options, LIST_KEYS);
     await this.graph.ensureReady();
     const schema = this.graph.schema;
@@ -145,6 +155,17 @@ export class Entities extends Resource {
    * @return (EntityMatch[]): each entity with its score and whether its name, an alias, a similar name, or the external id matched; highest score first, then declarations before call sites, then by id. An entity only removed or replaced sources state, with no current relation, is left out.
    */
   async find(name: string | null = null, options: EntityFindOptions = {}): Promise<EntityMatch[]> {
+    return this.graph.tracked(() => this.readFind(name, options), true);
+  }
+
+  /**
+   * The body of find, which close waits for as a whole.
+   *
+   * @param name (string | null): as for find.
+   * @param options (EntityFindOptions): as for find.
+   * @return (EntityMatch[]): as for find.
+   */
+  private async readFind(name: string | null, options: EntityFindOptions): Promise<EntityMatch[]> {
     checkOptions("entities.find", options, FIND_KEYS);
     const externalId = options.external_id ?? null;
     if (name === null && externalId === null)

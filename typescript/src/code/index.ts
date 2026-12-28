@@ -289,7 +289,7 @@ export class Code {
    * @return (ImpactResult): the start, each entity reached with its distance and the relation that first reached it, and whether limit cut the list; throws NotFoundError when the entity does not exist.
    */
   async impact(entityId: string, options: CodeImpactOptions = {}): Promise<ImpactResult> {
-    return codeImpact(this.graph, entityId, options);
+    return this.graph.tracked(() => codeImpact(this.graph, entityId, options), true);
   }
 
   /**
@@ -303,7 +303,7 @@ export class Code {
     changes: string | Readonly<Record<string, ReadonlyArray<readonly number[]>>>,
     options: CodeImpactOptions = {},
   ): Promise<ChangeImpactResult> {
-    return codeChangeImpact(this.graph, changes, options);
+    return this.graph.tracked(() => codeChangeImpact(this.graph, changes, options), true);
   }
 
   /**

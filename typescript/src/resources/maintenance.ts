@@ -164,6 +164,16 @@ export class Maintenance extends Resource {
    * @return (DecayResult): the score per entity and relation id and how many were written.
    */
   async decay(options: DecayOptions = {}): Promise<DecayResult> {
+    return this.graph.tracked(() => this.runDecay(options), false, true);
+  }
+
+  /**
+   * Score and write relevance, for decay, once close waits for the whole call.
+   *
+   * @param options (DecayOptions): as for decay.
+   * @return (DecayResult): as for decay.
+   */
+  private async runDecay(options: DecayOptions): Promise<DecayResult> {
     checkOptions("maintenance.decay", options, DECAY_KEYS);
     const halfLife = options.half_life_days ?? 30;
     m.requireNumber("half_life_days", halfLife, true);
@@ -232,6 +242,16 @@ export class Maintenance extends Resource {
    * @return (PruneResult): the entity and relation ids removed, or that would be, the certified relations kept, the relations kept as decision steps, how many versions each trimmed relation loses, the merge records lost, and delete counts (no deleted block on a dry run); with min_relevance and nothing scored yet, a note says to run decay first.
    */
   async prune(options: PruneOptions = {}): Promise<PruneResult> {
+    return this.graph.tracked(() => this.runPrune(options), false, true);
+  }
+
+  /**
+   * Plan and apply a prune, for prune, once close waits for the whole call.
+   *
+   * @param options (PruneOptions): as for prune.
+   * @return (PruneResult): as for prune.
+   */
+  private async runPrune(options: PruneOptions): Promise<PruneResult> {
     checkOptions("maintenance.prune", options, PRUNE_KEYS);
     const { minRelevance, olderThan, before, types, relTypes, orphaned, includeCertified, dryRun, maxDelete, current } =
       checkPrune(options);
@@ -403,6 +423,16 @@ export class Maintenance extends Resource {
    * @return (DedupeResult): each group's survivor, duplicates, conflicting keys, and versions lost per duplicate, the groups left alone as certified, the survivor rule, and delete counts (no deleted block on a dry run).
    */
   async dedupeRelations(options: DedupeRelationsOptions = {}): Promise<DedupeResult> {
+    return this.graph.tracked(() => this.runDedupeRelations(options), false, true);
+  }
+
+  /**
+   * Plan and apply a dedupe of parallel relations, for dedupeRelations, once close waits for the whole call.
+   *
+   * @param options (DedupeRelationsOptions): as for dedupeRelations.
+   * @return (DedupeResult): as for dedupeRelations.
+   */
+  private async runDedupeRelations(options: DedupeRelationsOptions): Promise<DedupeResult> {
     checkOptions("maintenance.dedupeRelations", options, DEDUPE_RELATIONS_KEYS);
     const dryRun = options.dry_run ?? true;
     requireBool("dry_run", dryRun);
@@ -468,6 +498,16 @@ export class Maintenance extends Resource {
    * @return (DuplicateEntityGroup[]): each group's entity ids in id order, reason, and confidence; highest confidence first, then by id.
    */
   async duplicateEntities(options: DuplicateEntitiesOptions = {}): Promise<DuplicateEntityGroup[]> {
+    return this.graph.tracked(() => this.runDuplicateEntities(options), true);
+  }
+
+  /**
+   * The body of duplicateEntities, which close waits for as a whole.
+   *
+   * @param options (DuplicateEntitiesOptions): as for duplicateEntities.
+   * @return (DuplicateEntityGroup[]): as for duplicateEntities.
+   */
+  private async runDuplicateEntities(options: DuplicateEntitiesOptions): Promise<DuplicateEntityGroup[]> {
     const { signal, ...rest } = options;
     checkOptions("maintenance.duplicateEntities", rest, DUPLICATE_ENTITIES_KEYS);
     const type = options.type ?? null;
@@ -480,7 +520,9 @@ export class Maintenance extends Resource {
     if (maxComparisons !== null) {
       requireInt("max_comparisons", maxComparisons);
       if (maxComparisons < 1) {
-        throw new ValidationError(`max_comparisons must be >= 1, got ${maxComparisons}`, { field: "max_comparisons" });
+        throw new ValidationError(`max_comparisons must be >= 1, got ${maxComparisons}`, {
+          field: "max_comparisons",
+        });
       }
     }
     await this.graph.ensureReady();

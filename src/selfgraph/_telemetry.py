@@ -513,9 +513,14 @@ class UsageReporter:
             return
         self.closed = True
         if self.task is not None:
-            self.task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self.task
+            loop = self.task.get_loop()
+            if loop is asyncio.get_running_loop():
+                self.task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await self.task
+            else:
+                with suppress(RuntimeError):
+                    loop.call_soon_threadsafe(self.task.cancel)
         payload = self._payload("shutdown")
         if payload is not None and self._hand_off(payload) is None:
             with suppress(asyncio.TimeoutError, OSError):

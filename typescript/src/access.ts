@@ -65,6 +65,9 @@ const CLOSED_MESSAGE = "this SelfGraph is closed; create a new SelfGraph to keep
 const CLOSED_WRITE_MESSAGE =
   "this SelfGraph was closed while a write was running and the write did not finish; " +
   "run it again on a new SelfGraph";
+const CLOSED_READ_MESSAGE =
+  "this SelfGraph was closed while a read was running and the read did not finish; " +
+  "run it again on a new SelfGraph";
 const CLOSE_WAIT_MS = 30_000;
 const storeHolds = new WeakMap<GraphStore, number>();
 
@@ -211,21 +214,29 @@ export class GraphAccess {
   }
 
   /**
-   * Run fn as a running write that close waits for; a write nested in another counts once.
+   * Run fn as a running call that close waits for; a call nested in another counts once.
    *
-   * @param fn (() => Promise<T>): the write.
-   * @return (T): the write's result.
+   * @param fn (() => Promise<T>): the call.
+   * @param read (boolean): true for a read, which fails with the read message when close stops waiting for it.
+   * @param checks (boolean): true for a call that checks its arguments first, as every read does; on a closed graph it runs uncounted, so a bad argument is reported as such and its first use of the store as graph_closed.
+   * @return (T): the call's result.
    */
-  async tracked<T>(fn: () => Promise<T>): Promise<T> {
+  async tracked<T>(fn: () => Promise<T>, read = false, checks = read): Promise<T> {
     const outer = activeWrites.getStore();
-    if (outer?.has(this)) return fn();
-    if (this.closed) throw new StoreError(CLOSED_MESSAGE, { code: "graph_closed" });
-    const running = activeWrites.run(new Set(outer).add(this), fn);
-    this.writes.add(running);
+    const nested = outer?.has(this) ?? false;
+    if (nested && read) return fn();
+    if (!nested && this.closed) {
+      if (checks) return fn();
+      throw new StoreError(CLOSED_MESSAGE, { code: "graph_closed" });
+    }
+    const running = nested ? fn() : activeWrites.run(new Set(outer).add(this), fn);
+    if (!nested) this.writes.add(running);
     try {
       return await running;
     } catch (exc) {
-      if (this.abandoned) throw new StoreError(CLOSED_WRITE_MESSAGE, { code: "graph_closed", cause: exc });
+      if (this.abandoned && !(exc instanceof StoreError && exc.code === "graph_closed")) {
+        throw new StoreError(read ? CLOSED_READ_MESSAGE : CLOSED_WRITE_MESSAGE, { code: "graph_closed", cause: exc });
+      }
       throw exc;
     } finally {
       this.writes.delete(running);
@@ -264,7 +275,7 @@ export class GraphAccess {
   }
 
   /**
-   * Wait up to 30 seconds for running writes, then close the store unless another open SelfGraph uses it; every later call fails with StoreError.
+   * Wait up to 30 seconds for running reads and writes, then close the store unless another open SelfGraph uses it; every later call fails with StoreError.
    */
   async close(): Promise<void> {
     if (this.closed) return;
@@ -337,8 +348,10 @@ export class GraphAccess {
    * @return (T): the read's result.
    */
   async read<T>(op: GraphOp<T>): Promise<T> {
-    await this.ensureReady();
-    return this.readNow(op);
+    return this.tracked(async () => {
+      await this.ensureReady();
+      return this.readNow(op);
+    }, true);
   }
 
   /**

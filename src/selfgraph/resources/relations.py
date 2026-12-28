@@ -7,6 +7,7 @@ from typing import Any, Literal, cast
 from typing_extensions import Unpack
 
 from .. import _ops
+from .._execution import _store_call
 from .._serde import now, to_iso
 from ..errors import NotFoundError
 from ..ids import _canonical_id, normalize_rel_type
@@ -88,6 +89,7 @@ class Relations(Resource):
             placeholders=placeholders,
         )
 
+    @_store_call
     async def get(
         self,
         id: str,
@@ -109,6 +111,7 @@ class Relations(Resource):
         at = await self._c._read_at(as_of, known_at)
         return await _ops.get_relation_current(await self._c._reader(), self._c.namespace, id, at)
 
+    @_store_call
     async def list(
         self,
         *,
@@ -342,6 +345,7 @@ class Relations(Resource):
         _ops._validate_own_id("relation", id)
         return await self._page(_ops.list_evidence, id, kind="relation", cursor=cursor, limit=limit)
 
+    @_store_call
     async def versions(self, id: str, *, newest_first: bool = True, **options: Unpack[_NoOptions]) -> list[Relation]:
         """List every version of a relation, retired ones included.
 

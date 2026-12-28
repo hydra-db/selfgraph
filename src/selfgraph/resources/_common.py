@@ -7,6 +7,7 @@ import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
+from .._execution import _store_call
 from .._ops import _require_int
 from .._telemetry import counted
 from .._unicode import lower
@@ -180,6 +181,7 @@ class Resource:
             raise ValidationError(message, code="schema_violation", field=field)
         return [InsertWarning(code=f"unknown_{kind}_type", message=message)]
 
+    @_store_call
     async def _page(
         self,
         op: Callable[..., Awaitable[list[T]]],
