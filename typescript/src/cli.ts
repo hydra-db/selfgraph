@@ -193,6 +193,9 @@ const ISO = "ISO 8601 such as 2021, 2021-06, or 2021-06-01T09:00, no offset mean
 const EXPLAIN = "give each score its parts: word match, substring, phrase, embedding, and rerank";
 const AT_COMMIT = "read the code graph as indexed at this git commit, or at its nearest indexed ancestor";
 const NO_SCHEMA = "no schema set; pass --schema FILE or SELFGRAPH_SCHEMA";
+const STDIO_NOTE =
+  "selfgraph mcp: serving MCP over stdio, waiting for a client on stdin; run `selfgraph install` to set up an agent " +
+  "that starts it";
 const USAGE_CODES: ReadonlySet<string> = new Set([
   "invalid_argument",
   "unknown_key",
@@ -2777,7 +2780,10 @@ export function buildParser(): Command<[], GlobalOptions> {
         } & MaintenanceOptions,
         cmd,
       ) => {
-        if (o.transport !== "http") return runStdio(connectSettings(cmd), o);
+        if (o.transport !== "http") {
+          if (process.stdin.isTTY) process.stderr.write(`${STDIO_NOTE}\n`);
+          return runStdio(connectSettings(cmd), o);
+        }
         const server = await runHttp(connectSettings(cmd), { ...o, allowedHosts: o.allowedHost });
         const signal = await interrupted();
         await server.close();
@@ -2796,13 +2802,19 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option("--check", "print whether each file is what this version writes, write nothing, and exit 1 when one is not")
     .option(
       "--remove",
-      "remove the selfgraph server, the Claude Code skill, and the memory instructions, and each file and skill folder left empty",
+      "remove the selfgraph server, the skill, and the memory instructions, and each file and skill folder left empty",
     )
     .option(
       "--tools <profile>",
       "tool profile the server serves: core, write, admin, or all (default: a global entry's or core)",
     )
     .option("--read-only", "serve only the read tools; a global entry that already is stays read-only")
+    .option(
+      "--pin-namespace",
+      "keep every session in --namespace, or with --no-pin-namespace let a read-only server switch; written to the " +
+        "entry's env as SELFGRAPH_PIN_NAMESPACE",
+    )
+    .option("--no-pin-namespace", "let a read-only server switch namespaces")
     .option("--force", "overwrite skill files edited since install wrote them")
     .option(
       "--session-hook",

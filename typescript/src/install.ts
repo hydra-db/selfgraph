@@ -52,7 +52,6 @@ import {
 import { canStartNode } from "./stores/localHydradb.js";
 
 const SERVER = "selfgraph";
-const SKILL = ".claude/skills/selfgraph/SKILL.md";
 const SESSION = ".claude/settings.json";
 const SESSION_TAG = "# selfgraph session hook";
 const MEMORY = "references/memory.md";
@@ -114,6 +113,12 @@ const SH_SHELLS = new Set(["sh", "bash", "dash", "ash", "ksh", "zsh"]);
 const HOOK_EXEC = /^[ \t]*exec[ \t]+(?![0-9]*[<>&])\S/m;
 const NOTES_START = "<!-- >>> selfgraph memory >>> -->";
 const NOTES_END = "<!-- <<< selfgraph memory <<< -->";
+const NOTES_KEEP = "<!-- selfgraph install rewrites this block; keep your own notes outside it -->";
+const READ_ONLY_SKILL =
+  "**The `selfgraph` MCP server here is read-only.** It serves no write tool, so through it use only the reads in " +
+  "this skill and skip `insert.text`, `insert.facts`, `replace_source`, and every other write.\n\n";
+const JSON_STRING = /"(?:[^"\\]|\\.)*"/y;
+const JSON_WORD = /true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
 const FENCE = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/;
 const MDC_HEAD = "---\ndescription: SelfGraph memory\nalwaysApply: true\n---\n\n";
 
@@ -125,6 +130,7 @@ type Agent = {
   stdio?: boolean;
   notes?: Partial<Record<Scope, string>>;
   remote?: [key: string, token: string, type: string | null];
+  skill?: string;
 };
 const TOKEN_ENV = "SELFGRAPH_MCP_TOKEN";
 const HTTP_URL =
@@ -141,6 +147,7 @@ const AGENT_SPECS: Record<string, Agent> = {
     stdio: true,
     notes: { project: "CLAUDE.md", user: ".claude/CLAUDE.md" },
     remote: ["url", `\${${TOKEN_ENV}}`, "http"],
+    skill: ".claude/skills/selfgraph/SKILL.md",
   },
   cursor: {
     folder: ".cursor",
@@ -176,6 +183,7 @@ const AGENT_SPECS: Record<string, Agent> = {
     files: { project: ".codex/config.toml", user: ".codex/config.toml" },
     key: null,
     notes: { project: "AGENTS.md", user: ".codex/AGENTS.md" },
+    skill: ".agents/skills/selfgraph/SKILL.md",
   },
 };
 
@@ -510,12 +518,24 @@ function installedSkill(memory: string = MEMORY, server: Record<string, string> 
         ![READ_ONLY_MEMORY, WRITE_MEMORY].includes(rel),
     ),
   );
+  const skill = all["typescript/SKILL.md"]!;
   return {
     ...files,
-    "SKILL.md": all["typescript/SKILL.md"]!,
+    "SKILL.md": memory === READ_ONLY_MEMORY ? readOnlySkill(skill) : skill,
     [MEMORY]: all[memory]!,
     [READINESS]: readinessScript(all[READINESS]!, server),
   };
+}
+
+/**
+ * Say right after the front matter of SKILL.md that the server is read-only.
+ *
+ * @param text (string): the packaged SKILL.md.
+ * @return (string): the text with the note before its first heading.
+ */
+function readOnlySkill(text: string): string {
+  const end = text.indexOf("\n---\n") + 5;
+  return `${text.slice(0, end)}\n${READ_ONLY_SKILL}${text.slice(end).trimStart()}`;
 }
 
 /**
@@ -1057,8 +1077,13 @@ function jsonObject(text: string | null, shown: string): Record<string, unknown>
   let parsed: unknown;
   try {
     parsed = parseJson(text, "");
-  } catch {
-    throw new ValidationError(`cannot update ${pyRepr(shown)}: not valid JSON`);
+  } catch (exc) {
+    const reason = /^invalid JSON: (Unexpected token '.'|Unexpected end|.*?(?=(?: in JSON)? at position \d))/su.exec(
+      (exc as Error).message,
+    )?.[1];
+    const lines = text.slice(0, jsonErrorAt(text)).split("\n");
+    const where = reason ? ` at line ${lines.length}, column ${[...lines.at(-1)!].length + 1}: ${reason}` : "";
+    throw new ValidationError(`cannot update ${pyRepr(shown)}: not valid JSON${where}`);
   }
   if (!isPlainObject(parsed)) throw new ValidationError(`cannot update ${pyRepr(shown)}: not a JSON object`);
   return parsed;
@@ -1116,7 +1141,154 @@ function merge(
       entry = { ...entry, args: keepArgs(kept.command, kept.args, entry as ServerEntry) };
     data[key] = { ...servers, [SERVER]: { ...kept, ...entry, env: Object.keys(env).length ? env : undefined } };
   }
-  return `${JSON.stringify(data, null, 2)}\n`;
+  if (!text || !Object.keys(data).length || !jsonMembers(text, jsonGap(text, 0))[0].size)
+    return `${JSON.stringify(data, null, 2)}\n`;
+  return jsonSplice(text, key, entry === null ? null : (data[key] as Record<string, unknown>)[SERVER]);
+}
+
+/**
+ * Find where JSON text stops parsing, since V8 names no position for some errors.
+ *
+ * @param text (string): text that JSON.parse refuses.
+ * @return (number): the index of the first character no JSON text could hold there, or the length when the text is cut off;
+ *   in a bad literal or number, where Python points: its start, or just past the part of it that is a value.
+ */
+function jsonErrorAt(text: string): number {
+  const refused = (length: number): boolean => {
+    try {
+      JSON.parse(text.slice(0, length));
+    } catch (exc) {
+      const message = (exc as Error).message;
+      const at = /at position (\d+)/.exec(message)?.[1];
+      return !/end of JSON input|Unterminated string/.test(message) && Number(at) !== length;
+    }
+    return false;
+  };
+  let [good, bad] = [0, text.length + 1];
+  while (bad - good > 1) {
+    const middle = (good + bad) >> 1;
+    if (refused(middle)) bad = middle;
+    else good = middle;
+  }
+  const at = bad - 1;
+  if (text.slice(0, at).replace(new RegExp(JSON_STRING, "g"), "").includes('"')) return at;
+  let start = at;
+  while (start && /[-+.\w]/.test(text[start - 1]!)) start--;
+  return start === at ? at : start + (stickyAt(JSON_WORD, text, start)?.[0].length ?? 0);
+}
+
+/**
+ * Skip JSON whitespace.
+ *
+ * @param text (string): the JSON text.
+ * @param at (number): where to start.
+ * @return (number): the index of the next other character.
+ */
+function jsonGap(text: string, at: number): number {
+  return at + stickyAt(TOML_GAP, text, at)![0].length;
+}
+
+/**
+ * Find where a JSON value ends, in JSON text that parses.
+ *
+ * @param text (string): the JSON text.
+ * @param at (number): where the value starts.
+ * @return (number): the index just past it.
+ */
+function jsonEnd(text: string, at: number): number {
+  let depth = 0;
+  for (let i = at; i < text.length; i++) {
+    const c = text[i]!;
+    if (!depth && /[\s,\]}]/.test(c)) return i;
+    if (c === '"') {
+      i += stickyAt(JSON_STRING, text, i)![0].length - 1;
+      if (!depth) return i + 1;
+    } else if (c === "{" || c === "[") depth++;
+    else if ((c === "}" || c === "]") && !--depth) return i + 1;
+  }
+  return text.length;
+}
+
+/**
+ * Find the members of the JSON object whose brace is at an index, in JSON text that parses.
+ *
+ * @param text (string): the JSON text.
+ * @param at (number): the index of the object's `{`.
+ * @return ([Map<string, [number, number, number]>, number]): each key with where its member starts and where its value
+ *   starts and ends, a repeated key at its last place, and the index of the closing `}`.
+ */
+function jsonMembers(text: string, at: number): [Map<string, [number, number, number]>, number] {
+  const found = new Map<string, [number, number, number]>();
+  let i = jsonGap(text, at + 1);
+  while (text[i] !== "}") {
+    const end = i + stickyAt(JSON_STRING, text, i)![0].length;
+    const start = jsonGap(text, jsonGap(text, end) + 1);
+    const close = jsonEnd(text, start);
+    found.set(JSON.parse(text.slice(i, end)), [i, start, close]);
+    i = jsonGap(text, close);
+    if (text[i] === ",") i = jsonGap(text, i + 1);
+  }
+  return [found, i];
+}
+
+/**
+ * Write the selfgraph entry into a JSON object's text, or take every copy of it out, leaving the rest as written.
+ *
+ * @param text (string): the config text, an object with at least one member.
+ * @param key (string): the object that holds the servers.
+ * @param entry (unknown): the merged entry, or null to remove it.
+ * @return (string): the new text.
+ */
+function jsonSplice(text: string, key: string, entry: unknown): string {
+  const newline = text.includes("\r\n") ? "\r\n" : "\n";
+  const unit = /\n([ \t]+)\S/.exec(text)?.[1] ?? "  ";
+  const pad = (at: number) => /^[ \t]*/.exec(text.slice(text.lastIndexOf("\n", at - 1) + 1, at))![0];
+  const render = (value: unknown, indent: string, flat: boolean) =>
+    flat
+      ? JSON.stringify(value, null, 1).replace(/,\n */g, ", ").replace(/\n */g, "")
+      : JSON.stringify(value, null, unit).replaceAll("\n", newline + indent);
+  const insert = (
+    at: number,
+    close: number,
+    members: Map<string, [number, number, number]>,
+    name: string,
+    value: unknown,
+  ) => {
+    const head = `${JSON.stringify(name)}: `;
+    if (members.size) {
+      const [first, , end] = [...members.values()].reduce((a, b) => (b[2] > a[2] ? b : a));
+      if (!text.slice(at, close).includes("\n"))
+        return `${text.slice(0, end)}, ${head}${render(value, "", true)}${text.slice(end)}`;
+      return `${text.slice(0, end)},${newline}${pad(first)}${head}${render(value, pad(first), false)}${text.slice(end)}`;
+    }
+    if (!text.includes("\n")) return `${text.slice(0, at + 1)}${head}${render(value, "", true)}${text.slice(close)}`;
+    const inner = pad(at) + unit;
+    return `${text.slice(0, at + 1)}${newline}${inner}${head}${render(value, inner, false)}${newline}${pad(at)}${text.slice(close)}`;
+  };
+  const top = jsonGap(text, 0);
+  const [members, close] = jsonMembers(text, top);
+  const holder = members.get(key);
+  if (!holder || text[holder[1]] !== "{") {
+    if (holder)
+      return `${text.slice(0, holder[1])}${render({ [SERVER]: entry }, pad(holder[0]), false)}${text.slice(holder[2])}`;
+    return insert(top, close, members, key, { [SERVER]: entry });
+  }
+  const start = holder[1];
+  const [servers, shut] = jsonMembers(text, start);
+  const own = servers.get(SERVER);
+  if (entry !== null && own) {
+    const flat = !text.slice(start, shut).includes("\n");
+    return `${text.slice(0, own[1])}${render(entry, pad(own[0]), flat)}${text.slice(own[2])}`;
+  }
+  if (entry !== null) return insert(start, shut, servers, SERVER, entry);
+  const [first, , end] = own!;
+  const others = [...servers].filter(([name]) => name !== SERVER).map(([, m]) => m);
+  const later = others.filter((m) => m[0] > first).map((m) => m[0]);
+  if (!others.length) return text.slice(0, start + 1) + text.slice(shut);
+  const left = later.length
+    ? text.slice(0, first) + text.slice(Math.min(...later))
+    : text.slice(0, Math.max(...others.map((m) => m[2]))) + text.slice(end);
+  return jsonMembers(left, start)[0].has(SERVER) ? jsonSplice(left, key, null) : left;
 }
 
 const tomlString = (value: string): string => JSON.stringify(value).replace(/\x7f/g, "\\u007f");
@@ -1458,14 +1630,23 @@ export function mergeToml(
  *
  * @param path (string): the file.
  * @param shown (string): the file as shown to the user.
+ * @param config (boolean): read a file that holds only whitespace as empty.
  * @return (string | null): the text, or null when the file does not exist.
  */
-function read(path: string, shown: string): string | null {
+function read(path: string, shown: string, config = false): string | null {
   try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(path));
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(path));
+    return config && !text.trim() ? "" : text;
   } catch (exc) {
-    if ((exc as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw new ValidationError(`cannot read ${pyRepr(shown)}`);
+    const code = (exc as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return null;
+    const cause =
+      code === "EACCES" || code === "EPERM"
+        ? ": permission denied"
+        : exc instanceof TypeError
+          ? ": not valid UTF-8"
+          : "";
+    throw new ValidationError(`cannot read ${pyRepr(shown)}${cause}`);
   }
 }
 
@@ -1515,6 +1696,21 @@ function wouldChange(c: Omit<Change, "changed">, old: string | null): boolean {
   return Object.entries(c.files).some(
     ([rel, value]) => !c.kept?.includes(rel) && differs(join(dirname(c.path), rel), value, c.shown),
   );
+}
+
+/**
+ * Put the memory block into an instructions file, or take it out.
+ *
+ * @param old (string | null): the file's text, or null when it does not exist.
+ * @param memory (string | null): the skill file that holds the block's text, or null to remove the block.
+ * @param shown (string): the file as shown to the user.
+ * @param drop (boolean): return null instead of the emptied text when nothing else is left.
+ * @return (string | null): the new text, or null when nothing else would be left.
+ */
+function mergeNotes(old: string | null, memory: string | null, shown: string, drop: boolean): string | null {
+  const block =
+    memory === null ? null : `${NOTES_START}\n${NOTES_KEEP}\n${installedSkill(memory)[MEMORY]}${NOTES_END}\n`;
+  return mergeBlock(old, block, [NOTES_START, NOTES_END], shown.endsWith(".mdc") ? MDC_HEAD : "", shown, drop, true);
 }
 
 /**
@@ -1570,7 +1766,7 @@ export function planInstall(
           isServerTable(parts),
         );
       else {
-        const data = parseJson(old ?? "{}", "");
+        const data = parseJson(old?.trim() ? old : "{}", "");
         if (!isPlainObject(data) || (data[agent.key] !== undefined && !isPlainObject(data[agent.key])))
           throw new ValidationError(`cannot update ${pyRepr(agent.files[scope]!)}: server config must be an object`);
         present = Object.hasOwn((data[agent.key] ?? {}) as Record<string, unknown>, SERVER);
@@ -1588,10 +1784,10 @@ export function planInstall(
     const notes = agent.notes?.[scope];
     let memory = MEMORY;
     let started: Record<string, string> = {};
-    for (const rel of [agent.files[scope]!, ...(name === "claude" ? [SKILL] : []), ...(notes ? [notes] : [])]) {
+    for (const rel of [agent.files[scope]!, ...(agent.skill ? [agent.skill] : []), ...(notes ? [notes] : [])]) {
       const path = join(roots[scope], rel);
       const shown = scope === "project" ? rel : `~/${rel}`;
-      const old = read(path, shown);
+      const old = read(path, shown, rel === agent.files[scope]);
       const drop = !lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink();
       let text: string | null;
       let files: Record<string, string> | undefined;
@@ -1601,10 +1797,8 @@ export function planInstall(
       const trustFile = join(options.home, ...TRUST);
       const mode = entryMode(strict, trustFile, path, old, agent.key);
       if (rel === notes) {
-        const block = options.remove ? null : `${NOTES_START}\n${installedSkill(memory)[MEMORY]}${NOTES_END}\n`;
-        const head = rel.endsWith(".mdc") ? MDC_HEAD : "";
-        text = mergeBlock(old, block, [NOTES_START, NOTES_END], head, shown, drop, true);
-      } else if (rel !== SKILL) {
+        text = mergeNotes(old, options.remove ? null : memory, shown, drop);
+      } else if (rel !== agent.skill) {
         const write = (value: ServerEntry | RemoteEntry | null) => mergeEntry(old, agent.key, value, shown, drop, mode);
         const previous = previousArgs(old, agent.key, shown);
         if (entry)

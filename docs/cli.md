@@ -303,7 +303,7 @@ selfgraph relation delete-many relation:ab12 relation:cd34
 
 ### `install`
 
-`install [AGENT ...] [--global] [--dry-run | --check] [--remove] [--tools PROFILE] [--read-only] [--force] [--session-hook] [--url URL]` writes the `selfgraph`
+`install [AGENT ...] [--global] [--dry-run | --check] [--remove] [--tools PROFILE] [--read-only] [--[no-]pin-namespace] [--force] [--session-hook] [--url URL]` writes the `selfgraph`
 server entry into each agent's MCP config, and a memory block into its
 instructions file.
 
@@ -313,12 +313,13 @@ instructions file.
 | `--global` | Write the user-level file instead of the project's. `vscode` has none. |
 | `--dry-run` | Print what would change and write nothing. |
 | `--check` | Print whether each file is `current`, `outdated`, `missing`, or a skill file you `edited`, then the command to run next, and write nothing. Exits 1 when a file is outdated or missing. The tool profile and any settings you added to the entry do not count as outdated. TypeScript also reports missing server packages. With `--session-hook`, the hook is checked too. Without `--url`, an entry that connects to a running server is checked at the address it holds. Not with `--dry-run` or `--remove`. |
-| `--remove` | Delete the `selfgraph` entry, the Claude Code skill, the memory block, and the session hook, keeping the rest. A file left with nothing else is deleted, unless it is a symlink. Only the skill files install wrote are deleted, then the skill folder and `.claude/skills/` if left empty. |
+| `--remove` | Delete the `selfgraph` entry, the skill, the memory block, and the session hook, keeping the rest. A file left with nothing else is deleted, unless it is a symlink. Only the skill files install wrote are deleted, then the skill folder and its `skills/` folder if left empty. |
 | `--tools PROFILE` | Serve `core`, `write`, `admin`, or `all`. Default: the profile a `--global` entry already has, else `core`. |
 | `--read-only` | Serve only the read tools. A `--global` entry that already is stays read-only on a rerun. |
-| `--force` | Overwrite Claude Code skill files you edited since install wrote them. Without it, a rerun keeps them. |
+| `--pin-namespace`, `--no-pin-namespace` | Write `SELFGRAPH_PIN_NAMESPACE=1` or `0` into the entry's `env`, to keep every session in `--namespace` or let a read-only server switch ([pinning](mcp.md#pinning-the-namespace)). |
+| `--force` | Overwrite skill files you edited since install wrote them. Without it, a rerun keeps them. |
 | `--session-hook` | `claude` only. Also add a `SessionStart` hook to `.claude/settings.json` (`~/.claude/settings.json` with `--global`) that runs `selfgraph code index .` in the project in the background. See [session hook](#session-hook). Any other agent fails with `invalid_argument`. |
-| `--url URL` | Connect to a running [HTTP server](mcp.md#over-http) at this `https://` address, or `http://` on this machine, instead of starting one. The entry reads the token from `SELFGRAPH_MCP_TOKEN` in the agent's environment and never holds it ([details](mcp.md#connect-an-agent)). Takes no connection flag, `--tools`, `--read-only`, or `--session-hook`: the server has its own. |
+| `--url URL` | Connect to a running [HTTP server](mcp.md#over-http) at this `https://` address, or `http://` on this machine, instead of starting one. The entry reads the token from `SELFGRAPH_MCP_TOKEN` in the agent's environment and never holds it ([details](mcp.md#connect-an-agent)). Takes no connection flag, `--tools`, `--read-only`, `--pin-namespace`, or `--session-hook`: the server has its own. |
 
 Install prints one line per file, such as `claude: wrote .mcp.json`, then a reminder to
 restart the agent. It writes nothing when it fails:
@@ -337,7 +338,7 @@ Connection flags go into the entry's `env` as `SELFGRAPH_*` variables, with
 the shell go into the entry too; a flag wins over its variable. A variable that holds a
 credential, such as a `SELFGRAPH_URI` with a password in it, is left out and stays in the
 environment. With `--global`, a relative SQLite, Kuzu, or Ladybug `--uri` is written as an absolute path, resolved against the folder
-install ran in, so every project opens the same file. The Claude Code skill's
+install ran in, so every project opens the same file. The skill's
 `scripts/readiness.sh` exports the entry's store, uri, database, tenant, sub-tenant, namespace, and namespace source, so it checks
 the store the server opens. A value that holds a credential is never written there; the
 script reads it from the environment it runs in.

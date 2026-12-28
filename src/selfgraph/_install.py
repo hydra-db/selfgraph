@@ -55,7 +55,6 @@ __all__ = [
 ]
 
 _SERVER = "selfgraph"
-_SKILL = ".claude/skills/selfgraph/SKILL.md"
 _SESSION = ".claude/settings.json"
 _SESSION_TAG = "# selfgraph session hook"
 _MEMORY = "references/memory.md"
@@ -121,6 +120,12 @@ _SH_SHELLS = frozenset({"sh", "bash", "dash", "ash", "ksh", "zsh"})
 _HOOK_EXEC = re.compile(r"^[ \t]*exec[ \t]+(?![0-9]*[<>&])\S", re.M)
 _NOTES_START = "<!-- >>> selfgraph memory >>> -->"
 _NOTES_END = "<!-- <<< selfgraph memory <<< -->"
+_NOTES_KEEP = "<!-- selfgraph install rewrites this block; keep your own notes outside it -->"
+_READ_ONLY_SKILL = (
+    "**The `selfgraph` MCP server here is read-only.** It serves no write tool, so through it use only the reads in "
+    "this skill and skip `insert.text`, `insert.facts`, `replace_source`, and every other write.\n\n"
+)
+_JSON = json.JSONDecoder()
 _FENCE = re.compile(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})")
 _MDC_HEAD = "---\ndescription: SelfGraph memory\nalwaysApply: true\n---\n\n"
 _log = logging.getLogger(__name__)
@@ -134,6 +139,7 @@ class _Agent:
     stdio: bool = False
     notes: Mapping[str, str] = field(default_factory=dict)
     remote: tuple[str, str, str | None] = ("url", "${env:" + _TOKEN_ENV + "}", None)
+    skill: str | None = None
 
 
 _AGENTS = {
@@ -144,6 +150,7 @@ _AGENTS = {
         stdio=True,
         notes={"project": "CLAUDE.md", "user": ".claude/CLAUDE.md"},
         remote=("url", "${" + _TOKEN_ENV + "}", "http"),
+        skill=".claude/skills/selfgraph/SKILL.md",
     ),
     "cursor": _Agent(
         ".cursor",
@@ -179,6 +186,7 @@ _AGENTS = {
         {"project": ".codex/config.toml", "user": ".codex/config.toml"},
         None,
         notes={"project": "AGENTS.md", "user": ".codex/AGENTS.md"},
+        skill=".agents/skills/selfgraph/SKILL.md",
     ),
 }
 AGENTS = tuple(_AGENTS)
@@ -812,7 +820,19 @@ def _installed_skill(memory: str = _MEMORY, server: Mapping[str, str] | None = N
     chosen = files[memory]
     for rel in (_READ_ONLY_MEMORY, _WRITE_MEMORY):
         del files[rel]
+    if memory == _READ_ONLY_MEMORY:
+        files["SKILL.md"] = _read_only_skill(files["SKILL.md"])
     return {**files, _MEMORY: chosen, _READINESS: _readiness_script(files[_READINESS], server or {})}
+
+
+def _read_only_skill(text: str) -> str:
+    """Say right after the front matter of SKILL.md that the server is read-only.
+
+    @param text (str): the packaged SKILL.md.
+    @return (str): the text with the note before its first heading.
+    """
+    head, sep, rest = text.partition("\n---\n")
+    return f"{head}{sep}\n{_READ_ONLY_SKILL}{rest.lstrip()}"
 
 
 def _readiness_script(text: str, server: Mapping[str, str]) -> str:
@@ -1109,8 +1129,11 @@ def _json_object(text: str | None, shown: str) -> dict[str, Any]:
         return {}
     try:
         data = parse_json(text)
-    except ValidationError:
-        raise ValidationError(f"cannot update {shown!r}: not valid JSON") from None
+    except ValidationError as exc:
+        cause = exc.__cause__
+        bad = isinstance(cause, json.JSONDecodeError)
+        at = f" at line {cause.lineno}, column {cause.colno}: {cause.msg}" if bad else ""
+        raise ValidationError(f"cannot update {shown!r}: not valid JSON{at}") from None
     if not isinstance(data, dict):
         raise ValidationError(f"cannot update {shown!r}: not a JSON object")
     return data
@@ -1162,7 +1185,88 @@ def _merge(
         else:
             merged.pop("env", None)
         data[key] = {**(servers or {}), _SERVER: merged}
-    return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    if not data or not text or not _json_members(text, _gap(text, 0))[0]:
+        return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    return _json_splice(text, key, None if entry is None else data[key][_SERVER])
+
+
+def _json_members(text: str, at: int) -> tuple[dict[str, tuple[int, int, int]], int]:
+    """Find the members of the JSON object whose brace is at an index, in JSON text that parses.
+
+    @param text (str): the JSON text.
+    @param at (int): the index of the object's `{`.
+    @return (tuple[dict[str, tuple[int, int, int]], int]): each key with where its member starts and where its value
+        starts and ends, a repeated key at its last place, and the index of the closing `}`.
+    """
+    found: dict[str, tuple[int, int, int]] = {}
+    i = _gap(text, at + 1)
+    while text[i] != "}":
+        name, end = _JSON.raw_decode(text, i)
+        start = _gap(text, _gap(text, end) + 1)
+        end = _JSON.raw_decode(text, start)[1]
+        found[name] = (i, start, end)
+        i = _gap(text, end)
+        i = _gap(text, i + 1) if text[i] == "," else i
+    return found, i
+
+
+def _json_splice(text: str, key: str, entry: Mapping[str, Any] | None) -> str:
+    """Write the selfgraph entry into a JSON object's text, or take every copy of it out, leaving the rest as written.
+
+    @param text (str): the config text, an object with at least one member.
+    @param key (str): the object that holds the servers.
+    @param entry (Mapping[str, Any] | None): the merged entry, or None to remove it.
+    @return (str): the new text.
+    """
+    newline = "\r\n" if "\r\n" in text else "\n"
+    unit = found[1] if (found := re.search(r"\n([ \t]+)\S", text)) else "  "
+
+    def pad(at: int) -> str:
+        line = text[text.rfind("\n", 0, at) + 1 : at]
+        return line[: len(line) - len(line.lstrip(" \t"))]
+
+    def render(value: object, indent: str, flat: bool) -> str:
+        if flat:
+            return json.dumps(value, ensure_ascii=False)
+        return json.dumps(value, indent=unit, ensure_ascii=False).replace("\n", newline + indent)
+
+    def insert(at: int, close: int, members: Mapping[str, tuple[int, int, int]], name: str, value: object) -> str:
+        head = json.dumps(name, ensure_ascii=False) + ": "
+        if members:
+            first, _, end = max(members.values(), key=lambda m: m[2])
+            if "\n" not in text[at:close]:
+                return f"{text[:end]}, {head}{render(value, '', True)}{text[end:]}"
+            return f"{text[:end]},{newline}{pad(first)}{head}{render(value, pad(first), False)}{text[end:]}"
+        if "\n" not in text:
+            return f"{text[: at + 1]}{head}{render(value, '', True)}{text[close:]}"
+        inner = pad(at) + unit
+        return f"{text[: at + 1]}{newline}{inner}{head}{render(value, inner, False)}{newline}{pad(at)}{text[close:]}"
+
+    top = _gap(text, 0)
+    members, close = _json_members(text, top)
+    if key not in members or text[members[key][1]] != "{":
+        if key in members:
+            first, start, end = members[key]
+            return f"{text[:start]}{render({_SERVER: entry}, pad(first), False)}{text[end:]}"
+        return insert(top, close, members, key, {_SERVER: entry})
+    start = members[key][1]
+    servers, shut = _json_members(text, start)
+    if entry is not None and _SERVER in servers:
+        first, begin, end = servers[_SERVER]
+        flat = "\n" not in text[start:shut]
+        return f"{text[:begin]}{render(entry, pad(first), flat)}{text[end:]}"
+    if entry is not None:
+        return insert(start, shut, servers, _SERVER, entry)
+    first, _, end = servers[_SERVER]
+    others = [m for name, m in servers.items() if name != _SERVER]
+    later = [m[0] for m in others if m[0] > first]
+    if later:
+        text = text[:first] + text[min(later) :]
+    elif others:
+        text = text[: max(m[2] for m in others)] + text[end:]
+    else:
+        return text[: start + 1] + text[shut:]
+    return _json_splice(text, key, None) if _SERVER in _json_members(text, start)[0] else text
 
 
 def _toml_string(value: str) -> str:
@@ -1532,7 +1636,11 @@ def _read(path: Path, shown: str) -> str | None:
         return path.read_bytes().decode("utf-8-sig")
     except FileNotFoundError:
         return None
-    except (OSError, UnicodeDecodeError):
+    except PermissionError:
+        raise ValidationError(f"cannot read {shown!r}: permission denied") from None
+    except UnicodeDecodeError:
+        raise ValidationError(f"cannot read {shown!r}: not valid UTF-8") from None
+    except OSError:
         raise ValidationError(f"cannot read {shown!r}") from None
 
 
@@ -1676,7 +1784,7 @@ def plan_install(
         if existing_only:
             old = _read(roots[scope] / agent.files[scope], agent.files[scope])
             if agent.key:
-                data = parse_json(old or "{}")
+                data = parse_json(old if old and old.strip() else "{}")
                 if not isinstance(data, dict) or not isinstance(data.get(agent.key, {}), dict):
                     raise ValidationError(f"cannot update {agent.files[scope]!r}: server config must be an object")
                 present = _SERVER in data.get(agent.key, {})
@@ -1699,10 +1807,11 @@ def plan_install(
         notes = agent.notes.get(scope)
         memory = _MEMORY
         started: dict[str, str] = {}
-        for rel in [agent.files[scope], *([_SKILL] if name == "claude" else []), *([notes] if notes else [])]:
+        for rel in [agent.files[scope], *([agent.skill] if agent.skill else []), *([notes] if notes else [])]:
             path = roots[scope] / rel
             shown = rel if scope == "project" else f"~/{rel}"
             old = _read(path, shown)
+            old = "" if old and rel == agent.files[scope] and not old.strip() else old
             drop = not path.is_symlink()
             files = None
             store = None
@@ -1712,14 +1821,18 @@ def plan_install(
             trust = None
             mode: bool | None = None if strict and not _trusted(path, old, agent.key) else strict
             if rel == notes:
-                block = None if remove else f"{_NOTES_START}\n{_installed_skill(memory)[_MEMORY]}{_NOTES_END}\n"
+                block = (
+                    None
+                    if remove
+                    else f"{_NOTES_START}\n{_NOTES_KEEP}\n{_installed_skill(memory)[_MEMORY]}{_NOTES_END}\n"
+                )
                 head = _MDC_HEAD if rel.endswith(".mdc") else ""
                 new = _merge_block(old, block, (_NOTES_START, _NOTES_END), head, shown, drop, fenced=True)
-            elif rel != _SKILL and address and entry is not None:
+            elif rel != agent.skill and address and entry is not None:
                 new = _merge_entry(old, agent.key, entry, shown, drop, mode)
                 digest = _env_digest(new, agent.key) if project else None
                 trust = None if digest is None else (_trust_key(path), digest)
-            elif rel != _SKILL:
+            elif rel != agent.skill:
                 if entry is not None:
                     previous = _previous_args(old, agent.key, shown)
                     entry["args"] = [*args, *_profile_flags([] if strict else previous, tools, read_only)]

@@ -43,6 +43,8 @@ const skillFile = existsSync(skillPath) ? skillPath : fileURLToPath(new URL("../
 const SKILL = readFileSync(join(dirname(skillFile), "typescript/SKILL.md"), "utf8");
 const MEMORY = readFileSync(join(dirname(skillFile), "references/memory.md"), "utf8");
 const READ_ONLY_MEMORY = readFileSync(join(dirname(skillFile), "references/memory-read-only.md"), "utf8");
+const KEEP = "<!-- selfgraph install rewrites this block; keep your own notes outside it -->";
+const NOT_POSIX = process.platform === "win32" || process.getuid?.() === 0;
 const SKILL_FILES = ["SKILL.md", "references", "scripts"]
   .flatMap((rel) =>
     rel.endsWith(".md")
@@ -663,7 +665,8 @@ it("reports a missing final newline and preserves capability arguments in a tabl
   install(where, ["cursor"]);
   const path = join(where.project, ".cursor/mcp.json");
   writeFileSync(path, readFileSync(path, "utf8").trimEnd());
-  expect(install(where, ["cursor", "--dry-run"]).out).toContain("\\ No newline at end of file");
+  expect(install(where, ["cursor"]).out[0]).toBe("cursor: unchanged .cursor/mcp.json");
+  expect(install(where, ["cursor", "--remove", "--dry-run"]).out).toContain("\\ No newline at end of file");
   const { command, args } = where.server;
   const first = mergeToml(
     null,
@@ -844,7 +847,7 @@ it("names a config that does not parse or has no command, and an unreadable stor
   mkdirSync(join(where.project, "shut"), { mode: 0o000 });
   const { rows } = doctorIn(where, ["--store", "sqlite", "--uri", "shut/g.sqlite"]);
   chmodSync(join(where.project, "shut"), 0o700);
-  expect(rows.filter((row) => row.status === "fail").map((row) => row.detail)).toEqual([
+  expect(rows.filter((row) => row.status === "fail").map((row) => row.detail.split(" at line ")[0])).toEqual([
     expect.stringContaining("cannot read"),
     "claude: cannot update '.mcp.json': not valid JSON",
     "codex: the selfgraph entry in '~/.codex/config.toml' has no command",
@@ -857,7 +860,8 @@ it("only warns about a config with comments and no selfgraph entry, with doctor"
   writeFileSync(join(where.project, ".vscode/mcp.json"), '{\n  // our servers\n  "servers": {}\n}\n');
   const { code, rows } = doctorIn(where, ["--store", "kuzu", "--uri", "g.kuzu"]);
   const found = rows.filter((row) => row.detail.includes("vscode")).map((row) => [row.status, row.detail]);
-  expect([code, found]).toEqual([0, [["warn", "vscode: cannot update '.vscode/mcp.json': not valid JSON"]]]);
+  const message = "vscode: cannot update '.vscode/mcp.json': not valid JSON at line 2, column 3";
+  expect([code, found]).toEqual([0, [["warn", expect.stringContaining(message)]]]);
 });
 
 it("install --url connects an agent to a running server without writing the token", () => {
@@ -1048,7 +1052,7 @@ describe("selfgraph install", () => {
         cwd: where.project,
         home: where.home,
       });
-      expect(changes.map((change) => change.packages)).toEqual([packages, undefined, packages, undefined]);
+      expect(changes.map((change) => change.packages)).toEqual([packages, undefined, packages, undefined, undefined]);
       expect(JSON.parse(changes[0]!.text!).mcpServers.selfgraph.args).toEqual(where.server.args);
       expect(changes[2]!.text).toContain(`${quoted(where.server.args)}\n`);
     },
@@ -1586,6 +1590,7 @@ describe("selfgraph install", () => {
       "windsurf: wrote ~/.codeium/windsurf/mcp_config.json",
       "windsurf: wrote ~/.codeium/windsurf/memories/global_rules.md",
       "codex: wrote .codex/config.toml",
+      ...SKILL_FILES.map((f) => `codex: wrote ${f.replace(".claude/", ".agents/")}`),
       "codex: wrote AGENTS.md",
       "Restart or reload the agent to pick up the change.",
     ]);
@@ -1619,7 +1624,7 @@ describe("selfgraph install", () => {
       mcpServers: { selfgraph: { type: "stdio", ...where.server, env: startLocal } },
     });
     expect(readFileSync(join(where.home, ".claude/CLAUDE.md"), "utf8")).toBe(
-      `<!-- >>> selfgraph memory >>> -->\n${MEMORY}<!-- <<< selfgraph memory <<< -->\n`,
+      `<!-- >>> selfgraph memory >>> -->\n${KEEP}\n${MEMORY}<!-- <<< selfgraph memory <<< -->\n`,
     );
     expect(readdirSync(where.project)).toEqual([]);
   });
@@ -1696,6 +1701,7 @@ describe("selfgraph install", () => {
       "cursor: unchanged .cursor/mcp.json",
       "cursor: unchanged .cursor/rules/selfgraph.mdc",
       "codex: unchanged .codex/config.toml",
+      "codex: unchanged .agents/skills/selfgraph/SKILL.md",
       "codex: unchanged AGENTS.md",
     ];
     expect(install(where, ["--store", "kuzu"]).out).toEqual(unchanged);
@@ -1705,12 +1711,16 @@ describe("selfgraph install", () => {
       "cursor: wrote .cursor/mcp.json",
       "cursor: removed .cursor/rules/selfgraph.mdc",
       "codex: wrote .codex/config.toml",
+      "codex: removed .agents/skills/selfgraph/SKILL.md",
+      ...["selfgraph/references/", "selfgraph/scripts/", "selfgraph/", ""].map(
+        (f) => `codex: removed .agents/skills/${f}`,
+      ),
       "codex: removed AGENTS.md",
       "Restart or reload the agent to pick up the change.",
     ]);
     expect(json(join(where.project, ".cursor/mcp.json"))).toEqual(cursor);
     expect(readFileSync(join(where.project, ".codex/config.toml"), "utf8")).toBe(CODEX);
-    expect(install(where, ["--remove"]).out).toEqual(unchanged.filter((_, i) => i % 2 === 0));
+    expect(install(where, ["--remove"]).out).toEqual([unchanged[0], unchanged[2]]);
   });
 
   for (const [agent, rel, head] of [
@@ -1722,7 +1732,7 @@ describe("selfgraph install", () => {
     it(`adds, replaces, and removes only the memory block in ${rel}`, () => {
       const where = dirs();
       const path = join(where.project, rel);
-      const block = `<!-- >>> selfgraph memory >>> -->\n${MEMORY}<!-- <<< selfgraph memory <<< -->\n`;
+      const block = `<!-- >>> selfgraph memory >>> -->\n${KEEP}\n${MEMORY}<!-- <<< selfgraph memory <<< -->\n`;
       expect(install(where, [agent]).code).toBe(0);
       expect(readFileSync(path, "utf8")).toBe(head + block);
       expect(install(where, [agent, "--remove"]).code).toBe(0);
@@ -1733,7 +1743,7 @@ describe("selfgraph install", () => {
       expect(install(where, [agent]).code).toBe(0);
       expect(readFileSync(path, "utf8")).toBe(`${mine}\nMore rules.\n${block}`);
       writeFileSync(path, `${mine}${block.replace("selfgraph`", "old`")}\nMore rules.\n`);
-      expect(install(where, [agent]).out[1]).toBe(`${agent}: wrote ${rel}`);
+      expect(install(where, [agent]).out.at(-2)).toBe(`${agent}: wrote ${rel}`);
       expect(readFileSync(path, "utf8")).toBe(`${mine}${block}\nMore rules.\n`);
       expect(install(where, [agent, "--remove"]).code).toBe(0);
       expect(readFileSync(path, "utf8")).toBe(`${mine}\nMore rules.\n`);
@@ -1755,7 +1765,8 @@ describe("selfgraph install", () => {
     const where = dirs();
     const path = join(where.project, "CLAUDE.md");
     const mine = "# Rules\n\nUse tabs.\n";
-    const block = (memory: string) => `<!-- >>> selfgraph memory >>> -->\n${memory}<!-- <<< selfgraph memory <<< -->\n`;
+    const block = (memory: string) =>
+      `<!-- >>> selfgraph memory >>> -->\n${KEEP}\n${memory}<!-- <<< selfgraph memory <<< -->\n`;
     writeFileSync(path, mine);
     expect(install(where, ["claude"]).code).toBe(0);
     expect(readFileSync(path, "utf8")).toBe(mine + block(MEMORY));
@@ -1788,16 +1799,27 @@ describe("selfgraph install", () => {
     const folders = [...["references/", "scripts/", ""].map((f) => `selfgraph/${f}`), ""];
     const before = tree(where.project);
     const dry = install(where, ["--remove", "--dry-run"]);
-    expect(dry.out.filter((line) => line.endsWith("/"))).toEqual(
-      folders.map((f) => `claude: would remove .claude/skills/${f}`),
-    );
+    expect(dry.out.filter((line) => line.endsWith("/"))).toEqual([
+      ...folders.map((f) => `claude: would remove .claude/skills/${f}`),
+      ...folders.map((f) => `codex: would remove .agents/skills/${f}`),
+    ]);
     expect(tree(where.project)).toEqual(before);
     const res = install(where, ["--remove"]);
-    expect(res.out.filter((line) => line.endsWith("/"))).toEqual(
-      folders.map((f) => `claude: removed .claude/skills/${f}`),
-    );
+    expect(res.out.filter((line) => line.endsWith("/"))).toEqual([
+      ...folders.map((f) => `claude: removed .claude/skills/${f}`),
+      ...folders.map((f) => `codex: removed .agents/skills/${f}`),
+    ]);
     expect(install(where, ["windsurf", "--global", "--remove"]).code).toBe(0);
-    const kept = [".claude", ".codex", ".cursor", ".cursor/rules", ".gemini", ".github", ".github/workflows"];
+    const kept = [
+      ".agents",
+      ".claude",
+      ".codex",
+      ".cursor",
+      ".cursor/rules",
+      ".gemini",
+      ".github",
+      ".github/workflows",
+    ];
     expect(tree(where.project)).toEqual([...kept, ".github/workflows/ci.yml", ".vscode"]);
     expect(tree(where.home)).toEqual([".codeium", ".codeium/windsurf", ".codeium/windsurf/memories"]);
   });
@@ -2223,7 +2245,37 @@ require("node:module").syncBuiltinESMExports();`,
   );
 
   for (const [rel, text, message] of [
-    [".cursor/mcp.json", "{nope", "cannot update '.cursor/mcp.json': not valid JSON"],
+    [
+      ".cursor/mcp.json",
+      '{\n  "mcpServers": {,}\n}\n',
+      "cannot update '.cursor/mcp.json': not valid JSON at line 2, column 18: Expected property name or '}'",
+    ],
+    [
+      ".cursor/mcp.json",
+      '{\n  "\u{1f600}": trux}',
+      "cannot update '.cursor/mcp.json': not valid JSON at line 2, column 8: Unexpected token 'x'",
+    ],
+    [
+      ".cursor/mcp.json",
+      '{\n  "a": }',
+      "cannot update '.cursor/mcp.json': not valid JSON at line 2, column 8: Unexpected token '}'",
+    ],
+    [
+      ".cursor/mcp.json",
+      '{"a":\n',
+      "cannot update '.cursor/mcp.json': not valid JSON at line 2, column 1: Unexpected end",
+    ],
+    ...(
+      [
+        ['{"a":tru}', "6: Unexpected token '}'"],
+        ['{"a":nul,"b":1}', "6: Unexpected token ','"],
+        ['{"a":-}', "6: No number after minus sign"],
+        ['{"a":1.}', "7: Unterminated fractional number"],
+      ] as const
+    ).map(
+      ([text, at]) =>
+        [".cursor/mcp.json", text, `cannot update '.cursor/mcp.json': not valid JSON at line 1, column ${at}`] as const,
+    ),
     [".cursor/mcp.json", "[]", "cannot update '.cursor/mcp.json': not a JSON object"],
     [".cursor/mcp.json", '{"mcpServers": []}', "cannot update '.cursor/mcp.json': mcpServers is not an object"],
     [".codex/config.toml", 'a = "x\n', "cannot update '.codex/config.toml': not valid TOML at line 1"],
@@ -2286,16 +2338,103 @@ require("node:module").syncBuiltinESMExports();`,
     expect(mergeToml(only, null, "c.toml")).toBe('\n[[skills.config]]\npath = "/a"\n');
   });
 
-  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("fails on an unreadable file", () => {
+  it.skipIf(NOT_POSIX)("fails on an unreadable file", () => {
     const where = dirs();
     mkdirSync(join(where.project, ".gemini"));
     const path = join(where.project, ".gemini/settings.json");
     writeFileSync(path, "{}");
     chmodSync(path, 0);
     try {
-      expect(install(where, ["gemini"]).err[0]).toBe("error[invalid_argument]: cannot read '.gemini/settings.json'");
+      expect(install(where, ["gemini"]).err[0]).toBe(
+        "error[invalid_argument]: cannot read '.gemini/settings.json': permission denied",
+      );
     } finally {
       chmodSync(path, 0o600);
+    }
+    writeFileSync(path, Buffer.from('{"a": "\xff"}', "latin1"));
+    expect(install(where, ["gemini"]).err[0]).toBe(
+      "error[invalid_argument]: cannot read '.gemini/settings.json': not valid UTF-8",
+    );
+  });
+
+  it("rewrites only the selfgraph entry of a JSON config", () => {
+    const where = dirs();
+    const path = join(where.project, ".mcp.json");
+    const flat = '{"mcpServers": {"other": {"command": "x", "args": ["a", "b"]}}}\n';
+    const tabbed = '{\n\t"theme": "dark",\n\t"list": [1, 2, 3]\n}\n';
+    for (const text of [flat, tabbed]) {
+      writeFileSync(path, text);
+      expect(install(where, ["claude"]).code).toBe(0);
+      const written = readFileSync(path, "utf8");
+      const entry = { type: "stdio", ...where.server, env: startLocal };
+      expect((json(path) as { mcpServers: { selfgraph: unknown } }).mcpServers.selfgraph).toEqual(entry);
+      if (text === flat) expect(written.split("\n").filter(Boolean).length).toBe(1);
+      else
+        expect(
+          written.startsWith(`${text.slice(0, -3)},\n\t"mcpServers": {\n\t\t"selfgraph": {\n\t\t\t"type": "stdio",\n`),
+        ).toBe(true);
+      expect(install(where, ["claude", "--namespace", "x"]).code).toBe(0);
+      expect(install(where, ["claude", "--remove"]).code).toBe(0);
+      expect(readFileSync(path, "utf8")).toBe(text === flat ? flat : `${text.slice(0, -3)},\n\t"mcpServers": {}\n}\n`);
+    }
+  });
+
+  it("fills a blank JSON config and removes every copy of its entry", () => {
+    const where = dirs();
+    const path = join(where.project, ".mcp.json");
+    for (const blank of ["", "\n", " \r\n\t"]) {
+      writeFileSync(path, blank);
+      expect(install(where, ["claude"]).code).toBe(0);
+      expect(Object.keys((json(path) as { mcpServers: object }).mcpServers)).toEqual(["selfgraph"]);
+    }
+    for (const [text, left] of [
+      ['"selfgraph": {}, "other": {"a": 1}, "selfgraph": {}', '"other": {"a": 1}'],
+      ['"selfgraph": {}, "selfgraph": {}, "other": {}', '"other": {}'],
+      ['"other": {}, "selfgraph": {}, "selfgraph": {}', '"other": {}'],
+      ['"selfgraph": {}, "a": {}, "selfgraph": {}, "b": {}, "selfgraph": {}', '"a": {}, "b": {}'],
+    ]) {
+      writeFileSync(path, `{"mcpServers": {${text}}}\n`);
+      expect(install(where, ["claude", "--remove"]).code).toBe(0);
+      expect(readFileSync(path, "utf8")).toBe(`{"mcpServers": {${left}}}\n`);
+    }
+  });
+
+  it("pins the namespace of the server it writes", () => {
+    const where = dirs();
+    const env = () =>
+      (json(join(where.project, ".mcp.json")) as { mcpServers: { selfgraph: { env: Record<string, string> } } })
+        .mcpServers.selfgraph.env;
+    expect(install(where, ["claude", "--namespace", "team", "--pin-namespace"]).code).toBe(0);
+    expect(env().SELFGRAPH_PIN_NAMESPACE).toBe("1");
+    expect(install(where, ["claude", "--namespace", "team"]).err).toEqual([""]);
+    expect(env().SELFGRAPH_PIN_NAMESPACE).toBe("1");
+    expect(install(where, ["claude", "--read-only", "--no-pin-namespace"]).code).toBe(0);
+    expect(env().SELFGRAPH_PIN_NAMESPACE).toBe("0");
+  });
+
+  it("says at the top of a read-only server's skill that it cannot write", () => {
+    const where = dirs();
+    const skill = join(where.project, ".claude/skills/selfgraph/SKILL.md");
+    expect(install(where, ["claude", "--read-only"]).code).toBe(0);
+    const rest = readFileSync(skill, "utf8").split("\n---\n").slice(1).join("\n---\n");
+    expect(rest.startsWith("\n**The `selfgraph` MCP server here is read-only.**")).toBe(true);
+    expect(rest).toContain("# SelfGraph");
+    expect(install(where, ["claude", "--remove"]).code).toBe(0);
+    expect(install(where, ["claude"]).code).toBe(0);
+    expect(readFileSync(skill, "utf8")).toBe(SKILL);
+  });
+
+  it("writes the codex skill where codex reads skills, and removes it", () => {
+    const where = dirs();
+    for (const [root, flags] of [
+      [where.project, []],
+      [where.home, ["--global"]],
+    ] as const) {
+      expect(install(where, ["codex", ...flags]).code).toBe(0);
+      expect(readFileSync(join(root, ".agents/skills/selfgraph/SKILL.md"), "utf8")).toBe(SKILL);
+      expect(existsSync(join(root, ".agents/skills/selfgraph/scripts/readiness.sh"))).toBe(true);
+      expect(install(where, ["codex", ...flags, "--remove"]).code).toBe(0);
+      expect(existsSync(join(root, ".agents/skills"))).toBe(false);
     }
   });
 
@@ -2545,4 +2684,16 @@ it("uses the login auth_env names in the session hook check and in doctor", () =
   expect([refused.code, refused.err[0]!.includes("GRAPH_LOGIN")]).toEqual([2, true]);
   const rows = doctorIn(where, [...neo4j, "--auth-env", "GRAPH_LOGIN"]).rows;
   expect(rows.filter((row) => row.name === "store" && row.detail.includes("GRAPH_LOGIN"))).toHaveLength(1);
+});
+
+it("is current in --check after install, and --url takes no pin", () => {
+  for (const agent of ["claude", "codex"]) {
+    const where = dirs();
+    expect(install(where, [agent, "--store", "sqlite"]).code).toBe(0);
+    const current = install(where, [agent, "--check"]);
+    expect([current.code, current.err]).toEqual([0, [""]]);
+    expect(current.out.every((line) => line.startsWith(`${agent}: current `))).toBe(true);
+    const refused = install(where, [agent, "--url", "https://graph.example.com/mcp", "--pin-namespace"]);
+    expect([refused.code, refused.err[0]!.includes("drop --pin-namespace")]).toEqual([2, true]);
+  }
 });

@@ -1440,3 +1440,16 @@ def test_update_many_and_delete_many_change_several_items_in_one_call(capsys, tm
     assert cli(g, ["relation", "update-many", rel], capsys)[0]["properties"]["since"] == 2020
     assert cli(g, ["relation", "delete-many", "relation:ab", "relation:zz"], capsys)["deleted_relation_versions"] == 2
     assert cli(g, ["entity", "delete-many", "t:a", "t:b", "t:zz"], capsys)["deleted_entities"] == 2
+
+
+def test_mcp_started_on_a_terminal_says_on_stderr_that_it_serves_over_stdio(capsys, monkeypatch):
+    from selfgraph.mcp import server
+
+    monkeypatch.setattr(server, "run_stdio", lambda settings, **schedule: None)
+    for tty in (True, False):
+        monkeypatch.setattr(sys.stdin, "isatty", lambda tty=tty: tty)
+        assert main(["--store", "kuzu", "--uri", "x.kuzu", "mcp"]) == 0
+    assert capsys.readouterr().err == (
+        "selfgraph mcp: serving MCP over stdio, waiting for a client on stdin; run `selfgraph install` to set up an "
+        "agent that starts it\n"
+    )
