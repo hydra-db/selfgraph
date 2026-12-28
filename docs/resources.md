@@ -561,7 +561,7 @@ await graph.decisions.create(
   `"completed"`, and so is one without a `status` that was `reversed` only
   because its [source stopped stating it](inserting.md#replacing-a-source).
   `DecisionTraceInput.status` is therefore `None` until the insert fills it. To clear a field, use `decisions.update(clear=[...])`.
-- An insert with a `source_id` does not change a decision that was first written by
+- An insert with a `source_id` does not change a decision that was also written by
   hand, with `create` or an insert without a source. It keeps every stored field,
   empty ones too, and a [`stored_kept`](errors.md#stored_kept) warning names the
   decision and the fields the source gives other values. The source still counts as
