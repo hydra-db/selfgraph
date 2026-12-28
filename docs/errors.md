@@ -421,12 +421,15 @@ after a moment.
 
 #### `connection_lost`
 
-The connection to the server dropped during the call, as when a load balancer, NAT, or firewall closes an idle connection or the server restarts. Run the same call again; it opens a new connection.
+The connection to the server dropped during the call, as when a load balancer, NAT, or firewall closes an idle connection or the server restarts. Run the same call again; it opens a new connection. When the message says the write may already be stored, read it back first and run it again only if it is missing.
 
 A write that loses its connection is retried by the SDK first, like a
 `write_conflict`, so this code mostly reaches reads and raw Cypher. On a Bolt
-server (Neo4j, Memgraph) the lost transaction was rolled back. FalkorDB and
-HydraDB auto-commit each statement, so a write cut off part-way can be partly
+server (Neo4j, Memgraph) a transaction that loses its connection before the
+commit was rolled back. One that loses it while the commit runs may have been
+stored, since only the server's reply was lost, so SelfGraph does not retry it
+and the message says the write may already be stored. FalkorDB and HydraDB
+auto-commit each statement, so a write cut off part-way can be partly
 applied before the retry runs it again. On FalkorDB, SelfGraph first sends the
 cut-off statement once more and carries on from there, so a delete that already
 ran is not reported as `not_found`. It never sends raw Cypher twice.
@@ -502,8 +505,14 @@ The pg_hydradb graph is not registered, is paused, or this login cannot read its
 
 #### `write_too_large`
 
-A single node or edge row is larger than HydraDB accepts in one message. Split
-large property values or text. Do not cut data without asking the user.
+A write is larger than the store accepts. Split large property values or text,
+or the write into smaller calls. Do not cut data without asking the user.
+
+HydraDB takes a node or edge row in one message. Neo4j and Memgraph split a
+batch into statements of at most 8 MiB of rows and refuse a single row larger
+than that. A Neo4j server that runs out of transaction memory
+(`MemoryPoolOutOfMemoryError`) also raises this code, with the server's message
+naming the limit, and SelfGraph does not retry it.
 
 #### `internal_error`
 

@@ -343,7 +343,9 @@ export SELFGRAPH_DATABASE=<database>
 - Writers on every machine take turns through a write lease in the database,
   renewed every 10 seconds while a write runs. A writer whose lease lapsed or
   passed to another writer stops before its next statement with
-  [`write_conflict`](errors.md#write_conflict). Each statement commits on its
+  [`write_conflict`](errors.md#write_conflict). The server does not check the
+  lease, so a process paused for longer than the 30 second lease between that
+  check and the send still sends that statement. Each statement commits on its
   own, so a write cut off part-way can be partly applied. Run it again.
 - Taking the lease relies on the hosted engine running one `MERGE ... SET`
   statement atomically, so two writers cannot both take it. Nobody has checked
@@ -739,6 +741,10 @@ before.
   longer than that, so its lease may have been taken over, stops before its next
   write statement and raises [`write_conflict`](errors.md#write_conflict), which
   SelfGraph retries.
+- On both, SelfGraph checks the lease before it sends a statement and the server
+  does not check it, so a process paused between the check and the send for
+  longer than the lease (10 seconds, 30 on hosted HydraDB) can still send that
+  one statement after another writer has taken over.
 
 ## A custom backend
 

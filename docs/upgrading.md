@@ -221,6 +221,11 @@ point it at one this release has written to
 - `llm_tasks` cannot disable all four extraction passes. Before: `insert.text` stored nothing and
   the next sync retired the source's facts. After: the graph fails to open with `invalid_setting`,
   so set `extraction="regex"` or enable a pass.
+- On Neo4j and Memgraph, a connection lost during a commit raises `connection_lost`. Before: the
+  write ran again on top of its own result. After: read the item back before you repeat the call.
+- On Neo4j and Memgraph, a row over 8 MiB and a server out of transaction memory both raise
+  `write_too_large`. Before: the row was sent, and the memory error was retried as `write_conflict`.
+  After: split the text, the property values or the write.
 - A decision's outcome cannot also be an alternative. Before: `decisions.create` stored both.
   After: it raises `ValidationError`, so list only the entities not chosen.
 - `selfgraph diff` prints times with `Z` instead of `+00:00`, and `diff --timeline` ends a relation

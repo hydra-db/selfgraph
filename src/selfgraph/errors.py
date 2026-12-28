@@ -319,8 +319,8 @@ HINTS: dict[ErrorCode, str] = {
         "message says, or ask the database owner to register the graph, refresh it, or grant SELECT."
     ),
     "write_too_large": (
-        "A single node or edge row is larger than HydraDB accepts in one message. Split large property values "
-        "or text. Do not cut data without asking the user."
+        "A write is larger than the store accepts. Split large property values or text, or the write into smaller "
+        "calls. Do not cut data without asking the user."
     ),
     "write_conflict": (
         "A concurrent write conflicted and the SDK's own retries ran out. Run the same call again: ids are "
@@ -329,7 +329,8 @@ HINTS: dict[ErrorCode, str] = {
     "store_busy": "The server timed out or was too busy to take the query. Run the same call again after a moment.",
     "connection_lost": (
         "The connection to the server dropped during the call, as when a load balancer, NAT, or firewall closes an "
-        "idle connection or the server restarts. Run the same call again; it opens a new connection."
+        "idle connection or the server restarts. Run the same call again; it opens a new connection. When the message "
+        "says the write may already be stored, read it back first and run it again only if it is missing."
     ),
     "internal_error": (
         "An unexpected error reached the CLI or MCP boundary and was not mapped to a specific code. The message "
