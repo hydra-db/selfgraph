@@ -259,6 +259,17 @@ Stored names no longer keep invisible characters such as U+200B. An entity store
 with one keeps it, and `entities.list(name=...)` does not find it, until an insert
 or `entities.update` reaches it and stores the cleaned name.
 
+Ids of organization names also drop `SAS`, `Pty`, `KK`, `BV`, `AB`, `Oy`, `SRL`, `SpA`,
+and `Pvt`, and every id drops an apostrophe inside a word. Before: `O'Reilly` was
+`person:o-reilly`. After: it is `person:oreilly`. Inserts still find an entity stored
+under the old id when they spell its name the same way. Find pairs with
+`maintenance.duplicate_entities` and fold them with `entities.merge`.
+
+Fuzzy matching no longer merges a name into one with an extra word. Before: with
+`resolver="fuzzy"`, `Windows 10 Pro` joined `Windows 10`. After: they stay apart, and so
+do `John Fitzgerald Kennedy` and `John Kennedy`, unless they share an alias or an
+external id.
+
 ## Deprecated names
 
 The table below lists the old names that still work. A rename that is not in it

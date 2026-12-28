@@ -531,7 +531,7 @@ def test_regex_extraction_resolves_a_possessive_name_to_the_plain_name():
             ["thing:sam-altman", "thing:altman", "thing:globex"],
         ),
         ("OpenAI's 2023 plan named OpenAI 2023. It's late.", ["thing:openai-2023"]),
-        ("Sam Altman's Board met James' team.", ["thing:sam-altman-s-board", "thing:james"]),
+        ("Sam Altman's Board met James' team.", ["thing:sam-altmans-board", "thing:james"]),
     ]:
         assert [e.id for e in run(g.insert.text(text)).entities] == ids, text
 

@@ -602,6 +602,48 @@ function suite(spec: StoreSpec) {
     expect(distinctNames("Kathryn Smith", "Katherine Smith", 0.8)).toBe(false);
   });
 
+  it("keeps a name with an extra word apart when fuzzy", async () => {
+    const names = ["Windows 10", "Windows 10 Pro", "iPhone 15", "iPhone 15 Pro", "Mary Smith", "Mary Smith-Jones"];
+    const g = open({ resolver: "fuzzy" });
+    const entities = [...names, "John Kennedy", "John F Kennedy"].map((name) => ({ type: "Product", name }));
+    const res = await g.insert.facts({ entities });
+    expect(res.merges.map((m) => [m.absorbed_id, m.survivor_id])).toEqual([
+      ["product:john-f-kennedy", "product:john-kennedy"],
+    ]);
+    expect(distinctNames("Windows 10", "Windows 10 Pro")).toBe(false);
+    for (const [a, b] of [
+      ["Photoshop", "Photoshop Pro"],
+      ["Vitamin", "Vitamin C"],
+      ["Acme Day", "Acme Day Spa"],
+    ] as const) {
+      expect([distinctNames(a, b, 0.92, true), distinctNames(b, a, 0.92, true), distinctNames(a, b)]).toEqual([
+        true,
+        true,
+        false,
+      ]);
+    }
+    for (const [a, b] of [
+      ["Acme Widgets", "Acme Widgets SpA"],
+      ["You Tube", "YouTube"],
+      ["Wal Mart Stores", "Walmart Stores"],
+    ] as const) {
+      expect([distinctNames(a, b, 0.92, true), distinctNames(b, a, 0.92, true)]).toEqual([false, false]);
+    }
+  });
+
+  it("finds a company stored under its old legal form id by a fuzzy lookup", async () => {
+    const g = open({});
+    await g.insert.facts({
+      entities: [
+        { id: "company:acme-widgets-spa", type: "Company", name: "Acme Widgets SpA" },
+        { type: "Product", name: "Photoshop Pro" },
+      ],
+    });
+    const found = await g.entities.find("Acme Widgets", { fuzzy: true });
+    expect(found.map((m) => m.entity.id)).toEqual(["company:acme-widgets-spa"]);
+    expect(await g.entities.find("Photoshop", { fuzzy: true })).toEqual([]);
+  });
+
   it("merges on an alias with an invisible character no more than on the plain one", async () => {
     const g = open({ resolver: "default" });
     await g.insert.facts({ entities: ["The Manager", "Bob Stone"].map((name) => ({ type: "Person", name })) });
