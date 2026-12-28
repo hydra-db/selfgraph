@@ -52,7 +52,7 @@ const SSN = "SSN-987-65-4321";
 const KNOWS = { from_entity: "person:ann", type: "KNOWS", to_entity: "person:bob" };
 const knowsId = relationId(KNOWS.from_entity, KNOWS.type, KNOWS.to_entity);
 const person = (name: string, fields: object = {}) => ({ entities: [{ type: "Person", name, ...fields }] });
-const stated = (properties: Record<string, string> = {}, relation: object = {}) => ({
+const stated = (properties: Record<string, unknown> = {}, relation: object = {}) => ({
   entities: [
     { type: "Person", name: "Ann", properties },
     { type: "Person", name: "Bob" },
@@ -448,6 +448,37 @@ function suite(spec: StoreSpec): void {
       await countStoreWrites(g, cut, () => expect(g.entities.unmerge(merge)).rejects.toThrow("connection lost"));
       await eraseBoth(g);
     }
+  });
+
+  it("goes back to a value its source stated again last (#2128)", async () => {
+    const [live, deleted] = [open(), open()];
+    const said = [
+      ["a", "1"],
+      ["b", "2"],
+      ["a", "3"],
+      ["crm", SSN],
+    ] as const;
+    for (const g of [live, deleted]) {
+      for (const [source_id, desk] of said) await g.insert.facts(stated({ desk }), { source_id });
+    }
+    await live.sources.erase("crm");
+    expect((await live.relations.get(knowsId))!.properties.desk).toBe("3");
+    expect((await live.entities.get("person:ann"))!.properties.desk).toBe("3");
+    await deleted.relations.delete(knowsId);
+    await deleted.sources.erase("crm");
+    const [tombstone] = await deleted.store.matchNodes(deleted.namespace, "Tombstone");
+    const versions = JSON.parse(tombstone!.versions_json as string) as Array<{ properties_json: string }>;
+    expect(versions.map((v) => JSON.parse(v.properties_json).desk)).toEqual(["1", "2", "3", "3"]);
+  });
+
+  it("keeps each distinct earlier value once (#2128)", async () => {
+    const g = open();
+    const pins = [1, true, { a: [1], b: 2 }, { b: 2, a: [true] }, { b: 2, a: [1] }, 1, "x", "x"];
+    for (const pin of pins) await g.insert.facts(stated({ pin }), { source_id: "crm" });
+    const rows = await g.store.matchNodes(g.namespace, "Evidence", { equals: { target_id: knowsId } });
+    const values = JSON.parse(rows[0]!.values_json as string);
+    expect(values.properties.pin).toBe("x");
+    expect(values.earlier.pin).toEqual([true, { a: [true], b: 2 }, { a: [1], b: 2 }, 1]);
   });
 
   it.each(Object.keys(hidden))("takes back values whose evidence an earlier %s removed (#2128)", async (how) => {

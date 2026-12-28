@@ -5,7 +5,7 @@ import logging
 import math
 import re
 import secrets
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Hashable, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from datetime import date, datetime, timedelta, timezone
@@ -566,6 +566,19 @@ def _json_equal(left: object, right: object) -> bool:
     return isinstance(left, bool) == isinstance(right, bool) and left == right
 
 
+def _json_key(value: Any) -> Hashable:
+    """Index a stored JSON value, so two values share a key exactly when _json_equal finds them equal.
+
+    @param value (Any): the JSON value.
+    @return (Hashable): the key.
+    """
+    if isinstance(value, dict):
+        return dict, frozenset((k, _json_key(v)) for k, v in value.items())
+    if isinstance(value, list):
+        return list, *map(_json_key, value)
+    return (bool, value) if isinstance(value, bool) else value
+
+
 def _merge_props(
     base: Mapping[str, Any] | None, changes: Mapping[str, Any] | None, removed: Iterable[str] = ()
 ) -> dict[str, Any]:
@@ -1066,23 +1079,24 @@ def _add_values(held: Mapping[str, Any], more: Mapping[str, Any]) -> dict[str, A
     said, added = _values_by_key(held), _values_by_key(more)
     earlier = {}
     for key, value in properties.items():
-        lost: list[Any] = []
-        for old in (*said.get(key, []), *added.get(key, [])):
-            if not any(_json_equal(old, other) for other in (value, *lost)):
-                lost.append(old)
+        lost = {**said.get(key, {}), **added.get(key, {})}
+        del lost[_json_key(value)]
         if lost:
-            earlier[key] = lost
+            earlier[key] = list(lost.values())
     return {k: v for k, v in (("properties", properties), ("aliases", aliases), ("earlier", earlier)) if v}
 
 
-def _values_by_key(values: Mapping[str, Any]) -> dict[str, list[Any]]:
+def _values_by_key(values: Mapping[str, Any]) -> dict[str, dict[Hashable, Any]]:
     """Every value some statements gave each property, the newest last.
 
     @param values (Mapping[str, Any]): the values, as _add_values returns them.
-    @return (dict[str, list[Any]]): the values by property key.
+    @return (dict[str, dict[Hashable, Any]]): the values by property key, each under its _json_key.
     """
     earlier = values.get("earlier", {})
-    return {key: [*earlier.get(key, []), value] for key, value in values.get("properties", {}).items()}
+    return {
+        key: {_json_key(v): v for v in (*earlier.get(key, []), value)}
+        for key, value in values.get("properties", {}).items()
+    }
 
 
 def evidence_values(props: Mapping[str, Any]) -> dict[str, Any]:
@@ -1273,7 +1287,7 @@ async def _plan_evidence(
             new_via = [s for s in statements if s not in held_via]
             had = evidence_values(stored[evid])
             more = _add_values(had, gave.get(evid, {}))
-            if new_via or more != had:
+            if new_via or not _json_equal(more, had):
                 grown = {"via": [*held_via, *new_via]} if new_via else {}
                 records.append((evid, {**stored[evid], **grown, **_values_props(more)}))
             continue
@@ -2828,17 +2842,42 @@ def _oldest_first(rows: Iterable[dict]) -> list[dict]:
     return sorted(rows, key=lambda r: (r.get("created_at") or "", r["id"]))
 
 
-def _said_of(rows: Iterable[dict]) -> dict[str, dict[str, list[Any]]]:
+def _said_of(rows: Iterable[dict]) -> dict[str, dict[str, dict[Hashable, Any]]]:
     """Every property value some evidence rows state of each target, oldest first.
 
     @param rows (Iterable[dict]): the evidence rows.
-    @return (dict[str, dict[str, list[Any]]]): the values by target and property key.
+    @return (dict[str, dict[str, dict[Hashable, Any]]]): the values by target and property key, as _values_by_key
+        gives them.
     """
-    said: dict[str, dict[str, list[Any]]] = {}
+    said: dict[str, dict[str, dict[Hashable, Any]]] = {}
     for row in _oldest_first(rows):
         for key, values in _values_by_key(evidence_values(row)).items():
-            said.setdefault(row["target_id"], {}).setdefault(key, []).extend(values)
+            held = said.setdefault(row["target_id"], {}).setdefault(key, {})
+            for index, value in values.items():
+                held.pop(index, None)
+                held[index] = value
     return said
+
+
+def _held_last(
+    said: Mapping[str, dict[Hashable, Any]], sets: Iterable[Mapping[str, Any]]
+) -> dict[str, dict[Hashable, Any]]:
+    """Order the values some evidence states of a target by when the target last held them.
+
+    An evidence row keeps its first created_at when its source states a new value, so only the target's own property
+    sets tell which value came last. A value the target never held stays before those it did.
+
+    @param said (Mapping[str, dict[Hashable, Any]]): the values by property key, from _said_of.
+    @param sets (Iterable[Mapping[str, Any]]): the property sets the target held, oldest first.
+    @return (dict[str, dict[Hashable, Any]]): the same values, the newest last.
+    """
+    out = {key: dict(values) for key, values in said.items()}
+    for properties in sets:
+        for key, values in out.items():
+            index = _json_key(properties.get(key))
+            if key in properties and index in values:
+                values[index] = values.pop(index)
+    return out
 
 
 def _statements(evidence: Iterable[dict]) -> dict[str, list[dict]]:
@@ -7048,7 +7087,10 @@ async def _drop_merges(
 
 
 def _unstated(
-    properties: Mapping[str, Any], gone: Mapping[str, list[Any]], kept: Mapping[str, list[Any]], restore: bool
+    properties: Mapping[str, Any],
+    gone: Mapping[str, dict[Hashable, Any]],
+    kept: Mapping[str, dict[Hashable, Any]],
+    restore: bool,
 ) -> dict[str, Any]:
     """Take the property values only an erased source stated off a set of properties.
 
@@ -7057,19 +7099,19 @@ def _unstated(
     by another source stays.
 
     @param properties (Mapping[str, Any]): the properties.
-    @param gone (Mapping[str, list[Any]]): the values the erased source stated, by key.
-    @param kept (Mapping[str, list[Any]]): the values other evidence states, by key, oldest first.
+    @param gone (Mapping[str, dict[Hashable, Any]]): the values the erased source stated, by key.
+    @param kept (Mapping[str, dict[Hashable, Any]]): the values other evidence states, by key, oldest first.
     @param restore (bool): give a dropped key another source's value.
     @return (dict[str, Any]): the properties left.
     """
     out = dict(properties)
     for key, values in gone.items():
-        if key not in out or not any(_json_equal(out[key], value) for value in values):
+        others = kept.get(key, {})
+        index = _json_key(out.get(key))
+        if key not in out or index not in values or index in others:
             continue
-        if any(_json_equal(other, out[key]) for other in kept.get(key, [])):
-            continue
-        if restore and kept.get(key):
-            out[key] = kept[key][-1]
+        if restore and others:
+            out[key] = next(reversed(others.values()))
         else:
             del out[key]
     return out
@@ -7102,9 +7144,11 @@ async def _unstate(
     rids = [t for t in gone if lower(t.partition(":")[0]) == "relation"]
     rows = []
     for rid, edges in (await _relation_versions(runner, ns, rids)).items():
-        for edge in edges:
-            old = _stored_json(edge["props"], "properties_json", {}, dict)
-            new = _unstated(old, _values_by_key(gone[rid]), kept.get(rid, {}), True)
+        edges = sorted(edges, key=_revision)
+        sets = [_stored_json(edge["props"], "properties_json", {}, dict) for edge in edges]
+        values, also = _values_by_key(gone[rid]), _held_last(kept.get(rid, {}), sets)
+        for edge, old in zip(edges, sets, strict=True):
+            new = _unstated(old, values, also, True)
             if new != old:
                 rows.append(
                     (edge["type"], edge["from_id"], edge["to_id"], {**edge["props"], "properties_json": _dumps(new)})
@@ -7113,11 +7157,12 @@ async def _unstate(
         await runner.create_edges(ns, L_ENTITY, L_ENTITY, batch)
     by_type: dict[str, list[tuple[str, dict]]] = {}
     for eid, node in (await _nodes_by_id(runner, ns, L_ENTITY, [t for t in gone if t not in rids])).items():
-        said, also = gone[eid], kept.get(eid, {})
+        said = gone[eid]
         dropped = {casefold(_clean_text(a)) for a in said.get("aliases", [])} - named.get(eid, set())
         values = _values_by_key(said)
         old = _stored_json(node, "properties_json", {}, dict)
         history = _stored_json(node, "history_json", [], list)
+        also = _held_last(kept.get(eid, {}), [*(h["properties"] for h in history), old])
         props = {
             **node,
             "aliases": [a for a in node.get("aliases") or [] if casefold(_clean_text(a)) not in dropped],
@@ -7150,10 +7195,12 @@ async def _unstate_deleted(runner: GraphPrimitives, ns: str, source_id: str) -> 
             if len(others) == len(stated):
                 continue
             gone = _said_of(r for r in stated if r["source_id"] == source_id)[row["target_id"]]
-            kept = _said_of(others).get(row["target_id"], {})
+            versions = _stored_json(row, "versions_json", [], list)
+            sets = [_loads(v["properties_json"], {}) for v in versions]
+            kept = _held_last(_said_of(others).get(row["target_id"], {}), sets)
             versions = [
-                {**v, "properties_json": _dumps(_unstated(_loads(v["properties_json"], {}), gone, kept, True))}
-                for v in _stored_json(row, "versions_json", [], list)
+                {**v, "properties_json": _dumps(_unstated(old, gone, kept, True))}
+                for v, old in zip(versions, sets, strict=True)
             ]
             changed.append((row["id"], {**row, "versions_json": _dumps(versions), "stated_json": _dumps(others)}))
     for batch in _batches(changed):
@@ -7282,17 +7329,22 @@ async def _unstate_rewrites(runner: GraphPrimitives, ns: str, erased: list[dict]
     @return (None): nothing.
     """
     gone, kept = _said_of(erased), _said_of(others)
-    changed = []
+    found = []
     async for page in scan_nodes(runner, ns, L_MERGE_ENTRY):
         for row in page:
             rewrite = _stored_json(row, "value_json", {}, dict) if row.get("kind") == "rewrite" else {}
-            if rewrite.get("kind") != "relation" or rewrite["id"] not in gone:
-                continue
-            rid, written = rewrite["id"], rewrite["rewritten"]
-            left = _unstated(written.get("properties", {}), gone[rid], kept.get(rid, {}), True)
-            if left != written.get("properties", {}):
-                rewrite["rewritten"] = {**written, "properties": left}
-                changed.append((row["id"], {**row, "value_json": _dumps(rewrite)}))
+            if rewrite.get("kind") == "relation" and rewrite["id"] in gone:
+                found.append((row, rewrite))
+    versions = await _relation_versions(runner, ns, _dedup_list(rewrite["id"] for _, rewrite in found))
+    changed = []
+    for row, rewrite in found:
+        rid, written = rewrite["id"], rewrite["rewritten"]
+        edges = sorted(versions.get(rid, []), key=_revision)
+        sets = [_stored_json(edge["props"], "properties_json", {}, dict) for edge in edges]
+        left = _unstated(written.get("properties", {}), gone[rid], _held_last(kept.get(rid, {}), sets), True)
+        if left != written.get("properties", {}):
+            rewrite["rewritten"] = {**written, "properties": left}
+            changed.append((row["id"], {**row, "value_json": _dumps(rewrite)}))
     for batch in _batches(changed):
         await runner.upsert_nodes(ns, L_MERGE_ENTRY, batch)
 
