@@ -2,8 +2,10 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { type GraphAccess, rerankTier, seedTier } from "./access.js";
 import { loadTokenizer } from "./chunking.js";
 import { locate, readChanges } from "./code/changes.js";
+import { CALL_EDGES } from "./code/facts.js";
 import { readAtCommit } from "./code/git.js";
-import { type Bridge, CONSTRUCTION, inTests } from "./code/languages.js";
+import { type Bridge, CONSTRUCTION, DATA, inTests } from "./code/languages.js";
+import { plainName, unresolved } from "./code/unused.js";
 import { type ContextFormat, type ContextRenderer, fitContext, promptLine, validateContextFormat } from "./context.js";
 import { StoreError, ValidationError } from "./errors.js";
 import {
@@ -38,6 +40,7 @@ import { scanEntities, scanRelations } from "./maintenance.js";
 import type {
   AnswerabilityReport,
   ChangeImpactResult,
+  CodeNotice,
   ContextLabel,
   ContextRecord,
   DateTimeInput,
@@ -4767,12 +4770,66 @@ export async function codeImpact(
       const start = await endpoint(store, ns, eid);
       const { entities, dist, via, truncated } = await impactFrom(store, ns, [start], walkOptions, asOf);
       const [first, ...rest] = entities;
-      return {
-        start: first!,
-        reached: rest.map((entity) => ({ entity, distance: dist.get(entity.id)!, via: via.get(entity.id)! })),
-        truncated,
-      };
+      const reached = rest.map((entity) => ({ entity, distance: dist.get(entity.id)!, via: via.get(entity.id)! }));
+      const notices = await impactNotices(store, ns, first!, reached.length > 0, walkOptions, asOf);
+      return { start: first!, reached, notices, truncated };
     }),
+  );
+}
+
+const DECLARATIONS = new Set(Object.values(DATA.types));
+
+/**
+ * Say why an impact may miss callers: its start is a file or not code, or left the code, or calls named like it were not resolved.
+ *
+ * @param store (GraphPrimitives): the graph reader.
+ * @param ns (string): the namespace to read.
+ * @param start (Entity): the start.
+ * @param reached (boolean): whether the walk reached anything.
+ * @param options (ImpactWalk): the checked walk options.
+ * @param asOf (AsOf | null): the time the graph was read at.
+ * @return (Promise<CodeNotice[]>): the notices.
+ */
+async function impactNotices(
+  store: GraphPrimitives,
+  ns: string,
+  start: Entity,
+  reached: boolean,
+  options: ImpactWalk,
+  asOf: ops.AsOf | null,
+): Promise<CodeNotice[]> {
+  let path = typeof start.properties.path === "string" ? start.properties.path : "";
+  const shown = pyRepr(start.id);
+  const notice = (code: string, message: string): CodeNotice[] => [{ path, line: null, code, message }];
+  if (start.type === "File") {
+    if (reached || options.types.has("IMPORTS") || options.tests) return [];
+    return notice(
+      "file_start",
+      `${shown} is a file, and impact found no calls to follow from it; add IMPORTS to the relation types, or start from a declaration in it`,
+    );
+  }
+  if (!DECLARATIONS.has(start.type)) {
+    const message = `${shown} is a ${start.type}, not a declaration or a file, so impact found no calls to follow from it`;
+    return reached ? [] : notice("not_code", message);
+  }
+  if (!path) {
+    const parts = start.id.split(":").slice(1);
+    const files = parts.slice(1).map((_, i) => `file:${parts.slice(0, i + 1).join(":")}`);
+    const held = await ops.nodesById(store, ns, L_ENTITY, files);
+    const file = files.findLast((id) => held.has(id));
+    if (file === undefined) return [];
+    path = held.get(file)!.name as string;
+  }
+  if (!(await neighbors(store, ns, [start.id], asOf, "in")).get(start.id)!.some((r) => r.type === "CONTAINS")) {
+    return notice("not_in_code", `${shown} is no longer in the code: the last index of ${path} does not declare it`);
+  }
+  if (options.direction !== "in" || ![...CALL_EDGES].some((type) => options.types.has(type))) return [];
+  const tail = plainName(start);
+  const count = (await unresolved(store, ns, new Set([tail]), asOf)).get(tail) ?? 0;
+  if (!count) return [];
+  return notice(
+    "unresolved_calls",
+    `${count === 1 ? "1 call" : `${count} calls`} named ${pyRepr(tail)} could not be resolved, so ${count === 1 ? "it" : "they"} may also reach ${shown}; impact does not follow them`,
   );
 }
 

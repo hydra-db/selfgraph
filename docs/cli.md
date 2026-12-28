@@ -139,7 +139,7 @@ Text mode summarizes these results, the same way in both CLIs:
 | `search` | One line per hit: kind, id (the source id for a passage), score to three decimals, and matched terms; then `N hits` and any `reason`. |
 | `upsert` and `insert` | `source ID (VERSION)`, then counts of the entities and relations it created, updated, or left unchanged, preferences and decisions when there are any, and `retired: N relations` when the source lost some. |
 | `sync` and `code commits` | One line per changed source, such as `added notes.md (2 added, 0 kept, 0 retired)`, then a total such as `3 sources: 1 added, 2 unchanged`. |
-| `code index` | One line per changed file, then a total with the file statuses, skipped files, entities, and relations. |
+| `code index` | One line per changed file, then a total with the file statuses, skipped files by reason, entities, and relations. |
 | `readiness` | `ready:` with the namespace, store, and counts, or `not ready:` with why, then one `lint CODE: COUNT` line per lint issue. |
 | `maintenance decay` | `decay as of NOW, half life N days: ...` with the counts scored and written, then the ten lowest scored entities and relations: score, id, and name and type or endpoints. With `-q`, the first line alone. |
 | `maintenance prune` | `prune would remove N entities, M relations` (`removed` once applied), one `- ID ...  [CRITERIA]` line per item, then the certified and decision step relations kept, merge records lost, and relations trimmed, and any note. |
@@ -159,8 +159,8 @@ stdout does not change, and `-q` hides the line.
 | Command | Prints a note when |
 |---------|--------------------|
 | `retrieve` | Nothing reached the context. It gives the result's [`reason`](retrieval.md). |
-| `code index` | It found no file it can index. |
-| `code impact ID` | `ID` is a file and no call was followed from it. |
+| `code index` | It found no file it can index; once per file with [notices](code.md#sources-and-evidence), with their count and the first one; and once for the source files no parser reads (Swift, Dart, R, and SQL, and `.vue`, `.svelte`, `.astro`, `.ipynb`, and a few other source extensions), with a count per extension. `--watch` prints them on every run. |
+| `code impact ID` | The result has [`notices`](code.md#impact): `ID` is a file or not code and nothing was reached, it is no longer in the code, or calls named like it were not resolved. |
 | `drop-namespace` | The namespace holds nothing, as when its name is misspelt. |
 | `insert text TEXT` | `TEXT` is the path of a file, since only the path is stored as text. |
 | `insert facts -` | Stdin is a terminal, so it waits for you to type the JSON. |
@@ -632,8 +632,8 @@ selfgraph --store kuzu --uri code.kuzu --namespace backend code index ./api ./li
 Runs [`graph.code.index`](code.md) on one directory or remote git URL, or up to
 eight roots that form one graph, and prints JSON, with each warning on stderr.
 Retirements print one line per file that retired relations, with their count,
-and the JSON `totals` counts files by status, entities, relations, and
-retirements for the run. The JSON is bounded as `sync` bounds it: changed files
+and the JSON `totals` counts files by status, skipped files by reason, resolved
+and unresolved calls, entities, relations, and retirements for the run. The JSON is bounded as `sync` bounds it: changed files
 come first, `files`, `skipped`, `notices`, and `warnings` hold the first 50
 entries, each file's `source_diff` the first 50 ids of each list with their
 full length in the file's `counts`, the top-level `counts` has the full length of
@@ -681,11 +681,11 @@ selfgraph --store kuzu --uri code.kuzu --namespace myapp code impact function:sr
 
 Runs [`graph.code.impact`](code.md#impact) and prints the result as JSON: the
 start, each entity reached with its `distance` and the `via` relation that
-first reached it, and `truncated`. Each entity is printed as its `id`, `name`,
-`type`, `path`, and `line`, each `via` as its `id` and `type`, and each list
-holds the first 50 entries. `counts` has the full length of `reached`, and with
-`--diff` or `--since` of `changed`, `deleted`, and `notices`. `truncated` is
-also true when the 50 cut a list.
+first reached it, `notices`, each also printed as a note, and `truncated`. Each
+entity is printed as its `id`, `name`, `type`, `path`, and `line`, each `via` as
+its `id` and `type`, and each list holds the first 50 entries. `counts` has the
+full length of `reached` and `notices`, and with `--diff` or `--since` of
+`changed` and `deleted`. `truncated` is also true when the 50 cut a list.
 `--full-result` prints every record in full.
 
 ```bash

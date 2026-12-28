@@ -717,6 +717,8 @@ export interface CodeFile {
 export interface CodeTotals {
   files: Record<string, number>;
   skipped: number;
+  skipped_by_reason: Record<string, number>;
+  calls: Record<string, number>;
   entities: number;
   relations: number;
   retired: number;
@@ -1420,6 +1422,7 @@ export interface ImpactedEntity {
 export interface ImpactResult {
   start: Entity;
   reached: ImpactedEntity[];
+  notices: CodeNotice[];
   truncated: boolean;
 }
 

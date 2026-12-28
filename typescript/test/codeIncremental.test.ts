@@ -309,10 +309,79 @@ describe.skipIf(!available("python"))("incremental code index", () => {
     expect(result.totals).toEqual({
       files: { added: 1, updated: 1, unchanged: 0, removed: 1 },
       skipped: 0,
+      skipped_by_reason: {},
+      calls: { resolved: 0, unresolved: 0 },
       entities: 4,
       relations: 2,
       retired: 7,
     });
+  });
+
+  it("totals skips by reason and resolved calls", async () => {
+    const a = "def used():\n    pass\n\n\ndef go(service):\n    used()\n    service.save()\n";
+    const root = tree(join(dir, "totals"), { "a.py": a, "Page.vue": "<template/>\n", "big.py": "x = 1\n".repeat(50) });
+    const result = await open().code.index(root, { limits: { file_bytes: 100 } });
+    expect([result.totals.skipped_by_reason, result.totals.calls]).toEqual([
+      { too_large: 1, unsupported: 1 },
+      { resolved: 1, unresolved: 1 },
+    ]);
+  });
+
+  it("clears a property that no longer applies on the next run", async () => {
+    const app = "def go():\n    save()\n";
+    const root = tree(join(dir, "lapsed"), {
+      "a.py": app,
+      "b.py": "class Store:\n    def save(self):\n        pass\n",
+      "r.js": 'export function setup(app) {\n  app.get("/x", setup);\n}\n',
+    });
+    const g = open();
+    await g.code.index(root);
+    const stated = async (type: string) =>
+      (await g.relations.list({ type, limit: 10 })).items
+        .filter((rel) => ["callsite:a.py:save", "endpoint:get-/x"].includes(rel.to_entity))
+        .map((rel) => rel.properties);
+    const codes = async () => (await g.code.impact("method:b.py:store.save")).notices.map((n) => n.code);
+    expect(await stated("CALL_SITE")).toEqual([{ lines: [2], unresolved: 1 }]);
+    expect([await stated("EXPOSES"), await codes()]).toEqual([
+      [{ lines: [2], resolution: "scope" }],
+      ["unresolved_calls"],
+    ]);
+    writeFileSync(join(root, "a.py"), `${app}\n\ndef save():\n    pass\n`);
+    writeFileSync(join(root, "r.js"), 'export function setup(app) {\n  app.get("/x", () => 1);\n}\n');
+    await g.code.index(root);
+    expect(await stated("CALL_SITE")).toEqual([{ lines: [2] }]);
+    expect([await stated("EXPOSES"), await codes()]).toEqual([[{ lines: [2] }], []]);
+    expect((await g.code.index(root)).totals.files.unchanged).toBe(3);
+  });
+
+  it("notes each file's notices and the unparsed source files, once and on every watched run", async () => {
+    const root = tree(join(dir, "notes"), {
+      "a.py": "def broken(:\n",
+      "b.ipynb": "{}\n",
+      "c.swift": "func c() {}\n",
+      "d.png": "",
+    });
+    const kuzu = ["--store", "kuzu", "--uri", join(dir, "notes.kuzu"), "--namespace", "cli_notes", "--output", "text"];
+    const once = runCli([...kuzu, "code", "index", root], { env: { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined } });
+    expect((once.out as string).trimEnd().split("\n").pop()).toMatch(
+      /^1 file: 1 added, 3 skipped \(2 unsupported, 1 no_grammar\);/,
+    );
+    const notes = once.err.split("\n").filter((line) => line.startsWith("note: "));
+    expect([notes[0]!.split(": line")[0], ...notes.slice(1)]).toEqual([
+      "note: a.py: 1 notice",
+      "note: 2 source files not indexed, as no parser reads them: .ipynb 1, .swift 1",
+    ]);
+    const runs: CodeIndexResult[] = [];
+    const lines = watchCode(open(), [root], { language: [], ignore: [], watch: true }, (r) => {
+      runs.push(r);
+      return r;
+    });
+    try {
+      expect((await lines.next()).value).toMatch(/^added a\.py/);
+    } finally {
+      await lines.return(undefined);
+    }
+    expect(runs.map((r) => r.notices.map((n) => n.path))).toEqual([["a.py"]]);
   });
 
   it("rejects a linked watch root before reading its ignore rules", async () => {
