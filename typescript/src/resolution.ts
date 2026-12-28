@@ -2292,6 +2292,22 @@ function evidenceWithVia(rw: MergeRewrite): Array<[Evidence, string[]]> {
 }
 
 /**
+ * A merge record as reads return it: without the hidden rows of a write that named no source (see ops.isHand), which stay stored because unmerge restores them.
+ *
+ * @param rec (MergeRecord): the stored record.
+ * @return (MergeRecord): the record to return.
+ */
+function withoutHand(rec: MergeRecord): MergeRecord {
+  const rewrites = rec.rewrites.map((rw) => {
+    const kept = evidenceWithVia(rw).filter(([ev]) => !ops.isHand(ev));
+    if (kept.length === rw.evidence.length) return rw;
+    const vias = kept.some(([, via]) => !isDirect(via)) ? kept.map(([, via]) => via) : [];
+    return { ...rw, evidence: kept.map(([ev]) => ev), evidence_via: vias };
+  });
+  return { ...rec, rewrites };
+}
+
+/**
  * Write one record per merge, folding a repeat of the same merge into its live record so inserts stay idempotent.
  *
  * A dropped relation has no stored evidence to carry back, so its rewrite keeps the evidence it would have recorded.
@@ -2360,7 +2376,7 @@ export async function saveMerges(
     records.push(rec);
   }
   await writeMerges(runner, ns, records, entries);
-  return records;
+  return records.map(withoutHand);
 }
 
 /**
@@ -3543,7 +3559,7 @@ export async function listMerges(
  */
 export async function decodeMerges(runner: Runner, ns: string, rows: readonly Props[]): Promise<MergeRecord[]> {
   const entries = await loadEntries(runner, ns, rows);
-  return rows.map((r) => decodeMerge(r, entries.get(r.id as string)));
+  return rows.map((r) => withoutHand(decodeMerge(r, entries.get(r.id as string))));
 }
 
 type Moved = Array<[MergeRewrite, MergeRewrite]>;
@@ -4565,5 +4581,12 @@ export async function unmerge(
   }
   if (held === null) entity!.outcome = "created";
   ops.stampOutcomes([entity, survivor, ...restoredRelations, ...preferences, ...decisions], at);
-  return { merge: reverted, entity: entity!, survivor, relations: restoredRelations, preferences, decisions };
+  return {
+    merge: withoutHand(reverted),
+    entity: entity!,
+    survivor,
+    relations: restoredRelations,
+    preferences,
+    decisions,
+  };
 }

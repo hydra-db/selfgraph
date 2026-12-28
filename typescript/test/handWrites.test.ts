@@ -220,6 +220,31 @@ function suite(spec: StoreSpec): void {
     },
   );
 
+  it("merge records leave out the record of a hand write and unmerge restores it", async () => {
+    const g = open();
+    const facts = {
+      entities: [
+        { type: "Service", name: "api" },
+        { type: "Service", name: "gateway" },
+      ],
+      relations: [{ from_entity: "service:api", type: "CALLS", to_entity: "service:gateway" }],
+    };
+    await g.insert.facts(facts);
+    await g.insert.text("The api calls the gateway.", { source_id: "n", facts });
+    const { merges: merged } = await g.entities.merge("service:api", "service:gateway");
+    const { items: listed } = await g.entities.merges("service:api");
+    const { entities_merged: diffed } = await g.diff("2000-01-01");
+    const { merge: undone } = await g.entities.unmerge(merged[0]!.id);
+    expect([merged.length, listed.length, diffed.length]).toEqual([1, 1, 1]);
+    for (const record of [...merged, ...listed, ...diffed, undone]) {
+      const loops = record.rewrites.filter((rw) => rw.dropped);
+      expect(loops.map((rw) => rw.evidence.map((e) => e.source_id))).toEqual([["n"]]);
+    }
+    await g.sources.erase("n");
+    const left = (await g.relations.list()).items.map((r) => [r.from_entity, r.source_count]);
+    expect(left).toEqual([["service:api", 0]]);
+  });
+
   it("a snapshot keeps the record of a hand write and exported facts leave it out", async () => {
     const g = open();
     await state(g, "crm");

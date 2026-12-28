@@ -962,6 +962,25 @@ def test_a_merge_and_its_unmerge_keep_apart_what_a_hand_and_a_source_wrote(hand)
     assert [r.from_entity for r in run(g.relations.list()).items] == ["service:api"]
 
 
+def test_merge_records_leave_out_the_record_of_a_hand_write_and_unmerge_restores_it():
+    g = fresh_graph("sources-hand-loop")
+    entities = [{"type": "Service", "name": "api"}, {"type": "Service", "name": "gateway"}]
+    calls = {"from_entity": "service:api", "type": "CALLS", "to_entity": "service:gateway"}
+    facts = {"entities": entities, "relations": [calls]}
+    run(g.insert.facts(facts))
+    run(g.insert.text("The api calls the gateway.", source_id="n", facts=facts))
+    merged = run(g.entities.merge("service:api", "service:gateway")).merges
+    listed = run(g.entities.merges("service:api")).items
+    diffed = run(g.diff("2000-01-01")).entities_merged
+    assert [len(merged), len(listed), len(diffed)] == [1, 1, 1]
+    undone = run(g.entities.unmerge(merged[0].id)).merge
+    for record in (*merged, *listed, *diffed, undone):
+        [loop] = [rw for rw in record.rewrites if rw.dropped]
+        assert [e.source_id for e in loop.evidence] == ["n"]
+    run(g.sources.erase("n"))
+    assert [(r.from_entity, r.source_count) for r in run(g.relations.list()).items] == [("service:api", 0)]
+
+
 def test_a_snapshot_keeps_the_record_of_a_hand_write_and_exported_facts_leave_it_out():
     g = fresh_graph("sources-hand-snapshot")
     _state(g, "crm")

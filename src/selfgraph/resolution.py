@@ -2070,6 +2070,25 @@ def _evidence_with_via(rw: MergeRewrite) -> list[tuple[Evidence, list[str]]]:
     return list(zip(rw.evidence, rw.evidence_via or [[_ops.DIRECT]] * len(rw.evidence), strict=True))
 
 
+def _without_hand(rec: MergeRecord) -> MergeRecord:
+    """A merge record as reads return it: without the hidden rows of a write that named no source (see _ops.is_hand),
+    which stay stored because unmerge restores them.
+
+    @param rec (MergeRecord): the stored record.
+    @return (MergeRecord): the record to return.
+    """
+    rewrites = []
+    for rw in rec.rewrites:
+        kept = [
+            (ev, via) for ev, via in _evidence_with_via(rw) if not _ops.is_hand({"source_version": ev.source_version})
+        ]
+        if len(kept) < len(rw.evidence):
+            vias = [via for _, via in kept] if any(via != [_ops.DIRECT] for _, via in kept) else []
+            rw = rw.model_copy(update={"evidence": [ev for ev, _ in kept], "evidence_via": vias})
+        rewrites.append(rw)
+    return rec.model_copy(update={"rewrites": rewrites})
+
+
 async def save_merges(
     runner: GraphPrimitives,
     ns: str,
@@ -2133,7 +2152,7 @@ async def save_merges(
             )
         records.append(rec)
     await _write_merges(runner, ns, records, entries)
-    return records
+    return [_without_hand(rec) for rec in records]
 
 
 def merge_warnings(records: list[MergeRecord]) -> list[InsertWarning]:
@@ -3183,7 +3202,7 @@ async def decode_merges(runner: GraphPrimitives, ns: str, rows: list[dict[str, A
     @return (list[MergeRecord]): the records.
     """
     entries = await _load_entries(runner, ns, rows)
-    return [_decode_merge(r, entries[r["id"]]) for r in rows]
+    return [_without_hand(_decode_merge(r, entries[r["id"]])) for r in rows]
 
 
 async def _evidence_rows(runner: GraphPrimitives, ns: str, relation_id: str) -> list[dict[str, Any]]:
@@ -4175,7 +4194,7 @@ async def unmerge(
         entity.outcome = "created"
     _ops.stamp_outcomes([entity, survivor, *relations, *preferences, *decisions], at)
     return UnmergeResult(
-        merge=reverted,
+        merge=_without_hand(reverted),
         entity=entity,
         survivor=survivor,
         relations=relations,
