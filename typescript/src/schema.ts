@@ -1324,6 +1324,11 @@ export async function dropOffSchema(
   return [{ ...facts, entities, relations, preferences, decisions }, warnings];
 }
 
+const RELATION_RULES =
+  "Only extract a relationship that the text itself states; do not guess one because two entities appear near each other. " +
+  "Read each triple back as `from_entity` type `to_entity`: it must say the same thing as the text, in the same direction. " +
+  "If no listed type says what the text says, use a short type of your own instead of the nearest listed one.";
+
 /**
  * Render the entity and relation catalogs as compact guidance blocks for extraction prompts.
  *
@@ -1348,7 +1353,9 @@ export function renderSchemaCatalog(schema: ParsedSchema): [string, string] {
   const entityBlock = entityLines.length
     ? `Extract entities using these known types where they fit:\n${entityLines.join("\n")}`
     : "";
-  const relationBlock = relationLines.length ? `Known relationship types:\n${relationLines.join("\n")}` : "";
+  const relationBlock = relationLines.length
+    ? ["Known relationship types:", ...relationLines, RELATION_RULES].join("\n")
+    : "";
   return [entityBlock, relationBlock];
 }
 

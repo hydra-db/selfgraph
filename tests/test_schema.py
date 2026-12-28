@@ -159,7 +159,11 @@ def test_render_catalog():
         "- Manager: no description\n"
         "- Company: no description. aliases: org"
     )
-    assert relations == "Known relationship types:\n- WORKS_AT (Person -> Company)\n- KNOWS (Person -> Person)"
+    listed, rules = relations.rsplit("\n", 1)
+    assert listed == "Known relationship types:\n- WORKS_AT (Person -> Company)\n- KNOWS (Person -> Person)"
+    assert rules.startswith("Only extract a relationship that the text itself states; ")
+    assert rules.endswith("use a short type of your own instead of the nearest listed one.")
+    assert render_schema_catalog(Schema.model_validate({"entities": SPEC["entities"]}))[1] == ""
     assert render_schema_catalog(Schema.model_validate({})) == ("", "")
 
 
@@ -219,6 +223,10 @@ def test_schema_catalog_injected_into_extraction_prompt():
     prompts = "\n".join(system + user for _name, system, user in llm.calls)
     assert "Extract entities using these known types" in prompts
     assert "Known relationship types:" in prompts
+    assert "use a short type of your own" in prompts
+    bare = FakeLLM()
+    run(new_graph(llm=bare).insert.text("Jane manages Acme."))
+    assert "use a short type of your own" not in "\n".join(system + user for _name, system, user in bare.calls)
 
 
 def test_invalid_schema_and_mode_raise_validation_error():
@@ -701,8 +709,9 @@ def test_strict_mode_stores_nothing_that_breaks_a_property_rule():
 
 
 def test_the_extraction_prompt_lists_relation_property_rules():
-    assert render_schema_catalog(Schema.model_validate(RULES_SPEC))[1].endswith(
-        "- HOLDS (any -> any). properties: since (integer, >= 1900)"
+    assert (
+        "- HOLDS (any -> any). properties: since (integer, >= 1900)\nOnly extract"
+        in render_schema_catalog(Schema.model_validate(RULES_SPEC))[1]
     )
 
 

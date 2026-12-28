@@ -1420,6 +1420,14 @@ def log_schema_warnings(warnings: list[InsertWarning]) -> None:
         _log.warning("schema warning [%s]: %s", w.code, w.message)
 
 
+_RELATION_RULES = (
+    "Only extract a relationship that the text itself states; do not guess one because two entities appear near each "
+    "other. Read each triple back as `from_entity` type `to_entity`: it must say the same thing as the text, in the "
+    "same direction. If no listed type says what the text says, use a short type of your own instead of the nearest "
+    "listed one."
+)
+
+
 def render_schema_catalog(schema: Schema) -> tuple[str, str]:
     """Render the entity and relation catalogs as compact guidance blocks for extraction prompts.
 
@@ -1447,7 +1455,7 @@ def render_schema_catalog(schema: Schema) -> tuple[str, str]:
         entity_block = "Extract entities using these known types where they fit:\n" + "\n".join(entity_lines)
     relation_block = ""
     if relation_lines:
-        relation_block = "Known relationship types:\n" + "\n".join(relation_lines)
+        relation_block = "\n".join(["Known relationship types:", *relation_lines, _RELATION_RULES])
     return entity_block, relation_block
 
 

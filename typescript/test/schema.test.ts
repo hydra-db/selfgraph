@@ -546,10 +546,14 @@ describe("renderSchemaCatalog", () => {
         "- Manager: no description\n" +
         "- Company: no description. aliases: org",
     );
-    expect(relations).toBe("Known relationship types:\n- WORKS_AT (Person -> Company)\n- KNOWS (Person -> Person)");
+    const [listed, rules] = relations.split(/\n(?=[^\n]*$)/);
+    expect(listed).toBe("Known relationship types:\n- WORKS_AT (Person -> Company)\n- KNOWS (Person -> Person)");
+    expect(rules).toMatch(/^Only extract a relationship that the text itself states; /);
+    expect(rules).toMatch(/use a short type of your own instead of the nearest listed one\.$/);
+    expect(renderSchemaCatalog(Schema.parse({ entities: SPEC.entities }))[1]).toBe("");
     expect(renderSchemaCatalog(Schema.parse({}))).toEqual(["", ""]);
     expect(renderSchemaCatalog(Schema.parse(RULES_SPEC))[1]).toMatch(
-      /- HOLDS \(any -> any\)\. properties: since \(integer, >= 1900\)$/,
+      /- HOLDS \(any -> any\)\. properties: since \(integer, >= 1900\)$/m,
     );
   });
 });
@@ -603,6 +607,10 @@ describe("schema through the client", () => {
     const joined = prompts.join("\n");
     expect(joined).toContain("Extract entities using these known types");
     expect(joined).toContain("Known relationship types:");
+    expect(joined).toContain("use a short type of your own");
+    prompts.length = 0;
+    await open({ llm: recorder }).insert.text("Jane manages Acme.");
+    expect(prompts.join("\n")).not.toContain("use a short type of your own");
   });
 
   it("rejects a bad schema mode and strict mode without a schema everywhere", async () => {

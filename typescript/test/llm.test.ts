@@ -1246,7 +1246,7 @@ describe("LLM extraction through the AI SDK", () => {
         const reserved =
           "AVOIDS, CONSIDERED, FROM, HAS_CHUNK, HAS_PROFILE, HAS_STEP, HAS_VERSION, MADE_DECISION, PREFERS, RESULTED_IN, TO";
         if (system.startsWith("You extract directed relationships")) {
-          expect(system).toContain(`Never use these reserved relationship types: ${reserved}. `);
+          expect(system.endsWith(`Never use these reserved relationship types: ${reserved}.`)).toBe(true);
         }
         if (system.startsWith("You extract decision traces")) {
           expect(system).toContain(`never these reserved relationship types: ${reserved}. Put the alternatives`);
