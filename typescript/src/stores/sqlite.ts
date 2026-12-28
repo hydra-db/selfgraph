@@ -61,30 +61,30 @@ const KEY_SCHEMA = [
     "BEGIN DELETE FROM entity_keys WHERE ns = old.ns AND id = old.id; END",
 ];
 const dirty = (row: string): string =>
-  `INSERT INTO entity_terms_v4_dirty(ns, id) SELECT ${row}.ns, ${row}.id WHERE NOT EXISTS ` +
-  `(SELECT 1 FROM entity_terms_v4_dirty WHERE ns = ${row}.ns AND id = ${row}.id);`;
+  `INSERT INTO entity_terms_v5_dirty(ns, id) SELECT ${row}.ns, ${row}.id WHERE NOT EXISTS ` +
+  `(SELECT 1 FROM entity_terms_v5_dirty WHERE ns = ${row}.ns AND id = ${row}.id);`;
 const TERMS = [
-  ...["entity_terms", "entity_terms_v2", "entity_terms_v3", "entity_terms_v4"].flatMap((name) => [
+  ...["entity_terms", "entity_terms_v2", "entity_terms_v3", "entity_terms_v4", "entity_terms_v5"].flatMap((name) => [
     ...["", "_dirty"].map((part) => `DROP TABLE IF EXISTS ${name}${part}`),
     ...["insert", "update", "delete"].map((event) => `DROP TRIGGER IF EXISTS ${name}_${event}`),
   ]),
-  "CREATE TABLE entity_terms_v4(ns TEXT NOT NULL, key TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(ns, key, id)) " +
+  "CREATE TABLE entity_terms_v5(ns TEXT NOT NULL, key TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(ns, key, id)) " +
     "WITHOUT ROWID",
-  "CREATE INDEX entity_terms_v4_id ON entity_terms_v4(ns, id)",
-  "CREATE TABLE entity_terms_v4_dirty(ns TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(ns, id)) WITHOUT ROWID",
-  `CREATE TRIGGER entity_terms_v4_insert AFTER INSERT ON nodes WHEN NEW.label = '${L_ENTITY}' ` +
+  "CREATE INDEX entity_terms_v5_id ON entity_terms_v5(ns, id)",
+  "CREATE TABLE entity_terms_v5_dirty(ns TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(ns, id)) WITHOUT ROWID",
+  `CREATE TRIGGER entity_terms_v5_insert AFTER INSERT ON nodes WHEN NEW.label = '${L_ENTITY}' ` +
     `BEGIN ${dirty("NEW")} END`,
-  `CREATE TRIGGER entity_terms_v4_update AFTER UPDATE ON nodes WHEN OLD.label = '${L_ENTITY}' OR NEW.label = ` +
+  `CREATE TRIGGER entity_terms_v5_update AFTER UPDATE ON nodes WHEN OLD.label = '${L_ENTITY}' OR NEW.label = ` +
     `'${L_ENTITY}' BEGIN ${dirty("OLD")} ${dirty("NEW")} END`,
-  `CREATE TRIGGER entity_terms_v4_delete AFTER DELETE ON nodes WHEN OLD.label = '${L_ENTITY}' ` +
+  `CREATE TRIGGER entity_terms_v5_delete AFTER DELETE ON nodes WHEN OLD.label = '${L_ENTITY}' ` +
     `BEGIN ${dirty("OLD")} END`,
 ];
 const TERM_NAMES = [
-  "entity_terms_v4",
-  "entity_terms_v4_dirty",
-  "entity_terms_v4_insert",
-  "entity_terms_v4_update",
-  "entity_terms_v4_delete",
+  "entity_terms_v5",
+  "entity_terms_v5_dirty",
+  "entity_terms_v5_insert",
+  "entity_terms_v5_update",
+  "entity_terms_v5_delete",
 ];
 const keysOf = (columns: string, from: string): string =>
   `SELECT DISTINCT ${columns} j.key AS key FROM (${from}) s LEFT JOIN json_each(CASE WHEN s.p <> '{}' AND json_valid(s.p) ` +
@@ -523,7 +523,7 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
     this.dropTerms(ns, [id]);
     const names = [props.name, ...((props.aliases as unknown[] | undefined) ?? [])];
     for (const key of [...answerKeys(names.filter((n) => typeof n === "string"))].sort(comparePy)) {
-      this.write("INSERT INTO entity_terms_v4(ns, key, id) VALUES (?, ?, ?)", [ns, key, id]);
+      this.write("INSERT INTO entity_terms_v5(ns, key, id) VALUES (?, ?, ?)", [ns, key, id]);
     }
   }
 
@@ -534,7 +534,7 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
    * @param ids (string[]): entity ids, at most one batch.
    */
   private dropTerms(ns: string, ids: string[]): void {
-    for (const table of ["entity_terms_v4", "entity_terms_v4_dirty"]) {
+    for (const table of ["entity_terms_v5", "entity_terms_v5_dirty"]) {
       this.write(`DELETE FROM ${table} WHERE ns = ? AND id IN (${marks(ids)})`, [ns, ...ids]);
     }
   }
@@ -546,11 +546,11 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
    * @return (Promise<boolean>): false when changed entities remain because the file is read-only or locked.
    */
   private async refreshTerms(ns: string): Promise<boolean> {
-    if (!(await this.read("SELECT 1 AS x FROM entity_terms_v4_dirty WHERE ns = ? LIMIT 1", [ns])).length) return true;
+    if (!(await this.read("SELECT 1 AS x FROM entity_terms_v5_dirty WHERE ns = ? LIMIT 1", [ns])).length) return true;
     try {
       await this.atomic(() => {
         for (const row of this.rows(
-          "SELECT d.id AS id, n.doc AS doc FROM entity_terms_v4_dirty d LEFT JOIN nodes n " +
+          "SELECT d.id AS id, n.doc AS doc FROM entity_terms_v5_dirty d LEFT JOIN nodes n " +
             "ON n.ns = d.ns AND n.id = d.id AND n.label = ? WHERE d.ns = ?",
           [L_ENTITY, ns],
         )) {
@@ -780,7 +780,7 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
       const held = every ? ` GROUP BY t.id HAVING count(DISTINCT t.key) = ${new Set(batch).size}` : "";
       const sql =
         `${NODES} FROM nodes n WHERE n.ns = ? AND n.label = ? AND n.id IN ` +
-        `(SELECT t.id FROM entity_terms_v4 t WHERE t.ns = ? AND t.key IN (${marks(batch)})${held})`;
+        `(SELECT t.id FROM entity_terms_v5 t WHERE t.ns = ? AND t.key IN (${marks(batch)})${held})`;
       found.push(...docs(await this.read(sql, [ns, L_ENTITY, ns, ...batch])));
     }
     return found;

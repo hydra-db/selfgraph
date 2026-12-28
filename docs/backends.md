@@ -198,8 +198,8 @@ same ids and records as every other store.
   could match instead of every entity. Opening a file made before the table
   existed fills it once; a read-only file without it reads every entity. An
   entity another writer changed is re-keyed by the same notes as
-  `entity_terms_v4` below before the next lookup.
-- An `entity_terms_v4` table holds the folded names, word stems, and multi-word
+  `entity_terms_v5` below before the next lookup.
+- An `entity_terms_v5` table holds the folded names, word stems, and multi-word
   phrases of each entity's name and aliases, and the first two characters of a
   name in Chinese, Japanese, Thai, Lao, Khmer, or Burmese, so a question word
   that runs a name into other words still finds it. `check_answerable` without

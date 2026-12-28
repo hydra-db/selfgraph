@@ -282,6 +282,12 @@ point it at one this release has written to
 - `selfgraph code index` and `code impact` cut their JSON output. Before: every record in full. After: the
   first 50 of each list with `counts` and `truncated`, and `code impact` shows an entity as `id`,
   `name`, `type`, `path` and `line`. Pass `--full-result` in a script that needs the rest.
+- Models from `schema codegen` changed. Before: `create` returned `Entity` or `Relation`, and
+  relation helpers took any string as an endpoint. After: `create` returns the generated model, and
+  the helpers take its typed id. Run `schema codegen` again and pass ids from generated models.
+- A schema with a blank synonym, a synonym of only stopwords, or a mapping with neither `source` nor
+  `table` fails with a validation error, also when it is stored in a namespace. Before: it loaded.
+  Remove those entries. To repair a stored one, pass the corrected schema; the next write stores it.
 
 ## Changed ids
 
