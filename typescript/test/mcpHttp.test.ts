@@ -424,6 +424,25 @@ describe("MCP over HTTP", () => {
     },
   );
 
+  it("names the variable a bad token or allowed host came from", async () => {
+    for (const [name, value, field] of [
+      ["SELFGRAPH_MCP_TOKEN", "fake token ", "token"],
+      ["SELFGRAPH_MCP_ALLOWED_HOSTS", "a.example,b/c", "allowed_hosts"],
+    ] as const) {
+      vi.stubEnv(name, value);
+      const failed = (await runHttp(settings, {}).catch((exc) => exc)) as ValidationError;
+      expect(failed).toMatchObject({ field, message: expect.stringMatching(new RegExp(` \\(from ${name}\\)$`)) });
+      expect(failed.message).not.toContain("fake token");
+      vi.stubEnv(name, "");
+    }
+    const path = join(mkdtempSync(join(tmpdir(), "selfgraph-token-")), "token");
+    writeFileSync(path, "fake token \n");
+    vi.stubEnv("SELFGRAPH_MCP_TOKEN", "fake token ");
+    const failed = (await runHttp(settings, { tokenFile: path }).catch((exc) => exc)) as ValidationError;
+    expect(failed.message).toContain("the token has leading or trailing whitespace");
+    expect(failed.message).not.toContain("from SELFGRAPH_MCP_TOKEN");
+  });
+
   it("refuses a token outside ASCII", () => {
     expect(() => httpOptions({ host: "127.0.0.1", token: "fake-t\u00f6ken-0123456789" })).toThrow(
       expect.objectContaining({

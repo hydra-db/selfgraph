@@ -73,6 +73,7 @@ from ..runtime import (
     current_relation,
     maintain,
     namespace_listing,
+    naming_variable,
     parse_json,
     parse_time,
     present,
@@ -2314,22 +2315,24 @@ def _schedule(settings: GraphSettings, every: str | None, prune: str | None) -> 
     every = os.environ.get("SELFGRAPH_MAINTENANCE_EVERY") if every is None else every
     if not every:
         return None
-    seconds = parse_interval(every, "maintenance_every")
+    with naming_variable({"maintenance_every": every}):
+        seconds = parse_interval(every, "maintenance_every")
     prune = os.environ.get("SELFGRAPH_MAINTENANCE_PRUNE") if prune is None else prune
-    options = parse_json(prune, " in maintenance_prune", "maintenance_prune") if prune else {}
-    if not isinstance(options, dict):
-        raise ValidationError(
-            "maintenance_prune must be a JSON object", code="invalid_setting", field="maintenance_prune"
-        )
-    check_options("maintenance_prune", options, inspect.signature(maintenance_prune).parameters)
-    if options.get("dry_run") is False and _switch(settings.read_only):
-        raise ValidationError(
-            "a read-only server cannot apply maintenance; drop dry_run false from maintenance_prune",
-            code="invalid_setting",
-            field="maintenance_prune",
-        )
-    planned = scheduled_prune(options)
-    check_prune(**planned)
+    with naming_variable({"maintenance_prune": prune}, "maintenance_prune"):
+        options = parse_json(prune, " in maintenance_prune", "maintenance_prune") if prune else {}
+        if not isinstance(options, dict):
+            raise ValidationError(
+                "maintenance_prune must be a JSON object", code="invalid_setting", field="maintenance_prune"
+            )
+        check_options("maintenance_prune", options, inspect.signature(maintenance_prune).parameters)
+        if options.get("dry_run") is False and _switch(settings.read_only):
+            raise ValidationError(
+                "a read-only server cannot apply maintenance; drop dry_run false from maintenance_prune",
+                code="invalid_setting",
+                field="maintenance_prune",
+            )
+        planned = scheduled_prune(options)
+        check_prune(**planned)
     return seconds, planned
 
 
@@ -2849,7 +2852,11 @@ def run_http(
     @param maintenance_prune (str | None): as for run_stdio.
     """
     checked = check_settings(settings or settings_from_env())
-    host, number, token = _http_options(host, port, token, token_file)
-    allowed = _allowed_hosts(allowed_hosts)
+    hosts = os.environ.get("SELFGRAPH_MCP_ALLOWED_HOSTS") if allowed_hosts is None else None
+    named = token if token is not None or token_file is not None else os.environ.get("SELFGRAPH_MCP_TOKEN")
+    given = {"token": named, "allowed_hosts": hosts}
+    with naming_variable(given, prefix="MCP_"):
+        host, number, token = _http_options(host, port, token, token_file)
+        allowed = _allowed_hosts(allowed_hosts)
     schedule = _schedule(checked, maintenance_every, maintenance_prune)
     asyncio.run(_serve_http(checked, host, number, token, allowed, schedule, access_log))

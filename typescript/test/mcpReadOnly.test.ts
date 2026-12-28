@@ -193,7 +193,12 @@ describe("read-only MCP server", () => {
       const res = runCli(["--store", "kuzu", "--uri", uri, command], { env: { SELFGRAPH_READ_ONLY: "maybe" } });
       expect([res.code, res.err]).toEqual([
         2,
-        cliError("invalid_setting", `${READ_ONLY_MESSAGE} 'maybe'`, `selfgraph ${command}`, "read_only"),
+        cliError(
+          "invalid_setting",
+          `${READ_ONLY_MESSAGE} 'maybe' (from SELFGRAPH_READ_ONLY)`,
+          `selfgraph ${command}`,
+          "read_only",
+        ),
       ]);
     }
   });
@@ -217,7 +222,12 @@ describe("MCP namespace pin", () => {
     const res = runCli(["--store", "kuzu", "--uri", uri, "mcp"], { env: { SELFGRAPH_PIN_NAMESPACE: "maybe" } });
     expect([res.code, res.err]).toEqual([
       2,
-      cliError("invalid_setting", `${PIN_MESSAGE} 'maybe'`, "selfgraph mcp", "pin_namespace"),
+      cliError(
+        "invalid_setting",
+        `${PIN_MESSAGE} 'maybe' (from SELFGRAPH_PIN_NAMESPACE)`,
+        "selfgraph mcp",
+        "pin_namespace",
+      ),
     ]);
   });
 
@@ -469,7 +479,7 @@ describe("MCP tool profiles", () => {
       const res = runCli(["--store", "kuzu", "--uri", uri, command], { env: { SELFGRAPH_TOOLS: "every" } });
       expect([res.code, res.err]).toEqual([
         2,
-        cliError("invalid_setting", `${TOOLS_MESSAGE} 'every'`, `selfgraph ${command}`, "tools"),
+        cliError("invalid_setting", `${TOOLS_MESSAGE} 'every' (from SELFGRAPH_TOOLS)`, `selfgraph ${command}`, "tools"),
       ]);
     }
   });
