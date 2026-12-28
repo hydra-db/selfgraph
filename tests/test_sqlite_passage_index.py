@@ -3,10 +3,12 @@ import contextlib
 import hashlib
 import json
 import random
+import re
 import sqlite3
 import string
 import subprocess
 import sys
+from array import array
 
 import pytest
 from helpers import run
@@ -42,7 +44,7 @@ def snapshot(g):
 def drop_index(path):
     conn = sqlite3.connect(path)
     names = conn.execute(
-        "SELECT type, name FROM sqlite_master WHERE name GLOB 'passage_*_v1*' AND type <> 'index'"
+        "SELECT type, name FROM sqlite_master WHERE name GLOB 'passage_*_v2*' AND type <> 'index'"
     ).fetchall()
     for kind, name in sorted(names, reverse=True):
         conn.execute(f"DROP {kind} IF EXISTS {name}")
@@ -73,9 +75,10 @@ def assert_same_as_scan(g):
 def words_in(path, *words):
     conn = sqlite3.connect(path)
     try:
-        ((salt,),) = conn.execute("SELECT salt FROM passage_salt_v1")
+        ((salt,),) = conn.execute("SELECT salt FROM passage_salt_v2")
         keys = {int.from_bytes(hashlib.sha256(salt + w.encode()).digest()[:6], "big"): w for w in words}
-        return {keys.get(k, k) for (k,) in conn.execute("SELECT DISTINCT word FROM passage_words_v1")}
+        held = "SELECT word FROM passage_words_v2 UNION SELECT word FROM passage_vocabulary_v2"
+        return {keys.get(k, k) for (k,) in conn.execute(held)}
     finally:
         conn.close()
 
@@ -83,7 +86,8 @@ def words_in(path, *words):
 def index_bytes(path):
     conn = sqlite3.connect(path)
     try:
-        rows = [r for t in ("chunks", "words", "orders") for r in conn.execute(f"SELECT * FROM passage_{t}_v1")]
+        tables = ("chunks", "words", "orders", "vocabulary")
+        rows = [r for t in tables for r in conn.execute(f"SELECT * FROM passage_{t}_v2")]
         return repr(rows)
     finally:
         conn.close()
@@ -282,7 +286,7 @@ def test_a_word_gets_the_same_number_in_both_sdks(tmp_path):
     run(g.store.initialize())
     conn = sqlite3.connect(path)
     with conn:
-        conn.execute("UPDATE passage_salt_v1 SET salt = ?", (bytes(range(16)),))
+        conn.execute("UPDATE passage_salt_v2 SET salt = ?", (bytes(range(16)),))
     conn.close()
     assert g.store._word_keys(["invoice", "日本"]) == {"invoice": 4592393271973, "日本": 15707920101857}
     run(g.close())
@@ -308,7 +312,7 @@ def test_a_node_that_stops_or_starts_being_a_chunk_is_indexed_so(tmp_path):
     for label in ("Chunk", "Other", "Chunk"):
         with conn:
             conn.execute("UPDATE nodes SET label = ? WHERE id = ?", (label, *before))
-        marked.append(conn.execute("SELECT count(*) FROM passage_chunks_v1_dirty").fetchone()[0])
+        marked.append(conn.execute("SELECT count(*) FROM passage_chunks_v2_dirty").fetchone()[0])
         assert snapshot(g) == (before if label == "Chunk" else {})
     conn.close()
     assert marked == [0, 1, 1]
@@ -336,7 +340,7 @@ def test_erasing_one_source_reads_only_its_own_words(tmp_path):
     run(g.store.passage_index("words", ["invoice"]))
     run(g.close())
     conn = sqlite3.connect(path)
-    (trigger,) = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'passage_chunks_v1_delete'").fetchone()
+    (trigger,) = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'passage_chunks_v2_delete'").fetchone()
     steps = trigger.partition("BEGIN ")[2].removesuffix("; END").split("; ")
     plans = [
         row[3]
@@ -344,8 +348,10 @@ def test_erasing_one_source_reads_only_its_own_words(tmp_path):
         for row in conn.execute("EXPLAIN QUERY PLAN " + step.replace("OLD.ns", "'words'").replace("OLD.id", "'x'"))
     ]
     conn.close()
-    assert len(steps) == 4
-    assert plans and not [p for p in plans if p.startswith("SCAN") and "VIRTUAL TABLE" not in p]
+    assert len(steps) == 5
+    assert plans and not [
+        p for p in plans if p.startswith("SCAN") and p != "SCAN h" and not re.search("VIRTUAL|subquery", p)
+    ]
 
 
 def test_the_passage_index_reads_only_the_words_of_its_own_current_passages(tmp_path):
@@ -363,7 +369,7 @@ def test_the_passage_index_reads_only_the_words_of_its_own_current_passages(tmp_
 
     def counted(sql, params=()):
         rows = fetch(sql, params)
-        read.extend(rows if "FROM passage_words_v1" in sql else [])
+        read.extend(rows if "FROM passage_words_v2" in sql else [])
         return rows
 
     g.store._fetch = counted
@@ -503,4 +509,58 @@ def test_a_scan_gives_what_the_index_gives(tmp_path, monkeypatch, cached):
     rows, _ = run(retrieval._PassageScan(g, "words", None, ["s3"]).passage_index("words", []))
     stored = run(g.store.match_nodes("words", "SourceVersion", equals={"source_id": "s3"}))
     assert {row.version for row in rows.values()} == {version["id"] for version in stored}
+    run(g.close())
+
+
+def test_a_file_with_the_older_index_layout_is_indexed_anew(tmp_path):
+    path = tmp_path / "g.sqlite"
+    g = open_graph(path)
+    load(g)
+    before = answers(g)
+    run(g.close())
+    drop_index(path)
+    conn = sqlite3.connect(path)
+    conn.execute("DROP INDEX passage_versions_v2")
+    for stmt in sqlite._WORDS:
+        conn.execute(stmt.replace("_v2", "_v1"))
+    conn.commit()
+    conn.close()
+    g = open_graph(path)
+    assert answers(g) == before
+    assert_same_as_scan(g)
+    run(g.sources.erase("s3"))
+    run(g.close())
+    conn = sqlite3.connect(path)
+    names = {n for (n,) in conn.execute("SELECT name FROM sqlite_master WHERE name GLOB '*passage_*'")}
+    conn.close()
+    assert names and not [n for n in names if "_v1" in n.replace("_v2", "")]
+
+
+@pytest.mark.parametrize("words", [3, 65_534, 65_535, 65_536, 70_000])
+def test_the_stem_order_of_a_passage_with_very_many_words_survives_the_packing(words):
+    order = array("I", [0, 0xFFFFFFFF, *range(words)]).tobytes()
+    packed = sqlite._narrow(order, words)
+    assert len(packed) == (len(order) // 2 if words < 0xFFFF else len(order) + 1)
+    assert sqlite._widen(packed) == order
+
+
+def test_an_erased_passage_leaves_no_word_number_behind(tmp_path):
+    path = tmp_path / "g.sqlite"
+    g = open_graph(path)
+    run(g.insert.text("the invoice retry policy", source_id="kept"))
+    snapshot(g)
+
+    def numbered():
+        conn = sqlite3.connect(path)
+        rows = conn.execute("SELECT no, word FROM passage_vocabulary_v2 ORDER BY no").fetchall()
+        conn.close()
+        return rows
+
+    before = numbered()
+    for _ in range(2):
+        run(g.insert.text("the invoice passphrase is xylophonequartz", source_id="secret"))
+        snapshot(g)
+        assert len(numbered()) > len(before)
+        run(g.sources.erase("secret"))
+        assert numbered() == before
     run(g.close())

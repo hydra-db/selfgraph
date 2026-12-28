@@ -262,8 +262,8 @@ same ids and records as every other store.
   node table note each entity any writer adds, changes, or deletes, older
   releases included, and the next `check_answerable` updates their rows first.
   A read-only file with such notes pending reads every entity.
-- A word index (`passage_chunks_v1`, `passage_words_v1`, `passage_orders_v1`)
-  holds the word stems of each chunk, so `search` and `retrieve` without `as_of`
+- A word index (`passage_chunks_v2`, `passage_words_v2`, `passage_orders_v2`,
+  `passage_vocabulary_v2`) holds the word stems of each chunk, so `search` and `retrieve` without `as_of`
   read only the words a question uses instead of every chunk. The ranking is the
   same as a full read. Each stem is kept as a salted number, not as a readable
   word. Triggers note each chunk any writer adds, changes, or deletes, and the
