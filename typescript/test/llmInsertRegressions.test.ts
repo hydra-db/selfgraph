@@ -177,11 +177,16 @@ it("a held fact does not retire the same fact an older version stated", async ()
   const g = graph({ llm: quoting(replies), llm_tasks: QUOTED });
   const first = await g.insert.text("Ann works at Acme. Ann leads Globex.", { source_id: "note" });
   const [kept, gone] = ["WORKS_AT", "LEADS"].map((type) => first.relations.find((r) => r.type === type)!.id);
+  const ends = { from_entity: "thing:ann", type: "WORKS_AT", to_entity: "thing:acme" };
+  const ann = { type: "Thing", name: "Ann", properties: { shift: "late" } };
+  const facts = { entities: [ann], relations: [{ ...ends, properties: { role: "cook" } }] };
+  await g.insert.text("Ann works at Acme. Ann leads Globex.", { source_id: "note", facts });
   replies.relations = [{ ...works, quote: "Ann is employed by Acme" }];
   const second = await g.insert.text("Ann works at Acme.", { source_id: "note", replace_source: true });
   expect(second.held.map((h) => h.reason)).toEqual(["quote_not_found"]);
   expect(second.source_diff!.retired).toEqual([gone]);
-  expect((await g.relations.list()).items.map((r) => r.id)).toEqual([kept]);
+  expect((await g.relations.list()).items.map((r) => [r.id, r.properties])).toEqual([[kept, { role: "cook" }]]);
+  expect((await g.entities.get("thing:ann"))!.properties).toEqual({});
 });
 
 it.each([false, true])(

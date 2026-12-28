@@ -623,7 +623,7 @@ await graph.sources.erase("crm-export-2024")
 - `retire` does what `insert.sync` does for a removed file (see
   [Replacing a source](inserting.md#replacing-a-source)): a relation or
   preference only this source states is retired, a decision is marked reversed,
-  and shared facts drop it from `source_count`. Nothing is deleted, so `as_of`
+  and shared facts drop it from `source_count` and lose the property values only it stated. Nothing is deleted, so `as_of`
   before `at` still reads them. `at` defaults to now and may not be in the
   future. The result's `source_diff.retired` lists the retired relations and
   `warnings` carries one `fact_retired_by_source` per retired fact. Retiring a
