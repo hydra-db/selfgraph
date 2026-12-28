@@ -2839,8 +2839,9 @@ async def _stored_versions(runner: GraphPrimitives, ns: str, kind: str, rid: str
 async def _brought_back(runner: GraphPrimitives, ns: str, rw: MergeRewrite, before: dict, version: dict) -> bool:
     """Whether a version written after a merge only continues the one before it, instead of stating the fact again.
 
-    It does when the version before was not retired, or when what retired that one was deleted, or was itself retired
-    in the same write by something else, which brings the fact back.
+    It does when the version before was not retired, when it only changes what retired that one or when, or
+    when what retired that one was deleted, or was itself retired in the same write by something else, which brings the
+    fact back.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
@@ -2850,6 +2851,14 @@ async def _brought_back(runner: GraphPrimitives, ns: str, rw: MergeRewrite, befo
     @return (bool): True when the version belongs with the history the merge carried.
     """
     if not before["props"].get("invalidated_at"):
+        return True
+    old, new = before["props"], version["props"]
+    if (
+        new.get("invalidated_known_at") == new["created_at"]
+        and new.get("event_time") == (old.get("event_time") or old["created_at"])
+        and all(new.get(key) == old.get(key) for key in ("properties_json", "strength", "about_entity"))
+        and any(new.get(key) != old.get(key) for key in ("invalidated_by", "invalidated_at"))
+    ):
         return True
     by = before["props"].get("invalidated_by")
     if not by or await runner.node_exists(ns, L_SOURCE_VERSION, by):
@@ -3849,7 +3858,7 @@ async def unmerge(
     handed: set[tuple[str, str]] = set()
     gone: list[dict[str, Any]] = []
     undone: list[dict[str, Any]] = []
-    superseded: list[tuple[Relation, Relation]] = []
+    superseded: list[str] = []
     stood: dict[str, datetime] = {}
     relations = []
     for rw in (r for r in rec.rewrites if r.kind == "relation"):
@@ -3940,8 +3949,8 @@ async def unmerge(
             [rel] = await _ops.retire_relations(
                 runner, ns, [(edge, versions[0].invalidated_by, versions[0].invalidated_at)], at
             )
-        if withdrawn:
-            superseded.append((rel, versions[0]))
+        elif withdrawn:
+            superseded.append(rel.id)
         stood.setdefault(rel.id, rec.created_at)
         if versions and versions[0].is_current and not kept:
             stood[rel.id] = max(stood[rel.id], versions[0].created_at)
@@ -3950,20 +3959,6 @@ async def unmerge(
         relations.append(rel)
         moved.append((rw, _moved_to(rw, rel.id, _dump(back, exclude=_UNRECORDED), existed)))
         await _ops._repoint_steps(runner, ns, touching, deleted)
-
-    def slots(rel: Relation) -> set[Any]:
-        """The max_count slots a relation occupies.
-
-        @param rel (Relation): the relation.
-        @return (set[Any]): its slot keys.
-        """
-        return {key for key, _ in _ops._cap_slots(caps or {}, rel.type, rel.from_entity, rel.to_entity)}
-
-    for rel, old in superseded:
-        by = next((r for r in relations if r.id == restored.get(old.invalidated_by)), None)
-        if by is not None and slots(rel) & slots(by):
-            edge = cast(dict, await runner.get_current_edge(ns, rel.id))
-            await _ops.retire_relations(runner, ns, [(edge, by.id, old.invalidated_at)], at)
 
     for rid in dict.fromkeys([*restored.values(), *restored]):
         edge = await runner.get_current_edge(ns, rid)
@@ -4139,6 +4134,10 @@ async def unmerge(
         for e in await _ops.retired_by(runner, ns, undone, {e["props"]["id"] for e in undone})
         if e["props"].get("invalidated_known_at") == to_iso(rec.created_at)
     ]
+    judged += [edge for rid in superseded if (edge := await runner.get_current_edge(ns, rid)) is not None]
+    touched = [*gone, *undone, *(part.back[-1] for part in parts)]
+    judged += await _ops.retired_since(runner, ns, touched, caps, rec.created_at)
+    judged = list({e["props"]["id"]: e for e in judged}.values())
     await _ops.resettle_endpoints(runner, ns, gone, caps, at, in_place=True, back=judged)
     recounted = _ops._dedup_list([absorbed_id, rec.survivor_id, *restored.values(), *restored])
     entity.source_count = (await _ops.recount_sources(runner, ns, recounted))[absorbed_id]
