@@ -194,13 +194,13 @@ last line break.
 | `readiness` | Prints whether the store is reachable and the namespace holds data, with counts (also by entity and relation type) and lint ([readiness](trust.md#readiness)). A Kuzu, LadybugDB, or SQLite file that does not exist is reported unreachable and not created. Exits 1 when not ready. |
 | `namespaces` | Prints `active`, the `--namespace` in use, and `namespaces`: each namespace in the store that holds entities, sources, or decisions, with its counts of entities, current relations and preferences, their retired versions (`relation_history`, `preference_history`), decisions, sources, and passages. The MCP `list_namespaces` tool prints the same ([several graphs](mcp.md#several-graphs)). |
 | `check-answerable` | Judges whether the graph holds what a question asks about. Unquoted words join into one question; `--term` (repeatable) checks given phrases instead, and then the question may be left out, with `--as-of`, `--known-at`, and `--depth` ([check_answerable](trust.md#check_answerable)). |
-| `export obsidian DIR` | Writes the namespace into `DIR` as an Obsidian vault and prints the directory, the number of notes written, the number of stale notes removed, and the edited stale notes kept ([Export to Obsidian](retrieval.md#export-to-obsidian)). It refuses a non-empty `DIR` unless `--force` is given. |
+| `export obsidian DIR` | Writes the namespace into `DIR` as an Obsidian vault and prints the directory, the number of notes written, the number of stale notes removed, and the edited stale notes kept ([Export to Obsidian](exports.md#export-to-obsidian)). It refuses a non-empty `DIR` unless `--force` is given. |
 | `export mermaid [FILE]`, `export dot [FILE]` | Writes a bounded namespace diagram, or a subgraph selected by `--type` and `--depth` or `--query`, to `FILE` or stdout. `--max-nodes` caps graph size (default 200). |
 | `view --out FILE` | Writes a self-contained HTML graph view that runs offline. `--query` or `--entity` selects a subgraph; `--as-of` and `--known-at` select a historical read. Click a record to inspect its properties, marks, evidence quotes, source ids, and timestamps. `--max-nodes` caps graph size (default 200). |
-| `export facts [FILE]` | Writes the namespace's current state as facts that `insert facts` reads back, to `FILE`, or to stdout without one or for `-` ([Export as facts](retrieval.md#export-as-facts)). With `FILE`, it prints the file and the count of each list. |
-| `export snapshot [FILE]` | Writes every stored row of the namespace, history and timestamps included, as JSONL to `FILE`, or to stdout without one or for `-`, so `export snapshot - \| gzip > backup.gz` works ([Snapshot backup and restore](retrieval.md#snapshot-backup-and-restore)). With `FILE`, it prints the file and the node and edge counts. |
+| `export facts [FILE]` | Writes the namespace's current state as facts that `insert facts` reads back, to `FILE`, or to stdout without one or for `-` ([Export as facts](exports.md#export-as-facts)). With `FILE`, it prints the file and the count of each list. |
+| `export snapshot [FILE]` | Writes every stored row of the namespace, history and timestamps included, as JSONL to `FILE`, or to stdout without one or for `-`, so `export snapshot - \| gzip > backup.gz` works ([Snapshot backup and restore](exports.md#snapshot-backup-and-restore)). With `FILE`, it prints the file and the node and edge counts. |
 | `import snapshot FILE` | Restores a snapshot from `FILE`, or `-` for stdin, into the active namespace, which must hold no data, and prints the node and edge counts. A file that lacks its closing `end` row, or whose counts differ, fails before anything is written. |
-| `drop-namespace --yes [--confirm NAME]` | Deletes everything the active namespace stores, history, tombstones, and stored schema included, and prints the namespace, the nodes deleted, and the counts by kind ([Dropping a namespace](retrieval.md#dropping-a-namespace)). `--yes` is required unless `--dry-run`, which prints the counts and deletes nothing. `--confirm NAME` must match the active namespace; without it, on a terminal, the command asks for the name. |
+| `drop-namespace --yes [--confirm NAME]` | Deletes everything the active namespace stores, history, tombstones, and stored schema included, and prints the namespace, the nodes deleted, and the counts by kind ([Dropping a namespace](exports.md#dropping-a-namespace)). `--yes` is required unless `--dry-run`, which prints the counts and deletes nothing. `--confirm NAME` must match the active namespace; without it, on a terminal, the command asks for the name. |
 | `migrate [--from FILE] [--to FILE] [--to-store ladybug]` | Copies every namespace of a Kuzu or SQLite file into this project's [local HydraDB node](backends.md#the-local-hydradb-node), or another store, history included. See [`migrate`](#migrate). |
 | `query` | Runs one raw Cypher statement in the backend's own dialect. See [`query`](#query). |
 | `retrieve` | Retrieves context for a query. See [`retrieve`](#retrieve). |
@@ -817,7 +817,7 @@ repository, run install again.
 `migrate [--from FILE] [--to FILE] [--to-store ladybug]` copies every namespace
 of a Kuzu or SQLite file into this project's [local HydraDB
 node](backends.md#the-local-hydradb-node) through
-[snapshots](retrieval.md#snapshot-backup-and-restore), history and timestamps
+[snapshots](exports.md#snapshot-backup-and-restore), history and timestamps
 included, and prints the source path, the node's URI, and the node and edge
 counts of each namespace.
 
@@ -857,7 +857,7 @@ counts of each namespace.
   `--param`, else it fails with `missing parameter $name`. Unreferenced params
   are dropped.
 - A query that returns no rows, or that the backend rejects, comes with
-  [notes](trust.md#cypher-notes) on labels, relationship types, and names the
+  [notes](backends.md#cypher-notes) on labels, relationship types, and names the
   namespace does not hold.
 
 ### Arguments
@@ -1041,17 +1041,21 @@ One line per change, then a count of each kind that has changes, or `No changes`
 | Flag | Does |
 |------|------|
 | `--since`, `--until` | Set the known-time window `(since, until]`. `until` defaults to now. |
-| `--entity ID` | Keeps only changes that involve [that entity](retrieval.md#one-entity). |
-| `--timeline` | Prints `AT CHANGE ID`, with the endpoints and type of a relation, in [time order](retrieval.md#timeline) instead of grouped lines. |
-| `--limit N`, `--cursor C` | Print one [page](retrieval.md#pages), then `Next cursor: CURSOR` while more follow. Keep `--since` and `--entity` the same. |
+| `--entity ID` | Keeps only changes that involve [that entity](diffs.md#one-entity). |
+| `--timeline` | Prints `AT CHANGE ID`, with the endpoints and type of a relation, in [time order](diffs.md#timeline) instead of grouped lines. |
+| `--limit N`, `--cursor C` | Print one [page](diffs.md#pages), then `Next cursor: CURSOR` while more follow. Keep `--since` and `--entity` the same. |
 | `--json` | Prints the typed result, with `limitations`, `limitation_codes`, and `next_cursor`. With `--timeline` it prints `since`, `until`, `events`, `limitations`, `limitation_codes`, and `next_cursor`. |
 
 Entity edits other than property changes and event time corrections are not
 visible. See
-[diff semantics and limits](retrieval.md#changes-between-known-times).
+[diff semantics and limits](diffs.md).
+
+## LLM key
 
 `selfgraph llm enable provider/model [AGENT...] --api-key-env MY_KEY` installs the
 extraction extra (TypeScript: into `~/.selfgraph/mcp`) and merges LLM settings into existing entries. Add `--dry-run`
 to print the diff without installing or writing, or `--global` for user entries.
 Without `--api-key-env`, the provider's own key variable, such as `OPENAI_API_KEY`, is used.
 `selfgraph install --llm-api-key-env MY_KEY` also accepts a named key reference.
+See [enable extraction after setup](install.md#enable-extraction-after-setup), and
+[with an LLM](inserting.md#with-an-llm) for the key and `LLMConfig` options.

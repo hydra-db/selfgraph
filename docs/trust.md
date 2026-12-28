@@ -14,7 +14,7 @@ Over MCP: `check_readiness`, `check_answerable`, and `check_citations`, plus
 | [`check_citations`](#check_citations) | Does each sentence of an answer cite a record that holds its words? |
 | [Hubs](#hubs) | Is a connection real, or does it run through an entity linked to everything? |
 | [Certification](#certification) | Which facts did a person verify? |
-| [Cypher notes](#cypher-notes) | Why did a raw query return nothing? |
+| [Cypher notes](backends.md#cypher-notes) | Why did a raw query return nothing? |
 
 The MCP server tells clients to use them in this order: `check_readiness`, then
 `check_answerable`, then `retrieve` (with `numbered` to cite), then `check_citations`,
@@ -24,6 +24,10 @@ and to say "not in the graph" on a `not_answerable` verdict.
 
 ```python
 report = await graph.readiness()
+```
+
+```typescript
+const report = await graph.readiness();
 ```
 
 | Field | Holds |
@@ -78,6 +82,11 @@ not mean the graph holds the answer, and `answerable` does not mean a claim is t
 ```python
 report = await graph.check_answerable("where does Ann work")
 report = await graph.check_answerable("...", terms=["Ann", "churn rate"], as_of="2025-06-01", depth=3)
+```
+
+```typescript
+let report = await graph.checkAnswerable("where does Ann work");
+report = await graph.checkAnswerable("...", { terms: ["Ann", "churn rate"], as_of: "2025-06-01", depth: 3 });
 ```
 
 In TypeScript it is `graph.checkAnswerable`. `terms` replaces the split below with
@@ -286,6 +295,13 @@ await graph.relations.list(certified=True)   # what was certified; certified=Fal
 await graph.relations.uncertify(rid)
 ```
 
+```typescript
+const rid = (await graph.relations.list({ type: "WORKS_AT" })).items[0]!.id;
+await graph.relations.certify(rid, { by: "ops-team", note: "Checked against the signed contract." });
+await graph.relations.list({ certified: true }); // what was certified; certified: false lists the rest
+await graph.relations.uncertify(rid);
+```
+
 Certifying marks the current version of a relation as verified, with
 `certified_at` and `certified_by`, in place and without a new version. This is a
 fact a person checked, unlike a `certified` schema term, which is a definition a
@@ -335,31 +351,3 @@ Under `contradiction="supersede"` or `"llm"`, `uncertify` ranks the relation at
 its `max_count` endpoints at once. When newer facts already fill one, it retires
 the relation in the same call. Correct or end the newer fact first if the
 certified one still holds.
-
-## Cypher notes
-
-The MCP `run_cypher` tool and the CLI `query` command explain a query that
-returns no rows. `warnings` names:
-
-- each label or relationship type the namespace never stored, with the stored
-  ones;
-- each `name` literal no entity has exactly, when one differs only by letter
-  case or spacing;
-- on Kuzu and HydraDB, which keep every relation under one edge type (`R` and
-  `RELATES`), each relationship type used in a pattern, with a note to match that
-  edge type and filter on `r.etype`. On those stores, each relation type that
-  an `r.etype` filter compares to (`=`, `IN [...]`, or `{etype: '...'}`) and the
-  namespace never stored gets the same "not stored" note;
-- each stored entity type used as a label on a store that keeps it out of
-  labels, with the pattern that matches it. Kuzu keeps every entity in table
-  `N`, so `MATCH (n:Person)` gets
-  `match (n:N) and filter on json_extract(n.doc, 'type') = '"Person"'`.
-  HydraDB does the same for a type that is not a valid HydraDB label, such as
-  `Big Co`: `match (n:Entity) and filter on n.type = 'Big Co'`.
-
-When the backend rejects the query instead (Kuzu does for an unknown label), the
-same notes are appended to the error. On a store with a catalog read the notes
-take the stored types from it and look name literals up by their match keys;
-other stores read every entity and relation. Either way they run only for an
-empty or failed query. `graph.run_cypher` in the SDK
-does not add them.

@@ -30,7 +30,7 @@ exported name appears on no page, or when a mark here is wrong.
 | `CypherLimits` (TypeScript) | The limits a raw Cypher call runs under ([raw Cypher limits](../backends.md#raw-cypher-limits)). |
 | `NamespaceInfo` | One entry of `graph.namespaces()`: a namespace and its entity and relation counts ([the graph object](../quickstart.md#the-graph-object)). |
 | `ImportSnapshotOptions` (TypeScript) | The options of `graph.importSnapshot`: `replace` restores a snapshot in place of what the namespace holds. |
-| `DropNamespaceOptions` (TypeScript) | The options of `graph.dropNamespace` ([dropping a namespace](../retrieval.md#dropping-a-namespace)). |
+| `DropNamespaceOptions` (TypeScript) | The options of `graph.dropNamespace` ([dropping a namespace](../exports.md#dropping-a-namespace)). |
 
 ## Inserting
 
@@ -100,8 +100,8 @@ exported name appears on no page, or when a mark here is wrong.
 | `NeighborsResult`, `PathResult` | The results of `neighbors` and `find_path` ([navigating the graph](../retrieval.md#navigating-the-graph)). |
 | `NeighborsOptions`, `FindPathOptions`, `Direction` (TypeScript) | The options of those calls, and the direction a walk follows. |
 | `QueryPlan`, `PlanNode`, `PlanRelation`, `PlanFilter`, `PlanOrder`, `QueryResult` | A query plan, its parts, and the result of `graph.query` ([query plans](../retrieval.md#query-plans)). |
-| `DiffOptions`, `TimelineChange`, `TIMELINE_CHANGES` (TypeScript) | The options of `graph.diff`, and the kinds of timeline change ([changes between known times](../retrieval.md#changes-between-known-times)). |
-| `obsidianVault` (TypeScript) | Renders entities, relations, preferences, and decisions as vault notes ([export to Obsidian](../retrieval.md#export-to-obsidian)). |
+| `DiffOptions`, `TimelineChange`, `TIMELINE_CHANGES` (TypeScript) | The options of `graph.diff`, and the kinds of timeline change ([changes between known times](../diffs.md#changes-between-known-times)). |
+| `obsidianVault` (TypeScript) | Renders entities, relations, preferences, and decisions as vault notes ([export to Obsidian](../exports.md#export-to-obsidian)). |
 
 ## Answering safely
 
