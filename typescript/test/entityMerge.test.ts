@@ -72,6 +72,18 @@ function suite(spec: StoreSpec) {
     await g.insert.facts({ ...facts, decisions: [{ ...decision, steps: [works!.id] }] }, { source_id: "s2" });
     return g;
   };
+  const owned = async (): Promise<[SelfGraph, string]> => {
+    const g = open({ resolver: "exact" });
+    const owns = { type: "OWNS", to_entity: GLOBEX };
+    await g.insert.facts({
+      entities: ["Acme", "Acme Widgets", "Globex", "Acme Widget"].map((name) => ({ type: "Company", name })),
+      relations: [
+        { from_entity: ACME, event_time: "2020-01-01", ...owns },
+        { from_entity: ACME_W, event_time: "2023-01-01", ...owns },
+      ],
+    });
+    return [g, relationId(ACME, "OWNS", GLOBEX)];
+  };
 
   it("retires a survivor relation the merge reasserted when it unmerges", async () => {
     const schema = {
@@ -719,6 +731,100 @@ function suite(spec: StoreSpec) {
       expect([again.note, again.actor]).toEqual(kept);
     }
     await expect(g.entities.merge(ACME, GLOBEX, { nope: 1 } as never)).rejects.toThrow(/unknown option 'nope'/);
+  });
+
+  it("restores a survivor relation and the certification the merge ended when it unmerges", async () => {
+    const [g, rid] = await owned();
+    await g.relations.certify(rid, { by: "ann", note: "Read the filing." });
+    const merged = await g.entities.merge(ACME, ACME_W);
+    expect((await g.relations.get(rid))!.certified_by).toBeNull();
+    await g.entities.unmerge(merged.merges[0]!.id);
+    const rel = (await g.relations.get(rid))!;
+    expect([rel.revision, rel.event_time!.getUTCFullYear(), rel.certified_by]).toEqual([1, 2020, "ann"]);
+    expect(rel.certifications.map((c) => [c.by, c.until, c.note])).toEqual([["ann", null, "Read the filing."]]);
+  });
+
+  it("gives a survivor its own spelling of an alias back when it unmerges", async () => {
+    const g = await graph();
+    await g.entities.update(ACME, { aliases: ["zz", "Kept"] });
+    await g.entities.update(ACME_W, { aliases: ["ZZ", "kept"] });
+    const merge = (await g.entities.merge(ACME, ACME_W)).merges[0]!;
+    expect(merge.replaced_aliases).toEqual(["zz"]);
+    expect((await g.entities.get(ACME))!.aliases).toContain("ZZ");
+    expect((await g.entities.unmerge(merge.id)).survivor!.aliases).toEqual(["Kept", "zz"]);
+    await g.entities.update(ACME, { remove_aliases: ["zz"] });
+    const again = (await g.entities.merge(ACME, ACME_W)).merges[0]!;
+    await g.entities.update(ACME, { aliases: ["zz"] });
+    expect((await g.entities.get(ACME))!.aliases).toContain("ZZ");
+    expect((await g.entities.unmerge(again.id)).survivor!.aliases).toEqual(["Kept", "zz"]);
+  });
+
+  it.each([
+    [0, 1, 2],
+    [0, 2, 1],
+    [1, 0, 2],
+    [1, 2, 0],
+    [2, 0, 1],
+    [2, 1, 0],
+  ])("leaves a survivor the aliases it had when it unmerges %i, %i, %i", async (...order) => {
+    const spelled = [["ax", "strasse"], ["AX"], ["Ax", "STRASSE"]];
+    for (const own of [[], ["ax"]]) {
+      const g = open();
+      await g.entities.create("Globex", "Company", { aliases: own });
+      const merges: string[] = [];
+      for (const [i, aliases] of spelled.entries()) {
+        await g.entities.create(`N${i}`, "Company", { aliases });
+        merges.push((await g.entities.merge(GLOBEX, `company:n${i}`)).merges[0]!.id);
+      }
+      const live = new Set(order);
+      let left: string[] = [];
+      for (const i of order) {
+        await g.entities.unmerge(merges[i]!);
+        live.delete(i);
+        const brought = [...live].flatMap((j) => [`N${j}`, ...spelled[j]!]);
+        left = (await g.entities.get(GLOBEX))!.aliases;
+        const folded = new Set([...own, ...brought].map((a) => a.toLowerCase()));
+        expect(left.map((a) => a.toLowerCase()).sort()).toEqual([...folded].sort());
+        expect((await g.entities.get(`company:n${i}`))!.aliases).toEqual(spelled[i]);
+      }
+      expect(left).toEqual(own);
+    }
+  });
+
+  it("keeps the created_at of a decision that moves with its actor through merge and unmerge", async () => {
+    const [g] = await owned();
+    const made = (await g.decisions.create("Pick Postgres", { actor_entity: ACME_W })).created_at;
+    const merged = await g.entities.merge(ACME, ACME_W);
+    expect((await g.decisions.list()).items.map((d) => d.created_at)).toEqual([made]);
+    await g.entities.unmerge(merged.merges[0]!.id);
+    expect((await g.decisions.list()).items.map((d) => [d.actor_entity, d.created_at])).toEqual([[ACME_W, made]]);
+  });
+
+  it("keeps the earlier merge and its undo when it merges the pair again", async () => {
+    const [g] = await owned();
+    const first = (await g.entities.merge(ACME, ACME_W)).merges[0]!;
+    const undone = (await g.entities.unmerge(first.id)).merge;
+    const again = (await g.entities.merge(ACME, ACME_W)).merges[0]!;
+    const listed = (await g.entities.merges(ACME)).items.map((m) => [m.created_at, m.reverted_at]);
+    expect(sorted(listed)).toEqual(
+      sorted([
+        [first.created_at, undone.reverted_at],
+        [again.created_at, null],
+      ]),
+    );
+    expect(again.id).toBe(first.id);
+  });
+
+  it("finds the merge of an absorbed id and names the survivor in errors", async () => {
+    const [g] = await owned();
+    await g.entities.create("Acme Labs", "Company");
+    await g.entities.merge(ACME_W, "company:acme-labs");
+    const mergeId = (await g.entities.merge(ACME, ACME_W)).merges[0]!.id;
+    expect((await g.entities.merges(ACME_W)).items.map((m) => m.id)).toEqual([mergeId]);
+    const said = `it was merged into '${ACME}' by merge ${mergeId}`;
+    await expect(g.entities.update(ACME_W, { aliases: ["AW"] })).rejects.toThrow(said);
+    await expect(g.neighbors(ACME_W)).rejects.toThrow(said);
+    await expect(g.entities.unmerge(ACME)).rejects.toThrow("unmerge takes a merge id (entitymerge:...)");
   });
 
   it("follows schema type compatibility", async () => {

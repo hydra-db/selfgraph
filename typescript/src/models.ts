@@ -420,6 +420,8 @@ export interface MergeRecord {
   source_ids: string[];
   /** The aliases the merge added to the survivor. */
   added_aliases: string[];
+  /** The survivor's aliases the merge respelled with a capital letter. */
+  replaced_aliases: string[];
   /** The external id keys the merge added to the survivor. */
   added_external_ids: string[];
   /** The property keys the merge added to the survivor. */

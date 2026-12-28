@@ -278,6 +278,9 @@ point it at one this release has written to
 - With a schema that gives `Manager` the parent `Person`, a type filter now includes
   subtypes. Before: `entities.list(type="Person")` left managers out. After: it returns
   them too, so check `entity.type == "Person"` where you want only that type.
+- Shared words count at most 0.92 in the fuzzy similarity of names that do not fold alike;
+  Jaro-Winkler can still score higher. Before: `Wei Li` and `Li Wei` scored 1.0. After: they
+  still merge at the default threshold, but not above it.
 - `check_answerable` also looks for a term in string property values
   ([what covers a term](trust.md#what-covers-a-term)). Before: a term stored only
   in a value was in `missing`, and the verdict was `partial` or `not_answerable`. After: its
@@ -313,6 +316,10 @@ Ids now spell a word-leading dot as `dot`, so `.NET` and `NET` are two entities,
 spell a minus sign before a number, `%`, and `!` as `minus`, `percent`, and
 `bang`, so `-5` and `5` are two entities, drop a dotted company suffix, so
 `Acme S.A.` is `company:acme`, and fold entity names with NFKC and casefold.
+
+Ids also drop the Arabic tatweel and spaces between Japanese or Chinese characters.
+Before: `山田 太郎` was `person:山田-太郎`. After: it is `person:山田太郎`. Inserts still
+find an entity stored under the old id by its name.
 
 An entity stored by 0.3.0 keeps its old id. Inserts with the default resolver
 match it by name and keep using it. `entities.create` and `resolver="exact"` go

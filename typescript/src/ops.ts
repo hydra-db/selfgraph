@@ -545,13 +545,20 @@ export function insertOutcomes(result: InsertResult, had: readonly string[], sin
 /**
  * Dedup an entity's aliases after cleaning each like a name, dropping blank ones and any equal to the name.
  *
+ * Of aliases that differ only in case one is kept, the first with a capital if any, since an all-lowercase alias cannot trigger a merge.
+ *
  * @param name (string): the entity name.
  * @param items (readonly string[]): the aliases.
- * @return (string[]): the trimmed, NFC-normalized aliases, order preserved, without duplicates, blanks, or the name itself ignoring case.
+ * @return (string[]): the trimmed, NFC-normalized aliases, order preserved, without duplicates, blanks, case variants, or the name itself ignoring case.
  */
 export function aliasList(name: string, items: readonly string[]): string[] {
   const own = casefold(cleanText(name));
-  return dedupList(items.map(cleanText)).filter((a) => a && casefold(a) !== own);
+  const picked = new Map<string, string>();
+  for (const a of dedupList(items.map(cleanText))) {
+    const held = picked.get(casefold(a));
+    if (held === undefined || (held === lower(held) && a !== lower(a))) picked.set(casefold(a), a);
+  }
+  return [...picked.values()].filter((a) => a && casefold(a) !== own);
 }
 
 export const PAGE = 500;
@@ -1453,14 +1460,28 @@ function canonicalRefs(facts: ParsedExtraction): ParsedExtraction {
 const SUGGEST_SCAN = 500;
 
 /**
- * The error for an entity id that does not exist, suggesting the closest existing id of the same type.
+ * The error for an entity id that does not exist, naming the merge that absorbed it, else the closest id.
  *
  * @param runner (Runner): the store.
  * @param ns (string): namespace.
  * @param eid (string): the missing entity id.
- * @return (Promise<NotFoundError>): the error, naming the namespace, and the suggestion when an id is close.
+ * @return (Promise<NotFoundError>): the error, naming the namespace, and the survivor and merge id of a live merge that absorbed the id, or else the suggestion when an id is close.
  */
 export async function missingEntity(runner: Runner, ns: string, eid: string): Promise<NotFoundError> {
+  const merges = await nodesWhere(runner, ns, L_MERGE, "absorbed_id", [eid]).catch((exc) => {
+    if (exc instanceof StoreError) return [];
+    throw exc;
+  });
+  const live = merges
+    .filter((m) => !m.reverted_at)
+    .sort(
+      (a, b) => comparePy(a.created_at as string, b.created_at as string) || comparePy(a.id as string, b.id as string),
+    );
+  const last = live.at(-1);
+  if (last !== undefined) {
+    const message = `Entity ${pyRepr(eid)} does not exist in namespace ${pyRepr(ns)}; it was merged into ${pyRepr(last.survivor_id as string)} by merge ${last.id}`;
+    return new NotFoundError("Entity", eid, message, { namespace: ns });
+  }
   const cut = eid.indexOf(":");
   const [kind, name] = cut < 0 ? [eid, ""] : [eid.slice(0, cut), eid.slice(cut + 1)];
   const chars = Array.from(name);
@@ -1600,7 +1621,7 @@ export async function getEntity(runner: Runner, ns: string, eid: string): Promis
 }
 
 /**
- * Keep explicitly written fields out of live merges' removal sets.
+ * Keep explicitly written fields out of live merges' removal sets. An alias a merge spells in another case is noted on the merge, so undoing it brings the written spelling back.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
@@ -1625,8 +1646,17 @@ export async function preserveEntityWrites(
     if (row.reverted_at != null) continue;
     const props = { ...row };
     for (const fields of fieldsById.get(row.survivor_id as string) ?? []) {
+      const aliases = (fields.aliases ?? []).map(cleanText);
+      const added = new Map(
+        loadsStored<string[]>(props, "added_aliases_json", [], "array").map((a) => [casefold(a), a]),
+      );
+      const spelled = aliases.filter((a) => (added.get(casefold(a)) ?? a) !== a);
+      if (spelled.length) {
+        const held = loadsStored<string[]>(props, "replaced_aliases_json", [], "array");
+        props.replaced_aliases_json = dumps(dedupList([...held, ...spelled]));
+      }
       for (const [key, values] of [
-        ["aliases", (fields.aliases ?? []).map(cleanText)],
+        ["aliases", aliases],
         ["properties", Object.keys(fields.properties ?? {})],
         ["external_ids", Object.keys(fields.external_ids ?? {})],
       ] as const) {
@@ -2252,8 +2282,10 @@ export async function updateEntities(
     const removed = new Set((fields.remove_aliases ?? []).map(cleanText));
     const given = new Set([...old.aliases, ...(fields.aliases ?? [])].map((a) => casefold(cleanText(a))));
     const kept = renamed.has(eid) && !given.has(casefold(oldName)) ? [oldName] : [];
-    const aliases = aliasList(name, [...old.aliases, ...(fields.aliases ?? []), ...kept]).filter(
-      (a) => !removed.has(a),
+    const spelled = [...old.aliases, ...(fields.aliases ?? []), ...kept].map(cleanText);
+    const aliases = aliasList(
+      name,
+      spelled.filter((a) => !removed.has(a)),
     );
     const properties = mergeProps(old.properties, fields.properties, fields.remove_properties);
     const externalIds = { ...old.external_ids, ...fields.external_ids };

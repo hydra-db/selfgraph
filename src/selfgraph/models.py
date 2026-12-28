@@ -758,6 +758,9 @@ class MergeRecord(BaseModel):
     source_id: str | None = Field(default=None, description="The first source that caused the merge.")
     source_ids: list[str] = Field(default_factory=list, description="Every source that caused the merge.")
     added_aliases: list[str] = Field(default_factory=list, description="The aliases the merge added to the survivor.")
+    replaced_aliases: list[str] = Field(
+        default_factory=list, description="The survivor's aliases the merge respelled with a capital letter."
+    )
     added_external_ids: list[str] = Field(
         default_factory=list, description="The external id keys the merge added to the survivor."
     )
