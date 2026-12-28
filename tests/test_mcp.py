@@ -1085,7 +1085,8 @@ def test_retrieve_tool_sends_context_and_seed_ids_and_the_subgraph_only_on_reque
     sdk = run(srv._state.graph.retrieve("A", budget_tokens=50))
     result = run(server.call_tool("retrieve", {"query": "A", "budget_tokens": 50}))
     assert json.loads(result.content[0].text) == result.structured_content
-    assert list(result.structured_content) == ["query", "strategy", "seeds", "context", "tiers"]
+    keys = ["query", "strategy", "seeds", "context", "tiers", "context_tokens", "omitted_records"]
+    assert list(result.structured_content) == keys
     assert result.structured_content["seeds"] == [
         {"id": s.id, "score": s.score, "matched": s.matched} for s in sdk.seeds
     ]

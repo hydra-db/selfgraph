@@ -39,7 +39,7 @@ from ._serde import (
 )
 from ._unicode import DECIMAL_CLASS, WORD_CLASS, LazyPattern, lower
 from .errors import StoreError, ValidationError
-from .extraction.chunking import count_tokens
+from .extraction.chunking import context_tokens
 from .ids import _FORMAT, _TRADE_MARKS, _fold_name, _word_runs, content_hash, embedding_key, normalize_text, profile_id
 from .models import (
     AmbiguousEntity,
@@ -586,8 +586,18 @@ def _seed_corpus(
     return _corpus_stats(query_tokens, tokenized(), stats), docs
 
 
+def _clip(value: object) -> str:
+    """Render a property value for a context line, cut to _MAX_VALUE_CHARS characters and marked "..." when longer.
+
+    @param value (object): the property value.
+    @return (str): the rendered value.
+    """
+    text = str(value)
+    return f"{text[:_MAX_VALUE_CHARS]}..." if len(text) > _MAX_VALUE_CHARS else text
+
+
 def _format_props(props: dict) -> str:
-    """Render entity or relation properties as a compact brace-wrapped string.
+    """Render entity or relation properties as a compact brace-wrapped string, each long value cut by _clip.
 
     @param props (dict): the properties to render.
     @return (str): the rendered string, or empty when there are none.
@@ -597,7 +607,8 @@ def _format_props(props: dict) -> str:
     return (
         "{"
         + ", ".join(
-            f"{k}={v}" for k, v in sorted(_ops._canon_props(cast(dict, _ops._whole_floats_as_ints(props))).items())
+            f"{k}={_clip(v)}"
+            for k, v in sorted(_ops._canon_props(cast(dict, _ops._whole_floats_as_ints(props))).items())
         )
         + "}"
     )
@@ -1494,7 +1505,8 @@ async def _traverse(
     detect_hubs: bool = True,
     terms: frozenset[str] = frozenset(),
     weak: Collection[str] = (),
-) -> tuple[dict[str, int], list[Relation], set[str]]:
+    follow: frozenset[str] | None = None,
+) -> tuple[dict[str, int], list[Relation], set[str], bool]:
     """Walk the current-relation graph out from the seeds in BFS or DFS order over prefetched adjacency.
 
     A hub is an entity with at least HUB_DEGREE relations. With skip_hubs, a hub reached from a seed is kept but
@@ -1514,13 +1526,15 @@ async def _traverse(
     @param detect_hubs (bool): probe the degree of boundary entities whose adjacency was never loaded.
     @param terms (frozenset[str]): the query's stems.
     @param weak (Collection[str]): the seed ids to walk from after the others.
-    @return (tuple[dict[str, int], list[Relation], set[str]]): visited entity ids with distance, the relations among
-        them, and the visited hubs.
+    @param follow (frozenset[str] | None): the relation types to walk and keep, or None for every type.
+    @return (tuple[dict[str, int], list[Relation], set[str], bool]): visited entity ids with distance, the relations
+        among them, the visited hubs, and whether max_nodes stopped either pass with more entities to reach.
     """
     strong = [sid for sid in seed_ids if sid not in weak]
     adjacency = await _prefetch(graph, ns, strong, depth, prefetch, as_of)
     dist: dict[str, int] = {}
     relations: dict[str, Relation] = {}
+    cut = False
     for base, starts in ((0, strong), (depth + 1, [sid for sid in seed_ids if sid in weak])):
         start = [(sid, 0) for sid in starts]
         frontier: deque[tuple[str, int]] = deque(start if strategy == "bfs" else list(reversed(start)))
@@ -1539,7 +1553,7 @@ async def _traverse(
                 adjacency.update(await _neighbors(graph, ns, list(dict.fromkeys([node, *pending]))[:_PAGE], as_of))
             if skip_hubs and d > 0 and len(adjacency[node]) >= HUB_DEGREE:
                 continue
-            adjacent = adjacency[node]
+            adjacent = [r for r in adjacency[node] if follow is None or r.type in follow]
             if terms:
                 adjacent = sorted(adjacent, key=lambda r: _named(r.type, terms) != (strategy == "bfs"))
             for rel in adjacent:
@@ -1547,6 +1561,7 @@ async def _traverse(
                 other = rel.to_entity if rel.from_entity == node else rel.from_entity
                 if hops.get(other, depth + 1) > d + 1:
                     frontier.append((other, d + 1))
+        cut = cut or any(n not in dist for n, _ in frontier)
     missing = [n for n in dist if n not in adjacency]
     for node in dist:
         if node in adjacency:
@@ -1557,7 +1572,8 @@ async def _traverse(
     hubs = {n for n in dist if n in adjacency and len(adjacency[n]) >= HUB_DEGREE}
     if detect_hubs and missing:
         hubs.update(await _probe_hubs(graph, ns, missing, relations, as_of))
-    return dist, _within(relations.values(), dist), hubs
+    kept = (r for r in relations.values() if follow is None or r.type in follow)
+    return dist, _within(kept, dist), hubs, cut
 
 
 def _waves(nodes: list[str], size: int = _NEIGHBOR_PARTS) -> Iterable[list[str]]:
@@ -2397,6 +2413,8 @@ async def _collect_passages(
     read: tuple[dict[str, list[dict]], dict[str, dict | None]] | None = None,
     texts_read: dict[str, list[tuple[str, str, str]]] | None = None,
     places: dict[str, tuple[object, object]] | None = None,
+    sources: Collection[str] | None = None,
+    facts: Mapping[str, int] | None = None,
 ) -> list[list[tuple[str, str]]]:
     """Rank the source passages behind the retrieved entities that match the query.
 
@@ -2415,6 +2433,9 @@ async def _collect_passages(
         version, so _passage_hits reads them once.
     @param places (dict[str, tuple[object, object]] | None): filled with the stored offsets of each chunk read, by id,
         so _attach_sources reads them once.
+    @param sources (Collection[str] | None): quote only the versions of these sources, or None for all.
+    @param facts (Mapping[str, int] | None): for an entity_ids read, the closeness rank of each collected fact: the
+        passages behind those count too, and those that hold no query term are kept after the ones that do.
     @return (list[list[tuple[str, str]]]): each distinct passage text with the chunk id of every copy, nearest copy
         first, most query-relevant passage first; a version replaced by a newer one of its source (insert.text with
         replace_source) by then is skipped.
@@ -2422,20 +2443,24 @@ async def _collect_passages(
     rows_of, versions_of = read if read is not None else ({}, {})
     far = len(dist) + 1
     terms = _stems(query_tokens)
-    ordered = [e for e in sorted(entities, key=lambda e: dist.get(e.id, far)) if not e.placeholder]
-    ordinal = {e.id: i for i, e in enumerate(ordered)}
-    rank = [dist.get(e.id, far) for e in ordered]
+    near = {e.id: dist.get(e.id, far) for e in entities if not e.placeholder} | dict(facts or {})
+    ordered = sorted(near, key=near.__getitem__)
+    ordinal = {tid: i for i, tid in enumerate(ordered)}
+    rank = [near[tid] for tid in ordered]
     usable: dict[str, bool] = {}
     earliest: dict[str, tuple[int, int]] = {}
     seen: dict[str, int] = {}
-    for batch in _ops._batches([e.id for e in ordered]):
+    for batch in _ops._batches(ordered):
         fetch = partial(graph.store.match_nodes, ns, L_EVIDENCE, any_of={"target_id": batch})
         rows_of.update((eid, []) for eid in batch)
         async for rows in _ops._pages(fetch):
             unseen = list(dict.fromkeys(r["source_version"] for r in rows if r["source_version"] not in usable))
             versions = await _ops._nodes_by_id(graph.store, ns, L_SOURCE_VERSION, unseen)
             versions_of.update((sv, versions.get(sv)) for sv in unseen)
-            usable.update((sv, _quotable(versions.get(sv), as_of)) for sv in unseen)
+            usable.update(
+                (sv, _quotable(v, as_of) and (sources is None or (v or {}).get("source_id") in sources))
+                for sv, v in ((sv, versions.get(sv)) for sv in unseen)
+            )
             for row in rows:
                 rows_of[row["target_id"]].append(row)
                 target = row["target_id"]
@@ -2476,10 +2501,28 @@ async def _collect_passages(
         for sv, texts in texts_by_version.items():
             for section, text, cid in texts:
                 score = _passage_score(terms, pairs, idf, _passage_doc(section, text), avgdl)[0]
-                if score > 0:
+                if score > 0 or facts is not None:
                     copies.setdefault(_quoted(section, text), []).append((-score, sv_dist[sv], cid))
     ranked = sorted((sorted(keys), text) for text, keys in copies.items())
     return [[(text, cid) for _, _, cid in keys] for keys, text in ranked]
+
+
+def _fact_ranks(
+    relations: list[Relation], preferences: list[Preference], decisions: list[DecisionTrace], dist: dict[str, int]
+) -> dict[str, int]:
+    """Rank each collected fact by its nearest entity.
+
+    @param relations (list[Relation]): the collected relations.
+    @param preferences (list[Preference]): the collected preferences.
+    @param decisions (list[DecisionTrace]): the collected decisions.
+    @param dist (dict[str, int]): each entity's closeness rank to the query, lower first.
+    @return (dict[str, int]): the rank of each fact by id.
+    """
+    far = len(dist) + 1
+    ranks = {r.id: min(dist.get(r.from_entity, far), dist.get(r.to_entity, far)) for r in relations}
+    ranks.update((p.id, dist.get(p.subject_entity, far)) for p in preferences)
+    ranks.update((d.id, _nearest(d, dist)) for d in decisions)
+    return ranks
 
 
 def _quoted_stems(passage: str) -> set[str]:
@@ -2565,14 +2608,18 @@ async def _superseded_passages(
 
 
 async def _current_first(
-    passages: list[list[tuple[str, str]]], judge: Callable[[list[str]], Awaitable[set[str]]], judged: dict[str, bool]
+    passages: list[list[tuple[str, str]]],
+    judge: Callable[[list[str]], Awaitable[set[str]]],
+    judged: dict[str, bool],
+    limit: int,
 ) -> dict[str, str]:
-    """Keep the best _MAX_PASSAGES passages, taking superseded ones only into the room the others leave.
+    """Keep the best limit passages, taking superseded ones only into the room the others leave.
 
     @param passages (list[list[tuple[str, str]]]): the copies of each passage as text and chunk id, best first; a
         passage is superseded when every copy is, else its first copy that is not stands for it.
     @param judge (Callable[[list[str]], Awaitable[set[str]]]): picks the superseded ones among some chunk ids.
     @param judged (dict[str, bool]): whether each chunk id is superseded, filled with the ones judged here.
+    @param limit (int): the most passages to keep.
     @return (dict[str, str]): the passage texts kept and their chunk ids, the superseded ones last.
     """
 
@@ -2583,8 +2630,8 @@ async def _current_first(
 
     kept: list[tuple[str, str]] = []
     late: list[tuple[str, str]] = []
-    start, size = 0, _MAX_PASSAGES
-    while start < len(passages) and len(kept) < _MAX_PASSAGES:
+    start, size = 0, limit
+    while start < len(passages) and len(kept) < limit:
         page = passages[start : start + size]
         await settle([copies[0][1] for copies in page])
         await settle([cid for copies in page if judged[copies[0][1]] for _, cid in copies[1:]])
@@ -2592,16 +2639,19 @@ async def _current_first(
             current = next((copy for copy in copies if not judged[copy[1]]), None)
             (late if current is None else kept).append(current or copies[0])
         start, size = start + size, min(size * 4, _PAGE)
-    return dict([*kept, *late][:_MAX_PASSAGES])
+    return dict([*kept, *late][:limit])
 
 
-def _fuse_passages(reached: dict[str, str], hits: dict[str, str], superseded: Collection[str]) -> dict[str, str]:
+def _fuse_passages(
+    reached: dict[str, str], hits: dict[str, str], superseded: Collection[str], limit: int
+) -> dict[str, str]:
     """Merge the passages behind the reached entities with the namespace's best passages by reciprocal rank fusion.
 
     @param reached (dict[str, str]): passage texts behind the reached entities and their chunk ids, best first.
     @param hits (dict[str, str]): the namespace's best passage texts and their chunk ids, best first.
     @param superseded (Collection[str]): the superseded chunk ids, which come after the others.
-    @return (dict[str, str]): at most _MAX_PASSAGES passage texts and their chunk ids, best first, ties to the reached.
+    @param limit (int): the most passages to keep.
+    @return (dict[str, str]): at most limit passage texts and their chunk ids, best first, ties to the reached.
     """
     fused = dict(reached)
     scores = {text: 1.0 / (_RRF_K + rank + 1) for rank, text in enumerate(reached)}
@@ -2609,7 +2659,7 @@ def _fuse_passages(reached: dict[str, str], hits: dict[str, str], superseded: Co
         if text not in fused or fused[text] in superseded:
             fused[text] = cid
         scores[text] = scores.get(text, 0.0) + 1.0 / (_RRF_K + rank + 1)
-    best = sorted(fused, key=lambda text: (fused[text] in superseded, -scores[text]))[:_MAX_PASSAGES]
+    best = sorted(fused, key=lambda text: (fused[text] in superseded, -scores[text]))[:limit]
     return {text: fused[text] for text in best}
 
 
@@ -2831,10 +2881,10 @@ async def _assemble(
         line = prompt_line(record, n)
         if not first:
             first.append(line)
-            rounding = count_tokens("")
+            rounding = context_tokens("")
         if full:
             return False
-        plain = count_tokens(line)
+        plain = context_tokens(line)
         cost = plain + boundary
         if used + cost > cap:
             full = cap >= budget_tokens
@@ -2843,7 +2893,7 @@ async def _assemble(
         record.n = n
         selected.append(record)
         used += cost
-        delta = count_tokens(line + "\n") - plain
+        delta = context_tokens(line + "\n") - plain
         boundary = max(rounding, delta) if rounding else delta
         return True
 
@@ -2977,12 +3027,22 @@ async def _evidence_sources(
     )
     sources: dict[str, set[str]] = {}
     for row in rows:
-        version = versions.get(row["source_version"])
-        if (version is None or _quotable(version, as_of)) and (
-            as_of is None or _ops._known_by(from_iso(row.get("created_at")), as_of.known)
-        ):
+        if _counts(row, versions.get(row["source_version"]), as_of):
             sources.setdefault(row["target_id"], set()).add(row["source_id"])
     return sources
+
+
+def _counts(row: dict, version: dict | None, as_of: AsOf | None) -> bool:
+    """Report whether an evidence record counts at as_of: its source version is quotable or gone, and it was known.
+
+    @param row (dict): the evidence record.
+    @param version (dict | None): its stored source version, or None when it is gone.
+    @param as_of (AsOf | None): the point in time read, or None for now.
+    @return (bool): True when it counts.
+    """
+    return (version is None or _quotable(version, as_of)) and (
+        as_of is None or _ops._known_by(from_iso(row.get("created_at")), as_of.known)
+    )
 
 
 async def _attach_sources(
@@ -3059,7 +3119,7 @@ def _truncate(text: str, budget: int) -> str:
     lo, hi = 0, len(text)
     while lo < hi:
         mid = (lo + hi + 1) // 2
-        if count_tokens(text[:mid]) <= budget:
+        if context_tokens(text[:mid]) <= budget:
             lo = mid
         else:
             hi = mid - 1
@@ -3097,6 +3157,84 @@ async def _id_seeds(graph: SelfGraph, ns: str, entity_ids: list[str]) -> list[tu
     return [(known[eid], 1.0) for eid in entity_ids]
 
 
+def _type_keep(graph: SelfGraph, types: list[str] | None) -> _seedscan.TypeKeep | None:
+    """Build the filter that accepts entities of some types, as search and retrieve take them.
+
+    @param graph (SelfGraph): the open graph, for its schema.
+    @param types (list[str] | None): the entity types; a schema alias matches its type, and a type its subtypes.
+    @return (TypeKeep | None): the filter, or None to keep every type.
+    """
+    if types is None:
+        return None
+    key = partial(_ops.entity_type_key, canonical=partial(canonical_entity_type, schema=graph.schema))
+    spelled = (s for t in types for s in entity_type_spellings(_ops._clean_text(t), graph.schema))
+    return _seedscan.TypeKeep(key, {key(s) for s in spelled})
+
+
+def _keep(typed: Callable[[Entity], bool] | None, sourced: set[str] | None) -> Callable[[Entity], bool] | None:
+    """Join a type filter and a set of ids with evidence from some sources into one seeding filter.
+
+    @param typed (Callable[[Entity], bool] | None): the type filter, or None.
+    @param sourced (set[str] | None): the ids to accept, or None for all.
+    @return (Callable[[Entity], bool] | None): the filter, or None when neither is set.
+    """
+    if sourced is None:
+        return typed
+    return lambda e: e.id in sourced and (typed is None or typed(e))
+
+
+def _kept(
+    entities: list[Entity],
+    relations: list[Relation],
+    preferences: list[Preference],
+    decisions: list[DecisionTrace],
+    pinned: Collection[str],
+    typed: Callable[[Entity], bool] | None,
+    sourced: Collection[str] | None,
+) -> tuple[list[Entity], list[Relation], list[Preference], list[DecisionTrace]]:
+    """Apply retrieve's type and source filters to what the walk collected.
+
+    @param entities (list[Entity]): the collected entities.
+    @param relations (list[Relation]): the collected relations.
+    @param preferences (list[Preference]): the collected preferences.
+    @param decisions (list[DecisionTrace]): the collected decisions.
+    @param pinned (Collection[str]): the entity_ids, always kept.
+    @param typed (Callable[[Entity], bool] | None): the type filter, or None for all types.
+    @param sourced (Collection[str] | None): the ids with evidence from the kept sources, or None for all.
+    @return (tuple): the entities of a kept type with evidence or named by a kept fact, the relations among them and
+        the preferences of them with evidence, and the decisions with evidence.
+    """
+    allowed = {e.id for e in entities if e.id in pinned or typed is None or typed(e)}
+
+    def has(x: Entity | Relation | Preference | DecisionTrace) -> bool:
+        return sourced is None or x.id in sourced
+
+    relations = [r for r in relations if has(r) and r.from_entity in allowed and r.to_entity in allowed]
+    preferences = [p for p in preferences if has(p) and p.subject_entity in allowed]
+    decisions = [d for d in decisions if has(d)]
+    named = {x for r in relations for x in (r.from_entity, r.to_entity)}
+    named.update(x for p in preferences for x in (p.subject_entity, p.value_entity, p.about_entity) if x)
+    named.update(x for d in decisions for x in _decision_refs(d))
+    entities = [e for e in entities if e.id in allowed and (e.id in pinned or e.id in named or has(e))]
+    return entities, relations, preferences, decisions
+
+
+async def _sourced(graph: SelfGraph, ns: str, source_ids: list[str], as_of: AsOf | None) -> set[str]:
+    """Read the ids of the entities and facts with evidence from some sources, as _evidence_sources counts it.
+
+    @param graph (SelfGraph): the open graph to read.
+    @param ns (str): the namespace to read.
+    @param source_ids (list[str]): the source ids.
+    @param as_of (AsOf | None): the point in time read, or None for now.
+    @return (set[str]): the target ids of that evidence.
+    """
+    rows = await _ops._nodes_where(graph.store, ns, L_EVIDENCE, "source_id", source_ids)
+    versions = await _ops._nodes_by_id(
+        graph.store, ns, L_SOURCE_VERSION, _ops._dedup_list(r["source_version"] for r in rows)
+    )
+    return {r["target_id"] for r in rows if _counts(r, versions.get(r["source_version"]), as_of)}
+
+
 async def _empty_reason(store, ns: str, fallback: str) -> str:
     """Explain empty reads. @param ns (str): namespace. @param fallback (str): reason. @return (str): reason."""
     if getattr(store, "seed_candidates", None) is not None:
@@ -3124,6 +3262,10 @@ async def retrieve(
     diversity: float = 0.0,
     context_format: ContextFormat | ContextRenderer = "prompt",
     explain: bool = False,
+    max_passages: int = _MAX_PASSAGES,
+    types: list[str] | None = None,
+    relation_types: frozenset[str] | None = None,
+    source_ids: list[str] | None = None,
 ) -> RetrievalResult:
     """Retrieve graph context for a query via keyword seeds, or from given entities, and bounded traversal.
 
@@ -3165,6 +3307,12 @@ async def retrieve(
     @param diversity (float): how far a record that repeats the words of a higher one moves down, from 0 to 1.
     @param context_format (ContextFormat | ContextRenderer): a named or caller-supplied renderer.
     @param explain (bool): give each seed the parts of its score (see _seed_parts).
+    @param max_passages (int): the most source passages to quote, 0 for graph records only.
+    @param types (list[str] | None): keep only entities of these types, and the relations among them; the walk still
+        passes through others, and entity_ids are always kept. None keeps all.
+    @param relation_types (frozenset[str] | None): the stored relation types to walk and keep, or None for all.
+    @param source_ids (list[str] | None): keep only the passages of these sources, and the facts and entities with
+        evidence from them or that a kept fact names. None keeps all.
     @return (RetrievalResult): the seeds, the collected subgraph, the assembled context, and the hubs reached.
     """
     strategy = strategy.lower()
@@ -3175,6 +3323,7 @@ async def retrieve(
         ("k", k, 1),
         ("max_nodes", max_nodes, 1),
         ("budget_tokens", budget_tokens, 1),
+        ("max_passages", max_passages, 0),
     ):
         if value < least:
             raise ValidationError(f"{name} must be >= {least}, got {value}", field=name)
@@ -3187,6 +3336,8 @@ async def retrieve(
     ranked: dict[str, dict[str, float]] = {}
     seed_tokens: set[str] = set()
     held_words: set[str] = set()
+    typed = _type_keep(graph, types)
+    sourced = None if source_ids is None else await _sourced(graph, ns, source_ids, as_of)
     if query is None:
         seeds_scored = await _id_seeds(graph, ns, entity_ids or [])
         topic = " ".join(n for e, _ in seeds_scored for n in (e.name, *e.aliases))
@@ -3208,14 +3359,26 @@ async def retrieve(
     cap = pool if strategy == "ppr" else max_nodes
     prefetch = cap if walk == "bfs" else pool
     terms = frozenset(_stems(query_tokens))
-    dist, relations, hubs = await _traverse(
-        graph, ns, seed_ids, walk, depth, cap, prefetch, as_of, skip_hubs, terms=terms, weak=weak
+    dist, relations, hubs, reached = await _traverse(
+        graph,
+        ns,
+        seed_ids,
+        walk,
+        depth,
+        cap,
+        prefetch,
+        as_of,
+        skip_hubs,
+        terms=terms,
+        weak=weak,
+        follow=relation_types,
     )
     late = {eid for eid, d in dist.items() if d > depth}
     if strategy == "ppr":
         blocked = hubs - set(seed_ids) if skip_hubs else set()
         restarts = [(e, score * _WEAK_RESTART if e.id in weak else score) for e, score in seeds_scored]
         ranks = _ppr_rank(restarts, dist, relations, blocked)
+        reached = reached or len(ranks) > max_nodes
         dist = {n: rank for n, rank in ranks.items() if rank < max_nodes}
         relations = _within(relations, dist)
 
@@ -3227,41 +3390,69 @@ async def retrieve(
     entities = [known[eid] for eid in dist if eid in known]
     if asked is not None:
         entities = await _ops.entities_as_of(graph.store, ns, entities, asked)
-
     collected = {d.id for d in decisions}
     decisions = [*decisions, *(d for d in matched if d.id not in collected)]
     if asked is not None and decisions:
         decisions = await _visible_decisions(graph, ns, known, decisions, asked, valid or [])
     capped = stepped.union([d.id for d in decisions if d.id not in stepped][:max_nodes])
     decisions = [d for d in decisions if d.id in capped]
+    if typed is not None or sourced is not None:
+        entities, relations, preferences, decisions = _kept(
+            entities, relations, preferences, decisions, set(entity_ids or ()), typed, sourced
+        )
+        dist = {e.id: dist[e.id] for e in entities}
     shown = {e.id: e for e in entities}
     pairs = _query_pairs(query, _stems(query_tokens)) if query is not None else []
     read: tuple[dict[str, list[dict]], dict[str, dict | None]] = ({}, {})
     texts_read: dict[str, list[tuple[str, str, str]]] = {}
     places: dict[str, tuple[object, object]] = {}
+    passages: dict[str, str] = {}
     judged: dict[str, bool] = {}
-    judge = partial(
-        _superseded_passages,
-        graph,
-        ns,
-        as_of=as_of,
-        backing={},
-        retired={x.id: False for group in (relations, preferences) for x in group},
-        versions_of=read[1],
-        held=texts_read,
-    )
-    reached = await _collect_passages(graph, ns, entities, dist, query_tokens, as_of, pairs, read, texts_read, places)
-    passages = await _current_first(reached, judge, judged)
-    if query is not None:
-        copies: dict[str, list[tuple[str, str]]] = {}
-        hits = await _passage_hits(
-            graph, ns, query_tokens, sys.maxsize, as_of, pairs=pairs, held=texts_read, copies=copies
+    if max_passages:
+        judge = partial(
+            _superseded_passages,
+            graph,
+            ns,
+            as_of=as_of,
+            backing={},
+            retired={x.id: False for group in (relations, preferences) for x in group},
+            versions_of=read[1],
+            held=texts_read,
         )
-        ranked_hits = [
-            [(text, cid) for cid, text in sorted(copies[h.passage.text])] for h in hits if h.passage is not None
-        ]
-        found = await _current_first(ranked_hits, judge, judged)
-        passages = _fuse_passages(passages, found, {cid for cid, late in judged.items() if late})
+        behind = await _collect_passages(
+            graph,
+            ns,
+            entities,
+            dist,
+            query_tokens,
+            as_of,
+            pairs,
+            read,
+            texts_read,
+            places,
+            source_ids,
+            None if query is not None else _fact_ranks(relations, preferences, decisions, dist),
+        )
+        passages = await _current_first(behind, judge, judged, max_passages)
+        if query is not None:
+            copies: dict[str, list[tuple[str, str]]] = {}
+            hits = await _passage_hits(
+                graph,
+                ns,
+                query_tokens,
+                sys.maxsize,
+                as_of,
+                pairs=pairs,
+                held=texts_read,
+                sources=source_ids,
+                copies=copies,
+            )
+            ranked_hits = [
+                [(text, cid) for cid, text in sorted(copies[h.passage.text])] for h in hits if h.passage is not None
+            ]
+            found = await _current_first(ranked_hits, judge, judged, max_passages)
+            superseded = {cid for cid, gone in judged.items() if gone}
+            passages = _fuse_passages(passages, found, superseded, max_passages)
     names = {e.id: _display_name(e) for e in entities}
     mentioned = {e for p in preferences for e in (p.subject_entity, p.value_entity, p.about_entity) if e}
     for d in decisions:
@@ -3326,6 +3517,7 @@ async def retrieve(
         else:
             reason = "no_visible_context"
     similar = _ops.similar_namespaces(ns, await _ops.list_namespaces(graph.store)) if reason == "empty_graph" else []
+    nodes = [e for e in entities if not e.placeholder]
     return RetrievalResult(
         reason=reason,
         query=query or "",
@@ -3348,6 +3540,9 @@ async def retrieve(
         context_records=records,
         conflicts=conflicts,
         similar=similar,
+        context_tokens=context_tokens(context) if context else 0,
+        omitted_records=len(passages) + sum(map(len, (relations, preferences, decisions, nodes))) - len(records),
+        max_nodes_reached=reached,
     )
 
 
@@ -3390,6 +3585,7 @@ async def _passage_hits(
     pairs: Sequence[tuple[str, str]] = (),
     held: Mapping[str, list[tuple[str, str, str]]] | None = None,
     explain: bool = False,
+    sources: Collection[str] | None = None,
     copies: dict[str, list[tuple[str, str]]] | None = None,
 ) -> list[SearchHit]:
     """Score every quotable chunk in the namespace by BM25 against the query, one hit per text at its lowest chunk id.
@@ -3404,6 +3600,7 @@ async def _passage_hits(
     @param pairs (Sequence[tuple[str, str]]): the query's adjacent stem pairs, from _query_pairs, for the phrase bonus.
     @param held (Mapping[str, list[tuple[str, str, str]]] | None): chunk texts already read by version, not read again.
     @param explain (bool): give each hit the BM25 and phrase parts of its score.
+    @param sources (Collection[str] | None): read only the versions of these sources, or None for all.
     @param copies (dict[str, list[tuple[str, str]]] | None): filled with the chunk id and quoted text of every chunk
         that holds each hit's text.
     @return (list[SearchHit]): the best k passage hits, ties by chunk id.
@@ -3413,7 +3610,7 @@ async def _passage_hits(
     found: dict[str, tuple[str, SearchPassage, tuple[int, dict[str, int], bytes]]] = {}
     seen_texts: set[str] = set()
     async for page in _ops.scan_nodes(graph.store, ns, L_SOURCE_VERSION):
-        versions = {v["id"]: v for v in page if _quotable(v, as_of)}
+        versions = {v["id"]: v for v in page if _quotable(v, as_of) and (sources is None or v["source_id"] in sources)}
         docs = []
         for sv, chunks in (await _chunk_texts(graph, ns, list(versions), held)).items():
             for section, text, cid in chunks:
@@ -3461,6 +3658,7 @@ async def search(
     rerank: str,
     as_of: AsOf | None,
     explain: bool = False,
+    source_ids: list[str] | None = None,
 ) -> SearchResult:
     """Rank entities and passages for a query without walking the graph: seeding recall, then the rerank tier.
 
@@ -3474,17 +3672,16 @@ async def search(
     @param rerank (str): the reranking tier: "off", "lexical", "embeddings", or "custom".
     @param as_of (AsOf | None): read the graph at this time, as retrieve does, or None for now.
     @param explain (bool): give each hit the parts of its score, the rerank score among them.
+    @param source_ids (list[str] | None): keep only the passages of these sources and the entities with evidence from
+        them, or None for all.
     @return (SearchResult): the hits, best first, ties by id, and the tiers that ran.
     """
     ns, hits, tier = graph.namespace, [], "bm25"
     if "entity" in kinds:
         asked = _ops.explicit(as_of)
         valid = None if asked is None else await _ops.preferences_as_of(graph.store, ns, asked)
-        key = partial(_ops.entity_type_key, canonical=partial(canonical_entity_type, schema=graph.schema))
-        keep = None
-        if types is not None:
-            spelled = (s for t in types for s in entity_type_spellings(_ops._clean_text(t), graph.schema))
-            keep = _seedscan.TypeKeep(key, {key(s) for s in spelled})
+        sourced = None if source_ids is None else await _sourced(graph, ns, source_ids, as_of)
+        keep = _keep(_type_keep(graph, types), sourced)
         ranked: dict[str, dict[str, float]] = {}
         scored, tier, tokens = await _seed(graph, ns, query, k, seeds, asked, valid, keep, code=True, ranked=ranked)
         for e, score in scored:
@@ -3495,7 +3692,7 @@ async def search(
     if "passage" in kinds:
         words = _tokens(_code_words(query))
         pairs = _query_pairs(query, _stems(words))
-        hits += await _passage_hits(graph, ns, words, k, as_of, pairs=pairs, explain=explain)
+        hits += await _passage_hits(graph, ns, words, k, as_of, pairs=pairs, explain=explain, sources=source_ids)
     if rerank != "off" and hits:
         texts = [_entity_text(h.entity) if h.entity else h.passage.text for h in hits]
         scores = await _rerank_scores(graph, rerank, query, texts)
@@ -4979,7 +5176,7 @@ async def check_answerable(
     if seeded:
         found, _, _ = await _seed(graph, ns, " ".join([question, *(terms or [])]), _MAX_POOL, "bm25", None, None)
         seed_ids = [e.id for e, _ in found]
-        dist, relations, _ = await _traverse(
+        dist, relations, *_ = await _traverse(
             graph, ns, seed_ids, "bfs", depth, _MAX_POOL, _MAX_POOL, as_of, detect_hubs=False
         )
         known = {e.id: e for e, _ in found}

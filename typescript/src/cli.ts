@@ -3142,6 +3142,15 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option("--k <n>", "seed count", intArg("--k"), RETRIEVE_DEFAULTS.k)
     .option("--max-nodes <n>", "entity cap", intArg("--max-nodes"), RETRIEVE_DEFAULTS.max_nodes)
     .option("--budget-tokens <n>", "context budget", intArg("--budget-tokens"), RETRIEVE_DEFAULTS.budget_tokens)
+    .option(
+      "--max-passages <n>",
+      "most source passages, 0 for none",
+      intArg("--max-passages"),
+      RETRIEVE_DEFAULTS.max_passages,
+    )
+    .option("--type <type>", "keep only entities of this type and its subtypes (repeatable)", collect, [])
+    .option("--relation-type <type>", "walk and keep only this relation type (repeatable)", collect, [])
+    .option("--source-id <id>", "keep only what this source supports (repeatable)", collect, [])
     .option("--as-of <iso>", `read the graph as of this time (${ISO})`, timeArg("as_of"))
     .option("--known-at <iso>", `read only what the graph held at this time (${ISO})`, timeArg("known_at"))
     .option("--valid-from <iso>", `inclusive start of an event-time range (${ISO})`, timeArg("valid_from"))
@@ -3175,6 +3184,10 @@ export function buildParser(): Command<[], GlobalOptions> {
           diversity: o.diversity,
           context_format: o.contextFormat as ContextFormat,
           explain: o.explain === true,
+          max_passages: o.maxPassages,
+          types: listOrNull(o.type),
+          relation_types: listOrNull(o.relationType),
+          source_ids: listOrNull(o.sourceId),
         });
         if (result.reason != null) note(cmd, `retrieve found no context: ${result.reason}`);
         return o.contextOnly ? new Text(result.context) : result;
@@ -3204,6 +3217,7 @@ export function buildParser(): Command<[], GlobalOptions> {
         .choices(KINDS)
         .argParser(choiceArg("--kind", KINDS)),
     )
+    .option("--source-id <id>", "keep only what this source supports (repeatable)", collect, [])
     .option("--k <n>", "most hits", intArg("--k"), RETRIEVE_DEFAULTS.k)
     .addOption(
       new Option("--seeds <tier>", "seeding tier (default: the level's)")
@@ -3235,6 +3249,7 @@ export function buildParser(): Command<[], GlobalOptions> {
           valid_to: o.validTo,
           valid_mode: o.validMode,
           explain: o.explain === true,
+          source_ids: listOrNull(o.sourceId),
         }),
       ),
     );

@@ -1503,6 +1503,9 @@ export const TOOLS: Tool[] = [
       "records that repeat the words of a higher one down before the budget. hubs lists entities with 50 or more " +
       "relations the walk reached; context lines through one are marked (via hub), as weak links. skip_hubs stops the " +
       "walk at hubs. Pass entity_ids (from find_entities) instead of query to start from those entities as the seeds. " +
+      "max_passages (default 6, 0 for none) caps the quoted source passages. types keeps only entities of those types " +
+      "and the relations among them, relation_types walks and keeps only those relations, and source_ids keeps only " +
+      "the passages of those sources and the facts and entities they support. " +
       "context_format can be prompt (default), compact, markdown, or json. " +
       "numbered numbers each context record in its header (GRAPH #3 | ...) and lists it in evidence as {n, kind, id, " +
       "text, labels, source_id, source_version, source_ids, metadata, start_offset, end_offset}, continuing from the " +
@@ -1510,6 +1513,8 @@ export const TOOLS: Tool[] = [
       "source version's metadata, and its offsets place its chunk in the source text. " +
       "The result holds context, seeds as {id, score, matched}, hubs, conflicts, tiers, and reason, so its size follows budget_tokens. " +
       "explain gives each seed parts: words (BM25), substring, phrase, and embedding. " +
+      "context_tokens is the size of context, omitted_records counts the records the budget left out, and " +
+      "max_nodes_reached is true when max_nodes stopped the walk with more entities to reach. " +
       "include_subgraph also returns subgraph (every collected record, bounded by max_nodes, not by budget_tokens), " +
       "each seed's entity, and context_records.",
     input: {
@@ -1535,6 +1540,10 @@ export const TOOLS: Tool[] = [
       format: z.enum(["json", "mermaid"]).default("json"),
       at_commit: optStr,
       explain: z.boolean().default(false),
+      max_passages: safeInt().min(0).default(RETRIEVE_DEFAULTS.max_passages),
+      types: optList,
+      relation_types: optList,
+      source_ids: optList,
     },
     run: async (g, a) => {
       const held = heldEvidence();
@@ -1559,6 +1568,10 @@ export const TOOLS: Tool[] = [
           diversity: a.diversity,
           context_format: a.context_format,
           explain: a.explain,
+          max_passages: a.max_passages,
+          types: a.types,
+          relation_types: a.relation_types,
+          source_ids: a.source_ids,
         });
         if ((evidenceGraphs.get(held) ?? g) === g) held.push(...(result.evidence ?? []));
         return result;
@@ -1595,7 +1608,8 @@ export const TOOLS: Tool[] = [
     description:
       "Rank the entities and source passages matching a query, best first, without walking the graph or building " +
       "context. Each hit has kind (entity or passage), id, score, matched (the query words it holds), and the entity " +
-      "or passage. kinds limits the hit kinds and types the entity types, with their schema subtypes. seeds and " +
+      "or passage. kinds limits the hit kinds and types the entity types, with their schema subtypes. source_ids " +
+      "keeps only the passages of those sources and the entities with evidence from them. seeds and " +
       "rerank are tiers as in retrieve. Use it to find ids for neighbors, find_path, or retrieve with entity_ids. " +
       "Decisions, preferences, and relations are not hits, so no hits does not mean the graph holds nothing on the " +
       "topic: call retrieve for them. as_of, known_at, valid_from, valid_to, and valid_mode work as in retrieve. " +
@@ -1613,6 +1627,7 @@ export const TOOLS: Tool[] = [
       valid_to: optStr,
       valid_mode: z.enum(VALID_MODES).default("overlaps"),
       explain: z.boolean().default(false),
+      source_ids: optList,
     },
     run: (g, a) =>
       g.search(a.query, {
@@ -1627,6 +1642,7 @@ export const TOOLS: Tool[] = [
         valid_to: a.valid_to,
         valid_mode: a.valid_mode,
         explain: a.explain,
+        source_ids: a.source_ids,
       }),
   }),
   tool({

@@ -230,6 +230,11 @@ point it at one this release has written to
 - On Neo4j and Memgraph, a row over 8 MiB and a server out of transaction memory both raise
   `write_too_large`. Before: the row was sent, and the memory error was retried as `write_conflict`.
   After: split the text, the property values or the write.
+- `retrieve` shows at most 200 characters of a property value in a context line. Before: one long
+  value could fill the budget and leave no facts. After: the line ends in `...`, and `subgraph`
+  keeps the whole value.
+- Without the `tokenizer` extra, `retrieve` counts tokens more strictly, so the same
+  `budget_tokens` holds fewer records. Raise the budget, or install the extra for exact counts.
 - A decision's outcome cannot also be an alternative. Before: `decisions.create` stored both.
   After: it raises `ValidationError`, so list only the entities not chosen.
 - `selfgraph diff` prints times with `Z` instead of `+00:00`, and `diff --timeline` ends a relation
