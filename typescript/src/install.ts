@@ -110,6 +110,7 @@ const PROJECT_ENV = new Set(
     "LLM_MAX_RETRIES",
     "LLM_REQUESTS_PER_MINUTE",
     "SQLITE_BUSY_TIMEOUT",
+    "KUZU_BUSY_TIMEOUT",
     "OUTPUT",
     "MAINTENANCE_EVERY",
     "TELEMETRY",
@@ -2278,6 +2279,26 @@ export function applyChanges(changes: Change[], dryRun: boolean, diffs = dryRun)
   if (dryRun) lines.push("Dry run: nothing was written.");
   else if (changes.some((c) => c.changed)) lines.push("Restart or reload the agent to pick up the change.");
   return lines;
+}
+
+export const SHARED_NAMESPACE =
+  "the git hooks and the agents' MCP server both use the namespace 'default', so indexed code and saved notes share " +
+  "one graph, and code can push a note out of retrieve; to keep them apart, run selfgraph --namespace code code hook " +
+  "install";
+
+/**
+ * Whether this working tree's git hook indexes code into the namespace default.
+ *
+ * @return (boolean): false outside a git working tree and without the hook.
+ */
+export function hookSharesDefault(): boolean {
+  try {
+    const [top, , hooks] = gitHooks();
+    return hookRuns(top, hooks).some(([, , run]) => run !== null && !/ --namespace (?!default )/.test(run));
+  } catch (exc) {
+    if (exc instanceof ValidationError) return false;
+    throw exc;
+  }
 }
 
 const SWITCHES = new Set(["start_local"]);

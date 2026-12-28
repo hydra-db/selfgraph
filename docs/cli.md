@@ -29,7 +29,7 @@ With no `--store` and no `--uri`, it uses
 [a local HydraDB node per project](backends.md#the-local-hydradb-node), which it
 starts with `graph-node` or Docker. For a single file instead, pass
 `--store sqlite --uri graph.sqlite`. A project with an older default SQLite graph
-keeps using it. One with an older Kuzu graph fails with `store_migration_required`
+keeps using it. One with an older Kuzu graph, and no SQLite file or an empty one, fails with `store_migration_required`
 until you [switch](backends.md#switching-from-kuzu-or-sqlite).
 
 Run any command with `--help` for what it does and its arguments.
@@ -54,7 +54,7 @@ The store login works the same way with `--auth` and `--auth-env`.
 | Flag | Meaning |
 |------|---------|
 | `--store` | `hydradb`, `hydradb-cloud` ([hosted HydraDB](backends.md#hosted-hydradb)), `neo4j`, `cypher`, `memgraph`, `falkordb`, `postgres` (read-only Postgres tables, see [Backends](backends.md#postgres-tables-read-only)), `kuzu`, `ladybug` ([LadybugDB](backends.md#ladybugdb)), or `sqlite` ([SQLite](backends.md#sqlite)). Default: `hydradb`, this project's [local HydraDB node](backends.md#the-local-hydradb-node), or the server at `--uri` when it is given. So a file path needs its store too: `--store sqlite --uri graph.sqlite` or `--store kuzu --uri graph.kuzu`. |
-| `--uri` | Bolt URI for the Bolt stores. File path for `kuzu`, `ladybug`, and `sqlite`, default one per project. `host:port` or a `redis://`, `rediss://`, `falkor://`, or `falkors://` URL for `falkordb` ([details](backends.md#from-settings)). A `postgresql://` URI with the login for `postgres`. API address for `hydradb-cloud`, default `https://api.hydradb.com`. |
+| `--uri` | Bolt URI for the Bolt stores. File path for `kuzu`, `ladybug`, and `sqlite`, default one per project. A relative path is read from the folder each command runs in, so the same `SELFGRAPH_URI` makes a second, empty file in a subfolder: use an absolute path. `host:port` or a `redis://`, `rediss://`, `falkor://`, or `falkors://` URL for `falkordb` ([details](backends.md#from-settings)). A `postgresql://` URI with the login for `postgres`. API address for `hydradb-cloud`, default `https://api.hydradb.com`. |
 | `--auth` | `user:password`, or a bare token with user `neo4j`. For `falkordb`, `user:password` or a bare password for the default user; it wins over credentials in the URI. For `hydradb-cloud`, the API key. |
 | `--auth-env` | The name of an environment variable that holds the `--auth` value, read when the store opens. An unset, empty or blank variable fails then with `store_auth_failed`. Use it to keep the login out of a config file ([credentials](mcp.md#credentials-in-the-client-config)). |
 | `--database` | Bolt: database name (default: the server default). FalkorDB: graph name (default `selfgraph`). Postgres: the pg_hydradb graph name, required. Hosted HydraDB: the database name, required. |
@@ -79,6 +79,7 @@ The store login works the same way with `--auth` and `--auth-env`.
 | `--redact` | Mask secrets and `<private>` blocks in inserted and synced text before it is stored or sent to the LLM: `true` (default), `false`, or a JSON list of extra regular expressions ([redacting secrets](inserting.md#redacting-secrets)). `SELFGRAPH_REDACT` takes the same values; an empty one keeps the default. |
 | `--start-local`, `--no-start-local` | Start this project's [local HydraDB node](backends.md#the-local-hydradb-node) with `graph-node` or Docker when the store is HydraDB with no `--uri` and no node answers, with one line on stderr. On by default. `SELFGRAPH_START_LOCAL` takes the same words as `SELFGRAPH_READ_ONLY`, or `volume` to keep a new store in a Docker volume ([details](backends.md#the-local-hydradb-node)). |
 | `--sqlite-busy-timeout` | Seconds a SQLite statement waits for another writer's lock before `write_conflict`, default 5. A non-negative decimal or exponent number in ASCII digits, such as `30`, `1.5`, or `1e1`; 0 waits not at all. Only the SQLite store reads it ([SQLite](backends.md#sqlite)). |
+| `--kuzu-busy-timeout` | Seconds to wait for another process to close a Kuzu or LadybugDB file before `store_locked`, default 0, which waits not at all. Takes the same numbers as `--sqlite-busy-timeout` ([locks](backends.md#store-options)). |
 | `--read-only`, `--no-read-only` | After `mcp`: serve only the read tools ([read-only mode](mcp.md#read-only-mode)); `--no-read-only` turns off a `SELFGRAPH_READ_ONLY` that is on. After `query`: run only a single read, with the store opened read-only, as the MCP `run_cypher` tool does. `SELFGRAPH_READ_ONLY` takes `1`, `true`, `yes`, or `on`, and `0`, `false`, `no`, or `off`, in any letter case. |
 | `--pin-namespace`, `--no-pin-namespace` | After `mcp` only: keep every session in `--namespace`, listing only it and serving neither `use_namespace` nor `run_cypher` ([pinning](mcp.md#pinning-the-namespace)). Default: `$SELFGRAPH_PIN_NAMESPACE`, else on with `--read-only`. The variable takes the same words as `SELFGRAPH_READ_ONLY`. |
 | `--allow-remote-code`, `--no-allow-remote-code` | After `mcp` only: let `index_code` fetch remote git URLs as the server's user ([indexing code](mcp.md#indexing-code)). Off by default, and `--no-allow-remote-code` turns off a `SELFGRAPH_ALLOW_REMOTE_CODE` that is on. `SELFGRAPH_ALLOW_REMOTE_CODE` takes the same words as `SELFGRAPH_READ_ONLY`. |
@@ -199,7 +200,7 @@ last line break.
 
 | Command | Does |
 |---------|------|
-| `init` | Checks the connection, creates the store's indexes or constraints where the backend has them, and prints the store and namespace in use. |
+| `init` | Checks the connection, creates the store's indexes or constraints where the backend has them, and prints the store and namespace in use, with the `path` of an embedded file, or the `uri` of a server without its credentials and the `server_version` a Bolt server reports. |
 | `version` | Prints the installed version as JSON. `--version` or `-V` prints it bare. |
 | `doctor` | Checks the version, settings, extras, store, and agent configs, each with a fix, and writes nothing. Exits 1 when a check fails. See [`doctor`](#doctor). |
 | `completion SHELL` | Prints a completion script for `bash`, `zsh`, or `fish`. |
@@ -838,6 +839,10 @@ repository, run install again.
 - Installing again replaces this working tree's line in the block, so the latest
   flags and roots win, and prints `unchanged` when nothing differs. The lines of
   other working trees stay.
+- The index goes to the namespace `default` unless you pass `--namespace`, and so do
+  the notes an agent saves over MCP. Install says so on stderr, as `selfgraph install`
+  does when the hook is already there
+  ([code and notes in one store](code.md#code-and-notes-in-one-store)).
 - `--commits` also runs `code commits` on the same roots once `code index` is done.
 - `--remove` takes this working tree's line out, the block with its last line,
   and deletes a hook only when nothing but a shebang is left. Run it before you

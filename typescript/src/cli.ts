@@ -76,6 +76,7 @@ import {
   HYDRADB_INSTALL_WARNING,
   hookCommand,
   hooked,
+  hookSharesDefault,
   hookStatus,
   installedSettings,
   installServer,
@@ -83,6 +84,7 @@ import {
   MISSING_CODE_GRAMMAR,
   planHooks,
   planInstall,
+  SHARED_NAMESPACE,
   secretOf,
   serverCommand,
 } from "./install.js";
@@ -152,6 +154,7 @@ import {
   absentStore,
   bindParams,
   buildStore,
+  busyTimeout,
   checkedCypher,
   checkSettings,
   currentRelation,
@@ -169,6 +172,7 @@ import {
   NAMESPACE_SOURCES,
   namespaceListing,
   namingVariable,
+  olderFile,
   parseJson,
   privateDefault,
   readJson,
@@ -183,6 +187,7 @@ import {
   settingsFromEnv,
   startLocalSetting,
   storeKind,
+  storePlace,
   surfaced,
   switchSetting,
   syncFiles,
@@ -400,6 +405,7 @@ type GlobalOptions = {
   quiet?: true;
   verbose?: number | true;
   sqliteBusyTimeout?: string;
+  kuzuBusyTimeout?: string;
   telemetry?: string;
   telemetryUrl?: string;
 };
@@ -1211,7 +1217,7 @@ export function isSqlite(path: string): boolean {
  * @param toStore (string | undefined): ladybug to copy into a LadybugDB file, else undefined.
  * @param into (GraphSettings | undefined): the store settings to copy into instead, its namespaces kept apart from the target's others; no migrated marker is written.
  * @param only (string | undefined): with into, the one namespace to copy, else every one.
- * @param scope (GraphSettings | undefined): the settings whose database, tenant, and sub_tenant scope this project's HydraDB node, so the copy lands where later commands read, and whose telemetry settings the copying graphs follow; undefined for the node's default database.
+ * @param scope (GraphSettings | undefined): the settings whose database, tenant, and sub_tenant scope this project's HydraDB node, so the copy lands where later commands read, whose telemetry settings the copying graphs follow, and whose kuzu_busy_timeout the read of a Kuzu source waits; undefined for the node's default database.
  * @return (Promise<Record<string, unknown>>): the source path, the target path or URI, and the nodes and edges written per namespace.
  */
 async function migrateGraph(
@@ -1230,8 +1236,7 @@ async function migrateGraph(
       { field: "store" },
     );
   }
-  const sqlite = defaultStorePath("sqlite");
-  const source = databasePath(from || (existsSync(sqlite) ? sqlite : kuzuFile()));
+  const source = databasePath(from || olderFile());
   if (!existsSync(source)) {
     throw new ValidationError(`there is no Kuzu or SQLite graph at ${pyRepr(source)}; pass --from with its path`, {
       field: "from",
@@ -1250,9 +1255,12 @@ async function migrateGraph(
     );
   }
   const options = scope ? reporting(scope) : {};
-  const reader = isSqlite(source) ? new SQLiteStore(source) : new KuzuStore(source);
+  const wait = namingVariable(scope ?? {}, () => busyTimeout(scope?.kuzu_busy_timeout ?? null, "kuzu_busy_timeout", 0));
+  const reader = isSqlite(source) ? new SQLiteStore(source) : new KuzuStore(source, { busyTimeout: wait });
   if (settings) {
-    const store = buildStore(settings);
+    const store = buildStore(
+      kind === "kuzu" || kind === "ladybug" ? settings : { ...settings, kuzu_busy_timeout: null },
+    );
     const address = settings.uri ?? (store as { uri?: string }).uri;
     const uri = file || (address ? maskUri(address) : `bolt://127.0.0.1:${(store as LocalHydraDBStore).port}`);
     const hint =
@@ -1693,6 +1701,7 @@ const ANALYZE_KEYS = [
   "schema_mode",
   "redact",
   "sqlite_busy_timeout",
+  "kuzu_busy_timeout",
   "telemetry",
   "telemetry_url",
 ];
@@ -2890,6 +2899,10 @@ export function buildParser(): Command<[], GlobalOptions> {
       "--sqlite-busy-timeout <seconds>",
       "seconds a SQLite statement waits for another writer's lock before write_conflict (default 5; 0 waits not at all)",
     )
+    .option(
+      "--kuzu-busy-timeout <seconds>",
+      "seconds to wait for another process to close a Kuzu or LadybugDB file before store_locked (default 0; 0 waits not at all)",
+    )
     .hook("preAction", (_program, action) => {
       const { llm_api_key_env, auth_env } = settingsOf(action);
       const misspelt = misspeltEnv(llm_api_key_env, process.env, auth_env ?? null);
@@ -2924,7 +2937,7 @@ export function buildParser(): Command<[], GlobalOptions> {
       emit(cmd, async (g) => {
         await g.initialize();
         const s = settingsOf(cmd);
-        return { ok: true, store: resolvedKind(s), namespace: g.namespace };
+        return { ok: true, store: resolvedKind(s), namespace: g.namespace, ...(await storePlace(g.store, s)) };
       }),
     );
   program
@@ -3064,7 +3077,13 @@ export function buildParser(): Command<[], GlobalOptions> {
       if (o.check && (o.dryRun || o.remove))
         throw new ValidationError("--check cannot be combined with --dry-run or --remove", { field: "check" });
       const changes = plannedInstall(cmd, agents, o);
-      if (!o.check) return applyInstall(cmd, changes, o);
+      if (!o.check) {
+        await applyInstall(cmd, changes, o);
+        if (o.remove || o.dryRun) return;
+        const shared = installedSettings(changes).some(([entry]) => (entry.namespace ?? "default") === "default");
+        if (shared && hookSharesDefault()) note(cmd, SHARED_NAMESPACE);
+        return;
+      }
       const states = changeStates(changes, homedir());
       const fixes = new Set(states.flatMap((row) => row.fix ?? []));
       checked(states, !fixes.size);
@@ -4037,6 +4056,7 @@ export function buildParser(): Command<[], GlobalOptions> {
       });
       const lines = applyHooks(changes, o.remove === true);
       if (lines.length) await writeOut(`${lines.join("\n")}\n`);
+      if (!o.remove && settings.namespace === "default") note(cmd, SHARED_NAMESPACE);
     });
   hookGroup
     .command("status")

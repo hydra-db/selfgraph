@@ -32,11 +32,13 @@ from ._install import (
     _ARG_SETTINGS,
     AGENTS,
     HYDRADB_INSTALL_WARNING,
+    SHARED_NAMESPACE,
     Change,
     _secret,
     apply_changes,
     apply_hooks,
     change_states,
+    hook_shares_default,
     hook_status,
     hooked,
     install_llm,
@@ -135,6 +137,7 @@ from .runtime import (
     scheduled_prune,
     settings_from_env,
     store_kind,
+    store_place,
     surfaced,
     sync_files,
     sync_glob,
@@ -542,7 +545,8 @@ def _kv(pairs: list[str] | None, flag: str, *, text: bool = False) -> dict[str, 
 
 async def _init(graph, args):
     await graph.initialize()
-    return {"ok": True, "store": args.store, "namespace": graph.namespace}
+    place = await store_place(graph.store, args.settings)
+    return {"ok": True, "store": args.store, "namespace": graph.namespace, **place}
 
 
 def _installed_version() -> str:
@@ -2096,6 +2100,13 @@ def _add_globals(p: argparse.ArgumentParser, *, nested: bool = False, listed: bo
                 "(default 5; 0 waits not at all)"
             },
         ),
+        (
+            "--kuzu-busy-timeout",
+            {
+                "help": "seconds to wait for another process to close a Kuzu or LadybugDB file before store_locked "
+                "(default 0; 0 waits not at all)"
+            },
+        ),
     ]
     for flag, options in flags:
         names = (_SHORT_FLAGS[flag], flag) if flag in _SHORT_FLAGS else (flag,)
@@ -3497,12 +3508,18 @@ def _install(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
         ):
             check_server_store(server_settings({**inherited, **dict(server)}), cwd)
     _apply(args, changes, settings)
-    if args.remove and (left := hooked()):
+    left = hooked() if args.remove else ()
+    if left:
         print(
             f"warning: {', '.join(left)} still run code index in the background; "
             "remove them with selfgraph code hook install --remove",
             file=sys.stderr,
         )
+    if args.remove or args.dry_run:
+        return 0
+    shared = any(entry.get("namespace", "default") == "default" for entry, _ in installed_settings(changes))
+    if shared and hook_shares_default():
+        _note(args, SHARED_NAMESPACE)
     return 0
 
 
@@ -3568,6 +3585,7 @@ _ANALYZE_KEYS = (
     "schema_mode",
     "redact",
     "sqlite_busy_timeout",
+    "kuzu_busy_timeout",
     "telemetry",
     "telemetry_url",
 )
@@ -3841,6 +3859,8 @@ def _code_hook(args: argparse.Namespace, given: dict[str, str], settings: GraphS
     lines = apply_hooks(changes, args.remove)
     if lines:
         print("\n".join(lines), flush=True)
+    if not args.remove and settings.namespace == "default":
+        _note(args, SHARED_NAMESPACE)
     return 0
 
 

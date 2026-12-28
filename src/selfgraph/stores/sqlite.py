@@ -4,7 +4,6 @@ import asyncio
 import errno
 import hashlib
 import json
-import math
 import os
 import pathlib
 import random
@@ -14,7 +13,7 @@ import time
 import weakref
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager, contextmanager, suppress
+from contextlib import asynccontextmanager, closing, contextmanager, suppress
 from functools import partial
 from typing import Any, TypeVar, cast
 
@@ -32,7 +31,7 @@ from ..ids import quote_label, require_identifier
 from ..models import CypherResult, JsonValue
 from ..protocols import StorePlan
 from ..retrieval import PassageIndex, PassageRow, answer_keys, holds_spelling, passage_words
-from ._cypher import AutoCommitStore, entity_keys, require_keys
+from ._cypher import AutoCommitStore, check_busy_timeout, entity_keys, require_keys
 from ._docrows import docs, edge_row, first_doc, merged_current_edge, parse_doc
 from ._plans import render_plan
 
@@ -279,6 +278,19 @@ def _connect(path: str, read_only: bool = False, busy_ms: int = 5000) -> sqlite3
     return conn
 
 
+def holds_nodes(path: str) -> bool:
+    """Whether a SQLite file holds a graph; one that cannot be read counts as holding one.
+
+    @param path (str): the existing file.
+    @return (bool): False when it has no nodes table or no node.
+    """
+    try:
+        with closing(sqlite3.connect(pathlib.Path(path).as_uri() + "?mode=rw", uri=True)) as conn:
+            return bool(conn.execute("SELECT EXISTS(SELECT 1 FROM nodes)").fetchone()[0])
+    except sqlite3.Error as exc:
+        return "no such table" not in str(exc)
+
+
 def _order(alias: str, column: str, order_by: str) -> str:
     """The ORDER BY term for an id column or a document property, nulls last as Cypher sorts them.
 
@@ -309,28 +321,7 @@ class SQLiteStore(AutoCommitStore):
             0 waits not at all.
         @return (None): nothing.
         """
-        given = busy_timeout
-        if isinstance(busy_timeout, bool) or not isinstance(busy_timeout, int | float):
-            raise StoreError(
-                f"busy_timeout must be a non-negative number of seconds, got {given!r}",
-                code="invalid_setting",
-                field="busy_timeout",
-            )
-        try:
-            busy_timeout = float(busy_timeout)
-        except OverflowError:
-            raise StoreError(
-                f"busy_timeout must be a non-negative number of seconds, got {given!r}",
-                code="invalid_setting",
-                field="busy_timeout",
-            ) from None
-        if not math.isfinite(busy_timeout) or busy_timeout < 0:
-            raise StoreError(
-                f"busy_timeout must be a non-negative number of seconds, got {given!r}",
-                code="invalid_setting",
-                field="busy_timeout",
-            )
-        self.busy_timeout = busy_timeout
+        self.busy_timeout = check_busy_timeout(busy_timeout)
         if split_scheme(path)[0]:
             raise StoreError(
                 f"SQLiteStore takes a local path, not the server URI {mask_uri(path)!r}; pass a file path for SQLite",

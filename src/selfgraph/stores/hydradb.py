@@ -938,6 +938,15 @@ class HydraDBStore(AutoCommitStore):
             result = await session.run("MATCH (n:_SgInit) RETURN count(*) AS n", {})
             return (await result.consume()).server.agent
 
+    async def _server_version(self) -> str:
+        """The server's version as HydraDB/<version>, or the name and version it reports when it is another one.
+
+        @return (str): the version.
+        """
+        agent = str(await self._answer(self._server_agent()))
+        version = _SERVER_VERSION.search(agent)
+        return f"HydraDB/{version[1]}" if version else agent
+
     async def initialize(self) -> None:
         """Check connectivity, credentials, and the HydraDB version with one read.
 
