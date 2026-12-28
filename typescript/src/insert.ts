@@ -2,15 +2,16 @@ import { statSync } from "node:fs";
 
 import type { GraphAccess } from "./access.js";
 import { type Chunking, chunkSizes, requireChunking } from "./chunking.js";
+import { currentVersions, retiredNotes } from "./code/index.js";
 import { judgeContradictions } from "./contradiction.js";
 import { ExtractionError, errorMessage, SelfGraphError, ValidationError } from "./errors.js";
 import { NERExtractor, NoExtractor } from "./extraction/basic.js";
 import { LLMExtractor } from "./extraction/extractor.js";
 import * as ids from "./ids.js";
 import { log } from "./internal/log.js";
-import { comparePy, isPlainObject, pyJsonDumps, pyRepr, pyStrip, utf8 } from "./internal/py.js";
+import { comparePy, deepEqual, isPlainObject, pyJsonDumps, pyRepr, pyStrip, utf8 } from "./internal/py.js";
 import { countMethods } from "./internal/telemetry.js";
-import { now } from "./internal/time.js";
+import { epochMicros, now } from "./internal/time.js";
 import { insertAttributes, syncAttributes, traced } from "./internal/tracing.js";
 import { L_ENTITY, L_SOURCE_VERSION, L_TRACE } from "./labels.js";
 import { summarizeError } from "./llm/index.js";
@@ -51,6 +52,7 @@ import {
   mergeBridges,
   mergeWarnings,
   planResolution,
+  type Resolution,
   type ResolverMode,
   resolverFor,
   reviseRestated,
@@ -211,6 +213,8 @@ export interface SyncOptions {
   force?: boolean;
   /** How each text is masked before it is hashed, stored, or sent to the LLM, as insert.text takes it. */
   redact?: Redact | null;
+  /** Report the status each source would get, with no extraction and no write. */
+  dry_run?: boolean;
 }
 
 const STOPS_SYNC = new Set(["llm_auth_failed", "llm_model_not_found", "missing_package"]);
@@ -229,6 +233,7 @@ const SYNC_KEYS = keysOf<SyncOptions>({
   chunk_overlap: true,
   force: true,
   redact: true,
+  dry_run: true,
 });
 
 /**
@@ -342,6 +347,38 @@ function settingsChanged(
 }
 
 /**
+ * Merge an inserted decision over the stored one, keeping one written by hand as it is when a source states it.
+ *
+ * @param tx (GraphPrimitives): the transaction.
+ * @param ns (string): the namespace.
+ * @param tid (string): the decision id.
+ * @param dec (ParsedDecisionTraceInput): the decision as inserted.
+ * @param sourceId (string | null): the insert's source, or null.
+ * @param defaultEventTime (Date | null): the insert's event_time, for a decision that names none.
+ * @param createdAt (Date): the insert's timestamp, which a decision this insert created carries.
+ * @param original (JsonObject | undefined): the decision before the merges of this insert, when one rewrote it.
+ * @return ([ParsedDecisionTraceInput & { status: Status }, InsertWarning[]]): the decision to write, and its warnings.
+ */
+async function overStored(
+  tx: GraphPrimitives,
+  ns: string,
+  tid: string,
+  dec: ParsedDecisionTraceInput,
+  sourceId: string | null,
+  defaultEventTime: Date | null,
+  createdAt: Date,
+  original: JsonObject | undefined,
+): Promise<[ParsedDecisionTraceInput & { status: Status }, InsertWarning[]]> {
+  const stored = await ops.getTrace(tx, ns, tid);
+  if (sourceId !== null && stored !== null && epochMicros(stored.created_at) !== epochMicros(createdAt)) {
+    const kept = await ops.keepHandWritten(tx, ns, sourceId, dec, stored);
+    if (kept !== null) return kept;
+  }
+  const revived = stored !== null && (await ops.reversedBySource(tx, ns, stored));
+  return dropChosen(restated(dec, stored, defaultEventTime, revived), tid, stored, original);
+}
+
+/**
  * Merge an inserted decision over the stored one, so a restatement keeps every field it leaves out.
  *
  * @param dec (ParsedDecisionTraceInput): the decision as inserted.
@@ -375,6 +412,69 @@ function restated(
   };
 }
 
+/**
+ * The key that finds a resolved decision among the ones a merge rewrote.
+ *
+ * @param tid (string): its id.
+ * @param dec (object): the decision, with resolved ids.
+ * @return (string): its id, outcome, and alternatives.
+ */
+function decisionKey(tid: string, dec: { outcome_entity?: unknown; alternative_entities?: unknown }): string {
+  return JSON.stringify([tid, dec.outcome_entity ?? null, dec.alternative_entities ?? []]);
+}
+
+/**
+ * Read the decisions the merges of this insert rewrote as they were given.
+ *
+ * @param resolution (Resolution | null): the planned resolution, or null without a resolver.
+ * @return (Map<string, JsonObject>): each decision before the merges, by decisionKey after them.
+ */
+function beforeMerges(resolution: Resolution | null): Map<string, JsonObject> {
+  const rewrites = (resolution?.merges ?? []).flatMap((rec) => rec.rewrites.filter((rw) => rw.kind === "decision"));
+  return new Map(rewrites.map((rw) => [decisionKey(rw.id, rw.rewritten), rw.original]));
+}
+
+/**
+ * Report whether a decision's outcome is an alternative only because a merge of this insert joined the two.
+ *
+ * @param dec (ParsedDecisionTraceInput): the decision to write, already merged over the stored one.
+ * @param original (JsonObject): the decision as given, before the merges; what it leaves out is unchanged.
+ * @return (boolean): true when no alternative that is the outcome now was the outcome before.
+ */
+function isFolded(dec: ParsedDecisionTraceInput, original: JsonObject): boolean {
+  const outcome = original.outcome_entity || dec.outcome_entity;
+  const given = (original.alternative_entities ?? []) as string[];
+  const before = given.length ? given : dec.alternative_entities;
+  return dec.alternative_entities.every((id, i) => id !== dec.outcome_entity || before[i] !== outcome);
+}
+
+/**
+ * Take a decision's outcome out of the alternatives it passed over, with an outcome_in_alternatives warning.
+ *
+ * @param dec (ParsedDecisionTraceInput & { status: Status }): the decision to write.
+ * @param tid (string): its id, which the warning names.
+ * @param stored (DecisionTrace | null): the stored trace with the same id, or null when it is new.
+ * @param original (JsonObject | undefined): the decision before the merges of this insert, when one rewrote it.
+ * @return ([ParsedDecisionTraceInput & { status: Status }, InsertWarning[]]): the decision, whose alternatives leave out its outcome unless a merge folded one into it, which an unmerge puts back; and the warning, if any.
+ */
+function dropChosen(
+  dec: ParsedDecisionTraceInput & { status: Status },
+  tid: string,
+  stored: DecisionTrace | null,
+  original: JsonObject | undefined,
+): [ParsedDecisionTraceInput & { status: Status }, InsertWarning[]] {
+  const outcome = dec.outcome_entity;
+  const kept =
+    stored !== null &&
+    stored.outcome_entity === outcome &&
+    deepEqual(stored.alternative_entities, dec.alternative_entities);
+  if (kept || outcome == null || !dec.alternative_entities.includes(outcome)) return [dec, []];
+  if (original !== undefined && isFolded(dec, original)) return [dec, []];
+  const message = `decision ${tid} listed its outcome ${outcome} as an alternative, so that alternative was dropped`;
+  const left = dec.alternative_entities.filter((a) => a !== outcome);
+  return [{ ...dec, alternative_entities: left }, [insertWarning("outcome_in_alternatives", message)]];
+}
+
 export interface ExtractionSetup {
   llm: LLMClient | null;
   passes?: ExtractionTasks;
@@ -401,6 +501,7 @@ export interface Provenance {
   chunking?: Chunking;
   fingerprint?: string | null;
   held?: Set<string> | null;
+  held_titles?: Set<string>;
   held_facts?: HeldFact[];
   sizes?: [number, number] | null;
 }
@@ -429,6 +530,7 @@ async function finishSourceReplacement(
     created_at: Date;
     incomplete: boolean;
     held: ReadonlySet<string> | null;
+    held_titles: ReadonlySet<string> | undefined;
     held_facts: readonly HeldFact[];
     restates: boolean;
     was_current: boolean;
@@ -443,7 +545,9 @@ async function finishSourceReplacement(
     stale.length > 0 && !args.replace && !args.finishes ? await ops.nodesById(tx, ns, L_ENTITY, stale) : null;
   const withheld = entities !== null && stale.some((id) => !entities.has(id));
   const kept =
-    args.incomplete && args.held !== null ? await ops.heldTargets(tx, ns, stale, [args.held]) : new Set<string>();
+    args.incomplete && args.held !== null
+      ? await ops.heldTargets(tx, ns, stale, [args.held], false, args.held_titles)
+      : new Set<string>();
   for (const id of await ops.restatedByHeld(tx, ns, stale, args.held_facts)) kept.add(id);
   if (kept.size) await ops.recordEvidence(tx, ns, kept, args.base_evidence, args.created_at);
   const [retired, notes, marks] =
@@ -539,7 +643,7 @@ export class Insert {
    * Validate and write facts, with optional source provenance, in one store transaction.
    *
    * @param facts (ParsedExtraction): the parsed facts.
-   * @param source (Provenance): the source and provenance fields, the warnings to report, restated, set by a writer that restates the whole source so when the text's version is already stored replace_source retires what it no longer yields, and held, the lowercased names an item dropped from extraction named, whose facts an incomplete version keeps (null keeps every fact of an incomplete version), and held_facts, the extracted facts whose quote failed the check, reported with the result; what older versions stated between the same entities is not retired.
+   * @param source (Provenance): the source and provenance fields, the warnings to report, restated, set by a writer that restates the whole source so when the text's version is already stored replace_source retires what it no longer yields, and held, the lowercased names an item dropped from extraction named, whose facts an incomplete version keeps (null keeps every fact of an incomplete version), held_titles, the lowercased titles of the decisions dropped for their actor's name, whose stored decisions such a version keeps too, and held_facts, the extracted facts whose quote failed the check, reported with the result; what older versions stated between the same entities is not retired.
    * @param schema (ParsedSchema | null): the per-call schema, or null for the graph's.
    * @param schemaMode (SchemaMode | null): the per-call schema mode, or null for the graph's.
    * @param resolver (EntityResolver | ResolverMode | null): the per-call entity resolver, or null for the graph's.
@@ -708,12 +812,21 @@ export class Insert {
       const preferences = await reviseRestated(tx, ns, source.source_id, written, createdAt);
 
       const decisions = [];
+      const originals = beforeMerges(resolution);
       for (const given of resolved.decisions) {
         const tid = given.id || ids.decisionId(given.actor_entity, given.title);
         await tx.lockNode(ns, L_TRACE, tid);
-        const stored = await ops.getTrace(tx, ns, tid);
-        const revived = stored !== null && (await ops.reversedBySource(tx, ns, stored));
-        const dec = restated(given, stored, source.default_event_time, revived);
+        const [dec, notes] = await overStored(
+          tx,
+          ns,
+          tid,
+          given,
+          source.source_id,
+          source.default_event_time,
+          createdAt,
+          originals.get(decisionKey(tid, given)),
+        );
+        found.push(...notes);
         decisions.push(
           await ops.upsertTrace(tx, ns, {
             tid,
@@ -760,6 +873,7 @@ export class Insert {
           created_at: createdAt,
           incomplete,
           held: source.held ?? null,
+          held_titles: source.held_titles,
           held_facts: source.held_facts ?? [],
           restates: restates || completes,
           was_current: had.includes(sourceVersion),
@@ -787,7 +901,7 @@ export class Insert {
           ...source.warnings,
           ...dropped,
           ...checked,
-          ...mergeWarnings(merges),
+          ...mergeWarnings(merges.filter((rec) => epochMicros(rec.created_at) === epochMicros(createdAt))),
           ...(resolution?.warnings ?? []),
           ...found,
         ].map((w) => (w.source_id == null ? { ...w, source_id: source.source_id } : w)),
@@ -1099,6 +1213,7 @@ export class Insert {
         chunking,
         fingerprint: settings,
         held: extractor instanceof LLMExtractor ? extractor.held : null,
+        held_titles: extractor instanceof LLMExtractor ? extractor.heldTitles : new Set(),
         held_facts: extractor instanceof LLMExtractor ? extractor.heldFacts : [],
         sizes,
       },
@@ -1119,16 +1234,18 @@ export class Insert {
    * write, unless a chunk of that version failed extraction and marked it incomplete. Any other source goes through
    * insert.text with replace_source; one whose text is unchanged restates the source, so what the new extraction no
    * longer yields is retired. An empty text, or one of only whitespace, retires its source as replace_source would
-   * retire it (invalidated_at set, nothing deleted). With remove_missing, every other source an earlier sync with the
+   * retire it (invalidated_at set, nothing deleted), or adds a source_skipped warning when no version of it is
+   * current. With remove_missing, every other source an earlier sync with the
    * same folder wrote is retired the same way. A source that throws is reported as failed with a source_failed
    * warning, the rest still run, and remove_missing then retires nothing. An LLM error every source would hit
    * (llm_auth_failed, llm_model_not_found, missing_package) stops the sync and is thrown once. With a path,
    * remove_missing also retires nothing, with a folder_conflict warning, while a source it would retire was synced
    * from another directory that still exists. Sources whose text is unchanged but whose extraction settings changed
-   * add one extraction_settings_changed warning.
+   * add one extraction_settings_changed warning. The fact_retired_by_source warnings of a source are counted in one,
+   * and its source_diff lists the retired relations.
    *
    * @param sources (Record<string, string | null>): each source id with its full text, empty to retire it; null leaves that source as it is.
-   * @param options (SyncOptions): remove_missing, the folder that scopes it (null is a folder of its own), the path of the directory the sources were read from, force to extract every given source again, and the extraction, schema, resolver, contradiction, and chunking options of insert.text.
+   * @param options (SyncOptions): remove_missing, the folder that scopes it (null is a folder of its own), the path of the directory the sources were read from, force to extract every given source again, dry_run to report the status each source would get with no extraction and no write, and the extraction, schema, resolver, contradiction, and chunking options of insert.text.
    * @return (SyncResult): each source's status with its insert result or source diff, and every warning.
    */
   async sync(sources: Record<string, string | null>, options: SyncOptions = {}): Promise<SyncResult> {
@@ -1157,9 +1274,11 @@ export class Insert {
       folder = null,
       path = null,
       force = false,
+      dry_run: dryRun = false,
       ...textOptions
     } = options;
     requireBool("remove_missing", removeMissing);
+    requireBool("dry_run", dryRun);
     if (folder !== null) requireStr("folder", folder);
     if (path !== null) requireStr("path", path);
     requireBool("force", force);
@@ -1191,10 +1310,19 @@ export class Insert {
     const given = Object.keys(sources)
       .filter((sourceId) => sources[sourceId] != null)
       .sort(comparePy);
+    const blank = given.filter((sourceId) => !pyStrip(ids.normalizeSourceText(sources[sourceId]!)));
+    const held = blank.length ? await this.graph.read((store, ns) => currentVersions(store, ns, blank)) : new Map();
     for (const [index, sourceId] of given.entries()) {
       const text = ids.normalizeSourceText(sources[sourceId]!);
       if (!pyStrip(text)) {
-        await this.removeSynced(sourceId, synced, warnings, active, textOptions.contradiction);
+        if (held.has(sourceId)) {
+          await this.removeSynced(sourceId, synced, warnings, active, textOptions.contradiction, dryRun);
+        } else {
+          warnings.push({
+            ...insertWarning("source_skipped", `${sourceId} was skipped: it is empty`),
+            source_id: sourceId,
+          });
+        }
         continue;
       }
       const version = ids.textVersionId(sourceId, rules === null ? text : rules.mask(text)[0], sizes);
@@ -1208,6 +1336,11 @@ export class Insert {
           source_diff: null,
           result: null,
         });
+        continue;
+      }
+      if (dryRun) {
+        const status = current.length ? "updated" : "added";
+        synced.push({ source_id: sourceId, status, source_version: version, source_diff: null, result: null });
         continue;
       }
       log(`syncing ${sourceId} (${index + 1}/${given.length})`, "info");
@@ -1236,7 +1369,9 @@ export class Insert {
         source_diff: result.source_diff,
         result,
       });
-      warnings.push(...result.warnings);
+      warnings.push(
+        ...retiredNotes(sourceId, result.warnings, result.source_diff?.retired.length ?? 0, "no longer states them"),
+      );
       if (same && !force && !stored?.incomplete && stored?.extraction_fingerprint) {
         changed.push(stored.extraction_fingerprint as string);
       }
@@ -1246,7 +1381,8 @@ export class Insert {
     const kept = synced.filter((s) => s.status !== "removed").map((s) => s.source_id);
     let stale = await this.graph.read((store, ns) => ops.unsyncedSources(store, ns, kept, key, path));
     if (!stale.length && (await this.graph.read((store) => this.graph.schemaPending(store)))) stale = kept.slice(0, 1);
-    for (const sourceId of stale) await this.graph.write((tx, ns) => ops.markSynced(tx, ns, sourceId, key, path));
+    for (const sourceId of dryRun ? [] : stale)
+      await this.graph.write((tx, ns) => ops.markSynced(tx, ns, sourceId, key, path));
     if (stop !== null) throw stop;
     if (removeMissing && !synced.some((s) => s.status === "failed")) {
       const stored = await this.graph.read((store, ns) => ops.syncedSources(store, ns, key));
@@ -1259,8 +1395,10 @@ export class Insert {
         const message = `remove_missing retired nothing: folder ${pyRepr(key)} was synced from ${other}, which still exists, not from ${path}`;
         warnings.push(insertWarning("folder_conflict", message));
       }
-      for (const sourceId of other === null ? missing : []) {
-        await this.removeSynced(sourceId, synced, warnings, active, textOptions.contradiction);
+      const live =
+        other === null ? await this.graph.read((store, ns) => currentVersions(store, ns, missing)) : new Map();
+      for (const sourceId of missing.filter((id) => live.has(id))) {
+        await this.removeSynced(sourceId, synced, warnings, active, textOptions.contradiction, dryRun);
       }
     }
     return { sources: synced.sort((a, b) => comparePy(a.source_id, b.source_id)), warnings };
@@ -1274,6 +1412,7 @@ export class Insert {
    * @param warnings (InsertWarning[]): the sync's warnings, appended to.
    * @param schema (ParsedSchema | null): the per-call schema, or null for the graph's.
    * @param contradiction (ContradictionMode | null | undefined): the per-call contradiction mode, or null for the graph's.
+   * @param dryRun (boolean): only report the removed status, with no write.
    */
   private async removeSynced(
     sourceId: string,
@@ -1281,7 +1420,12 @@ export class Insert {
     warnings: InsertWarning[],
     schema: ParsedSchema | null,
     contradiction: ContradictionMode | null | undefined,
+    dryRun: boolean,
   ): Promise<void> {
+    if (dryRun) {
+      synced.push({ source_id: sourceId, status: "removed", source_version: null, source_diff: null, result: null });
+      return;
+    }
     const at = now();
     const { contradiction: mode, caps } = this.graph.contradictionFor(contradiction, schema ?? this.graph.schema);
     const settle = mode === "supersede" ? caps : null;
@@ -1296,7 +1440,8 @@ export class Insert {
       source_diff: sourceDiff,
       result: null,
     });
-    warnings.push(...notes.map((w) => ({ ...w, source_id: sourceId })));
+    const sourced = notes.map((w) => ({ ...w, source_id: sourceId }));
+    warnings.push(...retiredNotes(sourceId, sourced, retired.length, "was removed"));
   }
 
   /**

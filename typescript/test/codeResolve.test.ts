@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
+import { LANGUAGES as TABLE } from "../src/code/languages.js";
 import { available, parseFile } from "../src/code/parse.js";
 import { KuzuStore, type Relation, type SelfGraph } from "../src/index.js";
 import { freshGraphs, KUZU_SPEC, type StoreSpec, tempDir, tempKuzu } from "./helpers.js";
@@ -222,6 +223,22 @@ describe.skipIf(!available("go"))("Go call resolution", () => {
 
 describe.skipIf(!available("rust"))("Rust call resolution", () => {
   const open = freshGraphs(ownKuzu(), "code_rust");
+
+  it("joins module paths with a slash for a language with anchors and no separator", async () => {
+    const modules = TABLE.get("rust")!.resolve!.modules!;
+    const separator = modules.separator;
+    delete modules.separator;
+    try {
+      const text = "use crate::{inner::{helper}};\n";
+      const model = await parseFile({ root: 0, path: "src/lib.rs", source_id: "src/lib.rs", language: "rust", text });
+      expect(model.bindings.map((b) => b.value)).toEqual(["crate/inner#helper"]);
+      const g = open();
+      await g.code.index(RUST);
+      expect(await resolved(g)).toContain("CALLS function:src/lib.rs:small.add function:src/lib.rs:helper import");
+    } finally {
+      modules.separator = separator;
+    }
+  });
 
   it("resolves calls through the crate name, modules, and trait bounds", async () => {
     const g = open();
@@ -834,6 +851,67 @@ describe.skipIf(!available("python") || !available("typescript"))("code call res
     expect(reached.sort()).toEqual(["function:main.ts:entry", "function:named.js:pick"]);
     const changed = (await g.code.changeImpact({ "mod.ts": [[1, 1]] })).reached.map((hit) => hit.entity.id);
     expect(changed.sort()).toEqual(["function:main.ts:entry", "function:named.js:pick"]);
+  });
+
+  it("links the callers of CommonJS exports and JSX elements", async () => {
+    const root = tempDir("sg-code-commonjs-");
+    const files = {
+      "lib.js":
+        "exports.load = function () {\n  return 1;\n};\nmodule.exports.save = () => 2;\n" +
+        "module.exports = { bar: () => 3, size: 4 };\nother.skip = () => 5;\n",
+      "use.js":
+        "const m = require('./lib');\nconst { bar } = require('./lib');\n" +
+        "function main() {\n  return m.load() + m.save() + bar();\n}\n",
+      "widget.tsx": "export function Widget() {\n  return <b />;\n}\n",
+      "app.jsx": "import { Widget } from './widget';\nexport function App() {\n  return <div><Widget /></div>;\n}\n",
+    };
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(root, name), text);
+    const g = open();
+    await g.code.index(root);
+    expect((await resolved(g)).filter((edge) => edge.startsWith("CALLS")).sort()).toEqual([
+      "CALLS function:app.jsx:app function:widget.tsx:widget import",
+      "CALLS function:use.js:main function:lib.js:bar import",
+      "CALLS function:use.js:main function:lib.js:load import",
+      "CALLS function:use.js:main function:lib.js:save import",
+    ]);
+    const rows = await relations(g);
+    const sites = rows.filter((r) => r.type === "CALL_SITE").map((r) => r.to_entity);
+    expect(sites.filter((id) => id === "callsite:widget.tsx:b" || id === "callsite:app.jsx:div")).toEqual([]);
+    expect(rows.filter((r) => r.type === "CONTAINS" && r.to_entity.endsWith(":skip"))).toEqual([]);
+    const reached = (await g.code.impact("function:widget.tsx:widget")).reached.map((hit) => hit.entity.id);
+    expect(reached).toEqual(["function:app.jsx:app"]);
+  });
+
+  it("binds no local name for a CommonJS export and links JSX members in any case", async () => {
+    const root = tempDir("sg-code-commonjs-scope-");
+    const files = {
+      "inner.js": "exports.load = () => 1;\nexports.again = () => 2;\n",
+      "lib.js":
+        "const { load, again } = require('./inner');\nexports.load = () => load();\n" +
+        "exports.again = function again() {\n  return again();\n};\n" +
+        "module.exports = exports = { 'quoted': function* () { yield load(); }, plain: () => 1 };\n" +
+        "exports.twice = () => 1;\nexports.twice = () => 2;\nfunction local() {\n  return plain();\n}\n" +
+        "function twice() {}\n",
+      "use.js": "const m = require('./lib');\nfunction main() {\n  return m.load() + m.quoted() + m.twice();\n}\n",
+      "ui.tsx": "export function button() {\n  return <b />;\n}\nexport class Form {\n  submit() {}\n}\n",
+      "app.tsx":
+        "import * as UI from './ui';\nimport { button, Form } from './ui';\n" +
+        "export function App() {\n  const form = <Form />;\n  form.submit();\n  return <UI.button />;\n}\n" +
+        "export function Plain() {\n  return <button />;\n}\n",
+    };
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(root, name), text);
+    const g = open();
+    await g.code.index(root);
+    expect((await resolved(g)).filter((edge) => /^(CALLS|CONSTRUCTS) /.test(edge)).sort()).toEqual([
+      "CALLS function:app.tsx:app function:ui.tsx:button import",
+      "CALLS function:lib.js:load function:inner.js:load import",
+      "CALLS function:lib.js:quoted function:inner.js:load import",
+      "CALLS function:use.js:main function:lib.js:load import",
+      "CALLS function:use.js:main function:lib.js:quoted import",
+      "CONSTRUCTS function:app.tsx:app class:ui.tsx:form import",
+    ]);
+    const twice = (await g.entities.get("function:lib.js:twice"))?.properties.signature;
+    expect(twice).toBe("function twice() {}");
   });
 
   it("follows class bases for super calls and never the interfaces a class implements", async () => {

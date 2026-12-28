@@ -32,8 +32,8 @@ await graph.relations.delete_many([r.id, other.id])   # one DeleteResult for the
 `update_many` reads every id and checks every update before it writes, so a
 missing record or a bad field writes nothing, and each id may appear once.
 `delete_many` skips ids that are not stored. On the auto-commit backends
-(HydraDB, Kuzu, FalkorDB) a store failure partway through can leave earlier
-batches written.
+(HydraDB, Kuzu, LadybugDB, FalkorDB) a store failure partway through can leave
+earlier batches written.
 
 The id helpers compute the id an insert derives:
 
@@ -74,7 +74,7 @@ entity_id("Company", "Acme, Inc.")              # 'company:acme'
 acme = await graph.entities.create("Acme", "Company")
 jane = await graph.entities.create("Jane Doe", "Person", aliases=["Jane"], properties={"role": "CEO"})
 await graph.entities.get("company:acme")
-await graph.entities.evidence("company:acme", limit=50)   # Page of Evidence
+await graph.entities.evidence("company:acme", limit=50)   # Page of EvidenceRecord
 await graph.entities.update("company:acme", name="Acme Inc")
 await graph.entities.delete("company:acme")
 ```
@@ -103,7 +103,14 @@ placeholder's id fills the placeholder in instead of raising `ConflictError`.
 ### Ids
 
 An entity id is a semantic `type:slug` identifier. Its prefix must agree with
-`type`. Relation ids are content hashes, such as `relation:a4b698967fceb2c72cc81f83`.
+`type`. A derived relation id is a hash of its two endpoint ids and its
+normalized type, such as `relation:a4b698967fceb2c72cc81f83`. Both SDKs derive
+the same id from the same endpoints and type. It changes only when a release
+changes how entity ids or types are normalized, as the migration notes below
+describe.
+
+Entity ids are matched in any letter case, so `entities.get("PERSON:JANE")`
+finds `person:jane`. Relation ids are matched exactly.
 
 When setting an id by hand, `{"id": "person:jane", "name": "Jane"}` derives
 `type="person"` from its prefix. If you also supply `type`, the agreement check
@@ -128,6 +135,8 @@ A derived entity id slugs both the type and name:
   the word `dot`;
 - each run of symbols and emoji kept as a word of its own, except the marks
   `©`, `®`, `℠`, and `™`, which are dropped;
+- an apostrophe (`'` or `’`) inside a word dropped, so `O'Reilly` and `OReilly`
+  share `person:oreilly`;
 - other punctuation dropped from the name. Combining marks, such as the vowel
   signs of Devanagari or Thai, are part of the word and stay.
 
@@ -186,14 +195,19 @@ retrieval tokens use the same tables.
 **Organization names.** For organization-like types, the name also drops a
 leading `The` and trailing suffixes until one word is left. A suffix that ends
 the name spelled with a dot after each letter (`S.A.`, `A.G.`, `L.L.C.`) is
-dropped like `SA`, `AG`, and `LLC`. Dotted letters elsewhere stay separate words
+dropped like `SA`, `AG`, and `LLC`, so `Acme B.V.` and
+`Acme Pty Ltd` are both `company:acme`. Dotted letters elsewhere stay separate words
 (`A.G. Edwards` is `company:a-g-edwards`), and so do other words, such as `Labs`
 or `U.S.` (`company:acme-labs`, `company:u-s-steel`). Other types keep every word (`work:the-trial`).
 
 | | Values (any case) |
 |---|---|
 | Organization-like types | `Company`, `Organization`, `Organisation`, `Org`, `Corporation`, `Corp`, `Business`, `Firm`, `Institution`, `Agency`, `Employer`, `Vendor`, `Bank` |
-| Dropped suffixes | `Inc`, `Incorporated`, `Corp`, `Corporation`, `Co`, `Company`, `Ltd`, `Limited`, `LLC`, `LLP`, `LP`, `PLC`, `Group`, `Holdings`, `GmbH`, `AG`, `SA`, `NV`, `The` |
+| Dropped suffixes | `Inc`, `Incorporated`, `Corp`, `Corporation`, `Co`, `Company`, `Ltd`, `Limited`, `LLC`, `LLP`, `LP`, `PLC`, `Group`, `Holdings`, `GmbH`, `AG`, `SA`, `NV`, `SAS`, `Pty`, `KK`, `BV`, `AB`, `Oy`, `SRL`, `SpA`, `Pvt`, `The` |
+
+`SpA` is dropped only as written `SpA`, `S.p.A.`, or `S.P.A.`, since spa is also
+an ordinary word: `Day Spa` and `DAY SPA` are `company:day-spa`, and an
+all-capitals `ACME SPA` keeps its own id, `company:acme-spa`.
 
 So `Acme Group` and `Acme Holdings` both become `company:acme` and merge. Pass an
 explicit `id` to keep them apart.
@@ -322,6 +336,8 @@ Page through evidence with `entities.evidence(id, cursor=None, limit=50)` or
 
 - Each piece of evidence is its own record per entity or relation, source,
   source version, chunk, and quote. Re-inserting a source adds nothing.
+- `is_current` is `False` when the source was retired or its text was replaced.
+  Do not quote such a record as what the source says now.
 - An entity or relation carries `source_count`, the number of distinct sources
   behind it. A write that adds a source sets it from the stored evidence, so
   retrying a write that failed partway counts each source once. When an entity
@@ -335,8 +351,9 @@ Page through evidence with `entities.evidence(id, cursor=None, limit=50)` or
   version stays listed but no longer counts in `source_count`, so a source that
   is removed, or replaced by text that no longer states the fact, stops
   counting. A `known_at` read from before the change still counts it.
-- `evidence` returns a `Page` ordered by evidence id and raises `NotFoundError`
-  for an unknown id.
+- `evidence` returns a `Page` in a fixed order, by a stored key that hashes the
+  fact, source, source version, chunk, quote, and offsets. `Evidence` has no
+  field for that key. It raises `NotFoundError` for an unknown id.
 - Evidence passed to `relations.update` adds records. It never replaces them.
   `entities.update` takes no evidence.
 - An evidence `confidence` must be from 0 to 1.
@@ -347,7 +364,7 @@ Page through evidence with `entities.evidence(id, cursor=None, limit=50)` or
 rel = await graph.relations.create("person:jane", "WORKS_AT", "company:acme", properties={"title": "CEO"})
 await graph.relations.update(rel.id, set_properties={"title": "Chair"})
 await graph.relations.versions(rel.id)        # newest first
-await graph.relations.evidence(rel.id)        # Page of Evidence, all versions
+await graph.relations.evidence(rel.id)        # Page of EvidenceRecord, all versions
 ```
 
 - `create` asserts the fact now, with exactly the given properties. Both
@@ -355,7 +372,9 @@ await graph.relations.evidence(rel.id)        # Page of Evidence, all versions
   `{ placeholders: true }`), which stores a
   [placeholder](inserting.md#references-to-entities-not-yet-inserted) for a
   missing one and logs `placeholder_created` on the `selfgraph` logger.
-- `update` writes a new version and keeps the old ones.
+- `update` writes a new version and keeps the old ones. An update that changes
+  nothing writes no version: it returns `outcome` `unchanged` and the same
+  `revision`.
 - A relation type is normalized to UPPER_SNAKE, splitting camelCase. `works at`,
   `worksAt`, and `WORKS_AT` are one type, and `HTTPServer` is `HTTP_SERVER`. A
   digit and the letter after it split too, so `uses k8s` and `USES_K8S` are both
@@ -366,9 +385,10 @@ await graph.relations.evidence(rel.id)        # Page of Evidence, all versions
   type.
 - A custom `id` for a relation, preference, or decision must be its kind, a
   colon, and a non-empty name, as in `relation:jane-acme`.
-- `certify(id, by=...)` marks the current version as verified (`certified_at`,
-  `certified_by`) and `uncertify(id)` clears it. Past marks stay in
-  `certifications`. See
+- `certify(id, by=..., note=None)` marks the current version as verified
+  (`certified_at`, `certified_by`) and `uncertify(id)` clears it. Every mark stays
+  in `certifications` with its note. `list(certified=True)` lists the marked
+  relations, and `certified=False` the others. See
   [Certification](trust.md#certification).
 
 **Retired relations.** A [contradiction](schema.md#contradictions) can retire a
@@ -470,7 +490,14 @@ pref = await graph.preferences.create("person:jane", "database", "company:acme",
 await graph.preferences.list("person:jane")   # one subject; no argument lists every subject
 await graph.preferences.update(pref.id, strength=0.5)
 await graph.preferences.update(pref.id, clear=["strength", "about_entity"])
+await graph.preferences.versions(pref.id)   # every version, newest first
+async for item in graph.preferences.iterate("person:jane", key="database", stance="disinterest"):
+    print(item.id)
 ```
+
+`list` and `iterate` take the same filters: `key` and `stance` (`preference` or
+`disinterest`). `versions` lists retired versions too, and
+`newest_first=False` turns the order around.
 
 **Keys.** A key is NFKC-normalized and casefolded like an entity name, with `İ`
 folded to `i`, and stored in that form. So `Database`, `DATABASE`, and
@@ -523,7 +550,9 @@ Clearing a field that is not clearable, or setting and clearing one field, raise
 ## Decisions
 
 A decision trace records a choice: its steps, rationale, outcome, and
-alternatives. It is updated in place, not versioned.
+alternatives. It is updated in place, not versioned. The outcome cannot also be
+an alternative: `create` and `update` refuse it, and an insert drops that
+alternative with an `outcome_in_alternatives` warning.
 
 ```python
 step = await graph.relations.create("person:jane", "COMPARED", "company:acme")
@@ -560,6 +589,12 @@ await graph.decisions.create(
   `"completed"`, and so is one without a `status` that was `reversed` only
   because its [source stopped stating it](inserting.md#replacing-a-source).
   `DecisionTraceInput.status` is therefore `None` until the insert fills it. To clear a field, use `decisions.update(clear=[...])`.
+- An insert with a `source_id` does not change a decision that was first written by
+  hand, with `create` or an insert without a source. It keeps every stored field,
+  empty ones too, and a [`stored_kept`](errors.md#stored_kept) warning names the
+  decision and the fields the source gives other values. The source still counts as
+  evidence, and retiring it leaves the decision as you wrote it. Use
+  `decisions.update` to take the source's values.
 
 ## Sources
 

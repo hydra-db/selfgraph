@@ -58,16 +58,17 @@ it("passes explain from the CLI and MCP", async () => {
   expect(parts(retrieved.seeds)).toBe(true);
   await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri: tempKuzu("sg-explain-mcp-") });
   try {
-    await callTool("insert_facts", { entities: CODE });
+    expect((await callTool("insert_facts", { facts: { entities: CODE } })).isError).toBe(false);
     const hits = ((await callTool("search", { query: "charge card", explain: true })).result as SearchResult).hits;
     expect(parts(hits)).toBe(true);
     const seeds = async (explain: boolean) =>
       ((await callTool("retrieve", { query: "charge card", explain })).result as RetrievalResult).seeds;
+    expect((await seeds(true)).length).toBeGreaterThan(0);
     expect((await seeds(true)).map((s) => Object.keys(s).sort())).toEqual(
-      (await seeds(false)).map(() => ["id", "parts", "score"]),
+      (await seeds(false)).map(() => ["id", "matched", "parts", "score"]),
     );
     expect((await seeds(false)).map((s) => Object.keys(s).sort())).toEqual(
-      (await seeds(false)).map(() => ["id", "score"]),
+      (await seeds(false)).map(() => ["id", "matched", "score"]),
     );
   } finally {
     await close();
@@ -113,6 +114,32 @@ function suite(spec: StoreSpec): void {
     await g.insert.text("Мой дом.", { source_id: "ru", facts: none });
     expect((await g.search("мой")).hits.map((h) => h.kind)).toEqual(["passage"]);
     expect((await g.search("мои")).hits).toEqual([]);
+  });
+
+  it("search and retrieve find a one-character CJK query", async () => {
+    const g = open();
+    await g.insert.text("猫が好きです。", {
+      source_id: "note",
+      facts: { entities: [{ type: "Person", name: "Taro" }] },
+    });
+    expect((await g.search("猫")).hits.map((h) => [h.kind, h.matched])).toEqual([["passage", ["猫"]]]);
+    expect((await g.retrieve("猫")).context).toContain("猫が好きです。");
+  });
+
+  it("a one-character query counts every use alike", async () => {
+    for (const [query, texts] of [
+      ["猫", ["猫 猫咪", "猫咪 猫咪"]],
+      ["カ", ["カタカナ", "ｶﾀｶﾅ"]],
+      ["人", ["人。人工のもの", "人。大工のもの"]],
+    ] as const) {
+      const g = open();
+      for (const [i, text] of texts.entries()) {
+        await g.insert.text(text, { source_id: `s${i}`, facts: { entities: [], relations: [] } });
+      }
+      const scores = (await g.search(query, { kinds: ["passage"] })).hits.map((h) => h.score);
+      expect([scores.length, scores[0]], query).toEqual([2, scores[1]]);
+      expect(scores[0]).toBeGreaterThan(0);
+    }
   });
 
   it("finds words inside unspaced Thai, Lao, Khmer, and Burmese text", async () => {

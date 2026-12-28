@@ -287,13 +287,14 @@ it("retrieve sends context and seed ids, and the subgraph only on request", asyn
   const args = { query: "A", budget_tokens: 50 };
   const lean = await mcpOk<Record<string, unknown>>("retrieve", args);
   const full = await mcpOk<{
-    seeds: { id: string; score: number }[];
+    seeds: { id: string; score: number; matched: string[] }[];
     subgraph: { relations: { id: string }[] };
     context_records: unknown[];
   }>("retrieve", { ...args, include_subgraph: true });
   expect(Object.keys(lean)).toEqual(["reason", "query", "strategy", "seeds", "context", "tiers", "hubs", "conflicts"]);
   const { subgraph: _subgraph, context_records: _records, ...rest } = full;
-  expect(lean).toEqual({ ...rest, seeds: full.seeds.map(({ id, score }) => ({ id, score })) });
+  expect(lean).toEqual({ ...rest, seeds: full.seeds.map(({ id, score, matched }) => ({ id, score, matched })) });
+  expect((lean.seeds as { matched: string[] }[]).map((s) => s.matched)).toEqual([["a"]]);
   expect(full.subgraph.relations.map((r) => r.id)).toEqual(["relation:ab"]);
   const mermaid = await mcpOk<Record<string, unknown>>("retrieve", { ...args, format: "mermaid" });
   expect(mermaid.diagram).toContain("flowchart LR");
@@ -568,8 +569,8 @@ async function listedTools(tools: string): Promise<{ name: string; description?:
 
 it.each([
   ["core", 56_600],
-  ["write", 155_600],
-  ["admin", 169_100],
+  ["write", 157_000],
+  ["admin", 170_800],
   ["all", 200_500],
 ])("2019 keeps the tool definitions small: %s", async (profile, most) => {
   const size = (await listedTools(profile)).reduce((sum, tool) => sum + JSON.stringify(tool).length, 0);
@@ -917,6 +918,10 @@ describe("MCP tools over Kuzu", () => {
       k: 1,
     });
     expect(found.hits.map((h) => h.id)).toEqual(["function:billing.chargecard"]);
+  });
+
+  it("names SQLite with the stores that roll a failed insert_facts batch back", () => {
+    expect(mcpTool("insert_facts").description).toContain("atomic on transactional backends (SQLite, Neo4j, Memgraph)");
   });
 
   it("skips a decision in search, and the search description points to retrieve", async () => {

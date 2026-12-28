@@ -69,8 +69,10 @@ import {
   globPattern,
   maintain,
   namespaceListing,
+  namingVariable,
   parseJson,
   pinnedNamespace,
+  readText,
   SYNC_GLOBS,
   scanFolder,
   scheduledPrune,
@@ -269,6 +271,7 @@ export const FACTS_SCHEMA: JsonSchema = {
         by: described("string", "Who certified it."),
         at: described("string", "When, ISO 8601."),
         until: described("string", "Valid until, ISO 8601."),
+        note: described("string", "Why it was certified."),
       }),
     }),
     preferences: items("Preferences an entity holds.", ["subject_entity", "key", "value_entity"], {
@@ -357,6 +360,8 @@ function checkWritePolicy(g: SelfGraph, a: Record<string, unknown>): void {
 
 const INSERT_RECORDS = ["entities", "relations", "preferences", "decisions", "merges"] as const;
 const SOURCE_DIFF_LISTS = ["kept", "added", "retired"] as const;
+const CODE_LISTS = ["files", "skipped", "notices", "warnings"] as const;
+const IMPACT_LISTS = ["changed", "reached", "deleted", "notices"] as const;
 type JsonList = Record<string, unknown>[];
 
 /**
@@ -428,17 +433,24 @@ export function boundedInsert(data: Record<string, unknown>, fullResult = false)
  *
  * @param data (Record<string, unknown>): the sync result as JSON.
  * @param fullResult (boolean): return the result as is.
- * @return (Record<string, unknown>): the sync result with each source's insert result bounded, the first
- *   DEFAULT_PAGE_LIMIT ids of each source diff list with counts, every source_failed warning and the first others
- *   (one per code), the count of every warning, and truncated true when any list was cut.
+ * @return (Record<string, unknown>): the sync result with the unchanged sources only counted, each other source's
+ *   insert result bounded without the source diff the source gives, the first DEFAULT_PAGE_LIMIT ids of each source
+ *   diff list with counts, every source_failed warning and the first others (one per code), the count of every
+ *   warning, and truncated true when any list was cut.
  */
 export function boundedSync(data: Record<string, unknown>, fullResult = false): Record<string, unknown> {
   if (fullResult) return data;
   let truncated = false;
-  for (const source of data.sources as JsonList) {
+  const all = data.sources as JsonList;
+  const sources = all.filter((source) => source.status !== "unchanged");
+  for (const source of sources) {
     if (source.result) {
-      source.result = boundedInsert(source.result as Record<string, unknown>);
-      truncated ||= (source.result as { truncated: boolean }).truncated;
+      const { source_diff: _, ...result } = boundedInsert({
+        ...(source.result as Record<string, unknown>),
+        source_diff: null,
+      });
+      source.result = result;
+      truncated ||= (result as { truncated: boolean }).truncated;
     }
     if (source.source_diff) {
       const diffCounts = cutDiff(source.source_diff as Record<string, string[]>);
@@ -449,7 +461,86 @@ export function boundedSync(data: Record<string, unknown>, fullResult = false): 
   const warnings = data.warnings as JsonList;
   const kept = firstWarnings(warnings, "source_failed");
   truncated ||= kept.length < warnings.length;
-  return { ...data, warnings: kept, counts: { warnings: warnings.length }, truncated };
+  return {
+    ...data,
+    sources,
+    warnings: kept,
+    counts: { unchanged: all.length - sources.length, warnings: warnings.length },
+    truncated,
+  };
+}
+
+/**
+ * Bound a code index result: the changed files first, each list cut to one page, each source diff as sync cuts it.
+ *
+ * @param data (Record<string, unknown>): the code index result as JSON.
+ * @param fullResult (boolean): return the result as is.
+ * @return (Record<string, unknown>): the result with the first DEFAULT_PAGE_LIMIT files, skips, notices, and
+ *   warnings, each file's source diff cut with its counts, the count of every list, and truncated true when any list
+ *   was cut.
+ */
+export function boundedCodeIndex(data: Record<string, unknown>, fullResult = false): Record<string, unknown> {
+  if (fullResult) return data;
+  (data.files as JsonList).sort((a, b) => Number(a.status === "unchanged") - Number(b.status === "unchanged"));
+  const counts: Record<string, number> = {};
+  let truncated = false;
+  for (const key of CODE_LISTS) {
+    const list = data[key] as JsonList;
+    counts[key] = list.length;
+    truncated ||= list.length > DEFAULT_PAGE_LIMIT;
+    data[key] = list.slice(0, DEFAULT_PAGE_LIMIT);
+  }
+  for (const entry of data.files as JsonList) {
+    if (entry.source_diff) {
+      const diffCounts = cutDiff(entry.source_diff as Record<string, string[]>);
+      entry.counts = { source_diff: diffCounts };
+      truncated ||= Object.values(diffCounts).some((n) => n > DEFAULT_PAGE_LIMIT);
+    }
+  }
+  return { ...data, counts, truncated };
+}
+
+/**
+ * Reduce an entity to its id, name, type, and the path and line of its code.
+ *
+ * @param entity (Record<string, unknown>): the entity as JSON.
+ * @return (Record<string, unknown>): the short entity; path and line are null for an entity that is not code.
+ */
+function brief(entity: Record<string, unknown>): Record<string, unknown> {
+  const props = entity.properties as Record<string, unknown>;
+  return { id: entity.id, name: entity.name, type: entity.type, path: props.path ?? null, line: props.line ?? null };
+}
+
+/**
+ * Bound a code impact or change impact result: short entities, each list cut to one page.
+ *
+ * @param data (Record<string, unknown>): the impact or change impact result as JSON.
+ * @param fullResult (boolean): return the result as is.
+ * @return (Record<string, unknown>): the result with each entity reduced to its id, name, type, path, and line, each
+ *   via relation to its id and type, the first DEFAULT_PAGE_LIMIT entries of each list, their counts, and truncated
+ *   true when limit or the page cut a list.
+ */
+export function boundedImpact(data: Record<string, unknown>, fullResult = false): Record<string, unknown> {
+  if (fullResult) return data;
+  const counts: Record<string, number> = {};
+  for (const key of IMPACT_LISTS) {
+    if (!(key in data)) continue;
+    const list = data[key] as unknown[];
+    counts[key] = list.length;
+    data[key] = list.slice(0, DEFAULT_PAGE_LIMIT);
+  }
+  if ("start" in data) data.start = brief(data.start as Record<string, unknown>);
+  data.reached = (data.reached as JsonList).map((r) => {
+    const via = r.via as Record<string, unknown>;
+    return {
+      entity: brief(r.entity as Record<string, unknown>),
+      distance: r.distance,
+      via: { id: via.id, type: via.type },
+    };
+  });
+  if ("changed" in data) data.changed = (data.changed as JsonList).map(brief);
+  const truncated = data.truncated === true || Object.values(counts).some((n) => n > DEFAULT_PAGE_LIMIT);
+  return { ...data, counts, truncated };
 }
 
 const EVIDENCE_ARG =
@@ -703,9 +794,10 @@ export const TOOLS: Tool[] = [
       "Idempotently upsert ready facts: entities, relations, preferences, and decisions. Entity ids are 'type:name' " +
       "(e.g. 'person:jane'); omit an id to have it derived. References are validated before any write, and re-sending " +
       "the same facts never duplicates data, so retry a write that failed partway as it was, but correct a refused " +
-      "input (retryable: false) first. placeholders stores a placeholder entity for a reference that is neither in " +
-      "the facts nor in the graph, instead of failing. Evidence without a source_id cites source_id. To keep the " +
-      "source text for passages and citations, pass it with these facts to insert_text." +
+      "input (retryable: false) first. The batch is atomic on transactional backends (SQLite, Neo4j, Memgraph). " +
+      "placeholders stores a placeholder entity for a reference that is neither in the facts nor in the graph, " +
+      "instead of failing. Evidence without a source_id cites source_id. To keep the source text for passages and " +
+      "citations, pass it with these facts to insert_text." +
       INSERT_REPLY,
     input: {
       facts: factsInput,
@@ -771,13 +863,15 @@ export const TOOLS: Tool[] = [
       "again. directory is inside the server's working directory; nothing outside it is read, and a linked file that " +
       "leads outside it is skipped. globs picks the files (default **/*.md and **/*.txt; ** spans directories, hidden " +
       "directories and what .gitignore and .selfgraphignore files exclude are skipped). remove_missing retires the sources an earlier sync of a folder with that name wrote for files now " +
-      "gone, whatever globs matches, so relations only they stated are invalidated; it retires nothing when a " +
+      "gone or ignored, whatever globs matches, so relations only they stated are invalidated; it retires nothing when a " +
       "subdirectory cannot be read. resolver and contradiction override the server's for " +
       "this call. chunking markdown splits each changed file on headings, as insert_text does. force extracts every " +
-      "file again. Returns each source's status (added, updated, unchanged, removed) with its insert result or " +
+      "file again. dry_run lists the sources that would be added, updated, and removed, with no LLM call and no " +
+      "write. Returns each source's status (added, updated, removed) with its insert result or " +
       "source diff, and every warning, with a " +
-      "source_skipped warning per file that could not be read as text. Each insert result is cut as insert_text's " +
-      "is, each source diff and the warnings are cut the same way and counted in counts, and truncated is set when " +
+      "source_skipped warning per file that could not be read as text or is new and empty. The unchanged sources " +
+      "are counted in counts, each insert result is cut as insert_text's is and leaves out the source diff, each " +
+      "source diff and the warnings are cut the same way and counted in counts, and truncated is set when " +
       "any list was cut; full_result returns every full record.",
     input: {
       directory: str,
@@ -787,6 +881,7 @@ export const TOOLS: Tool[] = [
       contradiction,
       chunking: z.enum(CHUNKINGS).default("tokens"),
       force: z.boolean().default(false),
+      dry_run: z.boolean().default(false),
       full_result: z.boolean().default(false),
     },
     run: async (g, a) => {
@@ -804,6 +899,7 @@ export const TOOLS: Tool[] = [
         contradiction: a.contradiction,
         chunking: a.chunking,
         force: a.force,
+        dry_run: a.dry_run,
       };
       const result = await syncFiles(g, folder, scan, new Set(scan.found.keys()), options, inside);
       return boundedSync(toJsonable(surfaced(result)) as Record<string, unknown>, a.full_result);
@@ -1018,8 +1114,8 @@ export const TOOLS: Tool[] = [
   tool({
     name: "list_relations",
     description:
-      "List current relationships, optionally filtered by endpoints and/or type. include_invalidated also lists " +
-      "relationships a contradiction retired, with invalidated_at and invalidated_by set. as_of lists the versions valid " +
+      "List current relationships, optionally filtered by endpoints and/or type. certified true lists only those a " +
+      "person verified, false only the others. include_invalidated also lists relationships a contradiction retired, with invalidated_at and invalidated_by set. as_of lists the versions valid " +
       "at that time, and known_at only what the graph held then, as in retrieve. valid_from (inclusive) and " +
       "valid_to (exclusive), ISO 8601 or relative such as 7d, list instead the versions valid at some time in that " +
       "event-time range; valid_mode starts keeps only those that took effect in it.",
@@ -1029,6 +1125,7 @@ export const TOOLS: Tool[] = [
       to_entity: optStr,
       limit,
       cursor,
+      certified: z.boolean().nullish(),
       include_invalidated: z.boolean().default(false),
       as_of: optStr,
       known_at: optStr,
@@ -1043,6 +1140,7 @@ export const TOOLS: Tool[] = [
         to_entity: a.to_entity,
         limit: a.limit,
         cursor: a.cursor,
+        certified: a.certified,
         include_invalidated: a.include_invalidated,
         as_of: a.as_of,
         known_at: a.known_at,
@@ -1110,14 +1208,16 @@ export const TOOLS: Tool[] = [
   tool({
     name: "certify_relation",
     description:
-      "Mark a current relation as verified by someone (by). A certified relation is not retired by a supersede " +
-      "contradiction or a replaced source, and retrieval lists it first, marked [certified].",
-    input: { id: str, by: str },
-    run: (g, a) => g.relations.certify(a.id, { by: a.by }),
+      "Mark a current relation as verified by someone (by), with an optional reason (note). A certified relation is " +
+      "not retired by a supersede contradiction or a replaced source, and retrieval lists it first, marked [certified].",
+    input: { id: str, by: str, note: optStr },
+    run: (g, a) => g.relations.certify(a.id, { by: a.by, note: a.note }),
   }),
   tool({
     name: "uncertify_relation",
-    description: "Remove the certification of a relation.",
+    description:
+      "Remove the certification of a relation. In supersede or llm contradiction mode this retires the relation at " +
+      "once when newer facts fill its max_count endpoint.",
     input: { id: str },
     run: (g, a) => g.relations.uncertify(a.id),
   }),
@@ -1389,7 +1489,7 @@ export const TOOLS: Tool[] = [
       "text, labels, source_id, source_version, source_ids, metadata, start_offset, end_offset}, continuing from the " +
       "last number of this session, so cite records as [n] and check with check_citations. A passage's metadata is its " +
       "source version's metadata, and its offsets place its chunk in the source text. " +
-      "The result holds context, seeds as {id, score}, hubs, conflicts, tiers, and reason, so its size follows budget_tokens. " +
+      "The result holds context, seeds as {id, score, matched}, hubs, conflicts, tiers, and reason, so its size follows budget_tokens. " +
       "explain gives each seed parts: words (BM25), substring, phrase, and embedding. " +
       "include_subgraph also returns subgraph (every collected record, bounded by max_nodes, not by budget_tokens), " +
       "each seed's entity, and context_records.",
@@ -1738,8 +1838,8 @@ function heldEvidence(): ContextEvidence[] {
  * @param seed (RetrievalSeed): the seed.
  * @return (Pick<RetrievalSeed, "id" | "score" | "parts">): the slim seed.
  */
-function slimSeed({ id, score, parts }: RetrievalSeed): Pick<RetrievalSeed, "id" | "score" | "parts"> {
-  return parts ? { id, score, parts } : { id, score };
+function slimSeed({ id, score, matched, parts }: RetrievalSeed): Omit<RetrievalSeed, "entity"> {
+  return parts ? { id, score, matched, parts } : { id, score, matched };
 }
 const evidenceTurns = new WeakMap<ContextEvidence[], Promise<unknown>>();
 const evidenceGraphs = new WeakMap<ContextEvidence[], SelfGraph>();
@@ -2243,9 +2343,24 @@ export interface Schedule {
 export function maintenanceSchedule(checked: GraphSettings, options: MaintenanceOptions): Schedule | null {
   const every = options.maintenanceEvery ?? process.env.SELFGRAPH_MAINTENANCE_EVERY;
   if (!every) return null;
-  const seconds = parseInterval(every, "maintenance_every");
+  const seconds = namingVariable({ maintenance_every: every }, () => parseInterval(every, "maintenance_every"));
   const text = options.maintenancePrune ?? process.env.SELFGRAPH_MAINTENANCE_PRUNE;
-  const prune = text ? parseJson(text, " in maintenance_prune", "maintenance_prune") : {};
+  const prune = namingVariable(
+    { maintenance_prune: text },
+    () => plannedPrune(checked, text ? parseJson(text, " in maintenance_prune", "maintenance_prune") : {}),
+    "maintenance_prune",
+  );
+  return { seconds, prune };
+}
+
+/**
+ * Check the maintenance_prune arguments of a schedule.
+ *
+ * @param checked (GraphSettings): the checked backend settings.
+ * @param prune (unknown): the parsed arguments.
+ * @return (PruneOptions): the arguments each run uses, defaults included.
+ */
+function plannedPrune(checked: GraphSettings, prune: unknown): PruneOptions {
   if (prune === null || typeof prune !== "object" || Array.isArray(prune))
     throw new ValidationError("maintenance_prune must be a JSON object", {
       code: "invalid_setting",
@@ -2262,7 +2377,7 @@ export function maintenanceSchedule(checked: GraphSettings, options: Maintenance
     );
   const planned = scheduledPrune(prune as PruneOptions);
   checkPrune(planned);
-  return { seconds, prune: planned };
+  return planned;
 }
 
 /**
@@ -2360,7 +2475,9 @@ export interface HttpOptions extends MaintenanceOptions {
   host?: string;
   port?: number | string;
   token?: string | null;
+  tokenFile?: string | null;
   allowedHosts?: string[] | null;
+  accessLog?: boolean;
 }
 
 /**
@@ -2399,16 +2516,38 @@ function hostAllowed(name: string | undefined, allowed: ReadonlySet<string>): bo
 }
 
 /**
+ * The token from options.token, or from options.tokenFile with one trailing newline dropped, or null for neither.
+ *
+ * @param options (HttpOptions): the HTTP server options.
+ * @return (string | null): the token, or null.
+ */
+function givenToken(options: HttpOptions): string | null {
+  const tokenFile = options.tokenFile ?? null;
+  const token = options.token ?? null;
+  if (token !== null && tokenFile !== null)
+    throw new ValidationError("pass --token or --token-file, not both", { code: "invalid_setting", field: "token" });
+  if (tokenFile === null) return token;
+  const read = readText(tokenFile).replace(/\r\n?$|\n$/, "");
+  if (!read)
+    throw new ValidationError(`the token file ${pyRepr(tokenFile)} is empty`, {
+      code: "invalid_setting",
+      field: "token",
+    });
+  return read;
+}
+
+/**
  * Validate the HTTP server options, refusing a non-loopback host without a token.
  *
- * @param options (HttpOptions): the host, port, and token; a missing token reads SELFGRAPH_MCP_TOKEN.
+ * @param options (HttpOptions): the host, port, and token; a missing token reads tokenFile, one trailing newline
+ *   dropped, or SELFGRAPH_MCP_TOKEN.
  * @return ({host: string; port: number; token: string | null}): the checked options.
  */
 export function httpOptions(options: HttpOptions): { host: string; port: number; token: string | null } {
   const host = options.host ?? "127.0.0.1";
   const port = options.port ?? 8765;
-  const token =
-    (options.token === undefined || options.token === null ? process.env.SELFGRAPH_MCP_TOKEN : options.token) || null;
+  const given = givenToken(options);
+  const token = (given === null ? process.env.SELFGRAPH_MCP_TOKEN : given) || null;
   if (!pyStrip(host)) throw new ValidationError("host cannot be empty", { code: "invalid_setting", field: "host" });
   const text = typeof port === "string" ? pyStrip(port) : port;
   const n = typeof text === "string" && /^\+?[0-9]{1,5}$/.test(text) ? Number(text) : text;
@@ -2434,8 +2573,8 @@ export function httpOptions(options: HttpOptions): { host: string; port: number;
   }
   if (token === null && !isLoopback(host)) {
     throw new ValidationError(
-      `host ${pyRepr(host)} is not a loopback address, so the server needs a token; pass --token ` +
-        "(or SELFGRAPH_MCP_TOKEN)",
+      `host ${pyRepr(host)} is not a loopback address, so the server needs a token; set ` +
+        "SELFGRAPH_MCP_TOKEN (or pass --token-file or --token)",
       { code: "invalid_setting", field: "token" },
     );
   }
@@ -2480,16 +2619,16 @@ export function httpRefusal(
 /**
  * How requests authenticate, as the startup line ends: with the given token, or with a fresh random one when none was set.
  *
- * @param token (string | null): the token from --token or SELFGRAPH_MCP_TOKEN, or null.
+ * @param token (string | null): the token from SELFGRAPH_MCP_TOKEN, --token-file, or --token, or null.
  * @return ([string, string]): the bearer token every request must send and the line's ending.
  */
 function httpToken(token: string | null): [string, string] {
-  if (token !== null) return [token, "every request must send the bearer token from --token or SELFGRAPH_MCP_TOKEN"];
+  if (token !== null) return [token, "every request must send the bearer token that was set"];
   const made = randomBytes(32).toString("base64url");
   return [
     made,
     `no token was set, so every request must send 'Authorization: Bearer ${made}'; ` +
-      "set a fixed token with --token or SELFGRAPH_MCP_TOKEN",
+      "set a fixed token with SELFGRAPH_MCP_TOKEN or --token-file",
   ];
 }
 
@@ -2521,6 +2660,7 @@ interface HttpSession {
  * @param value (GraphSettings | null): the backend settings, or null to read the environment.
  * @param options (HttpOptions): the address to bind, default 127.0.0.1:8765, and the bearer token every request must send;
  *   with none and no SELFGRAPH_MCP_TOKEN on a loopback host, a random token is made and printed once on stderr;
+ *   tokenFile is a file holding the token instead; accessLog logs each served request on stderr;
  *   allowedHosts are names a loopback server also accepts in Host and Origin, default SELFGRAPH_MCP_ALLOWED_HOSTS;
  *   maintenanceEvery and maintenancePrune as for runStdio.
  * @param limits (SessionLimits): how long a session may sit idle and how many may be open, as the Python server's mcp package sets them.
@@ -2533,8 +2673,19 @@ export async function runHttp(
 ): Promise<{ url: string; close(): Promise<void> }> {
   setEntrypoint("mcp");
   const checked = checkSettings(value ?? settingsFromEnv());
-  const { host, port, token: given } = httpOptions(options);
-  const allowed = allowedHosts(options.allowedHosts);
+  const { SELFGRAPH_MCP_TOKEN, SELFGRAPH_MCP_ALLOWED_HOSTS } = process.env;
+  const { host, port, given, allowed } = namingVariable(
+    {
+      token: options.token ?? (options.tokenFile == null ? SELFGRAPH_MCP_TOKEN : undefined),
+      allowed_hosts: options.allowedHosts ? undefined : SELFGRAPH_MCP_ALLOWED_HOSTS,
+    },
+    () => {
+      const { token, ...address } = httpOptions(options);
+      return { ...address, given: token, allowed: allowedHosts(options.allowedHosts) };
+    },
+    undefined,
+    "MCP_",
+  );
   const plan = maintenanceSchedule(checked, options);
   const [token, auth] = httpToken(given);
   const { StreamableHTTPServerTransport } = await loadOptional<{
@@ -2573,16 +2724,22 @@ export async function runHttp(
     });
   };
   const serve = async (req: IncomingMessage, res: ServerResponse) => {
+    const path = (req.url ?? "/").split("?")[0]!;
+    if (path === "/healthz") return send(res, 200, { status: "ok" });
     const refusal = httpRefusal(req.headers, loopback, token, allowed);
+    const client = req.socket.remoteAddress ?? "unknown";
     if (refusal !== null) {
       const [status, error] = refusal;
-      process.stderr.write(
-        `selfgraph mcp: refused a request from ${req.socket.remoteAddress ?? "unknown"} with ${status}: ${error}\n`,
-      );
+      process.stderr.write(`selfgraph mcp: refused a request from ${client} with ${status}: ${error}\n`);
       return send(res, status, { error }, status === 401 ? { "www-authenticate": "Bearer" } : {});
     }
-    if (new URL(req.url ?? "/", "http://localhost").pathname !== "/mcp")
-      return res.writeHead(404, { "content-type": "text/plain" }).end("Not Found");
+    if (options.accessLog)
+      res.once("close", () => {
+        if (res.headersSent) {
+          process.stderr.write(`selfgraph mcp: served ${req.method} ${path} from ${client} with ${res.statusCode}\n`);
+        }
+      });
+    if (path !== "/mcp") return res.writeHead(404, { "content-type": "text/plain" }).end("Not Found");
     const id = req.headers["mcp-session-id"];
     const session = typeof id === "string" ? sessions.get(id) : undefined;
     if (session !== undefined) {
@@ -2616,10 +2773,26 @@ export async function runHttp(
   const http = createServer((req, res) => {
     serve(req, res).catch(() => res.headersSent || send(res, 500, { error: "internal error" }));
   });
-  await new Promise<void>((resolve, reject) => {
-    http.once("error", reject);
-    http.listen(port, host, resolve);
-  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      http.once("error", reject);
+      http.listen(port, host, resolve);
+    });
+  } catch (exc) {
+    await close();
+    if ((exc as NodeJS.ErrnoException).code !== "EADDRINUSE")
+      throw new ValidationError(
+        `cannot listen on port ${port} of ${host}; pass a --host this machine has and a --port you may open`,
+        { code: "invalid_setting", field: "host", cause: exc },
+      );
+    throw new ValidationError(
+      `port ${port} on ${host} is already in use; stop what listens there or pass another --port`,
+      {
+        code: "invalid_setting",
+        field: "port",
+      },
+    );
+  }
   const shown = isIPv6(host) ? `[${host}]` : host;
   const url = `http://${shown}:${port}/mcp`;
   process.stderr.write(`selfgraph mcp: serving ${url}; ${auth}\n`);

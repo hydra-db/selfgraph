@@ -12,10 +12,10 @@ from unittest.mock import AsyncMock
 import pytest
 from helpers import (
     AB_FACTS,
-    HYDRADB,
+    FULL_CYPHER,
     KUZU,
     RAW_CYPHER,
-    SQLITE,
+    RUNS_CYPHER,
     EmbeddedStore,
     error_links,
     fresh_graph,
@@ -362,7 +362,7 @@ def listed_tools(profile):
 
 @needs_mcp
 @pytest.mark.parametrize(
-    ("profile", "most"), [("core", 59_500), ("write", 160_700), ("admin", 174_700), ("all", 206_700)]
+    ("profile", "most"), [("core", 59_500), ("write", 162_300), ("admin", 176_500), ("all", 206_700)]
 )
 def test_2019_tool_definitions_stay_small(profile, most):
     assert sum(len(json.dumps(tool, separators=(",", ":"))) for tool in listed_tools(profile)) <= most
@@ -877,6 +877,12 @@ def test_1001_descriptions_are_plain_and_errors_name_mcp_tools(server):
     assert note == "no items have a relevance score yet; call maintenance_decay with dry_run false first"
 
 
+@needs_mcp
+def test_insert_facts_description_names_sqlite_with_the_stores_that_roll_back(server):
+    descriptions = {t.name: t.description for t in run(server.list_tools())}
+    assert "atomic on transactional backends (SQLite, Neo4j, Memgraph)" in descriptions["insert_facts"]
+
+
 def test_a_session_gets_each_code_hint_once_and_each_new_warning_code_hint(server):
     schema = {"entities": [{"name": "Person"}]}
     first = run(
@@ -994,7 +1000,7 @@ def test_run_cypher_needs_every_parameter_and_ids_need_their_prefix():
     with mcp_session():
         with pytest.raises(ValidationError, match=r"missing parameter \$a$"):
             run(srv.run_cypher("RETURN $a AS a, '$b' AS b // $c"))
-        if not (HYDRADB or SQLITE):
+        if FULL_CYPHER:
             assert run(srv.run_cypher("RETURN $a AS a", {"a": 1, "b": 2}))["rows"] == [{"a": 1}]
         for call, kind in (
             (srv.relation_evidence("my-rel"), "relation"),
@@ -1135,7 +1141,9 @@ def test_retrieve_tool_sends_context_and_seed_ids_and_the_subgraph_only_on_reque
     result = run(server.call_tool("retrieve", {"query": "A", "budget_tokens": 50}))
     assert json.loads(result.content[0].text) == result.structured_content
     assert list(result.structured_content) == ["query", "strategy", "seeds", "context", "tiers"]
-    assert result.structured_content["seeds"] == [{"id": s.id, "score": s.score} for s in sdk.seeds]
+    assert result.structured_content["seeds"] == [
+        {"id": s.id, "score": s.score, "matched": s.matched} for s in sdk.seeds
+    ]
     assert result.structured_content["context"] == sdk.context
     diagram = run(server.call_tool("retrieve", {"query": "A", "budget_tokens": 50, "format": "mermaid"}))
     assert "diagram" in diagram.structured_content and "subgraph" not in diagram.structured_content
@@ -1234,10 +1242,10 @@ def test_results_are_compact_json_without_null_or_empty_fields(server):
     assert result.structured_content == {"result": json.loads(text)}
     assert json.loads(text)["id"] == "t:a" and "aliases" not in json.loads(text)
     assert run(server.call_tool("get_entity", {"id": "t:zz"})).structured_content == {"result": None}
-    if not SQLITE:
+    if RUNS_CYPHER:
         ns = srv._state.graph.namespace
         query = {"query": "RETURN null AS x"}
-        if HYDRADB:
+        if not FULL_CYPHER:
             query = {"query": "MATCH (n:Entity) WHERE n.ns = $ns RETURN n.absent AS x LIMIT 1", "params": {"ns": ns}}
         cypher = run(server.call_tool("run_cypher", query))
         assert cypher.structured_content["rows"] == json.loads(cypher.content[0].text)["rows"] == [{"x": None}]

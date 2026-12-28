@@ -16,13 +16,19 @@ under Unreleased here.
 
 ### Changed
 
+- A graph that extracts with an LLM and disables all four extraction passes in `llm_tasks` fails with `invalid_setting`. `decisions.create` and `decisions.update` refuse an outcome that is also an alternative. `entity_merged` warns only for a new merge. `selfgraph diff` prints times with `Z`, and `--timeline` adds a relation's endpoints and type (#1997).
 - `entity find`, `relation versions`, `preference versions`, and `maintenance duplicate-entities` print `{"items": [...], "next_cursor": null}` instead of a bare list, and `diff --timeline --json` always prints the object with `events`. `readiness` gives `counts` as null instead of `{}` when the store could not be read (#2013).
+- An insert with a `source_id` no longer changes a decision written by hand. It keeps the stored values and warns `stored_kept`. A blank `by` in `relations.certify` fails with `field` `by` (#1994).
+- Derived ids drop more legal forms from organization names (`SAS`, `Pty`, `KK`, `BV`, `AB`, `Oy`, `SRL`, `SpA`, `Pvt`) and an apostrophe inside a word, so such a name gets a new id. Fuzzy matching keeps names apart when one has an extra word, such as `Windows 10` and `Windows 10 Pro` (#1987).
+- An empty `SELFGRAPH_*` variable counts as unset, except `SELFGRAPH_URI` and `SELFGRAPH_NAMESPACE`. So `SELFGRAPH_START_LOCAL=` no longer turns the local node off (#2006).
+- The JSON of `selfgraph code index` and `code impact` holds at most 50 entries per list, short entities in `code impact`, and `counts` and `truncated`. `--full-result` prints everything (#2010).
 - The Ossie export uses the keys of the published schema: `concepts` instead of `ontology`, and each concept's `name` instead of `concept` (#1942).
 - Derived ids drop seven more invisible characters, such as the Hangul filler U+3164, so a name holding one gets a new id. Stored names and aliases drop invisible characters too, and fuzzy matching no longer pairs words that only start alike, such as Austria and Australia (#1913).
 - An MCP token with a character outside ASCII fails at startup. A certification whose `until` is in the future or before its `at` fails with `invalid_argument`. In TypeScript, an unknown option to `SQLiteStore`, `Neo4jStore`, `CypherStore`, or `HydraDBStore` throws `unknown_key` (#1922).
 - With a schema that uses `parent`, the type filters of `entities.list`, `entities.iterate`, `entities.find`, and `search`, and `--type` on `export mermaid` and `export dot`, now also return the subtypes of the type you name (#1901).
 - `check_answerable` counts a term as covered when a string property value holds it, so its verdict can change (#1956).
 - The MCP `run_cypher` tool returns 50 rows by default and sets `truncated` when the query returned more; pass `limit` for up to 10,000. A refused query names what was refused. `merge_entities` and `retype_entity` send `destructiveHint: true`, so a client may ask before it runs them (#2019).
+- The JSON of `selfgraph sync` and MCP `sync_folder` counts unchanged sources instead of listing them, and gives each source's diff once. `insert.sync` gives one `fact_retired_by_source` warning per source. `sync --watch` prints a start line (#2007).
 - **Python:** `--prop`, `--set`, and `--param` fail with `invalid_argument` on a number too large for a float, such as `1e400`, instead of storing it as text (#2014).
 - `search -`, `retrieve -`, and `query -` read the query from stdin instead of using `-` as the query (#2014).
 

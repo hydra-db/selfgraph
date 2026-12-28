@@ -33,7 +33,8 @@ callers branch on it instead of parsing the message. A class has
 a default code, and a raise site that knows more passes a narrower one, such as
 `llm_required` on a `ValidationError`. Codes are a wire format: Python and
 TypeScript raise the same code for the same failure, and renaming one is a
-breaking change.
+breaking change. So is raising a different code for a failure that already
+raises one, since a caller that branches on the old code stops matching.
 
 - `code`: one of the codes below (TypeScript type `ErrorCode`).
 - `field`: the argument, input key, or setting at fault, such as
@@ -623,6 +624,8 @@ An insert reports a warning with a code instead of failing. The first paragraph
 of each section is the hint the CLI shows with the warning. The MCP server
 adjusts a hint to the tool profile it serves, as [its page](mcp.md) describes.
 
+### Warnings by code
+
 #### `unknown_entity_type`
 
 An entity's type is not in the schema. Use a type the schema lists, or ask the
@@ -706,10 +709,19 @@ match the schema if it matters.
 Entity resolution folded an entity into another. Use the survivor's id. Unmerge
 it if the two are different things.
 
+A later insert that repeats a stored merge lists it in `merges` again, without
+the warning.
+
 #### `merge_self_loop`
 
 A merge would have joined both ends of a relation, so the relation was dropped.
 Unmerging restores it.
+
+#### `stored_kept`
+
+A source states other values for a decision that was written by hand, so the
+stored ones stayed. Ask the user which hold, and update the decision if the
+source is right.
 
 #### `certified_kept`
 
@@ -731,6 +743,13 @@ holds, and create and certify it again if it does.
 A replaced source no longer states a relation, preference, or decision, so it
 was retired, or marked reversed for a decision. Nothing to fix if the source
 changed on purpose.
+
+#### `outcome_in_alternatives`
+
+A decision listed its outcome among its alternatives, so that alternative was
+dropped. List only the entities not chosen in `alternative_entities`.
+
+`decisions.create` and `decisions.update` refuse such a list instead.
 
 #### `placeholder_created`
 
@@ -807,10 +826,10 @@ still extracted.
 #### `source_skipped`
 
 `sync` skipped a directory or file that cannot be read, a file that is not
-valid UTF-8 or holds a NUL character, or a directory or file whose name is not
-valid UTF-8 or holds a control character, and left its sources as they are. Fix
-its permissions, save the file as UTF-8 text, or rename it, or narrow `--glob`
-to leave a file out.
+valid UTF-8 or holds a NUL character, a new file that is empty, or a directory
+or file whose name is not valid UTF-8 or holds a control character, and left
+its sources as they are. Fix its permissions, save the file as UTF-8 text, add
+text to it, or rename it, or narrow `--glob` to leave a file out.
 
 A directory that cannot be read is skipped with every file under it, and
 `--remove-missing` retires nothing in that run. So is a synced folder that a

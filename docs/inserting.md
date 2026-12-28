@@ -174,7 +174,9 @@ print(result.source_diff)  # kept, added, and retired relation ids
   a `fact_retired_by_source` warning. A preference stops being current, and a decision is
   marked `reversed`.
   - One backed by another current source stays.
-  - One written without a source is never touched, even after a source states it too.
+  - One written without a source is never touched, even after a source states it too. Such
+    a decision also keeps its values when a source states others
+    ([decisions](resources.md#decisions)).
   - A hand edit, such as `preferences.update`, records no evidence, so it does not keep one
     a source stated.
   - When a stance is retired this way, the opposite one it had superseded is current again
@@ -235,7 +237,12 @@ Each source gets one status:
   source no longer counts in `source_count` or in readiness `counts["sources"]`.
   Syncing the source again adds it back.
 - An empty text, or one of only whitespace, retires its source the same way,
-  as a file emptied in place would.
+  as a file emptied in place would. For a source with no current version it
+  adds a `source_skipped` warning instead.
+- `dry_run=True` returns the status each source would get, with no extraction
+  and no write. Its entries have no `result` or `source_diff`.
+- The relations a source retired give one `fact_retired_by_source` warning with
+  their count; its `source_diff.retired` lists them.
 - Each sync stores its `folder` on the sources it names, and `remove_missing`
   looks only at the sources an earlier sync with the same `folder` stored.
   Sources written by `insert.text`, `insert.facts`, or `code.index`, and those of
@@ -481,8 +488,11 @@ ids. They use the same field names as fact inputs, where values are ids.
 Legacy `from_name`/`to_name`, `subject_name`/`value_name`/`about_name`, and
 `actor_name`/`outcome_name`/`alternative_names` remain accepted input aliases.
 If both spellings occur, the canonical field wins. Python also keeps the old
-attributes and underscored imports as compatibility aliases. New clients can
-use only public imports and canonical fields.
+attributes and these underscored imports from `selfgraph.extraction.extractor`
+as compatibility aliases: `_EntityOut`, `_EntitiesOut`, `_RelOut`,
+`_RelationsOut`, `_PrefOut`, `_PreferencesOut`, `_StepOut`, `_DecOut`, and
+`_DecisionsOut`, for the models without the underscore. New clients can use
+only public imports and canonical fields.
 
 This complete local example extracts a fixed sentence without a network call:
 
@@ -743,7 +753,7 @@ type.
 For example, `{"from_entity": {"type": "Person", "name": "Jane Doe"}, "type":
 "WORKS_AT", "to_entity": "company:acme"}` links `person:jane-doe`.
 
-A relation can list `certifications`, each `{by, at, until}`, as an
+A relation can list `certifications`, each `{by, at, until, note}`, as an
 [export](retrieval.md#export-as-facts) writes them. They are stored only on a
 relation the insert creates, and the last one is the [mark](trust.md#certification)
 in force when it has no `until`. An `at` or
@@ -758,6 +768,11 @@ differ. An entity's id comes from its type and name, and a relation's from its
 endpoints and type, so two `WORKS_AT` stints between the same pair fold unless
 each row has its own `id`.
 
+Every reference is checked before anything is written. A call that fails while
+writing rolls back as one unit on SQLite, Neo4j, and Memgraph. On HydraDB, Kuzu,
+LadybugDB, and FalkorDB it can leave part of the batch stored; run the same call
+again to finish it ([concurrency](backends.md#concurrency)).
+
 `event_time` (CLI `--event-time`) is the default for relations, preferences, and
 decisions that carry none. Time arguments take a datetime, ISO 8601 text, or a
 [relative time](#relative-times) such as `7d`. No offset means UTC. In Python a
@@ -767,8 +782,9 @@ Both SDKs read one ISO 8601 grammar on every Python version: `YYYY` or `YYYY-MM`
 read as midnight UTC at the start of that year or month, or `YYYY-MM-DD`,
 optionally followed by `T`, `t`, or a space and `HH`, `HH:MM`, or `HH:MM:SS` with
 a fraction after `.` or `,`, then `Z` or an offset such as `+05`, `+0530`, or
-`+05:30` below 24 hours. Basic forms such as `20210304`, week dates such as
-`2021-W09-4`, and ordinal dates are rejected.
+`+05:30` below 24 hours. Whitespace may come before the offset, `z` works as
+`Z`, and an offset may carry seconds, such as `+05:30:15`. Basic forms such as
+`20210304`, week dates such as `2021-W09-4`, and ordinal dates are rejected.
 
 The `event_time` of each relation, preference, and decision in the facts is read
 the same way, as ISO 8601 only. A number or a boolean is rejected, not read as Unix seconds. A preference `strength` and an evidence `confidence`
@@ -958,7 +974,8 @@ Properties and metadata hold JSON values.
   and every other float stay floats.
 - A `datetime` (`Date` in TypeScript) is rejected. Store ISO 8601 text.
 - A `None` (`null`) value removes that key from a stored entity, relation, or
-  preference. It is never stored on a new one.
+  preference. It is never stored on a new one. This holds only for the top-level
+  keys of `properties`: a `None` inside a nested object is stored as written.
 
 ## Chunking
 

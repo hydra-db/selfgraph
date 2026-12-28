@@ -157,6 +157,9 @@ function suite(spec: StoreSpec): void {
     const diff = edited.sources[0]!.source_diff!;
     expect([diff.kept, diff.retired, diff.added.length]).toEqual([[knows], [works], 1]);
     expect(edited.warnings.map((w) => [w.code, w.source_id])).toEqual([["fact_retired_by_source", "a.md"]]);
+    expect(edited.warnings[0]!.message).toBe(
+      "1 relation was retired: source a.md no longer states them; its source_diff.retired lists them",
+    );
     const [retired] = await g.relations.versions(works!);
     expect([retired!.is_current, retired!.invalidated_by]).toEqual([false, edited.sources[0]!.source_version]);
   });
@@ -364,6 +367,8 @@ function suite(spec: StoreSpec): void {
       "a.md": "failed",
     });
     const left = spec.transactional ? {} : { "a.md": "removed" };
+    expect(statuses(await g.insert.sync({ "a.md": "" }, { dry_run: true }))).toEqual(left);
+    expect(statuses(await g.insert.sync({}, { remove_missing: true, dry_run: true }))).toEqual(left);
     expect(statuses(await g.insert.sync({}, { remove_missing: true }))).toEqual(left);
     expect((await g.search("quux", { kinds: ["passage"] })).hits).toEqual([]);
   });
@@ -580,10 +585,43 @@ function suite(spec: StoreSpec): void {
     const [knows, likes] = first.sources.map((s) => s.result!.relations[0]!.id);
     const emptied = await g.insert.sync({ "a.md": " \n", "b.md": "bob LIKES tea", "c.md": "" });
     expect(statuses(emptied)).toEqual({ "a.md": "removed", "b.md": "unchanged" });
+    expect(emptied.warnings.map((w) => [w.code, w.message])).toEqual([
+      ["fact_retired_by_source", "1 relation was retired: source a.md was removed; its source_diff.retired lists them"],
+      ["source_skipped", "c.md was skipped: it is empty"],
+    ]);
     expect(emptied.sources[0]!.source_diff!.retired).toEqual([knows]);
     expect(await g.relations.get(knows!)).toBeNull();
     expect((await g.relations.get(likes!))!.is_current).toBe(true);
     expect(statuses(await g.insert.sync({ "a.md": "" }))).toEqual({});
+  });
+
+  it("reports each status on a dry run and writes nothing", async () => {
+    const counter = countingExtractor();
+    const g = open({ extractor: counter });
+    await g.insert.sync({ "a.md": "ann KNOWS bob", "b.md": "bob LIKES tea", "c.md": "cy LIKES tea" });
+    const sources = { "a.md": "ann KNOWS bob", "b.md": "bob LIKES cake", "d.md": "dan KNOWS eve" };
+    const plan = await g.insert.sync(sources, { remove_missing: true, dry_run: true });
+    expect(statuses(plan)).toEqual({ "a.md": "unchanged", "b.md": "updated", "c.md": "removed", "d.md": "added" });
+    expect([counter.calls, plan.warnings]).toEqual([3, []]);
+    expect(plan.sources.every((s) => s.result === null && s.source_diff === null)).toBe(true);
+    expect(statuses(await g.insert.sync(sources, { remove_missing: true }))).toEqual(statuses(plan));
+  });
+
+  it.each([true, false])("keeps the store calls of remove_missing flat as sources retire (dry run %s)", async (dry) => {
+    const g = open({ extractor: countingExtractor() });
+    await g.insert.sync({ "0.md": "n0 KNOWS bob" });
+    await g.insert.sync({}, { remove_missing: true });
+    const names = ["matchNodes", "childNodes", "getNode", "transaction"] as const;
+    const spies = names.map((name) => vi.spyOn(g.store, name));
+    const cost = async (): Promise<number> => {
+      for (const spy of spies) spy.mockClear();
+      expect((await g.insert.sync({}, { remove_missing: true, dry_run: dry })).sources).toEqual([]);
+      return spies.reduce((sum, spy) => sum + spy.mock.calls.length, 0);
+    };
+    const few = await cost();
+    await g.insert.sync(Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8].map((n) => [`${n}.md`, `n${n} KNOWS bob`])));
+    await g.insert.sync({}, { remove_missing: true });
+    expect(await cost()).toBe(few);
   });
 
   it("retires only the sources of the same folder with remove_missing", async () => {
@@ -640,6 +678,46 @@ function suite(spec: StoreSpec): void {
     expect((await storedSchema(g.store, g.namespace))?.entities).toMatchObject([{ name: "Thing" }]);
     await typed.insert.sync(sources);
     expect(opened()).toBe(0);
+  });
+
+  it.each(["Postgres", "Kafka", null])("keeps the stored decision of a dropped actor, outcome %s", async (outcome) => {
+    let reply = { actor_entity: "Ann", outcome_entity: "Postgres" as string | null };
+    let owned: Record<string, unknown[]> | null = null;
+    const llm: LLMClient = {
+      async generate({ output }) {
+        const [field] = Object.keys((output as unknown as { shape: object }).shape);
+        if (owned !== null) return { [field!]: owned[field!] ?? [] } as never;
+        const names = [
+          ["Person", "Ann"],
+          ["Technology", "Postgres"],
+          ["Technology", "Kafka"],
+        ];
+        if (field === "entities") return { entities: names.map(([type, name]) => ({ type, name })) } as never;
+        if (field === "decisions")
+          return { decisions: [{ title: "Use a queue", status: "active", steps: [], ...reply }] } as never;
+        return { [field as string]: [] } as never;
+      },
+    };
+    const g = open({ llm });
+    const first = await g.insert.sync({ "notes.md": "Ann chose Postgres." });
+    const stored = first.sources[0]!.result!.decisions[0]!;
+    const actor = "the platform and infrastructure reliability team lead";
+    reply = { actor_entity: actor, outcome_entity: outcome };
+    const edited = await g.insert.sync({ "notes.md": "Ann chose Postgres, says the lead." });
+    expect(edited.warnings.map((w) => [w.code, w.message])).toEqual([
+      ["extraction_partial_failure", `dropped an extracted entity: name '${actor}' has more than 6 words`],
+    ]);
+    const kept = (await g.decisions.list()).items;
+    expect(kept.map((d) => [d.id, d.actor_entity, d.status])).toEqual([[stored.id, "person:ann", "active"]]);
+    owned = {
+      entities: [
+        { type: "Project", name: "Use a queue" },
+        { type: "Person", name: actor },
+      ],
+      relations: [{ from_entity: actor, type: "OWNS", to_entity: "Use a queue" }],
+    };
+    await g.insert.sync({ "notes.md": "The lead owns the project." });
+    expect((await g.decisions.list()).items.map((d) => [d.id, d.status])).toEqual([[stored.id, "reversed"]]);
   });
 
   const longName = "University of Texas MD Anderson Cancer Center";
