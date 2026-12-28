@@ -3077,7 +3077,7 @@ async def unmerged_by_hand(graph):
 
 
 async def merge_counts(graph):
-    """Merge under supersede where the absorbed entity's relation at a max_count moves, is dropped, or joins another.
+    """Merge under supersede where the absorbed relation at a max_count moves, is dropped, joins another, or is retired.
 
     @param graph (SelfGraph): the graph whose store holds the isolated cases.
     @return (list): per case, the current relations and warnings after the merge, and the relations after unmerge.
@@ -3087,6 +3087,7 @@ async def merge_counts(graph):
         ("moved", "to", [("bob", "carl", 2020), ("annie", "carl", 2022)]),
         ("loop", "from", [("ann", "bob", 2020), ("annie", "carl", 2021), ("ann", "annie", 2022)]),
         ("joined", "to", [("bob", "carl", 2015), ("ann", "carl", 2017), ("annie", "carl", 2019)]),
+        ("over", "from", [("annie", "dan", 2000), ("ann", "bob", 2003), ("annie", "carl", 2015)]),
     ):
         schema = {"relations": [{"type": "KNOWS", side: {"types": ["Person"], "max_count": 2}}]}
         g = SelfGraph(
@@ -3095,7 +3096,7 @@ async def merge_counts(graph):
             schema=schema,
             contradiction="supersede",
         )
-        for name in ("Ann", "Annie", "Bob", "Carl"):
+        for name in ("Ann", "Annie", "Bob", "Carl", "Dan"):
             await g.entities.create(name, "Person")
         for source, target, year in stated:
             await g.relations.create(f"person:{source}", "KNOWS", f"person:{target}", event_time=f"{year}-01-01")
@@ -3651,11 +3652,14 @@ async def insert_with_facts():
         except ValidationError as exc:
             guard = [exc.code, exc.field, str(exc)]
         extracted = await graph.insert.extract(text, source_id="doc1", chunk_size=32)
+        await graph.sources.retire("doc1")
+        withdrawn = await graph.relations.evidence(inserted.relations[0].id)
     return {
         "entities": [[entity.id, entity.type] for entity in inserted.entities],
         "relations": [[relation.id, relation.type] for relation in inserted.relations],
         "tiers": inserted.tiers,
-        "evidence": [[ev.source_id, ev.source_version, ev.quote] for ev in page.items],
+        "evidence": [[ev.source_id, ev.source_version, ev.quote, ev.is_current] for ev in page.items],
+        "withdrawn": [[ev.source_id, ev.is_current] for ev in withdrawn.items],
         "context": context,
         "guard": guard,
         "fingerprint": extracted.extraction_fingerprint,
@@ -4210,6 +4214,9 @@ async def choice_errors(graph):
             await error_of(graph.insert.extract(" ", chunk_size=8, chunk_overlap=8)),
         ],
         "dec_create_status": await error_of(graph.decisions.create("Bad status", status="weird")),
+        "dec_create_chosen": await error_of(
+            graph.decisions.create("Bad pick", outcome_entity="t:a", alternative_entities=["T:A"])
+        ),
         "dec_list_status": await error_of(graph.decisions.list(status="weird")),
         "dec_update_status": await error_of(graph.decisions.update(dec, status="weird")),
         "dec_update_missing": await error_of(graph.decisions.update("decision:nope", status="weird")),
@@ -4430,7 +4437,7 @@ async def repeated_id_replays(graph):
 
 
 async def rows_folded(graph):
-    """Insert rows of one call that share an id, and report the rows_folded warnings of each case.
+    """Insert rows of one call that share an id, or a decision whose outcome is an alternative, and report each case.
 
     @param graph (SelfGraph): the graph whose store hosts the isolated case.
     @return (dict): the warning codes and messages, by case.
@@ -4449,6 +4456,11 @@ async def rows_folded(graph):
         "explicit_id": {
             "entities": [{**ann, "id": "person:ann"}, ann, pasta],
             "relations": [{**rel, "id": rid}, rel],
+        },
+        "outcome_in_alternatives": {
+            "decisions": [
+                {"title": "Pick", "outcome_entity": "food:pasta", "alternative_entities": ["Food:Pasta", "person:ann"]}
+            ],
         },
     }
     return {

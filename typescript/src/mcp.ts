@@ -63,6 +63,7 @@ import {
   globPattern,
   maintain,
   namespaceListing,
+  namingVariable,
   parseJson,
   pinnedNamespace,
   readText,
@@ -2247,9 +2248,24 @@ export interface Schedule {
 export function maintenanceSchedule(checked: GraphSettings, options: MaintenanceOptions): Schedule | null {
   const every = options.maintenanceEvery ?? process.env.SELFGRAPH_MAINTENANCE_EVERY;
   if (!every) return null;
-  const seconds = parseInterval(every, "maintenance_every");
+  const seconds = namingVariable({ maintenance_every: every }, () => parseInterval(every, "maintenance_every"));
   const text = options.maintenancePrune ?? process.env.SELFGRAPH_MAINTENANCE_PRUNE;
-  const prune = text ? parseJson(text, " in maintenance_prune", "maintenance_prune") : {};
+  const prune = namingVariable(
+    { maintenance_prune: text },
+    () => plannedPrune(checked, text ? parseJson(text, " in maintenance_prune", "maintenance_prune") : {}),
+    "maintenance_prune",
+  );
+  return { seconds, prune };
+}
+
+/**
+ * Check the maintenance_prune arguments of a schedule.
+ *
+ * @param checked (GraphSettings): the checked backend settings.
+ * @param prune (unknown): the parsed arguments.
+ * @return (PruneOptions): the arguments each run uses, defaults included.
+ */
+function plannedPrune(checked: GraphSettings, prune: unknown): PruneOptions {
   if (prune === null || typeof prune !== "object" || Array.isArray(prune))
     throw new ValidationError("maintenance_prune must be a JSON object", {
       code: "invalid_setting",
@@ -2266,7 +2282,7 @@ export function maintenanceSchedule(checked: GraphSettings, options: Maintenance
     );
   const planned = scheduledPrune(prune as PruneOptions);
   checkPrune(planned);
-  return { seconds, prune: planned };
+  return planned;
 }
 
 /**
@@ -2562,8 +2578,19 @@ export async function runHttp(
 ): Promise<{ url: string; close(): Promise<void> }> {
   setEntrypoint("mcp");
   const checked = checkSettings(value ?? settingsFromEnv());
-  const { host, port, token: given } = httpOptions(options);
-  const allowed = allowedHosts(options.allowedHosts);
+  const { SELFGRAPH_MCP_TOKEN, SELFGRAPH_MCP_ALLOWED_HOSTS } = process.env;
+  const { host, port, given, allowed } = namingVariable(
+    {
+      token: options.token ?? (options.tokenFile == null ? SELFGRAPH_MCP_TOKEN : undefined),
+      allowed_hosts: options.allowedHosts ? undefined : SELFGRAPH_MCP_ALLOWED_HOSTS,
+    },
+    () => {
+      const { token, ...address } = httpOptions(options);
+      return { ...address, given: token, allowed: allowedHosts(options.allowedHosts) };
+    },
+    undefined,
+    "MCP_",
+  );
   const plan = maintenanceSchedule(checked, options);
   const [token, auth] = httpToken(given);
   const { StreamableHTTPServerTransport } = await loadOptional<{

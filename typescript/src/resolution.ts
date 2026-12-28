@@ -1101,6 +1101,7 @@ export function requireResolver(value: unknown): void {
   if (typeof (value as { resolve?: unknown } | null)?.resolve !== "function") {
     throw new ValidationError(
       `resolver must be 'exact', 'default', 'fuzzy', 'llm', or an EntityResolver, got ${typeName(value)}`,
+      { field: "resolver" },
     );
   }
 }
@@ -3180,7 +3181,7 @@ async function storedVersions(runner: Runner, ns: string, kind: string, rid: str
 /**
  * Whether a version written after a merge only continues the one before it, instead of stating the fact again.
  *
- * It does when the version before was not retired, or when what retired that one was deleted, or was itself retired in the same write by something else, which brings the fact back.
+ * It does when the version before was not retired, when it only changes what retired that one or when, or when what retired that one was deleted, or was itself retired in the same write by something else, which brings the fact back.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
@@ -3197,6 +3198,14 @@ async function broughtBack(
   version: EdgeRow,
 ): Promise<boolean> {
   if (!before.props.invalidated_at) return true;
+  const [old, now] = [before.props, version.props];
+  if (
+    now.invalidated_known_at === now.created_at &&
+    now.event_time === (old.event_time || old.created_at) &&
+    ["properties_json", "strength", "about_entity"].every((key) => now[key] === old[key]) &&
+    ["invalidated_by", "invalidated_at"].some((key) => now[key] !== old[key])
+  )
+    return true;
   const by = before.props.invalidated_by as string | null | undefined;
   if (!by || (await runner.nodeExists(ns, L_SOURCE_VERSION, by))) return false;
   const retirers = await storedVersions(runner, ns, rw.kind, by);
@@ -4322,7 +4331,7 @@ export async function unmerge(
   const handed = new Set<string>();
   const gone: EdgeRow[] = [];
   const undone: EdgeRow[] = [];
-  const superseded: Array<[Relation, Relation]> = [];
+  const superseded: string[] = [];
   const mergedAt = toIso(rec.created_at)!;
   const stood = new Map<string, string>();
   let relations: Relation[] = [];
@@ -4405,8 +4414,7 @@ export async function unmerge(
     if (withdrawn && (await staysRetired(runner, ns, latest))) {
       const edge = await runner.getCurrentEdge(ns, rel!.id);
       [rel] = await ops.retireRelations(runner, ns, [[edge!, latest!.invalidated_by, latest!.invalidated_at!]], at);
-    }
-    if (withdrawn) superseded.push([rel!, latest]);
+    } else if (withdrawn) superseded.push(rel!.id);
     const rewrote = latest?.is_current && !keep ? toIso(latest.created_at)! : mergedAt;
     stood.set(rel!.id, [rewrote, stood.get(rel!.id) ?? mergedAt].sort().at(-1)!);
     restored.set(rw.id, rel!.id);
@@ -4416,16 +4424,6 @@ export async function unmerge(
     await ops.repointSteps(runner, ns, touching.keys(), deleted);
   }
 
-  const slots = (rel: Relation): Set<string> =>
-    new Set(
-      ops.capSlots(caps ?? new Map(), rel.type, rel.from_entity, rel.to_entity).map(([slot]) => JSON.stringify(slot)),
-    );
-  for (const [rel, old] of superseded) {
-    const by = relations.find((r) => r.id === restored.get(old.invalidated_by!));
-    if (by === undefined || ![...slots(rel)].some((key) => slots(by).has(key))) continue;
-    const edge = await runner.getCurrentEdge(ns, rel.id);
-    await ops.retireRelations(runner, ns, [[edge!, by.id, old.invalidated_at!]], at);
-  }
   for (const rid of new Set([...restored.values(), ...restored.keys()])) {
     const edge = await runner.getCurrentEdge(ns, rid);
     if (edge === null || (edge.props.certified_at ?? null) !== null) continue;
@@ -4582,7 +4580,14 @@ export async function unmerge(
   const judged = await ops.retiredBy(runner, ns, gone, new Set(gone.map((edge) => edge.props.id as string)));
   const undid = await ops.retiredBy(runner, ns, undone, new Set(undone.map((edge) => edge.props.id as string)));
   judged.push(...undid.filter((edge) => edge.props.invalidated_known_at === toIso(rec.created_at)));
-  await ops.resettleEndpoints(runner, ns, gone, caps, at, true, null, new Set(), false, judged);
+  const revived = await Promise.all(superseded.map((rid) => runner.getCurrentEdge(ns, rid)));
+  const touched = [...gone, ...undone, ...parts.map((part) => part.back.at(-1)!)];
+  judged.push(
+    ...revived.filter((edge) => edge !== null),
+    ...(await ops.retiredSince(runner, ns, touched, caps, mergedAt)),
+  );
+  const again = [...new Map(judged.map((edge) => [edge.props.id, edge])).values()];
+  await ops.resettleEndpoints(runner, ns, gone, caps, at, true, null, new Set(), false, again);
   const recounted = ops.dedupList([absorbedId, rec.survivor_id, ...restored.values(), ...restored.keys()]);
   entity!.source_count = (await ops.recountSources(runner, ns, recounted)).get(absorbedId)!;
   if (moved.length) await forwardSiblings(runner, ns, rec.id, moved, deleted, handed, liveMerges, liveEntries);

@@ -43,6 +43,7 @@ from ._install import (
     plan_install,
     server_command,
 )
+from ._serde import json_iso
 from ._telemetry import set_entrypoint
 from .citations import CitationEvidence, check_citations
 from .code._changes import git_diff, stale_files
@@ -69,12 +70,14 @@ from .models import (
     CodeLimits,
     InsertResult,
     Page,
+    Relation,
     SourceDiff,
     Stance,
     Status,
     Subgraph,
     SyncResult,
     TimelineEvent,
+    Tombstone,
     did_you_mean,
     suggest_key,
 )
@@ -106,6 +109,7 @@ from .runtime import (
     misspelt_env,
     misspelt_env_text,
     namespace_listing,
+    naming_variable,
     parse_json,
     parse_time,
     present,
@@ -532,14 +536,17 @@ async def _drawn(walk, fmt: str):
 
 
 def _timeline_line(event: TimelineEvent) -> str:
-    """One timeline event as a CLI line: its known time, change kind, record id, and revision when it has one.
+    """One timeline event as a CLI line: its known time, change kind, record id, revision when it has one, and a
+    relation's endpoints and type.
 
     @param event (TimelineEvent): the event.
     @return (str): the line.
     """
     revision = getattr(event.record, "revision", None)
     tail = "" if revision is None else f" revision {revision}"
-    return f"{event.at.isoformat()} {event.change} {event.record.id}{tail}"
+    if isinstance(event.record, Relation | Tombstone) and event.change.startswith("relation_"):
+        tail += f": {event.record.from_entity} -[{event.record.type}]-> {event.record.to_entity}"
+    return f"{json_iso(event.at)} {event.change} {event.record.id}{tail}"
 
 
 async def _listed(call: Awaitable[list[Any]]) -> Page[Any]:
@@ -558,7 +565,7 @@ async def _diff(graph, args):
     events = result.timeline() if args.timeline else None
     for limitation in result.limitations:
         _note(args, limitation)
-    lines = [f"Changes ({result.since.isoformat()}, {result.until.isoformat()}]"]
+    lines = [f"Changes ({json_iso(result.since)}, {json_iso(result.until)}]"]
     more = [] if result.next_cursor is None else [f"Next cursor: {result.next_cursor}"]
     if events is not None:
         lines += [_timeline_line(e) for e in events]
@@ -1779,9 +1786,9 @@ def build_parser() -> argparse.ArgumentParser:
         "(repeatable; default $SELFGRAPH_MCP_ALLOWED_HOSTS, comma-separated)",
     )
     mcp.add_argument("--access-log", action="store_true", help="log each served HTTP request on stderr")
-    mcp.add_argument("--read-only", action="store_true", default=None, help=_READ_ONLY_HELP)
+    mcp.add_argument("--read-only", action=argparse.BooleanOptionalAction, default=None, help=_READ_ONLY_HELP)
     mcp.add_argument("--pin-namespace", action=argparse.BooleanOptionalAction, default=None, help=_PIN_HELP)
-    mcp.add_argument("--allow-remote-code", action="store_true", default=None, help=_REMOTE_CODE_HELP)
+    mcp.add_argument("--allow-remote-code", action=argparse.BooleanOptionalAction, default=None, help=_REMOTE_CODE_HELP)
     mcp.add_argument("--tools", help=_TOOLS_HELP)
     mcp.add_argument("--maintenance-every", metavar="INTERVAL", help=_MAINTENANCE_EVERY_HELP)
     mcp.add_argument("--maintenance-prune", metavar="JSON", help=_MAINTENANCE_PRUNE_HELP)
@@ -1791,7 +1798,7 @@ def build_parser() -> argparse.ArgumentParser:
     studio = sub.add_parser("studio", help=studio_help, description=f"{studio_help}; it serves 127.0.0.1 only")
     studio.add_argument("--port", default="4747", help="port on 127.0.0.1 (default 4747)")
     studio.add_argument("--no-open", action="store_true", help="print the link without opening a browser")
-    studio.add_argument("--read-only", action="store_true", default=None, help=_STUDIO_READ_ONLY_HELP)
+    studio.add_argument("--read-only", action=argparse.BooleanOptionalAction, default=None, help=_STUDIO_READ_ONLY_HELP)
     _add_globals(studio, nested=True, listed=True)
     studio.set_defaults(func=None)
     install_help = (
@@ -3355,11 +3362,15 @@ def main(argv: list[str] | None = None) -> int:
                 code="invalid_setting",
                 field=meant[len("SELFGRAPH_") :].lower(),
             )
-        for name, meant in misspelt:
+        flags_only = [(f"SELFGRAPH_{key.upper()}", f"--{key}") for key in ("host", "port", "transport")]
+        flagged = [(name, flag) for name, flag in flags_only if args.command == "mcp" and name in os.environ]
+        for name, meant in [*misspelt, *flagged]:
             print(f"warning: {misspelt_env_text(name, meant)}", file=sys.stderr)
         if args.command != "migrate":
             settings = check_settings(settings)
-        args.output = output_mode(args.output, os.environ.get("SELFGRAPH_OUTPUT"), sys.stdout.isatty())
+        output = os.environ.get("SELFGRAPH_OUTPUT")
+        with naming_variable({"output": args.output or output}):
+            args.output = output_mode(args.output, output, sys.stdout.isatty())
         if args.command == "mcp":
             from .mcp.server import run_http, run_stdio
 
