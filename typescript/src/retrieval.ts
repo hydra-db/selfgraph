@@ -21,7 +21,7 @@ import { loads, loadsStored } from "./internal/json.js";
 import { MARK_CLASS } from "./internal/marks.js";
 import { comparePy, cpLen, NON_ASCII, pyFloatRepr, pyRepr, pyStrip } from "./internal/py.js";
 import { epochMicros, fromIso, toIso } from "./internal/time.js";
-import { DECIMAL_CLASS, WORD_CLASS } from "./internal/unicode.js";
+import { DECIMAL_CLASS, lower, WORD_CLASS } from "./internal/unicode.js";
 import {
   L_CHUNK,
   L_ENTITY,
@@ -2319,19 +2319,32 @@ async function collectDecisions(
     ops.tracesTouchingRelations(store, ns, [...relationIds].sort(comparePy)),
     ops.tracesNamingEntities(store, ns, [...dist.keys()].sort(comparePy)),
   ]);
-  const traces = (await ops.getTraces(store, ns, [...new Set([...stepped.keys(), ...named])].sort(comparePy)))
-    .sort((a, b) => nearest(a, dist) - nearest(b, dist) || comparePy(a.id, b.id))
-    .filter(
-      (t) =>
-        asOf === null ||
-        (epochMicros(ops.effectiveTime(t)) <= epochMicros(asOf.valid) && ops.knownBy(t.created_at, asOf.known)),
-    )
-    .map((t) => (asOf === null ? t : ops.traceAsOf(t, asOf)));
+  const found = await ops.getTraces(store, ns, [...new Set([...stepped.keys(), ...named])].sort(comparePy));
+  const reversed = (t: DecisionTrace): number => (t.status === "reversed" ? 1 : 0);
+  const traces = tracesAt(found, asOf).sort(
+    (a, b) => nearest(a, dist) - nearest(b, dist) || reversed(a) - reversed(b) || comparePy(a.id, b.id),
+  );
   return [traces, new Set(stepped.keys())];
 }
 
 /**
- * Read every decision of a namespace, or those effective by asOf and written by its known time.
+ * Keep the decisions effective by a time and written by its known time, each with the status it had then.
+ *
+ * @param traces (DecisionTrace[]): the decisions as stored now.
+ * @param asOf (AsOf | null): the time of the read, or null for now.
+ * @return (DecisionTrace[]): the decisions kept, in order.
+ */
+function tracesAt(traces: DecisionTrace[], asOf: ops.AsOf | null): DecisionTrace[] {
+  if (asOf === null) return traces;
+  return traces
+    .filter(
+      (t) => epochMicros(ops.effectiveTime(t)) <= epochMicros(asOf.valid) && ops.knownBy(t.created_at, asOf.known),
+    )
+    .map((t) => ops.traceAsOf(t, asOf));
+}
+
+/**
+ * Read every decision of a namespace as it stood at a time (see tracesAt).
  *
  * @param store (GraphPrimitives): the graph reader.
  * @param ns (string): the namespace to read.
@@ -2341,11 +2354,7 @@ async function collectDecisions(
 async function decisionsAt(store: GraphPrimitives, ns: string, asOf: ops.AsOf | null): Promise<DecisionTrace[]> {
   const ids: string[] = [];
   for await (const rows of ops.scanNodes(store, ns, L_TRACE)) for (const row of rows) ids.push(row.id as string);
-  return (await ops.getTraces(store, ns, ids)).filter(
-    (t) =>
-      asOf === null ||
-      (epochMicros(ops.effectiveTime(t)) <= epochMicros(asOf.valid) && ops.knownBy(t.created_at, asOf.known)),
-  );
+  return tracesAt(await ops.getTraces(store, ns, ids), asOf);
 }
 
 /**
@@ -2609,6 +2618,8 @@ function newEvidenceRead(): EvidenceRead {
   return { places: new Map(), rows: new Map(), versions: new Map() };
 }
 
+const versionOfChunk = (cid: string): string => cid.slice(0, cid.lastIndexOf(":chunk:"));
+
 /**
  * Take the stored source versions a retrieve already read from the wanted ids.
  *
@@ -2625,8 +2636,10 @@ function heldVersions(read: EvidenceRead, wanted: string[]): Map<string, Props> 
   return versions;
 }
 
+type Copies = Array<[text: string, cid: string]>;
+
 /**
- * Gather the most query-relevant source passages behind the retrieved entities.
+ * Rank the source passages behind the retrieved entities that match the query.
  *
  * @param store (GraphPrimitives): the open graph store to read.
  * @param ns (string): the namespace to read.
@@ -2637,7 +2650,7 @@ function heldVersions(read: EvidenceRead, wanted: string[]): Map<string, Props> 
  * @param pairs (Array<[string, string]>): the query's adjacent stem pairs, from queryPairs, for the phrase bonus.
  * @param read (EvidenceRead): filled with the evidence records read by target, the source versions read by id (null for one not stored), and the offsets of the chunks read, so evidenceSources and attachSources read them once.
  * @param textsRead (Map<string, Array<[string, string, string]>>): filled with the chunk texts read by source version, so passageHits reads them once.
- * @return (Map<string, string>): passage texts and their chunk ids, most query-relevant first; a version replaced by a newer one of its source (insert.text with replace_source) by then is skipped.
+ * @return (Copies[]): each distinct passage text with the chunk id of every copy, nearest copy first, most query-relevant passage first; a version replaced by a newer one of its source (insert.text with replace_source) by then is skipped.
  */
 async function collectPassages(
   store: GraphPrimitives,
@@ -2649,7 +2662,7 @@ async function collectPassages(
   pairs: Array<[string, string]> = [],
   read: EvidenceRead = newEvidenceRead(),
   textsRead: Map<string, Array<[string, string, string]>> = new Map(),
-): Promise<Map<string, string>> {
+): Promise<Copies[]> {
   const distOf = distanceIn(dist);
   const terms = stemSet(queryTokens);
   const ordered = [...entities].sort((a, b) => distOf(a.id) - distOf(b.id)).filter((e) => !e.placeholder);
@@ -2707,23 +2720,25 @@ async function collectPassages(
   }
   const [idf, avgdl] = weights(stats ?? { n: 0, total: 0, df: new Map() });
   seenTexts.clear();
-  type Ranked = [string, [number, number, string]];
-  const byRank = (a: Ranked, b: Ranked): number =>
-    a[1][0] - b[1][0] || a[1][1] - b[1][1] || comparePy(a[1][2], b[1][2]);
-  let best = new Map<string, [number, number, string]>();
+  type Key = [number, number, string];
+  const byKey = (a: Key, b: Key): number => a[0] - b[0] || a[1] - b[1] || comparePy(a[2], b[2]);
+  const copies = new Map<string, Key[]>();
   for (const textsByVersion of retained) {
     for (const [sv, texts] of textsByVersion) {
       for (const [section, text, cid] of texts) {
         const [score] = passageScore(terms, pairs, idf, passageDoc(section, text), avgdl);
+        if (score <= 0) continue;
         const passage = quoted(section, text);
-        const key: [number, number, string] = [-score, svDist.get(sv)!, cid];
-        const prev = best.get(passage);
-        if (score > 0 && (!prev || byRank([passage, key], [passage, prev]) < 0)) best.set(passage, key);
+        const keys = copies.get(passage) ?? [];
+        keys.push([-score, svDist.get(sv)!, cid]);
+        copies.set(passage, keys);
       }
     }
-    if (best.size > MAX_PASSAGES) best = new Map([...best].sort(byRank).slice(0, MAX_PASSAGES));
   }
-  return new Map([...best].sort(byRank).map(([text, rank]) => [text, rank[2]]));
+  for (const keys of copies.values()) keys.sort(byKey);
+  return [...copies]
+    .sort((a, b) => byKey(a[1][0]!, b[1][0]!))
+    .map(([text, keys]) => keys.map(([, , cid]): [string, string] => [text, cid]));
 }
 
 /**
@@ -2753,21 +2768,127 @@ function quoted(section: string, text: string): string {
 }
 
 /**
+ * Pick the chunks that back at least one relation or preference and only ones no longer valid at a time.
+ *
+ * Evidence that names no chunk of its source version may come from any of them, so a fact it backs keeps every chunk out while valid, and counts against a chunk only when the version has no other. A decision is never superseded.
+ *
+ * @param store (GraphPrimitives): the graph to read.
+ * @param ns (string): the namespace to read.
+ * @param cids (string[]): the chunk ids to judge.
+ * @param asOf (AsOf | null): the time of the read, or null for now.
+ * @param backing (Map<string, Map<string, Set<string>>>): by source version, the facts each chunk id backs, those of evidence that names no chunk under the version id; filled with the versions read here.
+ * @param retired (Map<string, boolean>): whether each relation or preference judged so far is no longer valid; filled with the ones judged here.
+ * @param read (EvidenceRead): the source versions already read by id, filled with the ones read here.
+ * @param held (Map<string, Array<[string, string, string]>>): chunk texts already read by version, filled with the ones read here.
+ * @return (Promise<Set<string>>): the superseded chunk ids.
+ */
+async function supersededPassages(
+  store: GraphPrimitives,
+  ns: string,
+  cids: string[],
+  asOf: ops.AsOf | null,
+  backing: Map<string, Map<string, Set<string>>>,
+  retired: Map<string, boolean>,
+  read: EvidenceRead,
+  held: Map<string, Array<[string, string, string]>>,
+): Promise<Set<string>> {
+  const versions = [...new Set(cids.map(versionOfChunk))];
+  const unread = versions.filter((sv) => !backing.has(sv));
+  if (unread.length) {
+    for (const sv of unread) backing.set(sv, new Map());
+    const missing = unread.filter((sv) => !read.versions.has(sv));
+    for (const [sv, version] of await ops.nodesById(store, ns, L_SOURCE_VERSION, missing))
+      read.versions.set(sv, version);
+    const sources = [...new Set([...heldVersions(read, unread).values()].map((v) => v.source_id as string))];
+    const fetch = ops.nodeListing(store, ns, L_EVIDENCE, { any_of: { source_id: sources, source_version: unread } });
+    for (const row of await ops.scan(fetch)) {
+      const target = row.target_id as string;
+      if (!["relation", "preference", "decision"].includes(lower(target.split(":", 1)[0]!))) continue;
+      if (asOf !== null && !ops.knownBy(fromIso(row.created_at), asOf.known)) continue;
+      const sv = row.source_version as string;
+      const cid = (row.chunk_id as string | null) ?? "";
+      const key = cid.startsWith(`${sv}:chunk:`) ? cid : sv;
+      const backed = backing.get(sv)!;
+      backed.set(key, (backed.get(key) ?? new Set()).add(target));
+    }
+  }
+  const facts = new Set(versions.flatMap((sv) => [...backing.get(sv)!.values()].flatMap((targets) => [...targets])));
+  const unknown = [...facts].filter((f) => !retired.has(f) && !lower(f).startsWith("decision:")).sort(comparePy);
+  if (unknown.length) {
+    const gone = await ops.supersededFacts(store, ns, unknown, asOf);
+    for (const f of unknown) retired.set(f, gone.has(f));
+  }
+  const late = cids.filter((cid) => {
+    const backed = backing.get(versionOfChunk(cid))!;
+    const targets = [...(backed.get(cid) ?? []), ...(backed.get(versionOfChunk(cid)) ?? [])];
+    return targets.length > 0 && targets.every((f) => retired.get(f) === true);
+  });
+  const placed = (cid: string): boolean => backing.get(versionOfChunk(cid))!.has(cid);
+  const missing = [...new Set(late.filter((cid) => !placed(cid)).map(versionOfChunk))].filter((sv) => !held.has(sv));
+  if (missing.length) for (const [sv, texts] of await chunkTexts(store, ns, missing)) held.set(sv, texts);
+  return new Set(late.filter((cid) => placed(cid) || held.get(versionOfChunk(cid))!.length === 1));
+}
+
+/**
+ * Keep the best MAX_PASSAGES passages, taking superseded ones only into the room the others leave.
+ *
+ * @param passages (Copies[]): the copies of each passage as text and chunk id, best first; a passage is superseded when every copy is, else its first copy that is not stands for it.
+ * @param judge ((cids: string[]) => Promise<Set<string>>): picks the superseded ones among some chunk ids.
+ * @param judged (Map<string, boolean>): whether each chunk id is superseded, filled with the ones judged here.
+ * @return (Promise<Map<string, string>>): the passage texts kept and their chunk ids, the superseded ones last.
+ */
+async function currentFirst(
+  passages: readonly Copies[],
+  judge: (cids: string[]) => Promise<Set<string>>,
+  judged: Map<string, boolean>,
+): Promise<Map<string, string>> {
+  const settle = async (cids: string[]): Promise<void> => {
+    const unknown = cids.filter((cid) => !judged.has(cid));
+    if (!unknown.length) return;
+    const found = await judge(unknown);
+    for (const cid of unknown) judged.set(cid, found.has(cid));
+  };
+  const kept: Copies = [];
+  const late: Copies = [];
+  let size = MAX_PASSAGES;
+  for (let start = 0; start < passages.length && kept.length < MAX_PASSAGES; ) {
+    const page = passages.slice(start, start + size);
+    await settle(page.map((copies) => copies[0]![1]));
+    const behind = page.filter((copies) => judged.get(copies[0]![1]));
+    await settle(behind.flatMap((copies) => copies.slice(1).map(([, cid]) => cid)));
+    for (const copies of page) {
+      const current = copies.find(([, cid]) => !judged.get(cid));
+      (current === undefined ? late : kept).push(current ?? copies[0]!);
+    }
+    start += size;
+    size = Math.min(size * 4, PAGE);
+  }
+  return new Map([...kept, ...late].slice(0, MAX_PASSAGES));
+}
+
+/**
  * Merge the passages behind the reached entities with the namespace's best passages by reciprocal rank fusion.
  *
  * @param reached (Map<string, string>): passage texts behind the reached entities and their chunk ids, best first.
- * @param hits (SearchHit[]): the namespace's passage hits, best first.
+ * @param hits (ReadonlyMap<string, string>): the namespace's best passage texts and their chunk ids, best first.
+ * @param superseded (ReadonlySet<string>): the superseded chunk ids, which come after the others.
  * @return (Map<string, string>): at most MAX_PASSAGES passage texts and their chunk ids, best first, ties to the reached.
  */
-function fusePassages(reached: Map<string, string>, hits: readonly SearchHit[]): Map<string, string> {
+function fusePassages(
+  reached: ReadonlyMap<string, string>,
+  hits: ReadonlyMap<string, string>,
+  superseded: ReadonlySet<string>,
+): Map<string, string> {
   const fused = new Map(reached);
   const scores = new Map([...reached.keys()].map((text, rank) => [text, 1 / (RRF_K + rank + 1)]));
-  hits.forEach((hit, rank) => {
-    const text = quoted(hit.passage!.section, hit.passage!.text);
-    if (!fused.has(text)) fused.set(text, hit.id);
+  [...hits].forEach(([text, cid], rank) => {
+    if (!fused.has(text) || superseded.has(fused.get(text)!)) fused.set(text, cid);
     scores.set(text, (scores.get(text) ?? 0) + 1 / (RRF_K + rank + 1));
   });
-  const best = [...fused.keys()].sort((a, b) => scores.get(b)! - scores.get(a)!).slice(0, MAX_PASSAGES);
+  const late = (text: string): number => (superseded.has(fused.get(text)!) ? 1 : 0);
+  const best = [...fused.keys()]
+    .sort((a, b) => late(a) - late(b) || scores.get(b)! - scores.get(a)!)
+    .slice(0, MAX_PASSAGES);
   return new Map(best.map((text) => [text, fused.get(text)!]));
 }
 
@@ -2850,14 +2971,42 @@ async function rerankScores(graph: GraphAccess, tier: string, query: string, tex
 }
 
 /**
+ * Report whether a record states something no longer current: a superseded passage or a reversed decision.
+ *
+ * @param record (ContextRecord): the record.
+ * @return (boolean): true when it is marked superseded or reversed.
+ */
+const isLate = (record: ContextRecord): boolean =>
+  record.labels.includes("superseded") || record.labels.includes("reversed");
+
+/**
+ * Move superseded passages behind the other passages, and reversed decisions behind the others equally near.
+ *
+ * @param records (ContextRecord[]): the records in order.
+ * @param nearness (ReadonlyMap<string, number>): each decision's rank by its nearest entity.
+ * @return (ContextRecord[]): the records, the rest in their given order.
+ */
+function holdLate(records: ContextRecord[], nearness: ReadonlyMap<string, number>): ContextRecord[] {
+  const groups = records.map((r) => (r.kind === "passage" ? r.kind : nearness.get(r.id)));
+  const late = records.map(isLate);
+  const last = new Map(groups.flatMap((group, i) => (late[i] ? [] : [[group, i] as const])));
+  const place = records.map((_, i) => (late[i] ? Math.max(i, last.get(groups[i]) ?? i) : i));
+  return records
+    .map((_, i) => i)
+    .sort((a, b) => place[a]! - place[b]! || Number(late[a]) - Number(late[b]))
+    .map((i) => records[i]!);
+}
+
+/**
  * Order texts by maximal marginal relevance, so one that repeats the words of a higher one moves down.
  *
  * @param texts (string[]): the texts, best first.
  * @param scores (number[]): the relevance of each text, scaled to 0 to 1 over the list.
  * @param diversity (number): the weight of word overlap against relevance, from 0 to 1.
+ * @param late (readonly boolean[]): the texts no longer current, which never move another one down.
  * @return (number[]): the positions, best first; those past the first MAX_DIVERSE keep their given order.
  */
-function diversify(texts: string[], scores: number[], diversity: number): number[] {
+function diversify(texts: string[], scores: number[], diversity: number, late: readonly boolean[]): number[] {
   const words = texts.map((text) => stemSet(tokens(codeWords(text))));
   const halves = scores.map((score) => score / 2);
   const least = halves[halves.length - 1]!;
@@ -2872,6 +3021,7 @@ function diversify(texts: string[], scores: number[], diversity: number): number
     for (let j = 1; j < left.length; j++) if (value(left[j]!) > value(left[at]!)) at = j;
     const [best] = left.splice(at, 1) as [number];
     picked.push(best);
+    if (late[best]) continue;
     for (const i of left) {
       let shared = 0;
       for (const word of words[best]!) if (words[i]!.has(word)) shared++;
@@ -2914,6 +3064,7 @@ async function rerankRecords(
       group.map((i) => texts[i]!),
       group.map((i) => scores[i]!),
       diversity,
+      group.map((i) => isLate(records[i]!)),
     ).map((i) => records[group[i]!]!),
   );
 }
@@ -2935,6 +3086,7 @@ async function rerankRecords(
  * @param unsourced (ReadonlySet<string>): the relation, preference, and decision ids with no evidence, to mark and to put after the records they tie with.
  * @param terms (ReadonlySet<string>): the query's stems; relations whose type they name come before the newer relations they tie with.
  * @param late (ReadonlySet<string>): the entity ids only weak seeds reach; the relations that touch one, its preferences, and the decisions that name no other reached entity come after the others of all three kinds.
+ * @param superseded (ReadonlySet<string>): the chunk ids of the passages to mark superseded.
  * @return ([string, ContextRecord[]]): the budgeted prompt and its complete records.
  */
 async function assemble(
@@ -2950,8 +3102,9 @@ async function assemble(
   seedIds: readonly string[],
   conflicted: ReadonlySet<string>,
   unsourced: ReadonlySet<string>,
-  terms: ReadonlySet<string> = new Set(),
-  late: ReadonlySet<string> = new Set(),
+  terms: ReadonlySet<string>,
+  late: ReadonlySet<string>,
+  superseded: ReadonlySet<string>,
 ): Promise<[string, ContextRecord[]]> {
   const { entities, relations, preferences, decisions } = subgraph;
   const nameOf = (id: string): string => names.get(id) ?? id;
@@ -3005,7 +3158,9 @@ async function assemble(
     end_offset: null,
     score: null,
   });
-  let records = Array.from(passages, ([text, id]) => record("passage", id, text));
+  let records = Array.from(passages, ([text, id]) =>
+    record("passage", id, text, superseded.has(id) ? ["superseded"] : []),
+  );
   const last: ContextRecord[] = [];
 
   const distOf = distanceIn(dist);
@@ -3084,6 +3239,7 @@ async function assemble(
     ...nodes.filter((r) => !lead.includes(r)),
   ];
   if (rerank !== null && records.length) records = await rerank(records);
+  records = holdLate(records, new Map(decisions.map((d) => [d.id, nearest(d, dist)])));
   let cut = false;
   for (const item of records) {
     if (item.kind === "passage") cut = cut || !add(item, passageCap);
@@ -3149,9 +3305,8 @@ async function attachSources(
   sources: ReadonlyMap<string, ReadonlySet<string>>,
   read: EvidenceRead = newEvidenceRead(),
 ): Promise<void> {
-  const versionOf = (id: string): string => id.slice(0, id.lastIndexOf(":chunk:"));
   const passages = records.filter((r) => r.kind === "passage").map((r) => r.id);
-  const chunked = [...new Set(passages.map(versionOf))];
+  const chunked = [...new Set(passages.map(versionOfChunk))];
   const versions = heldVersions(read, chunked);
   const missing = chunked.filter((sv) => !read.versions.has(sv));
   for (const [sv, version] of await ops.nodesById(store, ns, L_SOURCE_VERSION, missing)) versions.set(sv, version);
@@ -3160,7 +3315,7 @@ async function attachSources(
   for (const [id, c] of await ops.nodesById(store, ns, L_CHUNK, unread)) placed.set(id, [c.start_offset, c.end_offset]);
   for (const record of records) {
     if (record.kind === "passage") {
-      record.source_version = versionOf(record.id);
+      record.source_version = versionOfChunk(record.id);
       const version = versions.get(record.source_version);
       record.source_ids = version ? [version.source_id as string] : [];
       [record.metadata, record.start_offset, record.end_offset] = passagePlace(version, placed.get(record.id));
@@ -3520,10 +3675,21 @@ async function run(
   const pairs = query !== null ? queryPairs(query, stemSet(queryTokens)) : [];
   const read = newEvidenceRead();
   const textsRead = new Map<string, Array<[string, string, string]>>();
-  let passages = await collectPassages(store, ns, entities, dist, queryTokens, asOf, pairs, read, textsRead);
+  const judged = new Map<string, boolean>();
+  const superseded = (): Set<string> => new Set([...judged].filter(([, late]) => late).map(([cid]) => cid));
+  const backing = new Map<string, Map<string, Set<string>>>();
+  const retired = new Map([...relations, ...preferences].map((x) => [x.id, false]));
+  const judge = (cids: string[]): Promise<Set<string>> =>
+    supersededPassages(store, ns, cids, asOf, backing, retired, read, textsRead);
+  const reached = await collectPassages(store, ns, entities, dist, queryTokens, asOf, pairs, read, textsRead);
+  let passages = await currentFirst(reached, judge, judged);
   if (query !== null) {
-    const namespaceHits = await passageHits(store, ns, queryTokens, MAX_PASSAGES, asOf, pairs, textsRead);
-    passages = fusePassages(passages, namespaceHits);
+    const copies = new Map<string, Copies>();
+    const all = Number.MAX_SAFE_INTEGER;
+    const hits = await passageHits(store, ns, queryTokens, all, asOf, pairs, textsRead, false, copies);
+    const ranked = hits.map((h) => copies.get(h.passage!.text)!.sort((a, b) => comparePy(a[1], b[1])));
+    const found = await currentFirst(ranked, judge, judged);
+    passages = fusePassages(passages, found, superseded());
   }
   const names = new Map(entities.map((e) => [e.id, displayName(e)]));
   const mentioned = new Set<string>();
@@ -3571,6 +3737,7 @@ async function run(
     new Set([...relations, ...preferences, ...decisions].map((x) => x.id).filter((id) => !sources.has(id))),
     terms,
     late,
+    superseded(),
   );
   await attachSources(store, ns, admitted, sources, read);
   const [context, records] = fitContext(format, { subgraph, records: admitted }, prompt, budgetTokens, countTokens);
@@ -3683,6 +3850,7 @@ function loneCounts(lone: string[], said: PassageDoc[1], text: string, identity:
  * @param pairs (Array<[string, string]>): the query's adjacent stem pairs, from queryPairs, for the phrase bonus.
  * @param held (Map<string, Array<[string, string, string]>>): chunk texts already read by version, not read again.
  * @param explain (boolean): give each hit the BM25 and phrase parts of its score.
+ * @param copies (Map<string, Copies> | null): filled with the quoted text and id of every chunk that holds each hit's text.
  * @return (SearchHit[]): the best k passage hits, ties by chunk id.
  */
 async function passageHits(
@@ -3694,6 +3862,7 @@ async function passageHits(
   pairs: Array<[string, string]> = [],
   held: Map<string, Array<[string, string, string]>> = new Map(),
   explain = false,
+  copies: Map<string, Copies> | null = null,
 ): Promise<SearchHit[]> {
   const terms = stemSet(queryTokens);
   const lone = [...terms].filter((t) => cpLen(t) === 1 && UNSPACED.test(t));
@@ -3713,8 +3882,14 @@ async function passageHits(
           docs.push(doc);
           seenTexts.add(identity);
         }
+        if (![...terms].some((t) => doc[1].has(t))) continue;
+        if (copies !== null) {
+          const same = copies.get(text) ?? [];
+          same.push([quoted(section, text), cid]);
+          copies.set(text, same);
+        }
         const kept = found.get(text);
-        if ((!kept || comparePy(cid, kept[0]) < 0) && [...terms].some((t) => doc[1].has(t))) {
+        if (!kept || comparePy(cid, kept[0]) < 0) {
           const source = versions.get(sv)!.source_id as string;
           found.set(text, [cid, { source_id: source, source_version: sv, section, text }, doc]);
         }

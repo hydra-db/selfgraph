@@ -451,7 +451,7 @@ def test_search_and_retrieve_tokenize_each_passage_once(monkeypatch):
     monkeypatch.setattr(retrieval, "_collect_passages", spy)
     assert run(g.search("charge card", kinds=["passage"])) == first
     assert "Ann charges every card" in run(g.retrieve("Ann charges card")).context
-    assert [list(c) for c in collected] == [[texts[0]]]
+    assert [[copies[0][0] for copies in c] for c in collected] == [[texts[0]]]
     assert len(cached) == len(texts)
     assert all(retrieval._passage_docs[key] is doc for key, doc in cached.items())
     assert not [t for t in tokenized if any(text in t for text in texts)]

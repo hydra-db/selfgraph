@@ -37,7 +37,7 @@ from ._serde import (
     from_iso,
     preference_edge_type,
 )
-from ._unicode import DECIMAL_CLASS, WORD_CLASS, LazyPattern
+from ._unicode import DECIMAL_CLASS, WORD_CLASS, LazyPattern, lower
 from .errors import StoreError, ValidationError
 from .extraction.chunking import count_tokens
 from .ids import _FORMAT, _TRADE_MARKS, _fold_name, _word_runs, content_hash, embedding_key, normalize_text, profile_id
@@ -2146,8 +2146,8 @@ async def _collect_decisions(
     @param dist (dict[str, int]): each reached entity's closeness rank, matched as actor, outcome, or alternative.
     @param as_of (AsOf | None): keep only traces effective by its valid time and written by its known time, each with
         the status it had then.
-    @return (tuple[list[DecisionTrace], set[str]]): the matching traces, by nearest named entity then id, and the
-        ids of those reached through a step.
+    @return (tuple[list[DecisionTrace], set[str]]): the matching traces, by nearest named entity, those not reversed
+        first, then id, and the ids of those reached through a step.
     """
     if not relation_ids and not dist:
         return [], set()
@@ -2155,19 +2155,28 @@ async def _collect_decisions(
         _ops._traces_touching_relations(graph.store, ns, sorted(relation_ids)),
         _ops._traces_naming_entities(graph.store, ns, sorted(dist)),
     )
-    traces = sorted(
-        await _ops.get_traces(graph.store, ns, sorted(set(stepped) | named)), key=lambda t: (_nearest(t, dist), t.id)
-    )
-    visible = [
-        t if as_of is None else _ops.trace_as_of(t, as_of)
+    traces = _traces_at(await _ops.get_traces(graph.store, ns, sorted(set(stepped) | named)), as_of)
+    return sorted(traces, key=lambda t: (_nearest(t, dist), t.status == "reversed", t.id)), set(stepped)
+
+
+def _traces_at(traces: list[DecisionTrace], as_of: AsOf | None) -> list[DecisionTrace]:
+    """Keep the decisions effective by a time and written by its known time, each with the status it had then.
+
+    @param traces (list[DecisionTrace]): the decisions as stored now.
+    @param as_of (AsOf | None): the time of the read, or None for now.
+    @return (list[DecisionTrace]): the decisions kept, in order.
+    """
+    if as_of is None:
+        return traces
+    return [
+        _ops.trace_as_of(t, as_of)
         for t in traces
-        if as_of is None or (_ops.effective_time(t) <= as_of.valid and _ops._known_by(t.created_at, as_of.known))
+        if _ops.effective_time(t) <= as_of.valid and _ops._known_by(t.created_at, as_of.known)
     ]
-    return visible, set(stepped)
 
 
 async def _decisions_at(graph: SelfGraph, ns: str, as_of: AsOf | None) -> list[DecisionTrace]:
-    """Read every decision of a namespace, or those effective by as_of and written by its known time.
+    """Read every decision of a namespace as it stood at a time (see _traces_at).
 
     @param graph (SelfGraph): the open graph.
     @param ns (str): the namespace to read.
@@ -2175,11 +2184,7 @@ async def _decisions_at(graph: SelfGraph, ns: str, as_of: AsOf | None) -> list[D
     @return (list[DecisionTrace]): the decisions, by id.
     """
     ids = [row["id"] async for rows in _ops.scan_nodes(graph.store, ns, L_TRACE) for row in rows]
-    return [
-        t
-        for t in await _ops.get_traces(graph.store, ns, ids)
-        if as_of is None or (_ops.effective_time(t) <= as_of.valid and _ops._known_by(t.created_at, as_of.known))
-    ]
+    return _traces_at(await _ops.get_traces(graph.store, ns, ids), as_of)
 
 
 def _decision_text(d: DecisionTrace) -> str:
@@ -2392,8 +2397,8 @@ async def _collect_passages(
     read: tuple[dict[str, list[dict]], dict[str, dict | None]] | None = None,
     texts_read: dict[str, list[tuple[str, str, str]]] | None = None,
     places: dict[str, tuple[object, object]] | None = None,
-) -> dict[str, str]:
-    """Gather the most query-relevant source passages behind the retrieved entities.
+) -> list[list[tuple[str, str]]]:
+    """Rank the source passages behind the retrieved entities that match the query.
 
     @param graph (SelfGraph): the open graph to read.
     @param ns (str): the namespace to read.
@@ -2410,8 +2415,9 @@ async def _collect_passages(
         version, so _passage_hits reads them once.
     @param places (dict[str, tuple[object, object]] | None): filled with the stored offsets of each chunk read, by id,
         so _attach_sources reads them once.
-    @return (dict[str, str]): passage texts and their chunk ids, most query-relevant first; a version replaced by a
-        newer one of its source (insert.text with replace_source) by then is skipped.
+    @return (list[list[tuple[str, str]]]): each distinct passage text with the chunk id of every copy, nearest copy
+        first, most query-relevant passage first; a version replaced by a newer one of its source (insert.text with
+        replace_source) by then is skipped.
     """
     rows_of, versions_of = read if read is not None else ({}, {})
     far = len(dist) + 1
@@ -2465,18 +2471,15 @@ async def _collect_passages(
         stats = _count_stats(terms, docs, stats)
     idf, avgdl = _weights(stats or (0, 0, {}))
     seen_texts.clear()
-    best: dict[str, tuple[float, int, str]] = {}
+    copies: dict[str, list[tuple[float, int, str]]] = {}
     for texts_by_version in retained:
         for sv, texts in texts_by_version.items():
             for section, text, cid in texts:
                 score = _passage_score(terms, pairs, idf, _passage_doc(section, text), avgdl)[0]
-                passage = _quoted(section, text)
-                key = (-score, sv_dist[sv], cid)
-                if score > 0 and (passage not in best or key < best[passage]):
-                    best[passage] = key
-        if len(best) > _MAX_PASSAGES:
-            best = dict(heapq.nsmallest(_MAX_PASSAGES, best.items(), key=lambda item: item[1]))
-    return {text: best[text][2] for text in sorted(best, key=best.__getitem__)}
+                if score > 0:
+                    copies.setdefault(_quoted(section, text), []).append((-score, sv_dist[sv], cid))
+    ranked = sorted((sorted(keys), text) for text, keys in copies.items())
+    return [[(text, cid) for _, _, cid in keys] for keys, text in ranked]
 
 
 def _quoted_stems(passage: str) -> set[str]:
@@ -2502,20 +2505,111 @@ def _quoted(section: str, text: str) -> str:
     return f"[section: {section}]\n{text}" if section else text
 
 
-def _fuse_passages(reached: dict[str, str], hits: list[SearchHit]) -> dict[str, str]:
+async def _superseded_passages(
+    graph: SelfGraph,
+    ns: str,
+    cids: list[str],
+    as_of: AsOf | None,
+    backing: dict[str, dict[str, set[str]]],
+    retired: dict[str, bool],
+    versions_of: dict[str, dict | None],
+    held: dict[str, list[tuple[str, str, str]]],
+) -> set[str]:
+    """Pick the chunks that back at least one relation or preference and only ones no longer valid at a time.
+
+    Evidence that names no chunk of its source version may come from any of them, so a fact it backs keeps every chunk
+    out while valid, and counts against a chunk only when the version has no other. A decision is never superseded.
+
+    @param graph (SelfGraph): the open graph.
+    @param ns (str): the namespace to read.
+    @param cids (list[str]): the chunk ids to judge.
+    @param as_of (AsOf | None): the time of the read, or None for now.
+    @param backing (dict[str, dict[str, set[str]]]): by source version, the facts each chunk id backs, those of evidence
+        that names no chunk under the version id; filled with the versions read here.
+    @param retired (dict[str, bool]): whether each relation or preference judged so far is no longer valid; filled with
+        the ones judged here.
+    @param versions_of (dict[str, dict | None]): the source versions already read by id, filled with the ones read here.
+    @param held (dict[str, list[tuple[str, str, str]]]): chunk texts already read by version, filled with the ones read
+        here.
+    @return (set[str]): the superseded chunk ids.
+    """
+    version_of = {cid: cid.rpartition(":chunk:")[0] for cid in cids}
+    versions = list(dict.fromkeys(version_of.values()))
+    if unread := [sv for sv in versions if sv not in backing]:
+        backing.update((sv, {}) for sv in unread)
+        missing = [sv for sv in unread if sv not in versions_of]
+        versions_of.update(await _ops._nodes_by_id(graph.store, ns, L_SOURCE_VERSION, missing))
+        sources = sorted({v["source_id"] for sv in unread if (v := versions_of.get(sv)) is not None})
+        any_of = {"source_id": sources, "source_version": unread}
+        for row in await _paged(partial(graph.store.match_nodes, ns, L_EVIDENCE, any_of=any_of)):
+            if lower(row["target_id"].partition(":")[0]) not in ("relation", "preference", "decision"):
+                continue
+            if as_of is not None and not _ops._known_by(from_iso(row.get("created_at")), as_of.known):
+                continue
+            sv, cid = row["source_version"], row.get("chunk_id") or ""
+            backing[sv].setdefault(cid if cid.startswith(f"{sv}:chunk:") else sv, set()).add(row["target_id"])
+    facts = {f for sv in versions for targets in backing[sv].values() for f in targets}
+    if unknown := sorted(f for f in facts if f not in retired and not lower(f).startswith("decision:")):
+        gone = await _ops.superseded_facts(graph.store, ns, unknown, as_of)
+        retired.update((f, f in gone) for f in unknown)
+    late = {
+        cid: sv
+        for cid, sv in version_of.items()
+        if (targets := backing[sv].get(cid, set()) | backing[sv].get(sv, set()))
+        and all(retired.get(f, False) for f in targets)
+    }
+    unplaced = [sv for cid, sv in late.items() if cid not in backing[sv]]
+    if missing := list(dict.fromkeys(sv for sv in unplaced if sv not in held)):
+        held.update(await _chunk_texts(graph, ns, missing))
+    return {cid for cid, sv in late.items() if cid in backing[sv] or len(held[sv]) == 1}
+
+
+async def _current_first(
+    passages: list[list[tuple[str, str]]], judge: Callable[[list[str]], Awaitable[set[str]]], judged: dict[str, bool]
+) -> dict[str, str]:
+    """Keep the best _MAX_PASSAGES passages, taking superseded ones only into the room the others leave.
+
+    @param passages (list[list[tuple[str, str]]]): the copies of each passage as text and chunk id, best first; a
+        passage is superseded when every copy is, else its first copy that is not stands for it.
+    @param judge (Callable[[list[str]], Awaitable[set[str]]]): picks the superseded ones among some chunk ids.
+    @param judged (dict[str, bool]): whether each chunk id is superseded, filled with the ones judged here.
+    @return (dict[str, str]): the passage texts kept and their chunk ids, the superseded ones last.
+    """
+
+    async def settle(cids: list[str]) -> None:
+        if unknown := [cid for cid in cids if cid not in judged]:
+            found = await judge(unknown)
+            judged.update((cid, cid in found) for cid in unknown)
+
+    kept: list[tuple[str, str]] = []
+    late: list[tuple[str, str]] = []
+    start, size = 0, _MAX_PASSAGES
+    while start < len(passages) and len(kept) < _MAX_PASSAGES:
+        page = passages[start : start + size]
+        await settle([copies[0][1] for copies in page])
+        await settle([cid for copies in page if judged[copies[0][1]] for _, cid in copies[1:]])
+        for copies in page:
+            current = next((copy for copy in copies if not judged[copy[1]]), None)
+            (late if current is None else kept).append(current or copies[0])
+        start, size = start + size, min(size * 4, _PAGE)
+    return dict([*kept, *late][:_MAX_PASSAGES])
+
+
+def _fuse_passages(reached: dict[str, str], hits: dict[str, str], superseded: Collection[str]) -> dict[str, str]:
     """Merge the passages behind the reached entities with the namespace's best passages by reciprocal rank fusion.
 
     @param reached (dict[str, str]): passage texts behind the reached entities and their chunk ids, best first.
-    @param hits (list[SearchHit]): the namespace's passage hits, best first.
+    @param hits (dict[str, str]): the namespace's best passage texts and their chunk ids, best first.
+    @param superseded (Collection[str]): the superseded chunk ids, which come after the others.
     @return (dict[str, str]): at most _MAX_PASSAGES passage texts and their chunk ids, best first, ties to the reached.
     """
     fused = dict(reached)
     scores = {text: 1.0 / (_RRF_K + rank + 1) for rank, text in enumerate(reached)}
-    for rank, hit in enumerate(hits):
-        text = _quoted(hit.passage.section, hit.passage.text)
-        fused.setdefault(text, hit.id)
+    for rank, (text, cid) in enumerate(hits.items()):
+        if text not in fused or fused[text] in superseded:
+            fused[text] = cid
         scores[text] = scores.get(text, 0.0) + 1.0 / (_RRF_K + rank + 1)
-    best = sorted(fused, key=lambda text: -scores[text])[:_MAX_PASSAGES]
+    best = sorted(fused, key=lambda text: (fused[text] in superseded, -scores[text]))[:_MAX_PASSAGES]
     return {text: fused[text] for text in best}
 
 
@@ -2581,12 +2675,39 @@ async def _rerank_scores(graph: SelfGraph, tier: str, query: str, texts: list[st
     return scores
 
 
-def _diversify(texts: list[str], scores: list[float], diversity: float) -> list[int]:
+def _late(record: ContextRecord) -> bool:
+    """Report whether a record states something no longer current: a superseded passage or a reversed decision.
+
+    @param record (ContextRecord): the record.
+    @return (bool): True when it is marked superseded or reversed.
+    """
+    return "superseded" in record.labels or "reversed" in record.labels
+
+
+def _hold_late(records: list[ContextRecord], nearness: Mapping[str, int]) -> list[ContextRecord]:
+    """Move superseded passages behind the other passages, and reversed decisions behind the others equally near.
+
+    @param records (list[ContextRecord]): the records in order.
+    @param nearness (Mapping[str, int]): each decision's rank by its nearest entity.
+    @return (list[ContextRecord]): the records, the rest in their given order.
+    """
+    groups = [r.kind if r.kind == "passage" else nearness.get(r.id) for r in records]
+    last = {group: i for i, (r, group) in enumerate(zip(records, groups, strict=True)) if not _late(r)}
+
+    def place(i: int) -> tuple[int, bool]:
+        late = _late(records[i])
+        return max(i, last.get(groups[i], i)) if late else i, late
+
+    return [records[i] for i in sorted(range(len(records)), key=place)]
+
+
+def _diversify(texts: list[str], scores: list[float], diversity: float, late: Sequence[bool]) -> list[int]:
     """Order texts by maximal marginal relevance, so one that repeats the words of a higher one moves down.
 
     @param texts (list[str]): the texts, best first.
     @param scores (list[float]): the relevance of each text, scaled to 0 to 1 over the list.
     @param diversity (float): the weight of word overlap against relevance, from 0 to 1.
+    @param late (Sequence[bool]): the texts no longer current, which never move another one down.
     @return (list[int]): the positions, best first; those past the first _MAX_DIVERSE keep their given order.
     """
     words = [_stems(_tokens(_code_words(text))) for text in texts]
@@ -2600,7 +2721,7 @@ def _diversify(texts: list[str], scores: list[float], diversity: float) -> list[
         best = max(left, key=lambda i: (1 - diversity) * relevance[i] - diversity * overlap[i])
         left.remove(best)
         picked.append(best)
-        for i in left:
+        for i in () if late[best] else left:
             shared = len(words[best] & words[i])
             if shared:
                 overlap[i] = max(overlap[i], shared / (len(words[best]) + len(words[i]) - shared))
@@ -2640,7 +2761,12 @@ async def _rerank(
         order = [
             group[i]
             for group in groups
-            for i in _diversify([records[j].text for j in group], [scores[j] for j in group], diversity)
+            for i in _diversify(
+                [records[j].text for j in group],
+                [scores[j] for j in group],
+                diversity,
+                [_late(records[j]) for j in group],
+            )
         ]
     return [records[i] for i in order]
 
@@ -2662,6 +2788,7 @@ async def _assemble(
     unsourced: Collection[str] = (),
     terms: frozenset[str] = frozenset(),
     late: Collection[str] = (),
+    superseded: Collection[str] = (),
 ) -> tuple[str, list[ContextRecord]]:
     """Select ordered context records under the prompt token budget.
 
@@ -2687,6 +2814,7 @@ async def _assemble(
         relations they tie with.
     @param late (Collection[str]): the entity ids only weak seeds reach; the relations that touch one, its
         preferences, and the decisions that name no other reached entity come after the others of all three kinds.
+    @param superseded (Collection[str]): the chunk ids of the passages to mark superseded.
     @return (tuple[str, list[ContextRecord]]): the budgeted prompt and its complete records.
     """
     lines: list[str] = []
@@ -2720,7 +2848,10 @@ async def _assemble(
         return True
 
     passage_cap = budget_tokens * _PASSAGE_BUDGET_PERCENT // 100
-    records = [ContextRecord(kind="passage", id=cid, text=text) for text, cid in passages.items()]
+    records = [
+        ContextRecord(kind="passage", id=cid, text=text, labels=["superseded"] if cid in superseded else [])
+        for text, cid in passages.items()
+    ]
     last: list[ContextRecord] = []
 
     far = len(dist) + 1
@@ -2806,6 +2937,7 @@ async def _assemble(
     records = [*records[: len(passages)], *lead, *records[len(passages) :], *last, *(r for r in nodes if r not in lead)]
     if rerank is not None and records:
         records = await rerank(records)
+    records = _hold_late(records, {d.id: _nearest(d, dist) for d in decisions})
     cut = False
     for record in records:
         if record.kind == "passage":
@@ -3107,12 +3239,29 @@ async def retrieve(
     read: tuple[dict[str, list[dict]], dict[str, dict | None]] = ({}, {})
     texts_read: dict[str, list[tuple[str, str, str]]] = {}
     places: dict[str, tuple[object, object]] = {}
-    passages = await _collect_passages(graph, ns, entities, dist, query_tokens, as_of, pairs, read, texts_read, places)
+    judged: dict[str, bool] = {}
+    judge = partial(
+        _superseded_passages,
+        graph,
+        ns,
+        as_of=as_of,
+        backing={},
+        retired={x.id: False for group in (relations, preferences) for x in group},
+        versions_of=read[1],
+        held=texts_read,
+    )
+    reached = await _collect_passages(graph, ns, entities, dist, query_tokens, as_of, pairs, read, texts_read, places)
+    passages = await _current_first(reached, judge, judged)
     if query is not None:
-        namespace_hits = await _passage_hits(
-            graph, ns, query_tokens, _MAX_PASSAGES, as_of, pairs=pairs, held=texts_read
+        copies: dict[str, list[tuple[str, str]]] = {}
+        hits = await _passage_hits(
+            graph, ns, query_tokens, sys.maxsize, as_of, pairs=pairs, held=texts_read, copies=copies
         )
-        passages = _fuse_passages(passages, namespace_hits)
+        ranked_hits = [
+            [(text, cid) for cid, text in sorted(copies[h.passage.text])] for h in hits if h.passage is not None
+        ]
+        found = await _current_first(ranked_hits, judge, judged)
+        passages = _fuse_passages(passages, found, {cid for cid, late in judged.items() if late})
     names = {e.id: _display_name(e) for e in entities}
     mentioned = {e for p in preferences for e in (p.subject_entity, p.value_entity, p.about_entity) if e}
     for d in decisions:
@@ -3151,6 +3300,7 @@ async def retrieve(
         {x.id for group in (relations, preferences, decisions) for x in group if x.id not in sources},
         terms,
         late,
+        {cid for cid, late in judged.items() if late},
     )
     await _attach_sources(graph, ns, records, sources, read, places)
     subgraph = Subgraph(entities=entities, relations=relations, preferences=preferences, decisions=decisions)
@@ -3240,6 +3390,7 @@ async def _passage_hits(
     pairs: Sequence[tuple[str, str]] = (),
     held: Mapping[str, list[tuple[str, str, str]]] | None = None,
     explain: bool = False,
+    copies: dict[str, list[tuple[str, str]]] | None = None,
 ) -> list[SearchHit]:
     """Score every quotable chunk in the namespace by BM25 against the query, one hit per text at its lowest chunk id.
 
@@ -3253,6 +3404,8 @@ async def _passage_hits(
     @param pairs (Sequence[tuple[str, str]]): the query's adjacent stem pairs, from _query_pairs, for the phrase bonus.
     @param held (Mapping[str, list[tuple[str, str, str]]] | None): chunk texts already read by version, not read again.
     @param explain (bool): give each hit the BM25 and phrase parts of its score.
+    @param copies (dict[str, list[tuple[str, str]]] | None): filled with the chunk id and quoted text of every chunk
+        that holds each hit's text.
     @return (list[SearchHit]): the best k passage hits, ties by chunk id.
     """
     terms, stats = _stems(query_tokens), None
@@ -3272,7 +3425,11 @@ async def _passage_hits(
                 if identity not in seen_texts:
                     docs.append(doc)
                     seen_texts.add(identity)
-                if (text not in found or cid < found[text][0]) and not terms.isdisjoint(doc[1]):
+                if terms.isdisjoint(doc[1]):
+                    continue
+                if copies is not None:
+                    copies.setdefault(text, []).append((cid, _quoted(section, text)))
+                if text not in found or cid < found[text][0]:
                     passage = SearchPassage(
                         source_id=versions[sv]["source_id"], source_version=sv, section=section, text=text
                     )
