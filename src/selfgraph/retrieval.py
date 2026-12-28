@@ -1432,8 +1432,32 @@ def _seed_parts(
     return parts
 
 
-def _weak_seeds(scored: list[tuple[Entity, float]], tier: str, tokens: set[str], short: set[str]) -> set[str]:
-    """Pick the seeds the query does not name that score below the best, when it names another seed.
+def _type_only_seeds(scored: list[tuple[Entity, float]], found: set[str]) -> set[str]:
+    """Pick the seeds matched only on their own type, when another seed holds a query word in its name or content.
+
+    Both are judged by whole words: every query token such a seed holds is a word of its type, and none is a word of its
+    name, aliases, or string properties, camelCase split.
+
+    @param scored (list[tuple[Entity, float]]): the entities the query matched, with their scores.
+    @param found (set[str]): the query tokens the entities were matched on.
+    @return (set[str]): the ids of those seeds, empty when no other seed holds such a word.
+    """
+    asked, typed, other = _stems(found), set(), False
+    for e, _ in scored:
+        content = _stems(_token_list(_code_words(_entity_text(e.model_copy(update={"type": ""})))))
+        folded, doc = _entity_doc(e)
+        if not content.isdisjoint(asked):
+            other = True
+        elif _stems(_matched(found, folded, _stems(doc))) <= _stems(_token_list(e.type)):
+            typed.add(e.id)
+    return typed if other else set()
+
+
+def _weak_seeds(
+    scored: list[tuple[Entity, float]], tier: str, tokens: set[str], short: set[str], found: set[str]
+) -> set[str]:
+    """Pick the seeds the query does not name that score below the best, when it names another seed, else those
+    matched only on their type, when another matches on its name or content (see _type_only_seeds).
 
     Embedding seeds are matched by meaning rather than by name, so none of them is weak.
 
@@ -1441,7 +1465,8 @@ def _weak_seeds(scored: list[tuple[Entity, float]], tier: str, tokens: set[str],
     @param tier (str): the seeding tier that ran.
     @param tokens (set[str]): the content tokens from the query.
     @param short (set[str]): the query's one-character tokens, which name an entity whose whole name equals one.
-    @return (set[str]): the weak seed ids, empty when the query names no seed.
+    @param found (set[str]): the query tokens the entities were matched on.
+    @return (set[str]): the weak seed ids.
     """
     if tier == "embeddings":
         return set()
@@ -1452,7 +1477,7 @@ def _weak_seeds(scored: list[tuple[Entity, float]], tier: str, tokens: set[str],
         if _plain(e.name) in short or any(spells(n, stems, _tokens) for n in (e.name, *e.aliases))
     }
     if not named:
-        return set()
+        return _type_only_seeds(scored, found)
     return {e.id for e, score in scored if score < scored[0][1] and e.id not in named}
 
 
@@ -2975,8 +3000,9 @@ async def retrieve(
     entity type the query names by alias or synonym; "embeddings" also ranks entities by the graph embedder and
     fuses the two rankings. While fewer than k entities seed, the preferences whose key and the decisions whose title,
     summary, or rationale holds a query stem seed the entities they name, and those decisions are collected (see
-    _record_seeds). When the query names a seed, the other matched entities that score below the best are weak: the
-    walk and the context take them last (see _weak_seeds).
+    _record_seeds). When the query names a seed, the other matched entities that score below the best are weak; when
+    it names none, those matched only on their type are, if another matches on its name or content. The walk and the
+    context take them last (see _weak_seeds).
     With entity_ids, those entities are the seeds at score 1.0, all of them whatever k is.
 
     Entities with at least HUB_DEGREE relations reached by the walk are listed in hubs, and a context line through
@@ -3040,7 +3066,7 @@ async def retrieve(
             graph, ns, query, k, seeds, asked, valid, ranked=ranked, lead=True
         )
         held_words = {e.id for e, _ in seeds_scored}
-        weak = _weak_seeds(seeds_scored, seed_tier, query_tokens, _short_tokens(query))
+        weak = _weak_seeds(seeds_scored, seed_tier, query_tokens, _short_tokens(query), seed_tokens)
         seeds_scored, matched = await _record_seeds(graph, ns, query_tokens, seeds_scored, k, as_of, asked, valid)
     seed_ids = [e.id for e, _ in seeds_scored]
     known = {e.id: e for e, _ in seeds_scored}
@@ -3120,7 +3146,7 @@ async def retrieve(
         marked,
         numbered,
         order,
-        seed_ids,
+        sorted(seed_ids, key=weak.__contains__) if seed_ids and seed_ids[0] in weak else seed_ids,
         {rid for c in conflicts for rid in c.relations},
         {x.id for group in (relations, preferences, decisions) for x in group if x.id not in sources},
         terms,

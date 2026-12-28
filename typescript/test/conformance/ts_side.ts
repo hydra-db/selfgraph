@@ -7622,6 +7622,8 @@ async function weakSeeds(graph: SelfGraph): Promise<Record<string, unknown>> {
     out[strategy] = { entities: result.subgraph.entities.map((e) => e.id), context: result.context };
     out[`${strategy}_all`] = (await g.retrieve("Quartz outage", { strategy })).context;
   }
+  await g.entities.create("listItems", "Thing", { aliases: ["item lister"] });
+  out.type_words = (await g.retrieve("things about an outage", { max_nodes: 6 })).context;
   return out;
 }
 

@@ -769,10 +769,13 @@ cursor carries the range as given, so pass the same range on every page.
    entity's relations whose type a query word names (`use` names `USES`) are
    followed first, so a hub's other relations never push them out. When the
    query spells a seed's name or alias, the other matched entities that score
-   below the best are weak (except with embedding seeds): they are walked last,
-   into the room `max_nodes` leaves, and the relations, preferences, and
-   decisions only they reach come after all the others in the context. PageRank
-   ranking gives them almost no restart weight.
+   below the best are weak (except with embedding seeds). When it spells none,
+   the entities matched only on their own type (`function` in `which function
+   charges a card`) are weak if another one holds a query word in its name or
+   content. Weak entities stay in `seeds` but are walked last, into the room
+   `max_nodes` leaves, and the relations, preferences, and decisions only they
+   reach come after all the others in the context. PageRank ranking gives them
+   almost no restart weight.
 3. **Assemble.** Order source passages by relevance and graph records by
    distance from the seeds or by rank.
    Among equally close relations, those of the best-ranked seed come

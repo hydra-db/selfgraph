@@ -7134,6 +7134,8 @@ async def weak_seeds(graph):
         result = await g.retrieve("Quartz outage", strategy=strategy, max_nodes=9, budget_tokens=80)
         out[strategy] = {"entities": [e.id for e in result.subgraph.entities], "context": result.context}
         out[f"{strategy}_all"] = (await g.retrieve("Quartz outage", strategy=strategy)).context
+    await g.entities.create("listItems", "Thing", aliases=["item lister"])
+    out["type_words"] = (await g.retrieve("things about an outage", max_nodes=6)).context
     return out
 
 
