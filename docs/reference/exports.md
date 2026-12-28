@@ -43,6 +43,7 @@ exported name appears on no page, or when a mark here is wrong.
 | `FactsInput`, `ParsedExtraction`, `ParsedRelationInput`, `ParsedPreferenceInput`, `ParsedDecisionTraceInput`, `ParsedEvidenceInput` (TypeScript) | Facts as `insert.facts` takes them, and the zod output types of `Extraction` and its items. |
 | `HeldFact` | An extracted fact whose quote failed the check, listed in `InsertResult.held` ([with an LLM](../inserting.md#with-an-llm)). |
 | `SyncResult`, `SyncedSource` | The result of a folder sync and one file of it ([keeping a folder in sync](../inserting.md#keeping-a-folder-in-sync)). |
+| `WaitingSource` | A source saved without its facts ([saving a text before its facts](../inserting.md#saving-a-text-before-its-facts)). |
 | `SyncStatus` (TypeScript) | The status of a `SyncedSource`. |
 | `DEFAULT_PROMPTS`, `PromptTemplate`, `ExtractionPrompts`, `ExtractionInstructions` | The built-in extraction prompts, one template, the overrides, and the domain guidance ([custom prompts](../inserting.md#custom-prompts)). |
 | `NERExtractor` | The extractor that runs without an LLM: spaCy in Python when installed, else regex ([without an LLM](../inserting.md#without-an-llm)). |

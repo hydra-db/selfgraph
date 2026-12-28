@@ -14,6 +14,7 @@ under Unreleased here.
 
 - `extraction="off"` on the graph stores texts with their passages and extracts nothing, to load many documents fast (#2085).
 - `readiness` and `check_readiness` report the graph's `tiers`, and the memory block that `selfgraph install` writes tells agents to check them before the first save (#1774).
+- `insert.text` takes `facts="later"` to save a text that `search` and `retrieve` find at once, and `insert.waiting` lists the sources without facts (#2184).
 
 ### Changed
 
