@@ -1037,6 +1037,44 @@ describe("LLM extraction through the AI SDK", () => {
     expect(() => new LLMExtractor(llm, { prompts: ok })).not.toThrow();
   });
 
+  it("warns when a graph opens with a provider that needs a key and has none, and fails at the call", async () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", undefined);
+    vi.stubGlobal("fetch", async () => {
+      throw new Error("no request expected");
+    });
+    const message =
+      "no API key for LLM provider anthropic: pass api_key in the llm config (or SELFGRAPH_LLM_API_KEY), " +
+      "or set the provider's ANTHROPIC_API_KEY variable";
+    try {
+      const { logged } = await captureLog(async () => {
+        const graph = new SelfGraph(new KuzuStore(":memory:"), { llm: { provider: "anthropic", model: "x" } });
+        try {
+          expect(await graph.entities.get("person:nobody")).toBeNull();
+        } finally {
+          await graph.close();
+        }
+      });
+      expect(logged).toEqual([`warning: ${message}`]);
+      const call = await captureLog(() =>
+        buildLlmClient({ provider: "anthropic", model: "x", max_retries: 0 })
+          .generate({ system: "", user: "hi", output: z.object({}) })
+          .catch((exc: unknown) => exc),
+      );
+      expect(call.result).toMatchObject({ code: "llm_auth_failed", message });
+      const quiet = await captureLog(() => {
+        expect(buildLlmClient({ provider: "openai", model: "m", api_key: "k" })).toMatchObject({ concurrency: 4 });
+        buildLlmClient({ provider: "ollama", model: "llama3" });
+        buildLlmClient({ provider: "anthropic", model: "x", base_url: "http://gateway.test" });
+        vi.stubEnv("ANTHROPIC_API_KEY", "sk-test");
+        buildLlmClient({ provider: "anthropic", model: "x" });
+      });
+      expect(quiet.logged).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("rejects an unknown provider, config key, or llm shape when built, and checks a client's output", async () => {
     for (const [config, error] of [
       [
@@ -1051,7 +1089,6 @@ describe("LLM extraction through the AI SDK", () => {
     ] as const) {
       expect(() => buildLlmClient(config as never)).toThrow(error);
     }
-    expect(buildLlmClient({ provider: "openai", model: "m" })).toMatchObject({ concurrency: 4 });
     expect(() => new SelfGraph(new KuzuStore(":memory:"), { llm: { provider: "nope", model: "x" } })).toThrow(
       ValidationError,
     );

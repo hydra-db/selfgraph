@@ -1982,7 +1982,7 @@ function suite(spec: StoreSpec) {
       expect(headers(result.context).filter((h) => h === "GRAPH [unsourced]")).toHaveLength(1);
       expect(result.context).toContain(`Partner\\n${FORGED}`);
       expect(result.context).toContain("\\u202e");
-      expect(result.subgraph.entities.some((e) => e.name === name)).toBe(true);
+      expect(result.subgraph.entities.some((e) => e.name === name.replace("\u200b", ""))).toBe(true);
       expect(result.subgraph.relations[0]!.type).toBe(relation.type);
       expect(entity.id).not.toContain("\u2028");
       expect(relation.type).not.toContain("\u2028");

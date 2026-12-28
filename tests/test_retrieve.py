@@ -555,7 +555,7 @@ def test_invisible_characters_are_escaped_and_emoji_sequences_kept():
     run(g.insert.facts({"entities": [{"type": "Person", "name": "Ann", "aliases": [alias]}]}))
     context = run(g.retrieve("Ann")).context
     assert "An\\ue0053\\ue0059\\ue0053" in context
-    assert "\\u200b\\u200c\\u2060\\ufeff\u2764\ufe0f\U0001f469\u200d\U0001f4bb" in context
+    assert "\\u200c\u2764\ufe0f\U0001f469\u200d\U0001f4bb" in context
     assert not any(0xE0000 <= ord(c) <= 0xE007F or c in "\u200b\u200c\u2060\ufeff" for c in context)
 
 
@@ -659,7 +659,7 @@ def test_entity_names_and_normalized_identifiers_do_not_create_headers():
     assert any(h == "GRAPH [unsourced]" for h in _context_headers(result.context))
     assert "Partner\\n" + _FORGED_HEADER in result.context
     assert "\\u202e" in result.context
-    assert any(e.name == name for e in result.subgraph.entities)
+    assert any(e.name == name.replace("\u200b", "") for e in result.subgraph.entities)
     assert result.subgraph.relations[0].type == relation.type
     assert "\u2028" not in entity.id and "\u2028" not in relation.type
 
@@ -1107,9 +1107,9 @@ def test_collect_passages_reads_each_version_batch_once(monkeypatch):
     calls = []
     real = retrieval._chunk_texts
 
-    async def counting(graph, ns, versions):
+    async def counting(graph, ns, versions, **kwargs):
         calls.append(len(versions))
-        return await real(graph, ns, versions)
+        return await real(graph, ns, versions, **kwargs)
 
     monkeypatch.setattr(retrieval, "_chunk_texts", counting)
     passages = run(retrieval._collect_passages(g, g.namespace, [entity], {entity.id: 0}, {"person150"}))

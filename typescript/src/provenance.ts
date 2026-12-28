@@ -1,7 +1,7 @@
 import { type Chunking, chunkBy, loadTokenizer } from "./chunking.js";
 import * as ids from "./ids.js";
 import { casefold } from "./internal/casefold.js";
-import { PY_WS_CLASS, pyJsonDumps, pyRepr, pyStr } from "./internal/py.js";
+import { cpLen, PY_WS_CLASS, pyJsonDumps, pyRepr, pyStr, pyStrip } from "./internal/py.js";
 import { toIso } from "./internal/time.js";
 import { childEdgeId, L_CHUNK, L_SOURCE, L_SOURCE_VERSION, R_HAS_CHUNK, R_HAS_VERSION } from "./labels.js";
 import {
@@ -11,12 +11,14 @@ import {
   type JsonObject,
   type ParsedEvidenceInput,
   type ParsedExtraction,
+  type QuoteAlignment,
   type QuoteCheck,
   type QuoteDrift,
 } from "./models.js";
 import { requireCleanEvidence } from "./ops.js";
 import type { GraphPrimitives, NodeRow } from "./protocols.js";
 import { evidenceOf } from "./serde.js";
+import { isUnstorable } from "./validate.js";
 
 /**
  * Serialize an insert's event_time and metadata the way a new source version stores them.
@@ -221,6 +223,25 @@ function findQuote(
 }
 
 /**
+ * Find a quote in a text, word for word first, then ignoring case and runs of whitespace.
+ *
+ * @param text (string): the text.
+ * @param quote (string): the quote as given.
+ * @return ([number, number, QuoteAlignment] | null): the start and end code-point offsets and how it matched, or null when the text does not hold it.
+ */
+export function locateQuote(text: string, quote: string): [number, number, QuoteAlignment] | null {
+  if (isUnstorable(quote)) return null;
+  const wanted = pyStrip(quote);
+  const at = text.indexOf(wanted);
+  if (at >= 0) {
+    const start = cpLen(text.slice(0, at));
+    return [start, start + cpLen(wanted), "exact"];
+  }
+  const found = findQuote(...folded(text), wanted, null, null);
+  return found === null ? null : [...found, "normalized"];
+}
+
+/**
  * Look for a stored quote until its places settle how it drifted.
  *
  * @param text (string): the folded text.
@@ -333,16 +354,18 @@ export async function checkQuotes(
     if (found === null) {
       const message = `quote ${pyRepr(ev.quote)} is not in the text of source ${pyRepr(sourceId)}; the relation was stored without it`;
       warnings.push({ ...insertWarning("quote_not_in_source", message), source_id: sourceId });
-      return { ...ev, quote: null, chunk_id: null, start_offset: null, end_offset: null };
+      return { ...ev, quote: null, chunk_id: null, start_offset: null, end_offset: null, alignment: null };
     }
     const [start, end] = found;
     const chunk = chunks.find((c) => c.start_offset <= start && end <= c.end_offset);
+    const quote = cps.slice(start, end).join("");
     return {
       ...ev,
-      quote: cps.slice(start, end).join(""),
+      quote,
       chunk_id: chunk === undefined ? null : ids.chunkId(version, chunk.index),
       start_offset: start,
       end_offset: end,
+      alignment: quote === ev.quote ? (ev.alignment ?? "exact") : "normalized",
     };
   };
   const relations = facts.relations.map((rel) => ({ ...rel, evidence: rel.evidence.map(locate) }));

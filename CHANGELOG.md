@@ -10,13 +10,25 @@ under Unreleased here.
 
 ## Unreleased
 
+### Added
+
+- `extraction="off"` on the graph stores texts with their passages and extracts nothing, to load many documents fast (#2085).
+
 ### Changed
 
+- `entity find`, `relation versions`, `preference versions`, and `maintenance duplicate-entities` print `{"items": [...], "next_cursor": null}` instead of a bare list, and `diff --timeline --json` always prints the object with `events`. `readiness` gives `counts` as null instead of `{}` when the store could not be read (#2013).
 - The Ossie export uses the keys of the published schema: `concepts` instead of `ontology`, and each concept's `name` instead of `concept` (#1942).
+- Derived ids drop seven more invisible characters, such as the Hangul filler U+3164, so a name holding one gets a new id. Stored names and aliases drop invisible characters too, and fuzzy matching no longer pairs words that only start alike, such as Austria and Australia (#1913).
 - An MCP token with a character outside ASCII fails at startup. A certification whose `until` is in the future or before its `at` fails with `invalid_argument`. In TypeScript, an unknown option to `SQLiteStore`, `Neo4jStore`, `CypherStore`, or `HydraDBStore` throws `unknown_key` (#1922).
 - With a schema that uses `parent`, the type filters of `entities.list`, `entities.iterate`, `entities.find`, and `search`, and `--type` on `export mermaid` and `export dot`, now also return the subtypes of the type you name (#1901).
 - The built-in relations prompt asks only for relationships the text states, in the direction it states them. With an LLM, the next insert or `sync` of a stored source extracts it again, and types outside your schema can appear more often. Upgrade every host that syncs the same graph together, or each will extract the other's sources again (#1975).
 - `check_answerable` counts a term as covered when a string property value holds it, so its verdict can change (#1956).
+- **Python:** `--prop`, `--set`, and `--param` fail with `invalid_argument` on a number too large for a float, such as `1e400`, instead of storing it as text (#2014).
+- `search -`, `retrieve -`, and `query -` read the query from stdin instead of using `-` as the query (#2014).
+
+### Fixed
+
+- `check_citations` reads a number with a superscript, subscript, or fraction as one number: `10²` is held by `10²`, and not by `102` or by a `10` and a `2` apart, and `1½` not by `11/2` (#1864).
 
 ## 0.4.0
 

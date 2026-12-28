@@ -26,7 +26,7 @@ from .models import (
 )
 
 if TYPE_CHECKING:
-    from .schema import Schema
+    from .schema import PropertySpec, Schema
 
 _log = logging.getLogger("selfgraph")
 
@@ -56,6 +56,17 @@ def _left_out(kind: str, name: str, fields: dict[str, Any]) -> None:
         _log.warning("ossie export: the %s of %s %s are left out", ", ".join(lost), kind, name)
 
 
+def _ossie_range(prop: PropertySpec) -> dict[str, list[str]]:
+    """Render a property's minimum and maximum as the constraints of its Ossie relationship.
+
+    @param prop (PropertySpec): the property.
+    @return (dict[str, list[str]]): the requires key with one expression per bound, or nothing.
+    """
+    bounds = ((">=", prop.minimum), ("<=", prop.maximum))
+    requires = [f"{_OSSIE_TYPES[prop.type]} {op} {bound}" for op, bound in bounds if bound is not None]
+    return {"requires": requires} if requires else {}
+
+
 def to_ossie(schema: Schema) -> dict[str, Any]:
     """Render a schema as an Apache Ossie ontology document (spec 0.3.0.dev0).
 
@@ -64,8 +75,9 @@ def to_ossie(schema: Schema) -> dict[str, Any]:
     its from types, one per to type (Any when it lists none), named by its type plus the to type when there are
     several; it is ManyToOne when from max_count is 1 and OneToOne when to max_count is 1 too. A relation type with
     no from types is left out, as Ossie declares a relationship under a concept. Relation properties, aliases,
-    synonyms, definitions, mappings, certified flags, required flags, min counts, and OneToMany multiplicities have
-    no Ossie form and are left out too; each omission is logged.
+    synonyms, definitions, mappings, certified flags, required flags, enums, patterns, min counts, and OneToMany
+    multiplicities have no Ossie form and are left out too; each omission is logged. A property's minimum and maximum
+    become requires expressions on its relationship.
 
     @param schema (Schema): the schema.
     @return (dict[str, Any]): the Ossie document; JSON is valid YAML, so it can be written as either.
@@ -86,6 +98,7 @@ def to_ossie(schema: Schema) -> dict[str, Any]:
                 "roles": [{"concept": _OSSIE_TYPES[prop.type]}],
                 "multiplicity": "ManyToOne",
                 "verbalizes": [f"{{{entity.name}}} has {prop.name} {{{_OSSIE_TYPES[prop.type]}}}"],
+                **_ossie_range(prop),
             }
             for prop in entity.properties
         ]
@@ -100,6 +113,8 @@ def to_ossie(schema: Schema) -> dict[str, Any]:
                 "definitions": entity.definitions,
                 "certified flag": entity.certified,
                 "required flags": any(p.required for p in entity.properties),
+                "enums": any(p.enum is not None for p in entity.properties),
+                "patterns": any(p.pattern is not None for p in entity.properties),
             },
         )
     for relation in schema.relations:
@@ -320,6 +335,7 @@ def facts_document(
                     start_offset=ev.start_offset,
                     end_offset=ev.end_offset,
                     confidence=ev.confidence,
+                    alignment=ev.alignment,
                 )
             )
             for _, ev in sorted(unique.items())

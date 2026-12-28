@@ -55,6 +55,7 @@ __all__ = [
     "DecisionTrace",
     "InsertResult",
     "InsertWarning",
+    "HeldFact",
     "Page",
     "PlanNode",
     "PlanRelation",
@@ -86,6 +87,7 @@ __all__ = [
     "ExtractionPrompts",
     "ParsedDocument",
     "RetrievalSeed",
+    "ScoreParts",
     "Subgraph",
     "RetrievalResult",
     "ContextData",
@@ -517,6 +519,7 @@ T = TypeVar("T")
 Stance = Literal["preference", "disinterest"]
 Status = Literal["active", "completed", "reversed"]
 Outcome = Literal["created", "updated", "unchanged"]
+QuoteAlignment = Literal["exact", "normalized"]
 
 
 class Evidence(BaseModel):
@@ -531,6 +534,11 @@ class Evidence(BaseModel):
         default=None, description="Where the quote ends, in characters into the source text."
     )
     confidence: float | None = Field(default=None, description="How sure the extractor was, from 0 to 1.")
+    alignment: QuoteAlignment | None = Field(
+        default=None,
+        description="How the quote matched the source text: exact, normalized when only case or whitespace differed, "
+        "or null when it was not checked.",
+    )
 
 
 class InsertWarning(BaseModel):
@@ -851,6 +859,9 @@ class GraphDiff(BaseModel):
     limitations: list[str] = Field(
         default_factory=lambda: ["Entity edits are not visible.", "Event time corrections are not visible."]
     )
+    limitation_codes: list[str] = Field(
+        default_factory=lambda: ["entity_edits_not_visible", "event_time_corrections_not_visible"]
+    )
     next_cursor: str | None = None
 
     def timeline(self) -> list[TimelineEvent]:
@@ -874,6 +885,17 @@ def no_outcomes() -> dict[str, dict[str, int]]:
     }
 
 
+class HeldFact(BaseModel):
+    kind: Literal["relation", "preference", "decision"] = Field(description="The kind of fact that was held.")
+    reason: Literal["quote_missing", "quote_too_short", "quote_not_found"] = Field(
+        description="Why its quote failed the check."
+    )
+    quote: str | None = Field(default=None, description="The quote the model gave, if any.")
+    fact: dict[str, JsonValue] = Field(description="The fact as extracted, with entities by name.")
+    source_id: str | None = Field(default=None, description="The source the fact was extracted from.")
+    chunk_id: str | None = Field(default=None, description="The chunk the fact was extracted from.")
+
+
 class InsertResult(BaseModel):
     source_id: str | None = Field(default=None, description="The source the facts were read from, if any.")
     source_version: str | None = Field(default=None, description="The version of the source text this insert stored.")
@@ -884,6 +906,9 @@ class InsertResult(BaseModel):
     decisions: list[DecisionTrace] = Field(default_factory=list, description="The decision traces written.")
     warnings: list[InsertWarning] = Field(
         default_factory=list, description="What went wrong or was changed, with a code each."
+    )
+    held: list[HeldFact] = Field(
+        default_factory=list, description="The extracted facts not written because their quote failed the check."
     )
     merges: list[MergeRecord] = Field(default_factory=list, description="The entity merges entity resolution made.")
     tiers: dict[str, str] = Field(
@@ -1242,6 +1267,7 @@ class EvidenceInput(InputModel):
     start_offset: Annotated[int | None, BeforeValidator(_evidence_offset)] = None
     end_offset: Annotated[int | None, BeforeValidator(_evidence_offset)] = None
     confidence: StrictFloat | None = None
+    alignment: QuoteAlignment | None = None
 
     _clean_source_id = _check(_require_no_control, "evidence source_id", "source_id")
 
@@ -1571,10 +1597,31 @@ class ParsedDocument(BaseModel):
     metadata: dict[str, JsonValue] = Field(default_factory=dict)
 
 
+class ScoreParts(BaseModel):
+    words: float | None = None
+    substring: float | None = None
+    phrase: float | None = None
+    embedding: float | None = None
+    rerank: float | None = None
+
+
 class RetrievalSeed(BaseModel):
     id: str
     score: float
     entity: Entity | None = None
+    parts: ScoreParts | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_parts(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Serialize the model, leaving out parts when the score was not explained.
+
+        @param handler (SerializerFunctionWrapHandler): pydantic's default serializer.
+        @return (dict[str, Any]): the serialized model.
+        """
+        data = handler(self)
+        if self.parts is None:
+            data.pop("parts", None)
+        return data
 
 
 class Subgraph(BaseModel):
@@ -1593,9 +1640,13 @@ class ContextEvidence(BaseModel):
     kind: ContextKind
     id: str
     text: str
+    labels: list[ContextLabel] = Field(default_factory=list)
     source_id: str | None = None
     source_version: str | None = None
     source_ids: list[str] = Field(default_factory=list)
+    metadata: dict[str, JsonValue] | None = None
+    start_offset: int | None = None
+    end_offset: int | None = None
 
 
 class ContextRecord(BaseModel):
@@ -1607,6 +1658,10 @@ class ContextRecord(BaseModel):
     source_id: str | None = None
     source_version: str | None = None
     source_ids: list[str] = Field(default_factory=list)
+    metadata: dict[str, JsonValue] | None = None
+    start_offset: int | None = None
+    end_offset: int | None = None
+    score: float | None = None
 
 
 class ContextData(BaseModel):
@@ -1681,6 +1736,19 @@ class SearchHit(BaseModel):
     matched: list[str] = Field(default_factory=list)
     entity: Entity | None = None
     passage: SearchPassage | None = None
+    parts: ScoreParts | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_parts(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Serialize the model, leaving out parts when the score was not explained.
+
+        @param handler (SerializerFunctionWrapHandler): pydantic's default serializer.
+        @return (dict[str, Any]): the serialized model.
+        """
+        data = handler(self)
+        if self.parts is None:
+            data.pop("parts", None)
+        return data
 
 
 class SearchResult(BaseModel):
@@ -1821,6 +1889,7 @@ class LintIssue(BaseModel):
         "type_off_schema",
         "missing_required_property",
         "property_type_mismatch",
+        "property_rule_violation",
         "endpoint_type_violation",
         "cardinality_violation",
         "unresolved_placeholder",
@@ -1837,8 +1906,9 @@ class Readiness(BaseModel):
     namespace: str
     reachable: bool
     error: str | None = None
+    error_code: str | None = None
     has_schema: bool
-    counts: dict[str, int | dict[str, int]] = Field(default_factory=dict)
+    counts: dict[str, int | dict[str, int]] | None = None
     lint: list[LintIssue] = Field(default_factory=list)
 
 

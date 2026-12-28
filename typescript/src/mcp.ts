@@ -29,6 +29,7 @@ import {
   type ExtractionInstructions,
   type ExtractionPrompts,
   type FactsInput,
+  type RetrievalSeed,
   Stance,
   Status,
   validationError,
@@ -281,7 +282,7 @@ const SCHEMA_ARGS =
   " supersede or llm above the server's, and schema cannot set a max_count while the mode in effect retires relations.";
 const INSERT_REPLY =
   " The reply lists the ids of the first 50 entities, relations, preferences, decisions, and merges, the first 50" +
-  " warnings with at least one of each code, and the first 50 of source_diff's kept, added, and retired, counts every" +
+  " held facts, the first 50 warnings with at least one of each code, and the first 50 of source_diff's kept, added, and retired, counts every" +
   " list in counts, and sets truncated when a list was cut; full_result returns every full record.";
 /**
  * Refuse write arguments that would loosen the server's policy under its tool profile.
@@ -379,15 +380,16 @@ function cutDiff(diff: Record<string, string[]>): Record<string, number> {
  * @param data (Record<string, unknown>): the insert result as JSON.
  * @param fullResult (boolean): return the result as is.
  * @return (Record<string, unknown>): the result with the first DEFAULT_PAGE_LIMIT ids of each record list, the first
- *   warnings (one per code), counts of each full list, and truncated true when a list was cut.
+ *   held facts, the first warnings (one per code), counts of each full list, and truncated true when a list was cut.
  */
 export function boundedInsert(data: Record<string, unknown>, fullResult = false): Record<string, unknown> {
   if (fullResult) return data;
   const counts: Record<string, unknown> = {};
   let truncated = false;
-  for (const key of [...INSERT_RECORDS, "warnings"] as const) {
+  for (const key of [...INSERT_RECORDS, "held", "warnings"] as const) {
     const list = data[key] as JsonList;
-    const kept = key === "warnings" ? firstWarnings(list) : list.slice(0, DEFAULT_PAGE_LIMIT).map((r) => r.id);
+    const page = list.slice(0, DEFAULT_PAGE_LIMIT);
+    const kept = key === "warnings" ? firstWarnings(list) : key === "held" ? page : page.map((r) => r.id);
     counts[key] = list.length;
     truncated ||= kept.length < list.length;
     data[key] = kept;
@@ -1353,7 +1355,8 @@ export const TOOLS: Tool[] = [
     description:
       "List the history stored in the known-time window (since, until], deletes included; entity edits are not visible. " +
       "entity keeps only the changes that involve that entity id, for what changed about it. timeline returns since, " +
-      "until, events (each {at, change, record}, oldest first), limitations and next_cursor instead of the lists. " +
+      "until, events (each {at, change, record}, oldest first), limitations, limitation_codes and next_cursor " +
+      "instead of the lists. " +
       "limit (default 50, also when null) pages the changes in timeline order; pass next_cursor back as cursor, " +
       "with the same since and entity, for the next page.",
     input: {
@@ -1387,9 +1390,11 @@ export const TOOLS: Tool[] = [
       "walk at hubs. Pass entity_ids (from find_entities) instead of query to start from those entities as the seeds. " +
       "context_format can be prompt (default), compact, markdown, or json. " +
       "numbered numbers each context record in its header (GRAPH #3 | ...) and lists it in evidence as {n, kind, id, " +
-      "text, source_id, source_version, source_ids}, continuing from the last number of this session, so cite records as " +
-      "[n] and check with check_citations. " +
+      "text, labels, source_id, source_version, source_ids, metadata, start_offset, end_offset}, continuing from the " +
+      "last number of this session, so cite records as [n] and check with check_citations. A passage's metadata is its " +
+      "source version's metadata, and its offsets place its chunk in the source text. " +
       "The result holds context, seeds as {id, score}, hubs, conflicts, tiers, and reason, so its size follows budget_tokens. " +
+      "explain gives each seed parts: words (BM25), substring, phrase, and embedding. " +
       "include_subgraph also returns subgraph (every collected record, bounded by max_nodes, not by budget_tokens), " +
       "each seed's entity, and context_records.",
     input: {
@@ -1414,6 +1419,7 @@ export const TOOLS: Tool[] = [
       include_subgraph: z.boolean().default(false),
       format: z.enum(["json", "mermaid"]).default("json"),
       at_commit: optStr,
+      explain: z.boolean().default(false),
     },
     run: async (g, a) => {
       const held = heldEvidence();
@@ -1437,6 +1443,7 @@ export const TOOLS: Tool[] = [
           rerank: a.rerank,
           diversity: a.diversity,
           context_format: a.context_format,
+          explain: a.explain,
         });
         if ((evidenceGraphs.get(held) ?? g) === g) held.push(...(result.evidence ?? []));
         return result;
@@ -1447,11 +1454,11 @@ export const TOOLS: Tool[] = [
         const diagram = subgraphMermaid(result.subgraph);
         if (a.include_subgraph) return { ...result, diagram };
         const { subgraph: _subgraph, context_records: _records, ...rest } = result;
-        return { ...rest, seeds: result.seeds.map(({ id, score }) => ({ id, score })), diagram };
+        return { ...rest, seeds: result.seeds.map(slimSeed), diagram };
       }
       if (a.include_subgraph) return result;
       const { subgraph: _subgraph, context_records: _records, ...rest } = result;
-      return { ...rest, seeds: result.seeds.map(({ id, score }) => ({ id, score })) };
+      return { ...rest, seeds: result.seeds.map(slimSeed) };
     },
   }),
   tool({
@@ -1476,7 +1483,8 @@ export const TOOLS: Tool[] = [
       "or passage. kinds limits the hit kinds and types the entity types, with their schema subtypes. seeds and " +
       "rerank are tiers as in retrieve. Use it to find ids for neighbors, find_path, or retrieve with entity_ids. " +
       "Decisions, preferences, and relations are not hits, so no hits does not mean the graph holds nothing on the " +
-      "topic: call retrieve for them. as_of, known_at, valid_from, valid_to, and valid_mode work as in retrieve.",
+      "topic: call retrieve for them. as_of, known_at, valid_from, valid_to, and valid_mode work as in retrieve. " +
+      "explain gives each hit parts: words (BM25), substring, phrase, embedding, and rerank.",
     input: {
       query: str,
       types: optList,
@@ -1489,6 +1497,7 @@ export const TOOLS: Tool[] = [
       valid_from: optStr,
       valid_to: optStr,
       valid_mode: z.enum(VALID_MODES).default("overlaps"),
+      explain: z.boolean().default(false),
     },
     run: (g, a) =>
       g.search(a.query, {
@@ -1502,6 +1511,7 @@ export const TOOLS: Tool[] = [
         valid_from: a.valid_from,
         valid_to: a.valid_to,
         valid_mode: a.valid_mode,
+        explain: a.explain,
       }),
   }),
   tool({
@@ -1723,6 +1733,16 @@ const graphScope = new AsyncLocalStorage<{ graph: SelfGraph | null }>();
  */
 function heldEvidence(): ContextEvidence[] {
   return evidenceScope.getStore() ?? sessionEvidence;
+}
+
+/**
+ * Keep a seed's id, score, and the parts of its score when explained, as retrieve returns seeds without include_subgraph.
+ *
+ * @param seed (RetrievalSeed): the seed.
+ * @return (Pick<RetrievalSeed, "id" | "score" | "parts">): the slim seed.
+ */
+function slimSeed({ id, score, parts }: RetrievalSeed): Pick<RetrievalSeed, "id" | "score" | "parts"> {
+  return parts ? { id, score, parts } : { id, score };
 }
 const evidenceTurns = new WeakMap<ContextEvidence[], Promise<unknown>>();
 const evidenceGraphs = new WeakMap<ContextEvidence[], SelfGraph>();

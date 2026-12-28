@@ -10,6 +10,9 @@ import {
 import { callTool, close, configure } from "../src/mcp.js";
 import { buildCli, forEachStore, freshGraphs, runCli, tempDir, tempKuzu } from "./helpers.js";
 
+const unplaced = ({ metadata: _m, start_offset: _s, end_offset: _e, score: _r, ...rest }: ContextRecord) => rest;
+const place = (r: ContextRecord) => [r.metadata, r.start_offset, r.end_offset, r.score];
+
 await forEachStore("context formats", (spec) => {
   const open = freshGraphs(spec, "context_formats");
   it("marks relations over a max_count as conflicts at read time", async () => {
@@ -128,7 +131,9 @@ await forEachStore("context formats", (spec) => {
         expect(result.context_records.length).toBeGreaterThan(0);
       }
       const structured = await graph.retrieve("who works at Acme", { budget_tokens: budget, context_format: "json" });
-      expect(JSON.parse(structured.context)).toEqual(structured.context_records);
+      expect(JSON.parse(structured.context)).toEqual(structured.context_records.map(unplaced));
+      const nulls = structured.context_records.map(() => [null, null, null, null]);
+      expect(structured.context_records.map(place)).toEqual(nulls);
     }
   });
 
@@ -194,7 +199,8 @@ await forEachStore("context formats", (spec) => {
 
     const structured = await retrieve({ context_format: "json" });
     const records = JSON.parse(structured.context);
-    expect(records).toEqual(structured.context_records);
+    expect(records).toEqual(structured.context_records.map(unplaced));
+    expect(structured.context_records.map(place)).toEqual(records.map(() => [null, null, null, null]));
     expect(structured.context_records).toEqual(prompt.context_records);
     expect(structured.evidence).toEqual(prompt.evidence);
     expect(records[0]).toEqual({
@@ -306,12 +312,34 @@ await forEachStore("context formats", (spec) => {
     expect(found.get(rid)).toEqual(["notes/a.md", null, ["notes/a.md"]]);
     expect(found.get("person:ann-lee")).toEqual(["notes/a.md", null, ["notes/a.md", "notes/b.md"]]);
     expect(found.get("company:globex")).toEqual(["notes/a.md", null, ["notes/a.md"]]);
-    expect(now.evidence).toEqual(now.context_records.map(({ labels: _, ...rest }) => rest));
+    expect(now.evidence).toEqual(now.context_records.map(({ score: _, ...rest }) => rest));
 
     const earlier = await graph.retrieve("Ann Lee Globex", { as_of: before });
     expect(sources(earlier).get(rid)).toEqual(["notes/a.md", null, ["notes/a.md", "notes/b.md"]]);
     const structured = await graph.retrieve("Ann Lee Globex", { context_format: "json" });
-    expect(JSON.parse(structured.context)).toEqual(structured.context_records);
+    expect(JSON.parse(structured.context)).toEqual(structured.context_records.map(unplaced));
+  });
+
+  it("gives passages their source metadata and offsets and keeps labels on evidence", async () => {
+    const graph = open();
+    const facts = {
+      entities: [
+        { type: "Person", name: "Ann" },
+        { type: "Company", name: "Acme" },
+      ],
+      relations: [{ from_entity: "person:ann", type: "RUNS", to_entity: "company:acme" }],
+    };
+    const url = { url: "https://example.com/1" };
+    const text = "Ann runs Acme.";
+    const stored = await graph.insert.text(text, { source_id: "note-1", metadata: url, facts });
+    await graph.relations.certify(stored.relations[0]!.id, { by: "ops" });
+    const found = await graph.retrieve("who runs Acme", { numbered: true });
+    const passage = found.context_records.find((r) => r.kind === "passage")!;
+    expect([passage.metadata, text.slice(passage.start_offset!, passage.end_offset!)]).toEqual([url, text]);
+    const relation = found.context_records.find((r) => r.kind === "relation")!;
+    expect([relation.labels, relation.metadata, relation.start_offset]).toEqual([["certified"], null, null]);
+    expect(found.evidence!.map((e) => [e.id, e.labels])).toEqual(found.context_records.map((r) => [r.id, r.labels]));
+    expect(found.evidence!.find((e) => e.kind === "passage")!.metadata).toEqual(url);
   });
 });
 
@@ -332,6 +360,17 @@ it("selects the context format through the CLI and MCP", async () => {
   await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri: tempKuzu("sg-context-mcp-"), namespace: "context_mcp" });
   const found = await callTool("retrieve", { query: "unknown", context_format: "json" });
   expect(found).toMatchObject({ isError: false, result: { context: "[]" } });
+});
+
+it("gives numbered evidence its metadata, offsets, and labels through MCP", async () => {
+  await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri: tempKuzu("sg-place-mcp-"), namespace: "place_mcp" });
+  const url = { url: "https://example.com/1" };
+  await callTool("insert_text", { text: "Ann runs Acme.", source_id: "note-1", metadata: url });
+  const found = await callTool("retrieve", { query: "who runs Acme", numbered: true });
+  const evidence = (found.result as { evidence: ContextEvidence[] }).evidence;
+  const first = evidence.find((e) => e.kind === "passage")!;
+  expect([first.metadata, first.start_offset, first.end_offset]).toEqual([url, 0, 14]);
+  expect(evidence.every((e) => Array.isArray(e.labels))).toBe(true);
 });
 
 it("lists the sources of numbered evidence through MCP", async () => {

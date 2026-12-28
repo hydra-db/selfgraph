@@ -26,7 +26,7 @@ Cheapest tier first.
 
 | Capability | Tiers | Set with |
 |------------|-------|----------|
-| Extraction | `regex`, `spacy`, `llm` | `extraction=` on the graph |
+| Extraction | `off`, `regex`, `spacy`, `llm` | `extraction=` on the graph |
 | [Resolution](resolution.md) | `exact`, `default`, `fuzzy`, `llm` | `resolver=` on the graph or an insert |
 | [Contradictions](schema.md#contradictions) | `off`, `warn`, `supersede`, `llm` | `contradiction=` on the graph or a write |
 | [Retrieval seeds](retrieval.md#seeding-tiers) | `bm25`, `synonyms`, `embeddings` | `seeds=` on the graph or a `retrieve` |
@@ -57,7 +57,8 @@ not switch them on. Passing `provider=` makes its reranker available the same
 way: retrieval calls `provider.rerank` only where reranking would otherwise run
 `embeddings`, such as `level="max"`. The one exception is extraction:
 `insert.text` uses the LLM when one is passed, at any level. Pass
-`extraction="regex"` or `"spacy"` to keep it off.
+`extraction="regex"` or `"spacy"` to keep it off, or `"off"` to
+[extract nothing](inserting.md#without-extraction).
 
 **Cascade.** A higher tier runs the lower ones first and takes only what they
 could not decide. The `llm` resolver asks the model only about names in a middle
@@ -120,6 +121,9 @@ its `api_key` and `base_url` when it does not set them, so `--llm-api-key` and
 uses only its own settings. SDK callers can
 also pass existing client objects or create a library-backed embedder with
 `build_embedder` in Python or `buildEmbedder` in TypeScript.
+
+The `relations`, `preferences`, and `decisions` passes also take `quotes`. Set it to
+`true` to [check each fact against a quote](inserting.md#checking-facts-against-a-quote).
 
 The extraction passes use `llm` as their fallback. On the LLM extraction tier
 all four passes start enabled. Setting any pass to `enabled: true` selects LLM

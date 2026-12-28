@@ -109,6 +109,9 @@ const noControl = (label: string) =>
     return value;
   });
 
+export const QuoteAlignment = z.enum(["exact", "normalized"]);
+export type QuoteAlignment = z.output<typeof QuoteAlignment>;
+
 export interface Evidence {
   /** The source the fact was read from. */
   source_id: string;
@@ -124,6 +127,8 @@ export interface Evidence {
   end_offset: number | null;
   /** How sure the extractor was, from 0 to 1. */
   confidence: number | null;
+  /** How the quote matched the source text: exact, normalized when only case or whitespace differed, or null when it was not checked. */
+  alignment: QuoteAlignment | null;
 }
 
 export const EvidenceSchema = z.object({
@@ -134,6 +139,7 @@ export const EvidenceSchema = z.object({
   start_offset: optNumber,
   end_offset: optNumber,
   confidence: optNumber,
+  alignment: QuoteAlignment.nullable(),
 });
 
 export interface Entity {
@@ -519,6 +525,7 @@ export interface GraphDiff {
   entities_deleted: Tombstone[];
   relations_deleted: Tombstone[];
   limitations: string[];
+  limitation_codes: string[];
   next_cursor: string | null;
 }
 
@@ -534,6 +541,21 @@ export function noOutcomes(): Record<string, Record<Outcome, number>> {
       { created: 0, updated: 0, unchanged: 0 },
     ]),
   );
+}
+
+export interface HeldFact {
+  /** The kind of fact that was held. */
+  kind: "relation" | "preference" | "decision";
+  /** Why its quote failed the check. */
+  reason: "quote_missing" | "quote_too_short" | "quote_not_found";
+  /** The quote the model gave, if any. */
+  quote: string | null;
+  /** The fact as extracted, with entities by name. */
+  fact: JsonObject;
+  /** The source the fact was extracted from. */
+  source_id: string | null;
+  /** The chunk the fact was extracted from. */
+  chunk_id: string | null;
 }
 
 export interface InsertResult {
@@ -553,6 +575,8 @@ export interface InsertResult {
   decisions: DecisionTrace[];
   /** What went wrong or was changed, with a code each. */
   warnings: InsertWarning[];
+  /** The extracted facts not written because their quote failed the check. */
+  held: HeldFact[];
   /** The entity merges entity resolution made. */
   merges: MergeRecord[];
   /** The engine that ran, by capability, such as extraction. */
@@ -840,6 +864,7 @@ export const EvidenceInput = z.strictObject({
     if (value !== null) requireUnit("evidence confidence", value, true);
     return value;
   }),
+  alignment: nullable(QuoteAlignment),
 });
 export type EvidenceInput = DeepReadonly<z.input<typeof EvidenceInput>>;
 export type ParsedEvidenceInput = z.output<typeof EvidenceInput>;
@@ -1098,10 +1123,19 @@ export interface ParsedDocument {
   metadata: JsonObject;
 }
 
+export interface ScoreParts {
+  words: number | null;
+  substring: number | null;
+  phrase: number | null;
+  embedding: number | null;
+  rerank: number | null;
+}
+
 export interface RetrievalSeed {
   id: string;
   score: number;
   entity: Entity | null;
+  parts?: ScoreParts;
 }
 
 export interface Subgraph {
@@ -1116,9 +1150,13 @@ export interface ContextEvidence {
   kind: "passage" | "relation" | "preference" | "decision" | "entity";
   id: string;
   text: string;
+  labels?: ContextLabel[];
   source_id: string | null;
   source_version: string | null;
   source_ids: string[];
+  metadata?: JsonObject | null;
+  start_offset?: number | null;
+  end_offset?: number | null;
 }
 
 export type CitationEvidence =
@@ -1140,6 +1178,10 @@ export interface ContextRecord {
   source_id: string | null;
   source_version: string | null;
   source_ids: string[];
+  metadata?: JsonObject | null;
+  start_offset?: number | null;
+  end_offset?: number | null;
+  score?: number | null;
 }
 
 export interface ContextData {
@@ -1197,6 +1239,7 @@ export interface SearchHit {
   matched: string[];
   entity: Entity | null;
   passage: SearchPassage | null;
+  parts?: ScoreParts;
 }
 
 export interface SearchResult {
@@ -1315,6 +1358,7 @@ export interface LintIssue {
     | "type_off_schema"
     | "missing_required_property"
     | "property_type_mismatch"
+    | "property_rule_violation"
     | "endpoint_type_violation"
     | "cardinality_violation"
     | "unresolved_placeholder"
@@ -1330,8 +1374,9 @@ export interface Readiness {
   namespace: string;
   reachable: boolean;
   error: string | null;
+  error_code: string | null;
   has_schema: boolean;
-  counts: Partial<ReadinessCounts>;
+  counts: ReadinessCounts | null;
   lint: LintIssue[];
 }
 

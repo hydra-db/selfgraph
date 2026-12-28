@@ -27,6 +27,7 @@ from ..models import (
     CodeSkip,
     CodeTotals,
     Extraction,
+    HeldFact,
     ImpactResult,
     InsertWarning,
     SourceDiff,
@@ -523,8 +524,9 @@ class Code:
         extraction = Extraction.model_validate(facts)
         extracted = None if same and not replace else await self._c.insert._llm_facts(text, source_id)
         notes: list[InsertWarning] = []
+        held: list[HeldFact] = []
         if extracted is not None:
-            more, notes = extracted
+            more, notes, held = extracted
             if self._c._redact is not None:
                 more, found, hidden = self._c._redact.mask_quotes(more)
                 secrets, private = secrets + found, private + hidden
@@ -541,6 +543,7 @@ class Code:
             extraction=None if extracted is None else "llm",
             replace_source=replace,
             restated=replace,
+            held_facts=held,
         )
         warnings.extend(result.warnings)
         return SyncedSource(

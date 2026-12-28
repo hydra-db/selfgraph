@@ -69,7 +69,14 @@ NOT_READY = {
     "counts": {"entities": 0, "relations": 0},
     "lint": [{"code": "orphan_entity", "count": 2, "sample": []}],
 }
-UNREACHABLE = {**NOT_READY, "reachable": False, "error": "connection refused", "counts": {}, "lint": []}
+UNREACHABLE = {
+    **NOT_READY,
+    "reachable": False,
+    "error": "connection refused",
+    "error_code": "store_unreachable",
+    "counts": None,
+    "lint": [],
+}
 PAGE = {"items": [ANN, KNOWS], "next_cursor": "c1"}
 PREF = {"id": "preference:1", "subject_entity": "person:ann", "key": "editor", "value_entity": "tool:x"}
 SOURCE = {

@@ -696,7 +696,7 @@ function suite(spec: StoreSpec): void {
         { type: "Person", name: "Ann", properties: { age: "unknown" } },
         { type: "Person", name: "Bob" },
         { type: "Company", name: "Acme" },
-        { type: "Company", name: "Globex" },
+        { type: "Company", name: "Globex", properties: { size: "xl" } },
       ],
       relations: [
         { from_entity: "person:ann", type: "WORKS_AT", to_entity: "company:acme" },
@@ -711,7 +711,7 @@ function suite(spec: StoreSpec): void {
     const schema = {
       entities: [
         { name: "Person", properties: [{ name: "age", type: "integer" as const, required: true }] },
-        { name: "Company" },
+        { name: "Company", properties: [{ name: "size", enum: ["s", "l"] }] },
       ],
       relations: [{ type: "WORKS_AT", from: { types: ["Person"], max_count: 1 }, to: { types: ["Company"] } }],
     };
@@ -719,6 +719,7 @@ function suite(spec: StoreSpec): void {
     expect(Object.fromEntries((await strict.readiness()).lint.map((i) => [i.code, [i.count, i.sample]]))).toEqual({
       missing_required_property: [1, ["person:bob"]],
       property_type_mismatch: [1, ["person:ann"]],
+      property_rule_violation: [1, ["company:globex"]],
       endpoint_type_violation: [1, [wrongWay]],
       cardinality_violation: [1, ["person:ann"]],
       unresolved_placeholder: [1, ["person:cy"]],
@@ -734,7 +735,7 @@ function suite(spec: StoreSpec): void {
     const bob = await g.entities.create("Bob", "Person");
     await g.decisions.create("Move office", { actor_entity: bob.id, event_time: "2099-01-01" });
     const report = await g.readiness();
-    expect(report.counts.decisions).toBe(1);
+    expect([report.error_code, report.counts?.decisions]).toEqual([null, 1]);
     expect(report.lint.filter((i) => i.code === "orphan_entity")).toEqual([]);
     expect((await g.decisions.list()).items.map((d) => d.title).sort()).toEqual([
       "Move office",
@@ -1315,12 +1316,24 @@ describe("trust rules without a store", () => {
 
   it("logs every schema field the Ossie export leaves out", async () => {
     const schema = {
-      entities: [{ name: "Company", aliases: ["Co"], certified: true }],
+      entities: [
+        {
+          name: "Company",
+          aliases: ["Co"],
+          certified: true,
+          properties: [
+            { name: "size", enum: ["s"], pattern: "." },
+            { name: "age", type: "integer" as const, minimum: 0, maximum: 9 },
+          ],
+        },
+      ],
       relations: [{ type: "OWNS", from: { types: ["Company"], min_count: 1 }, synonyms: ["holds"] }],
     };
-    const { logged } = await captureLog(() => toOssie(schema));
+    const { result, logged } = await captureLog(() => toOssie(schema));
+    const [size, age] = (result.concepts as Array<{ relationships: Array<{ requires?: string[] }> }>)[0]!.relationships;
+    expect([size!.requires, age!.requires]).toEqual([undefined, ["Integer >= 0", "Integer <= 9"]]);
     expect(logged.map((line) => line.slice(line.indexOf(": ") + 2))).toEqual([
-      "ossie export: the aliases, certified flag of entity type Company are left out",
+      "ossie export: the aliases, certified flag, enums, patterns of entity type Company are left out",
       "ossie export: the synonyms, min counts of relation OWNS are left out",
     ]);
   });
@@ -1331,13 +1344,15 @@ describe("readiness of an unreachable store", () => {
     const run = runCli(["--store", "neo4j", "--uri", "bolt://127.0.0.1:1", "readiness"], {
       env: { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined, SELFGRAPH_AUTH: "neo4j:x" },
     });
-    expect([run.code, (run.out as Readiness).reachable]).toEqual([1, false]);
+    const out = run.out as Readiness;
+    expect([run.code, out.reachable, out.error_code, out.counts]).toEqual([1, false, "store_unreachable", null]);
   });
 
   it("reports it instead of throwing", async () => {
     const g = new SelfGraph(new Neo4jStore("bolt://127.0.0.1:1", { auth: ["neo4j", "x"] }));
     const report = await g.readiness();
     expect([report.ready, report.reachable, report.store]).toEqual([false, false, "Neo4jStore"]);
+    expect([report.error_code, report.counts]).toEqual(["store_unreachable", null]);
     expect(report.error).toContain("127.0.0.1:1");
     await g.close();
   });
@@ -1376,7 +1391,8 @@ describe("agent trust over the CLI and MCP", () => {
     const ontology = join(dir, "ann.json");
     writeFileSync(ontology, JSON.stringify({ ...ANN_AT_ACME, relations: [worksAt("person:ann", "company:acme")] }));
     const rel = (cli(["insert", "facts", ontology]).out as { relations: Array<{ id: string }> }).relations[0]!;
-    expect((cli(["readiness"]).out as Readiness).counts.relation_types).toEqual({ WORKS_AT: 1 });
+    const ready = cli(["readiness"]).out as Readiness;
+    expect([ready.error_code, ready.counts?.relation_types]).toEqual([null, { WORKS_AT: 1 }]);
     expect((cli(["check-answerable", "where", "does", "Ann", "work"]).out as { verdict: string }).verdict).toBe(
       "answerable",
     );

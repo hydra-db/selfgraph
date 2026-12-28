@@ -75,7 +75,8 @@ Which extractor runs depends on what you configure:
 | Neither | The built-in regex pass. |
 
 `extraction=` on the graph pins the choice: `"regex"` or `"spacy"` keeps the LLM
-out of extraction even when `llm=` is set, and `"llm"` requires one. The result's
+out of extraction even when `llm=` is set, `"llm"` requires one, and `"off"`
+[extracts nothing](#without-extraction). The result's
 `tiers["extraction"]` names the engine that ran. See [tiers](tiers.md).
 
 ### Inserting the same text again
@@ -278,7 +279,7 @@ Each source gets one status:
 - `sync` also takes `instructions`, `prompts`, `schema`, `schema_mode`,
   `resolver`, and `contradiction`, passed to each `insert.text`.
 - Each extracted source version stores `extraction_fingerprint`, a digest of the
-  extraction settings: the tier (`regex`, `spacy`, `llm`, or `custom`), the
+  extraction settings: the tier (`off`, `regex`, `spacy`, `llm`, or `custom`), the
   chunking, and with an LLM each pass's model id and its prompts with the
   instructions and schema catalog filled in. Changing any of them, such as
   moving from `regex` to an LLM, makes the next sync extract an unchanged text
@@ -317,6 +318,11 @@ The API key comes from one of:
 - `SELFGRAPH_LLM_API_KEY`, which `from_env`, the CLI, and the MCP server read
   (`--llm-api-key` on the command line);
 - the provider's own variable, such as `GEMINI_API_KEY`.
+
+For `anthropic`, `openai`, `gemini`, `google`, `mistral`, `xai`, `deepseek`, and
+`groq` without a `base_url`, building the graph with none of these set logs one
+warning with the `llm_auth_failed` text. The graph still opens, and the first LLM
+call raises `llm_auth_failed`.
 
 `LLMConfig` holds `api_key` as a `SecretStr`, so printing, dumping, or logging the
 config shows `**********`. Read the key in clear with `config.api_key.get_secret_value()`
@@ -390,6 +396,53 @@ prompt asks for alternatives in `alternative_entities` and the outcome in
 `PREFERS` or `AVOIDS` relation to a typed entity becomes a preference (or
 disinterest) keyed by that entity's type.
 
+#### Checking facts against a quote
+
+By default a fact the model made up is stored like any other. Set `quotes` on an
+extraction pass to ask the model for a short quote with each fact and look for it
+in the chunk the model read. The check makes no extra LLM call.
+
+```python
+graph = SelfGraph(
+    store=store,
+    llm=llm,
+    llm_tasks={"relations": {"quotes": True}, "preferences": {"quotes": True}, "decisions": {"quotes": True}},
+)
+result = await graph.insert.text("Ann works at Acme.", source_id="note")
+for held in result.held:
+    print(held.reason, held.quote, held.fact)
+```
+
+A quote is found when it matches word for word, or when only case and whitespace
+differ. The relation's evidence, or that of each step of a decision, then has the
+quote in the text's own wording, its offsets, and `alignment`: `exact` or
+`normalized`. Preferences and decisions are checked too, but store no quote.
+
+A fact whose quote is not found is not written. It is returned in the result's
+`held` list with its `kind`, the `fact` with entities by name, the `quote` the
+model gave, the `source_id` and `chunk_id`, and a `reason`:
+
+| `reason` | Meaning |
+|----------|---------|
+| `quote_missing` | The model gave no quote. |
+| `quote_too_short` | The quote has fewer than 3 characters. |
+| `quote_not_found` | The chunk does not hold the quote outside a [repeated table header](#markdown). |
+
+- The check shows that the words are in the text, not that they state the fact.
+- Entities are not checked, so an entity can be stored with every fact about it held.
+- `held` can list a fact that is stored because another chunk or reply item gave a
+  quote that was found.
+- `held` is not stored. The number of held facts is logged at WARNING, which is all
+  `insert.extract` reports.
+- With `replace_source`, a held fact does not retire what older versions stated
+  between the same two entities. `insert.extract` does not return the held facts,
+  so storing its result with `insert.text(facts=..., replace_source=True)` can
+  still retire one an older version stated.
+- Turning `quotes` on or off changes the extraction settings, so the next
+  `insert.text` or `sync` of a stored text extracts it again.
+
+To store a held fact anyway, pass it to `insert.facts` with its own evidence.
+
 #### Your own client or extractor
 
 `llm` also takes your own client. It is any object with an async
@@ -418,6 +471,7 @@ run concurrently, so dispatch by `output`, not call order.
 | Relations | `RelationsOut` (`relations`) | `RelationOut`: `from_entity`, `type`, `to_entity`, optional `properties` and nullable `event_time`. |
 | Preferences | `PreferencesOut` (`preferences`) | `PreferenceOut`: `subject_entity`, `key`, `value_entity`; optional `stance` (default `preference`), nullable `about_entity` and `strength`. |
 | Decisions | `DecisionsOut` (`decisions`) | `DecisionOut`: `title`; optional nullable `actor_entity`, `summary`, `rationale`, `outcome_entity`, `status`, and arrays `alternative_entities` and `steps` (default empty). |
+| Relations, preferences, or decisions with `quotes` | `QuotedRelationsOut`, `QuotedPreferencesOut`, `QuotedDecisionsOut` | The plain item model's fields and an optional nullable `quote`. |
 | Decision steps | Nested in `DecisionOut.steps` | `StepOut`: `from_entity`, `type`, `to_entity`. |
 | Entity resolution (`resolver="llm"`) | `SameEntity` | `same`: a boolean. |
 | Contradiction judging (`contradiction="llm"`) | `Verdict` | `retired`: integer positions in the offered older facts, starting at 1; default empty. |
@@ -466,6 +520,8 @@ async def main():
 
 asyncio.run(main())
 ```
+
+It prints `person:ann`: the extractor resolves the name `Ann` to its id.
 
 The same local example in TypeScript uses the generic client signature:
 
@@ -549,6 +605,25 @@ graph = SelfGraph(
 
 Pass `prompts` and `instructions` to `SelfGraph(...)` or to one `insert.text`
 call. The call wins.
+
+### Without extraction
+
+`extraction="off"` stores a text with its source and passages and extracts
+nothing. `search` and `retrieve` still find and quote the passages. Use it to
+load many documents fast when you only need to find and quote text: without an
+LLM, the regex pass is most of the work of an insert and of the stored data.
+
+```python
+graph = SelfGraph(store=store, extraction="off")
+graph.insert.text("Jane works at Acme.", source_id="note")
+```
+
+The graph then holds no entities or relations from the text, so
+`entities.find`, `neighbors`, `find_path`, and the facts in `retrieve` have
+nothing to read. Facts passed with `facts=` are stored as always. To extract
+later, sync the same sources from a graph with another `extraction`: the
+settings changed, so each text is extracted. The other way round, a sync with
+`"off"` retires the facts that only those texts gave.
 
 ### Without an LLM
 
@@ -787,6 +862,8 @@ to `insert.text`, since extracted evidence cites the chunks of that source
 version. A failed chunk is logged at WARNING and its
 facts are missing, and a failure of every call raises `ExtractionError`, as in
 [When extraction fails](#when-extraction-fails).
+
+A fact held by the [quote check](#checking-facts-against-a-quote) is missing too.
 
 The facts carry the `extraction_fingerprint` of the settings that produced them,
 or `None` when a chunk failed. When `insert.text` stores them and the

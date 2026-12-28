@@ -91,6 +91,7 @@ from .models import (
     Evidence,
     EvidenceInput,
     Extraction,
+    HeldFact,
     InsertResult,
     InsertWarning,
     NamespaceInfo,
@@ -150,6 +151,7 @@ DECISION_CLEARABLE = (
 _MAX_ID_BYTES = 1024
 _PAGE = 500
 _BATCH = 1000
+_MAX_PAGE = 8000
 _TYPE_PREFIXES = 64
 _RELATION_ID_BATCH = 256
 _EXISTS_BATCH = 256
@@ -658,6 +660,7 @@ def evidence_from_inputs(
                 start_offset=ev.start_offset,
                 end_offset=ev.end_offset,
                 confidence=ev.confidence,
+                alignment=ev.alignment,
             )
         )
     return out
@@ -680,7 +683,7 @@ def relation_evidence(
 
 
 def _clean_text(value: _T) -> _T:
-    return cast(_T, _ids.normalize_text(value).strip()) if isinstance(value, str) else value
+    return cast(_T, _ids.clean_name(value)) if isinstance(value, str) else value
 
 
 def entity_type_key(etype: str, canonical: Callable[[str], str] | None = None) -> str:
@@ -766,21 +769,36 @@ def _alias_list(name: str, items: Iterable[str]) -> list[str]:
     return [a for a in aliases if not isinstance(a, str) or (a and casefold(a) != own)]
 
 
-async def _paged(fetch: Callable[..., Any], cap: int | None = None, page: int = _PAGE) -> list:
-    """Call a skip/limit list function page by page until it runs dry or reaches the cap.
+async def _paged(fetch: Callable[..., Any], page: int = _PAGE) -> list:
+    """Call a skip/limit list function page by page until it runs dry.
 
     @param fetch (Callable[..., Awaitable[list]]): the list call, given skip and limit as keywords.
-    @param cap (int | None): the most rows to read, or None for all.
-    @param page (int): the rows to read per call.
+    @param page (int): the rows to read in the first call; see _pages.
     @return (list): every row read, in store order.
     """
-    out: list = []
-    while cap is None or len(out) < cap:
-        batch = await fetch(skip=len(out), limit=page)
-        out.extend(batch)
-        if len(batch) < page:
-            break
-    return out
+    return [row async for rows in _pages(fetch, page) for row in rows]
+
+
+async def _pages(fetch: Callable[..., Any], page: int = _PAGE) -> AsyncIterator[list]:
+    """Yield the pages of a skip/limit list function, each twice as long as the last up to _MAX_PAGE.
+
+    A store sorts every match again for each page, so growing pages keep a long read from repeating that sort for
+    every few hundred rows. Only a page shorter than the first ends the read, as a server may cap a longer one.
+
+    @param fetch (Callable[..., Awaitable[list]]): the list call, given skip and limit as keywords.
+    @param page (int): the rows to read in the first call.
+    @return (AsyncIterator[list]): each non-empty page, in store order.
+    """
+    skip = 0
+    limit = page
+    while True:
+        rows = await fetch(skip=skip, limit=limit)
+        if rows:
+            yield rows
+        if len(rows) < page:
+            return
+        skip += len(rows)
+        limit = max(page, min(limit * 2, _MAX_PAGE))
 
 
 async def _keyset(fetch: Callable[[str | None, int], Awaitable[list]], page: int = _PAGE) -> AsyncIterator[list]:
@@ -938,6 +956,22 @@ async def _write_source_counts(runner: GraphPrimitives, ns: str, counts: Mapping
     if changed:
         await _precheck_edges(runner, ns, L_ENTITY, L_ENTITY, changed)
         await runner.create_edges(ns, L_ENTITY, L_ENTITY, changed)
+
+
+async def recount_sources(runner: GraphPrimitives, ns: str, targets: list[str]) -> dict[str, int]:
+    """Count the live sources of entities and relations from their stored evidence, and store what changed.
+
+    A retired relation keeps the count it was retired with.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param targets (list[str]): the entity and relation ids.
+    @return (dict[str, int]): the live source count of each id.
+    """
+    live = await _live_sources(runner, ns, await _nodes_where(runner, ns, L_EVIDENCE, "target_id", targets))
+    counts = {target: len(live.get(target, ())) for target in targets}
+    await _write_source_counts(runner, ns, counts)
+    return counts
 
 
 DIRECT = ""
@@ -1152,6 +1186,7 @@ async def _plan_evidence(
     held: Mapping[str, int] | None = None,
     count: bool = True,
     values: Sequence[Mapping[str, Any]] | None = None,
+    moving: bool = False,
 ) -> tuple[list[tuple[str, dict]], dict[str, int]]:
     """Find which evidence records are not stored yet and how many distinct sources each target then holds.
 
@@ -1176,6 +1211,8 @@ async def _plan_evidence(
     @param count (bool): count sources; False skips the reads for a caller that stores no count.
     @param values (Sequence[Mapping[str, Any]] | None): each item's stated values, as stated_values gives them; None
         for none.
+    @param moving (bool): the records already back another target, as in a merge, so one from a replaced source version
+        does not count.
     @return (tuple[list[tuple[str, dict]], dict[str, int]]): the records to write, and the source count of each target
         that gains a source.
     """
@@ -1201,6 +1238,11 @@ async def _plan_evidence(
             _dedup_list(pending[evid][1].source_id for evid in unstored),
             held or {},
         )
+    replaced: set[str | None] = set()
+    if count and moving:
+        rows = [{"source_version": ev.source_version} for evid, (_, ev, _) in pending.items() if evid not in stored]
+        versions = await _evidence_versions(runner, ns, rows)
+        replaced = {sv for sv, props in versions.items() if props.get("replaced_by")}
     records: list[tuple[str, dict]] = []
     counts: dict[str, int] = {}
     added: dict[str, list[str]] = {}
@@ -1221,7 +1263,7 @@ async def _plan_evidence(
         records.append((evid, props))
         added.setdefault(target, []).append(evid)
         sources = sources_of.setdefault(target, set())
-        if count and ev.source_id not in sources:
+        if count and ev.source_id not in sources and ev.source_version not in replaced:
             sources.add(ev.source_id)
             counts[target] = unread.get(target, 0) + len(sources)
     marks = [
@@ -1758,6 +1800,7 @@ async def upsert_entities(
     schema_types: Collection[str] = (),
     via: Mapping[str, Sequence[Iterable[str]]] | None = None,
     values: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
+    moving: bool = False,
 ) -> list[Entity]:
     """Insert-semantics upsert of many entities: keep stored names, record new surface forms as aliases, merge the rest.
 
@@ -1773,6 +1816,7 @@ async def upsert_entities(
         evidence (see evidence_via), by entity id; an entity not listed, or None, records direct statements.
     @param values (Mapping[str, Sequence[Mapping[str, Any]]] | None): the stated values of each record of each
         entity's evidence (see stated_values), by entity id; an entity not listed, or None, records the input's own.
+    @param moving (bool): the evidence moves from another entity (see _plan_evidence).
     @return (list[Entity]): each input's stored entity, in input order.
     """
     keyed = []
@@ -1802,6 +1846,7 @@ async def upsert_entities(
             for eid in eids
             for i in range(len(evidence))
         ],
+        moving=moving,
     )
 
     current: dict[str, Entity] = dict(stored)
@@ -1828,11 +1873,13 @@ async def upsert_entities(
         else:
             if etype not in schema_types:
                 etype = prev.type
-            merged_aliases = _alias_list(prev.name, [*prev.aliases, *ent.aliases, ename])
+            name = _clean_text(prev.name) or ename
+            merged_aliases = _alias_list(name, [*prev.aliases, *ent.aliases, ename])
             merged_external = {**prev.external_ids, **ent.external_ids}
             merged_properties = _merge_props(prev.properties, ent.properties)
             if (
                 etype == prev.type
+                and name == prev.name
                 and merged_aliases == prev.aliases
                 and merged_external == prev.external_ids
                 and _json_equal(merged_properties, prev.properties)
@@ -1844,7 +1891,7 @@ async def upsert_entities(
                 ns=ns,
                 id=eid,
                 type=etype,
-                name=prev.name,
+                name=name,
                 aliases=merged_aliases,
                 external_ids=merged_external,
                 properties=merged_properties,
@@ -2156,13 +2203,14 @@ async def update_entities(
             )
         if new_type not in schema_types:
             new_type = old.type
-        new_name = _clean_text(fields["name"]) if "name" in fields else old.name
+        old_name = _clean_text(old.name)
+        new_name = _clean_text(fields["name"]) if "name" in fields else old_name
         _validate_entity_identity(eid, new_type, new_name)
-        if not old.placeholder and _ids.slug(new_name) != _ids.slug(old.name):
+        if not old.placeholder and _ids.slug(new_name) != _ids.slug(old_name):
             renamed[eid] = new_name
         removed = {_clean_text(a) for a in fields.get("remove_aliases", ())}
         given = {casefold(_clean_text(a)) for a in (*old.aliases, *fields.get("aliases", ())) if isinstance(a, str)}
-        kept = [old.name] if eid in renamed and casefold(_clean_text(old.name)) not in given else []
+        kept = [old_name] if eid in renamed and casefold(old_name) not in given else []
         aliases = [
             a for a in _alias_list(new_name, [*old.aliases, *fields.get("aliases", ()), *kept]) if a not in removed
         ]
@@ -3944,11 +3992,11 @@ async def require_max_count(
 
 
 def _retired(edge: dict, by: str | None, at: datetime, known: datetime, *, in_place: bool = False) -> dict:
-    """Mark a relation version as no longer current because a newer relation superseded it.
+    """Mark a relation or preference version as no longer current.
 
     @param edge (dict): the edge row, current or already retired.
-    @param by (str | None): the id of the relation that superseded it, or None when relations.end ended it.
-    @param at (datetime): the superseding relation's effective time.
+    @param by (str | None): the relation, preference, or source version that superseded it, or None for an explicit end.
+    @param at (datetime): when the version ceased to be valid.
     @param known (datetime): when the retirement is written, for reads with known_at.
     @param in_place (bool): rewrite an already retired version under its own revision instead of adding one.
     @return (dict): the edge row with its version retired.
@@ -4167,11 +4215,11 @@ async def resettle_endpoints(
 ) -> int:
     """Settle again each max_count endpoint a deleted or moved relation sat at, as supersede would settle it now.
 
-    A relation that comes back is a new current revision. With in_place the retired version becomes current again
-    under its own revision, and one another relation still retires keeps its revision with the new pointer. A relation
-    only turns away no longer displaces the others, unless keep names it. With kept, the moved relations stay as
-    retired versions, so one that comes back starts no earlier than the latest end of a moved relation at its slot, or
-    of the moved relation its invalidated_by names.
+    A relation that comes back is a new revision, with a bounded interval when a future rival still displaces it.
+    With in_place the retired version becomes current again under its own revision, and one another relation still
+    retires keeps its revision with the new pointer. A relation only turns away no longer displaces the others,
+    unless keep names it. With kept, the moved relations stay as retired versions, so one that comes back starts no
+    earlier than the latest end of a moved relation at its slot, or of the moved relation its invalidated_by names.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
@@ -4243,10 +4291,18 @@ async def resettle_endpoints(
             for key, _ in _cap_slots(caps, edge["type"], edge["from_id"], edge["to_id"]):
                 until[key] = max(until.get(key, end), end)
     rows = []
+    starts: dict[str, datetime] = {}
     for edge in stale:
-        if edge["props"]["id"] in ended:
-            continue
         rel = _relation_of(edge)
+        slots = _cap_slots(caps, edge["type"], edge["from_id"], edge["to_id"])
+        start = max(
+            effective_time(rel),
+            ends_at.get(edge["props"].get("invalidated_by"), _NEVER),
+            *(until.get(k, _NEVER) for k, _ in slots),
+        )
+        starts[rel.id] = start
+        if rel.id in ended:
+            continue
         if in_place:
             props = {
                 **edge["props"],
@@ -4256,17 +4312,12 @@ async def resettle_endpoints(
                 "invalidated_known_at": None,
             }
         else:
-            slots = _cap_slots(caps, edge["type"], edge["from_id"], edge["to_id"])
             props = encode_relation_props(
                 ns=ns,
                 id=rel.id,
                 revision=rel.revision + 1,
                 properties=rel.properties,
-                event_time=max(
-                    effective_time(rel),
-                    ends_at.get(edge["props"].get("invalidated_by"), _NEVER),
-                    *(until.get(k, _NEVER) for k, _ in slots),
-                ),
+                event_time=start,
                 created_at=at,
                 is_current=True,
                 source_count=rel.source_count,
@@ -4278,6 +4329,13 @@ async def resettle_endpoints(
         edge = found[rid]
         if (by, to_iso(when)) != (edge["props"].get("invalidated_by"), edge["props"].get("invalidated_at")):
             gone = _retired(edge, by, when, at, in_place=in_place)
+            start = starts.get(rid)
+            previous_end = from_iso(edge["props"].get("invalidated_at"))
+            if kept and not in_place and start is not None and previous_end is not None and previous_end <= start:
+                if when <= start:
+                    continue
+                gone["props"]["event_time"] = to_iso(start)
+                restored += 1
             rows.append((gone["type"], gone["from_id"], gone["to_id"], gone["props"]))
     await _precheck_edges(runner, ns, L_ENTITY, L_ENTITY, rows)
     if rows:
@@ -4526,6 +4584,7 @@ async def upsert_relations(
     dry_run: bool = False,
     values: list[list[Mapping[str, Any]]] | None = None,
     replaces: Mapping[str, str | None] | None = None,
+    moving: bool = False,
 ) -> list[Relation]:
     """Insert-semantics upsert of many relations: merge properties, versioning on change, recording evidence.
 
@@ -4564,6 +4623,7 @@ async def upsert_relations(
     @param replaces (Mapping[str, str | None] | None): each stored relation the caller is about to delete to the input
         id it moves to, or None when nothing replaces it. One counts toward max_count only when it joins a relation
         that was already current, so the endpoint keeps the place it held.
+    @param moving (bool): the evidence moves from other relations (see _plan_evidence).
     @return (list[Relation]): each input's stored version, in input order.
     """
     inputs = []
@@ -4600,6 +4660,7 @@ async def upsert_relations(
         via=None if via is None else [records for *_, item in folded for records in item],
         held={rid: _relation_of(edge).source_count for rid, edge in stored.items()},
         values=[v for rid, *_ in keyed for v in gave[rid]],
+        moving=moving,
     )
     tracker, existing = await _contradiction_check(
         runner, ns, contradiction, caps, [(rtype, rel.from_entity, rel.to_entity) for _, rtype, rel, _ in keyed], drop
@@ -5770,21 +5831,34 @@ def _pick_as_of(edges: list[dict], decode: Callable[[dict], Any], as_of: AsOf, r
 
 
 def _retired_as_of(versions: list[_Version], as_of: AsOf) -> _Version | None:
-    """The newest version of a relation or preference retired by a point in time, as the graph knew it then.
+    """The effective version, or newest known if none started, with its first known retirement at or after it.
 
     @param versions (list[Relation | Preference]): every version of one relation or preference.
     @param as_of (AsOf): the valid time, and the time the graph knew it by.
-    @return (Relation | Preference | None): the newest version written by as_of.known, when its invalidation was
-        also written by then and happened at or before as_of.valid; None otherwise.
+    @return (Relation | Preference | None): the picked version with retirement metadata, if retired by as_of.
     """
-    known = [v for v in versions if _known_by(v.created_at, as_of.known)]
-    if not known:
+    ordered = sorted(
+        (_as_known(v, as_of.known) for v in versions if _known_by(v.created_at, as_of.known)),
+        key=lambda v: v.revision,
+    )
+    if not ordered:
         return None
-    newest = max(known, key=lambda v: v.revision)
-    ended = newest.invalidated_at
-    if not ended or not _known_by(newest.invalidated_known_at, as_of.known) or aware(ended) > as_of.valid:
-        return None
-    return _as_known(newest, as_of.known)
+    picked = next((v for v in reversed(ordered) if effective_time(v) <= as_of.valid), ordered[-1])
+    for version in ordered:
+        ended = version.invalidated_at
+        if version.revision < picked.revision or not ended or not _known_by(version.invalidated_known_at, as_of.known):
+            continue
+        if aware(ended) > as_of.valid:
+            return None
+        return picked.model_copy(
+            update={
+                "is_current": False,
+                "invalidated_at": ended,
+                "invalidated_by": version.invalidated_by,
+                "invalidated_known_at": version.invalidated_known_at,
+            }
+        )
+    return None
 
 
 async def relations_as_of(
@@ -6156,9 +6230,14 @@ async def _revision_to_correct(
             raise
         newest = version_of(edge)
         by = newest.invalidated_by and await _newest_edge(runner, ns, newest.invalidated_by, keep)
-        if not by or version_of(by).invalidated_by != oid:
+        if not by:
             raise
         await runner.lock_node(ns, *lock_on(newest))
+        if version_of(by).invalidated_by != oid and not (
+            kind == "preference"
+            and await _pending_preference_correction(runner, ns, cast(Preference, newest), when, revision)
+        ):
+            raise
         current = newest
     target = current.revision if revision is None else int(revision)
     edges = {_revision(e): e for e in await _typed_edge_versions(runner, ns, oid, keep)}
@@ -6313,42 +6392,134 @@ async def correct_preference(
     when, _, edge, was = await _revision_to_correct(runner, ns, pid, "preference", event_time, revision)
     same = to_iso(was.event_time) == to_iso(when)
     at = now() if same else await _write_correction(runner, ns, edge, was, when, L_PROFILE)
-    opposite = next(s for s in _STANCES if s != was.stance)
-    rival_id = _ids.preference_id(was.subject_entity, opposite, was.key, was.value_entity)
-    rivals = await _typed_edge_versions(runner, ns, rival_id, _is_preference_type)
-    mine = _preference_of(edge)
-    if not rivals:
-        return CorrectedPreference(preference=mine)
-    rival_edge = max(rivals, key=_revision)
-    rival = _preference_of(rival_edge)
+    groups = await _opposite_preference_versions(runner, ns, was)
+    if not groups:
+        return CorrectedPreference(preference=_preference_of(edge))
     versions = await _typed_edge_versions(runner, ns, pid, _is_preference_type)
     newest = max(versions, key=_revision)
     start = _run_start([_preference_of(e) for e in versions])
-    if rival.is_current:
-        revived = any(_revision(e) == rival.revision - 1 and e["props"].get("invalidated_by") == pid for e in rivals)
-        if not (revived and newest["props"]["is_current"] and start <= effective_time(rival)):
-            return CorrectedPreference(preference=mine)
-        rows = [_retired(newest, rival_id, effective_time(rival), at)]
-        changed = [pid]
-    elif rival.invalidated_by != pid:
-        return CorrectedPreference(preference=mine)
-    elif start > effective_time(rival):
-        if rival.invalidated_at is not None and aware(rival.invalidated_at) == start:
-            return CorrectedPreference(preference=mine)
-        rows = [_retired(rival_edge, pid, start, at)]
-        changed = [rival_id]
-    else:
-        ended = {"invalidated_at": None, "invalidated_by": None, "invalidated_known_at": None}
-        back = {**rival_edge["props"], **ended, "is_current": True, "revision": rival.revision + 1}
-        back.update(created_at=to_iso(at), event_time=to_iso(effective_time(rival)))
-        rows = [{**rival_edge, "props": back}, _retired(newest, rival_id, effective_time(rival), at)]
-        changed = sorted([pid, rival_id])
+    rows = _preference_correction_rows(groups, newest, start, at)
+    if not rows:
+        return CorrectedPreference(preference=_preference_of(edge))
+    changed = sorted({e["props"]["id"] for e in rows})
     written = [(e["type"], e["from_id"], e["to_id"], e["props"]) for e in rows]
     await _precheck_edges(runner, ns, L_PROFILE, L_ENTITY, written)
     await schedule(runner, ns, [props for *_, props in written])
     await runner.create_edges(ns, L_PROFILE, L_ENTITY, written)
     shown = next((e for e in rows if e["props"]["id"] == pid and _revision(e) == was.revision), edge)
     return CorrectedPreference(preference=_preference_of(shown), changed=changed)
+
+
+async def _opposite_preference_versions(runner: GraphPrimitives, ns: str, pref: Preference) -> dict[str, list[dict]]:
+    """Find versions of the opposite stance of the same subject, key and value, regardless of id.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param pref (Preference): the corrected preference.
+    @return (dict[str, list[dict]]): opposite preference versions grouped by stored id.
+    """
+    opposite = next(s for s in _STANCES if s != pref.stance)
+    fetch = partial(
+        runner.match_edges,
+        ns,
+        from_label=L_PROFILE,
+        to_label=L_ENTITY,
+        type=preference_edge_type(opposite),
+        from_id=pref.profile_id,
+        to_id=pref.value_entity,
+        equals={"subject_entity": pref.subject_entity, "key": pref.key},
+        order_by="id",
+    )
+    groups: dict[str, list[dict]] = {}
+    for rival_edge in await _paged(fetch):
+        groups.setdefault(rival_edge["props"]["id"], []).append(rival_edge)
+    return groups
+
+
+async def _pending_preference_correction(
+    runner: GraphPrimitives, ns: str, pref: Preference, when: datetime, revision: int | None
+) -> bool:
+    """Check whether the same correction still needs to settle an opposite preference after an interrupted write.
+
+    @param runner (GraphPrimitives): graph runner, with the preference's profile locked.
+    @param ns (str): namespace.
+    @param pref (Preference): the newest, already retired preference.
+    @param when (datetime): the requested event time.
+    @param revision (int | None): the revision to correct or None for the newest.
+    @return (bool): True only if the requested time is already written and further settlement is needed.
+    """
+    versions = await _typed_edge_versions(runner, ns, pref.id, _is_preference_type)
+    target = next((e for e in versions if _revision(e) == (pref.revision if revision is None else revision)), None)
+    if target is None or to_iso(_preference_of(target).event_time) != to_iso(when):
+        return False
+    groups = await _opposite_preference_versions(runner, ns, pref)
+    invalidator = groups.get(pref.invalidated_by or "")
+    if not invalidator:
+        return False
+    rival = _preference_of(max(invalidator, key=_revision))
+    if not (
+        rival.is_current
+        and rival.created_at == pref.invalidated_known_at
+        and any(_revision(e) == rival.revision - 1 and e["props"].get("invalidated_by") == pref.id for e in invalidator)
+    ):
+        return False
+    newest = max(versions, key=_revision)
+    start = _run_start([_preference_of(e) for e in versions])
+    return bool(_preference_correction_rows(groups, newest, start, now()))
+
+
+def _preference_correction_rows(
+    groups: dict[str, list[dict]], newest: dict, start: datetime, at: datetime
+) -> list[dict]:
+    """Resettle the opposite preferences affected by a corrected start, using their stored ids.
+
+    @param groups (dict[str, list[dict]]): opposite preference versions grouped by stored id.
+    @param newest (dict): newest edge of the corrected preference.
+    @param start (datetime): start of its current stretch.
+    @param at (datetime): when the correction was written.
+    @return (list[dict]): changed edge rows, with the corrected preference retired at most once.
+    """
+    pid = newest["props"]["id"]
+    rows = []
+    resumed: list[tuple[datetime, str]] = []
+    restored = False
+    for rival_id, rivals in sorted(groups.items()):
+        rival_edge = max(rivals, key=_revision)
+        rival = _preference_of(rival_edge)
+        effective = effective_time(rival)
+        if rival.is_current:
+            revived = any(
+                _revision(e) == rival.revision - 1 and e["props"].get("invalidated_by") == pid for e in rivals
+            )
+            if revived and start <= effective:
+                resumed.append((effective, rival_id))
+        elif rival.invalidated_by == pid:
+            if start > effective:
+                if rival.invalidated_at is None or aware(rival.invalidated_at) != start:
+                    rows.append(_retired(rival_edge, pid, start, at))
+            else:
+                back = {
+                    **rival_edge["props"],
+                    "invalidated_at": None,
+                    "invalidated_by": None,
+                    "invalidated_known_at": None,
+                    "is_current": True,
+                    "revision": rival.revision + 1,
+                    "created_at": to_iso(at),
+                    "event_time": to_iso(effective),
+                }
+                rows.append({**rival_edge, "props": back})
+                resumed.append((effective, rival_id))
+                restored = True
+    if resumed and (restored or newest["props"]["is_current"]):
+        effective, rival_id = min(resumed)
+        if not (
+            newest["props"].get("invalidated_by") == rival_id
+            and from_iso(newest["props"].get("invalidated_at")) == effective
+            and _preference_of(max(groups[rival_id], key=_revision)).is_current
+        ):
+            rows.append(_retired(newest, rival_id, effective, at))
+    return rows
 
 
 async def _versions(runner: GraphPrimitives, ns: str, source_id: str) -> list[dict]:
@@ -6623,16 +6794,35 @@ async def replace_source(
     return await _supersede_source(runner, ns, source_id, version, version, stale, at, known, restated, was_current)
 
 
-async def held_targets(runner: GraphPrimitives, ns: str, ids: Iterable[str], names: frozenset[str]) -> set[str]:
+async def restated_by_held(runner: GraphPrimitives, ns: str, ids: Iterable[str], facts: Sequence[HeldFact]) -> set[str]:
+    """List the relations, preferences, and decisions among some ids that link the same entities as a held fact.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param ids (Iterable[str]): the candidate ids.
+    @param facts (Sequence[HeldFact]): the held facts; each step of a held decision counts as one.
+    @return (set[str]): the candidates whose ends are all named by one held fact.
+    """
+    keys = ("from_entity", "to_entity", "subject_entity", "value_entity", "actor_entity", "outcome_entity")
+    held_rows = cast("list[dict[str, Any]]", [held.fact for held in facts])
+    rows = [row for fact in held_rows for row in (fact, *(fact.get("steps") or []))]
+    ends = {frozenset(row[key] for key in keys if (row.get(key) or "").strip()) for row in rows}
+    return await held_targets(runner, ns, ids, ends, every=True)
+
+
+async def held_targets(
+    runner: GraphPrimitives, ns: str, ids: Iterable[str], groups: Collection[frozenset[str]], every: bool = False
+) -> set[str]:
     """List the relations, preferences, and decisions among some ids that touch an entity with one of some names.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param ids (Iterable[str]): the candidate ids.
-    @param names (frozenset[str]): the entity names or aliases to look for, matched by canonical name.
+    @param groups (Collection[frozenset[str]]): sets of entity names or aliases to look for, matched by canonical name.
+    @param every (bool): list only the candidates whose every end has a name of one set.
     @return (set[str]): the candidates with an endpoint, subject, value, actor, or outcome of such a name.
     """
-    candidates = sorted(set(ids)) if names else []
+    candidates = sorted(set(ids)) if any(groups) else []
     traces = await _nodes_by_id(runner, ns, L_TRACE, candidates)
     ends: dict[str, set[str]] = {}
     for rid in candidates:
@@ -6641,13 +6831,17 @@ async def held_targets(runner: GraphPrimitives, ns: str, ids: Iterable[str], nam
         elif (edge := await runner.get_current_edge(ns, rid)) is not None:
             ends[rid] = {edge["props"].get("subject_entity") or edge["from_id"], edge["to_id"]}
     rows = await _nodes_by_id(runner, ns, L_ENTITY, sorted({e for held in ends.values() for e in held}))
-    held: dict[str, set[str]] = {}
-    named = set()
-    for eid, row in rows.items():
-        wanted = held.setdefault(row["type"], {_ids._canonical_name(row["type"], n) for n in names})
-        if any(_ids._canonical_name(row["type"], n) in wanted for n in [row["name"], *(row.get("aliases") or [])]):
-            named.add(eid)
-    return {rid for rid, held in ends.items() if held & named}
+    called = {
+        eid: {(row["type"], _ids._canonical_name(row["type"], n)) for n in [row["name"], *(row.get("aliases") or [])]}
+        for eid, row in rows.items()
+    }
+    types = {row["type"] for row in rows.values()}
+    found: set[str] = set()
+    for names in groups:
+        wanted = {(etype, _ids._canonical_name(etype, n)) for etype in types for n in names}
+        named = {eid for eid, own in called.items() if own & wanted}
+        found.update(rid for rid, held in ends.items() if held & named and (not every or held <= named))
+    return found
 
 
 async def remove_source(
@@ -6824,7 +7018,7 @@ async def _unstate(
         values = evidence_values(row)
         for key, value in values.get("properties", {}).items():
             kept.setdefault(row["target_id"], {}).setdefault(key, []).append(value)
-        named.setdefault(row["target_id"], set()).update(casefold(a) for a in values.get("aliases", []))
+        named.setdefault(row["target_id"], set()).update(casefold(_clean_text(a)) for a in values.get("aliases", []))
     gone = {t: v for t, v in gone.items() if v}
     rids = [t for t in gone if lower(t.partition(":")[0]) == "relation"]
     rows = []
@@ -6841,12 +7035,12 @@ async def _unstate(
     by_type: dict[str, list[tuple[str, dict]]] = {}
     for eid, node in (await _nodes_by_id(runner, ns, L_ENTITY, [t for t in gone if t not in rids])).items():
         said, also = gone[eid], kept.get(eid, {})
-        dropped = {casefold(a) for a in said.get("aliases", [])} - named.get(eid, set())
+        dropped = {casefold(_clean_text(a)) for a in said.get("aliases", [])} - named.get(eid, set())
         old = _stored_json(node, "properties_json", {}, dict)
         history = _stored_json(node, "history_json", [], list)
         props = {
             **node,
-            "aliases": [a for a in node.get("aliases") or [] if casefold(a) not in dropped],
+            "aliases": [a for a in node.get("aliases") or [] if casefold(_clean_text(a)) not in dropped],
             "properties_json": _dumps(_unstated(old, said.get("properties", {}), also, True)),
         }
         if history:
@@ -7170,28 +7364,29 @@ async def _restore_stances(
     ns: str,
     retired: list[dict],
     support: Callable[[list[str]], Awaitable[tuple[dict[str, list[dict]], Callable[[dict], bool]]]],
-    at: datetime,
+    at: datetime | None,
     known: datetime,
-) -> None:
-    """Bring back the opposite stances some source-retired preferences had superseded that are still stated.
+) -> list[str]:
+    """Bring back the opposite stances some retired or deleted preferences had superseded that are still stated.
 
-    One comes back as a new current revision that starts when the preference that superseded it was retired.
+    One comes back as a new current revision that starts when the preference that superseded it was retired, or at its
+    own start when that preference was deleted.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
-    @param retired (list[dict]): the edge rows of the preferences the source retired, read before.
+    @param retired (list[dict]): the edge rows of the retired or deleted preferences, read before.
     @param support (Callable): given ids, reads their evidence rows and whether a row still counts.
-    @param at (datetime): when the preferences were retired.
+    @param at (datetime | None): when the preferences were retired, or None when they were deleted.
     @param known (datetime): the timestamp of the write.
-    @return (None): nothing.
+    @return (list[str]): the ids of the preferences that came back.
     """
     stale = await _stale_stances(runner, ns, retired)
     if not stale:
-        return
+        return []
     ids = [edge["props"]["id"] for edge in stale]
     rows, active = await support(ids)
     hand = await _written_by_hand(runner, ns, ids, rows)
-    retired_at = {e["props"]["id"]: from_iso(e["props"].get("invalidated_at")) or at for e in retired}
+    ends = {e["props"]["id"]: from_iso(e["props"].get("invalidated_at")) or at for e in retired} if at else {}
     restored = [
         (
             edge["type"],
@@ -7201,7 +7396,7 @@ async def _restore_stances(
                 **edge["props"],
                 "revision": _revision(edge) + 1,
                 "event_time": to_iso(
-                    max(effective_time(_preference_of(edge)), retired_at.get(edge["props"].get("invalidated_by"), at))
+                    max(effective_time(_preference_of(edge)), ends.get(edge["props"].get("invalidated_by"), _NEVER))
                 ),
                 "created_at": to_iso(known),
                 "is_current": True,
@@ -7217,6 +7412,7 @@ async def _restore_stances(
     if restored:
         await schedule(runner, ns, [props for *_, props in restored])
         await runner.create_edges(ns, L_PROFILE, L_ENTITY, restored)
+    return [props["id"] for *_, props in restored]
 
 
 def _source_version_start(row: dict, history: list[dict[str, Any]]) -> datetime:
@@ -7428,42 +7624,46 @@ async def _supersede_source(
                 warnings.append(InsertWarning(code="fact_retired_by_source", message=message))
             continue
         edge = await runner.get_current_edge(ns, rid)
-        if edge is not None and _is_preference_type(edge["type"]):
-            await schedule(runner, ns, [{"id": rid, **ended}])
-            await runner.update_current_edge(ns, rid, {"is_current": False, **ended})
+        if edge is None and rid.lower().startswith(("relation:", "preference:")):
+            newest = await _newest_edge(runner, ns, rid, lambda t: _is_relation_type(t) or _is_preference_type(t))
+            end = None if newest is None else from_iso(newest["props"].get("invalidated_at"))
+            if newest is not None and not newest["props"]["is_current"] and end is not None and end > at:
+                edge = newest
+            elif (
+                newest is not None and not newest["props"]["is_current"] and newest["props"].get("invalidated_by") == by
+            ):
+                if restated and was_current:
+                    if not _is_relation_type(newest["type"]):
+                        continue
+                    displaced = await retired_by(runner, ns, [newest], {rid})
+                    ids = [rival["props"]["id"] for rival in displaced]
+                    if not ids or not await _stated_elsewhere(runner, ns, source_id, ids):
+                        continue
+                if _is_preference_type(newest["type"]):
+                    warnings.append(
+                        InsertWarning(code="fact_retired_by_source", message=f"preference {rid} was retired: {reason}")
+                    )
+                    stances.append(newest)
+                else:
+                    retired.append(rid)
+                    warnings.append(
+                        InsertWarning(code="fact_retired_by_source", message=f"relation {rid} was retired: {reason}")
+                    )
+        if edge is None:
+            continue
+        if _is_preference_type(edge["type"]):
+            gone = _retired(edge, by, at, known)
+            if edge["props"]["is_current"]:
+                await schedule(runner, ns, [{"id": rid, **ended}])
+                await runner.update_current_edge(ns, rid, {"is_current": False, **ended})
+            else:
+                rows_to_write = [(gone["type"], gone["from_id"], gone["to_id"], gone["props"])]
+                await _precheck_edges(runner, ns, L_PROFILE, L_ENTITY, rows_to_write)
+                await schedule(runner, ns, [gone["props"]])
+                await runner.create_edges(ns, L_PROFILE, L_ENTITY, rows_to_write)
             message = f"preference {rid} was retired: {reason}"
             warnings.append(InsertWarning(code="fact_retired_by_source", message=message))
-            stances.append(edge)
-            continue
-        if edge is None:
-            if rid.lower().startswith(("relation:", "preference:")):
-                newest = await _newest_edge(runner, ns, rid, lambda t: _is_relation_type(t) or _is_preference_type(t))
-                if (
-                    newest is not None
-                    and not newest["props"]["is_current"]
-                    and newest["props"].get("invalidated_by") == by
-                ):
-                    if restated and was_current:
-                        if not _is_relation_type(newest["type"]):
-                            continue
-                        displaced = await retired_by(runner, ns, [newest], {rid})
-                        ids = [rival["props"]["id"] for rival in displaced]
-                        if not ids or not await _stated_elsewhere(runner, ns, source_id, ids):
-                            continue
-                    if _is_preference_type(newest["type"]):
-                        warnings.append(
-                            InsertWarning(
-                                code="fact_retired_by_source", message=f"preference {rid} was retired: {reason}"
-                            )
-                        )
-                        stances.append(newest)
-                    else:
-                        retired.append(rid)
-                        warnings.append(
-                            InsertWarning(
-                                code="fact_retired_by_source", message=f"relation {rid} was retired: {reason}"
-                            )
-                        )
+            stances.append(gone)
             continue
         if not _is_relation_type(edge["type"]):
             continue
@@ -7783,6 +7983,22 @@ async def require_preference_identities(runner: GraphPrimitives, ns: str, prefer
         _require_same_preference(pid, identities[pid], given)
 
 
+async def _stands_again(runner: GraphPrimitives, ns: str, pref: Preference, source_id: str | None) -> bool:
+    """Tell whether an unchanged statement of a preference its opposite stance retired makes it current again.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param pref (Preference): the retired preference.
+    @param source_id (str | None): the source of an undated statement written after the retirement, or None.
+    @return (bool): True when the source never stated it before, or the preference that retired it was deleted.
+    """
+    if source_id is not None:
+        stated = {"target_id": pref.id, "source_id": source_id}
+        if not await runner.match_nodes(ns, L_EVIDENCE, equals=stated, limit=1):
+            return True
+    return pref.invalidated_by is not None and not await preference_exists(runner, ns, pref.invalidated_by)
+
+
 async def upsert_preference(
     runner: GraphPrimitives,
     ns: str,
@@ -7793,12 +8009,14 @@ async def upsert_preference(
     warnings: list[InsertWarning] | None = None,
     settle: bool = True,
     returned: Collection[str] = frozenset(),
+    source_id: str | None = None,
 ) -> Preference:
     """Insert-semantics upsert of a preference: merge properties, versioning on change.
 
     A preference an interrupted update left with no current version is written again from its newest version. One an
-    opposite stance retired stays retired unless the write changes it or names an event time after its retirement,
-    one a replaced source retired is current again, and a reasserted one does not inherit the retired event time.
+    opposite stance retired stays retired unless the write changes it, names an event time after its retirement, or,
+    with settle, is an undated statement from a source that never stated it or finds the opposite stance deleted. One
+    a replaced source retired is current again, and a reasserted one does not inherit the retired event time.
     One given a start a correction replaced keeps the corrected one (see correct_preference).
     With settle, a preference that becomes current settles with its opposite stance by effective time (see
     _settle_preference).
@@ -7812,6 +8030,7 @@ async def upsert_preference(
     @param settle (bool): retire the opposite stance and warn on other values; merges and unmerges turn it off.
     @param returned (Collection[str]): the ids the source states again after its current text dropped them, which come
         back even when unchanged (see returned_targets).
+    @param source_id (str | None): the source that states it, or None without one.
     @return (Preference): the stored version, still retired when the write left a retired one unchanged.
     """
     _validate_strength(pref.strength)
@@ -7863,12 +8082,16 @@ async def upsert_preference(
     )
     if same and current is not None and to_iso(current.event_time) == to_iso(event_time):
         return current
+    ended = base.invalidated_at if base is not None else None
+    undated = source_id if named is None and ended is not None and created_at >= ended else None
     if (
-        same
-        and base.invalidated_at is not None
+        base is not None
+        and same
+        and ended is not None
         and not (named is None and pid in returned)
         and not _by_source(base.invalidated_by)
-        and (named is None or aware(named) <= base.invalidated_at)
+        and (named is None or aware(named) <= ended)
+        and not (settle and await _stands_again(runner, ns, base, undated))
     ):
         return base
     written = await _write_preference_version(
@@ -7891,6 +8114,7 @@ async def upsert_preferences(
     warnings: list[InsertWarning] | None = None,
     settle: bool = True,
     returned: Collection[str] = frozenset(),
+    source_id: str | None = None,
 ) -> list[Preference]:
     """Insert-semantics upsert of many preferences, folding the inputs that share an id into one write.
 
@@ -7907,6 +8131,7 @@ async def upsert_preferences(
     @param warnings (list[InsertWarning] | None): receives the stance and value warnings.
     @param settle (bool): passed to upsert_preference, and drops inputs a later opposite stance overrides.
     @param returned (Collection[str]): passed to upsert_preference.
+    @param source_id (str | None): passed to upsert_preference.
     @return (list[Preference]): each written input's stored version, in input order.
     """
     folded: dict[str, PreferenceInput] = {}
@@ -7939,6 +8164,7 @@ async def upsert_preferences(
             warnings=warnings,
             settle=settle,
             returned=returned,
+            source_id=source_id,
         )
         for pid, pref in folded.items()
         if not settle or last[(pref.subject_entity, _ids.preference_key(pref.key), pref.value_entity)] == pref.stance
@@ -8209,7 +8435,7 @@ async def list_preferences(
 
 
 async def delete_preference(runner: GraphPrimitives, ns: str, pid: str) -> dict[str, int]:
-    """Delete a preference and all of its versions.
+    """Delete a preference and all of its versions, and bring back the opposite stance it retired when still stated.
 
     The count leaves out a version an entity delete wrote only to drop a deleted about_entity.
 
@@ -8222,8 +8448,14 @@ async def delete_preference(runner: GraphPrimitives, ns: str, pid: str) -> dict[
     versions = await _typed_edge_versions(runner, ns, pid, _is_preference_type)
     if not versions:
         raise NotFoundError("Preference", pid, namespace=ns)
+    await runner.lock_node(ns, L_PROFILE, versions[0]["from_id"])
     await _delete_evidence(runner, ns, pid)
     await runner.delete_edges(ns, pid)
+    support = partial(_source_support, runner, ns, "", None)
+    for back in await _restore_stances(runner, ns, versions, support, None, now()):
+        pref = await get_preference(runner, ns, back)
+        if pref is not None:
+            await _settle_preference(runner, ns, pref)
     return {**_NO_DELETES, "deleted_preference_versions": _authored_versions(versions)}
 
 
@@ -8447,6 +8679,7 @@ async def upsert_trace(
     created_at: datetime,
     create: bool = False,
     updated_at: datetime | None = None,
+    status_history: Sequence[StatusChange] = (),
 ) -> DecisionTrace:
     """Insert-semantics upsert of a decision trace and its structure.
 
@@ -8465,6 +8698,7 @@ async def upsert_trace(
     @param created_at (datetime): timestamp.
     @param create (bool): raise ConflictError, after every input is checked, when the trace already exists.
     @param updated_at (datetime | None): the update time to store, or None for created_at.
+    @param status_history (Sequence[StatusChange]): prior status changes to carry over when moving to a new id.
     @return (DecisionTrace): the stored trace.
     """
     _require_choice("decision status", status, _STATUSES)
@@ -8503,7 +8737,7 @@ async def upsert_trace(
         return existing
     made_at = existing.created_at if existing is not None else created_at
     stamp = updated_at or created_at
-    history = [] if existing is None else list(existing.status_history)
+    history = list(status_history if existing is None else existing.status_history)
     if existing is not None and existing.status != status:
         history.append(StatusChange(status=existing.status, at=stamp))
     props = encode_trace_props(

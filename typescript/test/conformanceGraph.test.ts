@@ -73,8 +73,10 @@ function expectSharedResults(ops: unknown, store: string): void {
     evidence_only: 0,
     explicit_id: 0,
   });
-  const located = (ops as { quotes_located: Record<string, { warnings: unknown[]; evidence: unknown[] }> })
-    .quotes_located;
+  const { extracted, ...located } = (
+    ops as { quotes_located: Record<string, { warnings: unknown[]; evidence: unknown[]; held?: unknown[] }> }
+  ).quotes_located;
+  expect(extracted?.held, "each extracted fact whose quote fails the check is held").toHaveLength(7);
   expect(
     Object.fromEntries(
       Object.entries(located).map(([name, row]) => [

@@ -38,7 +38,7 @@ const RESERVED = [
   "TypedDict",
 ];
 type Kind = "entity" | "relation";
-interface GeneratedPropertySpec {
+interface GeneratedPropertySpec extends Partial<ParsedPropertySpec> {
   name: string;
   type: PropertyType;
   required: boolean;
@@ -87,7 +87,7 @@ function render(symbol: string, name: string, kind: Kind, specs: readonly Parsed
     return spec.required ? `  ${key}: ${TYPES[spec.type]};` : `  ${key}?: ${TYPES[spec.type]} | null;`;
   });
   const properties = fields.length ? `{\n${fields.join("\n")}\n}` : "Record<string, JsonValue>";
-  const declarations = specs.map(({ name, type, required }) => `  ${JSON.stringify({ name, type, required })},`);
+  const declarations = specs.map(({ description, ...spec }) => `  ${JSON.stringify(spec)},`);
   const propertySpecs = declarations.length ? `[\n${declarations.join("\n")}\n]` : "[]";
   const entity = kind === "entity";
   const resource = entity ? "entities" : "relations";

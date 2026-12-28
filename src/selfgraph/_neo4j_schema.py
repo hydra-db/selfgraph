@@ -259,8 +259,8 @@ def _export_type(
     @param spec (EntityType | RelationType): the type; aliases are kept as an extra aliases key when present.
     @param scope (str): "node_type" or "relationship_type".
     @param constraints (list): the running constraints, extended with one per required property.
-    @param dropped (list[str]): the running list of dropped fields, extended with each json-typed property and each
-        field Neo4j has no counterpart for.
+    @param dropped (list[str]): the running list of dropped fields, extended with each json-typed property, value
+        rule, and field Neo4j has no counterpart for.
     @return (dict[str, Any]): the Neo4j type.
     """
     out: dict[str, Any] = {"label": label, "description": spec.description or ""}
@@ -273,6 +273,12 @@ def _export_type(
         {"type": "EXISTENCE", "property_names": [p.name], scope: label} for p in spec.properties if p.required
     )
     dropped.extend(f"{label}.{p.name} json type (exported as STRING)" for p in spec.properties if p.type == "json")
+    dropped.extend(
+        f"{label}.{p.name} {rule}"
+        for p in spec.properties
+        for rule in ("enum", "minimum", "maximum", "pattern")
+        if getattr(p, rule) is not None
+    )
     for field, value in (
         ("synonyms", spec.synonyms),
         ("mappings", getattr(spec, "mappings", None)),

@@ -4,6 +4,7 @@ import { LADDERS, type Level } from "../tiers.js";
 import { type EmbedderArg, type LLMArg, llmConfig, resolveLlm, withMaxTokens } from "./index.js";
 
 export const PASSES = ["entities", "relations", "preferences", "decisions"] as const;
+export const QUOTED_PASSES = ["relations", "preferences", "decisions"] as const;
 const EMBEDDING_TASKS = ["seeds", "rerank"];
 const TASKS = [...PASSES, "resolution", "contradiction", "seeds", "rerank"] as const;
 type Pass = (typeof PASSES)[number];
@@ -13,9 +14,10 @@ export interface LLMTask<Model = LLMArg> {
   enabled?: boolean;
   model?: Model;
   max_tokens?: number;
+  quotes?: boolean;
 }
 
-export type EmbeddingTask = Omit<LLMTask<EmbedderArg>, "max_tokens">;
+export type EmbeddingTask = Omit<LLMTask<EmbedderArg>, "max_tokens" | "quotes">;
 export type LLMTasks = Partial<
   Record<Pass | "resolution" | "contradiction", LLMTask> & Record<"seeds" | "rerank", EmbeddingTask>
 >;
@@ -36,18 +38,21 @@ export function checkLlmTasks(value: unknown): LLMTasks {
       throw new ValidationError("llm_tasks contains an unknown task", { code: "invalid_setting", field: "llm_tasks" });
     }
     const embedding = EMBEDDING_TASKS.includes(name);
-    const keys = embedding ? ["enabled", "model"] : ["enabled", "model", "max_tokens"];
+    const quoted = (QUOTED_PASSES as readonly string[]).includes(name);
+    const keys = ["enabled", "model", ...(embedding ? [] : ["max_tokens"]), ...(quoted ? ["quotes"] : [])];
     const limit = isObject(task) && "max_tokens" in task ? task.max_tokens : 1;
     if (
       !isObject(task) ||
       Object.keys(task).some((key) => !keys.includes(key)) ||
-      ("enabled" in task && typeof task.enabled !== "boolean") ||
+      ["enabled", "quotes"].some((key) => key in task && typeof task[key] !== "boolean") ||
       !Number.isSafeInteger(limit) ||
       (limit as number) < 1
     ) {
       const fields = embedding
         ? "enabled (boolean) and model"
-        : "enabled (boolean), model, and max_tokens (positive integer)";
+        : quoted
+          ? "enabled (boolean), model, max_tokens (positive integer), and quotes (boolean)"
+          : "enabled (boolean), model, and max_tokens (positive integer)";
       throw new ValidationError(`llm_tasks.${name} must be an object with optional ${fields} fields`, {
         code: "invalid_setting",
         field: `llm_tasks.${name}`,
@@ -134,7 +139,7 @@ export function resolvedPasses(
   return Object.fromEntries(
     Object.entries(extractionTasks(tasks, fallback, graph)).map(([name, model]) => [
       name,
-      { enabled: model !== null, model },
+      { enabled: model !== null, model, ...(tasks[name as Pass]?.quotes && { quotes: true }) },
     ]),
   );
 }

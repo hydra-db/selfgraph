@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections.abc import Awaitable, Callable, Iterator, Mapping
+from dataclasses import replace
 from datetime import datetime
 from itertools import combinations
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import AliasChoices, BaseModel, Field, PrivateAttr
 from pydantic import ValidationError as PydanticValidationError
@@ -35,6 +37,7 @@ from ..models import (
     Extraction,
     ExtractionInstructions,
     ExtractionPrompts,
+    HeldFact,
     InsertWarning,
     ParsedDocument,
     PreferenceInput,
@@ -45,8 +48,8 @@ from ..models import (
 )
 from ..protocols import LLMClient
 from ..schema import Schema, canonical_entity_type, canonicalize_types, render_schema_catalog
-from .chunking import Chunking, chunk_by
-from .prompts import check_prompts, effective_instruction, effective_prompt, render
+from .chunking import Chunk, Chunking, chunk_by
+from .prompts import QUOTE_INSTRUCTION, check_prompts, effective_instruction, effective_prompt, render
 
 __all__ = [
     "LLMExtractor",
@@ -59,6 +62,9 @@ __all__ = [
     "StepOut",
     "DecisionOut",
     "DecisionsOut",
+    "QuotedRelationsOut",
+    "QuotedPreferencesOut",
+    "QuotedDecisionsOut",
 ]
 
 
@@ -219,6 +225,38 @@ class DecisionsOut(BaseModel):
     decisions: list[DecisionOut]
 
 
+class QuotedRelationOut(RelationOut):
+    quote: str | None = None
+
+
+class QuotedRelationsOut(BaseModel):
+    relations: list[QuotedRelationOut]
+
+
+class QuotedPreferenceOut(PreferenceOut):
+    quote: str | None = None
+
+
+class QuotedPreferencesOut(BaseModel):
+    preferences: list[QuotedPreferenceOut]
+
+
+class QuotedDecisionOut(DecisionOut):
+    quote: str | None = None
+
+
+class QuotedDecisionsOut(BaseModel):
+    decisions: list[QuotedDecisionOut]
+
+
+_QUOTED: dict[str, tuple[type[BaseModel], Literal["relation", "preference", "decision"]]] = {
+    "relations": (QuotedRelationsOut, "relation"),
+    "preferences": (QuotedPreferencesOut, "preference"),
+    "decisions": (QuotedDecisionsOut, "decision"),
+}
+_MIN_QUOTE = 3
+
+
 _EntityOut = EntityOut
 _EntitiesOut = EntitiesOut
 _RelOut = RelationOut
@@ -369,7 +407,9 @@ class LLMExtractor(_WarningSink):
         check_prompts(prompts)
         check_prompts(call_prompts)
         self._llm = resolve_llm(llm) if isinstance(llm, str) else llm
-        self._models = extraction_models(check_llm_tasks(llm_tasks), self._llm, llm)
+        tasks = check_llm_tasks(llm_tasks)
+        self._models = extraction_models(tasks, self._llm, llm)
+        self._quoted = {name for name in _QUOTED if tasks.get(name, {}).get("quotes")}
         self._schema = schema
         self._source_id = source_id
         self._chunking = chunking
@@ -381,6 +421,7 @@ class LLMExtractor(_WarningSink):
         self._call_instructions = call_instructions
         self._warnings: list[InsertWarning] = []
         self.held: frozenset[str] | None = None
+        self.held_facts: list[HeldFact] = []
         entity_catalog, relation_catalog = render_schema_catalog(schema) if schema is not None else ("", "")
         self._catalogs = {"entities": entity_catalog, "relations": relation_catalog}
 
@@ -392,6 +433,8 @@ class LLMExtractor(_WarningSink):
         catalog = self._catalogs.get(object_type, "")
         if catalog:
             instruction = f"{instruction}\n\n{catalog}" if instruction else catalog
+        if object_type in self._quoted:
+            instruction = f"{instruction}\n\n{QUOTE_INSTRUCTION}" if instruction else QUOTE_INSTRUCTION
         return render(template, text=text, instructions=instruction, name=object_type)
 
     def settings(self) -> dict[str, Any]:
@@ -409,8 +452,56 @@ class LLMExtractor(_WarningSink):
             for kind, model in self._models.items()
         }
 
+    def _grounded(self, items: list[Any], kind: str, chunk: Chunk, chunk_id: str | None) -> list[Any]:
+        """Keep the items of one reply whose quote the chunk holds, citing it, and hold the others.
+
+        @param items (list[Any]): the extracted items, each with the quote the model gave.
+        @param kind (str): the extraction pass.
+        @param chunk (Chunk): the chunk the model read, without a repeated table header.
+        @param chunk_id (str | None): the chunk's id, or None without a source.
+        @return (list[Any]): the items to store.
+        """
+        from ..provenance import locate_quote
+
+        kept = []
+        for item in items:
+            quote = (item.quote or "").strip()
+            found = locate_quote(chunk.text, quote) if len(quote) >= _MIN_QUOTE else None
+            if found is None:
+                payload = json.dumps([item.quote, item.model_dump(exclude={"quote"})], ensure_ascii=False, default=str)
+                given, fact = json.loads(_ids._SURROGATE.sub("\ufffd", payload))
+                self.held_facts.append(
+                    HeldFact(
+                        kind=_QUOTED[kind][1],
+                        reason="quote_not_found"
+                        if len(quote) >= _MIN_QUOTE
+                        else "quote_too_short"
+                        if quote
+                        else "quote_missing",
+                        quote=given,
+                        fact=fact,
+                        source_id=self._source_id,
+                        chunk_id=chunk_id,
+                    )
+                )
+                continue
+            start, end, alignment = found
+            if chunk_id is not None and self._source_id is not None:
+                item = item.model_copy()
+                item._evidence = EvidenceInput(
+                    source_id=self._source_id,
+                    chunk_id=chunk_id,
+                    quote=chunk.text[start:end],
+                    start_offset=chunk.start_offset + start,
+                    end_offset=chunk.start_offset + end,
+                    alignment=alignment,
+                )
+            kept.append(item)
+        return kept
+
     async def extract(self, document: ParsedDocument) -> Extraction:
         self._warnings = []
+        self.held_facts = []
         chunks = chunk_by(document.text, self._chunking, self._sizes)
         if not chunks:
             return Extraction()
@@ -427,7 +518,11 @@ class LLMExtractor(_WarningSink):
             ("decisions", DecisionsOut, raw_decisions),
         ]
 
-        kinds = [entry for entry in kinds if self._models[entry[0]] is not None]
+        kinds = [
+            (kind, _QUOTED[kind][0] if kind in self._quoted else schema, sink)
+            for kind, schema, sink in kinds
+            if self._models[kind] is not None
+        ]
         if not kinds:
             return Extraction()
 
@@ -479,12 +574,15 @@ class LLMExtractor(_WarningSink):
             raise
         for chunk in chunks:
             cid = chunk_id(chunk)
-            for _kind, _schema, sink in kinds:
+            for kind, _schema, sink in kinds:
                 outcome = next(outcomes)
                 if isinstance(outcome, InsertWarning):
                     self._warnings.append(outcome)
                     continue
-                if cid is not None:
+                if kind in self._quoted:
+                    span = document.text[chunk.start_offset : chunk.end_offset]
+                    outcome = self._grounded(outcome, kind, replace(chunk, text=span), cid)
+                elif cid is not None:
                     outcome = [item.model_copy() for item in outcome]
                     for item in outcome:
                         item._evidence = EvidenceInput(source_id=self._source_id, chunk_id=cid)
@@ -504,6 +602,8 @@ class LLMExtractor(_WarningSink):
                 f"first: {self._warnings[0].message}"
             )
         log_partial_failures(self._warnings)
+        if self.held_facts:
+            _log.warning("held %d extracted fact(s) whose quote failed the check", len(self.held_facts))
         _log.debug(
             "LLM extraction: %d entities, %d relations from %d chunks (%d warnings)",
             len(facts.entities),

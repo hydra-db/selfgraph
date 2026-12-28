@@ -88,6 +88,7 @@ function suite(spec: StoreSpec) {
         start_offset: 1,
         end_offset: 2,
         confidence: 0.5,
+        alignment: null,
       },
     ]);
     for (const [bad, message] of [

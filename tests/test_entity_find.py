@@ -118,6 +118,62 @@ def test_names_insert_merges_and_accent_free_spellings_are_found():
         assert found(scanned) == found(run(g.entities.find(name)))
 
 
+def test_invisible_characters_are_dropped_from_stored_names_and_aliases():
+    g = fresh_graph("find")
+    joined = "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645"
+    entities = [
+        {"type": "Org", "name": "Zeta\u200bCorp", "aliases": ["Ze\u00adta\ufeff", "Z\u3164"]},
+        {"type": "Org", "name": joined},
+    ]
+    run(g.insert.facts({"entities": entities}))
+    run(g.insert.facts({"entities": [{"type": "Org", "name": "Zeta\u2060Corp"}]}))
+    stored = run(g.entities.get("org:zetacorp"))
+    assert (stored.name, sorted(stored.aliases)) == ("ZetaCorp", ["Z", "Zeta"])
+    for name in ("ZetaCorp", "Zeta\u200bCorp"):
+        assert [e.id for e in run(g.entities.list(name=name)).items] == ["org:zetacorp"]
+    assert "ZetaCorp" in run(g.retrieve("ZetaCorp")).context
+    assert [e.name for e in run(g.entities.list(name=joined)).items] == [joined]
+
+
+def test_writing_an_older_entity_again_cleans_its_stored_name():
+    g = fresh_graph("find")
+    run(g.entities.create("Alice", "Person"))
+    changes = {
+        "same": lambda n: g.insert.facts({"entities": [{"type": "Org", "name": f"{n}\u200bCorp"}]}),
+        "plain": lambda n: g.insert.facts({"entities": [{"type": "Org", "name": f"{n}Corp"}]}),
+        "update": lambda n: g.entities.update(f"org:{n}corp", properties={"size": 1}),
+    }
+    for name, write in changes.items():
+        eid = f"org:{name}corp"
+        run(g.entities.create(f"{name}Corp", "Org"))
+        fact = {"from_entity": "person:alice", "to_entity": eid, "type": "RUNS"}
+        rid = run(g.relations.create(**fact)).id
+        run(g.relations.certify(rid, by="ann"))
+        node = run(g.store.get_node(g.namespace, "Entity", eid))
+        run(g.store.upsert_node(g.namespace, "Entity", eid, {**node, "name": f"{name}\u200bCorp"}, extra_label="Org"))
+        assert run(g.entities.list(name=f"{name}Corp")).items == []
+        run(write(name))
+        (stored,) = run(g.entities.list(name=f"{name}Corp")).items
+        assert (stored.id, stored.name, stored.aliases) == (eid, f"{name}Corp", [])
+
+
+def test_the_combining_grapheme_joiner_stays_in_a_stored_name_but_not_in_its_id():
+    g = fresh_graph("find")
+    name = "\u05dc\u05b7\u034f\u05b4\u05dd"
+    stored = run(g.entities.create(name, "Place"))
+    assert (stored.name, stored.id) == (name, "place:\u05dc\u05b4\u05b7\u05dd")
+    assert [e.id for e in run(g.entities.list(name=name)).items] == [stored.id]
+
+
+def test_fuzzy_leaves_out_a_name_that_only_starts_alike():
+    g = fresh_graph("find")
+    for name in ("Austria", "Bank of Austria", "Microsoft"):
+        run(g.entities.create(name, "Place"))
+    assert run(g.entities.find("Australia", fuzzy=True)) == []
+    assert run(g.entities.find("Bank of Australia", fuzzy=True)) == []
+    assert [m.entity.id for m in run(g.entities.find("Microsft", fuzzy=True))] == ["place:microsoft"]
+
+
 def test_external_id_matches_exactly_by_system_and_id():
     g = graph()
     run(g.entities.update("person:ann-lee", external_ids={"crm": "42", "github": "ann"}))
@@ -172,13 +228,13 @@ def test_sync_client_finds_entities():
 
 def test_cli_entity_find(capsys, tmp_path):
     g = graph()
-    hits = cli(g, ["entity", "find", "ANN", "--type", "person"], capsys)
+    hits = cli(g, ["entity", "find", "ANN", "--type", "person"], capsys)["items"]
     assert [(m["entity"]["id"], m["matched"]) for m in hits] == [("person:ann", "name"), ("person:ann-lee", "alias")]
-    assert cli(g, ["entity", "find", "ann", "--limit", "1"], capsys)[0]["entity"]["id"] == "company:ann"
+    assert cli(g, ["entity", "find", "ann", "--limit", "1"], capsys)["items"][0]["entity"]["id"] == "company:ann"
     run(g.entities.update("person:ann", external_ids={"crm": "42"}))
-    by_id = cli(g, ["entity", "find", "--external-id", "crm=42"], capsys)
+    by_id = cli(g, ["entity", "find", "--external-id", "crm=42"], capsys)["items"]
     assert [(m["entity"]["id"], m["matched"]) for m in by_id] == [("person:ann", "external_id")]
-    fuzzy = cli(g, ["entity", "find", "Jonathon Smithers", "--fuzzy"], capsys)
+    fuzzy = cli(g, ["entity", "find", "Jonathon Smithers", "--fuzzy"], capsys)["items"]
     assert [m["matched"] for m in fuzzy] == ["similarity"]
     assert kuzu_main(tmp_path, "entity", "find", "ann", "--limit", "0") == 2
     assert "limit must be >= 1, got 0" in capsys.readouterr().err

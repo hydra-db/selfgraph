@@ -352,7 +352,7 @@ function suite(spec: StoreSpec) {
       "carried",
     ]);
     expect(rewrite!.evidence.map((ev) => Object.keys(ev))).toEqual([
-      ["source_id", "source_version", "chunk_id", "quote", "start_offset", "end_offset", "confidence"],
+      ["source_id", "source_version", "chunk_id", "quote", "start_offset", "end_offset", "confidence", "alignment"],
     ]);
   });
 
@@ -588,6 +588,34 @@ function suite(spec: StoreSpec) {
     const res = await g.insert.facts({ entities: names.map((name) => ({ type: "Person", name })) });
     expect(res.merges).toEqual([]);
     expect(await ids(g)).toHaveLength(names.length);
+  });
+
+  it("keeps names that only start alike apart when fuzzy", async () => {
+    const names = ["Austria", "Australia", "Niger", "Nigeria", "Bank of Austria", "Bank of Australia"];
+    const typos = ["Microsoft", "Microsft", "Tchaikovsky", "Tchaikovskii"];
+    const g = open({ resolver: "fuzzy" });
+    const res = await g.insert.facts({ entities: [...names, ...typos].map((name) => ({ type: "Place", name })) });
+    expect(res.merges.map((m) => [m.absorbed_id, m.survivor_id]).sort()).toEqual([
+      ["place:microsft", "place:microsoft"],
+      ["place:tchaikovskii", "place:tchaikovsky"],
+    ]);
+    expect(distinctNames("Kathryn Smith", "Katherine Smith", 0.8)).toBe(false);
+  });
+
+  it("merges on an alias with an invisible character no more than on the plain one", async () => {
+    const g = open({ resolver: "default" });
+    await g.insert.facts({ entities: ["The Manager", "Bob Stone"].map((name) => ({ type: "Person", name })) });
+    for (const [name, alias, merged] of [
+      ["Alice", "The Manager", []],
+      ["Carol", "The\u200b Manager", []],
+      ["Dan", "Bob\u200b Stone", ["person:bob-stone"]],
+    ] as const) {
+      const res = await g.insert.facts({ entities: [{ type: "Person", name, aliases: [alias] }] });
+      expect(
+        res.merges.map((m) => m.survivor_id),
+        name,
+      ).toEqual(merged);
+    }
   });
 
   it("keeps names ending in different capitals apart", () => {
@@ -2177,6 +2205,105 @@ function suite(spec: StoreSpec) {
     const listed = (await g.relations.list({ include_invalidated: true })).items.map((r) => r.id).sort();
     expect(listed).toEqual([...current, relationId(ROBERT, "WORKS_AT", acme!)].sort());
     await expect(g.relations.versions(relationId(ROBERT, "WORKS_AT", globex!))).rejects.toThrow("does not exist");
+  });
+
+  it("counts only live sources after an unmerge (#1979)", async () => {
+    const [ann, bob, acme] = [entityId("Person", "Ann"), entityId("Person", "Bob"), entityId("Company", "Acme")];
+    const company = { type: "Company", name: "Acme" };
+    const people = [
+      [ann, { entities: [{ type: "Person", name: "Ann" }, company], relations: [worksAt(ann, acme)] }],
+      [bob, { entities: [{ type: "Person", name: "Bob" }, company], relations: [worksAt(bob, acme)] }],
+    ] as const;
+    for (const [ended, live] of [
+      ["retired", 0],
+      ["retired", 1],
+      ["replaced", 1],
+    ] as const) {
+      const g = open();
+      const counts = async () =>
+        Object.fromEntries(
+          [...(await g.entities.list()).items, ...(await g.relations.list()).items].map((x) => [x.id, x.source_count]),
+        );
+      for (const [pid, facts] of people) {
+        await g.insert.text("v1", { source_id: `old ${pid}`, facts, replace_source: true });
+        if (live) await g.insert.facts(facts, { source_id: `live ${pid}` });
+        if (ended === "retired") await g.sources.retire(`old ${pid}`);
+        else await g.insert.text("v2", { source_id: `old ${pid}`, facts: {}, replace_source: true });
+      }
+      const before = await counts();
+      expect([before[ann], before[bob], Object.keys(before).length], ended).toEqual([live, live, live ? 5 : 3]);
+      const [merge] = (await g.entities.merge(ann, bob)).merges;
+      const undone = await g.entities.unmerge(merge!.id);
+      expect(await counts(), ended).toEqual(before);
+      expect([undone.entity.source_count, undone.survivor?.source_count], ended).toEqual([live, live]);
+      expect(
+        undone.relations.map((r) => r.source_count),
+        ended,
+      ).toEqual(live ? [1] : []);
+      expect((await g.entities.evidence(bob)).items, ended).toHaveLength(1 + live);
+    }
+  });
+
+  it("counts only live sources after a merge (#2061)", async () => {
+    const schema = {
+      relations: [{ type: "WORKS_AT", from: { types: ["Person"], max_count: 1 }, to: { types: ["Company"] } }],
+    };
+    const facts = (name: string, company: string, year: number) => ({
+      entities: [
+        { type: "Person", name },
+        { type: "Company", name: company },
+      ],
+      relations: [
+        {
+          from_entity: `person:${name.toLowerCase()}`,
+          type: "WORKS_AT",
+          to_entity: `company:${company.toLowerCase()}`,
+          event_time: `${year}-01-01`,
+        },
+      ],
+    });
+    for (const [ended, live, company, year, people, relations] of [
+      ["retired", 0, "Acme", 2020, 0, []],
+      ["retired", 1, "Acme", 2020, 2, ["company:acme true 2"]],
+      ["replaced", 1, "Acme", 2020, 2, ["company:acme true 2"]],
+      ["retired", 1, "Globex", 2022, 2, ["company:acme false 1", "company:globex true 1"]],
+      ["retired", 1, "Globex", 2018, 2, ["company:acme true 1", "company:globex false 1"]],
+      ["retired", 9, "Acme", 2020, 18, ["company:acme true 18"]],
+    ] as const) {
+      const label = `${ended} ${live} ${company} ${year}`;
+      const g = open({ schema, contradiction: "supersede" });
+      for (const [name, stated] of [
+        ["Ann", facts("Ann", "Acme", 2020)],
+        ["Bob", facts("Bob", company, year)],
+      ] as const) {
+        await g.insert.text("v1", { source_id: `old ${name}`, facts: stated, replace_source: true });
+        for (let i = 0; i < live; i++) await g.insert.facts(stated, { source_id: `live ${name} ${i}` });
+        if (ended === "retired") await g.sources.retire(`old ${name}`);
+        else await g.insert.text("v2", { source_id: `old ${name}`, facts: {}, replace_source: true });
+      }
+      const merged = await g.entities.merge("person:ann", "person:bob");
+      const ann = await g.entities.get("person:ann");
+      expect([merged.entities[0]!.source_count, ann!.source_count], label).toEqual([people, people]);
+      expect((await g.entities.evidence("person:ann")).items, label).toHaveLength(2 * (1 + live));
+      if (!live) continue;
+      const found = (await g.relations.list({ include_invalidated: true })).items;
+      expect(found.map((r) => `${r.to_entity} ${r.is_current} ${r.source_count}`).sort(), label).toEqual(relations);
+      const stored = new Map(found.map((r) => [r.id, r.source_count]));
+      for (const r of merged.relations) expect(r.source_count, label).toBe(stored.get(r.id));
+    }
+  });
+
+  it("leaves out a replaced version of a source both merged entities had (#2061)", async () => {
+    const g = open();
+    for (const [text, name] of [
+      ["v1", "Ann"],
+      ["v2", "Bob"],
+    ] as const) {
+      const facts = { entities: [{ type: "Person", name }] };
+      await g.insert.text(text, { source_id: "doc", facts, replace_source: true });
+    }
+    await g.sources.retire("doc");
+    expect((await g.entities.merge("person:ann", "person:bob")).entities[0]!.source_count).toBe(0);
   });
 
   it("keeps the survivor's values on merge and restores it exactly on unmerge", async () => {

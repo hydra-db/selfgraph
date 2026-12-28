@@ -13,6 +13,7 @@ from .base import EmbedderArg, LLMArg, model_shorthand, resolve_llm, with_max_to
 __all__ = ["LLMTasks", "LLMTask", "EmbeddingTask"]
 
 PASSES = ("entities", "relations", "preferences", "decisions")
+QUOTED_PASSES = ("relations", "preferences", "decisions")
 _EMBEDDING_TASKS = ("seeds", "rerank")
 
 
@@ -20,6 +21,7 @@ class LLMTask(TypedDict, total=False):
     enabled: bool
     model: LLMArg | None
     max_tokens: int
+    quotes: bool
 
 
 class EmbeddingTask(TypedDict, total=False):
@@ -53,16 +55,24 @@ def check_llm_tasks(tasks: LLMTasks | None) -> LLMTasks:
             raise ValidationError("llm_tasks contains an unknown task", code="invalid_setting", field="llm_tasks")
         embedding = name in _EMBEDDING_TASKS
         limit = task.get("max_tokens", 1) if isinstance(task, Mapping) else 1
+        allowed = {
+            "enabled",
+            "model",
+            *(() if embedding else ("max_tokens",)),
+            *(("quotes",) if name in QUOTED_PASSES else ()),
+        }
         if (
             not isinstance(task, Mapping)
-            or task.keys() - ({"enabled", "model"} if embedding else {"enabled", "model", "max_tokens"})
-            or ("enabled" in task and type(task["enabled"]) is not bool)
+            or task.keys() - allowed
+            or any(key in task and type(task[key]) is not bool for key in ("enabled", "quotes"))
             or type(limit) is not int
             or not 1 <= limit <= MAX_SAFE_INTEGER
         ):
             fields = (
                 "enabled (boolean) and model"
                 if embedding
+                else "enabled (boolean), model, max_tokens (positive integer), and quotes (boolean)"
+                if name in QUOTED_PASSES
                 else "enabled (boolean), model, and max_tokens (positive integer)"
             )
             raise ValidationError(
@@ -159,6 +169,10 @@ def extraction_models(
 
 def resolved_passes(tasks: LLMTasks, fallback: LLMClient | None, graph: LLMArg | None = None) -> LLMTasks:
     return {
-        name: {"enabled": model is not None, "model": model}
+        name: {
+            "enabled": model is not None,
+            "model": model,
+            **({"quotes": True} if tasks.get(name, {}).get("quotes") else {}),
+        }
         for name, model in extraction_models(tasks, fallback, graph).items()
     }

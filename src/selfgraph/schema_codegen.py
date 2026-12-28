@@ -78,6 +78,16 @@ def _symbol(name: str, used: set[str]) -> str:
     return symbol
 
 
+def _rules(spec: PropertySpec) -> str:
+    """Render the value rules a property declares as PropertySpec arguments.
+
+    @param spec (PropertySpec): the property.
+    @return (str): each set rule after a comma, or "".
+    """
+    rules = spec.model_dump(include={"enum", "minimum", "maximum", "pattern"}, exclude_none=True)
+    return "".join(f", {name}={value!r}" for name, value in rules.items())
+
+
 def _render(symbol: str, name: str, kind: Literal["entity", "relation"], specs: list[PropertySpec]) -> str:
     """Render one model and its typed access methods.
 
@@ -96,7 +106,8 @@ def _render(symbol: str, name: str, kind: Literal["entity", "relation"], specs: 
         fields.append(f"    {spec.name!r}: {annotation},")
     fields_literal = "{\n" + "\n".join(fields) + "\n}" if fields else "{}"
     declarations = [
-        f"    PropertySpec(name={spec.name!r}, type={spec.type!r}, required={spec.required})," for spec in specs
+        f"    PropertySpec(name={spec.name!r}, type={spec.type!r}, required={spec.required}{_rules(spec)}),"
+        for spec in specs
     ]
     property_specs = "[\n" + "\n".join(declarations) + "\n]" if declarations else "[]"
     entity = kind == "entity"

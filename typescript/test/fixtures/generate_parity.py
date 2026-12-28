@@ -50,6 +50,7 @@ NAMES = [
     "Ac\u200dme",
     "Ac\u00adme",
     "Ac\u2060me",
+    "Ac\u3164me",
     "\u200b",
     "Tab\tSeparated\x1cName",
     "İstanbul",
@@ -1200,6 +1201,17 @@ DISTINCT_PAIRS = [
     ("", ""),
 ]
 
+SPELLING_PAIRS = [
+    ("Austria", "Australia"),
+    ("Niger", "Nigeria"),
+    ("Microsoft", "Microsft"),
+    ("Postgres", "PostgreSQL"),
+    ("Schwarzenegger", "Schwartzeneger"),
+    ("Tchaikovsky", "Tchaikovskii"),
+    ("Kathryn Smith", "Katherine Smith"),
+    ("Bank of Austria", "Bank of Australia"),
+]
+
 
 def resolution_cases():
     at = datetime(2024, 1, 1, tzinfo=timezone.utc)
@@ -1216,6 +1228,7 @@ def resolution_cases():
         "name_similarity": [[a, b, name_similarity(a, b)] for a, b in SIMILAR_PAIRS],
         "distinct": [[a, b, distinct_names(a, b)] for a, b in DISTINCT_PAIRS],
         "distinct_low": [[a, b, distinct_names(a, b, 0.8)] for a, b in DISTINCT_PAIRS],
+        "distinct_strict": [[a, b, distinct_names(a, b, strict=True)] for a, b in SPELLING_PAIRS],
         "existing": RESOLVE_EXISTING,
         "decide": decide,
         "merge_id": [[s, a, ids.entity_merge_id(s, a)] for s, a in [("company:ibm", "company:big-blue"), ("x", "🚀")]],

@@ -34,7 +34,7 @@ def test_generated_models_roundtrip(tmp_path, monkeypatch):
     schema = {
         "entities": [
             {"name": "Being", "properties": [{"name": "age", "type": "integer", "required": True}]},
-            {"name": "Person", "parent": "Being"},
+            {"name": "Person", "parent": "Being", "properties": [{"name": "size", "enum": ["s", "l"]}]},
             {"name": "Person Properties", "properties": [{"name": "metadata", "type": "json"}]},
         ],
         "relations": [{"type": "person", "properties": [{"name": "since-date", "type": "datetime", "required": True}]}],
@@ -55,6 +55,8 @@ def test_generated_models_roundtrip(tmp_path, monkeypatch):
             await person.create(graph, "Rejected", {})
         assert rejected.value.code == "schema_violation"
         assert await graph.entities.get("person:rejected") is None
+        with pytest.raises(ValidationError, match=r"'size' should be one of \['s', 'l'\]"):
+            await person.create(graph, "Rejected", {"age": 1, "size": "m"})
         ada = await person.create(graph, "Ada", {"age": 42})
         bea = await graph.entities.create("Bea", "Person", properties={"age": 37.0})
         assert (await person.get(graph, ada.id)).properties == {"age": 42}

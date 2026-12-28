@@ -619,7 +619,7 @@ async def check_answerable(
 
 
 _INSERT_RECORDS = ("entities", "relations", "preferences", "decisions", "merges")
-_INSERT_LISTS = (*_INSERT_RECORDS, "warnings")
+_INSERT_LISTS = (*_INSERT_RECORDS, "held", "warnings")
 _SOURCE_DIFF_LISTS = ("kept", "added", "retired")
 
 
@@ -661,13 +661,14 @@ def bounded_insert(data: dict[str, Any], full_result: bool = False) -> dict[str,
     @param data (dict[str, Any]): the insert result as JSON.
     @param full_result (bool): return the result as is.
     @return (dict[str, Any]): the result with the first DEFAULT_PAGE_LIMIT ids of each record list, the first
-        warnings (one per code), counts of each full list, and truncated true when a list was cut.
+        held facts, the first warnings (one per code), counts of each full list, and truncated true when a list was cut.
     """
     if full_result:
         return data
     counts: dict[str, Any] = {key: len(data[key]) for key in _INSERT_LISTS}
     for key in _INSERT_RECORDS:
         data[key] = [record["id"] for record in data[key][:DEFAULT_PAGE_LIMIT]]
+    data["held"] = data["held"][:DEFAULT_PAGE_LIMIT]
     data["warnings"] = _first_warnings(data["warnings"])
     truncated = any(len(data[key]) < counts[key] for key in _INSERT_LISTS)
     if data["source_diff"] is not None:
@@ -800,8 +801,8 @@ async def insert_text(
     text: only what older versions stated is retired. chunking markdown splits the stored text on headings and keeps
     each chunk's section, which retrieve shows above its passages.
     The reply lists the ids of the first 50 entities, relations, preferences, decisions, and merges, the first 50
-    warnings with at least one of each code, and the first 50 of source_diff's kept, added, and retired, counts every
-    list in counts, and sets truncated when a list was cut; full_result returns every full record.
+    held facts, the first 50 warnings with at least one of each code, and the first 50 of source_diff's kept, added, and
+    retired, counts every list in counts, and sets truncated when a list was cut; full_result returns every full record.
     """
     await _check_write_policy(facts, schema, schema_mode, contradiction, replace_source)
     g = await _graph_handle()
@@ -861,8 +862,8 @@ async def insert_facts(
     placeholder_created warning; inserting an entity with that id later fills it in. Evidence without a source_id
     cites source_id. To keep the source text for passages and citations, pass it with these facts to insert_text.
     The reply lists the ids of the first 50 entities, relations, preferences, decisions, and merges, the first 50
-    warnings with at least one of each code, and the first 50 of source_diff's kept, added, and retired, counts every
-    list in counts, and sets truncated when a list was cut; full_result returns every full record.
+    held facts, the first 50 warnings with at least one of each code, and the first 50 of source_diff's kept, added, and
+    retired, counts every list in counts, and sets truncated when a list was cut; full_result returns every full record.
     """
     await _check_write_policy(facts, schema, schema_mode, contradiction)
     at = parse_time(event_time, "event_time")
@@ -1519,6 +1520,7 @@ async def retrieve(
     include_subgraph: StrictBool = False,
     format: Literal["json", "mermaid"] = "json",
     at_commit: str | None = None,
+    explain: StrictBool = False,
 ) -> dict[str, Any]:
     """Retrieve graph context for a query by keyword seeds and bounded BFS, DFS, or PageRank ("ppr") ranking.
     as_of (ISO 8601, no offset means UTC, or relative such as 7d) reads the graph as it stood at that time. known_at
@@ -1534,11 +1536,13 @@ async def retrieve(
     find_entities) instead of query to start from those entities as the seeds.
     context_format can be prompt (default), compact, markdown, or json.
     numbered numbers each context record in its header (GRAPH #3 | ...) and lists it in evidence as {n, kind, id,
-    text, source_id, source_version, source_ids}, continuing from the last number of this session, so cite records as
-    [n] and check with check_citations.
+    text, labels, source_id, source_version, source_ids, metadata, start_offset, end_offset}, continuing from the last
+    number of this session, so cite records as [n] and check with check_citations. A passage's metadata is its source
+    version's metadata, and its offsets place its chunk in the source text.
     The result holds context, seeds as {id, score}, hubs, conflicts, tiers, and reason, so its size follows
-    budget_tokens. include_subgraph also returns subgraph (every collected record, bounded by max_nodes, not by
-    budget_tokens), each seed's entity, and context_records."""
+    budget_tokens. explain gives each seed parts: words (BM25), substring, phrase, and embedding. include_subgraph
+    also returns subgraph (every collected record, bounded by max_nodes, not by budget_tokens), each seed's entity,
+    and context_records."""
     g = await _graph_handle()
     held = _session_evidence.get(_state.evidence)
     async with held.lock if numbered else contextlib.nullcontext():
@@ -1562,6 +1566,7 @@ async def retrieve(
             rerank=rerank,
             diversity=diversity,
             context_format=context_format,
+            explain=explain,
         )
         if held.graph is None or held.graph is g:
             held.extend(result.evidence or ())
@@ -1572,7 +1577,7 @@ async def retrieve(
         data["diagram"] = subgraph_mermaid(result.subgraph)
     if not include_subgraph:
         del data["subgraph"], data["context_records"]
-        data["seeds"] = [{"id": seed["id"], "score": seed["score"]} for seed in data["seeds"]]
+        data["seeds"] = [{key: seed[key] for key in ("id", "score", "parts") if key in seed} for seed in data["seeds"]]
     return data
 
 
@@ -1598,13 +1603,15 @@ async def search(
     valid_from: str | None = None,
     valid_to: str | None = None,
     valid_mode: Literal["overlaps", "starts"] = "overlaps",
+    explain: StrictBool = False,
 ) -> dict[str, Any]:
     """Rank the entities and source passages matching a query, best first, without walking the graph or building
     context. Each hit has kind (entity or passage), id, score, matched (the query words it holds), and the entity or
     passage. kinds limits the hit kinds and types the entity types, with their schema subtypes. seeds and rerank are
     tiers as in retrieve. Use it to find ids for neighbors, find_path, or retrieve with entity_ids. Decisions,
     preferences, and relations are not hits, so no hits does not mean the graph holds nothing on the topic: call
-    retrieve for them. as_of, known_at, valid_from, valid_to, and valid_mode work as in retrieve."""
+    retrieve for them. as_of, known_at, valid_from, valid_to, and valid_mode work as in retrieve. explain gives each
+    hit parts: words (BM25), substring, phrase, embedding, and rerank."""
     g = await _graph_handle()
     return to_jsonable(
         await g.search(
@@ -1619,6 +1626,7 @@ async def search(
             valid_from=valid_from,
             valid_to=valid_to,
             valid_mode=valid_mode,
+            explain=explain,
         )
     )
 
@@ -1823,9 +1831,9 @@ async def graph_diff(
 ) -> dict[str, Any]:
     """List the history stored in the known-time window (since, until], deletes included; entity edits are not visible.
     entity keeps only the changes that involve that entity id, for what changed about it. timeline returns since,
-    until, events (each {at, change, record}, oldest first), limitations and next_cursor instead of the lists.
-    limit (default 50, also when null) pages the changes in timeline order; pass next_cursor back as cursor, with
-    the same since and entity, for the next page.
+    until, events (each {at, change, record}, oldest first), limitations, limitation_codes and next_cursor instead
+    of the lists. limit (default 50, also when null) pages the changes in timeline order; pass next_cursor back as
+    cursor, with the same since and entity, for the next page.
 
     @param since (str): exclusive lower bound as an ISO 8601 or relative known time.
     @param until (str | None): inclusive upper bound, or now; with a cursor, the cursor's.
@@ -1833,7 +1841,7 @@ async def graph_diff(
     @param timeline (bool): return the changes as one time-ordered list of events.
     @param limit (int | None): the most changes in one page, or None for the default page size.
     @param cursor (str | None): the next_cursor of the previous page.
-    @return (dict[str, Any]): the change lists per kind, or the events, limitations, and next_cursor.
+    @return (dict[str, Any]): the change lists per kind, or the events, limitations, limitation codes, and next_cursor.
     """
     g = await _graph_handle()
     page = DEFAULT_PAGE_LIMIT if limit is None else limit

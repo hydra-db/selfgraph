@@ -90,7 +90,7 @@ it("type checks generated writes and reads validated models through the graph", 
   const spec = {
     entities: [
       { name: "Being", properties: [{ name: "age", type: "integer", required: true }] },
-      { name: "Person", parent: "Being" },
+      { name: "Person", parent: "Being", properties: [{ name: "size", enum: ["s", "l"] }] },
       { name: "Person Properties", properties: [{ name: "metadata", type: "json" }] },
     ],
     relations: [{ type: "person", properties: [{ name: "since-date", type: "datetime", required: true }] }],
@@ -137,6 +137,9 @@ export async function check(graph: SelfGraph) {
   try {
     await expect(Person.create(graph, "Rejected", {})).rejects.toMatchObject({ code: "schema_violation" });
     expect(await graph.entities.get("person:rejected")).toBeNull();
+    await expect(Person.create(graph, "Rejected", { age: 1, size: "m" })).rejects.toThrow(
+      "'size' should be one of ['s', 'l']",
+    );
     const ada = await Person.create(graph, "Ada", { age: 42 });
     const bea = await graph.entities.create("Bea", "Person", { properties: { age: 37 } });
     expect(await Person.get(graph, ada.id)).toMatchObject({ type: "Person", properties: { age: 42 } });
