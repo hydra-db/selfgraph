@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from itertools import groupby
 from typing import TypeVar
 
@@ -18,7 +18,12 @@ _NAME = r"""\b[A-Za-z0-9_.-]{0,40}(?:key|secret|token|password|passwd|pwd)(?![A-
 _QUOTED = r'"[^"\r\n]+"|' + r"'[^'\r\n]+'"
 _VALUE = r"""[^ \t\r\n"'`,;&()]"""
 PATTERNS: tuple[tuple[str, str, str], ...] = (
-    ("", r"<private>[\s\S]*?(?:</private>|(?![\s\S]))", "[private]"),
+    (
+        "",
+        r"(?!(?<=(?<!`)`)<private>`(?!`)|(?<=(?<!`)``)<private>``(?!`))<private>[\s\S]*?(?:</private>|(?![\s\S]))"
+        r"|<private>(?:(?!<private>)[\s\S])*?</private>",
+        "[private]",
+    ),
     (
         "",
         r"-----BEGIN[A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----[\s\S]*?"
@@ -131,15 +136,13 @@ class Redactor:
         shared = re.compile("|".join(f"({before})({secret})" for before, secret, _ in _BRANCHES), _FLAGS)
         self._patterns = [shared, *(re.compile(f"(?:{p})", _FLAGS) for p in extra)]
 
-    def mask(self, text: str) -> tuple[str, int, int]:
-        """Mask every private block and secret in a text, taking the leftmost match and the earliest pattern on a tie.
+    def _matches(self, text: str) -> Iterator[tuple[int, re.Match[str]]]:
+        """Find every private block and secret in a text, taking the leftmost match and the earliest pattern on a tie.
 
         @param text (str): the text.
-        @return (tuple[str, int, int]): the masked text, the secrets masked, and the private blocks masked.
+        @return (Iterator[tuple[int, re.Match[str]]]): the place of the pattern and the match, in text order.
         """
-        counts = [0, 0]
         found = [_next(pattern, text, 0) for pattern in self._patterns]
-        out: list[str] = []
         pos = 0
         while True:
             for index, match in enumerate(found):
@@ -147,12 +150,34 @@ class Redactor:
                     found[index] = _next(self._patterns[index], text, pos)
             live = [(match.start(), index, match) for index, match in enumerate(found) if match is not None]
             if not live:
-                break
-            start, index, match = min(live, key=lambda item: item[:2])
-            out.append(text[pos:start] + _replace(match, index, counts))
+                return
+            _, index, match = min(live, key=lambda item: item[:2])
+            yield index, match
+            pos = match.end()
+
+    def mask(self, text: str) -> tuple[str, int, int]:
+        """Mask every private block and secret in a text.
+
+        @param text (str): the text.
+        @return (tuple[str, int, int]): the masked text, the secrets masked, and the private blocks masked.
+        """
+        counts = [0, 0]
+        out: list[str] = []
+        pos = 0
+        for index, match in self._matches(text):
+            out.append(text[pos : match.start()] + _replace(match, index, counts))
             pos = match.end()
         out.append(text[pos:])
         return "".join(out), counts[0], counts[1]
+
+    def private_percent(self, text: str) -> int:
+        """Measure how much of a text its private blocks hide.
+
+        @param text (str): the text before it was masked.
+        @return (int): the whole percent of its characters inside private blocks, rounded down.
+        """
+        hidden = sum(len(match[0]) for index, match in self._matches(text) if index == 0 and match[2] is not None)
+        return hidden * 100 // max(len(text), 1)
 
     def mask_evidence(self, evidence: list[_Quoted]) -> tuple[list[_Quoted], int, int]:
         """Mask the quote of every evidence record.
@@ -236,17 +261,19 @@ def redactor(value: object, code: ErrorCode | None = None) -> Redactor | None:
     return Redactor(value)
 
 
-def redacted_warning(secrets: int, private: int) -> list[InsertWarning]:
+def redacted_warning(secrets: int, private: int, percent: int | None = None) -> list[InsertWarning]:
     """Report how many secrets and private blocks an insert masked, without their values.
 
     @param secrets (int): the secrets masked.
     @param private (int): the private blocks masked.
+    @param percent (int | None): the percent of the text the private blocks hide, or None when they are not in it.
     @return (list[InsertWarning]): the redacted warning, or nothing when nothing was masked.
     """
     if not secrets and not private:
         return []
+    share = "" if percent is None else f", {percent or 'less than 1'}% of the text,"
     message = (
         f"masked {secrets} secret{'' if secrets == 1 else 's'} and {private} private "
-        f"block{'' if private == 1 else 's'} before the text was stored or sent to the LLM"
+        f"block{'' if private == 1 else 's'}{share} before the text was stored or sent to the LLM"
     )
     return [InsertWarning(code="redacted", message=message)]

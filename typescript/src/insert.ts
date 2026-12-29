@@ -1265,7 +1265,12 @@ export class Insert {
     if (!pyStrip(text)) throw new ValidationError("text cannot be empty or whitespace");
     let secrets = 0;
     let hidden = 0;
-    if (rules !== null) [text, secrets, hidden] = rules.mask(text);
+    let percent: number | null = null;
+    if (rules !== null) {
+      const whole = text;
+      [text, secrets, hidden] = rules.mask(whole);
+      if (hidden) percent = rules.privatePercent(whole);
+    }
     const sourceId = options.source_id ?? `text:${ids.contentHash(utf8(text))}`;
     await this.graph.ensureReady();
     const activeSchema = asSchema(options.schema);
@@ -1310,7 +1315,7 @@ export class Insert {
           media_type: "text/plain",
           metadata: options.metadata ?? null,
           default_event_time: eventTime,
-          warnings: [...redactedWarning(secrets + found, hidden + held), ...missed],
+          warnings: [...redactedWarning(secrets + found, hidden + held, percent), ...missed],
           replace_source: replaceSource,
           restated: replaceSource && restate,
           chunking,
@@ -1349,7 +1354,7 @@ export class Insert {
     const [facts, missed] = await checkQuotes(extracted, sourceId, text, chunking, sizes);
     const warnings: InsertWarning[] = [
       ...(extractor.popWarnings?.() ?? []),
-      ...redactedWarning(secrets + found, hidden + held),
+      ...redactedWarning(secrets + found, hidden + held, percent),
       ...missed,
     ];
     const { instructions, prompts } = this.setup;

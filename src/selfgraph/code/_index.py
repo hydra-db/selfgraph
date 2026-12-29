@@ -592,18 +592,23 @@ class Code:
                 )
             return SyncResult(sources=sorted(synced, key=lambda s: s.source_id), warnings=warnings)
 
-    def _masked(self, text: str) -> tuple[str, int, int]:
+    def _masked(self, text: str) -> tuple[str, int, int, int | None]:
         """Mask a commit or pull request text with the graph's redactor, as insert.text does.
 
         @param text (str): the text.
-        @return (tuple[str, int, int]): the masked text, the secrets masked, and the private blocks masked.
+        @return (tuple[str, int, int, int | None]): the masked text, the secrets masked, the private blocks masked, and
+            the percent of the text those hide, or None without any.
         """
-        return (text, 0, 0) if self._c._redact is None else self._c._redact.mask(text)
+        rules = self._c._redact
+        if rules is None:
+            return text, 0, 0, None
+        masked, secrets, private = rules.mask(text)
+        return masked, secrets, private, rules.private_percent(text) if private else None
 
     async def _source(
         self,
         source_id: str,
-        masked: tuple[str, int, int],
+        masked: tuple[str, int, int, int | None],
         facts: dict[str, Any],
         metadata: dict[str, Any],
         event_time: str | None,
@@ -613,8 +618,8 @@ class Code:
         """Write a commit or pull request source unless its text and digested facts are unchanged.
 
         @param source_id (str): the source id; a pull request replaces its source, a commit only adds to it.
-        @param masked (tuple[str, int, int]): the source text, masked when the graph redacts, with the secrets and
-            private blocks masked.
+        @param masked (tuple[str, int, int, int | None]): the source text, masked when the graph redacts, with the
+            secrets and private blocks masked and the percent of the text the blocks hide.
         @param facts (dict[str, Any]): the facts, whose first entity carries their digest.
         @param metadata (dict[str, Any]): the source metadata.
         @param event_time (str | None): the ISO 8601 event time, or None.
@@ -623,7 +628,7 @@ class Code:
         @param warnings (list[InsertWarning]): the run's warnings, appended to.
         @return (SyncedSource): the source's status, with its insert result when written.
         """
-        text, secrets, private = masked
+        text, secrets, private, percent = masked
         current = state[1].get(source_id, [])
         stored = state[0].get(canonical_entity_id(source_id))
         version = source_version_id(source_id, content_hash(text.encode("utf-8")))
@@ -650,7 +655,7 @@ class Code:
             media_type="text/plain",
             metadata=metadata,
             default_event_time=_ops.parse_time(event_time, "event_time"),
-            warnings=[*notes, *redacted_warning(secrets, private)],
+            warnings=[*notes, *redacted_warning(secrets, private, percent)],
             extraction=None if extracted is None else "llm",
             replace_source=replace,
             restated=replace,

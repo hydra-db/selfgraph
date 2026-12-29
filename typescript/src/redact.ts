@@ -1,5 +1,5 @@
 import { type ErrorCode, ValidationError } from "./errors.js";
-import { pyRepr } from "./internal/py.js";
+import { cpLen, pyRepr } from "./internal/py.js";
 import { type InsertWarning, insertWarning, type ParsedExtraction } from "./models.js";
 import { typeName } from "./validate.js";
 
@@ -10,7 +10,12 @@ const NAME = String.raw`\b[A-Za-z0-9_.-]{0,40}(?:key|secret|token|password|passw
 const QUOTED = String.raw`"[^"\r\n]+"|'[^'\r\n]+'`;
 const VALUE = String.raw`[^ \t\r\n"'${"`"},;&()]`;
 export const PATTERNS: ReadonlyArray<readonly [string, string, string]> = [
-  ["", String.raw`<private>[\s\S]*?(?:</private>|(?![\s\S]))`, "[private]"],
+  [
+    "",
+    "(?!(?<=(?<!`)`)<private>`(?!`)|(?<=(?<!`)``)<private>``(?!`))<private>[\\s\\S]*?(?:</private>|(?![\\s\\S]))" +
+      "|<private>(?:(?!<private>)[\\s\\S])*?</private>",
+    "[private]",
+  ],
   [
     "",
     String.raw`-----BEGIN[A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END[A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----|(?![\s\S]))`,
@@ -155,15 +160,13 @@ export class Redactor {
   }
 
   /**
-   * Mask every private block and secret in a text, taking the leftmost match and the earliest pattern on a tie.
+   * Find every private block and secret in a text, taking the leftmost match and the earliest pattern on a tie.
    *
    * @param text (string): the text.
-   * @return ([string, number, number]): the masked text, the secrets masked, and the private blocks masked.
+   * @return (Generator<[number, RegExpExecArray]>): the place of the pattern and the match, in text order.
    */
-  mask(text: string): [string, number, number] {
-    const counts = [0, 0];
+  private *matches(text: string): Generator<[number, RegExpExecArray]> {
     const found = this.patterns.map((pattern) => nextMatch(pattern, text, 0));
-    const out: string[] = [];
     let pos = 0;
     for (;;) {
       let best = -1;
@@ -175,13 +178,42 @@ export class Redactor {
         }
         if (match && (best < 0 || match.index < found[best]!.index)) best = index;
       }
-      if (best < 0) break;
+      if (best < 0) return;
       const match = found[best]!;
-      out.push(text.slice(pos, match.index), replacement(match, best, counts));
+      yield [best, match];
+      pos = match.index + match[0].length;
+    }
+  }
+
+  /**
+   * Mask every private block and secret in a text.
+   *
+   * @param text (string): the text.
+   * @return ([string, number, number]): the masked text, the secrets masked, and the private blocks masked.
+   */
+  mask(text: string): [string, number, number] {
+    const counts = [0, 0];
+    const out: string[] = [];
+    let pos = 0;
+    for (const [index, match] of this.matches(text)) {
+      out.push(text.slice(pos, match.index), replacement(match, index, counts));
       pos = match.index + match[0].length;
     }
     out.push(text.slice(pos));
     return [out.join(""), counts[0]!, counts[1]!];
+  }
+
+  /**
+   * Measure how much of a text its private blocks hide.
+   *
+   * @param text (string): the text before it was masked.
+   * @return (number): the whole percent of its characters inside private blocks, rounded down.
+   */
+  privatePercent(text: string): number {
+    let hidden = 0;
+    for (const [index, match] of this.matches(text))
+      if (index === 0 && match[2] !== undefined) hidden += cpLen(match[0]);
+    return Math.floor((hidden * 100) / Math.max(cpLen(text), 1));
   }
 
   /**
@@ -262,12 +294,14 @@ export function redactor(value: unknown, code?: ErrorCode): Redactor | null {
  *
  * @param secrets (number): the secrets masked.
  * @param hidden (number): the private blocks masked.
+ * @param percent (number | null): the percent of the text the private blocks hide, or null when they are not in it.
  * @return (InsertWarning[]): the redacted warning, or nothing when nothing was masked.
  */
-export function redactedWarning(secrets: number, hidden: number): InsertWarning[] {
+export function redactedWarning(secrets: number, hidden: number, percent: number | null = null): InsertWarning[] {
   if (!secrets && !hidden) return [];
+  const share = percent === null ? "" : `, ${percent || "less than 1"}% of the text,`;
   const message =
     `masked ${secrets} secret${secrets === 1 ? "" : "s"} and ${hidden} private ` +
-    `block${hidden === 1 ? "" : "s"} before the text was stored or sent to the LLM`;
+    `block${hidden === 1 ? "" : "s"}${share} before the text was stored or sent to the LLM`;
   return [insertWarning("redacted", message)];
 }
