@@ -121,7 +121,9 @@ def _require_json_depth(name: str, value: object) -> None:
             pending.extend((child, depth + 1) for child in item)
 
 
-def _require_clean_json(name: str, value: object, depth: int = 0, *, safe_ints: bool = True) -> None:
+def _require_clean_json(
+    name: str, value: object, depth: int = 0, *, safe_ints: bool = True, key: str | None = None
+) -> None:
     """Validate a stored JSON value: bounded nesting, clean string keys, and UTF-8-emittable string values.
 
     The depth guard keeps a pathological nested value from exhausting the Python stack (a raw RecursionError
@@ -132,6 +134,7 @@ def _require_clean_json(name: str, value: object, depth: int = 0, *, safe_ints: 
     @param value (object): the JSON-shaped value to validate.
     @param depth (int): the current nesting depth, for the recursion guard.
     @param safe_ints (bool): reject integers outside +/-(2**53 - 1), which JSON readers in other languages round.
+    @param key (str | None): the top-level key the value sits under, named by the unsafe integer error.
     @return (None): nothing; raises ValidationError on excess depth, a non-string or control/surrogate key, a surrogate
         value, an unsafe integer, NaN or Infinity, a date or datetime, or any other non-JSON value.
     """
@@ -144,28 +147,37 @@ def _require_clean_json(name: str, value: object, depth: int = 0, *, safe_ints: 
         return
     elif isinstance(value, int):
         if safe_ints and abs(value) > MAX_SAFE_INTEGER:
-            raise ValidationError(f"{name} integer {value} is outside the safe range; store it as a string", field=name)
+            raise _unsafe_integer(name, key)
     elif isinstance(value, float):
         if not math.isfinite(value):
             raise ValidationError(f"{name} cannot hold NaN or Infinity; use a finite number or a string")
         if safe_ints and value.is_integer() and abs(value) > MAX_SAFE_INTEGER:
-            raise ValidationError(
-                f"{name} integer {int(value)} is outside the safe range; store it as a string", field=name
-            )
+            raise _unsafe_integer(name, key)
     elif isinstance(value, date):
         raise ValidationError(f"{name} cannot hold {type_name(value)} values; use an ISO 8601 string")
     elif isinstance(value, Mapping):
-        for key, item in value.items():
-            if not isinstance(key, str):
+        for k, item in value.items():
+            if not isinstance(k, str):
                 raise ValidationError(f"{name} keys must be strings")
-            if _has_control(key):
+            if _has_control(k):
                 raise ValidationError(f"{name} keys cannot contain control or surrogate characters")
-            _require_clean_json(name, item, depth + 1, safe_ints=safe_ints)
+            _require_clean_json(name, item, depth + 1, safe_ints=safe_ints, key=key if depth else k)
     elif isinstance(value, list | tuple):
         for item in value:
-            _require_clean_json(name, item, depth + 1, safe_ints=safe_ints)
+            _require_clean_json(name, item, depth + 1, safe_ints=safe_ints, key=key)
     else:
         raise ValidationError(f"{name} cannot hold {type_name(value)} values; use plain JSON")
+
+
+def _unsafe_integer(name: str, key: str | None) -> ValidationError:
+    """The error for an integer JSON readers in other languages would round, naming the key it sits under.
+
+    @param name (str): the field name for the message.
+    @param key (str | None): the top-level key the integer sits under, or None.
+    @return (ValidationError): the error, with that key as its field when there is one.
+    """
+    target = "it" if key is None else repr(key)
+    return ValidationError(f"{name} integer is outside the safe range; store {target} as a string", field=key or name)
 
 
 def number_text(value: int | float) -> str:
@@ -206,18 +218,19 @@ def type_name(value: object) -> str:
     return type(value).__name__
 
 
-def _require_str(label: str, value: object) -> None:
+def _require_str(label: str, value: object, field: str | None = None) -> None:
     """Validate a value is a non-empty string with no control or surrogate characters.
 
     @param label (str): the field name for the error message.
     @param value (object): the value to check.
+    @param field (str | None): the argument at fault, for the error's field.
     @return (None): nothing; raises ValidationError when not a clean, non-empty string.
     """
     if not isinstance(value, str):
-        raise ValidationError(f"{label} must be a string, got {type_name(value)}")
+        raise ValidationError(f"{label} must be a string, got {type_name(value)}", field=field)
     if _is_blank(value):
-        raise ValidationError(f"{label} cannot be empty")
-    _require_no_control(label, value)
+        raise ValidationError(f"{label} cannot be empty", field=field)
+    _require_no_control(label, value, field)
 
 
 def _require_unit(label: str, value: object, *, finite: bool = False, field: str | None = None) -> None:
@@ -243,20 +256,21 @@ def _require_namespace(value: object) -> None:
     @param value (object): the namespace.
     @return (None): nothing; raises ValidationError on a bad namespace.
     """
-    _require_str("namespace", value)
+    _require_str("namespace", value, "namespace")
     if value != value.strip():  # type: ignore[union-attr]
-        raise ValidationError("namespace cannot start or end with whitespace")
+        raise ValidationError("namespace cannot start or end with whitespace", field="namespace")
 
 
-def _require_no_control(label: str, value: str) -> None:
+def _require_no_control(label: str, value: str, field: str | None = None) -> None:
     """Reject text holding a control or surrogate character.
 
     @param label (str): the field name for the error message.
     @param value (str): the text to check.
+    @param field (str | None): the argument at fault, for the error's field.
     @return (None): nothing; raises ValidationError when a control or surrogate character is present.
     """
     if _has_control(value):
-        raise ValidationError(f"{label} cannot contain control or surrogate characters")
+        raise ValidationError(f"{label} cannot contain control or surrogate characters", field=field)
 
 
 _WS = re.compile(r"\s+")
@@ -265,8 +279,16 @@ _MARK = LazyPattern(f"[{MARK_CLASS}]")
 _FORMAT = LazyPattern(f"[{FORMAT_CLASS}]")
 _PUNCT = LazyPattern(rf"[^{WORD_CLASS}\s{MARK_CLASS}{SYMBOL_CLASS}]+")
 _SYMBOL = LazyPattern(f"[{SYMBOL_CLASS}]+")
+_LEGAL_SPA = re.compile(r"(?<![^\s,])(?:SpA|S\.[Pp]\.A)\.?$")
+_ALNUM = LazyPattern(f"[{ALNUM_CLASS}]")
+_APOSTROPHE = LazyPattern(f"(?<=[{WORD_CLASS}{MARK_CLASS}])['\u2019](?=[{WORD_CLASS}])")
 _HIDDEN = re.compile("[\u00ad\u17b4\u17b5\u200b\u2060\u3164\ufeff\uffa0]")
 _TRADE_MARKS = re.compile("[\u00a9\u00ae\u2120\u2122]")
+_HAN_KANA = (
+    "\u3005\u3007\u3021-\u3029\u3038-\u303b\u3041-\u30ff\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff"
+    "\U00020000-\U000323af"
+)
+_HAN_KANA_GAP = re.compile(f"(?<=[{_HAN_KANA}])\\s+(?=[{_HAN_KANA}])")
 _NON_IDENT = LazyPattern(rf"[^{WORD_CLASS}{MARK_CLASS}]+")
 _ASCII_GAP = re.compile(r"[^0-9A-Za-z\x80-\U0010ffff]+")
 _DOTTED = LazyPattern(
@@ -299,6 +321,14 @@ _ENTITY_SUFFIXES = frozenset(
         "ag",
         "sa",
         "nv",
+        "sas",
+        "pty",
+        "kk",
+        "bv",
+        "ab",
+        "oy",
+        "srl",
+        "pvt",
         "the",
     }
 )
@@ -466,16 +496,30 @@ def _undot_suffix(match: re.Match[str]) -> str:
     return joined if joined in _ENTITY_SUFFIXES else match.group()
 
 
+def _cut_legal_spa(name: str) -> str:
+    """Cut the Italian legal form from the end of a name, only as written SpA, S.p.A., or S.P.A., so Day Spa keeps spa.
+
+    @param name (str): the stripped name, before folding.
+    @return (str): the name without the legal form, or unchanged when it has none or nothing else is left.
+    """
+    match = _LEGAL_SPA.search(name)
+    return name[: match.start()] if match and _ALNUM.search(name[: match.start()]) else name
+
+
 def _canonical_name(type: str, name: str) -> str:
     """Canonicalise an entity name so cross-document surface variants collapse.
 
     @param type (str): the entity type, which scopes suffix and article stripping.
     @param name (str): the raw entity name.
-    @return (str): the canonical hyphenated form; a spelled word-leading dot stays one word with the word after it,
-        so suffix stripping keeps .Co as dot-co.
+    @return (str): the canonical hyphenated form; an apostrophe inside a word is dropped, so O'Reilly is oreilly, and a
+        spelled word-leading dot stays one word with the word after it, so suffix stripping keeps .Co as dot-co. The
+        Arabic tatweel, which only stretches a word, and spaces between Han or kana characters are dropped, so
+        Japanese and Chinese names written with and without one share an id.
     """
     name = _FORMAT.sub("", name)
-    folded = _fold_name(_TRADE_MARKS.sub("", name).strip())
+    stripped = _TRADE_MARKS.sub("", name).replace("\u0640", "").strip()
+    folded = _APOSTROPHE.sub("", _fold_name(_cut_legal_spa(stripped) if _is_org_type(type) else stripped))
+    folded = _HAN_KANA_GAP.sub("", folded)
     if _is_org_type(type):
         folded = _DOTTED.sub(_undot_suffix, folded)
     words: list[str] = []

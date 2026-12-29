@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 
 from ._context import ContextFormat, ContextRenderer
 from ._diagram import neighbors_dot, neighbors_mermaid
+from ._log import install_fallback
 from .citations import check_citations
 from .client import SelfGraph
 from .contradiction import Verdict
@@ -67,11 +68,15 @@ from .models import (
     DeleteResult,
     DropNamespaceResult,
     DuplicateEntityGroup,
+    EndpointsResult,
     Entity,
     EntityInput,
+    EntityLabel,
     EntityMatch,
+    EntityUpdate,
     Evidence,
     EvidenceInput,
+    EvidenceRecord,
     ExportFacts,
     Extraction,
     ExtractionInstructions,
@@ -103,19 +108,26 @@ from .models import (
     Preference,
     PreferenceInput,
     PromptTemplate,
+    PropertyChange,
+    PrunedEntity,
+    PrunedRelation,
     PruneResult,
     QueryPlan,
     QueryResult,
     QuoteCheck,
     QuoteDrift,
+    ReachedEndpoint,
     Readiness,
     Relation,
     RelationConflict,
     RelationInput,
+    RelationLabel,
     RenameTypeResult,
     RetrievalResult,
     RetrievalSeed,
     RetypeResult,
+    RevisedPreference,
+    RevisedRelation,
     ScoreParts,
     SearchHit,
     SearchPassage,
@@ -141,6 +153,8 @@ from .models import (
     Tombstone,
     UnmergeResult,
     UnsupportedSentence,
+    UnusedFunction,
+    UnusedResult,
 )
 from .protocols import (
     Embedder,
@@ -176,6 +190,7 @@ __version__ = "0.4.0"
 
 if TYPE_CHECKING:
     from .extraction.basic import NERExtractor
+    from .runtime import migrate
     from .stores.cypher import CypherStore, Neo4jStore
     from .stores.falkordb import FalkorDBStore
     from .stores.hydradb import HydraDBStore
@@ -194,6 +209,7 @@ _LAZY = {
     "KuzuStore": ("selfgraph.stores.kuzu", "KuzuStore"),
     "LadybugStore": ("selfgraph.stores.ladybug", "LadybugStore"),
     "SQLiteStore": ("selfgraph.stores.sqlite", "SQLiteStore"),
+    "migrate": ("selfgraph.runtime", "migrate"),
 }
 
 
@@ -223,6 +239,7 @@ __all__ = [
     "KuzuStore",
     "LadybugStore",
     "SQLiteStore",
+    "migrate",
     "GraphStore",
     "GraphPrimitives",
     "StorePlan",
@@ -248,6 +265,7 @@ __all__ = [
     "DecisionStep",
     "DecisionTrace",
     "Evidence",
+    "EvidenceRecord",
     "InsertResult",
     "InsertWarning",
     "HeldFact",
@@ -256,6 +274,14 @@ __all__ = [
     "DropNamespaceResult",
     "DecayResult",
     "PruneResult",
+    "EntityUpdate",
+    "PropertyChange",
+    "RevisedRelation",
+    "RevisedPreference",
+    "EntityLabel",
+    "RelationLabel",
+    "PrunedEntity",
+    "PrunedRelation",
     "DedupeGroup",
     "DedupeResult",
     "RenameTypeResult",
@@ -351,6 +377,10 @@ __all__ = [
     "ImpactResult",
     "ImpactedEntity",
     "ChangeImpactResult",
+    "UnusedFunction",
+    "UnusedResult",
+    "ReachedEndpoint",
+    "EndpointsResult",
     "TimelineEvent",
     "Tombstone",
     "EntityResolver",
@@ -399,3 +429,5 @@ __all__ = [
     "TransientError",
     "__version__",
 ]
+
+install_fallback()

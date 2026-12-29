@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  rmdirSync,
   statSync,
   symlinkSync,
   unlinkSync,
@@ -16,6 +17,7 @@ import { delimiter, dirname, join } from "node:path";
 import { createServer as createTlsServer } from "node:tls";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildGraph } from "../src/client.js";
+import { doctorReport } from "../src/doctor.js";
 import { StoreError, type ValidationError } from "../src/index.js";
 import { pyRepr } from "../src/internal/py.js";
 import {
@@ -190,6 +192,21 @@ it("opens this project's local HydraDB node when no store is set", async () => {
   await store.close();
 });
 
+it.skipIf(openssl === null)("doctor creates nothing in the folder of a running node", async () => {
+  const folder = projectCert(defaultStorePath("hydradb"));
+  for (const name of ["store", "cache"]) rmdirSync(join(folder, name));
+  const before = readdirSync(folder).sort();
+  const { server, seen } = await boltServer(folder, nodePort(folder));
+  try {
+    const report = await doctorReport({ ...DEFAULT_SETTINGS, store: "hydradb" });
+    expect(report.checks.find((row) => row.name === "store")?.status).toBe("fail");
+  } finally {
+    server.close();
+  }
+  expect(seen.length).toBeGreaterThan(1);
+  expect(readdirSync(folder).sort()).toEqual(before);
+});
+
 it("stops the node cleanly before Docker's stop timeout even with a client connected", () => {
   expect(startLine("/p.hydradb", 21000)).toContain(" -e GRAPH_GRACEFUL_SHUTDOWN_MS=5000 ");
 });
@@ -212,8 +229,10 @@ it("reports a missing local node in readiness with the command that starts it", 
   const starting = buildGraph({ ...DEFAULT_SETTINGS, store: "hydradb" });
   expect((await starting.readiness()).error).toBe(
     `no HydraDB node is running for this project at bolt://127.0.0.1:${port}, and neither graph-node nor docker ` +
-      "is on PATH to start one; install Docker (https://docs.docker.com/get-docker/) and retry, or use a SQLite file " +
-      'instead: pass store: "sqlite" (or SELFGRAPH_STORE=sqlite)',
+      "is on PATH to start one (the PATH this process started with, which an agent may set shorter than your " +
+      "shell's); if one is installed, add its folder to that PATH, else install Docker " +
+      '(https://docs.docker.com/get-docker/) and retry, or use a SQLite file instead: pass store: "sqlite" (or ' +
+      "SELFGRAPH_STORE=sqlite)",
   );
   await starting.close();
 });

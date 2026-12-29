@@ -19,6 +19,9 @@ versioning, ids, and validation, so a store holds no business logic
   writes as they come, like Kuzu and HydraDB.
 - Raise failures as `StoreError` with a code, and never put a password or token
   in a message.
+- After `close()`, every call raises `StoreError` with code `store_closed`, not a
+  driver error. A store in this repository reuses `STORE_CLOSED_MESSAGE` from `errors.py` and `errors.ts` for the
+  message; the tests compare it word for word. A second `close()` does nothing.
 
 `tests/test_store_protocol.py` checks that every built-in store has each method
 and that both SDKs require the same ones.
@@ -66,6 +69,15 @@ the test helpers can open it.
 4. Open it in `make_store` in `tests/helpers.py` and add it to `STORE_SPECS` in
    `typescript/test/helpers.ts`. Tests never wipe a store: each one writes to its
    own namespace (`unique_ns`, `uniqueNs`), and `conftest.py` closes the stores a
-   test opened.
+   test opened. In `tests/helpers.py`, set what the store can do in the capability
+   flags, such as `RAW_CYPHER`, `AUTO_COMMIT`, and `ONE_PROCESS` (one process per
+   file). Shared tests read those flags; only a test of one store's own code names
+   the store.
 5. Document it in [Backends](../backends.md) and the extra in [Install](../install.md).
-6. Ask a maintainer to add it to the backend jobs in CI.
+6. Add it to the conformance test, which runs the same steps in both SDKs and
+   compares the results: build it in `STORES` in
+   `typescript/test/conformance/py_side.py` and in `conformanceStore` in
+   `typescript/test/conformance/ts_side.ts`, both on the same graph. Each SDK
+   writes its own namespace and then reads both, from separate processes, so the
+   store needs a server or a file that both processes can open.
+7. Ask a maintainer to add it to the backend jobs in CI.

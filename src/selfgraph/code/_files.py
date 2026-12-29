@@ -14,6 +14,7 @@ from ..models import CodeLimits, CodeNotice, CodeSkip, check_options
 from ._ignore import Rule, ignored, parse_rules
 from ._languages import DATA, language_for
 from ._model import SourceFile
+from ._projects import CONFIG_FILES, extended, names_code
 
 __all__ = [
     "MAX_ROOTS",
@@ -54,10 +55,11 @@ SKIPPED_NAMES = frozenset(
 )
 IGNORE_FILES = (".gitignore", ".selfgraphignore")
 SKIPPED_RULES = parse_rules("\n".join(SKIPPED_NAMES), "")
-_NESTED_CONFIGS = {"go.mod": "go", "Cargo.toml": "rust"}
 _GENERATED = re.compile(r"(?:\.min\.[cm]?js|\.d\.[cm]?ts|\.generated\.[jt]sx?)$", re.IGNORECASE)
+_CONFLICT = (re.compile(r"^<{7}(?: |$)", re.M), re.compile(r"^={7}$", re.M), re.compile(r"^>{7}(?: |$)", re.M))
 _IGNORE_FILE_BYTES = 65_536
 _GIT_CONFIG_BYTES = 4 << 20
+_CONFIG_BYTES = 262_144
 _LIMIT_KEYS = tuple(CodeLimits.model_fields)
 
 
@@ -71,6 +73,7 @@ class Walk:
     bytes: int = 0
     context: int = 0
     context_bytes: int = 0
+    configs: list[dict[str, str]] = field(default_factory=list)
 
 
 def check_roots(roots: list[str]) -> tuple[list[str], list[str]]:
@@ -325,6 +328,42 @@ def outer_rules(folder: str) -> tuple[str, list[Rule], bool, list[str], list[str
     return lead, rules, False, failed, depends
 
 
+def _conflict_line(text: str) -> int | None:
+    """Find the merge conflict markers git leaves in a file: <<<<<<<, then =======, then >>>>>>>, each at a line start.
+
+    @param text (str): the file text, with LF line endings.
+    @return (int | None): the line of the first <<<<<<< marker, or None when the file holds no conflict.
+    """
+    at = 0
+    first = None
+    for marker in _CONFLICT:
+        found = marker.search(text, at)
+        if found is None:
+            return None
+        at = found.end()
+        first = first if first is not None else found.start()
+    return text.count("\n", 0, first) + 1
+
+
+def _decoded(data: bytes) -> tuple[str | None, str, str]:
+    """Read a source file as text, or tell why it is skipped.
+
+    @param data (bytes): the file's bytes.
+    @return (tuple[str | None, str, str]): the text with LF line endings and no BOM, or None with the skip reason
+        and message.
+    """
+    if b"\x00" in data:
+        return None, "binary", "binary file"
+    try:
+        text = normalize_source_text(data.decode("utf-8"))
+    except UnicodeDecodeError:
+        return None, "not_utf8", "the file is not valid UTF-8 text"
+    line = _conflict_line(text)
+    if line is not None:
+        return None, "merge_conflict", f"line {line} starts a merge conflict; resolve it and index again"
+    return text, "", ""
+
+
 def _skip(out: Walk, path: str, reason: str, message: str) -> None:
     """Record a file that is not indexed.
 
@@ -365,6 +404,74 @@ def _add_context(out: Walk, path: str, source: SourceFile, limits: CodeLimits, w
     out.files.append(source)
 
 
+def _add_bytes(out: Walk, size: int, limits: CodeLimits) -> None:
+    """Count the bytes of a file read into a walk.
+
+    @param out (Walk): the walk.
+    @param size (int): the file's bytes.
+    @param limits (CodeLimits): the bounds.
+    @return (None): nothing; raises ValidationError past the total_bytes limit.
+    """
+    out.bytes += size
+    if out.bytes > limits.total_bytes:
+        raise ValidationError(
+            f"code index exceeds {limits.total_bytes} bytes of source; index a narrower folder, "
+            "add .selfgraphignore rules, or raise the total_bytes limit"
+        )
+
+
+def _add_config(
+    out: Walk, path: str, source_id: str, child: str, limits: CodeLimits, languages: Collection[str] | None
+) -> None:
+    """Read a project file into the last root of a walk, as empty text when it cannot be read.
+
+    @param out (Walk): the walk.
+    @param path (str): the file path.
+    @param source_id (str): the source id the file would have.
+    @param child (str): the file's path relative to its root.
+    @param limits (CodeLimits): the bounds.
+    @param languages (Collection[str] | None): the languages, or None for all, that get a notice when nothing can be
+        imported through the file.
+    @return (None): nothing; raises ValidationError past the total_bytes limit.
+    """
+    name = os.path.basename(path)
+    try:
+        data = _read(path, _CONFIG_BYTES)
+        text = None if data is None else data.decode("utf-8").removeprefix("\ufeff")
+    except (OSError, UnicodeDecodeError):
+        data = text = None
+    _add_bytes(out, len(data or b""), limits)
+    out.configs[-1][child] = text or ""
+    wanted = languages is None or any(reader in languages for reader in CONFIG_FILES.get(name, ()))
+    if wanted and (text is None or not names_code(name, text)):
+        out.notices.append(
+            CodeNotice(
+                path=source_id,
+                code="nested_project_file",
+                message=f"{name} cannot be read, is over {_CONFIG_BYTES} bytes, or names no package, so imports "
+                "through it are not resolved",
+            )
+        )
+
+
+def _add_extended(out: Walk, root: str, plain: set[str], limits: CodeLimits) -> None:
+    """Read the files that the tsconfig.json files of a walk's last root extend, directly or through others.
+
+    @param out (Walk): the walk.
+    @param root (str): the real root path.
+    @param plain (set[str]): the files the walk found and no rule ignores, relative to the root.
+    @param limits (CodeLimits): the bounds.
+    @return (None): nothing; raises ValidationError past the total_bytes limit.
+    """
+    configs = out.configs[-1]
+    pending = [path for path in configs if path.endswith(("tsconfig.json", "jsconfig.json"))]
+    for path in pending:
+        for target in extended(path, configs[path]):
+            if target in plain and target not in configs:
+                _add_config(out, os.path.join(root, target), "", target, limits, ())
+                pending.append(target)
+
+
 def walk(
     roots: list[str],
     prefixes: list[str],
@@ -385,7 +492,8 @@ def walk(
     @param available (Callable[[str], bool]): reports whether a language's grammar is installed.
     @param indexed (Collection[str]): the source ids an earlier run indexed; one of a language not selected is read as
         context, which the files and total_bytes limits count apart.
-    @return (Walk): the files in path order, the skipped files with reasons, the notices, and the ignored count.
+    @return (Walk): the files in path order, the skipped files with reasons, the notices, the ignored count, and each
+        root's project files by path.
     """
     out = Walk()
 
@@ -433,6 +541,8 @@ def walk(
                 _skip(out, prefix + child, "unreadable", "the entry cannot be inspected")
                 continue
             is_dir = stat.S_ISDIR(info.st_mode)
+            if not rel and name in CONFIG_FILES and stat.S_ISREG(info.st_mode):
+                _add_config(out, path, name, name, limits, ())
             if is_link(info) or name.startswith(".") or ignored(local, at + child, is_dir):
                 out.ignored += 1
                 continue
@@ -442,16 +552,9 @@ def walk(
             if not stat.S_ISREG(info.st_mode):
                 continue
             source_id = prefix + child
-            reader = _NESTED_CONFIGS.get(name)
-            if rel and reader is not None and (languages is None or reader in languages):
-                out.notices.append(
-                    CodeNotice(
-                        path=source_id,
-                        code="nested_project_file",
-                        message=f"{name} is read only at the top of a root, so imports through it are not resolved; "
-                        f"index {prefix + rel} as a root of its own",
-                    )
-                )
+            plain.add(child)
+            if rel and name in CONFIG_FILES:
+                _add_config(out, path, source_id, child, limits, languages)
             lang = language_for(name)
             if lang is None:
                 _skip(out, source_id, "unsupported", "no language is indexed for this file type")
@@ -489,23 +592,16 @@ def walk(
             if data is None:
                 _skip(out, source_id, "too_large", f"the file is larger than {limits.file_bytes} bytes")
                 continue
-            if b"\x00" in data:
-                _skip(out, source_id, "binary", "binary file")
+            text, reason, message = _decoded(data)
+            if text is None:
+                _skip(out, source_id, reason, message)
                 continue
-            try:
-                text = normalize_source_text(data.decode("utf-8"))
-            except UnicodeDecodeError:
-                _skip(out, source_id, "not_utf8", "the file is not valid UTF-8 text")
-                continue
-            out.bytes += len(data)
-            if out.bytes > limits.total_bytes:
-                raise ValidationError(
-                    f"code index exceeds {limits.total_bytes} bytes of source; index a narrower folder, "
-                    "add .selfgraphignore rules, or raise the total_bytes limit"
-                )
+            _add_bytes(out, len(data), limits)
             out.files.append(SourceFile(root=index, path=child, source_id=source_id, language=lang["id"], text=text))
 
     for index, root in enumerate(roots):
+        plain: set[str] = set()
+        out.configs.append({})
         lead, outer, excluded, unread, _depends = outer_rules(root)
         prefix = prefixes[index]
         for name in unread:
@@ -530,6 +626,7 @@ def walk(
             continue
         extra = parse_rules("\n".join(patterns), lead)
         visit(index, root, "", [*SKIPPED_RULES, *outer, *extra], lead + "/" if lead else "", extra)
+        _add_extended(out, root, plain, limits)
     _headers(out.files, available)
     return out
 

@@ -1,5 +1,3 @@
-import { lstat, readFile } from "node:fs/promises";
-import { join } from "node:path";
 import type { GraphAccess } from "../access.js";
 import { ValidationError } from "../errors.js";
 import { canonicalEntityId, contentHash, sourceNodeId, sourceVersionId } from "../ids.js";
@@ -17,20 +15,32 @@ import {
   type CodeNotice,
   type CodeSkip,
   type CodeTotals,
+  type EndpointsResult,
   Extraction,
+  type Given,
   type ImpactResult,
   type InsertWarning,
   type JsonObject,
   parseOrThrow,
   type SyncedSource,
   type SyncResult,
+  type UnusedResult,
 } from "../models.js";
 import * as ops from "../ops.js";
 import type { GraphPrimitives } from "../protocols.js";
 import { type Redactor, redactedWarning } from "../redact.js";
 import { type CodeImpactOptions, codeChangeImpact, codeImpact, neighbors } from "../retrieval.js";
 import { decodeEntity } from "../serde.js";
-import { checkOptions, keyHint, keysOf, parseTime, requireBool, requireInt, typeName } from "../validate.js";
+import {
+  checkOptions,
+  didYouMean,
+  keysOf,
+  parseTime,
+  requireBool,
+  requireInt,
+  suggestKey,
+  typeName,
+} from "../validate.js";
 import {
   type CommitFacts,
   commitFacts,
@@ -48,7 +58,32 @@ import { LANGUAGES, languageFor } from "./languages.js";
 import type { FileModel, ResolvedEdge } from "./model.js";
 import { available, parseFile } from "./parse.js";
 import { withRoots } from "./remote.js";
-import { CONFIG_FILES, resolve } from "./resolve.js";
+import { resolve } from "./resolve.js";
+import { type CodeEndpointsOptions, type CodeUnusedOptions, codeEndpoints, codeUnused } from "./unused.js";
+
+/**
+ * Warn when a run retires every file an earlier run indexed, as a subfolder or a file URL of the same code does.
+ *
+ * @param stored (Map<string, string>): each indexed file id with its path.
+ * @param gone (Map<string, string>): each file id this run retires with its path.
+ * @param removeMissing (boolean): whether the run retires the files it did not find.
+ * @param parsed (number): the files the run parsed.
+ * @return (InsertWarning[]): the code_root_changed warning, or nothing.
+ */
+function rootChanged(
+  stored: Map<string, string>,
+  gone: Map<string, string>,
+  removeMissing: boolean,
+  parsed: number,
+): InsertWarning[] {
+  const earlier = new Set(stored.values());
+  const retiring = new Set(gone.values());
+  if (!removeMissing || !parsed || !earlier.size || ![...earlier].every((path) => retiring.has(path))) return [];
+  const message =
+    `every file an earlier run indexed is retired, ${earlier.size} in all, as when a ` +
+    "subfolder or a file:// URL of the same code is indexed; index the earlier root to keep them";
+  return [{ code: "code_root_changed", message, source_id: null, chunk_id: null, merge_id: null }];
+}
 
 /**
  * Replace a file's per-relation fact_retired_by_source warnings with one that counts them.
@@ -59,8 +94,13 @@ import { CONFIG_FILES, resolve } from "./resolve.js";
  * @param reason (string): why, after the source id, such as "no longer states them".
  * @return (InsertWarning[]): the other warnings, then the count, if any relation was retired.
  */
-function retiredNotes(path: string, warnings: InsertWarning[], retired: number, reason: string): InsertWarning[] {
-  const kept = warnings.filter((w) => w.code !== "fact_retired_by_source");
+export function retiredNotes(
+  path: string,
+  warnings: InsertWarning[],
+  retired: number,
+  reason: string,
+): InsertWarning[] {
+  const kept = warnings.filter((w) => w.code !== "fact_retired_by_source" || !w.message.startsWith("relation "));
   if (retired) {
     const noun = retired === 1 ? "1 relation was" : `${retired} relations were`;
     kept.push({
@@ -75,41 +115,87 @@ function retiredNotes(path: string, warnings: InsertWarning[], retired: number, 
 }
 
 /**
- * Count a code index run: files by status, skipped files, stated entities and relations, and retirements.
+ * Count a code index run: files by status, skipped files by reason, calls, stated entities and relations, and retirements.
  *
  * @param files (readonly CodeFile[]): each file's status.
  * @param skipped (readonly CodeSkip[]): the skipped files.
+ * @param calls (Record<string, number>): the resolved and unresolved calls of the indexed files.
  * @return (CodeTotals): the totals.
  */
-function totalsOf(files: readonly CodeFile[], skipped: readonly CodeSkip[]): CodeTotals {
+function totalsOf(files: readonly CodeFile[], skipped: readonly CodeSkip[], calls: Record<string, number>): CodeTotals {
   const statuses: Record<string, number> = { added: 0, updated: 0, unchanged: 0, removed: 0 };
   for (const entry of files) statuses[entry.status]! += 1;
+  const reasons = new Map<string, number>();
+  for (const s of skipped) reasons.set(s.reason, (reasons.get(s.reason) ?? 0) + 1);
   return {
     files: statuses,
     skipped: skipped.length,
+    skipped_by_reason: Object.fromEntries([...reasons].sort(([a], [b]) => comparePy(a, b))),
+    calls,
     entities: files.reduce((sum, f) => sum + f.entities, 0),
     relations: files.reduce((sum, f) => sum + f.relations, 0),
     retired: files.reduce((sum, f) => sum + (f.source_diff?.retired.length ?? 0), 0),
   };
 }
 
+/**
+ * Warn about the files skipped because their grammar is not installed, naming each language and its file count.
+ *
+ * @param skipped (readonly CodeSkip[]): the skipped files.
+ * @return (InsertWarning[]): one grammar_missing warning, or none.
+ */
+function grammarMissing(skipped: readonly CodeSkip[]): InsertWarning[] {
+  const missing = new Map<string, number>();
+  for (const s of skipped.filter((s) => s.reason === "grammar_missing")) {
+    const name = languageFor(s.path.split("/").pop()!)!.name;
+    missing.set(name, (missing.get(name) ?? 0) + 1);
+  }
+  if (!missing.size) return [];
+  const named = [...missing]
+    .sort(([a], [b]) => comparePy(a, b))
+    .map(([name, n]) => `${name} (${n} file${n === 1 ? "" : "s"})`)
+    .join(", ");
+  return [
+    {
+      code: "grammar_missing",
+      message:
+        `no grammar is installed for ${named}, so these files were not parsed; install them with ` +
+        'pip install "selfgraph[code]" in Python, or npm install web-tree-sitter and the grammar packages of ' +
+        "your languages in TypeScript",
+      source_id: null,
+      chunk_id: null,
+      merge_id: null,
+    },
+  ];
+}
+
 export interface CodeIndexOptions {
-  ref?: string | null;
-  languages?: readonly string[] | null;
-  ignore?: readonly string[] | null;
-  limits?: Partial<CodeLimits> | null;
-  remove_missing?: boolean;
+  ref?: string | null | undefined;
+  languages?: readonly string[] | null | undefined;
+  ignore?: readonly string[] | null | undefined;
+  limits?: Given<CodeLimits> | null | undefined;
+  remove_missing?: boolean | undefined;
 }
 
 export interface CodeCommitsOptions {
-  revisions?: string;
-  limit?: number;
-  pull_request?: Readonly<Record<string, unknown>> | null;
+  revisions?: string | undefined;
+  limit?: number | undefined;
+  pull_request?: Readonly<Record<string, unknown>> | null | undefined;
 }
 
 const COMMITS_KEYS = keysOf<CodeCommitsOptions>({ revisions: true, limit: true, pull_request: true });
-const CONFIG_BYTES = 262_144;
-const KEPT_SKIPS = new Set(["not_selected", "no_grammar", "grammar_missing", "unreadable", "source_taken"]);
+const LAPSING: Readonly<Record<string, "unresolved" | "resolution">> = {
+  CALL_SITE: "unresolved",
+  EXPOSES: "resolution",
+};
+const KEPT_SKIPS = new Set([
+  "not_selected",
+  "no_grammar",
+  "grammar_missing",
+  "unreadable",
+  "source_taken",
+  "merge_conflict",
+]);
 const INDEX_KEYS = keysOf<CodeIndexOptions>({
   ref: true,
   languages: true,
@@ -136,30 +222,6 @@ function strings(name: string, value: unknown): string[] | null {
   return [...value];
 }
 
-/**
- * Read the project files that guide resolution at the top of each root: tsconfig.json, jsconfig.json, package.json,
- * go.mod, and Cargo.toml.
- *
- * @param roots (string[]): the real root paths.
- * @return (Promise<Record<string, string>[]>): per root, each such file that is a regular UTF-8 file within the size bound.
- */
-async function configsOf(roots: string[]): Promise<Record<string, string>[]> {
-  const out: Record<string, string>[] = [];
-  for (const root of roots) {
-    const found: Record<string, string> = {};
-    for (const name of CONFIG_FILES) {
-      try {
-        const path = join(root, name);
-        const info = await lstat(path);
-        if (!info.isFile() || info.size > CONFIG_BYTES) continue;
-        found[name] = new TextDecoder("utf-8", { fatal: true }).decode(await readFile(path));
-      } catch {}
-    }
-    out.push(found);
-  }
-  return out;
-}
-
 interface RunOutput {
   files: CodeFile[];
   warnings: InsertWarning[];
@@ -176,7 +238,7 @@ type SourceState = [Map<string, Record<string, unknown>>, Map<string, string[]>]
  * @param sourceIds (string[]): the source ids.
  * @return (Map<string, string[]>): each source's current version ids, for the sources that have any.
  */
-async function currentVersions(
+export async function currentVersions(
   store: GraphPrimitives,
   ns: string,
   sourceIds: string[],
@@ -275,7 +337,7 @@ export class Code {
    * @return (ImpactResult): the start, each entity reached with its distance and the relation that first reached it, and whether limit cut the list; throws NotFoundError when the entity does not exist.
    */
   async impact(entityId: string, options: CodeImpactOptions = {}): Promise<ImpactResult> {
-    return codeImpact(this.graph, entityId, options);
+    return this.graph.tracked(() => codeImpact(this.graph, entityId, options), true);
   }
 
   /**
@@ -289,7 +351,28 @@ export class Code {
     changes: string | Readonly<Record<string, ReadonlyArray<readonly number[]>>>,
     options: CodeImpactOptions = {},
   ): Promise<ChangeImpactResult> {
-    return codeChangeImpact(this.graph, changes, options);
+    return this.graph.tracked(() => codeChangeImpact(this.graph, changes, options), true);
+  }
+
+  /**
+   * List the indexed functions and methods with no incoming CALLS, CONSTRUCTS, or REFERENCES, by id.
+   *
+   * @param options (CodeUnusedOptions): limit (default 500), skip_handlers, true to leave out route handlers, skip_tests, true to leave out test code, by file path or Rust test module, and skip_exported, true to leave out what code outside its file or package can use by its language's rule, and a program's main.
+   * @return (UnusedResult): each function with how many unresolved calls use its name, since it may still be in use, and whether limit cut the list.
+   */
+  async unused(options: CodeUnusedOptions = {}): Promise<UnusedResult> {
+    return codeUnused(this.graph, options);
+  }
+
+  /**
+   * List the endpoints whose route handler is a code entity or reaches it, nearest first, then by id.
+   *
+   * @param entityId (string): the declaration or file to start from.
+   * @param options (CodeEndpointsOptions): limit, the most endpoints to return (default 500).
+   * @return (EndpointsResult): the start, each endpoint with its nearest handler and how many hops, as impact counts them, that handler is from the start, and whether limit cut the list; throws NotFoundError when the entity does not exist.
+   */
+  async endpoints(entityId: string, options: CodeEndpointsOptions = {}): Promise<EndpointsResult> {
+    return codeEndpoints(this.graph, entityId, options);
   }
 
   /**
@@ -497,7 +580,8 @@ export class Code {
     for (const language of selected ?? []) {
       if (!LANGUAGES.has(language)) {
         throw new ValidationError(
-          `unknown language ${pyRepr(language)}${keyHint(language, [...LANGUAGES.keys()], "languages")}`,
+          `unknown language ${pyRepr(language)}${didYouMean(suggestKey(language, [...LANGUAGES.keys()]))}` +
+            ` (valid languages: ${[...LANGUAGES.keys()].join(", ")})`,
         );
       }
     }
@@ -533,8 +617,21 @@ export class Code {
     skipped.push(...taken.map(takenSkip));
     const foreign = new Set(taken);
     for (const model of chosen) model.source.context = foreign.has(model.source.source_id);
-    const project = { roots: real, names: prefixes, files: parsed, configs: await configsOf(real) };
-    assignIds(project);
+    const project = { roots: real, names: prefixes, files: parsed, configs: found.configs };
+    const kept = new Set([...ids, ...skipped.filter((s) => KEPT_SKIPS.has(s.reason)).map((s) => s.path)]);
+    const unreadableDirs = [
+      ...notices.filter((n) => n.code === "unreadable_directory"),
+      ...skipped.filter((s) => s.reason === "unreadable"),
+    ].map(({ path }) => (!path || path.endsWith("/") ? path : `${path}/`));
+    const gone = new Map(
+      [...stored].filter(([, path]) => !kept.has(path) && !unreadableDirs.some((d) => d === "" || path.startsWith(d))),
+    );
+    const read = new Set(parsed.map((model) => model.source.source_id));
+    const held = [...stored].filter(([id, path]) => !gone.has(id) && !read.has(path));
+    assignIds(
+      project,
+      held.map(([id]) => id),
+    );
     const edges = new Map<string, ResolvedEdge[]>();
     for (const edge of await this.storedEdges(parsed, resolve(project))) {
       edges.set(edge.source_id, [...(edges.get(edge.source_id) ?? []), edge]);
@@ -542,6 +639,10 @@ export class Code {
     const models = parsed.filter((model) => !model.source.context);
     for (const model of models) notices.push(...model.notices);
     const facts = models.map((model) => [model, fileFacts(model, edges.get(model.source.source_id) ?? [])] as const);
+    const unresolved = facts
+      .flatMap(([, f]) => f.relations)
+      .reduce((sum, r) => sum + (r.properties.unresolved ?? 0), 0);
+    const calls = { resolved: models.reduce((sum, m) => sum + m.calls.length, 0) - unresolved, unresolved };
     for (const kind of ["entities", "relations"] as const) {
       const bound = bounds[kind];
       if (facts.reduce((sum, [, f]) => sum + f[kind].length, 0) > bound) {
@@ -551,40 +652,14 @@ export class Code {
       }
     }
     const commits = withUserConfig((config) => real.map((root) => workTreeCommit(root, config)));
-    const kept = new Set([
-      ...models.map((model) => model.source.source_id),
-      ...skipped.filter((s) => KEPT_SKIPS.has(s.reason)).map((s) => s.path),
-    ]);
-    const unreadableDirs = [
-      ...notices.filter((n) => n.code === "unreadable_directory"),
-      ...skipped.filter((s) => s.reason === "unreadable"),
-    ].map(({ path }) => (!path || path.endsWith("/") ? path : `${path}/`));
-    const gone = new Map(
-      [...stored].filter(([, path]) => !kept.has(path) && !unreadableDirs.some((d) => d === "" || path.startsWith(d))),
-    );
     const files: CodeFile[] = [];
     const warnings: InsertWarning[] = [];
     const out: RunOutput = { files, warnings, skipped };
+    warnings.push(...rootChanged(stored, gone, removeMissing, chosen.length));
     await this.write(facts, gone, out);
     if (removeMissing) await this.remove([...new Set(gone.values())], out);
     await this.mark(chosen, commits, patterns);
-    const missing = [
-      ...new Set(
-        skipped.filter((s) => s.reason === "grammar_missing").map((s) => languageFor(s.path.split("/").pop()!)!.name),
-      ),
-    ].sort(comparePy);
-    if (missing.length && !chosen.length) {
-      warnings.push({
-        code: "grammar_missing",
-        message:
-          `no file was parsed because no grammar is installed for ${missing.join(", ")}; install them with ` +
-          'pip install "selfgraph[code]" in Python, or npm install web-tree-sitter and the grammar packages of ' +
-          "your languages in TypeScript",
-        source_id: null,
-        chunk_id: null,
-        merge_id: null,
-      });
-    }
+    warnings.push(...grammarMissing(skipped));
     return {
       roots: real.map((path) => remote.get(path) ?? path),
       files: files.sort((a, b) => comparePy(a.path, b.path)),
@@ -592,7 +667,7 @@ export class Code {
       notices: notices.sort((a, b) => comparePy(a.path, b.path) || (a.line ?? 0) - (b.line ?? 0)),
       ignored: found.ignored,
       warnings,
-      totals: totalsOf(files, skipped),
+      totals: totalsOf(files, skipped, calls),
     };
   }
 
@@ -681,6 +756,10 @@ export class Code {
           source_diff: null,
         });
         continue;
+      }
+      for (const rel of fact.relations) {
+        const key = LAPSING[rel.type];
+        if (key !== undefined) rel.properties[key] ??= null;
       }
       const result = await unlessTaken(
         path,

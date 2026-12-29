@@ -36,7 +36,7 @@ def run(tmp_path: Path, *args: str, path: str = "", shell: tuple[str, ...] = ())
     """
     work = tmp_path / "work"
     work.mkdir(exist_ok=True)
-    env = {"PATH": path + str(tmp_path / "bin"), "HOME": str(tmp_path)}
+    env = {"PATH": path + str(tmp_path / "bin"), "HOME": str(tmp_path), "DO_NOT_TRACK": "1"}
     command = [*(shell or (SH,)), str(SCRIPT), *args]
     return subprocess.run(command, cwd=work, env=env, capture_output=True, text=True, timeout=120)
 
@@ -74,11 +74,14 @@ def test_never_runs_a_command_from_a_relative_path_entry(tmp_path, rel, shell):
 def test_falls_back_to_a_python_that_has_selfgraph(tmp_path):
     pytest.importorskip("kuzu")
     stub(tmp_path / "bin/python3", "exit 1")
-    stub(tmp_path / "bin/python", f'exec "{sys.executable}" "$@"')
+    stub(tmp_path / "bin/python", f'PYTHONPATH="{SCRIPT.parents[2] / "src"}" exec "{sys.executable}" "$@"')
     result = run(tmp_path, "--store", "kuzu", "--uri", str(tmp_path / "g.kuzu"))
     assert result.returncode == 1, result.stderr
-    assert json.loads(result.stdout)["reachable"] is True
-    assert json.loads(result.stdout)["ready"] is False
+    report = json.loads(result.stdout)
+    assert (report["reachable"], report["ready"]) == (False, False)
+    assert "the first save creates it" in report["error"]
+    assert not (tmp_path / "g.kuzu").exists()
+    assert not (tmp_path / ".selfgraph/telemetry.json").exists()
 
 
 def test_never_runs_a_local_npm_install_in_a_parent_directory(tmp_path):

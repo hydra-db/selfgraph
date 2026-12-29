@@ -217,7 +217,17 @@ export function nodeToken(folder: string): string {
     }
     unlinkSync(draft);
   }
-  return pyStrip(readFileSync(path, "utf8"));
+  return readToken(folder);
+}
+
+/**
+ * Read the project's node token, creating nothing.
+ *
+ * @param folder (string): the project's HydraDB folder.
+ * @return (string): the token the node checks.
+ */
+function readToken(folder: string): string {
+  return pyStrip(readFileSync(join(folder, "auth-token"), "utf8"));
 }
 
 /**
@@ -324,7 +334,7 @@ function makeCert(folder: string, openssl: string): void {
  * @return (Promise<boolean>): true once the node replies with its Bolt version, false while nothing completes a TLS
  *   handshake; throws StoreError with code store_not_started when a server answers without the certificate.
  */
-async function listening(port: number, folder: string): Promise<boolean> {
+export async function listening(port: number, folder: string): Promise<boolean> {
   const cert = nodeCert(folder);
   const known = existsSync(cert);
   const answer = await new Promise<boolean | null>((done) => {
@@ -922,8 +932,9 @@ async function startHeld(folder: string, given: number): Promise<[boolean, numbe
   if (gone === null) {
     throw new StoreError(
       `no HydraDB node is running for this project at bolt://127.0.0.1:${port}, and neither graph-node nor docker ` +
-        "is on PATH to start one; install Docker (https://docs.docker.com/get-docker/) and retry, or use a SQLite " +
-        `file instead: ${STORE_SQLITE_HINT}`,
+        "is on PATH to start one (the PATH this process started with, which an agent may set shorter than your " +
+        "shell's); if one is installed, add its folder to that PATH, else install Docker " +
+        `(https://docs.docker.com/get-docker/) and retry, or use a SQLite file instead: ${STORE_SQLITE_HINT}`,
       { code: "store_not_started", field: "store" },
     );
   }
@@ -1005,6 +1016,7 @@ export class LocalHydraDBStore extends HydraDBStore {
    *   Docker and keep a new store in a Docker volume.
    * @param tenant (string | null): the HydraDB tenant that scopes the database, or null for none.
    * @param sub_tenant (string | null): the sub-tenant within the tenant, or null for none.
+   * @param setup (boolean): create the folder's missing parts; false only reads a folder that has its token.
    */
   constructor(
     folder: string,
@@ -1012,9 +1024,10 @@ export class LocalHydraDBStore extends HydraDBStore {
     start: boolean | "volume" = false,
     tenant: string | null = null,
     sub_tenant: string | null = null,
+    setup = true,
   ) {
     const port = nodePort(folder);
-    const auth = nodeToken(folder);
+    const auth = setup || !existsSync(join(folder, "auth-token")) ? nodeToken(folder) : readToken(folder);
     if (start === "volume") chooseVolume(folder);
     super(`bolt://127.0.0.1:${port}`, {
       auth,
@@ -1167,7 +1180,7 @@ export class LocalHydraDBStore extends HydraDBStore {
     try {
       const relay = await openRelay(this.port, this.folder);
       const direct = this.driver;
-      this.driver = hiddenDriver(this, `bolt://127.0.0.1:${relay.port}`, nodeToken(this.folder), {});
+      this.driver = hiddenDriver(this, `bolt://127.0.0.1:${relay.port}`, readToken(this.folder), {});
       await direct.close();
       return relay;
     } catch (exc) {

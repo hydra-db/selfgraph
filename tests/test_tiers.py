@@ -78,6 +78,14 @@ def test_llm_tasks_route_enabled_passes_and_skip_disabled_passes():
     assert [name for name, *_ in default.calls] == ["_DecisionsOut"]
 
 
+def test_llm_extraction_with_every_pass_disabled_is_refused():
+    tasks = {name: {"enabled": False} for name in ("entities", "relations", "preferences", "decisions")}
+    with pytest.raises(ValidationError, match="disables every extraction pass") as caught:
+        fresh_graph(llm=FakeLLM(), llm_tasks=tasks)
+    assert (caught.value.code, caught.value.field) == ("invalid_setting", "llm_tasks")
+    assert fresh_graph(llm=FakeLLM(), llm_tasks=tasks, extraction="regex").tiers["extraction"] == "regex"
+
+
 def test_llm_tasks_route_judge_and_resolution_overrides():
     default = FakeLLM()
     judge = Judge()
@@ -335,6 +343,7 @@ def test_llm_judged_contradiction_retires_an_older_fact_without_a_schema():
     assert [r.id for r in run(g.relations.list(from_entity="person:ann")).items] == [GLOBEX]
     old = run(g.relations.versions(ACME))[-1]
     assert (old.is_current, old.invalidated_by, old.invalidated_at) == (False, GLOBEX, utc(2022))
+    assert old.invalidated_reason == "judge"
     past = run(g.retrieve("Ann", as_of="2021-06-01"))
     assert [r.id for r in past.subgraph.relations] == [ACME]
 

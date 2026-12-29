@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/hydra-db/selfgraph/main/assets/logo.png" alt="SelfGraph" width="92" />
+  <img src="https://raw.githubusercontent.com/hydra-db/selfgraph/main/assets/logo.png" alt="" width="92" />
 </p>
 
 <h1 align="center">SelfGraph</h1>
@@ -195,7 +195,7 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-The retired relation keeps its history and records what replaced it. See [contradictions](https://github.com/hydra-db/selfgraph/blob/main/docs/schema.md#contradictions), and [`graph.diff`](https://github.com/hydra-db/selfgraph/blob/main/docs/retrieval.md#changes-between-known-times) for what changed between two times.
+The retired relation keeps its history and records what replaced it. See [contradictions](https://github.com/hydra-db/selfgraph/blob/main/docs/schema.md#contradictions), and [`graph.diff`](https://github.com/hydra-db/selfgraph/blob/main/docs/diffs.md) for what changed between two times.
 
 ## Ontology
 
@@ -267,6 +267,8 @@ To keep a folder of notes in the graph, run `selfgraph sync notes/ --watch`. See
 }
 ```
 
+An entry that holds `SELFGRAPH_AUTH` belongs in your user config, such as `~/.claude.json`, never in a project file that is committed. To keep the login out of the file, set `SELFGRAPH_AUTH_ENV` to the name of a variable that holds it ([credentials](https://github.com/hydra-db/selfgraph/blob/main/docs/mcp.md#credentials-in-the-client-config)). For a shared server over HTTP, see [running in production](https://github.com/hydra-db/selfgraph/blob/main/docs/production.md).
+
 ## Upgrading from 0.3
 
 SelfGraph 0.3 kept every project's graph in one Kuzu file, `~/.selfgraph/default.kuzu`. Now each project has its own HydraDB node, and a project refuses to open with `store_migration_required` until you copy the graph into it. In each project where your agent uses SelfGraph, run:
@@ -284,7 +286,7 @@ Then restart the agent. In a virtual environment, use `pip install -U "selfgraph
 
 ## Documentation
 
-[Agent guide](https://github.com/hydra-db/selfgraph/blob/main/docs/agents.md), [quickstart](https://github.com/hydra-db/selfgraph/blob/main/docs/quickstart.md), [tutorial](https://github.com/hydra-db/selfgraph/blob/main/docs/tutorial/index.md), [CLI](https://github.com/hydra-db/selfgraph/blob/main/docs/cli.md), [answering safely](https://github.com/hydra-db/selfgraph/blob/main/docs/trust.md), [errors](https://github.com/hydra-db/selfgraph/blob/main/docs/errors.md), [code](https://github.com/hydra-db/selfgraph/blob/main/docs/code.md), [preferences](https://github.com/hydra-db/selfgraph/blob/main/docs/resources.md#preferences), and [reference](https://github.com/hydra-db/selfgraph/blob/main/docs/reference/index.md).
+[Agent guide](https://github.com/hydra-db/selfgraph/blob/main/docs/agents.md), [quickstart](https://github.com/hydra-db/selfgraph/blob/main/docs/quickstart.md), [tutorial](https://github.com/hydra-db/selfgraph/blob/main/docs/tutorial/index.md), [examples](https://github.com/hydra-db/selfgraph/tree/main/examples), [CLI](https://github.com/hydra-db/selfgraph/blob/main/docs/cli.md), [answering safely](https://github.com/hydra-db/selfgraph/blob/main/docs/trust.md), [errors](https://github.com/hydra-db/selfgraph/blob/main/docs/errors.md), [code](https://github.com/hydra-db/selfgraph/blob/main/docs/code.md), [preferences](https://github.com/hydra-db/selfgraph/blob/main/docs/resources.md#preferences), and [reference](https://github.com/hydra-db/selfgraph/blob/main/docs/reference/index.md).
 
 ## Telemetry
 
