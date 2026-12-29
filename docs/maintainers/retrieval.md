@@ -16,7 +16,9 @@ See the [retrieval reference](../retrieval.md#how-it-works) for API behavior.
    accents but keeps such runs whole, and entity resolution and `entities.find`
    keep accents.
    Every entity is scored with BM25 plus a grep boost: a term that is a substring of the entity's text adds to its score.
-   BM25 uses `k1=0.5` and `b=0.65`, rounds every score to nine decimal places so
+   BM25 uses `k1=0.5` and `b=0.65` for entities, and `k1=1.6` and `b=0.8` for
+   passages, where a word that comes back says more about the topic. It rounds
+   every score to nine decimal places so
    Python and TypeScript select and report identical values, and ignores a plain
    plural ending, the same way `check_answerable` does, so
    `engineers` seeds an `Engineer` and `payments` seeds `Payment API`. A final

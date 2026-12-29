@@ -290,6 +290,7 @@ _BARE_RELATION = "RELATED_TO"
 _MAX_DIVERSE = 200
 _BM25_K1 = 0.5
 _BM25_B = 0.65
+_PASSAGE_BM25 = (1.6, 0.8)
 _SCORE_DIGITS = 9
 _GREP_WEIGHT = 1.0
 _GREP_MIN_ASCII = 3
@@ -893,21 +894,30 @@ def _bm25(terms: set[str], idf: dict[str, float], doc: list[str], avgdl: float) 
     return _bm25_counts(terms, idf, (len(doc), _term_counts(terms, doc)), avgdl)
 
 
-def _bm25_counts(terms: set[str], idf: dict[str, float], doc: tuple[int, dict[str, int]], avgdl: float) -> float:
+def _bm25_counts(
+    terms: set[str],
+    idf: dict[str, float],
+    doc: tuple[int, dict[str, int]],
+    avgdl: float,
+    constants: tuple[float, float] = (_BM25_K1, _BM25_B),
+) -> float:
     """Score one document by Okapi BM25 like _bm25, from its token count and stem counts in first-occurrence order.
 
     @param terms (set[str]): the query stems.
     @param idf (dict[str, float]): each query stem's weight, from _weights.
     @param doc (tuple[int, dict[str, int]]): the document's token count and stem counts.
     @param avgdl (float): the corpus's average document length.
+    @param constants (tuple[float, float]): k1, how much a repeated stem adds, and b, how much a long document loses;
+        _PASSAGE_BM25 for passages.
     @return (float): the score.
     """
     length, counts = doc
-    norm = _BM25_K1 * (1 - _BM25_B + _BM25_B * length / avgdl)
+    k1, b = constants
+    norm = k1 * (1 - b + b * length / avgdl)
     score = 0.0
     for t, f in counts.items():
         if t in terms:
-            score += idf[t] * f * (_BM25_K1 + 1) / (f + norm)
+            score += idf[t] * f * (k1 + 1) / (f + norm)
     return round(score, _SCORE_DIGITS)
 
 
@@ -974,7 +984,7 @@ def _passage_score(
     @return (tuple[float, float, float]): the score, its BM25 part, and its phrase bonus.
     """
     counts = doc[1]
-    score = _bm25_counts(terms, idf, (doc[0], counts), avgdl)
+    score = _bm25_counts(terms, idf, (doc[0], counts), avgdl, _PASSAGE_BM25)
     held: list[float] = []
     ids: dict[str, int] | None = None
     for a, b in pairs:
@@ -2782,7 +2792,7 @@ async def _indexed_scores(
     orders = await source.passage_orders(paired) if paired else {}
     scores: dict[int, float] = {}
     for no, found in counted.items():
-        score = _bm25_counts(terms, idf, (rows[no].length, {w: n for w, (_, n) in found.items()}), avgdl)
+        score = _bm25_counts(terms, idf, (rows[no].length, {w: n for w, (_, n) in found.items()}), avgdl, _PASSAGE_BM25)
         next_to = [
             (idf[a] + idf[b]) / 2
             for a, b in (pairs if no in orders else ())
@@ -2876,7 +2886,7 @@ async def _linked_rows(
                     shared[other] = max(had, rarity) + 0.15 * min(had, rarity)
         for other, weight in shared.items():
             counts = {word: n for _, word, n in sorted(held.get(other, ()))}
-            own = _bm25_counts(terms, rest, (rows[other].length, counts), avgdl) / best
+            own = _bm25_counts(terms, rest, (rows[other].length, counts), avgdl, _PASSAGE_BM25) / best
             links.append((scores.get(start, 0.0) / best + _LINK_STEP * (own + _LINK_WEIGHT * weight), start, other))
     links.sort(key=lambda link: (-round(link[0], _SCORE_DIGITS), rows[link[1]].id, rows[link[2]].id))
     return list(dict.fromkeys(no for _, start, other in links[:_LINK_PATHS] for no in (start, other)))

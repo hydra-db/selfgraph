@@ -226,3 +226,25 @@ def test_passages_take_the_space_of_relations_that_only_say_two_things_are_relat
         else:
             assert passages >= 10
         run(g.close())
+
+
+def test_a_passage_about_the_subject_beats_one_that_only_names_it():
+    g = fresh_graph("subject")
+    about = "The cache has one folder. Clear the cache by hand. Move the cache to a new disk. Share the cache in CI."
+    run(g.insert.text(about, source_id="about"))
+    run(
+        g.insert.text(
+            "Every release of the tool writes a few files to the cache and a short note to the team page.",
+            source_id="names",
+        )
+    )
+    for i in range(12):
+        note = "release" if i < 4 else "meeting"
+        run(
+            g.insert.text(
+                f"Plan {i} for the next {note} was agreed by all of the people who came on that day.",
+                source_id=f"plan-{i}",
+            )
+        )
+    assert quoted_sources(g, "how does the cache work after a release")[:2] == ["about", "names"]
+    run(g.close())

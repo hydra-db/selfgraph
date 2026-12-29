@@ -256,6 +256,7 @@ const BARE_RELATION = "RELATED_TO";
 const MAX_DIVERSE = 200;
 const BM25_K1 = 0.5;
 const BM25_B = 0.65;
+const PASSAGE_BM25 = [1.6, 0.8] as const;
 const SCORE_DIGITS = 9;
 const GREP_WEIGHT = 1.0;
 const GREP_MIN_ASCII = 3;
@@ -787,13 +788,20 @@ function bm25(terms: Set<string>, idf: Map<string, number>, doc: string[], avgdl
  * @param idf (Map<string, number>): each query stem's weight, from weights.
  * @param doc (CountedDoc): the document's token count and stem counts.
  * @param avgdl (number): the corpus's average document length.
+ * @param constants (readonly [number, number]): k1, how much a repeated stem adds, and b, how much a long document loses; PASSAGE_BM25 for passages.
  * @return (number): the score.
  */
-function bm25Counts(terms: Set<string>, idf: Map<string, number>, doc: CountedDoc, avgdl: number): number {
+function bm25Counts(
+  terms: Set<string>,
+  idf: Map<string, number>,
+  doc: CountedDoc,
+  avgdl: number,
+  [k1, b]: readonly [number, number] = [BM25_K1, BM25_B],
+): number {
   const [length, counts] = doc;
-  const norm = BM25_K1 * (1 - BM25_B + (BM25_B * length) / avgdl);
+  const norm = k1 * (1 - b + (b * length) / avgdl);
   let score = 0;
-  for (const [t, f] of counts) if (terms.has(t)) score += ((idf.get(t) ?? 0) * f * (BM25_K1 + 1)) / (f + norm);
+  for (const [t, f] of counts) if (terms.has(t)) score += ((idf.get(t) ?? 0) * f * (k1 + 1)) / (f + norm);
   return roundScore(score);
 }
 
@@ -857,7 +865,7 @@ function passageScore(
   avgdl: number,
 ): [number, number, number] {
   const counts = doc[1];
-  const score = bm25Counts(terms, idf, [doc[0], counts], avgdl);
+  const score = bm25Counts(terms, idf, [doc[0], counts], avgdl, PASSAGE_BM25);
   let bonus = 0;
   let held = false;
   let ids: Map<string, number> | null = null;
@@ -2954,7 +2962,7 @@ async function indexedScores(
   const orders = paired.length ? await source.passageOrders(paired) : new Map<number, Uint32Array>();
   const scores = new Map<number, number>();
   for (const [no, [counts, first]] of counted) {
-    const score = bm25Counts(terms, idf, [rows.get(no)!.length, counts], avgdl);
+    const score = bm25Counts(terms, idf, [rows.get(no)!.length, counts], avgdl, PASSAGE_BM25);
     const order = orders.get(no);
     let bonus = 0;
     let next = false;
@@ -3068,7 +3076,7 @@ async function linkedRows(
     for (const [other, weight] of shared) {
       const row = rows.get(other)!;
       const counts = new Map([...(held.get(other) ?? [])].sort((a, b) => a[0] - b[0]).map(([, word, n]) => [word, n]));
-      const own = bm25Counts(terms, rest, [row.length, counts], avgdl) / best;
+      const own = bm25Counts(terms, rest, [row.length, counts], avgdl, PASSAGE_BM25) / best;
       const score = (scores.get(start) ?? 0) / best + LINK_STEP * (own + LINK_WEIGHT * weight);
       links.push([roundScore(score), rows.get(start)!, row]);
     }

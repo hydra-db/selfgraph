@@ -58,6 +58,7 @@ under Unreleased here.
 - `retrieve` quotes different passages: the best three for the query, then the next best mixed with passages that share a rare name with one of the best. After the best three, each source is quoted once before any is quoted again. `max_passages` is 20 by default instead of 6, within the same share of `budget_tokens` (#2053).
 - In `retrieve`, passages also take the part of `budget_tokens` that facts do not need. A `RELATED_TO` relation with no properties no longer counts as one and comes after them, with `rerank` too (#2090).
 - With `rerank="embeddings"`, `retrieve` uses the embedder to choose the passages and not only to reorder the chosen ones, and keeps the three that match the words best first. It embeds up to about 100 passages for each query (#2165).
+- `search` and `retrieve` rank a passage that is about the subject of a query above one that only names it: a repeated word counts more, and scores of passages change (#2167).
 
 ## 0.4.0
 

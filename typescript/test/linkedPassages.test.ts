@@ -146,6 +146,21 @@ await forEachStore("linked passages", (spec) => {
     expect(await quotedSources(g, "Night Harbor")).toEqual(["film", "director"]);
   });
 
+  it("a passage about the subject beats one that only names it", async () => {
+    const g = open();
+    const about =
+      "The cache has one folder. Clear the cache by hand. Move the cache to a new disk. Share the cache in CI.";
+    const names = "Every release of the tool writes a few files to the cache and a short note to the team page.";
+    await g.insert.text(about, { source_id: "about" });
+    await g.insert.text(names, { source_id: "names" });
+    for (let i = 0; i < 12; i++) {
+      const plan = `Plan ${i} for the next ${i < 4 ? "release" : "meeting"} was agreed by all of the people who came on that day.`;
+      await g.insert.text(plan, { source_id: `plan-${i}` });
+    }
+    const found = await quotedSources(g, "how does the cache work after a release");
+    expect(found.slice(0, 2)).toEqual(["about", "names"]);
+  });
+
   it("two of the three best passages in one source are both quoted", async () => {
     const g = open();
     const parts = ["Rotate the signing key with keyctl every month.", "Rotate the signing key by hand after a leak."];
