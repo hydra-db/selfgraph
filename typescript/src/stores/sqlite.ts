@@ -28,6 +28,8 @@ import {
   type MatchNodesOptions,
   type NodeRow,
   type PassageIndex,
+  PassageRows,
+  type PassageStems,
   type Props,
   type StorePlan,
   type UpsertNodeOptions,
@@ -892,10 +894,11 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
     const here = `FROM passage_chunks_v2 WHERE ns = ? AND version IN (${live})`;
     const read = (): PassageIndex | null => {
       if (this.wordsWaiting(ns)) return null;
-      const index: PassageIndex = [new Map(), new Map()];
+      const rows = new PassageRows();
+      const held: PassageStems = new Map();
       for (const r of this.rows(`SELECT * FROM passage_chunks_v2 WHERE ns = ? AND version IN (${live})`, [ns, ns])) {
         const no = r.no as number;
-        index[0].set(no, {
+        rows.set(no, {
           no,
           id: r.id as string,
           version: r.version as string,
@@ -914,13 +917,13 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
           `AND +chunk IN (SELECT no ${here})`;
         for (const r of this.rows(sql, [...batch, ns, ns])) {
           const no = r.chunk as number;
-          if (!index[0].has(no)) continue;
-          const held = index[1].get(no) ?? [];
-          held.push([r.first as number, named.get(r.word as number)!, r.n as number]);
-          index[1].set(no, held);
+          if (!rows.has(no)) continue;
+          const word = named.get(r.word as number)!;
+          if (!held.has(word)) held.set(word, new Map());
+          held.get(word)!.set(no, [r.first as number, r.n as number]);
         }
       }
-      return index;
+      return [rows, held];
     };
     return (await this.retry(read)) ?? (await this.refreshWords(ns, read));
   }

@@ -31,7 +31,7 @@ from ..errors import (
 from ..ids import quote_label, require_identifier
 from ..models import CypherResult, JsonValue
 from ..protocols import StorePlan
-from ..retrieval import PassageIndex, PassageRow, answer_keys, holds_spelling, passage_words
+from ..retrieval import PassageIndex, PassageRow, PassageRows, answer_keys, holds_spelling, passage_words
 from ._cypher import AutoCommitStore, check_busy_timeout, entity_keys, require_keys
 from ._docrows import docs, edge_row, first_doc, merged_current_edge, parse_doc
 from ._plans import render_plan
@@ -827,11 +827,9 @@ class SQLiteStore(AutoCommitStore):
             if batches():
                 return None
             here = f"FROM passage_chunks_v2 WHERE ns = ? AND version IN ({live})"
-            chunks = {
-                r["no"]: PassageRow(r["no"], r["id"], r["version"], r["identity"], r["quoted"], r["body"], r["length"])
-                for r in self._fetch(f"SELECT * {here}", (ns, ns))
-            }
-            held: dict[int, list[tuple[int, str, int]]] = {}
+            sql = f"SELECT no, id, version, identity, quoted, body, length {here}"
+            chunks = PassageRows((r[0], PassageRow(*r)) for r in self._execute(sql, (ns, ns)))
+            held: dict[str, dict[int, tuple[int, int]]] = {}
             named = {no: word for word, no in self._word_numbers(words).items()}
             numbers = list(named)
             for i in range(0, len(numbers), _BATCH):
@@ -842,7 +840,7 @@ class SQLiteStore(AutoCommitStore):
                 )
                 for r in self._fetch(sql, [*batch, ns, ns]):
                     if r["chunk"] in chunks:
-                        held.setdefault(r["chunk"], []).append((r["first"], named[r["word"]], r["n"]))
+                        held.setdefault(named[r["word"]], {})[r["chunk"]] = r["first"], r["n"]
             return chunks, held
 
         if (index := await self._off(read)) is not None:

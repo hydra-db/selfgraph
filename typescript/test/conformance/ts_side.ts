@@ -7656,6 +7656,40 @@ async function phraseRanking(
 }
 
 /**
+ * Rank more passages than a search scores in full, with repeated texts, equal scores, and phrases among them.
+ *
+ * @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+ * @return (Promise<Record<string, unknown[]>>): each query's best hits, whether they lead the full ranking, and its context.
+ */
+async function earlyDrop(graph: SelfGraph): Promise<Record<string, unknown[]>> {
+  const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_drop`, extraction: "off" });
+  const words = ["ledger", "quota", "budget audit", "refund", "Mara Acme", "note", "note", "plan"];
+  for (let i = 0; i < 70; i++) {
+    const n = i % 5 === 0 && i ? i - 5 : i;
+    const text = Array.from({ length: 3 + (n % 11) }, (_, j) => words[(n * 3 + j * (1 + (n % 7))) % words.length]);
+    const source = { source_id: `d${i}`, chunking: "markdown" } as const;
+    await g.insert.text(`# ${words[i % 3]}\n\n${text.join(" ")}.`, source);
+  }
+  for (let i = 0; i < 16; i++) {
+    const noted = `# ${words[i % 5]}\n\n${"x y z ".repeat(40)}\n\n## Notes\n\nQuinn Vale wrote the ${words[i % 2]} refund.`;
+    await g.insert.text(noted, { source_id: `n${i}`, chunking: "markdown", chunk_size: 130, chunk_overlap: 0 });
+    const taxes = ["税", "消費税を払う。", "税金の申告 ", "東京都税", "会議 "];
+    const text = Array.from({ length: 1 + (i % 6) }, (_, j) => taxes[(i + j * (1 + (i % 3))) % 5]);
+    await g.insert.text(`${text.join("")} refund ${i}`, { source_id: `t${i}` });
+  }
+  const out: Record<string, unknown[]> = {};
+  const plain = ["ledger quota", "budget audit refund", "audit budget", "Mara Acme ledger plan", "refund"];
+  for (const query of [...plain, "税", "税 refund"]) {
+    const best = async (k: number): Promise<unknown[]> =>
+      (await g.search(query, { kinds: ["passage"], k })).hits.map((h) => [h.id, h.score, h.matched]);
+    const [full, first] = [await best(200), await best(6)];
+    const leads = JSON.stringify(first) === JSON.stringify(full.slice(0, 6));
+    out[query] = [first, leads, (await g.retrieve(query, { budget_tokens: 900 })).context];
+  }
+  return out;
+}
+
+/**
  * Retrieve passages cut to extracts: with an emoji, CJK text, a title line, a section, and a continued table.
  *
  * @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
@@ -7809,6 +7843,7 @@ async function rerankTiers(graph: SelfGraph): Promise<unknown> {
   const chosen = await pool.retrieve("Ann note", { rerank: "embeddings" });
   out.chosen = chosen.context_records.map((r) => [r.text, r.score]);
   out.cut = await cutPassages(graph);
+  out.drop = await earlyDrop(graph);
   const embedder = (await errorOf(() => custom.retrieve("Ann", { rerank: "embeddings" }))) as { error: string };
   out.errors = [
     { ...embedder, error: surfaceHint(embedder.error) },

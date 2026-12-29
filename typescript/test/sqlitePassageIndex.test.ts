@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { SelfGraph, SQLiteStore } from "../src/index.js";
-import type { PassageSource } from "../src/protocols.js";
+import type { PassageCorpus, PassageSource, PassageStems } from "../src/protocols.js";
 import { PassageScan, passageDocs, passageWords } from "../src/retrieval.js";
 import { narrow, WORD_INDEX, widen } from "../src/stores/sqlite.js";
 import { runCli } from "./helpers.js";
@@ -21,6 +21,15 @@ const QUERIES = [
 ];
 const WORDS = ["invoice", "retry", "policy", "acme", "zurich", "owner", "日本", "検索", "zzz"];
 
+/** List the stems a chunk holds. @param held (PassageStems): the index. @param no (number): the chunk. @return (unknown[]): each stem's place, the stem, and its count, in order. */
+const places = (held: PassageStems, no: number): Array<[number, string, number]> =>
+  [...held]
+    .flatMap(
+      ([word, found]): Array<[number, string, number]> =>
+        found.has(no) ? [[found.get(no)![0], word, found.get(no)![1]]] : [],
+    )
+    .sort((a, b) => a[0] - b[0]);
+
 describe.skipIf(!sqlite)("the SQLite passage index", () => {
   let dir: string;
   beforeEach(() => {
@@ -36,12 +45,7 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
     await store.initialize();
     const [rows, held] = (await store.passageIndex("words", WORDS))!;
     const orders = await store.passageOrders([...rows.keys()]);
-    return new Map(
-      [...rows.values()].map(({ no, id, ...row }) => [
-        id,
-        [row, (held.get(no) ?? []).sort((a, b) => a[0] - b[0]), orders.get(no)],
-      ]),
-    );
+    return new Map([...rows.values()].map(({ no, id, ...row }) => [id, [row, places(held, no), orders.get(no)]]));
   };
   const answers = async (g: SelfGraph): Promise<unknown[]> => {
     const found: unknown[] = [];
@@ -187,12 +191,9 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
     await store.initialize();
     const read = async (source: PassageSource): Promise<unknown[]> => {
       const [rows, held] = (await source.passageIndex("words", WORDS))!;
-      const orders = await source.passageOrders([...held.keys()]);
+      const orders = await source.passageOrders([...new Set([...held.values()].flatMap((found) => [...found.keys()]))]);
       const names = await source.passageHolders("words", [["acme"], ["acme", "mara"], ["zzz"]], 1000);
-      const found = [...rows.values()].map(({ no, id, ...row }) => [
-        id,
-        [row, (held.get(no) ?? []).sort((a, b) => a[0] - b[0]), orders.get(no)],
-      ]);
+      const found = [...rows.values()].map(({ no, id, ...row }) => [id, [row, places(held, no), orders.get(no)]]);
       return [
         new Map(found as Array<[string, unknown]>),
         names.map((nos) => new Set([...nos].map((no) => rows.get(no)!.id))),
@@ -215,7 +216,7 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
     const db = new sqlite!.DatabaseSync(join(dir, "numbered.sqlite"));
     db.prepare("UPDATE passage_salt_v2 SET salt = ?").run(Uint8Array.from({ length: 16 }, (_, i) => i));
     await g.insert.text("invoice 日本", { source_id: "s" });
-    expect((await store.passageIndex("words", ["invoice", "日本"]))![1].size).toBe(1);
+    expect((await store.passageIndex("words", ["invoice", "日本"]))![1].size).toBe(2);
     const held = db.prepare(
       "SELECT v.word FROM passage_words_v2 w JOIN passage_vocabulary_v2 v ON v.no = w.word ORDER BY w.first",
     );
@@ -378,6 +379,51 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
       "the word rules changed, so files hold an index of the old ones: rename its tables to the next _v number in " +
         "sqlite.py and sqlite.ts, and set that number and the new digest in tests/fixtures/word_rules.json",
     ).toEqual([rules.index, rules.digest]);
+  });
+
+  it.each([0, 60])("looks at a text repeated under many sections once, beside %i other passages", async (others) => {
+    let looked = 0;
+    const counted = (group: number[]): number[] =>
+      new Proxy(group, {
+        get: (target, key, self) => {
+          if (typeof key === "string" && /^\d+$/.test(key)) looked += 1;
+          return Reflect.get(target, key, self);
+        },
+      });
+    const line =
+      "The heater in the office on the second floor of the building is broken again, and it will stay cold until " +
+      "the landlord sends a person who can repair the old boiler in the cellar before winter.";
+    const seen: number[] = [];
+    for (const sections of [100, 400]) {
+      const [g, store] = open(`repeated-${sections}.sqlite`);
+      const text = Array.from({ length: sections }, (_, i) => `# Page${i}\n\n${line}`).join("\n\n");
+      await g.insert.text(text, { source_id: "big", chunking: "markdown", chunk_size: 40, chunk_overlap: 0 });
+      for (let i = 0; i < others; i++) {
+        await g.insert.text(`Person ${i} repairs an old boiler in cellar ${i}.`, { source_id: `o${i}` });
+      }
+      const read = store.passageIndex.bind(store);
+      store.passageIndex = async (ns, words) => {
+        const index = await read(ns, words);
+        let corpus: PassageCorpus | undefined;
+        Object.defineProperty(index![0], "corpus", {
+          configurable: true,
+          get: () => corpus,
+          set: (value: PassageCorpus) => {
+            const groups = new Map([...new Set(value.twins.values())].map((group) => [group, counted(group)]));
+            corpus = { ...value, twins: new Map([...value.twins].map(([no, group]) => [no, groups.get(group)!])) };
+          },
+        });
+        return index;
+      };
+      looked = 0;
+      expect((await g.retrieve("who repairs the old boiler in the cellar")).context_records).not.toEqual([]);
+      expect((await g.search("who repairs the old boiler", { kinds: ["passage"] })).hits).not.toEqual([]);
+      seen.push(looked);
+      await g.close();
+    }
+    expect(seen[1]).toBeGreaterThanOrEqual(400);
+    expect(seen[1]).toBeLessThanOrEqual(12 * 400);
+    expect(seen[1]).toBeLessThanOrEqual(6 * seen[0]!);
   });
 
   it.each([3, 65_534, 65_535, 70_000])("packs and unpacks the stem order of %i different words", (words) => {

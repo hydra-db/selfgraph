@@ -7226,6 +7226,41 @@ async def cut_passages(graph):
     return out
 
 
+async def early_drop(graph):
+    """Rank more passages than a search scores in full, with repeated texts, equal scores, and phrases among them.
+
+    @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+    @return (dict): each query's best hits, whether they lead the full ranking, and its context.
+    """
+    g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_drop", extraction="off")
+    words = ["ledger", "quota", "budget audit", "refund", "Mara Acme", "note", "note", "plan"]
+    for i in range(70):
+        n = i - 5 if i % 5 == 0 and i else i
+        text = " ".join(words[(n * 3 + j * (1 + n % 7)) % len(words)] for j in range(3 + n % 11))
+        await g.insert.text(f"# {words[i % 3]}\n\n{text}.", source_id=f"d{i}", chunking="markdown")
+    for i in range(16):
+        text = f"# {words[i % 5]}\n\n{'x y z ' * 40}\n\n## Notes\n\nQuinn Vale wrote the {words[i % 2]} refund."
+        await g.insert.text(text, source_id=f"n{i}", chunking="markdown", chunk_size=130, chunk_overlap=0)
+        taxes = ["税", "消費税を払う。", "税金の申告 ", "東京都税", "会議 "]
+        text = "".join(taxes[(i + j * (1 + i % 3)) % 5] for j in range(1 + i % 6))
+        await g.insert.text(f"{text} refund {i}", source_id=f"t{i}")
+    out = {}
+    queries = (
+        "ledger quota",
+        "budget audit refund",
+        "audit budget",
+        "Mara Acme ledger plan",
+        "refund",
+        "税",
+        "税 refund",
+    )
+    for query in queries:
+        full = [[h.id, h.score, h.matched] for h in (await g.search(query, kinds=["passage"], k=200)).hits]
+        best = [[h.id, h.score, h.matched] for h in (await g.search(query, kinds=["passage"], k=6)).hits]
+        out[query] = [best, best == full[:6], (await g.retrieve(query, budget_tokens=900)).context]
+    return out
+
+
 async def rerank_tiers(graph):
     """Retrieve with each reranking tier and a custom reranker, in full and under a tight budget, and the tier errors.
 
@@ -7272,6 +7307,7 @@ async def rerank_tiers(graph):
     chosen = await pool.retrieve("Ann note", rerank="embeddings")
     out["chosen"] = [[r.text, r.score] for r in chosen.context_records]
     out["cut"] = await cut_passages(graph)
+    out["drop"] = await early_drop(graph)
     embedder = await error_of(custom.retrieve("Ann", rerank="embeddings"))
     out["errors"] = [
         {**embedder, "error": surface_hint(embedder["error"])},

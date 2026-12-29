@@ -33,13 +33,17 @@ def open_graph(path, **kwargs):
     return SelfGraph(store=SQLiteStore(str(path), **kwargs), namespace="words")
 
 
+def places(held, no):
+    return sorted((found[no][0], word, found[no][1]) for word, found in held.items() if no in found)
+
+
 def snapshot(g):
     run(g.store.initialize())
     index = run(g.store.passage_index("words", WORDS))
     assert index is not None
     rows, held = index
     orders = run(g.store.passage_orders(list(rows)))
-    return {row.id: (row[2:], sorted(held.get(no, [])), orders[no]) for no, row in rows.items()}
+    return {row.id: (row[2:], places(held, no), orders[no]) for no, row in rows.items()}
 
 
 def drop_index(path):
@@ -200,12 +204,12 @@ def test_the_index_holds_no_readable_word_and_a_file_with_many_erased_sources_no
 
 
 def test_other_calls_run_between_the_batches_that_build_the_index(tmp_path, monkeypatch):
-    monkeypatch.setattr(sqlite, "_BATCH", 5)
     g = open_graph(tmp_path / "g.sqlite")
 
     async def main():
         for i in range(20):
             await g.insert.text(f"invoice number {i}", source_id=f"s{i}")
+        monkeypatch.setattr(sqlite, "_BATCH", 5)
         done = []
         write = g.store._write_words
         g.store._write_words = lambda ns, rows: (write(ns, rows), done.append(len(rows)))[0]
@@ -214,7 +218,7 @@ def test_other_calls_run_between_the_batches_that_build_the_index(tmp_path, monk
         await g.store.node_exists("words", "Chunk", "none")
         during = len(done)
         rows, held = await build
-        return during, done, len(rows), len(held)
+        return during, done, len(rows), len(held["invoice"])
 
     during, done, rows, held = run(main())
     assert during < 3 and done == [5, 5, 5, 5]
@@ -250,7 +254,7 @@ def test_a_transaction_that_rolls_back_beside_the_build_takes_no_passage_along(t
 
             g.store._off = roll_back_after_the_second_job
             rows, held = await g.store.passage_index("words", ["invoice"])
-            assert (len(rows), len(held)) == (3, 3)
+            assert (len(rows), len(held["invoice"])) == (3, 3)
             assert await g.store.get_node("words", "Entity", "undone") is None
 
     run(check())
@@ -277,7 +281,7 @@ def test_a_writer_that_adds_more_than_a_batch_each_time_does_not_keep_the_read_w
             while not written:
                 await asyncio.sleep(0)
             rows, held = await g.store.passage_index("words", ["invoice"])
-            assert (len(rows), len(held)) == (12, 12)
+            assert (len(rows), len(held["invoice"])) == (12, 12)
             assert len(written) < 40
             await writer
 
@@ -367,16 +371,16 @@ def test_the_passage_index_reads_only_the_words_of_its_own_current_passages(tmp_
     for i in range(5):
         run(g.insert.text(f"the invoice, edition {i}", source_id="edited", replace_source=True))
     run(g.store.passage_index("words", ["invoice"]))
-    fetch, read = g.store._fetch, []
+    execute, read = g.store._execute, []
 
     def counted(sql, params=()):
-        rows = fetch(sql, params)
-        read.extend(rows if "FROM passage_words_v2" in sql else [])
-        return rows
+        if "FROM passage_words_v2" in sql:
+            read.extend(execute(sql, params))
+        return execute(sql, params)
 
-    g.store._fetch = counted
+    g.store._execute = counted
     rows, held = run(g.store.passage_index("words", ["invoice"]))
-    assert len(rows) == len(held) == len(read) == 1
+    assert len(rows) == len(held["invoice"]) == len(read) == 1
     run(g.close())
 
 
@@ -500,9 +504,9 @@ def test_a_scan_gives_what_the_index_gives(tmp_path, monkeypatch, cached):
 
     def read(source):
         rows, held = run(source.passage_index("words", WORDS))
-        orders = run(source.passage_orders(list(held)))
+        orders = run(source.passage_orders(sorted({no for found in held.values() for no in found})))
         names = run(source.passage_holders("words", [["acme"], ["acme", "mara"], ["zzz"]], 1000))
-        found = {row.id: (row[2:], sorted(held.get(no, [])), orders.get(no)) for no, row in rows.items()}
+        found = {row.id: (row[2:], places(held, no), orders.get(no)) for no, row in rows.items()}
         return found, [{rows[no].id for no in nos} for nos in names]
 
     indexed = read(g.store)
@@ -684,6 +688,32 @@ def test_an_index_removed_in_the_middle_of_a_question_does_not_change_the_answer
     run(g.close())
 
 
+def test_an_index_removed_after_the_question_was_embedded_does_not_change_the_answer(tmp_path, monkeypatch):
+    monkeypatch.setattr(retrieval, "_PASSAGE_POOL", 6)
+    path = tmp_path / "g.sqlite"
+    counts = Counts()
+    g = SelfGraph(store=SQLiteStore(str(path)), namespace="words", embedder=counts)
+    load(g)
+
+    def answer():
+        return run(g.retrieve("Who owns the invoice retry of Acme?", rerank="embeddings")).model_dump()
+
+    before, embed, removed = answer(), counts.embed, []
+
+    async def removed_first(texts):
+        if not removed:
+            newer = NewerStore(str(path))
+            await newer.initialize()
+            await newer.close()
+            removed.append(index_versions(path).keys() == {3})
+        return await embed(texts)
+
+    counts.embed = removed_first
+    assert answer() == before
+    assert removed == [True] and not g.store._worded
+    run(g.close())
+
+
 def test_a_number_that_another_process_freed_never_finds_another_word_or_passage(tmp_path):
     path = tmp_path / "g.sqlite"
     g = open_graph(path)
@@ -759,4 +789,190 @@ def test_an_erased_passage_leaves_no_word_number_behind(tmp_path):
         assert len(numbered()) > len(before)
         run(g.sources.erase("secret"))
         assert numbered() == before
+    run(g.close())
+
+
+class Passages:
+    def __init__(self, texts):
+        self.rows, self.held, self.orders = retrieval.PassageRows(), {}, {}
+        for no, (section, text) in enumerate(texts):
+            length, counts, order, digests = retrieval.passage_words(section, text)
+            self.rows[no] = retrieval.PassageRow(no, f"c{(no * 7919) % 10007:05}", "v", *digests, length)
+            self.orders[no] = order
+            for first, (word, n) in enumerate(counts.items()):
+                self.held.setdefault(word, {})[no] = first, n
+
+    async def passage_orders(self, chunks):
+        return {no: self.orders[no] for no in chunks}
+
+    def best(self, query, k, bound):
+        terms = retrieval._stems(retrieval._tokens(query))
+        index = self.rows, {word: found for word, found in self.held.items() if word in terms}
+        pairs = retrieval._query_pairs(query, terms)
+        scores, _, _ = run(
+            retrieval._indexed_scores(self, index, terms, pairs, lambda row: row.identity, k=k if bound else None)
+        )
+        return [(no, scores[no]) for no in retrieval._best_rows(index, scores, k)], len(scores)
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_dropping_passages_early_never_changes_the_best_ones(seed):
+    pick = random.Random(seed)
+    words = ["invoice", "retry", "policy", "owner", "mara", "acme", "office", "error", "ledger", "quota", "budget"]
+    weights = [2 ** -(i / 2) for i in range(len(words))]
+    texts = []
+    for _ in range(400):
+        text = " ".join(pick.choices([*words, "filler", "padding"], [*weights, 3, 3], k=pick.randint(2, 40)))
+        texts += [(pick.choice(["", "invoice", "Retry policy"]), text) for _ in range(pick.choice([1, 1, 1, 2, 4]))]
+    pick.shuffle(texts)
+    passages = Passages(texts)
+    scored = every = 0
+    for _ in range(25):
+        query = " ".join(pick.choices(words, k=pick.randint(1, 5)))
+        for k in (1, 3, 10, 40, 5000):
+            full, count = passages.best(query, k, False)
+            kept, fewer = passages.best(query, k, True)
+            assert kept == full
+            scored, every = scored + (fewer if k < 40 else 0), every + (count if k < 40 else 0)
+    assert scored < every / 2
+
+
+def in_full(monkeypatch, ask):
+    quick, scored, real = ask(), [], retrieval._contenders
+
+    def all_of(index, *rest):
+        every = dict.fromkeys(no for found in index[1].values() for no in found)
+        scored.append((len(list(real(index, *rest))), len(every)))
+        return every
+
+    monkeypatch.setattr(retrieval, "_contenders", all_of)
+    full = ask()
+    monkeypatch.setattr(retrieval, "_contenders", real)
+    return quick, full, scored
+
+
+def answers_to(g, queries):
+    async def rest_too(found, more):
+        ranked.append([*found, *await more()])
+        return {cid: cid for copies in found for cid, _ in copies[:1]}
+
+    out = []
+    for query in queries:
+        ranked = []
+        hits = [(h.id, h.score, h.matched) for h in run(g.search(query, kinds=["passage"], k=12)).hits]
+        tokens = retrieval._tokens(retrieval._code_words(query))
+        run(retrieval._choose_passages(g, "words", query, tokens, None, {}, None, {}, rest_too))
+        records = run(g.retrieve(query, budget_tokens=4000)).context_records
+        out.append((hits, ranked, [(r.id, r.text) for r in records]))
+    return out
+
+
+@pytest.mark.parametrize("indexed", [True, False])
+def test_a_text_under_many_sections_ranks_as_in_full_scoring(tmp_path, monkeypatch, indexed):
+    g = open_graph(tmp_path / "g.sqlite")
+    pick = random.Random(11)
+    heads = ["Invoice retry", "Owner", "Office policy", "Acme", "Mara Lind", "Invoice", "Error"]
+    texts = [" ".join(pick.choices([*QUERIES[0].split(), "Mara Lind", "note", "plan"], k=9)) + "." for _ in range(90)]
+
+    def put(source, head, body):
+        text = f"# {head}\n\n{'x y z ' * 40}\n\n## Notes\n\n{body}"
+        run(g.insert.text(text, source_id=source, chunking="markdown", chunk_size=130, chunk_overlap=0))
+
+    for i in range(150):
+        put(f"s{i}", pick.choice(heads), texts[i % 7] if i % 3 == 0 else f"{texts[pick.randrange(90)]} Number{i}.")
+    run(g.insert.text("invoice retry policy retry invoice, says Quinn Vale.", source_id="best"))
+    weak = f"Quinn Vale {'wrote a long plan about the summer party ' * 9}"
+    for i, head in enumerate(["Party", "Games", "Policy", "Food", "Invoice policy", "Music"]):
+        put(f"weak{i}", head, weak)
+    if not indexed:
+        g.store.passage_index = None
+    queries = ["invoice retry policy", "retry", "who is Mara Lind, owner of the policy?", "invoice"]
+    quick, full, scored = in_full(monkeypatch, lambda: answers_to(g, queries))
+    assert quick == full
+    assert any(len(copies) > 3 for _, (ranked,), _ in quick for copies in ranked)
+    assert sum(few for few, _ in scored) < sum(every for _, every in scored)
+    run(g.close())
+
+
+class Counted:
+    """A group of chunks or the chunks of a word that counts how many of them are looked at, one by one or in a loop."""
+
+    looked = 0
+
+    def __init__(self, held):
+        self.held = held
+
+    def __iter__(self):
+        for item in self.held:
+            Counted.looked += 1
+            yield item
+
+    def __len__(self):
+        return len(self.held)
+
+    def __getitem__(self, key):
+        Counted.looked += 1
+        return self.held[key]
+
+    def __contains__(self, key):
+        Counted.looked += 1
+        return key in self.held
+
+
+@pytest.mark.parametrize("others", [0, 60])
+def test_a_text_repeated_under_many_sections_is_looked_at_once_and_not_once_per_section(tmp_path, monkeypatch, others):
+    monkeypatch.setattr(Counted, "looked", 0)
+    measure = retrieval._corpus
+
+    def counted(rows, same):
+        corpus = measure(rows, same)
+        groups = {id(group): Counted(group) for group in corpus.twins.values() if not isinstance(group, Counted)}
+        if groups:
+            corpus = corpus._replace(twins={no: groups[id(group)] for no, group in corpus.twins.items()})
+            rows.corpus = corpus
+        return corpus
+
+    monkeypatch.setattr(retrieval, "_corpus", counted)
+    line = (
+        "The heater in the office on the second floor of the building is broken again, and it will stay cold until "
+        "the landlord sends a person who can repair the old boiler in the cellar before winter."
+    )
+    looked = []
+    for sections in (100, 400):
+        g = open_graph(tmp_path / f"{sections}.sqlite")
+        text = "\n\n".join(f"# Page{i}\n\n{line}" for i in range(sections))
+        run(g.insert.text(text, source_id="big", chunking="markdown", chunk_size=40, chunk_overlap=0))
+        for i in range(others):
+            run(g.insert.text(f"Person {i} repairs an old boiler in cellar {i}.", source_id=f"o{i}"))
+        Counted.looked = 0
+        assert run(g.retrieve("who repairs the old boiler in the cellar")).context_records
+        assert run(g.search("who repairs the old boiler", kinds=["passage"])).hits
+        looked.append(Counted.looked)
+        run(g.close())
+    assert 400 <= looked[1] <= 12 * 400
+    assert looked[1] <= 6 * looked[0]
+
+
+def test_a_lone_character_ranks_as_in_full_scoring_and_never_reads_the_index(tmp_path, monkeypatch):
+    g = open_graph(tmp_path / "g.sqlite")
+    pick = random.Random(4)
+    words = ["税", "税金", "消費税", "所得", "申告", "会議", "東京都", "猫", "invoice", "を払う", "の"]
+    for i in range(130):
+        text = "".join(pick.choice(words) + pick.choice(["", "", "。", " "]) for _ in range(pick.randint(3, 25)))
+        run(g.insert.text(f"{text} {i % 60}", source_id=f"s{i}"))
+    asked, read = [], g.store.passage_index
+
+    async def spy(ns, terms):
+        asked.append(terms)
+        return await read(ns, terms)
+
+    g.store.passage_index = spy
+    queries = ["税", "猫 invoice", "税 申告"]
+    quick, full, scored = in_full(monkeypatch, lambda: answers_to(g, queries))
+    assert asked == []
+    assert quick == full
+    assert all(hits for hits, _, _ in quick)
+    assert sum(few for few, _ in scored) < sum(every for _, every in scored)
+    run(g.search("invoice", kinds=["passage"]))
+    assert asked == [["invoice"]]
     run(g.close())

@@ -298,6 +298,7 @@ _BM25_K1 = 0.5
 _BM25_B = 0.65
 _PASSAGE_BM25 = (1.6, 0.8)
 _SCORE_DIGITS = 9
+_ROUGH_ERROR = 1e-6
 _GREP_WEIGHT = 1.0
 _GREP_MIN_ASCII = 3
 STRATEGIES = ("bfs", "dfs", "ppr")
@@ -325,7 +326,18 @@ class PassageRow(NamedTuple):
     length: int
 
 
-PassageIndex = tuple[dict[int, PassageRow], dict[int, list[tuple[int, str, int]]]]
+class PassageRows(dict[int, PassageRow]):
+    corpus: _Corpus | None = None
+
+
+class _Corpus(NamedTuple):
+    count: int
+    total: int
+    repeats: set[int]
+    twins: dict[int, list[int]]
+
+
+PassageIndex = tuple[PassageRows, dict[str, dict[int, tuple[int, int]]]]
 
 
 class PassageSource(Protocol):
@@ -365,8 +377,8 @@ class _PassageScan:
         @return (PassageIndex): the chunks and the counts.
         """
         wanted, lone = set(words), _lone_terms(words)
-        rows: dict[int, PassageRow] = {}
-        held: dict[int, list[tuple[int, str, int]]] = {}
+        rows = PassageRows()
+        held: dict[str, dict[int, tuple[int, int]]] = {}
         async for sv, section, text, cid in self._read():
             no = self._nos[cid] = len(rows)
             doc = _lone_doc(lone, section, text)
@@ -376,7 +388,9 @@ class _PassageScan:
             else:
                 self._docs.clear()
             if not wanted.isdisjoint(doc[1]):
-                held[no] = [(first, word, n) for first, (word, n) in enumerate(doc[1].items()) if word in wanted]
+                for first, (word, n) in enumerate(doc[1].items()):
+                    if word in wanted:
+                        held.setdefault(word, {})[no] = first, n
                 self._orders[no] = doc[2]
         return rows, held
 
@@ -2794,33 +2808,116 @@ async def _passage_source(
     return scan, await scan.passage_index(ns, sorted(terms))
 
 
-async def _indexed_scores(
+def _words_in(held: Mapping[str, dict[int, tuple[int, int]]], no: int) -> dict[str, tuple[int, int]]:
+    """List the query stems a chunk holds.
+
+    @param held (Mapping[str, dict[int, tuple[int, int]]]): where each query stem stands, from a passage index.
+    @param no (int): the chunk number.
+    @return (dict[str, tuple[int, int]]): each stem's place and count, in first-occurrence order.
+    """
+    return {word: at for at, word in sorted((found[no], word) for word, found in held.items() if no in found)}
+
+
+def _corpus(rows: PassageRows, same: Callable[[PassageRow], bytes]) -> _Corpus:
+    """Measure the passages of an index, once for each read of its rows.
+
+    @param rows (PassageRows): the chunks by number.
+    @param same (Callable[[PassageRow], bytes]): the digest that chunks counted once in the corpus share, always the
+        same one for the same rows.
+    @return (_Corpus): how many distinct passages there are and their total length, the chunks that repeat an earlier
+        one, and for each chunk whose text another one has, all chunks with that text.
+    """
+    if rows.corpus is None:
+        lengths: dict[bytes, int] = {}
+        texts: dict[bytes, list[int]] = {}
+        repeats: set[int] = set()
+        for no, row in rows.items():
+            texts.setdefault(row.body, []).append(no)
+            if same(row) in lengths:
+                repeats.add(no)
+            lengths[same(row)] = row.length
+        twins = {no: group for group in texts.values() if len(group) > 1 for no in group}
+        rows.corpus = _Corpus(len(lengths), sum(lengths.values()), repeats, twins)
+    return rows.corpus
+
+
+def _groups(nos: Iterable[int], twins: dict[int, list[int]]) -> list[list[int]]:
+    """List the groups of chunks with the same text that some chunks belong to, each group once.
+
+    @param nos (Iterable[int]): the chunk numbers.
+    @param twins (dict[int, list[int]]): the chunks that share their text, from _corpus.
+    @return (list[list[int]]): the groups, a chunk whose text no other has in one of its own.
+    """
+    found = (twins.get(no) or [no] for no in nos)
+    return list({group[0]: group for group in found}.values())
+
+
+def _contenders(
+    index: PassageIndex,
+    idf: dict[str, float],
+    avgdl: float,
+    twins: dict[int, list[int]],
+    pairs: Sequence[tuple[str, str]],
+    k: int,
+) -> Iterable[int]:
+    """Drop the chunks that cannot be among the best k, by their BM25 score and the most a phrase bonus can add to it.
+
+    @param index (PassageIndex): the chunks and where each query stem stands.
+    @param idf (dict[str, float]): each query stem's weight.
+    @param avgdl (float): the average length.
+    @param twins (dict[int, list[int]]): the chunks that share their text, which rank as one, from _corpus.
+    @param pairs (Sequence[tuple[str, str]]): the query's adjacent stem pairs, whose bonus only a chunk with both earns.
+    @param k (int): how many distinct texts the caller keeps.
+    @return (Iterable[int]): the chunks to score exactly, a chunk's twins with it.
+    """
+    rows, held = index
+    k1, b = _PASSAGE_BM25
+    base, slope = k1 * (1 - b), k1 * b / avgdl
+    rough: dict[int, float] = {}
+    for word, found in held.items():
+        weight = idf[word] * (k1 + 1)
+        for no, (_, n) in found.items():
+            rough[no] = rough.get(no, 0.0) + weight * n / (n + base + slope * rows[no].length)
+    alone = heapq.nlargest(k, (score for no, score in rough.items() if no not in twins))
+    if len(alone) < k:
+        return rough
+    for one, other in pairs:
+        if one in held and other in held:
+            for no in held[one].keys() & held[other].keys():
+                rough[no] += (idf[one] + idf[other]) / 2
+    kept = dict.fromkeys(no for no, score in rough.items() if score >= alone[-1] - _ROUGH_ERROR)
+    for group in _groups(kept, twins):
+        kept.update((twin, None) for twin in group if twin in rough)
+    return kept
+
+
+async def _score_rows(
     source: PassageSource,
     index: PassageIndex,
     terms: set[str],
     pairs: Sequence[tuple[str, str]],
-    same: Callable[[PassageRow], bytes],
+    weights: tuple[dict[str, float], float],
+    wanted: Iterable[int],
     parts: dict[int, ScoreParts] | None = None,
-) -> tuple[dict[int, float], dict[str, float], float]:
-    """Score the chunks of a passage index that hold a query stem, as _passage_score scores their text.
+) -> dict[int, float]:
+    """Score some chunks of a passage index in full, as _passage_score scores their text.
 
     @param source (PassageSource): what the index was read from.
-    @param index (PassageIndex): the chunks that make up the corpus and the query stems each holds.
+    @param index (PassageIndex): the chunks and the query stems each holds.
     @param terms (set[str]): the query stems.
     @param pairs (Sequence[tuple[str, str]]): the query's adjacent stem pairs, from _query_pairs.
-    @param same (Callable[[PassageRow], bytes]): the digest that chunks counted once in the corpus share.
+    @param weights (tuple[dict[str, float], float]): each query stem's weight, and the average length.
+    @param wanted (Iterable[int]): the chunk numbers.
     @param parts (dict[int, ScoreParts] | None): filled with the BM25 and phrase parts of each score, by chunk number.
-    @return (tuple[dict[int, float], dict[str, float], float]): each such chunk's score by its number, each query
-        stem's weight, and the average length.
+    @return (dict[int, float]): the scores, by chunk number, of those that hold a query stem.
     """
     rows, held = index
-    lengths = {same(row): row.length for row in rows.values()}
-    texts: dict[str, set[bytes]] = {t: set() for t in terms}
-    counted = {no: {word: (first, n) for first, word, n in sorted(found)} for no, found in held.items()}
-    for no, found in counted.items():
-        for word in found:
-            texts[word].add(same(rows[no]))
-    idf, avgdl = _passage_weights((len(lengths), sum(lengths.values()), {t: len(texts[t]) for t in texts}))
+    idf, avgdl = weights
+    wanted, places = set(wanted), {}
+    for word, chunks in held.items():
+        for no in chunks.keys() & wanted:
+            places.setdefault(no, []).append((chunks[no], word))
+    counted = {no: {word: at for at, word in sorted(found)} for no, found in places.items()}
     paired = [no for no, found in counted.items() if any(a in found and b in found for a, b in pairs)]
     orders = await source.passage_orders(paired) if paired else {}
     scores: dict[int, float] = {}
@@ -2835,7 +2932,40 @@ async def _indexed_scores(
         scores[no] = round(score + bonus, _SCORE_DIGITS) if next_to else score
         if parts is not None:
             parts[no] = ScoreParts(words=score, substring=0.0, phrase=bonus)
-    return scores, idf, avgdl
+    return scores
+
+
+async def _indexed_scores(
+    source: PassageSource,
+    index: PassageIndex,
+    terms: set[str],
+    pairs: Sequence[tuple[str, str]],
+    same: Callable[[PassageRow], bytes],
+    parts: dict[int, ScoreParts] | None = None,
+    k: int | None = None,
+) -> tuple[dict[int, float], dict[str, float], float]:
+    """Score the chunks of a passage index that hold a query stem, as _passage_score scores their text.
+
+    @param source (PassageSource): what the index was read from.
+    @param index (PassageIndex): the chunks that make up the corpus and the query stems each holds.
+    @param terms (set[str]): the query stems.
+    @param pairs (Sequence[tuple[str, str]]): the query's adjacent stem pairs, from _query_pairs.
+    @param same (Callable[[PassageRow], bytes]): the digest that chunks counted once in the corpus share.
+    @param parts (dict[int, ScoreParts] | None): filled with the BM25 and phrase parts of each score, by chunk number.
+    @param k (int | None): score only the chunks that can be among the best k texts, or None to score all.
+    @return (tuple[dict[int, float], dict[str, float], float]): each such chunk's score by its number, each query
+        stem's weight, and the average length.
+    """
+    rows, held = index
+    corpus = _corpus(rows, same)
+    df = {t: len(held.get(t, {})) - len(corpus.repeats & held.get(t, {}).keys()) for t in terms}
+    idf, avgdl = _passage_weights((corpus.count, corpus.total, df))
+    wanted = (
+        dict.fromkeys(no for found in held.values() for no in found)
+        if k is None
+        else _contenders(index, idf, avgdl, corpus.twins, pairs, k)
+    )
+    return await _score_rows(source, index, terms, pairs, (idf, avgdl), wanted, parts), idf, avgdl
 
 
 def _best_rows(index: PassageIndex, scores: dict[int, float], k: int) -> list[int]:
@@ -2846,9 +2976,9 @@ def _best_rows(index: PassageIndex, scores: dict[int, float], k: int) -> list[in
     @param k (int): the most chunks to keep.
     @return (list[int]): the chunk numbers, best first, ties by chunk id.
     """
-    rows, held = index
+    rows, _ = index
     first: dict[bytes, int] = {}
-    for no in held:
+    for no in scores:
         kept = first.get(rows[no].body)
         if kept is None or rows[no].id < rows[kept].id:
             first[rows[no].body] = no
@@ -2864,9 +2994,9 @@ def _best_sections(index: PassageIndex, scores: dict[int, float], k: int, by: Li
     @param by (Literal["body", "quoted"]): "body" for one per text, "quoted" for one per section and text.
     @return (list[int]): the chunk numbers, best first, ties by chunk id.
     """
-    rows, held = index
+    rows, _ = index
     best: dict[bytes, tuple[float, str, int]] = {}
-    for no in held:
+    for no in scores:
         rank = (-scores[no], rows[no].id, no)
         text = getattr(rows[no], by)
         if text not in best or rank < best[text]:
@@ -2907,7 +3037,7 @@ async def _linked_rows(
     best = max(scores.values(), default=0.0) or 1.0
     links: list[tuple[float, int, int]] = []
     for start, found in names.items():
-        covered = {word for _, word, _ in held.get(start, ())}
+        covered = {word for word, chunks in held.items() if start in chunks}
         rest = {t: weight * (_LINK_REPEAT if t in covered else 1) for t, weight in idf.items()}
         shared: dict[int, float] = {}
         for name in found:
@@ -2918,7 +3048,7 @@ async def _linked_rows(
                     had = shared.get(other, 0.0)
                     shared[other] = max(had, rarity) + 0.15 * min(had, rarity)
         for other, weight in shared.items():
-            counts = {word: n for _, word, n in sorted(held.get(other, ()))}
+            counts = {word: n for word, (_, n) in _words_in(held, other).items()}
             own = _bm25_counts(terms, rest, (rows[other].length, counts), avgdl, _PASSAGE_BM25) / best
             links.append(
                 (_LINK_START * scores.get(start, 0.0) / best + _LINK_STEP * (own + _LINK_WEIGHT * weight), start, other)
@@ -2971,7 +3101,7 @@ async def _choose_passages(
     pairs = _query_pairs(query, terms)
     source, index = await _passage_source(graph, ns, terms, as_of, sources)
     rows = index[0]
-    scored = await _indexed_scores(source, index, terms, pairs, lambda row: row.identity)
+    scored = await _indexed_scores(source, index, terms, pairs, lambda row: row.identity, k=_PASSAGE_POOL)
     if weights is not None:
         weights.update(scored[1])
     order = _best_sections(index, scored[0], _PASSAGE_POOL, "body")
@@ -2985,30 +3115,35 @@ async def _choose_passages(
             kept.setdefault(rows[no].body, no)
     order = list(kept.values())
 
-    def copies_of(nos: Iterable[int]) -> dict[int, list[str]]:
-        same: dict[bytes, list[PassageRow]] = {rows[no].body: [] for no in nos}
-        own: dict[bytes, list[str]] = {}
-        for row in rows.values():
-            if row.body in same:
-                same[row.body].append(row)
-                own.setdefault(row.quoted, []).append(row.id)
-        others = {
-            body: [r.id for r in heapq.nsmallest(_PASSAGE_POOL, group, key=lambda r: (-scored[0].get(r.no, 0.0), r.id))]
-            for body, group in same.items()
-        }
-        return {no: list(dict.fromkeys([*sorted(own[rows[no].quoted]), *others[rows[no].body]])) for no in nos}
+    async def score(nos: Iterable[int]) -> None:
+        rest = [no for no in nos if no not in scored[0]]
+        scored[0].update(await _score_rows(source, index, terms, pairs, scored[1:], rest))
 
-    def more() -> list[list[tuple[str, str]]]:
+    async def copies_of(nos: Collection[int]) -> dict[int, list[str]]:
+        groups = _groups(nos, _corpus(rows, lambda row: row.identity).twins)
+        await score(no for group in groups if len(group) > 1 for no in group)
+        best: dict[bytes, list[str]] = {}
+        own: dict[bytes, list[str]] = {}
+        for group in groups:
+            same = [rows[no] for no in group]
+            ranked = heapq.nsmallest(_PASSAGE_POOL, same, key=lambda row: (-scored[0].get(row.no, 0.0), row.id))
+            best[same[0].body] = [row.id for row in ranked]
+            for row in same:
+                own.setdefault(row.quoted, []).append(row.id)
+        return {no: list(dict.fromkeys([*sorted(own[rows[no].quoted]), *best[rows[no].body]])) for no in nos}
+
+    async def more() -> list[list[tuple[str, str]]]:
         quoted, seen = {rows[no].quoted for no in kept.values()}, set(kept)
         fresh: list[int] = []
         repeats: list[int] = []
+        await score(dict.fromkeys(no for found in index[1].values() for no in found))
         for no in _best_sections(index, scored[0], len(rows), "quoted"):
             if rows[no].quoted not in quoted:
                 (repeats if rows[no].body in seen else fresh).append(no)
                 seen.add(rows[no].body)
-        return [[(cid, cid) for cid in cids] for cids in copies_of([*fresh, *repeats]).values()]
+        return [[(cid, cid) for cid in cids] for cids in (await copies_of([*fresh, *repeats])).values()]
 
-    copies = copies_of(kept.values())
+    copies = await copies_of(kept.values())
     if target is not None and near is not None:
         unread = [rows[no].id for no in order if rows[no].id not in chunks]
         chunks.update(await _ops._nodes_by_id(graph.store, ns, L_CHUNK, unread))
@@ -3158,7 +3293,7 @@ async def _indexed_hits(
     rows, held = index
     parts: dict[int, ScoreParts] = {}
     source = cast(PassageSource, graph.store)
-    scores, _, _ = await _indexed_scores(source, index, _stems(query_tokens), pairs, lambda row: row.identity, parts)
+    scores, _, _ = await _indexed_scores(source, index, _stems(query_tokens), pairs, lambda row: row.identity, parts, k)
     top = _best_rows(index, scores, k)
     chunks = await _ops._nodes_by_id(graph.store, ns, L_CHUNK, [rows[no].id for no in top])
     versions = await _ops._nodes_by_id(
@@ -3175,7 +3310,7 @@ async def _indexed_hits(
             section=chunk.get("section") or "",
             text=chunk["text"].strip(),
         )
-        matched = _matched(query_tokens, "", {word for _, word, _ in held[no]})
+        matched = _matched(query_tokens, "", _words_in(held, no))
         hit = SearchHit(kind="passage", id=rows[no].id, score=scores[no], matched=matched, passage=passage)
         hit.parts = parts[no] if explain else None
         hits.append(hit)
@@ -3275,7 +3410,7 @@ async def _current_first(
     judge: Callable[[list[str]], Awaitable[set[str]]],
     judged: dict[str, bool],
     limit: int,
-    more: Callable[[], list[list[tuple[str, str]]]] | None = None,
+    more: Callable[[], Awaitable[list[list[tuple[str, str]]]]] | None = None,
 ) -> dict[str, str]:
     """Keep the best limit passages, taking superseded ones only into the room the others leave.
 
@@ -3284,7 +3419,8 @@ async def _current_first(
     @param judge (Callable[[list[str]], Awaitable[set[str]]]): picks the superseded ones among some chunk ids.
     @param judged (dict[str, bool]): whether each chunk id is superseded, filled with the ones judged here.
     @param limit (int): the most passages to keep.
-    @param more (Callable[[], list[list[tuple[str, str]]]] | None): gives the next passages when too few are current.
+    @param more (Callable[[], Awaitable[list[list[tuple[str, str]]]]] | None): gives the next
+        passages when too few are current.
     @return (dict[str, str]): the passage texts kept and their chunk ids, the superseded ones last.
     """
 
@@ -3298,7 +3434,7 @@ async def _current_first(
     start, size = 0, limit
     while len(kept) < limit and (start < len(passages) or more is not None):
         if start >= len(passages) and more is not None:
-            passages, more = [*passages, *more()], None
+            passages, more = [*passages, *await more()], None
         page = passages[start : start + size]
         await settle([copies[0][1] for copies in page])
         await settle([cid for copies in page if judged[copies[0][1]] for _, cid in copies[1:]])
