@@ -176,6 +176,7 @@ export {
   type RetypeResult,
   type RevisedPreference,
   type RevisedRelation,
+  type SchemaViolation,
   type ScoreParts,
   type SearchHit,
   type SearchPassage,

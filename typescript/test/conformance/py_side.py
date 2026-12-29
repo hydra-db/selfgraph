@@ -149,6 +149,7 @@ from selfgraph.schema import (
     as_schema,
     render_schema_catalog,
     require_schema_not_older,
+    schema_changes,
     validate_against_schema,
 )
 from selfgraph.schema_codegen import check_generated_properties
@@ -388,6 +389,25 @@ RULES_CASES = [
     ["Part", {"qty": 0}],
 ]
 
+CLOSED_SPEC = {
+    "entities": [
+        {"name": "Item", "closed": True, "properties": [{"name": "qty", "type": "integer"}]},
+        {"name": "Part", "parent": "Item"},
+    ],
+    "relations": [{"type": "HOLDS", "closed": True}],
+}
+
+CLOSED_CASE = {
+    "entities": [
+        {"type": "Part", "name": "x", "properties": {"qty": 1, "color": "red", "gone": None}},
+        {"type": "items", "name": "y"},
+    ],
+    "relations": [
+        {"from_entity": "part:x", "type": "HOLD", "to_entity": "part:x"},
+        {"from_entity": "part:x", "type": "HOLDS", "to_entity": "part:x", "properties": {"since": 1}},
+    ],
+}
+
 BAD_RULES = [
     {"enum": []},
     {"enum": ["a"], "type": "integer"},
@@ -505,6 +525,7 @@ UNKNOWN_KEY_CASES = [
     ],
     ["facts", {"decisions": [{"title": "t", "steps": [], "stauts": "active"}]}],
     ["facts", {"preferences": [{"subject_entity": "a", "key": "k", "value_entity": "b", "strenght": 1}]}],
+    ["facts", {"relations": [{"source": "a:b", "type": "X", "target": "c:d"}], "entities": [{"kind": 1}]}],
     ["schema", {"entity_types": []}],
     ["schema", {"entities": [{"name": "A", "properties": [{"name": "x", "requird": True}]}]}],
     ["schema", {"relations": [{"type": "X", "from": {"type": ["A"]}}]}],
@@ -1236,7 +1257,7 @@ def generated_property_outcome(properties):
 def property_rules():
     """Check the value rules a schema property declares.
 
-    @return (dict): the parsed schema, the warnings per case, the prompt, the exports with what they drop, the error per invalid rule, and what each pattern accepts.
+    @return (dict): the parsed schema, the warnings per case, the prompt, the exports with what they drop, the error per invalid rule, what each pattern accepts, and the closed type warnings with the change from the rules schema.
     """
 
     def rule_warnings(schema, etype, properties):
@@ -1264,6 +1285,13 @@ def property_rules():
             for rule in BAD_RULES
         ],
         "patterns": [pattern_outcome(pattern) for pattern in PATTERNS.split(" ")],
+        "closed": [
+            [
+                {"code": w.code, "message": w.message}
+                for w in validate_against_schema(Extraction.model_validate(CLOSED_CASE), as_schema(CLOSED_SPEC))
+            ],
+            schema_changes(schema, as_schema(CLOSED_SPEC)),
+        ],
     }
 
 
@@ -7118,8 +7146,9 @@ async def rerank_tiers(graph):
         for tier in ("off", "lexical", "embeddings")
         for weight, b in ((0.3, 3000), (0.7, 3000), (1, 40))
     }
+    embedder = await error_of(custom.retrieve("Ann", rerank="embeddings"))
     out["errors"] = [
-        await error_of(custom.retrieve("Ann", rerank="embeddings")),
+        {**embedder, "error": surface_hint(embedder["error"])},
         await error_of(custom.retrieve("Ann", rerank="best")),
         await error_of(custom.retrieve("Ann", diversity=1.5)),
         await error_of(custom.retrieve("Ann", diversity="high")),

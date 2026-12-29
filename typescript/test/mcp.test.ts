@@ -1034,7 +1034,11 @@ describe("MCP tools over Kuzu", () => {
     expect(sources.sort()).toEqual(["doc-2", "s1", "s2"]);
     const schema = { entities: [{ name: "Person" }] };
     const facts = { entities: [{ name: "X", type: "T" }] };
-    expect((await mcpError("insert_facts", { facts, schema, schema_mode: "strict" })).error).toContain("unknown type");
+    const message = "entity t:x has unknown type 'T'";
+    expect(await mcpError("insert_facts", { facts, schema, schema_mode: "strict" })).toMatchObject({
+      error: message,
+      violations: [{ code: "unknown_entity_type", message, item: "t:x", property: null, value: "T" }],
+    });
     const text = await mcpOk<{ warnings: Array<{ code: string }> }>("insert_text", {
       text: "Ann met Bob.",
       schema,

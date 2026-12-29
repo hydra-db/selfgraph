@@ -8,6 +8,7 @@ import {
   maskUri,
   SelfGraphError,
   StoreError,
+  selfgraphCommand,
   splitScheme,
   ValidationError,
 } from "../errors.js";
@@ -483,8 +484,8 @@ const KUZU_PACKAGE: EnginePackage = {
   module: "kuzu",
   minimum: [0, 11, 3],
   missing:
-    "the 'kuzu' package is required for KuzuStore; npm install kuzu, or rerun selfgraph install. Bun and pnpm " +
-    "block its install script by default: allow it with bun pm trust kuzu, or pnpm approve-builds",
+    `the 'kuzu' package is required for KuzuStore; npm install kuzu, or rerun ${selfgraphCommand()} install. Bun and ` +
+    "pnpm block its install script by default: allow it with bun pm trust kuzu, or pnpm approve-builds",
   upgrade: "npm install kuzu@^0.11.3",
 };
 

@@ -4043,7 +4043,7 @@ export async function retrieve(
       ? graph.tiers.rerank
       : rerankTier(options.rerank, rerank_embedder, taskCap(llm_tasks.rerank, maxTier));
   if (options.strategy != null && typeof options.strategy !== "string") {
-    throw new ValidationError(`strategy must be a string, got ${typeName(options.strategy)}`);
+    throw new ValidationError(`strategy must be a string, got ${typeName(options.strategy)}`, { field: "strategy" });
   }
   for (const key of ["depth", "k", "max_nodes", "budget_tokens", "max_passages"] as const) {
     if (options[key] !== undefined) requireInt(key, options[key]);
@@ -4073,7 +4073,9 @@ export async function retrieve(
   } = options;
   const strategy = (options.strategy ?? graph.tiers.strategy).toLowerCase();
   if (!(STRATEGIES as readonly string[]).includes(strategy)) {
-    throw new ValidationError(`strategy must be one of ${STRATEGIES.join(", ")}, got ${pyRepr(strategy)}`);
+    throw new ValidationError(`strategy must be one of ${STRATEGIES.join(", ")}, got ${pyRepr(strategy)}`, {
+      field: "strategy",
+    });
   }
   const bounds = [
     ["depth", depth, 0],

@@ -141,6 +141,7 @@ from .schema import (
     require_schema_for_mode,
     require_schema_mode,
     require_schema_not_older,
+    schema_changes,
     suggest_from_graph,
 )
 
@@ -479,7 +480,7 @@ class SelfGraph:
 
     def __init__(
         self,
-        store: GraphStore,
+        store: GraphStore | None = None,
         *,
         llm: LLMArg | None = None,
         llm_tasks: LLMTasks | None = None,
@@ -572,6 +573,10 @@ class SelfGraph:
         tiers.require_level("max_tier", max_tier)
         check_run_limits(cypher_timeout, cypher_max_rows, "cypher_")
         self._cypher_limits = (cypher_timeout, int(cypher_max_rows))
+        if store is None:
+            raise ValidationError(
+                "SelfGraph needs a store; use SelfGraph.from_env() to open the project's local graph", field="store"
+            )
         missing = next((name for name in STORE_METHODS if not callable(getattr(store, name, None))), None)
         if missing is not None:
             raise ValidationError(f"store must have a {missing} method, got {type_name(store)}", field="store")
@@ -902,10 +907,12 @@ class SelfGraph:
         elif outdated is not None:
             _log.warning("%s; this graph's writes fail with schema_outdated", outdated)
         elif document is not None and stored != self._schema:
+            changes = "" if stored is None else schema_changes(stored, self._schema)
             _log.warning(
-                "namespace %r stores a different schema; "
+                "namespace %r stores a different schema%s; "
                 "this graph uses the one passed and stores it on its next write",
                 self.namespace,
+                f" ({changes})" if changes else "",
             )
         self._schema_unsaved = self._schema != stored
 
@@ -1218,7 +1225,7 @@ class SelfGraph:
         seed_tier = self._seeds if seeds is None else self._seed_tier(seeds)
         rerank_tier = self._rerank if rerank is None else self._rerank_tier(rerank)
         if not isinstance(walk_strategy, str):
-            raise ValidationError(f"strategy must be a string, got {type_name(walk_strategy)}")
+            raise ValidationError(f"strategy must be a string, got {type_name(walk_strategy)}", field="strategy")
         for name, value in (
             ("depth", depth),
             ("k", k),

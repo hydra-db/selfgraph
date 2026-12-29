@@ -2802,7 +2802,7 @@ export async function runHttp(
     }) => HttpTransport;
   }>(
     "@modelcontextprotocol/sdk/server/streamableHttp.js",
-    "the MCP server needs '@modelcontextprotocol/sdk'",
+    "the MCP server needs '@modelcontextprotocol/sdk'; npm install @modelcontextprotocol/sdk",
     SelfGraphError,
   );
   await configure(checked);

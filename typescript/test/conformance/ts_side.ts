@@ -190,6 +190,7 @@ import {
   renderSchemaCatalog,
   requireSchemaNotOlder,
   Schema,
+  schemaChanges,
   validateAgainstSchema,
 } from "../../src/schema.js";
 import { decodeEntity } from "../../src/serde.js";
@@ -396,6 +397,25 @@ const RULES_SPEC = {
   relations: [{ type: "HOLDS", properties: [{ name: "since", type: "integer", minimum: 1900 }] }],
 };
 
+const CLOSED_SPEC = {
+  entities: [
+    { name: "Item", closed: true, properties: [{ name: "qty", type: "integer" }] },
+    { name: "Part", parent: "Item" },
+  ],
+  relations: [{ type: "HOLDS", closed: true }],
+};
+
+const CLOSED_CASE = {
+  entities: [
+    { type: "Part", name: "x", properties: { qty: 1, color: "red", gone: null } },
+    { type: "items", name: "y" },
+  ],
+  relations: [
+    { from_entity: "part:x", type: "HOLD", to_entity: "part:x" },
+    { from_entity: "part:x", type: "HOLDS", to_entity: "part:x", properties: { since: 1 } },
+  ],
+};
+
 const RULES_CASES: Array<[string, JsonObject]> = [
   ["Item", { status: "é", qty: 10, ratio: -0.5, zero: 0, sku: "ABC-1" }],
   ["Item", { status: "shut", qty: 0, ratio: 0.1, zero: -1e-7, sku: "AB-1\n" }],
@@ -588,6 +608,7 @@ const UNKNOWN_KEY_CASES: Array<["facts" | "schema", unknown]> = [
   ],
   ["facts", { decisions: [{ title: "t", steps: [], stauts: "active" }] }],
   ["facts", { preferences: [{ subject_entity: "a", key: "k", value_entity: "b", strenght: 1 }] }],
+  ["facts", { relations: [{ source: "a:b", type: "X", target: "c:d" }], entities: [{ kind: 1 }] }],
   ["schema", { entity_types: [] }],
   ["schema", { entities: [{ name: "A", properties: [{ name: "x", requird: true }] }] }],
   ["schema", { relations: [{ type: "X", from: { type: ["A"] } }] }],
@@ -1328,7 +1349,7 @@ function droppedExtractedItems(): { extraction: unknown; warnings: unknown } {
 /**
  * Check the value rules a schema property declares.
  *
- * @return (Record<string, unknown>): the parsed schema, the warnings per case, the prompt, the exports with what they drop, the error per invalid rule, and what each pattern accepts.
+ * @return (Record<string, unknown>): the parsed schema, the warnings per case, the prompt, the exports with what they drop, the error per invalid rule, what each pattern accepts, and the closed type warnings with the change from the rules schema.
  */
 function propertyRules(): Record<string, unknown> {
   const ruleWarnings = (schema: ParsedSchema, type: string, properties: JsonObject) =>
@@ -1354,6 +1375,13 @@ function propertyRules(): Record<string, unknown> {
       unknownKeyError("schema", { entities: [{ name: "T", properties: [{ name: "p", ...rule }] }] }),
     ),
     patterns: PATTERNS.map(patternOutcome),
+    closed: [
+      validateAgainstSchema(Extraction.parse(CLOSED_CASE), Schema.parse(CLOSED_SPEC)).map(({ code, message }) => ({
+        code,
+        message,
+      })),
+      schemaChanges(schema, Schema.parse(CLOSED_SPEC)),
+    ],
   };
 }
 
@@ -7609,8 +7637,9 @@ async function rerankTiers(graph: SelfGraph): Promise<unknown> {
     }
   }
   out.diverse = diverse;
+  const embedder = (await errorOf(() => custom.retrieve("Ann", { rerank: "embeddings" }))) as { error: string };
   out.errors = [
-    await errorOf(() => custom.retrieve("Ann", { rerank: "embeddings" })),
+    { ...embedder, error: surfaceHint(embedder.error) },
     await errorOf(() => custom.retrieve("Ann", { rerank: "best" as "off" })),
     await errorOf(() => custom.retrieve("Ann", { diversity: 1.5 })),
     await errorOf(() => custom.retrieve("Ann", { diversity: "high" as unknown as number })),

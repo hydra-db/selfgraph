@@ -468,17 +468,20 @@ class Code:
         if remove_missing:
             await self._remove(list(dict.fromkeys(gone.values())), out)
         await self._mark(selected_models, commits, patterns)
-        missing = Counter(
-            language_for(s.path.rpartition("/")[2])["name"] for s in skipped if s.reason == "grammar_missing"
-        )
+        langs = [
+            lang
+            for s in skipped
+            if s.reason == "grammar_missing" and (lang := language_for(s.path.rpartition("/")[2])) is not None
+        ]
+        missing = Counter(lang["name"] for lang in langs)
         if missing:
             named = ", ".join(f"{name} ({n} file{'' if n == 1 else 's'})" for name, n in sorted(missing.items()))
+            grammars = " ".join(sorted({lang["grammar"]["npm"] for lang in langs}))
             warnings.append(
                 InsertWarning(
                     code="grammar_missing",
                     message=f"no grammar is installed for {named}, so these files were not parsed; install them with "
-                    f"{install_command('code')} in Python, or npm install web-tree-sitter and the grammar packages "
-                    "of your languages in TypeScript",
+                    f"{install_command('code')} in Python, or npm install web-tree-sitter {grammars} in TypeScript",
                 )
             )
         return CodeIndexResult(

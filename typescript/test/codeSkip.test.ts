@@ -95,7 +95,7 @@ describe.skipIf(!parse.available("python"))("skipped code files", () => {
         [
           "grammar_missing",
           'no grammar is installed for Ruby (2 files), so these files were not parsed; install them with pip install "selfgraph' +
-            '[code]" in Python, or npm install web-tree-sitter and the grammar packages of your languages in TypeScript',
+            '[code]" in Python, or npm install web-tree-sitter tree-sitter-ruby in TypeScript',
         ],
       ]);
     } finally {
@@ -122,7 +122,7 @@ describe.skipIf(!parse.available("python"))("skipped code files", () => {
         [
           "grammar_missing",
           'no grammar is installed for Python (1 file), so these files were not parsed; install them with pip install "selfgraph' +
-            '[code]" in Python, or npm install web-tree-sitter and the grammar packages of your languages in TypeScript',
+            '[code]" in Python, or npm install web-tree-sitter tree-sitter-python in TypeScript',
         ],
       ]);
     } finally {

@@ -13,6 +13,7 @@ import {
   SetupError,
   STORE_CLOSED_MESSAGE,
   StoreError,
+  selfgraphCommand,
   TransientError,
   unsupportedRead,
   ValidationError,
@@ -388,7 +389,7 @@ export class PgHydraDBStore implements GraphStore {
     type Driver = { Client: typeof Client; Pool: typeof Pool };
     const pg = await loadOptional<Partial<Driver> & { default?: Driver }>(
       "pg",
-      "the postgres store needs pg: npm install pg, or rerun selfgraph install",
+      `the postgres store needs pg: npm install pg, or rerun ${selfgraphCommand()} install`,
       SetupError,
     );
     if (this.closed) throw new StoreError(STORE_CLOSED_MESSAGE, { code: "store_closed" });

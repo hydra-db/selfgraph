@@ -968,7 +968,7 @@ def test_surface_hints_flag_errors_and_iso_times(capsys, tmp_path, monkeypatch):
     assert "ignored" not in capsys.readouterr().err
     assert kuzu_main(tmp_path, "retrieve", "--seeds", "embeddings", "Ada") == 2
     err = capsys.readouterr().err
-    assert "seeds 'embeddings' needs an embedder: only the SDK can take one; use --seeds bm25 or synonyms here" in err
+    assert "seeds 'embeddings' needs an embedder: the CLI cannot take one; use --seeds bm25 or synonyms" in err
     assert "pass embedder=" not in err
 
 
@@ -1151,6 +1151,16 @@ def test_a_non_utf8_input_file_reports_a_coded_error(capsys, tmp_path):
     ) in err
     assert "field: schema" in err
     assert "Traceback" not in err
+
+
+def test_a_yaml_schema_file_says_the_schema_must_be_json(capsys, tmp_path):
+    pytest.importorskip("kuzu")
+    bad = tmp_path / "schema.yaml"
+    bad.write_text("entities: []\n")
+
+    assert main(["--schema", str(bad), "entity", "list"]) == 2
+    err = capsys.readouterr().err
+    assert f"invalid JSON in {str(bad)!r} (the schema file must be JSON): Expecting value" in err
 
 
 def test_a_non_utf8_stdin_schema_reports_a_coded_error_under_surrogateescape():

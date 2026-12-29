@@ -620,8 +620,8 @@ class Maintenance(Resource):
             ids, and schema warnings.
         """
         check_options("maintenance.renameType", options, ["kind", "dry_run"])
-        _ops._require_text("old type", old)
-        _ops._require_text("new type", new)
+        _ops._require_text("old type", old, "old")
+        _ops._require_text("new type", new, "new")
         _ops._require_choice("kind", kind, frozenset({"entity", "relation"}))
         _ops._require_bool("dry_run", dry_run)
         await self._c._ensure_ready()
@@ -636,7 +636,7 @@ class Maintenance(Resource):
             _ops._reject_reserved_rel_type(new, new)
             declared = schema is None or new in _relation_index(schema)
             rename = _m.rename_relation_type
-        warnings = self._type_warnings(kind, new, declared, "new")
+        warnings = self._type_warnings(kind, new, declared, "new", old)
         if dry_run:
             result = await rename(await self._c._reader(), self._c.namespace, old, new, False)
         else:

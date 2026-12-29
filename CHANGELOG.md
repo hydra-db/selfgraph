@@ -25,6 +25,7 @@ under Unreleased here.
 - **Python:** the `llm` and `all` extras need `litellm` 1.108.1 or later, so pip can no longer keep or pick a release with a published advisory, such as the compromised 1.82.7 and 1.82.8 (#1882).
 - Derived ids drop more legal forms from organization names (`SAS`, `Pty`, `KK`, `BV`, `AB`, `Oy`, `SRL`, `SpA`, `Pvt`) and an apostrophe inside a word, so such a name gets a new id. Fuzzy matching keeps names apart when one has an extra word, such as `Windows 10` and `Windows 10 Pro` (#1987).
 - Derived ids drop the Arabic tatweel and spaces between Japanese or Chinese characters. Shared words count at most 0.92 toward the fuzzy similarity of names that do not fold alike. Of aliases that differ only in case, one is stored. `entities.unmerge` brings back a certification the merge ended (#1989).
+- A bad `level`, `max_tier`, `schema_mode`, `contradiction`, or `resolver` from a `SELFGRAPH_*` variable, `from_env`, or `connect` fails with `invalid_setting` instead of `invalid_argument` (#2021).
 - An empty `SELFGRAPH_*` variable counts as unset, except `SELFGRAPH_URI` and `SELFGRAPH_NAMESPACE`. So `SELFGRAPH_START_LOCAL=` no longer turns the local node off (#2006).
 - The id and name of a chained `CallSite` leave out the arguments and comments of the calls before it, such as `callsite:web.js:fetch().then` ([changed ids](docs/upgrading.md#changed-ids)) (#2063).
 - `store_contract` (`storeContract` in TypeScript) checks that a closed store raises `StoreError` with code `store_closed` on a read and a write (#2034).

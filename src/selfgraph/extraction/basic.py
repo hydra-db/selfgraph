@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from .._marks import MARK_CLASS, UPPERCASE_CLASS
 from .._tracing import span
 from .._unicode import CASELESS_LETTER, DECIMAL_CLASS, LETTER_CLASS, WORD_CLASS, LazyPattern, lower, upper
-from ..errors import LLM_HINT, shell_command
+from ..errors import LLM_HINT, install_command, shell_command
 from ..models import EntityInput, Extraction, InsertWarning, ParsedDocument
 from .extractor import _FALLBACK_TYPE, LLMExtractor, _RelOut, _WarningSink, log_partial_failures
 
@@ -448,7 +448,7 @@ def _spacy_hint(caseless: bool) -> str:
     """
     model = _spacy_model()
     if not _SPACY.has_lib:
-        return "install the 'ner' extra for spaCy NER"
+        return f"run {install_command('ner')} for spaCy NER"
     if caseless and model == _DEFAULT_SPACY_MODEL:
         return "set SELFGRAPH_SPACY_MODEL to a spaCy model for the text's language for spaCy NER"
     download = [sys.executable or "python", "-m", "spacy", "download", model]

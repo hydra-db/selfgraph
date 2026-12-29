@@ -721,6 +721,8 @@ describe("built CLI against Kuzu", () => {
   it("checks every setting and settings file before version and mcp, exiting 2", () => {
     const prompts = (user: string, version?: string) =>
       JSON.stringify({ entities: { system: "s", user, ...(version ? { version } : {}) } });
+    const yaml = join(dir, "schema.yaml");
+    writeFileSync(yaml, "entities: []\n");
     for (const [args, env, message] of [
       [["--namespace", ""], {}, "namespace cannot be empty"],
       [["--namespace", "  "], {}, "namespace cannot be empty"],
@@ -756,6 +758,7 @@ describe("built CLI against Kuzu", () => {
       [[], { SELFGRAPH_RESOLVER: "bogus" }, "resolver must be one of"],
       [[], { SELFGRAPH_SCHEMA_MODE: "bogus" }, "schema_mode must be one of"],
       [["--schema", '{"nodes": []}'], {}, "unknown key 'nodes' in schema"],
+      [["--schema", yaml], {}, `invalid JSON in ${pyRepr(yaml)} (the schema file must be JSON): `],
       [["--prompts", "/nonexistent/prompts.json"], {}, "cannot read '/nonexistent/prompts.json'"],
       [["--prompts", prompts("x", "1")], {}, "{text}"],
       [["--prompts", prompts("{text} {bogus}", "1")], {}, "unknown variable {bogus}"],
@@ -1834,9 +1837,12 @@ describe("CLI settings", () => {
     } catch (exc) {
       message = (exc as Error).message;
     }
-    expect(message).toBe("seeds 'embeddings' needs an embedder: pass embedder= to SelfGraph");
+    expect(message).toBe("seeds 'embeddings' needs an embedder: pass embedder in the SelfGraph options");
     expect(surfaceHint(message)).toBe(
-      "seeds 'embeddings' needs an embedder: only the SDK can take one; use --seeds bm25 or synonyms here",
+      "seeds 'embeddings' needs an embedder: the CLI cannot take one; use --seeds bm25 or synonyms",
+    );
+    expect(surfaceHint(message, true)).toBe(
+      "seeds 'embeddings' needs an embedder: the MCP server cannot take one; set seeds to bm25 or synonyms",
     );
   });
 

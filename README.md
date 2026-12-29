@@ -5,7 +5,7 @@
 <h1 align="center">SelfGraph</h1>
 
 <p align="center">
-  <b>Graph memory for agents.</b><br/>
+  <b>The last framework you and your agent need to turn any text into context graphs.</b><br/>
   Ask why. Get the decision and the lines that prove it.
 </p>
 
@@ -24,7 +24,7 @@
 Paste this to your agent:
 
 ```text
-Set up SelfGraph as your memory in this project.
+Set up SelfGraph in this project.
 Read https://raw.githubusercontent.com/hydra-db/selfgraph/main/docs/agents.md and follow it.
 ```
 

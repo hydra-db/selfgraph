@@ -562,18 +562,18 @@ function suite(spec: StoreSpec): void {
   it("rejects bad sources before any write", async () => {
     const counter = countingExtractor();
     const g = open({ extractor: counter });
-    const cases: Array<[unknown, string]> = [
+    const cases: Array<[unknown, string, string?]> = [
       [["a.md"], "sources must be a mapping of source id to text, got array"],
-      [{ " ": "x" }, "source_id cannot be empty"],
+      [{ " ": "x" }, "source_id cannot be empty", "source_id"],
       [{ "a.md": "a\u0000b" }, "sources['a.md'] must be text without NUL characters"],
       [{ "a.md": 3 }, "sources['a.md'] must be text without NUL characters"],
-      [{}, "folder cannot be empty"],
+      [{}, "folder cannot be empty", "folder"],
     ];
-    for (const [sources, message] of cases) {
+    for (const [sources, message, field] of cases) {
       const given = Array.isArray(sources) ? sources : { "z.md": "ann KNOWS bob", ...(sources as object) };
       const folder = message.startsWith("folder") ? " " : null;
       await expect(g.insert.sync(given as Record<string, string>, { folder })).rejects.toThrow(
-        new ValidationError(message),
+        new ValidationError(message, { field }),
       );
     }
     expect(counter.calls).toBe(0);
