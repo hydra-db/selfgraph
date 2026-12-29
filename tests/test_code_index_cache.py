@@ -158,6 +158,11 @@ def test_invalidation_inputs_and_git(tmp_path, monkeypatch):
         idx()
         p1, np1 = idx(languages=["python"])
         assert np1 > 0 and idx(languages=["python"]) == (p1, 0)
+    (scip := tmp_path / "idx.scip").write_bytes(b"\x0a\x04\x1a\x02/a")
+    s1, ns1 = idx(scip=[scip])
+    assert ns1 > 0 and idx(scip=[scip]) == (s1, 0) and any(n.code == "scip_unmatched" for n in s1.notices)
+    scip.write_bytes(b"\x0a\x04\x1a\x02/b")
+    assert idx(scip=[scip])[1] > 0 and idx()[1] > 0
     monkeypatch.setattr(cache_mod, "sdk_version", lambda: "9.9.9")
     assert idx()[1] > 0
     real_g = cache_mod.grammar_versions

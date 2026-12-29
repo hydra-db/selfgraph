@@ -57,8 +57,8 @@ def index_hash(
     commits: Sequence[tuple[str, frozenset[str], frozenset[str]] | None],
     check: Callable[[str], bool] = default_available,
 ) -> str:
-    """Hash code.index inputs.
-    @param meta: metadata. @param found: walk. @param commits: git. @param check: availability. @return: SHA-256."""
+    """Hash code.index inputs. @param meta (Mapping): meta. @param found (Walk): walk. @param commits (Sequence): git.
+    @param check (Callable): availability. @return (str): SHA-256."""
     by_root: dict[int, list[str]] = {}
     for s in found.files:
         by_root.setdefault(s.root, []).append(s.path)
@@ -78,11 +78,11 @@ def index_hash(
         "notices": [[n.path, n.line, n.code, n.message] for n in found.notices],
         "commits": cmts,
     }
-    hasher = hashlib.sha256(json.dumps(envelope, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+    hasher = hashlib.sha256(json.dumps(envelope, separators=(",", ":")).encode("ascii"))
     hasher.update(f"\0{len(found.files)}\0".encode("ascii"))
     for s in found.files:
         for part in (str(s.root), s.path, s.source_id, s.language, "1" if s.context else "0", s.text):
-            raw = part.encode("utf-8")
+            raw = part.encode("utf-8", "surrogatepass")
             hasher.update(f"{len(raw)}:".encode("ascii") + raw)
     return hasher.hexdigest()
 
@@ -90,8 +90,8 @@ def index_hash(
 async def _read_state(
     reader: GraphPrimitives, ns: str, expected_hash: str, generation: str | None
 ) -> CodeIndexResult | None:
-    """Read cached state when hash and generation match.
-    @param reader: reader. @param ns: ns. @param expected_hash: digest. @param generation: gen. @return: hit."""
+    """Read cached state when hash and generation match. @param reader (GraphPrimitives): reader. @param ns (str): ns.
+    @param expected_hash (str): digest. @param generation (str | None): gen. @return (CodeIndexResult | None): hit."""
     node = await reader.get_node(ns, L_CODE_INDEX, L_CODE_INDEX)
     if not node or node.get("hash") != expected_hash or node.get("generation") != (generation or ""):
         return None
@@ -117,18 +117,18 @@ async def check_cache(
     bounds: CodeLimits,
     check: Callable[[str], bool],
 ) -> tuple[str, str | None, CodeIndexResult | None]:
-    """Return cached result when unchanged.
-    @param client: client. @param meta: meta. @param found: walk. @param commits: git. @param bounds: limits.
-    @param check: availability. @return: digest, generation, hit."""
+    """Return cached result when unchanged. @param client (SelfGraph): client. @param meta (Mapping): meta.
+    @param found (Walk): walk. @param commits (Sequence): git. @param bounds (CodeLimits): limits.
+    @param check (Callable): availability. @return (tuple): digest, generation, hit."""
     if getattr(client.store, "seed_candidates", None) is not None:
         return "", None, None
     reader, schema = await client._reader(), client._schema
     skey = "" if schema is None else json.dumps(schema.model_dump(mode="json", by_alias=True), sort_keys=True)
-    langs, cfgs = meta.get("languages"), meta.get("configs")
+    langs = meta.get("languages")
     norm = {
         **meta,
         "languages": sorted(set(langs)) if isinstance(langs, list) else None,
-        "configs": [sorted(c.items()) for c in cfgs if isinstance(c, Mapping)] if isinstance(cfgs, list) else [],
+        "configs": [sorted(c.items()) for c in found.configs],
         "schema": [skey, client._schema_mode],
     }
     digest, gen = index_hash(norm, found, commits, check), await _ops.write_generation(reader, client.namespace)
@@ -146,8 +146,8 @@ async def save_cache(
     counts: tuple[int, int],
     result: CodeIndexResult,
 ) -> None:
-    """Persist unchanged result unless raced.
-    @param client: client. @param token: digest/expected/ok/wrote. @param counts: counts. @param result: result."""
+    """Persist unchanged result unless raced. @param client (SelfGraph): client. @param token (tuple): state.
+    @param counts (tuple): counts. @param result (CodeIndexResult): result. @return (None): nothing."""
     digest, expected, continuous, wrote = token
     kept = [
         f.model_copy(update={"status": "unchanged", "source_diff": None}) for f in result.files if f.status != "removed"
@@ -163,7 +163,7 @@ async def save_cache(
         totals = result.totals.model_copy(update={"files": files_n, "entities": ents, "relations": rels, "retired": 0})
         warns = [w for w in result.warnings if w.code == "grammar_missing"]
         dumped = result.model_copy(update={"files": kept, "warnings": warns, "totals": totals}).model_dump(mode="json")
-        raw = json.dumps(dumped, separators=(",", ":"), ensure_ascii=False)
+        raw = json.dumps(dumped, separators=(",", ":"))
         n = len(raw)
         pieces = [] if n <= _CHUNK_CHARS else [raw[i : i + _CHUNK_CHARS] for i in range(0, n, _CHUNK_CHARS)]
         pub, k = secrets.token_hex(16), L_CODE_INDEX

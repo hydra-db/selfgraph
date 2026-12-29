@@ -6,12 +6,11 @@ import * as cache from "../src/code/cache.js";
 import { limitsOf, walk } from "../src/code/files.js";
 import * as parse from "../src/code/parse.js";
 import { SelfGraph, SQLiteStore } from "../src/index.js";
-import { setLogger } from "../src/internal/log.js";
 import { now } from "../src/internal/time.js";
 import { L_CODE_INDEX } from "../src/labels.js";
 import * as ops from "../src/ops.js";
 import type { GraphPrimitives } from "../src/protocols.js";
-import { forEachStore, freshGraphs, type StoreSpec, tempDir } from "./helpers.js";
+import { captureLog, forEachStore, freshGraphs, type StoreSpec, tempDir } from "./helpers.js";
 
 function tree(root: string, files: Record<string, string>): string {
   for (const [rel, text] of Object.entries(files)) {
@@ -81,11 +80,10 @@ describe.skipIf(!parse.available("python") || sqlite === undefined)("code index 
       const rows = await g1.exportSnapshot();
       expect(rows.every((r) => !(r.kind === "node" && r.label === L_CODE_INDEX))).toBe(true);
       expect((await g1.dropNamespace()).nodes).toBe(rows.filter((r) => r.kind === "node").length);
-      const races: [number, boolean][] = [
+      for (const [v, during] of [
         [10, false],
         [20, true],
-      ];
-      for (const [v, during] of races) {
+      ] as const) {
         await g1.store.deleteNodes(g1.namespace, L_CODE_INDEX, [L_CODE_INDEX]);
         tree(repo, src(v));
         const hook = during
@@ -119,13 +117,10 @@ describe.skipIf(!parse.available("python") || sqlite === undefined)("code index 
       const res = await reindex({ ignore: ["b.py"], remove_missing: false });
       expect([spy.mock.calls.map(([s]) => s.source_id), res.files.map((f) => f.path)]).toEqual([["a.py"], ["a.py"]]);
       tree(repo, src(99));
-      const logs: string[] = [];
-      const prevLog = setLogger((msg) => logs.push(msg));
       onUpsert(g1, L_CODE_INDEX, () => Promise.reject(new Error("cache write failed")));
-      const resFail = await reindex();
-      setLogger(prevLog);
+      const { result: resFail, logged } = await captureLog(() => reindex());
       expect(resFail.files.map((f) => f.path).sort()).toEqual(["a.py", "b.py"]);
-      expect(logs.some((m) => m.includes("cache save failed"))).toBe(true);
+      expect(logged.some((m) => m.includes("cache save failed"))).toBe(true);
     } finally {
       vi.restoreAllMocks();
       await g2.close();
@@ -180,6 +175,13 @@ if (parse.available("python")) {
           const [p1, np1] = await idx({ languages: ["python"] });
           expect([np1 > 0, await idx({ languages: ["python"] })]).toEqual([true, [p1, 0]]);
         }
+        const scip = join(dir, "idx.scip");
+        writeFileSync(scip, Buffer.from("\x0a\x04\x1a\x02/a"));
+        const [s1, ns1] = await idx({ scip: [scip] });
+        expect([ns1 > 0, s1.notices.some((n) => n.code === "scip_unmatched")]).toEqual([true, true]);
+        expect(await idx({ scip: [scip] })).toEqual([s1, 0]);
+        writeFileSync(scip, Buffer.from("\x0a\x04\x1a\x02/b"));
+        expect([(await idx({ scip: [scip] }))[1] > 0, (await idx())[1] > 0]).toEqual([true, true]);
         const walkOpts = { languages: null, patterns: [], limits: limitsOf(null), available: realAvail };
         const walked = await walk([repo], [""], walkOpts);
         const grams = cache.grammarVersions(realAvail);

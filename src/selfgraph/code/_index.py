@@ -429,7 +429,7 @@ class Code:
         commits = await asyncio.to_thread(_work_tree_commits, real)
         out_roots = [remote.get(path, path) for path in real]
         meta: dict[str, object] = {"roots": out_roots, "prefixes": prefixes, "languages": selected}
-        meta.update(patterns=patterns, remove_missing=remove_missing, configs=found.configs)
+        meta.update(patterns=patterns, remove_missing=remove_missing, scip=[[i.path, i.digest] for i in indexes])
         digest, gen_before, hit = await check_cache(self._c, meta, found, commits, bounds, available)
         if hit is not None:
             return hit

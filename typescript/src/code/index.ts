@@ -654,15 +654,15 @@ export class Code {
     const found = await walk(real, prefixes, { languages: selected, patterns, limits: bounds, available, indexed });
     const commits = withUserConfig((config) => real.map((root) => workTreeCommit(root, config)));
     const outRoots = real.map((path) => remote.get(path) ?? path);
-    const cfg = { roots: outRoots, prefixes, languages: selected, patterns, remove_missing: removeMissing };
-    const [digest, genBefore, hit] = await cache.checkCache(
-      this.graph,
-      { ...cfg, configs: found.configs },
-      found,
-      commits,
-      bounds,
-      available,
-    );
+    const meta = {
+      roots: outRoots,
+      prefixes,
+      languages: selected,
+      patterns,
+      remove_missing: removeMissing,
+      scip: indexes.map((i) => [i.path, i.digest]),
+    };
+    const [digest, genBefore, hit] = await cache.checkCache(this.graph, meta, found, commits, bounds, available);
     if (hit !== null) return hit;
     const stored = await this.indexed();
     const skipped: CodeSkip[] = [...found.skipped];

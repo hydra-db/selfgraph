@@ -8125,7 +8125,7 @@ export function applyGen(gen: string | null, slot: string, token: string): strin
     if (eq > 0) slots.set(part.slice(0, eq), part.slice(eq + 1));
   }
   slots.set(slot, token);
-  return [...slots.entries()]
+  return [...slots]
     .map(([k, v]) => `${k}=${v}`)
     .sort()
     .join(" ");

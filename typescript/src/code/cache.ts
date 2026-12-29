@@ -134,11 +134,9 @@ export async function checkCache(
   if (graph.store.seedCandidates) return ["", null, null];
   await graph.ensureReady();
   const langs = Array.isArray(meta.languages) ? [...new Set(meta.languages as string[])].sort(comparePy) : null;
-  const cfgs = ((meta.configs as Record<string, string>[] | undefined) ?? []).map((c) =>
-    Object.entries(c).sort(([a], [b]) => comparePy(a, b)),
-  );
+  const configs = found.configs.map((c) => Object.entries(c).sort(([a], [b]) => comparePy(a, b)));
   const schema = [graph.schema === null ? "" : dumps(graph.schema), graph.schemaMode];
-  const env = { ...meta, version, languages: langs, configs: cfgs, grammars: grammarVersions(check), schema };
+  const env = { ...meta, version, languages: langs, configs, grammars: grammarVersions(check), schema };
   const digest = indexHash(env, found, commits);
   const [gen, hit] = await graph.read(async (store, ns) => {
     const token = await ops.writeGeneration(store, ns);
@@ -172,7 +170,8 @@ export async function saveCache(
     const totals = { ...result.totals, files, entities, relations, retired: 0 };
     const warnings = result.warnings.filter((w) => w.code === "grammar_missing");
     const raw = JSON.stringify({ ...result, files: kept, warnings, totals });
-    const n = raw.length > CHUNK_CHARS ? Math.ceil(raw.length / CHUNK_CHARS) : 0;
+    const pts = raw.length > CHUNK_CHARS ? [...raw] : [];
+    const n = pts.length > CHUNK_CHARS ? Math.ceil(pts.length / CHUNK_CHARS) : 0;
     const [pub, k] = [randomBytes(16).toString("hex"), L_CODE_INDEX];
     await graph.write(async (tx, ns) => {
       if ((await ops.writeGeneration(tx, ns)) !== expected) return;
@@ -180,7 +179,7 @@ export async function saveCache(
       const old = typeof prev === "number" && Number.isInteger(prev) && prev > 0 ? prev : 0;
       const rows = Array.from({ length: n }, (_, i): [string, Record<string, unknown>] => [
         `${k}:${i}`,
-        { id: `${k}:${i}`, pub, data: raw.slice(i * CHUNK_CHARS, (i + 1) * CHUNK_CHARS) },
+        { id: `${k}:${i}`, pub, data: pts.slice(i * CHUNK_CHARS, (i + 1) * CHUNK_CHARS).join("") },
       ]);
       if (rows.length) await tx.upsertNodes(ns, k, rows);
       const doc = { id: k, hash: digest, generation: expected ?? "", pub, chunks: n, payload: n ? "" : raw };

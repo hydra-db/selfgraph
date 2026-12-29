@@ -9,8 +9,7 @@ export const activeStores = new AsyncLocalStorage<Map<object, { started: boolean
 
 export const activeWrites = new AsyncLocalStorage<ReadonlySet<object>>();
 
-export type GenTrack = [string | null, boolean, boolean, object];
-export const activeGenTrack = new AsyncLocalStorage<GenTrack>();
+export const activeGenTrack = new AsyncLocalStorage<[string | null, boolean, boolean, object]>();
 
 /** Log and collect write warnings. @param warnings (readonly InsertWarning[]): warnings. @return (void): nothing. */
 export function warnSchema(warnings: readonly InsertWarning[]): void {

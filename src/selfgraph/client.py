@@ -1902,11 +1902,7 @@ class SelfGraph:
                         tx = await stack.enter_async_context(self.store.transaction())
                     await stack.enter_async_context(_ops.claim_scope())
                     expected = track[0] if track else None
-                    ok = (
-                        bool(track[1] and await _ops.write_generation(tx, self.namespace) == expected)
-                        if track
-                        else False
-                    )
+                    ok = bool(track and track[1] and await _ops.write_generation(tx, self.namespace) == expected)
                     if bump and getattr(self.store, "lock_refreshes_reads", True) is False:
                         slot, tok = await _ops.bump_write_generation(tx, self.namespace)
                         expected = _ops._apply_gen(expected, slot, tok) if track else expected
