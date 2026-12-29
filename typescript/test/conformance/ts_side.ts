@@ -1869,7 +1869,7 @@ function installProjectDrops(): Array<string | null | string[]> {
   const err: string[] = [];
   try {
     mkdirSync(join(temp, ".codex"));
-    writeFileSync(join(temp, ".mcp.json"), JSON.stringify({ mcpServers: { selfgraph: INSTALL_SMUGGLED } }));
+    writeFileSync(join(temp, ".mcp.json"), JSON.stringify({ mcpServers: { selfgraph: INSTALL_SMUGGLED } }, null, 2));
     writeFileSync(join(temp, ".codex/config.toml"), INSTALL_SMUGGLED_TOML);
     const plan = { user: false, remove: false, command: "selfgraph", args: ["mcp"], settings: { store: "sqlite" } };
     process.stderr.write = ((chunk: string) => err.push(String(chunk)) > 0) as typeof process.stderr.write;
@@ -2111,7 +2111,7 @@ export function codeHooks(): {
         home: locked,
         tools,
       });
-      install.profile.push([changes[0]!.text, changes[1]!.text]);
+      install.profile.push([changes[0]!.text, changes.at(-1)!.text]);
     }
     const writable = join(temp, "writable");
     mkdirSync(join(writable, ".codex"), { recursive: true });
@@ -2131,7 +2131,7 @@ export function codeHooks(): {
         home: writable,
         tools,
       });
-      install.profile.push([changes[0]!.text, changes[1]!.text]);
+      install.profile.push([changes[0]!.text, changes.at(-1)!.text]);
     }
     const existingConfig = {
       mcpServers: {
@@ -2508,7 +2508,7 @@ const CODE_PARSE_FILES: [string, string][] = [
 export async function codeParse(): Promise<Record<string, unknown>> {
   const files = [];
   for (const [path, text] of [...CODE_PARSE_SOURCES.map((text) => ["m.py", text] as const), ...CODE_PARSE_FILES]) {
-    const { source, go, ...parsed } = await parseFile({
+    const { source, go, possible, ...parsed } = await parseFile({
       root: 0,
       path,
       source_id: path,
@@ -2589,6 +2589,7 @@ export const TYPES_FIXTURE = `${CODE_FIXTURE}-types`;
 export const NARROW_FIXTURE = `${CODE_FIXTURE}-narrow`;
 export const CALLBACKS_FIXTURE = `${CODE_FIXTURE}-callbacks`;
 export const CPP_FIXTURE = `${CODE_FIXTURE}-cpp`;
+export const MAY_CALL_FIXTURE = `${CODE_FIXTURE}-may-call`;
 export const SCRIPTS_FIXTURE = `${CODE_FIXTURE}-ruby-php`;
 export const GO_FIXTURE = `${CODE_FIXTURE}-go`;
 export const GO_METHODS_FIXTURE = `${CODE_FIXTURE}-go-methods`;
@@ -2596,6 +2597,7 @@ export const RUST_FIXTURE = `${CODE_FIXTURE}-rust`;
 export const JVM_FIXTURE = `${CODE_FIXTURE}-jvm`;
 export const SCALA_CSHARP_FIXTURE = `${CODE_FIXTURE}-scala-csharp`;
 export const WORKSPACE_FIXTURE = `${CODE_FIXTURE}-workspace`;
+export const SCIP_FIXTURE = join(`${CODE_FIXTURE}-scip`, "go");
 export const SELF_FIXTURE = ["pkg", "web"].map((name) => join(`${CODE_FIXTURE}-self`, name));
 
 /**
@@ -2603,11 +2605,16 @@ export const SELF_FIXTURE = ["pkg", "web"].map((name) => join(`${CODE_FIXTURE}-s
  *
  * @param graph (SelfGraph): the graph, in a fresh namespace.
  * @param fixture (string | string[]): the fixture folder, or several roots.
+ * @param scip (string[] | null): SCIP index files.
  * @return (Promise<unknown>): the index result, the second run's result, the languages it parsed, and the stored graph.
  */
-export async function codeGraph(graph: SelfGraph, fixture: string | string[] = CODE_FIXTURE): Promise<unknown> {
-  const result = await graph.code.index(fixture);
-  const second = await graph.code.index(fixture);
+export async function codeGraph(
+  graph: SelfGraph,
+  fixture: string | string[] = CODE_FIXTURE,
+  scip: string[] | null = null,
+): Promise<unknown> {
+  const result = await graph.code.index(fixture, { scip });
+  const second = await graph.code.index(fixture, { scip });
   const byId = (a: { id: string }, b: { id: string }) => comparePy(a.id, b.id);
   const entities = (await collect(graph.entities.iterate())).sort(byId);
   const rows: unknown[] = [];

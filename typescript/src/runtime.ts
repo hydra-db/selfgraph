@@ -12,6 +12,7 @@ import {
   readSync,
   statSync,
 } from "node:fs";
+import { isIPv4, isIPv6 } from "node:net";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { SelfGraph } from "./client.js";
@@ -19,6 +20,7 @@ import { ignoreRules, outerRules } from "./code/files.js";
 import { gitBytes } from "./code/git.js";
 import { ignored, type Rule } from "./code/ignore.js";
 import { checkedSource, remoteName } from "./code/remote.js";
+import { ReadIndexes, readIndexes } from "./code/scip.js";
 import {
   ExtractionError,
   escapeControls,
@@ -39,10 +41,11 @@ import {
   ValidationError,
 } from "./errors.js";
 import { checkPrompts } from "./extraction/prompts.js";
+import { foldName } from "./ids.js";
 import type { SyncOptions } from "./insert.js";
 import { casefold } from "./internal/casefold.js";
 import { referencedParams } from "./internal/cypherGuard.js";
-import { descriptorPath, realPath } from "./internal/filePath.js";
+import { descriptorPath, realPath, realTarget } from "./internal/filePath.js";
 import { ANY, DIRS, Glob, literal, NAME_STAR, PATH_STAR, type Token } from "./internal/glob.js";
 import { log } from "./internal/log.js";
 import { isMissing, packageRequire } from "./internal/optional.js";
@@ -111,6 +114,7 @@ export interface GraphSettings {
   store: string | null;
   uri: string | null;
   auth: string | readonly [string, string] | null;
+  auth_env?: string | null;
   database: string | null;
   tenant?: string | null | undefined;
   sub_tenant?: string | null | undefined;
@@ -151,6 +155,7 @@ export const DEFAULT_SETTINGS: Readonly<GraphSettings> = Object.freeze({
   store: null,
   uri: null,
   auth: null,
+  auth_env: null,
   database: null,
   tenant: null,
   sub_tenant: null,
@@ -187,7 +192,7 @@ export const DEFAULT_SETTINGS: Readonly<GraphSettings> = Object.freeze({
   telemetry_url: null,
 });
 
-type IgnorableSetting = "auth" | "database" | "sqlite_busy_timeout" | "tenant" | "sub_tenant";
+type IgnorableSetting = "auth" | "auth_env" | "database" | "sqlite_busy_timeout" | "tenant" | "sub_tenant";
 const TENANT_SETTINGS = ["tenant", "sub_tenant"] as const;
 const IGNORED_BY_STORE: Record<string, ReadonlyArray<IgnorableSetting>> = {
   neo4j: TENANT_SETTINGS,
@@ -195,10 +200,10 @@ const IGNORED_BY_STORE: Record<string, ReadonlyArray<IgnorableSetting>> = {
   memgraph: TENANT_SETTINGS,
   "hydradb-cloud": TENANT_SETTINGS,
   falkordb: TENANT_SETTINGS,
-  kuzu: ["auth", "database", "sqlite_busy_timeout", ...TENANT_SETTINGS],
-  ladybug: ["auth", "database", "sqlite_busy_timeout", ...TENANT_SETTINGS],
-  sqlite: ["auth", "database", ...TENANT_SETTINGS],
-  postgres: ["auth", "sqlite_busy_timeout", ...TENANT_SETTINGS],
+  kuzu: ["auth", "auth_env", "database", "sqlite_busy_timeout", ...TENANT_SETTINGS],
+  ladybug: ["auth", "auth_env", "database", "sqlite_busy_timeout", ...TENANT_SETTINGS],
+  sqlite: ["auth", "auth_env", "database", ...TENANT_SETTINGS],
+  postgres: ["auth", "auth_env", "sqlite_busy_timeout", ...TENANT_SETTINGS],
 };
 const FALKOR_SCHEMES = ["redis", "rediss", "falkor", "falkors"];
 const FALKOR_ADDRESS = "host:port or a redis://, rediss://, falkor://, or falkors:// URL";
@@ -213,7 +218,10 @@ const ENV_KEYS = [
   "maintenance_prune",
   "output",
 ];
-const KEY_SETTINGS: Array<keyof GraphSettings> = ["llm_api_key", "llm_api_key_env"];
+const KEY_SETTINGS: ReadonlyArray<ReadonlyArray<keyof GraphSettings>> = [
+  ["auth", "auth_env"],
+  ["llm_api_key", "llm_api_key_env"],
+];
 
 /**
  * The namespaces of the graph's store with their counts, and the one the graph reads and writes.
@@ -306,7 +314,29 @@ export function codeRoots(
 }
 
 /**
- * Shorten a code index result for an agent: counts by status, the files that changed, and every skip and notice.
+ * Read the SCIP files an MCP index_code call names, only when they are inside the working directory.
+ *
+ * @param paths (readonly string[] | null | undefined): files relative to the working directory, or null for none.
+ * @return (Promise<ReadIndexes | null>): the indexes; throws ValidationError when a file is outside the working directory or is no longer the one checked when it is opened.
+ */
+export async function scipFiles(paths: readonly string[] | null | undefined): Promise<ReadIndexes | null> {
+  if (paths == null) return null;
+  const base = realPath(process.cwd());
+  const files = paths.map((path) => {
+    const real = realTarget(resolve(base, path));
+    if (!real.startsWith(base + sep)) {
+      throw new ValidationError(
+        `index_code reads only SCIP files inside the server's working directory; ${pyRepr(maskUri(path))} is outside it`,
+        { field: "scip" },
+      );
+    }
+    return real;
+  });
+  return new ReadIndexes(readIndexes(files, { base, pathOf: await descriptorPath.get() }));
+}
+
+/**
+ * Shorten a code index result for an agent: counts by status, calls, the files that changed, and every skip and notice.
  *
  * @param result (CodeIndexResult): the result.
  * @return (Record<string, unknown>): the summary.
@@ -315,6 +345,7 @@ export function codeSummary(result: CodeIndexResult): Record<string, unknown> {
   return {
     roots: result.roots,
     counts: result.totals.files,
+    calls: result.totals.calls,
     changed: result.files
       .filter((f) => f.status !== "unchanged")
       .map((f) => ({ path: f.path, status: f.status, entities: f.entities, relations: f.relations })),
@@ -403,7 +434,39 @@ function scanFile(scan: FolderScan, path: string, full: string, misnamed: boolea
 }
 
 /**
- * Find the files under a folder whose relative path matches a glob, skipping hidden, ignored, and unreadable ones.
+ * List the links whose target is a file the scan also found, whatever letter case the link spells it in.
+ *
+ * @param folder (string): the scanned folder.
+ * @param links (string[]): the relative paths of the found links.
+ * @param found (string[]): the relative path of every found file.
+ * @return (string[]): the links to leave out; none when the folder is gone by now.
+ */
+function repeats(folder: string, links: string[], found: string[]): string[] {
+  const files = new Map<string, string[]>();
+  const linked = new Set(links);
+  for (const path of found) {
+    if (linked.has(path)) continue;
+    const key = foldName(path);
+    if (!files.has(key)) files.set(key, []);
+    files.get(key)!.push(path);
+  }
+  return links.filter((path) => {
+    try {
+      const target = realPath(join(folder, path));
+      const spelled = files.get(foldName(relative(realPath(folder), target).split(sep).join("/"))) ?? [];
+      const { dev, ino } = statSync(target, { bigint: true });
+      return spelled.some((file) => {
+        const stat = statSync(join(folder, file), { bigint: true });
+        return stat.dev === dev && stat.ino === ino;
+      });
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
+ * Find the files under a folder whose relative path matches a glob, skipping hidden, ignored, unreadable, and linked ones whose target it also finds.
  *
  * @param folder (string): the folder.
  * @param globs (Glob[]): the compiled globs.
@@ -413,12 +476,16 @@ export function scanFolder(folder: string, globs: Glob[]): FolderScan {
   const scan: FolderScan = { found: new Map(), kept: new Set(), failed: [], unreadable: [], named: [] };
   const [lead, outer, excluded, unread] = outerRules(folder);
   scan.unreadable.push(
-    ...unread.map((name): [string, string] => ["", `${name} above it is a link, over 64 KiB, or cannot be read`]),
+    ...unread.map((name): [string, string] => [
+      "",
+      `${name} above it is a link, over ${name.endsWith("config file") ? "4 MiB" : "64 KiB"}, or cannot be read`,
+    ]),
   );
   if (excluded && !unread.length) scan.unreadable.push(["", "an ignore rule above it excludes it"]);
   if (excluded || unread.length) return scan;
   const at = lead ? `${lead}/` : "";
   let masked = false;
+  const links: string[] = [];
   const pending: Array<[string, string, Rule[]]> = [[folder, "", outer]];
   while (pending.length) {
     const [directory, prefix, outer] = pending.pop()!;
@@ -455,12 +522,31 @@ export function scanFolder(folder: string, globs: Glob[]): FolderScan {
         continue;
       }
       scanFile(scan, path, full, misnamed, globs);
+      if (entry.isSymbolicLink() && scan.found.has(path)) links.push(path);
     }
   }
+  if (links.length) for (const path of repeats(folder, links, [...scan.found.keys()])) scan.found.delete(path);
   if (masked && !scan.found.size && !scan.failed.length && !scan.unreadable.length && !scan.named.length) {
     scan.unreadable.push(["", "an ignore rule excludes every file it would sync"]);
   }
   return scan;
+}
+
+/**
+ * Get the name of a real directory as its parent lists it, which differs in letter case on some file systems.
+ *
+ * @param real (string): the real path.
+ * @return (string): the name as stored on disk.
+ */
+function diskName(real: string): string {
+  const name = basename(real);
+  let names: string[];
+  try {
+    names = readdirSync(dirname(real));
+  } catch {
+    return name;
+  }
+  return names.includes(name) ? name : (names.find((n) => casefold(n) === casefold(name)) ?? name);
 }
 
 /**
@@ -530,7 +616,7 @@ export async function syncFiles(
 ): Promise<SyncResult> {
   const removeMissing = scan.unreadable.length ? { remove_missing: false } : {};
   const real = realPath(folder);
-  const name = basename(real);
+  const name = diskName(real);
   const prefix = name ? `${name}/` : "";
   const sources: Record<string, string | null> = Object.create(null);
   if (!scan.unreadable.length && options.remove_missing === true) {
@@ -632,10 +718,10 @@ export function settingsFromEnv(
   env: Record<string, string | undefined> = process.env,
 ): GraphSettings {
   checkOptions("settingsFromEnv", overrides, SETTING_KEYS);
-  const keyed = KEY_SETTINGS.some((key) => overrides[key] != null);
+  const keyed = KEY_SETTINGS.filter((pair) => pair.some((key) => overrides[key] != null)).flat();
   const out: GraphSettings = { ...DEFAULT_SETTINGS };
   for (const key of SETTING_KEYS as Array<keyof GraphSettings>) {
-    const fromEnv = keyed && KEY_SETTINGS.includes(key) ? null : env[`SELFGRAPH_${key.toUpperCase()}`];
+    const fromEnv = keyed.includes(key) ? null : env[`SELFGRAPH_${key.toUpperCase()}`];
     const value = overrides[key] ?? (fromEnv === "" && key !== "uri" && key !== "namespace" ? null : fromEnv);
     if (value != null) Object.assign(out, { [key]: value });
   }
@@ -647,16 +733,18 @@ export function settingsFromEnv(
  *
  * @param keyEnv (string | null): the variable llm_api_key_env names, which is never reported.
  * @param env (Record<string, string | undefined>): the environment to read, defaulting to process.env.
+ * @param authEnv (string | null): the variable auth_env names, which is never reported.
  * @return (Array<[string, string]>): each misspelt name and the variable it most likely meant, sorted by name.
  */
 export function misspeltEnv(
   keyEnv: string | null = null,
   env: Record<string, string | undefined> = process.env,
+  authEnv: string | null = null,
 ): Array<[string, string]> {
   const found: Array<[string, string]> = [];
   for (const name of Object.keys(env).sort(comparePy)) {
     const key = name.slice("SELFGRAPH_".length).toLowerCase();
-    if (!name.startsWith("SELFGRAPH_") || name === keyEnv || ENV_KEYS.includes(key)) continue;
+    if (!name.startsWith("SELFGRAPH_") || name === keyEnv || name === authEnv || ENV_KEYS.includes(key)) continue;
     const guess = suggestKey(key, ENV_KEYS);
     if (guess !== null) found.push([name, `SELFGRAPH_${guess.toUpperCase()}`]);
   }
@@ -1381,6 +1469,19 @@ export function absentStore(settings: GraphSettings): Readiness | null {
 }
 
 /**
+ * Whether a host name or address names this machine: localhost, an address in 127.0.0.0/8, or ::1.
+ *
+ * @param name (string | undefined): the name, with or without IPv6 brackets.
+ * @return (boolean): true for a loopback name.
+ */
+export function isLoopback(name: string | undefined): boolean {
+  const host = (name ?? "").toLowerCase().replace(/^\[/, "").replace(/\]$/, "");
+  if (host === "localhost") return true;
+  if (isIPv4(host)) return host.startsWith("127.");
+  return isIPv6(host) && !host.includes("%") && new URL(`http://[${host}]`).hostname === "[::1]";
+}
+
+/**
  * Create the missing folders from ~/.selfgraph down to a default store 0700, and a new default SQLite file 0600.
  *
  * @param path (string): the default store path, under ~/.selfgraph.
@@ -1408,6 +1509,36 @@ export function privateDefault(path: string, kind: string): void {
 }
 
 /**
+ * Check that a setting naming an environment variable holds a valid name.
+ *
+ * @param value (unknown): the setting, or null when unset.
+ * @param field (string): the setting's name.
+ * @return (void): nothing; throws ValidationError when the name is not valid.
+ */
+function requireEnvName(value: unknown, field: string): void {
+  if (value != null && (typeof value !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(value)))
+    throw new ValidationError(`${field} must be an environment variable name`, { code: "invalid_setting", field });
+}
+
+/**
+ * Fill auth from the variable auth_env names, failing when it is unset, empty or blank.
+ *
+ * @param settings (GraphSettings): the resolved settings.
+ * @return (GraphSettings): the settings, with auth read from the environment when auth_env is set.
+ */
+function storeLogin(settings: GraphSettings): GraphSettings {
+  const name = settings.auth_env;
+  if (!name || ignoredSettings(settings).includes("auth_env")) return settings;
+  const value = process.env[name] ?? "";
+  if (!pyStrip(value))
+    throw new StoreError(
+      `no store login: ${name}, named by ${settingHint("auth_env")}, is unset, empty or blank; set ${name} to the login`,
+      { code: "store_auth_failed", field: "auth_env" },
+    );
+  return { ...settings, auth: value };
+}
+
+/**
  * Construct the store the settings name without connecting; unnamed, HydraDB: the server at the URI, else this project's local node.
  *
  * @param settings (GraphSettings): the resolved store configuration.
@@ -1417,7 +1548,8 @@ export function buildStore(settings: GraphSettings): GraphStore {
   return namingVariable(settings, () => openStore(settings));
 }
 
-function openStore(settings: GraphSettings): GraphStore {
+function openStore(given: GraphSettings): GraphStore {
+  const settings = storeLogin(given);
   const kind = storeKind(settings);
   for (const key of ignoredSettings(settings)) log(`${key} is ignored by store ${resolvedKind(settings)}`);
   const readOnly = switchSetting(settings.read_only);
@@ -1742,14 +1874,7 @@ export function llmRequestsPerMinute(value: number | string | null): number | nu
  * @return (ParsedLLMConfig | null): the LLM configuration.
  */
 export function buildLlm(settings: GraphSettings): ParsedLLMConfig | null {
-  if (
-    settings.llm_api_key_env != null &&
-    (typeof settings.llm_api_key_env !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(settings.llm_api_key_env))
-  )
-    throw new ValidationError("llm_api_key_env must be an environment variable name", {
-      code: "invalid_setting",
-      field: "llm_api_key_env",
-    });
+  requireEnvName(settings.llm_api_key_env, "llm_api_key_env");
   if (!settings.llm_provider && !settings.llm_model) return null;
   const provider =
     settings.llm_provider || (settings.llm_model?.includes("/") ? settings.llm_model.split("/")[0] : null);
@@ -1889,7 +2014,9 @@ function checkEachSetting(settings: GraphSettings): GraphSettings {
   }
   const kind = storeKind(settings);
   if (!STORES.includes(kind)) throw unknownStore(settings);
-  if (kind === "hydradb-cloud") cloudStore(settings.uri || CLOUD_URI, settings);
+  requireEnvName(settings.auth_env, "auth_env");
+  if (kind === "hydradb-cloud")
+    cloudStore(settings.uri || CLOUD_URI, settings.auth_env ? { ...settings, auth: settings.auth_env } : settings);
   else if (!FILE_STORES.includes(kind) && (settings.uri || kind !== "hydradb")) requireStoreUri(kind, settings.uri);
   if (kind === "postgres") requirePostgres(settings.uri!, settings.database);
   if (kind === "hydradb") tenantDatabase(settings.database, settings.tenant, settings.sub_tenant);

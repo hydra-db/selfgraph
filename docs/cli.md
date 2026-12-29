@@ -46,12 +46,14 @@ which fail. SelfGraph reads no `.env` file; load one into the shell first, such 
 The LLM key is one setting with two forms, `--llm-api-key` and `--llm-api-key-env`:
 either flag ignores both `SELFGRAPH_LLM_API_KEY` and `SELFGRAPH_LLM_API_KEY_ENV`.
 When both forms come from the same place, `--llm-api-key-env` wins.
+The store login works the same way with `--auth` and `--auth-env`.
 
 | Flag | Meaning |
 |------|---------|
 | `--store` | `hydradb`, `hydradb-cloud` ([hosted HydraDB](backends.md#hosted-hydradb)), `neo4j`, `cypher`, `memgraph`, `falkordb`, `postgres` (read-only Postgres tables, see [Backends](backends.md#postgres-tables-read-only)), `kuzu`, `ladybug` ([LadybugDB](backends.md#ladybugdb)), or `sqlite` ([SQLite](backends.md#sqlite)). Default: `hydradb`, this project's [local HydraDB node](backends.md#the-local-hydradb-node), or the server at `--uri` when it is given. So a file path needs its store too: `--store sqlite --uri graph.sqlite` or `--store kuzu --uri graph.kuzu`. |
 | `--uri` | Bolt URI for the Bolt stores. File path for `kuzu`, `ladybug`, and `sqlite`, default one per project. `host:port` or a `redis://`, `rediss://`, `falkor://`, or `falkors://` URL for `falkordb` ([details](backends.md#from-settings)). A `postgresql://` URI with the login for `postgres`. API address for `hydradb-cloud`, default `https://api.hydradb.com`. |
 | `--auth` | `user:password`, or a bare token with user `neo4j`. For `falkordb`, `user:password` or a bare password for the default user; it wins over credentials in the URI. For `hydradb-cloud`, the API key. |
+| `--auth-env` | The name of an environment variable that holds the `--auth` value, read when the store opens. An unset, empty or blank variable fails then with `store_auth_failed`. Use it to keep the login out of a config file ([credentials](mcp.md#credentials-in-the-client-config)). |
 | `--database` | Bolt: database name (default: the server default). FalkorDB: graph name (default `selfgraph`). Postgres: the pg_hydradb graph name, required. Hosted HydraDB: the database name, required. |
 | `--tenant`, `--sub-tenant` | HydraDB only: the [tenant scope](backends.md#store-options) the store connects to inside `--database`. `--sub-tenant` needs `--tenant`. |
 | `--namespace` | Graph namespace, default `default`. |
@@ -137,7 +139,7 @@ Text mode summarizes these results, the same way in both CLIs:
 | `search` | One line per hit: kind, id (the source id for a passage), score to three decimals, and matched terms; then `N hits` and any `reason`. |
 | `upsert` and `insert` | `source ID (VERSION)`, then counts of the entities and relations it created, updated, or left unchanged, preferences and decisions when there are any, and `retired: N relations` when the source lost some. |
 | `sync` and `code commits` | One line per changed source, such as `added notes.md (2 added, 0 kept, 0 retired)`, then a total such as `3 sources: 1 added, 2 unchanged`. |
-| `code index` | One line per changed file, then a total with the file statuses, skipped files, entities, and relations. |
+| `code index` | One line per changed file, then a total with the file statuses, skipped files by reason, entities, and relations. |
 | `readiness` | `ready:` with the namespace, store, and counts, or `not ready:` with why, then one `lint CODE: COUNT` line per lint issue. |
 | `maintenance decay` | `decay as of NOW, half life N days: ...` with the counts scored and written, then the ten lowest scored entities and relations: score, id, and name and type or endpoints. With `-q`, the first line alone. |
 | `maintenance prune` | `prune would remove N entities, M relations` (`removed` once applied), one `- ID ...  [CRITERIA]` line per item, then the certified and decision step relations kept, merge records lost, and relations trimmed, and any note. |
@@ -157,8 +159,8 @@ stdout does not change, and `-q` hides the line.
 | Command | Prints a note when |
 |---------|--------------------|
 | `retrieve` | Nothing reached the context. It gives the result's [`reason`](retrieval.md). |
-| `code index` | It found no file it can index. |
-| `code impact ID` | `ID` is a file and no call was followed from it. |
+| `code index` | It found no file it can index; once per file with [notices](code.md#sources-and-evidence), with their count and the first one; and once for the source files no parser reads (Swift, Dart, R, and SQL, and `.vue`, `.svelte`, `.astro`, `.ipynb`, and a few other source extensions), with a count per extension. `--watch` prints them on every run. |
+| `code impact ID` | The result has [`notices`](code.md#impact): `ID` is a file or not code and nothing was reached, it is no longer in the code, or calls named like it were not resolved. |
 | `drop-namespace` | The namespace holds nothing, as when its name is misspelt. |
 | `insert text TEXT` | `TEXT` is the path of a file, since only the path is stored as text. |
 | `insert facts -` | Stdin is a terminal, so it waits for you to type the JSON. |
@@ -213,6 +215,7 @@ last line break.
 | `code index DIR...` | Indexes source code into the graph, writing only the files that changed, once or with `--watch` until interrupted. See [`code index`](#code-index). |
 | `code commits [DIR...]` | Records the commits of git folders as sources linked to the code they change. See [`code commits`](#code-commits). |
 | `code hook install [DIR...]` | Writes git hooks that index the code again after each commit, merge, and checkout. See [`code hook install`](#code-hook-install). |
+| `code hook status` | Shows what each git hook runs in this working tree and how the last run ended. See [`code hook status`](#code-hook-status). |
 | `code impact ID` | Follows calls from a code entity, or with `--diff [RANGE]` from what a git range changes, transitively. See [`code impact`](#code-impact). |
 | `code unused` | Lists the functions and methods nothing calls, constructs, or references. See [`code unused`](#code-unused). |
 | `code endpoints ID` | Lists the endpoints whose handlers reach a code entity. See [`code endpoints`](#code-endpoints). |
@@ -301,7 +304,7 @@ selfgraph relation delete-many relation:ab12 relation:cd34
 
 ### `install`
 
-`install [AGENT ...] [--global] [--dry-run | --check] [--remove] [--tools PROFILE] [--read-only] [--force] [--session-hook]` writes the `selfgraph`
+`install [AGENT ...] [--global] [--dry-run | --check] [--remove] [--tools PROFILE] [--read-only] [--[no-]pin-namespace] [--force] [--session-hook] [--url URL]` writes the `selfgraph`
 server entry into each agent's MCP config, and a memory block into its
 instructions file.
 
@@ -310,12 +313,14 @@ instructions file.
 | `AGENT` | `claude`, `cursor`, `vscode`, `gemini`, `windsurf`, or `codex`. Default: every agent whose config folder exists in the scope; in a project with none, the one agent set up in the home folder. |
 | `--global` | Write the user-level file instead of the project's. `vscode` has none. |
 | `--dry-run` | Print what would change and write nothing. |
-| `--check` | Print whether each file is `current`, `outdated`, `missing`, or a skill file you `edited`, then the command to run next, and write nothing. Exits 1 when a file is outdated or missing. The tool profile and any settings you added to the entry do not count as outdated. TypeScript also reports missing server packages. With `--session-hook`, the hook is checked too. Not with `--dry-run` or `--remove`. |
-| `--remove` | Delete the `selfgraph` entry, the Claude Code skill, the memory block, and the session hook, keeping the rest. A file left with nothing else is deleted, unless it is a symlink. Only the skill files install wrote are deleted, then the skill folder and `.claude/skills/` if left empty. |
+| `--check` | Print whether each file is `current`, `outdated`, `missing`, or a skill file you `edited`, then the command to run next, and write nothing. Exits 1 when a file is outdated or missing. The tool profile and any settings you added to the entry do not count as outdated. TypeScript also reports missing server packages. With `--session-hook`, the hook is checked too. Without `--url`, an entry that connects to a running server is checked at the address it holds. Not with `--dry-run` or `--remove`. |
+| `--remove` | Delete the `selfgraph` entry, the skill, the memory block, and the session hook, keeping the rest. A file left with nothing else is deleted, unless it is a symlink. Only the skill files install wrote are deleted, then the skill folder and its `skills/` folder if left empty. Git hooks that [`code hook install`](#code-hook-install) wrote for the current working tree stay; a warning names them and the command that removes them. |
 | `--tools PROFILE` | Serve `core`, `write`, `admin`, or `all`. Default: the profile a `--global` entry already has, else `core`. |
 | `--read-only` | Serve only the read tools. A `--global` entry that already is stays read-only on a rerun. |
-| `--force` | Overwrite Claude Code skill files you edited since install wrote them. Without it, a rerun keeps them. |
+| `--pin-namespace`, `--no-pin-namespace` | Write `SELFGRAPH_PIN_NAMESPACE=1` or `0` into the entry's `env`, to keep every session in `--namespace` or let a read-only server switch ([pinning](mcp.md#pinning-the-namespace)). |
+| `--force` | Overwrite skill files you edited since install wrote them. Without it, a rerun keeps them. |
 | `--session-hook` | `claude` only. Also add a `SessionStart` hook to `.claude/settings.json` (`~/.claude/settings.json` with `--global`) that runs `selfgraph code index .` in the project in the background. See [session hook](#session-hook). Any other agent fails with `invalid_argument`. |
+| `--url URL` | Connect to a running [HTTP server](mcp.md#over-http) at this `https://` address, or `http://` on this machine, instead of starting one. The entry reads the token from `SELFGRAPH_MCP_TOKEN` in the agent's environment and never holds it ([details](mcp.md#connect-an-agent)). Takes no connection flag, `--tools`, `--read-only`, `--pin-namespace`, or `--session-hook`: the server has its own. |
 
 Install prints one line per file, such as `claude: wrote .mcp.json`, then a reminder to
 restart the agent. It writes nothing when it fails:
@@ -334,7 +339,7 @@ Connection flags go into the entry's `env` as `SELFGRAPH_*` variables, with
 the shell go into the entry too; a flag wins over its variable. A variable that holds a
 credential, such as a `SELFGRAPH_URI` with a password in it, is left out and stays in the
 environment. With `--global`, a relative SQLite, Kuzu, or Ladybug `--uri` is written as an absolute path, resolved against the folder
-install ran in, so every project opens the same file. The Claude Code skill's
+install ran in, so every project opens the same file. The skill's
 `scripts/readiness.sh` exports the entry's store, uri, database, tenant, sub-tenant, namespace, and namespace source, so it checks
 the store the server opens. A value that holds a credential is never written there; the
 script reads it from the environment it runs in.
@@ -490,7 +495,13 @@ edges follow in relation id order, so both SDKs print the same text. The start
 is marked (Mermaid class `start`, DOT `style=bold`), and on `path` so is the end
 (class `finish`, `peripheries=2`). Mermaid labels write `"`, `#`, `&`, `<`, `>`,
 brackets, `|`, backticks, and control characters as `#code;` entities. DOT labels
-escape `\`, `"`, and line breaks with a backslash.
+escape `\`, `"`, and line breaks with a backslash. Direction marks, zero-width
+characters, and other invisible characters become `#code;` in Mermaid and a shown
+`\uXXXX` in DOT, as in `retrieve` context. When `path` finds nothing, the diagram
+starts with the comment line `no path was found`. Mermaid draws at most 500 edges
+by default, so a larger `--format mermaid` diagram, here or from `export mermaid`,
+adds a note on stderr that suggests `--format dot` or a lower `--limit` or
+`--max-nodes`.
 
 | Flag | Command | Default | Meaning |
 |------|---------|---------|---------|
@@ -516,13 +527,13 @@ selfgraph --store kuzu --uri graph.kuzu sync notes --remove-missing --watch --wa
 
 Syncs the files under `DIR` with
 [`insert.sync`](inserting.md#keeping-a-folder-in-sync). A file's source id is
-the name of `DIR`, a slash, and its path inside `DIR` with forward slashes, such
+the name of `DIR` as it is on disk, in its stored letter case, a slash, and its path inside `DIR` with forward slashes, such
 as `notes/meetings/jan.md` for `meetings/jan.md` inside a `DIR` named `notes`. Two folders that each hold a `README.md` keep two sources, and moving
 `DIR` elsewhere keeps its source ids.
 
 | Flag | Default | Meaning |
 |------|---------|---------|
-| `--glob PATTERN` | `**/*.md` and `**/*.txt` | Files to sync, repeatable. `**/` matches any number of directories, while `*` and `?` stay within one name, so `*.md` matches only the top level. A leading `./` is ignored and a backslash reads as a slash, so `.\notes\*.md` means `notes/*.md`. Matching takes time linear in the path length, whatever the glob. |
+| `--glob PATTERN` | `**/*.md` and `**/*.txt` | Files to sync, repeatable. `**/` matches any number of directories, while `*` and `?` stay within one name, so `*.md` matches only the top level. A leading `./` is ignored and a backslash reads as a slash, so `.\notes\*.md` means `notes/*.md`. Matching is case sensitive, so `**/*.md` skips `B.MD`; add `--glob '**/*.MD'` for those. Matching takes time linear in the path length, whatever the glob. |
 | `--remove-missing` | | Retire the sources an earlier sync of `DIR` wrote for files now gone or ignored, such as a deleted file. A file still on disk keeps its source, even when `--glob` no longer matches it. |
 | `--dry-run` | | List the sources that would be `added`, `updated`, and `removed`, and the `unchanged` count, with no LLM call and no write. |
 | `--force` | | Extract every file again, even when its text and extraction settings are unchanged. |
@@ -535,7 +546,8 @@ as `notes/meetings/jan.md` for `meetings/jan.md` inside a `DIR` named `notes`. T
 
 - Hidden directories, whose names start with `.`, are skipped. Hidden files,
   such as `.draft.md`, are synced when a glob matches them. A link to a file
-  is followed, a link or a Windows junction to a directory is not.
+  is followed, a link or a Windows junction to a directory is not. A link to a
+  file that `DIR` also syncs is skipped, so the file counts as one source.
 - Files and directories that a `.gitignore` or `.selfgraphignore` file in `DIR`
   or below it excludes are skipped, as in [`code index`](code.md), so a
   gitignored `private/` or `*.local.md` is never read or sent to the LLM. With
@@ -628,8 +640,8 @@ selfgraph --store kuzu --uri code.kuzu --namespace backend code index ./api ./li
 Runs [`graph.code.index`](code.md) on one directory or remote git URL, or up to
 eight roots that form one graph, and prints JSON, with each warning on stderr.
 Retirements print one line per file that retired relations, with their count,
-and the JSON `totals` counts files by status, entities, relations, and
-retirements for the run. The JSON is bounded as `sync` bounds it: changed files
+and the JSON `totals` counts files by status, skipped files by reason, resolved
+and unresolved calls, entities, relations, and retirements for the run. The JSON is bounded as `sync` bounds it: changed files
 come first, `files`, `skipped`, `notices`, and `warnings` hold the first 50
 entries, each file's `source_diff` the first 50 ids of each list with their
 full length in the file's `counts`, the top-level `counts` has the full length of
@@ -655,6 +667,7 @@ local repository URL sources for containment before any fetch.
 | `--language LANGUAGE` | every language with a grammar | Index only this language id, repeatable. |
 | `--ignore PATTERN` | | Extra ignore pattern in `.gitignore` syntax, repeatable. |
 | `--keep-missing` | | Keep every file indexed before that this run did not index, not only the ones skipped for their language or grammar. |
+| `--scip FILE` | | A [SCIP index](code.md#exact-references-from-a-scip-index) built for the project beforehand, repeatable. The calls it settles are linked as it says. |
 | `--limit-files`, `--limit-file-bytes`, `--limit-total-bytes`, `--limit-entries`, `--limit-entities`, `--limit-relations N` | see [limits](code.md#limits-and-exclusions) | Change one bound of the run. |
 | `--watch` | | Keep polling and index again when a file changes, until interrupted. |
 | `--watch-interval SECONDS` | 2 seconds | Seconds between `--watch` polls; requires `--watch`. |
@@ -665,7 +678,8 @@ each file under the roots, outside hidden and dependency folders, every
 `--watch-interval` seconds. When one changed, appeared, or went away, it indexes again, which
 writes only the changed files. It prints one line per file that changed, such
 as `updated src/app.py (1 added, 22 kept, 0 retired)`, and runs until
-interrupted. A `--watch-interval` that is not a positive number or comes
+interrupted. Each run reads the `--scip` files again, but a new one starts a run only
+when it is under the roots. A `--watch-interval` that is not a positive number or comes
 without `--watch`, or a limit that is not an integer, fails with exit code 2.
 
 ### `code impact`
@@ -677,11 +691,11 @@ selfgraph --store kuzu --uri code.kuzu --namespace myapp code impact function:sr
 
 Runs [`graph.code.impact`](code.md#impact) and prints the result as JSON: the
 start, each entity reached with its `distance` and the `via` relation that
-first reached it, and `truncated`. Each entity is printed as its `id`, `name`,
-`type`, `path`, and `line`, each `via` as its `id` and `type`, and each list
-holds the first 50 entries. `counts` has the full length of `reached`, and with
-`--diff` or `--since` of `changed`, `deleted`, and `notices`. `truncated` is
-also true when the 50 cut a list.
+first reached it, `notices`, each also printed as a note, and `truncated`. Each
+entity is printed as its `id`, `name`, `type`, `path`, and `line`, each `via` as
+its `id` and `type`, and each list holds the first 50 entries. `counts` has the
+full length of `reached` and `notices`, and with `--diff` or `--since` of
+`changed` and `deleted`. `truncated` is also true when the 50 cut a list.
 `--full-result` prints every record in full.
 
 ```bash
@@ -702,7 +716,7 @@ declarations the range changes. Give one of an id, `--diff`, or `--since`.
 | `--out` | | Follow what the entity reaches instead of what reaches it. |
 | `--tests` | | Print only what is in test code. See [Tests that reach a symbol](code.md#tests-that-reach-a-symbol). |
 | `--depth N` | none | Most hops. Without it the walk goes on until nothing new is reached. |
-| `--relation-type TYPE` | `CALLS`, `CONSTRUCTS` | Follow this relation type instead, repeatable. `--type` is a deprecated alias that prints a warning. |
+| `--relation-type TYPE` | `CALLS`, `CONSTRUCTS` | Follow this relation type instead, repeatable, such as `--relation-type CALLS --relation-type MAY_CALL` to add [possible calls](code.md#possible-calls). `--type` is a deprecated alias that prints a warning. |
 | `--limit N` | 500 | Most entities to reach. `truncated` is true when more were reachable. Without `--full-result`, the first 50 are printed. |
 | `--as-of`, `--known-at` | now | Walk the graph as of a time, or only what it held then. |
 | `--at-commit SHA` | | Walk the graph as indexed at this git commit, or its nearest indexed ancestor. See [Reading at a commit](code.md#reading-at-a-commit). |
@@ -774,8 +788,14 @@ from its own environment. It calls this install by its absolute path, so it runs
 or git client that lacks your virtual environment on `PATH`. It runs in the
 background, so a commit never waits for it and never fails because of it; its
 output goes to `selfgraph-hook.log` in the git folder, such as
-`.git/selfgraph-hook.log`, replaced on each run.
+`.git/selfgraph-hook.log`, a new file for each run that ends with `exit N`, the run's exit status.
 It prints one line per hook, such as `post-commit: wrote .git/hooks/post-commit`.
+
+Some git commands change files without running any of these hooks:
+`git reset --hard`, `git stash pop`, and `git rebase --abort`. The graph keeps
+the old code until the next commit, merge, or checkout, so run `code index`
+after them. While a merge or rebase stops on a conflict, a file with conflict
+markers is skipped as `merge_conflict` and keeps what was indexed for it before.
 
 The index runs only for the working tree you ran install in. Repositories that
 share a `core.hooksPath` folder, and the linked worktrees of one repository,
@@ -802,7 +822,8 @@ repository, run install again.
 - `--commits` also runs `code commits` on the same roots once `code index` is done.
 - `--remove` takes this working tree's line out, the block with its last line,
   and deletes a hook only when nothing but a shebang is left. Run it before you
-  delete a worktree.
+  delete a worktree. A hook that keeps other lines prints
+  `post-commit: removed the selfgraph lines from .git/hooks/post-commit`.
 - Outside a git working tree, with a `DIR` that is not a directory, or with a
   credential (`--auth`, `--llm-api-key`, or a URI with a user or password), it
   fails with exit code 2 before writing anything. Set the credential as a
@@ -811,6 +832,19 @@ repository, run install again.
   TypeScript writes the absolute paths of the Node and the `selfgraph` script
   that ran the install, so it runs that copy with its grammars, never downloads
   one, and never runs a copy that a checked out branch puts in `node_modules`.
+
+### `code hook status`
+
+```bash
+selfgraph code hook status
+```
+
+Prints one line per hook with the command it runs for this working tree, such as
+`post-commit: runs selfgraph code index . from .git/hooks/post-commit`, or
+`post-commit: not set in .git/hooks/post-commit`, or what keeps a damaged hook from being read, then how the newest run ended
+and where its log is: `last run: ok, log .git/selfgraph-hook.log`,
+`failed with exit N`, `still running or no exit status`, or `none`. Outside a
+git working tree it fails with exit code 2.
 
 ### `migrate`
 

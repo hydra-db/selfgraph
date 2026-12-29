@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import importlib.util
+import ipaddress
 import json
 import logging
 import math
@@ -41,10 +42,11 @@ from ._snapshot import ImportReceipt, holds_rows, migration_receipt, with_source
 from ._telemetry import telemetry_enabled, telemetry_url
 from ._unicode import casefold
 from .client import SelfGraph
-from .code._files import ignore_rules, is_directory, outer_rules
+from .code._files import _opened_path, ignore_rules, is_directory, outer_rules
 from .code._git import git_bytes
 from .code._ignore import Rule, ignored
 from .code._remote import checked_source, remote_name
+from .code._scip import ReadIndexes, read_indexes
 from .errors import (
     MALFORMED_USERINFO_ESCAPE,
     STORE_HYDRADB_HINT,
@@ -69,6 +71,7 @@ from .extraction.prompts import check_prompts
 from .ids import (
     _MAX_JSON_DEPTH,
     MAX_SAFE_INTEGER,
+    _fold_name,
     _has_control,
     _is_blank,
     _require_clean_json,
@@ -149,10 +152,10 @@ _IGNORED_BY_STORE = {
     "memgraph": _TENANT_SETTINGS,
     "hydradb-cloud": _TENANT_SETTINGS,
     "falkordb": _TENANT_SETTINGS,
-    "kuzu": ("auth", "database", "sqlite_busy_timeout", *_TENANT_SETTINGS),
-    "ladybug": ("auth", "database", "sqlite_busy_timeout", *_TENANT_SETTINGS),
-    "sqlite": ("auth", "database", *_TENANT_SETTINGS),
-    "postgres": ("auth", "sqlite_busy_timeout", *_TENANT_SETTINGS),
+    "kuzu": ("auth", "auth_env", "database", "sqlite_busy_timeout", *_TENANT_SETTINGS),
+    "ladybug": ("auth", "auth_env", "database", "sqlite_busy_timeout", *_TENANT_SETTINGS),
+    "sqlite": ("auth", "auth_env", "database", *_TENANT_SETTINGS),
+    "postgres": ("auth", "auth_env", "sqlite_busy_timeout", *_TENANT_SETTINGS),
 }
 _POSTGRES_SCHEMES = ("postgres", "postgresql")
 _FALKOR_SCHEMES = ("redis", "rediss", "falkor", "falkors")
@@ -174,6 +177,7 @@ class GraphSettings:
     store: str | None = None
     uri: str | None = None
     auth: str | tuple[str, str] | None = None
+    auth_env: str | None = None
     database: str | None = None
     tenant: str | None = None
     sub_tenant: str | None = None
@@ -230,22 +234,22 @@ class GraphSettings:
 
 SETTING_KEYS = tuple(f.name for f in fields(GraphSettings))
 _ENV_KEYS = (*SETTING_KEYS, "mcp_token", "mcp_allowed_hosts", "maintenance_every", "maintenance_prune", "output")
-_KEY_SETTINGS = ("llm_api_key", "llm_api_key_env")
+_KEY_SETTINGS = (("auth", "auth_env"), ("llm_api_key", "llm_api_key_env"))
 
 
 def settings_from_env(**overrides: object) -> GraphSettings:
-    """Read GraphSettings from SELFGRAPH_* env vars; overrides win when set, a given LLM key skips both key vars, and an
-    empty variable other than SELFGRAPH_URI and SELFGRAPH_NAMESPACE counts as unset.
+    """Read GraphSettings from SELFGRAPH_* env vars; overrides win when set, a given key or login skips both of its
+    vars, and an empty variable other than SELFGRAPH_URI and SELFGRAPH_NAMESPACE counts as unset.
 
     @param overrides (object): field values that take precedence over the environment.
     @return (GraphSettings): the resolved settings.
     """
     check_options("settings_from_env", overrides, SETTING_KEYS)
-    keyed = any(overrides.get(key) is not None for key in _KEY_SETTINGS)
+    keyed = {key for pair in _KEY_SETTINGS if any(overrides.get(k) is not None for k in pair) for key in pair}
     values: dict[str, Any] = {}
     for key in SETTING_KEYS:
         value = overrides.get(key)
-        if value is None and not (keyed and key in _KEY_SETTINGS):
+        if value is None and key not in keyed:
             value = os.environ.get(f"SELFGRAPH_{key.upper()}")
             if value == "" and key not in ("uri", "namespace"):
                 value = None
@@ -255,17 +259,20 @@ def settings_from_env(**overrides: object) -> GraphSettings:
     return GraphSettings(**values)
 
 
-def misspelt_env(key_env: str | None = None, env: Mapping[str, str] | None = None) -> list[tuple[str, str]]:
+def misspelt_env(
+    key_env: str | None = None, env: Mapping[str, str] | None = None, auth_env: str | None = None
+) -> list[tuple[str, str]]:
     """Find SELFGRAPH_* variables that are not settings but are spelt close to one.
 
     @param key_env (str | None): the variable llm_api_key_env names, which is never reported.
     @param env (Mapping[str, str] | None): the environment to read, defaulting to os.environ.
+    @param auth_env (str | None): the variable auth_env names, which is never reported.
     @return (list[tuple[str, str]]): each misspelt name and the variable it most likely meant, sorted by name.
     """
     found = []
     for name in sorted(os.environ if env is None else env):
         key = name[len("SELFGRAPH_") :].lower()
-        if name.startswith("SELFGRAPH_") and name != key_env and key not in _ENV_KEYS:
+        if name.startswith("SELFGRAPH_") and name not in (key_env, auth_env) and key not in _ENV_KEYS:
             guess = suggest_key(key, list(_ENV_KEYS))
             if guess is not None:
                 found.append((name, f"SELFGRAPH_{guess.upper()}"))
@@ -948,6 +955,22 @@ def absent_store(settings: GraphSettings) -> Readiness | None:
     )
 
 
+def is_loopback(name: str | None) -> bool:
+    """Whether a host name or address names this machine: localhost, an address in 127.0.0.0/8, or ::1.
+
+    @param name (str | None): the name, with or without IPv6 brackets.
+    @return (bool): True for a loopback name.
+    """
+    name = (name or "").lower().removeprefix("[").removesuffix("]")
+    if name == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    return str(address) == "::1" or (address.version == 4 and address.is_loopback)
+
+
 def _private_default(path: str, kind: str) -> None:
     """Create the missing folders from ~/.selfgraph down to a default store 0700, and a new default SQLite file 0600.
 
@@ -972,6 +995,7 @@ def _private_default(path: str, kind: str) -> None:
 
 
 def _build_store(settings: GraphSettings) -> GraphStore:
+    settings = _store_login(settings)
     kind = store_kind(settings)
     for key in ignored_settings(settings):
         _log.warning("%s is ignored by store %s", key, resolved_kind(settings))
@@ -1640,14 +1664,44 @@ def _tool_profile(value: str | None) -> str:
     return text
 
 
-def _build_llm(settings: GraphSettings) -> LLMConfig | None:
-    if settings.llm_api_key_env is not None and (
-        not isinstance(settings.llm_api_key_env, str)
-        or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", settings.llm_api_key_env)
-    ):
-        raise ValidationError(
-            "llm_api_key_env must be an environment variable name", code="invalid_setting", field="llm_api_key_env"
+def _require_env_name(value: object, field: str) -> None:
+    """Check that a setting naming an environment variable holds a valid name.
+
+    @param value (object): the setting, or None when unset.
+    @param field (str): the setting's name.
+    @return (None): nothing; raises ValidationError when the name is not valid.
+    """
+    if value is not None and (not isinstance(value, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value)):
+        raise ValidationError(f"{field} must be an environment variable name", code="invalid_setting", field=field)
+
+
+def _store_login(settings: GraphSettings) -> GraphSettings:
+    """Fill auth from the variable auth_env names, failing when it is unset, empty or blank.
+
+    @param settings (GraphSettings): the resolved settings.
+    @return (GraphSettings): the settings, with auth read from the environment when auth_env is set.
+    """
+    name = settings.auth_env
+    if not name or "auth_env" in ignored_settings(settings):
+        return settings
+    value = os.environ.get(name) or ""
+    if not value.strip():
+        raise StoreError(
+            f"no store login: {name}, named by {setting_hint('auth_env')}, is unset, empty or blank; "
+            f"set {name} to the login",
+            code="store_auth_failed",
+            field="auth_env",
         )
+    return replace(settings, auth=value)
+
+
+def _build_llm(settings: GraphSettings) -> LLMConfig | None:
+    """Build the LLM config the settings name.
+
+    @param settings (GraphSettings): the resolved LLM settings.
+    @return (LLMConfig | None): the config, or None when no LLM is set.
+    """
+    _require_env_name(settings.llm_api_key_env, "llm_api_key_env")
     if not settings.llm_provider and not settings.llm_model:
         return None
     provider = settings.llm_provider
@@ -1760,8 +1814,9 @@ def _check_settings(settings: GraphSettings) -> GraphSettings:
             code="invalid_setting",
             field="store",
         )
+    _require_env_name(settings.auth_env, "auth_env")
     if kind == "hydradb-cloud":
-        _cloud_store(settings)
+        _cloud_store(replace(settings, auth=settings.auth_env) if settings.auth_env else settings)
     elif kind not in _FILE_STORES and (settings.uri or kind != "hydradb"):
         if not settings.uri:
             address = {"falkordb": _FALKOR_ADDRESS, "postgres": "a postgresql:// URI"}.get(kind, "a Bolt URI")
@@ -1977,8 +2032,30 @@ def code_roots(paths: list[str] | None, tool: str = "index_code", allow_remote: 
     return roots
 
 
+def scip_files(paths: list[str] | None) -> ReadIndexes | None:
+    """Read the SCIP files an MCP index_code call names, only when they are inside the working directory.
+
+    @param paths (list[str] | None): files relative to the working directory, or None for none.
+    @return (ReadIndexes | None): the indexes; raises ValidationError when a file is outside the working directory or
+        is no longer the one checked when it is opened.
+    """
+    if paths is None:
+        return None
+    base = os.path.realpath(os.getcwd())
+    files = [os.path.realpath(os.path.join(base, path)) for path in paths]
+    for path, real in zip(paths, files, strict=True):
+        if not real.startswith(base + os.sep):
+            raise ValidationError(
+                f"index_code reads only SCIP files inside the server's working directory; {mask_uri(path)!r} is "
+                "outside it",
+                field="scip",
+            )
+    return ReadIndexes(read_indexes(files, base))
+
+
 def code_summary(result: CodeIndexResult) -> dict[str, Any]:
-    """Shorten a code index result for an agent: counts by status, the files that changed, and every skip and notice.
+    """Shorten a code index result for an agent: counts by status, calls, the files that changed, and every skip and
+    notice.
 
     @param result (CodeIndexResult): the result.
     @return (dict[str, Any]): the summary.
@@ -1986,6 +2063,7 @@ def code_summary(result: CodeIndexResult) -> dict[str, Any]:
     return {
         "roots": result.roots,
         "counts": result.totals.files,
+        "calls": result.totals.calls,
         "changed": [
             {"path": f.path, "status": f.status, "entities": f.entities, "relations": f.relations}
             for f in result.files
@@ -2043,8 +2121,33 @@ def _could_sync(name: str, path: str, is_dir: bool, globs: list[Glob]) -> bool:
     return not name.startswith(".") if is_dir else any(glob.fullmatch(path) for glob in globs)
 
 
+def _repeats(folder: Path, links: list[str], found: Collection[str]) -> list[str]:
+    """List the links whose target is a file the scan also found, whatever letter case the link spells it in.
+
+    @param folder (Path): the scanned folder.
+    @param links (list[str]): the relative paths of the found links.
+    @param found (Collection[str]): the relative path of every found file.
+    @return (list[str]): the links to leave out.
+    """
+    files: dict[str, list[str]] = {}
+    for path in set(found).difference(links):
+        files.setdefault(_fold_name(path), []).append(path)
+    real = os.path.realpath(folder)
+    out = []
+    for path in links:
+        try:
+            target = os.path.realpath(folder / path)
+            spelled = files.get(_fold_name(os.path.relpath(target, real).replace(os.sep, "/")), [])
+            if any(os.path.samefile(target, folder / file) for file in spelled):
+                out.append(path)
+        except (OSError, ValueError):
+            continue
+    return out
+
+
 def scan_folder(folder: Path, globs: list[Glob]) -> FolderScan:
-    """Find the files under a folder whose relative path matches a glob, skipping hidden, ignored, and unreadable ones.
+    """Find the files under a folder whose relative path matches a glob, skipping hidden, ignored, and unreadable ones
+    and links to a file it also finds.
 
     @param folder (Path): the folder.
     @param globs (list[Glob]): the compiled globs.
@@ -2056,13 +2159,16 @@ def scan_folder(folder: Path, globs: list[Glob]) -> FolderScan:
     """
     scan = FolderScan()
     lead, outer, excluded, unread, _depends = outer_rules(str(folder))
-    scan.unreadable += [("", f"{name} above it is a link, over 64 KiB, or cannot be read") for name in unread]
+    for name in unread:
+        limit = "4 MiB" if name.endswith("config file") else "64 KiB"
+        scan.unreadable.append(("", f"{name} above it is a link, over {limit}, or cannot be read"))
     if excluded and not unread:
         scan.unreadable.append(("", "an ignore rule above it excludes it"))
     if excluded or unread:
         return scan
     at = lead + "/" if lead else ""
     masked = False
+    links: list[str] = []
     pending: list[tuple[Path, str, list[Rule]]] = [(folder, "", outer)]
     while pending:
         directory, prefix, rules = pending.pop()
@@ -2102,11 +2208,29 @@ def scan_folder(folder: Path, globs: list[Glob]) -> FolderScan:
                     scan.failed.append(path)
             if info is not None and stat.S_ISREG(info.st_mode):
                 scan.found[path] = (info.st_mtime_ns, info.st_size)
+                if entry.is_symlink():
+                    links.append(path)
             else:
                 scan.kept.add(path)
+    for path in _repeats(folder, links, scan.found) if links else ():
+        del scan.found[path]
     if masked and not scan.found and not scan.failed and not scan.unreadable and not scan.named:
         scan.unreadable.append(("", "an ignore rule excludes every file it would sync"))
     return scan
+
+
+def _disk_name(real: str) -> str:
+    """Get the name of a real directory as its parent lists it, which differs in letter case on some file systems.
+
+    @param real (str): the real path.
+    @return (str): the name as stored on disk.
+    """
+    parent, name = os.path.split(real)
+    try:
+        names = os.listdir(parent)
+    except OSError:
+        return name
+    return name if name in names else next((n for n in names if n.casefold() == name.casefold()), name)
 
 
 def _shown_name(path: str) -> str:
@@ -2120,35 +2244,6 @@ def _shown_name(path: str) -> str:
     except UnicodeEncodeError:
         pass
     return escape_controls(path)
-
-
-def _opened_path(fd: int) -> str:
-    """Get the path of an open descriptor without reopening its original pathname.
-
-    @param fd (int): an open file descriptor.
-    @return (str): its current filesystem path; raises OSError when verification fails.
-    """
-    if sys.platform == "darwin":
-        import fcntl
-
-        return os.fsdecode(fcntl.fcntl(fd, 50, bytes(1024)).split(b"\0", 1)[0])
-    if os.name == "nt":
-        import ctypes
-        import msvcrt
-        from ctypes import wintypes
-
-        resolve = ctypes.WinDLL("kernel32", use_last_error=True).GetFinalPathNameByHandleW
-        resolve.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]
-        resolve.restype = wintypes.DWORD
-        buffer = ctypes.create_unicode_buffer(32768)
-        length = resolve(msvcrt.get_osfhandle(fd), buffer, len(buffer), 0)
-        if length == 0 or length >= len(buffer):
-            raise OSError("cannot resolve the open file")
-        path = buffer.value
-        if path.startswith("\\\\?\\UNC\\"):
-            return "\\\\" + path[8:]
-        return path.removeprefix("\\\\?\\")
-    return os.path.realpath(f"/proc/self/fd/{fd}", strict=True)
 
 
 def _source_text(folder: Path, path: str, inside: str | None) -> tuple[str | None, str | None]:
@@ -2213,7 +2308,7 @@ async def sync_files(
     if scan.unreadable:
         given["remove_missing"] = False
     real = os.path.realpath(folder)
-    name = os.path.basename(real)
+    name = _disk_name(real)
     prefix = f"{name}/" if name else ""
     kept = scan.kept if given.get("remove_missing") is True else ()
     sources: dict[str, str | None] = dict.fromkeys(prefix + p for p in kept if not _is_blank(p) and not _has_control(p))

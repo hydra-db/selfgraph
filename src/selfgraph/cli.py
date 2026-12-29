@@ -27,7 +27,7 @@ from . import _ops
 from ._context import CONTEXT_FORMATS
 from ._diagram import DIAGRAM_FORMATS, graph_html, neighbors_dot, neighbors_mermaid, subgraph_dot, subgraph_mermaid
 from ._diff import _field, timeline_view
-from ._human import COLORS, OUTPUTS, color_on, output_mode, paint, summary, write_note
+from ._human import COLORS, OUTPUTS, _count, color_on, output_mode, paint, summary, write_note
 from ._install import (
     _ARG_SETTINGS,
     AGENTS,
@@ -37,6 +37,8 @@ from ._install import (
     apply_changes,
     apply_hooks,
     change_states,
+    hook_status,
+    hooked,
     install_llm,
     installed_settings,
     missing_code_grammar,
@@ -150,6 +152,7 @@ _JSON_VALUE = (
 _ISO = "ISO 8601 such as 2021, 2021-06, or 2021-06-01T09:00, no offset means UTC, or relative such as 7d"
 _EXPLAIN = "give each score its parts: word match, substring, phrase, embedding, and rerank"
 _AT_COMMIT = "read the code graph as indexed at this git commit, or at its nearest indexed ancestor"
+_MERMAID_EDGES = 500
 _QUERY_EXAMPLES = """examples, scoped to one namespace (stored property names differ per backend):
   Neo4j, Memgraph, FalkorDB:
     selfgraph query 'MATCH (n:Entity {ns: $ns}) RETURN n.id, n.name LIMIT 5' --param ns=default
@@ -166,6 +169,10 @@ _PIN_HELP = (
     "keep every session in --namespace: list only it and drop use_namespace and run_cypher (default "
     "$SELFGRAPH_PIN_NAMESPACE, else on with --read-only)"
 )
+_STDIO_NOTE = (
+    "selfgraph mcp: serving MCP over stdio, waiting for a client on stdin; run `selfgraph install` to set up an agent "
+    "that starts it"
+)
 _REMOTE_CODE_HELP = "let index_code fetch remote git URLs as the server user (default $SELFGRAPH_ALLOW_REMOTE_CODE)"
 _MAINTENANCE_EVERY_HELP = (
     "prune in the background now and then every INTERVAL, from 1m to 2w, such as 6h (default "
@@ -181,6 +188,14 @@ _INSTALL_READ_ONLY_HELP = "serve only the read tools; a global entry that alread
 _SESSION_HOOK_HELP = (
     "claude only: add a SessionStart hook to .claude/settings.json that runs selfgraph code index in the background"
 )
+_INSTALL_URL_HELP = (
+    "connect to a running HTTP server at this address instead of starting one; the agent sends the bearer token "
+    "from SELFGRAPH_MCP_TOKEN in its own environment"
+)
+_INSTALL_PIN_HELP = (
+    "keep every session in --namespace, or with --no-pin-namespace let a read-only server switch; written to the "
+    "entry's env as SELFGRAPH_PIN_NAMESPACE"
+)
 _NO_SCHEMA = "no schema set; pass --schema FILE or SELFGRAPH_SCHEMA"
 _OBJECT_TYPES = {
     "entities": "Entity",
@@ -191,6 +206,7 @@ _OBJECT_TYPES = {
 _CONTRADICTION_HELP = "how to handle a contradicting relation; llm also judges with no max_count (default warn)"
 _RETIRED_HINT = "use relation versions or relation list --include-invalidated"
 _NEO4J_KEYS = ("node_types", "relationship_types", "patterns", "constraints", "nodeTypes", "relationshipTypes")
+_SOURCE_EXTENSIONS = frozenset({".astro", ".clj", ".erl", ".groovy", ".hs", ".ipynb", ".ml", ".svelte", ".vue", ".zig"})
 _LOGGED_WARNINGS = ("basic_extraction", "ner_extraction", "caseless_script", "extraction_partial_failure")
 _HOLD_LOGGED: ContextVar[bool] = ContextVar("selfgraph_hold_logged", default=False)
 _SCHEMA_HELP = """schema: print the active schema (--schema FILE), or null
@@ -583,17 +599,37 @@ async def _retrieve(graph, args):
     return _Text(result.context) if args.context_only else result
 
 
-async def _drawn(walk, fmt: str):
+def _mermaid_note(args: argparse.Namespace, text: str, flag: str) -> str:
+    """Note on stderr when a Mermaid diagram holds more edges than Mermaid draws by default.
+
+    @param args (argparse.Namespace): the parsed command.
+    @param text (str): the flowchart text.
+    @param flag (str): the flag that bounds the diagram.
+    @return (str): the text.
+    """
+    edges = text.count(" -->|")
+    if edges > _MERMAID_EDGES:
+        _note(
+            args,
+            f"the diagram has {edges} edges and Mermaid draws at most {_MERMAID_EDGES} by default; "
+            f"use --format dot or a lower {flag}",
+        )
+    return text
+
+
+async def _drawn(walk, args: argparse.Namespace):
     """Await a neighbors or path walk and render it as --format asks: the result as JSON, or a diagram's text.
 
     @param walk (Awaitable[NeighborsResult | PathResult]): the walk.
-    @param fmt (str): json, mermaid, or dot.
+    @param args (argparse.Namespace): the parsed command, whose format is json, mermaid, or dot.
     @return (NeighborsResult | PathResult | _Text): the result, or its diagram.
     """
     result = await walk
-    if fmt == "json":
+    if args.format == "json":
         return result
-    return _Text(neighbors_mermaid(result) if fmt == "mermaid" else neighbors_dot(result))
+    if args.format == "mermaid":
+        return _Text(_mermaid_note(args, neighbors_mermaid(result), "--limit"))
+    return _Text(neighbors_dot(result))
 
 
 def _timeline_line(event: TimelineEvent) -> str:
@@ -882,6 +918,33 @@ def _inserted(result: _Logged) -> _Logged:
     return result
 
 
+def _code_reported(args: argparse.Namespace, result: CodeIndexResult) -> CodeIndexResult:
+    """Log a code index run's warnings, then note on stderr each file's notices and the source files no parser reads.
+
+    @param args (argparse.Namespace): the parsed code index command.
+    @param result (CodeIndexResult): the run's result.
+    @return (CodeIndexResult): the same result, its warnings worded for the CLI.
+    """
+    _inserted(result)
+    found: dict[str, list[str]] = {}
+    for notice in result.notices:
+        found.setdefault(notice.path, []).append(notice.message)
+    for path, messages in found.items():
+        more = f", and {len(messages) - 1} more" if len(messages) > 1 else ""
+        _note(args, f"{path or './'}: {_count(len(messages), 'notice')}: {messages[0]}{more}")
+    extensions = Counter(
+        ext
+        for s in result.skipped
+        if (ext := os.path.splitext(s.path)[1].lower())
+        and (s.reason == "no_grammar" or (s.reason == "unsupported" and ext in _SOURCE_EXTENSIONS))
+    )
+    if extensions:
+        counts = ", ".join(f"{ext} {n}" for ext, n in sorted(extensions.items()))
+        total = _count(sum(extensions.values()), "source file")
+        _note(args, f"{total} not indexed, as no parser reads them: {counts}")
+    return result
+
+
 async def _schema_codegen(graph, args):
     source = generate_schema_types(cast(dict[str, Any], read_json(args.path, "path")))
     if args.check is None:
@@ -1066,7 +1129,11 @@ async def _diagram_export(graph, args):
             )
         ).subgraph
     )
-    text = subgraph_mermaid(subgraph) if args.format == "mermaid" else subgraph_dot(subgraph)
+    text = (
+        _mermaid_note(args, subgraph_mermaid(subgraph), "--max-nodes")
+        if args.format == "mermaid"
+        else subgraph_dot(subgraph)
+    )
     if args.file in (None, "-"):
         return _Text(text)
     _write_cli_file(args.file, text + "\n", "diagram", "file")
@@ -1487,6 +1554,7 @@ def _code_options(args) -> dict[str, Any]:
         "limits": {key: value for key, value in limits.items() if value is not None} or None,
         "remove_missing": not args.keep_missing,
         "ref": args.ref,
+        "scip": args.scip,
     }
 
 
@@ -1544,7 +1612,7 @@ async def _code_watch(graph, args) -> AsyncIterator[str]:
     while True:
         found = _code_stamps(args.directories, args.ignore or [])
         if found != seen:
-            for entry in _inserted(await graph.code.index(args.directories, **_code_options(args))).files:
+            for entry in _code_reported(args, await graph.code.index(args.directories, **_code_options(args))).files:
                 if entry.status != "unchanged":
                     yield _changed_line(entry.status, entry.path, entry.source_diff)
             seen = found
@@ -1573,12 +1641,8 @@ async def _code_impact(graph, args):
     }
     if args.id is not None:
         result = await graph.code.impact(args.id, **options)
-        if options["types"] is None and not args.tests and result.start.type == "File" and not result.reached:
-            _note(
-                args,
-                f"{result.start.id!r} is a file, and impact found no calls to follow from it; pass --relation-type "
-                "IMPORTS, or the id of a declaration in it",
-            )
+        for notice in result.notices:
+            _note(args, notice.message)
         return bounded_impact(to_jsonable(result), args.full_result)
     revisions, field = (args.diff, "diff") if args.since is None else (f"{args.since}...HEAD", "since")
     diff = git_diff(revisions, field)
@@ -1615,7 +1679,7 @@ async def _code_index(graph, args):
     if args.watch and any(remote_name(root) is not None for root in args.directories):
         raise ValidationError("watch requires local code roots", field="watch")
     if not args.watch:
-        result = _inserted(await graph.code.index(args.directories, **_code_options(args)))
+        result = _code_reported(args, await graph.code.index(args.directories, **_code_options(args)))
         if not result.files:
             _note(args, "code index found no file it can index")
         full = args.full_result or getattr(args, "output", "json") == "text"
@@ -1830,6 +1894,7 @@ def _add_globals(p: argparse.ArgumentParser, *, nested: bool = False, listed: bo
                 "password for the default user; hydradb-cloud takes the API key; ignored by kuzu, ladybug, and sqlite"
             },
         ),
+        ("--auth-env", {"help": "environment variable holding the --auth value, which must be set"}),
         (
             "--database",
             {
@@ -2014,13 +2079,15 @@ def build_parser() -> argparse.ArgumentParser:
     ins.add_argument(
         "--remove",
         action="store_true",
-        help="remove the selfgraph server, the Claude Code skill, and the memory instructions, "
+        help="remove the selfgraph server, the skill, and the memory instructions, "
         "and each file and skill folder left empty",
     )
     ins.add_argument("--force", action="store_true", help="overwrite skill files edited since install wrote them")
     ins.add_argument("--session-hook", action="store_true", help=_SESSION_HOOK_HELP)
     ins.add_argument("--tools", help=_INSTALL_TOOLS_HELP)
     ins.add_argument("--read-only", action="store_true", default=None, help=_INSTALL_READ_ONLY_HELP)
+    ins.add_argument("--url", help=_INSTALL_URL_HELP)
+    ins.add_argument("--pin-namespace", action=argparse.BooleanOptionalAction, default=None, help=_INSTALL_PIN_HELP)
     _add_globals(ins, nested=True, listed=True)
     ins.set_defaults(func=None)
     analyze_help = "index this folder's code and docs, set up an agent to read the graph, and print a first query"
@@ -2308,7 +2375,7 @@ def build_parser() -> argparse.ArgumentParser:
                 **_window(a),
                 at_commit=a.at_commit,
             ),
-            a.format,
+            a,
         )
     )
     pt = sub.add_parser("path", help="find one shortest path between two entities")
@@ -2329,7 +2396,7 @@ def build_parser() -> argparse.ArgumentParser:
                 as_of=a.as_of,
                 known_at=a.known_at,
             ),
-            a.format,
+            a,
         )
     )
 
@@ -2617,6 +2684,12 @@ def build_parser() -> argparse.ArgumentParser:
             "language or grammar"
         ),
     )
+    ci.add_argument(
+        "--scip",
+        action="append",
+        metavar="FILE",
+        help="SCIP index file of the project; the calls it settles are linked as it says (repeatable)",
+    )
     for key, default in CodeLimits().model_dump().items():
         flag = f"--limit-{key.replace('_', '-')}"
         ci.add_argument(flag, dest=f"limit_{key}", type=int, metavar="N", help=f"{key} limit (default {default})")
@@ -2696,14 +2769,18 @@ def build_parser() -> argparse.ArgumentParser:
         "background with the global options given here"
     )
     hook = code.add_parser("hook", help="keep the code graph fresh on commit, merge, and checkout")
-    hi = hook.add_subparsers(dest="hook_action", required=True).add_parser(
-        "install", help="add or remove the git hooks", description=hook_help
-    )
+    hooks = hook.add_subparsers(dest="hook_action", required=True)
+    hi = hooks.add_parser("install", help="add or remove the git hooks", description=hook_help)
     hi.add_argument("directories", nargs="*", metavar="DIRECTORY", help="roots to index (default: this folder)")
     hi.add_argument("--remove", action="store_true", help="remove the selfgraph lines, and each hook left empty")
     hi.add_argument("--commits", action="store_true", help="also record the roots' commits with code commits")
     _add_globals(hi, nested=True, listed=True)
     hi.set_defaults(func=None)
+    hooks.add_parser(
+        "status",
+        help="show what the git hooks run in this working tree and how the last run ended",
+        description="show what each git hook runs in this working tree and how the last run ended",
+    ).set_defaults(func=None)
 
     ent = sub.add_parser(
         "entity", help="create/get/list/find/evidence/merges/merge/unmerge/retype/update/delete entities"
@@ -3191,6 +3268,12 @@ def _planned(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
     @return (list[Change]): the planned changes.
     """
     check = getattr(args, "check", False)
+    url = getattr(args, "url", None)
+    if url is not None and given:
+        flag = next(iter(given)).replace("_", "-")
+        raise ValidationError(
+            f"--url connects to a running server, which reads its own settings; drop --{flag}", field="url"
+        )
     command, server_args = server_command()
     changes = plan_install(
         args.agents,
@@ -3198,7 +3281,9 @@ def _planned(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
         remove=args.remove,
         command=command,
         args=server_args,
-        settings={
+        settings={}
+        if url
+        else {
             **_env_store(given, settings),
             **{key: value for key, value in given.items() if key not in ("tools", "read_only")},
         },
@@ -3209,12 +3294,21 @@ def _planned(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
         force=args.force,
         session_hook=getattr(args, "session_hook", False),
         check=check,
+        url=url,
     )
-    missing = None if args.remove or check else missing_server_packages([c.store for c in changes if c.store])
-    if not missing and not args.remove and not check and getattr(args, "session_hook", False):
+    skipped = args.remove or check or url
+    missing = None if skipped else missing_server_packages([c.store for c in changes if c.store])
+    if not missing and not skipped and getattr(args, "session_hook", False):
         missing = missing_code_grammar()
     if missing:
         raise ValidationError(missing, code="missing_package")
+    for c in changes if os.path.isabs(command) and not check else ():
+        if c.store is not None and c.changed and not c.private:
+            print(
+                f"note: {c.shown!r} starts the server by its absolute path, so it works only on this machine; each "
+                "teammate runs selfgraph install",
+                file=sys.stderr,
+            )
     return changes
 
 
@@ -3242,6 +3336,12 @@ def _install(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
         ):
             check_server_store(server_settings({**inherited, **dict(server)}), cwd)
     _apply(args, changes, settings)
+    if args.remove and (left := hooked()):
+        print(
+            f"warning: {', '.join(left)} still run code index in the background; "
+            "remove them with selfgraph code hook install --remove",
+            file=sys.stderr,
+        )
     return 0
 
 
@@ -3254,7 +3354,8 @@ def _apply(args: argparse.Namespace, changes: list[Change], settings: GraphSetti
     @return (None): nothing.
     """
     print("\n".join(apply_changes(changes, dry_run=args.dry_run)), flush=True)
-    if changes and not args.remove and settings.uri and store_kind(settings) == "hydradb":
+    remote = getattr(args, "url", None) or settings.auth_env
+    if changes and not args.remove and settings.uri and store_kind(settings) == "hydradb" and not remote:
         auth = parse_auth(settings.auth)
         if auth is None or not auth[1].strip():
             print(f"warning: {HYDRADB_INSTALL_WARNING}", file=sys.stderr)
@@ -3298,6 +3399,7 @@ async def _build_first_graph(settings: GraphSettings, cwd: str | None) -> tuple[
 _ANALYZE_KEYS = (
     *_ARG_SETTINGS,
     "auth",
+    "auth_env",
     "start_local",
     "schema",
     "schema_mode",
@@ -3555,13 +3657,16 @@ def _enable_llm(args: argparse.Namespace, settings: dict[str, str]) -> int:
 
 
 def _code_hook(args: argparse.Namespace, given: dict[str, str], settings: GraphSettings) -> int:
-    """Add or remove the git hooks that index code on commit, merge, and checkout, and print one line per hook.
+    """Add, remove, or show the git hooks that index code on commit, merge, and checkout, one line per hook.
 
-    @param args (argparse.Namespace): the parsed code hook install command.
+    @param args (argparse.Namespace): the parsed code hook install or status command.
     @param given (dict[str, str]): the settings given as flags that the store does not ignore.
     @param settings (GraphSettings): the effective settings, with the ignored ones unset.
     @return (int): the process exit code.
     """
+    if args.hook_action == "status":
+        print("\n".join(hook_status()), flush=True)
+        return 0
     command, server_args = server_command(bare=False)
     changes = plan_hooks(
         args.directories,
@@ -3570,7 +3675,7 @@ def _code_hook(args: argparse.Namespace, given: dict[str, str], settings: GraphS
         settings={**_env_store(given, settings), **given},
         commits=args.commits,
     )
-    lines = apply_hooks(changes)
+    lines = apply_hooks(changes, args.remove)
     if lines:
         print("\n".join(lines), flush=True)
     return 0
@@ -3663,12 +3768,13 @@ def main(argv: list[str] | None = None) -> int:
     settings = settings_from_env(**flags)
     args.settings, args.only_namespace = settings, flags["namespace"] or os.environ.get("SELFGRAPH_NAMESPACE")
     args.store = resolved_kind(settings)
-    ignored = ignored_settings(settings) if args.command not in ("version", "migrate") else []
+    remote = args.command == "install" and args.url is not None
+    ignored = ignored_settings(settings) if args.command not in ("version", "migrate") and not remote else []
     for key in ignored:
         if getattr(args, key, None) is not None:
             print(f"warning: --{key.replace('_', '-')} is ignored by store {args.store}", file=sys.stderr)
+    misspelt = misspelt_env(settings.llm_api_key_env, auth_env=settings.auth_env)
     settings = dataclasses.replace(settings, **dict.fromkeys(ignored))
-    misspelt = misspelt_env(settings.llm_api_key_env)
     try:
         if args.command == "drop-namespace" and misspelt:
             name, meant = misspelt[0]
@@ -3681,7 +3787,7 @@ def main(argv: list[str] | None = None) -> int:
         flagged = [(name, flag) for name, flag in flags_only if args.command == "mcp" and name in os.environ]
         for name, meant in () if args.command == "doctor" else [*misspelt, *flagged]:
             print(f"warning: {misspelt_env_text(name, meant)}", file=sys.stderr)
-        if args.command not in _UNCHECKED:
+        if args.command not in _UNCHECKED and not remote:
             settings = check_settings(settings)
         output = os.environ.get("SELFGRAPH_OUTPUT")
         with naming_variable({"output": args.output or output}):
@@ -3703,6 +3809,8 @@ def main(argv: list[str] | None = None) -> int:
                     **schedule,
                 )
             else:
+                if sys.stdin.isatty():
+                    print(_STDIO_NOTE, file=sys.stderr, flush=True)
                 run_stdio(settings, **schedule)
             return 0
         if args.command == "studio":

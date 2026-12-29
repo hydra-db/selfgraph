@@ -19,7 +19,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, normalize, resolve } from "node:path";
+import { basename, dirname, extname, join, normalize, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import type { Command, OptionValues } from "@commander-js/extra-typings";
@@ -68,6 +68,8 @@ import {
   ENTRY_SETTINGS,
   HYDRADB_INSTALL_WARNING,
   hookCommand,
+  hooked,
+  hookStatus,
   installedSettings,
   installServer,
   llmServerPackages,
@@ -115,7 +117,7 @@ import {
 } from "./models.js";
 import { fromNeo4jOntology, toNeo4jOntology } from "./neo4jSchema.js";
 import { DECISION_CLEARABLE, missingEntity, PREFERENCE_CLEARABLE, requireChanges, VALID_MODES } from "./ops.js";
-import { COLORS, colorOn, dumps, OUTPUTS, outputMode, paint, summary, toJsonable } from "./output.js";
+import { COLORS, colorOn, count, dumps, OUTPUTS, outputMode, paint, summary, toJsonable } from "./output.js";
 import { type GraphStore, STORE_METHODS } from "./protocols.js";
 import { RESOLVER_MODES, type ResolverMode } from "./resolution.js";
 import { DEFAULT_PAGE_LIMIT, type GetOptions, MAX_PAGE_LIMIT, pageOf } from "./resources/common.js";
@@ -192,7 +194,11 @@ const JSON_VALUE =
 const ISO = "ISO 8601 such as 2021, 2021-06, or 2021-06-01T09:00, no offset means UTC, or relative such as 7d";
 const EXPLAIN = "give each score its parts: word match, substring, phrase, embedding, and rerank";
 const AT_COMMIT = "read the code graph as indexed at this git commit, or at its nearest indexed ancestor";
+const MERMAID_EDGES = 500;
 const NO_SCHEMA = "no schema set; pass --schema FILE or SELFGRAPH_SCHEMA";
+const STDIO_NOTE =
+  "selfgraph mcp: serving MCP over stdio, waiting for a client on stdin; run `selfgraph install` to set up an agent " +
+  "that starts it";
 const USAGE_CODES: ReadonlySet<string> = new Set([
   "invalid_argument",
   "unknown_key",
@@ -219,6 +225,18 @@ const USAGE_CODES: ReadonlySet<string> = new Set([
   "invalid_prompt_template",
 ]);
 const NEO4J_KEYS = ["node_types", "relationship_types", "patterns", "constraints", "nodeTypes", "relationshipTypes"];
+const SOURCE_EXTENSIONS = new Set([
+  ".astro",
+  ".clj",
+  ".erl",
+  ".groovy",
+  ".hs",
+  ".ipynb",
+  ".ml",
+  ".svelte",
+  ".vue",
+  ".zig",
+]);
 const LOGGED_WARNINGS = ["basic_extraction", "ner_extraction", "caseless_script", "extraction_partial_failure"];
 let holdLogged = false;
 const QUERY_EXAMPLES = `
@@ -268,6 +286,7 @@ type GlobalOptions = {
   store?: string;
   uri?: string;
   auth?: string;
+  authEnv?: string;
   database?: string;
   tenant?: string;
   subTenant?: string;
@@ -310,15 +329,41 @@ class Text {
 }
 
 /**
+ * Note on stderr when a Mermaid diagram holds more edges than Mermaid draws by default.
+ *
+ * @param cmd (Command): the command being run.
+ * @param text (string): the flowchart text.
+ * @param flag (string): the flag that bounds the diagram.
+ * @return (string): the text.
+ */
+function mermaidNote(cmd: { optsWithGlobals(): GlobalOptions }, text: string, flag: string): string {
+  const edges = text.split(" -->|").length - 1;
+  if (edges > MERMAID_EDGES) {
+    note(
+      cmd,
+      `the diagram has ${edges} edges and Mermaid draws at most ${MERMAID_EDGES} by default; ` +
+        `use --format dot or a lower ${flag}`,
+    );
+  }
+  return text;
+}
+
+/**
  * Render a neighbors or path walk as --format asks: the result as JSON, or a diagram's text.
  *
  * @param result (NeighborsResult | PathResult): the walk.
  * @param format (DiagramFormat): json, mermaid, or dot.
+ * @param cmd (Command): the command being run.
  * @return (NeighborsResult | PathResult | Text): the result, or its diagram.
  */
-function drawn(result: NeighborsResult | PathResult, format: DiagramFormat): NeighborsResult | PathResult | Text {
+function drawn(
+  result: NeighborsResult | PathResult,
+  format: DiagramFormat,
+  cmd: { optsWithGlobals(): GlobalOptions },
+): NeighborsResult | PathResult | Text {
   if (format === "json") return result;
-  return new Text(format === "mermaid" ? neighborsMermaid(result) : neighborsDot(result));
+  if (format === "mermaid") return new Text(mermaidNote(cmd, neighborsMermaid(result), "--limit"));
+  return new Text(neighborsDot(result));
 }
 
 /**
@@ -1308,6 +1353,42 @@ function joined(results: InsertResult[]): InsertResult {
   } as InsertResult;
 }
 
+/**
+ * Log a code index run's warnings, then note on stderr each file's notices and the source files no parser reads.
+ *
+ * @param cmd (Command): the command being run.
+ * @param result (CodeIndexResult): the run's result.
+ * @return (CodeIndexResult): the same result, its warnings worded for the CLI.
+ */
+function codeReported(cmd: { optsWithGlobals(): GlobalOptions }, result: CodeIndexResult): CodeIndexResult {
+  inserted(result);
+  const found = new Map<string, string[]>();
+  for (const n of result.notices) found.set(n.path, [...(found.get(n.path) ?? []), n.message]);
+  for (const [path, messages] of found) {
+    const more = messages.length > 1 ? `, and ${messages.length - 1} more` : "";
+    note(cmd, `${path || "./"}: ${count(messages.length, "notice")}: ${messages[0]}${more}`);
+  }
+  const extensions = new Map<string, number>();
+  for (const s of result.skipped) {
+    const ext = extname(s.path).toLowerCase();
+    if (ext && (s.reason === "no_grammar" || (s.reason === "unsupported" && SOURCE_EXTENSIONS.has(ext)))) {
+      extensions.set(ext, (extensions.get(ext) ?? 0) + 1);
+    }
+  }
+  if (extensions.size) {
+    const counts = [...extensions]
+      .sort(([a], [b]) => comparePy(a, b))
+      .map(([ext, n]) => `${ext} ${n}`)
+      .join(", ");
+    const total = count(
+      [...extensions.values()].reduce((a, b) => a + b, 0),
+      "source file",
+    );
+    note(cmd, `${total} not indexed, as no parser reads them: ${counts}`);
+  }
+  return result;
+}
+
 type PruneFlags = {
   minRelevance?: number;
   olderThan?: string;
@@ -1520,6 +1601,7 @@ async function syncCommand(cmd: { optsWithGlobals(): GlobalOptions }, directory:
 const ANALYZE_KEYS = [
   ...ENTRY_SETTINGS,
   "auth",
+  "auth_env",
   "start_local",
   "schema",
   "schema_mode",
@@ -1538,6 +1620,7 @@ type InstallFlags = {
   force?: true;
   sessionHook?: true;
   check?: true;
+  url?: string;
 };
 
 /**
@@ -1549,13 +1632,22 @@ type InstallFlags = {
  * @return (Change[]): the planned changes.
  */
 function plannedInstall(cmd: { optsWithGlobals(): GlobalOptions }, agents: string[], o: InstallFlags): Change[] {
-  const settings = connectSettings(cmd);
-  const { tools: _, read_only: __, ...given } = givenSettings(cmd, settings);
+  const settings = o.url === undefined ? connectSettings(cmd) : settingsOf(cmd);
+  const all = givenSettings(cmd, settings);
+  const { tools: _, read_only: __, ...given } = all;
+  const url = o.url ?? null;
+  const first = Object.keys(all)[0];
+  if (url !== null && first !== undefined)
+    throw new ValidationError(
+      `--url connects to a running server, which reads its own settings; drop --${first.replaceAll("_", "-")}`,
+      { field: "url" },
+    );
   const changes = planInstall(agents, {
     user: o.global === true,
     remove: o.remove === true,
     ...serverCommand(homedir()),
-    settings: { ...envStore(given, settings), ...given },
+    settings: url === null ? { ...envStore(given, settings), ...given } : {},
+    url,
     cwd: process.cwd(),
     home: homedir(),
     tools: o.tools === undefined ? null : settings.tools,
@@ -1587,8 +1679,14 @@ async function applyInstall(
   const settings = settingsOf(cmd);
   await writeOut(`${applyChanges(changes, o.dryRun === true).join("\n")}\n`);
   const remote = settings.uri && storeKind(settings) === "hydradb";
-  if (changes.length && !o.remove && remote && !parseAuth(settings.auth)?.[1].trim())
+  if (changes.length && !o.remove && remote && !o.url && !settings.auth_env && !parseAuth(settings.auth)?.[1].trim())
     process.stderr.write(`warning: ${HYDRADB_INSTALL_WARNING}\n`);
+  const left = o.remove ? hooked() : [];
+  if (left.length)
+    process.stderr.write(
+      `warning: ${left.join(", ")} still run code index in the background; ` +
+        "remove them with selfgraph code hook install --remove\n",
+    );
 }
 
 /**
@@ -1719,6 +1817,7 @@ type CodeFlags = {
   language: string[];
   ignore: string[];
   keepMissing?: true;
+  scip?: string[];
   watch?: true;
   watchInterval?: number;
   fullResult?: true;
@@ -1742,6 +1841,7 @@ function codeOptions(o: CodeFlags) {
     limits: Object.keys(limits).length ? limits : null,
     remove_missing: o.keepMissing !== true,
     ref: o.ref,
+    scip: o.scip?.length ? o.scip : null,
   };
 }
 
@@ -1805,16 +1905,22 @@ export function codeStamps(roots: string[], patterns: string[]): Map<string, str
  * @param graph (SelfGraph): the open graph.
  * @param directories (string[]): the roots.
  * @param o (CodeFlags): the command's flags; watchInterval holds the seconds between polls, or undefined for 2.
+ * @param report ((result: CodeIndexResult) => CodeIndexResult): prints each run's warnings and notes.
  * @return (AsyncGenerator<string>): one line per file each run added, updated, or removed.
  */
-export async function* watchCode(graph: SelfGraph, directories: string[], o: CodeFlags): AsyncGenerator<string> {
+export async function* watchCode(
+  graph: SelfGraph,
+  directories: string[],
+  o: CodeFlags,
+  report: (result: CodeIndexResult) => CodeIndexResult = inserted,
+): AsyncGenerator<string> {
   const seconds = o.watchInterval ?? 2;
   let seen: Map<string, string> | null = null;
   for (;;) {
     const [real] = await checkRoots(directories);
     const found = codeStamps(real, o.ignore);
     if (seen === null || seen.size !== found.size || [...found].some(([path, stamp]) => seen!.get(path) !== stamp)) {
-      for (const entry of inserted(await graph.code.index(directories, codeOptions(o))).files) {
+      for (const entry of report(await graph.code.index(directories, codeOptions(o))).files) {
         if (entry.status !== "unchanged") yield changedLine(entry.status, entry.path, entry.source_diff);
       }
       seen = found;
@@ -1837,14 +1943,14 @@ async function codeCommand(cmd: { optsWithGlobals(): GlobalOptions }, directorie
   }
   if (o.watch === undefined) {
     return emit(cmd, async (g) => {
-      const result = inserted(await g.code.index(directories, codeOptions(o)));
+      const result = codeReported(cmd, await g.code.index(directories, codeOptions(o)));
       if (!result.files.length) note(cmd, "code index found no file it can index");
       return boundedCodeIndex(toJsonable(result) as Record<string, unknown>, o.fullResult === true || inText(cmd));
     });
   }
   const graph = SelfGraph.connect(connectSettings(cmd));
   try {
-    for await (const line of watchCode(graph, directories, o)) await writeOut(`${line}\n`);
+    for await (const line of watchCode(graph, directories, o, (r) => codeReported(cmd, r))) await writeOut(`${line}\n`);
   } finally {
     await graph.close();
   }
@@ -2556,6 +2662,7 @@ export function buildParser(): Command<[], GlobalOptions> {
       "--auth <auth>",
       "'user:password', or a bare token (user neo4j); falkordb takes 'user:password' or a bare password for the default user; hydradb-cloud takes the API key; ignored by kuzu, ladybug, and sqlite",
     )
+    .option("--auth-env <name>", "environment variable holding the --auth value, which must be set")
     .option(
       "--database <db>",
       "Bolt: database name (default: server default); FalkorDB: graph name (default selfgraph); hydradb-cloud: database name, required; ignored by kuzu, ladybug, and sqlite",
@@ -2650,7 +2757,8 @@ export function buildParser(): Command<[], GlobalOptions> {
       "seconds a SQLite statement waits for another writer's lock before write_conflict (default 5; 0 waits not at all)",
     )
     .hook("preAction", (_program, action) => {
-      const misspelt = misspeltEnv(settingsOf(action).llm_api_key_env);
+      const { llm_api_key_env, auth_env } = settingsOf(action);
+      const misspelt = misspeltEnv(llm_api_key_env, process.env, auth_env ?? null);
       if (action.name() === "drop-namespace" && misspelt.length > 0) {
         const [name, meant] = misspelt[0]!;
         throw new ValidationError(`not dropping a namespace: ${misspeltEnvText(name, meant)}`, {
@@ -2664,7 +2772,8 @@ export function buildParser(): Command<[], GlobalOptions> {
       for (const [name, meant] of action.name() === "doctor" ? [] : [...misspelt, ...flagged]) {
         process.stderr.write(`warning: ${misspeltEnvText(name, meant)}\n`);
       }
-      if (!UNCHECKED.has(action.name())) checkedSettings.set(action, checkSettings(settingsOf(action)));
+      const remote = action.name() === "install" && action.opts().url !== undefined;
+      if (!UNCHECKED.has(action.name()) && !remote) checkedSettings.set(action, checkSettings(settingsOf(action)));
       const o: GlobalOptions = action.optsWithGlobals();
       const output = process.env.SELFGRAPH_OUTPUT;
       namingVariable({ output: o.output || output }, () => outputMode(o.output, output, process.stdout.isTTY === true));
@@ -2762,7 +2871,10 @@ export function buildParser(): Command<[], GlobalOptions> {
         } & MaintenanceOptions,
         cmd,
       ) => {
-        if (o.transport !== "http") return runStdio(connectSettings(cmd), o);
+        if (o.transport !== "http") {
+          if (process.stdin.isTTY) process.stderr.write(`${STDIO_NOTE}\n`);
+          return runStdio(connectSettings(cmd), o);
+        }
         const server = await runHttp(connectSettings(cmd), { ...o, allowedHosts: o.allowedHost });
         const signal = await interrupted();
         await server.close();
@@ -2781,17 +2893,27 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option("--check", "print whether each file is what this version writes, write nothing, and exit 1 when one is not")
     .option(
       "--remove",
-      "remove the selfgraph server, the Claude Code skill, and the memory instructions, and each file and skill folder left empty",
+      "remove the selfgraph server, the skill, and the memory instructions, and each file and skill folder left empty",
     )
     .option(
       "--tools <profile>",
       "tool profile the server serves: core, write, admin, or all (default: a global entry's or core)",
     )
     .option("--read-only", "serve only the read tools; a global entry that already is stays read-only")
+    .option(
+      "--pin-namespace",
+      "keep every session in --namespace, or with --no-pin-namespace let a read-only server switch; written to the " +
+        "entry's env as SELFGRAPH_PIN_NAMESPACE",
+    )
+    .option("--no-pin-namespace", "let a read-only server switch namespaces")
     .option("--force", "overwrite skill files edited since install wrote them")
     .option(
       "--session-hook",
       "claude only: add a SessionStart hook to .claude/settings.json that runs selfgraph code index in the background",
+    )
+    .option(
+      "--url <url>",
+      "connect to a running HTTP server at this address instead of starting one; the agent sends the bearer token from SELFGRAPH_MCP_TOKEN in its own environment",
     )
     .configureHelp({ showGlobalOptions: true })
     .action(async (agents: string[], o, cmd) => {
@@ -3053,7 +3175,8 @@ export function buildParser(): Command<[], GlobalOptions> {
                     max_nodes: o.maxNodes,
                   })
                 ).subgraph;
-          const text = format === "mermaid" ? subgraphMermaid(subgraph) : subgraphDot(subgraph);
+          const text =
+            format === "mermaid" ? mermaidNote(cmd, subgraphMermaid(subgraph), "--max-nodes") : subgraphDot(subgraph);
           if (file === undefined || file === "-") return new Text(text);
           writeCliFile(file, `${text}\n`, "diagram", "file");
           return { file, entities: subgraph.entities.length, relations: subgraph.relations.length };
@@ -3390,6 +3513,7 @@ export function buildParser(): Command<[], GlobalOptions> {
             at_commit: o.atCommit,
           }),
           o.format,
+          cmd,
         ),
       ),
     );
@@ -3414,6 +3538,7 @@ export function buildParser(): Command<[], GlobalOptions> {
             known_at: o.knownAt,
           }),
           o.format,
+          cmd,
         ),
       ),
     );
@@ -3590,6 +3715,12 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option(
       "--keep-missing",
       "keep every file indexed before that this run did not index, not only the ones skipped for their language or grammar",
+    )
+    .option(
+      "--scip <FILE>",
+      "SCIP index file of the project; the calls it settles are linked as it says (repeatable)",
+      collect,
+      [],
     );
   for (const [key, value] of Object.entries(CODE_LIMITS)) {
     const flag = `--limit-${key.replaceAll("_", "-")}`;
@@ -3645,12 +3776,7 @@ export function buildParser(): Command<[], GlobalOptions> {
         };
         if (id !== undefined) {
           const result = await g.code.impact(id, options);
-          if (options.types === null && !options.tests && result.start.type === "File" && !result.reached.length) {
-            note(
-              cmd,
-              `${pyRepr(result.start.id)} is a file, and impact found no calls to follow from it; pass --relation-type IMPORTS, or the id of a declaration in it`,
-            );
-          }
+          for (const n of result.notices) note(cmd, n.message);
           return boundedImpact(toJsonable(result) as Record<string, unknown>, o.fullResult === true);
         }
         const range = o.diff === true ? "HEAD" : o.diff!;
@@ -3707,9 +3833,8 @@ export function buildParser(): Command<[], GlobalOptions> {
       }),
     );
 
-  codeGroup
-    .command("hook")
-    .description("keep the code graph fresh on commit, merge, and checkout")
+  const hookGroup = codeGroup.command("hook").description("keep the code graph fresh on commit, merge, and checkout");
+  hookGroup
     .command("install")
     .summary("add or remove the git hooks")
     .description(
@@ -3729,8 +3854,15 @@ export function buildParser(): Command<[], GlobalOptions> {
         command: hookCommand(process.argv[1] ?? ""),
         settings: { ...envStore(given, settings), ...given },
       });
-      const lines = applyHooks(changes);
+      const lines = applyHooks(changes, o.remove === true);
       if (lines.length) await writeOut(`${lines.join("\n")}\n`);
+    });
+  hookGroup
+    .command("status")
+    .summary("show what the git hooks run in this working tree and how the last run ended")
+    .description("show what each git hook runs in this working tree and how the last run ended")
+    .action(async () => {
+      await writeOut(`${hookStatus().join("\n")}\n`);
     });
 
   entityCommands(program);
