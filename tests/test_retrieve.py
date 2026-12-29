@@ -874,6 +874,39 @@ def test_a_hub_keeps_the_relation_the_question_names(strategy):
             assert answer in found.context.splitlines()[0]
 
 
+def test_number_passages_only_numbers_the_passages_and_leaves_graph_lines_unnumbered():
+    g = fresh_graph("retrieve")
+    facts = {
+        "entities": [{"type": "Person", "name": "Ann Lee"}, {"type": "Company", "name": "Acme"}],
+        "relations": [{"from_entity": "person:ann-lee", "type": "WORKS_AT", "to_entity": "company:acme"}],
+    }
+    run(g.insert.text("Ann Lee works at Acme.", source_id="note", facts=facts))
+    found = run(g.retrieve("Ann Lee", numbered=3, number_passages_only=True))
+    assert [(e.n, e.kind) for e in found.evidence] == [(3, "passage")]
+    graph = [r for r in found.context_records if r.kind != "passage"]
+    assert graph and all(r.n is None for r in graph)
+
+
+def test_retrieve_says_the_query_matches_only_entities_stored_later():
+    g = fresh_graph("retrieve")
+    run(g.entities.create("Ann Lee", "Person"))
+    assert run(g.retrieve("Ann Lee", as_of="1999-01-01")).reason == "stored_later"
+    assert run(g.retrieve("zebra", as_of="1999-01-01")).reason == "no_seeds_matched"
+    run(g.insert.facts({"decisions": [{"title": "Deploy on Fridays"}]}))
+    run(g.insert.text("Lunch is at noon.", source_id="note", facts={"entities": [], "relations": []}))
+    for query in ("deploy", "lunch"):
+        assert run(g.retrieve(query, as_of="1999-01-01")).reason == "stored_later", query
+
+    class Cars:
+        async def embed(self, texts):
+            return [[1.0, 0.0] if "Car" in t or "automobile" in t else [0.0, 1.0] for t in texts]
+
+    g = fresh_graph("retrieve-later", embedder=Cars())
+    run(g.entities.create("Car", "Thing"))
+    for query, reason in (("automobile", "stored_later"), ("zebra", "no_seeds_matched")):
+        assert run(g.retrieve(query, seeds="embeddings", as_of="1999-01-01")).reason == reason
+
+
 def test_retrieve_marks_a_reversed_decision_in_every_context_format():
     g = fresh_graph("reverseddecision")
     shop = {"type": "Team", "name": "Shop"}

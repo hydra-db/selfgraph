@@ -2733,6 +2733,7 @@ const TERM_FOLDING_TEXTS = [
   "王\u{20001}\u{31350} 火 Đà Nẵng ǰ İstanbul Ёлка Ελλάδα",
   "Мой дом, мои книги. Thé à la menthe.",
   "Ｈｙｄｒａ Ｌａｂｓ™",
+  "زرت المدرسة. مدرسة كبيرة.",
 ];
 const TERM_FOLDING_QUERIES = [
   "cafe",
@@ -2750,6 +2751,18 @@ const TERM_FOLDING_QUERIES = [
   "мой",
   "hydra",
   "Ｈｙｄｒａ",
+  "مدرسة",
+  "المدرسة",
+  "بالمدرسة",
+  "🚀🔥",
+];
+const TERM_FOLDING_EMPTY = [
+  "where is it",
+  "zebra",
+  "what is a",
+  "???",
+  "\ufeff\u{1f680}\u{1f525}",
+  "\u{1f680}\u{1f525}\u200b?",
 ];
 const TERM_FOLDING_QUESTIONS = [
   "Where does Ann Lee work in 2025?",
@@ -2770,12 +2783,13 @@ const TERM_FOLDING_QUESTIONS = [
 /**
  * Tokenize accented and CJK text, search it, and check dated questions, as search and term matching see them.
  *
- * @return (Promise<{ tokens: string[][]; hits: unknown[][][]; answerable: unknown; keys: string[][] }>): the tokens of each text, the hits of each query, the answerability of each question, and the answer keys of each text, query, and question.
+ * @return (Promise<{ tokens: string[][]; hits: unknown[][][]; answerable: unknown; reasons: unknown[][]; keys: string[][] }>): the tokens of each text, the hits of each query, the answerability of each question, the search and retrieve reasons of each query that finds nothing, and the answer keys of each text, query, and question.
  */
 export async function termFolding(): Promise<{
   tokens: string[][];
   hits: unknown[][][];
   answerable: unknown;
+  reasons: unknown[][];
   keys: string[][];
 }> {
   const g = new SelfGraph(new KuzuStore(":memory:"));
@@ -2790,6 +2804,7 @@ export async function termFolding(): Promise<{
         { type: "Person", name: "José" },
         { type: "Company", name: "Acme" },
         { type: "Drink", name: "Thé" },
+        { type: "Project", name: "🚀🔥" },
       ],
       relations: [{ from_entity: "person:ann-lee", type: "WORKS_AT", to_entity: "company:acme" }],
     });
@@ -2797,6 +2812,8 @@ export async function termFolding(): Promise<{
     for (const q of TERM_FOLDING_QUERIES) {
       hits.push((await g.search(q)).hits.map((h) => [h.kind, h.id, h.score, h.matched]));
     }
+    const reasons = [];
+    for (const q of TERM_FOLDING_EMPTY) reasons.push([(await g.search(q)).reason, (await g.retrieve(q)).reason]);
     const answerable = [];
     for (const q of TERM_FOLDING_QUESTIONS) answerable.push(await g.checkAnswerable(q));
     answerable.push(await g.checkAnswerable("x", { terms: ["Ann Lee", "2025"] }));
@@ -2805,6 +2822,7 @@ export async function termFolding(): Promise<{
       tokens: TERM_FOLDING_TEXTS.map(tokenList),
       hits,
       answerable: toJsonable(answerable),
+      reasons,
       keys: [...TERM_FOLDING_TEXTS, ...TERM_FOLDING_QUERIES, ...TERM_FOLDING_QUESTIONS].map((t) =>
         [...answerKeys([t])].sort(comparePy),
       ),

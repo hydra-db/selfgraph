@@ -20,6 +20,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Gene
 from contextvars import ContextVar
 from operator import attrgetter, itemgetter
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, NoReturn, TypeVar, cast, get_args
 
 from . import _ops
@@ -59,6 +60,7 @@ from .errors import (
     StoreError,
     ValidationError,
     internal_error,
+    mask_uri,
     redact_uris,
     split_scheme,
     surface_hint,
@@ -74,6 +76,7 @@ from .models import (
     InsertResult,
     Page,
     PropertyChange,
+    Readiness,
     Relation,
     SourceDiff,
     Stance,
@@ -85,6 +88,7 @@ from .models import (
     did_you_mean,
     suggest_key,
 )
+from .protocols import STORE_METHODS, GraphStore
 from .resolution import ResolverMode
 from .resources._common import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT
 from .retrieval import DIRECTIONS, KINDS, MAX_DEPTH, STRATEGIES
@@ -102,6 +106,7 @@ from .runtime import (
     _default_store_path,
     _legacy_file,
     _reject_constant,
+    absent_store,
     bind_params,
     build_graph,
     check_settings,
@@ -519,6 +524,34 @@ async def _query(graph, args):
     return await checked_cypher(graph, cypher, bind_params(cypher, _kv(args.param, "--param")))
 
 
+def _location(graph, args: argparse.Namespace) -> str:
+    """Name the namespace a command read and, when the command line set it up, the store, its URI without credentials.
+
+    @param graph (SelfGraph): the open graph.
+    @param args (argparse.Namespace): the parsed command.
+    @return (str): such as namespace 'default' in store sqlite at 'graph.sqlite'.
+    """
+    where = f"namespace {graph.namespace!r}"
+    settings = getattr(args, "settings", None)
+    if settings is None:
+        return where
+    return f"{where} in store {args.store}" + (f" at {mask_uri(settings.uri)!r}" if settings.uri else "")
+
+
+async def _readiness(graph, args):
+    """Report the graph's readiness, or of a store file that does not exist with the tiers its settings give.
+
+    @param graph (SelfGraph | None): the open graph, or None when the store file is missing.
+    @param args (argparse.Namespace): the parsed command.
+    @return (Readiness): the report.
+    """
+    if graph is not None:
+        return await graph.readiness()
+    unopened = SimpleNamespace(**dict.fromkeys(STORE_METHODS, lambda: None))
+    absent = cast(Readiness, absent_store(args.settings))
+    return absent.model_copy(update={"tiers": build_graph(args.settings, cast(GraphStore, unopened)).tiers})
+
+
 async def _retrieve(graph, args):
     result = await graph.retrieve(
         _query_text(" ".join(args.query)) if args.query else None,
@@ -535,6 +568,7 @@ async def _retrieve(graph, args):
         seeds=args.seeds,
         skip_hubs=args.skip_hubs,
         numbered=args.numbered,
+        number_passages_only=args.number_passages_only,
         rerank=args.rerank,
         diversity=args.diversity,
         context_format=args.context_format,
@@ -545,7 +579,7 @@ async def _retrieve(graph, args):
         source_ids=args.source_id,
     )
     if result.reason is not None:
-        _note(args, f"retrieve found no context: {result.reason}")
+        _note(args, f"retrieve found no context: {result.reason} ({_location(graph, args)})")
     return _Text(result.context) if args.context_only else result
 
 
@@ -2043,7 +2077,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser(
         "readiness",
         help="check the store is reachable and the namespace holds data, with counts and lint; exits 1 when not ready",
-    ).set_defaults(func=lambda g, a: g.readiness(), passed=attrgetter("ready"))
+    ).set_defaults(func=_readiness, passed=attrgetter("ready"))
     sub.add_parser(
         "namespaces", help="list the store's namespaces that hold data, with counts, and the active one"
     ).set_defaults(func=lambda g, a: namespace_listing(g))
@@ -2204,6 +2238,9 @@ def build_parser() -> argparse.ArgumentParser:
     rt.add_argument("--context-format", default="prompt", help=f"context format: {', '.join(CONTEXT_FORMATS)}")
     rt.add_argument("--context-only", action="store_true", help="print only the context text, not the JSON result")
     rt.add_argument("--numbered", action="store_true", help="number each context record and list them in evidence")
+    rt.add_argument(
+        "--number-passages-only", action="store_true", help="with --numbered, number only the source passages"
+    )
     rt.add_argument("--explain", action="store_true", help=_EXPLAIN)
     rt.set_defaults(func=_retrieve)
     cc = sub.add_parser(
@@ -2211,7 +2248,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="check an answer's [n] citations against retrieve --numbered evidence; exits 1 when not ok",
     )
     cc.add_argument("answer", metavar="ANSWER_FILE", help="the answer text file, or - for stdin")
-    cc.add_argument("--evidence", required=True, metavar="FILE", help="the JSON that retrieve --numbered printed")
+    cc.add_argument(
+        "--evidence",
+        required=True,
+        metavar="FILE",
+        help="the JSON that retrieve --numbered printed, or a list of its evidence records",
+    )
     cc.set_defaults(func=_check_citations, passed=attrgetter("ok"))
 
     se = sub.add_parser("search", help="rank the entities and passages matching a query; unquoted words join")
@@ -3561,9 +3603,10 @@ async def _run_with_diagnostics(args: argparse.Namespace, settings: GraphSetting
     @return (int): the process exit code.
     """
     with _diagnostics(args):
-        if args.command in (*_UNCHECKED, "version", "check-citations") or args.func in (
-            _schema_from_tables,
-            _schema_codegen,
+        if (
+            args.command in (*_UNCHECKED, "version", "check-citations")
+            or args.func in (_schema_from_tables, _schema_codegen)
+            or (args.func is _readiness and absent_store(settings) is not None)
         ):
             return await dispatch(None, args)
         graph = build_graph(settings)

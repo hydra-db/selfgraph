@@ -1568,6 +1568,7 @@ export const TOOLS: Tool[] = [
       "text, labels, source_id, source_version, source_ids, metadata, start_offset, end_offset}, continuing from the " +
       "last number of this session, so cite records as [n] and check with check_citations. A passage's metadata is its " +
       "source version's metadata, and its offsets place its chunk in the source text. " +
+      "number_passages_only numbers only the source passages. " +
       "The result holds context, seeds as {id, score, matched}, hubs, conflicts, tiers, and reason, so its size follows budget_tokens. " +
       "explain gives each seed parts: words (BM25), substring, phrase, and embedding. " +
       "context_tokens is the size of context, omitted_records counts the records the budget left out, and " +
@@ -1590,6 +1591,7 @@ export const TOOLS: Tool[] = [
       seeds,
       skip_hubs: z.boolean().default(false),
       numbered: z.boolean().default(false),
+      number_passages_only: z.boolean().default(false),
       rerank,
       diversity: fraction.default(0),
       context_format: z.enum(CONTEXT_FORMATS).default("prompt"),
@@ -1621,6 +1623,7 @@ export const TOOLS: Tool[] = [
           at_commit: a.at_commit,
           seeds: a.seeds,
           numbered: a.numbered ? held.length + 1 : false,
+          number_passages_only: a.number_passages_only,
           rerank: a.rerank,
           diversity: a.diversity,
           context_format: a.context_format,

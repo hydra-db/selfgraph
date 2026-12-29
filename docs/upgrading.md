@@ -249,6 +249,14 @@ point it at one this release has written to
   `http://gw/messages`. After: `http://gw/v1/messages`, as in Python.
 - The entities prompt asks to keep names in the language of the text. With an LLM, the next insert
   or sync of a stored source extracts it again, so upgrade every host that syncs one graph together.
+- A query of only stopwords gives the reason `no_terms`. Before: `no_seeds_matched` from
+  `retrieve` and `no_matches` from `search`. With `as_of` or `known_at`, a match stored
+  later gives `stored_later`, also in `check_answerable`. Before: `no_seeds_matched` and
+  `not_stored`. After: handle the new values where you compare `reason`.
+- `selfgraph readiness` on a store file that does not exist reports `reachable: false`.
+  Before: it created the file and reported `reachable: true`. The exit code stays 1.
+- `LintIssue` has a required `severity` of `error`, `warning`, or `info`. Python code that
+  builds one by hand passes it.
 - The `llm` and `all` extras of the Python package need `litellm>=1.108.1`. Before: `litellm>=1.40`.
   If your project pins an older `litellm`, raise the pin, or the install fails to resolve. If an
   environment ever had `litellm` 1.82.7, 1.82.8, or 1.107.0, which were published with malware,

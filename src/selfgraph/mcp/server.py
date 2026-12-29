@@ -1661,6 +1661,7 @@ async def retrieve(
     seeds: SeedTier | None = None,
     skip_hubs: StrictBool = False,
     numbered: StrictBool = False,
+    number_passages_only: StrictBool = False,
     rerank: RerankTier | None = None,
     diversity: Fraction = 0,
     context_format: ContextFormat = "prompt",
@@ -1692,7 +1693,8 @@ async def retrieve(
     numbered numbers each context record in its header (GRAPH #3 | ...) and lists it in evidence as {n, kind, id,
     text, labels, source_id, source_version, source_ids, metadata, start_offset, end_offset}, continuing from the last
     number of this session, so cite records as [n] and check with check_citations. A passage's metadata is its source
-    version's metadata, and its offsets place its chunk in the source text.
+    version's metadata, and its offsets place its chunk in the source text. number_passages_only numbers only the
+    source passages.
     The result holds context, seeds as {id, score, matched}, hubs, conflicts, tiers, and reason, so its size follows
     budget_tokens. context_tokens is the size of context, omitted_records counts the records the budget left out, and
     max_nodes_reached is true when max_nodes stopped the walk with more entities to reach. explain
@@ -1719,6 +1721,7 @@ async def retrieve(
             seeds=seeds,
             skip_hubs=skip_hubs,
             numbered=len(held) + 1 if numbered else False,
+            number_passages_only=number_passages_only,
             rerank=rerank,
             diversity=diversity,
             context_format=context_format,

@@ -410,6 +410,27 @@ def test_a_passage_with_the_query_words_together_ranks_above_long_passages_with_
     assert PHRASE_NOTE in run(g.retrieve("where is the linear api key")).context
 
 
+def test_search_finds_an_emoji_name_and_arabic_words_with_or_without_the_article():
+    g = fresh_graph("search-script")
+    run(g.entities.create("🚀🔥", "Project"))
+    none = {"entities": [], "relations": []}
+    run(g.insert.text("مدرسة كبيرة", source_id="bare", facts=none))
+    run(g.insert.text("زرت المدرسة", source_id="article", facts=none))
+    assert [h.id for h in run(g.search("🚀🔥", kinds=("entity",))).hits] == [ids.entity_id("Project", "🚀🔥")]
+    for query in ("مدرسة", "المدرسة", "بالمدرسة"):
+        found = run(g.search(query, kinds=("passage",))).hits
+        assert sorted(h.passage.source_id for h in found) == ["article", "bare"], query
+
+
+def test_search_and_retrieve_say_a_query_of_stopwords_has_no_terms():
+    g = fresh_graph("search-terms")
+    run(g.entities.create("Ann Lee", "Person"))
+    for query in ("where is it", "what is a", "I", "?!", "."):
+        assert (run(g.search(query)).reason, run(g.retrieve(query)).reason) == ("no_terms", "no_terms"), query
+    assert run(g.search("\U0001f680")).reason == "no_matches"
+    assert (run(g.search("zebra")).reason, run(g.retrieve("zebra")).reason) == ("no_matches", "no_seeds_matched")
+
+
 def test_phrase_bonus_needs_the_words_next_to_each_other_in_one_sentence_as_written():
     g = fresh_graph("search")
     texts = {

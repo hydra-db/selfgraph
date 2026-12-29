@@ -26,7 +26,7 @@ import type { Command, OptionValues } from "@commander-js/extra-typings";
 import { Command as CommanderCommand, CommanderError, Option as CommanderOption } from "commander";
 import { CHUNKINGS, type Chunking } from "./chunking.js";
 import { checkCitations } from "./citations.js";
-import { SelfGraph } from "./client.js";
+import { buildGraph, SelfGraph } from "./client.js";
 import { gitDiff, staleFiles } from "./code/changes.js";
 import { checkRoots, ignoreRules, outerRules, SKIPPED_RULES } from "./code/files.js";
 import { ignored, parseRules, type Rule } from "./code/ignore.js";
@@ -116,7 +116,7 @@ import {
 import { fromNeo4jOntology, toNeo4jOntology } from "./neo4jSchema.js";
 import { DECISION_CLEARABLE, missingEntity, PREFERENCE_CLEARABLE, requireChanges, VALID_MODES } from "./ops.js";
 import { COLORS, colorOn, dumps, OUTPUTS, outputMode, paint, summary, toJsonable } from "./output.js";
-import type { GraphStore } from "./protocols.js";
+import { type GraphStore, STORE_METHODS } from "./protocols.js";
 import { RESOLVER_MODES, type ResolverMode } from "./resolution.js";
 import { DEFAULT_PAGE_LIMIT, type GetOptions, MAX_PAGE_LIMIT, pageOf } from "./resources/common.js";
 import type { PruneOptions } from "./resources/maintenance.js";
@@ -132,6 +132,7 @@ import {
   STRATEGIES,
 } from "./retrieval.js";
 import {
+  absentStore,
   bindParams,
   buildStore,
   checkedCypher,
@@ -723,6 +724,19 @@ function queryText(text: string): string {
 }
 
 const flag = (key: string) => key.replace(/_(\w)/g, (_, c: string) => c.toUpperCase());
+
+/**
+ * Name the namespace a command read and the store, its URI without credentials.
+ *
+ * @param cmd (Command): the command being run.
+ * @param graph (SelfGraph): the open graph.
+ * @return (string): such as namespace 'default' in store sqlite at 'graph.sqlite'.
+ */
+function location(cmd: { optsWithGlobals(): GlobalOptions }, graph: SelfGraph): string {
+  const settings = checkedSettings.get(cmd) ?? settingsOf(cmd);
+  const where = `namespace ${pyRepr(graph.namespace)} in store ${resolvedKind(settings)}`;
+  return settings.uri ? `${where} at ${pyRepr(maskUri(settings.uri))}` : where;
+}
 
 function settingsOf(cmd: { optsWithGlobals(): GlobalOptions }): GraphSettings {
   const o: Record<string, string | number | boolean | undefined> = cmd.optsWithGlobals();
@@ -2945,12 +2959,19 @@ export function buildParser(): Command<[], GlobalOptions> {
     .description(
       "check the store is reachable and the namespace holds data, with counts and lint; exits 1 when not ready",
     )
-    .action((_o, cmd) =>
-      emit(cmd, async (g) => {
+    .action((_o, cmd) => {
+      const settings = checkedSettings.get(cmd) ?? settingsOf(cmd);
+      const absent = absentStore(settings);
+      if (absent) {
+        const unopened = Object.fromEntries(STORE_METHODS.map((name) => [name, () => undefined]));
+        const { tiers } = buildGraph(settings, unopened as unknown as GraphStore);
+        return printResult(cmd, checked({ ...absent, tiers }, false), performance.now());
+      }
+      return emit(cmd, async (g) => {
         const report = await g.readiness();
         return checked(report, report.ready);
-      }),
-    );
+      });
+    });
   program
     .command("namespaces")
     .description("list the store's namespaces that hold data, with counts, and the active one")
@@ -3244,6 +3265,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option("--context-format <name>", `context format: ${CONTEXT_FORMATS.join(", ")}`, "prompt")
     .option("--context-only", "print only the context text, not the JSON result")
     .option("--numbered", "number each context record and list them in evidence")
+    .option("--number-passages-only", "with --numbered, number only the source passages")
     .option("--explain", EXPLAIN)
     .action((words, o, cmd) =>
       emit(cmd, async (g) => {
@@ -3263,6 +3285,7 @@ export function buildParser(): Command<[], GlobalOptions> {
           seeds: o.seeds,
           skip_hubs: o.skipHubs === true,
           numbered: o.numbered === true,
+          number_passages_only: o.numberPassagesOnly === true,
           rerank: o.rerank,
           diversity: o.diversity,
           context_format: o.contextFormat as ContextFormat,
@@ -3272,7 +3295,7 @@ export function buildParser(): Command<[], GlobalOptions> {
           relation_types: listOrNull(o.relationType),
           source_ids: listOrNull(o.sourceId),
         });
-        if (result.reason != null) note(cmd, `retrieve found no context: ${result.reason}`);
+        if (result.reason != null) note(cmd, `retrieve found no context: ${result.reason} (${location(cmd, g)})`);
         return o.contextOnly ? new Text(result.context) : result;
       }),
     );
@@ -3280,7 +3303,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     .command("check-citations")
     .description("check an answer's [n] citations against retrieve --numbered evidence; exits 1 when not ok")
     .argument("<ANSWER_FILE>", "the answer text file, or - for stdin")
-    .requiredOption("--evidence <file>", "the JSON that retrieve --numbered printed")
+    .requiredOption("--evidence <file>", "the JSON that retrieve --numbered printed, or a list of its evidence records")
     .action((file, o, cmd) => {
       const started = performance.now();
       const report = checkCitations(readText(file), readJson(o.evidence));

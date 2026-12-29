@@ -154,8 +154,10 @@ const CJK =
 const SEA =
   "\\u{0e01}-\\u{0e4e}\\u{0e81}-\\u{0ece}\\u{0edc}-\\u{0edf}\\u{1000}-\\u{103f}\\u{1050}-\\u{108f}\\u{109a}-\\u{109d}\\u{1780}-\\u{17d3}\\u{17d7}" +
   "\\u{17dc}-\\u{17dd}\\u{a9e0}-\\u{a9ef}\\u{a9fa}-\\u{a9fe}\\u{aa60}-\\u{aa7f}";
+const ARTICLE = /^(?:[\u0648\u0641]?[\u0628\u0643]?\u0627\u0644|[\u0648\u0641]?\u0644\u0644)?([\u0621-\u064a]{2,})$/u;
 const PAIRED_PART = new RegExp(`([${CJK}${SEA}]+)|[^${CJK}${SEA}]+`, "gu");
 const LONE_NUMBER = /^[0-9]+$/;
+const NAMING = /[^\p{P}\p{Z}\p{Cc}\p{Cf}]/u;
 const SEA_CHAR = new RegExp(`^[${SEA}]$`, "u");
 export const MARK = new RegExp(`^[${MARK_CLASS}]$`, "u");
 export const UNSPACED = new RegExp(
@@ -388,6 +390,31 @@ export function tokens(text: string): Set<string> {
 }
 
 /**
+ * Split a query into search tokens like tokens, adding each Arabic word both with and without the article.
+ *
+ * @param text (string): the query.
+ * @return (Set<string>): the distinct content tokens, and for each Arabic word its bare form and its form with the article al, which is also taken off after the prefix wa, fa, bi, or ka, and from lil.
+ */
+function searchTokens(text: string): Set<string> {
+  const found = tokens(text);
+  for (const token of [...found]) {
+    const word = bareArabic(token);
+    if (word !== null) found.add(word).add(`\u0627\u0644${word}`);
+  }
+  return found;
+}
+
+/**
+ * Take the article, and a prefix before it, off an Arabic word.
+ *
+ * @param token (string): a search token.
+ * @return (string | null): the bare word, the token itself when it has no article, or null when it is not Arabic.
+ */
+export function bareArabic(token: string): string | null {
+  return ARTICLE.exec(token)?.[1] ?? null;
+}
+
+/**
  * Split text into casefolded letter and digit runs, keeping accents and CJK runs whole, for name similarity.
  *
  * @param text (string): the text to tokenize.
@@ -429,15 +456,16 @@ function accentedRuns(text: string): Set<string> {
 }
 
 /**
- * The single-character tokens of a text, stopwords included, for exact matches against entity names.
+ * The single-character tokens of a text, stopwords included, or a text of symbols only, for exact name matches.
  *
  * @param text (string): the text to tokenize.
- * @return (Set<string>): the distinct casefolded one-character tokens.
+ * @return (Set<string>): the distinct casefolded one-character tokens, or the whole stripped text when it has no letter or digit, such as an emoji name.
  */
 function shortTokens(text: string): Set<string> {
-  const out = new Set<string>();
-  for (const t of wordRuns(plain(text).replace(CLITIC, ""))) if (cpLen(t) === 1) out.add(t);
-  return out;
+  const folded = plain(text);
+  const runs = wordRuns(folded.replace(CLITIC, ""));
+  if (!runs.length) return new Set([pyStrip(folded)].filter(Boolean));
+  return new Set(runs.filter((t) => cpLen(t) === 1));
 }
 
 /**
@@ -1486,7 +1514,7 @@ async function seed(
   ranked: Map<string, Map<string, number>> | null = null,
   lead = false,
 ): Promise<[Array<[Entity, number]>, string, Set<string>]> {
-  let found = tokens(code ? codeWords(query) : query);
+  let found = searchTokens(code ? codeWords(query) : query);
   const exact = shortTokens(query);
   let tier = "bm25";
   if (seeds !== "bm25" && graph.schema !== null) {
@@ -1544,6 +1572,49 @@ function seedParts(
     parts.phrase = 0;
   }
   return parts;
+}
+
+/**
+ * Whether a query holds a word or a symbol name to search for, not only stopwords, question words, and punctuation.
+ *
+ * @param query (string): the query.
+ * @return (boolean): true when it has a search token that is not a question word, or matches a name exactly.
+ */
+function searchable(query: string): boolean {
+  if ([...searchTokens(codeWords(query))].some((t) => !FILLER.has(t))) return true;
+  return [...shortTokens(query)].some((t) => !STOPWORDS.has(t) && !FILLER.has(t) && NAMING.test(t));
+}
+
+/**
+ * Say why a query found nothing: it has no searchable word, it matches only what was stored after asOf, or none.
+ *
+ * @param graph (GraphAccess): the graph.
+ * @param store (GraphPrimitives): the graph reader.
+ * @param ns (string): the namespace.
+ * @param query (string): the query.
+ * @param seeds (SeedTier): the seeding tier that ran.
+ * @param asOf (ops.AsOf | null): the time the read was made at, or null for now.
+ * @return (Promise<string>): "no_terms", "stored_later", or "no_seeds_matched".
+ */
+async function unseeded(
+  graph: GraphAccess,
+  store: GraphPrimitives,
+  ns: string,
+  query: string,
+  seeds: SeedTier,
+  asOf: ops.AsOf | null,
+): Promise<string> {
+  if (asOf !== null) {
+    const words = searchTokens(codeWords(query));
+    if (
+      (await seed(graph, store, ns, query, 1, seeds, null, null))[0].length ||
+      (await recordSeeds(store, ns, words, [], 1, null, null, null)).slice(0, 2).some((found) => found.length) ||
+      (await passageHits(store, ns, words, 1, null)).length
+    ) {
+      return "stored_later";
+    }
+  }
+  return searchable(query) ? "no_seeds_matched" : "no_terms";
 }
 
 /**
@@ -3024,7 +3095,7 @@ function displayName(e: Entity): string {
 async function rerankScores(graph: GraphAccess, tier: string, query: string, texts: string[]): Promise<number[]> {
   let scores: number[];
   if (tier === "lexical") {
-    const queryTokens = tokens(codeWords(query));
+    const queryTokens = searchTokens(codeWords(query));
     const docs = texts.map((text) => tokenList(codeWords(text)));
     const [idf, avgdl] = weights(corpusStats(queryTokens, docs));
     const terms = stemSet(queryTokens);
@@ -3167,6 +3238,7 @@ async function rerankRecords(
  * @param terms (ReadonlySet<string>): the query's stems; relations whose type they name come before the newer relations they tie with.
  * @param late (ReadonlySet<string>): the entity ids only weak seeds reach; the relations that touch one, its preferences, and the decisions that name no other reached entity come after the others of all three kinds.
  * @param superseded (ReadonlySet<string>): the chunk ids of the passages to mark superseded.
+ * @param passagesOnly (boolean): number only the passages, from start, and leave the graph records unnumbered.
  * @return ([string, ContextRecord[]]): the budgeted prompt and its complete records.
  */
 async function assemble(
@@ -3185,18 +3257,20 @@ async function assemble(
   terms: ReadonlySet<string>,
   late: ReadonlySet<string>,
   superseded: ReadonlySet<string>,
+  passagesOnly = false,
 ): Promise<[string, ContextRecord[]]> {
   const { entities, relations, preferences, decisions } = subgraph;
   const nameOf = (id: string): string => names.get(id) ?? id;
   const lines: string[] = [];
   const selected: ContextRecord[] = [];
+  let cited = 0;
   let first: string | null = null;
   let used = 0;
   let rounding = 0;
   let boundary = 0;
   let full = false;
   const add = (record: ContextRecord, cap: number): boolean => {
-    const n = start ? start + selected.length : null;
+    const n = start && (record.kind === "passage" || !passagesOnly) ? start + cited : null;
     const line = promptLine(record, n);
     if (first === null) {
       first = line;
@@ -3212,6 +3286,7 @@ async function assemble(
     lines.push(line);
     record.n = n;
     selected.push(record);
+    if (n !== null) cited++;
     used += cost;
     const delta = countTokens(`${line}\n`) - plain;
     boundary = rounding ? Math.max(rounding, delta) : delta;
@@ -3578,6 +3653,8 @@ export interface RetrieveOptions {
   skip_hubs?: boolean;
   /** Include numbered evidence. Pass an integer to set the starting number. */
   numbered?: boolean | number;
+  /** With numbered, number and list only the source passages, so an answer cites source text. */
+  number_passages_only?: boolean;
   /** Context reranking tier. Defaults to the graph's tier. */
   rerank?: RerankTier | null;
   /** How far a context record that repeats the words of a higher one moves down before the budget, from 0 to 1. */
@@ -3611,6 +3688,7 @@ const RETRIEVE_KEYS = keysOf<RetrieveOptions>({
   seeds: true,
   skip_hubs: true,
   numbered: true,
+  number_passages_only: true,
   rerank: true,
   diversity: true,
   context_format: true,
@@ -3679,6 +3757,8 @@ export async function retrieve(
   const diversity = options.diversity ?? 0;
   requireUnit("diversity", diversity, true, "diversity");
   const numbered = firstNumber(options.numbered ?? false);
+  const numberPassagesOnly = options.number_passages_only ?? false;
+  requireBool("number_passages_only", numberPassagesOnly);
   const asOf = ops.parseAsOf(options.as_of, options.known_at, options.valid_from, options.valid_to, options.valid_mode);
   const {
     depth = RETRIEVE_DEFAULTS.depth,
@@ -3703,6 +3783,7 @@ export async function retrieve(
   }
   const ranking = {
     numbered,
+    numberPassagesOnly,
     rerank,
     diversity,
     explain,
@@ -3737,6 +3818,7 @@ interface RunOptions {
   seeds: SeedTier;
   skipHubs: boolean;
   numbered: number;
+  numberPassagesOnly: boolean;
   rerank: string;
   diversity: number;
   explain: boolean;
@@ -3811,7 +3893,7 @@ async function run(
   opts: RunOptions,
 ): Promise<RetrievalResult> {
   const { entityIds, strategy, depth, k, maxNodes, budgetTokens, asOf, seeds, skipHubs } = opts;
-  const { numbered, rerank, diversity, explain, format, maxPassages, follow, sourceIds } = opts;
+  const { numbered, numberPassagesOnly, rerank, diversity, explain, format, maxPassages, follow, sourceIds } = opts;
   const { contextTokens: countTokens } = await loadTokenizer();
   const asked = ops.explicit(asOf);
   const valid = asked === null ? null : await ops.preferencesAsOf(store, ns, asked);
@@ -3832,7 +3914,7 @@ async function run(
     queryTokens = tokens(topic);
     seeded = "entity_ids";
   } else {
-    queryTokens = tokens(codeWords(query));
+    queryTokens = searchTokens(codeWords(query));
     [seedsScored, seeded, seedTokens] = await seed(
       graph,
       store,
@@ -3987,6 +4069,7 @@ async function run(
     terms,
     late,
     superseded(),
+    numberPassagesOnly,
   );
   await attachSources(store, ns, admitted, sources, read);
   const [context, records] = fitContext(format, { subgraph, records: admitted }, prompt, budgetTokens, countTokens);
@@ -3995,7 +4078,7 @@ async function run(
   const reason = records.length
     ? null
     : !seedsScored.length
-      ? await emptyReason(store, ns, "no_seeds_matched")
+      ? await emptyReason(store, ns, await unseeded(graph, store, ns, query ?? "", seeds, asked))
       : "no_visible_context";
   const similar = reason === "empty_graph" ? ops.similarNamespaces(ns, await ops.listNamespaces(store)) : [];
   return {
@@ -4245,7 +4328,7 @@ export async function search(graph: GraphAccess, query: string, options: SearchO
       }
     }
     if (wanted.includes("passage")) {
-      const words = tokens(codeWords(query));
+      const words = searchTokens(codeWords(query));
       const pairs = queryPairs(query, stemSet(words));
       const quotedFrom = sourceIds && new Set(sourceIds);
       hits.push(...(await passageHits(store, ns, words, k, asOf, pairs, new Map(), explain, quotedFrom)));
@@ -4264,7 +4347,7 @@ export async function search(graph: GraphAccess, query: string, options: SearchO
       query,
       hits: hits.slice(0, k),
       tiers: { seeds: tier, rerank },
-      reason: hits.length ? null : await emptyReason(store, ns, "no_matches"),
+      reason: hits.length ? null : await emptyReason(store, ns, searchable(query) ? "no_matches" : "no_terms"),
     };
   });
 }
@@ -5733,6 +5816,7 @@ function ambiguityOf(term: string, folded: string, entities: Entity[]): TermAmbi
  * @param apart ([string, string][]): the pairs of terms whose entities do not connect.
  * @param hubOnly ([string, string][]): the pairs joined only through a hub.
  * @param shared (boolean): one passage covers every term passages cover.
+ * @param later (ReadonlySet<string>): the missing terms that name an entity stored after the time read.
  * @return (MissingInformation[]): the entries, none when the verdict is answerable.
  */
 function missingInformation(
@@ -5740,11 +5824,13 @@ function missingInformation(
   apart: [string, string][],
   hubOnly: [string, string][],
   shared: boolean,
+  later: ReadonlySet<string> = new Set(),
 ): MissingInformation[] {
   if (!coverage.length) return [{ reason: "no_terms", terms: [], suggestion: null }];
   const out: MissingInformation[] = [];
   for (const { status, term } of coverage) {
-    if (status === "missing") out.push({ reason: "not_stored", terms: [term], suggestion: null });
+    if (status === "missing")
+      out.push({ reason: later.has(term) ? "stored_later" : "not_stored", terms: [term], suggestion: null });
     if (status === "schema_only") out.push({ reason: "schema_only", terms: [term], suggestion: null });
   }
   for (const terms of apart) out.push({ reason: "not_connected", terms, suggestion: null });
@@ -5802,6 +5888,7 @@ function verdictOf(missing: number, total: number, joined: boolean): Answerabili
  * @param types ([Iterable<string>, Iterable<string>] | null): every stored entity type, placeholders left out, and every current relation type, or null to take them from given and relations; given them, given need only hold every entity a term can match, and relations every one within depth - 1 hops of those.
  * @param hasDecisions (boolean): whether the namespace has a decision visible at the requested time.
  * @param values (Map<string, MatchedValue[]>): the stored values holding each term, from storedValues; they cover a term nothing else does, and the entities that hold them must connect as matched entities do.
+ * @param storedLater (Entity[]): the entities stored after the time read; their names still make one term, which is missing as stored_later.
  * @return (AnswerabilityReport): the coverage of each term, the connectivity, what is missing, and the verdict.
  */
 export function answerability(
@@ -5816,14 +5903,16 @@ export function answerability(
   types: [Iterable<string>, Iterable<string>] | null = null,
   hasDecisions = false,
   values: Map<string, MatchedValue[]> = new Map(),
+  storedLater: Entity[] = [],
 ): AnswerabilityReport {
   const entities = given.filter((e) => !e.placeholder);
+  const later = storedLater.filter((e) => !e.placeholder);
   const definitions = definitionIndex(schema);
   const found = schemaForms(schema, definitions);
   const phrases = relationPhrases(schema, phrase);
   const spoken = phrase(question);
   const explicit = terms !== null;
-  const asked = terms ?? graphTerms(question, entities, found);
+  const asked = terms ?? graphTerms(question, [...entities, ...later], found);
   const dates = explicit ? new Set<string>() : dateWords(question);
   const soft = explicit ? new Set<string>() : softWords(question);
   const entityTypes = new Set(types?.[0] ?? entities.map((e) => e.type));
@@ -5952,6 +6041,7 @@ export function answerability(
   const missing = coverage.filter((c) => c.status === "schema_only" || c.status === "missing").map((c) => c.term);
   const shared = !quoted.length || [...quoted[0]!].some((cid) => quoted.every((cids) => cids.has(cid)));
   const connected = !apart.length && shared;
+  const hidden = new Set(missing.filter((t) => later.some((e) => namesMatch(e, ...termParts(t, explicit)))));
   return {
     question,
     verdict: verdictOf(missing.length, coverage.length, connected && !hubOnly.length),
@@ -5961,7 +6051,7 @@ export function answerability(
     hops,
     hub_only: hubOnly,
     matched_values: asked.flatMap((term) => (values.get(term) ?? []).slice(0, MAX_MATCHES)),
-    missing_information: missingInformation(coverage, apart, hubOnly, shared),
+    missing_information: missingInformation(coverage, apart, hubOnly, shared, hidden),
     ambiguities,
     note: null,
   };
@@ -6199,6 +6289,7 @@ export async function checkAnswerable(
   let relations: Relation[] = [];
   let keys: string[] = [];
   let types: [Set<string>, Set<string>] | null = null;
+  let later: Entity[] = [];
   if (seeded) {
     const [found] = await seed(graph, store, ns, [question, ...(terms ?? [])].join(" "), MAX_POOL, "bm25", null, null);
     const seedIds = found.map(([e]) => e.id);
@@ -6218,6 +6309,7 @@ export async function checkAnswerable(
   } else {
     relations = await ops.relationsAsOf(store, ns, asked, {});
     const visible = await visibleAt(store, ns, entities, asked, preferences);
+    later = entities.filter((e) => !visible.has(e.id));
     entities = await ops.entitiesAsOf(
       store,
       ns,
@@ -6227,7 +6319,20 @@ export async function checkAnswerable(
   }
   if (!indexed) keys = [...entities, ...relations].flatMap((item) => Object.keys(item.properties));
   keys = [...keys, ...preferences.map((p) => p.key)];
-  let report = answerability(question, terms, entities, relations, keys, graph.schema, depth, new Map(), types);
+  let report = answerability(
+    question,
+    terms,
+    entities,
+    relations,
+    keys,
+    graph.schema,
+    depth,
+    new Map(),
+    types,
+    false,
+    new Map(),
+    later,
+  );
   if (report.missing.length) {
     const hits = await passageHits(store, ns, tokens(report.missing.join(" ")), Number.MAX_SAFE_INTEGER, asOf);
     const passages = new Map(hits.map((h) => [quoted(h.passage!.section, h.passage!.text), h.id]));
@@ -6256,6 +6361,7 @@ export async function checkAnswerable(
       types,
       decisions.length > 0,
       values,
+      later,
     );
   }
   if (

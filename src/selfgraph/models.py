@@ -2015,7 +2015,14 @@ class MatchedValue(BaseModel):
 
 class MissingInformation(BaseModel):
     reason: Literal[
-        "no_terms", "not_stored", "schema_only", "not_connected", "hub_only", "no_shared_passage", "empty_graph"
+        "no_terms",
+        "not_stored",
+        "stored_later",
+        "schema_only",
+        "not_connected",
+        "hub_only",
+        "no_shared_passage",
+        "empty_graph",
     ]
     terms: list[str] = Field(default_factory=list)
     suggestion: str | None = None
@@ -2075,6 +2082,7 @@ class LintIssue(BaseModel):
         "missing_trgm_index",
         "similar_namespace",
     ]
+    severity: Literal["error", "warning", "info"]
     count: int
     sample: list[str] = Field(default_factory=list)
 

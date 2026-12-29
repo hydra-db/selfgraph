@@ -31,7 +31,7 @@ import type {
   MatchNodesOptions,
   Props,
 } from "../protocols.js";
-import { markPartial } from "../retrieval.js";
+import { bareArabic, markPartial } from "../retrieval.js";
 import { asSchema, type ParsedSchema } from "../schema.js";
 import { encodeEntityProps, encodeRelationProps } from "../serde.js";
 import { draftTables, words } from "../tables.js";
@@ -728,14 +728,15 @@ export class PgHydraDBStore implements GraphStore {
   /**
    * Read the rows whose display name holds a query word, a bounded lookup per table and word.
    * @param ns (string): namespace.
-   * @param terms (readonly string[]): the query words.
+   * @param terms (readonly string[]): the query words; an Arabic one is dropped when its bare form is there.
    * @return (Props[]): the matching entities, as stored properties.
    */
   async seedCandidates(ns: string, terms: readonly string[]): Promise<Props[]> {
-    const sorted = [...new Set(terms)].sort(comparePy).slice(0, SEED_TERMS);
+    const words = new Set(terms);
+    const sorted = [...words].filter((t) => bareArabic(t) === t || !words.has(bareArabic(t) ?? "")).sort(comparePy);
     return this.named(
       ns,
-      sorted.map((t) => `%${like(t)}%`),
+      sorted.slice(0, SEED_TERMS).map((t) => `%${like(t)}%`),
     );
   }
 
