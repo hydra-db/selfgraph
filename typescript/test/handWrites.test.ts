@@ -484,23 +484,26 @@ function suite(spec: StoreSpec): void {
     },
   );
 
-  it("an unmerge keeps a relation written by hand since the merge", async () => {
-    const g = open();
-    await state(g, "crm");
-    const relations = [{ ...WORKS, from_entity: "person:bo" }];
-    const facts = { entities: [{ type: "Person", name: "Bo" }, PEOPLE[1]!], relations };
-    await g.insert.facts(facts, { source_id: "wiki" });
-    await g.sources.retire("crm");
-    await tick();
-    const [merge] = (await g.entities.merge("person:ann", "person:bo")).merges;
-    await tick();
-    await state(g, null);
-    await g.entities.unmerge(merge!.id);
-    const from = async () => (await g.relations.list()).items.map((r) => r.from_entity).sort();
-    expect(await from()).toEqual(["person:ann", "person:bo"]);
-    await g.sources.erase("wiki");
-    expect(await from()).toEqual(["person:ann"]);
-  });
+  it.each(["wiki", null])(
+    "an unmerge keeps a relation written by hand since the merge (merged from %s)",
+    async (merged) => {
+      const g = open();
+      await state(g, "crm");
+      const relations = [{ ...WORKS, from_entity: "person:bo" }];
+      const facts = { entities: [{ type: "Person", name: "Bo" }, PEOPLE[1]!], relations };
+      await g.insert.facts(facts, { source_id: merged });
+      await g.sources.retire("crm");
+      await tick();
+      const [merge] = (await g.entities.merge("person:ann", "person:bo")).merges;
+      await tick();
+      await state(g, null);
+      await g.entities.unmerge(merge!.id);
+      const from = async () => (await g.relations.list()).items.map((r) => r.from_entity).sort();
+      expect(await from()).toEqual(["person:ann", "person:bo"]);
+      await g.sources.erase(merged ?? "crm");
+      expect(await from()).toEqual(merged === null ? ["person:ann", "person:bo"] : ["person:ann"]);
+    },
+  );
 }
 
 await forEachStore("hand writes", suite);

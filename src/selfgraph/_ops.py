@@ -1470,7 +1470,9 @@ async def _plan_evidence(
             had = evidence_values(stored[evid])
             more = _add_values(had, gave.get(evid, {}))
             if new_via or more != had:
-                grown = {"via": [*held_via, *new_via]} if new_via else {}
+                grown: dict[str, Any] = {"via": [*held_via, *new_via]} if new_via else {}
+                if DIRECT in new_via and is_hand(stored[evid]):
+                    grown["direct_at"] = None
                 records.append((evid, {**stored[evid], **grown, **_values_props(more)}))
             continue
         props = encode_evidence_props(ns=ns, id=evid, target_id=target, evidence=ev)
@@ -1542,7 +1544,9 @@ async def _write_hand(
 async def _write_evidence(runner: GraphPrimitives, ns: str, records: list[tuple[str, dict]], known: datetime) -> None:
     """Write evidence records, each new one stamped with the write that recorded it, for known_at reads.
 
-    A stored record rewritten with more statements keeps the created_at it already has.
+    A stored record rewritten with more statements keeps the created_at it already has, which orders the values its
+    writers gave. A direct_at of None, which _plan_evidence sets on the record of a hand write that a merge moved to
+    the fact and that is now stated of it directly too, becomes the time of this write.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
@@ -1552,7 +1556,11 @@ async def _write_evidence(runner: GraphPrimitives, ns: str, records: list[tuple[
     """
     if records:
         stamp = to_iso(known)
-        await runner.upsert_nodes(ns, L_EVIDENCE, [(evid, {"created_at": stamp, **props}) for evid, props in records])
+        rows = [(evid, {"created_at": stamp, **props}) for evid, props in records]
+        for _, props in rows:
+            if "direct_at" in props:
+                props["direct_at"] = props["direct_at"] or stamp
+        await runner.upsert_nodes(ns, L_EVIDENCE, rows)
 
 
 async def list_evidence(

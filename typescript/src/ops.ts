@@ -1401,7 +1401,8 @@ async function planEvidence(
       const had = evidenceValues(prior);
       const more = addValues(had, gave.get(evid) ?? {});
       if (newVia.length || !deepEqual(more, had)) {
-        const grown = newVia.length ? { via: [...heldVia, ...newVia] } : {};
+        const grown: Props = newVia.length ? { via: [...heldVia, ...newVia] } : {};
+        if (newVia.includes(DIRECT) && isHand(prior)) grown.direct_at = null;
         records.push([evid, { ...prior, ...grown, ...valuesProps(more) }]);
       }
       continue;
@@ -1480,7 +1481,9 @@ async function writeHand(runner: Runner, ns: string, records: readonly NodeRow[]
 /**
  * Write evidence records, each new one stamped with the write that recorded it, for known_at reads.
  *
- * A stored record rewritten with more statements keeps the created_at it already has.
+ * A stored record rewritten with more statements keeps the created_at it already has, which orders the values its
+ * writers gave. A direct_at of null, which planEvidence sets on the record of a hand write that a merge moved to the
+ * fact and that is now stated of it directly too, becomes the time of this write.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
@@ -1491,11 +1494,11 @@ async function writeHand(runner: Runner, ns: string, records: readonly NodeRow[]
 async function writeEvidence(runner: Runner, ns: string, records: readonly NodeRow[], known: Date): Promise<void> {
   if (!records.length) return;
   const stamp = toIso(known);
-  await runner.upsertNodes(
-    ns,
-    L_EVIDENCE,
-    records.map(([evid, props]) => [evid, { created_at: stamp, ...props }]),
-  );
+  const rows = records.map(([evid, props]): NodeRow => {
+    const direct = "direct_at" in props ? { direct_at: props.direct_at ?? stamp } : {};
+    return [evid, { created_at: stamp, ...props, ...direct }];
+  });
+  await runner.upsertNodes(ns, L_EVIDENCE, rows);
 }
 
 /**

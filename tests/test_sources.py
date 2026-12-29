@@ -1389,15 +1389,17 @@ def test_an_end_by_hand_past_a_scheduled_one_marks_the_hand_write_ended(order):
     assert (latest.invalidated_at, latest.invalidated_by) == (utc(2050), rival.id)
 
 
-def test_an_unmerge_keeps_a_relation_written_by_hand_since_the_merge():
+@pytest.mark.parametrize("merged", ["wiki", None])
+def test_an_unmerge_keeps_a_relation_written_by_hand_since_the_merge(merged):
     g = fresh_graph("sources-hand-unmerge")
     _state(g, "crm")
     bo = [{"type": "Person", "name": "Bo"}, PEOPLE[1]]
-    run(g.insert.facts({"entities": bo, "relations": [{**WORKS, "from_entity": "person:bo"}]}, source_id="wiki"))
+    run(g.insert.facts({"entities": bo, "relations": [{**WORKS, "from_entity": "person:bo"}]}, source_id=merged))
     run(g.sources.retire("crm"))
     [merge] = run(g.entities.merge("person:ann", "person:bo")).merges
     _state(g, None)
     run(g.entities.unmerge(merge.id))
     assert sorted(r.from_entity for r in run(g.relations.list()).items) == ["person:ann", "person:bo"]
-    run(g.sources.erase("wiki"))
-    assert [r.from_entity for r in run(g.relations.list()).items] == ["person:ann"]
+    run(g.sources.erase(merged or "crm"))
+    left = ["person:ann"] if merged else ["person:ann", "person:bo"]
+    assert sorted(r.from_entity for r in run(g.relations.list()).items) == left

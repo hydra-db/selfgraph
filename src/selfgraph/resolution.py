@@ -3585,7 +3585,9 @@ async def _undo_revision(
     if newest.certifications or not _explained(before, stated, newest):
         return None
     hand = [r for r in evidence if _ops.is_hand(r) and _ops.hand_stands(r) and _ops.DIRECT in _ops.evidence_via(r)]
-    if before.invalidated_at and any(cast(datetime, from_iso(r["created_at"])) > rec.created_at for r in hand):
+    if before.invalidated_at and any(
+        cast(datetime, from_iso(r.get("direct_at") or r["created_at"])) > rec.created_at for r in hand
+    ):
         return None
     kept = [(e["type"], e["from_id"], e["to_id"], e["props"]) for e in edges[: first - 1]]
     last, ended = edges[first - 1], edges[-1]["props"]

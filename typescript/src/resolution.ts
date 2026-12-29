@@ -3928,7 +3928,8 @@ async function undoRevision(
   if (newest.certifications.length > 0 || !explained(before, stated, newest)) return null;
   const hand = evidence.filter((r) => ops.isHand(r) && ops.handStands(r) && ops.evidenceVia(r).includes(ops.DIRECT));
   const since = epochMicros(rec.created_at);
-  if (before.invalidated_at && hand.some((r) => epochMicros(fromIso(r.created_at)!) > since)) return null;
+  if (before.invalidated_at && hand.some((r) => epochMicros(fromIso(r.direct_at ?? r.created_at)!) > since))
+    return null;
   const kept: EdgeWrite[] = edges.slice(0, first - 1).map((e) => [e.type, e.from_id, e.to_id, e.props]);
   const last = edges[first - 1]!;
   const ended = edges[edges.length - 1]!.props;
