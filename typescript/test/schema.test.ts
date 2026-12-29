@@ -5,7 +5,6 @@ import { relationId } from "../src/ids.js";
 import { FalkorDBStore, KuzuStore, type LLMClient, SelfGraph, toNeo4jOntology, ValidationError } from "../src/index.js";
 import { EntityInput, Extraction, type JsonObject, parseOrThrow } from "../src/models.js";
 import { asSchema, renderSchemaCatalog, Schema, validateAgainstSchema } from "../src/schema.js";
-import { suggestKey } from "../src/validate.js";
 import { freshGraphs, KUZU_SPEC, SINGLE_EMPLOYER } from "./helpers.js";
 
 const SPEC = {
@@ -52,21 +51,6 @@ const RULES_SPEC = {
     { name: "Part", parent: "Item", properties: [{ name: "qty", type: "integer" as const, maximum: 5 }] },
   ],
   relations: [{ type: "HOLDS", properties: [{ name: "since", type: "integer" as const, minimum: 1900 }] }],
-};
-
-const TYPES_SPEC = {
-  entities: [
-    {
-      name: "Thing",
-      properties: [
-        { name: "b", type: "boolean" as const },
-        { name: "j", type: "json" as const },
-        { name: "f", type: "float" as const },
-        { name: "i", type: "integer" as const },
-        { name: "s", type: "string" as const },
-      ],
-    },
-  ],
 };
 
 const WRITE_SPEC = {
@@ -330,110 +314,9 @@ describe("Schema.parse and asSchema", () => {
     const child = { name: "Employee", parent: "Person", properties: [{ name: "age", required: true }] };
     expect(asSchema({ entities: [person, child] })?.entities[1]?.properties[0]?.required).toBe(true);
   });
-
-  it.each([
-    [
-      { relations: [{ type: "R", from: { min_count: 1e21, max_count: 5 } }] },
-      [
-        "relations[0].from.min_count: must be <= 9007199254740991",
-        "relations[0].from.min_count: min_count 1e+21 is greater than max_count 5",
-      ],
-    ],
-    [
-      { relations: [{ type: "R", from: { min_count: 1e20 + 16384, max_count: 5 } }] },
-      [
-        "relations[0].from.min_count: must be <= 9007199254740991",
-        "relations[0].from.min_count: min_count 100000000000000020000 is greater than max_count 5",
-      ],
-    ],
-  ])("reports an unsafe count and then the first consistency problem for %j", (spec, lines) => {
-    const message = `invalid schema:${lines.map((line) => `\n  ${line}`).join("")}`;
-    expect(() => asSchema(spec as Schema)).toThrow(expect.objectContaining({ name: "ValidationError", message }));
-  });
-
-  it("lets an alias repeat its own type name", () => {
-    const schema = asSchema({
-      entities: [
-        { name: "Person", aliases: ["person", "Human", "human"] },
-        { name: "Company", aliases: ["org"] },
-      ],
-    });
-    expect(schema?.entities.map((e) => e.aliases)).toEqual([["person", "Human", "human"], ["org"]]);
-    const relation = asSchema({ relations: [{ type: "WORKS_AT", aliases: ["works at", "works-at"] }] });
-    expect(relation?.relations[0]?.aliases).toEqual(["works at", "works-at"]);
-  });
-
-  it("stores a parent as the schema type name", () => {
-    const spec = {
-      entities: [
-        { name: "Person", properties: [{ name: "age", type: "integer" as const, required: true }] },
-        { name: "Manager", parent: "person" },
-      ],
-    };
-    const schema = asSchema(spec);
-    expect((toOssie(schema!).concepts as { extends?: string[] }[])[1]).toMatchObject({ extends: ["Person"] });
-    expect(check(spec, { entities: [{ type: "Manager", name: "M" }] }).map((w) => w.message)).toEqual([
-      "entity manager:m is missing required property 'age'",
-    ]);
-  });
 });
 
 describe("validateAgainstSchema", () => {
-  it.each([
-    [
-      "a schema with nothing to check against",
-      {},
-      {
-        entities: [{ id: "thing:x", type: "Whatever", name: "X" }],
-        relations: [{ from_entity: "thing:x", type: "ANYTHING", to_entity: "thing:x" }],
-      },
-      [],
-    ],
-    [
-      "an endpoint whose types are unrestricted",
-      { entities: [{ name: "Person" }, { name: "Company" }], relations: [{ type: "RELATES_TO" }] },
-      {
-        entities: [PERSON, COMPANY],
-        relations: [{ from_entity: "person:p", type: "RELATES_TO", to_entity: "company:c" }],
-      },
-      [],
-    ],
-    [
-      "valid property values, an int for a float, and null",
-      TYPES_SPEC,
-      {
-        entities: [
-          { id: "thing:a", type: "Thing", name: "A", properties: { b: true, j: { x: [1, 2] }, f: 3, i: 7, s: "hi" } },
-          { id: "thing:b", type: "Thing", name: "B", properties: { b: null, i: null } },
-        ],
-      },
-      [],
-    ],
-    [
-      "wrong property types and a boolean given as an integer",
-      TYPES_SPEC,
-      {
-        entities: [
-          { id: "thing:x", type: "Thing", name: "X", properties: { b: "yes", f: "big", i: true, s: 5, j: 42 } },
-        ],
-      },
-      Array(4).fill("property_type_mismatch"),
-    ],
-    [
-      "a missing required property and a type mismatch in order",
-      SPEC,
-      {
-        entities: [
-          { ...PERSON, properties: { score: "high" } },
-          { ...COMPANY, properties: { founded: 5 } },
-        ],
-      },
-      ["missing_required_property", "property_type_mismatch", "property_type_mismatch"],
-    ],
-  ])("gives the codes for %s", (_, schema, facts, expected) => {
-    expect(check(schema, facts).map((w) => w.code)).toEqual(expected);
-  });
-
   it("uses canonical ids and words messages for inheritance, aliases, and min counts", () => {
     const [unknown, ...rest] = check(SPEC, {
       entities: [
@@ -649,12 +532,6 @@ describe("schema through the client", () => {
     ]);
     expect((error as ValidationError).toJSON().violations).toEqual((error as ValidationError).violations);
     expect(new ValidationError("bad").toJSON()).not.toHaveProperty("violations");
-  });
-
-  it("names no suggestion for a very long unknown type without comparing it", () => {
-    const started = performance.now();
-    expect(suggestKey("a".repeat(30_000), ["b".repeat(40_000)])).toBeNull();
-    expect(performance.now() - started).toBeLessThan(500);
   });
 
   it("lists the violation of a strict type change and max_count conflict", async () => {

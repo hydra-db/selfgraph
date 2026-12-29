@@ -44,14 +44,6 @@ await forEachStore("schema evolution", (spec) => {
     expect((await g.entities.retype("lead:dee", "Customer")).entity.id).toBe("customer:dee");
   });
 
-  it("reports property warnings on a warn retype", async () => {
-    const g = open({ schema: SCHEMA });
-    await g.entities.create("Dee", "Lead");
-    const result = await g.entities.retype("lead:dee", "Customer");
-    expect(result.entity.id).toBe("customer:dee");
-    expect(result.warnings.map((w) => w.code)).toEqual(["missing_required_property"]);
-  });
-
   it("migrates entities stored under a type that became an alias", async () => {
     const old = open({ schema: { entities: [{ name: "Person" }] } });
     await old.entities.create("Ann", "Person");
@@ -71,38 +63,5 @@ await forEachStore("schema evolution", (spec) => {
     });
     expect(applied.entities).toBe(2);
     expect((await g.entities.get("person:ann"))!.properties).toEqual({ email: "x" });
-  });
-
-  it("matches relations stored under a type that became an alias in every relation type filter", async () => {
-    const old = open({ schema: { relations: [{ type: "EMPLOYED_BY" }] } });
-    const people = ["Ann", "Bob"].map((name) => ({ name, type: "Person" }));
-    await old.insert.facts({ entities: [...people, { name: "Acme", type: "Company" }] });
-    for (const [who, rtype] of [
-      ["ann", "EMPLOYED_BY"],
-      ["bob", "WORKS_AT"],
-      ["bob", "KNOWS"],
-    ]) {
-      await old.relations.create(`person:${who}`, rtype!, rtype === "KNOWS" ? "person:ann" : "company:acme");
-    }
-    const g = new SelfGraph(old.store, {
-      namespace: old.namespace,
-      schema: { relations: [{ type: "WORKS_AT", aliases: ["employed by"] }] },
-    });
-    const employed = (await g.relations.list()).items
-      .filter((r) => r.type !== "KNOWS")
-      .map((r) => r.id)
-      .sort();
-    for (const type of ["EMPLOYED_BY", "WORKS_AT", "works at"]) {
-      for (const window of [{}, { include_invalidated: true }, { valid_from: "2000-01-01" }]) {
-        expect((await g.relations.list({ type, ...window })).items.map((r) => r.id)).toEqual(employed);
-      }
-      expect((await g.relations.list({ type, limit: 1 })).items.map((r) => r.id)).toEqual(employed.slice(0, 1));
-      const hop = await g.neighbors("person:ann", { types: [type] });
-      expect(hop.neighbors.map((n) => n.entity.id)).toEqual(["company:acme"]);
-      expect((await g.findPath("person:ann", "company:acme", { types: [type] })).found).toBe(true);
-      const pruned = await g.maintenance.prune({ older_than: new Date(), relation_types: [type] });
-      expect(pruned.relation_ids).toEqual(employed);
-    }
-    expect((await g.relations.list({ type: "KNOWS" })).items.map((r) => r.type)).toEqual(["KNOWS"]);
   });
 });

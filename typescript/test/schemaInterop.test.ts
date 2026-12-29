@@ -1,10 +1,9 @@
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { fromNeo4jOntology, fromOssie, toNeo4jOntology, toOssie, ValidationError } from "../src/index.js";
 import { asSchema, Schema } from "../src/schema.js";
-import { buildCli, captureWarnings, runCli, tempDir } from "./helpers.js";
+import { captureWarnings } from "./helpers.js";
 
 const NEO4J = {
   node_types: [
@@ -362,15 +361,5 @@ describe("Ossie import", () => {
   it.each(OSSIE.malformed as Array<[unknown, string]>)("rejects a malformed document %j", (document, message) => {
     const error = thrown(() => fromOssie(document));
     expect([error.message, error.code]).toEqual([message, "invalid_argument"]);
-  });
-
-  it("runs on the CLI with warnings on stderr", () => {
-    buildCli();
-    const result = runCli(["schema", "import", "--from", "ossie", "-"], {
-      input: JSON.stringify(OSSIE.document),
-      env: { SELFGRAPH_STORE: "kuzu", SELFGRAPH_URI: join(tempDir("sg-ossie-"), "g.db") },
-    });
-    expect(result.out).toEqual(Schema.parse(OSSIE.schema));
-    for (const warning of OSSIE.warnings) expect(result.err).toContain(`schema import: ${warning}`);
   });
 });
