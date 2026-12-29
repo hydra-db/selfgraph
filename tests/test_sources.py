@@ -477,11 +477,18 @@ async def _merge_onto_its_relation(g):
     await g.entities.merge("person:bob", "person:robert")
 
 
+async def _rename_onto_removed(g):
+    await g.entities.update("person:ann", remove_properties=["ssn"])
+    await g.insert.facts(_person("Ann", properties={"title": "none"}), source_id="crm")
+    await g.maintenance.migrate_attributes("Person", "rename", from_key="title", to_key="ssn", dry_run=False)
+
+
 HIDDEN = {
     "delete": lambda g: g.relations.delete(KNOWS_ID),
     "prune": _end_and_prune,
     "delete-entity": lambda g: g.entities.delete("person:ann"),
     "delete-twice": _delete_twice,
+    "rename": _rename_onto_removed,
     "replace": lambda g: g.insert.text(
         "Ann knows Bob.", source_id="crm", facts=_stated(ssn=f"{SSN}-2"), replace_source=True
     ),
@@ -506,6 +513,15 @@ def test_2128_sources_erase_takes_back_values_whose_evidence_an_earlier_write_re
     assert [row for row in rows if SSN in row] == []
     assert SSN not in run(g.diff("2000-01-01")).model_dump_json()
     assert any("2019" in row for row in rows)
+
+
+def test_2128_sources_erase_keeps_a_value_changed_by_hand_in_the_versions_that_held_it():
+    g = fresh_graph("sources-erase-hand-changed")
+    run(g.insert.facts(_stated(desk="1")))
+    run(g.insert.facts(_stated(desk="1"), source_id="crm"))
+    run(g.relations.update(KNOWS_ID, set_properties={"desk": "3"}))
+    run(g.sources.erase("crm"))
+    assert [v.properties["desk"] for v in run(g.relations.versions(KNOWS_ID))] == ["3", "1"]
 
 
 def test_2128_sources_erase_takes_back_what_a_dedupe_moved_onto_the_kept_relation():
