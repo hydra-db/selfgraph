@@ -677,7 +677,7 @@ export interface InsertResult {
   usage: Record<string, number> | null;
 }
 
-export type SyncStatus = "unchanged" | "added" | "updated" | "removed" | "failed";
+export type SyncStatus = "unchanged" | "added" | "updated" | "moved" | "removed" | "failed";
 
 export interface SyncedSource {
   source_id: string;
@@ -685,6 +685,7 @@ export interface SyncedSource {
   source_version: string | null;
   source_diff: SourceDiff | null;
   result: InsertResult | null;
+  moved_from: string | null;
 }
 
 export interface SyncResult {

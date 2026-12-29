@@ -500,9 +500,19 @@ export function sourceVersionId(sourceId: string, contentHashHex: string): strin
  * @return (string): the source version id.
  */
 export function textVersionId(sourceId: string, text: string, sizes: [number, number] | null = null): string {
-  let digest = contentHash(utf8(text));
-  if (sizes !== null) digest = contentHash(utf8(`${digest}:${sizes[0]}:${sizes[1]}`));
-  return sourceVersionId(sourceId, digest);
+  return sourceVersionId(sourceId, textDigest(text, sizes));
+}
+
+/**
+ * The digest of a source text that textVersionId builds a version id from, the same for every source.
+ *
+ * @param text (string): the source text.
+ * @param sizes ([number, number] | null): the chunk size and overlap from chunkSizes, or null for the defaults.
+ * @return (string): the digest.
+ */
+export function textDigest(text: string, sizes: [number, number] | null = null): string {
+  const digest = contentHash(utf8(text));
+  return sizes === null ? digest : contentHash(utf8(`${digest}:${sizes[0]}:${sizes[1]}`));
 }
 
 /**

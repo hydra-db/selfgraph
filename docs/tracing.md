@@ -76,7 +76,7 @@ the exporter.
 |------|-------|------------|
 | `selfgraph.insert.text` | `insert.text` | `selfgraph.entities`, `selfgraph.relations`, `selfgraph.preferences`, `selfgraph.decisions`, `selfgraph.merges`, `selfgraph.warnings`, `selfgraph.warning_codes`, and `selfgraph.tier.<name>` for each tier in the result |
 | `selfgraph.insert.facts` | `insert.facts` | the same as `insert.text` |
-| `selfgraph.insert.sync` | `insert.sync` | `selfgraph.sources`, `selfgraph.sources.added`, `.updated`, `.unchanged`, `.removed`, `selfgraph.warnings`, and `selfgraph.warning_codes` |
+| `selfgraph.insert.sync` | `insert.sync` | `selfgraph.sources`, `selfgraph.sources.added`, `.updated`, `.unchanged`, `.moved`, `.removed`, `selfgraph.warnings`, and `selfgraph.warning_codes` |
 | `selfgraph.retrieve` | `retrieve` | `selfgraph.seeds`, `selfgraph.entities`, `selfgraph.relations`, `selfgraph.hubs`, `selfgraph.truncated`, `selfgraph.reason`, `selfgraph.tier.seeds`, `selfgraph.tier.traversal`, `selfgraph.tier.rerank` |
 | `selfgraph.search` | `search` | `selfgraph.hits`, `selfgraph.entities`, `selfgraph.passages`, `selfgraph.reason`, `selfgraph.tier.seeds`, `selfgraph.tier.rerank` |
 | `selfgraph.neighbors` | `neighbors` | `selfgraph.entities`, `selfgraph.relations`, `selfgraph.truncated` |

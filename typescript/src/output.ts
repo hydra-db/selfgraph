@@ -48,11 +48,12 @@ const STATUS_STYLES: Record<string, string> = {
   created: "green",
   ready: "green",
   updated: "yellow",
+  moved: "yellow",
   removed: "red",
   failed: "red",
   "not ready": "red",
 };
-const STATUSES = ["added", "updated", "removed", "failed", "unchanged"];
+const STATUSES = ["added", "updated", "moved", "removed", "failed", "unchanged"];
 const CHANGES = ["created", "updated", "unchanged"];
 const RECORDS = ["entities", "relations", "preferences", "decisions"];
 const LOWEST = 10;
@@ -151,6 +152,10 @@ function diffCounts(entry: Json): Record<string, number> | null {
   );
 }
 
+/** The name a line gives a source, such as "b.md from a.md" for a moved one. */
+export const movedName = (sourceId: string, movedFrom: string | null): string =>
+  movedFrom ? `${sourceId} from ${movedFrom}` : sourceId;
+
 /** One line for a changed source or file, such as "added a.md (2 added, 0 kept, 0 retired)". */
 function changedText(status: string, name: string, counts: Record<string, number> | null, color: boolean): string {
   const tail = counts === null ? "" : ` (${counts.added} added, ${counts.kept} kept, ${counts.retired} retired)`;
@@ -165,7 +170,7 @@ function syncLines(data: Json, quiet: boolean, color: boolean): string[] {
   const statuses = Object.fromEntries(STATUSES.map((k) => [k, sources.filter((s) => s.status === k).length]));
   statuses.unchanged += data.counts?.unchanged ?? 0;
   const n = Object.values(statuses).reduce((a, b) => a + b, 0);
-  const lines = changed.map((s) => changedText(s.status, s.source_id, diffCounts(s), color));
+  const lines = changed.map((s) => changedText(s.status, movedName(s.source_id, s.moved_from), diffCounts(s), color));
   return [...lines, n ? `${count(n, "source")}: ${tally(statuses, STATUSES, color)}` : count(0, "source")];
 }
 

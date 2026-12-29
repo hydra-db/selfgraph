@@ -879,7 +879,11 @@ export async function liveSources(
  * @param counts (ReadonlyMap<string, number>): the source count of each entity or relation id.
  * @return (Promise<void>): nothing.
  */
-async function writeSourceCounts(runner: Runner, ns: string, counts: ReadonlyMap<string, number>): Promise<void> {
+export async function writeSourceCounts(
+  runner: Runner,
+  ns: string,
+  counts: ReadonlyMap<string, number>,
+): Promise<void> {
   await dropWitnesses(runner, ns, [...counts.keys()]);
   const entities = await nodesById(runner, ns, L_ENTITY, [...counts.keys()]);
   const byType = new Map<string, NodeRow[]>();
@@ -7730,7 +7734,7 @@ const versionNodes = (runner: Runner, ns: string, sourceId: string): Promise<Pro
   scan(nodeListing(runner, ns, L_SOURCE_VERSION, { equals: { source_id: sourceId } }), BATCH);
 
 /** Keep the version ids no other version replaced, oldest first, by creation time and then id. */
-const unreplaced = (rows: Props[]): string[] =>
+export const unreplaced = (rows: readonly Props[]): string[] =>
   rows
     .filter((row) => (row.replaced_by ?? null) === null)
     .sort(

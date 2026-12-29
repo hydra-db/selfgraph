@@ -17,7 +17,12 @@ const open = freshGraphs(KUZU_SPEC, "mcp_sync_failed");
 afterAll(close);
 
 type Synced = {
-  sources: Array<{ source_id: string; status: string; source_diff: { retired: string[] } | null }>;
+  sources: Array<{
+    source_id: string;
+    status: string;
+    source_diff: { retired: string[] } | null;
+    moved_from: string | null;
+  }>;
   warnings: Array<{ code: string; source_id: string; message: string }>;
 };
 
@@ -56,6 +61,28 @@ it("sends each synced insert result as ids and counts unless full_result", async
     const full = whole.sources[0]!.result!;
     expect(full.entities.length > 0 && full.entities.every((e) => typeof e === "object")).toBe(true);
     expect(["counts" in full, "counts" in whole, "counts" in whole.sources[0]!]).toEqual([false, false, false]);
+  } finally {
+    cwd.mockRestore();
+  }
+});
+
+it("moves a renamed file, and only lists it with dry_run", async () => {
+  const root = join(dir, "renamed");
+  mkdirSync(join(root, "notes"), { recursive: true });
+  writeFileSync(join(root, "notes", "b.md"), "Alice works at Acme.");
+  await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri, namespace: uniqueNs("mcp_sync_move") });
+  const cwd = vi.spyOn(process, "cwd").mockReturnValue(root);
+  try {
+    await callTool("sync_folder", { directory: "notes" });
+    renameSync(join(root, "notes", "b.md"), join(root, "notes", "moved.md"));
+    for (const dry_run of [true, false]) {
+      const args = { directory: "notes", remove_missing: true, dry_run };
+      const out = (await callTool("sync_folder", args)).result as Synced;
+      expect([out.sources.map((s) => [s.source_id, s.status, s.moved_from]), out.warnings]).toEqual([
+        [["notes/moved.md", "moved", "notes/b.md"]],
+        [],
+      ]);
+    }
   } finally {
     cwd.mockRestore();
   }

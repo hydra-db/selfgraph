@@ -553,8 +553,8 @@ as `notes/meetings/jan.md` for `meetings/jan.md` inside a `DIR` named `notes`. T
 | Flag | Default | Meaning |
 |------|---------|---------|
 | `--glob PATTERN` | `**/*.md` and `**/*.txt` | Files to sync, repeatable. `**/` matches any number of directories, while `*` and `?` stay within one name, so `*.md` matches only the top level. A leading `./` is ignored and a backslash reads as a slash, so `.\notes\*.md` means `notes/*.md`. Matching is case sensitive, so `**/*.md` skips `B.MD`; add `--glob '**/*.MD'` for those. Matching takes time linear in the path length, whatever the glob. |
-| `--remove-missing` | | Retire the sources an earlier sync of `DIR` wrote for files now gone or ignored, such as a deleted file. A file still on disk keeps its source, even when `--glob` no longer matches it. |
-| `--dry-run` | | List the sources that would be `added`, `updated`, and `removed`, and the `unchanged` count, with no LLM call and no write. |
+| `--remove-missing` | | Retire the sources an earlier sync of `DIR` wrote for files now gone or ignored, such as a deleted file. A file still on disk keeps its source, even when `--glob` no longer matches it. A file moved or renamed inside `DIR` with its text unchanged keeps its facts under its new path, with no LLM call. |
+| `--dry-run` | | List the sources that would be `added`, `updated`, `moved`, and `removed`, and the `unchanged` count, with no LLM call and no write. |
 | `--force` | | Extract every file again, even when its text and extraction settings are unchanged. |
 | `--watch` | | Keep polling and sync what changed, until interrupted. |
 | `--watch-interval SECONDS` | 2 seconds | Time between `--watch` polls, in seconds or with a unit, such as `5`, `5s`, `1m`, or `1h`; requires `--watch`. |
@@ -621,7 +621,8 @@ as `notes/meetings/jan.md` for `meetings/jan.md` inside a `DIR` named `notes`. T
 - With `--watch`, it prints `watching notes: 12 files, every 2s`, syncs once, then checks each file's modification time and
   size every `--watch-interval` seconds and syncs only the files that changed or appeared. With
   `--remove-missing`, a deleted file's source is retired. It prints one line per
-  source that changed, such as `updated notes/a.md (1 added, 2 kept, 1 retired)`,
+  source that changed, such as `updated notes/a.md (1 added, 2 kept, 1 retired)`
+  or `moved notes/new.md from notes/old.md`,
   and runs until interrupted. It prints the warnings of each pass as a sync
   without `--watch` does. A source that fails prints `failed notes/a.md` and
   its `source_failed` warning, and is synced again when its file changes; a file
@@ -1054,7 +1055,7 @@ methods (`runCypher`) and options in a trailing object
 | `retrieve(..., numbered=True)`, `check_citations(answer, evidence)` | `retrieve --numbered`, `check-citations ANSWER_FILE --evidence FILE` | `retrieve` `numbered`, `check_citations` `answer` |
 | `namespaces()`, `SelfGraph(namespace=)` | `namespaces`, `--namespace` | `list_namespaces`, `use_namespace` |
 | `insert.text(..., schema=, schema_mode=, instructions=, prompts=)` | global `--schema`, `--schema-mode`, `--instructions`, `--prompts` | `insert_text` same names, per call |
-| `insert.sync(sources, remove_missing=, folder=, path=, chunking=, chunk_size=, chunk_overlap=, force=)` | `sync DIR --remove-missing --chunking --chunk-size --chunk-overlap --force --full-result` (reads the files, `DIR` is the folder) | `sync_folder` `directory`, `[remove_missing]`, `[chunking]`, `[force]`, `[full_result]` (reads the files, `directory` is the folder) |
+| `insert.sync(sources, remove_missing=, folder=, path=, chunking=, chunk_size=, chunk_overlap=, force=, dry_run=)` | `sync DIR --remove-missing --chunking --chunk-size --chunk-overlap --force --dry-run --full-result` (reads the files, `DIR` is the folder) | `sync_folder` `directory`, `[remove_missing]`, `[chunking]`, `[force]`, `[dry_run]`, `[full_result]` (reads the files, `directory` is the folder) |
 | `insert.text(..., chunking=, chunk_size=, chunk_overlap=)` | `insert text --chunking --chunk-size --chunk-overlap` | `insert_text` `chunking` |
 | `insert.text(..., force=)` | `insert text --force` | `insert_text` `force` |
 | `preferences.create(subject_entity, key, value_entity)` | `preference create SUBJECT KEY VALUE` | `create_preference` `subject_entity`, `key`, `value_entity` |

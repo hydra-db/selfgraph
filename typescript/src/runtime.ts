@@ -604,7 +604,7 @@ async function sourceText(
  * @param folder (string): the synced folder, whose name also scopes remove_missing.
  * @param scan (FolderScan): the folder's scan.
  * @param changed (ReadonlySet<string>): the files to read and sync.
- * @param options (SyncOptions): remove_missing, resolver, contradiction, chunking, and force for insert.sync; remove_missing retires nothing when a directory was skipped.
+ * @param options (SyncOptions): remove_missing, resolver, contradiction, chunking, force, and dry_run for insert.sync; remove_missing retires and moves nothing when a directory was skipped.
  * @param inside (string | null): the real directory a linked file must lead into, or null to follow any link.
  * @return (SyncResult): the result, with a source_skipped warning per directory or file that was skipped.
  */

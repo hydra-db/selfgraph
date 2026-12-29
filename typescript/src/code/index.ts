@@ -501,7 +501,14 @@ export class Code {
     const entity = facts.entities[0]!;
     const same = current.length === 1 && current[0] === version;
     if (same && stored != null && decodeEntity(stored).properties.digest === entity.properties.digest) {
-      return { source_id: sourceId, status: "unchanged", source_version: version, source_diff: null, result: null };
+      return {
+        source_id: sourceId,
+        status: "unchanged",
+        source_version: version,
+        source_diff: null,
+        result: null,
+        moved_from: null,
+      };
     }
     const replace = sourceId.startsWith("pullrequest:");
     let extraction = parseOrThrow(Extraction, facts, "facts");
@@ -547,6 +554,7 @@ export class Code {
       source_version: result.source_version,
       source_diff: result.source_diff,
       result,
+      moved_from: null,
     };
   }
 

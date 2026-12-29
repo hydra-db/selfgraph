@@ -307,6 +307,7 @@ export function syncAttributes(result: SyncResult): Attributes {
   return {
     "selfgraph.sources": statuses.length,
     ...statusCounts("selfgraph.sources", statuses),
+    "selfgraph.sources.moved": statuses.filter((s) => s === "moved").length,
     ...warningAttributes(result.warnings),
   };
 }

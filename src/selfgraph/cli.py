@@ -27,7 +27,18 @@ from . import _ops
 from ._context import CONTEXT_FORMATS
 from ._diagram import DIAGRAM_FORMATS, graph_html, neighbors_dot, neighbors_mermaid, subgraph_dot, subgraph_mermaid
 from ._diff import _field, timeline_view
-from ._human import COLORS, OUTPUTS, _count, color_on, log_level, output_mode, paint, summary, write_note
+from ._human import (
+    COLORS,
+    OUTPUTS,
+    _count,
+    color_on,
+    log_level,
+    moved_name,
+    output_mode,
+    paint,
+    summary,
+    write_note,
+)
 from ._install import (
     _ARG_SETTINGS,
     AGENTS,
@@ -1588,7 +1599,7 @@ async def _watch(graph, args) -> AsyncIterator[str]:
     @param graph (SelfGraph): the open graph.
     @param args (argparse.Namespace): the parsed sync command; watch_interval holds the poll seconds or None.
     @return (AsyncIterator[str]): a line with the folder, its file count, and the poll seconds, then one line per source
-        each sync added, updated, removed, or failed.
+        each sync added, updated, moved, removed, or failed.
     """
     folder = Path(args.directory)
     globs = [sync_glob(pattern) for pattern in args.glob or SYNC_GLOBS]
@@ -1613,7 +1624,8 @@ async def _watch(graph, args) -> AsyncIterator[str]:
                 found = seen | found
             for source in result.sources:
                 if source.status != "unchanged":
-                    yield _changed_line(source.status, source.source_id, source.source_diff)
+                    name = moved_name(source.source_id, source.moved_from)
+                    yield _changed_line(source.status, name, source.source_diff)
         if seen is not None and scan.unreadable:
             found = seen | found
         seen = found
@@ -2784,13 +2796,14 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "retire the sources of files gone or now ignored since an earlier sync of DIRECTORY, whatever --glob "
-            "matches: relations only they stated are invalidated"
+            "matches: relations only they stated are invalidated; a file moved or renamed since keeps its facts "
+            "under its new path"
         ),
     )
     sy.add_argument(
         "--dry-run",
         action="store_true",
-        help="list the sources that would be added, updated, and removed, with no LLM call and no write",
+        help="list the sources that would be added, updated, moved, and removed, with no LLM call and no write",
     )
     sy.add_argument(
         "--force",

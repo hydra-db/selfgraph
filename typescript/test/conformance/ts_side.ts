@@ -5837,6 +5837,25 @@ async function restatedStance(graph: SelfGraph): Promise<unknown[]> {
   return [...out, listed.map((p) => [p.id, p.revision])];
 }
 
+/**
+ * Rename a synced source, as a dry run and then for real, and list the evidence each relation then has.
+ *
+ * @param g (SelfGraph): a graph whose last sync holds a.md.
+ * @return (unknown[]): the planned and the real result, then each relation's id, source count, and evidence.
+ */
+async function syncMoved(g: SelfGraph): Promise<unknown[]> {
+  const out: unknown[] = [];
+  for (const dry_run of [true, false]) {
+    out.push(
+      toJsonable(await g.insert.sync({ "moved.md": "Alice works at Acme." }, { remove_missing: true, dry_run })),
+    );
+  }
+  for (const r of (await g.relations.list()).items) {
+    out.push([r.id, r.source_count, toJsonable((await g.relations.evidence(r.id)).items)]);
+  }
+  return out;
+}
+
 export async function write(graph: SelfGraph): Promise<Record<string, unknown>> {
   const out: Record<string, unknown> = {};
   const storedErrors: unknown[] = [];
@@ -6665,6 +6684,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
     neighborsAttributes(await synced.neighbors(synced1.entities[0]!.id)),
     pathAttributes(await synced.findPath(synced1.entities[0]!.id, synced1.entities.at(-1)!.id)),
   ];
+  out.sync_moved = await syncMoved(synced);
   await graph.insert.facts(
     {
       entities: [

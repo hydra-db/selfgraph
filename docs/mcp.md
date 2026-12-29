@@ -1035,7 +1035,9 @@ command's flags except `--watch`: `globs` for `--glob`, and `remove_missing`,
   nothing when a subdirectory could not be read or when that name was last
   synced from another directory that still exists (a `folder_conflict` warning),
   so the tool is marked idempotent and not destructive, like
-  `index_code`: nothing is deleted and syncing a file again adds it back.
+  `index_code`: nothing is deleted and syncing a file again adds it back. A file
+  [moved or renamed](inserting.md#keeping-a-folder-in-sync) with its text
+  unchanged is `moved` instead, with its old source id in `moved_from`.
 
 ## Embedding
 

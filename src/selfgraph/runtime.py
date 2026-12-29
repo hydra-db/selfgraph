@@ -2312,8 +2312,8 @@ async def sync_files(
     @param scan (FolderScan): the folder's scan.
     @param changed (Collection[str]): the files to read and sync.
     @param inside (str | None): the real directory a linked file must lead into, or None to follow any link.
-    @param options (object): remove_missing, resolver, contradiction, chunking, force for insert.sync; remove_missing
-        retires nothing when a directory was skipped.
+    @param options (object): remove_missing, resolver, contradiction, chunking, force, dry_run for insert.sync;
+        remove_missing retires and moves nothing when a directory was skipped.
     @return (SyncResult): the result, with a source_skipped warning per directory or file that was skipped.
     """
     given: dict[str, Any] = dict(options)

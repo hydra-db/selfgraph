@@ -132,7 +132,19 @@ import {
 } from "./models.js";
 import { fromNeo4jOntology, toNeo4jOntology } from "./neo4jSchema.js";
 import { DECISION_CLEARABLE, missingEntity, PREFERENCE_CLEARABLE, requireChanges, VALID_MODES } from "./ops.js";
-import { COLORS, colorOn, count, dumps, logLevel, OUTPUTS, outputMode, paint, summary, toJsonable } from "./output.js";
+import {
+  COLORS,
+  colorOn,
+  count,
+  dumps,
+  logLevel,
+  movedName,
+  OUTPUTS,
+  outputMode,
+  paint,
+  summary,
+  toJsonable,
+} from "./output.js";
 import { type GraphStore, STORE_METHODS } from "./protocols.js";
 import { RESOLVER_MODES, type ResolverMode } from "./resolution.js";
 import { DEFAULT_PAGE_LIMIT, type GetOptions, MAX_PAGE_LIMIT, pageOf } from "./resources/common.js";
@@ -1617,7 +1629,7 @@ function changedLine(status: string, name: string, diff: SourceDiff | null): str
  * @param graph (SelfGraph): the open graph.
  * @param folder (string): the synced folder.
  * @param o (SyncFlags): the sync command's flags; watchInterval holds the seconds between polls, or undefined for 2.
- * @return (AsyncGenerator<string>): a line with the folder, its file count, and the poll seconds, then one line per source each sync added, updated, removed, or failed.
+ * @return (AsyncGenerator<string>): a line with the folder, its file count, and the poll seconds, then one line per source each sync added, updated, moved, removed, or failed.
  */
 export async function* watchFolder(graph: SelfGraph, folder: string, o: SyncFlags): AsyncGenerator<string> {
   const globs = (o.glob.length ? o.glob : SYNC_GLOBS).map(globPattern);
@@ -1642,7 +1654,9 @@ export async function* watchFolder(graph: SelfGraph, folder: string, o: SyncFlag
       }
       if (seen !== null && result.sources.some((s) => s.status === "failed")) found = new Map([...seen, ...found]);
       for (const source of result.sources) {
-        if (source.status !== "unchanged") yield changedLine(source.status, source.source_id, source.source_diff);
+        if (source.status !== "unchanged") {
+          yield changedLine(source.status, movedName(source.source_id, source.moved_from), source.source_diff);
+        }
       }
     }
     if (seen !== null && scan.unreadable.length) found = new Map([...seen, ...found]);
@@ -3855,9 +3869,12 @@ export function buildParser(): Command<[], GlobalOptions> {
     )
     .option(
       "--remove-missing",
-      "retire the sources of files gone or now ignored since an earlier sync of DIRECTORY, whatever --glob matches: relations only they stated are invalidated",
+      "retire the sources of files gone or now ignored since an earlier sync of DIRECTORY, whatever --glob matches: relations only they stated are invalidated; a file moved or renamed since keeps its facts under its new path",
     )
-    .option("--dry-run", "list the sources that would be added, updated, and removed, with no LLM call and no write")
+    .option(
+      "--dry-run",
+      "list the sources that would be added, updated, moved, and removed, with no LLM call and no write",
+    )
     .option("--force", "extract every file again, even when its text and extraction settings are unchanged")
     .option("--watch", "keep polling DIRECTORY and sync what changed, until interrupted")
     .option("--watch-interval <SECONDS>", WATCH_INTERVAL_HELP, secondsArg)

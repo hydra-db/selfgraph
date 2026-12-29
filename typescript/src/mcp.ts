@@ -907,11 +907,12 @@ export const TOOLS: Tool[] = [
       "again. directory is inside the server's working directory; nothing outside it is read, and a linked file that " +
       "leads outside it is skipped. globs picks the files (default **/*.md and **/*.txt; ** spans directories, hidden " +
       "directories and what .gitignore and .selfgraphignore files exclude are skipped). remove_missing retires the sources an earlier sync of a folder with that name wrote for files now " +
-      "gone or ignored, whatever globs matches, so relations only they stated are invalidated; it retires nothing when a " +
-      "subdirectory cannot be read. resolver and contradiction override the server's for " +
+      "gone or ignored, whatever globs matches, so relations only they stated are invalidated, and a file moved or " +
+      "renamed with its text unchanged keeps its facts under its new path (status moved, with moved_from) without an " +
+      "extraction; it does neither when a subdirectory cannot be read. resolver and contradiction override the server's for " +
       "this call. chunking markdown splits each changed file on headings, as insert_text does. force extracts every " +
-      "file again. dry_run lists the sources that would be added, updated, and removed, with no LLM call and no " +
-      "write. Returns each source's status (added, updated, removed) with its insert result or " +
+      "file again. dry_run lists the sources that would be added, updated, moved, and removed, with no LLM call and no " +
+      "write. Returns each source's status (added, updated, moved, removed) with its insert result or " +
       "source diff, and every warning, with a " +
       "source_skipped warning per file that could not be read as text or is new and empty. The unchanged sources " +
       "are counted in counts, each insert result is cut as insert_text's is and leaves out the source diff, each " +

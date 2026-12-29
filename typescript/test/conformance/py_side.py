@@ -4730,6 +4730,19 @@ async def restated_stance(graph):
     return [*out, [[p.id, p.revision] for p in listed]]
 
 
+async def sync_moved(g):
+    """Rename a synced source, as a dry run and then for real, and list the evidence each relation then has.
+
+    @param g (SelfGraph): a graph whose last sync holds a.md.
+    @return (list): the planned and the real result, then each relation's id, source count, and evidence.
+    """
+    renamed = {"moved.md": "Alice works at Acme."}
+    out = [to_jsonable(await g.insert.sync(renamed, remove_missing=True, dry_run=dry_run)) for dry_run in (True, False)]
+    for r in (await g.relations.list()).items:
+        out.append([r.id, r.source_count, to_jsonable((await g.relations.evidence(r.id)).items)])
+    return out
+
+
 async def write(graph):
     from selfgraph.models import CypherResult
 
@@ -5484,6 +5497,7 @@ async def write(graph):
         neighbors_attributes(await synced.neighbors(synced1.entities[0].id)),
         path_attributes(await synced.find_path(synced1.entities[0].id, synced1.entities[-1].id)),
     ]
+    out["sync_moved"] = await sync_moved(synced)
     await graph.insert.facts(
         {"entities": [{"type": "Database", "name": "HydraDB"}, {"type": "Company", "name": "Acme, Inc."}]},
         source_id="follow-up",

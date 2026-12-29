@@ -187,7 +187,7 @@ TOOL_OPTIONS: dict[str, dict[str, str]] = {
     "end_relation": {"evidence": "Records that say it ended, shaped as in create_relation."},
     "find_entities": {"limit": "Most matches to return.", "name": "Name or alias to look up, ignoring case."},
     "forget_source": {"dry_run": "With mode erase, return what would be deleted and write nothing."},
-    "sync_folder": {"dry_run": "List the sources that would be added, updated, and removed, and write nothing."},
+    "sync_folder": {"dry_run": "List the sources that would be added, updated, moved, and removed, and write nothing."},
     "graph_diff": {"limit": "Most changes on one page."},
     "insert_facts": _DEFAULT_TIME
     | {

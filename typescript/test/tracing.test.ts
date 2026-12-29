@@ -235,8 +235,17 @@ function suite(spec: StoreSpec): void {
       "selfgraph.sources.updated": 0,
       "selfgraph.sources.unchanged": 0,
       "selfgraph.sources.removed": 0,
+      "selfgraph.sources.moved": 0,
       "selfgraph.warnings": 0,
     });
+    await g.insert.sync({ new: "Ann works at Acme in Paris." }, { remove_missing: true });
+    const moved = exporter.getFinishedSpans().filter((s) => s.name === "selfgraph.insert.sync");
+    expect(
+      moved.map((s) => [s.attributes["selfgraph.sources.moved"], s.attributes["selfgraph.sources.added"]]),
+    ).toEqual([
+      [0, 1],
+      [1, 0],
+    ]);
     expect(text.attributes["selfgraph.tier.extraction"]).toBe("llm");
     const values = spans.flatMap((s) => Object.values(s.attributes));
     expect(values.some((v) => typeof v === "string" && (v.includes("Ann") || v.includes("Paris")))).toBe(false);
