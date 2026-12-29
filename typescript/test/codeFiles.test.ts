@@ -4,6 +4,8 @@ import { dirname, join, relative, sep } from "node:path";
 import { expect, it, vi } from "vitest";
 import { codeStamps } from "../src/cli.js";
 import { checkRoots, limitsOf, type Walk, type WalkOptions, walk } from "../src/code/files.js";
+import { ValidationError } from "../src/index.js";
+import { CODE_LIMITS } from "../src/models.js";
 import { tempDir } from "./helpers.js";
 
 const base = tempDir("sg-code-files-");
@@ -179,6 +181,22 @@ it("sees edits in a folder a not rule keeps when polling for watch", async () =>
   ]);
   writeFileSync(join(root, "src", "build", "a.py"), "x = 22\n");
   expect(codeStamps([root], ["!vendor/"])).not.toEqual(before);
+});
+
+it("raises when a limit is exceeded and rejects bad limits", async () => {
+  const root = fresh();
+  const files = Object.fromEntries([0, 1, 2, 3].map((i) => [`m${i}.py`, "x = 1\n"]));
+  expect((await scan(root, files, { files: 4, entries: 4, total_bytes: 24 })).files).toHaveLength(4);
+  for (const [limits, message] of [
+    [{ files: 3 }, "code index exceeds 3 source files; index a narrower folder"],
+    [{ entries: 3 }, "code index exceeds 3 directory entries"],
+    [{ total_bytes: 23 }, "code index exceeds 23 bytes of source"],
+    [{ files: true }, "limits.files must be an integer, got boolean"],
+  ] as Array<[unknown, string]>) {
+    await expect(scan(root, {}, limits)).rejects.toThrow(ValidationError);
+    await expect(scan(root, {}, limits)).rejects.toThrow(message);
+  }
+  expect([limitsOf(null), limitsOf({ files: 3 })]).toEqual([CODE_LIMITS, { ...CODE_LIMITS, files: 3 }]);
 });
 
 it("gives a notice for a nested go.mod or Cargo.toml the walk cannot use", async () => {

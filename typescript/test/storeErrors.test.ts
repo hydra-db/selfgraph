@@ -172,6 +172,13 @@ await forEachStore("store errors", (spec) => {
     await coded(() => g.insert.facts(facts), "history_json", "person:ada", g);
     expect(await document(g, "Entity", "person:ada")).toEqual(before);
   });
+  it("codes malformed history_json on an as_of read", async () => {
+    const g = open();
+    await g.entities.create("Ada", "Person");
+    await g.entities.update("person:ada", { properties: { title: "v1" } });
+    await corrupt(g, "Entity", "person:ada", "history_json", "{");
+    await coded(() => g.retrieve("Ada", { as_of: new Date() }), "history_json", "person:ada", g);
+  });
   it("codes malformed merge absorbed_json and keeps the document when unmerge fails", async () => {
     const g = open();
     const ada = await g.entities.create("Ada", "Person");
@@ -203,6 +210,15 @@ await forEachStore("store errors", (spec) => {
     expect(await document(g, "EntityMergeEntry", entry!.id as string)).toEqual(beforeEntry);
     expect(await g.entities.list({ limit: 100 })).toEqual(beforeEntities);
     expect(await g.relations.list({ include_invalidated: true, limit: 100 })).toEqual(beforeRelations);
+  });
+  it("codes malformed source replacements_json", async () => {
+    const g = open();
+    const inserted = await g.insert.text("Ada met Bob.", { source_id: "s1" });
+    expect(inserted.source_version).not.toBeNull();
+    await corrupt(g, "SourceVersion", inserted.source_version!, "replacements_json", "[");
+    const before = await document(g, "SourceVersion", inserted.source_version!);
+    await coded(() => g.retrieve("Ada", { as_of: new Date() }), "replacements_json", inserted.source_version!, g);
+    expect(await document(g, "SourceVersion", inserted.source_version!)).toEqual(before);
   });
   it("does not retire facts when source removal finds corrupt replacement history", async () => {
     const g = open();

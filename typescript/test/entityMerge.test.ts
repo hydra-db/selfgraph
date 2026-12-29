@@ -545,6 +545,19 @@ function suite(spec: StoreSpec) {
     ]);
   });
 
+  it("refuses to overwrite a preference written since under a moved id", async () => {
+    const g = open({ resolver: "exact" });
+    await g.insert.facts({ entities: ENTITIES });
+    const pref = { subject_entity: ADA, key: "vendor", value_entity: ACME_W };
+    const old = (await g.insert.facts({ preferences: [pref] }, { source_id: "s1" })).preferences[0]!;
+    await g.sources.retire("s1");
+    const res = await g.entities.merge(ACME, ACME_W);
+    await g.preferences.create(ADA, "vendor", GLOBEX, { id: old.id });
+    await expect(g.entities.unmerge(res.merges[0]!.id)).rejects.toThrow(ConflictError);
+    const kept = (await g.preferences.get(old.id))!;
+    expect([kept.value_entity, kept.is_current]).toEqual([GLOBEX, true]);
+  });
+
   it("writes nothing on a dry run and lists what would move", async () => {
     const g = await graph();
     const before = await state(g);

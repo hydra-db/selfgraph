@@ -211,6 +211,23 @@ function suite(spec: StoreSpec): void {
     expect((await g.retrieve(WHERE, { budget_tokens: 25 })).context).not.toContain("Hamburg");
   });
 
+  it("judges a passage at the time read", async () => {
+    const g = open(MOVES);
+    const insert = (city: string, year: number) =>
+      g.insert.text(`Ann lives in ${city}.`, { source_id: city, event_time: `${year}`, facts: lives(city, year) });
+    await insert("Hamburg", 2010);
+    await pause();
+    const known_at = new Date();
+    await pause();
+    await insert("Munich", 2012);
+    expect(await quoted(g, WHERE, { as_of: "2011-06-01" })).toEqual([["Hamburg", []]]);
+    expect(await quoted(g, WHERE, { known_at })).toEqual([["Hamburg", []]]);
+    expect(await quoted(g, WHERE, { as_of: "2013-06-01" })).toEqual([
+      ["Munich", []],
+      ["Hamburg", ["superseded"]],
+    ]);
+  });
+
   it("lets a current copy of a superseded passage stand for it", async () => {
     const text = "Ann lives in Hamburg.";
     const likes = { from_entity: "person:ann", type: "LIKES", to_entity: "city:hamburg" };

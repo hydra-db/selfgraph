@@ -91,6 +91,39 @@ await forEachStore("context formats", (spec) => {
     expect([trimmed.context, trimmed.context_records, trimmed.reason]).toEqual(["", [], "no_visible_context"]);
   });
 
+  it("keeps every built-in format within the budget", async () => {
+    const graph = open();
+    const people = Array.from({ length: 60 }, (_, i) => ({
+      type: "Person",
+      name: `Person ${i}`,
+      properties: { title: "engineer" },
+    }));
+    await graph.insert.facts({
+      entities: [{ type: "Company", name: "Acme" }, ...people],
+      relations: people.map((_, i) => ({
+        from_entity: `person:person-${i}`,
+        type: "WORKS_AT",
+        to_entity: "company:acme",
+      })),
+    });
+    for (const budget of [100, 500]) {
+      for (const format of ["prompt", "compact", "markdown", "json"] as const) {
+        const result = await graph.retrieve("who works at Acme", {
+          budget_tokens: budget,
+          numbered: true,
+          context_format: format,
+        });
+        expect(countTokens(result.context), `${format} ${budget}`).toBeLessThanOrEqual(budget);
+        expect(result.evidence?.map((e) => e.n)).toEqual(result.context_records.map((r) => r.n));
+        expect(result.context_records.length).toBeGreaterThan(0);
+      }
+      const structured = await graph.retrieve("who works at Acme", { budget_tokens: budget, context_format: "json" });
+      expect(JSON.parse(structured.context)).toEqual(structured.context_records.map(unplaced));
+      const nulls = structured.context_records.map(() => [null, null, null, null]);
+      expect(structured.context_records.map(place)).toEqual(nulls);
+    }
+  });
+
   it("lets passages give way to facts in every built-in format", async () => {
     const graph = open();
     await graph.insert.facts({
@@ -232,6 +265,47 @@ await forEachStore("context formats", (spec) => {
     const then = await graph.retrieve("cache leak", { known_at: learned });
     expect(marks(then)).toEqual([["relation", [], ["obs:heap"]], ["relation", ["unsourced"], []], ...unsourced]);
     expect(marks(await graph.retrieve("cache leak")).map(([, labels]) => labels)).toEqual([[], [], [], []]);
+  });
+
+  it("gives context records and evidence their sources", async () => {
+    const graph = open();
+    const ann = { type: "Person", name: "Ann Lee" };
+    const globex = { type: "Company", name: "Globex" };
+    const facts = {
+      entities: [ann, globex],
+      relations: [{ from_entity: "person:ann-lee", type: "WORKS_AT", to_entity: "company:globex" }],
+    };
+    await graph.insert.text("Ann Lee works at Globex.", { source_id: "notes/b.md", facts });
+    const inserted = await graph.insert.text("Ann Lee joined Globex in March.", { source_id: "notes/a.md", facts });
+    const rid = inserted.relations[0]!.id;
+    const before = new Date().toISOString();
+    await graph.insert.text("Ann Lee left.", {
+      source_id: "notes/b.md",
+      facts: { entities: [ann] },
+      replace_source: true,
+    });
+    const sources = (result: { context_records: ContextRecord[] }) =>
+      new Map(result.context_records.map((r) => [r.id, [r.source_id, r.source_version, r.source_ids]]));
+
+    const now = await graph.retrieve("Ann Lee Globex", { numbered: true });
+    const passages = now.context_records.filter((r) => r.kind === "passage");
+    expect(Object.fromEntries(passages.map((r) => [r.text, r.source_ids]))).toEqual({
+      "Ann Lee joined Globex in March.": ["notes/a.md"],
+      "Ann Lee left.": ["notes/b.md"],
+    });
+    for (const r of passages) {
+      expect([r.source_id, r.source_version]).toEqual([r.source_ids[0], r.id.slice(0, r.id.lastIndexOf(":chunk:"))]);
+    }
+    const found = sources(now);
+    expect(found.get(rid)).toEqual(["notes/a.md", null, ["notes/a.md"]]);
+    expect(found.get("person:ann-lee")).toEqual(["notes/a.md", null, ["notes/a.md", "notes/b.md"]]);
+    expect(found.get("company:globex")).toEqual(["notes/a.md", null, ["notes/a.md"]]);
+    expect(now.evidence).toEqual(now.context_records.map(({ score: _, ...rest }) => rest));
+
+    const earlier = await graph.retrieve("Ann Lee Globex", { as_of: before });
+    expect(sources(earlier).get(rid)).toEqual(["notes/a.md", null, ["notes/a.md", "notes/b.md"]]);
+    const structured = await graph.retrieve("Ann Lee Globex", { context_format: "json" });
+    expect(JSON.parse(structured.context)).toEqual(structured.context_records.map(unplaced));
   });
 });
 

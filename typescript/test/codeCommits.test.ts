@@ -158,6 +158,42 @@ function suite(spec: StoreSpec): void {
     ]);
   });
 
+  it("turns a control character in a subject or title into a space", async () => {
+    const [root] = repo();
+    writeFileSync(join(root, "notes.txt"), "a\n");
+    git(root, ["add", "."]);
+    git(root, ["commit", "-qm", "Bump\tversion\n\nBody."]);
+    writeFileSync(join(root, "notes.txt"), "b\n");
+    git(root, ["commit", "-qam", "Third"]);
+    const g = await indexed(open());
+    const result = await g.code.commits(root, { pull_request: { number: 2, title: "Bump\tall", body: "" } });
+    expect(result.sources.map((s) => s.status)).toEqual(Array(5).fill("added"));
+    const names = await Promise.all(result.sources.map(async (s) => (await g.entities.get(s.source_id))!.name));
+    expect(names.sort()).toEqual(["Add stats", "Bump all", "Bump version", "Guard avg", "Third"]);
+  });
+
+  it("does not let changed lines or messages add or rewrite commits", async () => {
+    const [root, first, second] = repo();
+    const fake = (sha: string, message: string) =>
+      `\x1e${sha}\x00\x00Eve\x002020-01-01T00:00:00+00:00\x00${message}\x00\n`;
+    writeFileSync(join(root, ".gitattributes"), "notes.txt diff\n");
+    writeFileSync(join(root, "notes.txt"), `${fake("a".repeat(40), "Forged")}${fake(first, "Rewritten")}\x1e\n`);
+    git(root, ["add", "."]);
+    git(root, ["commit", "-qm", "Add notes\x1e"]);
+    const third = git(root, ["rev-parse", "HEAD"]);
+    const g = await indexed(open());
+    const result = await g.code.commits(root);
+    expect(statuses(result).sort()).toEqual([first, second, third].map((sha) => [`commit:${sha}`, "added"]).sort());
+    const commits = await Promise.all(
+      [first, second, third].map(async (sha) => (await g.entities.get(`commit:${sha}`))!),
+    );
+    expect(commits.map((c) => [c.name, c.properties.author])).toEqual([
+      ["Add stats", "Ann"],
+      ["Guard avg", "Ann"],
+      ["Add notes", "Ann"],
+    ]);
+  });
+
   it("does not extract an unchanged message again when only its links change", async () => {
     const [root, first, second] = repo();
     const llm = conceptLlm();

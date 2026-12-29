@@ -63,8 +63,6 @@ async function relations(
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "code");
 
-  const dir = tempDir(`sg-code-${spec.name}-`);
-
   it("reads and resolves Julia definitions, macros, and includes", async () => {
     const g = open();
     await g.code.index(FIXTURE);

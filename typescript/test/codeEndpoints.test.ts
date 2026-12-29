@@ -203,6 +203,23 @@ describe.skipIf(!["python", "typescript", "java", "go"].every((l) => available(l
     ).toEqual(["endpoint:get-/items/{id}", "endpoint:get-/users/{user_id}", "endpoint:put-/orders/{id}"]);
   });
 
+  it("reads net/http method constants chained in a Go route's Methods", async () => {
+    const text =
+      'package main\n\nimport (\n\t"net/http"\n\n\t"github.com/gorilla/mux"\n)\n\n' +
+      "func h(w http.ResponseWriter, r *http.Request) {}\n\nfunc main() {\n\tr := mux.NewRouter()\n" +
+      '\tr.HandleFunc("/a", h).Methods(http.MethodGet)\n' +
+      '\tr.HandleFunc("/b", h).Methods(http.MethodPost, http.MethodPut)\n' +
+      '\tr.HandleFunc("/c", h).Methods("DELETE")\n' +
+      '\tr.HandleFunc("/d", h).Methods(http.MethodFetch)\n}\n';
+    const model = await parseFile({ root: 0, path: "main.go", source_id: "main.go", language: "go", text });
+    expect(model.routes.map((r) => [r.method, r.path])).toEqual([
+      ["GET", "/a"],
+      ["POST", "/b"],
+      ["PUT", "/b"],
+      ["DELETE", "/c"],
+    ]);
+  });
+
   it("gives Spring mappings with no path or a list of paths their routes", async () => {
     const text = readFileSync(SPRING, "utf8");
     const model = await parseFile({

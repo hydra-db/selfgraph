@@ -24,6 +24,22 @@ function suite(spec: StoreSpec): void {
     return g;
   };
 
+  it("finds and cites a word split by an invisible format character", async () => {
+    for (const hidden of ["\u00ad", "\u2060"]) {
+      const text = `The sur${hidden}charge on high in${hidden}comes is due.`;
+      const g = open();
+      await g.insert.text(text, { source_id: "doc", facts: { entities: [], relations: [] } });
+      expect((await g.search("surcharge incomes")).hits).toHaveLength(1);
+      const passage = [{ n: 1, kind: "passage", id: "p", text }];
+      expect(checkCitations("The surcharge on high incomes is due [1].", passage).ok).toBe(true);
+      const plain = [{ n: 1, kind: "passage", id: "p", text: text.replaceAll(hidden, "") }];
+      expect(checkCitations(`${text.slice(0, -1)} [1].`, plain).ok).toBe(true);
+    }
+    const bought = "บริษัทแอคมี\u200bซื้อ\u200bบริษัทโกลเบ็กซ์";
+    const thai = [{ n: 1, kind: "passage", id: "p", text: `${bought}\u200bในปี 2021` }];
+    expect(checkCitations(`${bought} [1].`, thai).ok).toBe(true);
+  });
+
   it("reports unknown, uncited, and unsupported citations", async () => {
     const g = await graph();
     const result = await g.retrieve("Ann Acme engineers", { numbered: true });

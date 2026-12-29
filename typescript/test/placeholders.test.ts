@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { ConflictError, type Extraction, type SelfGraph, ValidationError } from "../src/index.js";
+import { ConflictError, type Extraction, ValidationError } from "../src/index.js";
 import { captureLog, forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
 
 const FACTS: Extraction = {
@@ -9,8 +9,6 @@ const FACTS: Extraction = {
 
 function suite(spec: StoreSpec) {
   const open = freshGraphs(spec, "ph");
-
-  const placeholderIds = async (g: SelfGraph) => (await g.entities.list({ placeholder: true })).items.map((e) => e.id);
 
   it("still fails on a reference that cannot name an entity", async () => {
     const g = open();

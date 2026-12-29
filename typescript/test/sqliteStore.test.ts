@@ -11,7 +11,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { main } from "../src/cli.js";
@@ -98,6 +98,30 @@ it("does not tell a Bun user to upgrade Node when node:sqlite is missing", () =>
         'use new KuzuStore(path), or pass store: "kuzu" (or SELFGRAPH_STORE=kuzu)',
     }),
   );
+});
+
+it("does not make a home folder that is a git repo every folder's project", () => {
+  const home = join(dir, "dotfiles");
+  mkdirSync(join(home, ".git"), { recursive: true });
+  mkdirSync(join(home, "notes", "a"), { recursive: true });
+  mkdirSync(join(home, "client"));
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("USERPROFILE", home);
+  const cwd = vi.spyOn(process, "cwd");
+  const defaultIn = (folder: string) => {
+    cwd.mockReturnValue(folder);
+    return defaultStorePath("sqlite");
+  };
+  try {
+    const projects = join(home, ".selfgraph", "projects");
+    const [notes, client] = [defaultIn(join(home, "notes", "a")), defaultIn(join(home, "client"))];
+    expect([dirname(notes), dirname(client)]).toEqual([projects, projects]);
+    expect([basename(notes).startsWith("a-"), basename(client).startsWith("client-")]).toEqual([true, true]);
+    expect(defaultIn(home)).toBe(join(home, ".selfgraph", "default.sqlite"));
+  } finally {
+    cwd.mockRestore();
+    vi.unstubAllEnvs();
+  }
 });
 
 describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
@@ -699,6 +723,34 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     }
   });
 
+  it("persists a graph across reopen", async () => {
+    const path = join(dir, "graph.sqlite");
+    const g = new SelfGraph(new SQLiteStore(path), { namespace: "sq" });
+    await g.initialize();
+    await g.insert.facts({
+      entities: [
+        { name: "A", type: "T", id: "t:a" },
+        { name: "B", type: "T", id: "t:b" },
+      ],
+      relations: [{ id: "relation:ab", from_entity: "t:a", type: "KNOWS", to_entity: "t:b" }],
+    });
+    await g.close();
+    const again = new SelfGraph(new SQLiteStore(path), { namespace: "sq" });
+    await again.initialize();
+    expect((await again.entities.get("t:a"))?.name).toBe("A");
+    expect((await again.relations.get("relation:ab"))?.to_entity).toBe("t:b");
+    expect((await again.neighbors("t:a")).relations.map((r) => r.id)).toEqual(["relation:ab"]);
+    await again.close();
+  });
+
+  it("writes a file with synchronous NORMAL in WAL mode", async () => {
+    const store = new SQLiteStore(join(dir, "graph.sqlite"));
+    const db = (store as unknown as { db: { prepare(sql: string): { get(): Record<string, unknown> } } }).db;
+    expect(db.prepare("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" });
+    expect(db.prepare("PRAGMA synchronous").get()).toEqual({ synchronous: 1 });
+    await store.close();
+  });
+
   it("leaves no erased text in the files once the graph is closed", async () => {
     const folder = join(dir, "erase");
     const secret = "PATIENT-HIV-POSITIVE-7731";
@@ -813,6 +865,21 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     expect(await writes).toEqual([undefined, 0]);
     expect(await store.getNode("ns", "Entity", "x:y")).toMatchObject({ id: "x:y" });
     await store.close();
+  });
+
+  it("opens and reads while another process writes", async () => {
+    const path = join(dir, "other-writer.sqlite");
+    const g = new SelfGraph(new SQLiteStore(path), { namespace: "sq" });
+    await g.insert.facts({ entities: [{ type: "Person", name: "Ann" }] });
+    await g.close();
+    const other = otherProcess(path);
+    await other.sql("BEGIN IMMEDIATE");
+    const started = Date.now();
+    const again = new SelfGraph(new SQLiteStore(path), { namespace: "sq" });
+    expect((await again.entities.list()).items.map((e) => e.name)).toEqual(["Ann"]);
+    expect(Date.now() - started).toBeLessThan(2000);
+    await again.close();
+    await other.end();
   });
 
   it("opens a new file while another process creates it and keeps writing", async () => {
@@ -1011,6 +1078,24 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     holder.close();
   });
 
+  it("rejects a busyTimeout that is not a non-negative number of seconds", () => {
+    const cases: Array<[number, string]> = [
+      [-1, "-1"],
+      [-0.5, "-0.5"],
+      [Number.NaN, "nan"],
+      [Number.POSITIVE_INFINITY, "inf"],
+    ];
+    for (const [given, shown] of cases) {
+      expect(() => new SQLiteStore(":memory:", { busyTimeout: given })).toThrow(
+        expect.objectContaining({
+          code: "invalid_setting",
+          field: "busy_timeout",
+          message: `busy_timeout must be a non-negative number of seconds, got ${shown}`,
+        }),
+      );
+    }
+  });
+
   it("clamps a large busyTimeout to the SQLite maximum", async () => {
     const path = join(dir, "busy-clamp.sqlite");
     const store = new SQLiteStore(path, { busyTimeout: 3000000 });
@@ -1022,6 +1107,26 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     expect(probe.prepare("PRAGMA busy_timeout").get()).toEqual({ timeout: 2147483647 });
     probe.close();
     await store.close();
+  });
+
+  it("passes the sqlite_busy_timeout setting to the store", async () => {
+    const path = join(dir, "busy-setting.sqlite");
+    const store = buildStore({
+      ...DEFAULT_SETTINGS,
+      store: "sqlite",
+      uri: path,
+      sqlite_busy_timeout: "30",
+    }) as SQLiteStore;
+    expect(store).toBeInstanceOf(SQLiteStore);
+    expect(store.busyTimeout).toBe(30);
+    await store.close();
+    expect(() => checkSettings({ ...DEFAULT_SETTINGS, sqlite_busy_timeout: "-1" })).toThrow(
+      expect.objectContaining({
+        code: "invalid_setting",
+        field: "sqlite_busy_timeout",
+        message: "sqlite_busy_timeout must be a non-negative number of seconds, got '-1'",
+      }),
+    );
   });
 
   it("pages a filtered entity list by keyset, not offset", async () => {

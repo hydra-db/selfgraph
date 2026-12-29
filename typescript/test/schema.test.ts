@@ -5,6 +5,7 @@ import { relationId } from "../src/ids.js";
 import { FalkorDBStore, KuzuStore, type LLMClient, SelfGraph, toNeo4jOntology, ValidationError } from "../src/index.js";
 import { EntityInput, Extraction, type JsonObject, parseOrThrow } from "../src/models.js";
 import { asSchema, renderSchemaCatalog, Schema, validateAgainstSchema } from "../src/schema.js";
+import { suggestKey } from "../src/validate.js";
 import { freshGraphs, KUZU_SPEC, SINGLE_EMPLOYER } from "./helpers.js";
 
 const SPEC = {
@@ -314,6 +315,26 @@ describe("Schema.parse and asSchema", () => {
     const child = { name: "Employee", parent: "Person", properties: [{ name: "age", required: true }] };
     expect(asSchema({ entities: [person, child] })?.entities[1]?.properties[0]?.required).toBe(true);
   });
+
+  it.each([
+    [
+      { relations: [{ type: "R", from: { min_count: 1e21, max_count: 5 } }] },
+      [
+        "relations[0].from.min_count: must be <= 9007199254740991",
+        "relations[0].from.min_count: min_count 1e+21 is greater than max_count 5",
+      ],
+    ],
+    [
+      { relations: [{ type: "R", from: { min_count: 1e20 + 16384, max_count: 5 } }] },
+      [
+        "relations[0].from.min_count: must be <= 9007199254740991",
+        "relations[0].from.min_count: min_count 100000000000000020000 is greater than max_count 5",
+      ],
+    ],
+  ])("reports an unsafe count and then the first consistency problem for %j", (spec, lines) => {
+    const message = `invalid schema:${lines.map((line) => `\n  ${line}`).join("")}`;
+    expect(() => asSchema(spec as Schema)).toThrow(expect.objectContaining({ name: "ValidationError", message }));
+  });
 });
 
 describe("validateAgainstSchema", () => {
@@ -532,6 +553,12 @@ describe("schema through the client", () => {
     ]);
     expect((error as ValidationError).toJSON().violations).toEqual((error as ValidationError).violations);
     expect(new ValidationError("bad").toJSON()).not.toHaveProperty("violations");
+  });
+
+  it("names no suggestion for a very long unknown type without comparing it", () => {
+    const started = performance.now();
+    expect(suggestKey("a".repeat(30_000), ["b".repeat(40_000)])).toBeNull();
+    expect(performance.now() - started).toBeLessThan(500);
   });
 
   it("lists the violation of a strict type change and max_count conflict", async () => {

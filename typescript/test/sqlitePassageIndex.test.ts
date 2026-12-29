@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { SelfGraph, SQLiteStore } from "../src/index.js";
 import type { PassageSource } from "../src/protocols.js";
 import { PassageScan, passageDocs } from "../src/retrieval.js";
+import { runCli } from "./helpers.js";
 
 const sqlite = process.getBuiltinModule?.("node:sqlite");
 const QUERIES = [
@@ -105,6 +106,21 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
     await g.close();
   });
 
+  it("serves a new process without counting any passage again", async () => {
+    const [g] = open("process.sqlite");
+    await load(g);
+    const { hits } = await g.search("invoice retry", { kinds: ["passage"], k: 50 });
+    await g.close();
+    const before = indexed("process.sqlite");
+    expect(before.length).toBeGreaterThan(0);
+    const flags = ["--store", "sqlite", "--uri", join(dir, "process.sqlite"), "--namespace", "words"];
+    const found = runCli([...flags, "search", "invoice retry", "--kind", "passage", "--k", "50"]);
+    expect(found.code, found.err).toBe(0);
+    expect((found.out as { hits: unknown }).hits).toEqual(JSON.parse(JSON.stringify(hits)));
+    expect(hits.length).toBeGreaterThan(0);
+    expect(indexed("process.sqlite")).toEqual(before);
+  });
+
   it("reads only the passages of an entity's sources in retrieve by id", async () => {
     const [g] = open("by-id.sqlite");
     await load(g);
@@ -181,6 +197,98 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
     await Promise.all(thrown);
     expect((await building)![0].size).toBe(1100);
     expect(await store.countNodesInNs("words", "Entity")).toBe(0);
+    await g.close();
+  });
+
+  it.each([
+    ["pauses", true],
+    ["never pauses", false],
+  ])("does not wait for a writer that adds more than a batch each time and %s", async (_, pauses) => {
+    const [g, store] = open(`busy-${pauses}-${Date.now()}.sqlite`);
+    for (let i = 0; i < 12; i++) await g.insert.text(`invoice number ${i}`, { source_id: `s${i}` });
+    let written = 0;
+    const write = async (times: number): Promise<void> => {
+      for (let n = 0; n < times; n++) {
+        const ids = Array.from({ length: 1600 }, (_, i) => `late${written}:${i}`);
+        await store.upsertNodes(
+          "words",
+          "Chunk",
+          ids.map((id) => [id, { id, ns: "words", text: `invoice ${id}` }]),
+        );
+        written++;
+        if (pauses) await new Promise((resolve) => setImmediate(resolve));
+      }
+    };
+    await write(1);
+    const writer = write(19);
+    const [rows] = (await store.passageIndex("words", ["invoice"]))!;
+    expect(rows.size).toBe(12);
+    expect(written).toBeLessThan(12);
+    await writer;
+    await g.close();
+  });
+
+  it("lets another connection write between the batches of the last turn", async () => {
+    const file = `other-${Date.now()}.sqlite`;
+    const [g, store] = open(file);
+    await g.insert.text("invoice number one", { source_id: "one" });
+    const other = new sqlite!.DatabaseSync(join(dir, file), { timeout: 0 });
+    const left = other.prepare("SELECT count(*) AS n FROM passage_chunks_v1_dirty");
+    other.exec("CREATE TABLE beside(n)");
+    const between: number[] = [];
+    const timer = setInterval(() => {
+      const n = left.get()!.n as number;
+      try {
+        other.exec("INSERT INTO beside VALUES (1)");
+      } catch {
+        return;
+      }
+      if (n > 0 && n < 3000) between.push(n);
+    }, 0);
+    const reading = store.passageIndex("words", ["invoice"]);
+    const ids = Array.from({ length: 3000 }, (_, i) => `late:${i}`);
+    const late = store.upsertNodes(
+      "words",
+      "Chunk",
+      ids.map((id) => [id, { id, ns: "words", text: `invoice ${id}` }]),
+    );
+    const [rows] = (await reading)!;
+    await late;
+    clearInterval(timer);
+    other.close();
+    expect(rows.size).toBe(1);
+    expect(between).not.toEqual([]);
+    await g.close();
+  });
+
+  it("reads the index before a write that waits for its last turn", async () => {
+    const [g, store] = open(`edited-${Date.now()}.sqlite`);
+    await g.insert.text("invoice retry", { source_id: "one" });
+    const [chunk] = (await store.passageIndex("words", []))![0].values();
+    const edit = (n: number): Promise<unknown> =>
+      store.upsertNodes("words", "Chunk", [
+        [chunk!.id, { id: chunk!.id, ns: "words", text: `invoice ${"retry ".repeat(n)}` }],
+      ]);
+    const inner = store as unknown as { rows(sql: string, params?: unknown): Array<Record<string, unknown>> };
+    const rows = inner.rows.bind(store);
+    const stale: number[] = [];
+    let reads = 0;
+    let turns = 0;
+    inner.rows = (sql, params) => {
+      if (sql.startsWith("SELECT * FROM passage_chunks_v1")) {
+        reads++;
+        if (rows("SELECT count(*) AS n FROM passage_chunks_v1_dirty")[0]!.n) stale.push(turns);
+      }
+      return rows(sql, params);
+    };
+    for (; turns < 120; turns++) {
+      await edit(1);
+      const reading = store.passageIndex("words", ["retry"]);
+      for (let turn = 0; turn < turns; turn++) await null;
+      await Promise.all([reading, edit(2)]);
+    }
+    expect(reads).toBeGreaterThan(0);
+    expect(stale).toEqual([]);
     await g.close();
   });
 

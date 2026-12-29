@@ -1,14 +1,11 @@
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeAll, expect, it, vi } from "vitest";
 
 import {
-  type Extraction,
   ids,
   KuzuStore,
   type Reranker,
   type RetrievalResult,
-  type Schema,
   type SearchResult,
   SelfGraph,
   type SelfGraphOptions,
@@ -104,15 +101,6 @@ function suite(spec: StoreSpec): void {
     await g.insert.facts({ entities: CODE });
     for (const source of ["note", "copy"])
       await g.insert.text("Ann charges every card on Monday.", { source_id: source });
-    return g;
-  };
-
-  const agentGraph = async (): Promise<SelfGraph> => {
-    const data = new URL("../../benchmarks/agent/data/", import.meta.url);
-    const schema = JSON.parse(readFileSync(new URL("schema.json", data), "utf8")) as Schema;
-    const facts = JSON.parse(readFileSync(new URL("facts.json", data), "utf8")) as Extraction;
-    const g = open({ schema, contradiction: "supersede" });
-    await g.insert.facts(facts);
     return g;
   };
 
