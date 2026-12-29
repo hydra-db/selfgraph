@@ -90,7 +90,11 @@ def test_diff_entities_empty_window_validation_and_namespace():
     end = instant()
     d = run(g.diff(start.isoformat(), end))
     assert [e.id for e in d.entities_created] == ["person:ann", "person:bob"]
-    assert d.limitations == ["Entity edits are not visible.", "Event time corrections are not visible."]
+    assert d.limitations == [
+        "Entity edits other than property changes are not visible.",
+        "Event time corrections are not visible.",
+    ]
+    assert d.limitation_codes == ["entity_edits_not_visible", "event_time_corrections_not_visible"]
     assert d.relations_added == d.relations_retired == d.relations_revised == []
     assert run(g.diff(end, end)).entities_created == []
     assert run(fresh_graph("other").diff(start, end)).entities_created == []
@@ -156,17 +160,18 @@ def test_diff_cli_and_mcp(capsys):
         assert cli(g, [*flags, "--json"], capsys) == expected
         run(dispatch(g, build_parser().parse_args(flags)))
         summary, notes = capsys.readouterr()
-        assert notes == "note: Entity edits are not visible.\nnote: Event time corrections are not visible.\n"
+        assert notes == (
+            "note: Entity edits other than property changes are not visible.\n"
+            "note: Event time corrections are not visible.\n"
+        )
         assert "not visible" not in summary
         assert "+ entity person:ann" in summary
         assert f"* certified relation {rel.id} revision 1" in summary
         assert f"+ preference {pref.id} revision 1: person:ann tool -> tool:anvil" in summary
         assert f"+ decision {decision.id}: Pick a tool" in summary
-        assert (
-            "2 entities created, 1 relations added, 0 revised, 0 retired, 1 certified, 0 uncertified, "
-            "1 preferences added, 0 revised, 0 retired, 1 decisions created, 0 updated, 0 merges, 0 unmerges, "
-            "0 source versions added"
-        ) in summary
+        assert summary.splitlines()[-1] == (
+            "2 entities created, 1 relations added, 1 relations certified, 1 preferences added, 1 decisions created"
+        )
         assert run(server.graph_diff(start.isoformat(), end.isoformat())) == expected
         assert "graph_diff" in [tool.__name__ for tool in server.TOOLS]
 
@@ -183,7 +188,10 @@ def test_diff_sync():
         d = g.diff(start, end)
         assert d.entities_created == [as_read(entity)]
         assert d.relations_added == d.relations_revised == d.relations_retired == []
-        assert d.limitations == ["Entity edits are not visible.", "Event time corrections are not visible."]
+        assert d.limitations == [
+            "Entity edits other than property changes are not visible.",
+            "Event time corrections are not visible.",
+        ]
 
 
 def test_diff_pages_entities_and_skips_internal_edges():
@@ -460,8 +468,13 @@ def test_diff_lists_preference_decision_merge_unmerge_and_source_history():
     assert [m.id for m in late.entities_unmerged] == [record.id]
     after = run(g.diff(end))
     assert after.next_cursor is d.next_cursor is None
-    assert after.model_dump(exclude={"since", "until", "limitations", "next_cursor"}) == {
-        name: [] for name in d.model_dump(exclude={"since", "until", "limitations", "next_cursor"})
+    assert (
+        after.limitation_codes
+        == d.limitation_codes
+        == ["entity_edits_not_visible", "event_time_corrections_not_visible"]
+    )
+    assert after.model_dump(exclude={"since", "until", "limitations", "limitation_codes", "next_cursor"}) == {
+        name: [] for name in d.model_dump(exclude={"since", "until", "limitations", "limitation_codes", "next_cursor"})
     }
 
 
@@ -580,12 +593,13 @@ def test_diff_for_one_entity_keeps_only_the_changes_that_name_it():
         t.id for t in full.decisions_created if t.id in {stepped.id, weighed.id}
     ]
     assert full.source_versions_added and ann.source_versions_added == []
-    assert ann.limitations == full.limitations
+    assert (ann.limitations, ann.limitation_codes) == (full.limitations, full.limitation_codes)
     assert [p.id for p in run(g.diff(start, end, entity="tool:anvil")).preferences_added] == [anvil.id]
     nobody = run(g.diff(start, end, entity="thing:nobody"))
     assert nobody.next_cursor is full.next_cursor is None
-    assert nobody.model_dump(exclude={"since", "until", "limitations", "next_cursor"}) == {
-        name: [] for name in full.model_dump(exclude={"since", "until", "limitations", "next_cursor"})
+    assert nobody.model_dump(exclude={"since", "until", "limitations", "limitation_codes", "next_cursor"}) == {
+        name: []
+        for name in full.model_dump(exclude={"since", "until", "limitations", "limitation_codes", "next_cursor"})
     }
     with pytest.raises(ValidationError, match="entity id must be 'type:name'"):
         run(g.diff(start, end, entity="nobody"))
@@ -652,8 +666,8 @@ def test_timeline_lists_every_change_once_in_time_order():
     end = instant()
     d = run(g.diff(start, end))
     events = d.timeline()
-    assert d.next_cursor is None
-    lists = d.model_dump(exclude={"since", "until", "limitations", "next_cursor"})
+    assert (d.next_cursor, len(d.limitation_codes)) == (None, len(d.limitations))
+    lists = d.model_dump(exclude={"since", "until", "limitations", "limitation_codes", "next_cursor"})
     assert len(events) == sum(len(items) for items in lists.values())
     assert [e.at for e in events] == sorted(e.at for e in events)
     assert all(start < e.at <= end for e in events)
@@ -679,6 +693,7 @@ def test_timeline_lists_every_change_once_in_time_order():
 def test_timeline_on_the_cli_and_mcp(capsys):
     from helpers import cli, mcp_session
 
+    from selfgraph._serde import json_iso
     from selfgraph.cli import build_parser, dispatch
     from selfgraph.mcp import server
     from selfgraph.runtime import to_jsonable
@@ -691,23 +706,26 @@ def test_timeline_on_the_cli_and_mcp(capsys):
         end = instant()
         d = run(g.diff(start, end, entity="tool:anvil"))
         flags = ["diff", "--since", start.isoformat(), "--until", end.isoformat(), "--entity", "tool:anvil"]
-        assert cli(g, [*flags, "--timeline", "--json"], capsys) == to_jsonable(d.timeline())
-        run(dispatch(g, build_parser().parse_args([*flags, "--timeline"])))
-        lines = capsys.readouterr().out.splitlines()
-        assert lines[1:] == [
-            f"{d.entities_created[0].created_at.isoformat()} entity_created tool:anvil",
-            f"{rel.created_at.isoformat()} relation_added {rel.id} revision 1",
-        ]
-        shown = run(server.graph_diff(start.isoformat(), end.isoformat(), entity="tool:anvil", timeline=True))
-        assert shown == to_jsonable(
+        view = to_jsonable(
             {
                 "since": d.since,
                 "until": d.until,
                 "events": d.timeline(),
                 "limitations": d.limitations,
+                "limitation_codes": ["entity_edits_not_visible", "event_time_corrections_not_visible"],
                 "next_cursor": None,
             }
         )
+        assert cli(g, [*flags, "--timeline", "--json"], capsys) == view
+        run(dispatch(g, build_parser().parse_args([*flags, "--timeline"])))
+        lines = capsys.readouterr().out.splitlines()
+        assert lines[1:] == [
+            f"{json_iso(d.entities_created[0].created_at)} entity_created tool:anvil",
+            f"{json_iso(rel.created_at)} relation_added {rel.id} revision 1: person:ann -[USES]-> tool:anvil",
+        ]
+        assert lines[0] == f"Changes ({json_iso(start)}, {json_iso(end)}]"
+        shown = run(server.graph_diff(start.isoformat(), end.isoformat(), entity="tool:anvil", timeline=True))
+        assert shown == view
         assert run(server.graph_diff(start.isoformat(), end.isoformat(), entity="tool:anvil")) == to_jsonable(d)
 
 
@@ -743,7 +761,10 @@ def test_diff_reports_deleted_pruned_and_deduped_entities_and_relations(capsys):
     }
     assert [t.id for t in d.relations_deleted] == sorted(t.id for t in d.relations_deleted)
     assert all(start < t.deleted_at <= end for t in [*d.entities_deleted, *d.relations_deleted])
-    assert d.limitations == ["Entity edits are not visible.", "Event time corrections are not visible."]
+    assert d.limitations == [
+        "Entity edits other than property changes are not visible.",
+        "Event time corrections are not visible.",
+    ]
     events = d.timeline()
     changes = [e.change for e in events]
     assert (changes.count("entity_deleted"), changes.count("relation_deleted")) == (2, 4)
@@ -795,7 +816,7 @@ def test_diff_reports_a_preference_retired_by_its_opposite_stance(capsys):
     run(dispatch(g, build_parser().parse_args(["diff", "--since", start.isoformat(), "--until", end.isoformat()])))
     summary = capsys.readouterr().out
     assert f"- preference {old.id}: person:jane database -> tool:postgres invalidated_by={new.id}" in summary
-    assert "1 preferences added, 0 revised, 1 retired, " in summary
+    assert "1 preferences added, 1 preferences retired" in summary
 
 
 def test_diff_keeps_the_history_of_a_deleted_relation():
@@ -828,6 +849,50 @@ def test_diff_keeps_the_history_of_a_deleted_relation():
     assert after.relations_added == after.relations_revised == []
     bo = run(g.diff(start, end, entity="person:bo"))
     assert [(r.id, r.revision) for r in [*bo.relations_added, *bo.relations_revised]] == [(knows.id, 1), (knows.id, 2)]
-    again = run(g.relations.create("person:ann", "KNOWS", "person:bo"))
+    again = run(g.relations.create("person:ann", "KNOWS", "person:bo", properties={"since": "2025"}))
+    run(g.relations.update(again.id, set_properties={"since": "2026"}))
+    revised = run(g.diff(start, instant())).relations_revised
+    assert [{k: (c.old, c.new) for k, c in r.changes.items()} for r in revised] == [
+        {"since": ("2025", "2026")},
+        {"since": (None, "2019")},
+    ]
     assert again.id == knows.id
     assert [r.revision for r in run(g.diff(start)).relations_added if r.id == knows.id] == [1, 1]
+
+
+def test_diff_shows_property_changes_and_entity_edits(capsys):
+    from selfgraph.cli import build_parser, dispatch
+
+    g = fresh_graph("diff_changes")
+    create_entities(g, "Person:Ann", "Tool:Anvil")
+    start = instant()
+    rel = run(g.relations.create("person:ann", "USES", "tool:anvil", properties={"role": "dev", "team": "a"}))
+    run(g.relations.update(rel.id, set_properties={"role": "lead"}, remove_properties=["team"]))
+    pref = run(g.preferences.create("person:ann", "tool", "tool:anvil", properties={"why": "fast"}))
+    run(g.preferences.update(pref.id, properties={"why": "cheap"}))
+    run(g.entities.update("tool:anvil", properties={"size": 10}))
+    end = instant()
+    d = run(g.diff(start, end))
+    [revised] = d.relations_revised
+    assert {k: (c.old, c.new) for k, c in revised.changes.items()} == {"role": ("dev", "lead"), "team": ("a", None)}
+    assert {k: (c.old, c.new) for k, c in d.preferences_revised[0].changes.items()} == {"why": ("fast", "cheap")}
+    [edit] = d.entities_updated
+    assert (edit.id, edit.name, edit.type, {k: (c.old, c.new) for k, c in edit.changes.items()}) == (
+        "tool:anvil",
+        "Anvil",
+        "Tool",
+        {"size": (None, 10)},
+    )
+    assert ("entity_updated", "tool:anvil") in [(e.change, e.record.id) for e in d.timeline()]
+    assert run(g.diff(start, end, entity="person:ann")).entities_updated == []
+    run(dispatch(g, build_parser().parse_args(["diff", "--since", start.isoformat(), "--until", end.isoformat()])))
+    lines = capsys.readouterr().out.splitlines()
+    assert "~ entity tool:anvil: size null -> 10" in lines
+    assert (
+        f'~ relation {rel.id} revision 2: person:ann -[USES]-> tool:anvil: role "dev" -> "lead"; team "a" -> null'
+        in lines
+    )
+    assert (
+        lines[-1]
+        == "1 entities updated, 1 relations added, 1 relations revised, 1 preferences added, 1 preferences revised"
+    )

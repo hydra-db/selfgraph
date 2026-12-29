@@ -93,6 +93,7 @@ const relation = (id: string, from: string, type: string, to: string): Relation 
   invalidated_at: null,
   invalidated_by: null,
   invalidated_known_at: null,
+  invalidated_reason: null,
   relevance: null,
   relevance_at: null,
   certified_at: null,
@@ -200,6 +201,13 @@ describe("diagram labels", () => {
       '    "n0" [label="A \\"q\\" [b] (c) {d} | #1 <i> & `t` \\\\ x\\ny\\rz (Thing)", style=bold];',
       '    "n1" [label="Zoë 東京 🚀 (Thing)"];',
     ]);
+  });
+
+  it("marks a cut walk in both formats", () => {
+    const result: NeighborsResult = { start: entity("thing:a", "a"), neighbors: [], relations: [], truncated: true };
+    const cut = "truncated: the walk was cut short, so some nodes and relations are missing";
+    expect(neighborsMermaid(result).split("\n")[1]).toBe(`    %% ${cut}`);
+    expect(neighborsDot(result).split("\n")[1]).toBe(`    // ${cut}`);
   });
 
   it("refuses a retrieve result", () => {

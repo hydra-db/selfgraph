@@ -117,6 +117,24 @@ def project(monkeypatch, tmp_path):
     return path
 
 
+@needs_openssl
+def test_doctor_creates_nothing_in_the_folder_of_a_running_node(project):
+    from selfgraph._doctor import doctor_report
+
+    folder = _project_cert(runtime._default_store_path("hydradb"))
+    for name in ("store", "cache"):
+        os.rmdir(os.path.join(folder, name))
+    before = sorted(os.listdir(folder))
+    server, seen = _bolt_server(folder, node_port(folder))
+    try:
+        report = run(doctor_report(GraphSettings(store="hydradb")))
+    finally:
+        server.close()
+    row = next(row for row in report["checks"] if row["name"] == "store")
+    assert len(seen) > 1 and row["status"] == "fail"
+    assert sorted(os.listdir(folder)) == before
+
+
 def test_no_store_opens_this_projects_local_hydradb_node(project):
     folder = runtime._default_store_path("hydradb")
     assert store_kind(GraphSettings()) == "hydradb" and folder.endswith(".hydradb")
@@ -183,8 +201,10 @@ def test_readiness_reports_a_missing_local_node_with_the_command_that_starts_it(
     starting = build_graph(GraphSettings(store="hydradb"))
     assert run(starting.readiness()).error == (
         f"no HydraDB node is running for this project at bolt://127.0.0.1:{port}, and neither graph-node nor docker "
-        "is on PATH to start one; install Docker (https://docs.docker.com/get-docker/) and retry, or use a SQLite file "
-        'instead: pass store="sqlite" (or SELFGRAPH_STORE=sqlite)'
+        "is on PATH to start one (the PATH this process started with, which an agent may set shorter than your "
+        "shell's); if one is installed, add its folder to that PATH, else install Docker "
+        '(https://docs.docker.com/get-docker/) and retry, or use a SQLite file instead: pass store="sqlite" (or '
+        "SELFGRAPH_STORE=sqlite)"
     )
     run(starting.close())
 

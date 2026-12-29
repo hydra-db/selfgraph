@@ -1,5 +1,5 @@
 import json
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from datetime import date, datetime, timezone
 from functools import cache
 from types import UnionType
@@ -16,16 +16,18 @@ from pydantic import (
     SkipValidation,
     StrictBool,
     StrictFloat,
+    WithJsonSchema,
     field_validator,
     model_serializer,
     model_validator,
 )
 from pydantic import ValidationError as PydanticValidationError
 
-from .errors import ValidationError
+from .errors import ValidationError, WarningCode
 from .ids import (
     _PROTO_KEY_ERROR,
     MAX_SAFE_INTEGER,
+    _has_control,
     _is_blank,
     _reject_proto_keys,
     _require_clean_json,
@@ -42,6 +44,7 @@ from .ids import (
 __all__ = [
     "JsonValue",
     "Evidence",
+    "EvidenceRecord",
     "Entity",
     "Certification",
     "Correction",
@@ -87,6 +90,7 @@ __all__ = [
     "ExtractionPrompts",
     "ParsedDocument",
     "RetrievalSeed",
+    "ScoreParts",
     "Subgraph",
     "RetrievalResult",
     "ContextData",
@@ -540,15 +544,35 @@ class Evidence(BaseModel):
     )
 
 
+class EvidenceRecord(Evidence):
+    is_current: bool = Field(
+        description="False once the source was retired or its text replaced, so it no longer states the fact."
+    )
+
+
+class _ShortRepr(BaseModel):
+    def __repr_args__(self) -> Any:
+        """Name only the fields set away from their default, so a record read back shows no empty write fields.
+
+        @return (Any): the (name, value) pairs repr and str print.
+        """
+        for name, info in type(self).model_fields.items():
+            value = getattr(self, name)
+            if info.repr and (info.is_required() or value != info.get_default(call_default_factory=True)):
+                yield name, value
+
+
 class InsertWarning(BaseModel):
-    code: str = Field(description="The warning code; docs/errors.md has a section for each.")
+    code: SkipValidation[Annotated[WarningCode, WithJsonSchema({"type": "string"})]] = Field(
+        description="The warning code; docs/errors.md has a section for each."
+    )
     message: str = Field(description="What happened, naming the ids involved.")
     source_id: str | None = Field(default=None, description="The source the warning is about, if any.")
     chunk_id: str | None = Field(default=None, description="The chunk the warning is about, if any.")
     merge_id: str | None = Field(default=None, description="The merge record to pass to unmerge, for entity_merged.")
 
 
-class Entity(BaseModel):
+class Entity(_ShortRepr):
     warnings: list[InsertWarning] = Field(
         default_factory=list, description="Warnings this write call raised; empty when the record is read back."
     )
@@ -575,6 +599,7 @@ class Certification(BaseModel):
     by: str = Field(description="Who certified the relation.")
     at: datetime = Field(description="When the certification took effect.")
     until: datetime | None = Field(default=None, description="When the certification ended; null while it is in force.")
+    note: str | None = Field(default=None, description="Why the relation was certified, if a reason was given.")
 
 
 class Correction(BaseModel):
@@ -587,7 +612,10 @@ class StatusChange(BaseModel):
     at: datetime = Field(description="When the new status was written.")
 
 
-class Relation(BaseModel):
+EndReason = Literal["ended", "superseded", "judge", "source"]
+
+
+class Relation(_ShortRepr):
     warnings: list[InsertWarning] = Field(
         default_factory=list, description="Warnings this write call raised; empty when the record is read back."
     )
@@ -609,6 +637,13 @@ class Relation(BaseModel):
     )
     invalidated_by: str | None = Field(default=None, description="The version id that replaced this one.")
     invalidated_known_at: datetime | None = Field(default=None, description="When the retirement was written.")
+    invalidated_reason: EndReason | None = Field(
+        default=None,
+        description=(
+            "Why this version was retired: ended by hand, superseded by a rival, retired by the LLM judge, or no "
+            "longer stated by its source; null while not retired."
+        ),
+    )
     relevance: float | None = Field(
         default=None, description="The last stored relevance score; null until maintenance decay runs."
     )
@@ -623,6 +658,18 @@ class Relation(BaseModel):
     )
 
 
+class PropertyChange(BaseModel):
+    old: JsonValue = Field(default=None, description="The value before, or null when the key was not set.")
+    new: JsonValue = Field(default=None, description="The value after, or null when the key was removed.")
+
+
+class RevisedRelation(Relation):
+    changes: dict[str, PropertyChange] | None = Field(
+        default=None,
+        description="Each property key whose value differs from the previous revision; null when that is not stored.",
+    )
+
+
 class CorrectedRelation(BaseModel):
     relation: Relation = Field(description="The corrected version.")
     changed: list[str] = Field(
@@ -630,7 +677,7 @@ class CorrectedRelation(BaseModel):
     )
 
 
-class Preference(BaseModel):
+class Preference(_ShortRepr):
     warnings: list[InsertWarning] = Field(
         default_factory=list, description="Warnings this write call raised; empty when the record is read back."
     )
@@ -659,8 +706,22 @@ class Preference(BaseModel):
     )
     invalidated_by: str | None = Field(default=None, description="The version id that replaced this one.")
     invalidated_known_at: datetime | None = Field(default=None, description="When the retirement was written.")
+    invalidated_reason: EndReason | None = Field(
+        default=None,
+        description=(
+            "Why this version was retired: ended by hand, superseded by a rival, retired by the LLM judge, or no "
+            "longer stated by its source; null while not retired."
+        ),
+    )
     corrections: list[Correction] = Field(
         default_factory=list, description="Earlier event times this version had, oldest first."
+    )
+
+
+class RevisedPreference(Preference):
+    changes: dict[str, PropertyChange] | None = Field(
+        default=None,
+        description="Each property key whose value differs from the previous revision; null when that is not stored.",
     )
 
 
@@ -678,7 +739,7 @@ class DecisionStep(BaseModel):
     to_entity: str = Field(description="The id of the relation's end entity.")
 
 
-class DecisionTrace(BaseModel):
+class DecisionTrace(_ShortRepr):
     warnings: list[InsertWarning] = Field(
         default_factory=list, description="Warnings this write call raised; empty when the record is read back."
     )
@@ -739,9 +800,18 @@ class MergeRecord(BaseModel):
     )
     reason: str = Field(description="Why the entities matched, such as alias.")
     confidence: float = Field(description="How sure the resolver was, from 0 to 1.")
+    matched: list[str] = Field(
+        default_factory=list,
+        description="The two names or aliases, the external id, or the id that matched; empty for a manual merge.",
+    )
+    note: str | None = Field(default=None, description="Why the merge was made by hand, as given to entities.merge.")
+    actor: str | None = Field(default=None, description="Who made the merge by hand, as given to entities.merge.")
     source_id: str | None = Field(default=None, description="The first source that caused the merge.")
     source_ids: list[str] = Field(default_factory=list, description="Every source that caused the merge.")
     added_aliases: list[str] = Field(default_factory=list, description="The aliases the merge added to the survivor.")
+    replaced_aliases: list[str] = Field(
+        default_factory=list, description="The survivor's aliases the merge respelled with a capital letter."
+    )
     added_external_ids: list[str] = Field(
         default_factory=list, description="The external id keys the merge added to the survivor."
     )
@@ -809,8 +879,17 @@ class Tombstone(BaseModel):
     to_entity: str | None = None
 
 
+class EntityUpdate(BaseModel):
+    id: str = Field(description="The entity id.")
+    type: str = Field(description="The entity type.")
+    name: str = Field(description="The display name.")
+    at: datetime = Field(description="When the edit was written.")
+    changes: dict[str, PropertyChange] = Field(description="Each property key the edit changed.")
+
+
 TimelineChange = Literal[
     "entity_created",
+    "entity_updated",
     "relation_added",
     "relation_revised",
     "relation_retired",
@@ -833,7 +912,18 @@ TIMELINE_CHANGES: tuple[str, ...] = get_args(TimelineChange)
 class TimelineEvent(BaseModel):
     at: datetime
     change: TimelineChange
-    record: Entity | Relation | Preference | DecisionTrace | MergeRecord | SourceVersion | Tombstone
+    record: (
+        Entity
+        | EntityUpdate
+        | RevisedRelation
+        | Relation
+        | RevisedPreference
+        | Preference
+        | DecisionTrace
+        | MergeRecord
+        | SourceVersion
+        | Tombstone
+    )
 
 
 class GraphDiff(BaseModel):
@@ -841,12 +931,13 @@ class GraphDiff(BaseModel):
     until: datetime
     relations_added: list[Relation] = Field(default_factory=list)
     relations_retired: list[Relation] = Field(default_factory=list)
-    relations_revised: list[Relation] = Field(default_factory=list)
+    relations_revised: list[RevisedRelation] = Field(default_factory=list)
     entities_created: list[Entity] = Field(default_factory=list)
+    entities_updated: list[EntityUpdate] = Field(default_factory=list)
     relations_certified: list[Relation] = Field(default_factory=list)
     relations_uncertified: list[Relation] = Field(default_factory=list)
     preferences_added: list[Preference] = Field(default_factory=list)
-    preferences_revised: list[Preference] = Field(default_factory=list)
+    preferences_revised: list[RevisedPreference] = Field(default_factory=list)
     preferences_retired: list[Preference] = Field(default_factory=list)
     decisions_created: list[DecisionTrace] = Field(default_factory=list)
     decisions_updated: list[DecisionTrace] = Field(default_factory=list)
@@ -856,7 +947,13 @@ class GraphDiff(BaseModel):
     entities_deleted: list[Tombstone] = Field(default_factory=list)
     relations_deleted: list[Tombstone] = Field(default_factory=list)
     limitations: list[str] = Field(
-        default_factory=lambda: ["Entity edits are not visible.", "Event time corrections are not visible."]
+        default_factory=lambda: [
+            "Entity edits other than property changes are not visible.",
+            "Event time corrections are not visible.",
+        ]
+    )
+    limitation_codes: list[str] = Field(
+        default_factory=lambda: ["entity_edits_not_visible", "event_time_corrections_not_visible"]
     )
     next_cursor: str | None = None
 
@@ -892,7 +989,7 @@ class HeldFact(BaseModel):
     chunk_id: str | None = Field(default=None, description="The chunk the fact was extracted from.")
 
 
-class InsertResult(BaseModel):
+class InsertResult(_ShortRepr):
     source_id: str | None = Field(default=None, description="The source the facts were read from, if any.")
     source_version: str | None = Field(default=None, description="The version of the source text this insert stored.")
     created_at: datetime = Field(description="When the insert ran.")
@@ -919,6 +1016,10 @@ class InsertResult(BaseModel):
     outcomes: dict[str, dict[str, int]] = Field(
         default_factory=no_outcomes,
         description="Per record kind, how many records were created, updated, or unchanged.",
+    )
+    usage: dict[str, int] | None = Field(
+        default=None,
+        description="The input_tokens and output_tokens of the LLM calls, when the provider reported them.",
     )
 
 
@@ -1007,6 +1108,12 @@ class Page(BaseModel, Generic[T]):
     items: list[T] = Field(default_factory=list, description="The records on this page.")
     next_cursor: str | None = Field(default=None, description="The cursor of the next page; null on the last page.")
 
+    def __iter__(self) -> Iterator[T]:  # type: ignore[override]
+        return iter(self.items)
+
+    def __len__(self) -> int:
+        return len(self.items)
+
 
 class DeleteResult(BaseModel):
     warnings: list[InsertWarning] = Field(default_factory=list)
@@ -1026,12 +1133,38 @@ class SourceEraseResult(DeleteResult):
     evidence: int = 0
 
 
+class EntityLabel(BaseModel):
+    type: str = Field(description="The entity type.")
+    name: str = Field(description="The display name.")
+
+
+class RelationLabel(BaseModel):
+    from_entity: str = Field(description="The id of the entity the relation starts at.")
+    type: str = Field(description="The relation type.")
+    to_entity: str = Field(description="The id of the entity the relation ends at.")
+
+
+PruneCriterion = Literal["min_relevance", "older_than", "orphaned", "retired_before", "endpoint"]
+
+
+class PrunedEntity(EntityLabel):
+    matched: list[PruneCriterion] = Field(description="The criteria the entity matched.")
+
+
+class PrunedRelation(RelationLabel):
+    matched: list[PruneCriterion] = Field(
+        description="The criteria the relation matched; endpoint when it goes with a removed entity."
+    )
+
+
 class DecayResult(BaseModel):
     dry_run: bool
     half_life_days: float
     now: datetime
     entities: dict[str, float] = Field(default_factory=dict)
     relations: dict[str, float] = Field(default_factory=dict)
+    entity_details: dict[str, EntityLabel] = Field(default_factory=dict)
+    relation_details: dict[str, RelationLabel] = Field(default_factory=dict)
     updated_entities: int = 0
     updated_relations: int = 0
 
@@ -1058,6 +1191,8 @@ class PruneResult(_PlanResult):
     decision_steps: list[str] = Field(default_factory=list)
     merge_ids: list[str] = Field(default_factory=list)
     retired_versions: dict[str, int] = Field(default_factory=dict)
+    entity_details: dict[str, PrunedEntity] = Field(default_factory=dict)
+    relation_details: dict[str, PrunedRelation] = Field(default_factory=dict)
     deleted: DeleteResult | None = None
     note: str | None = None
 
@@ -1084,6 +1219,7 @@ class MigrateAttributesResult(BaseModel):
     dry_run: bool
     entities: int = 0
     conflicts: list[str] = Field(default_factory=list)
+    warnings: list[InsertWarning] = Field(default_factory=list)
 
 
 class RenameTypeResult(BaseModel):
@@ -1105,6 +1241,7 @@ class RetypeResult(BaseModel):
     relations: int = 0
     preferences: int = 0
     decisions: int = 0
+    new_ids: dict[str, str] = Field(default_factory=dict)
     warnings: list[InsertWarning] = Field(default_factory=list)
 
 
@@ -1231,7 +1368,7 @@ def _facts_time(value: object) -> object:
     if value is None or isinstance(value, datetime):
         return value
     if not isinstance(value, str | date):
-        raise ValueError("Invalid input")
+        raise ValueError(f"expected an ISO 8601 string or a datetime, got {type_name(value)}")
     from ._ops import parse_time
 
     try:
@@ -1295,6 +1432,16 @@ class CertificationInput(InputModel):
     by: str
     at: FactsTime = None
     until: FactsTime = None
+    note: str | None = None
+
+    @field_validator("note")
+    @classmethod
+    def _require_note(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValidationError("certification note must be a non-empty string")
+        if value is not None and _has_control(value, lines=True):
+            raise ValidationError("certification note cannot contain control or surrogate characters")
+        return value
 
     @field_validator("by")
     @classmethod
@@ -1417,6 +1564,7 @@ class Extraction(TopInputModel):
     preferences: list[PreferenceInput] = Field(default_factory=list)
     decisions: list[DecisionTraceInput] = Field(default_factory=list)
     extraction_fingerprint: str | None = None
+    exported_at: FactsTime = None
 
 
 class ExportFacts(Extraction):
@@ -1476,6 +1624,7 @@ class SnapshotImport(BaseModel):
 LLM_TIMEOUT = 120.0
 LLM_CONCURRENCY = 4
 LLM_MAX_TOKENS = 8192
+LLM_MAX_RETRIES = 3
 _DIRECT_PROVIDERS = frozenset(
     ("anthropic", "openai", "gemini", "google", "mistral", "xai", "deepseek", "cohere", "perplexity")
 )
@@ -1525,10 +1674,13 @@ class LLMConfig(TopInputModel):
     api_key: SecretStr | None = None
     base_url: str | None = None
     temperature: float = 0.0
-    max_retries: int = Field(default=3, ge=0)
+    max_retries: int = Field(default=LLM_MAX_RETRIES, ge=0)
     timeout: float | None = Field(default=LLM_TIMEOUT, gt=0)
     concurrency: int = Field(default=LLM_CONCURRENCY, ge=1)
     max_tokens: int | None = Field(default=None, ge=1, le=MAX_SAFE_INTEGER, strict=True)
+    requests_per_minute: int | None = Field(default=None, ge=1, le=MAX_SAFE_INTEGER, strict=True)
+    extra_headers: dict[str, SecretStr] | None = None
+    extra_body: dict[str, JsonValue] | None = None
 
     @field_validator("api_key")
     @classmethod
@@ -1540,6 +1692,18 @@ class LLMConfig(TopInputModel):
         """
         if value is not None and value.get_secret_value() == _SECRET_MASK:
             raise ValueError("the masked placeholder is not a key; pass the real key")
+        return value
+
+    @field_validator("extra_headers")
+    @classmethod
+    def _reject_masked_headers(cls, value: dict[str, SecretStr] | None) -> dict[str, SecretStr] | None:
+        """Reject the mask a dumped config holds in place of a header value.
+
+        @param value (dict[str, SecretStr] | None): the headers.
+        @return (dict[str, SecretStr] | None): the headers; raises ValueError when a value is the mask.
+        """
+        if any(v.get_secret_value() == _SECRET_MASK for v in (value or {}).values()):
+            raise ValueError("the masked placeholder is not a header value; pass the real value")
         return value
 
     @model_validator(mode="after")
@@ -1593,10 +1757,32 @@ class ParsedDocument(BaseModel):
     metadata: dict[str, JsonValue] = Field(default_factory=dict)
 
 
+class ScoreParts(BaseModel):
+    words: float | None = None
+    substring: float | None = None
+    phrase: float | None = None
+    embedding: float | None = None
+    rerank: float | None = None
+
+
 class RetrievalSeed(BaseModel):
     id: str
     score: float
+    matched: list[str] = Field(default_factory=list)
     entity: Entity | None = None
+    parts: ScoreParts | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_parts(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Serialize the model, leaving out parts when the score was not explained.
+
+        @param handler (SerializerFunctionWrapHandler): pydantic's default serializer.
+        @return (dict[str, Any]): the serialized model.
+        """
+        data = handler(self)
+        if self.parts is None:
+            data.pop("parts", None)
+        return data
 
 
 class Subgraph(BaseModel):
@@ -1607,7 +1793,7 @@ class Subgraph(BaseModel):
 
 
 ContextKind = Literal["passage", "relation", "preference", "decision", "entity"]
-ContextLabel = Literal["certified", "conflict", "unsourced", "via_hub", "reversed"]
+ContextLabel = Literal["certified", "conflict", "unsourced", "via_hub", "reversed", "superseded"]
 
 
 class ContextEvidence(BaseModel):
@@ -1615,9 +1801,13 @@ class ContextEvidence(BaseModel):
     kind: ContextKind
     id: str
     text: str
+    labels: list[ContextLabel] = Field(default_factory=list)
     source_id: str | None = None
     source_version: str | None = None
     source_ids: list[str] = Field(default_factory=list)
+    metadata: dict[str, JsonValue] | None = None
+    start_offset: int | None = None
+    end_offset: int | None = None
 
 
 class ContextRecord(BaseModel):
@@ -1629,6 +1819,10 @@ class ContextRecord(BaseModel):
     source_id: str | None = None
     source_version: str | None = None
     source_ids: list[str] = Field(default_factory=list)
+    metadata: dict[str, JsonValue] | None = None
+    start_offset: int | None = None
+    end_offset: int | None = None
+    score: float | None = None
 
 
 class ContextData(BaseModel):
@@ -1643,7 +1837,7 @@ class RelationConflict(BaseModel):
     relations: list[str]
 
 
-class RetrievalResult(BaseModel):
+class RetrievalResult(_ShortRepr):
     reason: str | None = None
     query: str
     strategy: str
@@ -1657,11 +1851,14 @@ class RetrievalResult(BaseModel):
     conflicts: list[RelationConflict] = Field(default_factory=list)
     truncated: bool = False
     similar: list[str] = Field(default_factory=list)
+    context_tokens: int = 0
+    omitted_records: int = 0
+    max_nodes_reached: bool = False
 
     @model_serializer(mode="wrap")
     def _omit_unnumbered(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        """Serialize the result, leaving out evidence when the context was not numbered, truncated when false, and
-        similar when empty.
+        """Serialize the result, leaving out evidence when the context was not numbered, truncated and
+        max_nodes_reached when false, and similar when empty.
 
         @param handler (SerializerFunctionWrapHandler): pydantic's default serializer.
         @return (dict[str, Any]): the serialized result.
@@ -1671,6 +1868,8 @@ class RetrievalResult(BaseModel):
             data.pop("evidence", None)
         if not self.truncated:
             data.pop("truncated", None)
+        if not self.max_nodes_reached:
+            data.pop("max_nodes_reached", None)
         if not self.similar:
             data.pop("similar", None)
         return data
@@ -1680,6 +1879,7 @@ class UnsupportedSentence(BaseModel):
     sentence: str
     cited: list[int]
     missing: list[str]
+    closest: int | None = None
 
 
 class CitationReport(BaseModel):
@@ -1703,9 +1903,22 @@ class SearchHit(BaseModel):
     matched: list[str] = Field(default_factory=list)
     entity: Entity | None = None
     passage: SearchPassage | None = None
+    parts: ScoreParts | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_parts(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Serialize the model, leaving out parts when the score was not explained.
+
+        @param handler (SerializerFunctionWrapHandler): pydantic's default serializer.
+        @return (dict[str, Any]): the serialized model.
+        """
+        data = handler(self)
+        if self.parts is None:
+            data.pop("parts", None)
+        return data
 
 
-class SearchResult(BaseModel):
+class SearchResult(_ShortRepr):
     reason: str | None = None
     query: str
     hits: list[SearchHit] = Field(default_factory=list)
@@ -1750,6 +1963,28 @@ class ChangeImpactResult(BaseModel):
     truncated: bool = False
 
 
+class UnusedFunction(BaseModel):
+    entity: Entity
+    unresolved_calls: int = 0
+
+
+class UnusedResult(BaseModel):
+    unused: list[UnusedFunction] = Field(default_factory=list)
+    truncated: bool = False
+
+
+class ReachedEndpoint(BaseModel):
+    endpoint: Entity
+    handler: Entity
+    distance: int
+
+
+class EndpointsResult(BaseModel):
+    start: Entity
+    endpoints: list[ReachedEndpoint] = Field(default_factory=list)
+    truncated: bool = False
+
+
 class PathStep(BaseModel):
     relation: Relation
     direction: Literal["out", "in"]
@@ -1783,6 +2018,7 @@ class TermCoverage(BaseModel):
     ]
     matches: list[str] = Field(default_factory=list)
     certified: bool = False
+    matched: Literal["name", "alias"] | None = None
 
 
 class MatchedValue(BaseModel):
@@ -1793,8 +2029,18 @@ class MatchedValue(BaseModel):
 
 
 class MissingInformation(BaseModel):
-    reason: Literal["no_terms", "not_stored", "schema_only", "not_connected", "hub_only", "no_shared_passage"]
+    reason: Literal[
+        "no_terms",
+        "not_stored",
+        "stored_later",
+        "schema_only",
+        "not_connected",
+        "hub_only",
+        "no_shared_passage",
+        "empty_graph",
+    ]
     terms: list[str] = Field(default_factory=list)
+    suggestion: str | None = None
 
 
 class AmbiguousEntity(BaseModel):
@@ -1815,6 +2061,7 @@ class AnswerabilityReport(BaseModel):
     terms: list[TermCoverage] = Field(default_factory=list)
     missing: list[str] = Field(default_factory=list)
     connected: bool
+    hops: int | None = None
     hub_only: list[list[str]] = Field(default_factory=list)
     matched_values: list[MatchedValue] = Field(default_factory=list)
     missing_information: list[MissingInformation] = Field(default_factory=list)
@@ -1850,6 +2097,7 @@ class LintIssue(BaseModel):
         "missing_trgm_index",
         "similar_namespace",
     ]
+    severity: Literal["error", "warning", "info"]
     count: int
     sample: list[str] = Field(default_factory=list)
 
@@ -1860,8 +2108,10 @@ class Readiness(BaseModel):
     namespace: str
     reachable: bool
     error: str | None = None
+    error_code: str | None = None
     has_schema: bool
-    counts: dict[str, int | dict[str, int]] = Field(default_factory=dict)
+    tiers: dict[str, str]
+    counts: dict[str, int | dict[str, int]] | None = None
     lint: list[LintIssue] = Field(default_factory=list)
 
 
@@ -1869,6 +2119,12 @@ class NamespaceInfo(BaseModel):
     namespace: str
     entities: int
     relations: int
+    relation_history: int
+    preferences: int
+    preference_history: int
+    decisions: int
+    sources: int
+    passages: int
 
 
 class DropNamespaceResult(BaseModel):

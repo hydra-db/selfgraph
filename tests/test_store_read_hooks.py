@@ -109,7 +109,8 @@ class _NoScans(_Hooked):
 def test_readiness_reports_a_store_that_refuses_full_scans_as_reachable():
     base = fresh_graph("hooks")
     ready = run(SelfGraph(_NoScans(base.store), namespace=base.namespace).readiness())
-    assert (ready.ready, ready.reachable, ready.counts) == (True, True, {})
+    assert (ready.ready, ready.reachable, ready.counts) == (True, True, None)
+    assert ready.tiers == base.tiers
     assert ready.error.startswith("the postgres store cannot list every entity")
 
 
@@ -183,7 +184,7 @@ class _Unindexed(_NoScans):
 def test_readiness_lints_the_name_indexes_a_store_reports_with_or_without_full_scans():
     base = fresh_graph("hooks")
     run(base.insert.facts(FACTS))
-    issue = {"code": "missing_trgm_index", "count": 6, "sample": sorted(_INDEXES)[:5]}
+    issue = {"code": "missing_trgm_index", "severity": "info", "count": 6, "sample": sorted(_INDEXES)[:5]}
     for scans in (True, False):
         ready = run(SelfGraph(_Unindexed(base.store, scans), namespace=base.namespace).readiness())
         assert (ready.ready, ready.reachable, bool(ready.counts)) == (True, True, scans)

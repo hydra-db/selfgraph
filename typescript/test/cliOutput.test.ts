@@ -68,7 +68,14 @@ const NOT_READY = {
   counts: { entities: 0, relations: 0 },
   lint: [{ code: "orphan_entity", count: 2, sample: [] }],
 };
-const UNREACHABLE = { ...NOT_READY, reachable: false, error: "connection refused", counts: {}, lint: [] };
+const UNREACHABLE = {
+  ...NOT_READY,
+  reachable: false,
+  error: "connection refused",
+  error_code: "store_unreachable",
+  counts: null,
+  lint: [],
+};
 const PAGE = { items: [ANN, KNOWS], next_cursor: "c1" };
 const PREF = { id: "preference:1", subject_entity: "person:ann", key: "editor", value_entity: "tool:x" };
 const SOURCE = {
@@ -90,6 +97,13 @@ const DROPPED = {
   relations: 1,
   sources: 1,
   source_versions: 1,
+};
+const DOCTOR = {
+  ok: false,
+  checks: [
+    { name: "settings", status: "ok", detail: "every setting is valid", fix: null },
+    { name: "store", status: "fail", detail: "refused", fix: "start it" },
+  ],
 };
 const DELETED = { deleted_entities: 1, deleted_relation_versions: 0, warnings: [] };
 
@@ -129,6 +143,8 @@ describe("CLI text output", () => {
     [DELETED, { quiet: true }, ""],
     [SOURCE, {}, null],
     [SOURCE, { quiet: true }, "source:s1"],
+    [DOCTOR, {}, "ok    settings: every setting is valid\nfail  store: refused\n      fix: start it"],
+    [DOCTOR, { quiet: true }, "fail  store: refused\n      fix: start it"],
     [DROPPED, {}, null],
     [DROPPED, { quiet: true }, ""],
   ])("summarizes %j like the Python CLI", (data, options, expected) => {
@@ -178,7 +194,7 @@ describe("CLI text output", () => {
     expect((cli(["search", "Ann"]).out as { hits: { id: string }[] }).hits[0]!.id).toBe("person:ann");
     expect(cli(["entity", "list"], { SELFGRAPH_OUTPUT: "text" }).out).toBe("person:ann  Ann  (Person)\n");
     const bad = cli(["search", "Ann"], { SELFGRAPH_OUTPUT: "pretty" });
-    const message = "output must be one of auto, json, text, got 'pretty'";
+    const message = "output must be one of auto, json, text, got 'pretty' (from SELFGRAPH_OUTPUT)";
     expect([bad.code, bad.err]).toEqual([2, cliError("invalid_setting", message, "selfgraph search", "output")]);
     expect(() => outputMode(undefined, "pretty", true)).toThrow(ValidationError);
     const colored = cli(["entity", "get", "nope", "--color", "always"]);

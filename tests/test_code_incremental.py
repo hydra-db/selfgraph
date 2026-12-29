@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -51,6 +52,34 @@ def test_a_second_run_over_unchanged_files_writes_nothing():
         [],
         [],
     )
+
+
+def test_a_go_interface_link_follows_the_methods_in_other_files(tmp_path):
+    pytest.importorskip("tree_sitter_go")
+    saved = "package p\n\nfunc (d *Disk) Save() error { return nil }\n"
+    types = "package p\n\ntype Store interface{ Save() error }\n\ntype Disk struct{}\n"
+    root = tree(tmp_path, {"a.go": types, "b.go": saved})
+    g = fresh_graph("code-go-methods-edit")
+    run(g.code.index(str(root)))
+    link = ("struct:a.go:disk", "interface:a.go:store")
+    [rel] = run(g.relations.list(type="IMPLEMENTS")).items
+    [evidence] = run(g.relations.evidence(rel.id)).items
+    assert (rel.from_entity, rel.to_entity, rel.properties) == (*link, {"lines": [5], "resolution": "methods"})
+    assert (evidence.source_id, evidence.quote) == ("a.go", "Disk struct{}")
+    assert types[evidence.start_offset : evidence.end_offset] == evidence.quote
+    assert statuses(run(g.code.index(str(root)))) == {}
+    before = datetime.now(timezone.utc).isoformat()
+    (root / "b.go").write_text(saved.replace("Save()", "Save(all bool)"), encoding="utf-8")
+    edited = run(g.code.index(str(root)))
+    assert statuses(edited) == {"a.go": "updated", "b.go": "updated"} and current(g, "IMPLEMENTS") == []
+    then = run(g.relations.list(type="IMPLEMENTS", as_of=before)).items
+    assert [(r.from_entity, r.to_entity) for r in then] == [link]
+    (root / "b.go").write_text(saved, encoding="utf-8")
+    run(g.code.index(str(root)))
+    assert current(g, "IMPLEMENTS") == [link]
+    (root / "b.go").unlink()
+    run(g.code.index(str(root)))
+    assert current(g, "IMPLEMENTS") == []
 
 
 def test_edit_rename_and_delete_retire_what_the_files_no_longer_contain(tmp_path):
@@ -281,6 +310,34 @@ def test_cli_code_index_runs_once_watches_and_rejects_a_bad_limit(tmp_path, caps
     with pytest.raises(ValidationError, match=r"^--limit-files expects an integer, got 'x'$") as bad:
         build_parser().parse_args(["code", "index", str(root), "--limit-files", "x"])
     assert bad.value.field == "limit_files"
+
+
+def test_cli_code_index_prints_one_page_of_changed_files_unless_full_result(tmp_path, capsys):
+    root = tree(tmp_path, {"a.py": "def a():\n    pass\n", **{f"m{i:02}.py": f"x{i} = 1\n" for i in range(60)}})
+    g = fresh_graph("code-cli-bounded")
+    run(dispatch(g, build_parser().parse_args(["code", "index", str(root)])))
+    capsys.readouterr()
+    (root / "m59.py").write_text("x59 = 2\n", encoding="utf-8")
+    run(dispatch(g, build_parser().parse_args(["code", "index", str(root)])))
+    out = json.loads(capsys.readouterr().out)
+    assert (len(out["files"]), out["files"][0]["path"], out["files"][0]["status"]) == (50, "m59.py", "updated")
+    assert (out["counts"]["files"], out["truncated"]) == (61, True)
+    run(dispatch(g, build_parser().parse_args(["code", "index", str(root), "--full-result"])))
+    full = json.loads(capsys.readouterr().out)
+    assert (len(full["files"]), "counts" in full, "truncated" in full) == (61, False, False)
+
+
+def test_cli_code_index_cuts_only_the_json_and_text_lists_every_changed_file(tmp_path, capsys):
+    root = tree(tmp_path, {f"m{i:02}.py": f"x{i} = 1\n" for i in range(60)})
+    paths = [f"m{i:02}.py" for i in range(60)]
+    for name, flags in (("code-text", []), ("code-quiet", ["-q"])):
+        args = build_parser().parse_args(["--output", "text", *flags, "code", "index", str(root)])
+        run(dispatch(fresh_graph(name), args))
+        lines = capsys.readouterr().out.splitlines()
+        assert [line.removeprefix("added ").split(" (")[0] for line in lines[:60]] == paths
+        assert lines[60:] == ([] if flags else ["60 files: 60 added; 60 entities, 0 relations"])
+    run(dispatch(fresh_graph("code-json"), build_parser().parse_args(["code", "index", str(root)])))
+    assert [f["path"] for f in json.loads(capsys.readouterr().out)["files"]] == paths[:50]
 
 
 def test_mcp_index_code_reads_only_inside_the_working_directory(tmp_path, monkeypatch):

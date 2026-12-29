@@ -181,7 +181,7 @@ def test_1605_a_fact_a_source_states_again_comes_back_over_another_sources_rival
         [preference] = run(g.preferences.list()).items
         seen.append((relation.to_entity, preference.stance))
     globex, initech = ("company:globex", "disinterest"), ("company:initech", "preference")
-    assert seen == [globex, initech, globex, initech, initech]
+    assert seen == [globex, initech, globex, initech, ("company:initech", "disinterest")]
 
 
 def test_1605_a_returned_fact_starts_again_when_its_stored_start_is_too_early():

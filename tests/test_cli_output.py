@@ -69,7 +69,14 @@ NOT_READY = {
     "counts": {"entities": 0, "relations": 0},
     "lint": [{"code": "orphan_entity", "count": 2, "sample": []}],
 }
-UNREACHABLE = {**NOT_READY, "reachable": False, "error": "connection refused", "counts": {}, "lint": []}
+UNREACHABLE = {
+    **NOT_READY,
+    "reachable": False,
+    "error": "connection refused",
+    "error_code": "store_unreachable",
+    "counts": None,
+    "lint": [],
+}
 PAGE = {"items": [ANN, KNOWS], "next_cursor": "c1"}
 PREF = {"id": "preference:1", "subject_entity": "person:ann", "key": "editor", "value_entity": "tool:x"}
 SOURCE = {
@@ -85,6 +92,13 @@ SOURCE = {
     "versions": [],
 }
 DROPPED = {"namespace": "default", "dry_run": False, "entities": 2, "relations": 1, "sources": 1, "source_versions": 1}
+DOCTOR = {
+    "ok": False,
+    "checks": [
+        {"name": "settings", "status": "ok", "detail": "every setting is valid", "fix": None},
+        {"name": "store", "status": "fail", "detail": "refused", "fix": "start it"},
+    ],
+}
 DELETED = {"deleted_entities": 1, "deleted_relation_versions": 0, "warnings": []}
 
 
@@ -129,6 +143,8 @@ DELETED = {"deleted_entities": 1, "deleted_relation_versions": 0, "warnings": []
         (DELETED, {"quiet": True}, ""),
         (SOURCE, {}, None),
         (SOURCE, {"quiet": True}, "source:s1"),
+        (DOCTOR, {}, "ok    settings: every setting is valid\nfail  store: refused\n      fix: start it"),
+        (DOCTOR, {"quiet": True}, "fail  store: refused\n      fix: start it"),
         (DROPPED, {}, None),
         (DROPPED, {"quiet": True}, ""),
     ],
@@ -189,7 +205,7 @@ def test_cli_prints_text_summaries_quiet_ids_and_colored_errors(capsys, monkeypa
     assert (main([*store, "entity", "list"]), capsys.readouterr().out) == (0, "person:ann  Ann  (Person)\n")
     monkeypatch.setenv("SELFGRAPH_OUTPUT", "pretty")
     assert main([*store, "search", "Ann"]) == 2
-    message = "output must be one of auto, json, text, got 'pretty'"
+    message = "output must be one of auto, json, text, got 'pretty' (from SELFGRAPH_OUTPUT)"
     assert capsys.readouterr().err == cli_error("invalid_setting", message, "selfgraph search", "output")
     with pytest.raises(ValidationError, match="output must be one of"):
         output_mode(None, "pretty", True)

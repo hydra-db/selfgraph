@@ -5,7 +5,7 @@ import pytest
 from helpers import mcp_session, run, unique_ns
 
 import selfgraph.mcp.server as srv
-from selfgraph.cli import main
+from selfgraph.cli import build_parser, main
 from selfgraph.errors import ValidationError
 from selfgraph.runtime import GraphSettings, check_settings, settings_from_env
 
@@ -42,6 +42,9 @@ def test_cli_read_only_flag_and_bad_variable(capsys, monkeypatch):
     assert main(["--store", "kuzu", "--uri", "x.kuzu", "mcp", "--read-only"]) == 0
     assert main(["--store", "kuzu", "--uri", "x.kuzu", "mcp"]) == 0
     assert [s.read_only for s in seen] == [True, False]
+    monkeypatch.setenv("SELFGRAPH_READ_ONLY", "1")
+    assert main(["--store", "kuzu", "--uri", "x.kuzu", "mcp", "--no-read-only"]) == 0
+    assert seen[-1].read_only is False and build_parser().parse_args(["studio", "--no-read-only"]).read_only is False
     monkeypatch.setenv("SELFGRAPH_READ_ONLY", "maybe")
     for command in ("version", "mcp"):
         assert main(["--store", "kuzu", "--uri", "x.kuzu", command]) == 2
@@ -51,7 +54,7 @@ def test_cli_read_only_flag_and_bad_variable(capsys, monkeypatch):
 @needs_mcp
 def test_read_only_server_lists_only_reads_and_refuses_writes():
     with mcp_session(prefix="ro"):
-        assert len(run(srv.build_server().list_tools())) == 63
+        assert len(run(srv.build_server().list_tools())) == 69
         assert not run(srv.build_server().call_tool("check_readiness", {})).is_error
         assert srv.build_server().instructions == srv.INSTRUCTIONS
     try:
@@ -59,7 +62,7 @@ def test_read_only_server_lists_only_reads_and_refuses_writes():
             server = srv.build_server()
             listed = run(server.list_tools())
             names = {t.name for t in listed}
-            assert len(names) == 30 and {"list_namespaces", "retrieve", "check_citations"} <= names
+            assert len(names) == 32 and {"list_namespaces", "retrieve", "check_citations"} <= names
             assert not names & {
                 "insert_facts",
                 "create_entity",
@@ -73,7 +76,8 @@ def test_read_only_server_lists_only_reads_and_refuses_writes():
                 t.annotations.model_dump(by_alias=True)["readOnlyHint"] or t.name == "use_namespace" for t in listed
             )
             assert server.instructions == srv.READ_ONLY_INSTRUCTIONS != srv.INSTRUCTIONS
-            assert server.instructions.startswith(srv.INSTRUCTIONS) and "read-only" in server.instructions
+            assert "check_answerable" in server.instructions and "read-only" in server.instructions
+            assert "insert_text" in srv.INSTRUCTIONS and "insert_text" not in server.instructions
             for name in ("insert_facts", "delete_entity", "maintenance_prune"):
                 result = run(server.call_tool(name, {}))
                 assert result.is_error
@@ -301,7 +305,9 @@ def test_pinned_server_does_not_name_similar_namespaces():
                 built = server.build_server()
                 ready = run(built.call_tool("check_readiness", {})).structured_content
                 assert ready.get("lint", []) == (
-                    [{"code": "similar_namespace", "count": 1, "sample": [held]}] if named else []
+                    [{"code": "similar_namespace", "severity": "warning", "count": 1, "sample": [held]}]
+                    if named
+                    else []
                 )
                 found = run(built.call_tool("retrieve", {"query": "Ann"})).structured_content
                 assert (found["reason"], found.get("similar")) == ("empty_graph", [held] if named else None)

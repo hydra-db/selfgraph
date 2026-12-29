@@ -11,10 +11,11 @@ import {
   DEFAULT_SETTINGS,
   type Entity,
   type Extractor,
+  type JsonObject,
   type SelfGraph,
   ValidationError,
 } from "../src/index.js";
-import { callTool, close, configure } from "../src/mcp.js";
+import { boundedImpact, callTool, close, configure } from "../src/mcp.js";
 import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempDir, tempKuzu, uniqueNs } from "./helpers.js";
 
 const STATS = "stats.py\ntotal 1 2\navg 5 6 total\nhelper 8 12\nhelper.inner 9 10 total\n";
@@ -35,7 +36,7 @@ const RENAMED =
 function facts(text: string) {
   const [path, ...rows] = text.split("\n").filter(Boolean) as [string, ...string[]];
   const fileId = `file:${path}`;
-  const entities: Array<{ id: string; type: string; name: string; properties: Record<string, unknown> }> = [
+  const entities: Array<{ id: string; type: string; name: string; properties: JsonObject }> = [
     { id: fileId, type: "File", name: path, properties: { path } },
   ];
   const relations: Array<{ from_entity: string; type: string; to_entity: string }> = [];
@@ -131,6 +132,22 @@ function suite(spec: StoreSpec): void {
     expect(result.notices[1]!.message).toBe(
       "the lines deleted after line 2 were in no declaration, so the file stands for them",
     );
+  });
+
+  it("places a deleted declaration in a past read where it was by then", async () => {
+    const g = await graph();
+    const index = (rows: string) =>
+      g.insert.text(`stats.py\ntotal 1 2\n${rows}`, { source_id: "stats.py", replace_source: true });
+    const { created_at: gone } = await index("");
+    expect((await g.entities.get("function:stats.py:helper"))!.properties).toEqual({});
+    await new Promise((done) => setTimeout(done, 5));
+    await index("helper 20 24\n");
+    await index("avg 5 6\n");
+    const cut = (at: number) => `--- a/stats.py\n+++ b/stats.py\n@@ -${at},5 +3,0 @@\n${"-x\n".repeat(5)}`;
+    const deleted = async (at: number, as_of: Date | null) => (await g.code.changeImpact(cut(at), { as_of })).deleted;
+    expect(await deleted(8, gone)).toEqual(["function:stats.py:helper", "function:stats.py:helper.inner"]);
+    expect(await deleted(20, gone)).toEqual([]);
+    expect(await deleted(20, null)).toEqual(["function:stats.py:helper"]);
   });
 
   it("counts a renamed file as changed and its old declarations as deleted", async () => {
@@ -290,6 +307,21 @@ describe("change impact from the CLI and MCP", () => {
     const bad = cli(["code", "impact", "--since", "nope"]);
     expect(bad.code).toBe(2);
     expect(bad.err).toMatch(/git diff .* failed: /);
+  });
+
+  it("prints one page of deleted ids and notices unless --full-result", () => {
+    const deleted = Array.from({ length: 60 }, (_, i) => `function:stats.py:f${i}`);
+    const notices = deleted.map((message) => ({ code: "unknown_path", message }));
+    const result = () => ({ changed: [], reached: [], deleted, notices, truncated: false });
+    expect(boundedImpact(result())).toEqual({
+      changed: [],
+      reached: [],
+      deleted: deleted.slice(0, 50),
+      notices: notices.slice(0, 50),
+      counts: { changed: 0, reached: 0, deleted: 60, notices: 60 },
+      truncated: true,
+    });
+    expect(boundedImpact(result(), true)).toEqual(result());
   });
 
   it.runIf(available("python"))("names the files whose present text is not indexed on a work tree diff", () => {

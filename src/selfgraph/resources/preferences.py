@@ -7,6 +7,7 @@ from typing import Any
 from typing_extensions import Unpack
 
 from .. import _ops
+from .._execution import _store_call
 from ..errors import NotFoundError
 from ..ids import _canonical_id, preference_key
 from ..models import (
@@ -46,7 +47,7 @@ class Preferences(Resource):
 
         The preference retires its current opposite stance on the same subject, key, and value with a
         "preference_superseded" warning, and gets a "preference_value_changed" warning when the subject's key holds
-        other values with the same stance. Use content.upsert_facts for idempotent upserts.
+        other values with the same stance. Use insert.facts for idempotent upserts.
 
         @param options (Any): extra option names to reject.
         @return (Preference): the created preference.
@@ -79,6 +80,7 @@ class Preferences(Resource):
         log_schema_warnings(found)
         return pref
 
+    @_store_call
     async def get(
         self,
         id: str,
@@ -99,6 +101,7 @@ class Preferences(Resource):
         at = await self._c._read_at(as_of, known_at)
         return await _ops.get_preference(await self._c._reader(), self._c.namespace, id, at)
 
+    @_store_call
     async def list(
         self,
         subject_entity: str | None = None,
@@ -147,6 +150,7 @@ class Preferences(Resource):
         check_options("preferences.iterate", options, ["key", "stance", "limit"])
         return paginate(self.list, subject_entity=subject_entity, key=key, stance=stance, limit=limit)
 
+    @_store_call
     async def versions(self, id: str, *, newest_first: bool = True, **options: Unpack[_NoOptions]) -> list[Preference]:
         """List every version of a preference, retired ones included.
 
@@ -179,8 +183,8 @@ class Preferences(Resource):
         None keeps a field; name it in clear to remove its value instead.
 
         This is a read-modify-write, serialized per preference on the transactional
-        backends (Neo4j, Memgraph). The auto-commit backends (HydraDB, Kuzu, FalkorDB) run one
-        write at a time per graph object, so concurrent updates in one process all apply;
+        backends (Neo4j, Memgraph). The auto-commit backends (HydraDB, Kuzu, LadybugDB, FalkorDB)
+        run one write at a time per graph object, so concurrent updates in one process all apply;
         writers in separate processes are not serialized there and can lose updates.
 
         @param id (str): the preference id.
@@ -226,6 +230,8 @@ class Preferences(Resource):
 
     async def delete(self, id: str, **options: Unpack[_NoOptions]) -> DeleteResult:
         """Delete a preference and every version of it.
+
+        The opposite stance it retired is current again when a current source or a hand write still states it.
 
         @param id (str): the preference id.
         @return (DeleteResult): the count of preference versions removed; raises NotFoundError when the id is unknown.

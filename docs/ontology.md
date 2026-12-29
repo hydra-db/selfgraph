@@ -26,11 +26,29 @@ schema = Schema(
 )
 ```
 
+```typescript
+import type { Schema } from "@hydradb/selfgraph";
+
+const schema = {
+  entities: [
+    {
+      name: "Company",
+      description: "an organization that employs people",
+      synonyms: ["employer", "firm"],
+      certified: true,
+      mappings: [{ table: "crm.accounts" }],
+      definitions: [{ name: "headcount", expression: "count(Person)", synonyms: ["staff size"] }],
+    },
+  ],
+  relations: [{ type: "WORKS_AT", synonyms: ["employed by"] }],
+} satisfies Schema;
+```
+
 | Field | On | Meaning |
 |-------|----|---------|
-| `synonyms` | entity types, relation types, definitions | Other words a question may use for the term. |
+| `synonyms` | entity types, relation types, definitions | Other words a question may use for the term. A blank synonym, or one with no word other than a stopword such as `the`, is refused. |
 | `certified` | entity types, relation types, definitions | `True` once a person has reviewed it. Default `False`. |
-| `mappings` | entity types | Where the term's data lives: a `source`, or a `table` and `column`. |
+| `mappings` | entity types | Where the term's data lives: a `source`, or a `table` and an optional `column`. A mapping with neither a `source` nor a `table` is refused. |
 | `definitions` | entity types | A named, reusable `expression`, such as a metric, with a `description`. |
 
 **Synonyms and aliases differ.** An [alias](schema.md#defining-one) is rewritten
@@ -43,9 +61,12 @@ expression or connect to a mapped table.
 ## Grounding a question
 
 [`check_answerable`](trust.md#check_answerable) matches a question against these
-terms before an agent answers:
+terms before an agent answers. The graph needs the `schema` from above:
 
 ```python
+from selfgraph import SelfGraph, SQLiteStore
+
+graph = SelfGraph(store=SQLiteStore(":memory:"), schema=schema)
 await graph.insert.facts({"entities": [{"name": "Acme", "type": "Company"}]})
 report = await graph.check_answerable("What is the staff size of the firm Acme by ad spend?")
 report.terms    # staff size -> headcount (definition), firm -> Company (type, certified), acme -> company:acme
@@ -53,10 +74,21 @@ report.missing  # ["ad", "spend"]
 report.verdict  # "partial"
 ```
 
+```typescript
+import { SelfGraph, SQLiteStore } from "@hydradb/selfgraph";
+
+const graph = new SelfGraph(new SQLiteStore(":memory:"), { schema });
+await graph.insert.facts({ entities: [{ name: "Acme", type: "Company" }] });
+const report = await graph.checkAnswerable("What is the staff size of the firm Acme by ad spend?");
+report.terms; // staff size -> headcount (definition), firm -> Company (type, certified), acme -> company:acme
+report.missing; // ["ad", "spend"]
+report.verdict; // "partial"
+```
+
 Types, definitions, and relation types match by name, alias, and synonym,
 ignoring case and a plain plural ending, so `employers` matches `Company`
 through the synonym `employer`. A multi-word form such as `staff size` is one
-term. Two entity types cannot share a synonym, and a synonym cannot be another
+term, and a question matches it word by word, so `staff-size` matches too. Two entity types cannot share a synonym, and a synonym cannot be another
 type's name or alias: the schema is rejected, as it is for aliases. A match
 through a certified term is marked `certified`. A term counts only when the
 graph holds something of it, here the company Acme; a term only the schema
@@ -82,6 +114,21 @@ schema = Schema.from_tables(
         {"name": "sales.invoices", "columns": [{"name": "invoice_date", "type": "date"}]},
     ]
 )
+```
+
+```typescript
+import { fromTables } from "@hydradb/selfgraph";
+
+const drafted = fromTables([
+  {
+    name: "sales.invoice_lines",
+    columns: [
+      { name: "invoice_id", type: "bigint", references: "sales.invoices" },
+      { name: "extended_price", type: "numeric", nullable: false },
+    ],
+  },
+  { name: "sales.invoices", columns: [{ name: "invoice_date", type: "date" }] },
+]);
 ```
 
 | Input | Becomes |

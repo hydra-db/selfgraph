@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { beforeAll, describe, expect, it } from "vitest";
@@ -9,15 +9,18 @@ import {
   type Embedder,
   type Entity,
   type Extractor,
+  type FactsInput,
   KuzuStore,
   type LLMClient,
   Neo4jStore,
   type Readiness,
   type Relation,
+  type RelationListOptions,
   SelfGraph,
   type SelfGraphOptions,
   StoreError,
 } from "../src/index.js";
+import { pyRepr } from "../src/internal/py.js";
 import { callTool, close, configure } from "../src/mcp.js";
 import { answerability, HUB_DEGREE, pprRank } from "../src/retrieval.js";
 import { checkedCypher, cypherEtypes, DEFAULT_SETTINGS } from "../src/runtime.js";
@@ -92,6 +95,7 @@ const relation = (id: string, from: string, to: string): Relation => ({
   invalidated_at: null,
   invalidated_by: null,
   invalidated_known_at: null,
+  invalidated_reason: null,
   source_count: 0,
   relevance: null,
   relevance_at: null,
@@ -125,6 +129,13 @@ function suite(spec: StoreSpec): void {
     await expect(g.checkAnswerable("  ")).rejects.toThrow("question must be a non-empty string");
   });
 
+  it("keeps a name stored later as one term", async () => {
+    const g = open();
+    await g.entities.create("Ann Lee", "Person");
+    const report = await g.checkAnswerable("Where is Ann Lee?", { as_of: "1999-01-01" });
+    expect(report.missing_information).toEqual([{ reason: "stored_later", terms: ["ann lee"], suggestion: null }]);
+  });
+
   it("finds a term in a stored property value, and says what is missing and ambiguous", async () => {
     const g = open({ schema: { entities: [{ name: "Person" }, { name: "Invoice" }] } });
     await g.insert.facts({
@@ -140,15 +151,106 @@ function suite(spec: StoreSpec): void {
     ]);
     const apart = await g.checkAnswerable("x", { terms: ["zeta", "south wing"] });
     expect(apart.verdict).toBe("uncertain");
-    expect(apart.missing_information).toEqual([{ reason: "not_connected", terms: ["zeta", "south wing"] }]);
+    expect(apart.missing_information).toEqual([
+      { reason: "not_connected", terms: ["zeta", "south wing"], suggestion: null },
+    ]);
     const report = await g.checkAnswerable("x", { terms: ["Ann", "Invoice", "churn"] });
     expect(report.missing_information).toEqual([
-      { reason: "schema_only", terms: ["Invoice"] },
-      { reason: "not_stored", terms: ["churn"] },
+      { reason: "schema_only", terms: ["Invoice"], suggestion: null },
+      { reason: "not_stored", terms: ["churn"], suggestion: null },
     ]);
     expect(report.ambiguities.map((a) => [a.term, a.count, a.entities.map((e) => e.name)])).toEqual([
       ["Ann", 2, ["Ann Lee", "Ann Wu"]],
     ]);
+  });
+
+  const berlin = async () => {
+    const g = open();
+    await g.insert.facts(
+      {
+        entities: [
+          { name: "Ann", type: "Person" },
+          { name: "Bob", type: "Person", aliases: ["Robert"] },
+          { name: "Acme", type: "Company" },
+          { name: "Berlin", type: "City" },
+          { name: "Still", type: "Band" },
+        ],
+        relations: [
+          { from_entity: "person:ann", type: "WORKS_AT", to_entity: "company:acme" },
+          { from_entity: "person:bob", type: "WORKS_AT", to_entity: "company:acme" },
+          { from_entity: "person:bob", type: "LIVES_IN", to_entity: "city:berlin" },
+        ],
+      },
+      { schema_mode: "off" },
+    );
+    return g;
+  };
+
+  it("drops function words that spell no stored name", async () => {
+    const g = await berlin();
+    for (const [question, missing] of [
+      ["Which people work at Acme?", []],
+      ["Did Ann ever work at Acme?", []],
+      ["Does each person work at Acme?", []],
+      ["Does Ann not work at Acme, or else Bob, and is she still there now, only then or before?", []],
+      ["Wer ist bei Acme?", []],
+      ["Où travaille Ann ?", ["travaille"]],
+      ["Did May join Acme?", ["may", "join"]],
+      ["Could May work at Acme, or may Ann?", ["may"]],
+    ] as Array<[string, string[]]>) {
+      expect((await g.checkAnswerable(question)).missing, question).toEqual(missing);
+    }
+    expect((await g.checkAnswerable("who is still")).terms.map((t) => [t.term, t.status])).toEqual([
+      ["still", "entity"],
+    ]);
+  });
+
+  it("reports hops, what matched, and a close name", async () => {
+    const g = await berlin();
+    const direct = await g.checkAnswerable("Does Ann work at Acme?");
+    const chain = await g.checkAnswerable("Does Ann live in Berlin?");
+    expect([direct.verdict, direct.hops, chain.verdict, chain.hops]).toEqual(["answerable", 1, "answerable", 3]);
+    expect((await g.checkAnswerable("Where does Ann work?")).hops).toBeNull();
+    const report = await g.checkAnswerable("Where does Robert work with Ann?");
+    expect(report.terms.map((t) => [t.term, t.matched])).toEqual([
+      ["robert", "alias"],
+      ["work", null],
+      ["ann", "name"],
+    ]);
+    expect((await g.checkAnswerable("Where does Annn work?")).missing_information).toEqual([
+      { reason: "not_stored", terms: ["annn"], suggestion: "Ann" },
+    ]);
+    expect((await g.checkAnswerable("Where does Ann sleep?")).missing_information).toEqual([
+      { reason: "not_stored", terms: ["sleep"], suggestion: null },
+    ]);
+  });
+
+  it("suggests a close name in another alphabet", async () => {
+    const g = open();
+    const [maria, ivan] = ["\u039c\u03b1\u03c1\u03b9\u03b1", "\u0418\u0432\u0430\u043d"];
+    for (const name of [maria!, ivan!, "Bob"]) await g.entities.create(name, "Person");
+    const asked = ["\u03bc\u03b1\u03c1\u03b1", "\u0438\u0432\u043e\u043d", "Bobb", "BOBB"];
+    const report = await g.checkAnswerable("x", { terms: asked });
+    expect(report.missing_information.map((m) => [m.terms, m.suggestion])).toEqual([
+      [[asked[0]], maria],
+      [[asked[1]], ivan],
+      [["Bobb"], "Bob"],
+      [["BOBB"], "Bob"],
+    ]);
+  });
+
+  it("matches people as written and as person", async () => {
+    const verdicts: string[][] = [];
+    for (const [name, synonyms] of [
+      ["Employee", ["people"]],
+      ["People", []],
+      ["Person", []],
+    ] as [string, string[]][]) {
+      const g = open({ schema: { entities: [{ name, synonyms }] } });
+      await g.entities.create("Ann", name);
+      verdicts.push([name, (await g.checkAnswerable("Which people?")).verdict]);
+    }
+    expect(verdicts).toEqual(["Employee", "People", "Person"].map((name) => [name, "answerable"]));
   });
 
   it("keeps a number with a decimal or group separator whole", async () => {
@@ -479,7 +581,16 @@ function suite(spec: StoreSpec): void {
       ]);
       expect((await g.relations.list({ from_entity: "person:ann" })).items.map((r) => r.id)).toEqual([newer.id]);
       expect((await g.retrieve("Ann")).context).not.toContain("[conflict]");
-      await expect(g.relations.certify(old.id, { by: " " })).rejects.toThrow("certified_by must be a non-empty string");
+      for (const [given, field] of [
+        [{ by: " " }, "by"],
+        [{ by: null as never }, "by"],
+        [{ by: "hr", note: " " }, "note"],
+      ] as const) {
+        await expect(g.relations.certify(old.id, given)).rejects.toMatchObject({
+          field,
+          message: expect.stringMatching(new RegExp(`^${field} must be a non-empty string`)),
+        });
+      }
       await expect(g.relations.certify("relation:missing", { by: "hr" })).rejects.toThrow("does not exist");
     }
   });
@@ -689,9 +800,16 @@ function suite(spec: StoreSpec): void {
     expect((await g.readiness()).lint.map((i) => i.code)).toContain("unsupported_fact");
   });
 
+  it("reports the tiers of the graph", async () => {
+    const plain = open();
+    expect((await plain.readiness()).tiers).toEqual(plain.tiers);
+    expect(plain.tiers.extraction).toBe("regex");
+    expect((await open({ llm: judge }).readiness()).tiers.extraction).toBe("llm");
+  });
+
   it("lints stored facts that break a schema added later", async () => {
     const g = open();
-    const facts = {
+    const facts: FactsInput = {
       entities: [
         { type: "Person", name: "Ann", properties: { age: "unknown" } },
         { type: "Person", name: "Bob" },
@@ -727,6 +845,19 @@ function suite(spec: StoreSpec): void {
     expect((await g.readiness()).lint.map((i) => i.code)).toEqual(["unresolved_placeholder"]);
   });
 
+  it("counts a placeholder under its stored type and rates each lint", async () => {
+    const g = open();
+    await g.entities.create("Ann Lee", "Person");
+    const knows = { from_entity: "person:bob", type: "KNOWS", to_entity: "person:ann-lee" };
+    await g.insert.facts({ relations: [knows] }, { placeholders: true });
+    const report = await g.readiness();
+    expect(report.counts!.entity_types).toEqual({ Person: 2 });
+    expect(Object.fromEntries(report.lint.map((i) => [i.code, i.severity]))).toEqual({
+      unsupported_fact: "warning",
+      unresolved_placeholder: "warning",
+    });
+  });
+
   it("excludes scheduled decisions from readiness counts before their event time", async () => {
     const g = open();
     const alice = await g.entities.create("Alice", "Person");
@@ -735,7 +866,7 @@ function suite(spec: StoreSpec): void {
     const bob = await g.entities.create("Bob", "Person");
     await g.decisions.create("Move office", { actor_entity: bob.id, event_time: "2099-01-01" });
     const report = await g.readiness();
-    expect(report.counts.decisions).toBe(1);
+    expect([report.error_code, report.counts?.decisions]).toEqual([null, 1]);
     expect(report.lint.filter((i) => i.code === "orphan_entity")).toEqual([]);
     expect((await g.decisions.list()).items.map((d) => d.title).sort()).toEqual([
       "Move office",
@@ -849,6 +980,48 @@ function suite(spec: StoreSpec): void {
     expect((await g.entities.delete("company:globex")).warnings).toEqual([]);
   });
 
+  it("filters a relation list by certified and keeps a note with the mark", async () => {
+    const g = await employment();
+    const types = ["ADVISES", "FOUNDED", "OWNS", "WORKS_AT"];
+    const facts = types.map((type) => ({ ...worksAt("person:ann", "company:acme", 2024), type }));
+    const ids = (await g.insert.facts({ relations: facts })).relations.map((r) => r.id).sort();
+    for (const rid of [ids[1]!, ids[3]!])
+      await g.relations.certify(rid, { by: "hr", note: "Signed contract.\nPage 2." });
+    const before = new Date();
+    const same = await g.relations.certify(ids[1]!, { by: "hr" });
+    expect(same.certifications.map((c) => c.note)).toEqual(["Signed contract.\nPage 2."]);
+    const renewed = await g.relations.certify(ids[1]!, { by: "hr", note: "Checked again." });
+    expect(renewed.certifications.map((c) => c.note)).toEqual(["Signed contract.\nPage 2.", "Checked again."]);
+    await g.relations.uncertify(ids[3]!);
+
+    const listed = async (options: RelationListOptions) => {
+      const first = await g.relations.list({ limit: 1, ...options });
+      const cursor = first.next_cursor;
+      const rest = cursor === null ? [] : (await g.relations.list({ limit: 5, ...options, cursor })).items;
+      return [...first.items, ...rest].map((r) => r.id);
+    };
+    expect(await listed({ certified: true })).toEqual([ids[1]]);
+    expect(await listed({ certified: false })).toEqual([ids[0], ids[2], ids[3]]);
+    expect(await listed({ certified: true, include_invalidated: true })).toEqual([ids[1]]);
+    expect(await listed({ certified: true, known_at: before })).toEqual([ids[1], ids[3]]);
+    const every = [];
+    for await (const r of g.relations.iterate({ certified: true })) every.push(r.id);
+    expect(every).toEqual([ids[1]]);
+    const cursor = (await g.relations.list({ certified: false, limit: 1 })).next_cursor;
+    await expect(g.relations.list({ certified: true, cursor })).rejects.toThrow("was returned for other filters");
+    await expect(g.relations.list({ certified: "yes" as never })).rejects.toThrow("certified must be a boolean");
+  });
+
+  it("names who certified a relation a merge would change", async () => {
+    const g = await employment();
+    const rel = (await g.insert.facts({ relations: [worksAt("person:ann", "company:acme", 2024)] })).relations[0]!;
+    await g.relations.certify(rel.id, { by: "ops" });
+    await g.entities.create("Ann Lee", "Person");
+    await expect(g.entities.merge("person:ann-lee", "person:ann")).rejects.toThrow(
+      `relation ${rel.id} is certified by 'ops', and merging 'person:ann' into 'person:ann-lee' would change it`,
+    );
+  });
+
   it("refuses to rename an endpoint of a certified relation", async () => {
     const g = await employment();
     const rel = (await g.insert.facts({ relations: [worksAt("person:ann", "company:acme", 2024)] })).relations[0]!;
@@ -857,7 +1030,7 @@ function suite(spec: StoreSpec): void {
       code: "relation_certified",
       field: "name",
       message: expect.stringContaining(
-        `relation ${rel.id} is certified, and renaming 'company:acme' to 'Globex Holdings' would change it`,
+        `relation ${rel.id} is certified by 'hr', and renaming 'company:acme' to 'Globex Holdings' would change it`,
       ),
     });
     await expect(
@@ -904,7 +1077,7 @@ function suite(spec: StoreSpec): void {
     const mergeId = res.merges[0]!.id;
     const rid = res.relations[0]!.id;
     await g.relations.certify(rid, { by: "hr" });
-    await expect(g.entities.unmerge(mergeId)).rejects.toThrow(`relation ${rid} is certified`);
+    await expect(g.entities.unmerge(mergeId)).rejects.toThrow(`relation ${rid} is certified by 'hr', and unmerging`);
     await g.relations.uncertify(rid);
     const gone = await g.insert.text("ann KNOWS bob", { source_id: "hr", event_time: utc(2025), replace_source: true });
     expect(gone.source_diff!.retired).toEqual([rid]);
@@ -1344,14 +1517,34 @@ describe("readiness of an unreachable store", () => {
     const run = runCli(["--store", "neo4j", "--uri", "bolt://127.0.0.1:1", "readiness"], {
       env: { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined, SELFGRAPH_AUTH: "neo4j:x" },
     });
-    expect([run.code, (run.out as Readiness).reachable]).toEqual([1, false]);
+    const out = run.out as Readiness;
+    expect([run.code, out.reachable, out.error_code, out.counts]).toEqual([1, false, "store_unreachable", null]);
+  });
+
+  it("reports a missing store file from the CLI and creates nothing", () => {
+    const path = join(tempDir("sg-ready-"), "typo.kuzu");
+    const run = runCli(["--store", "kuzu", "--uri", path, "--level", "light", "readiness"], {
+      env: { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined },
+    });
+    const report = run.out as Readiness;
+    expect(report.tiers).toEqual(new SelfGraph(new Neo4jStore("bolt://127.0.0.1:1"), { level: "light" }).tiers);
+    expect([run.code, report.reachable, report.error_code, report.counts, report.error]).toEqual([
+      1,
+      false,
+      "database_not_found",
+      null,
+      `no store exists at ${pyRepr(path)}; the first save creates it, so check the path if it should hold data`,
+    ]);
+    expect(existsSync(path)).toBe(false);
   });
 
   it("reports it instead of throwing", async () => {
     const g = new SelfGraph(new Neo4jStore("bolt://127.0.0.1:1", { auth: ["neo4j", "x"] }));
     const report = await g.readiness();
     expect([report.ready, report.reachable, report.store]).toEqual([false, false, "Neo4jStore"]);
+    expect([report.error_code, report.counts]).toEqual(["store_unreachable", null]);
     expect(report.error).toContain("127.0.0.1:1");
+    expect(report.tiers).toEqual(g.tiers);
     await g.close();
   });
 });
@@ -1389,13 +1582,15 @@ describe("agent trust over the CLI and MCP", () => {
     const ontology = join(dir, "ann.json");
     writeFileSync(ontology, JSON.stringify({ ...ANN_AT_ACME, relations: [worksAt("person:ann", "company:acme")] }));
     const rel = (cli(["insert", "facts", ontology]).out as { relations: Array<{ id: string }> }).relations[0]!;
-    expect((cli(["readiness"]).out as Readiness).counts.relation_types).toEqual({ WORKS_AT: 1 });
+    const ready = cli(["readiness"]).out as Readiness;
+    expect([ready.error_code, ready.counts?.relation_types]).toEqual([null, { WORKS_AT: 1 }]);
     expect((cli(["check-answerable", "where", "does", "Ann", "work"]).out as { verdict: string }).verdict).toBe(
       "answerable",
     );
     expect(
       (cli(["check-answerable", "x", "--term", "Ann", "--term", "churn"]).out as { missing: string[] }).missing,
     ).toEqual(["churn"]);
+    expect((cli(["check-answerable", "--term", "Ann"]).out as { verdict: string }).verdict).toBe("answerable");
     expect((cli(["relation", "certify", rel.id, "--by", "hr"]).out as { certified_by: string }).certified_by).toBe(
       "hr",
     );

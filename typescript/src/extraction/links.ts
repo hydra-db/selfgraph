@@ -1,5 +1,5 @@
 import { posix } from "node:path";
-import { CLOSING, FENCE, FENCE_END, HEADING, LIST } from "../chunking.js";
+import { FENCE, FENCE_END, HEADING, LIST, withoutClosing } from "../chunking.js";
 import { maskUri, ValidationError } from "../errors.js";
 import { stem as exportStem } from "../export.js";
 import { canonicalEntityId, contentHash, entityId, normalizeRelType, normalizeText } from "../ids.js";
@@ -263,7 +263,7 @@ function parseNote(text: string, stem: string, schema: ParsedSchema | null): [No
   }
   const body = blocks(rows, first, exported);
   if (!title) title = body.map(([, r]) => HEADING.exec(r)).find((m) => m?.[1] === "#" && m[2])?.[2] ?? "";
-  const name = pyStrip(exported ? title : title.replace(CLOSING, "")) || stem;
+  const name = pyStrip(exported ? title : withoutClosing(title)) || stem;
   const { aliases = [], tags = [] } = data;
   const declared = data.type?.[0] ?? "Note";
   const given = data.id?.length ? canonicalEntityId(data.id[0]) : "";

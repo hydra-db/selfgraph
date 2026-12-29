@@ -30,6 +30,7 @@ from helpers import (
 
 import selfgraph
 import selfgraph.cli as cli_module
+from selfgraph._human import summary
 from selfgraph._serde import from_iso
 from selfgraph.cli import _USAGE_CODES, _metadata, build_parser, dispatch, main
 from selfgraph.errors import WARNING_HINTS, SelfGraphError, ValidationError, install_command
@@ -41,7 +42,15 @@ def test_namespaces_prints_the_store_namespaces_and_the_active_one(capsys):
     run(g.insert.facts(AB_FACTS))
     out = cli(g, ["namespaces"], capsys)
     assert out["active"] == g.namespace
-    assert {"namespace": g.namespace, "entities": 2, "relations": 1} in out["namespaces"]
+    counts = {"relation_history": 0, "preferences": 0, "preference_history": 0, "decisions": 0, "sources": 0}
+    assert {"namespace": g.namespace, "entities": 2, "relations": 1, **counts, "passages": 0} in out["namespaces"]
+
+
+def test_retrieve_note_names_the_namespace_and_the_store(capsys, tmp_path):
+    path = str(tmp_path / "empty.sqlite")
+    assert main(["--store", "sqlite", "--uri", path, "--namespace", "notes", "retrieve", "acme", "--context-only"]) == 0
+    note = "note: retrieve found no context: empty_graph (namespace 'notes' in store sqlite at "
+    assert f"{note}{path!r})\n" in capsys.readouterr().err
 
 
 def test_commands_that_found_or_did_nothing_say_so_on_stderr_and_quiet_hides_it(capsys, tmp_path):
@@ -89,6 +98,37 @@ def test_insert_facts_then_read(capsys, tmp_path):
     if RAW_CYPHER:
         query = "MATCH (e:Entity {id:'company:hydradb', ns:'default'}) RETURN e.id AS id"
         assert {"id": "company:hydradb"} in cli(g, ["query", query], capsys)["rows"]
+
+
+def test_insert_facts_reads_jsonl_in_batches(capsys, tmp_path):
+    g = new_graph()
+    rows = [
+        {"entities": [{"type": "Person", "name": "Ann"}]},
+        {"entities": [{"type": "Person", "name": "Bob"}]},
+        {"relations": [{"from_entity": "person:ann", "type": "KNOWS", "to_entity": "person:bob"}]},
+    ]
+    path = tmp_path / "facts.jsonl"
+    path.write_text("\n".join(json.dumps(r) for r in rows[:2]) + "\n\n" + json.dumps(rows[2]) + "\n", encoding="utf-8")
+    out = cli(g, ["insert", "facts", str(path), "--jsonl", "--batch-size", "2", "--source-id", "crm"], capsys)
+    assert out["status"] == "created"
+    assert [e["id"] for e in out["entities"]] == ["person:ann", "person:bob"]
+    assert len(out["relations"]) == 1 and out["outcomes"]["entities"]["created"] == 2
+    assert "entities: 2 created\nrelations: 1 created" in str(summary(out))
+    path.write_text(
+        json.dumps({"relations": [{**rows[2]["relations"][0], "to_entity": "person:zed"}]}), encoding="utf-8"
+    )
+    with pytest.raises(ValidationError, match="unknown references"):
+        cli(g, ["insert", "facts", str(path), "--jsonl"], capsys)
+    assert f"no line of {str(path)!r} was written" in capsys.readouterr().err
+    names = [json.dumps({"entities": [{"type": "Person", "name": n}]}) for n in ("Cy\u2028D", "Dee", "Eve")]
+    for bad in (b"{nope", b'{"entities": 1}', b'{"entities": [{"type": 1}]}', b'"\xff"'):
+        path.write_bytes("\n".join([*names, ""]).encode() + bad)
+        with pytest.raises(ValidationError):
+            cli(g, ["insert", "facts", str(path), "--jsonl", "--batch-size", "2"], capsys)
+        assert f"lines 1-2 of {str(path)!r} were written, but none after them" in capsys.readouterr().err
+    assert run(g.entities.get("person:dee")) and run(g.entities.get("person:eve")) is None
+    with pytest.raises(ValidationError, match="--replace-source cannot be used with --jsonl"):
+        cli(g, ["insert", "facts", str(path), "--jsonl", "--replace-source", "--source-id", "s"], capsys)
 
 
 def test_source_commands_list_get_retire_and_erase(capsys):
@@ -148,7 +188,7 @@ def test_relation_create_update_versions(capsys):
     t_entities(g, "a", "b")
     assert cli(g, ["relation", "create", "t:a", "KNOWS", "t:b", "--id", "relation:r1"], capsys)["id"] == "relation:r1"
     assert cli(g, ["relation", "update", "relation:r1", "--set", "weight=2"], capsys)["properties"]["weight"] == 2
-    assert [v["revision"] for v in cli(g, ["relation", "versions", "relation:r1"], capsys)] == [2, 1]
+    assert [v["revision"] for v in cli(g, ["relation", "versions", "relation:r1"], capsys)["items"]] == [2, 1]
 
 
 @skip_on_generic
@@ -264,6 +304,7 @@ def _subcommands(parser):
         (["--uri", ""], {}, "uri cannot be empty"),
         ([], {"SELFGRAPH_URI": ""}, "uri cannot be empty"),
         ([], {"SELFGRAPH_RESOLVER": "bogus"}, "resolver must be one of"),
+        ([], {"SELFGRAPH_EXTRACTION": "bogus"}, "got 'bogus' (from SELFGRAPH_EXTRACTION)"),
         ([], {"SELFGRAPH_SCHEMA_MODE": "bogus"}, "schema_mode must be one of"),
         (["--schema", '{"nodes": []}'], {}, "unknown key 'nodes' in schema"),
         (["--prompts", "/nonexistent/prompts.json"], {}, "cannot read '/nonexistent/prompts.json'"),
@@ -276,7 +317,7 @@ def _subcommands(parser):
         (
             [],
             {"SELFGRAPH_PROMPTS": '{"entities": {"system": "s", "user": "{text}"}}'},
-            "error[invalid_argument]: invalid prompts: entities.version: field required\n",
+            "error[invalid_argument]: invalid prompts: entities.version: field required (from SELFGRAPH_PROMPTS)\n",
         ),
         (["--instructions", "{nope"], {}, "invalid JSON in the inline instructions"),
         (["--instructions", "/nonexistent/instructions.json"], {}, "cannot read"),
@@ -467,6 +508,21 @@ def test_misspelt_env_warns_and_drop_namespace_refuses(capsys, monkeypatch, tmp_
     assert [n["namespace"] for n in json.loads(listing.out)["namespaces"]] == ["default", "work"]
     assert listing.err == (
         "warning: SELFGRAPH_READONLY is not a selfgraph setting and is ignored; did you mean 'SELFGRAPH_READ_ONLY'?\n"
+    )
+
+
+def test_mcp_warns_about_host_port_and_transport_variables(capsys, monkeypatch):
+    import selfgraph.mcp.server as srv
+
+    monkeypatch.setattr(srv, "run_stdio", lambda settings, **schedule: None)
+    for key in ("HOST", "PORT", "TRANSPORT"):
+        monkeypatch.setenv(f"SELFGRAPH_{key}", "x")
+    assert main(["--store", "kuzu", "--uri", "x.kuzu", "version"]) == 0
+    assert capsys.readouterr().err == ""
+    assert main(["--store", "kuzu", "--uri", "x.kuzu", "mcp"]) == 0
+    assert capsys.readouterr().err == "".join(
+        f"warning: SELFGRAPH_{key.upper()} is not a selfgraph setting and is ignored; did you mean '--{key}'?\n"
+        for key in ("host", "port", "transport")
     )
 
 
@@ -735,6 +791,16 @@ def test_schema_formats_default_to_neo4j_and_bare_schema_hints(capsys, tmp_path)
     captured = capsys.readouterr()
     assert json.loads(captured.out) is None
     assert "no schema set; pass --schema FILE or SELFGRAPH_SCHEMA" in captured.err
+
+
+def test_versions_print_one_page(capsys):
+    g = fresh_graph("cli-versions")
+    t_entities(g, "a", "b")
+    rel = cli(g, ["relation", "create", "t:a", "KNOWS", "t:b"], capsys)["id"]
+    pref = cli(g, ["preference", "create", "t:a", "likes", "t:b"], capsys)["id"]
+    for kind, record in (("relation", rel), ("preference", pref)):
+        out = cli(g, [kind, "versions", record], capsys)
+        assert ([v["id"] for v in out["items"]], out["next_cursor"]) == ([record], None)
 
 
 def test_updates_need_a_change_and_clear_named_fields(capsys):
@@ -1058,7 +1124,7 @@ def test_a_non_utf8_input_file_reports_a_coded_error(capsys, tmp_path):
     assert (
         f"error[invalid_argument]: cannot read {str(bad)!r}: not valid UTF-8; save the file as UTF-8 and try again"
     ) in err
-    assert "field: path" in err
+    assert "field: schema" in err
     assert "Traceback" not in err
 
 
@@ -1089,7 +1155,7 @@ def test_a_non_utf8_stdin_schema_reports_a_coded_error_under_surrogateescape():
     assert result.returncode == 2, result.stderr
     err = result.stderr.decode("utf-8", "replace")
     assert "error[invalid_argument]: cannot read '-': not valid UTF-8" in err
-    assert "field: path" in err
+    assert "field: schema" in err
     assert "Traceback" not in err
 
 
@@ -1169,7 +1235,9 @@ def test_typed_and_choice_flags_report_the_same_coded_error_as_typescript(capsys
     assert "usage:" not in err
 
 
-ENTITY_ACTIONS = "create, delete, evidence, find, get, list, merge, merges, retype, unmerge, update"
+ENTITY_ACTIONS = (
+    "create, delete, delete-many, evidence, find, get, list, merge, merges, retype, unmerge, update, update-many"
+)
 
 
 @pytest.mark.parametrize(
@@ -1327,7 +1395,9 @@ def test_evidence_commands_and_parity_flags(capsys, tmp_path):
     cli(g, ["relation", "update", "relation:ab", "--set", "w=2", "--evidence", evidence], capsys)
     quotes = {e["source_id"]: e["quote"] for e in cli(g, ["relation", "evidence", "relation:ab"], capsys)["items"]}
     assert quotes == {"s1": None, "s2": None, "doc-1": "A knows B"}
-    assert [v["revision"] for v in cli(g, ["relation", "versions", "relation:ab", "--oldest-first"], capsys)] == [1, 2]
+    assert [
+        v["revision"] for v in cli(g, ["relation", "versions", "relation:ab", "--oldest-first"], capsys)["items"]
+    ] == [1, 2]
     created = cli(g, ["relation", "create", "t:b", "LIKES", "t:a", "--evidence", f"[{evidence}]"], capsys)
     assert cli(g, ["relation", "evidence", created["id"]], capsys)["items"][0]["source_id"] == "doc-1"
     result = cli(g, ["retrieve", "who", "knows", "B", "--k", "5"], capsys)
@@ -1359,3 +1429,27 @@ def test_issue_1296_insert_text_skips_a_source_that_already_holds_the_text_unles
     again = cli(g, args, capsys)
     assert again["relations"] == [] and [w["code"] for w in again["warnings"]] == ["source_unchanged"]
     assert cli(g, [*args, "--force"], capsys)["relations"]
+
+
+def test_update_many_and_delete_many_change_several_items_in_one_call(capsys, tmp_path):
+    g = fresh_graph("cli-bulk")
+    run(g.insert.facts(AB_FACTS))
+    updates = json_file(tmp_path, "updates.json", [{"id": "t:a", "aliases": ["Ay"]}, {"id": "t:b", "aliases": ["Bee"]}])
+    assert [e["aliases"] for e in cli(g, ["entity", "update-many", updates], capsys)] == [["Ay"], ["Bee"]]
+    rel = json_file(tmp_path, "rel.json", [{"id": "relation:ab", "set_properties": {"since": 2020}}])
+    assert cli(g, ["relation", "update-many", rel], capsys)[0]["properties"]["since"] == 2020
+    assert cli(g, ["relation", "delete-many", "relation:ab", "relation:zz"], capsys)["deleted_relation_versions"] == 2
+    assert cli(g, ["entity", "delete-many", "t:a", "t:b", "t:zz"], capsys)["deleted_entities"] == 2
+
+
+def test_mcp_started_on_a_terminal_says_on_stderr_that_it_serves_over_stdio(capsys, monkeypatch):
+    from selfgraph.mcp import server
+
+    monkeypatch.setattr(server, "run_stdio", lambda settings, **schedule: None)
+    for tty in (True, False):
+        monkeypatch.setattr(sys.stdin, "isatty", lambda tty=tty: tty)
+        assert main(["--store", "kuzu", "--uri", "x.kuzu", "mcp"]) == 0
+    assert capsys.readouterr().err == (
+        "selfgraph mcp: serving MCP over stdio, waiting for a client on stdin; run `selfgraph install` to set up an "
+        "agent that starts it\n"
+    )

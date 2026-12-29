@@ -46,6 +46,17 @@ def test_name_and_alias_matches_ignore_case_and_rank_by_id():
     assert run(g.entities.find("Ann Le")) == []
 
 
+def test_a_declaration_comes_before_call_sites_with_its_name():
+    g = fresh_graph("find-callsite")
+    for i in range(12):
+        run(g.entities.create("connect", "CallSite", id=f"callsite:m{i:02}.py:connect"))
+    run(g.entities.create("connect", "Function", id="function:db.py:connect"))
+    assert [m.entity.id for m in run(g.entities.find("connect"))][:2] == [
+        "function:db.py:connect",
+        "callsite:m00.py:connect",
+    ]
+
+
 def test_type_filter_matches_a_schema_alias():
     g = graph(schema={"entities": [{"name": "Person", "aliases": ["Human"]}, {"name": "Company"}, {"name": "Project"}]})
     assert [m.entity.id for m in run(g.entities.find("ann", type="person"))] == ["person:ann", "person:ann-lee"]
@@ -228,13 +239,13 @@ def test_sync_client_finds_entities():
 
 def test_cli_entity_find(capsys, tmp_path):
     g = graph()
-    hits = cli(g, ["entity", "find", "ANN", "--type", "person"], capsys)
+    hits = cli(g, ["entity", "find", "ANN", "--type", "person"], capsys)["items"]
     assert [(m["entity"]["id"], m["matched"]) for m in hits] == [("person:ann", "name"), ("person:ann-lee", "alias")]
-    assert cli(g, ["entity", "find", "ann", "--limit", "1"], capsys)[0]["entity"]["id"] == "company:ann"
+    assert cli(g, ["entity", "find", "ann", "--limit", "1"], capsys)["items"][0]["entity"]["id"] == "company:ann"
     run(g.entities.update("person:ann", external_ids={"crm": "42"}))
-    by_id = cli(g, ["entity", "find", "--external-id", "crm=42"], capsys)
+    by_id = cli(g, ["entity", "find", "--external-id", "crm=42"], capsys)["items"]
     assert [(m["entity"]["id"], m["matched"]) for m in by_id] == [("person:ann", "external_id")]
-    fuzzy = cli(g, ["entity", "find", "Jonathon Smithers", "--fuzzy"], capsys)
+    fuzzy = cli(g, ["entity", "find", "Jonathon Smithers", "--fuzzy"], capsys)["items"]
     assert [m["matched"] for m in fuzzy] == ["similarity"]
     assert kuzu_main(tmp_path, "entity", "find", "ann", "--limit", "0") == 2
     assert "limit must be >= 1, got 0" in capsys.readouterr().err
