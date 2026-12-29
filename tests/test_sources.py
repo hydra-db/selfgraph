@@ -531,13 +531,15 @@ def test_2128_sources_erase_tells_an_earlier_value_from_the_same_one_written_lat
 
 
 @pytest.mark.parametrize("deleted", [False, True])
-def test_2128_sources_erase_leaves_no_value_once_every_source_that_stated_it_is_erased(deleted):
-    g = fresh_graph(f"sources-erase-in-turn-{deleted}")
-    for source, desk in (("wiki", "2"), ("sap", "S8"), ("sap", "S9"), ("crm", "S8")):
+@pytest.mark.parametrize("last", ["S9", "S8"])
+def test_2128_sources_erase_leaves_no_value_once_every_source_that_stated_it_is_erased(last, deleted):
+    g = fresh_graph(f"sources-erase-in-turn-{last}-{deleted}")
+    repeated = [("sap", "S8")] if last == "S8" else []
+    for source, desk in (("wiki", "2"), ("sap", "S8"), ("sap", "S9"), ("crm", "S8"), *repeated):
         run(g.insert.text(f"Ann has desk {desk}.", source_id=source, facts=_stated(desk=desk)))
     if deleted:
         run(g.relations.delete(KNOWS_ID))
-    for source, left in (("crm", ["2", "S8", "S9", "S9"]), ("sap", ["2"] * 4)):
+    for source, left in (("crm", ["2", "S8", "S9", last]), ("sap", ["2"] * 4)):
         run(g.sources.erase(source))
         if deleted:
             [tombstone] = run(g.store.match_nodes(g.namespace, "Tombstone"))

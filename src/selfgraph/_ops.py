@@ -1089,7 +1089,7 @@ def _add_values(held: Mapping[str, Any], more: Mapping[str, Any]) -> dict[str, A
     """Add one statement's values to those an evidence record holds, a later property value winning.
 
     A value that lost to a later one is kept under earlier, since the target's history still holds it. again has the
-    time a source last stated a property's value anew over another one, and moved marks values from another target.
+    time a source last stated a property's value over another write's, and moved marks values from another target.
 
     @param held (Mapping[str, Any]): the values held.
     @param more (Mapping[str, Any]): the values added.
@@ -1247,7 +1247,7 @@ async def _plan_evidence(
     values: Sequence[Mapping[str, Any]] | None = None,
     moving: bool = False,
     known: datetime | None = None,
-    current: Mapping[str, Mapping[str, Any]] | None = None,
+    current: Mapping[str, Entity | Relation] | None = None,
 ) -> tuple[list[tuple[str, dict]], dict[str, int]]:
     """Find which evidence records are not stored yet and how many distinct sources each target then holds.
 
@@ -1275,7 +1275,7 @@ async def _plan_evidence(
     @param moving (bool): the records already back another target, as in a merge, so one from a replaced source version
         does not count.
     @param known (datetime | None): the write's timestamp, for a stored record that states a value anew.
-    @param current (Mapping[str, Mapping[str, Any]] | None): the properties the stored targets hold before the write.
+    @param current (Mapping[str, Entity | Relation] | None): the stored targets before the write.
     @return (tuple[list[tuple[str, dict]], dict[str, int]]): the records to write, and the source count of each target
         that gains a source.
     """
@@ -1316,9 +1316,11 @@ async def _plan_evidence(
             new_via = [s for s in statements if s not in held_via]
             had = evidence_values(stored[evid])
             given = gave.get(evid, {})
-            if known is not None and not moving and target in (current or {}):
-                now_held = cast(Mapping[str, Mapping[str, Any]], current)[target]
-                anew = [k for k, v in given.get("properties", {}).items() if not _json_equal(now_held.get(k), v)]
+            if known is not None and not moving and (holds := (current or {}).get(target)):
+                since = to_iso(holds.updated_at if isinstance(holds, Entity) else holds.created_at) or ""
+                last, first, old = had.get("again", {}), stored[evid].get("created_at") or "", holds.properties
+                more = given.get("properties", {}).items()
+                anew = [k for k, v in more if last.get(k, first) < since or not _json_equal(old.get(k), v)]
                 given = _add_values(given, {"again": dict.fromkeys(anew, to_iso(known))})
             more = _add_values(given, had) if moving else _add_values(had, given)
             if new_via or not _json_equal(more, had):
@@ -2282,7 +2284,7 @@ async def upsert_entities(
         ],
         moving=moving,
         known=created_at,
-        current={eid: e.properties for eid, e in stored.items()},
+        current=stored,
     )
 
     current: dict[str, Entity] = dict(stored)
@@ -5356,7 +5358,7 @@ async def upsert_relations(
         values=[v for rid, *_ in keyed for v in gave[rid]],
         moving=moving,
         known=created_at,
-        current={rid: _relation_of(edge).properties for rid, edge in stored.items()},
+        current={rid: _relation_of(edge) for rid, edge in stored.items()},
     )
     tracker, existing = await _contradiction_check(
         runner, ns, contradiction, caps, [(rtype, rel.from_entity, rel.to_entity) for _, rtype, rel, _ in keyed], drop
