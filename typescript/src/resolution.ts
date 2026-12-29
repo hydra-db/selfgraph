@@ -9,7 +9,7 @@ import { contextPayload } from "./internal/payload.js";
 import { edgePreview } from "./internal/preview.js";
 import { comparePy, cpLen, deepEqual, pyFloatRepr, pyRepr, pySplit, pyStrip } from "./internal/py.js";
 import { epochMicros, fromIso, jsonIso, now, sleep, toIso } from "./internal/time.js";
-import { traced } from "./internal/tracing.js";
+import { llmAttributes, traced } from "./internal/tracing.js";
 import { DECIMAL_CLASS, LETTER_CLASS, UPPERCASE_CLASS } from "./internal/unicode.js";
 import {
   L_ENTITY,
@@ -592,10 +592,12 @@ const noMatch = (): ResolutionDecision => ({ target_id: null, confidence: 0, rea
  */
 function requireUnit(name: string, value: unknown, openLow: boolean): asserts value is number {
   if (typeof value !== "number" || !Number.isFinite(value)) {
-    throw new ValidationError(`${name} must be a number, got ${typeName(value)}`);
+    throw new ValidationError(`${name} must be a number, got ${typeName(value)}`, { field: name.split(" ")[0] });
   }
   if (value > 1 || value < 0 || (openLow && value === 0)) {
-    throw new ValidationError(`${name} must be in ${openLow ? "(0, 1]" : "[0, 1]"}, got ${pyFloatRepr(value)}`);
+    throw new ValidationError(`${name} must be in ${openLow ? "(0, 1]" : "[0, 1]"}, got ${pyFloatRepr(value)}`, {
+      field: name.split(" ")[0],
+    });
   }
 }
 
@@ -1159,7 +1161,7 @@ export class LLMResolver implements EntityResolver {
       .filter(([s]) => low <= s && s < high)
       .sort((p, q) => q[0] - p[0] || comparePy(p[1].id, q[1].id));
     for (const [similarity, ent] of band.slice(0, this.max_questions)) {
-      const answer = await traced("selfgraph.llm", { "selfgraph.llm.task": "resolution" }, () =>
+      const answer = await traced("selfgraph.llm", llmAttributes("resolution", this.llm), () =>
         this.llm.generate({ system: LLM_SYSTEM, user: question(candidate, ent), output: SameEntity }),
       );
       const parsed = SameEntity.safeParse(answer);
@@ -4319,7 +4321,7 @@ export async function unmerge(
   mergeId: string,
   caps?: ReadonlyMap<string, ops.RelationCap> | null,
 ): Promise<UnmergeResult> {
-  requireStr("merge id", mergeId);
+  requireStr("merge id", mergeId, "merge_id");
   await runner.lockNode(ns, L_MERGE, mergeId);
   const props = await runner.getNode(ns, L_MERGE, mergeId);
   if (props === null) {

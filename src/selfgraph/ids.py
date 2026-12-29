@@ -11,7 +11,7 @@ from typing import Any, TypeVar, cast
 
 from ._marks import FORMAT_CLASS, MARK_CLASS
 from ._unicode import ALNUM_CLASS, DECIMAL_CLASS, SYMBOL_CLASS, WORD_CLASS, LazyPattern, casefold, lower, upper
-from .errors import ValidationError
+from .errors import FIND_HINT, ValidationError
 
 __all__ = [
     "slug",
@@ -223,9 +223,12 @@ def _require_str(label: str, value: object, field: str | None = None) -> None:
 
     @param label (str): the field name for the error message.
     @param value (object): the value to check.
-    @param field (str | None): the argument at fault, for the error's field.
+    @param field (str | None): the argument at fault, for the error's field; None takes the label's last word, unless
+        that is id.
     @return (None): nothing; raises ValidationError when not a clean, non-empty string.
     """
+    if field is None and (last := label.rsplit(" ", 1)[-1]) != "id":
+        field = last
     if not isinstance(value, str):
         raise ValidationError(f"{label} must be a string, got {type_name(value)}", field=field)
     if _is_blank(value):
@@ -599,7 +602,7 @@ def _require_entity_shape(eid: str) -> None:
     @return (None): nothing; raises ValidationError on a malformed id.
     """
     if ":" not in eid:
-        raise ValidationError(f"entity id must be 'type:name', e.g. 'person:jane', got {eid!r}")
+        raise ValidationError(f"entity id must be 'type:name', e.g. 'person:jane', got {eid!r}; {FIND_HINT}")
     prefix_part, name_part = eid.split(":", 1)
     if not prefix_part.strip() or not name_part.strip():
         raise ValidationError(f"entity id must be 'type:name' with a non-empty prefix and name, got {eid!r}")
@@ -632,7 +635,9 @@ def normalize_rel_type(type: str) -> str:
     normalized = upper(_NON_IDENT.sub("_", lower(_CAMEL.sub("_", normalize_text(type).strip()))).strip("_"))
     normalized = normalize_text(_DIGIT_LETTER.sub("_", normalized))
     if not normalized:
-        raise ValidationError("relation type cannot be empty; use a verb phrase, e.g. 'works at' or 'WORKS_AT'")
+        raise ValidationError(
+            "relation type cannot be empty; use a verb phrase, e.g. 'works at' or 'WORKS_AT'", field="type"
+        )
     return normalized
 
 
@@ -726,10 +731,18 @@ def text_version_id(source_id: str, text: str, sizes: tuple[int, int] | None = N
     @param sizes (tuple[int, int] | None): the chunk size and overlap from chunk_sizes, or None for the defaults.
     @return (str): the derived source version id.
     """
+    return source_version_id(source_id, text_digest(text, sizes))
+
+
+def text_digest(text: str, sizes: tuple[int, int] | None = None) -> str:
+    """The digest of a source text that text_version_id builds a version id from, the same for every source.
+
+    @param text (str): the source text.
+    @param sizes (tuple[int, int] | None): the chunk size and overlap from chunk_sizes, or None for the defaults.
+    @return (str): the digest.
+    """
     digest = content_hash(text.encode("utf-8"))
-    if sizes is not None:
-        digest = content_hash(f"{digest}:{sizes[0]}:{sizes[1]}".encode())
-    return source_version_id(source_id, digest)
+    return digest if sizes is None else content_hash(f"{digest}:{sizes[0]}:{sizes[1]}".encode())
 
 
 def content_hash(content: bytes) -> str:

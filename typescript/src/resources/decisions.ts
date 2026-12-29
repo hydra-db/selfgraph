@@ -1,6 +1,7 @@
 import { ValidationError } from "../errors.js";
 import { canonicalId } from "../ids.js";
 import { countMethods } from "../internal/telemetry.js";
+import { traceMethods } from "../internal/tracing.js";
 import {
   type DateTimeInput,
   DEFAULT_STATUS,
@@ -191,4 +192,5 @@ export class Decisions extends Resource {
   }
 }
 
+traceMethods(Decisions, "decisions", ["create", "list", "update", "delete"]);
 countMethods(Decisions, "decisions");

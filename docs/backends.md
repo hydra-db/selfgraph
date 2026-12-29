@@ -262,6 +262,19 @@ same ids and records as every other store.
   node table note each entity any writer adds, changes, or deletes, older
   releases included, and the next `check_answerable` updates their rows first.
   A read-only file with such notes pending reads every entity.
+- A word index (`passage_chunks_v1`, `passage_words_v1`, `passage_orders_v1`)
+  holds the word stems of each chunk, so `search` without `as_of` reads only the
+  words a question uses instead of every chunk. The ranking is the same as a
+  full read. Each stem is kept as a salted number, not as a readable word.
+  Triggers note each chunk any writer adds, changes, or deletes, and the next
+  `search` indexes those first, 500 chunks per transaction. Writes of the same
+  process run between the batches of the chunks that waited when the read began.
+  They then wait for one last turn, which adds the chunks written meanwhile.
+  Another process can write between any two batches. The first read after a
+  large load, or on a file made before the index existed, takes longer: about a
+  minute for 25,000 chunks. A read-only file without the index, or with such
+  notes pending, reads every chunk. The index adds about 18% to the file.
+  Deleting a chunk takes its words out in the same transaction.
 - The file does not shrink after `maintenance.prune`, `drop_namespace`, or
   `sources.erase`: SQLite keeps the freed pages and reuses them for later
   writes. To give the space back, close every graph and process that has the
@@ -417,7 +430,8 @@ project, a `.kuzu` file and then a `.sqlite` one. When no store is set and the
 project has not been migrated:
 
 - an existing project `.sqlite` file keeps opening as SQLite, with a warning that
-  names it and points to `selfgraph migrate`;
+  names it and points to `selfgraph migrate`. A file that holds no data, such as
+  one a single `--store sqlite` read created, does not count when there is a Kuzu file;
 - else an existing project `.kuzu` file, or with none `~/.selfgraph/default.kuzu`,
   makes SelfGraph refuse to open with
   [`store_migration_required`](errors.md#store_migration_required) rather than
@@ -437,8 +451,8 @@ appears later, for example from a one-off `--store sqlite` run. While a project 
 Both SDKs do the same. Then either:
 
 - run `selfgraph migrate` once in the project. It copies every namespace of the
-  project's SQLite file, else its Kuzu file, else `~/.selfgraph/default.kuzu`,
-  into the project's HydraDB node
+  project's SQLite file, else, or when that one is empty, its Kuzu file, else
+  `~/.selfgraph/default.kuzu`, into the project's HydraDB node
   through [snapshots](exports.md#snapshot-backup-and-restore), history and
   timestamps included, so `as_of` and `known_at` reads answer as before. It
   refuses a node that holds data, and once every namespace copied it writes
@@ -646,7 +660,24 @@ the whole connect, including the client's own retries.
   read-only instead, and its writes raise `read_only_store`. That works only
   while every holder reads: a process holding the file read-write blocks every
   other open with `store_locked`. Route writes through one long-lived process,
-  or use a server backend.
+  or use a server backend. To wait for a process that closes the file soon, pass
+  `busy_timeout` in Python (`KuzuStore(path, busy_timeout=30)`) or `busyTimeout`
+  in TypeScript, in seconds, or set `--kuzu-busy-timeout` /
+  `SELFGRAPH_KUZU_BUSY_TIMEOUT`. The Python store waits in its constructor and
+  blocks the event loop. A file that other processes only read opens read-only once
+  the wait ends. `lsof <file>` names the process on Linux and macOS.
+- The file stays locked until every graph on it in the process is closed.
+  Garbage collection does not release it. A notebook cell that opens
+  `SelfGraph(KuzuStore(path))` and runs twice leaves the first graph open, so
+  close the old graph first, or open it with `async with`:
+
+  ```python
+  from selfgraph import KuzuStore, SelfGraph
+
+  if "g" in globals():
+      await g.close()
+  g = SelfGraph(KuzuStore("graph.kuzu"))
+  ```
 - A Kuzu store opened before `os.fork()` cannot run in the child, since its
   engine threads stay in the parent. In the child, its calls raise
   `store_locked` at once instead of hanging. Open the store after the fork.
@@ -710,6 +741,10 @@ Each project has its own default file, the same for the CLI, the MCP server, and
 - `store="kuzu"` uses `.kuzu`, and the local HydraDB node a `.hydradb` folder. With no
   project `.kuzu` file, `store="kuzu"` opens `~/.selfgraph/default.kuzu` from earlier
   releases when it exists ([switching](#switching-from-kuzu-or-sqlite)).
+- The name follows the folder's path. After the project moves, and in another worktree,
+  SelfGraph starts a new store and says where on stderr. When folders of the same name
+  already have stores, it lists them. To keep using one of the files, pass it as `--uri`
+  with its `--store`.
 - With `read_only`, an existing file opens read-only: writes raise `read_only_store`, and a
   Kuzu file does not block other readers. A store that does not exist is not created and
   fails with [`database_not_found`](errors.md#database_not_found).

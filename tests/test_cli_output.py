@@ -107,6 +107,10 @@ DOCTOR = {
     ],
 }
 DELETED = {"deleted_entities": 1, "deleted_relation_versions": 0, "warnings": []}
+NEIGHBORS = {"start": ANN, "neighbors": [{"distance": 1, "entity": BOB}], "relations": [KNOWS], "truncated": True}
+PATH = {"start": ANN, "end": BOB, "found": True, "steps": [{"direction": "in", "entity": BOB, "relation": KNOWS}]}
+RETRIEVED = {"query": "Ann", "context": "GRAPH | Ann [Person]", "subgraph": {"entities": [ANN], "relations": []}}
+EVIDENCE = {"source_id": "s1", "source_version": "sv:1", "quote": "Ann knows Bob", "chunk_id": None}
 
 
 @pytest.mark.parametrize(
@@ -143,7 +147,37 @@ DELETED = {"deleted_entities": 1, "deleted_relation_versions": 0, "warnings": []
         (PAGE, {"quiet": True}, "person:ann\nrelation:1"),
         ({"items": [], "next_cursor": None}, {}, "0 items"),
         ({**INSERT, "warnings": []}, {"verbose": 1, "quiet": True}, "person:ann\nperson:bob\nperson:cy\nrelation:1"),
-        ({"active": "default", "namespaces": []}, {}, None),
+        ({"active": "default", "namespaces": []}, {}, "no namespace holds data; active: default"),
+        (
+            {
+                "active": "b",
+                "namespaces": [{"namespace": "a", "entities": 1, "relations": 0}, {**DROPPED, "namespace": "b"}],
+            },
+            {},
+            "a  1 entity, 0 relations\nb  2 entities, 1 relation  (active)",
+        ),
+        (NEIGHBORS, {}, "1  person:bob  Bob  (Person)\n1 entity, truncated"),
+        (NEIGHBORS, {"quiet": True}, "person:bob"),
+        (PATH, {}, "person:ann  Ann  (Person)\n  <-[KNOWS]- person:bob  Bob  (Person)\n1 hop"),
+        ({**PATH, "found": False, "steps": []}, {}, "no path from person:ann to person:bob"),
+        (
+            {**PATH, "found": False, "steps": [], "truncated": True},
+            {},
+            "no path from person:ann to person:bob, truncated",
+        ),
+        (
+            {**PATH, "truncated": True},
+            {},
+            "person:ann  Ann  (Person)\n  <-[KNOWS]- person:bob  Bob  (Person)\n1 hop, truncated",
+        ),
+        ({**RETRIEVED, "truncated": True}, {}, "GRAPH | Ann [Person]\n1 entity, 0 relations, truncated"),
+        (RETRIEVED, {}, "GRAPH | Ann [Person]\n1 entity, 0 relations"),
+        (RETRIEVED, {"quiet": True}, "person:ann"),
+        (
+            {"items": [EVIDENCE, {**EVIDENCE, "quote": None}], "next_cursor": None},
+            {},
+            's1  sv:1  "Ann knows Bob"\ns1  sv:1',
+        ),
         ([], {}, None),
         (PREF, {}, None),
         (PREF, {"quiet": True}, "preference:1"),
@@ -162,7 +196,8 @@ def test_text_summaries_match_the_typescript_cli(data, options, expected):
 
 
 def test_text_summaries_add_warnings_when_verbose_and_color_statuses_on_request():
-    assert summary(INSERT, verbose=1).endswith("\nwarning: basic_extraction: no LLM")
+    assert "warning:" not in summary(INSERT, verbose=1)
+    assert summary({**ANN, "warnings": [{"code": "c", "message": "m"}]}, verbose=1).endswith("\nwarning: c: m")
     assert summary(SYNC, color=True).startswith("\x1b[32madded\x1b[0m a.md (120 added")
 
 

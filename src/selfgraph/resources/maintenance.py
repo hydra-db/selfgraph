@@ -13,6 +13,7 @@ from .. import ids as _ids
 from .._execution import _running, _store_call
 from .._serde import aware, json_iso, to_iso
 from .._serde import now as _now
+from .._tracing import trace_methods
 from ..errors import DECAY_HINT, ValidationError
 from ..ids import normalize_rel_type
 from ..models import (
@@ -619,8 +620,8 @@ class Maintenance(Resource):
             ids, and schema warnings.
         """
         check_options("maintenance.renameType", options, ["kind", "dry_run"])
-        _ops._require_text("old type", old)
-        _ops._require_text("new type", new)
+        _ops._require_text("old type", old, "old")
+        _ops._require_text("new type", new, "new")
         _ops._require_choice("kind", kind, frozenset({"entity", "relation"}))
         _ops._require_bool("dry_run", dry_run)
         await self._c._ensure_ready()
@@ -635,7 +636,7 @@ class Maintenance(Resource):
             _ops._reject_reserved_rel_type(new, new)
             declared = schema is None or new in _relation_index(schema)
             rename = _m.rename_relation_type
-        warnings = self._type_warnings(kind, new, declared, "new")
+        warnings = self._type_warnings(kind, new, declared, "new", old)
         if dry_run:
             result = await rename(await self._c._reader(), self._c.namespace, old, new, False)
         else:
@@ -719,3 +720,8 @@ class Maintenance(Resource):
             reader = await self._c._reader()
             result.warnings = await _unstored_type(reader, self._c.namespace, "entity", asked, type, key_of)
         return result
+
+
+trace_methods(
+    Maintenance, ("decay", "prune", "dedupe_relations", "duplicate_entities", "rename_type", "migrate_attributes")
+)

@@ -263,6 +263,7 @@ export function validateEntityIdentity(eid: unknown, type: unknown, name: unknow
   if (typeof type !== "string" || typeof name !== "string" || !pyStrip(type) || !pyStrip(name)) {
     throw new ValidationError(
       "entity type and name cannot be empty; an entity needs both, e.g. type='Person', name='Jane Doe'",
+      { field: typeof type !== "string" || !pyStrip(type) ? "type" : "name" },
     );
   }
   if (RESERVED_LABELS.has(lower(pyStrip(type)))) {
@@ -299,15 +300,20 @@ export function validateStrength(strength: unknown): void {
  */
 export function validateOwnId(kind: string, oid: unknown): void {
   if (oid == null) return;
-  if (typeof oid !== "string") throw new ValidationError(`${kind} id must be a string, got ${typeName(oid)}`);
-  if (!oid) throw new ValidationError(`${kind} id cannot be empty`);
-  if (hasControl(oid)) throw new ValidationError(`${kind} id cannot contain control or surrogate characters`);
+  if (typeof oid !== "string")
+    throw new ValidationError(`${kind} id must be a string, got ${typeName(oid)}`, { field: "id" });
+  if (!oid) throw new ValidationError(`${kind} id cannot be empty`, { field: "id" });
+  if (hasControl(oid))
+    throw new ValidationError(`${kind} id cannot contain control or surrogate characters`, { field: "id" });
   requireIdSize(kind, oid);
   const sep = oid.indexOf(":");
   const prefix = sep >= 0 ? lower(oid.slice(0, sep)) : "";
-  if (prefix !== kind) throw new ValidationError(`${kind} id must start with '${kind}:', got ${pyRepr(oid)}`);
+  if (prefix !== kind)
+    throw new ValidationError(`${kind} id must start with '${kind}:', got ${pyRepr(oid)}`, { field: "id" });
   if (!pyStrip(oid.slice(sep + 1))) {
-    throw new ValidationError(`${kind} id must have a non-empty name after '${kind}:', got ${pyRepr(oid)}`);
+    throw new ValidationError(`${kind} id must have a non-empty name after '${kind}:', got ${pyRepr(oid)}`, {
+      field: "id",
+    });
   }
 }
 
@@ -384,7 +390,7 @@ export function requireChoice<T extends string>(
 ): asserts value is T {
   if (typeof value !== "string" || !(choices as readonly string[]).includes(value)) {
     throw new ValidationError(`${field} must be one of ${pyRepr(choices)}, got ${pyRepr(value)}`, {
-      field: attach ? field : undefined,
+      field: attach ? field.split(" ").pop() : undefined,
     });
   }
 }
@@ -873,7 +879,11 @@ export async function liveSources(
  * @param counts (ReadonlyMap<string, number>): the source count of each entity or relation id.
  * @return (Promise<void>): nothing.
  */
-async function writeSourceCounts(runner: Runner, ns: string, counts: ReadonlyMap<string, number>): Promise<void> {
+export async function writeSourceCounts(
+  runner: Runner,
+  ns: string,
+  counts: ReadonlyMap<string, number>,
+): Promise<void> {
   await dropWitnesses(runner, ns, [...counts.keys()]);
   const entities = await nodesById(runner, ns, L_ENTITY, [...counts.keys()]);
   const byType = new Map<string, NodeRow[]>();
@@ -1277,7 +1287,7 @@ export async function listEvidence(
   skip: number,
   limit: number,
 ): Promise<EvidenceRecord[]> {
-  if (kind !== "entity") requireStr(`${kind} id`, given);
+  if (kind !== "entity") requireStr(`${kind} id`, given, "id");
   const targetId = kind === "entity" ? ids.canonicalEntityId(given) : given;
   const rows = await runner.matchNodes(ns, L_EVIDENCE, { equals: { target_id: targetId }, skip, limit });
   if (!rows.length) {
@@ -1399,7 +1409,7 @@ async function prefetchEndpoints(
   try {
     present = await probe(ns, L_ENTITY, [...batch]);
   } catch (exc) {
-    log(`batch endpoint lookup failed, so endpoints are checked one at a time: ${errorReason(exc)}`, "info");
+    log(`batch endpoint lookup failed, so endpoints are checked one at a time: ${errorReason(exc)}`, "debug");
     return [end, null];
   }
   for (const eid of batch) if (present.has(eid)) known.add(eid);
@@ -1454,8 +1464,21 @@ async function requirePreferenceRefs(
   ns: string,
   pref: { value_entity: string; about_entity?: string | null },
 ): Promise<void> {
-  await requireEntity(runner, ns, pref.value_entity, "preference");
-  await requireEntity(runner, ns, pref.about_entity, "preference about_entity");
+  const unknown: [string, string][] = [];
+  for (const [field, context, eid] of [
+    ["value_entity", "preference", pref.value_entity],
+    ["about_entity", "preference about_entity", pref.about_entity],
+  ] as const) {
+    if (eid != null && !(await entityKnown(runner, ns, eid, new Set()))) {
+      unknown.push([field, `${context} references unknown entity ${pyRepr(eid)}`]);
+    }
+  }
+  if (unknown.length) {
+    throw new ValidationError(unknown.map(([, text]) => text).join("; "), {
+      code: "unknown_reference",
+      field: unknown[0]![0],
+    });
+  }
 }
 
 async function requireTraceRefs(
@@ -1624,7 +1647,7 @@ export async function validateFacts(
   for (const [at, pref] of facts.preferences.entries()) {
     validateOwnId("preference", pref.id);
     requireDatetime("preference event_time", pref.event_time);
-    requireChoice("preference stance", pref.stance, STANCES);
+    requireChoice("preference stance", pref.stance, STANCES, true);
     requireStr("preference key", pref.key);
     validateStrength(pref.strength);
     for (const field of ["subject_entity", "value_entity", "about_entity"] as const) {
@@ -1660,7 +1683,7 @@ export async function validateFacts(
       `unknown references (${unknown.slice(0, LISTED_REFS).join(", ")}${more}); entity references must be entity ` +
         "ids ('type:name') or {type, name} objects naming an entity in these facts or already in the graph, and " +
         "placeholders stores a placeholder for each missing entity instead",
-      { code: "unknown_reference" },
+      { code: "unknown_reference", field: unknown[0]!.split("=", 1)[0] },
     );
   }
   return facts;
@@ -3427,7 +3450,7 @@ export async function getRelationCurrent(
   rid: string,
   at: AsOf | null = null,
 ): Promise<Relation | null> {
-  requireStr("relation id", rid);
+  requireStr("relation id", rid, "id");
   if (at !== null && (!at.scheduled || at.scheduled.has(rid))) {
     const picked = versionAsOf((await typedEdgeVersions(runner, ns, rid, isRelationType)).map(relationOf), at);
     return picked === null ? null : (await withKnownSources(runner, ns, [picked], at.known))[0]!;
@@ -3446,7 +3469,7 @@ export async function listRelationVersions(
   rid: string,
   newestFirst: boolean,
 ): Promise<Relation[]> {
-  requireStr("relation id", rid);
+  requireStr("relation id", rid, "id");
   const rels = (await typedEdgeVersions(runner, ns, rid, isRelationType)).map(relationOf);
   if (newestFirst) rels.reverse();
   return rels;
@@ -4241,21 +4264,22 @@ export class Contradictions {
       if ((group.has(rid) && !recheck) || group.size + (group.has(rid) ? 0 : 1) <= limit) continue;
       const [canonical, side, endpoint] = slot;
       const others = [...group.keys()].filter((other) => other !== rid).join(", ");
+      const message =
+        `relation ${rid} contradicts current ${canonical} relation(s) ${others} ` +
+        `at ${side} entity ${endpoint} (max_count ${limit})`;
       if (this.mode === "strict") {
+        const value = group.size + (group.has(rid) ? 0 : 1);
         throw new ValidationError(
           `relation ${rid} would exceed max_count ${limit} for ${canonical} at ${side} entity ${endpoint} ` +
             `(current: ${others}); schema_mode 'strict' rejects it; use contradiction='supersede' to ` +
             "retire the older relation instead",
-          { code: "schema_violation" },
+          {
+            code: "schema_violation",
+            violations: [{ code: "contradiction", message, item: rid, property: null, value }],
+          },
         );
       }
-      warnings.push(
-        insertWarning(
-          "contradiction",
-          `relation ${rid} contradicts current ${canonical} relation(s) ${others} ` +
-            `at ${side} entity ${endpoint} (max_count ${limit})`,
-        ),
-      );
+      warnings.push(insertWarning("contradiction", message));
     }
     if (!this.order.has(rid)) this.order.set(rid, this.order.size + 1);
     for (const [slot] of slots) this.seat(slot, rid, [...rank, restored ? 0 : this.order.get(rid)!], effective);
@@ -7179,7 +7203,7 @@ export async function certifyRelation(
   caps?: ReadonlyMap<string, RelationCap> | null,
   note: string | null = null,
 ): Promise<Relation> {
-  requireStr("relation id", rid);
+  requireStr("relation id", rid, "id");
   if (by !== null && (typeof by !== "string" || !pyStrip(by))) {
     throw new ValidationError("by must be a non-empty string", { field: "by" });
   }
@@ -7710,7 +7734,7 @@ const versionNodes = (runner: Runner, ns: string, sourceId: string): Promise<Pro
   scan(nodeListing(runner, ns, L_SOURCE_VERSION, { equals: { source_id: sourceId } }), BATCH);
 
 /** Keep the version ids no other version replaced, oldest first, by creation time and then id. */
-const unreplaced = (rows: Props[]): string[] =>
+export const unreplaced = (rows: readonly Props[]): string[] =>
   rows
     .filter((row) => (row.replaced_by ?? null) === null)
     .sort(
@@ -9484,7 +9508,7 @@ export async function deleteRelation(
   rid: string,
   caps?: ReadonlyMap<string, RelationCap> | null,
 ): Promise<DeleteResult> {
-  requireStr("relation id", rid);
+  requireStr("relation id", rid, "id");
   const counts = await deleteRelations(runner, ns, [rid], caps);
   if (!counts.deleted_relation_versions) throw new NotFoundError("Relation", rid, undefined, { namespace: ns });
   return counts;
@@ -9535,6 +9559,7 @@ export async function ensureProfiles(
     if (!present.has(subject)) {
       throw new ValidationError(`preference references unknown subject entity ${pyRepr(subject)}`, {
         code: "unknown_reference",
+        field: "subject_entity",
       });
     }
   }
@@ -9606,7 +9631,7 @@ export async function getPreference(
   pid: string,
   at: AsOf | null = null,
 ): Promise<Preference | null> {
-  requireStr("preference id", pid);
+  requireStr("preference id", pid, "id");
   if (at !== null && (!at.scheduled || at.scheduled.has(pid)))
     return versionAsOf((await typedEdgeVersions(runner, ns, pid, isPreferenceType)).map(preferenceOf), at);
   const edge = await runner.getCurrentEdge(ns, pid);
@@ -10125,7 +10150,7 @@ export async function createPreference(
   given: CreatePreferenceArgs,
   warnings: InsertWarning[] | null = null,
 ): Promise<Preference> {
-  requireChoice("preference stance", given.stance, STANCES);
+  requireChoice("preference stance", given.stance, STANCES, true);
   validateStrength(given.strength);
   requireStr("preference subject_entity", given.subject_entity);
   requireStr("preference key", given.key);
@@ -10287,7 +10312,7 @@ export async function listPreferenceVersions(
   pid: string,
   newestFirst: boolean,
 ): Promise<Preference[]> {
-  requireStr("preference id", pid);
+  requireStr("preference id", pid, "id");
   const prefs = (await typedEdgeVersions(runner, ns, pid, isPreferenceType)).map(preferenceOf);
   if (newestFirst) prefs.reverse();
   return prefs;
@@ -10308,7 +10333,7 @@ export async function listPreferences(
 ): Promise<Preference[]> {
   requireOptionalText("subject_entity filter", args.subject_entity);
   requireOptionalText("key filter", args.key);
-  if (args.stance != null) requireChoice("preference stance", args.stance, STANCES);
+  if (args.stance != null) requireChoice("preference stance", args.stance, STANCES, true);
   const equals: Props = {};
   if (args.subject_entity != null) equals.subject_entity = ids.canonicalId(args.subject_entity);
   if (args.key != null) equals.key = ids.preferenceKey(args.key);
@@ -10348,7 +10373,7 @@ export async function listPreferences(
  * @return (DeleteResult): counts of what was removed.
  */
 export async function deletePreference(runner: Runner, ns: string, pid: string): Promise<DeleteResult> {
-  requireStr("preference id", pid);
+  requireStr("preference id", pid, "id");
   const versions = await typedEdgeVersions(runner, ns, pid, isPreferenceType);
   if (!versions.length) throw new NotFoundError("Preference", pid, undefined, { namespace: ns });
   await runner.lockNode(ns, L_PROFILE, versions[0]!.from_id);
@@ -10384,7 +10409,7 @@ function stepsOf(rows: readonly Props[]): DecisionStep[] {
 }
 
 export async function getTrace(runner: Runner, ns: string, tid: string): Promise<DecisionTrace | null> {
-  requireStr("decision id", tid);
+  requireStr("decision id", tid, "id");
   const props = await runner.getNode(ns, L_TRACE, tid);
   if (props === null) return null;
   return decodeTrace(props, await readSteps(runner, ns, tid));
@@ -10874,7 +10899,7 @@ export async function listTraces(
 }
 
 export async function deleteTrace(runner: Runner, ns: string, tid: string): Promise<DeleteResult> {
-  requireStr("decision id", tid);
+  requireStr("decision id", tid, "id");
   if (!(await deleteTracesQuietly(runner, ns, new Map([[tid, new Set()]])))) {
     throw new NotFoundError("DecisionTrace", tid, undefined, { namespace: ns });
   }

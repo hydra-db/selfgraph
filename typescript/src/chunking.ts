@@ -164,6 +164,9 @@ function heapPop(heap: number[]): number {
   return top;
 }
 
+export const TOKENIZER_MISSING =
+  "js-tiktoken is not installed; token counts and chunks fall back to a length estimate that differs from tiktoken; install js-tiktoken for exact counts";
+
 /**
  * The token counter and chunker, after loading the cl100k_base tokenizer from js-tiktoken once; both estimate when it is absent, with one warning.
  *
@@ -181,9 +184,7 @@ export async function loadTokenizer(): Promise<Tokenizer> {
           throw exc;
         }
         encoder = null;
-        log(
-          "js-tiktoken is not installed; token counts and chunks fall back to a length estimate that differs from tiktoken; install js-tiktoken for exact counts",
-        );
+        log(TOKENIZER_MISSING);
       },
     );
     await loading;

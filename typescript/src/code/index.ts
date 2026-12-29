@@ -148,9 +148,11 @@ function totalsOf(files: readonly CodeFile[], skipped: readonly CodeSkip[], call
  */
 function grammarMissing(skipped: readonly CodeSkip[]): InsertWarning[] {
   const missing = new Map<string, number>();
+  const grammars = new Set<string>();
   for (const s of skipped.filter((s) => s.reason === "grammar_missing")) {
-    const name = languageFor(s.path.split("/").pop()!)!.name;
+    const { name, grammar } = languageFor(s.path.split("/").pop()!)!;
     missing.set(name, (missing.get(name) ?? 0) + 1);
+    grammars.add(grammar!.npm);
   }
   if (!missing.size) return [];
   const named = [...missing]
@@ -162,8 +164,8 @@ function grammarMissing(skipped: readonly CodeSkip[]): InsertWarning[] {
       code: "grammar_missing",
       message:
         `no grammar is installed for ${named}, so these files were not parsed; install them with ` +
-        'pip install "selfgraph[code]" in Python, or npm install web-tree-sitter and the grammar packages of ' +
-        "your languages in TypeScript",
+        'pip install "selfgraph[code]" in Python, or npm install web-tree-sitter ' +
+        `${[...grammars].sort(comparePy).join(" ")} in TypeScript`,
       source_id: null,
       chunk_id: null,
       merge_id: null,
@@ -499,7 +501,14 @@ export class Code {
     const entity = facts.entities[0]!;
     const same = current.length === 1 && current[0] === version;
     if (same && stored != null && decodeEntity(stored).properties.digest === entity.properties.digest) {
-      return { source_id: sourceId, status: "unchanged", source_version: version, source_diff: null, result: null };
+      return {
+        source_id: sourceId,
+        status: "unchanged",
+        source_version: version,
+        source_diff: null,
+        result: null,
+        moved_from: null,
+      };
     }
     const replace = sourceId.startsWith("pullrequest:");
     let extraction = parseOrThrow(Extraction, facts, "facts");
@@ -545,6 +554,7 @@ export class Code {
       source_version: result.source_version,
       source_diff: result.source_diff,
       result,
+      moved_from: null,
     };
   }
 

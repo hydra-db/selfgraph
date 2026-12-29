@@ -20,7 +20,7 @@ except SelfGraphError as exc:
 | `ValidationError` | `invalid_argument` | An argument, setting, or input fails validation. |
 | `NotFoundError` | `not_found` | A required record does not exist. |
 | `ConflictError` | `already_exists` | A write conflicts with the current state, such as `create` with an existing id. |
-| `SetupError` | `missing_package` | An LLM dependency is missing when constructing the client or graph. |
+| `SetupError` | `missing_package` | An LLM dependency is missing when constructing the client or graph. Other missing packages raise this code with another class; see [`missing_package`](#missing_package). |
 | `ExtractionError` | `extraction_failed` | Text extraction or the LLM contradiction judge fails (a missing or rejected API key, an unknown model, a call that failed with nothing extracted, or a failed judge call). |
 | `PromptTemplateError` | `invalid_prompt_template` | An extraction prompt template is malformed. |
 | `StoreError` | `query_failed` | The backend rejects a query, a connection fails, or the graph or store is closed. |
@@ -41,6 +41,10 @@ raises one, since a caller that branches on the old code stops matching.
   `entities[0].name` or `uri`, when the error is about one; otherwise None
   (TypeScript `undefined`).
 - `hint`: how to repair the code, the first paragraph of its section below.
+- `violations`: on a `ValidationError` with code `schema_violation` from a
+  strict write, each violation as `{code, message, item, property, value}`
+  (see [Modes](schema.md#modes)); otherwise empty. `to_dict()`
+  (TypeScript `toJSON()`) and an MCP error leave it out when it is empty.
 - `retryable`: whether the same call can succeed when run again unchanged;
   true for a `TransientError` and for `llm_rate_limited`.
 - `docs`: a link to the code's section below, at the installed release (tag
@@ -107,7 +111,7 @@ Every public method of the graph and its resources that takes arguments raises i
 
 #### `credential_in_project`
 
-Keep raw credentials out of project files. Reference the LLM key with --llm-api-key-env NAME, or use --global for a private user config.
+Keep raw credentials out of project files. Pass --global to write the entry, with the credential in its `env`, to your private user config. For the login or the LLM key, --auth-env NAME or --llm-api-key-env NAME writes only the name of the variable that holds it.
 
 #### `invalid_setting`
 
@@ -122,7 +126,8 @@ or `--llm-provider` and `--llm-model` in the CLI and MCP server. Do not lower
 #### `embedder_required`
 
 The `embeddings` seeds or rerank tier needs an embedder. Pass one with the
-SDK's `embedder` option. Do not switch to another tier unless the user asks.
+SDK's `embedder` option. The CLI and MCP server cannot take one: there, ask the
+user before you use the tier the message names instead.
 
 #### `schema_required`
 
@@ -156,6 +161,12 @@ ask the user to.
 
 LLM dependency checks raise `SetupError` at client or graph construction, before
 any extraction runs. Catch it separately from runtime `ExtractionError`.
+
+Other places raise the same code with another class: a store whose package is
+missing (Kuzu, LadybugDB, FalkorDB, Neo4j) raises `StoreError`, embeddings without
+the LLM packages raise `ExtractionError`, `install` raises `ValidationError`, and
+the MCP server without its package raises `SelfGraphError`. Check `code`, not the
+class.
 
 #### `outdated_package`
 
@@ -284,13 +295,15 @@ namespace a closer id elsewhere can be missed.
 
 #### `already_exists`
 
-An object with this id already exists. Update it, or insert it, which upserts.
+An object with this id already exists. Update it, or insert it, which upserts. When a retype or rename lands on a taken id, merge the two entities, or pick another type or name.
 
 #### `immutable_identity`
 
 The change touches a field that is part of the object's id: an entity's type, a
 relation's endpoints and type, or a preference's subject, stance, key, and
-value. Create a new object instead of updating this one.
+value. Change an entity's type with `entities.retype` (CLI `entity retype`, MCP
+`retype_entity`). For a relation or preference, create a new one instead of
+updating this one.
 
 #### `external_id_conflict`
 
@@ -479,13 +492,15 @@ The connection to the backend failed. Check the host, port, and reason in the me
 
 #### `store_locked`
 
-Another process has the embedded database open. Stop the process holding that database, or use a different database path, then open the store again. Do not delete database files to release the lock.
+Another process has the embedded database open. On Linux and macOS, `lsof` with the file's path lists that process's id. Stop it, set `kuzu_busy_timeout` to wait for it, or use a different database path, then open the store again. Do not delete database files to release the lock.
+
+The other process is often an MCP server an agent started. The wait is `kuzu_busy_timeout` in settings (`--kuzu-busy-timeout`, `SELFGRAPH_KUZU_BUSY_TIMEOUT`), and `busy_timeout` / `busyTimeout` on `KuzuStore` and `LadybugStore`; it is 0 by default. In one process, such as a notebook, close each graph on the file: one that is still open keeps the lock ([Kuzu options](backends.md#store-options)).
 
 #### `store_migration_required`
 
 An earlier SelfGraph stored this project's graph in a Kuzu file, and the default store is now HydraDB. Run the commands in the message in order: install the `kuzu` package if the message names it, run `selfgraph migrate` to copy the graph into HydraDB with its history, then run `selfgraph install` again for each agent so its MCP entry runs this release. Or set the store to `kuzu` to keep using that file. Do not delete the Kuzu file.
 
-No store is set, this project has no default SQLite file and has not been migrated, and its default Kuzu file exists, or with none `~/.selfgraph/default.kuzu` exists and the project has no local node folder yet. In the shared-file case the message also names `--store hydradb` to start this project empty. SelfGraph refuses to start an empty HydraDB graph beside it ([switching from Kuzu or SQLite](backends.md#switching-from-kuzu-or-sqlite)).
+No store is set, this project has no default SQLite file that holds data and has not been migrated, and its default Kuzu file exists, or with none `~/.selfgraph/default.kuzu` exists and the project has no local node folder yet. In the shared-file case the message also names `--store hydradb` to start this project empty. SelfGraph refuses to start an empty HydraDB graph beside it ([switching from Kuzu or SQLite](backends.md#switching-from-kuzu-or-sqlite)).
 
 #### `store_not_started`
 
@@ -615,7 +630,10 @@ Hints name the setting for the surface you use:
 | `pass llm_model= (or SELFGRAPH_LLM_MODEL)` | `the llm_model option` | `pass --llm-model (or SELFGRAPH_LLM_MODEL)` |
 | `run maintenance.decay(dry_run=False) first` | | `run maintenance decay --apply first` (CLI) |
 | | | `call maintenance_decay with dry_run false first` (MCP) |
-| `use entities.retype to change its type` | | `call retype_entity to change its type` (MCP) |
+| `use entities.retype to change its type` | | `run selfgraph entity retype ID TYPE to change its type` (CLI) |
+| | | `call retype_entity to change its type` (MCP) |
+| `pass embedder= to SelfGraph` | `pass embedder in the SelfGraph options` | `the CLI cannot take one; use --seeds bm25 or synonyms` (CLI) |
+| | | `the MCP server cannot take one; set seeds to bm25 or synonyms` (MCP) |
 
 MCP names the tool where the library names a call that has one.
 
@@ -691,6 +709,11 @@ declared type.
 A property value breaks a rule its schema declares: `enum`, `minimum`,
 `maximum`, or `pattern`. Write a value the message allows, or ask the user to
 change the rule.
+
+#### `undeclared_property`
+
+A property is not declared on a type the schema marks `closed`. Use a declared
+property name, or ask the user to declare the property.
 
 #### `cardinality_violation`
 
@@ -1015,10 +1038,47 @@ warnings in warn mode, maintenance summaries, and schema conversion notes.
   SDK leaves the settings of other loggers, such as `neo4j`, `mcp`, and
   `litellm`, as they are. A graph dropped without `close()` emits a
   `ResourceWarning` that names its store.
-- **TypeScript:** `setLogger(fn)` receives each `(message, level)`, with level
-  `"warning"` or `"info"`. `setLogger(null)` silences it. `setLogger(undefined)`
-  restores the default, which writes warnings to stderr as
-  `selfgraph: <message>` and drops info.
+  Every record has two fields: `code`, the warning code the message is about,
+  and `namespace`, the namespace of the graph call it was logged in. Either is
+  `None` when it does not apply, so a formatter can use `%(code)s` and
+  `%(namespace)s`.
+- **TypeScript:** `setLogger(fn)` receives each `(message, level, fields)`, with
+  level `"warning"`, `"info"`, or `"debug"`, and `fields` (`LogFields`) holding `code`
+  and `namespace`, each `null` when it does not apply. `setLogger(null)` silences it.
+  `setLogger(undefined)` restores the default, which writes warnings to stderr as
+  `selfgraph: <message>` and drops info and debug.
+
+The CLI prints debug messages only with `-vv` or `SELFGRAPH_LOG_LEVEL=debug`. In
+Python they reach only a handler of a logger set to debug. In TypeScript a function
+passed to `setLogger` receives them too.
+
+To silence one warning code, such as `basic_extraction`, and keep the others. In
+Python, put the filter on your handler, because a logger's filter skips the records
+of its child loggers:
+
+```python
+import logging
+
+
+class DropCode(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        return getattr(record, "code", None) != "basic_extraction"
+
+
+handler = logging.StreamHandler()
+handler.addFilter(DropCode())
+logging.basicConfig(handlers=[handler])
+```
+
+```ts
+import { setLogger } from "@hydradb/selfgraph";
+
+setLogger((message, level, { code }) => {
+  if (level === "warning" && code !== "basic_extraction") console.warn(`selfgraph: ${message}`);
+});
+```
+
+The warning stays in the result's `warnings`; only the log line goes.
 
 Inserting text without an LLM adds an insert warning and logs it:
 `basic_extraction` for the built-in regex extractor, and `ner_extraction` (Python

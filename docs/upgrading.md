@@ -4,6 +4,28 @@ What to change when you move from 0.3.0 to the next release. The
 [changelog](../CHANGELOG.md) lists every change; this page covers the ones that
 need action.
 
+## Upgrade steps
+
+In each project where your agent uses SelfGraph, run:
+
+```bash
+uv tool install "selfgraph[mcp,kuzu]" --force   # or: pipx install --force "selfgraph[mcp,kuzu]"
+cd path/to/your/project
+selfgraph migrate                               # copy the 0.3 graph into this project's node
+selfgraph install claude                        # name the agents you set up before
+```
+
+Then restart the agent.
+
+- In a virtual environment, use `pip install -U "selfgraph[mcp,kuzu]"` for the
+  first line. Only reading the old file needs the `kuzu` extra.
+- Run `selfgraph install` again because the agent's MCP entry from 0.3 does not
+  start this release's node.
+- `selfgraph migrate` copies every namespace of `~/.selfgraph/default.kuzu` into
+  the project where you run it, so each project gets its own copy. To start a
+  project empty instead, run `selfgraph --store hydradb init` there once.
+- Keep `~/.selfgraph/default.kuzu` until every project is migrated.
+
 ## The default store and migrate
 
 0.3.0 kept every project's graph in one Kuzu file, `~/.selfgraph/default.kuzu`.
@@ -242,6 +264,12 @@ point it at one this release has written to
   After: it raises `ValidationError`, so list only the entities not chosen.
 - `selfgraph diff` prints times with `Z` instead of `+00:00`, and `diff --timeline` ends a relation
   line with its endpoints and type. Adjust a script that parses these lines.
+- With `SELFGRAPH_READ_ONLY` on, `selfgraph query` runs only a single read. Before: some
+  stores ran a write. After: it fails with `read_only_query`, so unset the variable for a
+  `query` that writes.
+- `--output text` prints text for `neighbors`, `path`, `retrieve`, `namespaces`, and the
+  evidence commands, and `--output json` prints JSON for `diff`. Before: each printed the
+  other format. After: a script that parses these with `--output text` needs `--output json`.
 - Python sends `openai` with a `base_url` a `json_schema` response format. Before: a forced tool
   call. After: a gateway that supports only tool calls fails, as it did in TypeScript, so use one
   that takes `json_schema`.
@@ -291,6 +319,9 @@ point it at one this release has written to
 - TypeScript `insert.upsert_text` and `insert.upsert_facts` are now `upsertText` and
   `upsertFacts`, also on `graph.content`. Before: `graph.content.upsert_text(text)`. After:
   `graph.content.upsertText(text)`.
+- TypeScript: a function passed to `setLogger` also receives `"debug"` messages.
+  Before: only `"info"` and `"warning"`. After: return early
+  when the level is `"debug"` unless you want them.
 - TypeScript store constructors refuse unknown options. Before:
   `new SQLiteStore(path, { readonly: true })` opened a writable store. After: it throws
   `unknown_key`, so write `read_only: true`.
@@ -337,6 +368,16 @@ point it at one this release has written to
   `stored_kept`, so call `decisions.update` when the note is right.
 - A blank `by` in `relations.certify` says `by must be a non-empty string`, with `field` `by`.
   Before: `certified_by must be a non-empty string`, with no `field`.
+- A bad `level`, `max_tier`, `schema_mode`, `contradiction`, or `resolver` from a `SELFGRAPH_*`
+  variable, `from_env`, or `connect` fails with `invalid_setting`. Before: `invalid_argument`,
+  which the `SelfGraph` constructor still raises. After: catch both codes, or the class
+  `ValidationError`.
+- The MCP `maintenance_decay` tool returns the 50 lowest scores of `entities` and of
+  `relations`, with `counts` and `truncated`. Before: every score. After: pass
+  `full_result: true` for all of them. The library and the CLI still return every score.
+- The MCP tools refuse an empty `globs` on `sync_folder` and an empty `tables` on
+  `draft_schema_from_tables`. Before: the default patterns, and an empty schema. After:
+  leave `globs` out to use the default patterns.
 - An empty `SELFGRAPH_START_LOCAL` counts as unset. Before: it turned the local HydraDB node off.
   After: the default applies, which is on, so set it to `0`.
 - `selfgraph code index` and `code impact` cut their JSON output. Before: every record in full. After: the

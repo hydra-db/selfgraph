@@ -7,7 +7,7 @@ import warnings
 import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from concurrent.futures import Future
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import date, datetime, timezone
 from functools import cache, partial
 from typing import Any, Literal, TypedDict, TypeVar, overload
@@ -35,7 +35,7 @@ from ._serde import L_ENTITY, L_EVIDENCE, L_SOURCE_VERSION, L_TRACE, aware, deco
 from ._snapshot import check_snapshot, drop_rows, restore_rows, snapshot_rows, snapshot_schema
 from ._telemetry import UsageReporter, counted, telemetry_enabled
 from ._telemetry import telemetry_url as check_telemetry_url
-from ._tracing import neighbors_attributes, path_attributes, retrieve_attributes, search_attributes, traced_method
+from ._tracing import neighbors_attributes, path_attributes, retrieve_attributes, search_attributes, span, traced_method
 from ._unicode import warm
 from .citations import CitationEvidence, check_citations
 from .code import Code
@@ -141,6 +141,7 @@ from .schema import (
     require_schema_for_mode,
     require_schema_mode,
     require_schema_not_older,
+    schema_changes,
     suggest_from_graph,
 )
 
@@ -400,6 +401,7 @@ class _ConnectionOptions(TypedDict, total=False):
     start_local: bool | str | None
     redact: bool | str | Sequence[str] | None
     sqlite_busy_timeout: float | str | None
+    kuzu_busy_timeout: float | str | None
     telemetry: bool | str | None
     telemetry_url: str | None
 
@@ -479,7 +481,7 @@ class SelfGraph:
 
     def __init__(
         self,
-        store: GraphStore,
+        store: GraphStore | None = None,
         *,
         llm: LLMArg | None = None,
         llm_tasks: LLMTasks | None = None,
@@ -572,6 +574,10 @@ class SelfGraph:
         tiers.require_level("max_tier", max_tier)
         check_run_limits(cypher_timeout, cypher_max_rows, "cypher_")
         self._cypher_limits = (cypher_timeout, int(cypher_max_rows))
+        if store is None:
+            raise ValidationError(
+                "SelfGraph needs a store; use SelfGraph.from_env() to open the project's local graph", field="store"
+            )
         missing = next((name for name in STORE_METHODS if not callable(getattr(store, name, None))), None)
         if missing is not None:
             raise ValidationError(f"store must have a {missing} method, got {type_name(store)}", field="store")
@@ -835,6 +841,7 @@ class SelfGraph:
             await self._prepare()
             self._ready = True
 
+    @traced_method("selfgraph.open")
     async def _prepare(self, incoming: object = None) -> None:
         """Initialize the store and load the namespace's stored schema.
 
@@ -901,10 +908,12 @@ class SelfGraph:
         elif outdated is not None:
             _log.warning("%s; this graph's writes fail with schema_outdated", outdated)
         elif document is not None and stored != self._schema:
+            changes = "" if stored is None else schema_changes(stored, self._schema)
             _log.warning(
-                "namespace %r stores a different schema; "
+                "namespace %r stores a different schema%s; "
                 "this graph uses the one passed and stores it on its next write",
                 self.namespace,
+                f" ({changes})" if changes else "",
             )
         self._schema_unsaved = self._schema != stored
 
@@ -1217,7 +1226,7 @@ class SelfGraph:
         seed_tier = self._seeds if seeds is None else self._seed_tier(seeds)
         rerank_tier = self._rerank if rerank is None else self._rerank_tier(rerank)
         if not isinstance(walk_strategy, str):
-            raise ValidationError(f"strategy must be a string, got {type_name(walk_strategy)}")
+            raise ValidationError(f"strategy must be a string, got {type_name(walk_strategy)}", field="strategy")
         for name, value in (
             ("depth", depth),
             ("k", k),
@@ -1858,7 +1867,10 @@ class SelfGraph:
         attempt = 0
         while True:
             try:
-                async with self.store.transaction() as tx, _ops.claim_scope():
+                async with AsyncExitStack() as stack:
+                    with span("selfgraph.write.lock"):
+                        tx = await stack.enter_async_context(self.store.transaction())
+                    await stack.enter_async_context(_ops.claim_scope())
                     if bump and getattr(self.store, "lock_refreshes_reads", True) is False:
                         await _ops.bump_write_generation(tx, self.namespace)
                     await self._save_schema(tx)
@@ -1877,7 +1889,10 @@ class SelfGraph:
                         code=exc.code,
                     ) from exc
                 backoff = min(_TX_RETRY_BASE_DELAY * 2**attempt, _TX_RETRY_MAX_DELAY)
-                await asyncio.sleep(random.uniform(0, backoff))
+                with span(
+                    "selfgraph.write.retry", {"selfgraph.attempt": attempt + 1, "selfgraph.retry.code": exc.code}
+                ):
+                    await asyncio.sleep(random.uniform(0, backoff))
                 attempt += 1
             finally:
                 self._seed_index.clear()
