@@ -38,35 +38,35 @@ import {
 } from "./common.js";
 
 export interface RelationCreateOptions {
-  id?: string | null;
-  properties?: JsonObject | null;
-  event_time?: DateTimeInput | null;
-  evidence?: readonly EvidenceInput[];
-  contradiction?: ContradictionMode | null;
-  placeholders?: boolean;
+  id?: string | null | undefined;
+  properties?: JsonObject | null | undefined;
+  event_time?: DateTimeInput | null | undefined;
+  evidence?: readonly EvidenceInput[] | undefined;
+  contradiction?: ContradictionMode | null | undefined;
+  placeholders?: boolean | undefined;
 }
 
 export interface RelationListOptions {
-  from_entity?: string | null;
-  type?: string | null;
-  to_entity?: string | null;
-  cursor?: string | null;
-  limit?: number;
-  certified?: boolean | null;
-  include_invalidated?: boolean;
-  as_of?: DateTimeInput | null;
-  known_at?: DateTimeInput | null;
-  valid_from?: DateTimeInput | null;
-  valid_to?: DateTimeInput | null;
-  valid_mode?: ops.ValidMode;
+  from_entity?: string | null | undefined;
+  type?: string | null | undefined;
+  to_entity?: string | null | undefined;
+  cursor?: string | null | undefined;
+  limit?: number | undefined;
+  certified?: boolean | null | undefined;
+  include_invalidated?: boolean | undefined;
+  as_of?: DateTimeInput | null | undefined;
+  known_at?: DateTimeInput | null | undefined;
+  valid_from?: DateTimeInput | null | undefined;
+  valid_to?: DateTimeInput | null | undefined;
+  valid_mode?: ops.ValidMode | undefined;
 }
 
 export interface RelationUpdateOptions {
-  set_properties?: JsonObject | null;
-  remove_properties?: readonly string[];
-  clear?: readonly string[];
-  event_time?: DateTimeInput | null;
-  evidence?: readonly EvidenceInput[] | null;
+  set_properties?: JsonObject | null | undefined;
+  remove_properties?: readonly string[] | undefined;
+  clear?: readonly string[] | undefined;
+  event_time?: DateTimeInput | null | undefined;
+  evidence?: readonly EvidenceInput[] | null | undefined;
 }
 
 const CREATE_KEYS = keysOf<RelationCreateOptions>({
@@ -103,15 +103,15 @@ export interface CertifyOptions {
   /** Who verified it. */
   by: string;
   /** Why, kept with the mark in certifications. */
-  note?: string | null;
+  note?: string | null | undefined;
 }
 const CERTIFY_KEYS = keysOf<CertifyOptions>({ by: true, note: true });
 
 export interface EndOptions {
   /** When the relation stopped being true; defaults to now. */
-  at?: DateTimeInput | null;
+  at?: DateTimeInput | null | undefined;
   /** Evidence for the end, such as the quote saying it ended, recorded with the relation's evidence. */
-  evidence?: readonly EvidenceInput[] | null;
+  evidence?: readonly EvidenceInput[] | null | undefined;
 }
 const END_KEYS = keysOf<EndOptions>({ at: true, evidence: true });
 
@@ -388,7 +388,7 @@ export class Relations extends Resource {
    * @param options ({ newest_first?: boolean }): newest_first (default true).
    * @return (Relation[]): the versions; throws NotFoundError when the id has none.
    */
-  async versions(id: string, options: { newest_first?: boolean } = {}): Promise<Relation[]> {
+  async versions(id: string, options: { newest_first?: boolean | undefined } = {}): Promise<Relation[]> {
     checkOptions("relations.versions", options, VERSIONS_KEYS);
     requireBool("newest_first", options.newest_first ?? true);
     ops.validateOwnId("relation", id);

@@ -600,8 +600,8 @@ function requireUnit(name: string, value: unknown, openLow: boolean): asserts va
 }
 
 export interface DefaultResolverOptions {
-  fuzzy?: boolean;
-  threshold?: number;
+  fuzzy?: boolean | undefined;
+  threshold?: number | undefined;
 }
 
 export class DefaultResolver implements EntityResolver {
@@ -770,8 +770,8 @@ export class DefaultResolver implements EntityResolver {
 }
 
 export interface LLMResolverOptions {
-  band?: readonly [number, number];
-  max_questions?: number;
+  band?: readonly [number, number] | undefined;
+  max_questions?: number | undefined;
 }
 
 /**
@@ -1260,9 +1260,9 @@ function compatibleTypes(etype: string, schema: ParsedSchema | null): Set<string
 }
 
 export interface ManualMerge {
-  note?: string | null;
-  actor?: string | null;
-  dry_run?: boolean;
+  note?: string | null | undefined;
+  actor?: string | null | undefined;
+  dry_run?: boolean | undefined;
 }
 
 type Absorbed = [aliases: string[], externalIds: string[], properties: string[], replaced: string[]];

@@ -15,35 +15,35 @@ import { checkOptions, keysOf, parseTime } from "../validate.js";
 import { GET_KEYS, type GetOptions, paginate, Resource } from "./common.js";
 
 export interface DecisionCreateOptions {
-  steps?: readonly string[];
-  id?: string | null;
-  actor_entity?: string | null;
-  summary?: string | null;
-  rationale?: string | null;
-  outcome_entity?: string | null;
-  alternative_entities?: readonly string[];
-  status?: Status;
-  event_time?: DateTimeInput | null;
+  steps?: readonly string[] | undefined;
+  id?: string | null | undefined;
+  actor_entity?: string | null | undefined;
+  summary?: string | null | undefined;
+  rationale?: string | null | undefined;
+  outcome_entity?: string | null | undefined;
+  alternative_entities?: readonly string[] | undefined;
+  status?: Status | undefined;
+  event_time?: DateTimeInput | null | undefined;
 }
 
 export interface DecisionListOptions {
-  actor_entity?: string | null;
-  status?: Status | null;
-  cursor?: string | null;
-  limit?: number;
+  actor_entity?: string | null | undefined;
+  status?: Status | null | undefined;
+  cursor?: string | null | undefined;
+  limit?: number | undefined;
 }
 
 export interface DecisionUpdateFields {
-  title?: string;
-  steps?: readonly string[];
-  actor_entity?: string | null;
-  summary?: string | null;
-  rationale?: string | null;
-  outcome_entity?: string | null;
-  alternative_entities?: readonly string[];
-  status?: Status;
-  event_time?: DateTimeInput | null;
-  clear?: readonly string[];
+  title?: string | undefined;
+  steps?: readonly string[] | undefined;
+  actor_entity?: string | null | undefined;
+  summary?: string | null | undefined;
+  rationale?: string | null | undefined;
+  outcome_entity?: string | null | undefined;
+  alternative_entities?: readonly string[] | undefined;
+  status?: Status | undefined;
+  event_time?: DateTimeInput | null | undefined;
+  clear?: readonly string[] | undefined;
 }
 
 const CREATE_KEYS = keysOf<DecisionCreateOptions>({

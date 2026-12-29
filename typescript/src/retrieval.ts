@@ -3624,52 +3624,52 @@ export type Strategy = (typeof STRATEGIES)[number];
 
 export interface RetrieveOptions {
   /** Entity ids to start from when the query is null. */
-  entity_ids?: readonly string[] | null;
+  entity_ids?: readonly string[] | null | undefined;
   /** Breadth first, depth first, or personalized PageRank. Defaults to the graph's preset. */
-  strategy?: Strategy | null;
+  strategy?: Strategy | null | undefined;
   /** Maximum hops from a seed. */
-  depth?: number;
+  depth?: number | undefined;
   /** Maximum seed count when starting from a query. */
-  k?: number;
+  k?: number | undefined;
   /** Maximum number of entities to collect. */
-  max_nodes?: number;
+  max_nodes?: number | undefined;
   /** Token budget for the assembled context. */
-  budget_tokens?: number;
+  budget_tokens?: number | undefined;
   /** Valid time to read. Defaults to the present, or to known_at when supplied. */
-  as_of?: DateTimeInput | null;
+  as_of?: DateTimeInput | null | undefined;
   /** Write-time cutoff. Changes recorded after this time are excluded. */
-  known_at?: DateTimeInput | null;
+  known_at?: DateTimeInput | null | undefined;
   /** Inclusive start of an event-time range to read instead of as_of. */
-  valid_from?: DateTimeInput | null;
+  valid_from?: DateTimeInput | null | undefined;
   /** Exclusive end of the event-time range. */
-  valid_to?: DateTimeInput | null;
+  valid_to?: DateTimeInput | null | undefined;
   /** "overlaps" matches a version valid at some time in the range, "starts" one that took effect in it. */
-  valid_mode?: ops.ValidMode;
+  valid_mode?: ops.ValidMode | undefined;
   /** A git commit whose indexed code sets known_at, or its nearest indexed ancestor's. */
-  at_commit?: string | null;
+  at_commit?: string | null | undefined;
   /** Seeding tier. Defaults to the graph's tier. */
-  seeds?: SeedTier | null;
+  seeds?: SeedTier | null | undefined;
   /** Stop traversal at entities with at least 50 relations, except seeds. */
-  skip_hubs?: boolean;
+  skip_hubs?: boolean | undefined;
   /** Include numbered evidence. Pass an integer to set the starting number. */
-  numbered?: boolean | number;
+  numbered?: boolean | number | undefined;
   /** With numbered, number and list only the source passages, so an answer cites source text. */
-  number_passages_only?: boolean;
+  number_passages_only?: boolean | undefined;
   /** Context reranking tier. Defaults to the graph's tier. */
-  rerank?: RerankTier | null;
+  rerank?: RerankTier | null | undefined;
   /** How far a context record that repeats the words of a higher one moves down before the budget, from 0 to 1. */
-  diversity?: number;
-  context_format?: ContextFormat | ContextRenderer;
+  diversity?: number | undefined;
+  context_format?: ContextFormat | ContextRenderer | undefined;
   /** Give each seed the parts of its score: words (BM25), substring, phrase, and embedding. */
-  explain?: boolean;
+  explain?: boolean | undefined;
   /** The most source passages to quote, 0 for graph records only. */
-  max_passages?: number;
+  max_passages?: number | undefined;
   /** Keep only entities of these types and the relations among them; the walk still passes through others, and entity_ids are always kept. */
-  types?: readonly string[] | null;
+  types?: readonly string[] | null | undefined;
   /** Walk and keep only relations of these types. */
-  relation_types?: readonly string[] | null;
+  relation_types?: readonly string[] | null | undefined;
   /** Keep only the passages of these sources, and the facts and entities with evidence from them or that a kept fact names. */
-  source_ids?: readonly string[] | null;
+  source_ids?: readonly string[] | null | undefined;
 }
 
 const RETRIEVE_KEYS = keysOf<RetrieveOptions>({
@@ -4115,19 +4115,19 @@ async function run(
 export type SearchKind = (typeof KINDS)[number];
 
 export interface SearchOptions {
-  types?: readonly string[] | null;
-  kinds?: readonly SearchKind[] | null;
-  k?: number;
-  seeds?: SeedTier | null;
-  rerank?: RerankTier | null;
-  as_of?: DateTimeInput | null;
-  known_at?: DateTimeInput | null;
-  valid_from?: DateTimeInput | null;
-  valid_to?: DateTimeInput | null;
-  valid_mode?: ops.ValidMode;
+  types?: readonly string[] | null | undefined;
+  kinds?: readonly SearchKind[] | null | undefined;
+  k?: number | undefined;
+  seeds?: SeedTier | null | undefined;
+  rerank?: RerankTier | null | undefined;
+  as_of?: DateTimeInput | null | undefined;
+  known_at?: DateTimeInput | null | undefined;
+  valid_from?: DateTimeInput | null | undefined;
+  valid_to?: DateTimeInput | null | undefined;
+  valid_mode?: ops.ValidMode | undefined;
   /** Give each hit the parts of its score: words (BM25), substring, phrase, embedding, and rerank. */
-  explain?: boolean;
-  source_ids?: readonly string[] | null;
+  explain?: boolean | undefined;
+  source_ids?: readonly string[] | null | undefined;
 }
 
 const SEARCH_KEYS = keysOf<SearchOptions>({
@@ -4367,16 +4367,16 @@ export const NEIGHBORS_DEFAULTS = { depth: 1, direction: "both", limit: 100 } as
 export const PATH_DEFAULTS = { max_depth: MAX_DEPTH, direction: "both" } as const;
 
 export interface NeighborsOptions {
-  depth?: number;
-  direction?: Direction | null;
-  types?: readonly string[] | null;
-  limit?: number;
-  as_of?: DateTimeInput | null;
-  known_at?: DateTimeInput | null;
-  valid_from?: DateTimeInput | null;
-  valid_to?: DateTimeInput | null;
-  valid_mode?: ops.ValidMode;
-  at_commit?: string | null;
+  depth?: number | undefined;
+  direction?: Direction | null | undefined;
+  types?: readonly string[] | null | undefined;
+  limit?: number | undefined;
+  as_of?: DateTimeInput | null | undefined;
+  known_at?: DateTimeInput | null | undefined;
+  valid_from?: DateTimeInput | null | undefined;
+  valid_to?: DateTimeInput | null | undefined;
+  valid_mode?: ops.ValidMode | undefined;
+  at_commit?: string | null | undefined;
 }
 
 const NEIGHBORS_KEYS = keysOf<NeighborsOptions>({
@@ -4393,11 +4393,11 @@ const NEIGHBORS_KEYS = keysOf<NeighborsOptions>({
 });
 
 export interface FindPathOptions {
-  max_depth?: number;
-  direction?: Direction | null;
-  types?: readonly string[] | null;
-  as_of?: DateTimeInput | null;
-  known_at?: DateTimeInput | null;
+  max_depth?: number | undefined;
+  direction?: Direction | null | undefined;
+  types?: readonly string[] | null | undefined;
+  as_of?: DateTimeInput | null | undefined;
+  known_at?: DateTimeInput | null | undefined;
 }
 
 const PATH_KEYS = keysOf<FindPathOptions>({
@@ -4719,14 +4719,14 @@ export const IMPACT_TYPES = ["CALLS", "CONSTRUCTS", "REFERENCES"] as const;
 export const IMPACT_DEFAULTS = { direction: "in", limit: 500 } as const;
 
 export interface CodeImpactOptions {
-  direction?: "in" | "out" | null;
-  types?: readonly string[] | null;
-  max_depth?: number | null;
-  limit?: number;
-  as_of?: DateTimeInput | null;
-  known_at?: DateTimeInput | null;
-  at_commit?: string | null;
-  tests?: boolean;
+  direction?: "in" | "out" | null | undefined;
+  types?: readonly string[] | null | undefined;
+  max_depth?: number | null | undefined;
+  limit?: number | undefined;
+  as_of?: DateTimeInput | null | undefined;
+  known_at?: DateTimeInput | null | undefined;
+  at_commit?: string | null | undefined;
+  tests?: boolean | undefined;
 }
 
 const IMPACT_KEYS = keysOf<CodeImpactOptions>({

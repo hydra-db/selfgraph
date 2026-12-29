@@ -268,7 +268,7 @@ function requireCount(field: string, value: unknown, minimum: number, named = fa
   }
 }
 
-type ChunkSizes = { max_tokens?: number; overlap_tokens?: number };
+type ChunkSizes = { max_tokens?: number | undefined; overlap_tokens?: number | undefined };
 
 /**
  * Validate the chunk size and overlap, defaulting the overlap to min(64, max_tokens / 4) rounded down.

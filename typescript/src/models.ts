@@ -29,6 +29,9 @@ export type JsonValue =
   | readonly JsonValue[]
   | { [key: string]: JsonValue };
 
+/** Some settings of T, where an undefined one counts as not given. */
+export type Given<T> = { [K in keyof T]?: T[K] | undefined };
+
 export type DeepReadonly<T> = T extends Date
   ? T
   : T extends ReadonlyArray<infer U>
@@ -79,7 +82,10 @@ const optNumber = nullable(z.number());
 const optUnit = nullable(z.custom<number>((value) => typeof value === "number", { error: "Expected number" }));
 export const optInt = nullable(z.number().int());
 const optDate = nullable(DateTimeInput);
-const props = <V extends z.ZodType<JsonValue>>(label: string, values?: V) =>
+const props = <V extends z.ZodType<JsonValue, JsonValue> = z.ZodType<JsonValue, JsonValue>>(
+  label: string,
+  values?: V,
+) =>
   z.preprocess(
     (value: Record<string, z.input<V>> | undefined) => {
       rejectProtoKeys(value);
@@ -929,7 +935,11 @@ const EntityInputObject = z.strictObject({
   properties: props("entity property and external id"),
 });
 export const EntityInput = z.preprocess(
-  (value: Omit<z.input<typeof EntityInputObject>, "type"> & { type?: string }) => {
+  (
+    value:
+      | z.input<typeof EntityInputObject>
+      | (Omit<z.input<typeof EntityInputObject>, "id" | "type"> & { id: string; type?: string | undefined }),
+  ) => {
     if (isPlainObject(value) && value.type === undefined && typeof value.id === "string") {
       const id = canonicalEntityId(value.id);
       return { ...value, type: id.slice(0, id.indexOf(":")) };

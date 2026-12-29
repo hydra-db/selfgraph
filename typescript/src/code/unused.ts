@@ -19,14 +19,14 @@ import { checkOptions, keysOf, requireBool, requireInt } from "../validate.js";
 import { CONSTRUCTION, DATA, inTests } from "./languages.js";
 
 export interface CodeUnusedOptions {
-  limit?: number;
-  skip_handlers?: boolean;
-  skip_tests?: boolean;
-  skip_exported?: boolean;
+  limit?: number | undefined;
+  skip_handlers?: boolean | undefined;
+  skip_tests?: boolean | undefined;
+  skip_exported?: boolean | undefined;
 }
 
 export interface CodeEndpointsOptions {
-  limit?: number;
+  limit?: number | undefined;
 }
 
 const UNUSED_KEYS = keysOf<CodeUnusedOptions>({

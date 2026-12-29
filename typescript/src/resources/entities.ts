@@ -43,29 +43,29 @@ import {
 } from "./common.js";
 
 export interface EntityCreateOptions {
-  id?: string | null;
-  aliases?: readonly string[] | null;
-  external_ids?: Record<string, string> | null;
-  properties?: JsonObject | null;
+  id?: string | null | undefined;
+  aliases?: readonly string[] | null | undefined;
+  external_ids?: Record<string, string> | null | undefined;
+  properties?: JsonObject | null | undefined;
 }
 
 export interface EntityListOptions {
-  type?: string | null;
-  name?: string | null;
-  cursor?: string | null;
-  limit?: number;
-  placeholder?: boolean | null;
+  type?: string | null | undefined;
+  name?: string | null | undefined;
+  cursor?: string | null | undefined;
+  limit?: number | undefined;
+  placeholder?: boolean | null | undefined;
 }
 
 export interface EntityFindOptions {
   /** One external system and id pair. Use with a null name. */
-  external_id?: Record<string, string> | null;
+  external_id?: Record<string, string> | null | undefined;
   /** Restrict matches to this type or schema alias. */
-  type?: string | null;
+  type?: string | null | undefined;
   /** Include similar names as well as exact matches. */
-  fuzzy?: boolean;
+  fuzzy?: boolean | undefined;
   /** Maximum number of matches, ranked by score. */
-  limit?: number;
+  limit?: number | undefined;
 }
 
 export type EntityUpdateFields = ops.UpdateEntityFields;
@@ -335,7 +335,7 @@ export class Entities extends Resource {
    * @param options (object): dry_run writes nothing and returns the entity as it would be and what would move, or throws the same error.
    * @return (RetypeResult): the entity under its new id, its old id and type, the relations, preferences, and decisions that moved, each of their ids mapped to its new id, and schema warnings.
    */
-  async retype(id: string, type: string, options: { dry_run?: boolean } = {}): Promise<RetypeResult> {
+  async retype(id: string, type: string, options: { dry_run?: boolean | undefined } = {}): Promise<RetypeResult> {
     checkOptions("entities.retype", options, ["dry_run"]);
     requireStr("type", type);
     const dryRun = options.dry_run ?? false;

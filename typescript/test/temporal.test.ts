@@ -6,6 +6,7 @@ import {
   type Extractor,
   type GraphPrimitives,
   ids,
+  type JsonObject,
   type LLMClient,
   NotFoundError,
   SelfGraph,
@@ -35,7 +36,7 @@ const PEOPLE = [
 const ACME = ids.relationId("person:ann", "WORKS_AT", "company:acme");
 const GLOBEX = ids.relationId("person:ann", "WORKS_AT", "company:globex");
 
-const annAt = (company: string, year?: number, properties?: Record<string, unknown>) =>
+const annAt = (company: string, year?: number, properties?: JsonObject) =>
   worksAt("person:ann", `company:${company}`, year, properties);
 
 const at = (year: number): Date => new Date(Date.UTC(year, 0, 1));

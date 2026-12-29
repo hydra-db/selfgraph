@@ -278,7 +278,7 @@ function agentGuideFile(): string {
   return agentGuide;
 }
 
-type ErrorFields = {
+export type ErrorFields = {
   error: string;
   error_type: string;
   code: ErrorCode;
@@ -300,7 +300,10 @@ export class SelfGraphError extends Error {
    * @param message (string | undefined): what happened, with the fix when one applies.
    * @param options ({ cause?: unknown; code?: ErrorCode; field?: string } | undefined): the cause, the code when not the class default, and the argument, key, or setting at fault, when one is.
    */
-  constructor(message?: string, options?: { cause?: unknown; code?: ErrorCode; field?: string }) {
+  constructor(
+    message?: string,
+    options?: { cause?: unknown; code?: ErrorCode | undefined; field?: string | undefined },
+  ) {
     super(message, options);
     this.name = new.target.name;
     this.code = options?.code ?? (new.target as typeof SelfGraphError).code;
@@ -364,7 +367,7 @@ export class SelfGraphError extends Error {
 
 export class ValidationError extends SelfGraphError {}
 
-class ObjectError extends SelfGraphError {
+export class ObjectError extends SelfGraphError {
   /**
    * An error about one stored object, naming its type and id.
    *
@@ -398,7 +401,7 @@ export class NotFoundError extends ObjectError {
     objectType: string,
     objectId: string,
     message?: string,
-    options: { namespace?: string; suggestion?: string | null } = {},
+    options: { namespace?: string | undefined; suggestion?: string | null | undefined } = {},
   ) {
     const where = options.namespace === undefined ? "" : ` in namespace ${pyRepr(options.namespace)}`;
     const guess = options.suggestion == null ? "" : `; did you mean ${pyRepr(options.suggestion)}?`;

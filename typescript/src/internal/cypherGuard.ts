@@ -24,8 +24,8 @@ export const CYPHER_TIMEOUT = 30;
 export const CYPHER_MAX_ROWS = 10_000;
 
 export interface CypherLimits {
-  timeout?: number | null;
-  max_rows?: number | null;
+  timeout?: number | null | undefined;
+  max_rows?: number | null | undefined;
 }
 const OPENERS = new Map([
   ["(", ")"],

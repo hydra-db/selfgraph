@@ -61,7 +61,8 @@ packages = ["src/selfgraph"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "skill" = "selfgraph/skill"
-"docs/errors.md" = "selfgraph/errors.md"
+
+[tool.hatch.build.targets.wheel.hooks.custom]
 
 [tool.hatch.build.targets.sdist]
 exclude = ["typescript"]

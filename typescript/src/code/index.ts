@@ -17,6 +17,7 @@ import {
   type CodeTotals,
   type EndpointsResult,
   Extraction,
+  type Given,
   type ImpactResult,
   type InsertWarning,
   type JsonObject,
@@ -109,17 +110,17 @@ function totalsOf(files: readonly CodeFile[], skipped: readonly CodeSkip[]): Cod
 }
 
 export interface CodeIndexOptions {
-  ref?: string | null;
-  languages?: readonly string[] | null;
-  ignore?: readonly string[] | null;
-  limits?: Partial<CodeLimits> | null;
-  remove_missing?: boolean;
+  ref?: string | null | undefined;
+  languages?: readonly string[] | null | undefined;
+  ignore?: readonly string[] | null | undefined;
+  limits?: Given<CodeLimits> | null | undefined;
+  remove_missing?: boolean | undefined;
 }
 
 export interface CodeCommitsOptions {
-  revisions?: string;
-  limit?: number;
-  pull_request?: Readonly<Record<string, unknown>> | null;
+  revisions?: string | undefined;
+  limit?: number | undefined;
+  pull_request?: Readonly<Record<string, unknown>> | null | undefined;
 }
 
 const COMMITS_KEYS = keysOf<CodeCommitsOptions>({ revisions: true, limit: true, pull_request: true });

@@ -58,6 +58,7 @@ import {
   conflictingPrefix,
   ExtractionInstructions,
   ExtractionPrompts,
+  type Given,
   type InsertResult,
   type InsertWarning,
   insertWarning,
@@ -110,13 +111,13 @@ export interface GraphSettings {
   uri: string | null;
   auth: string | readonly [string, string] | null;
   database: string | null;
-  tenant?: string | null;
-  sub_tenant?: string | null;
+  tenant?: string | null | undefined;
+  sub_tenant?: string | null | undefined;
   namespace: string;
-  namespace_from?: string | null;
+  namespace_from?: string | null | undefined;
   llm_provider: string | null;
   llm_model: string | null;
-  llm_tasks?: LLMTasks | string | null;
+  llm_tasks?: LLMTasks | string | null | undefined;
   llm_api_key: string | null;
   llm_api_key_env: string | null;
   llm_base_url: string | null;
@@ -139,7 +140,7 @@ export interface GraphSettings {
   allow_remote_code: boolean | string | null;
   tools: string | null;
   start_local: boolean | string | null;
-  redact?: boolean | string | readonly string[] | null;
+  redact?: boolean | string | readonly string[] | null | undefined;
   sqlite_busy_timeout: number | string | null;
   telemetry: boolean | string | null;
   telemetry_url: string | null;
@@ -622,12 +623,12 @@ export async function maintain(graph: SelfGraph, prune: PruneOptions): Promise<s
 /**
  * Read GraphSettings from SELFGRAPH_* environment variables; overrides win when set, a given LLM key skips both key vars, and an empty variable other than SELFGRAPH_URI and SELFGRAPH_NAMESPACE counts as unset.
  *
- * @param overrides (Partial<GraphSettings>): field values that take precedence over the environment.
+ * @param overrides (Given<GraphSettings>): field values that take precedence over the environment.
  * @param env (Record<string, string | undefined>): the environment to read, defaulting to process.env.
  * @return (GraphSettings): the resolved settings.
  */
 export function settingsFromEnv(
-  overrides: Partial<GraphSettings> = {},
+  overrides: Given<GraphSettings> = {},
   env: Record<string, string | undefined> = process.env,
 ): GraphSettings {
   checkOptions("settingsFromEnv", overrides, SETTING_KEYS);

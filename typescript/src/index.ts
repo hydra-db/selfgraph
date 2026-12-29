@@ -30,8 +30,10 @@ export { diffTimeline } from "./diff.js";
 export {
   ConflictError,
   type ErrorCode,
+  type ErrorFields,
   ExtractionError,
   NotFoundError,
+  type ObjectError,
   PromptTemplateError,
   SelfGraphError,
   SetupError,
@@ -60,7 +62,7 @@ export {
 export { DEFAULT_PROMPTS } from "./extraction/prompts.js";
 export * as ids from "./ids.js";
 export { decisionId, entityId, normalizeRelType, preferenceId, profileId, relationId } from "./ids.js";
-export type { InsertExtractOptions, InsertFactsOptions, InsertTextOptions, SyncOptions } from "./insert.js";
+export type { Insert, InsertExtractOptions, InsertFactsOptions, InsertTextOptions, SyncOptions } from "./insert.js";
 export type { CypherLimits } from "./internal/cypherGuard.js";
 export { type Logger, type LogLevel, setLogger } from "./internal/log.js";
 export { buildEmbedder, buildLlmClient, buildProvider, type EmbedderArg, type LLMArg } from "./llm/index.js";
@@ -239,29 +241,35 @@ export type {
   DecayOptions,
   DecisionCreateOptions,
   DecisionListOptions,
+  Decisions,
   DecisionUpdateFields,
   DedupeRelationsOptions,
   DuplicateEntitiesOptions,
   EndOptions,
+  Entities,
   EntityCreateOptions,
   EntityFindOptions,
   EntityListOptions,
   EntityUpdateFields,
   GetOptions,
+  Maintenance,
   MigrateAttributesOptions,
   PageOptions,
   PreferenceCreateOptions,
   PreferenceListOptions,
+  Preferences,
   PreferenceUpdateOptions,
   PruneOptions,
   RelationCreateOptions,
   RelationListOptions,
+  Relations,
   RelationUpdateOptions,
   RenameTypeOptions,
   SourceCheckQuotesOptions,
   SourceEraseOptions,
   SourceListOptions,
   SourceRetireOptions,
+  Sources,
 } from "./resources/index.js";
 export type {
   CodeImpactOptions,

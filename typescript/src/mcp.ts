@@ -2419,8 +2419,8 @@ export async function buildServer(name = "selfgraph"): Promise<McpServerLike> {
 }
 
 export interface MaintenanceOptions {
-  maintenanceEvery?: string | null;
-  maintenancePrune?: string | null;
+  maintenanceEvery?: string | null | undefined;
+  maintenancePrune?: string | null | undefined;
 }
 
 export interface Schedule {
@@ -2567,12 +2567,12 @@ function originHost(value: string): string | undefined {
 }
 
 export interface HttpOptions extends MaintenanceOptions {
-  host?: string;
-  port?: number | string;
-  token?: string | null;
-  tokenFile?: string | null;
-  allowedHosts?: string[] | null;
-  accessLog?: boolean;
+  host?: string | undefined;
+  port?: number | string | undefined;
+  token?: string | null | undefined;
+  tokenFile?: string | null | undefined;
+  allowedHosts?: string[] | null | undefined;
+  accessLog?: boolean | undefined;
 }
 
 /**

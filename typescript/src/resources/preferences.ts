@@ -26,27 +26,27 @@ import {
 } from "./common.js";
 
 export interface PreferenceCreateOptions {
-  id?: string | null;
-  stance?: Stance;
-  about_entity?: string | null;
-  strength?: number | null;
-  properties?: JsonObject | null;
-  event_time?: DateTimeInput | null;
+  id?: string | null | undefined;
+  stance?: Stance | undefined;
+  about_entity?: string | null | undefined;
+  strength?: number | null | undefined;
+  properties?: JsonObject | null | undefined;
+  event_time?: DateTimeInput | null | undefined;
 }
 
 export interface PreferenceListOptions {
-  key?: string | null;
-  stance?: Stance | null;
-  cursor?: string | null;
-  limit?: number;
+  key?: string | null | undefined;
+  stance?: Stance | null | undefined;
+  cursor?: string | null | undefined;
+  limit?: number | undefined;
 }
 
 export interface PreferenceUpdateOptions {
-  strength?: number | null;
-  properties?: JsonObject | null;
-  remove_properties?: readonly string[];
-  event_time?: DateTimeInput | null;
-  clear?: readonly string[];
+  strength?: number | null | undefined;
+  properties?: JsonObject | null | undefined;
+  remove_properties?: readonly string[] | undefined;
+  event_time?: DateTimeInput | null | undefined;
+  clear?: readonly string[] | undefined;
 }
 
 const CREATE_KEYS = keysOf<PreferenceCreateOptions>({
@@ -191,7 +191,7 @@ export class Preferences extends Resource {
    * @param options ({ newest_first?: boolean }): newest_first (default true).
    * @return (Preference[]): the versions; throws NotFoundError when the id has none.
    */
-  async versions(id: string, options: { newest_first?: boolean } = {}): Promise<Preference[]> {
+  async versions(id: string, options: { newest_first?: boolean | undefined } = {}): Promise<Preference[]> {
     checkOptions("preferences.versions", options, VERSIONS_KEYS);
     requireBool("newest_first", options.newest_first ?? true);
     ops.validateOwnId("preference", id);

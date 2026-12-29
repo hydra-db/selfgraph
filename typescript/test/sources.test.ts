@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 
 import {
   decisionId,
+  type FactsInput,
   type LLMClient,
   NotFoundError,
   preferenceId,
@@ -24,7 +25,7 @@ const ADVISES = { from_entity: "person:ann", type: "ADVISES", to_entity: "compan
 
 const OWNS = { from_entity: "person:ann", type: "WORKS_ON", to_entity: "service:billing" };
 const owns = relationId(OWNS.from_entity, OWNS.type, OWNS.to_entity);
-const billing = (owner?: string | null, role?: string | null) => ({
+const billing = (owner?: string | null, role?: string | null): FactsInput => ({
   entities: [
     { type: "Service", name: "Billing", properties: owner ? { owner } : {} },
     { type: "Person", name: "Ann" },
@@ -460,7 +461,7 @@ function suite(spec: StoreSpec): void {
       for (const [i, source_id] of (first === "hand" ? ["wiki", "note"] : ["wiki", first, "note"]).entries()) {
         const year = i === 2 ? 2099 : 2021;
         const { entities, relations } = billing(null, source_id === "note" ? "lead" : null);
-        const facts = { entities, relations: [{ ...relations[0]!, event_time: `${year}-01-01` }] };
+        const facts = { entities, relations: [{ ...relations![0]!, event_time: `${year}-01-01` }] };
         await g.insert.text(`${source_id} on Billing in ${year}.`, { source_id, facts });
       }
       if (first === "hand") await g.relations.update(owns, { remove_properties: ["role"], event_time: "2099-01-01" });

@@ -53,7 +53,8 @@ raises one, since a caller that branches on the old code stops matching.
   package also installs `skill/SKILL.md` with task-specific references and examples.
 - `to_dict()` (TypeScript `toJSON()`): the fields above with the message and
   class name, as the MCP server returns them. `field` is left out when there
-  is none.
+  is none. TypeScript types the result as `ErrorFields`. `NotFoundError` and
+  `ConflictError` share the TypeScript class `ObjectError`.
 
 ```python
 from selfgraph import SelfGraphError

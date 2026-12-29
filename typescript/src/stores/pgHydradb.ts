@@ -83,12 +83,12 @@ const WALK =
 
 export interface PgHydraDBStoreOptions {
   graph: string;
-  names?: Record<string, string>;
-  statementTimeout?: number;
-  seedLimit?: number;
-  poolSize?: number;
-  namespace?: string;
-  connectTimeout?: number;
+  names?: Record<string, string> | undefined;
+  statementTimeout?: number | undefined;
+  seedLimit?: number | undefined;
+  poolSize?: number | undefined;
+  namespace?: string | undefined;
+  connectTimeout?: number | undefined;
 }
 
 const POOL_WAIT_MS = 60_000;

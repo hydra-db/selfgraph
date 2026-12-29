@@ -44,38 +44,38 @@ import {
 import { Resource } from "./common.js";
 
 export interface DecayOptions {
-  half_life_days?: number;
-  now?: DateTimeInput | null;
-  dry_run?: boolean;
+  half_life_days?: number | undefined;
+  now?: DateTimeInput | null | undefined;
+  dry_run?: boolean | undefined;
 }
 
 export interface PruneOptions {
-  min_relevance?: number | null;
-  older_than?: DateTimeInput | null;
-  types?: readonly string[] | null;
-  relation_types?: readonly string[] | null;
-  orphaned?: boolean;
-  retired_before?: DateTimeInput | null;
-  include_certified?: boolean;
-  max_delete?: number | null;
-  dry_run?: boolean;
+  min_relevance?: number | null | undefined;
+  older_than?: DateTimeInput | null | undefined;
+  types?: readonly string[] | null | undefined;
+  relation_types?: readonly string[] | null | undefined;
+  orphaned?: boolean | undefined;
+  retired_before?: DateTimeInput | null | undefined;
+  include_certified?: boolean | undefined;
+  max_delete?: number | null | undefined;
+  dry_run?: boolean | undefined;
 }
 
 export interface DedupeRelationsOptions {
-  dry_run?: boolean;
+  dry_run?: boolean | undefined;
 }
 
 export interface MigrateAttributesOptions {
-  from_key?: string | null;
-  to_key?: string | null;
-  key?: string | null;
-  value?: JsonValue;
-  dry_run?: boolean;
+  from_key?: string | null | undefined;
+  to_key?: string | null | undefined;
+  key?: string | null | undefined;
+  value?: JsonValue | undefined;
+  dry_run?: boolean | undefined;
 }
 
 export interface RenameTypeOptions {
-  kind?: "entity" | "relation";
-  dry_run?: boolean;
+  kind?: "entity" | "relation" | undefined;
+  dry_run?: boolean | undefined;
 }
 
 const DECAY_KEYS = keysOf<DecayOptions>({ half_life_days: true, now: true, dry_run: true });
@@ -91,11 +91,11 @@ export const PRUNE_KEYS = keysOf<PruneOptions>({
   dry_run: true,
 });
 export interface DuplicateEntitiesOptions {
-  type?: string | null;
-  threshold?: number;
-  limit?: number;
-  max_comparisons?: number | null;
-  signal?: AbortSignal;
+  type?: string | null | undefined;
+  threshold?: number | undefined;
+  limit?: number | undefined;
+  max_comparisons?: number | null | undefined;
+  signal?: AbortSignal | undefined;
 }
 
 const DEDUPE_RELATIONS_KEYS = keysOf<DedupeRelationsOptions>({ dry_run: true });
@@ -671,13 +671,13 @@ export class Maintenance extends Resource {
    * The changed entities are checked against the schema as entities.update checks them, failing in strict mode.
    *
    * @param type (string): the entity type, ignoring letter case; with a schema, an alias matches its type.
-   * @param action (string): rename, drop, or default.
+   * @param action ("rename" | "drop" | "default"): rename, drop, or default.
    * @param options (MigrateAttributesOptions): keys, literal default, preview.
    * @return (MigrateAttributesResult): how many entities change and the rename targets already taken.
    */
   async migrateAttributes(
     type: string,
-    action: string,
+    action: "rename" | "drop" | "default",
     options: MigrateAttributesOptions = {},
   ): Promise<MigrateAttributesResult> {
     checkOptions("maintenance.migrateAttributes", options, ["from_key", "to_key", "key", "value", "dry_run"]);

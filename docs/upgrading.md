@@ -288,6 +288,9 @@ point it at one this release has written to
 - A certification in `insert_facts` whose `until` is in the future or before its `at` fails
   with `invalid_argument`. Before: the relation was stored as not certified. After: fix or
   drop that `until` first, also in an old export.
+- TypeScript `insert.upsert_text` and `insert.upsert_facts` are now `upsertText` and
+  `upsertFacts`, also on `graph.content`. Before: `graph.content.upsert_text(text)`. After:
+  `graph.content.upsertText(text)`.
 - TypeScript store constructors refuse unknown options. Before:
   `new SQLiteStore(path, { readonly: true })` opened a writable store. After: it throws
   `unknown_key`, so write `read_only: true`.
@@ -345,6 +348,13 @@ point it at one this release has written to
   After: read `selfgraph diff --json` in a script.
 - TypeScript: `Relation` and `Preference` have a required `invalidated_reason`. Code that
   builds one by hand sets it to `null`.
+- TypeScript input types refuse values that fail at run time: an entity input with neither `type`
+  nor `id`, a `migrateAttributes` action typed `string`, and fact `properties` typed
+  `Record<string, unknown>` or holding a `Date`. Type the properties as `JsonObject`, and pass dates
+  as ISO text.
+- The TypeScript `Schema` type is read-only at every level. Before: `schema.version = "2"` and
+  `schema.entities.push(...)` compiled. After: build a new object, such as
+  `{ ...schema, version: "2" }`.
 
 ## Changed ids
 
@@ -400,7 +410,7 @@ name marked kept has no removal planned.
 
 | Old name | Use | Status |
 |----------|-----|--------|
-| `graph.content.upsert_text`, `graph.content.upsert_facts` | `graph.insert.text`, `graph.insert.facts` | kept |
+| `graph.content.upsert_text`, `graph.content.upsert_facts` | `graph.insert.text`, `graph.insert.facts` | kept, as `upsertText` and `upsertFacts` in TypeScript |
 | `selfgraph insert text`, `selfgraph insert facts` | `selfgraph upsert text`, `selfgraph upsert facts` | kept |
 | MCP `upsert_text`, `upsert_facts` (only with `--tools all`) | `insert_text`, `insert_facts` | kept |
 | `remove_properties` on `relations.update` and `relations.update_many` | `clear` | kept |

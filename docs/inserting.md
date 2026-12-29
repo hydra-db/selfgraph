@@ -1227,7 +1227,7 @@ Triple names from other tools get the matching key: `subject`, `predicate`, and
 Use `graph.insert.text(text)` to extract and upsert text and
 `graph.insert.facts(facts)` for idempotent ready-fact upserts in either SDK.
 `graph.content` is the same object as `graph.insert`, and `upsert_text` and
-`upsert_facts` are aliases of `text` and `facts`, so
+`upsert_facts` (`upsertText` and `upsertFacts` in TypeScript) are aliases of `text` and `facts`, so
 `graph.content.upsert_text(text)` runs `graph.insert.text(text)`.
 The CLI uses `selfgraph upsert text` and `selfgraph upsert facts`, with `insert`
 as a compatibility alias. MCP serves `insert_text` and `insert_facts` in every

@@ -2209,13 +2209,13 @@ export async function createEntity(
 }
 
 export interface UpdateEntityFields {
-  name?: string;
-  type?: string;
-  aliases?: readonly string[];
-  external_ids?: Record<string, string>;
-  properties?: JsonObject;
-  remove_aliases?: readonly string[];
-  remove_properties?: readonly string[];
+  name?: string | undefined;
+  type?: string | undefined;
+  aliases?: readonly string[] | undefined;
+  external_ids?: Record<string, string> | undefined;
+  properties?: JsonObject | undefined;
+  remove_aliases?: readonly string[] | undefined;
+  remove_properties?: readonly string[] | undefined;
 }
 
 /**
