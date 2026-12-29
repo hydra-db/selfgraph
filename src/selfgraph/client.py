@@ -367,6 +367,7 @@ class _ConnectionOptions(TypedDict, total=False):
     store: str | None
     uri: str | None
     auth: str | tuple[str, str] | None
+    auth_env: str | None
     database: str | None
     tenant: str | None
     sub_tenant: str | None
@@ -809,7 +810,7 @@ class SelfGraph:
         from .runtime import build_graph, misspelt_env, misspelt_env_text, settings_from_env
 
         settings = settings_from_env(**overrides)
-        for name, meant in misspelt_env(settings.llm_api_key_env):
+        for name, meant in misspelt_env(settings.llm_api_key_env, auth_env=settings.auth_env):
             _log.warning(misspelt_env_text(name, meant))
         return build_graph(settings)
 

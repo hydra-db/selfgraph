@@ -7,6 +7,7 @@ import subprocess
 import sys
 import traceback
 import weakref
+from dataclasses import replace
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -114,6 +115,10 @@ def test_from_env_warns_about_a_misspelt_variable(monkeypatch, caplog):
     assert "SELFGRAPH_NAMESPCE is not a selfgraph setting and is ignored; did you mean 'SELFGRAPH_NAMESPACE'?" in (
         caplog.messages
     )
+    monkeypatch.setenv("SELFGRAPH_AUT", "neo4j:pw")
+    monkeypatch.setenv("SELFGRAPH_AUTH_ENV", "SELFGRAPH_AUT")
+    SelfGraph.from_env(store="sqlite", uri=":memory:")
+    assert not [text for text in caplog.messages if text.startswith("SELFGRAPH_AUT ")]
 
 
 def test_a_given_llm_key_ignores_both_key_variables(monkeypatch):
@@ -126,6 +131,35 @@ def test_a_given_llm_key_ignores_both_key_variables(monkeypatch):
     assert pick(settings_from_env(llm_api_key="sk-fake-flag")) == ("sk-fake-flag", None)
     assert pick(settings_from_env(llm_api_key_env="MY_KEY")) == (None, "MY_KEY")
     assert pick(settings_from_env(llm_api_key="sk-fake-flag", llm_api_key_env="MY_KEY")) == ("sk-fake-flag", "MY_KEY")
+
+
+def test_auth_env_names_the_variable_that_holds_the_store_login(monkeypatch, capsys):
+    from selfgraph.cli import main
+
+    monkeypatch.setenv("SELFGRAPH_AUTH", "neo4j:from-env")
+    monkeypatch.setenv("SELFGRAPH_AUTH_ENV", "TEAM_DB_LOGIN")
+    monkeypatch.setenv("TEAM_DB_LOGIN", "neo4j:named")
+    pick = lambda s: (s.auth, s.auth_env)  # noqa: E731
+    assert pick(settings_from_env()) == ("neo4j:from-env", "TEAM_DB_LOGIN")
+    assert pick(settings_from_env(auth="neo4j:flag")) == ("neo4j:flag", None)
+    settings = settings_from_env(store="neo4j", uri="bolt://127.0.0.1:1")
+    assert runtime._store_login(settings).auth == "neo4j:named"
+    assert runtime._store_login(replace(settings, store="sqlite", uri=None)).auth == "neo4j:from-env"
+    with pytest.raises(ValidationError) as bad:
+        runtime.check_settings(replace(settings, auth_env="bad name"))
+    assert (bad.value.code, bad.value.field) == ("invalid_setting", "auth_env")
+    monkeypatch.setenv("TEAM_DB_LOGIN", " ")
+    with pytest.raises(StoreError) as exc:
+        runtime._store_login(settings)
+    assert (exc.value.code, exc.value.field) == ("store_auth_failed", "auth_env")
+    assert main(["--store", "neo4j", "--uri", "bolt://127.0.0.1:1", "entity", "list"]) == 1
+    err = capsys.readouterr().err
+    assert "no store login: TEAM_DB_LOGIN, named by --auth-env (or SELFGRAPH_AUTH_ENV), is unset" in err
+    assert "from-env" not in err
+    monkeypatch.setenv("SELFGRAPH_AUTH_ENV", "SELFGRAPH_AUT")
+    monkeypatch.setenv("SELFGRAPH_AUT", "neo4j:named")
+    main(["--store", "sqlite", "--uri", ":memory:", "drop-namespace", "--yes"])
+    assert "SELFGRAPH_AUT is not a selfgraph setting" not in capsys.readouterr().err
 
 
 def test_a_given_llm_key_ignores_the_key_variable_in_from_env_and_the_cli(monkeypatch, capsys, tmp_path):

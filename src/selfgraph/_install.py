@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import importlib.util
+import ipaddress
 import json
 import logging
 import os
@@ -30,6 +31,7 @@ from .runtime import (
     _legacy_file,
     _switch,
     _tool_profile,
+    is_loopback,
     parse_json,
     store_kind,
 )
@@ -42,6 +44,8 @@ __all__ = [
     "change_states",
     "entry_states",
     "hook_line",
+    "hook_status",
+    "hooked",
     "merge_hook",
     "plan_hooks",
     "plan_install",
@@ -53,7 +57,6 @@ __all__ = [
 ]
 
 _SERVER = "selfgraph"
-_SKILL = ".claude/skills/selfgraph/SKILL.md"
 _SESSION = ".claude/settings.json"
 _SESSION_TAG = "# selfgraph session hook"
 _MEMORY = "references/memory.md"
@@ -65,12 +68,22 @@ _SECRETS = ("auth", "llm_api_key")
 _CONNECTION_ENV = (
     "SELFGRAPH_URI",
     "SELFGRAPH_AUTH",
+    "SELFGRAPH_AUTH_ENV",
     "SELFGRAPH_DATABASE",
     "SELFGRAPH_TENANT",
     "SELFGRAPH_SUB_TENANT",
     "SELFGRAPH_START_LOCAL",
 )
 _TOML_TABLE = ("mcp_servers", _SERVER)
+_TOKEN_ENV = "SELFGRAPH_MCP_TOKEN"
+_STDIO_KEYS = ("type", "command", "args", "env", "cwd", "envFile")
+_URL_KEYS = ("url", "httpUrl", "serverUrl")
+_REMOTE_KEYS = (*_URL_KEYS, "headers", "bearer_token_env_var")
+_HTTP_URL = re.compile(
+    r"https?://(?:[A-Za-z0-9._~!$&'()*+,;=:%-]+@)?([A-Za-z0-9][A-Za-z0-9._-]*|\[([0-9A-Fa-f:.]+)\])"
+    r"(?::([0-9]{1,5}))?(?:[/?#][!-~]*)?",
+    re.I,
+)
 _PROJECT_KEYS = ("enabled",)
 _WIDENING_ENV = ("SELFGRAPH_TOOLS", "SELFGRAPH_ALLOW_REMOTE_CODE")
 _SAFE_ENV = re.compile(r"SELFGRAPH_[A-Z0-9_]+")
@@ -105,10 +118,21 @@ _HOOK_START = "# >>> selfgraph code hook >>>"
 _HOOK_END = "# <<< selfgraph code hook <<<"
 _HOOK_LOG = "selfgraph-hook.log"
 _HOOK_TREE = 'if [ "$(git rev-parse --show-toplevel)" = '
+_HOOK_DONE = ' && echo "exit 0" || echo "exit $?"'
+_HOOK_FRESH = f'selfgraph_log="$(git rev-parse --git-dir)/{_HOOK_LOG}"; rm -f "$selfgraph_log" || :; '
+_HOOK_RUN = re.compile(
+    f"(?:{re.escape(_HOOK_FRESH)}\\( )?\\((.*?)(?:{re.escape(_HOOK_DONE)})?\\) (?:& \\) )?</dev/null >"
+)
 _SH_SHELLS = frozenset({"sh", "bash", "dash", "ash", "ksh", "zsh"})
 _HOOK_EXEC = re.compile(r"^[ \t]*exec[ \t]+(?![0-9]*[<>&])\S", re.M)
 _NOTES_START = "<!-- >>> selfgraph memory >>> -->"
 _NOTES_END = "<!-- <<< selfgraph memory <<< -->"
+_NOTES_KEEP = "<!-- selfgraph install rewrites this block; keep your own notes outside it -->"
+_READ_ONLY_SKILL = (
+    "**The `selfgraph` MCP server here is read-only.** It serves no write tool, so through it use only the reads in "
+    "this skill and skip `insert.text`, `insert.facts`, `replace_source`, and every other write.\n\n"
+)
+_JSON = json.JSONDecoder()
 _FENCE = re.compile(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})")
 _MDC_HEAD = "---\ndescription: SelfGraph memory\nalwaysApply: true\n---\n\n"
 _log = logging.getLogger(__name__)
@@ -121,6 +145,8 @@ class _Agent:
     key: str | None
     stdio: bool = False
     notes: Mapping[str, str] = field(default_factory=dict)
+    remote: tuple[str, str, str | None] = ("url", "${env:" + _TOKEN_ENV + "}", None)
+    skill: str | None = None
 
 
 _AGENTS = {
@@ -130,6 +156,8 @@ _AGENTS = {
         "mcpServers",
         stdio=True,
         notes={"project": "CLAUDE.md", "user": ".claude/CLAUDE.md"},
+        remote=("url", "${" + _TOKEN_ENV + "}", "http"),
+        skill=".claude/skills/selfgraph/SKILL.md",
     ),
     "cursor": _Agent(
         ".cursor",
@@ -144,24 +172,28 @@ _AGENTS = {
         "servers",
         stdio=True,
         notes={"project": ".github/copilot-instructions.md"},
+        remote=("url", "${env:" + _TOKEN_ENV + "}", "http"),
     ),
     "gemini": _Agent(
         ".gemini",
         {"project": ".gemini/settings.json", "user": ".gemini/settings.json"},
         "mcpServers",
         notes={"project": "GEMINI.md", "user": ".gemini/GEMINI.md"},
+        remote=("httpUrl", "${" + _TOKEN_ENV + "}", None),
     ),
     "windsurf": _Agent(
         ".codeium/windsurf",
         {"user": ".codeium/windsurf/mcp_config.json"},
         "mcpServers",
         notes={"user": ".codeium/windsurf/memories/global_rules.md"},
+        remote=("serverUrl", "${env:" + _TOKEN_ENV + "}", None),
     ),
     "codex": _Agent(
         ".codex",
         {"project": ".codex/config.toml", "user": ".codex/config.toml"},
         None,
         notes={"project": "AGENTS.md", "user": ".codex/AGENTS.md"},
+        skill=".agents/skills/selfgraph/SKILL.md",
     ),
 }
 AGENTS = tuple(_AGENTS)
@@ -358,7 +390,7 @@ def _entry_store(text: str, key: str | None) -> str:
 _ARG_SETTINGS = ("store", "uri", "database", "tenant", "sub_tenant", "namespace", "namespace_from")
 
 
-_SESSION_SETTINGS = (*_ARG_SETTINGS, "start_local")
+_SESSION_SETTINGS = (*_ARG_SETTINGS, "start_local", "auth_env")
 
 
 def _opens_local_node(text: str, key: str | None) -> bool:
@@ -604,6 +636,99 @@ def server_command(bare: bool = True) -> tuple[str, list[str]]:
     return sys.executable, ["-P" if sys.version_info >= (3, 11) else "-I", "-m", "selfgraph", "mcp"]
 
 
+def _check_url(url: str | None, session_hook: bool) -> None:
+    """Check that install --url got an HTTPS address, or an HTTP one on this machine, and no --session-hook.
+
+    @param url (str | None): the address, or None when --url is not given.
+    @param session_hook (bool): whether --session-hook was passed.
+    @return (None): nothing; raises ValidationError when the address is not one or the hook is asked for too.
+    """
+    if url is None:
+        return
+    if url and session_hook:
+        raise ValidationError(
+            "--url connects to a running server, which reads its own settings; drop --session-hook", field="url"
+        )
+    found = _HTTP_URL.fullmatch(url)
+    try:
+        valid = found is not None and int(found[3] or 1) in range(1, 65536)
+        if found is not None and found[2] is not None:
+            ipaddress.IPv6Address(found[2])
+    except ValueError:
+        valid = False
+    if found is None or not valid:
+        raise ValidationError(f"--url must be an http:// or https:// address, got {_masked(url)!r}", field="url")
+    if url[:5].lower() == "http:" and not is_loopback(found[1]):
+        raise ValidationError(
+            f"--url {_masked(url)!r} would send the token to another machine in plain text; use an https:// address",
+            field="url",
+        )
+
+
+def _server_entry(
+    agent: _Agent, url: str | None, command: str, args: Sequence[str], settings: Mapping[str, str]
+) -> dict[str, Any]:
+    """The entry install writes: one that starts the server with the settings in its env, or one for a running server.
+
+    @param agent (_Agent): the agent.
+    @param url (str | None): the address of a running server, or None to start one.
+    @param command (str): the command that starts the server.
+    @param args (Sequence[str]): its arguments.
+    @param settings (Mapping[str, str]): the settings given as flags, written to the env as SELFGRAPH_*.
+    @return (dict[str, Any]): the entry.
+    """
+    if url:
+        return _remote_entry(agent, url)
+    entry: dict[str, Any] = {"type": "stdio"} if agent.stdio else {}
+    entry.update(command=command, args=list(args))
+    if settings:
+        replaced = {"auth": "auth_env", "auth_env": "auth"}
+        dropped = {other: None for key, other in replaced.items() if key in settings and other not in settings}
+        entry["env"] = {f"SELFGRAPH_{key.upper()}": value for key, value in {**settings, **dropped}.items()}
+    return entry
+
+
+def _remote_entry(agent: _Agent, url: str) -> dict[str, Any]:
+    """The entry that connects an agent to a running HTTP server, reading the bearer token from the agent's environment.
+
+    @param agent (_Agent): the agent.
+    @param url (str): the server's address.
+    @return (dict[str, Any]): the entry, which holds a reference to SELFGRAPH_MCP_TOKEN and never the token itself.
+    """
+    if agent.key is None:
+        return {"url": url, "bearer_token_env_var": _TOKEN_ENV}
+    key, token, kind = agent.remote
+    return {**({"type": kind} if kind else {}), key: url, "headers": {"Authorization": f"Bearer {token}"}}
+
+
+def _remote_address(path: Path, shown: str, key: str | None) -> str | None:
+    """The address of an entry that connects to a running server, which a check without --url compares as it is.
+
+    @param path (Path): the agent's config file.
+    @param shown (str): the file as shown to the user.
+    @param key (str | None): the object that holds the servers, or None for a TOML file.
+    @return (str | None): the address, or None when the entry starts a server or the file cannot be read.
+    """
+    try:
+        text = _read(path, shown) or ""
+        if not text.strip() or entry_value(text, key, "command") is not None:
+            return None
+        return _entry_url(text, key)
+    except ValidationError:
+        return None
+
+
+def _entry_url(text: str, key: str | None) -> str | None:
+    """Read the address the selfgraph entry connects to.
+
+    @param text (str): the config text.
+    @param key (str | None): the object that holds the servers, or None for a TOML file.
+    @return (str | None): the address, or None when the entry has none.
+    """
+    found = (entry_value(text, key, name) for name in _URL_KEYS)
+    return next((value for value in found if isinstance(value, str)), None)
+
+
 def _secret(settings: Mapping[str, str]) -> str | None:
     """Find the first setting that holds a credential.
 
@@ -629,11 +754,15 @@ def _holds_secret(text: str, key: str | None) -> bool:
 
     @param text (str): the config text as it will be written.
     @param key (str | None): the object that holds the servers in a JSON config, or None for TOML.
-    @return (bool): whether the entry's env holds a credential.
+    @return (bool): whether the entry's env or server address holds a credential.
     """
+    addresses = {name: entry_value(text, key, name) for name in _URL_KEYS}
     settings = {
-        (name[10:].lower() if name.startswith("SELFGRAPH_") else name): value
-        for name, value in _entry_env(text, key).items()
+        **{name: value for name, value in addresses.items() if isinstance(value, str)},
+        **{
+            (name[10:].lower() if name.startswith("SELFGRAPH_") else name): value
+            for name, value in _entry_env(text, key).items()
+        },
     }
     try:
         return _secret(settings) is not None
@@ -698,7 +827,19 @@ def _installed_skill(memory: str = _MEMORY, server: Mapping[str, str] | None = N
     chosen = files[memory]
     for rel in (_READ_ONLY_MEMORY, _WRITE_MEMORY):
         del files[rel]
+    if memory == _READ_ONLY_MEMORY:
+        files["SKILL.md"] = _read_only_skill(files["SKILL.md"])
     return {**files, _MEMORY: chosen, _READINESS: _readiness_script(files[_READINESS], server or {})}
+
+
+def _read_only_skill(text: str) -> str:
+    """Say right after the front matter of SKILL.md that the server is read-only.
+
+    @param text (str): the packaged SKILL.md.
+    @return (str): the text with the note before its first heading.
+    """
+    head, sep, rest = text.partition("\n---\n")
+    return f"{head}{sep}\n{_READ_ONLY_SKILL}{rest.lstrip()}"
 
 
 def _readiness_script(text: str, server: Mapping[str, str]) -> str:
@@ -751,7 +892,8 @@ def _session_env(server: Mapping[str, str]) -> list[str]:
     embedded = store_kind(GraphSettings(store=server.get("store") or None)) in _FILE_STORES
     keys = [key for key in (*_SESSION_SETTINGS, "auth") if server.get(key) and not (embedded and key == "auth")]
     names = [f"SELFGRAPH_{key.upper()}" for key in keys if not _store_vars(server, [key])]
-    return [name for name in names if not os.environ.get(name)]
+    login = None if embedded else server.get("auth_env")
+    return [name for name in [*names, *([login] if login else [])] if not os.environ.get(name)]
 
 
 def _merge_session(text: str | None, line: str | None, shown: str, drop: bool) -> str | None:
@@ -994,8 +1136,11 @@ def _json_object(text: str | None, shown: str) -> dict[str, Any]:
         return {}
     try:
         data = parse_json(text)
-    except ValidationError:
-        raise ValidationError(f"cannot update {shown!r}: not valid JSON") from None
+    except ValidationError as exc:
+        cause = exc.__cause__
+        bad = isinstance(cause, json.JSONDecodeError)
+        at = f" at line {cause.lineno}, column {cause.colno}: {cause.msg}" if bad else ""
+        raise ValidationError(f"cannot update {shown!r}: not valid JSON{at}") from None
     if not isinstance(data, dict):
         raise ValidationError(f"cannot update {shown!r}: not a JSON object")
     return data
@@ -1035,17 +1180,100 @@ def _merge(
             previous = {}
         if not isinstance(previous, dict) or not isinstance(previous.get("env", {}), dict):
             raise ValidationError(f"cannot update {shown!r}: selfgraph and its env must be objects")
-        env = {k: v for k, v in previous.get("env", {}).items() if _kept_env(k, project)}
+        remote = "command" not in entry
+        env = {} if remote else {k: v for k, v in previous.get("env", {}).items() if _kept_env(k, project)}
         if project is not False:
             previous = {k: v for k, v in previous.items() if k in _PROJECT_KEYS}
-        merged = {**previous, **entry}
+        other = _STDIO_KEYS if remote else _REMOTE_KEYS
+        merged = {**{k: v for k, v in previous.items() if k not in other or k in entry}, **entry}
         env = {k: v for k, v in {**env, **entry.get("env", {})}.items() if v is not None}
         if env:
             merged["env"] = env
         else:
             merged.pop("env", None)
         data[key] = {**(servers or {}), _SERVER: merged}
-    return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    if not data or not text or not _json_members(text, _gap(text, 0))[0]:
+        return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    return _json_splice(text, key, None if entry is None else data[key][_SERVER])
+
+
+def _json_members(text: str, at: int) -> tuple[dict[str, tuple[int, int, int]], int]:
+    """Find the members of the JSON object whose brace is at an index, in JSON text that parses.
+
+    @param text (str): the JSON text.
+    @param at (int): the index of the object's `{`.
+    @return (tuple[dict[str, tuple[int, int, int]], int]): each key with where its member starts and where its value
+        starts and ends, a repeated key at its last place, and the index of the closing `}`.
+    """
+    found: dict[str, tuple[int, int, int]] = {}
+    i = _gap(text, at + 1)
+    while text[i] != "}":
+        name, end = _JSON.raw_decode(text, i)
+        start = _gap(text, _gap(text, end) + 1)
+        end = _JSON.raw_decode(text, start)[1]
+        found[name] = (i, start, end)
+        i = _gap(text, end)
+        i = _gap(text, i + 1) if text[i] == "," else i
+    return found, i
+
+
+def _json_splice(text: str, key: str, entry: Mapping[str, Any] | None) -> str:
+    """Write the selfgraph entry into a JSON object's text, or take every copy of it out, leaving the rest as written.
+
+    @param text (str): the config text, an object with at least one member.
+    @param key (str): the object that holds the servers.
+    @param entry (Mapping[str, Any] | None): the merged entry, or None to remove it.
+    @return (str): the new text.
+    """
+    newline = "\r\n" if "\r\n" in text else "\n"
+    unit = found[1] if (found := re.search(r"\n([ \t]+)\S", text)) else "  "
+
+    def pad(at: int) -> str:
+        line = text[text.rfind("\n", 0, at) + 1 : at]
+        return line[: len(line) - len(line.lstrip(" \t"))]
+
+    def render(value: object, indent: str, flat: bool) -> str:
+        if flat:
+            return json.dumps(value, ensure_ascii=False)
+        return json.dumps(value, indent=unit, ensure_ascii=False).replace("\n", newline + indent)
+
+    def insert(at: int, close: int, members: Mapping[str, tuple[int, int, int]], name: str, value: object) -> str:
+        head = json.dumps(name, ensure_ascii=False) + ": "
+        if members:
+            first, _, end = max(members.values(), key=lambda m: m[2])
+            if "\n" not in text[at:close]:
+                return f"{text[:end]}, {head}{render(value, '', True)}{text[end:]}"
+            return f"{text[:end]},{newline}{pad(first)}{head}{render(value, pad(first), False)}{text[end:]}"
+        if "\n" not in text:
+            return f"{text[: at + 1]}{head}{render(value, '', True)}{text[close:]}"
+        inner = pad(at) + unit
+        return f"{text[: at + 1]}{newline}{inner}{head}{render(value, inner, False)}{newline}{pad(at)}{text[close:]}"
+
+    top = _gap(text, 0)
+    members, close = _json_members(text, top)
+    if key not in members or text[members[key][1]] != "{":
+        if key in members:
+            first, start, end = members[key]
+            return f"{text[:start]}{render({_SERVER: entry}, pad(first), False)}{text[end:]}"
+        return insert(top, close, members, key, {_SERVER: entry})
+    start = members[key][1]
+    servers, shut = _json_members(text, start)
+    if entry is not None and _SERVER in servers:
+        first, begin, end = servers[_SERVER]
+        flat = "\n" not in text[start:shut]
+        return f"{text[:begin]}{render(entry, pad(first), flat)}{text[end:]}"
+    if entry is not None:
+        return insert(start, shut, servers, _SERVER, entry)
+    first, _, end = servers[_SERVER]
+    others = [m for name, m in servers.items() if name != _SERVER]
+    later = [m[0] for m in others if m[0] > first]
+    if later:
+        text = text[:first] + text[min(later) :]
+    elif others:
+        text = text[: max(m[2] for m in others)] + text[end:]
+    else:
+        return text[: start + 1] + text[shut:]
+    return _json_splice(text, key, None) if _SERVER in _json_members(text, start)[0] else text
 
 
 def _toml_string(value: str) -> str:
@@ -1059,8 +1287,12 @@ def _toml_block(entry: Mapping[str, Any], kept: Sequence[str] = ()) -> str:
     @param kept (Sequence[str]): the existing table's other lines, placed after args.
     @return (str): the table text, ending in a newline.
     """
-    args = ", ".join(_toml_string(a) for a in entry["args"])
-    lines = [f"[{'.'.join(_TOML_TABLE)}]", f"command = {_toml_string(entry['command'])}", f"args = [{args}]"]
+    lines = [f"[{'.'.join(_TOML_TABLE)}]"]
+    if "command" in entry:
+        args = ", ".join(_toml_string(a) for a in entry["args"])
+        lines += [f"command = {_toml_string(entry['command'])}", f"args = [{args}]"]
+    else:
+        lines += [f"{k} = {_toml_string(v)}" for k, v in entry.items()]
     lines += ["".join(kept).rstrip("\n")] if kept else []
     if any(value is not None for value in entry.get("env", {}).values()):
         lines += ["", f"[{'.'.join(_TOML_TABLE)}.env]"]
@@ -1278,8 +1510,9 @@ def _kept_lines(
     """
     kept: list[str] = []
     env: list[str] = []
+    other = _STDIO_KEYS if "url" in entry else ()
     for index, (first, parts) in enumerate(headers):
-        if parts not in (list(_TOML_TABLE), [*_TOML_TABLE, "env"]):
+        if parts not in (list(_TOML_TABLE), [*_TOML_TABLE, "env"]) or (parts[2:3] == ["env"] and other):
             continue
         inside = index + 1 < len(headers) and tuple(headers[index + 1][1][:2]) == _TOML_TABLE
         end = headers[index + 1][0] if index + 1 < len(headers) else len(lines)
@@ -1301,10 +1534,13 @@ def _kept_lines(
             given = entry.get("env", {})
             if key is None:
                 (env if len(parts) == 3 else kept).append(text)
+            elif names[0] in other:
+                continue
             elif names[0] != "env":
                 kept += (
                     []
-                    if names[0] in ("command", "args") or (project is not False and names[0] not in _PROJECT_KEYS)
+                    if names[0] in ("command", "args", *_REMOTE_KEYS)
+                    or (project is not False and names[0] not in _PROJECT_KEYS)
                     else [text]
                 )
             elif len(names) == 1:
@@ -1407,7 +1643,11 @@ def _read(path: Path, shown: str) -> str | None:
         return path.read_bytes().decode("utf-8-sig")
     except FileNotFoundError:
         return None
-    except (OSError, UnicodeDecodeError):
+    except PermissionError:
+        raise ValidationError(f"cannot read {shown!r}: permission denied") from None
+    except UnicodeDecodeError:
+        raise ValidationError(f"cannot read {shown!r}: not valid UTF-8") from None
+    except OSError:
         raise ValidationError(f"cannot read {shown!r}") from None
 
 
@@ -1513,6 +1753,7 @@ def plan_install(
     force: bool = False,
     session_hook: bool = False,
     check: bool = False,
+    url: str | None = None,
 ) -> list[Change]:
     """Work out every file install would write or remove, reading them all before anything is written.
 
@@ -1530,10 +1771,12 @@ def plan_install(
     @param force (bool): overwrite skill files edited since install wrote them.
     @param session_hook (bool): also add a Claude Code SessionStart hook that indexes the project's code.
     @param check (bool): only compare: keep the tool profile, keys, and env of a project entry too, and warn of nothing.
+    @param url (str | None): the address of a running HTTP server to connect to, instead of a command that starts one.
     @return (list[Change]): one change per file, in output order.
     """
     settings = _absolute_uri(settings, cwd) if user else settings
-    secret = _secret(settings)
+    _check_url(url, session_hook)
+    secret = _secret({**settings, **({"url": url} if url else {})})
     roots = {"project": cwd, "user": home}
     changes: list[Change] = []
     sqlite = False
@@ -1548,7 +1791,7 @@ def plan_install(
         if existing_only:
             old = _read(roots[scope] / agent.files[scope], agent.files[scope])
             if agent.key:
-                data = parse_json(old or "{}")
+                data = parse_json(old if old and old.strip() else "{}")
                 if not isinstance(data, dict) or not isinstance(data.get(agent.key, {}), dict):
                     raise ValidationError(f"cannot update {agent.files[scope]!r}: server config must be an object")
                 present = _SERVER in data.get(agent.key, {})
@@ -1564,19 +1807,18 @@ def plan_install(
                 code="credential_in_project",
                 field=secret,
             )
-        entry: dict[str, Any] | None = None
-        if not remove:
-            entry = {"type": "stdio"} if agent.stdio else {}
-            entry.update(command=command, args=list(args))
-            if settings:
-                entry["env"] = {f"SELFGRAPH_{key.upper()}": value for key, value in settings.items()}
+        address = url
+        if check and not (url or session_hook or remove or settings or tools or read_only):
+            address = _remote_address(roots[scope] / agent.files[scope], agent.files[scope], agent.key)
+        entry = None if remove else _server_entry(agent, address, command, args, settings)
         notes = agent.notes.get(scope)
         memory = _MEMORY
         started: dict[str, str] = {}
-        for rel in [agent.files[scope], *([_SKILL] if name == "claude" else []), *([notes] if notes else [])]:
+        for rel in [agent.files[scope], *([agent.skill] if agent.skill else []), *([notes] if notes else [])]:
             path = roots[scope] / rel
             shown = rel if scope == "project" else f"~/{rel}"
             old = _read(path, shown)
+            old = "" if old and rel == agent.files[scope] and not old.strip() else old
             drop = not path.is_symlink()
             files = None
             store = None
@@ -1586,10 +1828,18 @@ def plan_install(
             trust = None
             mode: bool | None = None if strict and not _trusted(path, old, agent.key) else strict
             if rel == notes:
-                block = None if remove else f"{_NOTES_START}\n{_installed_skill(memory)[_MEMORY]}{_NOTES_END}\n"
+                block = (
+                    None
+                    if remove
+                    else f"{_NOTES_START}\n{_NOTES_KEEP}\n{_installed_skill(memory)[_MEMORY]}{_NOTES_END}\n"
+                )
                 head = _MDC_HEAD if rel.endswith(".mdc") else ""
                 new = _merge_block(old, block, (_NOTES_START, _NOTES_END), head, shown, drop, fenced=True)
-            elif rel != _SKILL:
+            elif rel != agent.skill and address and entry is not None:
+                new = _merge_entry(old, agent.key, entry, shown, drop, mode)
+                digest = _env_digest(new, agent.key) if project else None
+                trust = None if digest is None else (_trust_key(path), digest)
+            elif rel != agent.skill:
                 if entry is not None:
                     previous = _previous_args(old, agent.key, shown)
                     entry["args"] = [*args, *_profile_flags([] if strict else previous, tools, read_only)]
@@ -1678,12 +1928,19 @@ def change_states(changes: Sequence[Change]) -> list[tuple[Change, str, str | No
         key = _AGENTS[c.agent].key
         old = _read(c.path, c.shown) or ""
         present = bool(old.strip())
-        if c.store is not None:
-            present = present and entry_value(old, key, "command") is not None
-            flags = _profile_flags(_previous_args(old, key, c.shown), None, False) if present else []
+        server = c.shown.removeprefix("~/") in _AGENTS[c.agent].files.values()
+        if server:
+            present = present and (entry_value(old, key, "command") is not None or _entry_url(old, key) is not None)
+            address = None
+            if c.text and entry_value(c.text, key, "command") is None:
+                address = _entry_url(c.text, key)
+            if address:
+                flags = ["--url", address if _masked(address) == address else "URL"]
+            else:
+                flags = _profile_flags(_previous_args(old, key, c.shown), None, False) if present else []
         elif c.files is None:
             present = (_SESSION_TAG if c.shown.removeprefix("~/") == _SESSION else _NOTES_START) in old
-        same = c.store is not None and key is not None and present and json.loads(old) == json.loads(c.text or "{}")
+        same = server and key is not None and present and json.loads(old) == json.loads(c.text or "{}")
         changed = c.changed and not same
         state = ("outdated" if present else "missing") if changed else "edited" if c.kept else "current"
         scope = ["--global"] if c.shown.startswith("~/") else []
@@ -1717,7 +1974,7 @@ def entry_states(project: Path, home: Path, command: str, args: Sequence[str]) -
                 plan = {"user": scope == "user", "remove": False, "command": command, "args": args, "settings": {}}
                 states = change_states(plan_install([name], **plan, cwd=project, home=home, check=True))
                 fix = next((fix for *_, fix in states if fix), None)
-                if not isinstance(entry_value(text, agent.key, "command"), str):
+                if not isinstance(entry_value(text, agent.key, "command"), str) and _entry_url(text, agent.key) is None:
                     if not any(key.lower().endswith("url") for key in _entry_names(text, agent.key)[0]):
                         rows.append(("fail", f"{name}: the selfgraph entry in {shown!r} has no command", fix))
                     continue
@@ -2027,6 +2284,9 @@ def hook_line(
 ) -> str:
     """The line a git hook runs to index one working tree again in the background, never failing the git command.
 
+    It opens a new log before the run starts, so a run that is still going writes on in the file it had and the log at
+    the path is always the newest run's.
+
     @param command (Sequence[str]): the command that runs the CLI.
     @param settings (Mapping[str, str]): the settings given as flags, passed on as the same flags.
     @param directories (Sequence[str]): the roots to index; none means the current folder.
@@ -2049,7 +2309,8 @@ def hook_line(
     run = " && ".join(" ".join(shlex.quote(part) for part in [*command, *flags, *step]) for step in steps)
     if prefix:
         run = f"cd {shlex.quote(prefix)} && {run}"
-    return f'{_hook_guard(top)}({run}) </dev/null >"$(git rev-parse --git-dir)/{_HOOK_LOG}" 2>&1 & fi\n'
+    fresh = f"{_hook_guard(top)}{_HOOK_FRESH}"
+    return f'{fresh}( ({run}{_HOOK_DONE}) & ) </dev/null >"$selfgraph_log" 2>&1 || :; fi\n'
 
 
 def merge_hook(text: str | None, line: str | None, top: str, shown: str) -> str | None:
@@ -2163,14 +2424,15 @@ def _merge_block(
     return text + ("" if text.endswith("\n") else "\n") + block
 
 
-def _git_hooks() -> tuple[str, str, str]:
-    """Find the git working tree holding the current folder and its hooks folder, honouring core.hooksPath.
+def _git_hooks() -> tuple[str, str, str, str]:
+    """Find the git working tree holding the current folder, its hooks folder, honouring core.hooksPath, and hook log.
 
-    @return (tuple[str, str, str]): the working tree root, the current folder relative to it, and the hooks folder.
+    @return (tuple[str, str, str, str]): the working tree root, the current folder relative to it, the hooks folder,
+        and the log the hooks write.
     """
     try:
         done = subprocess.run(
-            ["git", "rev-parse", "--show-toplevel", "--show-prefix", "--git-path", "hooks"],
+            ["git", "rev-parse", "--show-toplevel", "--show-prefix", "--git-path", "hooks", "--git-path", _HOOK_LOG],
             capture_output=True,
             encoding="utf-8",
             check=False,
@@ -2179,8 +2441,71 @@ def _git_hooks() -> tuple[str, str, str]:
         done = None
     if done is None or done.returncode:
         raise ValidationError("the current folder is not in a git working tree; run code hook install inside one")
-    top, prefix, hooks = done.stdout.splitlines()[:3]
-    return top, prefix.rstrip("/"), hooks
+    top, prefix, hooks, log = done.stdout.splitlines()[:4]
+    return top, prefix.rstrip("/"), hooks, log
+
+
+def _hook_runs(top: str, hooks: str) -> list[tuple[str, str, str | None, str]]:
+    """Read what each git hook runs for one working tree.
+
+    @param top (str): the working tree root.
+    @param hooks (str): the hooks folder.
+    @return (list[tuple[str, str, str | None, str]]): each hook's name, path as shown, command, or None without a line,
+        and what keeps it from being read, or "".
+    """
+    runs = []
+    for name in _HOOKS:
+        shown = f"{hooks}/{name}"
+        try:
+            text = _read(Path(shown), shown) or ""
+            found = _find_block(text, (_HOOK_START, _HOOK_END), shown)
+        except ValidationError as exc:
+            runs.append((name, shown, None, str(exc.args[0])))
+            continue
+        guard = _hook_guard(top)
+        lines = text[found[0] : found[1]].split("\n") if found else []
+        mine = next((_HOOK_RUN.match(line, len(guard)) for line in lines if line.startswith(guard)), None)
+        runs.append((name, shown, mine[1] if mine else None, ""))
+    return runs
+
+
+def hooked() -> list[str]:
+    """List the git hooks that index the working tree holding the current folder.
+
+    @return (list[str]): the hooks as shown to the user; none outside a git working tree.
+    """
+    try:
+        top, _, hooks, _ = _git_hooks()
+        return [shown for _, shown, run, _ in _hook_runs(top, hooks) if run is not None]
+    except ValidationError:
+        return []
+
+
+def hook_status() -> list[str]:
+    """Describe what each git hook runs for this working tree and how the last run ended.
+
+    @return (list[str]): one line per hook, then one for the log.
+    """
+    top, _, hooks, log = _git_hooks()
+    lines = [
+        f"{name}: {problem or (f'not set in {shown}' if run is None else f'runs {run} from {shown}')}"
+        for name, shown, run, problem in _hook_runs(top, hooks)
+    ]
+    try:
+        last = Path(log).read_text("utf-8", errors="replace").rstrip("\n").rpartition("\n")[2]
+    except OSError:
+        last = None
+    done = re.fullmatch(r"exit (\d+)", last or "")
+    state = (
+        "none"
+        if last is None
+        else "still running or no exit status"
+        if done is None
+        else "ok"
+        if done[1] == "0"
+        else f"failed with exit {done[1]}"
+    )
+    return [*lines, f"last run: {state}, log {log}"]
 
 
 def _hook_shell(text: str) -> str:
@@ -2249,7 +2574,7 @@ def plan_hooks(
             f"SELFGRAPH_{secret.upper()} in the environment git runs in instead",
             field=secret,
         )
-    top, prefix, hooks = _git_hooks()
+    top, prefix, hooks, _ = _git_hooks()
     if not remove:
         for directory in directories:
             if not Path(directory).is_dir():
@@ -2267,15 +2592,24 @@ def plan_hooks(
     return changes
 
 
-def apply_hooks(changes: Sequence[Change]) -> list[str]:
+def apply_hooks(changes: Sequence[Change], remove: bool = False) -> list[str]:
     """Write, make executable, or remove each changed hook, and describe every hook in one line.
 
     @param changes (Sequence[Change]): the planned changes.
+    @param remove (bool): the changes take the selfgraph lines out.
     @return (list[str]): the output lines.
     """
     lines = []
     for c in changes:
-        verb = "unchanged" if not c.changed else "removed" if c.text is None else "wrote"
+        verb = (
+            "unchanged"
+            if not c.changed
+            else "removed"
+            if c.text is None
+            else "removed the selfgraph lines from"
+            if remove
+            else "wrote"
+        )
         lines.append(f"{c.agent}: {verb} {c.shown}")
         if not c.changed:
             continue

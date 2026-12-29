@@ -198,7 +198,9 @@ export const WARNING_HINTS: Readonly<Record<string, string>> = {
   source_unchanged:
     "`insert.text` made no extraction and no writes, because a current, complete version of its `source_id` already holds this exact text, with the same `event_time` and metadata, extracted with the same extraction settings. Pass `force` to extract it again.",
   grammar_missing:
-    '`code.index` parsed no file, because no grammar is installed for the languages of the files it found. Install them with `pip install "selfgraph[code]"` in Python, or `web-tree-sitter` and the grammar packages of your languages in TypeScript.',
+    '`code.index` skipped files because no grammar is installed for their language. The message names each such language with its file count. Install them with `pip install "selfgraph[code]"` in Python, or `web-tree-sitter` and the grammar packages of your languages in TypeScript.',
+  code_root_changed:
+    "`code.index` retired every file an earlier run indexed, as happens when the same code is indexed from a subfolder or as a `file://` URL, since paths are relative to the root. Index the root the earlier run used. Nothing to fix if the old files are gone on purpose.",
   credential_file_readable:
     "A user config file that holds a credential can be read by other users on this machine. Run `chmod 600` on the file the warning names.",
   redacted:
@@ -569,7 +571,7 @@ const SURFACE_HINTS: ReadonlyArray<readonly [string, string]> = [
   [OTHER_ENGINE_HINT, "pass --store neo4j (or memgraph)"],
   [DECAY_HINT, "run maintenance decay --apply first"],
   [KEY_SOURCES, "--llm-api-key (or SELFGRAPH_LLM_API_KEY)"],
-  ...["uri", "auth", "llm_provider", "llm_model", "llm_api_key_env", "llm_max_tokens", "start_local"].map(
+  ...["uri", "auth", "auth_env", "llm_provider", "llm_model", "llm_api_key_env", "llm_max_tokens", "start_local"].map(
     (key) => [settingHint(key), `--${key.replaceAll("_", "-")} (or SELFGRAPH_${key.toUpperCase()})`] as const,
   ),
 ];

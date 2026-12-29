@@ -494,7 +494,8 @@ export class SelfGraph {
    */
   static fromEnv(overrides: Given<GraphSettings> = {}): SelfGraph {
     const settings = settingsFromEnv(overrides);
-    for (const [name, meant] of misspeltEnv(settings.llm_api_key_env)) log(misspeltEnvText(name, meant));
+    for (const [name, meant] of misspeltEnv(settings.llm_api_key_env, process.env, settings.auth_env ?? null))
+      log(misspeltEnvText(name, meant));
     return buildGraph(settings);
   }
 
