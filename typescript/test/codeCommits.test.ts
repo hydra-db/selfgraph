@@ -448,8 +448,9 @@ describe("code commits from the CLI and the hook", () => {
   it("records commits after indexing when asked", () => {
     expect(hookLine(["selfgraph"], {}, ["src", "a b"], "/repo", "", true)).toBe(
       'if [ "$(git rev-parse --show-toplevel)" = /repo ]; then ' +
-        "(selfgraph code index src 'a b' && selfgraph code commits src 'a b') </dev/null " +
-        '>"$(git rev-parse --git-dir)/selfgraph-hook.log" 2>&1 & fi\n',
+        'selfgraph_log="$(git rev-parse --git-dir)/selfgraph-hook.log"; rm -f "$selfgraph_log" || :; ' +
+        "( (selfgraph code index src 'a b' && selfgraph code commits src 'a b' " +
+        '&& echo "exit 0" || echo "exit $?") & ) </dev/null >"$selfgraph_log" 2>&1 || :; fi\n',
     );
     expect(hookLine(["selfgraph"], {}, [], "/repo", "")).not.toContain("code commits");
   });

@@ -7,7 +7,7 @@ and needs no vector store. The Python and TypeScript SDKs share one graph format
 Give your agent this prompt.
 
 ```text
-Set up SelfGraph as your memory in this project.
+Set up SelfGraph in this project.
 Read https://raw.githubusercontent.com/hydra-db/selfgraph/main/docs/agents.md and follow it.
 ```
 

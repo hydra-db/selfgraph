@@ -77,8 +77,10 @@ the MCP tool. The CLI flag is `--context-format`. Four names are available.
 
 Records are selected by the prompt token budget, after reranking and numbering.
 Every built-in format then stays within `budget_tokens`: `compact`, `markdown`,
-and `json` keep the longest prefix of those records whose rendering fits, so a
-larger format holds fewer records. `context_records` and `evidence` list only the
+and `json` leave out records whose rendering does not fit, so a larger format
+holds fewer. The last passages go first, down to 60% of the budget, so they do not
+push out the graph records. Then the last records go, and numbered ones are
+numbered again without a gap. `context_records` and `evidence` list only the
 records the context holds. The prompt may fall back to a truncated line when no
 whole record fits. In that case `context_records` is empty and the JSON format
 emits `[]`. A custom renderer receives the prompt's records and is not trimmed.
@@ -189,7 +191,7 @@ push out the facts behind it. `subgraph` keeps the whole value.
 A passage is superseded when it backs at least one relation or preference and
 none of them is current any more, such as `Ann lives in Hamburg.` after a newer
 fact [retired](schema.md#contradictions) that relation. It comes after every
-other passage, also after reranking, and takes one of the six passage places
+other passage, also after reranking, and takes one of the `max_passages` places
 only when another passage does not need it. It carries the `superseded` label and
 the `SOURCE [superseded] | ` header. With `as_of` or `known_at`, a passage is
 judged by the facts that held then.
@@ -282,7 +284,7 @@ await graph.retrieve(
     rerank=None,         # "off", "lexical", or "embeddings"; default by level
     diversity=0.0,       # 0 to 1: move records that repeat a higher one down
     explain=False,       # give each seed the parts of its score
-    max_passages=6,      # source passages to quote, 0 for graph records only
+    max_passages=40,     # source passages to quote, 0 for graph records only
     types=None,          # keep only entities of these types
     relation_types=None, # walk and keep only these relation types
     source_ids=None,     # keep only what these sources support
@@ -399,6 +401,26 @@ await graph.retrieve(null, { entity_ids: ["service:auth"], depth: 2, budget_toke
 CLI: `selfgraph retrieve --entity ID` (repeatable). MCP: `retrieve` with
 `entity_ids`.
 
+## Extracts
+
+With a query, passages are quoted whole until they fill 30% of `budget_tokens`.
+Each later passage of more than about 100 tokens is cut to an extract, so more
+sources fit: the run of whole sentences, up to about 80 tokens, that holds the
+most weight of the query's words. A longer sentence is kept whole. A line break
+ends a sentence, unless a line of 40 characters or more goes on with a
+lowercase letter, a bracket, or inline code.
+
+- In `context`, `context_records`, and `evidence`, the `text` of an extract is
+  only what is quoted, and `start_offset` and `end_offset` point to it. The `id`
+  still names the whole chunk.
+- An extract keeps its `[section: ...]` line. When the passage has no section
+  and starts with a `# Title` line, the title is used as one.
+- In a table split over several chunks, the offsets leave out the header row
+  that each later chunk repeats.
+- A reranker and [`diversity`](#diversity) read the whole passages. The cut
+  comes after them.
+- With `entity_ids`, and in `search`, passages are always whole.
+
 ## Citing the context
 
 `numbered=True` gives each record in `context` a number in its header, from 1,
@@ -409,13 +431,13 @@ in context order, and lists them in `result.evidence` as
 |-------|-------|
 | `kind` | `passage`, `relation`, `preference`, `decision`, or `entity`. |
 | `id` | The chunk id of a passage, else the record's id. |
-| `text` | The record's content as stored, without its header or escaping. |
+| `text` | The record's content as stored, without its header or escaping. A later passage is an [extract](#extracts) of its chunk. |
 | `source_ids` | The sources behind the record, sorted: a passage's source; for a relation, preference, decision, or entity, the sources of its evidence that is current at the read time. Empty for a record with no evidence. |
 | `source_id` | The first of `source_ids`, or `None` (`null` in TypeScript) when there is none. |
 | `source_version` | The source version a passage was quoted from; `None` for other records. |
 | `labels` | The record's [trust labels](#context-format), as in `context_records`. |
 | `metadata` | The `metadata` of the source version a passage was quoted from; `None` for other records. |
-| `start_offset`, `end_offset` | Where the passage's chunk starts and ends in the source text, as stored; `None` for other records. They cover the stored chunk: `text` drops its surrounding whitespace and puts a `section` line above it when it has one. |
+| `start_offset`, `end_offset` | Where the passage starts and ends in the source text, as stored; `None` for other records. For a whole passage they cover the stored chunk: `text` drops its surrounding whitespace and puts a `section` line above it when it has one. For an [extract](#extracts) they cover only the sentences it quotes. |
 
 Only records that fit the budget are numbered. A whole number such as
 `numbered=7` starts the numbering there, to continue it across calls. Without
@@ -553,7 +575,7 @@ before `budget_tokens` cuts them, so the best records survive a tight budget.
 |------|-----------------------|
 | `off` (default) | Nothing. Records keep the nearest first order, with the best seed's entity record first when it has aliases or properties. |
 | `lexical` | BM25 of the query against the record's text, ignoring a plain plural ending. An entity record is scored without its `[Type]` label. |
-| `embeddings` | Cosine similarity of the query and the record, by your `embedder=`. |
+| `embeddings` | Cosine similarity of the query and the record, by your `embedder=`. With a query it also helps to choose the passages. |
 
 ```python
 class MyReranker:
@@ -564,15 +586,26 @@ graph = SelfGraph(store=store, reranker=MyReranker())  # tiers["rerank"] is "cus
 await graph.retrieve("where does Ann live", rerank="lexical")
 ```
 
-- Passages stay before graph records and keep their 60% share. Passages are
+- Passages stay before graph records and keep their 60% share, plus what the
+  facts do not need of the rest. Passages are
   reordered among themselves, and relations, preferences, decisions, and
   entities among themselves. Ties keep their current order.
 - `subgraph` and `seeds` do not change. `result.tiers["rerank"]` names the tier.
+- A passage that repeats the text of an earlier one under another section comes
+  after the other passages, so a repeated line cannot push them out.
 - With `numbered=True`, records are numbered after reranking, so the numbers
   and `evidence` follow the reranked order.
 - With `entity_ids`, the names and aliases of those entities are the query.
-- `embeddings` embeds the query and every record, in batches of 64, on each
-  call. Nothing is cached.
+- `embeddings` embeds the query, every candidate passage, and every graph
+  record, in batches of 64, on each call. Nothing is cached. The candidates are
+  the passages that share words with the query or a name with one of the best,
+  up to about 100.
+- With `embeddings` and a query, the three passages that match the words best
+  stay first. Reciprocal rank fusion of the word order and the similarity
+  orders the others, before the cut to `max_passages`. So a passage that says the
+  same in other words can take the place of a weaker one, and the `score` of
+  passages does not fall down the list. [`diversity`](#diversity) can still move
+  the first three.
 - A `reranker=` object has an async `score(query, texts)` that returns one
   finite number per text, higher first. The graph then reranks with it unless
   `rerank=` names a tier.
@@ -590,7 +623,9 @@ await graph.retrieve("Ann Paris office", rerank="lexical", diversity=0.7, budget
 - Records are picked one at a time by maximal marginal relevance:
   `(1 - diversity) * relevance - diversity * overlap`. `relevance` is the
   `rerank` score, scaled to 0 to 1 over the passages and over the graph records
-  separately; with `rerank="off"` it falls evenly down the current order.
+  separately; with `rerank="off"`,
+  and for the passages that `rerank="embeddings"` chose for a query, it falls
+  evenly down the current order.
   `overlap` is the share of words a record has in common with the closest record
   already picked.
 - `0` (default) changes nothing, and `1` goes by overlap alone. The first record
@@ -681,12 +716,14 @@ found.hits[0].id  # "function:src/billing.py:charge_card"
   `known_at` read as in `retrieve`. An empty `query`, `types`, `kinds`, or `source_ids`, an
   unknown kind, or a `k` below 1 raises `ValidationError`.
 
-**Cost.** Entities cost what seeding costs. Passages read every chunk of the
-quotable source versions once, a page of versions at a time, and keep only the
-chunks that share a word with the query. Each chunk's words are counted once
-per process and kept in memory by its section and text, up to 20,000 chunks, so
-later `search` and `retrieve` calls reuse them instead of splitting every chunk
-again. An edited chunk has new text and is counted afresh.
+**Cost.** Entities cost what seeding costs. On `SQLiteStore`, passages come from
+a [word index](backends.md#sqlite) in the file. On other stores, and with
+`as_of`, they read every chunk of the quotable source versions once, a page of
+versions at a time, and keep only the chunks that share a word with the query.
+Each chunk's words are then counted once per process and kept in memory by its
+section and text, up to 40,000 chunks, so later `search` and `retrieve` calls
+reuse them instead of splitting every chunk again. An edited chunk has new text
+and is counted afresh.
 
 CLI: `selfgraph search QUERY` ([flags](cli.md#search)). MCP: `search`.
 
@@ -899,7 +936,12 @@ cursor carries the range as given, so pass the same range on every page.
    reach come after all the others in the context. PageRank ranking gives them
    almost no restart weight.
 3. **Assemble.** Order source passages by relevance, superseded ones last, and
-   graph records by distance from the seeds or by rank.
+   graph records by distance from the seeds or by rank. Passages that share a
+   rare name with one of the most relevant are quoted too. The three best come
+   first; after them, each source is quoted once before any is quoted again. A text
+   that several sections repeat is quoted under the best of them, and the repeats
+   come last.
+   Later passages are quoted as [extracts](#extracts).
    Among equally close relations, those of the best-ranked seed come
    first, then certified ones, then sourced ones, then those whose type a
    query word names, then the newest. The token

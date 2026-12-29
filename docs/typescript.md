@@ -22,7 +22,7 @@ optional feature is a peer package:
 
 | Package | Adds |
 |---------|------|
-| `koffi` | Sandboxed MCP folder reads on macOS and Windows. |
+| `koffi` | Sandboxed MCP reads of folders and SCIP files on macOS and Windows. |
 | `kuzu` | The embedded Kuzu backend (a native addon). |
 | `@ladybugdb/core` | The embedded LadybugDB backend, the maintained fork of Kuzu ([Backends](backends.md#ladybugdb)). |
 | `falkordb` | The FalkorDB backend. |

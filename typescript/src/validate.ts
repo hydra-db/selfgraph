@@ -2,7 +2,7 @@ import { ValidationError } from "./errors.js";
 import { dumps } from "./internal/json.js";
 import { FORMAT_CLASS } from "./internal/marks.js";
 import { comparePy, cpLen, isPlainObject, pyRepr, pyStrip } from "./internal/py.js";
-import { parseIso, toIso } from "./internal/time.js";
+import { parseIso, timeProblem, toIso } from "./internal/time.js";
 
 const FORMAT = new RegExp(`[${FORMAT_CLASS}]`, "gu");
 // biome-ignore lint/suspicious/noControlCharactersInRegex: ids and quotes must not hold control characters
@@ -26,7 +26,10 @@ const KEY_SYNONYMS: Readonly<Record<string, string>> = {
   subject: "from_entity",
   predicate: "type",
   object: "to_entity",
+  source: "from_entity",
+  target: "to_entity",
 };
+const KEY_CHOICES: Readonly<Record<string, readonly string[]>> = { limit: ["max_nodes", "k"] };
 
 /**
  * Report whether text holds an unpaired surrogate, which cannot be UTF-8 encoded.
@@ -183,9 +186,13 @@ function unsafeInteger(name: string, key: string | undefined): ValidationError {
  *
  * @param label (string): the field name for the error message.
  * @param value (unknown): the value to check.
- * @param field (string | undefined): the argument at fault, for the error's field.
+ * @param field (string | undefined): the argument at fault, for the error's field; undefined takes the label's last word, unless that is id.
  */
-export function requireStr(label: string, value: unknown, field?: string): asserts value is string {
+export function requireStr(
+  label: string,
+  value: unknown,
+  field: string | undefined = /(?:^| )(?!id$)([^ ]+)$/.exec(label)?.[1],
+): asserts value is string {
   if (typeof value !== "string") {
     throw new ValidationError(`${label} must be a string, got ${typeName(value)}`, { field });
   }
@@ -292,8 +299,10 @@ export function suggestKey(key: string, valid: readonly string[], maxEdits = 2):
   const prefixed = valid.find((candidate) => candidate.startsWith(`${key}_`));
   if (prefixed !== undefined) return prefixed;
   let best: string | null = null;
-  let limit = Math.min(maxEdits, cpLen(key) - 1);
+  const length = cpLen(key);
+  let limit = Math.min(maxEdits, length - 1);
   for (const candidate of valid) {
+    if (Math.abs(length - cpLen(candidate)) > limit) continue;
     const distance = editDistance(key, candidate);
     if (distance <= limit) {
       best = candidate;
@@ -303,7 +312,7 @@ export function suggestKey(key: string, valid: readonly string[], maxEdits = 2):
   return best ?? valid.find((candidate) => candidate.endsWith(`_${key}`)) ?? null;
 }
 
-const LISTED_KEYS = 8;
+export const LISTED_KEYS = 8;
 
 /**
  * The suffix that offers a suggested name, or "" without one.
@@ -324,7 +333,10 @@ export function didYouMean(suggestion: string | null): string {
  * @return (string): the suffix, such as "; did you mean 'name'? (valid keys: id, type, name)", or "".
  */
 export function keyHint(key: string, valid: readonly string[], noun = "keys"): string {
-  let hint = didYouMean(suggestKey(key, valid));
+  const choices = (Object.hasOwn(KEY_CHOICES, key) ? KEY_CHOICES[key]! : []).filter((name) => valid.includes(name));
+  let hint = choices.length
+    ? `; did you mean ${choices.map((name) => pyRepr(name)).join(" or ")}?`
+    : didYouMean(suggestKey(key, valid));
   if (valid.length > 0 && valid.length <= LISTED_KEYS) hint += ` (valid ${noun}: ${valid.join(", ")})`;
   return hint;
 }
@@ -410,6 +422,7 @@ export function requireOptionalText(field: string, value: unknown, lines = false
 export function requireDatetime(field: string, value: unknown): void {
   if (value === null || value === undefined) return;
   if (!(value instanceof Date)) throw new ValidationError(`${field} must be a datetime, got ${typeName(value)}`);
+  if (Number.isNaN(value.getTime())) throw new ValidationError(`${field} is an invalid date`, { field });
   try {
     toIso(value);
   } catch (exc) {
@@ -470,6 +483,8 @@ export function parseTime(value: unknown, field: string, at: Date | null = null,
     const parsed = new Date(
       (at ?? new Date()).getTime() - Number(match[1]) * RELATIVE_MS[match[2] as keyof typeof RELATIVE_MS],
     );
+    if (Number.isNaN(parsed.getTime()))
+      throw new ValidationError(`${field} is outside the representable datetime range`);
     requireDatetime(field, parsed);
     return parsed;
   }
@@ -477,10 +492,7 @@ export function parseTime(value: unknown, field: string, at: Date | null = null,
   try {
     parsed = parseIso(value);
   } catch {
-    throw new ValidationError(
-      `invalid ${field}: ${pyRepr(value)} is not an ISO 8601 date or time (e.g. 2024-01-02T03:04:05Z) or a relative time (e.g. 7d)`,
-      { field },
-    );
+    throw new ValidationError(`invalid ${field}: ${pyRepr(value)} ${timeProblem(value, relative)}`, { field });
   }
   requireDatetime(field, parsed);
   return parsed;
