@@ -142,13 +142,13 @@ const BOLT_SCHEMES = ["bolt", "bolt+s", "bolt+ssc", "neo4j", "neo4j+s", "neo4j+s
 const DETAIL_CHARS = 120;
 
 export interface BoltDriverConfig extends Omit<Config, "connectionTimeout" | "connectionAcquisitionTimeout"> {
-  connectionTimeout?: number;
-  connectionAcquisitionTimeout?: number;
+  connectionTimeout?: number | undefined;
+  connectionAcquisitionTimeout?: number | undefined;
 }
 
 export interface BoltStoreOptions extends BoltDriverConfig {
-  auth?: BoltAuth;
-  database?: string | null;
+  auth?: BoltAuth | undefined;
+  database?: string | null | undefined;
 }
 
 export const BOLT_KEYS = keysOf<BoltStoreOptions>({

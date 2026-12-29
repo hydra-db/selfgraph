@@ -8,7 +8,7 @@ import { epochMicros, parseIso, toIso } from "../internal/time.js";
 import { traced } from "../internal/tracing.js";
 import { LETTER_CLASS, lower } from "../internal/unicode.js";
 import { EDGE_TYPES, preferenceStanceOf } from "../labels.js";
-import { resolveLlm, summarizeError } from "../llm/index.js";
+import { rateLimited, resolveLlm, summarizeError } from "../llm/index.js";
 import { checkLlmTasks, extractionTasks, type LLMTask, QUOTED_PASSES } from "../llm/tasks.js";
 import {
   Extraction,
@@ -760,16 +760,16 @@ export function assembleExtraction(
 }
 
 export interface LLMExtractorOptions {
-  llm_tasks?: Partial<Record<ObjectType, LLMTask>>;
-  prompts?: ExtractionPrompts | null;
-  instructions?: ExtractionInstructions | null;
-  call_prompts?: ExtractionPrompts | null;
-  call_instructions?: ExtractionInstructions | null;
-  schema?: ParsedSchema | null;
-  source_id?: string | null;
-  chunking?: Chunking;
-  sizes?: [number, number] | null;
-  stored?: ((names: string[]) => Promise<string[]>) | null;
+  llm_tasks?: Partial<Record<ObjectType, LLMTask>> | undefined;
+  prompts?: ExtractionPrompts | null | undefined;
+  instructions?: ExtractionInstructions | null | undefined;
+  call_prompts?: ExtractionPrompts | null | undefined;
+  call_instructions?: ExtractionInstructions | null | undefined;
+  schema?: ParsedSchema | null | undefined;
+  source_id?: string | null | undefined;
+  chunking?: Chunking | undefined;
+  sizes?: [number, number] | null | undefined;
+  stored?: ((names: string[]) => Promise<string[]>) | null | undefined;
 }
 
 const OPTION_KEYS = keysOf<LLMExtractorOptions>({
@@ -1091,9 +1091,11 @@ export class LLMExtractor extends WarningSink implements Extractor {
     this.heldTitles = new Set(titles.map(norm));
     const { entities, relations, preferences, decisions } = facts;
     if (failed && !(entities.length || relations.length || preferences.length || decisions.length)) {
+      const busy = outcomes.every((outcome) => "apply" in outcome || rateLimited(outcome.error));
       throw new ExtractionError(
         `extraction failed for the whole input (${failed} of ${calls.length} LLM calls failed); ` +
           `first: ${this.warnings[0]!.message}`,
+        busy ? { code: "llm_rate_limited" } : undefined,
       );
     }
     logPartialFailures(this.warnings);

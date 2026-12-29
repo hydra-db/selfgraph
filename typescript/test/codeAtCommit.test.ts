@@ -10,6 +10,7 @@ import type { FileModel, ProjectModel, ResolvedEdge, SourceFile } from "../src/c
 import {
   DEFAULT_SETTINGS,
   type ImpactResult,
+  type JsonObject,
   KuzuStore,
   NotFoundError,
   SelfGraph,
@@ -63,6 +64,7 @@ vi.mock("../src/code/parse.js", async (original) => {
             signature: line,
             excerpt: line,
             stub: false,
+            visible: true,
             id: "",
           });
         }
@@ -117,7 +119,7 @@ afterEach(() => process.chdir(home));
 function facts(text: string) {
   const [path, ...rows] = text.split("\n").filter(Boolean) as [string, ...string[]];
   const fileId = `file:${path}`;
-  const entities: Array<{ id: string; type: string; name: string; properties: Record<string, unknown> }> = [
+  const entities: Array<{ id: string; type: string; name: string; properties: JsonObject }> = [
     { id: fileId, type: "File", name: path, properties: { path } },
   ];
   const relations: Array<{ from_entity: string; type: string; to_entity: string }> = [];
@@ -259,6 +261,18 @@ function suite(spec: StoreSpec): void {
     const missing = g.code.impact(TOTAL, { at_commit: shas[2] });
     await expect(missing).rejects.toBeInstanceOf(NotFoundError);
     await expect(missing).rejects.toThrow(`clean work tree at commit '${shas[2]}' or an ancestor`);
+  });
+
+  it("reads a run stamped ahead of this clock", async () => {
+    const [g, repo, shas] = await indexed();
+    process.chdir(repo);
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() - 3_600_000 });
+    try {
+      expect(callers(await g.code.impact(TOTAL, { at_commit: shas[0] }))).toEqual(["function:stats.py:avg"]);
+      await expect(g.neighbors(TOTAL, { known_at: "2999-01-01" })).rejects.toThrow("in the future");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("combines at_commit with an event-time range", async () => {

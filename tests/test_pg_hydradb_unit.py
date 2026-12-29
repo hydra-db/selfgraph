@@ -90,6 +90,20 @@ def test_an_id_with_no_colon_names_no_row():
     assert store._keys({"company": company}, ["company", "company:", "company:acme"]) == {"company": ["", "acme"]}
 
 
+def test_seed_candidates_reads_an_arabic_word_once_with_and_without_the_article(monkeypatch):
+    store, asked = PgHydraDBStore(URI, graph="work"), []
+
+    async def named(ns, patterns):
+        asked.extend(patterns)
+        return []
+
+    monkeypatch.setattr(store, "_named", named)
+    words = [f"\u0645\u062f\u0631{chr(c)}" for c in range(0x628, 0x634)]
+    prefixes = ("", "\u0627\u0644", "\u0628\u0627\u0644", "\u0648\u0627\u0644", "\u0644\u0644")
+    run(store.seed_candidates("default", [p + w for p in prefixes for w in words]))
+    assert asked == [f"%{w}%" for w in words]
+
+
 def test_a_kind_that_gives_no_type_or_a_reserved_one_gives_none():
     assert [_kind_type(k) for k in ("works at", "prefers", "has_profile", "---")] == ["WORKS_AT", None, None, None]
 
@@ -192,6 +206,7 @@ def test_readiness_lints_each_display_column_without_a_trigram_index_with_the_in
     assert [issue.model_dump() for issue in ready.lint] == [
         {
             "code": "missing_trgm_index",
+            "severity": "info",
             "count": 2,
             "sample": [
                 'CREATE INDEX "Odd ""T""_say ""hi""_trgm" ON "s"."Odd ""T""" USING gin ("say ""hi""" gin_trgm_ops);',

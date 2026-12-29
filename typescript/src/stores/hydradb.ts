@@ -608,9 +608,9 @@ interface Lease {
 }
 
 export type HydraDBStoreOptions = BoltStoreOptions & {
-  tenant?: string | null;
-  sub_tenant?: string | null;
-  read_timeout?: number | null;
+  tenant?: string | null | undefined;
+  sub_tenant?: string | null | undefined;
+  read_timeout?: number | null | undefined;
 };
 
 const MAX_DATABASE_BYTES = 255;
