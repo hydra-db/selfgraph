@@ -26,7 +26,7 @@ import { homedir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { peerDependencies } from "../package.json";
+import { devDependencies } from "../package.json";
 import { maskUri, redactUris, selfgraphCommand, ValidationError } from "./errors.js";
 import { log } from "./internal/log.js";
 import { moduleUrl } from "./internal/optional.js";
@@ -110,6 +110,7 @@ const PROJECT_ENV = new Set(
     "LLM_MAX_RETRIES",
     "LLM_REQUESTS_PER_MINUTE",
     "SQLITE_BUSY_TIMEOUT",
+    "KUZU_BUSY_TIMEOUT",
     "OUTPUT",
     "MAINTENANCE_EVERY",
     "TELEMETRY",
@@ -146,6 +147,7 @@ type Agent = {
   notes?: Partial<Record<Scope, string>>;
   remote?: [key: string, token: string, type: string | null];
   skill?: string;
+  homeEnv?: string | undefined;
 };
 const TOKEN_ENV = "SELFGRAPH_MCP_TOKEN";
 const HTTP_URL =
@@ -163,6 +165,7 @@ const AGENT_SPECS: Record<string, Agent> = {
     notes: { project: "CLAUDE.md", user: ".claude/CLAUDE.md" },
     remote: ["url", `\${${TOKEN_ENV}}`, "http"],
     skill: ".claude/skills/selfgraph/SKILL.md",
+    homeEnv: "CLAUDE_CONFIG_DIR",
   },
   cursor: {
     folder: ".cursor",
@@ -199,6 +202,7 @@ const AGENT_SPECS: Record<string, Agent> = {
     key: null,
     notes: { project: "AGENTS.md", user: ".codex/AGENTS.md" },
     skill: ".agents/skills/selfgraph/SKILL.md",
+    homeEnv: "CODEX_HOME",
   },
 };
 
@@ -213,7 +217,7 @@ export const MISSING_CODE_GRAMMAR =
   "npm install web-tree-sitter and the grammar packages of your languages beside it, then run install again";
 export const SERVER_PACKAGES = [
   `${PACKAGE}@${version}`,
-  `${MCP_PACKAGE}@${peerDependencies[MCP_PACKAGE].match(/\d+/)![0]}`,
+  `${MCP_PACKAGE}@${devDependencies[MCP_PACKAGE].replace(/^\^/, "")}`,
   ...PLATFORM_PACKAGES,
 ];
 
@@ -318,10 +322,10 @@ function mergeEntry(
  *
  * @param options (object): the check, sessionHook, remove, tools, and readOnly options of planInstall.
  * @param url (string | null): the --url address, or null when it is not given.
- * @param flags (number): how many settings flags the run was given.
- * @param root (string): the folder of the scope install writes.
- * @param agent (Agent): the agent.
+ * @param env (Record<string, string | null> | undefined): the variables the settings flags and --unset change.
+ * @param name (string): the agent.
  * @param scope (Scope): project or user.
+ * @param roots (Record<Scope, string>): the project and home folders.
  * @return (string | null): the address, or null when the entry starts a server or its file cannot be read.
  */
 function plannedAddress(
@@ -333,16 +337,17 @@ function plannedAddress(
     readOnly?: boolean;
   },
   url: string | null,
-  flags: number,
-  root: string,
-  agent: Agent,
+  env: Record<string, string | null> | undefined,
+  name: string,
   scope: Scope,
+  roots: Record<Scope, string>,
 ): string | null {
-  const changes = options.sessionHook || options.remove || options.tools || options.readOnly || flags;
+  const changes = options.sessionHook || options.remove || options.tools || options.readOnly || env;
   if (url !== null || !options.check || changes) return url;
+  const agent = AGENT_SPECS[name]!;
   const file = agent.files[scope]!;
   try {
-    const text = read(join(root, file), file) ?? "";
+    const text = read(agentFile(name, scope, file, roots)[0], file) ?? "";
     return !text.trim() || entryCommand(text, agent.key) !== null ? null : entryUrl(text, agent.key);
   } catch (exc) {
     if (exc instanceof ValidationError) return null;
@@ -366,32 +371,27 @@ function entryUrl(text: string, key: string | null): string | null {
  *
  * @param agent (Agent): the agent.
  * @param server ({ command: string; args: string[]; remove: boolean }): the command that starts the server, its arguments, and whether install removes the entry instead.
- * @param settings (Array<[string, string]>): the settings given as flags, written to the env as SELFGRAPH_* variables.
+ * @param env (Record<string, string | null> | undefined): each SELFGRAPH_* variable the flags set, null for one --unset drops.
  * @param url (string | null): the address of a running server, or null to start one.
  * @return ([ServerEntry | null, RemoteEntry | null]): the entry that starts the server, or the one for a running server, or neither on remove.
  */
 function serverEntries(
   agent: Agent,
   server: { command: string; args: string[]; remove: boolean },
-  settings: Array<[string, string]>,
+  env: Record<string, string | null> | undefined,
   url: string | null,
 ): [ServerEntry | null, RemoteEntry | null] {
   if (server.remove) return [null, null];
   if (url !== null) return [null, remoteEntry(agent, url)];
-  const given = new Set(settings.map(([key]) => key));
-  const dropped = [
-    ["auth", "auth_env"],
-    ["auth_env", "auth"],
-  ].flatMap(([key, other]) => (given.has(key!) && !given.has(other!) ? [[other!, null] as const] : []));
+  const both = { ...env };
+  const login = ["SELFGRAPH_AUTH", "SELFGRAPH_AUTH_ENV"] as const;
+  for (const [key, other] of [login, [login[1], login[0]] as const])
+    if (both[key] != null && !(other in both)) both[other] = null;
   const entry: ServerEntry = {
     ...(agent.stdio && { type: "stdio" }),
     command: server.command,
     args: [...server.args],
-    ...(settings.length && {
-      env: Object.fromEntries(
-        [...settings, ...dropped].map(([key, value]) => [`SELFGRAPH_${key.toUpperCase()}`, value]),
-      ),
-    }),
+    ...(env && { env: both }),
   };
   return [entry, null];
 }
@@ -420,6 +420,8 @@ export type Change = {
   kept?: string[];
   packages?: string[];
   trust?: [file: string, path: string, digest: string];
+  server?: boolean | undefined;
+  user?: boolean | undefined;
 };
 
 /**
@@ -683,7 +685,7 @@ function sharedGraph(server: Record<string, string>): boolean {
  * Plan the Claude Code settings file that holds the SessionStart hook, when --session-hook or --remove asks.
  *
  * @param name (string): the agent.
- * @param root (string): the folder of the scope install writes.
+ * @param roots (Record<Scope, string>): the project and home folders.
  * @param scope (Scope): project or user.
  * @param cli (string[] | null | undefined): the command that runs the CLI, or nothing when --session-hook was not passed.
  * @param server (Record<string, string>): the settings the server entry starts with.
@@ -692,7 +694,7 @@ function sharedGraph(server: Record<string, string>): boolean {
  */
 function sessionChange(
   name: string,
-  root: string,
+  roots: Record<Scope, string>,
   scope: Scope,
   cli: string[] | null | undefined,
   server: Record<string, string>,
@@ -718,12 +720,11 @@ function sessionChange(
         "leave out --session-hook",
       { field: "session_hook" },
     );
-  const path = join(root, SESSION);
-  const shown = scope === "project" ? SESSION : `~/${SESSION}`;
+  const [path, shown] = agentFile(name, scope, SESSION, roots);
   const old = read(path, shown);
   const drop = !lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink();
   const text = mergeSession(old, cli && !remove ? sessionLine(cli, server) : null, shown, drop);
-  return text !== old || cli ? [{ agent: name, path, shown, text, changed: text !== old }] : [];
+  return text !== old || cli ? [{ agent: name, path, shown, text, changed: text !== old, user: scope === "user" }] : [];
 }
 
 /**
@@ -1666,6 +1667,24 @@ function read(path: string, shown: string, config = false): string | null {
 }
 
 /**
+ * Locate an agent's file, a user-level one in the folder the agent's config variable names when that is set.
+ *
+ * @param name (string): the agent.
+ * @param scope (Scope): project or user.
+ * @param rel (string): the file relative to the scope's folder, such as .codex/config.toml.
+ * @param roots (Record<Scope, string>): the project and home folders.
+ * @return ([string, string]): the file and how it is shown to the user.
+ */
+function agentFile(name: string, scope: Scope, rel: string, roots: Record<Scope, string>): [string, string] {
+  if (scope === "project") return [join(roots.project, rel), rel];
+  const agent = AGENT_SPECS[name]!;
+  const base = agent.homeEnv ? process.env[agent.homeEnv] : undefined;
+  if (!base || rel.startsWith(".agents/")) return [join(roots.user, rel), `~/${rel}`];
+  const path = join(resolve(base), rel === agent.folder ? "" : rel.replace(`${agent.folder}/`, ""));
+  return [path, path];
+}
+
+/**
  * Check the named agents, or find those whose config folder exists in the scope.
  *
  * @param names (string[]): the agents named on the command line.
@@ -1681,7 +1700,7 @@ function pickAgents(names: string[], user: boolean, roots: Record<Scope, string>
   if (names.length) return [...new Set(names)];
   const found = (scope: Scope): string[] =>
     AGENTS.filter((name) => {
-      const folder = join(roots[scope], AGENT_SPECS[name]!.folder);
+      const folder = agentFile(name, scope, AGENT_SPECS[name]!.folder, roots)[0];
       return AGENT_SPECS[name]!.files[scope] && existsSync(folder) && statSync(folder).isDirectory();
     });
   const place = user ? "your home folder" : "this folder or your home folder";
@@ -1725,14 +1744,37 @@ function wouldChange(c: Omit<Change, "changed">, old: string | null): boolean {
 function mergeNotes(old: string | null, memory: string | null, shown: string, drop: boolean): string | null {
   const block =
     memory === null ? null : `${NOTES_START}\n${NOTES_KEEP}\n${installedSkill(memory)[MEMORY]}${NOTES_END}\n`;
-  return mergeBlock(old, block, [NOTES_START, NOTES_END], shown.endsWith(".mdc") ? MDC_HEAD : "", shown, drop, true);
+  const head = shown.endsWith(".mdc") ? MDC_HEAD : "";
+  return mergeBlock(old, block, [NOTES_START, NOTES_END], head, shown, drop, true, true);
+}
+
+/**
+ * Build an entry's env from the settings given as flags and the settings to drop, refusing a bad --unset.
+ *
+ * @param settings (Record<string, string>): the settings given as flags.
+ * @param unset (string[]): the settings to drop.
+ * @return (Record<string, string | null> | undefined): each SELFGRAPH_* variable, null to drop it, or undefined.
+ */
+function settingsEnv(settings: Record<string, string>, unset: string[]): Record<string, string | null> | undefined {
+  for (const key of unset) {
+    if (!SETTING_KEYS.includes(key) || key === "tools" || key === "read_only")
+      throw new ValidationError(`--unset takes a setting such as namespace, got ${pyRepr(key)}`, { field: "unset" });
+    if (Object.hasOwn(settings, key))
+      throw new ValidationError(`--unset ${key} and --${key.replaceAll("_", "-")} cannot be used together`, {
+        field: "unset",
+      });
+  }
+  const pairs = [...Object.entries(settings), ...unset.map((key) => [key, null] as const)];
+  return pairs.length
+    ? Object.fromEntries(pairs.map(([key, value]) => [`SELFGRAPH_${key.toUpperCase()}`, value]))
+    : undefined;
 }
 
 /**
  * Work out every file install would write or remove, reading them all before anything is written.
  *
  * @param names (string[]): the agents named on the command line; none means every detected one.
- * @param options ({ user: boolean; remove: boolean; command: string; args: string[]; settings: Record<string, string>; cwd: string; home: string; force?: boolean; sessionHook?: string[] | null; check?: boolean }): the scope, whether to remove, the server command, the settings given as flags (written to the env as SELFGRAPH_*), the project and home folders, whether to overwrite skill files edited since install wrote them, and the command the Claude Code session hook indexes the project with, when asked for, and whether to only compare, which keeps the tool profile, keys, and env of a project entry too and warns of nothing.
+ * @param options ({ user: boolean; remove: boolean; command: string; args: string[]; settings: Record<string, string>; cwd: string; home: string; force?: boolean; sessionHook?: string[] | null; check?: boolean; unset?: string[] }): the scope, whether to remove, the server command, the settings given as flags (written to the env as SELFGRAPH_*), the project and home folders, whether to overwrite skill files edited since install wrote them, and the command the Claude Code session hook indexes the project with, when asked for, and whether to only compare, which keeps the tool profile, keys, and env of a project entry too and warns of nothing, and the settings to drop from the env.
  * @return (Change[]): one change per file, in output order.
  */
 export function planInstall(
@@ -1752,15 +1794,12 @@ export function planInstall(
     sessionHook?: string[] | null;
     check?: boolean;
     url?: string | null;
+    unset?: string[] | undefined;
   },
 ): Change[] {
   const given = absoluteUri(options.settings, options.cwd, options.user);
-  const settings = Object.entries(given);
-  const url = checkedUrl(options.url);
-  if (url && options.sessionHook)
-    throw new ValidationError("--url connects to a running server, which reads its own settings; drop --session-hook", {
-      field: "url",
-    });
+  const env = settingsEnv(given, options.unset ?? []);
+  const url = checkedUrl(options.url, options.sessionHook);
   const secret = secretOf({ ...given, ...(url && { url }) });
   const roots: Record<Scope, string> = { project: options.cwd, user: options.home };
   const changes: Change[] = [];
@@ -1774,7 +1813,7 @@ export function planInstall(
     const project = scope === "project";
     const strict = project && !options.check;
     if (options.existingOnly) {
-      const old = read(join(roots[scope], agent.files[scope]!), agent.files[scope]!);
+      const old = read(agentFile(name, scope, agent.files[scope]!, roots)[0], agent.files[scope]!);
       let present: boolean;
       if (agent.key === null)
         present = tomlLayout((old ?? "").match(/[^\n]*\n|[^\n]+$/g) ?? [], agent.files[scope]!)[0].some(([, parts]) =>
@@ -1794,14 +1833,13 @@ export function planInstall(
           `--global to write it to the user config${keyEnvHint(secret)}`,
         { code: "credential_in_project", field: secret },
       );
-    const address = plannedAddress(options, url, settings.length, roots[scope], agent, scope);
-    const [entry, remote] = serverEntries(agent, options, settings, address);
+    const address = plannedAddress(options, url, env, name, scope, roots);
+    const [entry, remote] = serverEntries(agent, options, env, address);
     const notes = agent.notes?.[scope];
     let memory = MEMORY;
     let started: Record<string, string> = {};
     for (const rel of [agent.files[scope]!, ...(agent.skill ? [agent.skill] : []), ...(notes ? [notes] : [])]) {
-      const path = join(roots[scope], rel);
-      const shown = scope === "project" ? rel : `~/${rel}`;
+      const [path, shown] = agentFile(name, scope, rel, roots);
       const old = read(path, shown, rel === agent.files[scope]);
       const drop = !lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink();
       let text: string | null;
@@ -1851,16 +1889,38 @@ export function planInstall(
         secret: isPrivate && !options.remove && text !== null && holdsSecret(text, agent.key),
         kept,
         trust,
+        server: rel === agent.files[scope],
+        user: scope === "user",
       };
       if (old !== null || text !== null) changes.push({ ...change, changed: wouldChange(change, old) });
     }
-    changes.push(...sessionChange(name, roots[scope], scope, options.sessionHook, started, options.remove));
+    changes.push(...sessionChange(name, roots, scope, options.sessionHook, started, options.remove));
   }
   if (options.check) return changes;
   process.stderr.write(
     [...warnings.map((warning) => `warning: ${warning}\n`), ...[...printed].map((note) => `note: ${note}\n`)].join(""),
   );
   return changes;
+}
+
+/**
+ * Say which agents got a server entry in a user config but no memory block, having no user-level rules file.
+ *
+ * @param changes (Change[]): the planned changes.
+ * @return (string[]): one note per such agent.
+ */
+export function memoryNotes(changes: Change[]): string[] {
+  return changes
+    .filter((c) => {
+      const agent = AGENT_SPECS[c.agent]!;
+      if (!c.server || !c.private || agent.notes?.user) return false;
+      return Boolean(c.packages || (c.text && entryUrl(c.text, agent.key)));
+    })
+    .map(
+      (c) =>
+        `${c.agent} has no user-level rules file, so install wrote no memory block; run install ${c.agent} without ` +
+        "--global in a project to add one",
+    );
 }
 
 /**
@@ -1905,23 +1965,22 @@ export type FileState = { agent: string; shown: string; state: string; fix: stri
 export function changeStates(changes: Change[], home: string): FileState[] {
   const rows: FileState[] = [];
   let flags: string[] = [];
-  const isHook = (c: Change): boolean => c.shown.replace(/^~[/]/, "") === SESSION;
+  const isHook = (c: Change): boolean => !c.server && basename(c.path) === "settings.json";
   const hooked = new Set(changes.filter(isHook).map((c) => c.agent));
   for (const c of changes) {
     const key = AGENT_SPECS[c.agent]!.key;
     const old = read(c.path, c.shown) ?? "";
     let present = old.trim() !== "";
-    const server = Object.values(AGENT_SPECS[c.agent]!.files).includes(c.shown.replace(/^~[/]/, ""));
-    if (server) {
+    if (c.server) {
       present &&= entryCommand(old, key) !== null || entryUrl(old, key) !== null;
       const address = c.text && entryCommand(c.text, key) === null ? entryUrl(c.text, key) : null;
       if (address) flags = ["--url", masked(address) === address ? address : "URL"];
       else flags = present ? profileFlags(previousArgs(old, key, c.shown), null, false) : [];
     } else if (!c.files) present = old.includes(isHook(c) ? SESSION_TAG : NOTES_START);
     const sorted = (text: string) => pyJsonDumps(JSON.parse(text), { sortKeys: true });
-    const changed = c.changed && !(server && key !== null && present && sorted(old) === sorted(c.text!));
+    const changed = c.changed && !(c.server && key !== null && present && sorted(old) === sorted(c.text!));
     const state = changed ? (present ? "outdated" : "missing") : c.kept?.length ? "edited" : "current";
-    const scope = c.shown.startsWith("~/") ? ["--global"] : [];
+    const scope = c.user ? ["--global"] : [];
     const hook = hooked.has(c.agent) ? ["--session-hook"] : [];
     const fix = ["selfgraph install", c.agent, ...scope, ...flags.map(shellQuote), ...hook].join(" ");
     rows.push({ agent: c.agent, shown: c.shown, state, fix: changed ? `${fix} --dry-run` : null });
@@ -1945,11 +2004,13 @@ export function entryStates(project: string, home: string): Array<[string, strin
   for (const [name, agent] of Object.entries(AGENT_SPECS)) {
     for (const scope of ["project", "user"] as const) {
       const file = agent.files[scope];
-      if (file === undefined || (scope === "user" && home === project && file === agent.files.project)) continue;
-      const shown = scope === "project" ? file : `~/${file}`;
+      if (file === undefined) continue;
+      const [path, shown] = agentFile(name, scope, file, { project, user: home });
+      const shared = agent.files.project;
+      if (scope === "user" && shared !== undefined && path === join(project, shared)) continue;
       let text: string | null = null;
       try {
-        text = read(join(scope === "project" ? project : home, file), shown);
+        text = read(path, shown);
         const rest = agent.key === null ? mergeToml(text, null, shown) : merge(text, agent.key, null, shown);
         if (!text?.trim() || rest === text) continue;
         const plan = { user: scope === "user", remove: false, ...serverCommand(home), settings: {} };
@@ -2017,14 +2078,36 @@ function diff(change: Change): string[] {
         /((?:auth|password|token|api_key)["']?\s*[:=]\s*)(?!\*\*\*)("(?:\\.|[^"\\])*"|'[^']*'|[^\s,}\]]+)/i,
         '$1"***"',
       );
+  const removed = old.slice(start, a).map(mask);
+  const spaced = (text: string): string => text.replace(/"\s*:\s*/g, '": ');
+  const held = (line: string, lines: string[]): boolean => {
+    const part = spaced(line).trim().replace(/,+$/, "");
+    return lines.map(spaced).some((other) => {
+      let at = other.indexOf(part);
+      while (at > 0 && /[\w.-]/.test(other[at - 1]!)) at = other.indexOf(part, at + 1);
+      return at >= 0;
+    });
+  };
+  const pieces = (line: string): string[] => line.match(/(?:"(?:\\.|[^"\\])*"|'[^']*'|[^"',{}[\]])+|./g) ?? [];
+  const marked = (line: string, shown: string): string => {
+    const at = shown.lastIndexOf("***");
+    const changed = at >= 0 && held(shown, removed) && !held(line, old.slice(start, a));
+    return changed ? `${shown.slice(0, at)}*** (changed)${shown.slice(at + 3)}` : shown;
+  };
+  const added = (line: string): string => {
+    const shown = mask(line);
+    const [raw, hidden] = [pieces(line), pieces(shown)];
+    const parts = raw.length === hidden.length ? hidden.map((part, i) => marked(raw[i]!, part)) : [marked(line, shown)];
+    return `+${parts.join("")}`;
+  };
 
   return [
     `--- a/${change.shown}`,
     `+++ b/${change.shown}`,
     `@@ -${start + Number(a > start)},${a - start} +${start + Number(b > start)},${b - start} @@`,
-    ...old.slice(start, a).map((line) => `-${mask(line)}`),
+    ...removed.map((line) => `-${line}`),
     ...(a === old.length && oldText && !oldText.endsWith("\n") ? ["\\ No newline at end of file"] : []),
-    ...next.slice(start, b).map((line) => `+${mask(line)}`),
+    ...next.slice(start, b).map(added),
     ...(b === next.length && newText && !newText.endsWith("\n") ? ["\\ No newline at end of file"] : []),
   ];
 }
@@ -2280,6 +2363,26 @@ export function applyChanges(changes: Change[], dryRun: boolean, diffs = dryRun)
   return lines;
 }
 
+export const SHARED_NAMESPACE =
+  "the git hooks and the agents' MCP server both use the namespace 'default', so indexed code and saved notes share " +
+  "one graph, and code can push a note out of retrieve; to keep them apart, run selfgraph --namespace code code hook " +
+  "install";
+
+/**
+ * Whether this working tree's git hook indexes code into the namespace default.
+ *
+ * @return (boolean): false outside a git working tree and without the hook.
+ */
+export function hookSharesDefault(): boolean {
+  try {
+    const [top, , hooks] = gitHooks();
+    return hookRuns(top, hooks).some(([, , run]) => run !== null && !/ --namespace (?!default )/.test(run));
+  } catch (exc) {
+    if (exc instanceof ValidationError) return false;
+    throw exc;
+  }
+}
+
 const SWITCHES = new Set(["start_local"]);
 
 /**
@@ -2421,6 +2524,8 @@ function unpaired(shown: string, markers: [string, string], n: number, start: bo
  * @param shown (string): the file as shown to the user.
  * @param drop (boolean): return null instead of the emptied text when nothing else is left.
  * @param fenced (boolean): skip markers inside markdown code fences.
+ * @param exact (boolean): end an appended block without a newline when the file had none, so removing it gives the
+ *   file back as it was.
  * @return (string | null): the new text, or null when nothing but the head or a shebang would be left.
  */
 function mergeBlock(
@@ -2431,20 +2536,23 @@ function mergeBlock(
   shown: string,
   drop = true,
   fenced = false,
+  exact = false,
 ): string | null {
   const found = findBlock(text ?? "", markers, shown, fenced);
+  const last = exact && text !== null && found !== null && found[1] === text.length && !text.endsWith("\n");
   if (block === null) {
     if (found === null || text === null) return text;
-    const rest = text.slice(0, found[0]) + text.slice(found[1]);
+    let rest = text.slice(0, found[0]) + text.slice(found[1]);
+    if (last) rest = rest.replace(/\r?\n$/, "");
     const left = rest.trim().replaceAll("\r\n", "\n");
     return drop && (!left || left === head.trim() || (left.startsWith("#!") && !left.includes("\n"))) ? null : rest;
   }
   if (found !== null && text !== null) {
     if (text.slice(found[0], found[1]).includes("\r\n")) block = block.replace(/\r?\n/g, "\r\n");
-    return text.slice(0, found[0]) + block + text.slice(found[1]);
+    return text.slice(0, found[0]) + (last ? block.replace(/[\r\n]+$/, "") : block) + text.slice(found[1]);
   }
   if (text === null || !text.trim()) return head + block;
-  return text + (text.endsWith("\n") ? "" : "\n") + block;
+  return text + (text.endsWith("\n") ? block : `\n${exact ? block.replace(/\n$/, "") : block}`);
 }
 
 /**
@@ -2940,7 +3048,7 @@ function nodeHoldsData(): boolean {
 
 /**
  * Merge an entry again when its store moved, clearing the old connection env, or when it opens this project's local
- * HydraDB node and leaves start_local unset, adding SELFGRAPH_START_LOCAL=1. When the entry names no store, the
+ * HydraDB node and leaves start_local unset, adding SELFGRAPH_START_LOCAL=1 unless --unset dropped it. When the entry names no store, the
  * project's local node holds no data and no older graph file holds its graph, and neither graph-node nor docker is on
  * PATH, it adds SELFGRAPH_STORE=sqlite instead.
  *
@@ -2963,6 +3071,7 @@ function settledEntry(
   printed: Set<string>,
 ): string | null {
   const store = (config: string) => entryStore(entryEnv(config, key), entryCli(config, key));
+  const unset = entry.env?.SELFGRAPH_START_LOCAL === null;
   if (old?.trim() && store(text) !== store(old)) {
     entry.env = { ...Object.fromEntries(CONNECTION_ENV.map((name) => [name, null])), ...entry.env };
     const merged = write(entry);
@@ -2975,7 +3084,7 @@ function settledEntry(
   if (!env.SELFGRAPH_STORE && unused && !canStartNode()) {
     entry.env = { ...entry.env, SELFGRAPH_STORE: "sqlite" };
     printed.add(NO_NODE_LAUNCHER);
-  } else entry.env = { ...entry.env, SELFGRAPH_START_LOCAL: "1" };
+  } else if (!unset) entry.env = { ...entry.env, SELFGRAPH_START_LOCAL: "1" };
   return write(entry);
 }
 

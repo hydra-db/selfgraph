@@ -731,10 +731,18 @@ def text_version_id(source_id: str, text: str, sizes: tuple[int, int] | None = N
     @param sizes (tuple[int, int] | None): the chunk size and overlap from chunk_sizes, or None for the defaults.
     @return (str): the derived source version id.
     """
+    return source_version_id(source_id, text_digest(text, sizes))
+
+
+def text_digest(text: str, sizes: tuple[int, int] | None = None) -> str:
+    """The digest of a source text that text_version_id builds a version id from, the same for every source.
+
+    @param text (str): the source text.
+    @param sizes (tuple[int, int] | None): the chunk size and overlap from chunk_sizes, or None for the defaults.
+    @return (str): the digest.
+    """
     digest = content_hash(text.encode("utf-8"))
-    if sizes is not None:
-        digest = content_hash(f"{digest}:{sizes[0]}:{sizes[1]}".encode())
-    return source_version_id(source_id, digest)
+    return digest if sizes is None else content_hash(f"{digest}:{sizes[0]}:{sizes[1]}".encode())
 
 
 def content_hash(content: bytes) -> str:

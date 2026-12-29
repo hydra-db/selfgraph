@@ -279,6 +279,7 @@ def sync_attributes(result: SyncResult) -> Attributes:
     return {
         "selfgraph.sources": len(statuses),
         **_status_counts("selfgraph.sources", statuses),
+        "selfgraph.sources.moved": statuses.count("moved"),
         **_warnings(result.warnings),
     }
 

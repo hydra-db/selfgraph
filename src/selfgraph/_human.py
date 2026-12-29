@@ -18,11 +18,12 @@ _STATUS_STYLES = {
     "created": "green",
     "ready": "green",
     "updated": "yellow",
+    "moved": "yellow",
     "removed": "red",
     "failed": "red",
     "not ready": "red",
 }
-_STATUSES = ("added", "updated", "removed", "failed", "unchanged")
+_STATUSES = ("added", "updated", "moved", "removed", "failed", "unchanged")
 _CHANGES = ("created", "updated", "unchanged")
 _RECORDS = ("entities", "relations", "preferences", "decisions")
 _LOWEST = 10
@@ -144,6 +145,11 @@ def _diff_counts(entry: dict[str, Any]) -> Mapping[str, int] | None:
     return (entry.get("counts") or {}).get("source_diff") or {k: len(diff[k]) for k in ("added", "kept", "retired")}
 
 
+def moved_name(source_id: str, moved_from: str | None) -> str:
+    """The name a line gives a source, such as "b.md from a.md" for a moved one."""
+    return source_id if moved_from is None else f"{source_id} from {moved_from}"
+
+
 def _changed(status: str, name: str, counts: Mapping[str, int] | None, color: bool) -> str:
     """One line for a changed source or file, such as "added a.md (2 added, 0 kept, 0 retired)"."""
     tail = "" if counts is None else f" ({counts['added']} added, {counts['kept']} kept, {counts['retired']} retired)"
@@ -158,7 +164,9 @@ def _sync(data: dict[str, Any], quiet: bool, color: bool) -> list[str]:
     statuses = {k: sum(s["status"] == k for s in data["sources"]) for k in _STATUSES}
     statuses["unchanged"] += (data.get("counts") or {}).get("unchanged", 0)
     count = sum(statuses.values())
-    lines = [_changed(s["status"], s["source_id"], _diff_counts(s), color) for s in changed]
+    lines = [
+        _changed(s["status"], moved_name(s["source_id"], s.get("moved_from")), _diff_counts(s), color) for s in changed
+    ]
     return [
         *lines,
         f"{_count(count, 'source')}: {_tally(statuses, _STATUSES, color)}" if count else _count(0, "source"),

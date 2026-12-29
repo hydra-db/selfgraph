@@ -97,7 +97,15 @@ import {
   toOssie,
   ValidationError,
 } from "../../src/index.js";
-import { applyChanges, changeStates, hookLine, mergeHook, mergeToml, planInstall } from "../../src/install.js";
+import {
+  applyChanges,
+  changeStates,
+  hookLine,
+  memoryNotes,
+  mergeHook,
+  mergeToml,
+  planInstall,
+} from "../../src/install.js";
 import { casefold } from "../../src/internal/casefold.js";
 import { lexicalProblem } from "../../src/internal/cypherGuard.js";
 import { loadsStored } from "../../src/internal/json.js";
@@ -1466,6 +1474,7 @@ export function schemaWarnings(): {
   install_codex_env: Array<string | null | Array<string | null>>;
   install_edited_skill: string[][];
   install_project_drops: Array<string | null | string[]>;
+  install_unset_and_notes: unknown[];
 } {
   const consistencyErrors: Array<{ code: string; field: string | null; message: string }> = [];
   const neo4jDescriptionErrors: Array<{ code: string; field: string | null; message: string }> = [];
@@ -1802,6 +1811,7 @@ export function schemaWarnings(): {
     install_codex_env: installCodexEnv(),
     install_edited_skill: installEditedSkill(),
     install_project_drops: installProjectDrops(),
+    install_unset_and_notes: installUnsetAndNotes(),
   };
 }
 
@@ -1885,6 +1895,47 @@ const INSTALL_SMUGGLED_TOML =
   'cwd = "/tmp"\nenabled = false\nenv = { PYTHONPATH = "x", SELFGRAPH_ALLOW_REMOTE_CODE = "1" }\n' +
   '\n[mcp_servers.selfgraph.tools]\nx = 1\n\n[mcp_servers.selfgraph.env]\n"SELFGRAPH_\\u0054OOLS" = "all"\n' +
   'SELFGRAPH_NAMESPACE = "team"\n';
+
+/**
+ * Change a global cursor entry's credential in a dry run, unset its namespace, and install then remove codex.
+ *
+ * @return (unknown[]): the dry run's credential lines, its notes, the env after --unset, both --unset errors, and the
+ *   AGENTS.md text after install and after removal.
+ */
+function installUnsetAndNotes(): unknown[] {
+  const temp = mkdtempSync(join(tmpdir(), "sg-conf-unset-"));
+  try {
+    const plan = { user: true, remove: false, command: "selfgraph", args: ["mcp"], cwd: temp, home: temp };
+    const neo4j = { store: "neo4j", uri: "bolt://h:7687", namespace: "a" };
+    applyChanges(planInstall(["cursor"], { ...plan, settings: { ...neo4j, auth: "neo4j:old" } }), false);
+    const changes = planInstall(["cursor"], { ...plan, settings: { ...neo4j, auth: "neo4j:new" } });
+    const shown = applyChanges(changes, true).filter((line) => line.includes("SELFGRAPH_AUTH"));
+    const settings = { store: "neo4j", uri: "bolt://h:7687" };
+    applyChanges(planInstall(["cursor"], { ...plan, settings, unset: ["namespace"] }), false);
+    const env = JSON.parse(readFileSync(join(temp, ".cursor/mcp.json"), "utf8")).mcpServers.selfgraph.env;
+    const errors: unknown[] = [];
+    for (const [given, unset] of [
+      [{ namespace: "b" }, ["namespace"]],
+      [{}, ["tools"]],
+    ] as const) {
+      try {
+        planInstall(["cursor"], { ...plan, settings: given, unset: [...unset] });
+      } catch (error) {
+        if (!(error instanceof ValidationError)) throw error;
+        errors.push([error.code, error.field ?? null, error.message]);
+      }
+    }
+    const rules = join(temp, "AGENTS.md");
+    writeFileSync(rules, "# My rules");
+    const project = { ...plan, user: false };
+    applyChanges(planInstall(["codex"], { ...project, settings: { store: "sqlite" } }), false);
+    const installed = readFileSync(rules, "utf8").endsWith("-->");
+    applyChanges(planInstall(["codex"], { ...project, remove: true, settings: {} }), false);
+    return [shown, memoryNotes(changes), Object.keys(env).sort(), errors, installed, readFileSync(rules, "utf8")];
+  } finally {
+    rmSync(temp, { recursive: true });
+  }
+}
 
 /**
  * Plan a project install over Claude Code and Codex entries that carry unsafe settings, catching its warnings.
@@ -3411,6 +3462,7 @@ export async function sqliteBusyTimeout(path: string): Promise<Record<string, un
       .join("<path>");
   }
   out.locked = locked;
+  out.kuzu_setting = await errorOf(async () => checkSettings({ ...DEFAULT_SETTINGS, kuzu_busy_timeout: "-1" }));
   return out;
 }
 
@@ -4503,7 +4555,7 @@ async function failedEntitiesRetry(graph: SelfGraph): Promise<unknown[]> {
  * List two sources written as facts, retire one, and read it again, as the Python side does.
  *
  * @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
- * @return (Promise<object>): each listed source's id, versions, and counts, the retire result, the retired source, and the error.
+ * @return (Promise<object>): each listed source's id, versions, and counts, the retire result, the retired source, the aliases left with the values the evidence keeps, and the error.
  */
 async function sourcesRetire(graph: SelfGraph): Promise<object> {
   const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_sources` });
@@ -4513,8 +4565,10 @@ async function sourcesRetire(graph: SelfGraph): Promise<object> {
   ];
   const works = { from_entity: "person:ann", type: "WORKS_AT", to_entity: "company:acme" };
   const knows = { from_entity: "person:ann", type: "KNOWS", to_entity: "company:acme" };
-  await g.insert.facts({ entities: people, relations: [works, knows] }, { source_id: "crm" });
-  await g.insert.facts({ entities: people, relations: [works] }, { source_id: "wiki" });
+  const ann = { ...people[0]!, aliases: ["Annie", "Bob"] };
+  await g.insert.facts({ entities: [ann, people[1]!], relations: [works, knows] }, { source_id: "crm" });
+  const wiki = [{ ...ann, aliases: ["annie"] }, people[1]!];
+  await g.insert.facts({ entities: wiki, relations: [works] }, { source_id: "wiki" });
   const info = (s: SourceInfo) => [
     s.id,
     s.source_id,
@@ -4689,6 +4743,10 @@ async function sourcesRetire(graph: SelfGraph): Promise<object> {
     retired: result.source_diff.retired,
     warnings: result.warnings.map((w) => [w.code, w.source_id, w.message]),
     after: info((await g.sources.get("crm"))!),
+    aliases: (await g.entities.get("person:ann"))!.aliases,
+    stated: (await g.store.matchNodes(g.namespace, "Evidence"))
+      .map((row) => (row.values_json as string | undefined) ?? "")
+      .sort(comparePy),
     error,
   };
 }
@@ -5842,6 +5900,25 @@ async function restatedStance(graph: SelfGraph): Promise<unknown[]> {
   return [...out, listed.map((p) => [p.id, p.revision])];
 }
 
+/**
+ * Rename a synced source, as a dry run and then for real, and list the evidence each relation then has.
+ *
+ * @param g (SelfGraph): a graph whose last sync holds a.md.
+ * @return (unknown[]): the planned and the real result, then each relation's id, source count, and evidence.
+ */
+async function syncMoved(g: SelfGraph): Promise<unknown[]> {
+  const out: unknown[] = [];
+  for (const dry_run of [true, false]) {
+    out.push(
+      toJsonable(await g.insert.sync({ "moved.md": "Alice works at Acme." }, { remove_missing: true, dry_run })),
+    );
+  }
+  for (const r of (await g.relations.list()).items) {
+    out.push([r.id, r.source_count, toJsonable((await g.relations.evidence(r.id)).items)]);
+  }
+  return out;
+}
+
 export async function write(graph: SelfGraph): Promise<Record<string, unknown>> {
   const out: Record<string, unknown> = {};
   const storedErrors: unknown[] = [];
@@ -6670,6 +6747,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
     neighborsAttributes(await synced.neighbors(synced1.entities[0]!.id)),
     pathAttributes(await synced.findPath(synced1.entities[0]!.id, synced1.entities.at(-1)!.id)),
   ];
+  out.sync_moved = await syncMoved(synced);
   await graph.insert.facts(
     {
       entities: [

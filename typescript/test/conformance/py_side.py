@@ -43,7 +43,15 @@ from selfgraph import (
 from selfgraph._cypher_guard import lexical_problem
 from selfgraph._diagram import subgraph_dot, subgraph_mermaid
 from selfgraph._human import summary
-from selfgraph._install import _merge_toml, apply_changes, change_states, hook_line, merge_hook, plan_install
+from selfgraph._install import (
+    _merge_toml,
+    apply_changes,
+    change_states,
+    hook_line,
+    memory_notes,
+    merge_hook,
+    plan_install,
+)
 from selfgraph._ops import parse_interval, parse_time, store_schema, stored_schema
 from selfgraph._serde import json_iso
 from selfgraph._snapshot import with_source_evidence
@@ -1586,6 +1594,7 @@ def schema_warnings():
         "install_codex_env": install_codex_env(),
         "install_edited_skill": install_edited_skill(),
         "install_project_drops": install_project_drops(),
+        "install_unset_and_notes": install_unset_and_notes(),
     }
 
 
@@ -1690,6 +1699,39 @@ INSTALL_SMUGGLED_TOML = (
     '\n[mcp_servers.selfgraph.tools]\nx = 1\n\n[mcp_servers.selfgraph.env]\n"SELFGRAPH_\\u0054OOLS" = "all"\n'
     'SELFGRAPH_NAMESPACE = "team"\n'
 )
+
+
+def install_unset_and_notes():
+    """Change a global cursor entry's credential in a dry run, unset its namespace, and install then remove codex.
+
+    @return (list): the dry run's credential lines, its notes, the env after --unset, both --unset errors, and the
+        AGENTS.md text after install and after removal.
+    """
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as temp:
+        plan = {"user": True, "remove": False, "command": "selfgraph", "args": ["mcp"], "cwd": Path(temp)}
+        plan["home"] = Path(temp)
+        neo4j = {"store": "neo4j", "uri": "bolt://h:7687", "namespace": "a"}
+        apply_changes(plan_install(["cursor"], **plan, settings={**neo4j, "auth": "neo4j:old"}), dry_run=False)
+        changes = plan_install(["cursor"], **plan, settings={**neo4j, "auth": "neo4j:new"})
+        shown = [line for line in apply_changes(changes, dry_run=True) if "SELFGRAPH_AUTH" in line]
+        settings = {"store": "neo4j", "uri": "bolt://h:7687"}
+        apply_changes(plan_install(["cursor"], **plan, settings=settings, unset=["namespace"]), dry_run=False)
+        env = json.loads(Path(temp, ".cursor/mcp.json").read_text(encoding="utf-8"))["mcpServers"]["selfgraph"]["env"]
+        errors = []
+        for given, unset in (({"namespace": "b"}, ["namespace"]), ({}, ["tools"])):
+            try:
+                plan_install(["cursor"], **plan, settings=given, unset=unset)
+            except ValidationError as exc:
+                errors.append([exc.code, exc.field, str(exc)])
+        rules = Path(temp, "AGENTS.md")
+        rules.write_text("# My rules", encoding="utf-8")
+        project = {**plan, "user": False}
+        apply_changes(plan_install(["codex"], **project, settings={"store": "sqlite"}), dry_run=False)
+        installed = rules.read_text(encoding="utf-8").endswith("-->")
+        apply_changes(plan_install(["codex"], **{**project, "remove": True}, settings={}), dry_run=False)
+        return [shown, memory_notes(changes), sorted(env), errors, installed, rules.read_text(encoding="utf-8")]
 
 
 def install_project_drops():
@@ -2780,6 +2822,7 @@ async def sqlite_busy_timeout(path):
     if isinstance(locked, dict):
         locked["error"] = locked["error"].replace(repr(locked_path)[1:-1], "<path>").replace(locked_path, "<path>")
     out["locked"] = locked
+    out["kuzu_setting"] = await error_of(_checked(GraphSettings(kuzu_busy_timeout="-1")))
     return out
 
 
@@ -3319,14 +3362,18 @@ async def sources_retire(graph):
     """List two sources written as facts, retire one, and read it again, as the TypeScript side does.
 
     @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
-    @return (dict): each listed source's id, versions, and counts, the retire result, the retired source, and the error.
+    @return (dict): each listed source's id, versions, and counts, the retire result, the retired source, the aliases
+        left with the values the evidence keeps, and the error.
     """
     g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_sources")
     people = [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": "Acme"}]
+    ann = {**people[0], "aliases": ["Annie", "Bob"]}
     works = {"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": "company:acme"}
     knows = {"from_entity": "person:ann", "type": "KNOWS", "to_entity": "company:acme"}
-    await g.insert.facts({"entities": people, "relations": [works, knows]}, source_id="crm")
-    await g.insert.facts({"entities": people, "relations": [works]}, source_id="wiki")
+    await g.insert.facts({"entities": [ann, people[1]], "relations": [works, knows]}, source_id="crm")
+    await g.insert.facts(
+        {"entities": [{**ann, "aliases": ["annie"]}, people[1]], "relations": [works]}, source_id="wiki"
+    )
 
     def info(s):
         return [s.id, s.source_id, s.source_version, len(s.versions), s.entities, s.relations, s.retired_at is None]
@@ -3487,6 +3534,8 @@ async def sources_retire(graph):
         "retired": result.source_diff.retired,
         "warnings": [[w.code, w.source_id, w.message] for w in result.warnings],
         "after": info(await g.sources.get("crm")),
+        "aliases": (await g.entities.get("person:ann")).aliases,
+        "stated": sorted(row.get("values_json") or "" for row in await g.store.match_nodes(g.namespace, "Evidence")),
         "error": error,
     }
 
@@ -4734,6 +4783,19 @@ async def restated_stance(graph):
     return [*out, [[p.id, p.revision] for p in listed]]
 
 
+async def sync_moved(g):
+    """Rename a synced source, as a dry run and then for real, and list the evidence each relation then has.
+
+    @param g (SelfGraph): a graph whose last sync holds a.md.
+    @return (list): the planned and the real result, then each relation's id, source count, and evidence.
+    """
+    renamed = {"moved.md": "Alice works at Acme."}
+    out = [to_jsonable(await g.insert.sync(renamed, remove_missing=True, dry_run=dry_run)) for dry_run in (True, False)]
+    for r in (await g.relations.list()).items:
+        out.append([r.id, r.source_count, to_jsonable((await g.relations.evidence(r.id)).items)])
+    return out
+
+
 async def write(graph):
     from selfgraph.models import CypherResult
 
@@ -5488,6 +5550,7 @@ async def write(graph):
         neighbors_attributes(await synced.neighbors(synced1.entities[0].id)),
         path_attributes(await synced.find_path(synced1.entities[0].id, synced1.entities[-1].id)),
     ]
+    out["sync_moved"] = await sync_moved(synced)
     await graph.insert.facts(
         {"entities": [{"type": "Database", "name": "HydraDB"}, {"type": "Company", "name": "Acme, Inc."}]},
         source_id="follow-up",

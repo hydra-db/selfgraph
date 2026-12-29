@@ -50,6 +50,7 @@ under Unreleased here.
 - The JSON of `selfgraph sync` and MCP `sync_folder` counts unchanged sources instead of listing them, and gives each source's diff once. `insert.sync` gives one `fact_retired_by_source` warning per source. `sync --watch` prints a start line (#2007).
 - **Python:** `--prop`, `--set`, and `--param` fail with `invalid_argument` on a number too large for a float, such as `1e400`, instead of storing it as text (#2014).
 - A list `Page` has a length and iterates over its items, so in Python an empty page is falsy. The `catalog` method of the SQLite, Kuzu, and Cypher stores returns counts by type instead of lists of type names (#2022).
+- The MCP `maintenance_decay` tool returns at most the 50 lowest entity and relation scores, with `counts` and `truncated`; `full_result: true` returns every score. The MCP tools refuse `globs: []` on `sync_folder` and `tables: []` on `draft_schema_from_tables`. **Python**: the MCP server no longer answers `prompts/*`, `resources/*`, or `subscriptions/*`, which it never served anything for (#2020).
 - `search -`, `retrieve -`, and `query -` read the query from stdin instead of using `-` as the query (#2014).
 
 ### Fixed

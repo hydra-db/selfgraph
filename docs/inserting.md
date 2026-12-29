@@ -165,6 +165,12 @@ print(result.source_diff)  # kept, added, and retired relation ids
   its values, with a `certified_kept` warning. A value set by `entities.update`
   or `relations.update` on a fact only sources wrote is not recorded as a hand
   write, so it goes with a source that already stated the same value.
+- An entity loses an alias a version of the source added once no current source
+  states it, so a later fact about that name no longer lands on it. An alias the
+  entity had before, one written by hand, and the name and aliases of an entity
+  merged into it stay. Aliases keep no history, so an `as_of` read does not show
+  a dropped one. An alias stored by 0.4.0 or older stays, because nothing says
+  who added it.
 - The older versions are marked replaced, so retrieval stops quoting their
   passages, except when reading `as_of` a time before the replacement.
 - A version whose `event_time` is before a version already stored is a
@@ -247,13 +253,16 @@ Each source gets one status:
 | `unchanged` | The source's only current version has exactly this text (line endings and a leading BOM aside), is complete, and was extracted with the same extraction settings. Versions are content-addressed, so this takes a hash and two reads. | No extraction and no writes. |
 | `added` | The source has no current version. | One `insert.text` with `replace_source`. |
 | `updated` | The source has a current version with other text, or an incomplete one, or one with this text extracted with other settings, or `force` is set. | One `insert.text` with `replace_source`, which retires what the new text or extraction no longer says. |
+| `moved` | `remove_missing` is set, and the source has the text and extraction settings of exactly one source it would retire, and any `event_time` or `metadata` given for it is the one that source has. | The facts, passages, and evidence of that source move to the new id. Nothing is extracted. |
 | `removed` | The text is empty, or `remove_missing` is set and the mapping does not name a source an earlier sync with the same `folder` wrote. | Its relations and preferences are retired and its decisions are marked `reversed`. Nothing is extracted. |
 | `failed` | Syncing the source raised, for example when extraction failed. | It is left as it is. |
 
 - Every entry has `source_id`, `status`, and `source_version`. An `added` or
   `updated` entry also has the `InsertResult` as `result` and its
   `source_diff`. A `removed` entry has a `source_diff` whose `retired` lists the
-  retired relations only, and no `source_version`.
+  retired relations only, and no `source_version`. A `moved` entry has the old
+  source id as `moved_from`, which is `None` on every other entry, and the old
+  source has no entry of its own.
 - `warnings` collects the warnings of every source, each with its `source_id`.
 - Each source that is extracted logs `syncing SOURCE_ID (N/M)` at INFO on the
   `selfgraph` logger first, where `M` counts the sources given text.
@@ -261,8 +270,9 @@ Each source gets one status:
   retires an old version, as if the new text said nothing: relations and
   preferences only it stated get `invalidated_at` and, as `invalidated_by`, the
   source's last version id, and decisions only it stated are marked `reversed`.
-  Nothing is deleted, so `as_of` before the removal still reads them, and
-  retrieval stops quoting the source's passages. A relation that another
+  No fact is deleted, so `as_of` before the removal still reads them. Entities
+  lose the aliases only it added, and retrieval stops quoting the source's
+  passages. A relation that another
   source, hand-added evidence, or a certification keeps current stays current,
   as does a preference or decision another current source states. The removed
   source no longer counts in `source_count` or in readiness `counts["sources"]`.
@@ -270,6 +280,21 @@ Each source gets one status:
 - An empty text, or one of only whitespace, retires its source the same way,
   as a file emptied in place would. For a source with no current version it
   adds a `source_skipped` warning instead.
+- A moved or renamed file keeps its facts: with `remove_missing`, a new source
+  whose text and extraction settings match a source that is gone in the same call
+  takes over its facts with no LLM call. Relations and their `source_count` stay
+  as they are, and the evidence and passages are then under the new id. The old
+  source is retired but keeps its own passages and evidence, so an `as_of` or
+  `known_at` read from before the move still cites it, and erasing the text for
+  good takes a `sources.erase` of both ids.
+  - The match has to be one to one. When another source of the call has the same
+    text, or several gone sources had it, the new source is extracted as `added`
+    and the gone ones are retired. So is a file that was moved and edited, one
+    given an `event_time` or `metadata` its old id did not have, any source with
+    `force`, and one whose old id is cited by evidence recorded by
+    hand.
+  - A move that stops partway leaves the old source current, and the next sync
+    with `remove_missing` finishes it.
 - `dry_run=True` returns the status each source would get, with no extraction
   and no write. Its entries have no `result` or `source_diff`.
 - The relations a source retired give one `fact_retired_by_source` warning with

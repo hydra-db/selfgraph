@@ -27,20 +27,34 @@ from . import _ops
 from ._context import CONTEXT_FORMATS
 from ._diagram import DIAGRAM_FORMATS, graph_html, neighbors_dot, neighbors_mermaid, subgraph_dot, subgraph_mermaid
 from ._diff import _field, timeline_view
-from ._human import COLORS, OUTPUTS, _count, color_on, log_level, output_mode, paint, summary, write_note
+from ._human import (
+    COLORS,
+    OUTPUTS,
+    _count,
+    color_on,
+    log_level,
+    moved_name,
+    output_mode,
+    paint,
+    summary,
+    write_note,
+)
 from ._install import (
     _ARG_SETTINGS,
     AGENTS,
     HYDRADB_INSTALL_WARNING,
+    SHARED_NAMESPACE,
     Change,
     _secret,
     apply_changes,
     apply_hooks,
     change_states,
+    hook_shares_default,
     hook_status,
     hooked,
     install_llm,
     installed_settings,
+    memory_notes,
     missing_code_grammar,
     missing_server_packages,
     missing_store_package,
@@ -135,6 +149,7 @@ from .runtime import (
     scheduled_prune,
     settings_from_env,
     store_kind,
+    store_place,
     surfaced,
     sync_files,
     sync_glob,
@@ -542,7 +557,8 @@ def _kv(pairs: list[str] | None, flag: str, *, text: bool = False) -> dict[str, 
 
 async def _init(graph, args):
     await graph.initialize()
-    return {"ok": True, "store": args.store, "namespace": graph.namespace}
+    place = await store_place(graph.store, args.settings)
+    return {"ok": True, "store": args.store, "namespace": graph.namespace, **place}
 
 
 def _installed_version() -> str:
@@ -1588,7 +1604,7 @@ async def _watch(graph, args) -> AsyncIterator[str]:
     @param graph (SelfGraph): the open graph.
     @param args (argparse.Namespace): the parsed sync command; watch_interval holds the poll seconds or None.
     @return (AsyncIterator[str]): a line with the folder, its file count, and the poll seconds, then one line per source
-        each sync added, updated, removed, or failed.
+        each sync added, updated, moved, removed, or failed.
     """
     folder = Path(args.directory)
     globs = [sync_glob(pattern) for pattern in args.glob or SYNC_GLOBS]
@@ -1613,7 +1629,8 @@ async def _watch(graph, args) -> AsyncIterator[str]:
                 found = seen | found
             for source in result.sources:
                 if source.status != "unchanged":
-                    yield _changed_line(source.status, source.source_id, source.source_diff)
+                    name = moved_name(source.source_id, source.moved_from)
+                    yield _changed_line(source.status, name, source.source_diff)
         if seen is not None and scan.unreadable:
             found = seen | found
         seen = found
@@ -2096,6 +2113,13 @@ def _add_globals(p: argparse.ArgumentParser, *, nested: bool = False, listed: bo
                 "(default 5; 0 waits not at all)"
             },
         ),
+        (
+            "--kuzu-busy-timeout",
+            {
+                "help": "seconds to wait for another process to close a Kuzu or LadybugDB file before store_locked "
+                "(default 0; 0 waits not at all)"
+            },
+        ),
     ]
     for flag, options in flags:
         names = (_SHORT_FLAGS[flag], flag) if flag in _SHORT_FLAGS else (flag,)
@@ -2209,6 +2233,13 @@ def build_parser() -> argparse.ArgumentParser:
     ins.add_argument("--read-only", action="store_true", default=None, help=_INSTALL_READ_ONLY_HELP)
     ins.add_argument("--url", help=_INSTALL_URL_HELP)
     ins.add_argument("--pin-namespace", action=argparse.BooleanOptionalAction, default=None, help=_INSTALL_PIN_HELP)
+    ins.add_argument(
+        "--unset",
+        action="append",
+        default=[],
+        metavar="SETTING",
+        help="drop a setting an earlier install wrote to the entry, such as namespace (repeatable)",
+    )
     _add_globals(ins, nested=True, listed=True)
     ins.set_defaults(func=None)
     analyze_help = "index this folder's code and docs, set up an agent to read the graph, and print a first query"
@@ -2784,13 +2815,14 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "retire the sources of files gone or now ignored since an earlier sync of DIRECTORY, whatever --glob "
-            "matches: relations only they stated are invalidated"
+            "matches: relations only they stated are invalidated; a file moved or renamed since keeps its facts "
+            "under its new path"
         ),
     )
     sy.add_argument(
         "--dry-run",
         action="store_true",
-        help="list the sources that would be added, updated, and removed, with no LLM call and no write",
+        help="list the sources that would be added, updated, moved, and removed, with no LLM call and no write",
     )
     sy.add_argument(
         "--force",
@@ -3430,8 +3462,9 @@ def _planned(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
     """
     check = getattr(args, "check", False)
     url = getattr(args, "url", None)
-    if url is not None and given:
-        flag = next(iter(given)).replace("_", "-")
+    unset = getattr(args, "unset", [])
+    if url is not None and (given or unset):
+        flag = next(iter(given), "unset").replace("_", "-")
         raise ValidationError(
             f"--url connects to a running server, which reads its own settings; drop --{flag}", field="url"
         )
@@ -3445,7 +3478,7 @@ def _planned(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
         settings={}
         if url
         else {
-            **_env_store(given, settings),
+            **{key: value for key, value in _env_store(given, settings).items() if key not in unset},
             **{key: value for key, value in given.items() if key not in ("tools", "read_only")},
         },
         cwd=Path.cwd(),
@@ -3456,6 +3489,7 @@ def _planned(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
         session_hook=getattr(args, "session_hook", False),
         check=check,
         url=url,
+        unset=unset,
     )
     skipped = args.remove or check or url
     missing = None if skipped else missing_server_packages([c.store for c in changes if c.store])
@@ -3497,12 +3531,18 @@ def _install(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
         ):
             check_server_store(server_settings({**inherited, **dict(server)}), cwd)
     _apply(args, changes, settings)
-    if args.remove and (left := hooked()):
+    left = hooked() if args.remove else ()
+    if left:
         print(
             f"warning: {', '.join(left)} still run code index in the background; "
             "remove them with selfgraph code hook install --remove",
             file=sys.stderr,
         )
+    if args.remove or args.dry_run:
+        return 0
+    shared = any(entry.get("namespace", "default") == "default" for entry, _ in installed_settings(changes))
+    if shared and hook_shares_default():
+        _note(args, SHARED_NAMESPACE)
     return 0
 
 
@@ -3515,6 +3555,8 @@ def _apply(args: argparse.Namespace, changes: list[Change], settings: GraphSetti
     @return (None): nothing.
     """
     print("\n".join(apply_changes(changes, dry_run=args.dry_run)), flush=True)
+    for note in memory_notes(changes):
+        print(f"note: {note}", file=sys.stderr)
     remote = getattr(args, "url", None) or settings.auth_env
     if changes and not args.remove and settings.uri and store_kind(settings) == "hydradb" and not remote:
         from .stores._cypher import parse_auth
@@ -3568,6 +3610,7 @@ _ANALYZE_KEYS = (
     "schema_mode",
     "redact",
     "sqlite_busy_timeout",
+    "kuzu_busy_timeout",
     "telemetry",
     "telemetry_url",
 )
@@ -3841,6 +3884,8 @@ def _code_hook(args: argparse.Namespace, given: dict[str, str], settings: GraphS
     lines = apply_hooks(changes, args.remove)
     if lines:
         print("\n".join(lines), flush=True)
+    if not args.remove and settings.namespace == "default":
+        _note(args, SHARED_NAMESPACE)
     return 0
 
 

@@ -113,8 +113,13 @@ def test_text_sync_and_llm_calls_nest_without_text_in_attributes(spans):
         "selfgraph.sources.updated": 0,
         "selfgraph.sources.unchanged": 0,
         "selfgraph.sources.removed": 0,
+        "selfgraph.sources.moved": 0,
         "selfgraph.warnings": 0,
     }
+    spans.clear()
+    run(g.insert.sync({"new": "Ann works at Acme in Paris."}, remove_missing=True))
+    [sync] = [s for s in spans.get_finished_spans() if s.name == "selfgraph.insert.sync"]
+    assert (sync.attributes["selfgraph.sources.moved"], sync.attributes["selfgraph.sources.added"]) == (1, 0)
     assert dict(by_name["selfgraph.insert.text"].attributes)["selfgraph.tier.extraction"] == "llm"
     values = [v for s in spans.get_finished_spans() for v in s.attributes.values()]
     assert not any(isinstance(v, str) and ("Ann" in v or "Paris" in v) for v in values)

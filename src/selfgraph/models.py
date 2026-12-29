@@ -1071,7 +1071,7 @@ class InsertResult(_ShortRepr):
     )
 
 
-SyncStatus = Literal["unchanged", "added", "updated", "removed", "failed"]
+SyncStatus = Literal["unchanged", "added", "updated", "moved", "removed", "failed"]
 
 
 class SyncedSource(BaseModel):
@@ -1080,6 +1080,7 @@ class SyncedSource(BaseModel):
     source_version: str | None = None
     source_diff: SourceDiff | None = None
     result: InsertResult | None = None
+    moved_from: str | None = None
 
 
 class SourceRetireResult(BaseModel):

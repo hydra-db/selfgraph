@@ -2284,6 +2284,119 @@ async def lock_keys(runner: GraphPrimitives, ns: str, keys: Iterable[str]) -> No
         await lock(ns, wanted)
 
 
+def alias_marks(node: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Read which aliases of a stored entity a source added, as the entity did not have them before.
+
+    @param node (Mapping[str, Any] | None): the entity as stored, or None when it is not.
+    @return (dict[str, Any]): own, the case-folded aliases, and merged, the marks each entity merged into it had, by
+        merge id, which an unmerge gives back.
+    """
+    return _stored_json(node or {}, "source_aliases_json", {}, dict)
+
+
+def _folded(aliases: Iterable[str]) -> set[str]:
+    """The case-folded forms of some aliases, cleaned as they are stored."""
+    return {casefold(_clean_text(a)) for a in aliases}
+
+
+def _join_marks(held: Mapping[str, Any], more: Mapping[str, Any]) -> dict[str, Any]:
+    """Both of two sets of alias marks."""
+    merged = dict(held.get("merged", {}))
+    for mid, marks in more.get("merged", {}).items():
+        merged[mid] = _join_marks(merged.get(mid, {}), marks)
+    return {"own": sorted({*held.get("own", ()), *more.get("own", ())}), "merged": merged}
+
+
+def _trim_marks(marks: Mapping[str, Any], gone: Collection[str]) -> dict[str, Any]:
+    """Alias marks without those of some case-folded aliases, the merged ones included."""
+    merged = {mid: _trim_marks(brought, gone) for mid, brought in marks.get("merged", {}).items()}
+    return {"own": [a for a in marks.get("own", ()) if a not in gone], "merged": merged}
+
+
+def _marks_props(node: Mapping[str, Any] | None, marks: Mapping[str, Any], aliases: Iterable[str]) -> dict[str, Any]:
+    """The property that stores an entity's alias marks, without those of an alias it no longer has.
+
+    @param node (Mapping[str, Any] | None): the entity as stored, or None when it is not.
+    @param marks (Mapping[str, Any]): the marks.
+    @param aliases (Iterable[str]): the aliases the entity is written with.
+    @return (dict[str, Any]): source_aliases_json, None when nothing is marked any more, or nothing.
+    """
+    has = _folded(aliases)
+    merged = {mid: brought for mid, brought in marks.get("merged", {}).items() if any(brought.values())}
+    left = {"own": [a for a in marks.get("own", ()) if a in has], "merged": merged}
+    if left["own"] or left["merged"]:
+        return {"source_aliases_json": _dumps(left)}
+    return {"source_aliases_json": None} if alias_marks(node) else {}
+
+
+async def forget_merge_marks(runner: GraphPrimitives, ns: str, eid: str, merge_id: str) -> None:
+    """Take the marks of a merge that was undone off its survivor."""
+    node = await runner.get_node(ns, L_ENTITY, eid)
+    marks = alias_marks(node)
+    if node is not None and marks.get("merged", {}).pop(merge_id, None) is not None:
+        props = {**node, **_marks_props(node, marks, node.get("aliases") or [])}
+        await runner.upsert_nodes(ns, L_ENTITY, [(eid, props)], extra_label=node["type"])
+
+
+async def drop_withdrawn_aliases(
+    runner: GraphPrimitives,
+    ns: str,
+    ids: Iterable[str],
+    known: datetime,
+    versions: Iterable[tuple[str, dict]] = (),
+    keep: Collection[str] = (),
+    undone: str | None = None,
+) -> dict[str, Entity]:
+    """Take off entities the aliases a source added that no current source states. The names and aliases of an entity
+    merged into one stay on it.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param ids (Iterable[str]): the ids to check; those that are no entity with a marked alias are passed over.
+    @param known (datetime): the timestamp of the write.
+    @param versions (Iterable[tuple[str, dict]]): source versions this write changes but has not stored yet.
+    @param keep (Collection[str]): entities that keep their aliases for good, since a dropped item may state them.
+    @param undone (str | None): a merge being undone, which no longer counts.
+    @return (dict[str, Entity]): each entity that lost an alias, by id.
+    """
+    nodes = await _nodes_by_id(runner, ns, L_ENTITY, sorted(set(ids)))
+    eids = [eid for eid, node in nodes.items() if alias_marks(node).get("own")]
+    if not eids:
+        return {}
+    await _lock_nodes(runner, ns, L_ENTITY, eids)
+    nodes = await _nodes_by_id(runner, ns, L_ENTITY, eids)
+    rows = await _nodes_where(runner, ns, L_EVIDENCE, "target_id", eids)
+    current = {**await _evidence_versions(runner, ns, rows), **dict(versions)}
+    kept: dict[str, set[str]] = {}
+    for row in rows:
+        if not current.get(row.get("source_version") or "", {}).get("replaced_by"):
+            kept.setdefault(row["target_id"], set()).update(_folded(evidence_values(row).get("aliases", [])))
+    for merge in await _nodes_where(runner, ns, L_MERGE, "survivor_id", eids):
+        if merge.get("reverted_at") is None and merge["id"] != undone:
+            absorbed = _stored_json(merge, "absorbed_json", {}, dict)
+            names = _folded([absorbed.get("name") or "", *(absorbed.get("aliases") or [])])
+            kept.setdefault(merge["survivor_id"], set()).update(names)
+    changed: dict[str, Entity] = {}
+    by_type: dict[str, list[tuple[str, dict]]] = {}
+    for eid, node in nodes.items():
+        marks = alias_marks(node)
+        gone = set(marks.get("own", ())) - kept.get(eid, set())
+        if not gone:
+            continue
+        had = node.get("aliases") or []
+        aliases = had if eid in keep else [a for a in had if casefold(a) not in gone]
+        own = [a for a in marks["own"] if a not in gone]
+        props = {**node, "aliases": aliases, **_marks_props(node, {**marks, "own": own}, aliases)}
+        if len(aliases) != len(had):
+            props["updated_at"] = to_iso(known)
+            changed[eid] = decode_entity(props)
+        by_type.setdefault(node["type"], []).append((eid, props))
+    for etype, group in by_type.items():
+        for batch in _batches(group):
+            await runner.upsert_nodes(ns, L_ENTITY, batch, extra_label=etype)
+    return changed
+
+
 async def upsert_entities(
     runner: GraphPrimitives,
     ns: str,
@@ -2295,6 +2408,8 @@ async def upsert_entities(
     via: Mapping[str, Sequence[Iterable[str]]] | None = None,
     values: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
     moving: bool = False,
+    marks: Mapping[str, Mapping[str, Any]] | None = None,
+    sourced: bool | None = None,
 ) -> list[Entity]:
     """Insert-semantics upsert of many entities: keep stored names, record new surface forms as aliases, merge the rest.
 
@@ -2311,6 +2426,9 @@ async def upsert_entities(
     @param values (Mapping[str, Sequence[Mapping[str, Any]]] | None): the stated values of each record of each
         entity's evidence (see stated_values), by entity id; an entity not listed, or None, records the input's own.
     @param moving (bool): the evidence moves from another entity (see _plan_evidence).
+    @param marks (Mapping[str, Mapping[str, Any]] | None): alias marks to add to each entity (see alias_marks), by id.
+    @param sourced (bool | None): True marks the aliases an entity did not have yet as added by a source, False is a
+        write by hand, which takes the marks off the aliases it gives, and None leaves them.
     @return (list[Entity]): each input's stored entity, in input order.
     """
     keyed = []
@@ -2327,6 +2445,12 @@ async def upsert_entities(
     await _lock_nodes(runner, ns, L_ENTITY, eids)
     raw = await _nodes_by_id(runner, ns, L_ENTITY, eids)
     stored = {eid: decode_entity(p) for eid, p in raw.items()}
+    given = {eid: set[str]() for eid in eids}
+    for eid, _, ename, ent in keyed:
+        given[eid] |= _folded([*ent.aliases, ename])
+    held_marks = {eid: alias_marks(node) for eid, node in raw.items()}
+    if sourced is False:
+        held_marks = {eid: _trim_marks(held, given[eid]) if held else held for eid, held in held_marks.items()}
     records, counts = await _plan_evidence(
         runner,
         ns,
@@ -2382,6 +2506,8 @@ async def upsert_entities(
                 and _json_equal(merged_properties, prev.properties)
                 and sources == prev.source_count
             ):
+                if eid not in writes and (held_marks.get(eid) or eid in (marks or {})):
+                    writes[eid] = dict(raw[eid])
                 out.append(prev)
                 continue
             props = encode_entity_props(
@@ -2405,6 +2531,21 @@ async def upsert_entities(
     for eid, props in writes.items():
         if eid in stored and stored[eid].placeholder:
             props.update(placeholder=None, **move_marks(raw[eid]))
+        prev = stored.get(eid)
+        had = [props["name"]] if prev is None or prev.placeholder else [prev.name, *prev.aliases]
+        more = (marks or {}).get(eid, {})
+        held = held_marks.get(eid, {})
+        if moving:
+            for mid in held.get("merged", {}).keys() & more.get("merged", {}).keys():
+                held["merged"][mid] = _trim_marks(held["merged"][mid], given[eid])
+        held = _join_marks(held, more)
+        if sourced:
+            held = _join_marks(held, {"own": _folded(props["aliases"]) - _folded(had)})
+        elif moving:
+            brought = {a for m in more.get("merged", {}).values() for a in m.get("own", ())}
+            held["own"] = [a for a in held["own"] if a in brought or a not in given[eid]]
+        props.update(_marks_props(raw.get(eid), held, props["aliases"]))
+    writes = {eid: props for eid, props in writes.items() if props != raw.get(eid)}
     await _precheck_nodes(runner, ns, L_ENTITY, list(writes.items()))
     for eid, props in writes.items():
         if eid in stored and props["type"] != stored[eid].type:
@@ -2714,6 +2855,8 @@ async def update_entities(
         spelled = [a for a in map(_clean_text, (*old.aliases, *fields.get("aliases", ()), *kept)) if a not in removed]
         aliases = _alias_list(new_name, spelled)
         properties = _merge_props(old.properties, fields.get("properties"), fields.get("remove_properties", ()))
+        marks = alias_marks(stored[eid])
+        marks = _trim_marks(marks, _folded(fields.get("aliases", ()))) if marks else marks
         external_ids = {**old.external_ids, **fields.get("external_ids", {})}
         for key in remove_external_ids:
             external_ids.pop(key, None)
@@ -2726,6 +2869,8 @@ async def update_entities(
             and external_ids == old.external_ids
             and _json_equal(properties, old.properties)
         ):
+            if marks != alias_marks(stored[eid]):
+                rows.append((eid, {**stored[eid], **_marks_props(stored[eid], marks, aliases)}, new_type))
             results.append(old)
             continue
         ts = now()
@@ -2744,6 +2889,7 @@ async def update_entities(
             relevance_at=old.relevance_at,
             placeholder=old.placeholder,
         ) | property_history(stored[eid], properties, ts)
+        props.update(_marks_props(stored[eid], marks, aliases))
         rows.append((eid, props, new_type))
         results.append(decode_entity(props))
     await _require_renames_uncertified(runner, ns, renamed)
@@ -6784,7 +6930,8 @@ def property_history(
     @param properties (dict[str, Any] | None): the properties written, or None to carry the history unchanged.
     @param at (datetime | None): when the write happens, which ends the stored properties.
     @return (dict[str, Any]): history_json with each earlier set of properties and when it ended, manual when
-        entities.create made the entity, and the marks of a move that has not finished, or nothing.
+        entities.create made the entity, source_aliases_json as stored, and the marks of a move that has not finished,
+        or nothing.
     """
     if stored is None:
         return {}
@@ -6795,6 +6942,7 @@ def property_history(
     return {
         **({"history_json": _dumps(history)} if history else {}),
         **({"manual": True} if stored.get("manual") else {}),
+        **({"source_aliases_json": stored["source_aliases_json"]} if stored.get("source_aliases_json") else {}),
         **move_marks(stored),
     }
 
@@ -7991,7 +8139,7 @@ async def remove_source(
     @param at (datetime): when the source stopped stating its facts.
     @param known (datetime): the timestamp of the write.
     @param caps (Mapping[str, RelationCap] | None): the schema's max_count limits, or None without a schema.
-    @param values (bool): take back the property values only the source stated (see withdraw_values).
+    @param values (bool): take back the property values and aliases only the source stated (see withdraw_values).
     @return (tuple[list[str], list[InsertWarning]] | None): the retired relation ids and one warning per decision, or
         None when no version of the source is current.
     """
@@ -8003,6 +8151,7 @@ async def remove_source(
     retired, warnings, marks = await _supersede_source(runner, ns, source_id, None, current[-1], stale, at, known)
     await _resettle_retired(runner, ns, retired, caps, known, partial(_stated_elsewhere, runner, ns, source_id))
     if values:
+        await drop_withdrawn_aliases(runner, ns, stale, known, marks)
         warnings += (await withdraw_values(runner, ns, source_id, marks, known))[1]
     if marks:
         await runner.upsert_nodes(ns, L_SOURCE_VERSION, marks)
@@ -8173,6 +8322,7 @@ async def _unstate(
             "aliases": [a for a in node.get("aliases") or [] if casefold(_clean_text(a)) not in dropped],
             "properties_json": _dumps(_unstated(old, said.get("properties", {}), also, True)),
         }
+        props.update(_marks_props(node, _trim_marks(alias_marks(node), dropped), props["aliases"]))
         if history:
             props["history_json"] = _dumps(
                 [
