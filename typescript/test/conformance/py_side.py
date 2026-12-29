@@ -7142,6 +7142,11 @@ async def rerank_tiers(graph):
         for tier in ("off", "lexical", "embeddings")
         for weight, b in ((0.3, 3000), (0.7, 3000), (1, 40))
     }
+    pool = SelfGraph(store=graph.store, namespace=f"{ns}_pool", extractor=Extractor(), embedder=Embedder())
+    for i in range(30):
+        await pool.insert.text(f"Ann wrote note {i}. " + "Paris. " * (i % 7), source_id=f"note-{i}")
+    chosen = await pool.retrieve("Ann note", rerank="embeddings")
+    out["chosen"] = [[r.text, r.score] for r in chosen.context_records]
     embedder = await error_of(custom.retrieve("Ann", rerank="embeddings"))
     out["errors"] = [
         {**embedder, "error": surface_hint(embedder["error"])},

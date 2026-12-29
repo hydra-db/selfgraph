@@ -7632,6 +7632,16 @@ async function rerankTiers(graph: SelfGraph): Promise<unknown> {
     }
   }
   out.diverse = diverse;
+  const pool = new SelfGraph(graph.store, {
+    namespace: `${namespace}_pool`,
+    extractor: { extract: async () => people },
+    embedder: { embed: async (texts) => texts.map((t) => [t.toLowerCase().split("paris").length - 1, 1]) },
+  });
+  for (let i = 0; i < 30; i++) {
+    await pool.insert.text(`Ann wrote note ${i}. ${"Paris. ".repeat(i % 7)}`, { source_id: `note-${i}` });
+  }
+  const chosen = await pool.retrieve("Ann note", { rerank: "embeddings" });
+  out.chosen = chosen.context_records.map((r) => [r.text, r.score]);
   const embedder = (await errorOf(() => custom.retrieve("Ann", { rerank: "embeddings" }))) as { error: string };
   out.errors = [
     { ...embedder, error: surfaceHint(embedder.error) },

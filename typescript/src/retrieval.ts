@@ -243,6 +243,7 @@ const NEIGHBOR_PARTS = 8;
 const MAX_PASSAGES = 20;
 const PASSAGE_POOL = 40;
 const LINK_KEEP = 3;
+const MEANING_RRF = 10;
 const LINK_FROM = 8;
 const LINK_NAMES = 30;
 const LINK_SHARED = 60;
@@ -3126,7 +3127,7 @@ async function spreadSources(
 /**
  * Choose the source passages to quote for a query: the best for it and those a name links to them.
  *
- * The best LINK_KEEP stay first. After them, passages that share a rare name with one of the best alternate with the next best, and a source already quoted gets another only after every other chosen source has one. Superseded passages come after all of these.
+ * The best LINK_KEEP stay first. After them, passages that share a rare name with one of the best alternate with the next best, and a source already quoted gets another only after every other chosen source has one. With meaning, those after the best LINK_KEEP are ordered by that order and by their similarity to the query together. Superseded passages come after all of these.
  *
  * @param store (GraphPrimitives): the open graph store to read.
  * @param ns (string): the namespace to read.
@@ -3136,6 +3137,7 @@ async function spreadSources(
  * @param sources (ReadonlySet<string> | null): quote only the versions of these sources, or null for all.
  * @param read (EvidenceRead): filled with the source versions and the offsets of the chunks read, by id, so supersededPassages and attachSources read them once.
  * @param pick ((found: Copies[], more: () => Copies[]) => Promise<Map<string, string>>): currentFirst, which keeps the best passages from the copies of each and reads on down the ranking when too few of them are current. A passage's copies come before those of the same text under another section, which stand in for a superseded one.
+ * @param meaning (Meaning | null): set when embeddings help to choose, filled with the query's vector when there are passages to score and with the similarity of each, else null.
  * @return (Map<string, string>): passage texts and their chunk ids, in the order to quote them.
  */
 async function choosePassages(
@@ -3147,6 +3149,7 @@ async function choosePassages(
   sources: ReadonlySet<string> | null,
   read: EvidenceRead,
   pick: (found: Copies[], more: () => Copies[]) => Promise<Map<string, string>>,
+  meaning: Meaning | null,
 ): Promise<Map<string, string>> {
   const terms = stemSet(queryTokens);
   if (!terms.size) return new Map();
@@ -3173,7 +3176,7 @@ async function choosePassages(
     keep(linked.slice(i, i + 1));
     keep(order.slice(i, i + 1));
   }
-  order = await spreadSources(store, ns, rows, [...kept.values()], read);
+  order = [...kept.values()];
   const copiesOf = (nos: number[]): Map<number, string[]> => {
     const same = new Map<string, PassageRow[]>(nos.map((no) => [rows.get(no)!.body, []]));
     const own = new Map<string, string[]>();
@@ -3208,17 +3211,71 @@ async function choosePassages(
     return [...copies.values()].map((cids) => cids.map((cid): [string, string] => [cid, cid]));
   };
   const copies = copiesOf([...kept.values()]);
+  const readTexts = async (cids: string[]): Promise<void> => {
+    const unread = cids.filter((cid) => !texts.has(cid));
+    for (const [cid, chunk] of await ops.nodesById(store, ns, L_CHUNK, unread)) texts.set(cid, chunk);
+  };
+  if (meaning !== null) {
+    await readTexts(order.map(idOf));
+    order = order.filter((no) => texts.has(idOf(no)));
+    if (order.length) meaning.target = (await embed(meaning.embedder, [query]))[0]!;
+    const scores = await similarities(
+      meaning,
+      order.map((no) => passageText(texts.get(idOf(no))!)),
+    );
+    for (const [i, no] of order.entries()) meaning.near.set(idOf(no), scores[i]!);
+    order = [...order.slice(0, LINK_KEEP), ...blend(order.slice(LINK_KEEP), scores.slice(LINK_KEEP))];
+  }
+  order = await spreadSources(store, ns, rows, order, read);
   const found = order.map((no) => copies.get(no)!.map((cid): [string, string] => [cid, cid]));
   const chosen = [...(await pick(found, more)).keys()];
-  const unread = chosen.filter((cid) => !texts.has(cid));
-  for (const [cid, chunk] of await ops.nodesById(store, ns, L_CHUNK, unread)) texts.set(cid, chunk);
+  await readTexts(chosen);
+  if (meaning?.target.length) {
+    const same = new Map([...meaning.near].map(([cid, score]) => [passageText(texts.get(cid)!), score]));
+    const textOf = new Map(chosen.filter((cid) => texts.has(cid)).map((cid) => [cid, passageText(texts.get(cid)!)]));
+    for (const [cid, text] of textOf) if (same.has(text)) meaning.near.set(cid, same.get(text)!);
+    const unscored = [...textOf.keys()].filter((cid) => !meaning.near.has(cid));
+    const scores = await similarities(
+      meaning,
+      unscored.map((cid) => textOf.get(cid)!),
+    );
+    for (const [i, cid] of unscored.entries()) meaning.near.set(cid, scores[i]!);
+  }
   for (const [cid, chunk] of texts) read.places.set(cid, [chunk.start_offset, chunk.end_offset]);
   const passages = new Map<string, string>();
   for (const cid of chosen) {
     const chunk = texts.get(cid);
-    if (chunk) passages.set(quoted((chunk.section as string) || "", pyStrip(chunk.text as string)), cid);
+    if (chunk) passages.set(passageText(chunk), cid);
   }
   return passages;
+}
+
+/**
+ * Render a stored chunk as the passage text to quote.
+ *
+ * @param chunk (Props): the chunk node.
+ * @return (string): its text, under its section.
+ */
+function passageText(chunk: Props): string {
+  return quoted((chunk.section as string) || "", pyStrip(chunk.text as string));
+}
+
+/**
+ * Order passages by their given rank and their rank by similarity together, with reciprocal rank fusion.
+ *
+ * @param order (number[]): the passages, best first.
+ * @param scores (number[]): the similarity of each to the query.
+ * @return (number[]): the passages, best first, ties in their given order.
+ */
+function blend(order: number[], scores: number[]): number[] {
+  const fused = order.map((_, i) => 1 / (MEANING_RRF + i + 1));
+  const nearest = order.map((_, i) => i).sort((a, b) => scores[b]! - scores[a]!);
+  for (const [rank, i] of nearest.entries()) fused[i]! += 1 / (MEANING_RRF + rank + 1);
+  const rounded = fused.map(roundScore);
+  return order
+    .map((_, i) => i)
+    .sort((a, b) => rounded[b]! - rounded[a]!)
+    .map((i) => order[i]!);
 }
 
 /**
@@ -3637,6 +3694,31 @@ function displayName(e: Entity): string {
   return e.placeholder ? e.id : e.name;
 }
 
+/** The query's vector while embeddings rerank a retrieve, empty until a passage is scored, and the similarity to it of each passage scored, by chunk id. */
+interface Meaning {
+  embedder: Embedder;
+  target: number[];
+  near: Map<string, number>;
+}
+
+/**
+ * Score texts by cosine similarity to a query vector, embedding them in batches.
+ *
+ * @param meaning (Pick<Meaning, "embedder" | "target">): the embedder and the query's vector.
+ * @param texts (string[]): the texts to score.
+ * @return (number[]): one score per text, higher first.
+ */
+async function similarities(
+  { embedder, target }: Pick<Meaning, "embedder" | "target">,
+  texts: string[],
+): Promise<number[]> {
+  const vectors: number[][] = [];
+  for (let start = 0; start < texts.length; start += EMBED_BATCH) {
+    vectors.push(...(await embed(embedder, texts.slice(start, start + EMBED_BATCH))));
+  }
+  return vectors.map((v) => cosine(target, v));
+}
+
 /**
  * Score texts by relevance to the query with a reranking tier.
  *
@@ -3657,11 +3739,7 @@ async function rerankScores(graph: GraphAccess, tier: string, query: string, tex
   } else if (tier === "embeddings") {
     const embedder = graph.tiers.rerank_embedder!;
     const [target] = await embed(embedder, [query]);
-    const vectors: number[][] = [];
-    for (let start = 0; start < texts.length; start += EMBED_BATCH) {
-      vectors.push(...(await embed(embedder, texts.slice(start, start + EMBED_BATCH))));
-    }
-    scores = vectors.map((v) => cosine(target!, v));
+    scores = await similarities({ embedder, target: target! }, texts);
   } else {
     const given = await graph.tiers.reranker!.score(query, texts);
     scores = Array.isArray(given) ? [...given] : [];
@@ -3737,12 +3815,13 @@ function diversify(texts: string[], scores: number[], diversity: number, late: r
 }
 
 /**
- * Reorder the passages among themselves and the graph records among themselves by relevance to the query.
+ * Reorder the passages among themselves and the graph records among themselves by relevance to the query. With meaning, choosePassages already ordered the passages by similarity too, so they keep their order.
  *
  * @param graph (GraphAccess): the graph, with its embedder or reranker.
  * @param tier (string): "off" to score by the given order, "lexical", "embeddings", or "custom".
  * @param diversity (number): the weight of word overlap between records, or 0 to order by relevance alone.
  * @param query (string): the query, or the seed entities' names and aliases.
+ * @param meaning (Meaning | null): the query's vector and the passages' similarity to it when embeddings chose them, else null.
  * @param records (ContextRecord[]): the candidate context records, passages first.
  * @return (ContextRecord[]): the records, passages still first, best first, ties in their given order, each carrying its score when a tier ran. A passage that repeats the text of an earlier one under another section comes after the other passages.
  */
@@ -3752,14 +3831,23 @@ async function rerankRecords(
   diversity: number,
   query: string,
   untyped: ReadonlyMap<string, string>,
+  meaning: Meaning | null,
   records: ContextRecord[],
 ): Promise<ContextRecord[]> {
   const texts = records.map((record) => record.text);
   const scored = records.map((r) =>
     tier === "lexical" && r.kind === "entity" ? (untyped.get(r.id) ?? r.text) : r.text,
   );
-  const scores = tier === "off" ? texts.map((_, i) => -i) : await rerankScores(graph, tier, query, scored);
+  let scores: number[];
+  if (tier === "off") scores = texts.map((_, i) => -i);
+  else if (!meaning?.target.length) scores = await rerankScores(graph, tier, query, scored);
+  else {
+    const passages = records.filter((record) => record.kind === "passage");
+    scores = passages.map((record) => meaning.near.get(record.id)!);
+    scores.push(...(await similarities(meaning, texts.slice(passages.length))));
+  }
   if (tier !== "off") for (const [i, record] of records.entries()) record.score = scores[i]!;
+  if (meaning?.target.length) scores = scores.map((score, i) => (records[i]!.kind === "passage" ? -i : score));
   const section = (i: number): number => (records[i]!.kind === "passage" ? 0 : 1);
   const order = records.map((_, i) => i).sort((a, b) => section(a) - section(b) || scores[b]! - scores[a]!);
   if (!diversity) return repeatsLast(order.map((i) => records[i]!));
@@ -4608,6 +4696,10 @@ async function run(
   const read = newEvidenceRead();
   const textsRead = new Map<string, Array<[string, string, string]>>();
   const quotedFrom = sourceIds && new Set(sourceIds);
+  let meaning: Meaning | null = null;
+  if (rerank === "embeddings" && query !== null) {
+    meaning = { embedder: graph.tiers.rerank_embedder!, target: [], near: new Map() };
+  }
   let passages = new Map<string, string>();
   const judged = new Map<string, boolean>();
   const superseded = (): Set<string> => new Set([...judged].filter(([, late]) => late).map(([cid]) => cid));
@@ -4623,7 +4715,7 @@ async function run(
       passages = await currentFirst(behind, judge, judged, maxPassages);
     } else {
       const pick = (found: Copies[], more: () => Copies[]) => currentFirst(found, judge, judged, maxPassages, more);
-      passages = await choosePassages(store, ns, query, queryTokens, asOf, quotedFrom, read, pick);
+      passages = await choosePassages(store, ns, query, queryTokens, asOf, quotedFrom, read, pick, meaning);
     }
   }
   const names = new Map(entities.map((e) => [e.id, displayName(e)]));
@@ -4650,7 +4742,7 @@ async function run(
   const order =
     rerank === "off" && !diversity
       ? null
-      : (records: ContextRecord[]) => rerankRecords(graph, rerank, diversity, topic, untyped, records);
+      : (records: ContextRecord[]) => rerankRecords(graph, rerank, diversity, topic, untyped, meaning, records);
   const facts = [...relations, ...preferences, ...decisions].map((x) => x.id);
   const [stored, sources] = await Promise.all([
     conflictsAt(store, ns, graph.caps(), relations, asOf),

@@ -277,6 +277,7 @@ _NEIGHBOR_PARTS = 8
 _MAX_PASSAGES = 20
 _PASSAGE_POOL = 40
 _LINK_KEEP = 3
+_MEANING_RRF = 10
 _LINK_FROM = 8
 _LINK_NAMES = 30
 _LINK_SHARED = 60
@@ -2891,11 +2892,14 @@ async def _choose_passages(
     sources: Collection[str] | None,
     versions_of: dict[str, dict | None],
     pick: Callable[..., Awaitable[dict[str, str]]],
+    target: list[float] | None = None,
+    near: dict[str, float] | None = None,
 ) -> dict[str, str]:
     """Choose the source passages to quote: the best for the query and those a name links to them.
 
     The best _LINK_KEEP stay first. After them, passages that share a rare name with one of the best alternate with
-    the next best, and a source already quoted gets another only after every other chosen source has one. Superseded
+    the next best, and a source already quoted gets another only after every other chosen source has one. With target,
+    those after the best _LINK_KEEP are ordered by that order and by their similarity to the query together. Superseded
     passages come after all of these.
 
     @param graph (SelfGraph): the open graph to read.
@@ -2910,6 +2914,9 @@ async def _choose_passages(
     @param pick (Callable[..., Awaitable[dict[str, str]]]): _current_first, which keeps the best passages from the
         copies of each and reads on down the ranking when too few of them are current. A passage's copies come before
         those of the same text under another section, which stand in for a superseded one.
+    @param target (list[float] | None): empty when embeddings help to choose, filled with the query's vector when there
+        are passages to score, else None.
+    @param near (dict[str, float] | None): filled with the similarity of each passage scored to target, by chunk id.
     @return (dict[str, str]): passage texts and their chunk ids, in the order to quote them.
     """
     terms = _stems(query_tokens)
@@ -2928,7 +2935,7 @@ async def _choose_passages(
     for i in range(max(len(linked), len(order))):
         for no in (*linked[i : i + 1], *order[i : i + 1]):
             kept.setdefault(rows[no].body, no)
-    order = await _spread_sources(graph, ns, rows, list(kept.values()), versions_of)
+    order = list(kept.values())
 
     def copies_of(nos: Iterable[int]) -> dict[int, list[str]]:
         same: dict[bytes, list[PassageRow]] = {rows[no].body: [] for no in nos}
@@ -2954,11 +2961,51 @@ async def _choose_passages(
         return [[(cid, cid) for cid in cids] for cids in copies_of([*fresh, *repeats]).values()]
 
     copies = copies_of(kept.values())
+    if target is not None and near is not None:
+        unread = [rows[no].id for no in order if rows[no].id not in texts]
+        texts.update(await _ops._nodes_by_id(graph.store, ns, L_CHUNK, unread))
+        order = [no for no in order if rows[no].id in texts]
+        if order:
+            target.extend((await _embed(graph._rerank_embedder, [query]))[0])
+        scores = await _similarities(graph, target, [_passage_text(texts[rows[no].id]) for no in order])
+        near.update((rows[no].id, score) for no, score in zip(order, scores, strict=True))
+        order = [*order[:_LINK_KEEP], *_blend(order[_LINK_KEEP:], scores[_LINK_KEEP:])]
+    order = await _spread_sources(graph, ns, rows, order, versions_of)
     chosen = list(await pick([[(cid, cid) for cid in copies[no]] for no in order], more=more))
     texts.update(await _ops._nodes_by_id(graph.store, ns, L_CHUNK, [cid for cid in chosen if cid not in texts]))
+    if target and near is not None:
+        same = {_passage_text(texts[cid]): score for cid, score in near.items()}
+        texts_of = {cid: _passage_text(texts[cid]) for cid in chosen if cid in texts}
+        near.update((cid, same[text]) for cid, text in texts_of.items() if text in same)
+        unscored = [cid for cid in texts_of if cid not in near]
+        scores = await _similarities(graph, target, [texts_of[cid] for cid in unscored])
+        near.update(zip(unscored, scores, strict=True))
     places.update((cid, (chunk.get("start_offset"), chunk.get("end_offset"))) for cid, chunk in texts.items())
     found = [(cid, texts[cid]) for cid in chosen if cid in texts]
-    return {_quoted(chunk.get("section") or "", chunk["text"].strip()): cid for cid, chunk in found}
+    return {_passage_text(chunk): cid for cid, chunk in found}
+
+
+def _passage_text(chunk: Mapping[str, Any]) -> str:
+    """Render a stored chunk as the passage text to quote.
+
+    @param chunk (Mapping[str, Any]): the chunk node.
+    @return (str): its text, under its section.
+    """
+    return _quoted(chunk.get("section") or "", chunk["text"].strip())
+
+
+def _blend(order: list[int], scores: list[float]) -> list[int]:
+    """Order passages by their given rank and their rank by similarity together, with reciprocal rank fusion.
+
+    @param order (list[int]): the passages, best first.
+    @param scores (list[float]): the similarity of each to the query.
+    @return (list[int]): the passages, best first, ties in their given order.
+    """
+    nearest = sorted(range(len(order)), key=lambda i: -scores[i])
+    fused = [1 / (_MEANING_RRF + i + 1) for i in range(len(order))]
+    for rank, i in enumerate(nearest):
+        fused[i] += 1 / (_MEANING_RRF + rank + 1)
+    return [order[i] for i in sorted(range(len(order)), key=lambda i: -round(fused[i], _SCORE_DIGITS))]
 
 
 def _name_stems(text: str, terms: set[str]) -> list[frozenset[str]]:
@@ -3211,6 +3258,20 @@ def _display_name(e: Entity) -> str:
     return e.id if e.placeholder else e.name
 
 
+async def _similarities(graph: SelfGraph, target: list[float], texts: list[str]) -> list[float]:
+    """Score texts by cosine similarity to a query vector, embedding them in batches.
+
+    @param graph (SelfGraph): the open graph, with its embedder.
+    @param target (list[float]): the query's vector.
+    @param texts (list[str]): the texts to score.
+    @return (list[float]): one score per text, higher first.
+    """
+    vectors: list[list[float]] = []
+    for start in range(0, len(texts), _EMBED_BATCH):
+        vectors.extend(await _embed(graph._rerank_embedder, texts[start : start + _EMBED_BATCH]))
+    return [_cosine(target, v) for v in vectors]
+
+
 async def _rerank_scores(graph: SelfGraph, tier: str, query: str, texts: list[str]) -> list[float]:
     """Score texts by relevance to the query with a reranking tier.
 
@@ -3228,10 +3289,7 @@ async def _rerank_scores(graph: SelfGraph, tier: str, query: str, texts: list[st
         scores = [_bm25(terms, idf, doc, avgdl) for doc in docs]
     elif tier == "embeddings":
         (target,) = await _embed(graph._rerank_embedder, [query])
-        vectors: list[list[float]] = []
-        for start in range(0, len(texts), _EMBED_BATCH):
-            vectors.extend(await _embed(graph._rerank_embedder, texts[start : start + _EMBED_BATCH]))
-        scores = [_cosine(target, v) for v in vectors]
+        scores = await _similarities(graph, target, texts)
     else:
         scores = list(await graph._score_context(query, texts))
         if len(scores) != len(texts):
@@ -3300,15 +3358,21 @@ async def _rerank(
     diversity: float,
     query: str,
     untyped: Mapping[str, str],
+    target: list[float] | None,
+    near: Mapping[str, float],
     records: list[ContextRecord],
 ) -> list[ContextRecord]:
     """Reorder the passages among themselves and the graph records among themselves by relevance to the query.
+
+    With target, _choose_passages already ordered the passages by similarity too, so they keep their order.
 
     @param graph (SelfGraph): the open graph, with its embedder or reranker.
     @param tier (str): "off" to score by the given order, "lexical", "embeddings", or "custom".
     @param diversity (float): the weight of word overlap between records, or 0 to order by relevance alone.
     @param query (str): the query, or the seed entities' names and aliases.
     @param untyped (Mapping[str, str]): each entity record's text without its type, which the lexical tier scores.
+    @param target (list[float] | None): the query's vector when embeddings chose the passages, else empty or None.
+    @param near (Mapping[str, float]): with target, each passage's similarity to it, by chunk id.
     @param records (list[ContextRecord]): the candidate context records, passages first.
     @return (list[ContextRecord]): the records, passages still first, best first, ties in their given order, each
         carrying its score when a tier ran. A passage that repeats the text of an earlier one under another section
@@ -3318,9 +3382,16 @@ async def _rerank(
         scores = [float(-i) for i in range(len(records))]
     else:
         texts = [untyped.get(r.id, r.text) if tier == "lexical" and r.kind == "entity" else r.text for r in records]
-        scores = await _rerank_scores(graph, tier, query, texts)
+        if not target:
+            scores = await _rerank_scores(graph, tier, query, texts)
+        else:
+            facts = [record.text for record in records if record.kind != "passage"]
+            scores = [near[r.id] for r in records if r.kind == "passage"]
+            scores += await _similarities(graph, target, facts)
         for record, score in zip(records, scores, strict=True):
             record.score = float(score)
+        if target:
+            scores = [float(-i) if r.kind == "passage" else scores[i] for i, r in enumerate(records)]
     order = sorted(range(len(records)), key=lambda i: (records[i].kind != "passage", -scores[i]))
     if diversity:
         split = sum(record.kind == "passage" for record in records)
@@ -4011,6 +4082,8 @@ async def retrieve(
     read: tuple[dict[str, list[dict]], dict[str, dict | None]] = ({}, {})
     texts_read: dict[str, list[tuple[str, str, str]]] = {}
     places: dict[str, tuple[object, object]] = {}
+    target: list[float] | None = [] if rerank == "embeddings" and query is not None else None
+    near: dict[str, float] = {}
     passages: dict[str, str] = {}
     judged: dict[str, bool] = {}
     if max_passages:
@@ -4033,7 +4106,9 @@ async def retrieve(
                 )
             )
         else:
-            passages = await _choose_passages(graph, ns, query, query_tokens, as_of, places, source_ids, read[1], pick)
+            passages = await _choose_passages(
+                graph, ns, query, query_tokens, as_of, places, source_ids, read[1], pick, target, near
+            )
     names = {e.id: _display_name(e) for e in entities}
     mentioned = {e for p in preferences for e in (p.subject_entity, p.value_entity, p.about_entity) if e}
     for d in decisions:
@@ -4049,7 +4124,16 @@ async def retrieve(
     order = (
         None
         if rerank == "off" and not diversity
-        else partial(_rerank, graph, rerank, diversity, topic, {e.id: _entity_line(e, typed=False) for e in entities})
+        else partial(
+            _rerank,
+            graph,
+            rerank,
+            diversity,
+            topic,
+            {e.id: _entity_line(e, typed=False) for e in entities},
+            target,
+            near,
+        )
     )
     facts = [x.id for group in (relations, preferences, decisions) for x in group]
     conflicts = await _conflicts(graph, ns, relations, as_of)

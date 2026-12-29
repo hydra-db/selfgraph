@@ -555,7 +555,7 @@ before `budget_tokens` cuts them, so the best records survive a tight budget.
 |------|-----------------------|
 | `off` (default) | Nothing. Records keep the nearest first order, with the best seed's entity record first when it has aliases or properties. |
 | `lexical` | BM25 of the query against the record's text, ignoring a plain plural ending. An entity record is scored without its `[Type]` label. |
-| `embeddings` | Cosine similarity of the query and the record, by your `embedder=`. |
+| `embeddings` | Cosine similarity of the query and the record, by your `embedder=`. With a query it also helps to choose the passages. |
 
 ```python
 class MyReranker:
@@ -576,8 +576,16 @@ await graph.retrieve("where does Ann live", rerank="lexical")
 - With `numbered=True`, records are numbered after reranking, so the numbers
   and `evidence` follow the reranked order.
 - With `entity_ids`, the names and aliases of those entities are the query.
-- `embeddings` embeds the query and every record, in batches of 64, on each
-  call. Nothing is cached.
+- `embeddings` embeds the query, every candidate passage, and every graph
+  record, in batches of 64, on each call. Nothing is cached. The candidates are
+  the passages that share words with the query or a name with one of the best,
+  up to about 100.
+- With `embeddings` and a query, the three passages that match the words best
+  stay first. Reciprocal rank fusion of the word order and the similarity
+  orders the others, before the cut to 20 passages. So a passage that says the
+  same in other words can take the place of a weaker one, and the `score` of
+  passages does not fall down the list. [`diversity`](#diversity) can still move
+  the first three.
 - A `reranker=` object has an async `score(query, texts)` that returns one
   finite number per text, higher first. The graph then reranks with it unless
   `rerank=` names a tier.
@@ -595,7 +603,9 @@ await graph.retrieve("Ann Paris office", rerank="lexical", diversity=0.7, budget
 - Records are picked one at a time by maximal marginal relevance:
   `(1 - diversity) * relevance - diversity * overlap`. `relevance` is the
   `rerank` score, scaled to 0 to 1 over the passages and over the graph records
-  separately; with `rerank="off"` it falls evenly down the current order.
+  separately; with `rerank="off"`,
+  and for the passages that `rerank="embeddings"` chose for a query, it falls
+  evenly down the current order.
   `overlap` is the share of words a record has in common with the closest record
   already picked.
 - `0` (default) changes nothing, and `1` goes by overlap alone. The first record

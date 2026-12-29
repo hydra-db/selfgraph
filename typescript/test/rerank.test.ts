@@ -3,15 +3,15 @@ import { expect, it, vi } from "vitest";
 
 import { rerankTier } from "../src/access.js";
 import { surfaceHint } from "../src/errors.js";
-import type {
-  Embedder,
-  FactsInput,
-  LLMClient,
-  RelationInput,
-  Reranker,
-  RetrieveOptions,
+import {
+  type Embedder,
+  type FactsInput,
+  type LLMClient,
+  type RelationInput,
+  type Reranker,
+  type RetrieveOptions,
   SelfGraph,
-  SelfGraphOptions,
+  type SelfGraphOptions,
 } from "../src/index.js";
 import { callTool, close, configure } from "../src/mcp.js";
 import { DEFAULT_SETTINGS } from "../src/runtime.js";
@@ -491,6 +491,91 @@ function suite(spec: StoreSpec): void {
     expect(past.filter((r) => r.kind === "decision").map((r) => [r.id, r.labels])).toEqual(
       [1, 2, 3].map((i) => [`decision:${i}`, ["unsourced"]]),
     );
+  });
+
+  it("embeddings keep a superseded passage last and score a current copy of one", async () => {
+    const embed = async (texts: string[]) => texts.map((t) => (t.includes("Hamburg") || t === WHERE ? [1, 0] : [0, 1]));
+    const g = await moves("Hamburg", "Munich");
+    const reranked = async () => {
+      const graph = new SelfGraph(g.store, { namespace: g.namespace, embedder: { embed } });
+      const { context_records: records } = await graph.retrieve(WHERE, { rerank: "embeddings" });
+      return records.filter((r) => r.kind === "passage").map((r) => [r.source_id, r.labels, r.score]);
+    };
+    expect(await reranked()).toEqual([
+      ["Munich", [], 0],
+      ["Hamburg", ["superseded"], 1],
+    ]);
+    await g.insert.text("Ann lives in Hamburg.", { source_id: "Zcopy", facts: {} });
+    for (let i = 0; i < 30; i++) await g.insert.text(`${WHERE} ${i}`, { source_id: `asked-${i}`, facts: {} });
+    expect(await reranked()).toContainEqual(["Zcopy", [], 1]);
+    for (let i = 0; i < 45; i++) {
+      await g.insert.text(`ann live home ${i}`, { source_id: `old${i}`, facts: lives(`City ${i}`, 1950 + i) });
+    }
+    const now = "so ann, at last, has a home of her own up there.";
+    await g.insert.text(now, { source_id: "now", facts: lives("Oslo", 2020) });
+    const graph = new SelfGraph(g.store, { namespace: g.namespace, embedder: { embed } });
+    const { context_records: found } = await graph.retrieve("ann live home", {
+      rerank: "embeddings",
+      max_passages: 45,
+    });
+    expect(found.find((r) => r.source_id === "now")).toMatchObject({ labels: [], score: 1 });
+    for (const stale of ["One", "Two"]) {
+      const g = open(MOVES);
+      const calls: string[][] = [];
+      const embedder = {
+        embed: async (texts: string[]) => {
+          calls.push(texts);
+          return texts.map((t) => (t.includes(`section: ${stale}]`) || t === WHERE ? [1, 0] : [0, 1]));
+        },
+      };
+      const graph = new SelfGraph(g.store, { namespace: g.namespace, embedder });
+      expect((await graph.retrieve(WHERE, { rerank: "embeddings" })).context_records).toEqual([]);
+      expect(calls).toEqual([]);
+      const long = "The house by the harbour has a small garden and a view of the ships. ".repeat(3);
+      const options = { chunking: "markdown", chunk_size: 60, chunk_overlap: 0 } as const;
+      for (const source_id of ["One", "Two"]) {
+        const text = `# ${source_id}\n\n${long}\n\nAnn lives in Hamburg, near the old fish market.`;
+        const facts = { entities: [{ type: "Person", name: "Ann" }] };
+        const { source_version } = await g.insert.text(text, { source_id, facts, ...options });
+        if (source_id !== stale) continue;
+        const chunks = await g.store.matchNodes(g.namespace, "Chunk", { limit: 1000 });
+        const held = chunks.find((c) => (c.id as string).startsWith(source_version!) && /fish/.test(c.text as string))!;
+        const old = lives("Hamburg", 2010, { evidence: [{ source_id, chunk_id: held.id as string }] });
+        await g.insert.text(text, { source_id, facts: old, ...options });
+      }
+      await g.insert.facts(lives("Munich", 2012));
+      const { context_records: records } = await graph.retrieve(WHERE, { rerank: "embeddings" });
+      const quotes = records.filter((r) => r.text.includes("fish market"));
+      expect(quotes.map((r) => [r.source_id, r.labels, r.score])).toEqual([[stale === "One" ? "Two" : "One", [], 0]]);
+    }
+  });
+
+  it("embeddings choose a passage the words rank too low", async () => {
+    const embedded: string[] = [];
+    const near = (t: string): boolean => t.includes("refund") || t === "invoice retry policy";
+    const embedder: Embedder = {
+      embed: async (texts) => {
+        embedded.push(...texts);
+        return texts.map((t) => (near(t) ? [1, 0] : [0, 1]));
+      },
+    };
+    const g = open({ embedder, extractor: { extract: async () => ({ entities: [] }) } });
+    for (let i = 0; i < 3; i++) await g.insert.text(`Invoice retry policy ${i}.`, { source_id: `best${i}` });
+    for (let i = 0; i < 30; i++) {
+      await g.insert.text(`The policy of team ${i} on lunch.`, { source_id: `note${i}` });
+    }
+    const late = "When a customer asks for a refund, the policy of the billing team is to pay it back in ten days.";
+    await g.insert.text(late, { source_id: "late" });
+    const passages = async (rerank: "off" | "embeddings") =>
+      (await g.retrieve("invoice retry policy", { rerank })).context_records.filter((r) => r.kind === "passage");
+    const plain = (await passages("off")).map((r) => r.text);
+    expect(plain).not.toContain(late);
+    const found = await passages("embeddings");
+    expect(found.slice(0, 3).map((r) => r.text)).toEqual(plain.slice(0, 3));
+    expect(found.find((r) => r.text === late)?.score).toBe(1);
+    expect(found[0]!.score).toBe(0);
+    expect(found).toHaveLength(plain.length);
+    expect(new Set(embedded).size).toBe(embedded.length);
   });
 
   it("embeddings and a custom reranker order the records", async () => {
