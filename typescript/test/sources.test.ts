@@ -425,6 +425,66 @@ function suite(spec: StoreSpec): void {
     expect(versions.map((v) => JSON.parse(v.properties_json).desk)).toEqual(["1", "2", "3", "3"]);
   });
 
+  it.each([
+    [
+      "written later by hand",
+      [
+        ["crm", "1"],
+        ["crm", "2"],
+        [null, "1"],
+      ],
+      [undefined, undefined, undefined, "1"],
+    ],
+    [
+      "stated later by the erased source",
+      [
+        ["wiki", "1"],
+        ["wiki", "2"],
+        ["crm", "1"],
+      ],
+      [undefined, "1", "2", "2"],
+    ],
+  ] as const)("tells an earlier value from the same one %s (#2128)", async (_, writes, left) => {
+    const [live, deleted] = [open(), open()];
+    for (const g of [live, deleted]) {
+      await g.insert.facts(stated({}), { source_id: "base" });
+      for (const [source_id, desk] of writes) {
+        if (source_id) await g.insert.facts(stated({ desk }), { source_id });
+        else {
+          await g.entities.update("person:ann", { properties: { desk } });
+          await g.relations.update(knowsId, { set_properties: { desk } });
+        }
+      }
+    }
+    await live.sources.erase("crm");
+    const found = await live.relations.versions(knowsId);
+    expect(found.map((v) => v.properties.desk).reverse()).toEqual(left);
+    expect((await live.entities.get("person:ann"))!.properties.desk).toBe(left[3]);
+    await deleted.relations.delete(knowsId);
+    await deleted.sources.erase("crm");
+    const [tombstone] = await deleted.store.matchNodes(deleted.namespace, "Tombstone");
+    const versions = JSON.parse(tombstone!.versions_json as string) as Array<{ properties_json: string }>;
+    expect(versions.map((v) => JSON.parse(v.properties_json).desk).slice(0, 4)).toEqual(left);
+  });
+
+  it("takes back a changed value from a merged entity (#2128)", async () => {
+    const g = open();
+    for (const name of ["Ann", "Annie"]) {
+      await g.insert.facts({ entities: [{ type: "Person", name }] }, { source_id: "wiki" });
+    }
+    for (const [name, desk] of [
+      ["Ann", "2"],
+      ["Ann", SSN],
+      ["Annie", "2"],
+    ] as const) {
+      await g.insert.facts({ entities: [{ type: "Person", name, properties: { desk } }] }, { source_id: "crm" });
+    }
+    await g.entities.merge("person:ann", "person:annie");
+    await g.sources.erase("crm");
+    expect((await g.entities.get("person:ann"))!.properties).not.toHaveProperty("desk");
+    expect(JSON.stringify(await g.exportSnapshot())).not.toContain(SSN);
+  });
+
   it("keeps each distinct earlier value once (#2128)", async () => {
     const g = open();
     const pins = [1, true, { a: [1], b: 2 }, { b: 2, a: [true] }, { b: 2, a: [1] }, 1, "x", "x"];
