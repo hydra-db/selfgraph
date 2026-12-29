@@ -48,6 +48,7 @@ import type { Extractor, GraphPrimitives, LLMClient, Props } from "./protocols.j
 import { appliedFields, checkQuotes, insertVersion, linkVersion, recordSource, versionFields } from "./provenance.js";
 import { type Redact, type Redactor, redactedWarning, redactor } from "./redact.js";
 import {
+  candidateMarks,
   type EntityResolver,
   foldBridges,
   mergeBridges,
@@ -620,6 +621,7 @@ async function finishSourceReplacement(
       : new Set<string>();
   for (const id of await ops.restatedByHeld(tx, ns, args.prior, args.held_facts)) held.add(id);
   const { source_id, source_version, base_evidence, created_at } = args;
+  const spared = new Set(held);
   const kept = await ops.keepHeld(tx, ns, source_id, source_version, held, new Set(stale), base_evidence, created_at);
   const [retired, notes, marks] =
     withheld || (args.incomplete && args.held === null)
@@ -644,6 +646,11 @@ async function finishSourceReplacement(
     const inserted = new Set(args.entities.map((e) => e.id));
     const loose = stale.filter((id) => !kept.has(id) && !inserted.has(id));
     await ops.dropStandIns(tx, ns, args.source_id, loose, FALLBACK_TYPE);
+  }
+  if (args.replace) {
+    const touched = [...args.prior, ...written.map((e) => e.id)];
+    const lost = await ops.dropWithdrawnAliases(tx, ns, touched, created_at, marks, spared);
+    written = written.map((e) => lost.get(e.id) ?? e);
   }
   if (args.replace && marks.length) {
     const [trimmed, revised, certified] = await ops.withdrawValues(tx, ns, args.source_id, marks, args.created_at);
@@ -889,6 +896,10 @@ export class Insert {
         resolution?.entity_via
           ? new Map([...resolution.entity_via].map(([eid, s]) => [eid, baseEvidence.map(() => s)]))
           : null,
+        null,
+        false,
+        await candidateMarks(tx, ns, source.source_id, resolution),
+        source.source_id !== null,
       );
       report(0);
       if (missing?.length) {

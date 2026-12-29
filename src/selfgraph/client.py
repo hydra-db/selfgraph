@@ -107,6 +107,7 @@ from .resolution import (
     Resolution,
     ResolverMode,
     as_resolver,
+    candidate_marks,
     fold_bridges,
     merge_bridges,
     merge_warnings,
@@ -2271,6 +2272,8 @@ class SelfGraph:
                 via=None
                 if resolution is None
                 else {eid: [list(s)] * len(base_evidence) for eid, s in resolution.entity_via.items()},
+                marks=await candidate_marks(tx, ns, resolution) if resolution and source_id is not None else None,
+                sourced=source_id is not None,
             )
             report(0)
             if missing:
@@ -2384,6 +2387,7 @@ class SelfGraph:
                     else set()
                 )
                 kept |= await _ops.restated_by_held(tx, ns, prior, held_facts)
+                spared = kept
                 kept = await _ops.keep_held(tx, ns, source_id, source_version, kept, stale, base_evidence, created_at)
                 retired, notes, marks = (
                     ([], [], [])
@@ -2407,6 +2411,9 @@ class SelfGraph:
                 loose = stale - kept - {e.id for e in entities} if retried else set()
                 await _ops.drop_stand_ins(tx, ns, source_id, loose, _FALLBACK_TYPE)
                 if replace_source:
+                    touched = [*prior, *(e.id for e in entities)]
+                    trimmed = await _ops.drop_withdrawn_aliases(tx, ns, touched, created_at, marks, spared)
+                    entities = [trimmed.get(e.id, e) for e in entities]
                     if marks:
                         changed, notes = await _ops.withdraw_values(tx, ns, source_id, marks, created_at)
                         entities = [changed.get(e.id, e) for e in entities]

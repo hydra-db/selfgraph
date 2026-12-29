@@ -158,6 +158,12 @@ print(result.source_diff)  # kept, added, and retired relation ids
   still reads it. A certified relation keeps its values, with a `certified_kept`
   warning. A value written by hand that the source already stated goes with the
   source.
+- An entity loses an alias a version of the source added once no current source
+  states it, so a later fact about that name no longer lands on it. An alias the
+  entity had before, one written by hand, and the name and aliases of an entity
+  merged into it stay. Aliases keep no history, so an `as_of` read does not show
+  a dropped one. An alias stored by 0.4.0 or older stays, because nothing says
+  who added it.
 - The older versions are marked replaced, so retrieval stops quoting their
   passages, except when reading `as_of` a time before the replacement.
 - A version whose `event_time` is before a version already stored is a
@@ -254,8 +260,9 @@ Each source gets one status:
   retires an old version, as if the new text said nothing: relations and
   preferences only it stated get `invalidated_at` and, as `invalidated_by`, the
   source's last version id, and decisions only it stated are marked `reversed`.
-  Nothing is deleted, so `as_of` before the removal still reads them, and
-  retrieval stops quoting the source's passages. A relation that another
+  No fact is deleted, so `as_of` before the removal still reads them. Entities
+  lose the aliases only it added, and retrieval stops quoting the source's
+  passages. A relation that another
   source, hand-added evidence, or a certification keeps current stays current,
   as does a preference or decision another current source states. The removed
   source no longer counts in `source_count` or in readiness `counts["sources"]`.

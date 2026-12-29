@@ -2411,6 +2411,37 @@ function evidenceWithVia(rw: MergeRewrite): Array<[Evidence, string[]]> {
 }
 
 /**
+ * The alias marks a sourced insert's merges give: an alias of a merged input is from the source, unless the entity of a merge already in effect had it.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param sourceId (string | null): the inserted source; without one nothing is marked.
+ * @param resolution (Resolution | null): the planned merges, or null when none were.
+ * @return (Promise<Map<string, ops.AliasMarks>>): the marks (see ops.aliasMarks) by survivor id.
+ */
+export async function candidateMarks(
+  runner: Runner,
+  ns: string,
+  sourceId: string | null,
+  resolution: Resolution | null,
+): Promise<Map<string, ops.AliasMarks>> {
+  const merges = sourceId === null ? [] : (resolution?.merges ?? []);
+  const keyed = new Map(merges.map((m) => [ids.entityMergeId(m.survivor_id, m.absorbed_id), m]));
+  if (!keyed.size) return new Map();
+  const stored = await ops.nodesById(runner, ns, L_MERGE, [...keyed.keys()]);
+  const marks = new Map<string, ops.AliasMarks>();
+  for (const [mid, merge] of keyed) {
+    const live = stored.get(mid);
+    const record = live && live.reverted_at == null ? live : {};
+    const had = ops.folded(loadsStored<{ aliases?: string[] }>(record, "absorbed_json", {}, "object").aliases ?? []);
+    const own = [...ops.folded(merge.candidate.aliases)].filter((a) => !had.has(a)).sort(comparePy);
+    if (own.length)
+      marks.set(merge.survivor_id, { merged: { ...marks.get(merge.survivor_id)?.merged, [mid]: { own } } });
+  }
+  return marks;
+}
+
+/**
  * Write one record per merge, folding a repeat of the same merge into its live record so inserts stay idempotent.
  *
  * A reverted record of the same pair moves to an id of its own first, so the earlier merge and its undo stay listed. A dropped relation has no stored evidence to carry back, so its rewrite keeps the evidence it would have recorded.
@@ -3047,6 +3078,7 @@ export async function mergeEntities(
     new Map([[survivorId, own.map((row) => ops.movedVia(row, [merges[0]!.id]))]]),
     new Map([[survivorId, own.map(ops.evidenceValues)]]),
     true,
+    new Map([[survivorId, { merged: { [merges[0]!.id]: ops.aliasMarks(found.get(absorbedId)) } }]]),
   );
   if (found.get(absorbedId)!.manual) {
     const kept = (await runner.getNode(ns, L_ENTITY, survivorId))!;
@@ -4429,6 +4461,7 @@ export async function unmerge(
   const madeAt = held !== null ? at : rec.created_at;
   const restoring = rec.rewrites.filter((rw) => rw.kind === "relation").map((rw) => rw.original.id as string);
   await ops.dropWitnesses(runner, ns, [absorbedId, ...restoring]);
+  const brought = ops.aliasMarks(await runner.getNode(ns, L_ENTITY, rec.survivor_id)).merged?.[rec.id] ?? {};
   const [entity] = await ops.upsertEntities(
     runner,
     ns,
@@ -4438,6 +4471,8 @@ export async function unmerge(
     new Set(),
     new Map([[absorbedId, owned.carried.map(([, statements]) => statements)]]),
     new Map([[absorbedId, owned.carried.map(([, , values]) => values)]]),
+    false,
+    new Map([[absorbedId, brought]]),
   );
   await leaveEntityEvidence(runner, ns, rec.survivor_id, owned);
   const refs = originalIds(rec, "relation");
@@ -4755,8 +4790,12 @@ export async function unmerge(
     survivor = await ops.updateEntity(runner, ns, rec.survivor_id, fields, undefined, rec.added_external_ids);
     await runner.upsertNodes(ns, L_MERGE, respelled);
   }
+  const pair = [absorbedId, rec.survivor_id];
+  const trimmed = await ops.dropWithdrawnAliases(runner, ns, pair, at, [], new Set(), rec.id);
+  for (const shown of [entity!, survivor]) if (shown) shown.aliases = trimmed.get(shown.id)?.aliases ?? shown.aliases;
   const reverted: MergeRecord = { ...rec, reverted_at: at };
   await writeMerges(runner, ns, [reverted], new Map([[rec.id, entries]]));
+  await ops.forgetMergeMarks(runner, ns, rec.survivor_id, rec.id);
   if (plan.some((part) => part.stay.length || part.carried.length)) {
     await runner.upsertNodes(ns, L_MERGE, [[rec.id, { ...encodeMerge(ns, reverted), undo_json: null }]]);
   }
