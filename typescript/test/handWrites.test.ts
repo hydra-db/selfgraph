@@ -107,24 +107,26 @@ function suite(spec: StoreSpec): void {
     expect(await held(g)).toEqual([0, 1, 2]);
   });
 
-  it.each([true, false])("erase keeps a preference and decision only when written by hand (%s)", async (hand) => {
-    const g = open();
-    const liked = { subject_entity: "person:ann", key: "company", value_entity: "company:acme" };
-    const facts = { entities: PEOPLE.slice(0, 2), preferences: [liked], decisions: [{ title: "Join Acme" }] };
-    const kept = async () => [
-      (await g.preferences.list()).items.length,
-      (await g.decisions.list()).items.map((d) => d.status),
-    ];
-    if (hand) await g.insert.facts(facts);
-    for (const source of ["crm", "wiki", "hr"]) {
-      await g.insert.text(`${source}: Ann likes Acme.`, { source_id: source, facts });
+  it("erase keeps a preference and decision only when written by hand", async () => {
+    for (const hand of [true, false]) {
+      const g = open();
+      const liked = { subject_entity: "person:ann", key: "company", value_entity: "company:acme" };
+      const facts = { entities: PEOPLE.slice(0, 2), preferences: [liked], decisions: [{ title: "Join Acme" }] };
+      const kept = async () => [
+        (await g.preferences.list()).items.length,
+        (await g.decisions.list()).items.map((d) => d.status),
+      ];
+      if (hand) await g.insert.facts(facts);
+      for (const source of ["crm", "wiki", "hr"]) {
+        await g.insert.text(`${source}: Ann likes Acme.`, { source_id: source, facts });
+      }
+      for (const source of ["crm", "wiki"]) {
+        await g.sources.erase(source);
+        expect(await kept()).toEqual([1, ["completed"]]);
+      }
+      await g.sources.erase("hr");
+      expect(await kept()).toEqual(hand ? [1, ["completed"]] : [0, []]);
     }
-    for (const source of ["crm", "wiki"]) {
-      await g.sources.erase(source);
-      expect(await kept()).toEqual([1, ["completed"]]);
-    }
-    await g.sources.erase("hr");
-    expect(await kept()).toEqual(hand ? [1, ["completed"]] : [0, []]);
   });
 
   it.each(["erase", "retire", "edit", "sync"] as const)(
@@ -442,7 +444,6 @@ function suite(spec: StoreSpec): void {
     [null, "crm", "end"],
     ["crm", null, "end"],
     [null, "end", "crm"],
-    ["crm", "end"],
   ];
   it.each((["retire", "edit", "sync", "erase"] as const).flatMap((way) => ends.map((order) => [way, order] as const)))(
     "a hand write with an end ahead holds until then (%s, %j)",
@@ -455,13 +456,8 @@ function suite(spec: StoreSpec): void {
         await tick();
       }
       await forget(g, "crm", way);
-      if (order.includes(null)) {
-        const latest = (await g.relations.versions(WORKS_ID))[0]!;
-        expect([latest.invalidated_at, latest.invalidated_by]).toEqual([until, null]);
-      } else {
-        const found = (await g.relations.list({ include_invalidated: true })).items;
-        expect(found.map((r) => r.invalidated_at! < until)).toEqual(way === "erase" ? [] : [true]);
-      }
+      const latest = (await g.relations.versions(WORKS_ID))[0]!;
+      expect([latest.invalidated_at, latest.invalidated_by]).toEqual([until, null]);
     },
   );
 

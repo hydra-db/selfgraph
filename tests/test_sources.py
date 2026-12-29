@@ -1359,19 +1359,15 @@ def test_a_value_that_comes_back_from_a_source_is_not_taken_for_a_hand_write():
 
 
 @pytest.mark.parametrize("way", ["retire", "edit", "sync", "erase"])
-@pytest.mark.parametrize("order", [(None, "crm", "end"), ("crm", None, "end"), (None, "end", "crm"), ("crm", "end")])
+@pytest.mark.parametrize("order", [(None, "crm", "end"), ("crm", None, "end"), (None, "end", "crm")])
 def test_a_hand_write_with_an_end_ahead_holds_until_then(way, order):
     g = fresh_graph("sources-hand-until")
     works, until = relation_id(**WORKS), utc(2099)
     for step in order:
         run(g.relations.end(works, at=until)) if step == "end" else _state(g, step)
     _forget(g, "crm", way)
-    if None in order:
-        latest = run(g.relations.versions(works))[0]
-        assert (latest.invalidated_at, latest.invalidated_by) == (until, None)
-    else:
-        found = run(g.relations.list(include_invalidated=True)).items
-        assert [r.invalidated_at < until for r in found] == ([] if way == "erase" else [True])
+    latest = run(g.relations.versions(works))[0]
+    assert (latest.invalidated_at, latest.invalidated_by) == (until, None)
 
 
 @pytest.mark.parametrize("order", [("crm", "end"), ("end", "crm")])
