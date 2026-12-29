@@ -152,19 +152,30 @@ def test_nothing_is_traced_or_fails_without_the_api(spans, monkeypatch):
 
 
 class SlowLLM:
+    called: asyncio.Event
+
     async def generate(self, *, system, user, output):
-        await asyncio.sleep(5)
+        self.called.set()
+        await asyncio.sleep(60)
 
 
 def test_a_cancelled_or_timed_out_insert_marks_its_spans_as_errors(spans):
-    g = fresh_graph("trace", llm=SlowLLM())
+    llm = SlowLLM()
+    g = fresh_graph("trace", llm=llm)
+
+    async def started(text):
+        llm.called = asyncio.Event()
+        task = asyncio.ensure_future(g.insert.text(text))
+        called = asyncio.ensure_future(llm.called.wait())
+        await asyncio.wait({task, called}, timeout=30, return_when=asyncio.FIRST_COMPLETED)
+        assert called.done(), await asyncio.wait_for(task, 1)
+        return task
 
     async def timed_out():
-        await asyncio.wait_for(g.insert.text("Alice Smith works at Acme Corp."), 0.2)
+        await asyncio.wait_for(await started("Alice Smith works at Acme Corp."), 0.01)
 
     async def cancelled():
-        task = asyncio.ensure_future(g.insert.text("Bob Jones works at Beta Inc."))
-        await asyncio.sleep(0.2)
+        task = await started("Bob Jones works at Beta Inc.")
         task.cancel()
         await task
 
