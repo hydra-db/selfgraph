@@ -93,6 +93,16 @@ for moving a namespace to another store.
   `from_id`, `to_label`, `to_id`, and `props`. The last row is
   `{"kind": "end", "nodes": N, "edges": M}`, with the number of node and edge
   rows.
+- A node row's `label` is one of `Entity`, `Profile`, `DecisionTrace`,
+  `DecisionStep`, `Source`, `SourceVersion`, `Chunk` (a passage), `Evidence`,
+  `EntityMerge`, `EntityMergeEntry`, `Tombstone` (a deletion record),
+  `EntityEmbedding`, `GraphSchema`, and `GraphSchedule`. Its `props` are the
+  properties the store holds for the node, `id` included and `ns` left out,
+  with lists and objects as the JSON text they are stored as.
+- This release writes and reads version 1 only. A snapshot with another version
+  fails with a message that names it. A release that changes the row format
+  raises the version and says in [upgrading](upgrading.md) whether it still
+  reads version 1.
 - Each row is a `SnapshotRow`: a `SnapshotHeader`, `SnapshotNode`,
   `SnapshotEdge`, or `SnapshotEnd`, in both SDKs (pydantic models in Python,
   `row.model_dump()` gives the JSON object). `import_snapshot` takes these rows
@@ -141,6 +151,9 @@ and `FILE` exists, it fails with `invalid_argument` on field `file` and leaves
 the file alone, so a mistyped `--namespace` does not replace a backup with an
 empty one; `--force` writes it anyway. `selfgraph import snapshot FILE` restores
 them into the active namespace; `-` reads stdin. `--replace` passes `replace`.
+It prints that `namespace`, and a note when the header names another one. An
+error about a row names the line of `FILE` it is on, counted from 1, while the
+SDK counts rows from 0.
 
 ## Dropping a namespace
 
