@@ -169,6 +169,13 @@ def test_merge_keeps_its_note_and_actor_on_the_record(capsys):
         assert res["merges"][0]["actor"] == "a"
 
 
+def test_merge_follows_schema_type_compatibility():
+    schema = {"entities": [{"name": "Org"}, {"name": "Company", "parent": "Org"}, {"name": "Person"}]}
+    g = fresh_graph("merge", schema=schema)
+    run(g.insert.facts({"entities": [{"type": "Org", "name": "Acme"}, {"type": "Company", "name": "Acme Widgets"}]}))
+    assert run(g.entities.merge("org:acme", ACME_INC)).merges[0].survivor_id == "org:acme"
+
+
 @pytest.mark.parametrize(("rival", "restated"), [("WORKS_AT", False), ("ADVISES", False), ("WORKS_AT", True)])
 def test_unmerge_restores_a_survivor_relation_the_judge_retired_for_the_merge(rival, restated):
     capped = {"type": "ADVISES", "from": {"types": ["Person"], "max_count": 1}}

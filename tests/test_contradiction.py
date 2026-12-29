@@ -109,6 +109,17 @@ def test_list_and_versions_flags_must_be_booleans(flag):
     assert [r.id for r in run(g.relations.list(include_invalidated=False)).items] == [GLOBEX]
 
 
+def test_supersede_resolves_conflicts_within_a_batch_in_input_order():
+    g = graph(contradiction="supersede")
+    result = insert(g, works_at("acme", 2020), works_at("globex", 2023))
+    assert [(r.id, r.is_current, r.invalidated_by) for r in result.relations] == [
+        (ACME, False, GLOBEX),
+        (GLOBEX, True, None),
+    ]
+    assert [w.code for w in result.warnings] == ["relation_superseded"]
+    assert [r.id for r in run(g.relations.list()).items] == [GLOBEX]
+
+
 def test_restating_history_is_idempotent_and_a_newer_reassertion_supersedes_back():
     g = graph(contradiction="supersede")
     insert(g, works_at("acme", 2020))
@@ -275,6 +286,21 @@ def test_equal_effective_times_are_not_out_of_order():
     first = run(g.relations.create("person:ann", "WORKS_AT", "company:acme"))
     later = run(g.relations.create("person:ann", "WORKS_AT", "company:globex", event_time=first.created_at))
     assert later.is_current and run(g.relations.get(ACME)) is None
+
+
+def test_a_noop_write_keeps_retired_equal_time_history():
+    for companies in itertools.permutations(("acme", "globex", "initech")):
+        g = graph(contradiction="supersede")
+        for c in companies:
+            insert(g, works_at(c, 2024))
+        rids = [ids.relation_id("person:ann", "WORKS_AT", f"company:{c}") for c in companies]
+        assert [r.id for r in run(g.relations.list()).items] == rids[-1:]
+        before = {rid: run(g.relations.versions(rid)) for rid in rids}
+        insert(g, works_at(companies[-1], 2024))
+        assert {rid: run(g.relations.versions(rid)) for rid in rids} == before
+        hooli = {"entities": [{"type": "Company", "name": "Hooli"}], "relations": [works_at("hooli", 2000)]}
+        run(g.insert.facts(hooli))
+        assert {rid: run(g.relations.versions(rid)) for rid in rids} == before
 
 
 @pytest.mark.parametrize(

@@ -22,8 +22,11 @@ from helpers import (
 
 from selfgraph import (
     Entity,
+    EntityInput,
+    Extraction,
     NotFoundError,
     Relation,
+    RelationInput,
     Schema,
     SelfGraph,
     StoreError,
@@ -35,6 +38,22 @@ from selfgraph._export import obsidian_vault
 from selfgraph.retrieval import HUB_DEGREE, _ppr_rank, answerability
 from selfgraph.runtime import checked_cypher, cypher_etypes
 from selfgraph.stores.cypher import Neo4jStore
+
+
+class LineExtractor:
+    async def extract(self, document):
+        """Read one "from TYPE to" relation per line, between Thing entities.
+
+        @param document (ParsedDocument): the text.
+        @return (Extraction): the entities and relations.
+        """
+        entities, relations = {}, []
+        for line in document.text.splitlines():
+            a, rtype, b = line.split()
+            for name in (a, b):
+                entities[name] = EntityInput(type="Thing", name=name)
+            relations.append(RelationInput(from_entity=f"thing:{a}", type=rtype, to_entity=f"thing:{b}"))
+        return Extraction(entities=list(entities.values()), relations=relations)
 
 
 class Judge:
@@ -979,6 +998,17 @@ def test_renaming_an_endpoint_of_a_certified_relation_is_refused():
     assert run(g.entities.update("company:acme", name="ACME", properties={"hq": "Oslo"})).name == "ACME"
     run(g.relations.uncertify(rel.id))
     assert run(g.entities.update("company:acme", name="Globex Holdings")).name == "Globex Holdings"
+
+
+def test_replace_source_ignores_support_from_a_replaced_version_of_another_source():
+    g = fresh_graph("replace-two", extractor=LineExtractor())
+    rid = run(g.insert.text("ann WORKS_AT acme", source_id="hr", event_time=utc(2024))).relations[0].id
+    run(g.insert.text("ann WORKS_AT acme", source_id="wiki", event_time=utc(2024)))
+    first = run(g.insert.text("ann KNOWS bob", source_id="hr", event_time=utc(2025), replace_source=True))
+    assert first.source_diff.retired == [] and run(g.relations.get(rid)).is_current
+    second = run(g.insert.text("ann KNOWS bob", source_id="wiki", event_time=utc(2025), replace_source=True))
+    assert second.source_diff.retired == [rid]
+    assert not run(g.relations.versions(rid))[0].is_current
 
 
 def test_dedupe_leaves_a_group_with_a_certified_relation_alone():

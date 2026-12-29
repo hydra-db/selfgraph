@@ -70,6 +70,16 @@ def test_an_outcome_is_never_also_an_alternative():
         ]
 
 
+def test_step_shows_current_relation_version():
+    g = new_graph()
+    r1, r2 = seed(g)
+    dec = run(g.decisions.create("D", steps=[r1.id], id="decision:d"))
+    run(g.relations.update(r1.id, set_properties={"note": "x"}))
+    got = run(g.decisions.get(dec.id))
+    assert got.steps[0].relation_id == r1.id
+    assert got.steps[0].from_entity == "company:hydradb"
+
+
 @skip_on_generic
 def test_walk_up_from_relation():
     g = new_graph()

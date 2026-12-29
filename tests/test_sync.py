@@ -524,6 +524,23 @@ def test_the_store_calls_of_remove_missing_do_not_grow_with_the_sources_retired_
     assert cost() == few
 
 
+def test_remove_missing_retires_only_the_sources_of_the_same_folder():
+    g = fresh_graph("sync-folders", extractor=CountingExtractor())
+    manual = run(g.insert.text("eve KNOWS fay", source_id="elsewhere/manual.txt")).relations[0].id
+    run(g.insert.sync({"a.md": "ann KNOWS bob"}, folder="/notes"))
+    other = run(g.insert.sync({"b.md": "bob LIKES tea"}, folder="/other")).sources[0].result.relations[0].id
+    plain = run(g.insert.sync({"c.md": "cy LIKES tea"})).sources[0].result.relations[0].id
+    removed = run(g.insert.sync({}, folder="/notes", remove_missing=True))
+    assert statuses(removed) == {"a.md": "removed"}
+    assert all(run(g.relations.get(rid)).is_current for rid in (manual, other, plain))
+    assert statuses(run(g.insert.sync({}, remove_missing=True))) == {"c.md": "removed"}
+    moved = run(g.insert.sync({"b.md": "bob LIKES tea"}, folder="/notes"))
+    assert statuses(moved) == {"b.md": "unchanged"}
+    assert statuses(run(g.insert.sync({}, folder="/other", remove_missing=True))) == {}
+    assert statuses(run(g.insert.sync({}, folder="/notes", remove_missing=True))) == {"b.md": "removed"}
+    assert run(g.relations.get(manual)).is_current
+
+
 def count_transactions(g, monkeypatch):
     """Count the transactions a graph opens from now on.
 

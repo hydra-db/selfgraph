@@ -157,6 +157,33 @@ def test_deleting_edges_touching_a_node_by_type_drops_their_edge_keys():
     assert _edge_ids_and_keys(store, ns) == (set(), set())
 
 
+def test_create_and_versions():
+    g = new_graph()
+    seed(g)
+    r = run(
+        g.relations.create(
+            "person:soham", "WORKS_AT", "company:hydradb", properties={"role": "Founder"}, event_time=utc(2026, 1, 10)
+        )
+    )
+    assert r.revision == 1 and r.is_current
+    assert r.from_entity == "person:soham" and r.to_entity == "company:hydradb"
+    assert r.type == "WORKS_AT"
+    assert r.event_time == utc(2026, 1, 10)
+
+    r2 = run(g.relations.update(r.id, set_properties={"role": "CEO"}, event_time=utc(2026, 6, 1)))
+    assert r2.revision == 2 and r2.is_current
+    assert r2.properties == {"role": "CEO"}
+
+    current = run(g.relations.get(r.id))
+    assert current.revision == 2
+
+    history = run(g.relations.versions(r.id))
+    assert [v.revision for v in history] == [2, 1]
+    assert history[-1].is_current is False
+    oldest_first = run(g.relations.versions(r.id, newest_first=False))
+    assert [v.revision for v in oldest_first] == [1, 2]
+
+
 def test_relation_versions_distinguish_json_booleans_from_numbers():
     g = new_graph()
     seed(g)
@@ -168,6 +195,18 @@ def test_relation_versions_distinguish_json_booleans_from_numbers():
     latest, first = run(g.relations.versions(r.id))
     assert latest.revision == 2 and latest.properties["flags"][0] is True
     assert type(first.properties["flags"][0]) is int
+
+
+def test_remove_properties_in_update():
+    g = new_graph()
+    seed(g)
+    r = run(
+        g.relations.create(
+            "person:soham", "WORKS_AT", "company:hydradb", properties={"role": "Founder", "team": "core"}
+        )
+    )
+    r2 = run(g.relations.update(r.id, remove_properties=["team"]))
+    assert r2.properties == {"role": "Founder"}
 
 
 def test_an_empty_type_filter_is_rejected_like_a_blank_one_instead_of_listing_every_relation():

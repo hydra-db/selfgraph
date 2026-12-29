@@ -60,6 +60,32 @@ def test_insert_is_upsert_idempotent_and_keeps_updated_at():
     assert len([e for e in page.items if e.id in ("person:soham", "company:hydradb")]) == 2
 
 
+def test_insert_changed_properties_creates_version():
+    g = new_graph()
+    run(
+        g.insert.facts(
+            {
+                "entities": [{"id": "t:a", "type": "T", "name": "A"}, {"id": "t:b", "type": "T", "name": "B"}],
+                "relations": [
+                    {"id": "relation:1", "from_entity": "t:a", "type": "R", "to_entity": "t:b", "properties": {"k": 1}}
+                ],
+            }
+        )
+    )
+    run(
+        g.insert.facts(
+            {
+                "relations": [
+                    {"id": "relation:1", "from_entity": "t:a", "type": "R", "to_entity": "t:b", "properties": {"k": 2}}
+                ],
+            }
+        )
+    )
+    versions = run(g.relations.versions("relation:1"))
+    assert [v.revision for v in versions] == [2, 1]
+    assert run(g.relations.get("relation:1")).properties == {"k": 2}
+
+
 def test_nested_property_type_changes_on_reinsert_and_update():
     g = new_graph()
 
@@ -93,6 +119,31 @@ def test_nested_property_type_changes_on_reinsert_and_update():
     for resource, record_id in records:
         value = run(resource.get(record_id)).properties["flags"][0]["active"]
         assert type(value) is int and value == 0
+
+
+def test_entity_merge_rules():
+    g = new_graph()
+    run(
+        g.insert.facts(
+            {
+                "entities": [
+                    {"id": "person:e", "type": "Person", "name": "E", "aliases": ["x"], "properties": {"a": 1}},
+                ]
+            }
+        )
+    )
+    run(
+        g.insert.facts(
+            {
+                "entities": [
+                    {"id": "person:e", "type": "Person", "name": "E", "aliases": ["y"], "properties": {"a": 2, "b": 3}},
+                ]
+            }
+        )
+    )
+    e = run(g.entities.get("person:e"))
+    assert set(e.aliases) == {"x", "y"}
+    assert e.properties == {"a": 2, "b": 3}
 
 
 def test_none_facts_are_rejected_like_other_non_objects():

@@ -190,6 +190,11 @@ def test_watch_rejects_a_junction_root_before_scanning_it(tmp_path, monkeypatch)
         _code_stamps([str(root)], [])
 
 
+def test_a_file_is_read_with_lf_line_endings_and_no_bom(tmp_path):
+    out = scan(tmp_path, {"a.py": b"\xef\xbb\xbfx = 1\r\ny = 2\rz = 3\n"})
+    assert [f.text for f in out.files] == ["x = 1\ny = 2\nz = 3\n"]
+
+
 def _repo(tmp_path, monkeypatch):
     """Build a repository whose ignore rules above apps/web exclude most of its files.
 

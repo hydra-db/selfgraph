@@ -1,7 +1,7 @@
 import pytest
 from helpers import AUTO_COMMIT, HYDRADB, create_entities, employment_graph, fresh_graph, run
 
-from selfgraph import EvidenceInput, NotFoundError, ValidationError, relation_id
+from selfgraph import EvidenceInput, Extraction, NotFoundError, ValidationError, relation_id
 
 FACTS = {
     "entities": [{"type": "Person", "name": "Ada"}, {"type": "Company", "name": "Acme"}],
@@ -47,6 +47,29 @@ def test_deletes_cascade_to_evidence():
     run(g.entities.delete("person:ada"))
     remaining = {(r["target_id"], r["source_id"]) for r in _records(g)}
     assert remaining == {("company:acme", "s1"), ("company:acme", "s2"), ("person:bob", "s1")}
+
+
+def test_evidence_for_another_source_keeps_its_own_version():
+    g = fresh_graph("ev")
+    facts = Extraction.model_validate(
+        {
+            "entities": [{"type": "Person", "name": "A"}, {"type": "Person", "name": "B"}],
+            "relations": [{"from_entity": "person:a", "type": "KNOWS", "to_entity": "person:b"}],
+        }
+    )
+    facts.relations[0].evidence = [
+        EvidenceInput(source_id="doc1", quote="other"),
+        EvidenceInput(source_id="src1", quote="own"),
+    ]
+    res = run(g.insert.facts(facts, source_id="src1"))
+    rid = res.relations[0].id
+    by_quote = {e.quote: e for e in run(g.relations.evidence(rid)).items}
+    assert by_quote["other"].source_version == "doc1:manual"
+    assert by_quote["own"].source_version == res.source_version
+    plain = run(g.insert.facts(facts))
+    assert plain.relations[0].source_count == 2
+    items = run(g.relations.evidence(rid)).items
+    assert [e.source_version for e in items if e.source_id == "doc1"] == ["doc1:manual"]
 
 
 def test_evidence_cursor_does_not_hide_an_unknown_object():

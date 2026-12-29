@@ -1,6 +1,7 @@
 import logging
 import sys
 import types
+import unicodedata
 from datetime import date
 from unittest.mock import MagicMock, patch
 
@@ -39,6 +40,39 @@ from selfgraph.extraction.extractor import (
     _StepOut,
 )
 from selfgraph.extraction.prompts import DEFAULT_PROMPTS, render
+
+_NEAR_MISS = [
+    ("Apollo 13 failed. Apollo 17 landed.", ["thing:apollo-13", "thing:apollo-17"]),
+    ("Windows 10 replaced Windows 7.", ["thing:windows-10", "thing:windows-7"]),
+    ("Python 3.12 came before Python 3.13.", ["thing:python-3-12", "thing:python-3-13"]),
+    ("Boeing 747 and Boeing 737 fly.", ["thing:boeing-747", "thing:boeing-737"]),
+    ("Ritchie made C. Hejlsberg made C#.", ["thing:ritchie", "thing:c", "thing:hejlsberg", "thing:c-sharp"]),
+    ("Stroustrup made C++.", ["thing:stroustrup", "thing:c-plus-plus"]),
+    ("Syme made F# and Hejlsberg made C#.", ["thing:syme", "thing:f-sharp", "thing:hejlsberg", "thing:c-sharp"]),
+    ("C++20 replaced C++17.", ["thing:c-plus-plus-20", "thing:c-plus-plus-17"]),
+    ("GPT-4o followed GPT-4.", ["thing:gpt-4o", "thing:gpt-4"]),
+    ("Ann uses .NET. Zed uses NET.", ["thing:ann", "thing:dot-net", "thing:zed", "thing:net"]),
+    ("Kim uses ..NET.", ["thing:kim", "thing:net"]),
+    ("Ann uses \uff0eNET. Zed uses NET.", ["thing:ann", "thing:dot-net", "thing:zed", "thing:net"]),
+    ("Kim uses \u2026NET and Ivo uses \u2025\uff0eNET.", ["thing:kim", "thing:net", "thing:ivo"]),
+    ("He left...Alice stayed.", ["thing:alice"]),
+    ("I called Wren ...Odo answered.", ["thing:wren", "thing:odo"]),
+    ("Microsoft .NET and ASP.NET ship.", ["thing:microsoft-dot-net", "thing:asp-net"]),
+    (
+        "Borland made C++Builder, as noted in README.md##run.",
+        ["thing:borland", "thing:c", "thing:builder", "thing:readme-md"],
+    ),
+]
+
+
+_SAME_NAME = [
+    ("ACME hired Ann. Acme grew.", ["thing:acme", "thing:ann"]),
+    ("Jane  Doe met Jane Doe.", ["thing:jane-doe"]),
+    ("Apollo 13, the flight; we loved Apollo 13!", ["thing:apollo-13"]),
+    ("Acme, Globex; Initech!", ["thing:acme", "thing:globex", "thing:initech"]),
+    ("Acme was founded in 2019 by Jane Doe.", ["thing:acme", "thing:jane-doe"]),
+    ("The 2024 report named Acme. It 3 times.", ["thing:acme"]),
+]
 
 
 @pytest.mark.parametrize("typed", [False, True])
@@ -427,12 +461,33 @@ def test_regex_extraction_stops_names_at_line_breaks(text, names):
     assert [w.code for w in res.warnings] == ["basic_extraction"]
 
 
+@pytest.mark.parametrize("form", ["NFC", "NFD"])
+def test_regex_extraction_keeps_names_with_combining_marks_whole(form):
+    text = unicodedata.normalize(form, "Zoë met José García at Café Société in São Paulo.")
+    res = run(fresh_graph("marks", extraction="regex").insert.text(text))
+    names = ["Zoë", "José García", "Café Société", "São Paulo"]
+    assert sorted(e.name for e in res.entities) == sorted(names)
+
+
+def test_regex_extraction_keeps_a_mark_with_no_precomposed_form():
+    res = run(fresh_graph("marks", extraction="regex").insert.text("Ann met Q\u0307ing Lee at Acme."))
+    assert sorted(e.name for e in res.entities) == sorted(
+        ["Ann", unicodedata.normalize("NFC", "Q\u0307ing Lee"), "Acme"]
+    )
+
+
 def test_regex_extraction_still_relates_names_in_a_sentence_wrapped_across_lines():
     res = run(fresh_graph("wrapped", extraction="regex").insert.text("Jane Doe met\nBob Smith at Acme."))
     assert {(r.from_entity, r.to_entity) for r in res.relations} == {
         ("thing:jane-doe", "thing:bob-smith"),
         ("thing:bob-smith", "thing:acme"),
     }
+
+
+def test_regex_extraction_keeps_names_that_differ_by_a_number_or_symbol_apart():
+    g = fresh_graph("near-miss", extraction="regex")
+    for text, ids in _NEAR_MISS + _SAME_NAME:
+        assert [e.id for e in run(g.insert.text(text)).entities] == ids, text
 
 
 def test_regex_extraction_resolves_a_possessive_name_to_the_plain_name():
@@ -891,6 +946,21 @@ def test_name_resolution_work_grows_linearly_with_the_entity_count(monkeypatch):
     _limit_derivations(monkeypatch, 30 * n)
     facts = LLMExtractor._assemble(entities, rels, [], [])
     assert len(facts.entities) == 2 * n and len(facts.relations) == n
+
+
+@pytest.mark.parametrize(
+    "relations", [None, [_RelOut.model_construct(from_name="Ann", type="KNOWS", to_name="Bob", event_time=2024)]]
+)
+def test_extraction_revalidates_output_model_instances(relations):
+    llm = FakeLLM({"_RelationsOut": _RelationsOut.model_construct(relations=relations)})
+    g = fresh_graph("invalid-instance", llm=llm)
+    with pytest.raises(ExtractionError) as caught:
+        run(g.insert.text("Ann knows Bob.", source_id="s"))
+    field = "relations" if relations is None else "relations[0].event_time"
+    assert caught.value.code == "invalid_llm_output"
+    assert str(caught.value).startswith(f"LLM client returned an invalid result for the relations pass: {field}:")
+    assert run(g.entities.list()).items == []
+    assert run(g.relations.list()).items == []
 
 
 @pytest.mark.parametrize("alias", ["Acme\x07Inc", "Acme\x00Inc", "Acme\ud800Inc", "Acme\x85Inc"])
