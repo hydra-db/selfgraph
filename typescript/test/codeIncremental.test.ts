@@ -9,9 +9,9 @@ import type { GraphAccess } from "../src/access.js";
 import { watchCode } from "../src/cli.js";
 import * as files from "../src/code/files.js";
 import { available } from "../src/code/parse.js";
-import type { CodeIndexResult, SelfGraph } from "../src/index.js";
+import type { CodeFile, CodeIndexResult, SelfGraph } from "../src/index.js";
 import { epochMicros } from "../src/internal/time.js";
-import { callTool, close, configure } from "../src/mcp.js";
+import { boundedCodeIndex, callTool, close, configure } from "../src/mcp.js";
 import { DEFAULT_SETTINGS } from "../src/runtime.js";
 import { buildCli, cliError, freshGraphs, KUZU_SPEC, runCli, tempDir, tempKuzu, uniqueNs } from "./helpers.js";
 
@@ -60,6 +60,35 @@ describe.skipIf(!available("python"))("incremental code index", () => {
   const uri = tempKuzu("sg-code-mcp-");
   afterAll(close);
   beforeAll(buildCli);
+
+  it.skipIf(!available("go"))("follows the methods in other files for a Go interface link", async () => {
+    const saved = "package p\n\nfunc (d *Disk) Save() error { return nil }\n";
+    const types = "package p\n\ntype Store interface{ Save() error }\n\ntype Disk struct{}\n";
+    const root = tree(join(dir, "go-methods"), { "a.go": types, "b.go": saved });
+    const g = open();
+    await g.code.index(root);
+    const link = "struct:a.go:disk -> interface:a.go:store";
+    const [rel] = (await g.relations.list({ type: "IMPLEMENTS" })).items;
+    const quoted = (await g.relations.evidence(rel!.id)).items;
+    expect(rel!.properties).toEqual({ lines: [5], resolution: "methods" });
+    expect(quoted.map((e) => [e.source_id, e.quote])).toEqual([["a.go", "Disk struct{}"]]);
+    expect(types.slice(quoted[0]!.start_offset!, quoted[0]!.end_offset!)).toBe("Disk struct{}");
+    expect(await current(g, "IMPLEMENTS")).toEqual([link]);
+    expect(statuses(await g.code.index(root))).toEqual({});
+    const before = new Date().toISOString();
+    await new Promise((done) => setTimeout(done, 5));
+    writeFileSync(join(root, "b.go"), saved.replace("Save()", "Save(all bool)"));
+    expect(statuses(await g.code.index(root))).toEqual({ "a.go": "updated", "b.go": "updated" });
+    expect(await current(g, "IMPLEMENTS")).toEqual([]);
+    const then = (await g.relations.list({ type: "IMPLEMENTS", as_of: before })).items;
+    expect(then.map((r) => `${r.from_entity} -> ${r.to_entity}`)).toEqual([link]);
+    writeFileSync(join(root, "b.go"), saved);
+    await g.code.index(root);
+    expect(await current(g, "IMPLEMENTS")).toEqual([link]);
+    rmSync(join(root, "b.go"));
+    await g.code.index(root);
+    expect(await current(g, "IMPLEMENTS")).toEqual([]);
+  });
 
   it("writes nothing on a second run over unchanged files", async () => {
     const g = open();
@@ -306,6 +335,7 @@ describe.skipIf(!available("python"))("incremental code index", () => {
     const env = { env: { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined } };
     const once = runCli([...kuzu, "code", "index", root, "--language", "python"], env);
     expect([once.code, (once.out as CodeIndexResult).files.map((f) => f.status)]).toEqual([0, ["added", "added"]]);
+    expect((once.out as { truncated: boolean }).truncated).toBe(false);
     const lines = watchCode(open(), [root], { language: [], ignore: [], watch: true, watchInterval: 0.01 });
     try {
       expect([(await lines.next()).value, (await lines.next()).value]).toEqual([
@@ -323,6 +353,36 @@ describe.skipIf(!available("python"))("incremental code index", () => {
       cliError("invalid_argument", "--limit-files expects an integer, got 'x'", "selfgraph code index", "limit_files"),
     ]);
   });
+  it("bounds a code index result to one page, changed files first, unless full", () => {
+    const file = (i: number, status: string) => ({
+      path: `m${String(i).padStart(2, "0")}.py`,
+      status,
+      source_diff: null,
+    });
+    const result = () => ({
+      files: [...Array.from({ length: 60 }, (_, i) => file(i, "unchanged")), file(60, "updated")],
+      skipped: [],
+      notices: [],
+      warnings: [],
+    });
+    const out = boundedCodeIndex(result()) as { files: CodeFile[]; counts: { files: number }; truncated: boolean };
+    expect([out.files.length, out.files[0]!.path, out.counts.files, out.truncated]).toEqual([50, "m60.py", 61, true]);
+    expect(boundedCodeIndex(result(), true)).toEqual(result());
+  });
+
+  it("cuts only the JSON and lists every changed file in text output", () => {
+    const paths = Array.from({ length: 60 }, (_, i) => `m${String(i).padStart(2, "0")}.py`);
+    const root = tree(join(dir, "text"), Object.fromEntries(paths.map((path) => [path, "x = 1\n"])));
+    for (const flags of [[], ["-q"]]) {
+      const db = ["--store", "kuzu", "--uri", join(dir, `text${flags.length}.kuzu`), "--output", "text", ...flags];
+      const lines = (runCli([...db, "code", "index", root]).out as string).trimEnd().split("\n");
+      expect(lines.slice(0, 60).map((line) => line.replace(/^added /, "").split(" (")[0])).toEqual(paths);
+      expect(lines.slice(60)).toEqual(flags.length ? [] : ["60 files: 60 added; 60 entities, 0 relations"]);
+    }
+    const json = runCli(["--store", "kuzu", "--uri", join(dir, "json.kuzu"), "code", "index", root]);
+    expect((json.out as CodeIndexResult).files.map((f) => f.path)).toEqual(paths.slice(0, 50));
+  });
+
   it("reads only inside the MCP server's working directory", async () => {
     const root = realpathSync(tree(join(dir, "project"), { "src/a.py": "def a():\n    pass\n" }));
     await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri, namespace: uniqueNs("mcp_code") });

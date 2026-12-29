@@ -1,9 +1,9 @@
 # TypeScript
 
 `@hydradb/selfgraph` on npm is a pure TypeScript port of the Python SDK. It needs
-Node 20+ and ships ESM and CommonJS. The examples use top-level `await`, which
-needs an ES module: set `"type": "module"` in `package.json` or name the file
-`.mts`.
+Node 20+ and ships ESM and CommonJS. It runs on servers only, not in a browser.
+The examples use top-level `await`, which needs an ES module: set
+`"type": "module"` in `package.json` or name the file `.mts`.
 
 Both SDKs derive the same ids, store the same properties in the same encoding,
 and version the same way. Either SDK can read and extend a graph the other wrote.
@@ -57,12 +57,22 @@ The type declarations reference `Symbol.asyncDispose`. With `skipLibCheck: false
 or to use `await using` in your code, use `@types/node` 20 or newer, or add
 `"esnext.disposable"` to `lib` in `tsconfig.json`.
 
+The type declarations are checked with TypeScript 5.5 and newer; older
+versions are not supported. The `@hydradb/selfgraph/mcp` and
+`@hydradb/selfgraph/testing` entry points are found only through the package's
+`exports`, so they need `moduleResolution` `node16`, `nodenext`, or `bundler`.
+With `node10` (the old `node`), `tsc` reports
+`TS2307: Cannot find module '@hydradb/selfgraph/mcp'`.
+
 ## Naming
 
 Method names are camelCase, and options go in a trailing object. Model fields and
 option keys keep their Python names (`from_entity`, `event_time`, `next_cursor`,
 `budget_tokens`). So facts JSON, MCP payloads, and these docs carry over
-unchanged.
+unchanged. The exceptions are camelCase: the server options of `runStdio` and
+`runHttp` (`maintenanceEvery`, `maintenancePrune`, `allowedHosts`), and some
+[store options](backends.md#store-options), such as `busyTimeout`,
+`connectionTimeout`, and `poolSize`.
 
 | Python | TypeScript |
 |--------|------------|
@@ -77,6 +87,7 @@ unchanged.
 | `neighbors_mermaid(result)`, `neighbors_dot(result)` | `neighborsMermaid(result)`, `neighborsDot(result)` |
 | `graph.code.impact(id, direction="out", max_depth=3)` | `graph.code.impact(id, { direction: "out", max_depth: 3 })` |
 | `graph.code.change_impact(diff, max_depth=3)` | `graph.code.changeImpact(diff, { max_depth: 3 })` |
+| `graph.code.unused(skip_tests=True)` | `graph.code.unused({ skip_tests: true })` |
 | `graph.code.commits(roots, revisions="main..HEAD")` | `graph.code.commits(roots, { revisions: "main..HEAD" })` |
 | `async for e in graph.entities.iterate()` | `for await (const e of graph.entities.iterate())` |
 | `async with SelfGraph(...) as graph` | `await using graph = new SelfGraph(...)` |
@@ -95,7 +106,11 @@ to 22, call `await graph.close()` in a `finally` block.
 **Values.** Timestamps are `Date` objects. Inputs also accept ISO text. A `null`
 inside `properties` removes that key. The `steps`, `alternative_entities`, and
 `remove_properties` options take arrays; a `Set` or generator raises
-`ValidationError`, as a non-list does in Python.
+`ValidationError`, as a non-list does in Python. Some options read `null` as
+left out where Python raises `invalid_argument` for `None`, such as `limit` on
+`entities.list`, `depth` and `direction` on `neighbors`, and `replace_source`,
+`chunking`, and `force` on `insert.text`. The number options of `retrieve`
+refuse `null` in both.
 
 **Updates.** An omitted field keeps its value. `null` behaves as `None` does in
 Python:
@@ -140,6 +155,8 @@ Python:
 
 - There is no `SyncSelfGraph`. `new SelfGraph(...)`, `SelfGraph.connect(...)`,
   and `SelfGraph.fromEnv()` are synchronous. The first call connects.
+- `retrieve`, `search` and `runCypher` take `signal`, an `AbortSignal`. When it
+  fires, the call rejects with the signal's reason. Python cancels the task instead.
 - An unclosed graph on a server store (Neo4j, Memgraph, HydraDB, FalkorDB) keeps
   the Node process alive through its open connections. An unclosed Kuzu graph
   does not.
