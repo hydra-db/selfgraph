@@ -40,6 +40,8 @@ async function state(g: SelfGraph, source: string | null, properties: Record<str
   else await g.insert.text(`${source}: Ann works at Acme.`, { source_id: source, facts });
 }
 
+const tick = () => new Promise((done) => setTimeout(done, 5));
+
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "handwrites");
 
@@ -289,7 +291,6 @@ function suite(spec: StoreSpec): void {
 
   it.each(["merge", "dedupe"])("a relation ended by hand stays ended through (%s)", async (how) => {
     const g = open();
-    const tick = () => new Promise((done) => setTimeout(done, 5));
     await state(g, null);
     await tick();
     await state(g, "crm");
@@ -396,6 +397,113 @@ function suite(spec: StoreSpec): void {
     expect(await cities()).toEqual(["Oslo"]);
     await g.sources.erase("crm");
     expect(await cities()).toEqual(["Rome"]);
+  });
+
+  it.each(
+    (["retire", "edit", "sync", "erase"] as const).flatMap((way) => orders.map((order) => [way, order] as const)),
+  )("a value written by hand outlives a source that states it (%s, %j)", async (way, order) => {
+    const g = open();
+    for (const [source, role] of [...order.map((source) => [source, "lead"] as const), ["wiki", "ops"] as const]) {
+      const facts = {
+        entities: [{ ...PEOPLE[0]!, properties: { role } }, PEOPLE[1]!],
+        relations: [{ ...WORKS, properties: { role } }],
+      };
+      if (source === null) await g.insert.facts(facts);
+      else await g.insert.text(source, { source_id: source, facts });
+      await tick();
+    }
+    for (const source of ["wiki", "crm"]) {
+      await forget(g, source, way);
+      const kept = [await g.relations.get(WORKS_ID), await g.entities.get("person:ann")];
+      expect(kept.map((record) => record!.properties)).toEqual([{ role: "lead" }, { role: "lead" }]);
+    }
+  });
+
+  it("a value that comes back from a source is not taken for a hand write", async () => {
+    const g = open();
+    for (const [source, role] of [
+      [null, {}],
+      ["crm", { role: "dev" }],
+      ["wiki", { role: "lead" }],
+    ] as const) {
+      await state(g, source, role);
+      await tick();
+    }
+    for (const [source, left] of [
+      ["wiki", { role: "dev" }],
+      ["crm", {}],
+    ] as const) {
+      await g.sources.retire(source);
+      expect((await g.relations.get(WORKS_ID))!.properties).toEqual(left);
+    }
+  });
+
+  const ends = [
+    [null, "crm", "end"],
+    ["crm", null, "end"],
+    [null, "end", "crm"],
+    ["crm", "end"],
+  ];
+  it.each((["retire", "edit", "sync", "erase"] as const).flatMap((way) => ends.map((order) => [way, order] as const)))(
+    "a hand write with an end ahead holds until then (%s, %j)",
+    async (way, order) => {
+      const g = open();
+      const until = new Date("2099-01-01T00:00:00Z");
+      for (const step of order) {
+        if (step === "end") await g.relations.end(WORKS_ID, { at: until });
+        else await state(g, step);
+        await tick();
+      }
+      await forget(g, "crm", way);
+      if (order.includes(null)) {
+        const latest = (await g.relations.versions(WORKS_ID))[0]!;
+        expect([latest.invalidated_at, latest.invalidated_by]).toEqual([until, null]);
+      } else {
+        const found = (await g.relations.list({ include_invalidated: true })).items;
+        expect(found.map((r) => r.invalidated_at! < until)).toEqual(way === "erase" ? [] : [true]);
+      }
+    },
+  );
+
+  it.each([[["crm", "end"]], [["end", "crm"]]])(
+    "an end by hand past a scheduled one marks the hand write ended (%j)",
+    async (order) => {
+      const relations = [{ type: "WORKS_AT", from: { types: ["Person"], max_count: 1 } }];
+      const schema = { entities: [{ name: "Person" }, { name: "Company" }], relations };
+      const g = open({ schema, contradiction: "supersede" });
+      const facts = { entities: PEOPLE, relations: [{ ...WORKS, event_time: "2020-01-01" }] };
+      await g.insert.facts(facts);
+      const rival = await g.relations.create("person:ann", "WORKS_AT", "company:globex", { event_time: "2050-01-01" });
+      for (const step of order) {
+        await tick();
+        if (step === "end") await g.relations.end(WORKS_ID, { at: "2060-01-01" });
+        else await g.insert.text("Ann works at Acme.", { source_id: "crm", facts });
+      }
+      const rows = await g.store.matchNodes(g.namespace, L_EVIDENCE, { equals: { target_id: WORKS_ID } });
+      const hand = rows.filter(isHand);
+      expect(hand.map((row) => [row.source_version, row.ended_at])).toEqual([[":ended", "2060-01-01T00:00:00+00:00"]]);
+      await g.sources.retire("crm");
+      const latest = (await g.relations.versions(WORKS_ID))[0]!;
+      expect([latest.invalidated_at, latest.invalidated_by]).toEqual([new Date("2050-01-01T00:00:00Z"), rival.id]);
+    },
+  );
+
+  it("an unmerge keeps a relation written by hand since the merge", async () => {
+    const g = open();
+    await state(g, "crm");
+    const relations = [{ ...WORKS, from_entity: "person:bo" }];
+    const facts = { entities: [{ type: "Person", name: "Bo" }, PEOPLE[1]!], relations };
+    await g.insert.facts(facts, { source_id: "wiki" });
+    await g.sources.retire("crm");
+    await tick();
+    const [merge] = (await g.entities.merge("person:ann", "person:bo")).merges;
+    await tick();
+    await state(g, null);
+    await g.entities.unmerge(merge!.id);
+    const from = async () => (await g.relations.list()).items.map((r) => r.from_entity).sort();
+    expect(await from()).toEqual(["person:ann", "person:bo"]);
+    await g.sources.erase("wiki");
+    expect(await from()).toEqual(["person:ann"]);
   });
 }
 

@@ -46,6 +46,7 @@ ErrorCode = Literal[
     "preference_invalidated",
     "merge_reverted",
     "merge_order",
+    "unfinished_move",
     "invalid_cursor",
     "invalid_resolver_decision",
     "unbound_variable",
@@ -63,6 +64,7 @@ ErrorCode = Literal[
     "not_found",
     "already_exists",
     "extraction_failed",
+    "llm_rate_limited",
     "llm_auth_failed",
     "llm_model_not_found",
     "invalid_llm_output",
@@ -119,8 +121,9 @@ HINTS: dict[ErrorCode, str] = {
     ),
     "schema_required": (
         "Strict schema mode, exporting the schema, or suggesting what it lacks needs a schema. Pass one: the "
-        "`schema` option, `--schema`, or a schema stored in the namespace. Do not switch to schema mode `warn` "
-        "unless the user asks."
+        "`schema` option, or `--schema` when you start the CLI or MCP server. Or store one in the namespace, which "
+        "a graph or server opened later without a schema loads: the first write of a graph opened with a schema "
+        "stores it. Do not switch to schema mode `warn` unless the user asks."
     ),
     "schema_violation": (
         "The write contains facts that do not match the strict schema. Correct the types, properties, "
@@ -162,6 +165,10 @@ HINTS: dict[ErrorCode, str] = {
     "merge_reverted": "The merge was already reverted. There is nothing left to undo.",
     "merge_order": (
         "A later merge moved what this merge wrote. Unmerge the later merge named in the message first, then this one."
+    ),
+    "unfinished_move": (
+        "An earlier merge or retype of this entity stopped part way, so its facts are split between two ids. Run the "
+        "call named in the message again to finish it, then run this one."
     ),
     "invalid_cursor": (
         "The cursor is malformed or does not match this listing. Restart the listing without a cursor, then "
@@ -227,6 +234,10 @@ HINTS: dict[ErrorCode, str] = {
     "extraction_failed": (
         "LLM extraction failed. The message carries the first failure. Check the LLM settings and the "
         "provider, then run the insert again."
+    ),
+    "llm_rate_limited": (
+        "The LLM provider rate limited the calls or was overloaded, so every call failed. Wait a minute and run the "
+        "same call again. If it keeps happening, lower the LLM `concurrency` or set `requests_per_minute`."
     ),
     "llm_auth_failed": (
         "The LLM provider got no API key, or rejected it. Pass `api_key` in the LLM config, or set "
@@ -319,8 +330,8 @@ HINTS: dict[ErrorCode, str] = {
         "message says, or ask the database owner to register the graph, refresh it, or grant SELECT."
     ),
     "write_too_large": (
-        "A single node or edge row is larger than HydraDB accepts in one message. Split large property values "
-        "or text. Do not cut data without asking the user."
+        "A write is larger than the store accepts. Split large property values or text, or the write into smaller "
+        "calls. Do not cut data without asking the user."
     ),
     "write_conflict": (
         "A concurrent write conflicted and the SDK's own retries ran out. Run the same call again: ids are "
@@ -329,13 +340,57 @@ HINTS: dict[ErrorCode, str] = {
     "store_busy": "The server timed out or was too busy to take the query. Run the same call again after a moment.",
     "connection_lost": (
         "The connection to the server dropped during the call, as when a load balancer, NAT, or firewall closes an "
-        "idle connection or the server restarts. Run the same call again; it opens a new connection."
+        "idle connection or the server restarts. Run the same call again; it opens a new connection. When the message "
+        "says the write may already be stored, read it back first and run it again only if it is missing."
     ),
     "internal_error": (
         "An unexpected error reached the CLI or MCP boundary and was not mapped to a specific code. The message "
         "keeps the original error with any credentials masked. Report it with the message if it persists."
     ),
 }
+WarningCode = Literal[
+    "unknown_entity_type",
+    "unknown_relation_type",
+    "endpoint_type_violation",
+    "missing_required_property",
+    "property_type_mismatch",
+    "property_rule_violation",
+    "cardinality_violation",
+    "contradiction",
+    "contradiction_out_of_order",
+    "relation_superseded",
+    "relation_reasserted",
+    "preference_superseded",
+    "preference_value_changed",
+    "dropped_off_schema",
+    "entity_merged",
+    "merge_self_loop",
+    "certified_kept",
+    "certified_dropped",
+    "certified_deleted",
+    "fact_retired_by_source",
+    "placeholder_created",
+    "duplicate_name",
+    "rows_folded",
+    "extraction_partial_failure",
+    "dropped_reserved_relation",
+    "prompts_ignored",
+    "basic_extraction",
+    "ner_extraction",
+    "caseless_script",
+    "source_skipped",
+    "source_failed",
+    "folder_conflict",
+    "extraction_settings_changed",
+    "source_unchanged",
+    "grammar_missing",
+    "credential_file_readable",
+    "redacted",
+    "quote_not_in_source",
+    "outcome_in_alternatives",
+    "stored_kept",
+    "type_not_stored",
+]
 WARNING_HINTS: dict[str, str] = {
     "unknown_entity_type": (
         "An entity's type is not in the schema. Use a type the schema lists, or ask the user to add the type "
@@ -399,8 +454,10 @@ WARNING_HINTS: dict[str, str] = {
         "A merge would have joined both ends of a relation, so the relation was dropped. Unmerging restores it."
     ),
     "stored_kept": (
-        "A source states other values for a decision that was written by hand, so the stored ones stayed. Ask the user "
-        "which hold, and update the decision if the source is right."
+        "An insert gave a stored record other values and the stored ones stayed, because a decision was written by "
+        "hand and a source states others, the record changed after the facts were exported, or the `core` tool "
+        "profile cannot change a stored decision. Ask the user which hold, and update the record if the insert was "
+        "right."
     ),
     "certified_kept": (
         "A certified relation stayed current where a contradiction or a replaced source would have retired "
@@ -436,7 +493,8 @@ WARNING_HINTS: dict[str, str] = {
     ),
     "extraction_partial_failure": (
         "Some extraction calls or items failed, and the rest was inserted. The message names the failure, the "
-        "source, and the chunk. Insert that chunk again once the cause is fixed."
+        "source, and the chunk. Once the cause is fixed, run the same insert again: it extracts the incomplete "
+        "version again, so the failed chunks are retried."
     ),
     "dropped_reserved_relation": (
         "A relation or decision step used a reserved type, so it was dropped. Use another relation type."
@@ -457,9 +515,9 @@ WARNING_HINTS: dict[str, str] = {
     ),
     "source_skipped": (
         "`sync` skipped a directory or file that cannot be read, a file that is not valid UTF-8 or holds a NUL "
-        "character, or a directory or file whose name is not valid UTF-8 or holds a control character, and left its "
-        "sources as they are. Fix its permissions, save the file as UTF-8 text, or rename it, or narrow `--glob` to "
-        "leave a file out."
+        "character, a new file that is empty, or a directory or file whose name is not valid UTF-8 or holds a "
+        "control character, and left its sources as they are. Fix its permissions, save the file as UTF-8 text, add "
+        "text to it, or rename it, or narrow `--glob` to leave a file out."
     ),
     "source_failed": (
         "`insert.sync` could not sync a source, so it was left as it is and `remove_missing` retired nothing in that "
@@ -499,6 +557,10 @@ WARNING_HINTS: dict[str, str] = {
     "quote_not_in_source": (
         "An evidence quote was not in the text of the source it cites, so it was dropped and the relation was kept. "
         "Copy the quote word for word from the text and insert it again."
+    ),
+    "type_not_stored": (
+        "No stored entity or relation has the type the call names, so nothing changed. Check the spelling against "
+        "the closest stored type the message names, or list the types the graph holds."
     ),
 }
 _MCP_WARNING_HINTS: dict[str, str] = {
@@ -543,9 +605,9 @@ _MCP_WARNING_HINTS: dict[str, str] = {
     ),
     "source_skipped": (
         "A sync skipped a directory or file that cannot be read, a file that is not valid UTF-8 or holds a NUL "
-        "character, or a directory or file whose name is not valid UTF-8 or holds a control character, and left its "
-        "sources as they are. Fix its permissions, save the file as UTF-8 text, or rename it, or narrow `globs` to "
-        "leave a file out."
+        "character, a new file that is empty, or a directory or file whose name is not valid UTF-8 or holds a "
+        "control character, and left its sources as they are. Fix its permissions, save the file as UTF-8 text, add "
+        "text to it, or rename it, or narrow `globs` to leave a file out."
     ),
     "source_failed": (
         "A source could not be synced, so it was left as it is and `remove_missing` retired nothing in that call. The "
@@ -644,9 +706,9 @@ class SelfGraphError(Exception):
     def retryable(self) -> bool:
         """Whether the same call can succeed when run again unchanged.
 
-        @return (bool): True for a TransientError.
+        @return (bool): True for a TransientError or a rate limited LLM provider.
         """
-        return isinstance(self, TransientError)
+        return isinstance(self, TransientError) or self.code == "llm_rate_limited"
 
     @property
     def docs(self) -> str:
@@ -777,6 +839,9 @@ class InternalError(SelfGraphError):
 CLOSED_MESSAGE = "this SelfGraph is closed; create a new SelfGraph to keep using the store"
 CLOSED_WRITE_MESSAGE = (
     "this SelfGraph was closed while a write was running and the write did not finish; run it again on a new SelfGraph"
+)
+CLOSED_READ_MESSAGE = (
+    "this SelfGraph was closed while a read was running and the read did not finish; run it again on a new SelfGraph"
 )
 LLM_HINT = "pass llm= to SelfGraph (or set SELFGRAPH_LLM_PROVIDER and SELFGRAPH_LLM_MODEL)"
 EMBEDDER_HINT = "pass embedder= to SelfGraph"

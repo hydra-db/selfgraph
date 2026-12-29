@@ -21,12 +21,14 @@ import type {
 import * as ops from "../ops.js";
 import type { Redactor } from "../redact.js";
 import { aliasRefs, type ContradictionMode, canonicalRelationType, relationTypeForms } from "../schema.js";
-import { checkOptions, keysOf, parseTime, requireBool, requireList } from "../validate.js";
+import { checkOptions, keysOf, parseTime, requireBool, requireList, requireOptionalText } from "../validate.js";
 import {
   CORRECT_KEYS,
   type CorrectOptions,
+  countOf,
   GET_KEYS,
   type GetOptions,
+  MAX_PAGE_LIMIT,
   PAGE_KEYS,
   type PageOptions,
   paginate,
@@ -36,35 +38,35 @@ import {
 } from "./common.js";
 
 export interface RelationCreateOptions {
-  id?: string | null;
-  properties?: JsonObject | null;
-  event_time?: DateTimeInput | null;
-  evidence?: readonly EvidenceInput[];
-  contradiction?: ContradictionMode | null;
-  placeholders?: boolean;
+  id?: string | null | undefined;
+  properties?: JsonObject | null | undefined;
+  event_time?: DateTimeInput | null | undefined;
+  evidence?: readonly EvidenceInput[] | undefined;
+  contradiction?: ContradictionMode | null | undefined;
+  placeholders?: boolean | undefined;
 }
 
 export interface RelationListOptions {
-  from_entity?: string | null;
-  type?: string | null;
-  to_entity?: string | null;
-  cursor?: string | null;
-  limit?: number;
-  certified?: boolean | null;
-  include_invalidated?: boolean;
-  as_of?: DateTimeInput | null;
-  known_at?: DateTimeInput | null;
-  valid_from?: DateTimeInput | null;
-  valid_to?: DateTimeInput | null;
-  valid_mode?: ops.ValidMode;
+  from_entity?: string | null | undefined;
+  type?: string | null | undefined;
+  to_entity?: string | null | undefined;
+  cursor?: string | null | undefined;
+  limit?: number | undefined;
+  certified?: boolean | null | undefined;
+  include_invalidated?: boolean | undefined;
+  as_of?: DateTimeInput | null | undefined;
+  known_at?: DateTimeInput | null | undefined;
+  valid_from?: DateTimeInput | null | undefined;
+  valid_to?: DateTimeInput | null | undefined;
+  valid_mode?: ops.ValidMode | undefined;
 }
 
 export interface RelationUpdateOptions {
-  set_properties?: JsonObject | null;
-  remove_properties?: readonly string[];
-  clear?: readonly string[];
-  event_time?: DateTimeInput | null;
-  evidence?: readonly EvidenceInput[] | null;
+  set_properties?: JsonObject | null | undefined;
+  remove_properties?: readonly string[] | undefined;
+  clear?: readonly string[] | undefined;
+  event_time?: DateTimeInput | null | undefined;
+  evidence?: readonly EvidenceInput[] | null | undefined;
 }
 
 const CREATE_KEYS = keysOf<RelationCreateOptions>({
@@ -89,6 +91,7 @@ const LIST_KEYS = keysOf<RelationListOptions>({
   valid_to: true,
   valid_mode: true,
 });
+const NULL_KEEPS = ["set_properties", "event_time", "evidence"];
 const UPDATE_KEYS = keysOf<RelationUpdateOptions>({
   set_properties: true,
   remove_properties: true,
@@ -101,15 +104,15 @@ export interface CertifyOptions {
   /** Who verified it. */
   by: string;
   /** Why, kept with the mark in certifications. */
-  note?: string | null;
+  note?: string | null | undefined;
 }
 const CERTIFY_KEYS = keysOf<CertifyOptions>({ by: true, note: true });
 
 export interface EndOptions {
   /** When the relation stopped being true; defaults to now. */
-  at?: DateTimeInput | null;
+  at?: DateTimeInput | null | undefined;
   /** Evidence for the end, such as the quote saying it ended, recorded with the relation's evidence. */
-  evidence?: readonly EvidenceInput[] | null;
+  evidence?: readonly EvidenceInput[] | null | undefined;
 }
 const END_KEYS = keysOf<EndOptions>({ at: true, evidence: true });
 
@@ -128,7 +131,7 @@ export class Relations extends Resource {
   }
 
   /**
-   * Create a relation; fail if its current id exists, except a retired relation is reasserted. Use content.upsert_facts for idempotent upserts.
+   * Create a relation; fail if its current id exists, except a retired relation is reasserted. Use insert.facts for idempotent upserts.
    *
    * A reassertion carries exactly the given properties and emits a "relation_reasserted" warning naming the retired revision. With placeholders, an endpoint the graph does not hold is stored as a placeholder entity and reported as a "placeholder_created" warning, instead of failing.
    *
@@ -208,6 +211,16 @@ export class Relations extends Resource {
    * @return (Page<Relation>): relations ordered by id.
    */
   async list(options: RelationListOptions = {}): Promise<Page<Relation>> {
+    return this.graph.tracked(() => this.readList(options), true);
+  }
+
+  /**
+   * The body of list, which close waits for as a whole.
+   *
+   * @param options (RelationListOptions): as for list.
+   * @return (Page<Relation>): as for list.
+   */
+  private async readList(options: RelationListOptions): Promise<Page<Relation>> {
     checkOptions("relations.list", options, LIST_KEYS);
     requireBool("include_invalidated", options.include_invalidated ?? false);
     const certified = options.certified ?? null;
@@ -266,6 +279,34 @@ export class Relations extends Resource {
   }
 
   /**
+   * Count the current relations list would return, optionally of one type, with one query where the store groups counts.
+   *
+   * @param options ({ type?: string | null }): the relation type filter as list takes it; with a schema, a type or alias matches the type and every alias of it.
+   * @return (number): how many relations match.
+   */
+  async count(options: { type?: string | null } = {}): Promise<number> {
+    checkOptions("relations.count", options, ["type"]);
+    const type = options.type ?? null;
+    requireOptionalText("type filter", type);
+    return this.graph.tracked(async () => {
+      const held = this.graph.heldSchedule();
+      const scheduled = await this.graph.read(
+        async (store, ns) => (await ops.readAtHeld(store, ns, null, held)) !== null,
+      );
+      const catalog = scheduled ? null : await this.catalog();
+      if (catalog === null) return countOf(this.iterate({ type, limit: MAX_PAGE_LIMIT }));
+      const schema = this.graph.schema;
+      const types =
+        type === null
+          ? null
+          : new Set([normalizeRelType(canonicalRelationType(type, schema)), ...relationTypeForms(type, schema)]);
+      let n = 0;
+      for (const [t, c] of catalog[1]) if (types === null || types.has(t)) n += c;
+      return n;
+    }, true);
+  }
+
+  /**
    * Create a new version of a relation with merged properties; an unchanged update is a no-op.
    *
    * @param id (string): the relation id.
@@ -275,6 +316,7 @@ export class Relations extends Resource {
   async update(id: string, options: RelationUpdateOptions = {}): Promise<Relation> {
     checkOptions("relations.update", options, UPDATE_KEYS);
     ops.validateOwnId("relation", id);
+    ops.requireNonNull(options, NULL_KEEPS);
     const args = updateArgs(options, this.redact);
     await this.graph.ensureReady();
     const { contradiction, caps } = this.graph.contradictionFor(null, this.graph.schema);
@@ -316,6 +358,7 @@ export class Relations extends Resource {
     const pairs = ops.splitUpdates(updates).map(([id, options]) => {
       checkOptions("relations.updateMany", options, UPDATE_KEYS);
       ops.validateOwnId("relation", id);
+      ops.requireNonNull(options, NULL_KEEPS);
       return [id as string, updateArgs(options as RelationUpdateOptions, this.redact)] as const;
     });
     if (!pairs.length) return [];
@@ -348,7 +391,7 @@ export class Relations extends Resource {
    * @param options ({ newest_first?: boolean }): newest_first (default true).
    * @return (Relation[]): the versions; throws NotFoundError when the id has none.
    */
-  async versions(id: string, options: { newest_first?: boolean } = {}): Promise<Relation[]> {
+  async versions(id: string, options: { newest_first?: boolean | undefined } = {}): Promise<Relation[]> {
     checkOptions("relations.versions", options, VERSIONS_KEYS);
     requireBool("newest_first", options.newest_first ?? true);
     ops.validateOwnId("relation", id);
@@ -362,11 +405,13 @@ export class Relations extends Resource {
   /**
    * End a relation at a time with nothing replacing it, retiring its current version and keeping its history.
    *
-   * Reads as_of or over a range after the end no longer return it, and it no longer holds a max_count slot. An insert that states it again with a later event time makes it current again.
+   * Reads as_of or over a range after the end no longer return it, and it no longer holds a max_count slot.
+   * If a future supersession already ends it earlier, the earlier retirement still applies. An insert that
+   * states it again with a later event time makes it current again.
    *
    * @param id (string): the relation id.
    * @param options (EndOptions): at, when the relation stopped being true, or null for now, and evidence for the end, recorded as update records it.
-   * @return (Relation): the ended version, with invalidated_at set to the end and no invalidated_by.
+   * @return (Relation): the ended version, bounded by an earlier supersession if present.
    */
   async end(id: string, options: EndOptions = {}): Promise<Relation> {
     checkOptions("relations.end", options, END_KEYS);

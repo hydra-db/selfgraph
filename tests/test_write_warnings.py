@@ -52,6 +52,8 @@ def test_empty_reads_explain_empty_graph_and_missing_matches():
     graph = fresh_graph("empty-reasons", level="light")
     assert run(graph.retrieve("nobody")).reason == "empty_graph"
     assert run(graph.search("nobody")).reason == "empty_graph"
+    [empty] = run(graph.check_answerable("who runs Acme")).missing_information
+    assert (empty.reason, empty.terms) == ("empty_graph", ["runs", "acme"])
     run(graph.entities.create("Ada", "Person"))
     assert run(graph.retrieve("unmatched")).reason == "no_seeds_matched"
     assert run(graph.search("unmatched")).reason == "no_matches"
@@ -64,7 +66,7 @@ def test_an_empty_namespace_names_one_that_differs_only_by_case_or_separators():
     run(held.entities.create("Ada", "Person"))
     empty = SelfGraph(store=held.store, namespace=held.namespace.lower().replace(".", " "))
     assert [i.model_dump() for i in run(empty.readiness()).lint] == [
-        {"code": "similar_namespace", "count": 1, "sample": [held.namespace]}
+        {"code": "similar_namespace", "severity": "warning", "count": 1, "sample": [held.namespace]}
     ]
     result = run(empty.retrieve("Ada"))
     assert (result.reason, to_jsonable(result)["similar"]) == ("empty_graph", [held.namespace])

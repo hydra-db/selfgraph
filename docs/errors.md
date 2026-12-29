@@ -42,18 +42,22 @@ raises one, since a caller that branches on the old code stops matching.
   (TypeScript `undefined`).
 - `hint`: how to repair the code, the first paragraph of its section below.
 - `retryable`: whether the same call can succeed when run again unchanged;
-  true only for a `TransientError`.
+  true for a `TransientError` and for `llm_rate_limited`.
 - `docs`: a link to the code's section below, at the installed release (tag
   `v<version>` for Python, `ts-v<version>` for TypeScript).
-- `agent_guide`: the absolute path of the same section in the copy of this page
+- `agent_guide` (TypeScript `agentGuide`): the absolute path of the same section in the copy of this page
   installed with the package, readable without a network:
   `<site-packages>/selfgraph/errors.md#<code>` for Python,
   `<node_modules>/@hydradb/selfgraph/errors.md#<code>` for TypeScript. Run from
   a source checkout, it points at the checkout's `docs/errors.md`. The
   package also installs `skill/SKILL.md` with task-specific references and examples.
+- In TypeScript, compare `error.code` rather than using `instanceof`: the ESM and
+  CommonJS builds each define their own classes, so an error thrown by one is
+  not an instance of the other's class.
 - `to_dict()` (TypeScript `toJSON()`): the fields above with the message and
   class name, as the MCP server returns them. `field` is left out when there
-  is none.
+  is none. TypeScript types the result as `ErrorFields`. `NotFoundError` and
+  `ConflictError` share the TypeScript class `ObjectError`.
 
 ```python
 from selfgraph import SelfGraphError
@@ -123,8 +127,10 @@ SDK's `embedder` option. Do not switch to another tier unless the user asks.
 #### `schema_required`
 
 Strict schema mode, exporting the schema, or suggesting what it lacks needs a
-schema. Pass one: the `schema` option, `--schema`, or a schema stored in the
-namespace. Do not switch to schema mode `warn` unless the user asks.
+schema. Pass one: the `schema` option, or `--schema` when you start the CLI or
+MCP server. Or store one in the namespace, which a graph or server opened later
+without a schema loads: the first write of a graph opened with a schema stores
+it. Do not switch to schema mode `warn` unless the user asks.
 
 #### `schema_violation`
 
@@ -326,6 +332,13 @@ message first, then this one.
 
 See [merge records and unmerge](resolution.md#merge-records-and-unmerge).
 
+#### `unfinished_move`
+
+An earlier merge or retype of this entity stopped part way, so its facts are split between two ids. Run the call named in the message again to finish it, then run this one.
+
+Only an auto-commit store (HydraDB, Kuzu, FalkorDB) can be left in this state. See
+[concurrency](backends.md#concurrency).
+
 #### `invalid_cursor`
 
 The cursor is malformed or does not match this listing. Restart the listing without a cursor, then pass its returned `next_cursor` unchanged with the same filters.
@@ -341,6 +354,16 @@ whose target is one of the offered entities, with a confidence and a reason.
 
 LLM extraction failed. The message carries the first failure. Check the LLM
 settings and the provider, then run the insert again.
+
+#### `llm_rate_limited`
+
+The LLM provider rate limited the calls or was overloaded, so every call
+failed. Wait a minute and run the same call again. If it keeps happening, lower
+the LLM `concurrency` or set `requests_per_minute`.
+
+`retryable` is true. It is raised only when every LLM call of the insert got a
+429, 503 or 529 reply after its retries; when some calls succeed, the failed
+ones are `extraction_partial_failure` warnings.
 
 #### `llm_auth_failed`
 
@@ -421,12 +444,15 @@ after a moment.
 
 #### `connection_lost`
 
-The connection to the server dropped during the call, as when a load balancer, NAT, or firewall closes an idle connection or the server restarts. Run the same call again; it opens a new connection.
+The connection to the server dropped during the call, as when a load balancer, NAT, or firewall closes an idle connection or the server restarts. Run the same call again; it opens a new connection. When the message says the write may already be stored, read it back first and run it again only if it is missing.
 
 A write that loses its connection is retried by the SDK first, like a
 `write_conflict`, so this code mostly reaches reads and raw Cypher. On a Bolt
-server (Neo4j, Memgraph) the lost transaction was rolled back. FalkorDB and
-HydraDB auto-commit each statement, so a write cut off part-way can be partly
+server (Neo4j, Memgraph) a transaction that loses its connection before the
+commit was rolled back. One that loses it while the commit runs may have been
+stored, since only the server's reply was lost, so SelfGraph does not retry it
+and the message says the write may already be stored. FalkorDB and HydraDB
+auto-commit each statement, so a write cut off part-way can be partly
 applied before the retry runs it again. On FalkorDB, SelfGraph first sends the
 cut-off statement once more and carries on from there, so a delete that already
 ran is not reported as `not_found`. It never sends raw Cypher twice.
@@ -502,8 +528,14 @@ The pg_hydradb graph is not registered, is paused, or this login cannot read its
 
 #### `write_too_large`
 
-A single node or edge row is larger than HydraDB accepts in one message. Split
-large property values or text. Do not cut data without asking the user.
+A write is larger than the store accepts. Split large property values or text,
+or the write into smaller calls. Do not cut data without asking the user.
+
+HydraDB takes a node or edge row in one message. Neo4j and Memgraph split a
+batch into statements of at most 8 MiB of rows and refuse a single row larger
+than that. A Neo4j server that runs out of transaction memory
+(`MemoryPoolOutOfMemoryError`) also raises this code, with the server's message
+naming the limit, and SelfGraph does not retry it.
 
 #### `internal_error`
 
@@ -531,6 +563,12 @@ name a value's type as JSON does (`string`, `number`, `boolean`, `null`, `array`
 | A NaN or infinite number | `<field> cannot hold NaN or Infinity; use a finite number or a string` |
 | Any other value JSON cannot hold, such as an instance of a class `Foo` | `<field> cannot hold Foo values; use plain JSON` |
 | A time outside years 1 to 9999 | `<field> is outside the representable datetime range` |
+
+In Python, the input models that go inside another one, such as `EntityInput`
+or `RelationInput`, are plain pydantic models: building one directly with a bad
+value raises pydantic's own `ValidationError`, not SelfGraph's. Pass the same
+values as dicts in `insert.facts`, or build an `Extraction` around them, to get
+SelfGraph's `ValidationError` with its `field`.
 
 ### LLM and prompts
 
@@ -564,6 +602,7 @@ message names the variable its provider package reads, such as
 |-----------|---------|
 | Using a closed graph | `StoreError: this SelfGraph is closed; create a new SelfGraph to keep using the store` |
 | A write still running 30 seconds after `close()` started | `StoreError: this SelfGraph was closed while a write was running and the write did not finish; run it again on a new SelfGraph` |
+| A read still running 30 seconds after `close()` started | `StoreError: this SelfGraph was closed while a read was running and the read did not finish; run it again on a new SelfGraph` |
 | Passing a closed store to a new graph (closing the last open graph on a store closes it) | `StoreError: this store is closed because its last SelfGraph closed or close() was called on it; open a new store` |
 
 ### Wording by surface
@@ -716,9 +755,11 @@ Unmerging restores it.
 
 #### `stored_kept`
 
-A source states other values for a decision that was written by hand, so the
-stored ones stayed. Ask the user which hold, and update the decision if the
-source is right.
+An insert gave a stored record other values and the stored ones stayed, because
+a decision was written by hand and a source states others, the record changed
+after the facts were exported, or the `core` tool profile cannot change a stored
+decision. Ask the user which hold, and update the record if the insert was
+right.
 
 #### `certified_kept`
 
@@ -785,8 +826,9 @@ one, since nothing is lost.
 #### `extraction_partial_failure`
 
 Some extraction calls or items failed, and the rest was inserted. The message
-names the failure, the source, and the chunk. Insert that chunk again once the
-cause is fixed.
+names the failure, the source, and the chunk. Once the cause is fixed, run the
+same insert again: it extracts the incomplete version again, so the failed
+chunks are retried.
 
 A failed extraction call is also logged at WARNING on the `selfgraph` logger.
 
@@ -823,10 +865,10 @@ still extracted.
 #### `source_skipped`
 
 `sync` skipped a directory or file that cannot be read, a file that is not
-valid UTF-8 or holds a NUL character, or a directory or file whose name is not
-valid UTF-8 or holds a control character, and left its sources as they are. Fix
-its permissions, save the file as UTF-8 text, or rename it, or narrow `--glob`
-to leave a file out.
+valid UTF-8 or holds a NUL character, a new file that is empty, or a directory
+or file whose name is not valid UTF-8 or holds a control character, and left
+its sources as they are. Fix its permissions, save the file as UTF-8 text, add
+text to it, or rename it, or narrow `--glob` to leave a file out.
 
 A directory that cannot be read is skipped with every file under it, and
 `--remove-missing` retires nothing in that run. So is a synced folder that a
@@ -936,6 +978,16 @@ first. The evidence's `alignment` is `exact`, or `normalized` when case or white
 differed. A quote that is not found is dropped with its chunk and offsets, and the
 warning gives the quote and the source id.
 
+#### `type_not_stored`
+
+No stored entity or relation has the type the call names, so nothing changed.
+Check the spelling against the closest stored type the message names, or list
+the types the graph holds.
+
+`maintenance.migrate_attributes` adds one when no stored entity has its type,
+and `maintenance.rename_type` when no stored entity, or relation with
+`kind="relation"`, has `old`. Types are compared ignoring letter case.
+
 ## Warnings and logging
 
 Warnings that are not errors go to a logger, never straight to stdout or stderr.
@@ -947,8 +999,13 @@ warnings in warn mode, maintenance summaries, and schema conversion notes.
 | Library | shown | hidden |
 | CLI | stderr | stderr |
 
-- **Python:** the standard `selfgraph` logger. Configure or silence it with
-  `logging.getLogger("selfgraph")`.
+- **Python:** the standard `selfgraph` logger and its children, one per module,
+  such as `selfgraph.retrieval` or `selfgraph.stores.kuzu`. Configure or silence
+  them all with `logging.getLogger("selfgraph")`, or one part with its child.
+  With no logging set up, warnings go to stderr as `selfgraph: <message>`. The
+  SDK leaves the settings of other loggers, such as `neo4j`, `mcp`, and
+  `litellm`, as they are. A graph dropped without `close()` emits a
+  `ResourceWarning` that names its store.
 - **TypeScript:** `setLogger(fn)` receives each `(message, level)`, with level
   `"warning"` or `"info"`. `setLogger(null)` silences it. `setLogger(undefined)`
   restores the default, which writes warnings to stderr as

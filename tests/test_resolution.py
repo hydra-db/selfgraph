@@ -132,6 +132,14 @@ def test_default_resolver_decisions():
     assert DefaultResolver(fuzzy=True).decide(candidate, other_type).target_id is None
 
 
+def test_fuzzy_scores_the_same_words_in_another_order_below_an_exact_match():
+    assert name_similarity("Wei Li", "Li Wei") == 0.92
+    fuzzy = DefaultResolver(fuzzy=True).decide(
+        EntityInput(type="Person", name="Wei Li"), [_entity("person:li-wei", "Person", "Li Wei")]
+    )
+    assert (fuzzy.target_id, fuzzy.confidence) == ("person:li-wei", 0.92)
+
+
 def test_resolver_arguments_are_validated():
     with pytest.raises(ValidationError):
         DefaultResolver(threshold=0)
@@ -220,6 +228,21 @@ def test_alias_merge_and_type_gating_with_and_without_schema():
     up = run(g.insert.facts({"entities": [{"type": "Person", "name": "Linus"}]}))
     assert [m.survivor_id for m in up.merges] == [entity_id("Manager", "Linus Torvalds")]
     assert run(g.insert.facts({"entities": [{"type": "Manager", "name": "Ken"}]})).merges == []
+
+
+def test_a_merge_record_says_which_names_or_external_id_matched():
+    g = fresh_graph("res", resolver="default")
+    _seed(g, {"type": "Company", "name": "International Business Machines", "aliases": ["IBM", "Big Blue"]})
+    _seed(g, {"type": "Company", "name": "Globex", "external_ids": {"crm": "42"}})
+    res = run(g.insert.facts({"entities": [{"type": "Company", "name": "Big Blue", "aliases": ["IBM"]}]}))
+    assert [(m.reason, m.confidence, m.matched) for m in res.merges] == [("alias", 0.95, ["Big Blue", "Big Blue"])]
+    assert run(g.entities.merges(res.merges[0].survivor_id)).items[0].matched == ["Big Blue", "Big Blue"]
+    res = run(g.insert.facts({"entities": [{"type": "Company", "name": "Initrode", "external_ids": {"crm": "42"}}]}))
+    assert [(m.reason, m.matched) for m in res.merges] == [("external_id", ["crm=42"])]
+    g = fresh_graph("res", resolver="fuzzy")
+    _seed(g, {"type": "Person", "name": "Jonathan Smith"})
+    res = run(g.insert.facts({"entities": [{"type": "Person", "name": "Jonathon Smith"}]}))
+    assert [(m.reason, m.matched) for m in res.merges] == [("similarity", ["Jonathon Smith", "Jonathan Smith"])]
 
 
 def test_484_fuzzy_keeps_plus_and_sharp_names_apart():
@@ -1211,9 +1234,9 @@ def test_id_derivation_merges_and_the_name_never_repeats_as_an_alias():
     names.append({"type": "Company", "name": "Acme", "aliases": ["acme inc", "Acme Inc ", "Acme Corp"]})
     run(g.insert.facts({"entities": names}))
     [acme] = run(g.entities.list()).items
-    assert (acme.id, acme.name, acme.aliases) == ("company:acme", "Acme Inc", ["Acme Corp", "ACME", "Acme"])
+    assert (acme.id, acme.name, acme.aliases) == ("company:acme", "Acme Inc", ["Acme Corp", "ACME"])
     updated = run(g.entities.update(acme.id, name="Acme Corp", aliases=["ACME INC"]))
-    assert updated.aliases == ["ACME", "Acme", "ACME INC"]
+    assert updated.aliases == ["ACME", "ACME INC"]
     created = run(g.entities.create("Globex", "Company", aliases=["globex", "Globex Ltd"]))
     assert created.aliases == ["Globex Ltd"]
 

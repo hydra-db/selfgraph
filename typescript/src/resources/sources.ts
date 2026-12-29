@@ -9,23 +9,22 @@ import { quoteCheck } from "../provenance.js";
 import { type Redact, type Redactor, redactor } from "../redact.js";
 import { checkOptions, keysOf, parseTime, requireBool, requireStr, typeName } from "../validate.js";
 import { Resource } from "./common.js";
-import { requireNotFuture } from "./maintenance.js";
 
 export interface SourceListOptions {
-  cursor?: string | null;
-  limit?: number;
+  cursor?: string | null | undefined;
+  limit?: number | undefined;
 }
 
 export interface SourceCheckQuotesOptions {
-  redact?: Redact | null;
+  redact?: Redact | null | undefined;
 }
 
 export interface SourceRetireOptions {
-  at?: DateTimeInput | null;
+  at?: DateTimeInput | null | undefined;
 }
 
 export interface SourceEraseOptions {
-  dry_run?: boolean;
+  dry_run?: boolean | undefined;
 }
 
 const LIST_KEYS = keysOf<SourceListOptions>({ cursor: true, limit: true });
@@ -102,7 +101,7 @@ export class Sources extends Resource {
     requireStr("source_id", sourceId);
     const known = now();
     const at = parseTime(options.at, "at") ?? known;
-    requireNotFuture("at", at, "retire a source at");
+    ops.requireNotFuture("at", at, "retire a source at");
     const { contradiction: mode, caps } = this.graph.contradictionFor(null, this.graph.schema);
     const settle = mode === "supersede" ? caps : null;
     const removed = await this.graph.write((tx, ns) => ops.retireSource(tx, ns, sourceId, at, known, settle));
