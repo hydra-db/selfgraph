@@ -73,6 +73,7 @@ export const OPERATIONS = new Set([
   "export_snapshot",
   "find_path",
   "import_snapshot",
+  "insert.build_facts",
   "insert.extract",
   "insert.facts",
   "insert.sync",

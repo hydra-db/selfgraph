@@ -9,9 +9,10 @@ import re
 import sys
 import time
 from collections.abc import Awaitable, Callable, Iterator, Mapping
-from typing import TypeVar
+from typing import TypeVar, cast
 from urllib.parse import urlsplit
 
+from .._redact import Redactor, redactor
 from .._telemetry import _state as _telemetry_state
 from .._tracing import add_usage
 from ..errors import (
@@ -272,16 +273,20 @@ def _address(base_url: str | None) -> str:
     return f"{host}:{port}" if host and port else host
 
 
-def summarize_error(exc: BaseException, base_url: str | None = None) -> str:
+def summarize_error(exc: BaseException, base_url: str | None = None, rules: Redactor | None = None) -> str:
     """Summarize an error as ``ErrorType: first line``, unwrapping retries, masking a base_url, and capping the length.
+
+    Secrets are masked before the cut, which could leave a part of a key that no pattern finds.
 
     A refused, reset, or unreachable connection is summarized as its root cause and the base_url's host and port. An
     error the built-in client raised ends with the number of tries.
 
     @param exc (BaseException): the error.
     @param base_url (str | None): the LLM base_url, whose credentials are masked wherever the provider quotes it.
+    @param rules (Redactor | None): what masks secrets, or None for the shared patterns.
     @return (str): the one-line summary.
     """
+    masker = cast(Redactor, rules or redactor(True))
     err = exc
     for err in _causes(exc):
         if not getattr(err, "failed_attempts", None):
@@ -290,9 +295,10 @@ def summarize_error(exc: BaseException, base_url: str | None = None) -> str:
     if failure:
         text = f"{failure} {where}" if (where := _address(base_url)) else failure
     else:
-        line = next((line.strip() for line in _ANSI.sub("", str(err)).splitlines() if line.strip()), "")
+        said = masker.mask(_ANSI.sub("", str(err)))[0]
+        line = next((line.strip() for line in said.splitlines() if line.strip()), "")
         if not line or _DANGLING.search(line):
-            line = _ANSI.sub("", error_reason(err))
+            line = masker.mask(_ANSI.sub("", error_reason(err)))[0]
         text = redact_urls(redact_uri(f"{type(err).__name__}: {line}", base_url))
         text = text if len(text) <= _SUMMARY_LIMIT else text[: _SUMMARY_LIMIT - 3] + "..."
     tries = getattr(exc, "llm_tries", None)

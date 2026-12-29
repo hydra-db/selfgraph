@@ -7519,10 +7519,10 @@ async function markdownChunking(graph: SelfGraph): Promise<unknown> {
  * @return (Promise<unknown>): each insert's version and warnings, the chunks a non-default size stores, and the errors.
  */
 /**
- * Save texts without their facts, list them, refuse what a later extraction would lose, then insert them again.
+ * Save texts without their facts, list them, refuse what a build would lose, then build them.
  *
  * @param graph (SelfGraph): the graph whose store holds the isolated case.
- * @return (Promise<object>): the marks each save stores, what waits, what the second insert leaves, and the errors.
+ * @return (Promise<object>): the marks each save stores, what waits and what a build returns and leaves, and the errors.
  */
 async function factsLater(graph: SelfGraph): Promise<unknown> {
   const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_facts_later`, extraction: "regex" });
@@ -7545,13 +7545,16 @@ async function factsLater(graph: SelfGraph): Promise<unknown> {
     ];
   }
   const waiting = (await g.insert.waiting()).map((w) => [w.source_id, w.source_version, w.state, w.error]);
-  for (const [source_id, text, options] of saves.slice(0, 2)) await g.insert.text(text, { source_id, ...options });
+  const built = await g.insert.buildFacts();
   const after = await g.store.matchNodes(g.namespace, "SourceVersion", {});
   const relations = (await g.relations.list()).items.map((r) => [r.id, r.revision, r.source_count] as const);
+  const off = new SelfGraph(g.store, { namespace: g.namespace, extraction: "off" });
   return toJsonable({
     marks,
     waiting,
-    left: (await g.insert.waiting()).map((w) => w.source_id),
+    built: built.sources.map((s) => [s.source_id, s.status, s.source_version]),
+    warnings: built.warnings.map((w) => [w.code, w.source_id]),
+    left: await g.insert.waiting(),
     relations: relations.sort((a, b) => comparePy(a[0], b[0])),
     after: after
       .map((v) => [v.id as string, v.facts_state ?? null, v.incomplete ?? null, v.facts_json ?? null] as const)
@@ -7561,6 +7564,9 @@ async function factsLater(graph: SelfGraph): Promise<unknown> {
       await errorOf(() => g.insert.text("a", { source_id: "a", facts: "later", schema_mode: "warn" })),
       await errorOf(() => g.insert.text("a", { source_id: "a", facts: "later", resolver: "exact" })),
       await errorOf(() => g.insert.text("a", { source_id: "a", facts: "later", extraction: "regex" })),
+      await errorOf(() => g.insert.buildFacts({ limit: 0 })),
+      await errorOf(() => g.insert.buildFacts({ retry_failed: 1 as never })),
+      await errorOf(() => off.insert.buildFacts()),
     ],
   });
 }

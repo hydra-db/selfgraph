@@ -14,12 +14,7 @@ const ONE_CITY = {
   relations: [{ type: "LEADS_TO", from: { types: ["Team"], max_count: 1 } }],
 };
 
-const finish = async (graph: SelfGraph, limit: number | null) => {
-  for (const saved of (await graph.insert.waiting()).slice(0, limit ?? undefined)) {
-    const passage = await graph.store.getNode(graph.namespace, "Chunk", `${saved.source_version}:chunk:0`);
-    await graph.insert.text(passage!.text as string, { source_id: saved.source_id });
-  }
-};
+const finish = async (graph: SelfGraph, limit: number | null) => void (await graph.insert.buildFacts({ limit }));
 
 /** The facts of a text of the shared cases, dated with the mark when there is one. */
 function stated(text: string[], mark?: string) {

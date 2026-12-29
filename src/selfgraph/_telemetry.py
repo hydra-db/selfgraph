@@ -74,6 +74,7 @@ OPERATIONS = frozenset(
         "import_snapshot",
         "insert.extract",
         "insert.waiting",
+        "insert.build_facts",
         "insert.facts",
         "insert.sync",
         "insert.text",

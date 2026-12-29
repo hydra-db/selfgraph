@@ -159,6 +159,7 @@ class _SyncInsert(_SyncResource):
     facts = _sync(Insert.facts)
     extract = _sync(Insert.extract)
     waiting = _sync(Insert.waiting)
+    build_facts = _sync(Insert.build_facts)
     upsert_text = text
     upsert_facts = facts
 

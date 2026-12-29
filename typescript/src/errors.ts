@@ -195,6 +195,8 @@ export const WARNING_HINTS: Readonly<Record<string, string>> = {
     "The built-in regex extractor finds names by their capital letters, so it skipped text in a script without them, such as Chinese, Japanese, Arabic, or Hindi. Configure an LLM to extract names from that text.",
   source_skipped:
     "`sync` skipped a directory or file that cannot be read, a file that is not valid UTF-8 or holds a NUL character, a new file that is empty, or a directory or file whose name is not valid UTF-8 or holds a control character, and left its sources as they are. Fix its permissions, save the file as UTF-8 text, add text to it, or rename it, or narrow `--glob` to leave a file out.",
+  facts_failed:
+    "`insert.build_facts` could not extract the facts of a source, so the source keeps its text and its passages but none of its facts. The message names the source and the failure. Fix the cause, then call `insert.build_facts` with `retry_failed` set; without it, a failed source is left out.",
   source_failed:
     "`insert.sync` could not sync a source, so it was left as it is and `remove_missing` retired nothing in that call. The message names the source and the failure. Sync again once the cause is fixed.",
   folder_conflict:

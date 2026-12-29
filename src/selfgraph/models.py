@@ -1167,10 +1167,10 @@ class WaitingSource(BaseModel):
     source_id: str = Field(description="The id of the source.")
     source_version: str = Field(description="The version whose facts are not built.")
     state: Literal["waiting", "failed"] = Field(
-        description="waiting for its first extraction, or failed when a part of the last one failed."
+        description="waiting for `insert.build_facts`, or failed, which it repeats only with `retry_failed`."
     )
     since: datetime = Field(description="When `insert.text` saved the text.")
-    error: str | None = Field(default=None, description="Why the last extraction failed, when it is known.")
+    error: str | None = Field(default=None, description="Why the last build of a failed source failed.")
 
 
 class CodeLimits(BaseModel):
