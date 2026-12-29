@@ -19,7 +19,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, extname, join, normalize, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, normalize, resolve, sep } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import type { Command, OptionValues } from "@commander-js/extra-typings";
@@ -997,19 +997,20 @@ function exportedNotes(directory: string): Map<string, unknown> {
 }
 
 /**
- * Resolve a path through every link it and its folders follow, even when its tail does not exist yet.
+ * Resolve a path through every link it and its folders follow, even when its tail does not exist yet. A ".." in a link goes up from the real folder before it, as the file system does it, so no path is normalized as text.
  *
  * @param path (string): the path to resolve.
  * @return (string): the real path a write to it would reach.
  */
 function realTarget(path: string): string {
   try {
-    return realpathSync(path);
+    return realpathSync.native(path);
   } catch (exc) {
     if ((exc as NodeJS.ErrnoException).code !== "ENOENT") throw exc;
   }
   if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
-    return realTarget(resolve(dirname(path), readlinkSync(path)));
+    const link = readlinkSync(path);
+    return realTarget(isAbsolute(link) ? link : dirname(path) + sep + link);
   }
   const parent = dirname(path);
   return parent === path ? path : join(realTarget(parent), basename(path));
@@ -1055,7 +1056,7 @@ async function exportObsidian(g: SelfGraph, directory: string, force: boolean) {
       );
     }
     mkdirSync(directory, { recursive: true });
-    const root = realpathSync(directory);
+    const root = realpathSync.native(directory);
     for (const path of [...notes.keys(), VAULT_MANIFEST]) {
       if (!inside(realTarget(join(directory, path)), root)) {
         throw new ValidationError(
@@ -1069,7 +1070,8 @@ async function exportObsidian(g: SelfGraph, directory: string, force: boolean) {
     for (const path of [...recorded.keys()].filter((p) => !notes.has(p)).sort(comparePy)) {
       const target = join(directory, path);
       try {
-        if (!inside(realpathSync(dirname(target)), root) || !lstatSync(target, { throwIfNoEntry: false })) continue;
+        if (!inside(realpathSync.native(dirname(target)), root) || !lstatSync(target, { throwIfNoEntry: false }))
+          continue;
         const digest = noteDigest(target);
         if (digest === null || digest !== recorded.get(path)) {
           edited.set(path, digest);

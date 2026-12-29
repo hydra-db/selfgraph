@@ -651,6 +651,30 @@ describe("built CLI against Kuzu", () => {
     expect(existsSync(join(base, "missing.md"))).toBe(false);
   });
 
+  it("follows a link that goes up from another link as the file system does when it exports", () => {
+    const ns = ["--namespace", "cli_export_up"];
+    seed(ns, "Ann");
+    for (const planted of ["existing", "dangling", "stale"]) {
+      const outer = join(dir, `up-${planted}`);
+      const vault = join(outer, "vault");
+      for (const folder of [join(outer, "sub"), join(outer, "notes"), join(vault, "notes")])
+        mkdirSync(folder, { recursive: true });
+      symlinkSync(join(outer, "sub"), join(vault, "mid"), "dir");
+      if (planted !== "dangling") writeFileSync(join(outer, "notes/Ann.md"), "precious");
+      if (planted === "stale") {
+        symlinkSync("mid/../notes", join(vault, "link"), "dir");
+        const notes = { "link/Ann.md": sha256("precious") };
+        writeFileSync(join(vault, ".selfgraph-export.json"), JSON.stringify({ notes }));
+      } else symlinkSync("mid/../notes/Ann.md", join(vault, "Ann.md"));
+
+      const result = cli([...kuzu, ...ns, "export", "obsidian", vault, "--force"]);
+
+      expect([planted, result.code]).toEqual([planted, planted === "stale" ? 0 : 2]);
+      if (planted === "dangling") expect(existsSync(join(outer, "notes/Ann.md"))).toBe(false);
+      else expect(readFileSync(join(outer, "notes/Ann.md"), "utf8")).toBe("precious");
+    }
+  });
+
   it("keeps proto and nested source metadata keys in diff JSON", async () => {
     const namespace = "cli_diff_proto";
     const text = '{"__proto__":"literal","nested":[{"__proto__":{"kept":true},"sibling":"kept"}]}';
