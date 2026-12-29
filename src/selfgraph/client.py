@@ -1901,20 +1901,24 @@ class SelfGraph:
                     with span("selfgraph.write.lock"):
                         tx = await stack.enter_async_context(self.store.transaction())
                     await stack.enter_async_context(_ops.claim_scope())
+                    expected = track[0] if track else None
                     ok = (
-                        bool(track[1] and await _ops.write_generation(tx, self.namespace) == track[0])
+                        bool(track[1] and await _ops.write_generation(tx, self.namespace) == expected)
                         if track
                         else False
                     )
                     if bump and getattr(self.store, "lock_refreshes_reads", True) is False:
-                        await _ops.bump_write_generation(tx, self.namespace)
+                        slot, tok = await _ops.bump_write_generation(tx, self.namespace)
+                        expected = _ops._apply_gen(expected, slot, tok) if track else expected
                     await self._save_schema(tx)
                     result = await fn(tx)
                     if bump:
-                        await _ops.bump_write_generation(tx, self.namespace)
-                    next_gen = await _ops.write_generation(tx, self.namespace) if track else None
+                        if track and ok:
+                            ok = await _ops.write_generation(tx, self.namespace) == expected
+                        slot, tok = await _ops.bump_write_generation(tx, self.namespace)
+                        expected = _ops._apply_gen(expected, slot, tok) if track else expected
                 if track is not None:
-                    track[0], track[1], track[2] = next_gen, ok, True
+                    track[0], track[1], track[2] = expected, ok, True
                 self._schema_unsaved = False
                 return result
             except TransientError as exc:

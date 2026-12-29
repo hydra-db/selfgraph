@@ -5,6 +5,7 @@ import { version } from "../../package.json";
 import type { GraphAccess } from "../access.js";
 import { ValidationError } from "../errors.js";
 import { dumps } from "../internal/json.js";
+import { log } from "../internal/log.js";
 import { packageRequire } from "../internal/optional.js";
 import { comparePy, utf8 } from "../internal/py.js";
 import { L_CODE_INDEX } from "../labels.js";
@@ -30,6 +31,12 @@ function pkgVer(pkgName: string, target: string): string {
   } catch {
     return "";
   }
+}
+
+/** Memoize parser availability per language for one run. @return ((language: string) => boolean): cached checker. */
+export function memoAvailable(): (language: string) => boolean {
+  const seen = new Map<string, boolean>();
+  return (lang: string) => seen.get(lang) ?? seen.set(lang, parse.available(lang)).get(lang)!;
 }
 
 /** Fingerprint installed tree-sitter runtime and grammars. @param check ((language: string) => boolean): availability. @return ([string, string][]): versions. */
@@ -81,10 +88,11 @@ export function indexHash(
 function validResult(v: unknown): v is CodeIndexResult {
   const r = v && typeof v === "object" ? (v as Record<string, unknown>) : null;
   const t = r?.totals as Record<string, unknown> | undefined;
-  const ok =
-    r && [r.roots, r.files, r.skipped, r.notices, r.warnings].every(Array.isArray) && typeof r.ignored === "number";
   return Boolean(
-    ok && typeof t?.entities === "number" && typeof t?.relations === "number" && t.files && typeof t.files === "object",
+    r &&
+      [r.roots, r.files, r.skipped, r.notices, r.warnings].every(Array.isArray) &&
+      [r.ignored, t?.entities, t?.relations].every((x) => typeof x === "number") &&
+      [t?.files, t?.skipped_by_reason, t?.calls].every((x) => Boolean(x && typeof x === "object")),
   );
 }
 
@@ -95,22 +103,19 @@ async function readState(
   generation: string | null,
 ): Promise<CodeIndexResult | null> {
   const node = await store.getNode(ns, L_CODE_INDEX, L_CODE_INDEX);
-  if (node === null || node.hash !== expectedHash || node.generation !== (generation ?? "")) return null;
-  const chunks = node.chunks ?? 0;
-  if (typeof chunks !== "number" || !Number.isInteger(chunks) || chunks < 0) return null;
+  const chunks = node?.chunks ?? 0;
+  const badMeta = !node || node.hash !== expectedHash || node.generation !== (generation ?? "");
+  if (badMeta || typeof chunks !== "number" || !Number.isInteger(chunks) || chunks < 0) return null;
   let raw: unknown = node.payload;
   if (chunks > 0) {
-    const pub = node.pub;
-    if (typeof pub !== "string" || !pub) return null;
-    const ids = Array.from({ length: chunks }, (_, i) => `${L_CODE_INDEX}:${i}`);
-    const rows = await ops.nodesById(store, ns, L_CODE_INDEX, ids);
+    const pub = typeof node.pub === "string" && node.pub ? node.pub : null;
+    const ids = pub ? Array.from({ length: chunks }, (_, i) => `${L_CODE_INDEX}:${i}`) : [];
+    const rows = pub ? await ops.nodesById(store, ns, L_CODE_INDEX, ids) : new Map();
     const parts = ids.map((cid) => (rows.get(cid)?.pub === pub ? rows.get(cid)?.data : undefined));
-    if (parts.some((p) => typeof p !== "string")) return null;
-    raw = parts.join("");
+    raw = pub && parts.every((p) => typeof p === "string") ? parts.join("") : null;
   }
-  if (typeof raw !== "string") return null;
   try {
-    const parsed: unknown = JSON.parse(raw);
+    const parsed: unknown = typeof raw === "string" ? JSON.parse(raw) : null;
     return validResult(parsed) ? parsed : null;
   } catch {
     return null;
@@ -129,24 +134,20 @@ export async function checkCache(
   if (graph.store.seedCandidates) return ["", null, null];
   await graph.ensureReady();
   const langs = Array.isArray(meta.languages) ? [...new Set(meta.languages as string[])].sort(comparePy) : null;
-  const rawCfgs = Array.isArray(meta.configs) ? (meta.configs as Record<string, string>[]) : [];
-  const cfgs = rawCfgs.map((c) => Object.entries(c).sort(([a], [b]) => comparePy(a, b)));
-  const skey = graph.schema === null ? "" : dumps(graph.schema);
-  const env: Record<string, unknown> = { ...meta, version, languages: langs, configs: cfgs };
-  env.grammars = grammarVersions(check);
-  env.schema = [skey, graph.schemaMode];
+  const cfgs = ((meta.configs as Record<string, string>[] | undefined) ?? []).map((c) =>
+    Object.entries(c).sort(([a], [b]) => comparePy(a, b)),
+  );
+  const schema = [graph.schema === null ? "" : dumps(graph.schema), graph.schemaMode];
+  const env = { ...meta, version, languages: langs, configs: cfgs, grammars: grammarVersions(check), schema };
   const digest = indexHash(env, found, commits);
   const [gen, hit] = await graph.read(async (store, ns) => {
     const token = await ops.writeGeneration(store, ns);
     return [token, await readState(store, ns, digest, token)] as const;
   });
-  if (hit !== null) {
-    for (const k of ["entities", "relations"] as const) {
-      if (hit.totals[k] > bounds[k]) {
-        throw new ValidationError(
-          `code index exceeds ${bounds[k]} ${k}; index a narrower folder or raise the ${k} limit`,
-        );
-      }
+  for (const k of hit ? (["entities", "relations"] as const) : []) {
+    if (hit!.totals[k] > bounds[k]) {
+      const msg = `code index exceeds ${bounds[k]} ${k}; index a narrower folder or raise the ${k} limit`;
+      throw new ValidationError(msg);
     }
   }
   return [digest, gen, hit];
@@ -164,35 +165,30 @@ export async function saveCache(
     .filter((f) => f.status !== "removed")
     .map((f) => ({ ...f, status: "unchanged", source_diff: null }));
   if (!digest || !continuous || (!counts[0] && !wrote) || kept.length !== counts[1]) return;
-  if (!wrote && (await graph.read((store) => graph.schemaPending(store)))) return;
-  const ents = kept.reduce((s, f) => s + f.entities, 0);
-  const rels = kept.reduce((s, f) => s + f.relations, 0);
-  const fCounts = { added: 0, updated: 0, unchanged: kept.length, removed: 0 };
-  const totals = { files: fCounts, skipped: result.skipped.length, entities: ents, relations: rels, retired: 0 };
-  const raw = JSON.stringify({
-    ...result,
-    files: kept,
-    warnings: result.warnings.filter((w) => w.code === "grammar_missing"),
-    totals,
-  });
-  const n = raw.length > CHUNK_CHARS ? Math.ceil(raw.length / CHUNK_CHARS) : 0;
-  const pieces = Array.from({ length: n }, (_, i) => raw.slice(i * CHUNK_CHARS, (i + 1) * CHUNK_CHARS));
-  const pub = randomBytes(16).toString("hex");
-  const k = L_CODE_INDEX;
-  await graph.write(async (tx, ns) => {
-    if ((await ops.writeGeneration(tx, ns)) !== expected) return;
-    const prev = (await tx.getNode(ns, k, k))?.chunks;
-    const old = typeof prev === "number" && Number.isInteger(prev) && prev > 0 ? prev : 0;
-    const rows: [string, Record<string, unknown>][] = pieces.map((data, i) => [
-      `${k}:${i}`,
-      { id: `${k}:${i}`, pub, data },
-    ]);
-    if (rows.length) await tx.upsertNodes(ns, k, rows);
-    const doc = { id: k, hash: digest, generation: expected ?? "", pub, chunks: pieces.length };
-    await tx.upsertNode(ns, k, k, { ...doc, payload: pieces.length ? "" : raw });
-    if (old > pieces.length) {
-      const stale = Array.from({ length: old - pieces.length }, (_, i) => `${k}:${pieces.length + i}`);
-      await tx.deleteNodes(ns, k, stale);
-    }
-  }, false);
+  try {
+    if (!wrote && (await graph.read((store) => graph.schemaPending(store)))) return;
+    const files = { added: 0, updated: 0, unchanged: kept.length, removed: 0 };
+    const [entities, relations] = [kept.reduce((s, x) => s + x.entities, 0), kept.reduce((s, x) => s + x.relations, 0)];
+    const totals = { ...result.totals, files, entities, relations, retired: 0 };
+    const warnings = result.warnings.filter((w) => w.code === "grammar_missing");
+    const raw = JSON.stringify({ ...result, files: kept, warnings, totals });
+    const n = raw.length > CHUNK_CHARS ? Math.ceil(raw.length / CHUNK_CHARS) : 0;
+    const [pub, k] = [randomBytes(16).toString("hex"), L_CODE_INDEX];
+    await graph.write(async (tx, ns) => {
+      if ((await ops.writeGeneration(tx, ns)) !== expected) return;
+      const prev = (await tx.getNode(ns, k, k))?.chunks;
+      const old = typeof prev === "number" && Number.isInteger(prev) && prev > 0 ? prev : 0;
+      const rows = Array.from({ length: n }, (_, i): [string, Record<string, unknown>] => [
+        `${k}:${i}`,
+        { id: `${k}:${i}`, pub, data: raw.slice(i * CHUNK_CHARS, (i + 1) * CHUNK_CHARS) },
+      ]);
+      if (rows.length) await tx.upsertNodes(ns, k, rows);
+      const doc = { id: k, hash: digest, generation: expected ?? "", pub, chunks: n, payload: n ? "" : raw };
+      await tx.upsertNode(ns, k, k, doc);
+      const stale = old > n ? Array.from({ length: old - n }, (_, i) => `${k}:${n + i}`) : [];
+      if (stale.length) await tx.deleteNodes(ns, k, stale);
+    }, false);
+  } catch (err) {
+    log(`code.index cache save failed; returning index result: ${err instanceof Error ? err.message : String(err)}`);
+  }
 }

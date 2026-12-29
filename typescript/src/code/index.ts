@@ -57,7 +57,7 @@ import { checkRoots, limitsOf, walk } from "./files.js";
 import { COMMIT_SOURCE, withUserConfig, workTreeCommit } from "./git.js";
 import { ignored, parseRules } from "./ignore.js";
 import { LANGUAGES, languageFor } from "./languages.js";
-import type { FileModel, ResolvedEdge, SourceFile } from "./model.js";
+import type { FileModel, ResolvedEdge } from "./model.js";
 import * as parse from "./parse.js";
 import { withRoots } from "./remote.js";
 import { resolve } from "./resolve.js";
@@ -369,27 +369,6 @@ function takenSkip(path: string): CodeSkip {
   return { path, reason: "source_taken", message };
 }
 
-/**
- * Parse walked files in order, recording unparsable selected files as skips.
- *
- * @param files (readonly SourceFile[]): the walked source files.
- * @param skipped (CodeSkip[]): the run's skipped files, appended to.
- * @return (Promise<FileModel[]>): the parsed file models.
- */
-async function parseAll(files: readonly SourceFile[], skipped: CodeSkip[]): Promise<FileModel[]> {
-  const parsed: FileModel[] = [];
-  for (const source of files) {
-    try {
-      parsed.push(await parse.parseFile(source));
-    } catch {
-      if (!source.context) {
-        skipped.push({ path: source.source_id, reason: "unparsable", message: "the parser could not read it" });
-      }
-    }
-  }
-  return parsed;
-}
-
 export class Code {
   constructor(
     private readonly graph: GraphAccess,
@@ -670,26 +649,37 @@ export class Code {
       if (remote.has(path)) prefixes[i] = `${remote.get(path)}/`;
     }
     const indexes = scipIndexes(options.scip);
-    const indexed = selected !== null ? new Set((await this.indexed()).values()) : undefined;
-    const seen = new Map<string, boolean>();
-    const available = (lang: string) => seen.get(lang) ?? seen.set(lang, parse.available(lang)).get(lang)!;
+    const indexed = await this.indexedPaths(selected);
+    const available = cache.memoAvailable();
     const found = await walk(real, prefixes, { languages: selected, patterns, limits: bounds, available, indexed });
     const commits = withUserConfig((config) => real.map((root) => workTreeCommit(root, config)));
     const outRoots = real.map((path) => remote.get(path) ?? path);
-    const meta = {
-      roots: outRoots,
-      prefixes,
-      languages: selected,
-      patterns,
-      remove_missing: removeMissing,
-      configs: found.configs,
-    };
-    const [digest, genBefore, hit] = await cache.checkCache(this.graph, meta, found, commits, bounds, available);
+    const cfg = { roots: outRoots, prefixes, languages: selected, patterns, remove_missing: removeMissing };
+    const [digest, genBefore, hit] = await cache.checkCache(
+      this.graph,
+      { ...cfg, configs: found.configs },
+      found,
+      commits,
+      bounds,
+      available,
+    );
     if (hit !== null) return hit;
     const stored = await this.indexed();
     const skipped: CodeSkip[] = [...found.skipped];
     const notices: CodeNotice[] = [...found.notices];
-    const parsed = await parseAll(found.files, skipped);
+    const parsed: FileModel[] = [];
+    for (const source of found.files) {
+      let model: FileModel;
+      try {
+        model = await parse.parseFile(source);
+      } catch {
+        if (!source.context) {
+          skipped.push({ path: source.source_id, reason: "unparsable", message: "the parser could not read it" });
+        }
+        continue;
+      }
+      parsed.push(model);
+    }
     const chosen = parsed.filter((model) => !model.source.context);
     const ids = chosen.map((model) => model.source.source_id);
     const taken = await this.graph.read((store, ns) => takenSources(store, ns, ids, "target_id", [...stored.keys()]));
@@ -752,13 +742,14 @@ export class Code {
       warnings,
       totals: totalsOf(files, skipped, calls),
     };
-    await cache.saveCache(
-      this.graph,
-      [digest, track[0], track[1], track[2]],
-      [found.files.length, facts.length],
-      result,
-    );
+    const counts = [found.files.length, facts.length] as const;
+    await cache.saveCache(this.graph, [digest, track[0], track[1], track[2]], counts, result);
     return result;
+  }
+
+  /** Return stored file paths when filtering languages. @param selected (readonly string[] | null): languages. @return (Promise<Set<string> | undefined>): paths. */
+  private async indexedPaths(selected: readonly string[] | null): Promise<Set<string> | undefined> {
+    return selected !== null ? new Set((await this.indexed()).values()) : undefined;
   }
 
   /**

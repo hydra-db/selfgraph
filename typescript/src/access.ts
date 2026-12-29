@@ -25,6 +25,7 @@ import { openSpan, traced } from "./internal/tracing.js";
 import { type LLMTasks, taskCap } from "./llm/tasks.js";
 import type { InsertWarning } from "./models.js";
 import {
+  applyGen,
   bumpWriteGeneration,
   type RelationCap,
   type ScheduleHeld,
@@ -73,9 +74,17 @@ function warnUnisolated(store: GraphStore): void {
   );
 }
 
-/** Read write generation when a tracker is active. @param tx (GraphPrimitives): tx. @param ns (string): ns. @param track (GenTrack | undefined): tracker. @return (Promise<string | null>): generation. */
-function trackGen(tx: GraphPrimitives, ns: string, track: GenTrack | undefined): Promise<string | null> {
-  return track ? writeGeneration(tx, ns) : Promise.resolve(null);
+/** Bump a generation slot and update the tracked generation when continuity holds. @param tx (GraphPrimitives): tx. @param ns (string): ns. @param track (GenTrack | undefined): tracker. @param cur ([string | null, boolean]): generation and continuity. @param check (boolean): re-read generation before bumping. @return (Promise<[string | null, boolean]>): updated state. */
+async function stepGen(
+  tx: GraphPrimitives,
+  ns: string,
+  track: GenTrack | undefined,
+  [expected, ok]: [string | null, boolean],
+  check = true,
+): Promise<[string | null, boolean]> {
+  const stillOk = check && track && ok ? (await writeGeneration(tx, ns)) === expected : ok;
+  const [slot, tok] = await bumpWriteGeneration(tx, ns);
+  return [track ? applyGen(expected, slot, tok) : expected, stillOk];
 }
 
 const CLOSED_MESSAGE = "this SelfGraph is closed; create a new SelfGraph to keep using the store";
@@ -521,26 +530,27 @@ export class GraphAccess {
     for (let attempt = 0; ; attempt++) {
       const locked = await openSpan("selfgraph.write.lock");
       try {
-        let nextGen: string | null = null;
+        let expected: string | null = null;
         let ok = false;
         const written = await this.store.transaction((tx) =>
           withClaims(() => {
             locked();
             const found: InsertWarning[] = [];
             return activeWriteWarnings.run(found, async () => {
-              const cur = await trackGen(tx, this.namespace, track);
-              ok = Boolean(track?.[1] && cur === track[0]);
-              if (bumps && this.store.lockRefreshesReads === false) await bumpWriteGeneration(tx, this.namespace);
+              expected = track ? track[0] : null;
+              ok = Boolean(track?.[1] && (await writeGeneration(tx, this.namespace)) === expected);
+              if (bumps && this.store.lockRefreshesReads === false) {
+                [expected, ok] = await stepGen(tx, this.namespace, track, [expected, ok], false);
+              }
               await this.saveSchema(tx);
               const result = await this.noted(tx, op, found);
-              if (bumps) await bumpWriteGeneration(tx, this.namespace);
-              nextGen = await trackGen(tx, this.namespace, track);
+              if (bumps) [expected, ok] = await stepGen(tx, this.namespace, track, [expected, ok]);
               return result;
             });
           }),
         );
         if (track) {
-          track[0] = nextGen;
+          track[0] = expected;
           track[1] = ok;
           track[2] = true;
         }
