@@ -4,6 +4,28 @@ What to change when you move from 0.3.0 to the next release. The
 [changelog](../CHANGELOG.md) lists every change; this page covers the ones that
 need action.
 
+## Upgrade steps
+
+In each project where your agent uses SelfGraph, run:
+
+```bash
+uv tool install "selfgraph[mcp,kuzu]" --force   # or: pipx install --force "selfgraph[mcp,kuzu]"
+cd path/to/your/project
+selfgraph migrate                               # copy the 0.3 graph into this project's node
+selfgraph install claude                        # name the agents you set up before
+```
+
+Then restart the agent.
+
+- In a virtual environment, use `pip install -U "selfgraph[mcp,kuzu]"` for the
+  first line. Only reading the old file needs the `kuzu` extra.
+- Run `selfgraph install` again because the agent's MCP entry from 0.3 does not
+  start this release's node.
+- `selfgraph migrate` copies every namespace of `~/.selfgraph/default.kuzu` into
+  the project where you run it, so each project gets its own copy. To start a
+  project empty instead, run `selfgraph --store hydradb init` there once.
+- Keep `~/.selfgraph/default.kuzu` until every project is migrated.
+
 ## The default store and migrate
 
 0.3.0 kept every project's graph in one Kuzu file, `~/.selfgraph/default.kuzu`.

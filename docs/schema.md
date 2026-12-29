@@ -435,6 +435,43 @@ await graph.insert.facts(facts, contradiction="warn")    # per insert
 await graph.relations.create("person:ann", "WORKS_AT", "company:globex", contradiction="off")
 ```
 
+### Facts that change
+
+With `from.max_count: 1` on `WORKS_AT` and `supersede`, a person has one current
+employer. The older relation is retired, keeps its history, and records what
+replaced it:
+
+```python
+import asyncio
+
+from selfgraph import SelfGraph, SQLiteStore
+
+schema = {
+    "relations": [
+        {"type": "WORKS_AT", "from": {"types": ["Person"], "max_count": 1}, "to": {"types": ["Company"]}},
+    ],
+}
+
+
+async def main() -> None:
+    async with SelfGraph(store=SQLiteStore(":memory:"), schema=schema, contradiction="supersede") as graph:
+        await graph.entities.create("Ann", "Person")
+        await graph.entities.create("Acme", "Company")
+        await graph.entities.create("Globex", "Company")
+        await graph.relations.create("person:ann", "WORKS_AT", "company:acme", event_time="2020-01-01")
+        await graph.relations.create("person:ann", "WORKS_AT", "company:globex", event_time="2022-01-01")
+
+        now = await graph.retrieve("where does Ann work")
+        then = await graph.retrieve("where does Ann work", as_of="2021-06-01")
+        print(now.subgraph.relations[0].to_entity)  # company:globex
+        print(then.subgraph.relations[0].to_entity)  # company:acme
+
+
+asyncio.run(main())
+```
+
+[`graph.diff`](diffs.md) shows what changed between two times.
+
 ### LLM-judged contradictions
 
 `contradiction="llm"` needs no schema. After a write, each new relation is
