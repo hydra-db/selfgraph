@@ -24,6 +24,7 @@ const READ_ONLY_MESSAGE = "read_only must be true or false (1, true, yes, on, 0,
 const TOOLS_MESSAGE = "tools must be one of core, write, admin, all, got";
 const PIN_MESSAGE = "pin_namespace must be true or false (1, true, yes, on, 0, false, no, off), got";
 const CORE = [
+  "build_facts",
   "check_answerable",
   "check_citations",
   "check_readiness",
@@ -103,7 +104,7 @@ describe("read-only MCP server", () => {
 
   it("lists only the reads, refuses writes as not served, and says it is read-only", async () => {
     const full = await connect(null, "all", { uri: listed });
-    expect((await full.listTools()).tools).toHaveLength(69);
+    expect((await full.listTools()).tools).toHaveLength(70);
     expect(full.getInstructions()).toBe(INSTRUCTIONS);
     expect((await full.callTool({ name: "check_readiness", arguments: {} })).isError).toBeFalsy();
     await full.close();
@@ -315,7 +316,7 @@ describe("MCP namespace pin", () => {
     const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
     for (const [flags, count] of [
       [["--read-only", "--no-pin-namespace"], 34],
-      [["--pin-namespace"], 67],
+      [["--pin-namespace"], 68],
     ] as const) {
       const client = new Client({ name: "test", version: "0" });
       const args = [CLI, "--store", "kuzu", "--uri", tempKuzu("selfgraph-mcp-pin-cli-"), "mcp", ...flags];
@@ -364,7 +365,7 @@ describe("MCP tool profiles", () => {
   it("nests the profiles, keeps the aliases for all, and serves core by default", async () => {
     const names = (readOnly: boolean, tools: string) => servedTools(readOnly, tools).map((t) => t.name);
     expect(names(false, "core").sort()).toEqual(CORE);
-    expect(names(true, "core").sort()).toEqual(CORE.filter((n) => !n.startsWith("insert_")));
+    expect(names(true, "core").sort()).toEqual(CORE.filter((n) => !/^(insert|build)_/.test(n)));
     expect(names(false, "all")).toEqual(TOOLS.map((t) => t.name));
     for (const [smaller, larger] of [
       ["core", "write"],

@@ -66,6 +66,8 @@ _LINT_SEVERITY: dict[str, Literal["error", "warning", "info"]] = {
     "endpoint_type_violation": "error",
     "cardinality_violation": "error",
     "unresolved_placeholder": "warning",
+    "facts_waiting": "warning",
+    "facts_failed": "warning",
     "missing_trgm_index": "info",
     "similar_namespace": "warning",
 }
@@ -1288,7 +1290,11 @@ async def inspect(runner: GraphPrimitives, ns: str, schema: Schema | None) -> tu
     }
     supported = {row["target_id"] for row in evidence if not _ops.is_hand(row)}
     merged = {m[side] for m in await scan_live_merges(runner, ns) for side in ("survivor_id", "absorbed_id")}
-    return counts, lint(entities, relations, preferences, decisions, supported, schema, merged)
+    unbuilt: dict[str, list[str]] = {"facts_waiting": [], "facts_failed": []}
+    for row in versions:
+        if _ops.waits(row) and row.get("replaced_by") is None:
+            unbuilt[f"facts_{row['facts_state']}"].append(row["source_id"])
+    return counts, [*lint(entities, relations, preferences, decisions, supported, schema, merged), *_issues(unbuilt)]
 
 
 async def index_lint(runner: GraphPrimitives) -> list[LintIssue]:

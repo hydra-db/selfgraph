@@ -18,6 +18,7 @@ under Unreleased here.
 - A store can offer `hold_writes` (`holdWrites`) to commit a whole write group at once, as `KuzuStore` and `LadybugStore` do, and `upsert_typed_nodes` (`upsertTypedNodes`) to take the nodes of several types in one call, as they and `SQLiteStore` do (#2136).
 - `insert.text` takes `facts="later"` to save a text that `search` and `retrieve` find at once, and `insert.waiting` lists the sources without facts (#2184).
 - `insert.build_facts` extracts and writes the facts of the sources that `insert.waiting` lists, several at once with `at_once` (#2184).
+- `sync` and `insert text` take `--facts-later`, `build-facts` builds what waits, the MCP server has a `build_facts` tool and a `facts_later` option on `insert_text`, and `readiness` lists sources without facts (#2184).
 
 ### Changed
 

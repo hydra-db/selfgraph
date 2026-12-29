@@ -1584,6 +1584,8 @@ export interface LintIssue {
     | "endpoint_type_violation"
     | "cardinality_violation"
     | "unresolved_placeholder"
+    | "facts_waiting"
+    | "facts_failed"
     | "missing_trgm_index"
     | "similar_namespace";
   severity: "error" | "warning" | "info";

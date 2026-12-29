@@ -6331,6 +6331,9 @@ async def facts_later(graph):
     waiting = [[w.source_id, w.source_version, w.state, w.error] for w in await g.insert.waiting()]
     built = await g.insert.build_facts(at_once=2)
     after = await g.store.match_nodes(g.namespace, "SourceVersion")
+    files = {"a": "Mara Lind owns the First File.", "b": "Omar Reed owns the Second File."}
+    synced = [await g.insert.sync(files, facts="later", folder="f") for _ in range(2)]
+    lint = [i for i in (await g.readiness()).lint if i.code.startswith("facts_")]
     return to_jsonable(
         {
             "marks": marks,
@@ -6340,7 +6343,10 @@ async def facts_later(graph):
             "left": await g.insert.waiting(),
             "relations": sorted([r.id, r.revision, r.source_count] for r in (await g.relations.list()).items),
             "after": sorted([v["id"], v.get("facts_state"), v.get("incomplete"), v.get("facts_json")] for v in after),
+            "synced": [[[s.source_id, s.status, s.source_version] for s in r.sources] for r in synced],
+            "lint": lint,
             "errors": [
+                await error_of(g.insert.sync(files, facts="later", resolver="exact")),
                 await error_of(g.insert.text("a", source_id="a", facts="soon")),
                 await error_of(g.insert.text("a", source_id="a", facts="later", schema_mode="warn")),
                 await error_of(g.insert.text("a", source_id="a", facts="later", resolver="exact")),

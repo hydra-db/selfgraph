@@ -15,7 +15,7 @@ import secrets
 import signal
 import socket
 import sys
-from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -652,11 +652,10 @@ async def use_namespace(namespace: str) -> dict[str, Any]:
 
 
 async def check_readiness() -> dict[str, Any]:
-    """Check the graph can answer before relying on it: whether the store is reachable and the namespace holds
-    entities, the counts of entities, relations, preferences, decisions, and sources, entities and relations by
-    type, and lint (orphan entities, relations with no evidence, decisions with a retired step, types the schema
-    does not declare, unresolved placeholders). The report includes tiers: when tiers.extraction is not llm, the
-    server extracts nothing useful from plain text, so pass facts."""
+    """Check the graph can answer: whether the store is reachable and the namespace holds
+    entities, the count of each kind of record, entities and relations by type, and lint (orphan entities,
+    relations with no evidence, decisions with a retired step, types the schema does not declare, unresolved
+    placeholders, sources whose facts wait or failed). When tiers.extraction is not llm, pass facts with a text."""
     g = await _graph_handle()
     report = await g.readiness()
     if _pinned_namespace(_state.settings or settings_from_env()):
@@ -702,17 +701,17 @@ _CODE_LISTS = ("files", "skipped", "notices", "warnings")
 _IMPACT_LISTS = ("changed", "reached", "deleted", "notices")
 
 
-def _first_warnings(warnings: list[dict[str, Any]], always: str | None = None) -> list[dict[str, Any]]:
-    """Keep every warning with code always and the first of each other code, then the earliest others, in order.
+def _first_warnings(warnings: list[dict[str, Any]], always: Collection[str] = ()) -> list[dict[str, Any]]:
+    """Keep every warning with a code in always and the first of each other code, then the earliest others, in order.
 
     @param warnings (list[dict[str, Any]]): the insert result's warnings.
-    @param always (str | None): the code whose warnings are never cut.
+    @param always (Collection[str]): the codes whose warnings are never cut.
     @return (list[dict[str, Any]]): at most DEFAULT_PAGE_LIMIT warnings, or more when the kept ones are more.
     """
     keep: set[int] = set()
     codes: set[Any] = set()
     for index, warning in enumerate(warnings):
-        if warning["code"] not in codes or warning["code"] == always:
+        if warning["code"] not in codes or warning["code"] in always:
             codes.add(warning["code"])
             keep.add(index)
     for index in range(len(warnings)):
@@ -807,8 +806,8 @@ def bounded_sync(data: dict[str, Any], full_result: bool = False) -> dict[str, A
     @param full_result (bool): return the result as is.
     @return (dict[str, Any]): the sync result with the unchanged sources only counted, each other source's insert
         result bounded without the source diff the source gives, the first DEFAULT_PAGE_LIMIT ids of each source diff
-        list with counts, every source_failed warning and the first others (one per code), the count of every warning,
-        and truncated true when any list was cut.
+        list with counts, every source_failed and facts_failed warning and the first others (one per code), the count
+        of every warning, and truncated true when any list was cut.
     """
     if full_result:
         return data
@@ -826,7 +825,7 @@ def bounded_sync(data: dict[str, Any], full_result: bool = False) -> dict[str, A
                 count > DEFAULT_PAGE_LIMIT for count in source["counts"]["source_diff"].values()
             )
     counts = {"unchanged": len(sources) - len(data["sources"]), "warnings": len(data["warnings"])}
-    data["warnings"] = _first_warnings(data["warnings"], "source_failed")
+    data["warnings"] = _first_warnings(data["warnings"], ("source_failed", "facts_failed"))
     truncated = truncated or len(data["warnings"]) < counts["warnings"]
     return {**data, "counts": counts, "truncated": truncated}
 
@@ -959,6 +958,7 @@ async def insert_text(
     replace_source: StrictBool = False,
     chunking: Chunking = "tokens",
     facts: Facts | None = None,
+    facts_later: StrictBool = False,
     force: StrictBool = False,
     restate: StrictBool = True,
     full_result: StrictBool = False,
@@ -981,6 +981,9 @@ async def insert_text(
     full_result returns every full record.
     """
     await _check_write_policy(facts, schema, schema_mode, contradiction, replace_source)
+    if facts_later and facts is not None:
+        message = "facts_later saves a text without facts, so pass facts or facts_later"
+        raise ValidationError(message, field="facts_later")
     g = await _graph_handle()
     data = to_jsonable(
         surfaced(
@@ -997,13 +1000,24 @@ async def insert_text(
                 prompts=prompts,
                 replace_source=replace_source,
                 chunking=chunking,
-                facts=facts,
+                facts="later" if facts_later else facts,
                 force=force,
                 restate=restate,
             )
         )
     )
     return bounded_insert(data, full_result)
+
+
+async def build_facts(
+    limit: PositiveInteger | None = None,
+    at_once: PositiveInteger = 1,
+    retry_failed: StrictBool = False,
+) -> dict[str, Any]:
+    """Store the facts of texts saved with facts_later."""
+    g = await _graph_handle()
+    built = await g.insert.build_facts(limit=limit, at_once=at_once, retry_failed=retry_failed)
+    return bounded_sync(to_jsonable(surfaced(built)))
 
 
 async def insert_facts(
@@ -2148,6 +2162,7 @@ TOOLS = [
     use_namespace,
     insert_text,
     insert_facts,
+    build_facts,
     index_code,
     sync_folder,
     code_impact,
@@ -2247,6 +2262,7 @@ _CORE = frozenset(
         "find_path",
         "insert_facts",
         "insert_text",
+        "build_facts",
         "graph_diff",
         "list_namespaces",
         "use_namespace",
@@ -2288,6 +2304,7 @@ _IDEMPOTENT = frozenset(
     {
         "insert_facts",
         "upsert_facts",
+        "build_facts",
         "index_code",
         "sync_folder",
         "maintenance_prune",

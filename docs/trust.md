@@ -55,6 +55,8 @@ a schema violation from an orphan entity:
 | `endpoint_type_violation` | `error` | With a schema, a current relation joins entity types the schema does not allow at that end. |
 | `cardinality_violation` | `error` | With a schema, an entity has more current relations of a type than its `max_count`. The sample holds the entity. `min_count` is not checked. |
 | `unresolved_placeholder` | `warning` | A [placeholder](inserting.md#references-to-entities-not-yet-inserted) that no insert has filled in yet. |
+| `facts_waiting` | `warning` | A source saved with [`facts="later"`](inserting.md#saving-a-text-before-its-facts) whose facts are not built yet. The sample lists source ids. |
+| `facts_failed` | `warning` | Such a source whose extraction failed. |
 | `missing_trgm_index` | `info` | A display column that a [Postgres store](backends.md#postgres-tables-read-only) finds names in has no pg_trgm index, so each name lookup scans its table. The sample holds the `CREATE INDEX` to run for each column, naming the table and the column. |
 | `similar_namespace` | `warning` | The namespace holds no entities, and the sample names the namespaces holding data whose names differ from it only by case or by `-`, `_`, `.`, and spaces, such as `Project-A` for `project_a`. |
 

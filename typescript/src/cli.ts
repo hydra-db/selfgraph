@@ -28,7 +28,7 @@ import { homedir } from "node:os";
 import { dirname, extname, isAbsolute, join, normalize, parse, resolve, sep } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
-import type { Command, OptionValues } from "@commander-js/extra-typings";
+import type { Command, CommandUnknownOpts, OptionValues } from "@commander-js/extra-typings";
 import {
   Argument as CommanderArgument,
   Command as CommanderCommand,
@@ -36,7 +36,7 @@ import {
   Option as CommanderOption,
   Help,
 } from "commander";
-import { CHUNKINGS, type Chunking, TOKENIZER_MISSING } from "./chunking.js";
+import { CHUNKINGS, type Chunking, requireCount, TOKENIZER_MISSING } from "./chunking.js";
 import { checkCitations } from "./citations.js";
 import { buildGraph, SelfGraph } from "./client.js";
 import { gitDiff, staleFiles } from "./code/changes.js";
@@ -74,6 +74,7 @@ import {
   WARNING_HINTS,
 } from "./errors.js";
 import { toOssie } from "./export.js";
+import { requireLater } from "./insert.js";
 import {
   AGENTS,
   applyChanges,
@@ -234,6 +235,7 @@ type Option = import("@commander-js/extra-typings").Option;
 const Option = CommanderOption as typeof import("@commander-js/extra-typings").Option;
 const Argument = CommanderArgument as typeof import("@commander-js/extra-typings").Argument;
 
+const AT_ONCE = "texts to extract at the same time";
 const JSON_VALUE =
   "; KEY=VALUE, VALUE parsed as JSON when valid (so 12345 is a number and zip='\"12345\"' keeps text), else kept as text";
 const ISO = "ISO 8601 such as 2021, 2021-06, or 2021-06-01T09:00, no offset means UTC, or relative such as 7d";
@@ -1633,6 +1635,8 @@ type SyncFlags = {
   chunking?: Chunking;
   chunkSize?: number;
   chunkOverlap?: number;
+  factsLater?: true;
+  atOnce?: number;
 };
 
 /**
@@ -1656,13 +1660,18 @@ const secondsArg = (value: string) => {
 };
 
 /**
- * Refuse --watch-interval without --watch.
+ * Refuse --watch-interval without --watch, and --at-once below 1 or on a sync that does not save its texts first.
  *
  * @param o (SyncFlags | CodeFlags): the sync or code index command's flags.
  */
-function checkWatch(o: { watch?: true; watchInterval?: number }): void {
+function checkWatch(o: { watch?: true; watchInterval?: number; factsLater?: true; atOnce?: number }): void {
   if (o.watchInterval !== undefined && o.watch === undefined) {
     throw new ValidationError("--watch-interval needs --watch", { field: "watch_interval" });
+  }
+  const atOnce = o.atOnce ?? 1;
+  requireCount("at_once", atOnce, 1, true);
+  if (atOnce !== 1 && !o.factsLater) {
+    throw new ValidationError("--at-once needs --facts-later", { field: "at_once" });
   }
 }
 
@@ -1684,6 +1693,7 @@ async function syncCliFiles(
   scan: FolderScan,
   changed: ReadonlySet<string>,
 ): Promise<SyncResult> {
+  if (o.factsLater) graph.insert["requireExtraction"]();
   holdLogged = true;
   let result: SyncResult;
   try {
@@ -1696,22 +1706,34 @@ async function syncCliFiles(
       chunk_overlap: o.chunkOverlap ?? null,
       force: o.force === true,
       dry_run: o.dryRun === true,
+      facts: o.factsLater ? "later" : null,
     });
+    if (o.factsLater && !o.dryRun) result = withFacts(result, await graph.insert.buildFacts({ at_once: o.atOnce }));
   } finally {
     holdLogged = false;
   }
+  logWarnings(surfaced(result), "files");
+  return result;
+}
+
+/**
+ * Print each warning of a sync or a build on stderr, once for the sources that share it.
+ *
+ * @param result (SyncResult): the result, with its warnings worded for the CLI.
+ * @param noun (string): what the sources are called in the count.
+ */
+function logWarnings(result: SyncResult, noun: string): void {
   const seen = new Map<string, { code: string; message: string; sources: Set<string | null> }>();
-  for (const w of surfaced(result).warnings) {
+  for (const w of result.warnings) {
     const key = `${w.code}\0${w.message}`;
     const entry = seen.get(key) ?? { code: w.code, message: w.message, sources: new Set<string | null>() };
     entry.sources.add(w.source_id ?? null);
     seen.set(key, entry);
   }
   for (const { code, message, sources } of seen.values()) {
-    const files = [...sources].filter((source) => source !== null).length;
-    log(`${code}: ${files > 1 ? `${files} files: ${message}` : message}`, "warning", code);
+    const count = [...sources].filter((source) => source !== null).length;
+    log(`${code}: ${count > 1 ? `${count} ${noun}: ${message}` : message}`, "warning", code);
   }
-  return result;
 }
 
 /**
@@ -1732,6 +1754,42 @@ async function stillCurrent(graph: SelfGraph, folder: string, o: SyncFlags, scan
       `sources of files gone or now ignored stay current: ${gone.slice(0, 5).join(", ")}${more}; --remove-missing retires them`,
     );
   }
+}
+
+/**
+ * Fold what a build of the waiting sources wrote into the sync that saved them.
+ *
+ * @param saved (SyncResult): the sync that saved the changed texts without their facts.
+ * @param built (SyncResult): the build after it, which also takes what an earlier run left waiting.
+ * @return (SyncResult): one entry per source, with the insert result of its facts, and every warning.
+ */
+function withFacts(saved: SyncResult, built: SyncResult): SyncResult {
+  const sources = new Map(saved.sources.map((source) => [source.source_id, source]));
+  for (const source of built.sources) {
+    const before = sources.get(source.source_id);
+    const saves = before?.status === "unchanged" ? "updated" : (before?.status ?? source.status);
+    const status = source.status === "failed" ? "failed" : saves;
+    const saved = before?.source_diff ?? null;
+    const source_diff = source.result ? builtDiff(saved ?? { kept: [], added: [], retired: [] }, source.result) : saved;
+    sources.set(source.source_id, { ...source, status, source_diff });
+  }
+  const ordered = [...sources.values()].sort((a, b) => comparePy(a.source_id, b.source_id));
+  return { sources: ordered, warnings: [...saved.warnings, ...built.warnings] };
+}
+
+/**
+ * Add what a build stated to the diff of the save before it, which retired all the old text stated.
+ *
+ * @param saved (SourceDiff): the diff of the save, empty for a source an earlier run saved.
+ * @param built (InsertResult): the insert result of the build.
+ * @return (SourceDiff): the relations the new text added and kept, and the ones only the old text stated. A build that replaced the source has the whole diff.
+ */
+function builtDiff(saved: SourceDiff, built: InsertResult): SourceDiff {
+  if (built.source_diff) return built.source_diff;
+  const stated = new Set(built.relations.map((relation) => relation.id));
+  const kept = new Set([...saved.kept, ...saved.retired.filter((id) => stated.has(id))]);
+  const added = [...stated].filter((id) => !kept.has(id));
+  return { kept: [...kept].sort(), added: added.sort(), retired: saved.retired.filter((id) => !stated.has(id)) };
 }
 
 /**
@@ -1791,6 +1849,18 @@ export async function* watchFolder(graph: SelfGraph, folder: string, o: SyncFlag
 }
 
 /**
+ * Bound a sync or build result for printing, and fail the command when a source failed.
+ *
+ * @param result (SyncResult): the result.
+ * @param full (boolean): keep each insert result in full.
+ * @return (Record<string, unknown>): the result as JSON.
+ */
+function printedSync(result: SyncResult, full: boolean): Record<string, unknown> {
+  const passed = result.sources.every((source) => source.status !== "failed");
+  return boundedSync(toJsonable(checked(result, passed)) as Record<string, unknown>, full);
+}
+
+/**
  * Run the sync command: once, printing the result with each insert result bounded unless --full-result, or with
  * --watch until interrupted, printing a line per change.
  *
@@ -1809,12 +1879,11 @@ async function syncCommand(cmd: { optsWithGlobals(): GlobalOptions }, directory:
     const globs = (o.glob.length ? o.glob : SYNC_GLOBS).map(globPattern);
     return emit(cmd, async (g) => {
       const scan = scanFolder(directory, globs);
-      const taken = o.fullResult === true ? null : new BriefResults();
+      const taken = o.fullResult === true || o.factsLater ? null : new BriefResults();
       const sync = () => syncCliFiles(g, directory, o, scan, new Set(scan.found.keys()));
       const result = await (taken === null ? sync() : taken.taking(sync));
       await stillCurrent(g, directory, o, scan);
-      const passed = result.sources.every((source) => source.status !== "failed");
-      const shown = boundedSync(toJsonable(checked(result, passed)) as Record<string, unknown>, taken === null);
+      const shown = printedSync(result, o.fullResult === true);
       return taken?.fill(shown) ?? shown;
     });
   }
@@ -2236,6 +2305,23 @@ const callResolver = () =>
   new Option("--resolver <mode>", "entity resolution for this insert (default: the global --resolver)")
     .choices(RESOLVER_MODES)
     .argParser(choiceArg("--resolver", RESOLVER_MODES));
+
+/**
+ * Refuse the settings a save for later cannot keep when they follow the command; before it they are the graph's own.
+ *
+ * @param cmd (CommandUnknownOpts): the command, whose program holds the arguments as given.
+ */
+function refuseCallSettings(cmd: CommandUnknownOpts): void {
+  let program = cmd;
+  while (program.parent) program = program.parent;
+  const { rawArgs: args } = program as unknown as { rawArgs: string[] };
+  let at = 0;
+  while (args[at]?.startsWith("-"))
+    at += program.options.find((option) => [option.short, option.long].includes(args[at]))?.required ? 2 : 1;
+  const end = args.indexOf("--", at);
+  const given = args.slice(at, end < 0 ? undefined : end).some((arg) => /^--(resolver|contradiction)(=|$)/.test(arg));
+  requireLater({ facts: "later", resolver: given ? "exact" : null });
+}
 
 function entityCommands(program: Command<[], GlobalOptions>): void {
   const ent = program
@@ -3942,6 +4028,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     )
     .option("--replace-source", "the text replaces --source-id's earlier versions: retire relations only they stated")
     .option("--facts <path>", "a facts JSON file to store with the text instead of extracting, or '-' for stdin")
+    .option("--facts-later", "save the text, which search finds at once, and leave its facts to build-facts")
     .option(
       "--no-restate",
       "with --replace-source and --facts, finish a version written over several calls: keep what they wrote",
@@ -3971,8 +4058,15 @@ export function buildParser(): Command<[], GlobalOptions> {
             `${pyRepr(text)} is a file, and only its name is stored as the text; to store what the file holds, pass '-' and send it on stdin`,
           );
         }
+        if (o.factsLater && o.facts !== undefined) {
+          const message = "--facts-later saves a text without facts, so pass --facts or --facts-later";
+          throw new ValidationError(message, { field: "facts_later" });
+        }
+        if (o.factsLater) refuseCallSettings(cmd);
+        const body = text === "-" ? readText("-") : text;
+        const given = o.facts === undefined ? undefined : (readJson(o.facts, "facts") as FactsInput);
         return g.insert
-          .text(text === "-" ? readText("-") : text, {
+          .text(body, {
             source_id: o.sourceId,
             event_time: o.eventTime,
             metadata: metadataOf(o.metadata),
@@ -3982,7 +4076,7 @@ export function buildParser(): Command<[], GlobalOptions> {
             chunking: o.chunking,
             chunk_size: o.chunkSize ?? null,
             chunk_overlap: o.chunkOverlap ?? null,
-            facts: o.facts === undefined ? undefined : (readJson(o.facts, "facts") as FactsInput),
+            facts: o.factsLater ? "later" : given,
             force: o.force === true,
             restate: o.restate !== false,
           })
@@ -4075,6 +4169,11 @@ export function buildParser(): Command<[], GlobalOptions> {
       "--full-result",
       "print each insert result in full instead of the first 50 ids of each list and their counts",
     )
+    .option(
+      "--facts-later",
+      "save every changed file first, so search finds them all at once, then extract their facts",
+    )
+    .option("--at-once <n>", AT_ONCE, intArg("--at-once"), 1)
     .addOption(chunkingOption())
     .option(
       "--chunk-size <n>",
@@ -4089,7 +4188,28 @@ export function buildParser(): Command<[], GlobalOptions> {
     .addOption(callResolver())
     .addOption(contradictionOption())
     .addHelpText("after", SYNC_EXAMPLES)
-    .action((directory, o, cmd) => syncCommand(cmd, directory, o));
+    .action((directory, o, cmd) => {
+      if (o.factsLater) refuseCallSettings(cmd);
+      return syncCommand(cmd, directory, o);
+    });
+  program
+    .command("build-facts")
+    .description("extract and store the facts of the texts saved with --facts-later; exits 1 when a source failed")
+    .option("--limit <n>", "most sources to build (default all that wait)", intArg("--limit"))
+    .option("--retry-failed", "also build the sources whose extraction failed")
+    .option(
+      "--full-result",
+      "print each insert result in full instead of the first 50 ids of each list and their counts",
+    )
+    .option("--at-once <n>", AT_ONCE, intArg("--at-once"), 1)
+    .action((o, cmd) =>
+      emit(cmd, async (g) => {
+        const { limit, atOnce: at_once, retryFailed: retry_failed = false, fullResult } = o;
+        const built = await g.insert.buildFacts({ limit, at_once, retry_failed });
+        logWarnings(surfaced(built), "sources");
+        return printedSync(built, fullResult === true);
+      }),
+    );
 
   const codeGroup = program.command("code").description("index source code into the graph, or follow its calls");
   const code = codeGroup
