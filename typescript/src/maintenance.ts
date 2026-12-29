@@ -351,6 +351,7 @@ export async function mergeRelations(
   const values: ops.StatedValues[] = [];
   for (const rel of found) {
     const rows = await ops.scan(ops.nodeListing(runner, ns, L_EVIDENCE, { equals: { target_id: rel.id } }));
+    if (!rows.length && !rel.source_count) rows.push(ops.handRow(rel.properties));
     evidence.push(...rows.map(decodeEvidence));
     values.push(...rows.map(ops.evidenceValues));
   }
@@ -576,7 +577,9 @@ async function unreferenced(runner: GraphPrimitives, ns: string, eids: readonly 
   ]);
   const decisions = await ops.getTraces(runner, ns, [...traces].sort(comparePy));
   const used = referenced(relations, stances.map(ops.preferenceOf), decisions, merged);
-  for (const row of await ops.nodesWhere(runner, ns, L_EVIDENCE, "target_id", eids)) used.add(row.target_id as string);
+  for (const row of await ops.nodesWhere(runner, ns, L_EVIDENCE, "target_id", eids)) {
+    if (!ops.isHand(row)) used.add(row.target_id as string);
+  }
   return eids.filter((eid) => !used.has(eid));
 }
 
@@ -598,7 +601,7 @@ export async function referencedEntities(
   const evidence = await scanRows(runner, ns, L_EVIDENCE);
   const merged = (await scanLiveMerges(runner, ns)).flatMap((m) => [m.survivor_id as string, m.absorbed_id as string]);
   const used = referenced(relations, preferences, decisions, merged);
-  for (const row of evidence) used.add(row.target_id as string);
+  for (const row of evidence) if (!ops.isHand(row)) used.add(row.target_id as string);
   return used;
 }
 
@@ -1506,7 +1509,7 @@ export async function inspect(
     entity_types: byType(entityTypes(entities)),
     relation_types: byType(relations),
   };
-  const supported = new Set(evidence.map((row) => row.target_id as string));
+  const supported = new Set(evidence.filter((row) => !ops.isHand(row)).map((row) => row.target_id as string));
   const merged = (await scanLiveMerges(runner, ns)).flatMap((m) => [m.survivor_id as string, m.absorbed_id as string]);
   return [counts, lint(entities, relations, preferences, decisions, supported, schema, merged)];
 }
@@ -1604,6 +1607,18 @@ export async function migrateAttributes(
     L_ENTITY,
     planned.map((p) => p.row),
   );
+  if (action === "rename") {
+    await ops.renameStated(
+      runner,
+      ns,
+      planned.map((p) => p.id),
+      fromKey!,
+      toKey!,
+    );
+  } else {
+    const edits = planned.map((p) => [p.id, { properties: p.updates, remove_properties: p.removes }] as const);
+    await ops.editHand(runner, ns, new Map(edits));
+  }
   for (const p of planned) {
     await ops.preserveEntityWrites(runner, ns, [[p.id, { properties: p.updates, remove_properties: p.removes }]]);
     await runner.upsertNode(ns, L_ENTITY, p.id, p.row[1], { extra_label: p.type });

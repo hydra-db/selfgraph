@@ -2857,6 +2857,27 @@ async def sqlite_files(ts_path, py_path):
     }
 
 
+async def sqlite_turns(path):
+    """Take turns with the TypeScript SDK on one SQLite file: apply each step read from stdin, then answer.
+
+    @param path (str): the database file, kept open from the first step to the last.
+    @return (None): a line per step on stdout, the hits and contexts of each query.
+    """
+    async with SelfGraph(store=SQLiteStore(path), namespace="turns", extraction="off") as g:
+        while line := await asyncio.to_thread(sys.stdin.readline):
+            op, source, text, queries = json.loads(line)
+            if op == "write":
+                await g.insert.text(text, source_id=source, replace_source=True)
+            elif op != "read":
+                await getattr(g.sources, op)(source)
+            out = []
+            for query in queries:
+                hits = (await g.search(query, kinds=["passage"], k=20)).hits
+                context = (await g.retrieve(query, budget_tokens=600)).context
+                out.append([[[h.id, h.score, h.matched] for h in hits], context])
+            print(json.dumps(out), flush=True)
+
+
 SUPERSEDE_SCHEMA = {
     "entities": [{"name": "Person"}, {"name": "Company"}],
     "relations": [
@@ -3628,9 +3649,8 @@ async def sources_erase(graph):
 
     @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
     @return (dict): the dry run and erase counts, the sources left, the shared relation's count, the created entity's
-        count, the values the evidence keeps, what the shared facts keep, the errors, the erase of a source that
-        superseded a capped relation with that relation's versions after it, and the values that edits, a delete, and
-        an unmerge record, before and after an erase.
+        count, the values the evidence keeps, the hand write records, what the shared facts keep, the errors, and the erase of a source that
+        superseded a capped relation with that relation's versions after it, and the values that edits, a delete, and an unmerge record around an erase.
     """
     g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_erase")
     ann = {"type": "Person", "name": "Ann", "aliases": ["Annie"], "properties": {"ssn": "1", "team": "red"}}
@@ -3643,7 +3663,10 @@ async def sources_erase(graph):
     await g.insert.text("Ann works at Acme and knows Bo.", source_id="crm", facts=facts)
     wiki = {"entities": people[1:2], "relations": [{**works, "properties": {"since": "2019"}}]}
     await g.insert.facts(wiki, source_id="wiki")
-    values = sorted(row.get("values_json") or "" for row in await g.store.match_nodes(g.namespace, "Evidence"))
+    await g.insert.facts({"entities": people[1:2], "relations": [{**works, "properties": {"note": "x"}}]})
+    stored = await g.store.match_nodes(g.namespace, "Evidence")
+    values = sorted(row.get("values_json") or "" for row in stored)
+    by_hand = sorted([row["id"], row["target_id"]] for row in stored if not row["source_id"])
 
     def counts(r):
         return [r.dry_run, r.erased, r.source_versions, r.passages, r.evidence, r.deleted_entities]
@@ -3698,6 +3721,7 @@ async def sources_erase(graph):
         "shared": (await g.relations.get(ids.relation_id(**works))).source_count,
         "created": (await g.entities.get("company:bo")).source_count,
         "values": values,
+        "by_hand": by_hand,
         "kept": (await g.entities.get("person:ann")).model_dump(include={"aliases", "properties"}),
         "works": (await g.relations.get(ids.relation_id(**works))).properties,
         "errors": errors,
@@ -7231,6 +7255,41 @@ async def cut_passages(graph):
     return out
 
 
+async def early_drop(graph):
+    """Rank more passages than a search scores in full, with repeated texts, equal scores, and phrases among them.
+
+    @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+    @return (dict): each query's best hits, whether they lead the full ranking, and its context.
+    """
+    g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_drop", extraction="off")
+    words = ["ledger", "quota", "budget audit", "refund", "Mara Acme", "note", "note", "plan"]
+    for i in range(70):
+        n = i - 5 if i % 5 == 0 and i else i
+        text = " ".join(words[(n * 3 + j * (1 + n % 7)) % len(words)] for j in range(3 + n % 11))
+        await g.insert.text(f"# {words[i % 3]}\n\n{text}.", source_id=f"d{i}", chunking="markdown")
+    for i in range(16):
+        text = f"# {words[i % 5]}\n\n{'x y z ' * 40}\n\n## Notes\n\nQuinn Vale wrote the {words[i % 2]} refund."
+        await g.insert.text(text, source_id=f"n{i}", chunking="markdown", chunk_size=130, chunk_overlap=0)
+        taxes = ["税", "消費税を払う。", "税金の申告 ", "東京都税", "会議 "]
+        text = "".join(taxes[(i + j * (1 + i % 3)) % 5] for j in range(1 + i % 6))
+        await g.insert.text(f"{text} refund {i}", source_id=f"t{i}")
+    out = {}
+    queries = (
+        "ledger quota",
+        "budget audit refund",
+        "audit budget",
+        "Mara Acme ledger plan",
+        "refund",
+        "税",
+        "税 refund",
+    )
+    for query in queries:
+        full = [[h.id, h.score, h.matched] for h in (await g.search(query, kinds=["passage"], k=200)).hits]
+        best = [[h.id, h.score, h.matched] for h in (await g.search(query, kinds=["passage"], k=6)).hits]
+        out[query] = [best, best == full[:6], (await g.retrieve(query, budget_tokens=900)).context]
+    return out
+
+
 async def rerank_tiers(graph):
     """Retrieve with each reranking tier and a custom reranker, in full and under a tight budget, and the tier errors.
 
@@ -7277,6 +7336,7 @@ async def rerank_tiers(graph):
     chosen = await pool.retrieve("Ann note", rerank="embeddings")
     out["chosen"] = [[r.text, r.score] for r in chosen.context_records]
     out["cut"] = await cut_passages(graph)
+    out["drop"] = await early_drop(graph)
     embedder = await error_of(custom.retrieve("Ann", rerank="embeddings"))
     out["errors"] = [
         {**embedder, "error": surface_hint(embedder["error"])},
@@ -9624,6 +9684,9 @@ async def main():
         return
     if cmd == "sqlite_files":
         json.dump(await sqlite_files(sys.argv[2], sys.argv[3]), sys.stdout, ensure_ascii=False)
+        return
+    if cmd == "sqlite_turns":
+        await sqlite_turns(sys.argv[2])
         return
     if cmd == "sqlite_busy_timeout":
         json.dump(await sqlite_busy_timeout(sys.argv[2]), sys.stdout, ensure_ascii=False)
