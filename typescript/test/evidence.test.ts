@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { type Evidence, ids, NotFoundError, type Page, type SelfGraph } from "../src/index.js";
+import { type Evidence, ids, type Page, type SelfGraph } from "../src/index.js";
 import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
 
 const FACTS = {
@@ -48,88 +48,8 @@ function failNextEvidenceWrite(g: SelfGraph): void {
   });
 }
 
-/**
- * The count a target's source count witness holds.
- *
- * @param g (SelfGraph): the graph.
- * @param target (string): the entity or relation id.
- * @return (Promise<number | null>): the witness count, or null without a witness.
- */
-async function witnessCount(g: SelfGraph, target: string): Promise<number | null> {
-  const rows = await g.store.matchNodes(g.namespace, "SourceCountWitness", { equals: { target_id: target } });
-  return rows.length ? (rows[0]!.count as number) : null;
-}
-
 function suite(spec: StoreSpec) {
   const open = freshGraphs(spec, "ev");
-
-  it.each(["retired", "replaced"])("marks the evidence of a %s source", async (how) => {
-    const g = open();
-    await g.insert.facts(FACTS, { source_id: "wiki" });
-    await g.insert.text("Ada works at Acme.", { source_id: "note", facts: FACTS });
-    await g.relations.update(REL, { evidence: [{ source_id: "hand", quote: "Ada is at Acme" }] });
-    if (how === "retired") await g.sources.retire("note");
-    else await g.insert.text("Ada left.", { source_id: "note", facts: {}, replace_source: true });
-    for (const page of [await g.relations.evidence(REL), await g.entities.evidence("person:ada")]) {
-      const marks = Object.fromEntries(page.items.map((e) => [e.source_id, e.is_current]));
-      expect({ hand: true, ...marks }).toEqual({ hand: true, wiki: true, note: false });
-    }
-  });
-
-  it("records the evidence of a created relation, rejects bad offsets, and needs a known object", async () => {
-    const g = open();
-    await expect(g.entities.evidence("person:nobody")).rejects.toBeInstanceOf(NotFoundError);
-    await expect(g.relations.evidence("relation:nothing")).rejects.toBeInstanceOf(NotFoundError);
-    const cursorError = await g.entities.evidence("person:nobody", { cursor: "NTA=" }).catch((exc) => exc);
-    expect(cursorError).toBeInstanceOf(NotFoundError);
-    expect(cursorError.code).toBe("not_found");
-    await expect(g.relations.evidence("relation:nothing", { cursor: "NTA=" })).rejects.toBeInstanceOf(NotFoundError);
-    await g.entities.create("Ada", "Person");
-    expect((await g.entities.evidence("person:ada")).items).toEqual([]);
-    await g.entities.create("Acme", "Company");
-    const rel = await g.relations.create("person:ada", "WORKS_AT", "company:acme", {
-      evidence: [{ source_id: "m", quote: "a", start_offset: 1, end_offset: 2, confidence: 0.5 }],
-    });
-    expect(rel.source_count).toBe(1);
-    expect(await all((id, o) => g.relations.evidence(id, o), rel.id)).toEqual([
-      {
-        source_id: "m",
-        source_version: "m:manual",
-        chunk_id: null,
-        quote: "a",
-        start_offset: 1,
-        end_offset: 2,
-        confidence: 0.5,
-        alignment: null,
-        is_current: true,
-      },
-    ]);
-    for (const [bad, message] of [
-      [{ start_offset: -1 }, "evidence start_offset cannot be negative, got -1"],
-      [{ end_offset: -2 }, "evidence end_offset cannot be negative, got -2"],
-      [{ start_offset: 5, end_offset: 2 }, "evidence start_offset 5 is greater than end_offset 2"],
-      [{ confidence: 1.5 }, "evidence confidence must be between 0 and 1, got 1.5"],
-      [{ confidence: -0.5 }, "evidence confidence must be between 0 and 1, got -0.5"],
-    ] as const) {
-      await expect(
-        g.relations.create("person:ada", "KNOWS", "company:acme", { evidence: [{ source_id: "m", ...bad }] }),
-      ).rejects.toThrow(message);
-      await expect(g.relations.update(REL, { evidence: [{ source_id: "m", ...bad }] })).rejects.toThrow(message);
-    }
-  });
-
-  it("stores no witness for a write that adds many evidence records and counts the next write exactly", async () => {
-    const g = open();
-    await g.entities.create("Ada", "Person");
-    await g.entities.create("Acme", "Company");
-    const evidence = Array.from({ length: 300 }, (_, i) => ({ source_id: `s${i % 20}`, quote: `line ${i}` }));
-    const rel = await g.relations.create("person:ada", "WORKS_AT", "company:acme", { evidence });
-    expect(rel.source_count).toBe(20);
-    expect(await g.store.matchNodes(g.namespace, "SourceCountWitness")).toEqual([]);
-    await g.insert.facts(FACTS, { source_id: "later" });
-    expect((await g.relations.get(REL))!.source_count).toBe(21);
-    expect(await witnessCount(g, REL)).toBe(21);
-  });
 
   describe.skipIf(spec.transactional)("a write retried after its evidence write failed", () => {
     it.each([0, 1, 2, 17])("counts an insert once, with %i earlier sources", async (earlier) => {

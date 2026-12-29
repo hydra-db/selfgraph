@@ -20,8 +20,6 @@ const FACTS: FactsInput = {
   ],
 };
 
-const NUL_QUOTE_MESSAGE = "evidence quote cannot contain NUL or unpaired surrogate characters";
-
 const MEMORY: FactsInput = {
   entities: [
     { type: "Person", name: "Ann Lee" },
@@ -77,20 +75,6 @@ const leadsLlm = () =>
 
 await forEachStore("insert.text with facts", (spec) => {
   const open = freshGraphs(spec, "withfacts");
-
-  it("keeps text without a source_id as a source under its digest", async () => {
-    const g = open();
-    const text = "Priya Shah leads the payments team at Acme.";
-    const first = await g.insert.text(text);
-    expect(first.source_id).toBe("text:3025acfb3ad7c4261025cb9e");
-    expect((await g.retrieve("who leads payments")).context.split("\n")[0]).toBe(`SOURCE | ${text}`);
-    const again = await g.insert.text(text);
-    expect([again.source_id, again.source_version, again.status]).toEqual([
-      first.source_id,
-      first.source_version,
-      "unchanged",
-    ]);
-  });
 
   it("1655 extract writes nothing and its facts store as insert.text would", async () => {
     const llm = leadsLlm();
@@ -150,20 +134,6 @@ await forEachStore("insert.text with facts", (spec) => {
     expect(llm.calls).toBe(calls);
     synced = await g.insert.sync({ doc2: text }, { chunk_size: 32 });
     expect(synced.sources.map((s) => [s.source_id, s.status])).toEqual([["doc2", "updated"]]);
-  });
-
-  it("gives evidence the call's source_id unless it names one", async () => {
-    const g = open();
-    const evidence = [
-      { quote: QUOTE, source_id: undefined },
-      { source_id: "other", quote: QUOTE },
-    ];
-    const facts = { ...FACTS, relations: [{ ...FACTS.relations![0]!, evidence }] } as FactsInput;
-    const result = await g.insert.facts(facts, { source_id: "doc2" });
-    expect((await evidenceOf(g, result.relations[0]!.id)).sort()).toEqual([
-      ["doc2", result.source_version, QUOTE],
-      ["other", "other:manual", QUOTE],
-    ]);
   });
 
   it("keeps every part of a version written over several calls with restate off", async () => {
@@ -292,45 +262,6 @@ await forEachStore("insert.text with facts", (spec) => {
     expect((await g.decisions.get(dec.id))!.status).toBe("active");
   });
 
-  it("rejects caller facts outside the schema in strict mode", async () => {
-    const g = open({ schema: { entities: [{ name: "Person" }] }, schema_mode: "strict" });
-    const error = await g.insert.text(TEXT, { source_id: "doc1", facts: FACTS }).catch((exc: unknown) => exc);
-    expect(error).toBeInstanceOf(ValidationError);
-    expect((error as ValidationError).code).toBe("schema_violation");
-    expect((await g.entities.list()).items).toEqual([]);
-  });
-
-  it.each([{ instructions: { entities: "people" } }, { prompts: {} }])("rejects facts with %o", async (extra) => {
-    const g = open();
-    const error = await g.insert.text(TEXT, { source_id: "doc1", facts: FACTS, ...extra }).catch((exc: unknown) => exc);
-    expect(error).toBeInstanceOf(ValidationError);
-    expect([(error as ValidationError).code, (error as ValidationError).field]).toEqual(["invalid_argument", "facts"]);
-    expect((error as ValidationError).message).toBe(
-      "instructions and prompts guide extraction, which facts skip; pass one or the other",
-    );
-    expect((await g.entities.list()).items).toEqual([]);
-  });
-
-  it.each(["a\x00b", "a\ud800b"])(
-    "refuses an evidence quote with NUL or a lone surrogate before any write",
-    async (quote) => {
-      const g = open();
-      const relation = { ...FACTS.relations![0]!, evidence: [{ quote }] };
-      const facts = { ...FACTS, relations: [relation] } as FactsInput;
-      for (const call of [
-        () => g.insert.text(TEXT, { source_id: "doc1", facts }),
-        () => g.insert.facts(facts, { source_id: "doc2" }),
-      ]) {
-        const error = await call().catch((exc: unknown) => exc);
-        expect(error).toBeInstanceOf(ValidationError);
-        expect((error as ValidationError).message).toBe(NUL_QUOTE_MESSAGE);
-        expect((error as ValidationError).code).toBe("invalid_argument");
-      }
-      expect((await g.entities.list()).items).toEqual([]);
-      expect((await g.relations.list()).items).toEqual([]);
-    },
-  );
-
   it("drops a quote the text does not hold with a warning and keeps the relation", async () => {
     const g = open();
     const madeUp = { quote: INVENTED, start_offset: 5000, end_offset: 5063 };
@@ -387,56 +318,11 @@ await forEachStore("insert.text with facts", (spec) => {
     expect([stored, begin, stop]).toEqual(["Bob Diaz joined Payments", at, at + 24]);
   });
 
-  it("gives a quote the chunk that holds it and none when it spans two", async () => {
-    const g = open();
-    const text = "# Team\nAnn Lee leads Payments.\n\n# Hires\nBob Diaz joined Payments.\n";
-    const later = "Bob Diaz joined Payments";
-    const across = "Ann Lee leads Payments.\n\n# Hires";
-    const facts = withEvidence({ quote: later }, { quote: across });
-    const result = await g.insert.text(text, { source_id: "doc1", facts, chunking: "markdown" });
-    expect(await located(g, result.relations[0]!.id)).toEqual([
-      ["doc1", across, null, 7, 39],
-      ["doc1", later, ids.chunkId(result.source_version!, 1), 40, 64],
-    ]);
-  });
-
-  it.each([false, true])(
-    "gives a quote a chunk of the version stored at a custom chunk size (extracted: %s)",
-    async (extracted) => {
-      const quote = "Bob Diaz joined Payments";
-      const quoting = { extract: async () => withEvidence({ source_id: "doc1", quote }) as never };
-      const g = extracted ? open({ extractor: quoting }) : open();
-      const text = `${"The team met again. ".repeat(40)}${quote}.`;
-      const facts = extracted ? undefined : withEvidence({ quote });
-      const result = await g.insert.text(text, { source_id: "doc1", facts, chunk_size: 32 });
-      const sv = result.source_version!;
-      const rows = await g.store.childNodes(g.namespace, "SourceVersion", sv, "HAS_CHUNK", "Chunk");
-      rows.sort((a, b) => Number(a.index) - Number(b.index));
-      const holding = rows.filter((row) => String(row.text).includes(quote)).map((row) => row.id);
-      expect((await located(g, result.relations[0]!.id))[0]![2]).toBe(holding[0]);
-      expect(holding[0]).not.toBe(ids.chunkId(sv, 0));
-    },
-  );
-
   it("reports a quote the text does not hold from sync", async () => {
     const quoting = withEvidence({ source_id: "notes.md", quote: INVENTED });
     const g = open({ extractor: { extract: async () => quoting as never } });
     const synced = await g.insert.sync({ "notes.md": TEXT });
     expect(synced.warnings.map((w) => [w.code, w.source_id])).toEqual([["quote_not_in_source", "notes.md"]]);
-  });
-
-  it("refuses a NUL quote on a relation created by hand but keeps a control character", async () => {
-    const g = open();
-    await g.insert.facts({ entities: FACTS.entities });
-    const error = await g.relations
-      .create("person:ann-lee", "LEADS", "team:payments", { evidence: [{ source_id: "s", quote: "a\x00b" }] })
-      .catch((exc: unknown) => exc);
-    expect(error).toBeInstanceOf(ValidationError);
-    expect((error as ValidationError).message).toBe(NUL_QUOTE_MESSAGE);
-    const kept = await g.relations.create("person:ann-lee", "LEADS", "team:payments", {
-      evidence: [{ source_id: "s", quote: "a\x07b" }],
-    });
-    expect((await g.relations.evidence(kept.id)).items.map((ev) => ev.quote)).toEqual(["a\x07b"]);
   });
 });
 

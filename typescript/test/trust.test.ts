@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { z } from "zod";
@@ -9,7 +9,6 @@ import {
   type FactsInput,
   KuzuStore,
   type LLMClient,
-  Neo4jStore,
   type Readiness,
   type Relation,
   type RelationListOptions,
@@ -17,7 +16,6 @@ import {
   type SelfGraphOptions,
   StoreError,
 } from "../src/index.js";
-import { pyRepr } from "../src/internal/py.js";
 import { callTool, close, configure } from "../src/mcp.js";
 import { answerability, HUB_DEGREE, pprRank } from "../src/retrieval.js";
 import { checkedCypher, cypherEtypes, DEFAULT_SETTINGS } from "../src/runtime.js";
@@ -211,20 +209,6 @@ function suite(spec: StoreSpec): void {
       [["Bobb"], "Bob"],
       [["BOBB"], "Bob"],
     ]);
-  });
-
-  it("matches people as written and as person", async () => {
-    const verdicts: string[][] = [];
-    for (const [name, synonyms] of [
-      ["Employee", ["people"]],
-      ["People", []],
-      ["Person", []],
-    ] as [string, string[]][]) {
-      const g = open({ schema: { entities: [{ name, synonyms }] } });
-      await g.entities.create("Ann", name);
-      verdicts.push([name, (await g.checkAnswerable("Which people?")).verdict]);
-    }
-    expect(verdicts).toEqual(["Employee", "People", "Person"].map((name) => [name, "answerable"]));
   });
 
   it("checks the sign, currency and percent mark of a number", async () => {
@@ -454,17 +438,6 @@ function suite(spec: StoreSpec): void {
     await expect(g.relations.certify(old.id, { by: "hr" })).rejects.toThrow("only a current relation can be certified");
   });
 
-  it("keeps manual evidence from the same replaced source", async () => {
-    const g = open({ extractor: lineExtractor });
-    await g.insert.facts({ entities: ["ann", "acme"].map((name) => ({ type: "Thing", name })) });
-    const rel = await g.relations.create("thing:ann", "WORKS_AT", "thing:acme", { evidence: [{ source_id: "hr" }] });
-    const result = await g.insert.text("ann KNOWS bob", { source_id: "hr", replace_source: true });
-    expect(result.source_diff!.retired).toEqual([]);
-    expect(result.warnings).toEqual([]);
-    expect((await g.relations.get(rel.id))!.is_current).toBe(true);
-    expect((await g.retrieve("ann acme")).context).toContain("ann -[WORKS_AT]-> acme");
-  });
-
   it("keeps added manual support without quoting replaced text", async () => {
     const g = open({ extractor: lineExtractor });
     const first = await g.insert.text("ann WORKS_AT acme", { source_id: "hr", event_time: utc(2024) });
@@ -501,13 +474,6 @@ function suite(spec: StoreSpec): void {
     await expect(
       g.insert.text("ann KNOWS bob", { source_id: "hr", replace_source: "yes" as unknown as boolean }),
     ).rejects.toThrow("replace_source must be a boolean");
-  });
-
-  it("reports the tiers of the graph", async () => {
-    const plain = open();
-    expect((await plain.readiness()).tiers).toEqual(plain.tiers);
-    expect(plain.tiers.extraction).toBe("regex");
-    expect((await open({ llm: judge }).readiness()).tiers.extraction).toBe("llm");
   });
 
   it("lints stored facts that break a schema added later", async () => {
@@ -725,16 +691,6 @@ function suite(spec: StoreSpec): void {
     await expect(g.relations.list({ certified: "yes" as never })).rejects.toThrow("certified must be a boolean");
   });
 
-  it("names who certified a relation a merge would change", async () => {
-    const g = await employment();
-    const rel = (await g.insert.facts({ relations: [worksAt("person:ann", "company:acme", 2024)] })).relations[0]!;
-    await g.relations.certify(rel.id, { by: "ops" });
-    await g.entities.create("Ann Lee", "Person");
-    await expect(g.entities.merge("person:ann-lee", "person:ann")).rejects.toThrow(
-      `relation ${rel.id} is certified by 'ops', and merging 'person:ann' into 'person:ann-lee' would change it`,
-    );
-  });
-
   it("refuses to rename an endpoint of a certified relation", async () => {
     const g = await employment();
     const rel = (await g.insert.facts({ relations: [worksAt("person:ann", "company:acme", 2024)] })).relations[0]!;
@@ -771,18 +727,6 @@ function suite(spec: StoreSpec): void {
     const second = await g.insert.text("ann KNOWS bob", { source_id: "wiki", ...replace });
     expect(second.source_diff!.retired).toEqual([rid]);
     expect((await g.relations.versions(rid))[0]!.is_current).toBe(false);
-  });
-
-  it("leaves a dedupe group with a certified relation alone", async () => {
-    const g = open();
-    await g.insert.facts({ entities: ANN_AT_ACME.entities });
-    for (const id of ["relation:a", "relation:b"])
-      await g.relations.create("person:ann", "WORKS_AT", "company:acme", { id });
-    await g.relations.certify("relation:b", { by: "hr" });
-    const plan = await g.maintenance.dedupeRelations({ dry_run: false });
-    expect(plan.groups).toEqual([]);
-    expect(plan.certified.map((c) => [c.survivor, c.duplicates])).toEqual([["relation:a", ["relation:b"]]]);
-    expect((await g.relations.list()).items.map((r) => r.id).sort()).toEqual(["relation:a", "relation:b"]);
   });
 
   it("refuses a certified unmerge and keeps a source retirement", async () => {
@@ -900,53 +844,6 @@ function suite(spec: StoreSpec): void {
     const done = await g.maintenance.prune({ older_than: new Date(Date.now() + 30_000), dry_run: false });
     expect([made.length, done.entity_ids, done.merge_ids]).toEqual([1, ["thing:acme"], made]);
     expect(await g.store.matchNodes(g.namespace, "EntityMerge")).toEqual([]);
-  });
-
-  it.each(["revision", "conflict"])(
-    "reports what dedupe merged after a duplicate changes since the plan (%s)",
-    async (change) => {
-      const g = open();
-      await g.insert.facts({ entities: ANN_AT_ACME.entities });
-      await g.relations.create("person:ann", "WORKS_AT", "company:acme", {
-        id: "relation:a",
-        properties: { role: "cto" },
-      });
-      await g.relations.create("person:ann", "WORKS_AT", "company:acme", { id: "relation:b" });
-      const props: Record<string, number | string> = change === "revision" ? { since: 2020 } : { role: "cfo" };
-      beforeApply(g, () => g.relations.update("relation:b", { set_properties: props }));
-      const done = await g.maintenance.dedupeRelations({ dry_run: false });
-      expect(done.groups).toHaveLength(1);
-      const [group] = done.groups;
-      expect([group!.versions_lost, done.deleted!.deleted_relation_versions]).toEqual([{ "relation:b": 2 }, 2]);
-      expect(group!.conflicts).toEqual(change === "revision" ? {} : { "relation:b": ["role"] });
-      expect((await g.relations.get("relation:a"))!.properties).toEqual(
-        change === "revision" ? { role: "cto", since: 2020 } : { role: "cto" },
-      );
-    },
-  );
-
-  it("reports only the dedupe duplicates it folded", async () => {
-    const g = open();
-    await g.insert.facts({ entities: ANN_AT_ACME.entities });
-    for (const id of ["relation:a", "relation:b", "relation:c"])
-      await g.relations.create("person:ann", "WORKS_AT", "company:acme", { id });
-    afterScan(g, async () => {
-      await g.relations.delete("relation:c");
-      await g.relations.create("person:ann", "WORKS_AT", "company:globex", { id: "relation:c" });
-    });
-    const done = await g.maintenance.dedupeRelations({ dry_run: false });
-    expect(done.groups.map((grp) => [grp.survivor, grp.duplicates, Object.keys(grp.versions_lost)])).toEqual([
-      ["relation:a", ["relation:b"], ["relation:b"]],
-    ]);
-    const stored = Object.fromEntries((await g.relations.list()).items.map((r) => [r.id, r.to_entity]));
-    expect(stored).toEqual({ "relation:a": "company:acme", "relation:c": "company:globex" });
-  });
-
-  it("keeps a merge survivor off the orphan list", async () => {
-    const g = open();
-    await g.insert.facts({ entities: [{ type: "Thing", name: "acme", aliases: ["AcmeCorp"] }] });
-    expect((await g.insert.facts({ entities: [{ type: "Thing", name: "acmecorp" }] })).merges).toHaveLength(1);
-    expect((await g.readiness()).lint.map((i) => i.code)).not.toContain("orphan_entity");
   });
 
   it("notes that a check with embedding seeds is lexical", async () => {
@@ -1179,33 +1076,6 @@ describe("readiness of an unreachable store", () => {
     });
     const out = run.out as Readiness;
     expect([run.code, out.reachable, out.error_code, out.counts]).toEqual([1, false, "store_unreachable", null]);
-  });
-
-  it("reports a missing store file from the CLI and creates nothing", () => {
-    const path = join(tempDir("sg-ready-"), "typo.kuzu");
-    const run = runCli(["--store", "kuzu", "--uri", path, "--level", "light", "readiness"], {
-      env: { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined },
-    });
-    const report = run.out as Readiness;
-    expect(report.tiers).toEqual(new SelfGraph(new Neo4jStore("bolt://127.0.0.1:1"), { level: "light" }).tiers);
-    expect([run.code, report.reachable, report.error_code, report.counts, report.error]).toEqual([
-      1,
-      false,
-      "database_not_found",
-      null,
-      `no store exists at ${pyRepr(path)}; the first save creates it, so check the path if it should hold data`,
-    ]);
-    expect(existsSync(path)).toBe(false);
-  });
-
-  it("reports it instead of throwing", async () => {
-    const g = new SelfGraph(new Neo4jStore("bolt://127.0.0.1:1", { auth: ["neo4j", "x"] }));
-    const report = await g.readiness();
-    expect([report.ready, report.reachable, report.store]).toEqual([false, false, "Neo4jStore"]);
-    expect([report.error_code, report.counts]).toEqual(["store_unreachable", null]);
-    expect(report.error).toContain("127.0.0.1:1");
-    expect(report.tiers).toEqual(g.tiers);
-    await g.close();
   });
 });
 

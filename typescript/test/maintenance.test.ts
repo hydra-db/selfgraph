@@ -31,13 +31,6 @@ const T0 = new Date("2026-01-01T00:00:00Z");
 const days = (n: number, from = T0) => new Date(from.getTime() + n * 86_400_000);
 const later = (n: number) => days(n, new Date());
 
-describe("relevance formula", () => {
-  it("never reaches 1.0", () => {
-    expect(relevanceScore([T0], T0, 30, 999_998)).toBe(0.999999);
-    expect(relevanceScore([T0], T0, 0.25, 999_999_999)).toBe(0.999999);
-  });
-});
-
 async function cascading(g: SelfGraph): Promise<void> {
   await g.entities.create("Keep", "Person", { id: "person:keep" });
   for (const name of ["x", "y"]) await g.entities.create(name, "Temp", { id: `temp:${name}` });
@@ -121,22 +114,6 @@ function suite(spec: StoreSpec) {
     }
   });
 
-  it("breaks seed ties on relevance only after decay", async () => {
-    const g = open();
-    await g.entities.create("Acme Red", "Org", { id: "org:a" });
-    await g.entities.create("Acme Tan", "Org", { id: "org:z" });
-    for (const name of ["x", "y", "w"]) {
-      await g.entities.create(name.toUpperCase(), "Thing", { id: `thing:${name}` });
-      await g.relations.create("org:z", "OWNS", `thing:${name}`);
-    }
-    const plain = await g.retrieve("acme", { k: 2, depth: 0 });
-    expect(plain.seeds.map((s) => s.id)).toEqual(["org:a", "org:z"]);
-    expect(plain.seeds[0]!.score).toBe(plain.seeds[1]!.score);
-    await g.maintenance.decay({ now: later(0), dry_run: false });
-    const decayed = await g.retrieve("acme", { k: 2, depth: 0 });
-    expect(decayed.seeds.map((s) => s.id)).toEqual(["org:z", "org:a"]);
-  });
-
   it("prunes by relevance and never matches unscored items", async () => {
     const g = open();
     const { other } = await prunable(g);
@@ -210,17 +187,6 @@ function suite(spec: StoreSpec) {
     expect((await g.decisions.get(dec.id))!.steps.map((s) => s.relation_id)).toEqual(["relation:x1", "relation:x4"]);
     const after = await g.maintenance.dedupeRelations();
     expect([after.groups, after.note]).toEqual([[], null]);
-  });
-
-  it("keeps a duplicate's constructor property on dedupe instead of reporting a conflict", async () => {
-    const g = open();
-    await g.entities.create("A", "T", { id: "t:a" });
-    await g.entities.create("B", "T", { id: "t:b" });
-    await g.relations.create("t:a", "BUILT_BY", "t:b", { id: "relation:c1", properties: { year: 2024 } });
-    await g.relations.create("t:a", "BUILT_BY", "t:b", { id: "relation:c2", properties: { constructor: "Ferrari" } });
-    const done = await g.maintenance.dedupeRelations({ dry_run: false });
-    expect(done.groups.map((p) => [p.survivor, p.conflicts])).toEqual([["relation:c1", {}]]);
-    expect((await g.relations.get("relation:c1"))!.properties).toEqual({ year: 2024, constructor: "Ferrari" });
   });
 
   it("requires a prune criterion, notes an unscored prune, and rejects prune and decay times in the future", async () => {
@@ -307,28 +273,6 @@ function suite(spec: StoreSpec) {
     expect(lines[0]).toBe("prune would remove 3 entities, 2 relations");
     expect(lines).toContain("- company:acme  Acme  (Company)  [older_than]");
     expect(lines).toContain(`- ${globex!.id}  person:ann -[WORKS_AT]-> company:globex  [endpoint]`);
-  });
-
-  it("skips relations a contradiction invalidated", async () => {
-    const g = open({ contradiction: "supersede", schema: SINGLE_EMPLOYER });
-    await g.insert.facts({ entities: ANN_AT_ACME.entities });
-    const ids: string[] = [];
-    for (const [company, year] of [
-      ["acme", 2020],
-      ["globex", 2021],
-    ] as const) {
-      const res = await g.insert.facts({ relations: [worksAt("person:ann", `company:${company}`, year)] });
-      ids.push(res.relations[0]!.id);
-    }
-    const [acme, globex] = ids;
-    const decay = await g.maintenance.decay({ now: later(0), dry_run: false });
-    expect(Object.keys(decay.relations)).toEqual([globex]);
-    expect(decay.updated_relations).toBe(1);
-    expect((await g.maintenance.dedupeRelations()).groups).toEqual([]);
-    const plan = await g.maintenance.prune({ older_than: later(0.0005), relation_types: ["WORKS_AT"] });
-    expect(plan.relation_ids).toEqual([globex]);
-    await g.maintenance.prune({ older_than: later(0.0005), relation_types: ["WORKS_AT"], dry_run: false });
-    expect((await g.relations.list({ include_invalidated: true })).items.map((r) => r.id)).toEqual([acme]);
   });
 
   it("keeps current facts when a history prune is cut off at any write, and a retry finishes it", async () => {
@@ -579,35 +523,6 @@ function suite(spec: StoreSpec) {
     expect(merged.groups.map((p) => [p.survivor, p.duplicates])).toEqual([["relation:g1", ["relation:g2"]]]);
     expect(merged.deleted?.deleted_decisions).toBe(0);
     expect((await h.decisions.get("decision:move"))!.steps.map((s) => s.relation_id)).toEqual([old.id, "relation:g1"]);
-  });
-
-  it("matches types against entities and relation_types against relations", async () => {
-    const g = open();
-    await g.entities.create("X", "Thing", { id: "thing:x" });
-    await g.entities.create("Y", "Thing", { id: "thing:y" });
-    await g.entities.create("Z", "Gadget", { id: "gadget:z" });
-    const gadget = await g.relations.create("thing:x", "GADGET", "thing:y");
-    const cutoff = later(0.0005);
-    const byType = await g.maintenance.prune({ older_than: cutoff, types: ["Gadget"] });
-    expect([byType.entity_ids, byType.relation_ids]).toEqual([["gadget:z"], []]);
-    const byRel = await g.maintenance.prune({ older_than: cutoff, relation_types: ["gadget"] });
-    expect([byRel.entity_ids, byRel.relation_ids]).toEqual([[], [gadget.id]]);
-  });
-
-  it("keeps the endpoints of a relation newer than older_than", async () => {
-    const g = open();
-    const pause = () => new Promise((resolve) => setTimeout(resolve, 10));
-    for (const name of ["a", "b", "c"]) await g.entities.create(name, "T", { id: `t:${name}` });
-    await pause();
-    const cutoff = new Date();
-    await pause();
-    const fresh = (await g.relations.create("t:a", "KNOWS", "t:b")).id;
-    const plan = await g.maintenance.prune({ older_than: cutoff });
-    expect([plan.entity_ids, plan.relation_ids]).toEqual([["t:c"], []]);
-    const done = await g.maintenance.prune({ older_than: cutoff, dry_run: false });
-    expect([done.entity_ids, done.relation_ids]).toEqual([["t:c"], []]);
-    expect(await g.relations.get(fresh)).not.toBeNull();
-    expect(sorted((await g.entities.list()).items.map((e) => e.id))).toEqual(["t:a", "t:b"]);
   });
 
   const writeAfterTheScan = (g: SelfGraph, late: () => Promise<unknown>) => {

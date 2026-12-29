@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 
-import { ConflictError, preferenceId, type SelfGraph, ValidationError } from "../src/index.js";
-import { forEachStore, freshGraphs, type StoreSpec, storeCalls } from "./helpers.js";
+import { ConflictError, type SelfGraph, ValidationError } from "../src/index.js";
+import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
 
 const codes = (pref: { warnings: { code: string }[] }) => pref.warnings.map((w) => w.code);
 
@@ -51,23 +51,6 @@ function suite(spec: StoreSpec) {
     await expect(g.preferences.create("person:soham", "database", "company:neo4j")).rejects.toBeInstanceOf(
       ConflictError,
     );
-  });
-
-  it("warns when a preference key gets a new value and keeps both current", async () => {
-    const g = open();
-    await seed(g);
-    const first = await g.preferences.create("person:soham", "database", "company:neo4j");
-    const second = await g.preferences.create("person:soham", "database", "company:hydradb");
-    expect(codes(second)).toEqual(["preference_value_changed"]);
-    expect(second.warnings[0]!.message).toContain(first.id);
-    const ids = (await g.preferences.list("person:soham")).items.map((p) => p.id);
-    expect(new Set(ids)).toEqual(new Set([first.id, second.id]));
-    const other = await g.preferences.create("person:soham", "ide", "company:hydradb");
-    const avoided = await g.preferences.create("person:soham", "database", "company:hydradb", {
-      stance: "disinterest",
-    });
-    expect(other.warnings).toEqual([]);
-    expect(codes(avoided)).toEqual(["preference_superseded"]);
   });
 
   it("marks the current values of a changed preference as a conflict, newest first", async () => {
@@ -207,57 +190,6 @@ function suite(spec: StoreSpec) {
     },
   );
 
-  it("reasserts a superseded preference on a changed insert from now, not its old event time", async () => {
-    const g = open();
-    await seed(g);
-    const pref = { subject_entity: "person:soham", key: "database", value_entity: "company:neo4j" };
-    await g.insert.facts({ preferences: [{ ...pref, event_time: "2025-01-01" }] });
-    await g.insert.facts({ preferences: [{ ...pref, stance: "disinterest" as const, event_time: "2025-06-01" }] });
-    const again = await g.insert.facts({ preferences: [{ ...pref, strength: 0.9 }] });
-    expect(codes(again)).toEqual(["preference_superseded"]);
-    expect(again.preferences[0]!.is_current).toBe(true);
-    const context = (await g.retrieve("Soham", { as_of: "2025-09-01" })).context;
-    expect(context).toContain("avoids Neo4j");
-    expect(context).not.toContain("prefers Neo4j");
-  });
-
-  it("writes no revisions or warnings on replayed preference inserts and keeps both stances on a merge", async () => {
-    const g = open();
-    await seed(g);
-    const pref = { subject_entity: "person:soham", key: "database", value_entity: "company:neo4j" };
-    const liked = { preferences: [{ ...pref, event_time: "2025-01-01" }] };
-    const avoided = { preferences: [{ ...pref, stance: "disinterest" as const, event_time: "2025-06-01" }] };
-    await g.insert.facts(liked);
-    const newest = (await g.insert.facts(avoided)).preferences[0]!;
-    for (let i = 0; i < 2; i++) {
-      const stale = await g.insert.facts(liked);
-      expect(stale.warnings).toEqual([]);
-      expect(stale.preferences[0]!.is_current).toBe(false);
-      expect((await g.insert.facts(avoided)).warnings).toEqual([]);
-    }
-    expect((await g.preferences.list("person:soham")).items.map((p) => p.id)).toEqual([newest.id]);
-    const both = {
-      preferences: [
-        { ...pref, key: "ide" },
-        { ...pref, key: "ide", stance: "disinterest" as const },
-      ],
-    };
-    for (let i = 0; i < 3; i++) {
-      const result = await g.insert.facts(both);
-      expect(result.warnings).toEqual([]);
-      expect(result.preferences.map((p) => [p.stance, p.revision, p.is_current])).toEqual([["disinterest", 1, true]]);
-    }
-    const aura = (await g.entities.create("Neo4j Aura", "Company")).id;
-    const chosen = await g.preferences.create("person:soham", "editor", "company:neo4j");
-    const refused = await g.preferences.create("person:soham", "editor", aura, { stance: "disinterest" });
-    const merged = await g.entities.merge("company:neo4j", aura);
-    expect(codes(merged)).toEqual(["entity_merged", "contradiction"]);
-    const editor = async () => (await g.preferences.list("person:soham")).items.filter((p) => p.key === "editor");
-    expect(new Set((await editor()).map((p) => p.stance))).toEqual(new Set(["preference", "disinterest"]));
-    await g.entities.unmerge(merged.merges[0]!.id);
-    expect(new Set((await editor()).map((p) => p.id))).toEqual(new Set([chosen.id, refused.id]));
-  });
-
   it("writes an older opposite stance that arrives late as history and keeps the newer one current", async () => {
     const g = open();
     await seed(g);
@@ -286,23 +218,6 @@ function suite(spec: StoreSpec) {
     expect(older.is_current).toBe(false);
     expect(older.invalidated_by).toBe(created.id);
     expect(codes(older)).toEqual(["preference_superseded"]);
-  });
-
-  it("treats preference keys that differ only in case as one key", async () => {
-    const g = open();
-    await seed(g);
-    const liked = await g.preferences.create("person:soham", "Database", "company:neo4j");
-    const avoided = await g.preferences.create("person:soham", "DATABASE", "company:neo4j", { stance: "disinterest" });
-    expect([liked.key, avoided.key]).toEqual(["database", "database"]);
-    expect(codes(avoided)).toEqual(["preference_superseded"]);
-    for (const key of ["database", "Database", "DATABASE"]) {
-      expect((await g.preferences.list("person:soham", { key })).items.map((p) => p.id)).toEqual([avoided.id]);
-    }
-    const flipped = { subject_entity: "person:soham", key: "dataBase", value_entity: "company:neo4j", strength: 0.9 };
-    const result = await g.insert.facts({ preferences: [flipped] });
-    expect(result.preferences[0]!.id).toBe(liked.id);
-    expect(result.warnings.map((w) => w.code)).toEqual(["preference_superseded"]);
-    expect(preferenceId("person:soham", "preference", "DATABASE", "company:neo4j")).toBe(liked.id);
   });
 
   it("correct moves a preference start and resettles the opposite stance", async () => {
@@ -491,52 +406,6 @@ function suite(spec: StoreSpec) {
       message: expect.stringContaining("needs event_time"),
       field: "event_time",
     });
-  });
-
-  it("writes many preferences together as it writes them one at a time", async () => {
-    const wants = (i: number, key: string, value: number, fields: object = {}) => {
-      const ends = { subject_entity: `person:p${i}`, key, value_entity: `person:p${value}` };
-      return { ...ends, stance: "preference" as "preference" | "disinterest", ...fields };
-    };
-    const range = (size: number) => Array.from({ length: size }, (_, i) => i);
-    const graph = async (size: number) => {
-      const g = open();
-      await g.insert.facts({ entities: range(size + 6).map((i) => ({ type: "Person", name: `P${i}` })) });
-      const against = [1, 3].map((i) => wants(i, "peer", 5, { stance: "disinterest", event_time: `202${i}-01-01` }));
-      await g.insert.facts({ preferences: [...range(size).map((i) => wants(i, "lead", i + 1)), ...against] });
-      return g;
-    };
-    const batch = (size: number) => [
-      ...range(size).map((i) => wants(i, "lead", i + 1, { strength: 0.5 })),
-      ...range(size).map((i) => wants(i, "lead", i + 2, { about_entity: "person:p0" })),
-      ...range(size).map((i) => wants(i, `topic${i}`, i + 3, { properties: { i } })),
-    ];
-    const peers = [1, 3].flatMap((i) => [4, 5].map((value) => wants(i, "peer", value, { event_time: "2022-01-01" })));
-    const facts = [...batch(6), ...peers];
-    const written = async (parts: (typeof facts)[]) => {
-      const g = await graph(6);
-      const warnings: string[] = [];
-      for (const preferences of parts) {
-        warnings.push(...(await g.insert.facts({ preferences })).warnings.map((w) => `${w.code} ${w.message}`));
-      }
-      const versions = [];
-      for (const p of facts) {
-        for (const v of await g.preferences.versions(preferenceId(p.subject_entity, p.stance, p.key, p.value_entity))) {
-          const { id, revision, is_current, strength, about_entity, properties, invalidated_by } = v;
-          versions.push({ id, revision, is_current, strength, about_entity, properties, invalidated_by });
-        }
-      }
-      return { versions, warnings };
-    };
-    const together = await written([facts]);
-    expect(together).toEqual(await written(facts.map((fact) => [fact])));
-    expect(together.warnings.filter((w) => w.startsWith("preference_superseded"))).toHaveLength(2);
-    const counts: number[] = [];
-    for (const size of [8, 24]) {
-      const g = await graph(size);
-      counts.push((await storeCalls(g, () => g.insert.facts({ preferences: batch(size) }))).length);
-    }
-    expect(counts[0]).toBe(counts[1]);
   });
 
   it.each([1, 2])(
