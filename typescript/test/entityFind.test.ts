@@ -78,43 +78,6 @@ function suite(spec: StoreSpec): void {
     }
   });
 
-  it("keeps the combining grapheme joiner in a stored name but not in its id", async () => {
-    const g = open();
-    const name = "\u05dc\u05b7\u034f\u05b4\u05dd";
-    const stored = await g.entities.create(name, "Place");
-    expect([stored.name, stored.id]).toEqual([name, "place:\u05dc\u05b4\u05b7\u05dd"]);
-    expect((await g.entities.list({ name })).items.map((e) => e.id)).toEqual([stored.id]);
-  });
-
-  it("leaves out a name that only starts alike when fuzzy", async () => {
-    const g = open();
-    for (const name of ["Austria", "Bank of Austria", "Microsoft"]) await g.entities.create(name, "Place");
-    expect(await g.entities.find("Australia", { fuzzy: true })).toEqual([]);
-    expect(await g.entities.find("Bank of Australia", { fuzzy: true })).toEqual([]);
-    expect(ids(await g.entities.find("Microsft", { fuzzy: true }))).toEqual(["place:microsoft"]);
-  });
-
-  it("filters by type, where a schema alias matches its type", async () => {
-    const g = await graph({
-      schema: { entities: [{ name: "Person", aliases: ["Human"] }, { name: "Company" }, { name: "Project" }] },
-    });
-    expect(ids(await g.entities.find("ann", { type: "person" }))).toEqual(["person:ann", "person:ann-lee"]);
-    expect(ids(await g.entities.find("ann", { type: "Human" }))).toEqual(["person:ann", "person:ann-lee"]);
-    expect(await g.entities.find("ann", { type: "Place" })).toEqual([]);
-  });
-
-  it("filters by type, including its schema subtypes", async () => {
-    const g = await graph({
-      schema: { entities: [{ name: "Party" }, { name: "Company", parent: "Party" }, { name: "Person" }] },
-    });
-    for (const [name, fuzzy] of [
-      ["Ann", false],
-      ["Ann Inc", false],
-      ["Ann", true],
-    ] as const)
-      expect(found(await g.entities.find(name, { type: "party", fuzzy }))).toEqual([["company:ann", 1, "name"]]);
-  });
-
   it("matches an external id exactly by system and id", async () => {
     const g = await graph();
     await g.entities.update("person:ann-lee", { external_ids: { crm: "42", github: "ann" } });

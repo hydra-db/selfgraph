@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 
 import { type SelfGraph, ValidationError } from "../src/index.js";
 import { relevanceScore } from "../src/maintenance.js";

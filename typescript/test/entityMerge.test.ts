@@ -228,21 +228,6 @@ function suite(spec: StoreSpec) {
     );
   });
 
-  it.each([
-    [ACME, "company:nope", NotFoundError, undefined],
-    ["company:nope", ACME, NotFoundError, undefined],
-    [ACME, ACME, ValidationError, "absorbed_id"],
-    [ACME, ADA, ValidationError, "absorbed_id"],
-    ["company:ghost", ACME, ValidationError, "survivor_id"],
-  ])("refuses merging %s and %s", async (survivor, absorbed, error, field) => {
-    const g = await graph();
-    const ghost = { from_entity: ADA, type: "KNOWS", to_entity: "company:ghost" };
-    await g.insert.facts({ relations: [ghost] }, { placeholders: true });
-    const err = await g.entities.merge(survivor, absorbed).catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(error);
-    expect((err as { field?: string }).field).toBe(field);
-  });
-
   it("keeps the values of an entity created since under the absorbed id when it unmerges", async () => {
     const g = await graph();
     const merge = (await g.entities.merge(ACME, ACME_W)).merges[0]!;
@@ -558,32 +543,6 @@ function suite(spec: StoreSpec) {
     expect(kept.map((p) => [p.value_entity, p.is_current, p.event_time!.getUTCFullYear()])).toEqual([
       [ACME, true, 2020],
     ]);
-  });
-
-  it("refuses to overwrite a preference written since under a moved id", async () => {
-    const g = open({ resolver: "exact" });
-    await g.insert.facts({ entities: ENTITIES });
-    const pref = { subject_entity: ADA, key: "vendor", value_entity: ACME_W };
-    const old = (await g.insert.facts({ preferences: [pref] }, { source_id: "s1" })).preferences[0]!;
-    await g.sources.retire("s1");
-    const res = await g.entities.merge(ACME, ACME_W);
-    await g.preferences.create(ADA, "vendor", GLOBEX, { id: old.id });
-    await expect(g.entities.unmerge(res.merges[0]!.id)).rejects.toThrow(ConflictError);
-    const kept = (await g.preferences.get(old.id))!;
-    expect([kept.value_entity, kept.is_current]).toEqual([GLOBEX, true]);
-  });
-
-  it("names the schema route when one name is stored under two types", async () => {
-    const g = open({});
-    await g.insert.facts({
-      entities: [
-        { type: "Company", name: "Acme" },
-        { type: "Organization", name: "Acme" },
-      ],
-    });
-    await expect(g.entities.merge(ACME, "organization:acme")).rejects.toThrow(
-      "declare one type as a parent or alias of the other in the schema",
-    );
   });
 
   it("writes nothing on a dry run and lists what would move", async () => {

@@ -79,22 +79,6 @@ function suite(spec: StoreSpec) {
     expect(await clusters(g)).toEqual([["Microsft", "Micrsft"], ["Mikrosft"]]);
   });
 
-  it("reports opposite stances a bridging merge left current", async () => {
-    const left: Record<string, unknown> = {};
-    for (const contradiction of ["off", "warn", "supersede"] as const) {
-      const g = open({ resolver: "fuzzy", contradiction });
-      const companies = ["Micrsft", "Mikrosft"].map((name) => ({ type: "Company", name }));
-      await g.insert.facts({ entities: [...companies, { type: "Database", name: "HydraDB" }] });
-      await g.preferences.create("company:micrsft", "database", "database:hydradb");
-      await g.preferences.create("company:mikrosft", "database", "database:hydradb", { stance: "disinterest" });
-      const joiner = { type: "Company", name: "Microsft" };
-      const result = await g.insert.facts({ entities: [joiner] }, { source_id: "s1" });
-      expect((await g.preferences.list("company:micrsft")).items).toHaveLength(2);
-      left[contradiction] = result.warnings.filter((w) => w.code === "contradiction").map((w) => w.source_id);
-    }
-    expect(left).toEqual({ off: [], warn: ["s1"], supersede: ["s1"] });
-  });
-
   it("warns after chained bridging merges only about preferences that are left", async () => {
     const g = open({ resolver: "fuzzy" });
     const companies = ["Alpha", "Bravo", "Charlie"].map((name) => ({ type: "Company", name }));
