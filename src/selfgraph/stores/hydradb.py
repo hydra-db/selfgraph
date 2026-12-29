@@ -55,7 +55,7 @@ _SEEK_BATCH = 256
 _PROP_IN_KEYS = 512
 _PROP_IN_BATCH = 170
 _PARALLEL = 32
-_SEEK_CHUNK = 8
+_SEEK_CHUNK = 32
 _QUEUING: ContextVar[HydraDBStore | None] = ContextVar("selfgraph_hydradb_queuing", default=None)
 _SCALARS = (str, int, float, bool)
 _MAX_MESSAGE_BYTES = 2 * 1024 * 1024
