@@ -305,6 +305,65 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
     expect([...versions("removed.sqlite").keys()].sort()).toEqual([2, 3]);
   });
 
+  it.each(["search", "retrieve", "retrieve by meaning"])(
+    "answers a %s alike when its index goes in the middle",
+    async (ask) => {
+      const embed = async (texts: string[]): Promise<number[][]> =>
+        texts.map((t) => [t.toLowerCase().split("invoice").length, t.toLowerCase().split("retry").length, 1]);
+      const store = new SQLiteStore(join(dir, "middle.sqlite"));
+      const g = new SelfGraph(store, { namespace: "words", embedder: { embed } });
+      await load(g);
+      const rerank = ask.includes("meaning") ? "embeddings" : "off";
+      const answer = (): Promise<unknown> =>
+        ask === "search"
+          ? g.search("invoice retry policy", { kinds: ["passage"], k: 50, explain: true })
+          : g.retrieve("Who owns the invoice retry of Acme?", { rerank });
+      const before = await answer();
+      const read = store.passageIndex.bind(store);
+      let removed = 0;
+      store.passageIndex = async (ns, words) => {
+        const index = await read(ns, words);
+        if (index) removed += [...versions("middle.sqlite", { version: 3, alone: true }).keys()].length;
+        return index;
+      };
+      expect(await answer()).toEqual(before);
+      expect(removed).toBe(1);
+      await g.close();
+    },
+  );
+
+  it("never finds another word or passage by a number another process freed", async () => {
+    const [g, store] = open("freed.sqlite");
+    await g.insert.text("the policy is kept", { source_id: "kept" });
+    await snapshot(store);
+    await g.insert.text("invoice", { source_id: "last" });
+    const [rows] = (await store.passageIndex("words", ["invoice"]))!;
+    const old = Math.max(...rows.keys());
+    const inner = store as unknown as { wordNumbers(words: Iterable<string>): Map<string, number> };
+    const numbers = inner.wordNumbers.bind(store);
+    let fresh = 0;
+    inner.wordNumbers = (words) => {
+      const found = numbers(words);
+      const db = new sqlite!.DatabaseSync(join(dir, "freed.sqlite"));
+      db.prepare("DELETE FROM nodes WHERE label = 'Chunk' AND id = ?").run(rows.get(old)!.id);
+      const word = db.prepare("INSERT INTO passage_vocabulary_v2(word) VALUES (77)").run().lastInsertRowid;
+      const chunk =
+        "INSERT INTO passage_chunks_v2(ns, id, version, identity, quoted, body, length) " +
+        "SELECT ns, 'quokka', version, identity, quoted, body, length FROM passage_chunks_v2";
+      fresh = Number(db.prepare(chunk).run().lastInsertRowid);
+      db.prepare("INSERT INTO passage_words_v2 VALUES (?, ?, 1, 0)").run(word, fresh);
+      db.prepare("INSERT INTO passage_orders_v2 VALUES (?, ?, ?)").run(fresh, String(word), new Uint8Array(2));
+      db.close();
+      return found;
+    };
+    const [found] = await store.passageHolders("words", [["invoice"]], 10);
+    Reflect.deleteProperty(store, "wordNumbers");
+    expect(fresh).toBeGreaterThan(old);
+    expect(found!.has(fresh)).toBe(false);
+    expect((await store.passageOrders([old])).size).toBe(0);
+    await g.close();
+  });
+
   it("gets a new number when the word rules change", () => {
     const rules = JSON.parse(
       readFileSync(new URL("../../tests/fixtures/word_rules.json", import.meta.url), "utf8"),

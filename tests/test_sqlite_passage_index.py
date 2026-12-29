@@ -650,6 +650,75 @@ def test_a_graph_that_stays_open_reads_in_full_after_a_newer_release_removed_its
     assert index_versions(path).keys() == {2, 3}
 
 
+class Counts:
+    async def embed(self, texts):
+        return [[t.lower().count("invoice"), t.lower().count("retry"), 1.0] for t in texts]
+
+
+@pytest.mark.parametrize("ask", ["search", "retrieve", "retrieve by meaning"])
+def test_an_index_removed_in_the_middle_of_a_question_does_not_change_the_answer(tmp_path, ask):
+    path = tmp_path / "g.sqlite"
+    g = SelfGraph(store=SQLiteStore(str(path)), namespace="words", embedder=Counts())
+    load(g)
+
+    def answer():
+        if ask == "search":
+            return run(g.search("invoice retry policy", kinds=["passage"], k=50, explain=True)).model_dump()
+        rerank = "embeddings" if "meaning" in ask else "off"
+        return run(g.retrieve("Who owns the invoice retry of Acme?", rerank=rerank)).model_dump()
+
+    before, read, removed = answer(), g.store.passage_index, []
+
+    async def removed_after(ns, words):
+        index = await read(ns, words)
+        if index is not None:
+            newer = NewerStore(str(path))
+            await newer.initialize()
+            await newer.close()
+            removed.append(index_versions(path).keys() == {3})
+        return index
+
+    g.store.passage_index = removed_after
+    assert answer() == before
+    assert removed == [True]
+    run(g.close())
+
+
+def test_a_number_that_another_process_freed_never_finds_another_word_or_passage(tmp_path):
+    path = tmp_path / "g.sqlite"
+    g = open_graph(path)
+    run(g.insert.text("the policy is kept", source_id="kept"))
+    snapshot(g)
+    run(g.insert.text("invoice", source_id="last"))
+    rows, held = run(g.store.passage_index("words", ["invoice"]))
+    (old,) = {row.no for row in rows.values()} - {min(rows)}
+    numbers, new = g.store._word_numbers, []
+
+    def replaced_after(words):
+        found = numbers(words)
+        conn = sqlite3.connect(path)
+        with conn:
+            conn.execute("DELETE FROM nodes WHERE label = 'Chunk' AND id = ?", (rows[old].id,))
+            word = conn.execute("INSERT INTO passage_vocabulary_v2(word) VALUES (77)").lastrowid
+            new.append(
+                conn.execute(
+                    "INSERT INTO passage_chunks_v2(ns, id, version, identity, quoted, body, length) "
+                    "SELECT ns, 'quokka', version, identity, quoted, body, length FROM passage_chunks_v2"
+                ).lastrowid
+            )
+            conn.execute("INSERT INTO passage_words_v2 VALUES (?, ?, 1, 0)", (word, new[0]))
+            conn.execute("INSERT INTO passage_orders_v2 VALUES (?, ?, ?)", (new[0], str(word), b"\0\0"))
+        conn.close()
+        return found
+
+    g.store._word_numbers = replaced_after
+    (found,) = run(g.store.passage_holders("words", [["invoice"]], 10))
+    del g.store._word_numbers
+    assert new[0] > old and new[0] not in found
+    assert run(g.store.passage_orders([old])) == {}
+    run(g.close())
+
+
 def test_the_word_index_gets_a_new_number_when_the_word_rules_change():
     rules = json.loads((pathlib.Path(__file__).parent / "fixtures" / "word_rules.json").read_text(encoding="utf-8"))
     counted = [

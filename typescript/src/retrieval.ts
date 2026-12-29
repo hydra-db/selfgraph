@@ -7,7 +7,7 @@ import { readAtCommit } from "./code/git.js";
 import { type Bridge, CONSTRUCTION, DATA, inTests } from "./code/languages.js";
 import { plainName, unresolved } from "./code/unused.js";
 import { type ContextFormat, type ContextRenderer, fitContext, promptLine, validateContextFormat } from "./context.js";
-import { StoreError, ValidationError } from "./errors.js";
+import { errorMessage, StoreError, ValidationError } from "./errors.js";
 import {
   canonicalEntityId,
   contentHash,
@@ -2922,6 +2922,21 @@ export class PassageScan implements PassageSource {
 }
 
 /**
+ * Look passages up, and once more when a newer release removes the word index of the file in the middle.
+ *
+ * @param look (() => Promise<T>): the whole lookup, whose second run finds no index and reads in full.
+ * @return (Promise<T>): what it found.
+ */
+async function lookAgain<T>(look: () => Promise<T>): Promise<T> {
+  try {
+    return await look();
+  } catch (exc) {
+    if (!errorMessage(exc).includes("no such table: passage_")) throw exc;
+  }
+  return look();
+}
+
+/**
  * Read the quotable passages and the query stems they hold, from the store's index or by reading every chunk.
  *
  * @param store (GraphPrimitives): the graph reader.
@@ -4844,7 +4859,9 @@ async function run(
       passages = await currentFirst(behind, judge, judged, maxPassages);
     } else {
       const pick = (found: Copies[], more: () => Copies[]) => currentFirst(found, judge, judged, maxPassages, more);
-      passages = await choosePassages(store, ns, query, queryTokens, asOf, quotedFrom, read, pick, meaning, idf);
+      passages = await lookAgain(() =>
+        choosePassages(store, ns, query, queryTokens, asOf, quotedFrom, read, pick, meaning, idf),
+      );
     }
   }
   const names = new Map(entities.map((e) => [e.id, displayName(e)]));
@@ -5079,8 +5096,11 @@ async function passageHits(
 ): Promise<SearchHit[]> {
   const terms = stemSet(queryTokens);
   const lone = loneTerms(terms);
-  const index = lone.length || sources !== null ? null : await passageIndex(store, ns, terms, asOf);
-  if (index !== null) return indexedHits(store, ns, index, queryTokens, k, pairs, explain);
+  const ranked = await lookAgain(async () => {
+    const index = lone.length || sources !== null ? null : await passageIndex(store, ns, terms, asOf);
+    return index && indexedHits(store, ns, index, queryTokens, k, pairs, explain);
+  });
+  if (ranked !== null) return ranked;
   let stats: CorpusStats | null = null;
   const found = new Map<string, [string, SearchPassage, PassageDoc]>();
   const seenTexts = new Set<string>();

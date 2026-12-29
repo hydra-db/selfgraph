@@ -108,13 +108,14 @@ const wordDrops = (listed: string): string[] => [
 const LIVE_VERSION = `label = '${L_SOURCE_VERSION}' AND json_extract(doc, '$.replaced_at') IS NULL`;
 const WORDS = [
   `CREATE INDEX passage_versions_v2 ON nodes(ns, id) WHERE ${LIVE_VERSION}`,
-  "CREATE TABLE passage_chunks_v2(no INTEGER PRIMARY KEY, ns TEXT NOT NULL, id TEXT NOT NULL, version TEXT, " +
-    "identity BLOB NOT NULL, quoted BLOB NOT NULL, body BLOB NOT NULL, length INTEGER NOT NULL, UNIQUE(ns, id))",
+  "CREATE TABLE passage_chunks_v2(no INTEGER PRIMARY KEY AUTOINCREMENT, ns TEXT NOT NULL, id TEXT NOT NULL, " +
+    "version TEXT, identity BLOB NOT NULL, quoted BLOB NOT NULL, body BLOB NOT NULL, " +
+    "length INTEGER NOT NULL, UNIQUE(ns, id))",
   "CREATE TABLE passage_salt_v2(salt BLOB NOT NULL)",
   "INSERT INTO passage_salt_v2 VALUES (randomblob(16))",
   "CREATE TABLE passage_words_v2(word INTEGER NOT NULL, chunk INTEGER NOT NULL, n INTEGER NOT NULL, " +
     "first INTEGER NOT NULL, PRIMARY KEY(word, chunk)) WITHOUT ROWID",
-  "CREATE TABLE passage_vocabulary_v2(no INTEGER PRIMARY KEY, word INTEGER NOT NULL UNIQUE)",
+  "CREATE TABLE passage_vocabulary_v2(no INTEGER PRIMARY KEY AUTOINCREMENT, word INTEGER NOT NULL UNIQUE)",
   "CREATE TABLE passage_orders_v2(chunk INTEGER PRIMARY KEY, words TEXT NOT NULL, stems BLOB NOT NULL)",
   "CREATE TABLE passage_chunks_v2_dirty(ns TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(ns, id)) WITHOUT ROWID",
   `CREATE TRIGGER passage_chunks_v2_insert AFTER INSERT ON nodes WHEN NEW.label = '${L_CHUNK}' ` +
