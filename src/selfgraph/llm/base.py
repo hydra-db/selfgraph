@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import email.utils
 import importlib.util
+import json
 import logging
 import os
 import re
@@ -11,6 +12,8 @@ import time
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from typing import TypeVar
 from urllib.parse import urlsplit
+
+from pydantic import ValidationError as PydanticValidationError
 
 from .._telemetry import _state as _telemetry_state
 from .._tracing import add_usage
@@ -284,7 +287,7 @@ def summarize_error(exc: BaseException, base_url: str | None = None) -> str:
     """
     err = exc
     for err in _causes(exc):
-        if not getattr(err, "failed_attempts", None):
+        if not getattr(err, "failed_attempts", None) and type(err).__name__ != "InstructorRetryException":
             break
     failure = "" if isinstance(err, SelfGraphError) else _connect_failure(err, set())
     if failure:
@@ -511,12 +514,39 @@ class _UnifiedLLMClient:
         @param output (type[T]): the pydantic type to parse the reply into.
         @return (T): the parsed structured output.
         """
+        from tenacity import AsyncRetrying, RetryCallState, stop_after_attempt
+
+        attempts = self._config.max_retries + 1
+        tries = 1
+        delay = 0.0
+
+        def retry(state: RetryCallState) -> bool:
+            nonlocal delay, tries
+            tries = state.attempt_number
+            if state.attempt_number >= attempts or state.outcome is None:
+                return False
+            exc = state.outcome.exception()
+            if exc is None:
+                return False
+            if type(exc).__name__ in ("AsyncValidationError", "ResponseParsingError") or isinstance(
+                exc, (PydanticValidationError, json.JSONDecodeError, AssertionError)
+            ):
+                delay = 0.0
+                return True
+            wait = _retry_delay(exc, state.attempt_number - 1)
+            if wait is None:
+                return False
+            delay = wait
+            return True
+
         messages = []
         if system:
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": user})
         kwargs = {
-            "max_retries": self._config.max_retries,
+            "max_retries": AsyncRetrying(
+                stop=stop_after_attempt(attempts), retry=retry, wait=lambda _: delay, reraise=True
+            ),
             "num_retries": 0,
             "drop_params": True,
             "max_tokens": self._config.max_tokens or LLM_MAX_TOKENS,
@@ -530,25 +560,21 @@ class _UnifiedLLMClient:
         if self._config.extra_body:
             kwargs["extra_body"] = self._config.extra_body
         client = self._instructor()
-        tries = 0
         if self._json_schema:
             kwargs["strict"] = False
-        for attempt in range(self._config.max_retries + 1):
-            try:
-                return await client.chat.completions.create(
-                    model=self._call_model, messages=messages, response_model=output, **kwargs
-                )
-            except Exception as exc:
-                tries += len(getattr(exc, "failed_attempts", None) or ()) or 1
-                _forget_secrets(exc, self._config)
-                fatal = _fatal(exc, self._config, self._model)
-                if fatal is not None:
-                    fatal.llm_tries = tries  # type: ignore[attr-defined]
-                    raise fatal from exc
-                if attempt == self._config.max_retries or (delay := _retry_delay(exc, attempt)) is None:
-                    exc.llm_tries = tries  # type: ignore[attr-defined]
-                    raise
-                await asyncio.sleep(delay)
+        try:
+            return await client.chat.completions.create(
+                model=self._call_model, messages=messages, response_model=output, **kwargs
+            )
+        except Exception as exc:
+            tries = max(tries, len(getattr(exc, "failed_attempts", None) or ()))
+            _forget_secrets(exc, self._config)
+            fatal = _fatal(exc, self._config, self._model)
+            if fatal is not None:
+                fatal.llm_tries = tries  # type: ignore[attr-defined]
+                raise fatal from exc
+            exc.llm_tries = tries  # type: ignore[attr-defined]
+            raise
 
 
 def model_shorthand(value: str) -> LLMConfig:

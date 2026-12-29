@@ -92,6 +92,7 @@ def test_non_retryable_errors_map_to_one_clear_message():
 
 
 def test_missing_provider_key_warns_when_the_graph_opens_and_fails_at_the_call(monkeypatch, caplog):
+    pytest.importorskip("tenacity")
     for name in ("ANTHROPIC_API_KEY", "OLLAMA_API_KEY"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(llm_base.importlib.util, "find_spec", lambda name: object())
@@ -332,8 +333,12 @@ def test_litellm_is_imported_with_its_local_price_list_unless_the_user_sets_it(m
 
 
 def test_a_failed_llm_call_says_how_many_times_it_was_tried(monkeypatch):
+    pytest.importorskip("instructor")
+    litellm = pytest.importorskip("litellm")
+
     class Busy(Exception):
         status_code = 503
+        litellm_response_headers = {"Retry-After": "0"}
 
     calls = []
 
@@ -341,12 +346,9 @@ def test_a_failed_llm_call_says_how_many_times_it_was_tried(monkeypatch):
         calls.append(kwargs)
         raise Busy("busy")
 
-    llm = object.__new__(llm_base._UnifiedLLMClient)
-    llm._config, llm._model = LLMConfig(provider="openai", model="m", max_retries=2), "openai/m"
-    llm._call_model, llm._json_schema = llm._model, False
-    llm._built = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
-    monkeypatch.setattr(llm_base, "_retry_delay", lambda exc, attempt: 0)
-    with pytest.raises(Busy) as caught:
+    monkeypatch.setattr(litellm, "acompletion", create)
+    llm = resolve_llm(LLMConfig(provider="openai", model="m", api_key="sk-test", max_retries=2))
+    with pytest.raises(Exception, match="busy") as caught:
         run(llm.generate(system="s", user="u", output=_EntityOut))
     assert len(calls) == 3
     assert summarize_error(caught.value) == "Busy: busy (after 3 tries)"
@@ -354,6 +356,7 @@ def test_a_failed_llm_call_says_how_many_times_it_was_tried(monkeypatch):
     Busy.status_code = 401
     with pytest.raises(ExtractionError) as refused:
         run(llm.generate(system="s", user="u", output=_EntityOut))
+    assert len(calls) == 4
     assert summarize_error(refused.value).endswith(" (after 1 try)")
 
 
@@ -839,6 +842,33 @@ def test_853_rate_limits_and_server_errors_are_retried_for_every_provider(monkey
     assert waits == [0.05, 0.05, 0.05]
 
 
+@pytest.mark.parametrize("status", [408, 409, 429, 503])
+def test_validation_and_http_errors_share_one_retry_budget(monkeypatch, status):
+    pytest.importorskip("instructor")
+    litellm = pytest.importorskip("litellm")
+
+    def count_calls(invalid_first):
+        calls = []
+
+        async def acompletion(**kwargs):
+            calls.append(kwargs)
+            if invalid_first and len(calls) == 1:
+                name = kwargs["tools"][0]["function"]["name"]
+                function = {"name": name, "arguments": "{}"}
+                message = {"role": "assistant", "tool_calls": [{"id": "t1", "type": "function", "function": function}]}
+                return litellm.ModelResponse(choices=[{"index": 0, "message": message, "finish_reason": "tool_calls"}])
+            raise _RateLimited(status, {"Retry-After": "0"})
+
+        monkeypatch.setattr(litellm, "acompletion", acompletion)
+        config = LLMConfig(provider="openai", model="gpt-4o-mini", api_key="sk-test", max_retries=2)
+        with pytest.raises(Exception, match="slow down") as caught:
+            run(resolve_llm(config).generate(system="s", user="u", output=_EntityOut))
+        assert summarize_error(caught.value).endswith(" (after 3 tries)")
+        return len(calls)
+
+    assert count_calls(False) == count_calls(True) == 3
+
+
 def _holds(value: object, secret: str, seen: set[int]) -> bool:
     """Report whether a value, its attributes, items, or exception chain holds a secret string.
 
@@ -1013,6 +1043,34 @@ def test_models_that_reject_a_forced_tool_get_auto_tool_choice_without_a_litellm
             )
         )
         assert run(llm.generate(system="s", user="u", output=_RelationsOut)).model_dump() == out.model_dump()
+
+
+def test_wrong_tool_name_is_retried_within_the_http_budget(monkeypatch):
+    pytest.importorskip("instructor")
+    litellm = pytest.importorskip("litellm")
+    calls = []
+
+    async def acompletion(**kwargs):
+        name = kwargs["tools"][0]["function"]["name"] if calls else "WrongTool"
+        calls.append(name)
+        if len(calls) > 1 and rate_limited:
+            raise _RateLimited(429, {"Retry-After": "0"})
+        arguments = {"items": []} if name == "WrongTool" else {"relations": []}
+        function = {"name": name, "arguments": json.dumps(arguments)}
+        message = {"role": "assistant", "tool_calls": [{"id": "t1", "type": "function", "function": function}]}
+        return litellm.ModelResponse(choices=[{"index": 0, "message": message, "finish_reason": "tool_calls"}])
+
+    monkeypatch.setattr(litellm, "acompletion", acompletion)
+    config = LLMConfig(provider="openai", model="gpt-4o-mini", api_key="sk-test", max_retries=2)
+    rate_limited = False
+    assert run(resolve_llm(config).generate(system="s", user="u", output=_RelationsOut)).relations == []
+    assert calls == ["WrongTool", "RelationsOut"]
+
+    calls.clear()
+    rate_limited = True
+    with pytest.raises(Exception, match="slow down"):
+        run(resolve_llm(config).generate(system="s", user="u", output=_RelationsOut))
+    assert len(calls) == 3
 
 
 def test_a_reply_without_the_pass_list_is_retried_and_fails_extraction(monkeypatch):
