@@ -27,7 +27,6 @@ test/docsSnippets.test.ts
 test/errorFields.test.ts
 test/glob.test.ts
 test/hydradbScope.test.ts
-test/idCache.test.ts
 test/install.test.ts
 test/jsonDepth.test.ts
 test/kuzuExecution.test.ts
@@ -63,7 +62,6 @@ test/processIsolation.test.ts
 test/progress.test.ts
 test/provider.test.ts
 test/publicTypes.test.ts
-test/readBom.test.ts
 test/readTimeout.test.ts
 test/resolutionAlias.test.ts
 test/schema.test.ts

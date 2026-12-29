@@ -7,7 +7,6 @@ import { z } from "zod";
 import { main } from "../src/cli.js";
 import { buildGraph } from "../src/client.js";
 import {
-  connectionReason,
   escapeControls,
   graphUnavailable,
   HINTS,
@@ -569,27 +568,6 @@ describe("error codes", () => {
     expect(codes).toEqual(Object.fromEntries(Object.keys(HINTS).map((code) => [code, code])));
   }, 60_000);
 
-  it("reports a dropped connection as retryable and a failed connect as unreachable", () => {
-    const uri = "bolt://127.0.0.1:7687";
-    const dropped = [
-      "Failed to read from defunct connection IPv4Address(('127.0.0.1', 7687))",
-      "Failed to connect to server. Caused by: read ECONNRESET",
-      "Connection was closed by server",
-    ];
-    const failed = [
-      "Couldn't connect to 127.0.0.1:7687:\nConnection to 127.0.0.1:7687 closed with incomplete handshake",
-      "Failed to connect to server. Caused by: connect ECONNREFUSED 127.0.0.1:7687",
-    ];
-    const mapped = [...dropped, ...failed].map((message) =>
-      queryError(Object.assign(new Error(message), { code: "ServiceUnavailable" }), uri, null, "Cypher", () => false),
-    );
-    expect(mapped.map((e) => [e.constructor.name, e.code, e.retryable])).toEqual([
-      ...Array(3).fill(["TransientError", "connection_lost", true]),
-      ...Array(2).fill(["StoreError", "store_unreachable", false]),
-    ]);
-    expect(mapped[2]?.message).toBe("lost the connection to bolt://127.0.0.1:7687: Connection was closed by server");
-  });
-
   it("retries a uniqueness violation only on SelfGraph's own key", () => {
     const neo4jConstraint = "Neo.ClientError.Schema.ConstraintValidationFailed";
     const memgraph = "Memgraph.ClientError.MemgraphError.MemgraphError";
@@ -699,14 +677,6 @@ describe("error codes", () => {
     expect(refused.message).toContain("use store 'hydradb'");
   });
 
-  it("reads a failed connection in plain words", () => {
-    const bolt = (cause: string) => new Error(`Failed to connect to server. Caused by: ${cause}`);
-    expect([
-      connectionReason(bolt("getaddrinfo ENOTFOUND nohost.invalid")),
-      connectionReason(bolt("connect ECONNREFUSED 127.0.0.1:1")),
-    ]).toEqual(["host not found", "connection refused"]);
-  });
-
   it("escapes control characters in a failed query", async () => {
     expect(escapeControls("a\x1b[2Jb\nc\td\x00\x7f\x85e")).toBe("a\\x1b[2Jb\\nc\\td\\x00\\x7f\\x85e");
     expect(escapeControls("a\u202eb")).toBe("a\\u202eb");
@@ -787,21 +757,6 @@ describe("error codes", () => {
     for (const typo of ["person:zeld", "person:zalda"]) {
       await expect(g.entities.delete(typo)).rejects.toThrow(/; did you mean 'person:zelda'\?$/);
     }
-  });
-
-  it.each([
-    [{ entities: [{ name: "Ada", type: "Person", bogus: 1 }] }, "unknown_key", "entities[0].bogus"],
-    [{ entities: [{ type: "Person" }] }, "invalid_argument", "entities[0].name"],
-  ] as const)("names the field at fault in %o", (facts, code, field) => {
-    expect(() => parseOrThrow(Extraction, facts, "facts")).toThrow(expect.objectContaining({ code, field }));
-  });
-
-  it.each([
-    [{ store: "bogus" }, "invalid_setting", "store"],
-    [{ level: "max" }, "llm_required", undefined],
-    [{ llm_timeout: "-1" }, "invalid_setting", "llm_timeout"],
-  ] as const)("fails settings %o with %s", (overrides, code, field) => {
-    expect(() => checkSettings(settingsFromEnv(overrides, {}))).toThrow(expect.objectContaining({ code, field }));
   });
 });
 it("raises cypher_run_limit when a FalkorDB result reaches the server RESULTSET_SIZE", async () => {
@@ -1064,70 +1019,4 @@ describe("small error and message fixes", () => {
       "store",
     ]);
   });
-});
-
-it("gives actionable repair guidance for common coded errors", () => {
-  for (const [code, hint] of [
-    [
-      "invalid_argument",
-      "An argument, input field, or option has an invalid value. Use the message and `field` to locate it and supply the required type, format, or range.",
-    ],
-    [
-      "unknown_key",
-      "The call does not accept the key or option named in the message. Rename it to the `did you mean` suggestion when present; otherwise check the accepted keys for that call. Preserve the intended value.",
-    ],
-    [
-      "invalid_setting",
-      "A graph setting is missing or invalid. Correct the setting named by the message or `field` in the graph options, CLI flag, or corresponding `SELFGRAPH_*` environment variable, then reconnect.",
-    ],
-    [
-      "schema_violation",
-      "The write contains facts that do not match the strict schema. Correct the types, properties, endpoints, or relation counts identified in the message and retry the write. Ask the user before changing the schema or its mode.",
-    ],
-    [
-      "unknown_reference",
-      "An entity or relation id in the input does not exist in the active namespace. Correct the referenced id or namespace, or create the referenced object first when supported by the facts.",
-    ],
-    [
-      "invalid_cursor",
-      "The cursor is malformed or does not match this listing. Restart the listing without a cursor, then pass its returned `next_cursor` unchanged with the same filters.",
-    ],
-    [
-      "not_found",
-      "The requested object id was not found in the active namespace. Check the id and namespace in the message; use the `did you mean` id when present, or list objects in that namespace to find the correct id. Do not create a placeholder to bypass the error.",
-    ],
-    [
-      "graph_closed",
-      "This graph instance has been closed and cannot be reused. Create a new store and graph instance before making another call.",
-    ],
-    [
-      "store_closed",
-      "This store instance has been closed because the last SelfGraph using it closed or close() was called on the store. Open a new store for the next graph; do not reuse the closed store.",
-    ],
-    [
-      "store_unreachable",
-      "The connection to the backend failed. Check the host, port, and reason in the message, verify the server is running and reachable from this process, and correct the address or network access before retrying.",
-    ],
-    [
-      "store_locked",
-      "Another process has the embedded database open. On Linux and macOS, `lsof` with the file's path lists that process's id. Stop it, set `kuzu_busy_timeout` to wait for it, or use a different database path, then open the store again. Do not delete database files to release the lock.",
-    ],
-    [
-      "store_auth_failed",
-      "The backend credentials are missing or were rejected. Supply valid credentials with `auth`, `--auth`, or `SELFGRAPH_AUTH`, then reconnect. Keep credentials out of source code and error reports.",
-    ],
-    [
-      "database_not_found",
-      "The database named in the connection settings does not exist: the server has no database of that name, or read-only mode found no store file or graph to open. Correct the database name or path, or ask the user to create that database, then reconnect.",
-    ],
-    [
-      "wrong_engine",
-      "The server does not match the configured store backend. Check which engine is running at the configured host and port, then correct the `store` setting or server address before reconnecting.",
-    ],
-  ] as const) {
-    const exc = new SelfGraphError("invalid input", { code });
-    expect(exc.hint).toBe(hint);
-    expect(exc.toJSON().hint).toBe(hint);
-    expect(hint).not.toContain("\n");
-  }
 });

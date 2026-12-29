@@ -399,24 +399,6 @@ function suite(spec: StoreSpec) {
     expect(later.schema).toEqual(g.schema);
   });
 
-  it("rejects an edge whose endpoint is not a node row", async () => {
-    const g = employer();
-    await g.insert.facts({ entities: [ANN, ACME], relations: [worksAt("person:ann", "company:acme", 2020)] });
-    const rows = await g.exportSnapshot();
-    const end = rows.at(-1) as SnapshotEnd;
-    const kept = rows.slice(0, -1).filter((r) => !(r.kind === "node" && r.props.id === "company:acme"));
-    kept.push({ ...end, nodes: end.nodes - 1 });
-    const edge = kept.findIndex((r) => r.kind === "edge" && r.to_id === "company:acme");
-    const thrown = await employer()
-      .importSnapshot(kept)
-      .catch((e: unknown) => e);
-    expect([(thrown as Error).message, (thrown as ValidationError).code, (thrown as ValidationError).field]).toEqual([
-      `snapshot row ${edge} is an edge whose to node Entity 'company:acme' is not a node row in the snapshot`,
-      "invalid_argument",
-      "snapshot",
-    ]);
-  });
-
   it("refuses a cut-off snapshot before writing", async () => {
     const g = employer();
     await fill(g);

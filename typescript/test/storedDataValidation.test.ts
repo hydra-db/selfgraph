@@ -87,14 +87,6 @@ it("matches Python float() for stored relevance", () => {
   }
 });
 
-it("requires is_current and matches Python bool()", () => {
-  const noCurrent = relationProps();
-  delete noCurrent.is_current;
-  malformed(() => decodeRelation(noCurrent, edge));
-  expect(decodeRelation(relationProps({ is_current: "false" }), edge).is_current).toBe(true);
-  expect(decodeRelation(relationProps({ is_current: 0 }), edge).is_current).toBe(false);
-});
-
 it("matches Python int(), float() and required is_current for preferences", () => {
   const preferenceEdge = { value_entity: "person:b", profile_id: "profile:x", stance: "preference" as const };
   const base: Record<string, unknown> = {

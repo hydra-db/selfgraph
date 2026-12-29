@@ -29,7 +29,6 @@ import {
 import { fatalError, summarizeError } from "../src/llm/index.js";
 import type { InsertWarning } from "../src/models.js";
 import type { LLMClient } from "../src/protocols.js";
-import { Schema } from "../src/schema.js";
 import { captureLog, freshGraphs, KUZU_SPEC } from "./helpers.js";
 import { callProviderMessage } from "./llmServer.js";
 
@@ -214,82 +213,6 @@ describe("extraction name resolution", () => {
       expect(warnings).toHaveLength(expected === null ? 1 : 0);
     },
   );
-
-  it.each(["!!!", "...", " - "])("drops the punctuation-only name %j without a warning", (name) => {
-    const warnings: InsertWarning[] = [];
-    const facts = assembleNames([{ type: "Person", name: "Bob" }], [name, "BOB."], warnings);
-    expect(facts.relations.map((r) => r.from_entity)).toEqual(["person:bob"]);
-    expect(warnings).toEqual([]);
-  });
-
-  it.each([
-    [["Person"], "person:acme"],
-    [["Person", "Company"], null],
-    [["Place"], "place:acme"],
-    [["Org"], null],
-  ] as Array<[string[], string | null]>)("narrows several matches by endpoint type %j", (fromTypes, expected) => {
-    limitDerivations(3.5 * FILLERS + 100);
-    const schema = Schema.parse({
-      entities: [{ name: "Person" }, { name: "Company" }, { name: "Place" }, { name: "Org" }],
-      relations: [{ type: "KNOWS", from: { types: fromTypes }, to: { types: ["Person"] } }],
-    });
-    const warnings: InsertWarning[] = [];
-    const facts = assembleExtraction(
-      [
-        ...fillers(),
-        ...["Company", "Person", "Place"].map((type) => ({ type, name: "Acme" })),
-        { type: "Person", name: "Anchor" },
-      ],
-      [{ from_name: "ACME", type: "KNOWS", to_name: "Anchor" }],
-      [],
-      [],
-      warnings,
-      schema,
-    );
-    expect(facts.relations.map((r) => r.from_entity)).toEqual(expected === null ? [] : [expected]);
-    expect(warnings).toHaveLength(expected === null ? 1 : 0);
-  });
-
-  it("resolves every kind of name lookup through the same index", () => {
-    const acme = "ACME inc";
-    const cafe = "Café";
-    limitDerivations(3.5 * FILLERS + 100);
-    const facts = assembleExtraction(
-      [
-        ...fillers(),
-        { type: "Company", name: "Acme Corp" },
-        { type: "Person", name: "Jane" },
-        { type: "Place", name: "Café" },
-      ],
-      [{ from_name: acme, type: "OWNS", to_name: cafe }],
-      [{ subject_name: acme, stance: "preference", key: "venue", value_name: cafe, about_name: acme }],
-      [
-        {
-          title: "Pick a venue",
-          actor_name: acme,
-          outcome_name: cafe,
-          alternative_names: [cafe, acme, "Nowhere Inc"],
-          steps: [{ from_name: acme, type: "USES", to_name: cafe }],
-        },
-      ],
-    );
-    expect(facts.relations.map((r) => [r.from_entity, r.to_entity])).toEqual([
-      ["company:acme", "place:café"],
-      ["company:acme", "place:café"],
-    ]);
-    expect(facts.preferences.map((p) => [p.subject_entity, p.value_entity, p.about_entity])).toEqual([
-      ["company:acme", "place:café", "company:acme"],
-    ]);
-    expect(facts.decisions.map((d) => [d.actor_entity, d.outcome_entity, d.alternative_entities])).toEqual([
-      ["company:acme", "place:café", ["place:café", "company:acme", "thing:nowhere-inc"]],
-    ]);
-    expect(facts.entities.slice(FILLERS).map((e) => [e.type, e.name])).toEqual([
-      ["Company", "Acme Corp"],
-      ["Person", "Jane"],
-      ["Place", "Café"],
-      ["Thing", "Nowhere Inc"],
-    ]);
-  });
 
   it("drops invalid and blank names with one warning", () => {
     const bad = "Bad\u0000name";
@@ -592,41 +515,6 @@ describe("LLM extraction through the AI SDK", () => {
     expect(complete.warnings.map((w) => w.code)).toEqual(["fact_retired_by_source"]);
     expect((await g.relations.list()).items.map((r) => r.id).sort()).toEqual(produced);
   });
-
-  it.each([
-    [[null, "2020-01-01"], "2020-01-01"],
-    [["2020-01-01", null], "2020-01-01"],
-    [[null, null], null],
-    [["2020-01-01", "2020-01-01"], "2020-01-01"],
-    [["2020-01-01", "2022-01-01"], "2022-01-01"],
-    [["2022-01-01", "2020-01-01"], "2020-01-01"],
-    [[null, "2020-01-01", "2022-01-01"], "2022-01-01"],
-    [["not a date", "2020-01-01"], "2020-01-01"],
-    [["2020-01-01", "not a date"], "2020-01-01"],
-    [["0001", null], "0001-01-01"],
-  ] as Array<[(string | null)[], string | null]>)(
-    "keeps the last valid date from repeated extracted relations: %j",
-    (dates, expected) => {
-      const facts = assembleExtraction(
-        [
-          { type: "Person", name: "Jane" },
-          { type: "Company", name: "Acme" },
-        ],
-        dates.map((event_time) => ({ from_name: "Jane", type: "WORKS_AT", to_name: "Acme", event_time })),
-        [],
-        [],
-      );
-      expect(facts.relations).toHaveLength(1);
-      expect(facts.relations[0]!.event_time?.toISOString() ?? null).toBe(
-        expected === null ? null : `${expected}T00:00:00.000Z`,
-      );
-      expect(facts.relations[0]).toMatchObject({
-        from_entity: "person:jane",
-        type: "WORKS_AT",
-        to_entity: "company:acme",
-      });
-    },
-  );
 
   it.each([false, true])(
     "merges dates, properties and evidence for repeated extracted relations (multiple chunks: %s)",

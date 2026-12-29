@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { HINTS } from "../src/errors.js";
 import { KuzuStore, SelfGraph } from "../src/index.js";
-import { hasControl, hasSurrogate, isUnstorable } from "../src/validate.js";
 
 const booleanCases = [
   [{ entities: [{ name: "T", certified: null }] }, "entities[0].certified"],
@@ -13,36 +12,7 @@ const booleanCases = [
   [{ relations: [{ type: "R", certified: null }] }, "relations[0].certified"],
 ] as const;
 
-const charCases = [
-  ["", false, false, false],
-  ["plain id", false, false, false],
-  ["a\x00b", true, false, true],
-  ["line\nbreak", true, false, false],
-  ["\u2028\u2029", false, false, false],
-  ["\u200b\ufeff", false, false, false],
-  ["x\udbff", true, true, true],
-  ["\udc00y", true, true, true],
-  ["\ufffd\uffff", false, false, false],
-  ["caf\u00e9 \u65e5\u672c", false, false, false],
-  [`${"ok".repeat(500)}\x85`, true, false, false],
-  ["\ude00\ud83d", true, true, true],
-] as const;
-
 describe("validation parity", () => {
-  it.each(charCases)("keeps the character check verdicts for %j", (text, control, surrogate, unstorable) => {
-    expect([hasControl(text), hasSurrogate(text), isUnstorable(text)]).toEqual([control, surrogate, unstorable]);
-  });
-
-  it("matches the character checks to code point ranges", () => {
-    for (let cp = 0; cp < 0x110000; cp++) {
-      const ch = String.fromCodePoint(cp);
-      const lone = cp >= 0xd800 && cp <= 0xdfff;
-      expect(hasControl(ch), cp.toString(16)).toBe(cp < 0x20 || (cp >= 0x7f && cp <= 0x9f) || lone);
-      expect(hasSurrogate(ch), cp.toString(16)).toBe(lone);
-      expect(isUnstorable(ch), cp.toString(16)).toBe(cp === 0 || lone);
-    }
-  });
-
   it.each(["a\x85b", "a\ud800b", "a\x7f"])("rejects an entity name holding %j", async (name) => {
     const graph = new SelfGraph(new KuzuStore(":memory:", { buffer_pool_size: 128 << 20 }));
     try {

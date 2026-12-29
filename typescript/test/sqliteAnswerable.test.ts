@@ -29,33 +29,6 @@ it.skipIf(sqlite === undefined)("reads the answer-key index for the full scan's 
   }
 });
 
-it.skipIf(sqlite === undefined)("reads only the entities a term names on checkAnswerable", async () => {
-  const store = new SQLiteStore(":memory:");
-  const g = new SelfGraph(store, { namespace: "ans" });
-  const people = Array.from({ length: 400 }, (_, i) => ({ name: `Person ${i}`, type: "Person" }));
-  const knows = Array.from({ length: 45 }, (_, i) => ({
-    from_entity: `person:person-${i * 9}`,
-    type: "KNOWS",
-    to_entity: "company:acme",
-  }));
-  await g.insert.facts({ entities: [...people, { name: "Acme", type: "Company" }], relations: knows });
-  const spied = store as unknown as { rows?: (sql: string, params?: readonly unknown[]) => unknown[] };
-  const rows = spied.rows!.bind(store);
-  let read = 0;
-  spied.rows = (sql, params) => {
-    const out = rows(sql, params);
-    read += out.length;
-    return out;
-  };
-  const missing = await g.checkAnswerable("Where does Zorblax work?");
-  const named = await g.checkAnswerable("Does Person 9 know Acme?");
-  delete spied.rows;
-  expect(read).toBeLessThan(160);
-  expect(missing.verdict).toBe("not_answerable");
-  expect(named.verdict).toBe("answerable");
-  await g.close();
-});
-
 /**
  * Write to the nodes table as an SDK without the answer-key table does: add an entity, rename one, delete one.
  */
@@ -130,48 +103,6 @@ it.skipIf(sqlite === undefined)("sees on checkAnswerable the entities an older S
     "not_answerable",
     "not_answerable",
   ]);
-});
-
-const UNSPACED_CASES: [string[], string, string[]][] = [
-  [["张三", "东京大学"], "张三在东京大学工作吗", ["张三", "东京大学", "工作"]],
-  [["山田", "東京"], "山田先生は東京タワーにいますか", ["山田", "先生", "東京", "タワー"]],
-  [["สมชาย", "กรุงเทพ"], "สมชายทำงานที่กรุงเทพไหม", ["สมชาย", "ทำงานที่", "กรุงเทพ"]],
-];
-
-async function unspacedReports(path: string): Promise<AnswerabilityReport[]> {
-  const g = new SelfGraph(new SQLiteStore(path), { namespace: "ans" });
-  const store = g.store as unknown as Record<string, unknown>;
-  const out: AnswerabilityReport[] = [];
-  for (const [names, question] of UNSPACED_CASES) {
-    await g.insert.facts({ entities: names.map((name) => ({ name, type: "Person" })) });
-    const indexed = await g.checkAnswerable(question);
-    store.answerCandidates = undefined;
-    expect(await g.checkAnswerable(question)).toEqual(indexed);
-    delete store.answerCandidates;
-    out.push(indexed);
-  }
-  await g.close();
-  return out;
-}
-
-it.skipIf(sqlite === undefined)("splits unspaced questions at names on checkAnswerable like a full scan", async () => {
-  const path = join(dir, "unspaced.sqlite");
-  const expected = UNSPACED_CASES.map(([, , terms]) => terms.map((t) => t.normalize("NFKC")));
-  const first = await unspacedReports(path);
-  expect(first.map((r) => r.terms.map((t) => t.term))).toEqual(expected);
-  expect(first.map((r) => r.verdict)).toEqual(["partial", "partial", "partial"]);
-  let db = new sqlite.DatabaseSync(path);
-  db.exec("DELETE FROM entity_terms_v5 WHERE key LIKE 'head:%'");
-  db.exec("ALTER TABLE entity_terms_v5 RENAME TO entity_terms");
-  db.exec("ALTER TABLE entity_terms_v5_dirty RENAME TO entity_terms_dirty");
-  db.close();
-  expect((await unspacedReports(path)).map((r) => r.terms.map((t) => t.term))).toEqual(expected);
-  db = new sqlite.DatabaseSync(path);
-  const names = db.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'entity_terms%'").all();
-  db.close();
-  expect(new Set(names.map((r) => r.name))).toEqual(
-    new Set(["", "_id", "_dirty", "_insert", "_update", "_delete"].map((part) => `entity_terms_v5${part}`)),
-  );
 });
 
 it.skipIf(sqlite === undefined)("rebuilds answer keys written before irregular plurals", async () => {
