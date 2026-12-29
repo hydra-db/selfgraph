@@ -6,6 +6,7 @@ import {
   TransientError,
   ValidationError,
 } from "./errors.js";
+import { namespaceProblem } from "./ids.js";
 import { EmbeddingCache } from "./internal/embeddingCache.js";
 import { activeStores, activeWrites, activeWriteWarnings, warnSchema } from "./internal/execution.js";
 import { Lazy } from "./internal/lazy.js";
@@ -41,7 +42,7 @@ import {
   type SchemaMode,
   schemaChanges,
 } from "./schema.js";
-import { dropRows } from "./snapshot.js";
+import { dropRows, holdsRows, migrationReceipt } from "./snapshot.js";
 import { clamp, type Level, type RerankTier, requireTier, type SeedTier } from "./tiers.js";
 
 const MAX_TX_RETRIES = 12;
@@ -266,6 +267,16 @@ export class GraphAccess {
     await traced("selfgraph.open", { "selfgraph.namespace": this.namespace }, async () => {
       await this.store.initialize();
       warnUnisolated(this.store);
+      const problem = namespaceProblem(this.namespace);
+      if (
+        problem !== null &&
+        !migrationReceipt.getStore() &&
+        !(await this.readNow((store, ns) => holdsRows(store, ns)))
+      ) {
+        if ((await this.readNow((store, ns) => storedSchema(store, ns))) === null) {
+          throw new ValidationError(problem, { field: "namespace" });
+        }
+      }
       await this.loadSchema();
       requireSchemaForMode(this.schemaMode, this.schema ?? incoming);
     });

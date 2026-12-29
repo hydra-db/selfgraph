@@ -22,6 +22,7 @@ from .errors import ExtractionError, SelfGraphError, ValidationError
 from .extraction.chunking import Chunking, chunk_sizes, require_chunking
 from .extraction.extractor import LLMExtractor
 from .ids import (
+    _require_id_size,
     _require_str,
     _unstorable,
     content_hash,
@@ -238,6 +239,8 @@ class Insert:
         if _unstorable(text):
             raise ValidationError("text cannot contain NUL or unpaired surrogate characters")
         _require_optional_text("source_id", source_id)
+        if source_id is not None:
+            _require_id_size("source", source_id)
         _require_bool("replace_source", replace_source)
         _require_bool("force", force)
         _require_bool("restate", restate)
