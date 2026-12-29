@@ -951,7 +951,7 @@ export interface StatedValues {
   aliases?: string[];
   /** The values that lost to a later one, by key, oldest first. */
   earlier?: Record<string, JsonObject[string][]>;
-  /** When a source last stated a value anew over another one, by key. */
+  /** When a source last stated a value over another write's, by key. */
   again?: Record<string, string>;
   /** Whether a merge or a dedupe moved the values from another target. */
   moved?: boolean;
@@ -1148,8 +1148,8 @@ interface PlanOptions {
   moving?: boolean;
   /** The write's timestamp, for a stored record that states a value anew. */
   at?: Date | null;
-  /** The properties the stored targets hold before the write. */
-  current?: ReadonlyMap<string, JsonObject>;
+  /** The stored targets before the write. */
+  current?: ReadonlyMap<string, Entity | Relation>;
 }
 
 /**
@@ -1221,7 +1221,11 @@ async function planEvidence(
       let given = gave.get(evid) ?? {};
       const holds = current?.get(target);
       if (at !== null && holds && !moving) {
-        const anew = Object.entries(given.properties ?? {}).filter(([k, v]) => !deepEqual(holds[k], v));
+        const since = toIso("updated_at" in holds ? holds.updated_at : holds.created_at)!;
+        const last = new Map(Object.entries(had.again ?? {}));
+        const before = (k: string) => comparePy(last.get(k) ?? (prior.created_at as string | null) ?? "", since) < 0;
+        const more = Object.entries(given.properties ?? {});
+        const anew = more.filter(([k, v]) => before(k) || !deepEqual(holds.properties[k], v));
         if (anew.length) given = { ...given, again: Object.fromEntries(anew.map(([k]) => [k, toIso(at)!])) };
       }
       const more = moving ? addValues(given, had) : addValues(had, given);
@@ -2047,7 +2051,7 @@ export async function upsertEntities(
       values: eids.flatMap((eid) => evidence.map((_, i) => values?.get(eid)?.[i] ?? stated.get(eid)!)),
       moving,
       at: createdAt,
-      current: new Map([...stored].map(([eid, e]) => [eid, e.properties])),
+      current: stored,
     },
   );
 
@@ -5616,7 +5620,7 @@ export async function upsertRelations(
       values: keyed.flatMap((k) => gave.get(k.rid)!),
       moving: options.moving,
       at: createdAt,
-      current: new Map([...stored].map(([rid, edge]) => [rid, relationOf(edge).properties])),
+      current: new Map([...stored].map(([rid, edge]) => [rid, relationOf(edge)])),
     },
   );
   const [tracker, existing] = await contradictionCheck(

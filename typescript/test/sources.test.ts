@@ -554,21 +554,27 @@ function suite(spec: StoreSpec): void {
     },
   );
 
-  it.each([false, true])(
-    "leaves no value once every source that stated it is erased, deleted: %s (#2128)",
-    async (deleted) => {
+  it.each([
+    ["S9", false],
+    ["S9", true],
+    ["S8", false],
+    ["S8", true],
+  ])(
+    "leaves no value once every source that stated it is erased, last stated: %s, deleted: %s (#2128)",
+    async (last, deleted) => {
       const g = open();
       const said = [
         ["wiki", "2"],
         ["sap", "S8"],
         ["sap", "S9"],
         ["crm", "S8"],
-      ] as const;
+        ...(last === "S8" ? [["sap", "S8"]] : []),
+      ] as Array<[string, string]>;
       for (const [source_id, desk] of said) {
         await g.insert.text(`Ann has desk ${desk}.`, { source_id, facts: stated({ desk }) });
       }
       if (deleted) await g.relations.delete(knowsId);
-      for (const [source, left] of Object.entries({ crm: ["2", "S8", "S9", "S9"], sap: ["2", "2", "2", "2"] })) {
+      for (const [source, left] of Object.entries({ crm: ["2", "S8", "S9", last], sap: ["2", "2", "2", "2"] })) {
         await g.sources.erase(source);
         let found: unknown[];
         if (deleted) {
