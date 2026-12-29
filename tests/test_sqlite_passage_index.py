@@ -50,7 +50,13 @@ def drop_index(path):
 
 
 def answers(g):
-    return [[h.model_dump() for h in run(g.search(q, kinds=["passage"], k=50, explain=True)).hits] for q in QUERIES]
+    return [
+        (
+            [h.model_dump() for h in run(g.search(q, kinds=["passage"], k=50, explain=True)).hits],
+            run(g.retrieve(q)).context,
+        )
+        for q in QUERIES
+    ]
 
 
 def assert_same_as_scan(g):
@@ -424,6 +430,24 @@ def test_a_new_process_searches_without_counting_any_passage_again(tmp_path):
     assert json.loads(out.stdout) == [0, hits]
 
 
+def test_retrieve_by_entity_id_reads_only_the_passages_of_its_sources(tmp_path, monkeypatch):
+    g = open_graph(tmp_path / "g.sqlite")
+    load(g)
+    run(g.insert.facts({"entities": [{"type": "Person", "name": "Nobody Known"}]}))
+    chapters = [f"Ilse Brandt reads book {i}." for i in range(8)]
+    for i, text in enumerate(chapters):
+        run(g.insert.text(text, source_id=f"ilse{i}"))
+    counted = []
+    real = retrieval._count_passage
+    monkeypatch.setattr(retrieval, "_count_passage", lambda *a: counted.append(a[1]) or real(*a))
+    run(g.retrieve(entity_ids=["person:nobody-known"]))
+    assert counted == []
+    records = run(g.retrieve(entity_ids=["thing:ilse-brandt"], depth=0)).context_records
+    assert len([r for r in records if r.kind == "passage"]) == 8
+    assert sorted(counted) == chapters
+    run(g.close())
+
+
 def test_each_passage_is_indexed_once(tmp_path, monkeypatch):
     g = open_graph(tmp_path / "g.sqlite")
     load(g)
@@ -434,6 +458,7 @@ def test_each_passage_is_indexed_once(tmp_path, monkeypatch):
     chunks = len(run(g.store.match_nodes("words", "Chunk")))
     assert len(counted) == chunks
     run(g.search("retry", kinds=["passage"]))
+    run(g.retrieve("Who owns the invoice?"))
     run(g.insert.text("One more invoice.", source_id="more"))
     run(g.search("invoice", kinds=["passage"]))
     assert len(counted) == chunks + 1
@@ -475,7 +500,7 @@ def test_a_scan_gives_what_the_index_gives(tmp_path, monkeypatch, cached):
     indexed = read(g.store)
     assert read(retrieval._PassageScan(g, "words", None, None)) == indexed
     assert [bool(ids) for ids in indexed[1]] == [True, True, False]
-    version = min(indexed[0]).split(":chunk:")[0]
-    rows, _ = run(retrieval._PassageScan(g, "words", None, [version]).passage_index("words", []))
-    assert {row.version for row in rows.values()} == {version}
+    rows, _ = run(retrieval._PassageScan(g, "words", None, ["s3"]).passage_index("words", []))
+    stored = run(g.store.match_nodes("words", "SourceVersion", equals={"source_id": "s3"}))
+    assert {row.version for row in rows.values()} == {version["id"] for version in stored}
     run(g.close())

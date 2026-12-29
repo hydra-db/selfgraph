@@ -244,6 +244,7 @@ export interface SyncOptions {
   metadata?: Record<string, JsonObject> | null | undefined;
 }
 
+const SYNC_PAGE = 100;
 const STOPS_SYNC = new Set(["llm_auth_failed", "llm_model_not_found", "missing_package"]);
 const SYNC_KEYS = keysOf<SyncOptions>({
   remove_missing: true,
@@ -1237,6 +1238,7 @@ export class Insert {
       throw new ValidationError("text cannot contain NUL or unpaired surrogate characters");
     }
     requireOptionalText("source_id", options.source_id);
+    if (options.source_id != null) ids.requireIdSize("source", options.source_id);
     const replaceSource = options.replace_source ?? false;
     requireBool("replace_source", replaceSource);
     const force = options.force ?? false;
@@ -1506,10 +1508,22 @@ export class Insert {
       });
     const blank = given.filter((sourceId) => !pyStrip(ids.normalizeSourceText(sources[sourceId]!)));
     const held = blank.length ? await this.graph.read((store, ns) => currentVersions(store, ns, blank)) : new Map();
+    let digests = new Map<string, string>();
+    let single = new Map<string, Props>();
     for (const [index, sourceId] of given.entries()) {
+      if (index % SYNC_PAGE === 0) {
+        digests = new Map();
+        for (const id of given.slice(index, index + SYNC_PAGE)) {
+          const page = ids.normalizeSourceText(sources[id]!);
+          if (pyStrip(page)) digests.set(id, ids.textDigest(rules === null ? page : rules.mask(page)[0], sizes));
+        }
+        const listed = [...digests.keys()];
+        if (!force) single = await this.graph.read((store, ns) => ops.onlyCurrentVersions(store, ns, listed));
+      }
       const text = ids.normalizeSourceText(sources[sourceId]!);
       if (!pyStrip(text)) {
         if (held.has(sourceId)) {
+          single = new Map();
           await this.removeSynced(sourceId, synced, warnings, active, textOptions.contradiction, dryRun);
         } else {
           warnings.push({
@@ -1519,11 +1533,13 @@ export class Insert {
         }
         continue;
       }
-      const digest = ids.textDigest(rules === null ? text : rules.mask(text)[0], sizes);
+      const digest = digests.get(sourceId)!;
       const version = ids.sourceVersionId(sourceId, digest);
-      const [current, stored] = await this.storedVersion(sourceId, version);
-      const same = current.length === 1 && current[0] === version;
       const old = moves.get(sourceId) ?? null;
+      const only = single.get(sourceId) ?? null;
+      const [current, stored]: [string[], Props | null] =
+        only?.id === version ? [[version], only] : await this.storedVersion(sourceId, version);
+      const same = current.length === 1 && current[0] === version;
       if (old === null && same && !force && unchanged(sourceId, stored)) {
         entry(sourceId, "unchanged", version);
         continue;
@@ -1532,6 +1548,7 @@ export class Insert {
         entry(sourceId, current.length ? "updated" : "added", version);
         continue;
       }
+      single = new Map();
       let result: InsertResult;
       try {
         if (
@@ -1586,8 +1603,8 @@ export class Insert {
     const kept = synced.filter((s) => s.status !== "removed").map((s) => s.source_id);
     let stale = await this.graph.read((store, ns) => ops.unsyncedSources(store, ns, kept, key, path));
     if (!stale.length && (await this.graph.read((store) => this.graph.schemaPending(store)))) stale = kept.slice(0, 1);
-    for (const sourceId of dryRun ? [] : stale)
-      await this.graph.write((tx, ns) => ops.markSynced(tx, ns, sourceId, key, path));
+    for (const batch of dryRun ? [] : ops.batches(stale))
+      await this.graph.write((tx, ns) => ops.markSynced(tx, ns, batch, key, path));
     if (stop !== null) throw stop;
     if (removeMissing && !synced.some((s) => s.status === "failed")) {
       const stored = await this.graph.read((store, ns) => ops.syncedSources(store, ns, key));

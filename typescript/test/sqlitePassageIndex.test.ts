@@ -43,7 +43,10 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
   };
   const answers = async (g: SelfGraph): Promise<unknown[]> => {
     const found: unknown[] = [];
-    for (const query of QUERIES) found.push((await g.search(query, { kinds: ["passage"], k: 50, explain: true })).hits);
+    for (const query of QUERIES) {
+      const { hits } = await g.search(query, { kinds: ["passage"], k: 50, explain: true });
+      found.push(hits, (await g.retrieve(query)).context);
+    }
     return found;
   };
   const sameAsScan = async (g: SelfGraph, store: SQLiteStore): Promise<void> => {
@@ -160,6 +163,21 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
     expect(indexed("process.sqlite")).toEqual(before);
   });
 
+  it("reads only the passages of an entity's sources in retrieve by id", async () => {
+    const [g] = open("by-id.sqlite");
+    await load(g);
+    await g.insert.facts({ entities: [{ type: "Person", name: "Nobody Known" }] });
+    for (let i = 0; i < 8; i++) await g.insert.text(`Ilse Brandt reads book ${i}.`, { source_id: `ilse${i}` });
+    passageDocs.clear();
+    await g.retrieve(null, { entity_ids: ["person:nobody-known"] });
+    expect(passageDocs.size).toBe(0);
+    const { context_records: records } = await g.retrieve(null, { entity_ids: ["thing:ilse-brandt"], depth: 0 });
+    expect(records.filter((r) => r.kind === "passage")).toHaveLength(8);
+    expect(passageDocs.size).toBe(8);
+    expect(indexed("by-id.sqlite")).toEqual([]);
+    await g.close();
+  });
+
   it("gives what a scan gives", async () => {
     const [g, store] = open("scan.sqlite");
     await load(g);
@@ -181,7 +199,9 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
     expect(await read(new PassageScan(store, "words", null, null))).toEqual(indexed);
     expect((indexed[1] as Array<Set<string>>).map((ids) => ids.size > 0)).toEqual([true, true, false]);
     const version = [...(indexed[0] as Map<string, unknown>).keys()][0]!.split(":chunk:")[0]!;
-    const [only] = await new PassageScan(store, "words", null, [version]).passageIndex("words", []);
+    const source = (await store.getNode("words", "SourceVersion", version))!.source_id as string;
+    const [only] = await new PassageScan(store, "words", null, new Set([source])).passageIndex("words", []);
+    expect(only.size).toBeGreaterThan(0);
     expect(new Set([...only.values()].map((row) => row.version))).toEqual(new Set([version]));
     await g.close();
   });

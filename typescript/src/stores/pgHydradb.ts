@@ -14,6 +14,7 @@ import {
   STORE_CLOSED_MESSAGE,
   StoreError,
   selfgraphCommand,
+  splitScheme,
   TransientError,
   unsupportedRead,
   ValidationError,
@@ -311,6 +312,20 @@ function wanted(one: string | null | undefined, many: readonly string[] | null |
   return many == null || many.includes(one) ? new Set([one]) : new Set();
 }
 
+/**
+ * Reject a store URI whose scheme is not postgres or postgresql.
+ *
+ * @param uri (unknown): the URI.
+ */
+export function requirePostgresUri(uri: unknown): void {
+  if (typeof uri !== "string" || !["postgres", "postgresql"].includes(splitScheme(uri)[0].toLowerCase())) {
+    throw new ValidationError("invalid Postgres address: the 'postgres' store expects a postgresql:// URI", {
+      code: "invalid_setting",
+      field: "uri",
+    });
+  }
+}
+
 export class PgHydraDBStore implements GraphStore {
   private readonly uri: SecretStr;
   private readonly graph: string;
@@ -341,6 +356,7 @@ export class PgHydraDBStore implements GraphStore {
   constructor(uri: string, options: PgHydraDBStoreOptions) {
     checkOptions("PgHydraDBStore", options, OPTION_KEYS);
     requireArgStr("PgHydraDBStore", "uri", uri);
+    requirePostgresUri(uri);
     requireArgStr("PgHydraDBStore", "graph", options?.graph);
     requireEncodedUserinfo(uri);
     this.uri = new SecretStr(uri);

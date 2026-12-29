@@ -17,7 +17,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { devNull } from "node:os";
+import { devNull, homedir } from "node:os";
 import { join } from "node:path";
 import type { Command } from "commander";
 import { beforeAll, describe, expect, it, vi } from "vitest";
@@ -40,6 +40,7 @@ import {
   storeKind,
   version,
 } from "../src/runtime.js";
+import { databasePath, KuzuStore } from "../src/stores/kuzu.js";
 import { parseTime } from "../src/validate.js";
 import {
   A_KNOWS_B,
@@ -66,6 +67,21 @@ function cli(args: string[], options: { input?: string; env?: Record<string, str
 beforeAll(buildCli);
 
 describe("built CLI against Kuzu", () => {
+  it("warns that mcp --host and --port need the http transport", () => {
+    const done = cli(["--store", "kuzu", "--uri", join(dir, "mcp-warn.kuzu"), "mcp", "--port", "9999"], { input: "" });
+    expect(done.err).toContain("warning: --port is ignored without --transport http\n");
+  });
+
+  it.skipIf(!existsSync("/dev/full"))("ends with one error line when stdout cannot be written", () => {
+    const full = openSync("/dev/full", "w");
+    try {
+      const done = spawnSync(process.execPath, [CLI, "version"], { stdio: ["ignore", full, "pipe"], encoding: "utf8" });
+      expect([done.status, done.stderr]).toEqual([1, "error: cannot write the output to stdout (ENOSPC)\n"]);
+    } finally {
+      closeSync(full);
+    }
+  });
+
   it.each([
     ["--store", "bogus", "entity", "list"],
     ["--store", "kuzu", "--uri", ":memory:", "entity", "list", "--limit", "x"],
@@ -1675,6 +1691,51 @@ describe("CLI settings", () => {
     expect(logged).toContain(
       "SELFGRAPH_NAMESPCE is not a selfgraph setting and is ignored; did you mean 'SELFGRAPH_NAMESPACE'?",
     );
+  });
+
+  it("ignores letter case in choice settings from the environment", () => {
+    const env = { SELFGRAPH_LEVEL: "MAX", SELFGRAPH_SCHEMA_MODE: "Strict", SELFGRAPH_RESOLVER: "Fuzzy" };
+    const s = settingsFromEnv({}, { ...env, SELFGRAPH_MAX_TIER: "Balanced", SELFGRAPH_CONTRADICTION: "WARN" });
+    expect([s.level, s.max_tier, s.schema_mode, s.resolver, s.contradiction]).toEqual([
+      "max",
+      "balanced",
+      "strict",
+      "fuzzy",
+      "warn",
+    ]);
+    expect(settingsFromEnv({ level: "MAX" as never }, {}).level).toBe("MAX");
+    vi.stubEnv("SELFGRAPH_LEVEL", "HUGE");
+    try {
+      expect(() => checkSettings(settingsFromEnv({ store: "kuzu", uri: "x.kuzu" }))).toThrow(
+        /got 'huge' \(from SELFGRAPH_LEVEL\)$/,
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("refuses a ~user store path instead of making a folder named after it", () => {
+    expect(() => databasePath("~user/x.sqlite")).toThrow(
+      expect.objectContaining({ code: "invalid_setting", field: "uri", message: expect.stringContaining("~user") }),
+    );
+    expect(databasePath("~/x.sqlite")).toBe(join(homedir(), "x.sqlite"));
+  });
+
+  it("refuses new namespace names that hide or split text, and keeps existing ones usable", async () => {
+    const store = new KuzuStore(":memory:");
+    for (const [ns, reason] of [
+      ["te\u200bam", "holds an invisible character"],
+      ["cafe\u0301", "is not in Unicode NFC form"],
+      ["x".repeat(1100), "namespace is too long (1100 bytes)"],
+    ] as const) {
+      await expect(new SelfGraph(store, { namespace: ns }).entities.create("Ana", "Person")).rejects.toThrow(
+        expect.objectContaining({ field: "namespace", message: expect.stringContaining(reason) }),
+      );
+    }
+    await store.initialize();
+    await store.upsertNode("te\u200bam", "Tombstone", "tombstone:x", { id: "tombstone:x" });
+    await expect(new SelfGraph(store, { namespace: "te\u200bam" }).initialize()).resolves.toBeUndefined();
+    await store.close();
   });
 
   it("lets a given LLM key ignore both key variables", async () => {

@@ -2,7 +2,17 @@ from datetime import timedelta
 from itertools import count
 
 import pytest
-from helpers import AUTO_COMMIT, SQLITE, FakeLLM, cut_store_write, extracting_llm, fresh_graph, new_graph, run
+from helpers import (
+    AUTO_COMMIT,
+    SQLITE,
+    FakeLLM,
+    cut_store_write,
+    extracting_llm,
+    fresh_graph,
+    new_graph,
+    run,
+    store_calls,
+)
 
 from selfgraph import EntityInput, Extraction, ExtractionError, RelationInput, ValidationError, _ops, provenance
 from selfgraph._serde import from_iso
@@ -56,6 +66,57 @@ def test_second_sync_of_the_same_text_extracts_and_writes_nothing():
         [],
         [],
     )
+
+
+def test_a_sync_reads_unchanged_sources_and_marks_new_ones_in_as_many_store_calls_for_few_and_many(monkeypatch):
+    unchanged, marked = [], []
+    for size in (3, 12):
+        g = fresh_graph("sync", extractor=CountingExtractor())
+        sources = {f"{i:02}.md": f"p{i} KNOWS q{i}" for i in range(size)}
+        run(g.insert.sync(sources))
+        assert set(run(_ops.synced_sources(g.store, g.namespace, ""))) == set(sources)
+        for counts, folder in ((unchanged, None), (marked, "notes")):
+            again = []
+
+            async def sync(g=g, sources=sources, folder=folder, again=again):
+                again.append(await g.insert.sync(sources, folder=folder))
+
+            counts.append(len(store_calls(g, monkeypatch, sync)))
+            assert set(statuses(again[0]).values()) == {"unchanged"}
+        assert set(run(_ops.synced_sources(g.store, g.namespace, "notes"))) == set(sources)
+    assert unchanged[0] == unchanged[1] and marked[0] == marked[1]
+
+
+def test_a_source_another_writer_changes_while_the_sync_extracts_an_earlier_one_is_written_again():
+    class Interrupted(CountingExtractor):
+        async def extract(self, document):
+            if document.text == "ann KNOWS bob":
+                await g.insert.text("carl LIKES tea", source_id="z.md", replace_source=True)
+            return await super().extract(document)
+
+    g = fresh_graph("sync", extractor=Interrupted())
+    run(g.insert.sync({"z.md": "carl KNOWS dan"}))
+    again = run(g.insert.sync({"a.md": "ann KNOWS bob", "z.md": "carl KNOWS dan"}))
+    assert statuses(again) == {"a.md": "added", "z.md": "updated"}
+    assert {r.from_entity: r.to_entity for r in run(g.relations.list()).items} == {
+        "thing:ann": "thing:bob",
+        "thing:carl": "thing:dan",
+    }
+
+
+def test_a_source_another_writer_changes_while_the_sync_retires_a_blank_one_is_written_again(monkeypatch):
+    g = fresh_graph("sync", extractor=CountingExtractor())
+    run(g.insert.sync({"a.md": "ann KNOWS bob", "z.md": "carl KNOWS dan"}))
+    remove = type(g.insert)._remove
+
+    async def interrupted(self, *args):
+        await remove(self, *args)
+        await g.insert.text("carl LIKES tea", source_id="z.md", replace_source=True)
+
+    monkeypatch.setattr(type(g.insert), "_remove", interrupted)
+    again = run(g.insert.sync({"a.md": " ", "z.md": "carl KNOWS dan"}))
+    assert statuses(again) == {"a.md": "removed", "z.md": "updated"}
+    assert [r.to_entity for r in run(g.relations.list()).items] == ["thing:dan"]
 
 
 def test_an_edited_source_updates_and_retires_what_it_no_longer_says():

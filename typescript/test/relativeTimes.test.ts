@@ -5,7 +5,7 @@ import { DEFAULT_SETTINGS } from "../src/index.js";
 import { callTool, close, configure } from "../src/mcp.js";
 import { parseAsOf } from "../src/ops.js";
 import { parseTime } from "../src/validate.js";
-import { ANN_AT_ACME, captureOutput, forEachStore, freshGraphs, type StoreSpec, tempKuzu } from "./helpers.js";
+import { captureOutput, forEachStore, freshGraphs, type StoreSpec, tempKuzu } from "./helpers.js";
 
 const clock = vi.hoisted(() => ({ now: null as (() => Date) | null }));
 vi.mock("../src/internal/time.js", async (original) => {
@@ -16,9 +16,26 @@ vi.mock("../src/internal/time.js", async (original) => {
 const AT = new Date("2026-01-15T12:00:00Z");
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
-
-const REJECTED = ["7d ", "7M", "202", "2021Z", "2021-06T09", "2021-13", "0000"];
-const PEOPLE = { entities: ANN_AT_ACME.entities };
+const REJECTED = ["7d ", "202", "2021Z", "2021-06T09", "2021-13", "soon"];
+const REL =
+  "is not a relative time, which is a positive whole number of m (minutes), h (hours), d (days), or w (weeks) before now, such as 7d";
+const NAMED: Array<[string, string]> = [
+  ["7M", REL],
+  ["-1d", REL],
+  ["now", REL],
+  ["0000", "has a year out of range; years run from 0001 to 9999"],
+  ["10000-01-01", "has a year out of range; years run from 0001 to 9999"],
+  ["2024-02-30", "names a day that does not exist; month 02 of 2024 has 29 days"],
+  ["2023-02-29", "names a day that does not exist; month 02 of 2023 has 28 days"],
+  ["1700000000", "looks like a Unix timestamp, which is not read; pass ISO 8601 text (e.g. 2024-01-02T03:04:05Z)"],
+];
+const PEOPLE = {
+  entities: [
+    { type: "Person", name: "Ann" },
+    { type: "Company", name: "Acme" },
+    { type: "Company", name: "Globex" },
+  ],
+};
 
 /**
  * Make each new Date() and each SDK clock read a step later than the last, so two reads in one call would disagree.
@@ -70,6 +87,15 @@ describe("relative times", () => {
       /^invalid since: .* is not an ISO 8601 date or time \(e\.g\. 2024-01-02T03:04:05Z\) or a relative time \(e\.g\. 7d\)$/,
     );
   });
+
+  it.each(NAMED)("names what is wrong with %j", (text, reason) => {
+    expect(() => parseTime(text, "since", AT)).toThrow(`invalid since: '${text}' ${reason}`);
+  });
+
+  it("calls an invalid Date an invalid date", () => {
+    expect(() => parseTime(new Date(Number.NaN), "as_of")).toThrow("as_of is an invalid date");
+  });
+
   it("rejects a count that reaches before year one", () => {
     for (const text of ["520000w", `${"9".repeat(5000)}m`]) {
       expect(() => parseTime(text, "since", AT)).toThrow(/^since is outside the representable datetime range$/);
@@ -177,8 +203,7 @@ describe("relative times on the CLI and MCP", () => {
     expect(found.subgraph.relations.map((r: { id: string }) => r.id)).toEqual([rel.id]);
     const bad = await cli([...kuzu, "diff", "--since", "7D"]);
     expect(bad.code).toBe(2);
-    expect(bad.err).toMatch(/^error\[invalid_argument\]: invalid since: '7D' is not an ISO 8601 date or time/);
-    expect(bad.err).toContain("or a relative time (e.g. 7d)");
+    expect(bad.err.startsWith(`error[invalid_argument]: invalid since: '7D' ${REL}`)).toBe(true);
     expect(bad.err).toContain("field: since");
     const help = buildParser()
       .commands.find((c) => c.name() === "diff")!
@@ -211,8 +236,6 @@ describe("relative times on the CLI and MCP", () => {
     expect((hidden.result as { code: string }).code).toBe("not_found");
     const { result, isError } = await callTool("retrieve", { query: "Ann", as_of: "7D" });
     expect(isError).toBe(true);
-    expect((result as { error: string }).error).toBe(
-      "invalid as_of: '7D' is not an ISO 8601 date or time (e.g. 2024-01-02T03:04:05Z) or a relative time (e.g. 7d)",
-    );
+    expect((result as { error: string }).error).toBe(`invalid as_of: '7D' ${REL}`);
   });
 });

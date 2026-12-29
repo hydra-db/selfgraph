@@ -9,7 +9,7 @@ import {
   ValidationError,
 } from "../src/index.js";
 import { currentVersions, storedSchema, syncedSources } from "../src/ops.js";
-import { cannedLlm, countStoreWrites, forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
+import { cannedLlm, countStoreWrites, forEachStore, freshGraphs, type StoreSpec, storeCalls } from "./helpers.js";
 
 /**
  * An extractor that counts its calls and reads one "from TYPE to" relation per line, between Thing entities.
@@ -105,6 +105,66 @@ const statuses = (result: SyncResult) => Object.fromEntries(result.sources.map((
 
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "sync");
+
+  it("reads unchanged sources and marks new ones in as many store calls for few and many", async () => {
+    const unchanged: number[] = [];
+    const marked: number[] = [];
+    for (const size of [3, 12]) {
+      const g = open({ extractor: countingExtractor() });
+      const sources = Object.fromEntries(
+        Array.from({ length: size }, (_, i) => [`${String(i).padStart(2, "0")}.md`, `p${i} KNOWS q${i}`]),
+      );
+      await g.insert.sync(sources);
+      for (const [counts, folder] of [
+        [unchanged, null],
+        [marked, "notes"],
+      ] as const) {
+        const calls = await storeCalls(g, async () => {
+          const again = await g.insert.sync(sources, { folder });
+          expect(new Set(Object.values(statuses(again)))).toEqual(new Set(["unchanged"]));
+        });
+        counts.push(calls.length);
+      }
+      expect(Object.keys(sources).sort()).toEqual([...(await syncedSources(g.store, g.namespace, "notes")).keys()]);
+    }
+    expect([unchanged[0], marked[0]]).toEqual([unchanged[1], marked[1]]);
+  });
+
+  it("writes a source again that another writer changes while the sync extracts an earlier one", async () => {
+    const counter = countingExtractor();
+    const g: SelfGraph = open({
+      extractor: {
+        extract: async (document) => {
+          if (document.text === "ann KNOWS bob") {
+            await g.insert.text("carl LIKES tea", { source_id: "z.md", replace_source: true });
+          }
+          return counter.extract(document);
+        },
+      },
+    });
+    await g.insert.sync({ "z.md": "carl KNOWS dan" });
+    const again = await g.insert.sync({ "a.md": "ann KNOWS bob", "z.md": "carl KNOWS dan" });
+    expect(statuses(again)).toEqual({ "a.md": "added", "z.md": "updated" });
+    const held = (await g.relations.list()).items.map((r) => [r.from_entity, r.to_entity]).sort();
+    expect(held).toEqual([
+      ["thing:ann", "thing:bob"],
+      ["thing:carl", "thing:dan"],
+    ]);
+  });
+
+  it("writes a source again that another writer changes while the sync retires a blank one", async () => {
+    const g = open({ extractor: countingExtractor() });
+    await g.insert.sync({ "a.md": "ann KNOWS bob", "z.md": "carl KNOWS dan" });
+    const insert = g.insert as unknown as { removeSynced: (...args: unknown[]) => Promise<void> };
+    const remove = insert.removeSynced.bind(g.insert);
+    insert.removeSynced = async (...args) => {
+      await remove(...args);
+      await g.insert.text("carl LIKES tea", { source_id: "z.md", replace_source: true });
+    };
+    const again = await g.insert.sync({ "a.md": " ", "z.md": "carl KNOWS dan" });
+    expect(statuses(again)).toEqual({ "a.md": "removed", "z.md": "updated" });
+    expect((await g.relations.list()).items.map((r) => r.to_entity)).toEqual(["thing:dan"]);
+  });
 
   it("updates an edited source and retires what it no longer says", async () => {
     const counter = countingExtractor();

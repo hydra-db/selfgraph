@@ -15,7 +15,7 @@ import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { main } from "../src/cli.js";
-import { KuzuStore, type LLMClient, SelfGraph, SQLiteStore, TransientError } from "../src/index.js";
+import { KuzuStore, type LLMClient, SelfGraph, SQLiteStore, setLogger, TransientError } from "../src/index.js";
 import { storePackage } from "../src/install.js";
 import { pyRepr } from "../src/internal/py.js";
 import { sleep } from "../src/internal/time.js";
@@ -258,7 +258,7 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
 
   it("reads each chunk behind a named entity once in retrieve", async () => {
     const g = new SelfGraph(new SQLiteStore(join(dir, "chunks.sqlite")), { namespace: "chunks" });
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 60; i++) {
       await g.insert.text(`Person ${i} Lee works at Acme. Person ${i} Lee likes topic ${i}.`, {
         source_id: `note-${i}`,
       });
@@ -272,7 +272,10 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     });
     const result = await g.retrieve("Who works at Acme?");
     expect(result.context).toContain("works at Acme");
-    expect(seen.length).toBeGreaterThanOrEqual(40);
+    const quoted = result.context_records.filter((r) => r.kind === "passage");
+    expect(quoted.length).toBeGreaterThan(20);
+    expect(seen.length).toBeGreaterThanOrEqual(quoted.length);
+    expect(seen.length).toBeLessThanOrEqual(40);
     expect(seen.length).toBe(new Set(seen).size);
     await g.close();
   });
@@ -304,6 +307,51 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
       expect([sql, plan]).toEqual([sql, expect.stringMatching(/INDEX edges_(from|to) /)]);
     }
     await g.close();
+  });
+
+  it("warns when another repository takes the default store's folder", async () => {
+    const root = tempDir("selfgraph-origin-");
+    const app = join(root, "app");
+    mkdirSync(join(app, ".git"), { recursive: true });
+    vi.stubEnv("HOME", root);
+    vi.stubEnv("USERPROFILE", root);
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue(app);
+    const logged: string[] = [];
+    const previous = setLogger((message) => logged.push(message));
+    const origin = (url: string) => writeFileSync(join(app, ".git", "config"), `[remote "origin"]\n\turl = ${url}\n`);
+    try {
+      origin("https://example.com/a.git");
+      const settings = checkSettings({ ...DEFAULT_SETTINGS, store: "sqlite" });
+      await (buildStore(settings) as SQLiteStore).close();
+      const marker = defaultStorePath("origin");
+      expect(existsSync(marker)).toBe(true);
+      await (buildStore(settings) as SQLiteStore).close();
+      expect(logged.join("\n")).not.toContain("another repository");
+      origin("https://example.com/b.git");
+      await (buildStore(settings) as SQLiteStore).close();
+      expect(logged.join("\n")).toContain(
+        `was made for another repository at this path; set the uri to a new file to keep the two graphs apart, or delete '${marker}'`,
+      );
+      logged.length = 0;
+      const beside = buildStore(checkSettings({ ...DEFAULT_SETTINGS, store: "kuzu" }));
+      await beside.initialize();
+      await (beside as KuzuStore).close();
+      expect(logged.join("\n")).toContain("stores of folders named 'app' exist");
+      for (const kind of ["sqlite", "kuzu"]) rmSync(defaultStorePath(kind));
+      for (let i = 0; i < 2; i++) await (buildStore(settings) as SQLiteStore).close();
+      expect(logged.join("\n")).not.toContain("another repository");
+      origin("ssh://git@[2001:db8::1]/a.git");
+      rmSync(marker);
+      await (buildStore(settings) as SQLiteStore).close();
+      logged.length = 0;
+      origin("ssh://git@[2001:db8::2]/a.git");
+      await (buildStore(settings) as SQLiteStore).close();
+      expect(logged.join("\n")).toContain("was made for another repository");
+    } finally {
+      setLogger(previous);
+      cwd.mockRestore();
+      vi.unstubAllEnvs();
+    }
   });
 
   it.skipIf(process.platform === "win32")("creates the default folders 0700 and a new default file 0600", async () => {
@@ -1291,6 +1339,37 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     expect(await pageIds(g, "strasse")).toEqual(["strasse:bob", "straße:ann"]);
     const s = new SelfGraph(store, { namespace: "sq", schema: { entities: [{ name: "Org", aliases: ["Org Team"] }] } });
     expect(await pageIds(s, "org")).toEqual(["org-team:b", "org:a", "org:c"]);
+    await g.close();
+  });
+
+  it("reads a version's chunks once per retrieve without the word index", async () => {
+    const path = join(dir, "collect-once.sqlite");
+    const store = new SQLiteStore(path);
+    const chunkReads: string[] = [];
+    const original = SQLiteStore.prototype.matchNodes;
+    const spy = vi.spyOn(SQLiteStore.prototype, "matchNodes").mockImplementation(async function (
+      this: SQLiteStore,
+      ns: string,
+      label: string,
+      options: Parameters<typeof original>[2] = {},
+    ) {
+      if (label === "Chunk") chunkReads.push(label);
+      return original.call(this, ns, label, options);
+    });
+    const g = new SelfGraph(store, { namespace: "sq" });
+    const text = Array.from(
+      { length: 400 },
+      (_, i) =>
+        `Paragraph ${i} discusses Person${i} and their work at Company${i} in detail with several words about Topic${i}.`,
+    ).join("\n\n");
+    await g.insert.text(text, { source_id: "doc" });
+    Object.defineProperty(store, "passageIndex", { value: undefined });
+    chunkReads.length = 0;
+    const found = await g.retrieve("Who discusses words about Person150?", { max_nodes: 50, budget_tokens: 20000 });
+    spy.mockRestore();
+    expect(chunkReads.length).toBeLessThanOrEqual(3);
+    expect(found.context_records.filter((r) => r.kind === "passage").length).toBeGreaterThan(6);
+    expect(found.context.length).toBeGreaterThan(0);
     await g.close();
   });
 

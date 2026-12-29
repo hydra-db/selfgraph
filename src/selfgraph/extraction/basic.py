@@ -403,6 +403,18 @@ def _bare(name: str, names: set[str]) -> str:
     return rest if lower(article) in _ARTICLES and rest in names else name
 
 
+def capitalized_names(text: str) -> list[str]:
+    """List the distinct names in a text that capital letters mark, in text order; none runs over a sentence end.
+
+    A name such as University of Oxford is listed as its parts, so another text that says only Oxford shares one.
+
+    @param text (str): the text.
+    @return (list[str]): the names.
+    """
+    found = (m for part in _SENT.split(text) for line in part.splitlines() for m in _CAP.finditer(line))
+    return list(dict.fromkeys(n for name in map(_name, found) for n in name.split(" of ") if n))
+
+
 def _regex_extract(text: str):
     entities, relations = [], []
     units = [[n for n in (_name(m) for line in unit for m in _CAP.finditer(line)) if n] for unit in _units(text)]

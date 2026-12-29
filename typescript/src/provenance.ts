@@ -107,6 +107,7 @@ export async function recordSource(
   },
 ): Promise<[string, Evidence[]]> {
   const sourceId = args.source_id;
+  ids.requireIdSize("source", sourceId);
   const text = args.parsed_text ?? "";
   const sv = args.version ?? ids.textVersionId(sourceId, text, args.sizes ?? null);
   const sourceNode = ids.sourceNodeId(sourceId);
@@ -416,6 +417,7 @@ export async function moveSource(
   next: string,
   digest: string,
 ): Promise<boolean> {
+  ids.requireIdSize("source", next);
   await ops.lockKeys(runner, ns, [ids.sourceNodeId(old), ids.sourceNodeId(next)]);
   const sourceId = ids.sourceVersionId(old, digest);
   const targetId = ids.sourceVersionId(next, digest);

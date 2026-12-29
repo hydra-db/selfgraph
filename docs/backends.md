@@ -98,6 +98,20 @@ that was still in its first-use setup when `close()` started; it did not run. In
 TypeScript, an unclosed graph on a server store keeps the Node process alive
 ([differences](typescript.md#differences)).
 
+### What a namespace keeps apart
+
+| Separate per namespace | Shared by the whole store |
+|------------------------|---------------------------|
+| Entities, relations, preferences, decisions, and their ids: the same id in two namespaces is two objects | The file or database, its connection, and `read_only` |
+| Sources, source versions, passages, and evidence | Indexes and constraints |
+| History, merge records, and deletion records | The write lock: one per SQLite or Kuzu file, one per HydraDB database |
+| The stored schema and the write tokens | Raw Cypher, which is not scoped to a namespace |
+| `export_snapshot`, `drop_namespace`, and `readiness` | `namespaces()`, which lists every namespace in the store |
+
+A new namespace has no invisible character, is in Unicode NFC form (`café` written
+with one code point for `é`), and is at most 1024 bytes in UTF-8. A namespace that
+already holds data or a schema keeps working under its name.
+
 ## Kuzu is archived upstream
 
 The Kuzu project ([kuzudb/kuzu](https://github.com/kuzudb/kuzu)) is archived on
@@ -263,18 +277,18 @@ same ids and records as every other store.
   releases included, and the next `check_answerable` updates their rows first.
   A read-only file with such notes pending reads every entity.
 - A word index (`passage_chunks_v1`, `passage_words_v1`, `passage_orders_v1`)
-  holds the word stems of each chunk, so `search` without `as_of` reads only the
-  words a question uses instead of every chunk. The ranking is the same as a
-  full read. Each stem is kept as a salted number, not as a readable word.
-  Triggers note each chunk any writer adds, changes, or deletes, and the next
-  `search` indexes those first, 500 chunks per transaction. Writes of the same
-  process run between the batches of the chunks that waited when the read began.
-  They then wait for one last turn, which adds the chunks written meanwhile.
-  Another process can write between any two batches. The first read after a
-  large load, or on a file made before the index existed, takes longer: about a
-  minute for 25,000 chunks. A read-only file without the index, or with such
-  notes pending, reads every chunk. The index adds about 18% to the file.
-  Deleting a chunk takes its words out in the same transaction.
+  holds the word stems of each chunk, so `search` and `retrieve` without `as_of`
+  read only the words a question uses instead of every chunk. The ranking is the
+  same as a full read. Each stem is kept as a salted number, not as a readable
+  word. Triggers note each chunk any writer adds, changes, or deletes, and the
+  next `search` or `retrieve` indexes those first, 500 chunks per transaction.
+  Writes of the same process run between the batches of the chunks that waited
+  when the read began. They then wait for one last turn, which adds the chunks
+  written meanwhile. Another process can write between any two batches. The
+  first read after a large load, or on a file made before the index existed,
+  takes longer: about a minute for 25,000 chunks. A read-only file without the
+  index, or with such notes pending, reads every chunk. The index adds about 18%
+  to the file. Deleting a chunk takes its words out in the same transaction.
 - The file does not shrink after `maintenance.prune`, `drop_namespace`, or
   `sources.erase`: SQLite keeps the freed pages and reuses them for later
   writes. To give the space back, close every graph and process that has the
@@ -316,10 +330,10 @@ node:
 - Its Bolt port is `127.0.0.1:<port>`, with the port from 21000 to 29999. The
   port in `node.json` wins, so a project keeps the port it started on; with no
   `node.json`, for example on a project that has never started a node, the port
-  is taken from the SHA-256 of the folder path. Separate projects use separate
-  nodes and separate graphs, and a project whose port another node already holds
-  moves to the next free port, which nothing answers Bolt on and which SelfGraph
-  can bind, then records it.
+  is taken from the SHA-256 of the folder's real path, with symlinks resolved.
+  Separate projects use separate nodes and separate graphs, and a project whose
+  port another node already holds moves to the next free port, which nothing
+  answers Bolt on and which SelfGraph can bind, then records it.
 - The CLI, an MCP server, and scripts in one project all write to that node.
   Their writes take turns through HydraDB's write lease on the database, as
   [concurrency](#concurrency) describes, so `max_count` and merges hold across
@@ -328,7 +342,8 @@ node:
   handshake on that port. If none does, it raises
   [`store_not_started`](errors.md#store_not_started), and `readiness` reports
   the store unreachable with the same message. The message holds the
-  `docker run` command that starts the node with this project's folder and port.
+  `docker run` command that starts the node with this project's folder and port,
+  quoted for PowerShell on Windows and for a POSIX shell elsewhere.
   SelfGraph never falls back to SQLite.
 - With `start_local` on, the default (turn it off with `start_local=False`,
   `--no-start-local`, or `SELFGRAPH_START_LOCAL=0`), it starts a missing node in the background
@@ -496,9 +511,9 @@ is opened. Both SDKs' CLIs do the same.
 
 In code, `migrate(source, target)` copies every namespace of one store into
 another, with the same checks and the same cleanup on failure, and returns the
-`namespace`, `nodes`, and `edges` of each one it copied. It refuses a target
-that holds data in a namespace it would copy, and closes both stores when done
-unless an open graph still holds them:
+`namespace`, `nodes`, `edges`, `entities`, and `relations` of each one it
+copied. It refuses a target that holds data in a namespace it would copy, and
+closes both stores when done unless an open graph still holds them:
 
 ```python
 from selfgraph import Neo4jStore, SQLiteStore, migrate
@@ -738,6 +753,13 @@ Each project has its own default file, the same for the CLI, the MCP server, and
 | In the home folder or the filesystem root | `~/.selfgraph/default.sqlite` |
 
 - A `.git` in the home folder itself does not make home the project.
+- The file is keyed by the folder's path, not by the repository in it: delete a clone,
+  clone another repository into the same folder, and the old graph opens. SelfGraph
+  keeps a hash of the repository's `origin` URL next to the default store, in
+  `~/.selfgraph/projects/<folder name>-<hash>.origin`, and logs a warning when the
+  folder later holds a repository with another origin. Set `uri` to keep the two graphs
+  apart, or delete that file to keep using the store. A store it creates in that moment
+  gives no such warning.
 - `store="kuzu"` uses `.kuzu`, and the local HydraDB node a `.hydradb` folder. With no
   project `.kuzu` file, `store="kuzu"` opens `~/.selfgraph/default.kuzu` from earlier
   releases when it exists ([switching](#switching-from-kuzu-or-sqlite)).

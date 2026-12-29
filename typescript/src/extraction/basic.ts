@@ -168,6 +168,20 @@ function bare(name: string, names: Set<string>): string {
 }
 
 /**
+ * List the distinct names in a text that capital letters mark, in text order; none runs over a sentence end.
+ *
+ * A name such as University of Oxford is listed as its parts, so another text that says only Oxford shares one.
+ *
+ * @param text (string): the text.
+ * @return (string[]): the names.
+ */
+export function capitalizedNames(text: string): string[] {
+  const lines = text.split(SENT).flatMap((part) => pySplitLines(part));
+  const found = lines.flatMap((line) => Array.from(line.matchAll(CAP)));
+  return [...new Set(found.flatMap((match) => nameOf(match).split(" of ")).filter((n) => n))];
+}
+
+/**
  * Heuristic, LLM-free extraction: capitalised runs, with the numbers after them, become entities and neighbours in a sentence are related.
  *
  * @param text (string): the text to extract from.

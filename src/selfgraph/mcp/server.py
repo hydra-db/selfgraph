@@ -1692,7 +1692,7 @@ async def retrieve(
     format: Literal["json", "mermaid"] = "json",
     at_commit: str | None = None,
     explain: StrictBool = False,
-    max_passages: NonNegativeInteger = 6,
+    max_passages: NonNegativeInteger = 40,
     types: list[str] | None = None,
     relation_types: list[str] | None = None,
     source_ids: list[str] | None = None,
@@ -1708,7 +1708,7 @@ async def retrieve(
     the budget, default to the server's level. diversity (0 to 1, default 0) moves records that repeat the words of a
     higher one down before the budget. hubs lists entities with 50 or more relations the walk reached; context lines
     through one are marked (via hub), as weak links. skip_hubs stops the walk at hubs. Pass entity_ids (from
-    find_entities) instead of query to start from those entities as the seeds. max_passages (default 6, 0 for none)
+    find_entities) instead of query to start from those entities as the seeds. max_passages (default 40, 0 for none)
     caps the quoted source passages. types keeps only entities of those types and the relations among them,
     relation_types walks and keeps only those relations, and source_ids keeps only the passages of those sources and
     the facts and entities they support.

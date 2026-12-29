@@ -128,6 +128,7 @@ async def record_source(
     @param version (str | None): the version id from insert_version, or None for the one of the text.
     @return (tuple[str, list[Evidence]]): the source version id and one source-level evidence (chunk_id None).
     """
+    _ids._require_id_size("source", source_id)
     sv = version or _ids.text_version_id(source_id, parsed_text, sizes)
     source_node = _ids.source_node_id(source_id)
 
@@ -387,6 +388,7 @@ async def move_source(runner: GraphPrimitives, ns: str, old: str, new: str, dige
     @param digest (str): the text_digest of that text.
     @return (bool): False, with nothing written, when the stored versions no longer allow the move.
     """
+    _ids._require_id_size("source", new)
     await _ops.lock_keys(runner, ns, [_ids.source_node_id(old), _ids.source_node_id(new)])
     source_id, target_id = (_ids.source_version_id(s, digest) for s in (old, new))
     rows = await _versions_by_source(runner, ns, [old, new])

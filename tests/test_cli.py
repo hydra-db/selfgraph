@@ -743,6 +743,44 @@ def test_init_names_the_projects_sqlite_file_and_warns_that_database_is_ignored(
     assert err.startswith("warning: --database is ignored by store sqlite\n") and "so SelfGraph keeps using it" in err
 
 
+def test_a_subcommand_parse_error_names_the_full_command(capsys):
+    assert main(["entity", "list", "--limit", "x"]) == 2
+    err = capsys.readouterr().err
+    assert "command: selfgraph entity list" in err
+    assert "--limit expects an integer, got 'x'" in err
+    assert main(["--store", "kuzu", "--uri", ":memory:", "entity", "get", "t:a", "--as-of", "now"]) == 2
+    assert "command: selfgraph entity get\n" in capsys.readouterr().err
+
+
+def _selfgraph(args, tmp_path, unbuffered="", **kwargs):
+    source = str(pathlib.Path(selfgraph.__file__).parents[1])
+    env = {**os.environ, "HOME": str(tmp_path), "SELFGRAPH_TELEMETRY": "false", "PYTHONPATH": source}
+    env["PYTHONUNBUFFERED"] = unbuffered
+    command = [sys.executable, "-m", "selfgraph", *args]
+    streams = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, **kwargs}
+    return subprocess.run(command, env=env, stdin=subprocess.DEVNULL, text=True, **streams)
+
+
+def test_mcp_warns_that_host_and_port_need_the_http_transport(tmp_path):
+    done = _selfgraph(["--store", "sqlite", "--uri", str(tmp_path / "g.sqlite"), "mcp", "--port", "9999"], tmp_path)
+    assert "warning: --port is ignored without --transport http\n" in done.stderr
+
+
+@pytest.mark.skipif(not os.path.exists("/dev/full"), reason="needs /dev/full")
+def test_an_unwritable_stdout_or_a_missing_file_ends_with_one_error_line(tmp_path, capsys, monkeypatch):
+    for unbuffered in ("", "1"):
+        with open("/dev/full", "w") as full:
+            done = _selfgraph(["version"], tmp_path, stdout=full, unbuffered=unbuffered)
+        assert (done.returncode, done.stderr) == (1, "error: cannot write the output to stdout (ENOSPC)\n")
+
+    def missing(args, settings):
+        raise FileNotFoundError(2, "No such file or directory", "x.pem")
+
+    monkeypatch.setattr("selfgraph.cli._run_with_diagnostics", missing)
+    assert main(["version"]) == 2
+    assert capsys.readouterr().err == "error: [Errno 2] No such file or directory: 'x.pem'\n"
+
+
 def test_time_arguments_read_one_iso_grammar_on_every_python():
     accepted = {
         "2021-03-04T10:15:00,5": datetime(2021, 3, 4, 10, 15, 0, 500000, tzinfo=timezone.utc),

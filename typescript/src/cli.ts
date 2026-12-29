@@ -95,6 +95,7 @@ import { comparePy, isPlainObject, pyJsonDumps, pyRepr, pyStrip, shellQuote } fr
 import { setEntrypoint } from "./internal/telemetry.js";
 import { jsonIso, sleep } from "./internal/time.js";
 import { flushSpans, traced } from "./internal/tracing.js";
+import { L_SCHEMA } from "./labels.js";
 import { summarizeError } from "./llm/index.js";
 import {
   boundedCodeIndex,
@@ -1311,10 +1312,17 @@ async function migrateGraph(
     return { from: source, to: `bolt://127.0.0.1:${local.port}`, namespaces: copied };
   }
   const target = databasePath(to);
+  const suffix = extname(target).toLowerCase();
+  if ((suffix === ".kuzu" || suffix === ".ladybug") && suffix !== `.${toStore}`) {
+    throw new ValidationError(
+      `cannot migrate into ${pyRepr(target)}: migrate writes a SQLite file, or a LadybugDB file with --to-store ladybug, not Kuzu; pass --to with a .sqlite file, or add --to-store ladybug for a .ladybug file`,
+      { field: "to" },
+    );
+  }
   if (existsSync(target)) {
     const existing = new SelfGraph(open(target), options);
     try {
-      if ((await existing.namespaces()).length) {
+      if ((await existing.namespaces()).length || (await existing.store.countNodesByNs(L_SCHEMA)).size) {
         throw new ValidationError(
           `cannot migrate into ${pyRepr(target)}: it already holds data; pass --to with a new file`,
           { field: "to" },
@@ -3057,6 +3065,11 @@ export function buildParser(): Command<[], GlobalOptions> {
         } & MaintenanceOptions,
         cmd,
       ) => {
+        const unused = (["host", "port"] as const).filter((key) => o[key] !== undefined).map((key) => `--${key}`);
+        if (o.transport !== "http" && unused.length) {
+          const verb = unused.length === 1 ? "is" : "are";
+          process.stderr.write(`warning: ${unused.join(" and ")} ${verb} ignored without --transport http\n`);
+        }
         if (o.transport !== "http") {
           if (process.stdin.isTTY) process.stderr.write(`${STDIO_NOTE}\n`);
           return runStdio(connectSettings(cmd), o);
@@ -3504,15 +3517,32 @@ export function buildParser(): Command<[], GlobalOptions> {
     .argument("<file>", "the snapshot JSONL file, or '-' for stdin")
     .action((file: string, o, cmd) =>
       emit(cmd, async (g) => {
-        const rows = readText(file)
+        const lines = readText(file)
           .split("\n")
           .map((line, i) => [line, i + 1] as const)
-          .filter(([line]) => line.trim())
-          .map(([line, n]) => parseJson(line, ` in ${pyRepr(file)} line ${n}`, "file"));
-        return {
-          file,
-          ...(await g.importSnapshot(rows as Record<string, unknown>[], { replace: o.replace === true })),
-        };
+          .filter(([line]) => line.trim());
+        const rows = lines.map(([line, n]) => parseJson(line, ` in ${pyRepr(file)} line ${n}`, "file"));
+        let counts: Awaited<ReturnType<typeof g.importSnapshot>>;
+        try {
+          counts = await g.importSnapshot(rows as Record<string, unknown>[], { replace: o.replace === true });
+        } catch (exc) {
+          const row = exc instanceof ValidationError ? /^snapshot row ([0-9]+) /.exec(exc.message) : null;
+          if (row === null || Number(row[1]) >= lines.length) throw exc;
+          const line = lines[Number(row[1])]![1];
+          const error = exc as ValidationError;
+          throw new ValidationError(`${error.message} (line ${line} of ${pyRepr(file)})`, {
+            code: error.code,
+            field: error.field ?? undefined,
+          });
+        }
+        const head = rows[0] as Record<string, unknown> | undefined;
+        if (typeof head?.namespace === "string" && head.namespace !== g.namespace) {
+          note(
+            cmd,
+            `the snapshot was exported from namespace ${pyRepr(head.namespace)} and is now in ${pyRepr(g.namespace)}`,
+          );
+        }
+        return { file, namespace: g.namespace, ...counts };
       }),
     );
   maintenanceCommands(program);
@@ -4558,7 +4588,8 @@ if (invokedDirectly()) {
   process.stderr.on("error", () => {});
   process.stdout.on("error", (err: NodeJS.ErrnoException) => {
     if (err.code === "EPIPE") process.exit(141);
-    throw err;
+    process.stderr.write(`error: cannot write the output to stdout (${err.code ?? err.message})\n`);
+    process.exit(1);
   });
   main().then(async (code) => {
     await flushSpans();

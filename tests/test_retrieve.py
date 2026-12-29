@@ -513,12 +513,27 @@ def test_fallback_rounding_and_unicode_do_not_exceed_budget(monkeypatch, names):
 
 def test_rejected_passages_do_not_consume_budget_and_global_overflow_stops(monkeypatch):
     monkeypatch.setattr("selfgraph.retrieval.context_tokens", lambda text: max(1, len(text) // 4))
-    assert _budget_context(passages=["Ann\n\n[][]"], entities=[_budget_entity("A")], budget=12) == "GRAPH | A [P]"
+    assert _budget_context(passages=["Ann\n\n[][]"], entities=[_budget_entity("A")], budget=7) == "GRAPH | A [P]"
+    context = _budget_context(passages=["Ann\n\n[][]"], entities=[_budget_entity("A")], budget=12)
+    assert context == "SOURCE | Ann\nSOURCE | \nSOURCE | [][]"
     assert _budget_context(passages=["Ann " * 100], entities=[_budget_entity("A")], budget=4) == "GRAPH | A [P]"
     context = _budget_context(
         entities=[_budget_entity("A", 0), _budget_entity("long " * 100, 1), _budget_entity("B", 2)], budget=7
     )
     assert context == "GRAPH | A [P]"
+
+
+@pytest.mark.parametrize(("start", "most"), [(0, 14), (1, 13)])
+def test_passages_leave_a_fact_the_space_it_needs(monkeypatch, start, most):
+    monkeypatch.setattr("selfgraph.retrieval.context_tokens", lambda text: max(1, len(text) // 4))
+    knows = Relation(
+        id="r", revision=1, from_entity="p:a", type="KNOWS", to_entity="p:b", created_at=_BUDGET_NOW, is_current=True
+    )
+    head = len("SOURCE #1 | " if start else "SOURCE | ")
+    for tokens in range(4, 20):
+        passage = "x" * (tokens * 4 - head)
+        _, records = run(_assemble({passage: "c"}, [], [knows], [], [], {"p:a": "A", "p:b": "B"}, {}, 20, start=start))
+        assert [r.kind for r in records] == ["passage", "relation"][tokens > most :]
 
 
 def test_real_tokenizer_does_not_pay_fallback_rounding_for_each_record():
@@ -797,7 +812,7 @@ def test_retrieve_boundary_hub_self_loop_with_bounded_probe(strategy):
     assert again.hubs == ["thing:big", "thing:mid"]
 
 
-def test_collect_passages_reads_each_version_batch_once(monkeypatch):
+def test_retrieve_reads_each_version_batch_once(monkeypatch):
     from selfgraph import retrieval
 
     g = fresh_graph("collectpassages")
@@ -806,7 +821,6 @@ def test_collect_passages_reads_each_version_batch_once(monkeypatch):
         for i in range(400)
     )
     run(g.insert.text(text, source_id="doc"))
-    entity = run(g.entities.list(name="Person150")).items[0]
     calls = []
     real = retrieval._chunk_texts
 
@@ -815,9 +829,10 @@ def test_collect_passages_reads_each_version_batch_once(monkeypatch):
         return await real(graph, ns, versions, **kwargs)
 
     monkeypatch.setattr(retrieval, "_chunk_texts", counting)
-    passages = run(retrieval._collect_passages(g, g.namespace, [entity], {entity.id: 0}, {"person150"}))
+    g.store.passage_index = None
+    found = run(g.retrieve("Person150 Company150"))
     assert calls == [1]
-    assert passages
+    assert "Person150" in found.context
     run(g.close())
 
 

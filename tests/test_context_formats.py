@@ -140,6 +140,28 @@ def test_every_builtin_format_stays_within_the_budget():
         assert all(r.model_dump(include=PLACE) == dict.fromkeys(PLACE) for r in structured.context_records)
 
 
+def test_passages_give_way_to_facts_in_every_builtin_format():
+    graph = fresh_graph("context-format-facts")
+    works = {"id": "relation:works", "from_entity": "person:ann-lee", "type": "WORKS_AT", "to_entity": "company:acme"}
+    entities = [{"type": "Person", "name": "Ann Lee"}, {"type": "Company", "name": "Acme"}]
+    run(graph.insert.facts({"entities": entities, "relations": [works]}))
+    run(graph.relations.certify("relation:works", by="reviewer"))
+    for i in range(24):
+        run(graph.insert.text(f"Ann Lee wrote note {i} about the Acme office move.", source_id=f"note-{i}"))
+    counts = []
+    for budget in range(600, 3001, 300):
+        for format in ("prompt", "compact", "markdown", "json"):
+            result = run(
+                graph.retrieve("where does Ann Lee work", budget_tokens=budget, context_format=format, numbered=3)
+            )
+            records = result.context_records
+            assert "relation:works" in [r.id for r in records], (format, budget)
+            assert [r.n for r in records] == list(range(3, 3 + len(records)))
+            assert count_tokens(result.context) <= budget
+            counts.append(sum(r.kind == "passage" for r in records))
+    assert min(counts) >= 4 and max(counts) == 24
+
+
 def test_best_seed_record_survives_a_tight_budget():
     graph = fresh_graph("context-best-seed")
     text = (

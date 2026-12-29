@@ -459,7 +459,7 @@ without credentials, such as
 | `--k` | 20 | Seed entities. |
 | `--max-nodes` | 200 | Entity cap. |
 | `--budget-tokens` | 3000 | Context budget. |
-| `--max-passages` | 6 | Most source passages, 0 for graph records only. |
+| `--max-passages` | 40 | Most source passages, 0 for graph records only. |
 | `--type` | | Keep only entities of this type and its subtypes, and the relations among them (repeatable). |
 | `--relation-type` | | Walk and keep only relations of this type (repeatable). |
 | `--source-id` | | Keep only the passages of this source and the facts it supports (repeatable). See [parameters](retrieval.md#parameters). |
@@ -878,19 +878,20 @@ git working tree it fails with exit code 2.
 of a Kuzu or SQLite file into this project's [local HydraDB
 node](backends.md#the-local-hydradb-node) through
 [snapshots](exports.md#snapshot-backup-and-restore), history and timestamps
-included, and prints the source path, the node's URI, and the node and edge
-counts of each namespace.
+included. It prints the source path, the node's URI, and per namespace the node
+and edge rows written with the `entities` and `relations` it now holds, the
+counts `namespaces` prints.
 
 - The source defaults to this project's [SQLite file, else its Kuzu file, else
   `~/.selfgraph/default.kuzu`](backends.md#switching-from-kuzu-or-sqlite); name
   another file with `--from`. The source file is left as it was.
-- It refuses a node where a namespace holds data, deletion records included,
-  and names those namespaces for `drop-namespace`, or for `export snapshot` and
+- It refuses a node where a namespace it would copy holds data, deletion records
+  and a stored schema included, and names those namespaces for `drop-namespace`, or for `export snapshot` and
   `import snapshot` to copy one into a new namespace. A copy that fails or is
   stopped with Ctrl-C drops the namespaces it wrote. It marks the project
   migrated once every namespace copied, so the default store becomes HydraDB.
-- A source namespace that holds only deletion records is skipped with a note on
-  stderr.
+- A source namespace that holds only a schema is copied. One that holds only
+  deletion records is skipped with a note on stderr.
 - With `--store` (or `SELFGRAPH_STORE`) set, it copies into that store at
   `--uri`, `--auth`, and `--database` instead, only the namespace `--namespace`
   (or `SELFGRAPH_NAMESPACE`) names when one is set. It refuses only the
@@ -905,6 +906,8 @@ counts of each namespace.
 - `--to-store ladybug` copies the same way into a new or empty
   [LadybugDB](backends.md#ladybugdb) file, `--to` or else this project's
   `.ladybug` file.
+- A `--to` ending in `.kuzu`, or in `.ladybug` without `--to-store ladybug`, fails
+  with `invalid_argument`, since `migrate` writes only SQLite and LadybugDB files.
 
 ### `query`
 
