@@ -3489,6 +3489,46 @@ export function sqliteRows(path: string): Record<string, unknown[]> {
   return out;
 }
 
+/** One step of a file two SDKs take turns on: what to do, the source, its text, and the queries to answer after it. */
+export type Turn = [op: "write" | "retire" | "erase" | "read", source: string, text: string, queries: string[]];
+
+/**
+ * Apply one step to a graph as the Python side's sqlite_turns does, then answer.
+ *
+ * @param g (SelfGraph): the graph, kept open from the first step to the last.
+ * @param turn (Turn): the step.
+ * @return (Promise<unknown[]>): the hits and contexts of each query.
+ */
+export async function sqliteTurn(g: SelfGraph, [op, source, text, queries]: Turn): Promise<unknown[]> {
+  if (op === "write") await g.insert.text(text, { source_id: source, replace_source: true });
+  else if (op !== "read") await g.sources[op](source);
+  const out: unknown[] = [];
+  for (const query of queries) {
+    const { hits } = await g.search(query, { kinds: ["passage"], k: 20 });
+    const { context } = await g.retrieve(query, { budget_tokens: 600 });
+    out.push([hits.map((h) => [h.id, h.score, h.matched]), context]);
+  }
+  return out;
+}
+
+/**
+ * Dump the word index of a SQLite file, each chunk by its id.
+ *
+ * @param path (string): the database file.
+ * @return (unknown[]): the indexed chunks with their words and stem order, the words' rows, and the word numbers.
+ */
+export function sqliteIndex(path: string): unknown[] {
+  const sqlite = process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite");
+  const db = new sqlite.DatabaseSync(path);
+  const out = [
+    "SELECT c.*, o.words, o.stems FROM passage_chunks_v2 c JOIN passage_orders_v2 o ON o.chunk = c.no ORDER BY c.no",
+    "SELECT * FROM passage_words_v2 ORDER BY word, chunk",
+    "SELECT * FROM passage_vocabulary_v2 ORDER BY no",
+  ].map((sql) => db.prepare(sql).all());
+  db.close();
+  return out;
+}
+
 export const STATEMENT_QUERIES = [
   "RETURN 1 AS a; MATCH (n:N) DETACH DELETE n",
   "CREATE (:N {pk:'x'}); CREATE (:N {pk:'y'})",
@@ -4880,9 +4920,13 @@ async function sourcesErase(graph: SelfGraph): Promise<object> {
   await g.insert.text("Ann works at Acme and knows Bo.", { source_id: "crm", facts });
   const wiki = { entities: people.slice(1, 2), relations: [{ ...works, properties: { since: "2019" } }] };
   await g.insert.facts(wiki, { source_id: "wiki" });
-  const values = (await g.store.matchNodes(g.namespace, "Evidence"))
-    .map((row) => (row.values_json as string | undefined) ?? "")
-    .sort(comparePy);
+  await g.insert.facts({ entities: people.slice(1, 2), relations: [{ ...works, properties: { note: "x" } }] });
+  const stored = await g.store.matchNodes(g.namespace, "Evidence");
+  const values = stored.map((row) => (row.values_json as string | undefined) ?? "").sort(comparePy);
+  const byHand = stored
+    .filter((row) => !row.source_id)
+    .map((row) => [row.id as string, row.target_id] as const)
+    .sort((a, b) => comparePy(a[0], b[0]));
   const counts = (r: SourceEraseResult) => [
     r.dry_run,
     r.erased,
@@ -4925,6 +4969,7 @@ async function sourcesErase(graph: SelfGraph): Promise<object> {
     shared: (await g.relations.get(ids.relationId(works.from_entity, works.type, works.to_entity)))!.source_count,
     created: (await g.entities.get("company:bo"))!.source_count,
     values,
+    by_hand: byHand,
     kept: (({ aliases, properties }) => ({ aliases, properties }))((await g.entities.get("person:ann"))!),
     works: (await g.relations.get(ids.relationId(works.from_entity, works.type, works.to_entity)))!.properties,
     errors,

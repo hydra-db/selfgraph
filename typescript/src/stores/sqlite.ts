@@ -92,46 +92,53 @@ const TERM_NAMES = [
   "entity_terms_v5_delete",
 ];
 const changed = (row: string, id = "id"): string =>
-  `INSERT INTO passage_chunks_v1_dirty(ns, id) SELECT ${row}.ns, ${row}.${id} WHERE NOT EXISTS ` +
-  `(SELECT 1 FROM passage_chunks_v1_dirty WHERE ns = ${row}.ns AND id = ${row}.${id});`;
+  `INSERT INTO passage_chunks_v2_dirty(ns, id) SELECT ${row}.ns, ${row}.${id} WHERE NOT EXISTS ` +
+  `(SELECT 1 FROM passage_chunks_v2_dirty WHERE ns = ${row}.ns AND id = ${row}.${id});`;
+const wordsOf = (listed: string): string =>
+  "(SELECT sum(w.value) OVER (PARTITION BY o.chunk ORDER BY w.key) AS no, o.chunk AS chunk FROM passage_orders_v2 o, " +
+  `json_each('[' || o.words || ']') w WHERE o.chunk IN (SELECT no FROM passage_chunks_v2 WHERE ${listed}))`;
 const wordDrops = (listed: string): string[] => [
-  "DELETE FROM passage_words_v1 WHERE (word, chunk) IN (SELECT w.value, o.chunk FROM passage_orders_v1 o, " +
-    `json_each(o.words) w WHERE o.chunk IN (SELECT no FROM passage_chunks_v1 WHERE ${listed}))`,
-  `DELETE FROM passage_orders_v1 WHERE chunk IN (SELECT no FROM passage_chunks_v1 WHERE ${listed})`,
-  `DELETE FROM passage_chunks_v1 WHERE ${listed}`,
-  `DELETE FROM passage_chunks_v1_dirty WHERE ${listed}`,
+  `DELETE FROM passage_words_v2 WHERE (word, chunk) IN (SELECT no, chunk FROM ${wordsOf(listed)})`,
+  `DELETE FROM passage_vocabulary_v2 WHERE no IN (SELECT no FROM ${wordsOf(listed)}) ` +
+    "AND NOT EXISTS (SELECT 1 FROM passage_words_v2 w WHERE w.word = passage_vocabulary_v2.no)",
+  `DELETE FROM passage_orders_v2 WHERE chunk IN (SELECT no FROM passage_chunks_v2 WHERE ${listed})`,
+  `DELETE FROM passage_chunks_v2 WHERE ${listed}`,
+  `DELETE FROM passage_chunks_v2_dirty WHERE ${listed}`,
 ];
 const LIVE_VERSION = `label = '${L_SOURCE_VERSION}' AND json_extract(doc, '$.replaced_at') IS NULL`;
 const WORDS = [
-  `CREATE INDEX passage_versions_v1 ON nodes(ns, id) WHERE ${LIVE_VERSION}`,
-  "CREATE TABLE passage_chunks_v1(no INTEGER PRIMARY KEY, ns TEXT NOT NULL, id TEXT NOT NULL, version TEXT, " +
-    "identity BLOB NOT NULL, quoted BLOB NOT NULL, body BLOB NOT NULL, length INTEGER NOT NULL, UNIQUE(ns, id))",
-  "CREATE TABLE passage_salt_v1(salt BLOB NOT NULL)",
-  "INSERT INTO passage_salt_v1 VALUES (randomblob(16))",
-  "CREATE TABLE passage_words_v1(word INTEGER NOT NULL, chunk INTEGER NOT NULL, n INTEGER NOT NULL, " +
+  `CREATE INDEX passage_versions_v2 ON nodes(ns, id) WHERE ${LIVE_VERSION}`,
+  "CREATE TABLE passage_chunks_v2(no INTEGER PRIMARY KEY AUTOINCREMENT, ns TEXT NOT NULL, id TEXT NOT NULL, " +
+    "version TEXT, identity BLOB NOT NULL, quoted BLOB NOT NULL, body BLOB NOT NULL, " +
+    "length INTEGER NOT NULL, UNIQUE(ns, id))",
+  "CREATE TABLE passage_salt_v2(salt BLOB NOT NULL)",
+  "INSERT INTO passage_salt_v2 VALUES (randomblob(16))",
+  "CREATE TABLE passage_words_v2(word INTEGER NOT NULL, chunk INTEGER NOT NULL, n INTEGER NOT NULL, " +
     "first INTEGER NOT NULL, PRIMARY KEY(word, chunk)) WITHOUT ROWID",
-  "CREATE TABLE passage_orders_v1(chunk INTEGER PRIMARY KEY, words TEXT NOT NULL, stems BLOB NOT NULL)",
-  "CREATE TABLE passage_chunks_v1_dirty(ns TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(ns, id)) WITHOUT ROWID",
-  `CREATE TRIGGER passage_chunks_v1_insert AFTER INSERT ON nodes WHEN NEW.label = '${L_CHUNK}' ` +
+  "CREATE TABLE passage_vocabulary_v2(no INTEGER PRIMARY KEY AUTOINCREMENT, word INTEGER NOT NULL UNIQUE)",
+  "CREATE TABLE passage_orders_v2(chunk INTEGER PRIMARY KEY, words TEXT NOT NULL, stems BLOB NOT NULL)",
+  "CREATE TABLE passage_chunks_v2_dirty(ns TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(ns, id)) WITHOUT ROWID",
+  `CREATE TRIGGER passage_chunks_v2_insert AFTER INSERT ON nodes WHEN NEW.label = '${L_CHUNK}' ` +
     `BEGIN ${changed("NEW")} END`,
-  `CREATE TRIGGER passage_chunks_v1_update AFTER UPDATE ON nodes WHEN '${L_CHUNK}' IN (OLD.label, NEW.label) AND ` +
+  `CREATE TRIGGER passage_chunks_v2_update AFTER UPDATE ON nodes WHEN '${L_CHUNK}' IN (OLD.label, NEW.label) AND ` +
     "(OLD.ns, OLD.id, OLD.label, OLD.doc) <> (NEW.ns, NEW.id, NEW.label, NEW.doc) " +
     `BEGIN ${changed("OLD")} ${changed("NEW")} END`,
-  `CREATE TRIGGER passage_chunks_v1_delete AFTER DELETE ON nodes WHEN OLD.label = '${L_CHUNK}' ` +
+  `CREATE TRIGGER passage_chunks_v2_delete AFTER DELETE ON nodes WHEN OLD.label = '${L_CHUNK}' ` +
     `BEGIN ${wordDrops("ns = OLD.ns AND id = OLD.id").join("; ")}; END`,
-  `CREATE TRIGGER passage_chunks_v1_link AFTER INSERT ON edges WHEN NEW.etype = '${R_HAS_CHUNK}' ` +
+  `CREATE TRIGGER passage_chunks_v2_link AFTER INSERT ON edges WHEN NEW.etype = '${R_HAS_CHUNK}' ` +
     `BEGIN ${changed("NEW", "to_id")} END`,
-  `CREATE TRIGGER passage_chunks_v1_unlink AFTER DELETE ON edges WHEN OLD.etype = '${R_HAS_CHUNK}' ` +
+  `CREATE TRIGGER passage_chunks_v2_unlink AFTER DELETE ON edges WHEN OLD.etype = '${R_HAS_CHUNK}' ` +
     `BEGIN ${changed("OLD", "to_id")} END`,
-  "CREATE TRIGGER passage_chunks_v1_relink AFTER UPDATE OF ns, etype, from_id, to_id ON edges " +
+  "CREATE TRIGGER passage_chunks_v2_relink AFTER UPDATE OF ns, etype, from_id, to_id ON edges " +
     `WHEN '${R_HAS_CHUNK}' IN (OLD.etype, NEW.etype) ` +
     `BEGIN ${changed("OLD", "to_id")} ${changed("NEW", "to_id")} END`,
-  `INSERT INTO passage_chunks_v1_dirty(ns, id) SELECT ns, id FROM nodes WHERE label = '${L_CHUNK}'`,
+  `INSERT INTO passage_chunks_v2_dirty(ns, id) SELECT ns, id FROM nodes WHERE label = '${L_CHUNK}'`,
 ];
 const WORD_NAMES = Array.from(
   WORDS.join(" ").matchAll(/CREATE (TABLE|INDEX|TRIGGER) (\w+)/g),
   (m) => [m[1]!, m[2]!] as const,
 );
+export const WORD_INDEX = Number(WORDS.join(" ").match(/passage_words_v(\d+)/)![1]);
 const keysOf = (columns: string, from: string): string =>
   `SELECT DISTINCT ${columns} j.key AS key FROM (${from}) s LEFT JOIN json_each(CASE WHEN s.p <> '{}' AND json_valid(s.p) ` +
   "AND json_type(s.p) = 'object' THEN s.p ELSE '{}' END) j ON 1";
@@ -171,6 +178,45 @@ const marks = (values: readonly unknown[]): string => values.map(() => "?").join
 const flag = (value: unknown): number | null => (value == null ? null : value ? 1 : 0);
 const bind = (value: unknown): SQLInputValue =>
   (typeof value === "boolean" ? flag(value) : (value ?? null)) as SQLInputValue;
+
+/**
+ * Write numbers in ascending order as the first one and the differences, which wordsOf adds up again.
+ *
+ * @param numbers (Iterable<number>): different positive numbers.
+ * @return (string): the first number and the differences, with commas between them.
+ */
+function gaps(numbers: Iterable<number>): string {
+  return [...numbers]
+    .sort((a, b) => a - b)
+    .map((n, i, all) => n - (all[i - 1] ?? 0))
+    .join(",");
+}
+
+/**
+ * Pack a chunk's stem ids into 16 bits each when they fit; wider ones get one more byte, so the length is odd.
+ *
+ * @param order (Uint32Array): the stem ids, from passageWords.
+ * @param words (number): how many different stems the chunk has.
+ * @return (Uint8Array): the packed ids, with 0xFFFF between sentences.
+ */
+export function narrow(order: Uint32Array, words: number): Uint8Array {
+  if (words < 0xffff) return new Uint8Array(Uint16Array.from(order).buffer);
+  const packed = new Uint8Array(order.byteLength + 1);
+  packed.set(new Uint8Array(order.buffer, order.byteOffset, order.byteLength));
+  return packed;
+}
+
+/**
+ * Undo narrow.
+ *
+ * @param packed (Uint8Array): the stored stem ids.
+ * @return (Uint32Array): them as passageWords gives them.
+ */
+export function widen(packed: Uint8Array): Uint32Array {
+  const bytes = Uint8Array.from(packed);
+  if (bytes.length % 2) return new Uint32Array(bytes.slice(0, -1).buffer);
+  return Uint32Array.from(new Uint16Array(bytes.buffer), (id) => (id === 0xffff ? 0xffffffff : id));
+}
 
 /**
  * Load Node's built-in SQLite module, or raise missing_package on a Node without it.
@@ -544,7 +590,11 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
       }
       if (!WORD_NAMES.every(([, name]) => this.schemaNames().has(name))) {
         this.unlessReadOnly(() => {
-          for (const [kind, name] of WORD_NAMES) this.write(`DROP ${kind} IF EXISTS ${name}`);
+          for (let version = 1; version <= WORD_INDEX; version++) {
+            for (const [kind, name] of WORD_NAMES) {
+              this.write(`DROP ${kind} IF EXISTS ${name.replace(`_v${WORD_INDEX}`, `_v${version}`)}`);
+            }
+          }
           for (const stmt of WORDS) this.write(stmt);
         });
       }
@@ -673,7 +723,7 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
    */
   private wordKeys(): (word: string) => number {
     const salted = createHash("sha256").update(
-      this.rows("SELECT salt FROM passage_salt_v1")[0]!.salt as unknown as Uint8Array,
+      this.rows("SELECT salt FROM passage_salt_v2")[0]!.salt as unknown as Uint8Array,
     );
     const keys = new Map<string, number>();
     return (word) => {
@@ -687,13 +737,45 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
+   * Look up the short numbers of some word stems in the word index.
+   *
+   * @param words (Iterable<string>): the word stems.
+   * @return (Map<string, number>): the number of each stem the index holds.
+   */
+  private wordNumbers(words: Iterable<string>): Map<string, number> {
+    const key = this.wordKeys();
+    const keys = [...new Set(words)].map((word) => [word, key(word)] as const);
+    const found = new Map<number, number>();
+    for (let i = 0; i < keys.length; i += BATCH) {
+      const batch = keys.slice(i, i + BATCH).map(([, k]) => k);
+      const sql = `SELECT word, no FROM passage_vocabulary_v2 WHERE word IN (${marks(batch)})`;
+      for (const r of this.rows(sql, batch)) found.set(r.word as number, r.no as number);
+    }
+    return new Map(keys.flatMap(([word, k]) => (found.has(k) ? [[word, found.get(k)!]] : [])));
+  }
+
+  /**
+   * Give each word stem a short number, adding the stems the word index does not hold yet.
+   *
+   * @param words (ReadonlySet<string>): the word stems.
+   * @return (Map<string, number>): each stem's number.
+   */
+  private numberWords(words: ReadonlySet<string>): Map<string, number> {
+    const found = this.wordNumbers(words);
+    const added = [...words].filter((word) => !found.has(word));
+    const add = this.db.prepare("INSERT INTO passage_vocabulary_v2(word) VALUES (?)");
+    for (const key of [...new Set(added.map(this.wordKeys()))].sort((a, b) => a - b)) add.run(key);
+    return new Map([...found, ...this.wordNumbers(added)]);
+  }
+
+  /**
    * Count a namespace's chunks that the word index does not hold yet.
    *
    * @param ns (string): namespace.
    * @return (number): the new and changed chunks.
    */
   private wordsWaiting(ns: string): number {
-    return Number(this.rows("SELECT count(*) AS n FROM passage_chunks_v1_dirty WHERE ns = ?", [ns])[0]!.n);
+    return Number(this.rows("SELECT count(*) AS n FROM passage_chunks_v2_dirty WHERE ns = ?", [ns])[0]!.n);
   }
 
   /**
@@ -706,7 +788,7 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
   private async refreshWords(ns: string, read: () => PassageIndex | null): Promise<PassageIndex | null> {
     const sql =
       "SELECT d.id AS id, n.doc AS doc, (SELECT e.from_id FROM edges e WHERE e.ns = d.ns AND e.to_id = d.id AND " +
-      "e.etype = ? LIMIT 1) AS version FROM (SELECT ns, id FROM passage_chunks_v1_dirty WHERE ns = ? LIMIT ?) d " +
+      "e.etype = ? LIMIT 1) AS version FROM (SELECT ns, id FROM passage_chunks_v2_dirty WHERE ns = ? LIMIT ?) d " +
       "LEFT JOIN nodes n ON n.ns = d.ns AND n.id = d.id AND n.label = ?";
     const batches = (): Promise<number> => this.retry(() => Math.ceil(this.wordsWaiting(ns) / BATCH));
     const index = async (count: number): Promise<void> => {
@@ -750,14 +832,13 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
    * @param rows (CypherRow[]): each chunk's id, source version id, and stored document.
    */
   private writeWords(ns: string, rows: CypherRow[]): void {
-    const key = this.wordKeys();
-    const words: Array<[key: number, no: number, n: number, first: number]> = [];
+    const counted: Array<[no: number, counts: Map<string, number>, order: Uint32Array]> = [];
     this.sqlite(() => {
       const addChunk = this.db.prepare(
-        "INSERT INTO passage_chunks_v1(ns, id, version, identity, quoted, body, length) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO passage_chunks_v2(ns, id, version, identity, quoted, body, length) VALUES (?, ?, ?, ?, ?, ?, ?)",
       );
-      const addOrder = this.db.prepare("INSERT INTO passage_orders_v1 VALUES (?, ?, ?)");
-      const addWord = this.db.prepare("INSERT INTO passage_words_v1 VALUES (?, ?, ?, ?)");
+      const addOrder = this.db.prepare("INSERT INTO passage_orders_v2 VALUES (?, ?, ?)");
+      const addWord = this.db.prepare("INSERT INTO passage_words_v2 VALUES (?, ?, ?, ?)");
       for (const row of rows) {
         const props = parseDoc({ doc: row.doc, stored_id: row.id, stored_ns: ns });
         const text = typeof props.text === "string" ? pyStrip(props.text) : "";
@@ -766,14 +847,36 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
         const [length, counts, order, digests] = passageWords(section, text);
         const id = [ns, row.id, row.version].map(bind);
         const no = Number(addChunk.run(...id, ...digests.map((d) => Buffer.from(d, "hex")), length).lastInsertRowid);
-        const keys = Array.from(counts.keys(), key);
+        counted.push([no, counts, order]);
+      }
+      const numbers = this.numberWords(new Set(counted.flatMap(([, counts]) => [...counts.keys()])));
+      const words: Array<[word: number, no: number, n: number, first: number]> = [];
+      for (const [no, counts, order] of counted) {
+        const own = Array.from(counts.keys(), (word) => numbers.get(word)!);
         let first = 0;
-        for (const n of counts.values()) words.push([keys[first]!, no, n, first++]);
-        addOrder.run(no, jv(keys), new Uint8Array(order.buffer));
+        for (const n of counts.values()) words.push([own[first]!, no, n, first++]);
+        addOrder.run(no, gaps(own), narrow(order, counts.size));
       }
       words.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
       for (const word of words) addWord.run(...word);
     });
+  }
+
+  /**
+   * Read the word index, or give null for good once a newer release removed it to build its own.
+   *
+   * @param ns (string): namespace.
+   * @param words (readonly string[]): the word stems.
+   * @return (Promise<PassageIndex | null>): the chunks and the counts, or null to read every chunk instead.
+   */
+  async passageIndex(ns: string, words: readonly string[]): Promise<PassageIndex | null> {
+    try {
+      return this.worded ? await this.readIndex(ns, words) : null;
+    } catch (exc) {
+      if (!errorMessage(exc).includes("no such table: passage_")) throw exc;
+      this.worded = false;
+      return null;
+    }
   }
 
   /**
@@ -783,15 +886,14 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
    * @param words (readonly string[]): the word stems.
    * @return (Promise<PassageIndex | null>): the chunks and the counts, or null when the word index is missing or stale.
    */
-  async passageIndex(ns: string, words: readonly string[]): Promise<PassageIndex | null> {
-    if (!this.worded) return null;
+  private async readIndex(ns: string, words: readonly string[]): Promise<PassageIndex | null> {
     const hex = (value: unknown): string => Buffer.from(value as Uint8Array).toString("hex");
-    const live = `SELECT id FROM nodes INDEXED BY passage_versions_v1 WHERE ns = ? AND ${LIVE_VERSION}`;
-    const here = `FROM passage_chunks_v1 WHERE ns = ? AND version IN (${live})`;
+    const live = `SELECT id FROM nodes INDEXED BY passage_versions_v2 WHERE ns = ? AND ${LIVE_VERSION}`;
+    const here = `FROM passage_chunks_v2 WHERE ns = ? AND version IN (${live})`;
     const read = (): PassageIndex | null => {
       if (this.wordsWaiting(ns)) return null;
       const index: PassageIndex = [new Map(), new Map()];
-      for (const r of this.rows(`SELECT * FROM passage_chunks_v1 WHERE ns = ? AND version IN (${live})`, [ns, ns])) {
+      for (const r of this.rows(`SELECT * FROM passage_chunks_v2 WHERE ns = ? AND version IN (${live})`, [ns, ns])) {
         const no = r.no as number;
         index[0].set(no, {
           no,
@@ -803,13 +905,12 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
           length: r.length as number,
         });
       }
-      const key = this.wordKeys();
-      const named = new Map(words.map((word) => [key(word), word]));
-      const keys = [...named.keys()];
-      for (let i = 0; i < keys.length; i += BATCH) {
-        const batch = keys.slice(i, i + BATCH);
+      const named = new Map([...this.wordNumbers(words)].map(([word, no]) => [no, word]));
+      const numbers = [...named.keys()];
+      for (let i = 0; i < numbers.length; i += BATCH) {
+        const batch = numbers.slice(i, i + BATCH);
         const sql =
-          `SELECT word, chunk, n, first FROM passage_words_v1 WHERE word IN (${marks(batch)}) ` +
+          `SELECT word, chunk, n, first FROM passage_words_v2 WHERE word IN (${marks(batch)}) ` +
           `AND +chunk IN (SELECT no ${here})`;
         for (const r of this.rows(sql, [...batch, ns, ns])) {
           const no = r.chunk as number;
@@ -833,18 +934,24 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
    * @return (Promise<Set<number>[]>): the chunk numbers per name.
    */
   async passageHolders(ns: string, names: readonly string[][], most: number): Promise<Array<Set<number>>> {
-    const counted = "SELECT count(*) AS n FROM (SELECT 1 FROM passage_words_v1 WHERE word = ? LIMIT 1000)";
+    const counted = "SELECT count(*) AS n FROM (SELECT 1 FROM passage_words_v2 WHERE word = ? LIMIT 1000)";
     const current =
-      "SELECT w.chunk AS chunk FROM passage_words_v1 w CROSS JOIN passage_chunks_v1 c ON c.no = w.chunk " +
-      "WHERE w.word = ? AND c.ns = ? AND EXISTS (SELECT 1 FROM nodes INDEXED BY passage_versions_v1 " +
+      "SELECT w.chunk AS chunk FROM passage_words_v2 w CROSS JOIN passage_chunks_v2 c ON c.no = w.chunk " +
+      "WHERE w.word = ? AND c.ns = ? AND EXISTS (SELECT 1 FROM nodes INDEXED BY passage_versions_v2 " +
       `WHERE ns = c.ns AND id = c.version AND ${LIVE_VERSION})`;
-    const also = " AND EXISTS (SELECT 1 FROM passage_words_v1 o WHERE o.word = ? AND o.chunk = w.chunk)";
+    const also = " AND EXISTS (SELECT 1 FROM passage_words_v2 o WHERE o.word = ? AND o.chunk = w.chunk)";
     const held = new Map<string, number>();
-    const key = this.wordKeys();
-    for (const word of new Set(names.flat())) held.set(word, (await this.read(counted, [key(word)]))[0]!.n as number);
+    const numbers = await this.retry(() => this.wordNumbers(names.flat()));
+    for (const [word, no] of numbers) held.set(word, (await this.read(counted, [no]))[0]!.n as number);
     const found: Array<Set<number>> = [];
     for (const name of names) {
-      const words = [...name].sort((a, b) => held.get(a)! - held.get(b)! || comparePy(a, b)).map(key);
+      if (!name.every((word) => numbers.has(word))) {
+        found.push(new Set());
+        continue;
+      }
+      const words = [...name]
+        .sort((a, b) => held.get(a)! - held.get(b)! || comparePy(a, b))
+        .map((word) => numbers.get(word)!);
       const sql = `${current}${also.repeat(words.length - 1)} LIMIT ?`;
       const rows = await this.read(sql, [words[0], ns, ...words.slice(1), most + 1]);
       found.push(new Set(rows.map((r) => r.chunk as number)));
@@ -862,9 +969,9 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
     const found = new Map<number, Uint32Array>();
     for (let i = 0; i < chunks.length; i += BATCH) {
       const batch = chunks.slice(i, i + BATCH);
-      const sql = `SELECT chunk, stems FROM passage_orders_v1 WHERE chunk IN (${marks(batch)})`;
+      const sql = `SELECT chunk, stems FROM passage_orders_v2 WHERE chunk IN (${marks(batch)})`;
       for (const r of await this.read(sql, batch)) {
-        found.set(r.chunk as number, new Uint32Array(Uint8Array.from(r.stems as unknown as Uint8Array).buffer));
+        found.set(r.chunk as number, widen(r.stems as unknown as Uint8Array));
       }
     }
     return found;

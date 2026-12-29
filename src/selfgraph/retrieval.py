@@ -15,7 +15,7 @@ from contextvars import ContextVar
 from datetime import timezone
 from functools import partial, wraps
 from itertools import islice
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol, cast
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol, TypeVar, cast
 
 from . import _ops, _seedscan
 from ._context import ContextFormat, ContextRenderer, fit_context, prompt_line
@@ -75,6 +75,7 @@ from .schema import canonical_entity_type, contradiction_caps, entity_type_spell
 from .terms import definition_index, expand_tokens, grounded_terms, relation_phrases, schema_forms, spells, stem
 
 _log = logging.getLogger(__name__)
+_Found = TypeVar("_Found")
 
 if TYPE_CHECKING:
     from .client import SelfGraph
@@ -2760,6 +2761,20 @@ async def _passage_index(graph: SelfGraph, ns: str, terms: set[str], as_of: AsOf
     return await read(ns, sorted(terms))
 
 
+async def _look_again(look: Callable[[], Awaitable[_Found]]) -> _Found:
+    """Look passages up, and once more when a newer release removes the word index of the file in the middle.
+
+    @param look (Callable[[], Awaitable[_Found]]): the whole lookup, whose second run finds no index and reads in full.
+    @return (_Found): what it found.
+    """
+    try:
+        return await look()
+    except StoreError as exc:
+        if "no such table: passage_" not in str(exc):
+            raise
+    return await look()
+
+
 async def _passage_source(
     graph: SelfGraph, ns: str, terms: set[str], as_of: AsOf | None, sources: Collection[str] | None
 ) -> tuple[PassageSource, PassageIndex]:
@@ -2999,7 +3014,7 @@ async def _choose_passages(
         chunks.update(await _ops._nodes_by_id(graph.store, ns, L_CHUNK, unread))
         order = [no for no in order if rows[no].id in chunks]
         if order:
-            target.extend((await _embed(graph._rerank_embedder, [query]))[0])
+            target[:] = (await _embed(graph._rerank_embedder, [query]))[0]
         scores = await _similarities(graph, target, [_passage_text(chunks[rows[no].id]) for no in order])
         near.update((rows[no].id, score) for no, score in zip(order, scores, strict=True))
         order = [*order[:_LINK_KEEP], *_blend(order[_LINK_KEEP:], scores[_LINK_KEEP:])]
@@ -3762,6 +3777,7 @@ async def _evidence_sources(
     unread = [i for i in ids if i not in rows_of]
     rows = [row for i in ids if i in rows_of for row in rows_of[i]]
     rows += await _ops._nodes_where(graph.store, ns, L_EVIDENCE, "target_id", unread) if unread else []
+    rows = [row for row in rows if not _ops.is_hand(row)]
     wanted = _ops._dedup_list(row["source_version"] for row in rows)
     versions = {sv: v for sv in wanted if (v := versions_of.get(sv)) is not None}
     versions.update(
@@ -4211,9 +4227,8 @@ async def retrieve(
                 )
             )
         else:
-            passages = await _choose_passages(
-                graph, ns, query, query_tokens, as_of, chunks, source_ids, read[1], pick, target, near, weights
-            )
+            choose = partial(_choose_passages, graph, ns, query, query_tokens, as_of, chunks, source_ids, read[1], pick)
+            passages = await _look_again(partial(choose, target, near, weights))
     names = {e.id: _display_name(e) for e in entities}
     mentioned = {e for p in preferences for e in (p.subject_entity, p.value_entity, p.about_entity) if e}
     for d in decisions:
@@ -4405,9 +4420,13 @@ async def _passage_hits(
     """
     terms, stats = _stems(query_tokens), None
     lone = _lone_terms(terms)
-    index = None if lone or sources is not None else await _passage_index(graph, ns, terms, as_of)
-    if index is not None:
-        return await _indexed_hits(graph, ns, index, query_tokens, k, pairs, explain)
+
+    async def indexed() -> list[SearchHit] | None:
+        index = None if lone or sources is not None else await _passage_index(graph, ns, terms, as_of)
+        return index and await _indexed_hits(graph, ns, index, query_tokens, k, pairs, explain)
+
+    if (ranked := await _look_again(indexed)) is not None:
+        return ranked
     found: dict[str, tuple[str, SearchPassage, tuple[int, dict[str, int], bytes]]] = {}
     seen_texts: set[str] = set()
     async for page in _ops.scan_nodes(graph.store, ns, L_SOURCE_VERSION):

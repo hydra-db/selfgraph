@@ -1055,7 +1055,7 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     await scratch.close();
     const reader = new sqlite!.DatabaseSync(join(dir, "schema.sqlite"));
     const schema = reader
-      .prepare("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL")
+      .prepare("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*'")
       .all()
       .map((row) => String(row.sql));
     reader.close();
