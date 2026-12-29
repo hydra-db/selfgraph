@@ -4843,7 +4843,7 @@ async function sourcesErase(graph: SelfGraph): Promise<object> {
   const recorded = async () => {
     const field = async (label: string, name: string) =>
       (await past.store.matchNodes(past.namespace, label))
-        .map((row) => ((row[name] as string | undefined) ?? "").replace(/"(until|created_at)": "[^"]*"/g, ""))
+        .map((row) => ((row[name] as string | undefined) ?? "").replace(/\d{4}-\d\d-\d\dT[\d:.+]+/g, ""))
         .sort(comparePy);
     return [
       await field("Evidence", "values_json"),

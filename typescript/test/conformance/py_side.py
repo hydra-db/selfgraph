@@ -3606,7 +3606,7 @@ async def sources_erase(graph):
         ]
         nodes = await past.store.match_nodes(past.namespace, "Entity")
         held = [row.get("history_json") or "" for row in nodes]
-        return [sorted(re.sub('"(until|created_at)": "[^"]*"', "", v) for v in values) for values in (*rows, held)]
+        return [sorted(re.sub(r"\d{4}-\d\d-\d\dT[\d:.+]+", "", v) for v in values) for values in (*rows, held)]
 
     before = await recorded()
     await past.sources.erase("crm")
