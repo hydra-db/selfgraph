@@ -1058,17 +1058,17 @@ async function exportObsidian(g: SelfGraph, directory: string, force: boolean) {
     mkdirSync(directory, { recursive: true });
     const root = realpathSync.native(directory);
     for (const path of [...notes.keys(), VAULT_MANIFEST]) {
-      if (!inside(realTarget(join(directory, path)), root)) {
+      if (!inside(realTarget(join(root, path)), root)) {
         throw new ValidationError(
           `cannot write the vault to ${pyRepr(directory)}: ${pyRepr(path)} resolves outside it`,
           { field: "directory" },
         );
       }
     }
-    const recorded = exportedNotes(directory);
+    const recorded = exportedNotes(root);
     const edited = new Map<string, string | null>();
     for (const path of [...recorded.keys()].filter((p) => !notes.has(p)).sort(comparePy)) {
-      const target = join(directory, path);
+      const target = join(root, path);
       try {
         if (!inside(realpathSync.native(dirname(target)), root) || !lstatSync(target, { throwIfNoEntry: false }))
           continue;
@@ -1084,15 +1084,15 @@ async function exportObsidian(g: SelfGraph, directory: string, force: boolean) {
       }
     }
     for (const [path, content] of notes) {
-      const target = join(directory, path);
+      const target = join(root, path);
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, content);
     }
     const digests = Object.fromEntries(
       [...notes].sort(([a], [b]) => comparePy(a, b)).map(([path, content]) => [path, sha256(content)]),
     );
-    writeFileSync(join(directory, VAULT_MANIFEST), `${dumps({ notes: digests })}\n`, "utf8");
-    kept = [...edited].filter(([path, digest]) => noteDigest(join(directory, path)) === digest).map(([path]) => path);
+    writeFileSync(join(root, VAULT_MANIFEST), `${dumps({ notes: digests })}\n`, "utf8");
+    kept = [...edited].filter(([path, digest]) => noteDigest(join(root, path)) === digest).map(([path]) => path);
   } catch (exc) {
     if (exc instanceof SelfGraphError) throw exc;
     throw new ValidationError(`cannot write the vault to ${pyRepr(directory)}: ${writeError(exc)}`, {
@@ -1100,7 +1100,7 @@ async function exportObsidian(g: SelfGraph, directory: string, force: boolean) {
     });
   }
   return {
-    directory: normalize(directory).replace(/(.)\/+$/, "$1"),
+    directory: (directory.split(/[\\/]/).includes("..") ? directory : normalize(directory)).replace(/(.)\/+$/, "$1"),
     notes: notes.size,
     removed,
     kept,

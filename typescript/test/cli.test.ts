@@ -675,6 +675,22 @@ describe("built CLI against Kuzu", () => {
     }
   });
 
+  it("writes, cleans, and records an export in the folder that a link followed by .. leads to", () => {
+    const ns = ["--namespace", "cli_export_alias"];
+    seed(ns, "Ann");
+    const outer = join(dir, "alias-export");
+    mkdirSync(join(outer, "real/sub"), { recursive: true });
+    mkdirSync(join(outer, "here"));
+    symlinkSync(join(outer, "real/sub"), join(outer, "here/alias"), "dir");
+    const vault = `${join(outer, "here/alias")}/../vault`;
+
+    expect(cli([...kuzu, ...ns, "export", "obsidian", vault]).out).toMatchObject({ directory: vault, notes: 1 });
+    expect(readdirSync(join(outer, "real/vault")).sort()).toEqual([".selfgraph-export.json", "Ann.md"]);
+    const empty = ["--namespace", "cli_export_alias_empty"];
+    expect(cli([...kuzu, ...empty, "export", "obsidian", vault, "--force"]).out).toMatchObject({ removed: 1 });
+    expect(existsSync(join(outer, "here/vault"))).toBe(false);
+  });
+
   it("keeps proto and nested source metadata keys in diff JSON", async () => {
     const namespace = "cli_diff_proto";
     const text = '{"__proto__":"literal","nested":[{"__proto__":{"kept":true},"sibling":"kept"}]}';
