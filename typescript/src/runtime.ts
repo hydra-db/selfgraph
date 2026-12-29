@@ -28,6 +28,7 @@ import {
   NotFoundError,
   needsLlm,
   requireEncodedUserinfo,
+  SelfGraphError,
   STORE_HYDRADB_HINT,
   STORE_KUZU_HINT,
   STORE_SQLITE_HINT,
@@ -40,7 +41,7 @@ import {
 import { checkPrompts } from "./extraction/prompts.js";
 import type { SyncOptions } from "./insert.js";
 import { casefold } from "./internal/casefold.js";
-import { blankLexicalTokens } from "./internal/cypherGuard.js";
+import { referencedParams } from "./internal/cypherGuard.js";
 import { descriptorPath, realPath } from "./internal/filePath.js";
 import { ANY, DIRS, Glob, literal, NAME_STAR, PATH_STAR, type Token } from "./internal/glob.js";
 import { log } from "./internal/log.js";
@@ -57,6 +58,7 @@ import {
   conflictingPrefix,
   ExtractionInstructions,
   ExtractionPrompts,
+  type Given,
   type InsertResult,
   type InsertWarning,
   insertWarning,
@@ -66,6 +68,7 @@ import {
   type NamespaceInfo,
   type ParsedLLMConfig,
   type PruneResult,
+  type Readiness,
   type Relation,
   type SyncResult,
 } from "./models.js";
@@ -87,7 +90,7 @@ import { LadybugStore } from "./stores/ladybug.js";
 import { LocalHydraDBStore } from "./stores/localHydradb.js";
 import { PgHydraDBStore } from "./stores/pgHydradb.js";
 import { SQLiteStore } from "./stores/sqlite.js";
-import { clamp, type Level, PRESETS, requireLevel } from "./tiers.js";
+import { clamp, type Level, PRESETS, requireLevel, requireTier } from "./tiers.js";
 import {
   checkOptions,
   didYouMean,
@@ -98,6 +101,7 @@ import {
   requireCleanJson,
   requireNamespace,
   suggestKey,
+  typeName,
 } from "./validate.js";
 
 export { version } from "../package.json";
@@ -108,25 +112,28 @@ export interface GraphSettings {
   uri: string | null;
   auth: string | readonly [string, string] | null;
   database: string | null;
-  tenant?: string | null;
-  sub_tenant?: string | null;
+  tenant?: string | null | undefined;
+  sub_tenant?: string | null | undefined;
   namespace: string;
-  namespace_from?: string | null;
+  namespace_from?: string | null | undefined;
   llm_provider: string | null;
   llm_model: string | null;
-  llm_tasks?: LLMTasks | string | null;
+  llm_tasks?: LLMTasks | string | null | undefined;
   llm_api_key: string | null;
   llm_api_key_env: string | null;
   llm_base_url: string | null;
   llm_timeout: number | string | null;
   llm_concurrency: number | string | null;
   llm_max_tokens: number | string | null;
+  llm_max_retries: number | string | null;
+  llm_requests_per_minute: number | string | null;
   schema: string | Schema | ParsedSchema | null;
   instructions: string | ExtractionInstructions | null;
   prompts: string | ExtractionPrompts | null;
   schema_mode: string | null;
   resolver: string | null;
   contradiction: string | null;
+  extraction: string | null;
   level: string | null;
   max_tier: string | null;
   read_only: boolean | string | null;
@@ -134,7 +141,7 @@ export interface GraphSettings {
   allow_remote_code: boolean | string | null;
   tools: string | null;
   start_local: boolean | string | null;
-  redact?: boolean | string | readonly string[] | null;
+  redact?: boolean | string | readonly string[] | null | undefined;
   sqlite_busy_timeout: number | string | null;
   telemetry: boolean | string | null;
   telemetry_url: string | null;
@@ -158,12 +165,15 @@ export const DEFAULT_SETTINGS: Readonly<GraphSettings> = Object.freeze({
   llm_timeout: null,
   llm_concurrency: null,
   llm_max_tokens: null,
+  llm_max_retries: null,
+  llm_requests_per_minute: null,
   schema: null,
   instructions: null,
   prompts: null,
   schema_mode: null,
   resolver: null,
   contradiction: null,
+  extraction: null,
   level: null,
   max_tier: null,
   read_only: null,
@@ -192,7 +202,6 @@ const IGNORED_BY_STORE: Record<string, ReadonlyArray<IgnorableSetting>> = {
 };
 const FALKOR_SCHEMES = ["redis", "rediss", "falkor", "falkors"];
 const FALKOR_ADDRESS = "host:port or a redis://, rediss://, falkor://, or falkors:// URL";
-const PARAM_REF = new RegExp(`\\$([${PY_WORD_CLASS}]+)`, "gu");
 
 export const NAMESPACE_SOURCES = ["branch", "worktree", "off"];
 export const SETTING_KEYS = Object.keys(DEFAULT_SETTINGS);
@@ -612,22 +621,22 @@ export async function maintain(graph: SelfGraph, prune: PruneOptions): Promise<s
 }
 
 /**
- * Read GraphSettings from SELFGRAPH_* environment variables; overrides win when set, and a given LLM key skips both key vars.
+ * Read GraphSettings from SELFGRAPH_* environment variables; overrides win when set, a given LLM key skips both key vars, and an empty variable other than SELFGRAPH_URI and SELFGRAPH_NAMESPACE counts as unset.
  *
- * @param overrides (Partial<GraphSettings>): field values that take precedence over the environment.
+ * @param overrides (Given<GraphSettings>): field values that take precedence over the environment.
  * @param env (Record<string, string | undefined>): the environment to read, defaulting to process.env.
  * @return (GraphSettings): the resolved settings.
  */
 export function settingsFromEnv(
-  overrides: Partial<GraphSettings> = {},
+  overrides: Given<GraphSettings> = {},
   env: Record<string, string | undefined> = process.env,
 ): GraphSettings {
   checkOptions("settingsFromEnv", overrides, SETTING_KEYS);
   const keyed = KEY_SETTINGS.some((key) => overrides[key] != null);
   const out: GraphSettings = { ...DEFAULT_SETTINGS };
   for (const key of SETTING_KEYS as Array<keyof GraphSettings>) {
-    const value =
-      overrides[key] ?? (keyed && KEY_SETTINGS.includes(key) ? null : env[`SELFGRAPH_${key.toUpperCase()}`]);
+    const fromEnv = keyed && KEY_SETTINGS.includes(key) ? null : env[`SELFGRAPH_${key.toUpperCase()}`];
+    const value = overrides[key] ?? (fromEnv === "" && key !== "uri" && key !== "namespace" ? null : fromEnv);
     if (value != null) Object.assign(out, { [key]: value });
   }
   return out;
@@ -663,6 +672,30 @@ export function misspeltEnv(
  */
 export function misspeltEnvText(name: string, meant: string): string {
   return `${name} is not a selfgraph setting and is ignored${didYouMean(meant)}`;
+}
+
+/**
+ * Run a check or use of settings, naming in an error about one the SELFGRAPH_* variable it came from, once.
+ *
+ * @param given (object): the settings in use, by key.
+ * @param run (() => T): the check or use.
+ * @param key (string | undefined): the setting every error is about, or undefined for the one the error's field names.
+ * @param prefix (string): what the variable has between SELFGRAPH_ and the setting.
+ * @return (T): what run returned.
+ */
+export function namingVariable<T>(given: object, run: () => T, key?: string, prefix = ""): T {
+  try {
+    return run();
+  } catch (exc) {
+    if (!(exc instanceof SelfGraphError)) throw exc;
+    if (key !== undefined && exc.field === undefined) Object.assign(exc, { field: key });
+    const at = key ?? exc.field ?? "";
+    const [name, value] = [`SELFGRAPH_${prefix}${at.toUpperCase()}`, (given as Record<string, unknown>)[at]];
+    if (typeof value === "string" && process.env[name] === value && !exc.message.includes(name)) {
+      exc.message = `${exc.message} (from ${name})`;
+    }
+    throw exc;
+  }
 }
 
 /**
@@ -723,21 +756,22 @@ function readStdin(): Buffer {
  * Read a UTF-8 text file, or stdin when the path is "-". A leading byte order mark is dropped.
  *
  * @param path (string): the file path, or "-".
+ * @param field (string | undefined): the setting that names the file, when one does.
  * @return (string): the text.
  */
-export function readText(path: string): string {
+export function readText(path: string, field?: string): string {
   try {
     const bytes = path === "-" ? readStdin() : readFileSync(path);
     const text = bytes.toString("utf8");
     if (text.includes("\uFFFD") && !bytes.equals(Buffer.from(text, "utf8"))) {
       throw new ValidationError(`cannot read ${pyRepr(path)}: not valid UTF-8; save the file as UTF-8 and try again`, {
-        field: "path",
+        field: field ?? "path",
       });
     }
     return text.startsWith("\uFEFF") ? text.slice(1) : text;
   } catch (exc) {
     if (exc instanceof ValidationError) throw exc;
-    throw new ValidationError(`cannot read ${pyRepr(path)}: ${(exc as Error).message}`);
+    throw new ValidationError(`cannot read ${pyRepr(path)}: ${(exc as Error).message}`, { field });
   }
 }
 
@@ -761,7 +795,9 @@ export function readJson(path: string, field?: string): unknown {
  */
 function jsonSetting<T>(value: string | T | null, what: string): T | null {
   if (typeof value !== "string") return value;
-  return (value.trimStart().startsWith("{") ? parseJson(value, ` in the inline ${what}`) : readJson(value)) as T;
+  const inline = value.trimStart().startsWith("{");
+  const where = inline ? ` in the inline ${what}` : ` in ${pyRepr(value)}`;
+  return parseJson(inline ? value : readText(value, what), where, what) as T;
 }
 
 const W = `[${PY_WORD_CLASS}]`;
@@ -854,7 +890,7 @@ async function candidateNames(store: GraphStore, ns: string, literals: readonly 
  */
 async function noteCatalog(
   graph: SelfGraph,
-  catalog: ((ns: string) => Promise<[string[], string[]]>) | undefined,
+  catalog: ((ns: string) => Promise<[Map<string, number>, Map<string, number>]>) | undefined,
   ns: string,
   at: AsOf | null,
   literals: readonly string[],
@@ -862,8 +898,8 @@ async function noteCatalog(
   if (catalog && at === null) {
     const [types, relations] = await catalog.call(graph.store, ns);
     return {
-      entityTypes: [...types].sort(comparePy),
-      storedTypes: [...relations].sort(comparePy),
+      entityTypes: [...types.keys()].sort(comparePy),
+      storedTypes: [...relations.keys()].sort(comparePy),
       names: await candidateNames(graph.store, ns, literals),
     };
   }
@@ -890,7 +926,7 @@ async function cypherNotes(graph: SelfGraph, query: string): Promise<string[]> {
     relationEdge?: string;
     typeMatch?: string;
     typeLabel?: RegExp;
-    catalog?: (ns: string) => Promise<[string[], string[]]>;
+    catalog?: (ns: string) => Promise<[Map<string, number>, Map<string, number>]>;
   };
   const edge = store.relationEdge;
   const etypes = edge ? cypherEtypes(query) : [];
@@ -982,12 +1018,7 @@ export async function checkedCypher(
  */
 export function bindParams<T>(query: string, params: Record<string, T> | null | undefined): Record<string, T> {
   const given = params ?? {};
-  const referenced = [...new Set(Array.from(blankLexicalTokens(query).matchAll(PARAM_REF), (m) => m[1]!))];
-  const missing = referenced.filter((name) => !Object.hasOwn(given, name));
-  if (missing.length) {
-    const noun = missing.length === 1 ? "parameter" : "parameters";
-    throw new ValidationError(`missing ${noun} ${missing.map((name) => `$${name}`).join(", ")}`);
-  }
+  const referenced = referencedParams(query, given);
   return Object.fromEntries(Object.entries(given).filter(([key]) => referenced.includes(key)));
 }
 
@@ -1139,6 +1170,12 @@ export const STORES: readonly string[] = [...Object.keys(SERVER_STORES), ...FILE
  * @return (string): the lowercase store name.
  */
 export function storeKind(settings: GraphSettings): string {
+  if (settings.store != null && typeof settings.store !== "string") {
+    throw new ValidationError(
+      `store takes a store name such as 'sqlite', got ${typeName(settings.store)}; pass a store object to SelfGraph(...) instead`,
+      { code: "invalid_setting", field: "store" },
+    );
+  }
   return (settings.store || "hydradb").toLowerCase();
 }
 
@@ -1316,6 +1353,34 @@ function requireStoreFile(path: string, readOnly: boolean): void {
 }
 
 /**
+ * Report an embedded store file that does not exist as unreachable, since opening it to read it would create it.
+ *
+ * @param settings (GraphSettings): the checked settings.
+ * @return (Readiness | null): a not ready report whose error names the missing file and whose tiers are left to the caller, or null for a store that has its file, keeps none, or sits below a file, which opening reports.
+ */
+export function absentStore(settings: GraphSettings): Readiness | null {
+  const kind = storeKind(settings);
+  if (!FILE_STORES.includes(kind)) return null;
+  const path = settings.uri || (kind === "kuzu" ? kuzuFile() : defaultStorePath(kind));
+  if (path === ":memory:" || splitScheme(path)[0] || existsSync(databasePath(path))) return null;
+  let folder = dirname(databasePath(path));
+  while (!existsSync(folder)) folder = dirname(folder);
+  if (!statSync(folder).isDirectory()) return null;
+  return {
+    ready: false,
+    store: { kuzu: "KuzuStore", ladybug: "LadybugStore", sqlite: "SQLiteStore" }[kind] ?? kind,
+    namespace: activeNamespace(settings),
+    reachable: false,
+    error: `no store exists at ${pyRepr(databasePath(path))}; the first save creates it, so check the path if it should hold data`,
+    error_code: "database_not_found",
+    has_schema: settings.schema != null,
+    tiers: {},
+    counts: null,
+    lint: [],
+  };
+}
+
+/**
  * Create the missing folders from ~/.selfgraph down to a default store 0700, and a new default SQLite file 0600.
  *
  * @param path (string): the default store path, under ~/.selfgraph.
@@ -1349,6 +1414,10 @@ export function privateDefault(path: string, kind: string): void {
  * @return (GraphStore): the store.
  */
 export function buildStore(settings: GraphSettings): GraphStore {
+  return namingVariable(settings, () => openStore(settings));
+}
+
+function openStore(settings: GraphSettings): GraphStore {
   const kind = storeKind(settings);
   for (const key of ignoredSettings(settings)) log(`${key} is ignored by store ${resolvedKind(settings)}`);
   const readOnly = switchSetting(settings.read_only);
@@ -1439,12 +1508,14 @@ function localStore(settings: GraphSettings, readOnly: boolean): GraphStore {
   const folder = defaultStorePath("hydradb");
   requireStoreFile(folder, readOnly);
   if (!readOnly) privateDefault(folder, "hydradb");
+  const start = startLocalSetting(settings.start_local);
   const local = new LocalHydraDBStore(
     folder,
     settings.database,
-    startLocalSetting(settings.start_local),
+    start,
     settings.tenant,
     settings.sub_tenant,
+    !readOnly || start !== false,
   );
   if (!settings.store && !readOnly) {
     const opened = local.initialize.bind(local);
@@ -1608,15 +1679,18 @@ export function toolsSetting(value: string | null): string {
  * @param field (string): the setting's name for the error.
  * @return (number | null): the integer, or null when unset.
  */
-function positiveInteger(value: number | string | null, field: string): number | null {
+function positiveInteger(value: number | string | null, field: string, least = 1): number | null {
   if (value === null || value === "") return null;
   const text = typeof value === "string" ? pyStrip(value) : value;
   const n = typeof text === "string" && /^\+?\d+$/.test(text) ? Number(text) : text;
-  if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 1) {
-    throw new ValidationError(`${field} must be a positive integer, got ${pyRepr(value)}`, {
-      code: "invalid_setting",
-      field,
-    });
+  if (typeof n !== "number" || !Number.isSafeInteger(n) || n < least) {
+    throw new ValidationError(
+      `${field} must be a ${least ? "positive" : "non-negative"} integer, got ${pyRepr(value)}`,
+      {
+        code: "invalid_setting",
+        field,
+      },
+    );
   }
   return n;
 }
@@ -1639,6 +1713,26 @@ export function llmConcurrency(value: number | string | null): number {
  */
 export function llmMaxTokens(value: number | string | null): number | null {
   return positiveInteger(value, "llm_max_tokens");
+}
+
+/**
+ * Parse the LLM max_retries setting: how many times a failed call is retried, a non-negative integer, default 3.
+ *
+ * @param value (number | string | null): the setting, or null for the default.
+ * @return (number): the number of retries.
+ */
+export function llmMaxRetries(value: number | string | null): number {
+  return positiveInteger(value, "llm_max_retries", 0) ?? LLM_DEFAULTS.max_retries;
+}
+
+/**
+ * Parse the LLM requests_per_minute setting: the most requests to start in a minute, a positive integer.
+ *
+ * @param value (number | string | null): the setting, or null when unset.
+ * @return (number | null): the limit, or null for no limit.
+ */
+export function llmRequestsPerMinute(value: number | string | null): number | null {
+  return positiveInteger(value, "llm_requests_per_minute");
 }
 
 /**
@@ -1680,15 +1774,30 @@ export function buildLlm(settings: GraphSettings): ParsedLLMConfig | null {
       { code: "invalid_setting", field: "llm_provider" },
     );
   }
-  return LLMConfig.parse({
-    provider,
-    model: settings.llm_model,
-    api_key: settings.llm_api_key_env ? (process.env[settings.llm_api_key_env] ?? null) : settings.llm_api_key,
-    base_url: settings.llm_base_url,
-    timeout: llmTimeout(settings.llm_timeout),
-    concurrency: llmConcurrency(settings.llm_concurrency),
-    max_tokens: llmMaxTokens(settings.llm_max_tokens),
-  });
+  const timeout = llmTimeout(settings.llm_timeout);
+  const concurrency = llmConcurrency(settings.llm_concurrency);
+  const max_tokens = llmMaxTokens(settings.llm_max_tokens);
+  const max_retries = llmMaxRetries(settings.llm_max_retries);
+  const requests_per_minute = llmRequestsPerMinute(settings.llm_requests_per_minute);
+  try {
+    return LLMConfig.parse({
+      provider,
+      model: settings.llm_model,
+      api_key: settings.llm_api_key_env ? (process.env[settings.llm_api_key_env] ?? null) : settings.llm_api_key,
+      base_url: settings.llm_base_url,
+      timeout,
+      concurrency,
+      max_tokens,
+      max_retries,
+      requests_per_minute,
+    });
+  } catch (exc) {
+    if (exc instanceof ValidationError && exc.field) {
+      const named = exc.field === "provider" && !settings.llm_provider ? "model" : exc.field;
+      Object.assign(exc, { field: `llm_${named}` });
+    }
+    throw exc;
+  }
 }
 
 /**
@@ -1731,7 +1840,40 @@ export function reporting(settings: GraphSettings): Reporting {
   return { telemetry, telemetry_url: settings.telemetry_url };
 }
 
+/**
+ * Copy every namespace of one store, history included, into another store that holds none of those namespaces.
+ *
+ * Each namespace goes through exportSnapshot and importSnapshot. A failure removes the rows already copied that nothing changed since. Both stores are closed afterwards unless an open SelfGraph still holds them.
+ *
+ * @param source (GraphStore): the store to copy from.
+ * @param target (GraphStore): the store to copy into; a namespace it already holds data in fails before anything is written.
+ * @return (Promise<Record<string, unknown>[]>): the namespace and the nodes and edges written, for each namespace copied.
+ */
+export async function migrate(source: GraphStore, target: GraphStore): Promise<Record<string, unknown>[]> {
+  const { copyGraph } = await import("./copyGraph.js");
+  return copyGraph(
+    source,
+    target,
+    target.constructor.name,
+    "drop each there first, or copy into another store",
+    undefined,
+    true,
+    {},
+    false,
+  );
+}
+
+/**
+ * Validate every setting, naming the SELFGRAPH_* variable a bad value came from.
+ *
+ * @param settings (GraphSettings): the resolved settings.
+ * @return (GraphSettings): the settings with the schema, instructions, and prompts parsed.
+ */
 export function checkSettings(settings: GraphSettings): GraphSettings {
+  return namingVariable(settings, () => checkEachSetting(settings));
+}
+
+function checkEachSetting(settings: GraphSettings): GraphSettings {
   requireNamespace(settings.namespace ?? DEFAULT_SETTINGS.namespace);
   if (settings.uri != null && !pyStrip(settings.uri)) {
     throw new ValidationError(`uri cannot be empty; omit ${settingHint("uri")} to use the default store`, {
@@ -1756,9 +1898,12 @@ export function checkSettings(settings: GraphSettings): GraphSettings {
   requireLevel("max_tier", settings.max_tier || "max");
   if (settings.contradiction != null) requireContradictionMode(settings.contradiction);
   if (settings.resolver != null) requireResolver(settings.resolver);
+  if (settings.extraction != null) requireTier("extraction", settings.extraction);
   llmTimeout(settings.llm_timeout);
   llmConcurrency(settings.llm_concurrency);
   llmMaxTokens(settings.llm_max_tokens);
+  llmMaxRetries(settings.llm_max_retries);
+  llmRequestsPerMinute(settings.llm_requests_per_minute);
   sqliteBusyTimeout(settings.sqlite_busy_timeout);
   const read_only = switchSetting(settings.read_only);
   const pin_namespace = pinnedNamespace(settings);
@@ -1768,7 +1913,11 @@ export function checkSettings(settings: GraphSettings): GraphSettings {
   const redact = redactSetting(settings.redact ?? null);
   const telemetry = reporting(settings).telemetry ?? null;
   telemetryUrl(telemetryEnabled(telemetry), settings.telemetry_url);
-  const tasks = checkLlmTasks(jsonSetting(settings.llm_tasks ?? null, "llm_tasks"));
+  const tasks = namingVariable(
+    settings,
+    () => checkLlmTasks(jsonSetting(settings.llm_tasks ?? null, "llm_tasks")),
+    "llm_tasks",
+  );
   const llm = buildLlm(settings);
   if (llm === null && !Object.keys(tasks).length) {
     const level = (settings.level || "balanced") as Level;
@@ -1781,15 +1930,29 @@ export function checkSettings(settings: GraphSettings): GraphSettings {
     if (clamp("contradiction", settings.contradiction || preset.contradiction, cap) === "llm") {
       throw needsLlm("contradiction 'llm'");
     }
+    if (settings.extraction != null && clamp("extraction", settings.extraction, cap) === "llm") {
+      throw needsLlm("extraction 'llm'");
+    }
   }
-  const schema = asSchema(jsonSetting<Schema | ParsedSchema>(settings.schema, "schema"));
-  const instructions = asInput(
-    ExtractionInstructions,
-    jsonSetting(settings.instructions, "instructions"),
+  const schema = namingVariable(
+    settings,
+    () => asSchema(jsonSetting<Schema | ParsedSchema>(settings.schema, "schema")),
+    "schema",
+  );
+  const instructions = namingVariable(
+    settings,
+    () => asInput(ExtractionInstructions, jsonSetting(settings.instructions, "instructions"), "instructions"),
     "instructions",
   );
-  const prompts = asInput(ExtractionPrompts, jsonSetting(settings.prompts, "prompts"), "prompts");
-  checkPrompts(prompts);
+  const prompts = namingVariable(
+    settings,
+    () => {
+      const given = asInput(ExtractionPrompts, jsonSetting(settings.prompts, "prompts"), "prompts");
+      checkPrompts(given);
+      return given;
+    },
+    "prompts",
+  );
   return {
     ...settings,
     schema,

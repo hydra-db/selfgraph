@@ -63,6 +63,26 @@ def test_search_folds_accents_and_finds_cjk_words():
     assert run(g.search("мои")).hits == []
 
 
+def test_search_and_retrieve_find_a_one_character_cjk_query():
+    g = fresh_graph("search")
+    run(g.insert.text("猫が好きです。", source_id="note", facts={"entities": [{"type": "Person", "name": "Taro"}]}))
+    assert [(h.kind, h.matched) for h in run(g.search("猫")).hits] == [("passage", ["猫"])]
+    assert "猫が好きです。" in run(g.retrieve("猫")).context
+
+
+def test_a_one_character_query_counts_every_use_alike():
+    for query, texts in (
+        ("猫", ["猫 猫咪", "猫咪 猫咪"]),
+        ("カ", ["カタカナ", "ｶﾀｶﾅ"]),
+        ("人", ["人。人工のもの", "人。大工のもの"]),
+    ):
+        g = fresh_graph("search-lone")
+        for i, text in enumerate(texts):
+            run(g.insert.text(text, source_id=f"s{i}", facts={"entities": [], "relations": []}))
+        scores = [h.score for h in run(g.search(query, kinds=("passage",))).hits]
+        assert len(scores) == 2 and scores[0] == scores[1] > 0, query
+
+
 UNSPACED = [
     ("สมชายทำงานที่ธนาคารกรุงเทพ", "ธนาคาร"),
     ("ສົມພອນເຮັດວຽກຢູ່ທະນາຄານ", "ທະນາຄານ"),
@@ -230,8 +250,8 @@ def test_explain_splits_each_score_into_its_parts(tmp_path, capsys):
         seeds = run(srv.retrieve("charge card", explain=True))["seeds"]
         plain = run(srv.retrieve("charge card"))["seeds"]
     assert all("words" in h["parts"] for h in hits)
-    assert [set(s) for s in seeds] == [{"id", "score", "parts"}] * len(seeds)
-    assert [set(s) for s in plain] == [{"id", "score"}] * len(plain)
+    assert [set(s) for s in seeds] == [{"id", "score", "matched", "parts"}] * len(seeds)
+    assert [set(s) for s in plain] == [{"id", "score", "matched"}] * len(plain)
 
 
 def test_search_reads_the_graph_as_of_a_time_and_skips_replaced_passages():
@@ -245,6 +265,22 @@ def test_search_reads_the_graph_as_of_a_time_and_skips_replaced_passages():
     assert [h.passage.text for h in then.hits if h.passage] == ["Ann paints murals."]
     assert "style:mural-painting" not in [h.id for h in then.hits]
     assert "style:mural-painting" in [h.id for h in run(g.search("murals")).hits]
+
+
+def test_search_keeps_only_the_passages_and_entities_of_the_given_sources():
+    facts = {"entities": [{"type": "City", "name": "Lisbon"}]}
+    with mcp_session("search") as srv:
+        g = run(srv._graph_handle())
+        run(g.insert.text("Ann moved to Lisbon.", source_id="turn-1", facts=facts))
+        run(g.insert.text("Lisbon trams are yellow.", source_id="turn-2", facts={"entities": []}))
+        hits = run(g.search("Lisbon", source_ids=["turn-2"])).hits
+        assert [(h.kind, h.passage.source_id if h.passage else h.id) for h in hits] == [("passage", "turn-2")]
+        hits = run(g.search("Lisbon", source_ids=["turn-1"])).hits
+        assert sorted(h.passage.source_id if h.passage else h.id for h in hits) == ["city:lisbon", "turn-1"]
+        out = run(srv.search("Lisbon", source_ids=["turn-2"]))
+        assert [h["passage"]["source_id"] for h in out["hits"]] == ["turn-2"]
+    with pytest.raises(ValidationError, match="source_ids must name at least one source id"):
+        run(fresh_graph("search").search("a", source_ids=[]))
 
 
 @pytest.mark.parametrize(
@@ -374,6 +410,27 @@ def test_a_passage_with_the_query_words_together_ranks_above_long_passages_with_
     assert PHRASE_NOTE in run(g.retrieve("where is the linear api key")).context
 
 
+def test_search_finds_an_emoji_name_and_arabic_words_with_or_without_the_article():
+    g = fresh_graph("search-script")
+    run(g.entities.create("🚀🔥", "Project"))
+    none = {"entities": [], "relations": []}
+    run(g.insert.text("مدرسة كبيرة", source_id="bare", facts=none))
+    run(g.insert.text("زرت المدرسة", source_id="article", facts=none))
+    assert [h.id for h in run(g.search("🚀🔥", kinds=("entity",))).hits] == [ids.entity_id("Project", "🚀🔥")]
+    for query in ("مدرسة", "المدرسة", "بالمدرسة"):
+        found = run(g.search(query, kinds=("passage",))).hits
+        assert sorted(h.passage.source_id for h in found) == ["article", "bare"], query
+
+
+def test_search_and_retrieve_say_a_query_of_stopwords_has_no_terms():
+    g = fresh_graph("search-terms")
+    run(g.entities.create("Ann Lee", "Person"))
+    for query in ("where is it", "what is a", "I", "?!", "."):
+        assert (run(g.search(query)).reason, run(g.retrieve(query)).reason) == ("no_terms", "no_terms"), query
+    assert run(g.search("\U0001f680")).reason == "no_matches"
+    assert (run(g.search("zebra")).reason, run(g.retrieve("zebra")).reason) == ("no_matches", "no_seeds_matched")
+
+
 def test_phrase_bonus_needs_the_words_next_to_each_other_in_one_sentence_as_written():
     g = fresh_graph("search")
     texts = {
@@ -431,7 +488,7 @@ def test_search_and_retrieve_tokenize_each_passage_once(monkeypatch):
     monkeypatch.setattr(retrieval, "_collect_passages", spy)
     assert run(g.search("charge card", kinds=["passage"])) == first
     assert "Ann charges every card" in run(g.retrieve("Ann charges card")).context
-    assert [list(c) for c in collected] == [[texts[0]]]
+    assert [[copies[0][0] for copies in c] for c in collected] == [[texts[0]]]
     assert len(cached) == len(texts)
     assert all(retrieval._passage_docs[key] is doc for key, doc in cached.items())
     assert not [t for t in tokenized if any(text in t for text in texts)]

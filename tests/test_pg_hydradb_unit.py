@@ -1,3 +1,6 @@
+import sys
+from types import SimpleNamespace
+
 import pytest
 from helpers import run
 
@@ -41,6 +44,26 @@ def test_a_statement_timeout_that_is_not_a_positive_number_of_seconds_is_refused
         )
 
 
+def test_a_connect_timeout_reaches_the_pool_and_the_error_says_how_long_it_waited(monkeypatch):
+    seen = {}
+
+    async def create_pool(uri, **options):
+        seen.update(options)
+        raise TimeoutError
+
+    monkeypatch.setitem(sys.modules, "asyncpg", SimpleNamespace(create_pool=create_pool))
+    with pytest.raises(StoreError) as caught:
+        run(PgHydraDBStore(URI, graph="work", connect_timeout=2.5).initialize())
+    assert seen["timeout"] == 2.5
+    assert (caught.value.code, str(caught.value)) == (
+        "store_unreachable",
+        "cannot reach Postgres at 'postgresql://***@127.0.0.1:1/app': no answer in 2.5 seconds",
+    )
+    with pytest.raises(ValidationError) as caught:
+        PgHydraDBStore(URI, graph="work", connect_timeout=0)
+    assert caught.value.field == "connect_timeout"
+
+
 def test_a_statement_timeout_past_the_postgres_cap_is_clamped_to_it():
     timeouts = (0.0001, 2.5, 3e6, 1e306)
     stored = [PgHydraDBStore(URI, graph="work", statement_timeout=t)._timeout_ms for t in timeouts]
@@ -65,6 +88,20 @@ def test_an_id_with_no_colon_names_no_row():
     store = PgHydraDBStore(URI, graph="work")
     company = _Table("company", "company", '"s"."companies"', "Company", '"slug"', "text")
     assert store._keys({"company": company}, ["company", "company:", "company:acme"]) == {"company": ["", "acme"]}
+
+
+def test_seed_candidates_reads_an_arabic_word_once_with_and_without_the_article(monkeypatch):
+    store, asked = PgHydraDBStore(URI, graph="work"), []
+
+    async def named(ns, patterns):
+        asked.extend(patterns)
+        return []
+
+    monkeypatch.setattr(store, "_named", named)
+    words = [f"\u0645\u062f\u0631{chr(c)}" for c in range(0x628, 0x634)]
+    prefixes = ("", "\u0627\u0644", "\u0628\u0627\u0644", "\u0648\u0627\u0644", "\u0644\u0644")
+    run(store.seed_candidates("default", [p + w for p in prefixes for w in words]))
+    assert asked == [f"%{w}%" for w in words]
 
 
 def test_a_kind_that_gives_no_type_or_a_reserved_one_gives_none():
@@ -169,6 +206,7 @@ def test_readiness_lints_each_display_column_without_a_trigram_index_with_the_in
     assert [issue.model_dump() for issue in ready.lint] == [
         {
             "code": "missing_trgm_index",
+            "severity": "info",
             "count": 2,
             "sample": [
                 'CREATE INDEX "Odd ""T""_say ""hi""_trgm" ON "s"."Odd ""T""" USING gin ("say ""hi""" gin_trgm_ops);',

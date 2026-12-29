@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import uuid
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager, nullcontext, suppress
@@ -16,6 +17,7 @@ from selfgraph import KuzuStore, LadybugStore, Neo4jStore, SelfGraph
 from selfgraph._serde import now
 from selfgraph.client import _UNISOLATED_WARNED
 from selfgraph.errors import HINTS, _agent_guide
+from selfgraph.protocols import STORE_METHODS
 
 
 def _env(*names, default=None):
@@ -29,13 +31,22 @@ def _env(*names, default=None):
 TEST_STORES = ("neo4j", "cypher", "memgraph", "falkordb", "kuzu", "ladybug", "sqlite", "hydradb")
 
 
+def heading_slug(heading: str) -> str:
+    """Return the anchor GitHub derives from one Markdown heading, before any repeat suffix.
+
+    @param heading (str): the heading text.
+    @return (str): the slug.
+    """
+    return re.sub(r"[^\w\- ]", "", heading.lower()).replace(" ", "-")
+
+
 def selected_store(environ) -> str:
     """Return the test store named by SELFGRAPH_TEST_STORE or the first of SELFGRAPH_TEST_STORES, raising on an unknown name.
 
     @param environ (Mapping[str, str]): the environment to read.
     @return (str): the store name.
     """
-    raw = environ.get("SELFGRAPH_TEST_STORE") or (environ.get("SELFGRAPH_TEST_STORES") or "neo4j").split(",")[0]
+    raw = environ.get("SELFGRAPH_TEST_STORE") or (environ.get("SELFGRAPH_TEST_STORES") or "sqlite").split(",")[0]
     name = raw.strip().lower()
     if name not in TEST_STORES:
         raise ValueError(f"unknown test store {name!r}; use one of: {', '.join(TEST_STORES)}")
@@ -50,8 +61,15 @@ LADYBUG = TEST_STORE == "ladybug"
 KUZU = TEST_STORE == "kuzu" or LADYBUG
 EmbeddedStore = LadybugStore if LADYBUG else KuzuStore
 SQLITE = TEST_STORE == "sqlite"
+RUNS_CYPHER = not SQLITE
 RAW_CYPHER = not (HYDRADB or KUZU or SQLITE)
 AUTO_COMMIT = HYDRADB or KUZU or FALKORDB
+FULL_CYPHER = not (HYDRADB or SQLITE)
+ONE_PROCESS = KUZU
+CONCURRENT_TRANSACTIONS = not (AUTO_COMMIT or SQLITE)
+PARALLEL_WRITES = HYDRADB
+EDGE_ID_INDEX = HYDRADB or SQLITE
+RELATION_EDGE = "R" if KUZU else "RELATES" if HYDRADB else None
 NEO4J_URI = _env("SG_NEO4J_URI", "NEO4J_URI", default="bolt://127.0.0.1:7687")
 CYPHER_URI = _env("SG_MEMGRAPH_URI", "CYPHER_URI", default="bolt://127.0.0.1:7688")
 FALKOR_HOST = _env("FALKOR_HOST", default="localhost")
@@ -62,7 +80,7 @@ HYDRADB_URI = _env("SG_HYDRADB_URI", "HYDRADB_URI", default="bolt://127.0.0.1:17
 HYDRADB_TOKEN = _env("SG_HYDRADB_TOKEN", "HYDRADB_TOKEN", default="local-dev-auth-token-32-characters-long")
 skip_on_falkordb = pytest.mark.skipif(FALKORDB, reason="raw Cypher delete semantics are Neo4j dialect")
 skip_on_generic = pytest.mark.skipif(not RAW_CYPHER, reason="raw Cypher is the Neo4j dialect, not a generic backend")
-skip_without_cypher = pytest.mark.skipif(SQLITE, reason="the sqlite store has no Cypher engine")
+skip_without_cypher = pytest.mark.skipif(not RUNS_CYPHER, reason="the store has no Cypher engine")
 WORKS_AT_SPEC = {
     "entities": [{"name": "Person"}, {"name": "Company"}],
     "relations": [{"type": "WORKS_AT", "from": {"types": ["Person"], "max_count": 1}}],
@@ -201,7 +219,7 @@ def rows_cypher(graph: SelfGraph, count: int, column: str = "i") -> tuple[str, d
     @param column (str): the name of the one column each row has.
     @return (tuple[str, dict[str, Any]]): the statement and its params.
     """
-    if not HYDRADB:
+    if FULL_CYPHER:
         return f"UNWIND range(1, {count}) AS {column} RETURN {column}", {}
     rows = SelfGraph(store=graph.store, namespace=unique_ns("rows"))
     try:
@@ -317,6 +335,42 @@ def cut_store_write(g: SelfGraph, monkeypatch: Any, cut: int | None = None) -> I
         for name in STORE_WRITES:
             patch.setattr(g.store, name, counting(name))
         yield calls
+
+
+def store_calls(g: SelfGraph, monkeypatch: Any, work: Callable[[], Awaitable[Any]]) -> list[tuple[str, Any]]:
+    """Run some work and record each store method it calls, but the lock of one node, which embedded stores skip.
+
+    @param g (SelfGraph): the graph.
+    @param monkeypatch (Any): the pytest monkeypatch fixture.
+    @param work (Callable[[], Awaitable[Any]]): the work.
+    @return (list[tuple[str, Any]]): the method and result of each call.
+    """
+    calls: list[tuple[str, Any]] = []
+
+    def recording(name: str, original: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+        async def recorded(*args: Any, **kwargs: Any) -> Any:
+            result = await original(*args, **kwargs)
+            calls.append((name, result))
+            return result
+
+        return recorded
+
+    async def go() -> None:
+        async with g.store.transaction() as tx:
+            owners = {type(g.store), type(tx)}
+        with monkeypatch.context() as patch:
+            for name in {*STORE_METHODS, "edge_versions", "nodes_exist", "lock_nodes"} - {
+                "initialize",
+                "transaction",
+                "lock_node",
+            }:
+                for owner in owners:
+                    if hasattr(owner, name):
+                        patch.setattr(owner, name, recording(name, getattr(owner, name)))
+            await work()
+
+    run(go())
+    return calls
 
 
 def overlap_reads(monkeypatch: Any, store: Any, *methods: str) -> dict[str, Any]:

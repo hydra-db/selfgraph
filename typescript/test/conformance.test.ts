@@ -217,6 +217,7 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
     expect((result.readiness as Readiness).lint).toEqual([
       {
         code: "missing_trgm_index",
+        severity: "info",
         count: 1,
         sample: ['CREATE INDEX "people_full_name_trgm" ON "s"."people" USING gin ("full_name" gin_trgm_ops);'],
       },
@@ -276,7 +277,7 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
   it("counts tokens and splits chunks the same around a NEL or a byte order mark in both languages", async () => {
     const result = await tokenChunks();
     expect(result).toEqual(py("token_chunks", "-", "-"));
-    expect(result[2]).toEqual({ tokens: 2, chunks: [[0, 3]] });
+    expect(result[2]).toEqual({ tokens: 2, estimate: 2, chunks: [[0, 3]] });
   });
 
   it("decides ignore patterns and file languages the same in both languages", () => {
@@ -340,6 +341,16 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
       expect(result.tokens[4]).toEqual(["мой", "дом", "мои", "книги", "the", "a", "la", "menthe"]);
       expect(result.tokens[5]).toEqual(["hydra", "labs"]);
       expect(result.hits[13]).toEqual(result.hits[14]);
+      expect(result.hits.slice(15, 18).map((found) => found.length)).toEqual([1, 1, 1]);
+      expect(result.hits[18]!.map((hit) => hit[1])).toEqual(["project:🚀🔥"]);
+      expect(result.reasons).toEqual([
+        ["no_terms", "no_terms"],
+        ["no_matches", "no_seeds_matched"],
+        ["no_terms", "no_terms"],
+        ["no_terms", "no_terms"],
+        ["no_matches", "no_seeds_matched"],
+        ["no_matches", "no_seeds_matched"],
+      ]);
       expect(result.hits[13]!.map((hit) => hit[0])).toEqual(["passage"]);
       expect((result.answerable as Array<{ missing: string[] }>).map((r) => r.missing)).toEqual([
         [],
@@ -531,6 +542,13 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
         contradiction: "supersede",
       });
       expect(mask(fromTs)).toEqual(mask(fromPy));
+      expect(fromTs).toMatchObject({
+        scheduled_end: [["person:bob"], ["person:ann"]],
+        scheduled_end_restored: [["person:ann"], []],
+        scheduled_rank: [["person:ann"], ["person:ann"]],
+        scheduled_warnings: ["relation_superseded"],
+        late_end: [["company:two"], "2030-01-01T00:00:00Z", ["company:one"], []],
+      });
       expect(fromTs).toMatchObject({ retired_before_reassertion: [[1, "2021-01-01T00:00:00Z"]] });
       expect(fromTs).toMatchObject({
         retired_on_future_revision: [[1, { role: "retirement:one" }, "2024-01-01T00:00:00Z", false]],

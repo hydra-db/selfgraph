@@ -11,8 +11,8 @@ import re
 import stat
 import sys
 import threading
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
-from contextlib import asynccontextmanager, suppress
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Mapping, Sequence
+from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass, field, fields, replace
 from datetime import datetime
 from pathlib import Path
@@ -20,7 +20,7 @@ from typing import Any, TypeVar, cast, overload
 
 from pydantic import BaseModel
 
-from ._cypher_guard import blank_lexical_tokens
+from ._cypher_guard import blank_lexical_tokens, referenced_params
 from ._glob import ANY, DIRS, NAME_STAR, PATH_STAR, Glob, Token
 from ._glob import literal as glob_literal
 from ._human import write_note
@@ -74,11 +74,13 @@ from .ids import (
     _require_clean_json,
     _require_namespace,
     _unstorable,
+    type_name,
 )
 from .llm.tasks import LLMTasks, check_llm_tasks
 from .models import (
     _SECRET_MASK,
     LLM_CONCURRENCY,
+    LLM_MAX_RETRIES,
     LLM_TIMEOUT,
     CodeIndexResult,
     CypherResult,
@@ -88,6 +90,7 @@ from .models import (
     InsertWarning,
     LLMConfig,
     PruneResult,
+    Readiness,
     Relation,
     SnapshotRow,
     SyncResult,
@@ -102,7 +105,7 @@ from .resolution import require_resolver
 from .retrieval import _fold
 from .schema import Schema, as_schema, require_contradiction_mode, require_schema_mode
 from .stores._cypher import parse_auth
-from .tiers import PRESETS, clamp, require_level
+from .tiers import PRESETS, ExtractionTier, clamp, require_level, require_tier
 
 __all__ = [
     "SETTING_KEYS",
@@ -135,7 +138,7 @@ __all__ = [
     "migrate_graph",
 ]
 
-_log = logging.getLogger("selfgraph")
+_log = logging.getLogger(__name__)
 
 _FILE_STORES = ("kuzu", "ladybug", "sqlite")
 STORES = ("neo4j", "cypher", "memgraph", "hydradb", "hydradb-cloud", "falkordb", "postgres", *_FILE_STORES)
@@ -154,7 +157,6 @@ _IGNORED_BY_STORE = {
 _POSTGRES_SCHEMES = ("postgres", "postgresql")
 _FALKOR_SCHEMES = ("redis", "rediss", "falkor", "falkors")
 _FALKOR_ADDRESS = "host:port or a redis://, rediss://, falkor://, or falkors:// URL"
-_PARAM_REF = re.compile(r"\$(\w+)")
 _READ_ONLY_WORDS = {
     **dict.fromkeys(("1", "true", "yes", "on"), True),
     **dict.fromkeys(("", "0", "false", "no", "off"), False),
@@ -186,12 +188,15 @@ class GraphSettings:
     llm_timeout: float | str | None = None
     llm_concurrency: int | str | None = None
     llm_max_tokens: int | str | None = None
+    llm_max_retries: int | str | None = None
+    llm_requests_per_minute: int | str | None = None
     schema: str | Schema | Mapping[str, Any] | None = None
     instructions: str | ExtractionInstructions | Mapping[str, Any] | None = None
     prompts: str | ExtractionPrompts | Mapping[str, Any] | None = None
     schema_mode: str | None = None
     resolver: str | None = None
     contradiction: str | None = None
+    extraction: str | None = None
     level: str | None = None
     max_tier: str | None = None
     read_only: bool | str | None = None
@@ -229,7 +234,8 @@ _KEY_SETTINGS = ("llm_api_key", "llm_api_key_env")
 
 
 def settings_from_env(**overrides: object) -> GraphSettings:
-    """Read GraphSettings from SELFGRAPH_* env vars; overrides win when set, and a given LLM key skips both key vars.
+    """Read GraphSettings from SELFGRAPH_* env vars; overrides win when set, a given LLM key skips both key vars, and an
+    empty variable other than SELFGRAPH_URI and SELFGRAPH_NAMESPACE counts as unset.
 
     @param overrides (object): field values that take precedence over the environment.
     @return (GraphSettings): the resolved settings.
@@ -241,6 +247,8 @@ def settings_from_env(**overrides: object) -> GraphSettings:
         value = overrides.get(key)
         if value is None and not (keyed and key in _KEY_SETTINGS):
             value = os.environ.get(f"SELFGRAPH_{key.upper()}")
+            if value == "" and key not in ("uri", "namespace"):
+                value = None
         values[key] = value
     if values["namespace"] is None:
         values["namespace"] = "default"
@@ -274,6 +282,25 @@ def misspelt_env_text(name: str, meant: str) -> str:
     return f"{name} is not a selfgraph setting and is ignored{did_you_mean(meant)}"
 
 
+@contextmanager
+def naming_variable(given: Mapping[str, object], key: str | None = None, prefix: str = "") -> Iterator[None]:
+    """Name the SELFGRAPH_* variable a setting came from in an error about it, once.
+
+    @param given (Mapping[str, object]): the settings in use, by key.
+    @param key (str | None): the setting every error is about, or None for the one the error's field names.
+    @param prefix (str): what the variable has between SELFGRAPH_ and the setting.
+    @return (Iterator[None]): the context to check or use the settings in.
+    """
+    try:
+        yield
+    except SelfGraphError as exc:
+        exc.field = exc.field or key
+        name, value = f"SELFGRAPH_{prefix}{(key or exc.field or '').upper()}", given.get(key or exc.field or "")
+        if isinstance(value, str) and os.environ.get(name) == value and name not in str(exc):
+            exc.args = (f"{exc} (from {name})",)
+        raise
+
+
 def _stdin_utf8() -> str:
     """Read stdin as strict UTF-8, dropping a leading byte order mark, whatever error handler the locale chose.
 
@@ -289,10 +316,11 @@ def _stdin_utf8() -> str:
     return buffer.read().decode("utf-8-sig")
 
 
-def read_text(path: str) -> str:
+def read_text(path: str, field: str | None = None) -> str:
     """Read a UTF-8 text file, or stdin when the path is '-'. A leading byte order mark is dropped.
 
     @param path (str): the file path, or '-'.
+    @param field (str | None): the setting that names the file, when one does.
     @return (str): the text.
     """
     try:
@@ -302,10 +330,10 @@ def read_text(path: str) -> str:
     except UnicodeDecodeError as exc:
         raise ValidationError(
             f"cannot read {path!r}: not valid UTF-8; save the file as UTF-8 and try again",
-            field="path",
+            field=field or "path",
         ) from exc
     except OSError as exc:
-        raise ValidationError(f"cannot read {path!r}: {exc.strerror or exc}") from exc
+        raise ValidationError(f"cannot read {path!r}: {exc.strerror or exc}", field=field) from exc
 
 
 def _reject_constant(name: str) -> object:
@@ -365,7 +393,7 @@ def _json_setting(value: object, what: str) -> object:
         return value
     if value.lstrip().startswith("{"):
         return parse_json(value, f" in the inline {what}", what)
-    return read_json(value, what)
+    return parse_json(read_text(value, what), f" in {value!r}", what)
 
 
 _PATTERN_NAMES = re.compile(
@@ -547,11 +575,7 @@ def bind_params(query: str, params: Mapping[str, Any] | None) -> dict[str, Any]:
     @return (dict[str, Any]): the supplied parameters the query references.
     """
     given = dict(params or {})
-    referenced = list(dict.fromkeys(_PARAM_REF.findall(blank_lexical_tokens(query))))
-    missing = [name for name in referenced if name not in given]
-    if missing:
-        noun = "parameter" if len(missing) == 1 else "parameters"
-        raise ValidationError(f"missing {noun} {', '.join(f'${name}' for name in missing)}")
+    referenced = referenced_params(query, given)
     return {key: value for key, value in given.items() if key in referenced}
 
 
@@ -614,6 +638,13 @@ def store_kind(settings: GraphSettings) -> str:
     @param settings (GraphSettings): the resolved store configuration.
     @return (str): the lowercase store name.
     """
+    if settings.store is not None and not isinstance(settings.store, str):
+        raise ValidationError(
+            f"store takes a store name such as 'sqlite', got {type_name(settings.store)}; pass a store object to "
+            "SelfGraph(...) instead",
+            code="invalid_setting",
+            field="store",
+        )
     return (settings.store or "hydradb").lower()
 
 
@@ -884,6 +915,39 @@ def _require_store_file(path: str, read_only: bool) -> None:
         raise missing_store(f"no store exists at {os.path.abspath(path)!r}", "uri")
 
 
+def absent_store(settings: GraphSettings) -> Readiness | None:
+    """Report an embedded store file that does not exist as unreachable, since opening it to read it would create it.
+
+    @param settings (GraphSettings): the checked settings.
+    @return (Readiness | None): a not ready report whose error names the missing file and whose tiers are left to the
+        caller, or None for a store that has its file, keeps none, or sits below a file, which opening reports.
+    """
+    kind = store_kind(settings)
+    if kind not in _FILE_STORES:
+        return None
+    path = os.path.expanduser(settings.uri or (_kuzu_file() if kind == "kuzu" else _default_store_path(kind)))
+    if path == ":memory:" or split_scheme(path)[0] or os.path.exists(path):
+        return None
+    folder = os.path.dirname(os.path.abspath(path))
+    while not os.path.exists(folder):
+        folder = os.path.dirname(folder)
+    if not os.path.isdir(folder):
+        return None
+    return Readiness(
+        ready=False,
+        store={"kuzu": "KuzuStore", "ladybug": "LadybugStore", "sqlite": "SQLiteStore"}[kind],
+        namespace=_active_namespace(settings),
+        reachable=False,
+        error=(
+            f"no store exists at {os.path.abspath(path)!r}; the first save creates it, so check the path if it should "
+            "hold data"
+        ),
+        error_code="database_not_found",
+        has_schema=settings.schema is not None,
+        tiers={},
+    )
+
+
 def _private_default(path: str, kind: str) -> None:
     """Create the missing folders from ~/.selfgraph down to a default store 0700, and a new default SQLite file 0600.
 
@@ -1007,12 +1071,14 @@ def _local_store(settings: GraphSettings, read_only: bool) -> GraphStore:
     _require_store_file(folder, read_only)
     if not read_only:
         _private_default(folder, "hydradb")
+    start = _start_local(settings.start_local)
     local = LocalHydraDBStore(
         folder,
         database=settings.database,
         tenant=settings.tenant,
         sub_tenant=settings.sub_tenant,
-        start=_start_local(settings.start_local),
+        start=start,
+        setup=not read_only or bool(start),
     )
     if not settings.store and not read_only:
         opened = local.initialize
@@ -1159,6 +1225,21 @@ async def _read_apart(path: str, options: dict[str, Any]) -> AsyncIterator[_Read
         await child.wait()
 
 
+@asynccontextmanager
+async def _held(store: GraphStore, options: dict[str, Any]) -> AsyncIterator[SelfGraph]:
+    """Hold a store through a graph that is closed even when nothing ever opened it.
+
+    @param store (GraphStore): the store to hold.
+    @param options (dict[str, Any]): the telemetry options of the graph.
+    @return (AsyncIterator[SelfGraph]): the graph, not yet initialized.
+    """
+    graph = SelfGraph(store=store, **options)
+    try:
+        yield graph
+    finally:
+        await graph.close()
+
+
 async def _copy_graph(
     source: GraphStore | str,
     target: GraphStore,
@@ -1181,7 +1262,8 @@ async def _copy_graph(
     """
     options = options or {}
     reading = _read_apart(source, options) if isinstance(source, str) else _read_store(source, options)
-    async with reading as (names, skipped, export), SelfGraph(store=target, **options) as writer:
+    async with _held(target, options) as writer, reading as (names, skipped, export):
+        await writer.initialize()
         if only is not None:
             if only not in names and only not in skipped:
                 raise ValidationError(
@@ -1279,12 +1361,12 @@ async def migrate_graph(
                 field="uri",
             )
         reader: GraphStore | str = SQLiteStore(source) if sqlite else source if kind == "ladybug" else KuzuStore(source)
-        store = _build_store(into)
+        store = _open_store(into)
         uri = into.uri or getattr(store, "uri", None)
         to = to or (mask_uri(uri) if uri else f"bolt://127.0.0.1:{getattr(store, 'port', '')}")
         hint = (
-            "drop each there with selfgraph drop-namespace --yes and the same --store and --namespace, or copy into "
-            "another store"
+            "drop each there with selfgraph drop-namespace --yes and the same --store and --namespace, copy into "
+            "another store, or copy one into a new namespace with selfgraph export snapshot and import snapshot"
         )
         copied = await _copy_graph(reader, store, to, hint, only, shared=True, options=options)
         return {"from": source, "to": to, "namespaces": copied}
@@ -1337,6 +1419,23 @@ async def migrate_graph(
     return {"from": source, "to": target, "namespaces": copied}
 
 
+async def migrate(source: GraphStore, target: GraphStore) -> list[dict[str, Any]]:
+    """Copy every namespace of one store, history included, into another store that holds none of those namespaces.
+
+    Each namespace goes through export_snapshot and import_snapshot. A failure removes the rows already copied
+    that nothing changed since. Both stores are closed afterwards unless an open SelfGraph still holds them.
+
+    Args:
+        source: the store to copy from.
+        target: the store to copy into; a namespace it already holds data in fails before anything is written.
+
+    Returns:
+        the namespace and the nodes and edges written, for each namespace copied.
+    """
+    hint = "drop each there first, or copy into another store"
+    return await _copy_graph(source, target, type(target).__name__, hint, shared=True)
+
+
 _LLM_TIMEOUT_NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 _SQLITE_BUSY_TIMEOUT_NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 _LLM_CONCURRENCY_NUMBER = re.compile(r"\+?([0-9]+)")
@@ -1366,11 +1465,12 @@ def _llm_timeout(value: float | str | None) -> float:
     return seconds
 
 
-def _positive_integer(value: int | str | None, field: str) -> int | None:
+def _positive_integer(value: int | str | None, field: str, least: int = 1) -> int | None:
     """Parse a positive integer setting such as llm_concurrency.
 
     @param value (int | str | None): the setting, or None or empty when unset.
     @param field (str): the setting's name for the error.
+    @param least (int): the smallest value allowed, 1, or 0 for a non-negative setting.
     @return (int | None): the integer, or None when unset.
     """
     if value is None or value == "":
@@ -1380,8 +1480,9 @@ def _positive_integer(value: int | str | None, field: str) -> int | None:
         match = _LLM_CONCURRENCY_NUMBER.fullmatch(text)
         digits = match[1].lstrip("0") if match else None
         text = int(digits or "0") if digits is not None and len(digits) <= len(str(MAX_SAFE_INTEGER)) else None
-    if type(text) is not int or not 1 <= text <= MAX_SAFE_INTEGER:
-        raise ValidationError(f"{field} must be a positive integer, got {value!r}", code="invalid_setting", field=field)
+    if type(text) is not int or not least <= text <= MAX_SAFE_INTEGER:
+        kind = "positive" if least else "non-negative"
+        raise ValidationError(f"{field} must be a {kind} integer, got {value!r}", code="invalid_setting", field=field)
     return text
 
 
@@ -1426,6 +1527,25 @@ def _llm_max_tokens(value: int | str | None) -> int | None:
     @return (int | None): the limit, or None for the default.
     """
     return _positive_integer(value, "llm_max_tokens")
+
+
+def _llm_max_retries(value: int | str | None) -> int:
+    """Parse the LLM max_retries setting: how many times a failed call is retried, a non-negative integer, default 3.
+
+    @param value (int | str | None): the setting, or None for the default.
+    @return (int): the number of retries.
+    """
+    parsed = _positive_integer(value, "llm_max_retries", 0)
+    return LLM_MAX_RETRIES if parsed is None else parsed
+
+
+def _llm_requests_per_minute(value: int | str | None) -> int | None:
+    """Parse the LLM requests_per_minute setting: the most requests to start in a minute, a positive integer.
+
+    @param value (int | str | None): the setting, or None when unset.
+    @return (int | None): the limit, or None for no limit.
+    """
+    return _positive_integer(value, "llm_requests_per_minute")
 
 
 def _redact_setting(value: bool | str | Sequence[str] | None) -> bool | list[str]:
@@ -1554,15 +1674,27 @@ def _build_llm(settings: GraphSettings) -> LLMConfig | None:
             code="invalid_setting",
             field="llm_provider",
         )
-    return LLMConfig(
-        provider=provider,
-        model=settings.llm_model,
-        api_key=os.environ.get(settings.llm_api_key_env) if settings.llm_api_key_env else settings.llm_api_key,
-        base_url=settings.llm_base_url,
-        timeout=_llm_timeout(settings.llm_timeout),
-        concurrency=_llm_concurrency(settings.llm_concurrency),
-        max_tokens=_llm_max_tokens(settings.llm_max_tokens),
-    )
+    timeout = _llm_timeout(settings.llm_timeout)
+    concurrency = _llm_concurrency(settings.llm_concurrency)
+    max_tokens = _llm_max_tokens(settings.llm_max_tokens)
+    max_retries = _llm_max_retries(settings.llm_max_retries)
+    requests_per_minute = _llm_requests_per_minute(settings.llm_requests_per_minute)
+    try:
+        return LLMConfig(
+            provider=provider,
+            model=settings.llm_model,
+            api_key=os.environ.get(settings.llm_api_key_env) if settings.llm_api_key_env else settings.llm_api_key,
+            base_url=settings.llm_base_url,
+            timeout=timeout,
+            concurrency=concurrency,
+            max_tokens=max_tokens,
+            max_retries=max_retries,
+            requests_per_minute=requests_per_minute,
+        )
+    except ValidationError as exc:
+        named = "model" if exc.field == "provider" and not settings.llm_provider else exc.field
+        exc.field = f"llm_{named}" if named else None
+        raise
 
 
 def _keyed_llm(settings: GraphSettings) -> LLMConfig | None:
@@ -1590,6 +1722,16 @@ def _reporting(settings: GraphSettings) -> dict[str, Any]:
 
 
 def check_settings(settings: GraphSettings) -> GraphSettings:
+    """Validate every setting, naming the SELFGRAPH_* variable a bad value came from.
+
+    @param settings (GraphSettings): the resolved settings.
+    @return (GraphSettings): the settings with the schema, instructions, and prompts parsed.
+    """
+    with naming_variable(vars(settings)):
+        return _check_settings(settings)
+
+
+def _check_settings(settings: GraphSettings) -> GraphSettings:
     """Validate every setting without a store or LLM call, so a bad one fails before any command runs.
 
     The schema, instructions, and prompts are read (inline JSON, a file, or '-' for stdin) and validated here,
@@ -1642,9 +1784,13 @@ def check_settings(settings: GraphSettings) -> GraphSettings:
         require_contradiction_mode(settings.contradiction)
     if settings.resolver is not None:
         require_resolver(settings.resolver)
+    if settings.extraction is not None:
+        require_tier("extraction", settings.extraction)
     _llm_timeout(settings.llm_timeout)
     _llm_concurrency(settings.llm_concurrency)
     _llm_max_tokens(settings.llm_max_tokens)
+    _llm_max_retries(settings.llm_max_retries)
+    _llm_requests_per_minute(settings.llm_requests_per_minute)
     _sqlite_busy_timeout(settings.sqlite_busy_timeout)
     read_only = _switch(settings.read_only)
     pin_namespace = _pinned_namespace(settings)
@@ -1654,7 +1800,9 @@ def check_settings(settings: GraphSettings) -> GraphSettings:
     redact = _redact_setting(settings.redact)
     telemetry = _reporting(settings)["telemetry"]
     telemetry_url(telemetry_enabled(telemetry), settings.telemetry_url)
-    tasks = check_llm_tasks(cast(LLMTasks | None, _json_setting(settings.llm_tasks, "llm_tasks")))
+    given = vars(settings)
+    with naming_variable(given, "llm_tasks"):
+        tasks = check_llm_tasks(cast(LLMTasks | None, _json_setting(settings.llm_tasks, "llm_tasks")))
     llm = _build_llm(settings)
     if llm is None and not tasks:
         level = settings.level or "balanced"
@@ -1666,12 +1814,17 @@ def check_settings(settings: GraphSettings) -> GraphSettings:
             raise needs_llm("resolver 'llm'")
         if clamp("contradiction", settings.contradiction or preset["contradiction"], cap) == "llm":
             raise needs_llm("contradiction 'llm'")
-    schema = as_schema(cast(Schema | None, _json_setting(settings.schema, "schema")))
-    instructions = as_input(
-        ExtractionInstructions, _json_setting(settings.instructions, "instructions"), "instructions"
-    )
-    prompts = as_input(ExtractionPrompts, _json_setting(settings.prompts, "prompts"), "prompts")
-    check_prompts(prompts)
+        if settings.extraction is not None and clamp("extraction", settings.extraction, cap) == "llm":
+            raise needs_llm("extraction 'llm'")
+    with naming_variable(given, "schema"):
+        schema = as_schema(cast(Schema | None, _json_setting(settings.schema, "schema")))
+    with naming_variable(given, "instructions"):
+        instructions = as_input(
+            ExtractionInstructions, _json_setting(settings.instructions, "instructions"), "instructions"
+        )
+    with naming_variable(given, "prompts"):
+        prompts = as_input(ExtractionPrompts, _json_setting(settings.prompts, "prompts"), "prompts")
+        check_prompts(prompts)
     return replace(
         settings,
         schema=schema,
@@ -1688,6 +1841,12 @@ def check_settings(settings: GraphSettings) -> GraphSettings:
     )
 
 
+def _open_store(settings: GraphSettings) -> GraphStore:
+    """Build the store the settings name. @return (GraphStore): the store; an error names the bad variable."""
+    with naming_variable(vars(settings)):
+        return _build_store(settings)
+
+
 def build_graph(settings: GraphSettings, store: GraphStore | None = None) -> SelfGraph:
     """Construct a SelfGraph from settings, closing a store it opened when a later step fails; does not call initialize.
 
@@ -1698,7 +1857,7 @@ def build_graph(settings: GraphSettings, store: GraphStore | None = None) -> Sel
     settings = check_settings(settings)
     settings = replace(settings, namespace=_active_namespace(settings), namespace_from=None)
     owned = store is None
-    store = _build_store(settings) if store is None else store
+    store = _open_store(settings) if store is None else store
     try:
         return SelfGraph(
             store=store,
@@ -1711,6 +1870,7 @@ def build_graph(settings: GraphSettings, store: GraphStore | None = None) -> Sel
             schema_mode=settings.schema_mode or "warn",
             resolver=settings.resolver,
             contradiction=settings.contradiction,
+            extraction=cast(ExtractionTier | None, settings.extraction),
             level=settings.level or "balanced",
             max_tier=settings.max_tier or "max",
             redact=_redact_setting(settings.redact),

@@ -9,7 +9,7 @@ from datetime import datetime
 from itertools import combinations
 from typing import Any, Literal
 
-from pydantic import AliasChoices, BaseModel, Field, PrivateAttr
+from pydantic import AliasChoices, BaseModel, Field, PrivateAttr, field_validator
 from pydantic import ValidationError as PydanticValidationError
 
 from .. import ids as _ids
@@ -27,7 +27,7 @@ from .._serde import EDGE_TYPES, preference_stance_of
 from .._tracing import traced
 from .._unicode import LETTER_CLASS, LazyPattern, lower
 from ..errors import ExtractionError, SetupError, ValidationError
-from ..llm.base import resolve_llm, summarize_error
+from ..llm.base import rate_limited, resolve_llm, summarize_error
 from ..llm.tasks import LLMTasks, check_llm_tasks, extraction_models
 from ..models import (
     LLM_CONCURRENCY,
@@ -131,6 +131,23 @@ class PreferenceOut(BaseModel):
     about_entity: str | None = Field(default=None, validation_alias=AliasChoices("about_entity", "about_name"))
     strength: float | None = None
     _evidence: EvidenceInput | None = PrivateAttr(default=None)
+
+    @field_validator("strength", mode="before")
+    @classmethod
+    def _numeric_strength(cls, value: object) -> object:
+        """Read a strength sent as a boolean or a number in text as that number, as a lax parse would.
+
+        @param value (object): the strength in the reply.
+        @return (object): the number, or the value unchanged when it is not one.
+        """
+        if isinstance(value, bool):
+            return float(value)
+        if isinstance(value, str) and value.strip().isascii():
+            try:
+                return float(value)
+            except ValueError:
+                pass
+        return value
 
     @property
     def subject_name(self) -> str:
@@ -268,7 +285,7 @@ _DecOut = DecisionOut
 _DecisionsOut = DecisionsOut
 
 
-_log = logging.getLogger("selfgraph")
+_log = logging.getLogger(__name__)
 
 
 def log_partial_failures(warnings: list[InsertWarning]) -> None:
@@ -421,6 +438,7 @@ class LLMExtractor(_WarningSink):
         self._call_instructions = call_instructions
         self._warnings: list[InsertWarning] = []
         self.held: frozenset[str] | None = None
+        self.held_titles: frozenset[str] = frozenset()
         self.held_facts: list[HeldFact] = []
         entity_catalog, relation_catalog = render_schema_catalog(schema) if schema is not None else ("", "")
         self._catalogs = {"entities": entity_catalog, "relations": relation_catalog}
@@ -533,6 +551,8 @@ class LLMExtractor(_WarningSink):
         gate = asyncio.Semaphore(chunks_at_once * len(kinds))
         version = None if self._source_id is None else _ids.text_version_id(self._source_id, document.text, self._sizes)
 
+        busy = []
+
         def chunk_id(chunk) -> str | None:
             return None if version is None else _ids.chunk_id(version, chunk.index)
 
@@ -554,6 +574,7 @@ class LLMExtractor(_WarningSink):
                 except (ExtractionError, SetupError):
                     raise
                 except Exception as exc:  # noqa: BLE001
+                    busy.append(rate_limited(exc))
                     return InsertWarning(
                         code="extraction_partial_failure",
                         message=(
@@ -590,16 +611,27 @@ class LLMExtractor(_WarningSink):
 
         failed = len(self._warnings)
         lost: list[list[str]] = []
+        titles: list[str] = []
         stored = await self._stored_names(raw_entities, raw_relations, raw_decisions)
         facts = self._assemble(
-            raw_entities, raw_relations, raw_preferences, raw_decisions, self._warnings, self._schema, lost, stored
+            raw_entities,
+            raw_relations,
+            raw_preferences,
+            raw_decisions,
+            self._warnings,
+            self._schema,
+            lost,
+            stored,
+            titles,
         )
         whole = failed or not all(lost)
         self.held = None if whole else frozenset(_norm(name) for names in lost for name in names)
+        self.held_titles = frozenset(map(_norm, titles))
         if failed and not (facts.entities or facts.relations or facts.preferences or facts.decisions):
             raise ExtractionError(
                 f"extraction failed for the whole input ({failed} of {len(tasks)} LLM calls failed); "
-                f"first: {self._warnings[0].message}"
+                f"first: {self._warnings[0].message}",
+                code="llm_rate_limited" if all(busy) else None,
             )
         log_partial_failures(self._warnings)
         if self.held_facts:
@@ -645,6 +677,7 @@ class LLMExtractor(_WarningSink):
         schema: Schema | None = None,
         lost: list[list[str]] | None = None,
         stored: frozenset[str] = frozenset(),
+        titles: list[str] | None = None,
     ) -> Extraction:
         """Resolve extracted names to ids and assemble deduplicated facts, dropping invalid items.
 
@@ -657,8 +690,9 @@ class LLMExtractor(_WarningSink):
             values for one property.
         @param schema (Schema | None): endpoint types for resolving ambiguous names, and the types relation ids use.
         @param lost (list[list[str]] | None): receives, per relation, preference, or decision dropped with a warning,
-            the names of it that did resolve.
+            the names of it that did resolve, or for a decision whose actor was dropped its other names, if any.
         @param stored (frozenset[str]): the lowercased names a stored entity has, which keep the Thing fallback.
+        @param titles (list[str] | None): receives the title of each decision whose actor was dropped.
         @return (Extraction): the assembled facts.
         """
         sink = warnings if warnings is not None else []
@@ -928,6 +962,13 @@ class LLMExtractor(_WarningSink):
         for dec in tagged(raw_decisions):
             mark = len(journal)
             actor_id = resolve(dec.actor_name)
+            named = [dec.outcome_name, *(n for s in dec.steps for n in (s.from_name, s.to_name))]
+            if dec.actor_name is not None and actor_id is None and _norm(dec.actor_name) in rejected:
+                if titles is not None:
+                    titles.append(dec.title)
+                if others := [name for name in named if name is not None]:
+                    lost.append(others)
+                continue
             try:
                 _require_optional_text("decision summary", dec.summary, lines=True)
                 _require_optional_text("decision rationale", dec.rationale, lines=True)
@@ -935,8 +976,7 @@ class LLMExtractor(_WarningSink):
             except ValidationError as exc:
                 rollback(mark)
                 _dropped(sink, "decision", exc)
-                ends = [dec.actor_name, dec.outcome_name, *(n for s in dec.steps for n in (s.from_name, s.to_name))]
-                lost.append([name for name in ends if name is not None])
+                lost.append([name for name in (dec.actor_name, *named) if name is not None])
                 continue
             step_ids: list[str] = []
             for step in dec.steps:

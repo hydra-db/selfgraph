@@ -11,6 +11,8 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
+  realpathSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
@@ -19,12 +21,14 @@ import { devNull } from "node:os";
 import { join } from "node:path";
 
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { buildParser, main } from "../src/cli.js";
+import { buildParser, jsonlBatches, main } from "../src/cli.js";
 import { buildGraph, SelfGraph } from "../src/client.js";
 import { surfaceHint, ValidationError, WARNING_HINTS } from "../src/errors.js";
+import { setLogger } from "../src/internal/log.js";
 import { pyRepr } from "../src/internal/py.js";
 import { checkLlmConfig } from "../src/llm/index.js";
 import type { Page } from "../src/models.js";
+import { summary } from "../src/output.js";
 import {
   bindParams,
   buildLlm,
@@ -86,6 +90,13 @@ describe("built CLI against Kuzu", () => {
   const seed = (ns: string[], ...names: string[]) => {
     for (const name of names) cli([...kuzu, ...ns, "entity", "create", "--name", name, "--type", "T"]);
   };
+
+  it("names the namespace and the store in the retrieve note", () => {
+    const path = join(dir, "empty-note.kuzu");
+    const shown = cli(["--store", "kuzu", "--uri", path, "--namespace", "notes", "retrieve", "acme", "--context-only"]);
+    const note = "note: retrieve found no context: empty_graph (namespace 'notes' in store kuzu at ";
+    expect([shown.code, shown.err]).toEqual([0, expect.stringContaining(`${note}${pyRepr(path)})\n`)]);
+  });
 
   it("lists, gets, retires, and erases a source with the source commands", () => {
     const ns = [...kuzu, "--namespace", "cli_sources"];
@@ -151,6 +162,32 @@ describe("built CLI against Kuzu", () => {
     expect([out.merges[0]!.reason, out.entities[0]!.id]).toEqual(["manual", "company:acme"]);
   });
 
+  it("previews entity merge and entity retype with --dry-run and keeps a merge note and actor", () => {
+    const ns = ["--namespace", "cli_merge_dry"];
+    const facts = JSON.stringify({
+      entities: [
+        { type: "Company", name: "Acme" },
+        { type: "Company", name: "Acme Widgets" },
+      ],
+    });
+    expect(cli([...kuzu, ...ns, "insert", "facts", "-", "--resolver", "exact"], { input: facts }).code).toBe(0);
+    const merge = [...kuzu, ...ns, "entity", "merge", "company:acme", "company:acme-widgets"];
+    const plan = cli([...merge, "--dry-run"]).out as { merges: Array<{ id: string }> };
+    const retype = cli([...kuzu, ...ns, "entity", "retype", "company:acme-widgets", "Firm", "--dry-run"]).out as {
+      entity: { id: string };
+      new_ids: Record<string, string>;
+    };
+    expect([retype.entity.id, retype.new_ids]).toEqual(["firm:acme-widgets", {}]);
+    const done = cli([...merge, "--note", "dup", "--actor", "ops"]).out as {
+      merges: Array<{ id: string; note: string; actor: string }>;
+    };
+    expect([done.merges[0]!.id, done.merges[0]!.note, done.merges[0]!.actor]).toEqual([
+      plan.merges[0]!.id,
+      "dup",
+      "ops",
+    ]);
+  });
+
   it("lists the namespaces that hold data, with counts and the active one", () => {
     seed(["--namespace", "cli_ns_a"], "Ann", "Bob");
     seed(["--namespace", "cli_ns_b"], "Cy");
@@ -158,9 +195,10 @@ describe("built CLI against Kuzu", () => {
     expect(listed.code).toBe(0);
     const out = listed.out as { active: string; namespaces: { namespace: string }[] };
     expect(out.active).toBe("cli_ns_new");
+    const none = { relation_history: 0, preferences: 0, preference_history: 0, decisions: 0, sources: 0, passages: 0 };
     expect(out.namespaces.filter((n) => n.namespace.startsWith("cli_ns_"))).toEqual([
-      { namespace: "cli_ns_a", entities: 2, relations: 0 },
-      { namespace: "cli_ns_b", entities: 1, relations: 0 },
+      { namespace: "cli_ns_a", entities: 2, relations: 0, ...none },
+      { namespace: "cli_ns_b", entities: 1, relations: 0, ...none },
     ]);
   });
 
@@ -185,6 +223,60 @@ describe("built CLI against Kuzu", () => {
     expect((cli([...kuzu, ...ns, "entity", "list"]).out as { items: unknown[] }).items).toHaveLength(2);
   });
 
+  it("reads JSONL facts in batches", () => {
+    const ns = [...kuzu, "--namespace", "cli_jsonl"];
+    const path = join(dir, "facts.jsonl");
+    const rel = { from_entity: "person:ann", type: "KNOWS", to_entity: "person:bob" };
+    const rows = [
+      { entities: [{ type: "Person", name: "Ann" }] },
+      { entities: [{ type: "Person", name: "Bob" }] },
+      { relations: [rel] },
+    ];
+    writeFileSync(path, `${JSON.stringify(rows[0])}\n${JSON.stringify(rows[1])}\n\n${JSON.stringify(rows[2])}\n`);
+    const out = cli([...ns, "insert", "facts", path, "--jsonl", "--batch-size", "2", "--source-id", "crm"]);
+    expect([out.code, (out.out as { status: string }).status]).toEqual([0, "created"]);
+    const result = out.out as {
+      entities: { id: string }[];
+      relations: unknown[];
+      outcomes: Record<string, Record<string, number>>;
+    };
+    expect(result.entities.map((e) => e.id)).toEqual(["person:ann", "person:bob"]);
+    expect([result.relations.length, result.outcomes.entities!.created]).toEqual([1, 2]);
+    expect(summary(result)).toContain("entities: 2 created\nrelations: 1 created");
+    writeFileSync(path, JSON.stringify({ relations: [{ ...rel, to_entity: "person:zed" }] }));
+    const failed = cli([...ns, "insert", "facts", path, "--jsonl"]);
+    expect(failed.code).toBe(2);
+    expect(failed.err).toContain(`no line of ${pyRepr(path)} was written`);
+    expect(failed.err).toContain("unknown references");
+    const names = ["Cy\u2028D", "Dee", "Eve"].map((name) => JSON.stringify({ entities: [{ type: "Person", name }] }));
+    for (const bad of ["{nope", '{"entities": 1}', '{"entities": [{"type": 1}]}', '"\xff"']) {
+      writeFileSync(path, Buffer.concat([Buffer.from([...names, ""].join("\n")), Buffer.from(bad, "latin1")]));
+      const stopped = cli([...ns, "insert", "facts", path, "--jsonl", "--batch-size", "2"]);
+      expect(stopped.code).toBe(2);
+      expect(stopped.err).toContain(`lines 1-2 of ${pyRepr(path)} were written, but none after them`);
+    }
+    const both = cli([...ns, "insert", "facts", path, "--jsonl", "--replace-source", "--source-id", "s"]);
+    expect(both.err).toContain("--replace-source cannot be used with --jsonl");
+  });
+
+  it.skipIf(process.platform !== "linux")("closes a JSONL file that a failed batch stops reading", async () => {
+    const path = join(dir, "large.jsonl");
+    writeFileSync(path, `${JSON.stringify({ entities: [{ type: "Person", name: "Ann" }] })}\n`.repeat(20_000));
+    const held = () =>
+      readdirSync("/proc/self/fd").filter((fd) => {
+        try {
+          return readlinkSync(`/proc/self/fd/${fd}`) === realpathSync(path);
+        } catch {
+          return false;
+        }
+      }).length;
+    const batches = jsonlBatches(path, 1);
+    await batches.next();
+    expect(held()).toBe(1);
+    await batches.return(undefined);
+    await expect.poll(held).toBe(0);
+  });
+
   it("reports a non-UTF-8 input file with a coded error", () => {
     const bad = join(dir, "bad-schema.json");
     writeFileSync(bad, Buffer.from([0xff, 0xfe, 0x7b]));
@@ -195,7 +287,7 @@ describe("built CLI against Kuzu", () => {
     expect(result.err).toContain(
       `error[invalid_argument]: cannot read ${pyRepr(bad)}: not valid UTF-8; save the file as UTF-8 and try again`,
     );
-    expect(result.err).toContain("field: path");
+    expect(result.err).toContain("field: schema");
     expect(result.err).not.toContain("stack");
   });
 
@@ -271,15 +363,13 @@ describe("built CLI against Kuzu", () => {
     expect(summary.out).toContain("+ entity t:ann");
     expect(summary.out).not.toContain("not visible");
     expect(summary.err).toContain(
-      "note: Entity edits are not visible.\nnote: Event time corrections are not visible.\n",
+      "note: Entity edits other than property changes are not visible.\nnote: Event time corrections are not visible.\n",
     );
     expect(summary.out).toContain(`* certified relation ${rel.id} revision 1`);
     expect(summary.out).toContain(`+ preference ${pref.id} revision 1: t:ann tool -> t:anvil`);
     expect(summary.out).toContain(`+ decision ${decision.id}: Pick a tool`);
     expect(summary.out).toContain(
-      "2 entities created, 1 relations added, 0 revised, 0 retired, 1 certified, 0 uncertified, " +
-        "1 preferences added, 0 revised, 0 retired, 1 decisions created, 0 updated, 0 merges, 0 unmerges, " +
-        "0 source versions added",
+      "2 entities created, 1 relations added, 1 relations certified, 1 preferences added, 1 decisions created",
     );
     const json = cli([...args, "--json"]);
     expect(json.code).toBe(0);
@@ -288,7 +378,10 @@ describe("built CLI against Kuzu", () => {
       relations_certified: [{ id: rel.id }],
       preferences_added: [{ id: pref.id }],
       decisions_created: [{ id: decision.id }],
-      limitations: ["Entity edits are not visible.", "Event time corrections are not visible."],
+      limitations: [
+        "Entity edits other than property changes are not visible.",
+        "Event time corrections are not visible.",
+      ],
     });
     const anvil = cli([...args, "--entity", "T:Anvil", "--json"]).out as Record<string, Array<{ id: string }>>;
     expect(anvil.entities_created!.map((e) => e.id)).toEqual(["t:anvil"]);
@@ -312,10 +405,12 @@ describe("built CLI against Kuzu", () => {
     const lines = (cli([...args, "--entity", "t:anvil", "--timeline"]).out as string).trimEnd().split("\n");
     expect(lines.slice(1).map((line) => line.split(" ").slice(1).join(" "))).toEqual([
       "entity_created t:anvil",
-      `relation_added ${rel.id} revision 1`,
-      `relation_certified ${rel.id} revision 1`,
+      `relation_added ${rel.id} revision 1: t:ann -[USES]-> t:anvil`,
+      `relation_certified ${rel.id} revision 1: t:ann -[USES]-> t:anvil`,
       `preference_added ${pref.id} revision 1`,
     ]);
+    expect(lines.slice(1).every((line) => /^\S+Z /.test(line))).toBe(true);
+    expect(lines[0]).toMatch(/^Changes \(\S+Z, \S+Z\]$/);
     const bad = cli([...args, "--entity", "anvil"]);
     expect(bad.code).toBe(2);
     expect(bad.err).toContain("entity id must be 'type:name'");
@@ -370,6 +465,21 @@ describe("built CLI against Kuzu", () => {
     }
   });
 
+  it("prints property changes, entity edits, and only nonzero counts in the diff summary", () => {
+    const ns = ["--namespace", "cli_diff_changes"];
+    seed(ns, "Ann", "Anvil");
+    const since = new Date().toISOString();
+    const rel = cli([...kuzu, ...ns, "relation", "create", "t:ann", "USES", "t:anvil", "--prop", "role=dev"]).out as {
+      id: string;
+    };
+    cli([...kuzu, ...ns, "relation", "update", rel.id, "--set", "role=lead"]);
+    cli([...kuzu, ...ns, "entity", "update", "t:anvil", "--prop", "size=10"]);
+    const lines = (cli([...kuzu, ...ns, "diff", "--since", since]).out as string).trimEnd().split("\n");
+    expect(lines).toContain("~ entity t:anvil: size null -> 10");
+    expect(lines).toContain(`~ relation ${rel.id} revision 2: t:ann -[USES]-> t:anvil: role "dev" -> "lead"`);
+    expect(lines.at(-1)).toBe("1 entities updated, 1 relations added, 1 relations revised");
+  });
+
   it("prints a preference retired by its opposite stance in the diff summary", () => {
     const ns = ["--namespace", "cli_diff_pref_retired"];
     seed(ns, "Jane", "Postgres");
@@ -379,7 +489,7 @@ describe("built CLI against Kuzu", () => {
     const summary = cli([...kuzu, ...ns, "diff", "--since", "1900-01-01", "--until", "2100-01-01"]);
     expect(summary.code).toBe(0);
     expect(summary.out).toContain(`- preference ${old.id}: t:jane database -> t:postgres invalidated_by=${now.id}`);
-    expect(summary.out).toContain("2 preferences added, 0 revised, 1 retired, ");
+    expect(summary.out).toContain("2 preferences added, 1 preferences retired");
   });
 
   it("reports an export filesystem error with a code, a field, and no traceback", () => {
@@ -592,6 +702,21 @@ describe("built CLI against Kuzu", () => {
     );
   });
 
+  it("warns about host, port, and transport variables on mcp, and takes --no-read-only and --no-allow-remote-code", () => {
+    const env = { SELFGRAPH_HOST: "x", SELFGRAPH_PORT: "x", SELFGRAPH_TRANSPORT: "x" };
+    expect(cli([...kuzu, "version"], { env })).toMatchObject({ code: 0, err: "" });
+    const bad = { SELFGRAPH_READ_ONLY: "maybe", SELFGRAPH_ALLOW_REMOTE_CODE: "maybe", SELFGRAPH_TOOLS: "every" };
+    const res = cli([...kuzu, "mcp", "--no-read-only", "--no-allow-remote-code"], { env: { ...env, ...bad } });
+    const warnings = ["host", "port", "transport"].map(
+      (key) =>
+        `warning: SELFGRAPH_${key.toUpperCase()} is not a selfgraph setting and is ignored; did you mean '--${key}'?\n`,
+    );
+    expect(res.code).toBe(2);
+    expect(res.err.startsWith(`${warnings.join("")}error[invalid_setting]: tools must be one of core, write`)).toBe(
+      true,
+    );
+  });
+
   it("checks every setting and settings file before version and mcp, exiting 2", () => {
     const prompts = (user: string, version?: string) =>
       JSON.stringify({ entities: { system: "s", user, ...(version ? { version } : {}) } });
@@ -636,7 +761,7 @@ describe("built CLI against Kuzu", () => {
       [
         [],
         { SELFGRAPH_PROMPTS: prompts("{text}") },
-        "error[invalid_argument]: invalid prompts: entities.version: field required\n",
+        "error[invalid_argument]: invalid prompts: entities.version: field required (from SELFGRAPH_PROMPTS)\n",
       ],
       [["--instructions", "{nope"], {}, "invalid JSON in the inline instructions"],
       [["--instructions", join(dir, "nofile.json")], {}, "cannot read"],
@@ -706,6 +831,30 @@ describe("built CLI against Kuzu", () => {
     const settings = { ...DEFAULT_SETTINGS, llm_model: "openai/m", llm_concurrency: value };
     expect(() => checkSettings(settings)).not.toThrow();
     expect(buildLlm(settings)?.concurrency).toBe(count);
+  });
+
+  it("reads the llm_max_retries and llm_requests_per_minute settings", () => {
+    const settings = {
+      ...DEFAULT_SETTINGS,
+      llm_model: "openai/m",
+      llm_max_retries: "0",
+      llm_requests_per_minute: " 30 ",
+    };
+    expect(() => checkSettings(settings)).not.toThrow();
+    expect([buildLlm(settings)?.max_retries, buildLlm(settings)?.requests_per_minute]).toEqual([0, 30]);
+    expect(buildLlm({ ...DEFAULT_SETTINGS, llm_model: "openai/m" })?.max_retries).toBe(3);
+    for (const [name, value, kind] of [
+      ["llm_max_retries", "-1", "non-negative"],
+      ["llm_requests_per_minute", "0", "positive"],
+    ] as const) {
+      expect(() => checkSettings({ ...DEFAULT_SETTINGS, [name]: value })).toThrow(
+        expect.objectContaining({
+          message: `${name} must be a ${kind} integer, got ${pyRepr(value)}`,
+          code: "invalid_setting",
+          field: name,
+        }),
+      );
+    }
   });
 
   it.each([
@@ -851,7 +1000,8 @@ describe("built CLI against Kuzu", () => {
   });
 
   it("reports unknown flags, missing arguments, and unknown commands with the Python CLI's coded error", () => {
-    const actions = "create, delete, evidence, find, get, list, merge, merges, retype, unmerge, update";
+    const actions =
+      "create, delete, delete-many, evidence, find, get, list, merge, merges, retype, unmerge, update, update-many";
     for (const [args, message, command, field] of [
       [
         ["relation", "list", "--from-entity", "person:ann"],
@@ -864,7 +1014,7 @@ describe("built CLI against Kuzu", () => {
       [["entity", "create"], "the following arguments are required: --name, --type", "entity create"],
       [["entity", "get", "--bogus"], "the following arguments are required: id", "entity get"],
       [["relation", "certify"], "the following arguments are required: id, --by", "relation certify"],
-      [["check-answerable"], "the following arguments are required: question", "check-answerable"],
+      [["check-answerable"], "question must be a non-empty string", "check-answerable"],
       [["code", "index"], "the following arguments are required: DIRECTORY", "code index"],
       [["entity", "list", "--limit"], "expected one argument", "entity list", "limit"],
       [["entity", "create", "--name", "--type", "T"], "expected one argument", "entity create", "name"],
@@ -1040,6 +1190,28 @@ describe("built CLI against Kuzu", () => {
     const bad = cli([...kuzu, ...ns, "entity", "find", "ann", "--limit", "0"]);
     expect(bad.code).toBe(2);
     expect(bad.err).toContain("limit must be >= 1, got 0");
+  });
+
+  it("updates and deletes several entities and relations with update-many and delete-many", () => {
+    const ns = [...kuzu, "--namespace", "cli_bulk"];
+    cli([...ns, "entity", "create", "--name", "A", "--type", "T"]);
+    cli([...ns, "entity", "create", "--name", "B", "--type", "T"]);
+    cli([...ns, "relation", "create", "t:a", "KNOWS", "t:b", "--id", "relation:ab"]);
+    const updates = JSON.stringify([
+      { id: "t:a", aliases: ["Ay"] },
+      { id: "t:b", aliases: ["Bee"] },
+    ]);
+    const updated = cli([...ns, "entity", "update-many", "-"], { input: updates }).out as Array<{ aliases: string[] }>;
+    expect(updated.map((e) => e.aliases)).toEqual([["Ay"], ["Bee"]]);
+    const rel = JSON.stringify([{ id: "relation:ab", set_properties: { since: 2020 } }]);
+    const relations = cli([...ns, "relation", "update-many", "-"], { input: rel }).out as Array<{
+      properties: Record<string, unknown>;
+    }>;
+    expect(relations[0]!.properties.since).toBe(2020);
+    const gone = cli([...ns, "relation", "delete-many", "relation:ab", "relation:zz"]).out as Record<string, number>;
+    expect(gone.deleted_relation_versions).toBe(2);
+    const left = cli([...ns, "entity", "delete-many", "t:a", "t:b", "t:zz"]).out as Record<string, number>;
+    expect(left.deleted_entities).toBe(2);
   });
 
   it("plans maintenance unless --apply, and decays relevance", () => {
@@ -1350,6 +1522,84 @@ describe("CLI settings", () => {
     const fromEnv = settingsFromEnv({ store: "neo4j", uri: "bolt://localhost:7687" }, { SELFGRAPH_NAMESPACE: "" });
     expect(() => buildGraph(fromEnv)).toThrow(/namespace cannot be empty/);
     expect(buildGraph({ ...neo4j, namespace: undefined as never }).namespace).toBe("default");
+  });
+
+  it("counts an empty variable as unset except the uri and the namespace", () => {
+    const keys = ["contradiction", "resolver", "schema", "instructions", "prompts"] as const;
+    const env = Object.fromEntries(keys.map((key) => [`SELFGRAPH_${key.toUpperCase()}`, ""]));
+    const checked = checkSettings(settingsFromEnv({ store: "kuzu", uri: "x.kuzu" }, env));
+    expect(keys.map((key) => checked[key])).toEqual([null, null, null, null, null]);
+    for (const key of ["uri", "namespace"]) {
+      const settings = settingsFromEnv({ store: "kuzu" }, { [`SELFGRAPH_${key.toUpperCase()}`]: "" });
+      expect(() => checkSettings(settings)).toThrow(expect.objectContaining({ field: key }));
+    }
+  });
+
+  it("names the field of a bad setting and the variable it came from", () => {
+    const bad = { level: "huge", max_tier: "huge", schema_mode: "loose", contradiction: "x", resolver: "x" };
+    for (const [key, value] of Object.entries({ ...bad, namespace: " team" })) {
+      const name = `SELFGRAPH_${key.toUpperCase()}`;
+      vi.stubEnv(name, value);
+      try {
+        expect(() => checkSettings(settingsFromEnv({ store: "kuzu", uri: "x.kuzu" }))).toThrow(
+          expect.objectContaining({ field: key, message: expect.stringMatching(new RegExp(` \\(from ${name}\\)$`)) }),
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    }
+    expect(() => checkSettings({ ...DEFAULT_SETTINGS, store: "kuzu", uri: "x.kuzu", level: "huge" })).toThrow(
+      expect.objectContaining({ field: "level", message: "level must be one of light, balanced, max, got 'huge'" }),
+    );
+  });
+
+  it("names the variable of a setting read from JSON or used later", () => {
+    const settings = { store: "kuzu", uri: "x.kuzu" };
+    const failure = (name: string, value: string, run: () => unknown) => {
+      vi.stubEnv(name, value);
+      try {
+        run();
+      } catch (exc) {
+        const { field, message } = exc as ValidationError;
+        return [field, message.split(` (from ${name})`).length - 1];
+      } finally {
+        vi.unstubAllEnvs();
+      }
+      return null;
+    };
+    const missing = "missing-settings.json";
+    for (const key of ["schema", "instructions", "prompts", "llm_tasks"]) {
+      for (const value of [missing, "{"]) {
+        const found = failure(`SELFGRAPH_${key.toUpperCase()}`, value, () => checkSettings(settingsFromEnv(settings)));
+        expect(found, `${key} ${value}`).toEqual([key, 1]);
+      }
+    }
+    const check = (extra = {}) => checkSettings(settingsFromEnv({ ...settings, ...extra }));
+    expect(failure("SELFGRAPH_SCHEMA", '{"x": 1}', check)).toEqual(["x", 1]);
+    expect(failure("SELFGRAPH_LLM_MODEL", "bogus/x", check)).toEqual(["llm_model", 1]);
+    expect(failure("SELFGRAPH_LLM_PROVIDER", "bogus", () => check({ llm_model: "x" }))).toEqual(["llm_provider", 1]);
+    const open = () => buildGraph(settingsFromEnv({ store: "neo4j" }));
+    expect(failure("SELFGRAPH_URI", "nonsense", open)).toEqual(["uri", 1]);
+    expect(cli(["--store", "kuzu", "--uri", "x.kuzu", "version"], { env: { SELFGRAPH_OUTPUT: "yaml" } }).err).toContain(
+      "output must be one of auto, json, text, got 'yaml' (from SELFGRAPH_OUTPUT)\n",
+    );
+  });
+
+  it("warns about a misspelt variable in fromEnv", async () => {
+    const logged: string[] = [];
+    const previous = setLogger((message) => logged.push(message));
+    vi.stubEnv("SELFGRAPH_NAMESPCE", "team");
+    try {
+      const graph = SelfGraph.fromEnv({ store: "kuzu", uri: ":memory:" });
+      expect(graph.namespace).toBe("default");
+      await graph.close();
+    } finally {
+      vi.unstubAllEnvs();
+      setLogger(previous);
+    }
+    expect(logged).toContain(
+      "SELFGRAPH_NAMESPCE is not a selfgraph setting and is ignored; did you mean 'SELFGRAPH_NAMESPACE'?",
+    );
   });
 
   it("lets a given LLM key ignore both key variables", async () => {
