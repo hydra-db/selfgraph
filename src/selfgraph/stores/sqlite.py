@@ -139,9 +139,10 @@ _WORDS = (
     f"BEGIN {_WORD_DIRTY.format('OLD', 'to_id')} {_WORD_DIRTY.format('NEW', 'to_id')} END",
     f"INSERT INTO passage_chunks_v2_dirty(ns, id) SELECT ns, id FROM nodes WHERE label = '{L_CHUNK}'",
 )
+_WORD_INDEX = int(re.findall(r"passage_words_v(\d+)", " ".join(_WORDS))[0])
 _WORD_DROPS = tuple(
-    f"DROP {kind} IF EXISTS {name.replace('_v2', version)}"
-    for version in ("_v1", "_v2")
+    f"DROP {kind} IF EXISTS {name.replace(f'_v{_WORD_INDEX}', f'_v{version}')}"
+    for version in range(1, _WORD_INDEX + 1)
     for kind, name in re.findall(r"CREATE (TABLE|INDEX|TRIGGER) (\w+)", " ".join(_WORDS))
 )
 _WORD_NAMES = frozenset(re.findall(r"CREATE (?:TABLE|INDEX|TRIGGER) (\w+)", " ".join(_WORDS)))
@@ -790,6 +791,21 @@ class SQLiteStore(AutoCommitStore):
         return found | self._word_numbers(new)
 
     async def passage_index(self, ns: str, words: list[str]) -> PassageIndex | None:
+        """Read the word index, or give None for good once a newer release removed it to build its own.
+
+        @param ns (str): namespace.
+        @param words (list[str]): the word stems.
+        @return (PassageIndex | None): the chunks and the counts, or None to read every chunk instead.
+        """
+        try:
+            return await self._read_index(ns, words) if self._worded else None
+        except StoreError as exc:
+            if "no such table: passage_" not in str(exc):
+                raise
+            self._worded = False
+            return None
+
+    async def _read_index(self, ns: str, words: list[str]) -> PassageIndex | None:
         """Read the chunks of the source versions no newer one replaced, and where some word stems stand in them.
 
         Each batch waits its turn in the write queue, so it never joins a transaction of another task, whose rollback
@@ -828,8 +844,6 @@ class SQLiteStore(AutoCommitStore):
                         held.setdefault(r["chunk"], []).append((r["first"], named[r["word"]], r["n"]))
             return chunks, held
 
-        if not self._worded:
-            return None
         if (index := await self._off(read)) is not None:
             return index
         for _ in range(await self._off(batches) - 1):

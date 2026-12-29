@@ -137,6 +137,7 @@ const WORD_NAMES = Array.from(
   WORDS.join(" ").matchAll(/CREATE (TABLE|INDEX|TRIGGER) (\w+)/g),
   (m) => [m[1]!, m[2]!] as const,
 );
+export const WORD_INDEX = Number(WORDS.join(" ").match(/passage_words_v(\d+)/)![1]);
 const keysOf = (columns: string, from: string): string =>
   `SELECT DISTINCT ${columns} j.key AS key FROM (${from}) s LEFT JOIN json_each(CASE WHEN s.p <> '{}' AND json_valid(s.p) ` +
   "AND json_type(s.p) = 'object' THEN s.p ELSE '{}' END) j ON 1";
@@ -588,8 +589,10 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
       }
       if (!WORD_NAMES.every(([, name]) => this.schemaNames().has(name))) {
         this.unlessReadOnly(() => {
-          for (const version of ["_v1", "_v2"]) {
-            for (const [kind, name] of WORD_NAMES) this.write(`DROP ${kind} IF EXISTS ${name.replace("_v2", version)}`);
+          for (let version = 1; version <= WORD_INDEX; version++) {
+            for (const [kind, name] of WORD_NAMES) {
+              this.write(`DROP ${kind} IF EXISTS ${name.replace(`_v${WORD_INDEX}`, `_v${version}`)}`);
+            }
           }
           for (const stmt of WORDS) this.write(stmt);
         });
@@ -859,14 +862,30 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
+   * Read the word index, or give null for good once a newer release removed it to build its own.
+   *
+   * @param ns (string): namespace.
+   * @param words (readonly string[]): the word stems.
+   * @return (Promise<PassageIndex | null>): the chunks and the counts, or null to read every chunk instead.
+   */
+  async passageIndex(ns: string, words: readonly string[]): Promise<PassageIndex | null> {
+    try {
+      return this.worded ? await this.readIndex(ns, words) : null;
+    } catch (exc) {
+      if (!errorMessage(exc).includes("no such table: passage_")) throw exc;
+      this.worded = false;
+      return null;
+    }
+  }
+
+  /**
    * Read the chunks of the source versions no newer one replaced, and where some word stems stand in them. The check for waiting chunks and the read run without a pause between them, so no write of this process falls in the middle.
    *
    * @param ns (string): namespace.
    * @param words (readonly string[]): the word stems.
    * @return (Promise<PassageIndex | null>): the chunks and the counts, or null when the word index is missing or stale.
    */
-  async passageIndex(ns: string, words: readonly string[]): Promise<PassageIndex | null> {
-    if (!this.worded) return null;
+  private async readIndex(ns: string, words: readonly string[]): Promise<PassageIndex | null> {
     const hex = (value: unknown): string => Buffer.from(value as Uint8Array).toString("hex");
     const live = `SELECT id FROM nodes INDEXED BY passage_versions_v2 WHERE ns = ? AND ${LIVE_VERSION}`;
     const here = `FROM passage_chunks_v2 WHERE ns = ? AND version IN (${live})`;

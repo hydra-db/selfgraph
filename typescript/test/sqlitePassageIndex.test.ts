@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -5,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { SelfGraph, SQLiteStore } from "../src/index.js";
 import type { PassageSource } from "../src/protocols.js";
 import { PassageScan, passageDocs, passageWords } from "../src/retrieval.js";
-import { narrow, widen } from "../src/stores/sqlite.js";
+import { narrow, WORD_INDEX, widen } from "../src/stores/sqlite.js";
 import { runCli } from "./helpers.js";
 
 const sqlite = process.getBuiltinModule?.("node:sqlite");
@@ -224,27 +225,100 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
     await g.close();
   });
 
-  it("indexes a file with the older layout anew", async () => {
+  const versions = (name: string, add?: { version: number; alone: boolean }): Map<number, number> => {
+    const db = new sqlite!.DatabaseSync(join(dir, name));
+    const named = db
+      .prepare("SELECT type, name, sql FROM sqlite_master WHERE sql LIKE '%passage\\_%' ESCAPE '\\'")
+      .all() as Array<{ type: string; name: string; sql: string }>;
+    if (add) {
+      const mine = [...named].reverse();
+      if (add.alone) for (const { type, name } of mine) db.exec(`DROP ${type} IF EXISTS ${name}`);
+      const rank = ["table", "index", "trigger"];
+      for (const { sql } of named.sort((a, b) => rank.indexOf(a.type) - rank.indexOf(b.type))) {
+        db.exec(sql.replaceAll("_v2", `_v${add.version}`));
+      }
+      db.exec(
+        `INSERT INTO passage_chunks_v${add.version}(ns, id, version, identity, quoted, body, length) SELECT ns, id, ` +
+          "substr(id, 1, instr(id, ':chunk:') - 1), zeroblob(32), zeroblob(32), randomblob(32), 1 FROM nodes " +
+          "WHERE label = 'Chunk'",
+      );
+    }
+    const held = new Map<number, number>();
+    for (const version of [1, 2, 3]) {
+      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name = ?").get(`passage_chunks_v${version}`)) continue;
+      held.set(version, db.prepare(`SELECT count(*) AS n FROM passage_chunks_v${version}`).get()!.n as number);
+    }
+    db.close();
+    return held;
+  };
+
+  it("reads a file with an older index in full, and then indexes it anew", async () => {
     const [g] = open("older.sqlite");
     await load(g);
     const before = await answers(g);
     await g.close();
-    const db = new sqlite!.DatabaseSync(join(dir, "older.sqlite"));
-    const named = (): Array<{ type: string; name: string; sql: string }> =>
-      db.prepare("SELECT type, name, sql FROM sqlite_master WHERE sql LIKE '%passage\\_%' ESCAPE '\\'").all() as never;
-    const now = named();
-    for (const { type, name } of [...now].reverse()) db.exec(`DROP ${type} IF EXISTS ${name}`);
-    const rank = ["table", "index", "trigger"];
-    for (const { sql } of now.sort((a, b) => rank.indexOf(a.type) - rank.indexOf(b.type))) {
-      db.exec(sql.replaceAll("_v2", "_v1"));
-    }
+    expect([...versions("older.sqlite", { version: 1, alone: true }).keys()]).toEqual([1]);
+    const reader = new SelfGraph(new SQLiteStore(join(dir, "older.sqlite"), { read_only: true }), {
+      namespace: "words",
+    });
+    expect(await answers(reader)).toEqual(before);
+    await reader.close();
     const [again] = open("older.sqlite");
     expect(await answers(again)).toEqual(before);
-    await again.sources.erase("s3");
     await again.close();
-    expect(named().filter(({ sql }) => sql.includes("_v1"))).toEqual([]);
-    expect(named()).toHaveLength(now.length);
-    db.close();
+    expect([...versions("older.sqlite").keys()]).toEqual([2]);
+  });
+
+  it.each([1, 3])("keeps its index beside the one of a release with number %i", async (version) => {
+    const [g] = open("both.sqlite");
+    await load(g);
+    const before = await answers(g);
+    await g.close();
+    const held = versions("both.sqlite", { version, alone: false });
+    expect(new Set(held.keys())).toEqual(new Set([2, version]));
+    for (let i = 0; i < 3; i++) {
+      const [again, store] = open("both.sqlite");
+      const inner = store as unknown as { writeWords(ns: string, rows: unknown[]): void };
+      inner.writeWords = () => expect.unreachable("the index is built again");
+      expect(await answers(again)).toEqual(before);
+      await again.close();
+    }
+    expect(versions("both.sqlite")).toEqual(held);
+    const [last] = open("both.sqlite");
+    await last.sources.erase("s3");
+    await last.close();
+    expect(versions("both.sqlite")).toEqual(new Map([...held].map(([v, n]) => [v, n - 1])));
+  });
+
+  it("reads in full when a newer release removed the index of an open graph", async () => {
+    const [g] = open("removed.sqlite");
+    await load(g);
+    const before = await answers(g);
+    expect([...versions("removed.sqlite", { version: 3, alone: true }).keys()]).toEqual([3]);
+    expect(await answers(g)).toEqual(before);
+    await g.insert.text("the quokka policy", { source_id: "late" });
+    expect((await g.search("quokka", { kinds: ["passage"] })).hits).toHaveLength(1);
+    await g.close();
+    const [again, store] = open("removed.sqlite");
+    await sameAsScan(again, store);
+    await again.close();
+    expect([...versions("removed.sqlite").keys()].sort()).toEqual([2, 3]);
+  });
+
+  it("gets a new number when the word rules change", () => {
+    const rules = JSON.parse(
+      readFileSync(new URL("../../tests/fixtures/word_rules.json", import.meta.url), "utf8"),
+    ) as { index: number; digest: string; texts: Array<[string, string]> };
+    const counted = rules.texts.map(([section, text]) => {
+      const [length, counts, order] = passageWords(section, text);
+      return [length, [...counts], [...order]];
+    });
+    const digest = createHash("sha256").update(JSON.stringify(counted)).digest("hex");
+    expect(
+      [WORD_INDEX, digest],
+      "the word rules changed, so files hold an index of the old ones: rename its tables to the next _v number in " +
+        "sqlite.py and sqlite.ts, and set that number and the new digest in tests/fixtures/word_rules.json",
+    ).toEqual([rules.index, rules.digest]);
   });
 
   it.each([3, 65_534, 65_535, 70_000])("packs and unpacks the stem order of %i different words", (words) => {

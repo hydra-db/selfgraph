@@ -276,7 +276,14 @@ same ids and records as every other store.
   read-only file without the index, or with such notes pending, reads every
   chunk. The index adds about 9% to a file with extracted facts, and about 80%
   with `extraction="off"`. Deleting a chunk takes its words out in the same
-  transaction.
+  transaction. The number in the table names changes with the word rules or the
+  layout. A release removes indexes with a lower number only at the moment it
+  builds its own, never later. So when an older release opens the file again,
+  it builds its index once more, and from then on both stay and neither is
+  built again. The next higher number removes them all. A graph that was open
+  when a newer release removed its index reads every chunk until it is opened
+  again, and so does a read-only file with only another number. Release 0.4.0
+  has no word index and reads every chunk; the triggers note what it writes.
 - The file does not shrink after `maintenance.prune`, `drop_namespace`, or
   `sources.erase`: SQLite keeps the freed pages and reuses them for later
   writes. To give the space back, close every graph and process that has the

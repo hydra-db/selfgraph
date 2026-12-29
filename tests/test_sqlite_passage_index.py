@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import pathlib
 import random
 import re
 import sqlite3
@@ -513,28 +514,153 @@ def test_a_scan_gives_what_the_index_gives(tmp_path, monkeypatch, cached):
     run(g.close())
 
 
-def test_a_file_with_the_older_index_layout_is_indexed_anew(tmp_path):
+def add_index(path, version, alone):
+    """Give a file the word index another release of the SDK would, holding every word under a wrong number."""
+    if alone:
+        drop_index(path)
+    conn = sqlite3.connect(path)
+    if alone:
+        conn.execute("DROP INDEX passage_versions_v2")
+    for stmt in sqlite._WORDS:
+        conn.execute(stmt.replace("_v2", version))
+    conn.execute(
+        f"INSERT INTO passage_chunks{version}(ns, id, version, identity, quoted, body, length) SELECT ns, id, "
+        "substr(id, 1, instr(id, ':chunk:') - 1), zeroblob(32), zeroblob(32), randomblob(32), 1 FROM nodes "
+        "WHERE label = 'Chunk'"
+    )
+    conn.execute(f"DELETE FROM passage_chunks{version}_dirty")
+    conn.commit()
+    conn.close()
+
+
+def index_versions(path):
+    conn = sqlite3.connect(path)
+    names = " ".join(n for (n,) in conn.execute("SELECT name FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'"))
+    held = {
+        v: conn.execute(f"SELECT count(*) FROM passage_chunks_v{v}").fetchone()[0]
+        for v in range(1, 4)
+        if f"passage_chunks_v{v}" in names
+    }
+    conn.close()
+    return held
+
+
+def test_a_file_with_an_older_index_is_read_in_full_and_then_indexed_anew(tmp_path):
     path = tmp_path / "g.sqlite"
     g = open_graph(path)
     load(g)
     before = answers(g)
     run(g.close())
-    drop_index(path)
-    conn = sqlite3.connect(path)
-    conn.execute("DROP INDEX passage_versions_v2")
-    for stmt in sqlite._WORDS:
-        conn.execute(stmt.replace("_v2", "_v1"))
-    conn.commit()
-    conn.close()
+    add_index(path, "_v1", alone=True)
+    g = open_graph(path, read_only=True)
+    assert answers(g) == before
+    run(g.close())
+    assert index_versions(path).keys() == {1}
     g = open_graph(path)
     assert answers(g) == before
     assert_same_as_scan(g)
     run(g.sources.erase("s3"))
     run(g.close())
-    conn = sqlite3.connect(path)
-    names = {n for (n,) in conn.execute("SELECT name FROM sqlite_master WHERE name GLOB '*passage_*'")}
-    conn.close()
-    assert names and not [n for n in names if "_v1" in n.replace("_v2", "")]
+    assert index_versions(path).keys() == {2}
+
+
+@pytest.mark.parametrize("version", [1, 3])
+def test_an_older_and_a_newer_release_each_keep_their_own_index(tmp_path, monkeypatch, version):
+    path = tmp_path / "g.sqlite"
+    g = open_graph(path)
+    load(g)
+    before = answers(g)
+    run(g.close())
+    add_index(path, f"_v{version}", alone=False)
+    held = index_versions(path)
+    assert held.keys() == {2, version} and len(set(held.values())) == 1
+    indexed, write = [], SQLiteStore._write_words
+    monkeypatch.setattr(SQLiteStore, "_write_words", lambda *a: indexed.extend(a[2]) or write(*a))
+    for _ in range(3):
+        g = open_graph(path)
+        assert answers(g) == before
+        run(g.close())
+    assert indexed == [] and index_versions(path) == held
+    g = open_graph(path)
+    run(g.sources.erase("s3"))
+    run(g.close())
+    assert index_versions(path) == {v: count - 1 for v, count in held.items()}
+
+
+class NewerStore(SQLiteStore):
+    """The store of a later release, whose word index has the next number."""
+
+    async def initialize(self):
+        with pytest.MonkeyPatch.context() as patch:
+            now, after = f"_v{sqlite._WORD_INDEX}", f"_v{sqlite._WORD_INDEX + 1}"
+            raised = tuple(stmt.replace(now, after) for stmt in sqlite._WORDS)
+            patch.setattr(sqlite, "_WORDS", raised)
+            patch.setattr(sqlite, "_WORD_NAMES", frozenset(name.replace(now, after) for name in sqlite._WORD_NAMES))
+            drops = (stmt.replace(now, after) for stmt in sqlite._WORD_DROPS)
+            patch.setattr(sqlite, "_WORD_DROPS", tuple(dict.fromkeys([*sqlite._WORD_DROPS, *drops])))
+            await super().initialize()
+
+
+def test_a_newer_release_removes_an_older_index_only_when_it_builds_its_own(tmp_path, monkeypatch):
+    path = tmp_path / "g.sqlite"
+    g = open_graph(path)
+    load(g)
+    before = answers(g)
+    run(g.close())
+    built, ensure = [], SQLiteStore._ensure_schema
+
+    def spy(store):
+        had = store._schema_names()
+        names = ensure(store)
+        built.append(sorted(n for n in names - had if re.fullmatch(r"passage_words_v\d", n)))
+        return names
+
+    monkeypatch.setattr(SQLiteStore, "_ensure_schema", spy)
+    seen = []
+    for release in (NewerStore, SQLiteStore, NewerStore, SQLiteStore, NewerStore):
+        store = release(str(path))
+        run(store.initialize())
+        run(store.close())
+        seen.append(sorted(index_versions(path)))
+    assert seen == [[3], [2, 3], [2, 3], [2, 3], [2, 3]]
+    assert built == [["passage_words_v3"], ["passage_words_v2"], [], [], []]
+    g = open_graph(path)
+    assert answers(g) == before
+    run(g.close())
+
+
+def test_a_graph_that_stays_open_reads_in_full_after_a_newer_release_removed_its_index(tmp_path):
+    path = tmp_path / "g.sqlite"
+    g = open_graph(path)
+    load(g)
+    before = answers(g)
+    newer = NewerStore(str(path))
+    run(newer.initialize())
+    run(newer.close())
+    assert index_versions(path).keys() == {3}
+    assert answers(g) == before
+    run(g.insert.text("the quokka policy", source_id="late"))
+    assert [h.passage.text for h in run(g.search("quokka", kinds=["passage"])).hits] == ["the quokka policy"]
+    run(g.sources.erase("late"))
+    assert run(g.search("quokka", kinds=["passage"])).hits == []
+    run(g.close())
+    g = open_graph(path)
+    assert_same_as_scan(g)
+    run(g.close())
+    assert index_versions(path).keys() == {2, 3}
+
+
+def test_the_word_index_gets_a_new_number_when_the_word_rules_change():
+    rules = json.loads((pathlib.Path(__file__).parent / "fixtures" / "word_rules.json").read_text(encoding="utf-8"))
+    counted = [
+        [length, [list(item) for item in counts.items()], array("I", order).tolist()]
+        for length, counts, order, _ in (retrieval.passage_words(*text) for text in rules["texts"])
+    ]
+    digest = hashlib.sha256(json.dumps(counted, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+    assert (sqlite._WORD_INDEX, digest) == (rules["index"], rules["digest"]), (
+        "the word rules changed, so files hold an index of the old ones: rename its tables to the next _v number in "
+        "sqlite.py and sqlite.ts, and set that number and the new digest in tests/fixtures/word_rules.json"
+    )
 
 
 @pytest.mark.parametrize("words", [3, 65_534, 65_535, 65_536, 70_000])
