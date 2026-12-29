@@ -84,7 +84,16 @@ import {
 import { canonicalEntityType, entityTypeSpellings, type ParsedSchema, relationTypeForms } from "./schema.js";
 import { lookupSeeds, typeKeep } from "./seedScan.js";
 import { decodeEntity } from "./serde.js";
-import { definitionIndex, expandTokens, groundedTerms, relationPhrases, schemaForms, spells, stem } from "./terms.js";
+import {
+  definitionIndex,
+  expandTokens,
+  groundedTerms,
+  relationPhrases,
+  schemaForms,
+  spells,
+  stem,
+  stemParts,
+} from "./terms.js";
 import type { RerankTier, SeedTier } from "./tiers.js";
 import { checkOptions, keysOf, requireBool, requireInt, requireList, requireUnit, typeName } from "./validate.js";
 
@@ -3470,14 +3479,14 @@ function blend(order: number[], scores: number[]): number[] {
 /**
  * Cut a passage to the run of whole sentences that holds the most query weight in CUT_TOKENS, the first such run.
  *
- * A line break ends a sentence, unless a line of 40 characters or more goes on with a lowercase letter, a bracket, or inline code.
+ * A line break ends a sentence, unless a line of 40 characters or more goes on with a lowercase letter, a bracket, or inline code. Only a run that starts at a sentence with a query word can weigh the most, or one just before it that weighs the same, so the tokens of other sentences are not counted.
  *
  * @param chunk (Props): the stored chunk.
  * @param idf (ReadonlyMap<string, number>): each query stem's weight, from choosePassages.
  * @param countTokens ((text: string) => number): the token counter.
  * @return ([string, number, number] | null): the cut passage under its section or its own title, and where the run starts and ends in the chunk's text, in characters, or null when the passage is short enough whole.
  */
-function cutPassage(
+export function cutPassage(
   chunk: Props,
   idf: ReadonlyMap<string, number>,
   countTokens: (text: string) => number,
@@ -3486,41 +3495,57 @@ function cutPassage(
   const body = pyStrip(chunk.text as string);
   const title = !chunk.section && body.startsWith("# ") ? body.indexOf("\n") + 1 : 0;
   const section = (chunk.section as string) || pyStrip(body.slice(2, title));
-  const spans: Array<{ start: number; end: number; size: number; stems: string[] }> = [];
+  const parts = [...idf.keys()].flatMap(stemParts);
   const lone = loneTerms(idf.keys());
+  const spans: Array<{ start: number; end: number; size?: number; stems: string[] }> = [];
   let start = title;
   for (const m of [...body.slice(title).matchAll(SENTENCE_BREAK), null]) {
     const end = m === null ? body.length : title + m.index + m[0].length;
     const text = body.slice(start, end);
     if (pyStrip(text)) {
-      const said = stemSet(tokens(codeWords(text)));
-      const stems = [...said].filter((t) => idf.has(t));
-      if (lone.length) stems.push(...loneCounts(lone, said, text, text).map(([t]) => t));
-      spans.push({ start, end, size: countTokens(text), stems });
+      const lower = text.toLowerCase();
+      const stems: string[] = [];
+      if (NON_ASCII.test(text) || parts.some((part) => lower.includes(part))) {
+        const said = stemSet(tokens(codeWords(text)));
+        stems.push(...[...said].filter((t) => idf.has(t)));
+        if (lone.length) stems.push(...loneCounts(lone, said, text, text).map(([t]) => t));
+      }
+      spans.push({ start, end, stems });
     }
     start = end;
   }
-  let best = -1;
-  let run = "";
-  let at = 0;
-  for (let i = 0; i < spans.length; i++) {
+  const reach = (i: number): [weight: number, end: number] => {
     const held = new Set<string>();
     let used = 0;
     let j = i;
-    for (; j < spans.length && (j === i || used + spans[j]!.size <= CUT_TOKENS); j++) {
-      used += spans[j]!.size;
-      for (const t of spans[j]!.stems) held.add(t);
+    for (; j < spans.length; j++) {
+      const span = spans[j]!;
+      span.size ??= countTokens(body.slice(span.start, span.end));
+      if (j > i && used + span.size > CUT_TOKENS) break;
+      used += span.size;
+      for (const t of span.stems) held.add(t);
     }
-    const score = roundScore([...held].sort(comparePy).reduce((sum, t) => sum + idf.get(t)!, 0));
-    if (score <= best) continue;
-    best = score;
-    at = spans[i]!.start;
-    run = body.slice(at, spans[j - 1]!.end);
+    return [roundScore([...held].sort(comparePy).reduce((sum, t) => sum + idf.get(t)!, 0)), j];
+  };
+  let first = 0;
+  let [best, last] = [-1, 0];
+  for (const [i, { stems }] of spans.entries()) {
+    if (!stems.length) continue;
+    const [weight, end] = reach(i);
+    if (weight > best) [first, best, last] = [i, weight, end];
   }
+  if (best < 0) [best, last] = reach(0);
+  while (first && !spans[first - 1]!.stems.length) {
+    const [weight, end] = reach(first - 1);
+    if (weight !== best) break;
+    [first, last] = [first - 1, end];
+  }
+  const at = spans[first]!.start;
+  const run = body.slice(at, spans[last - 1]!.end);
   const quote = pyStrip(run);
   const raw = chunk.text as string;
-  const first = cpLen(raw.slice(0, raw.indexOf(body) + at + run.indexOf(quote)));
-  return [quoted(section, quote), first, first + cpLen(quote)];
+  const from = cpLen(raw.slice(0, raw.indexOf(body) + at + run.indexOf(quote)));
+  return [quoted(section, quote), from, from + cpLen(quote)];
 }
 
 /**

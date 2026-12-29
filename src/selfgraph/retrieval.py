@@ -72,7 +72,16 @@ from .models import (
     TermCoverage,
 )
 from .schema import canonical_entity_type, contradiction_caps, entity_type_spellings, relation_type_forms
-from .terms import definition_index, expand_tokens, grounded_terms, relation_phrases, schema_forms, spells, stem
+from .terms import (
+    definition_index,
+    expand_tokens,
+    grounded_terms,
+    relation_phrases,
+    schema_forms,
+    spells,
+    stem,
+    stem_parts,
+)
 
 _log = logging.getLogger(__name__)
 _Found = TypeVar("_Found")
@@ -3194,7 +3203,8 @@ def _cut_passage(chunk: Mapping[str, Any], weights: Mapping[str, float]) -> tupl
     """Cut a passage to the run of whole sentences that holds the most query weight in _CUT_TOKENS, the first such run.
 
     A line break ends a sentence, unless a line of 40 characters or more goes on with a lowercase letter, a bracket, or
-    inline code.
+    inline code. Only a run that starts at a sentence with a query word can weigh the most, or one just before it that
+    weighs the same, so the tokens of other sentences are not counted.
 
     @param chunk (Mapping[str, Any]): the stored chunk.
     @param weights (Mapping[str, float]): each query stem's weight, from _choose_passages.
@@ -3209,23 +3219,37 @@ def _cut_passage(chunk: Mapping[str, Any], weights: Mapping[str, float]) -> tupl
     ends = [*(m.end() for m in _SENTENCE_BREAK.finditer(body, title)), len(body)]
     spans = [(a, b) for a, b in zip([title, *ends], ends, strict=False) if body[a:b].strip()]
     lone, texts = _lone_terms(weights), [body[a:b] for a, b in spans]
-    words = [_stems(_tokens(_code_words(text))) for text in texts]
-    stems = [w & weights.keys() for w in words]
-    if lone:
-        stems = [held | _lone_counts(lone, w, t, t).keys() for held, w, t in zip(stems, words, texts, strict=True)]
-    sizes = [context_tokens(text) for text in texts]
-    best, chosen = -1.0, (0, 1)
-    for i in range(len(spans)):
+    parts = [part for t in weights for part in stem_parts(t)]
+    stems: list[set[str]] = []
+    for text in texts:
+        low, held = text.lower(), set()
+        if not text.isascii() or any(part in low for part in parts):
+            words = _stems(_tokens(_code_words(text)))
+            held = (words & weights.keys()) | _lone_counts(lone, words, text, text).keys()
+        stems.append(held)
+    sizes: dict[int, int] = {}
+
+    def reach(i: int) -> tuple[float, int]:
+        """Weigh the run that starts at a sentence. @return (tuple[float, int]): its query weight and its end."""
         j, used, held = i, 0, set()
-        while j < len(spans) and (j == i or used + sizes[j] <= _CUT_TOKENS):
+        while j < len(spans):
+            if j not in sizes:
+                sizes[j] = context_tokens(texts[j])
+            if j > i and used + sizes[j] > _CUT_TOKENS:
+                break
             used += sizes[j]
             held |= stems[j]
             j += 1
-        score = round(_sum(weights[t] for t in sorted(held)), _SCORE_DIGITS)
-        if score > best:
-            best, chosen = score, (i, j)
-    run = body[spans[chosen[0]][0] : spans[chosen[1] - 1][1]]
-    start = chunk["text"].index(body) + spans[chosen[0]][0] + len(run) - len(run.lstrip())
+        return round(_sum(weights[t] for t in sorted(held)), _SCORE_DIGITS), j
+
+    starts = [i for i, held in enumerate(stems) if held] or [0]
+    runs = {i: reach(i) for i in starts}
+    first = max(starts, key=lambda i: runs[i][0])
+    best, last = runs[first]
+    while first and not stems[first - 1] and (before := reach(first - 1))[0] == best:
+        first, last = first - 1, before[1]
+    run = body[spans[first][0] : spans[last - 1][1]]
+    start = chunk["text"].index(body) + spans[first][0] + len(run) - len(run.lstrip())
     return _quoted(section, run.strip()), start, start + len(run.strip())
 
 
