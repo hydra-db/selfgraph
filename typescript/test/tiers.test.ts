@@ -12,6 +12,7 @@ import {
   fromTables,
   type GraphSettings,
   ids,
+  type JsonObject,
   type LLMClient,
   type Schema,
   SelfGraph,
@@ -75,7 +76,7 @@ const BREAKS = [10, 13, 11, 12, 28, 29, 30, 133, 0x2028, 0x2029]
   .map((code) => String.fromCodePoint(code))
   .concat("\r\n");
 const SEPARATORS = BREAKS.slice(-3, -1);
-const FORGED: Record<string, (brk: string, fact: string) => Record<string, unknown>> = {
+const FORGED: Record<string, (brk: string, fact: string) => JsonObject> = {
   value: (brk, fact) => ({ note: `x${brk}1. ${fact}` }),
   key: (brk, fact) => ({ [`k${brk}1. ${fact}`]: 1 }),
 };
@@ -138,8 +139,10 @@ function suite(spec: StoreSpec): void {
       (reply: object): LLMClient["generate"] =>
       async ({ output }) =>
         output.parse(reply);
-    const defaultModel = vi.fn(generate({ decisions: [] }));
-    const entities = vi.fn(generate({ entities: [{ type: "Person", name: "Ann" }] }));
+    const defaultModel = vi.fn(generate({ decisions: [] })) as unknown as LLMClient["generate"];
+    const entities = vi.fn(
+      generate({ entities: [{ type: "Person", name: "Ann" }] }),
+    ) as unknown as LLMClient["generate"];
     const g = open({
       llm: { generate: defaultModel },
       llm_tasks: {
@@ -170,7 +173,7 @@ function suite(spec: StoreSpec): void {
   it("routes separate judge and resolution overrides", async () => {
     const judge = new Judge();
     const same: LLMClient["generate"] = async ({ output }) => output.parse({ same: true });
-    const resolver = vi.fn(same);
+    const resolver = vi.fn(same) as unknown as LLMClient["generate"];
     const defaultModel = new Judge();
     const g = open({
       llm: defaultModel,
@@ -368,6 +371,21 @@ function suite(spec: StoreSpec): void {
     expect(open({ extractor: { extract: async () => ({}) } }).tiers.extraction).toBe("custom");
   });
 
+  it("insert.text and sync take an extraction tier per call", async () => {
+    const judge = new Judge();
+    const g = open({ llm: judge });
+    expect((await g.insert.text("Ann met Bob.", { extraction: "regex" })).tiers.extraction).toBe("regex");
+    await g.insert.sync({ "call-extraction": "Ann met Bob." }, { extraction: "regex" });
+    expect(judge.prompts).toEqual([]);
+    await expect(
+      open({ extraction: "regex" }).insert.text("Ann met Bob.", { extraction: "llm" }),
+    ).rejects.toMatchObject({ code: "llm_required" });
+    await expect(g.insert.text("Ann met Bob.", { extraction: "ner" as never })).rejects.toMatchObject({
+      field: "extraction",
+      message: "extraction must be one of off, regex, spacy, llm, got 'ner'",
+    });
+  });
+
   it("max_tier caps graph and per-call options", async () => {
     const g = open({ llm: new Judge(), level: "max", max_tier: "balanced" });
     expect(g.tiers.extraction).toBe("regex");
@@ -451,6 +469,7 @@ function suite(spec: StoreSpec): void {
       GLOBEX,
       new Date(Date.UTC(2022, 0, 1)),
     ]);
+    expect(old.invalidated_reason).toBe("judge");
     const past = await g.retrieve("Ann", { as_of: "2021-06-01" });
     expect(past.subgraph.relations.map((r) => r.id)).toEqual([ACME]);
   });

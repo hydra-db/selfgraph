@@ -421,7 +421,7 @@ def test_hosts_with_different_extraction_settings_warn_once_per_sync():
     back = run(custom.insert.sync(sources))
     assert [w.message for w in back.warnings if w.code == "extraction_settings_changed"] == [
         "extracted 2 source(s) with unchanged text again because they were last extracted with tier 'regex' or other "
-        "chunking or LLM settings and this sync runs tier 'custom'; hosts that sync one graph with different "
+        "chunking, spaCy model, or LLM settings and this sync runs tier 'custom'; hosts that sync one graph with different "
         "extraction settings extract it all again on every sync"
     ]
 
@@ -751,6 +751,42 @@ def test_a_decision_with_a_dropped_actor_is_dropped_and_the_stored_one_stays_whi
     run(g.insert.sync({"notes.md": "The lead owns the project."}))
     [gone] = run(g.decisions.list()).items
     assert (gone.id, gone.status) == (stored.id, "reversed")
+
+
+def test_sync_stores_each_sources_event_time_and_metadata():
+    counter = CountingExtractor()
+    g = fresh_graph("sync-per-source", extractor=counter)
+    times, meta = {"a": "2020-01-02"}, {"a": {"author": "ann"}, "b": {"author": "bob"}}
+    res = run(g.insert.sync({"a": "x R y", "b": "y R z"}, event_time=times, metadata=meta))
+    version = res.sources[0].source_version
+    stored = run(g.store.get_node(g.namespace, "SourceVersion", version))
+    assert stored["event_time"].startswith("2020-01-02T00:00:00") and stored["metadata_json"] == '{"author": "ann"}'
+    assert res.sources[0].result.relations[0].event_time.year == 2020
+    assert statuses(run(g.insert.sync({"a": "x R y", "b": "y R z"}, event_time=times, metadata=meta))) == {
+        "a": "unchanged",
+        "b": "unchanged",
+    }
+    moved = run(g.insert.sync({"a": "x R y", "b": "y R z"}, event_time={"a": "2021-01-01"}, metadata=meta))
+    assert statuses(moved) == {"a": "updated", "b": "unchanged"}
+    ann, cy = {"a": meta["a"]}, {"a": {"author": "cy"}}
+    for given, status in (
+        ({"event_time": {"a": "2021-01-01"}, "metadata": ann}, "unchanged"),
+        ({"event_time": {"a": "2021-01-01"}}, "unchanged"),
+        ({"metadata": cy}, "updated"),
+        ({"metadata": cy}, "unchanged"),
+        ({}, "unchanged"),
+        ({"event_time": times, "metadata": ann}, "updated"),
+        ({"event_time": times, "metadata": ann}, "unchanged"),
+    ):
+        again = run(g.insert.sync({"a": "x R y"}, **given))
+        assert (statuses(again), [w.code for w in again.warnings]) == ({"a": status}, [])
+    calls = counter.calls
+    for _ in range(2):
+        run(g.insert.text("x R y", source_id="a", metadata={"author": "dee"}))
+        assert counter.calls == calls + 1
+    with pytest.raises(ValidationError, match="metadata names sources that sources does not: c") as raised:
+        run(g.insert.sync({"a": "x R y"}, metadata={"c": {}}))
+    assert raised.value.field == "metadata"
 
 
 def test_line_endings_and_a_bom_keep_one_source_version():

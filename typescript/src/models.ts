@@ -18,6 +18,7 @@ import {
   requireNoControl,
   requireUnit,
   suggestKey,
+  typeName,
 } from "./validate.js";
 
 export type JsonValue =
@@ -28,6 +29,9 @@ export type JsonValue =
   | JsonValue[]
   | readonly JsonValue[]
   | { [key: string]: JsonValue };
+
+/** Some settings of T, where an undefined one counts as not given. */
+export type Given<T> = { [K in keyof T]?: T[K] | undefined };
 
 export type DeepReadonly<T> = T extends Date
   ? T
@@ -53,23 +57,27 @@ export const DEFAULT_STATUS: Status = "completed";
 
 export const LLM_DEFAULTS = { temperature: 0, max_retries: 3, timeout: 120, concurrency: 4, max_tokens: 8192 } as const;
 
-export const DateTimeInput = z.union([z.date(), z.string()]).transform((value, ctx) => {
-  if (value instanceof Date) {
-    if (Number.isNaN(value.getTime())) {
-      ctx.addIssue({ code: "custom", message: "invalid date" });
+export const DateTimeInput = z
+  .union([z.date(), z.string()], {
+    error: (issue) => `expected an ISO 8601 string or a datetime, got ${typeName(issue.input)}`,
+  })
+  .transform((value, ctx) => {
+    if (value instanceof Date) {
+      if (Number.isNaN(value.getTime())) {
+        ctx.addIssue({ code: "custom", message: "invalid date" });
+        return z.NEVER;
+      }
+      return value;
+    }
+    try {
+      const parsed = parseIso(value);
+      toIso(parsed);
+      return parsed;
+    } catch {
+      ctx.addIssue({ code: "custom", message: `Invalid ISO 8601 string: ${JSON.stringify(value)}` });
       return z.NEVER;
     }
-    return value;
-  }
-  try {
-    const parsed = parseIso(value);
-    toIso(parsed);
-    return parsed;
-  } catch {
-    ctx.addIssue({ code: "custom", message: `Invalid ISO 8601 string: ${JSON.stringify(value)}` });
-    return z.NEVER;
-  }
-});
+  });
 export type DateTimeInput = z.input<typeof DateTimeInput>;
 
 const nullable = <T extends z.ZodType>(schema: T) => schema.nullish().transform((v) => v ?? null);
@@ -79,7 +87,12 @@ const optNumber = nullable(z.number());
 const optUnit = nullable(z.custom<number>((value) => typeof value === "number", { error: "Expected number" }));
 export const optInt = nullable(z.number().int());
 const optDate = nullable(DateTimeInput);
-const props = <V extends z.ZodType<JsonValue>>(label: string, values?: V) =>
+/** Any defined value, left to requireCleanJson, so a property takes what entities.update takes, a bigint included. */
+const PropertyValue = z.custom<JsonValue>((value) => value !== undefined);
+const props = <V extends z.ZodType<JsonValue, JsonValue> = z.ZodType<JsonValue, JsonValue>>(
+  label: string,
+  values?: V,
+) =>
   z.preprocess(
     (value: Record<string, z.input<V>> | undefined) => {
       rejectProtoKeys(value);
@@ -87,7 +100,7 @@ const props = <V extends z.ZodType<JsonValue>>(label: string, values?: V) =>
       return value;
     },
     z
-      .record(z.string(), values ?? (JsonValue as unknown as V))
+      .record(z.string(), values ?? (PropertyValue as unknown as V))
       .default({})
       .transform((value) => {
         requireCleanJson(label, value);
@@ -204,6 +217,8 @@ export interface StatusChange {
   at: Date;
 }
 
+export type EndReason = "ended" | "superseded" | "judge" | "source";
+
 export interface Relation {
   /** Warnings this write call raised; empty when the record is read back. */
   warnings: InsertWarning[];
@@ -235,6 +250,8 @@ export interface Relation {
   invalidated_by: string | null;
   /** When the retirement was written. */
   invalidated_known_at: Date | null;
+  /** Why this version was retired: ended by hand, superseded by a rival, retired by the LLM judge, or no longer stated by its source; null while not retired. */
+  invalidated_reason: EndReason | null;
   /** The last stored relevance score; null until maintenance decay runs. */
   relevance: number | null;
   /** When relevance was stored. */
@@ -247,6 +264,18 @@ export interface Relation {
   certifications: Certification[];
   /** Earlier event times this version had, oldest first. */
   corrections: Correction[];
+}
+
+export interface PropertyChange {
+  /** The value before, or null when the key was not set. */
+  old: JsonValue;
+  /** The value after, or null when the key was removed. */
+  new: JsonValue;
+}
+
+export interface RevisedRelation extends Relation {
+  /** Each property key whose value differs from the previous revision; null when that is not stored. */
+  changes: Record<string, PropertyChange> | null;
 }
 
 export interface CorrectedRelation {
@@ -293,8 +322,15 @@ export interface Preference {
   invalidated_by: string | null;
   /** When the retirement was written. */
   invalidated_known_at: Date | null;
+  /** Why this version was retired: ended by hand, superseded by a rival, retired by the LLM judge, or no longer stated by its source; null while not retired. */
+  invalidated_reason: EndReason | null;
   /** Earlier event times this version had, oldest first. */
   corrections: Correction[];
+}
+
+export interface RevisedPreference extends Preference {
+  /** Each property key whose value differs from the previous revision; null when that is not stored. */
+  changes: Record<string, PropertyChange> | null;
 }
 
 export interface CorrectedPreference {
@@ -408,12 +444,20 @@ export interface MergeRecord {
   reason: string;
   /** How sure the resolver was, from 0 to 1. */
   confidence: number;
+  /** The two names or aliases, the external id, or the id that matched; empty for a manual merge. */
+  matched: string[];
+  /** Why the merge was made by hand, as given to entities.merge. */
+  note: string | null;
+  /** Who made the merge by hand, as given to entities.merge. */
+  actor: string | null;
   /** The first source that caused the merge. */
   source_id: string | null;
   /** Every source that caused the merge. */
   source_ids: string[];
   /** The aliases the merge added to the survivor. */
   added_aliases: string[];
+  /** The survivor's aliases the merge respelled with a capital letter. */
+  replaced_aliases: string[];
   /** The external id keys the merge added to the survivor. */
   added_external_ids: string[];
   /** The property keys the merge added to the survivor. */
@@ -487,8 +531,22 @@ export interface Tombstone {
   to_entity: string | null;
 }
 
+export interface EntityUpdate {
+  /** The entity id. */
+  id: string;
+  /** The entity type. */
+  type: string;
+  /** The display name. */
+  name: string;
+  /** When the edit was written. */
+  at: Date;
+  /** Each property key the edit changed. */
+  changes: Record<string, PropertyChange>;
+}
+
 export const TIMELINE_CHANGES = [
   "entity_created",
+  "entity_updated",
   "relation_added",
   "relation_revised",
   "relation_retired",
@@ -510,7 +568,7 @@ export type TimelineChange = (typeof TIMELINE_CHANGES)[number];
 export interface TimelineEvent {
   at: Date;
   change: TimelineChange;
-  record: Entity | Relation | Preference | DecisionTrace | MergeRecord | SourceVersion | Tombstone;
+  record: Entity | EntityUpdate | Relation | Preference | DecisionTrace | MergeRecord | SourceVersion | Tombstone;
 }
 
 export interface GraphDiff {
@@ -518,12 +576,13 @@ export interface GraphDiff {
   until: Date;
   relations_added: Relation[];
   relations_retired: Relation[];
-  relations_revised: Relation[];
+  relations_revised: RevisedRelation[];
   entities_created: Entity[];
+  entities_updated: EntityUpdate[];
   relations_certified: Relation[];
   relations_uncertified: Relation[];
   preferences_added: Preference[];
-  preferences_revised: Preference[];
+  preferences_revised: RevisedPreference[];
   preferences_retired: Preference[];
   decisions_created: DecisionTrace[];
   decisions_updated: DecisionTrace[];
@@ -595,6 +654,8 @@ export interface InsertResult {
   status: Outcome;
   /** Per record kind, how many records were created, updated, or unchanged. */
   outcomes: Record<string, Record<Outcome, number>>;
+  /** The input_tokens and output_tokens of the LLM calls, when the provider reported them. */
+  usage: Record<string, number> | null;
 }
 
 export type SyncStatus = "unchanged" | "added" | "updated" | "removed" | "failed";
@@ -680,7 +741,7 @@ export interface UnmergeResult {
   decisions: DecisionTrace[];
 }
 
-export interface Page<T> {
+export interface Page<T> extends Iterable<T>, Pick<readonly T[], "length"> {
   /** The records on this page. */
   items: T[];
   /** The cursor of the next page; null on the last page. */
@@ -705,12 +766,42 @@ export interface SourceEraseResult extends DeleteResult {
   evidence: number;
 }
 
+export interface EntityLabel {
+  /** The entity type. */
+  type: string;
+  /** The display name. */
+  name: string;
+}
+
+export interface RelationLabel {
+  /** The id of the entity the relation starts at. */
+  from_entity: string;
+  /** The relation type. */
+  type: string;
+  /** The id of the entity the relation ends at. */
+  to_entity: string;
+}
+
+export type PruneCriterion = "min_relevance" | "older_than" | "orphaned" | "retired_before" | "endpoint";
+
+export interface PrunedEntity extends EntityLabel {
+  /** The criteria the entity matched. */
+  matched: PruneCriterion[];
+}
+
+export interface PrunedRelation extends RelationLabel {
+  /** The criteria the relation matched; endpoint when it goes with a removed entity. */
+  matched: PruneCriterion[];
+}
+
 export interface DecayResult {
   dry_run: boolean;
   half_life_days: number;
   now: Date;
   entities: Record<string, number>;
   relations: Record<string, number>;
+  entity_details: Record<string, EntityLabel>;
+  relation_details: Record<string, RelationLabel>;
   updated_entities: number;
   updated_relations: number;
 }
@@ -727,6 +818,10 @@ export interface PruneResult {
   merge_ids: string[];
   /** Each relation that keeps its newest version with how many older versions retired_before removes. */
   retired_versions: Record<string, number>;
+  /** The name, type, and matched criteria of each entity removed. */
+  entity_details: Record<string, PrunedEntity>;
+  /** The endpoints, type, and matched criteria of each relation removed. */
+  relation_details: Record<string, PrunedRelation>;
   /** The delete counts; absent on a dry run. */
   deleted?: DeleteResult;
   note: string | null;
@@ -756,6 +851,7 @@ export interface MigrateAttributesResult {
   dry_run: boolean;
   entities: number;
   conflicts: string[];
+  warnings: InsertWarning[];
 }
 
 export interface RenameTypeResult {
@@ -778,6 +874,7 @@ export interface RetypeResult {
   relations: number;
   preferences: number;
   decisions: number;
+  new_ids: Record<string, string>;
   warnings: InsertWarning[];
 }
 
@@ -845,7 +942,11 @@ const EntityInputObject = z.strictObject({
   properties: props("entity property and external id"),
 });
 export const EntityInput = z.preprocess(
-  (value: Omit<z.input<typeof EntityInputObject>, "type"> & { type?: string }) => {
+  (
+    value:
+      | z.input<typeof EntityInputObject>
+      | (Omit<z.input<typeof EntityInputObject>, "id" | "type"> & { id: string; type?: string | undefined }),
+  ) => {
     if (isPlainObject(value) && value.type === undefined && typeof value.id === "string") {
       const id = canonicalEntityId(value.id);
       return { ...value, type: id.slice(0, id.indexOf(":")) };
@@ -967,6 +1068,7 @@ export const Extraction = z.strictObject({
   preferences: z.array(PreferenceInput).default([]),
   decisions: z.array(DecisionTraceInput).default([]),
   extraction_fingerprint: nullable(z.string()),
+  exported_at: optDate,
 });
 export type Extraction = DeepReadonly<z.input<typeof Extraction>>;
 export type ParsedExtraction = z.output<typeof Extraction>;
@@ -1085,12 +1187,20 @@ export class SecretStr {
   }
 }
 
+const unwrapSecret = (v: string | SecretStr) => (v instanceof SecretStr ? v.getSecretValue() : v);
 const optSecret = nullable(
   z
-    .preprocess((v: string | SecretStr) => (v instanceof SecretStr ? v.getSecretValue() : v), z.string())
+    .preprocess(unwrapSecret, z.string())
     .refine((v) => v !== MASK, "the masked placeholder is not a key; pass the real key")
     .transform((v) => new SecretStr(v)),
 );
+const secretHeaders = z
+  .record(z.string(), z.preprocess(unwrapSecret, z.string()))
+  .refine(
+    (headers) => !Object.values(headers).includes(MASK),
+    "the masked placeholder is not a header value; pass the real value",
+  )
+  .transform((headers) => Object.fromEntries(Object.entries(headers).map(([k, v]) => [k, new SecretStr(v)])));
 
 export const LLMConfig = z
   .strictObject({
@@ -1103,6 +1213,9 @@ export const LLMConfig = z
     timeout: z.number().positive().nullable().default(LLM_DEFAULTS.timeout),
     concurrency: z.number().int().min(1).default(LLM_DEFAULTS.concurrency),
     max_tokens: z.number().int().min(1).nullable().default(null),
+    requests_per_minute: z.number().int().min(1).nullable().default(null),
+    extra_headers: secretHeaders.nullable().default(null),
+    extra_body: z.record(z.string(), z.unknown()).nullable().default(null),
   })
   .superRefine((config) => {
     requireMatchingPrefix(config.provider, config.model, config.base_url);
@@ -1185,7 +1298,7 @@ export type CitationEvidence =
 
 type CitationRecord = Pick<ContextEvidence, "n" | "text"> & Partial<Pick<ContextEvidence, "kind" | "id">>;
 
-export type ContextLabel = "certified" | "conflict" | "unsourced" | "via_hub" | "reversed";
+export type ContextLabel = "certified" | "conflict" | "unsourced" | "via_hub" | "reversed" | "superseded";
 
 export interface ContextRecord {
   kind: ContextEvidence["kind"];
@@ -1214,8 +1327,11 @@ export interface RelationConflict {
   relations: string[];
 }
 
+export type RetrievalReason = "empty_graph" | "no_terms" | "stored_later" | "no_seeds_matched" | "no_visible_context";
+export type SearchReason = "empty_graph" | "no_terms" | "no_matches";
+
 export interface RetrievalResult {
-  reason: string | null;
+  reason: RetrievalReason | null;
   query: string;
   strategy: string;
   seeds: RetrievalSeed[];
@@ -1228,12 +1344,19 @@ export interface RetrievalResult {
   conflicts: RelationConflict[];
   truncated?: boolean;
   similar?: string[];
+  /** Tokens in context, by the same count as budget_tokens. */
+  context_tokens: number;
+  /** Context records the budget left out. */
+  omitted_records: number;
+  /** True when max_nodes stopped the walk with more entities to reach. */
+  max_nodes_reached?: boolean;
 }
 
 export interface UnsupportedSentence {
   sentence: string;
   cited: number[];
   missing: string[];
+  closest: number | null;
 }
 
 export interface CitationReport {
@@ -1261,7 +1384,7 @@ export interface SearchHit {
 }
 
 export interface SearchResult {
-  reason: string | null;
+  reason: SearchReason | null;
   query: string;
   hits: SearchHit[];
   tiers: Record<string, string>;
@@ -1308,6 +1431,28 @@ export interface ChangeImpactResult {
   truncated: boolean;
 }
 
+export interface UnusedFunction {
+  entity: Entity;
+  unresolved_calls: number;
+}
+
+export interface UnusedResult {
+  unused: UnusedFunction[];
+  truncated: boolean;
+}
+
+export interface ReachedEndpoint {
+  endpoint: Entity;
+  handler: Entity;
+  distance: number;
+}
+
+export interface EndpointsResult {
+  start: Entity;
+  endpoints: ReachedEndpoint[];
+  truncated: boolean;
+}
+
 export interface PathStep {
   relation: Relation;
   direction: "out" | "in";
@@ -1327,6 +1472,7 @@ export interface TermCoverage {
   status: "entity" | "type" | "definition" | "relation" | "property" | "passage" | "value" | "schema_only" | "missing";
   matches: string[];
   certified: boolean;
+  matched: "name" | "alias" | null;
 }
 
 export interface MatchedValue {
@@ -1337,8 +1483,17 @@ export interface MatchedValue {
 }
 
 export interface MissingInformation {
-  reason: "no_terms" | "not_stored" | "schema_only" | "not_connected" | "hub_only" | "no_shared_passage";
+  reason:
+    | "no_terms"
+    | "not_stored"
+    | "stored_later"
+    | "schema_only"
+    | "not_connected"
+    | "hub_only"
+    | "no_shared_passage"
+    | "empty_graph";
   terms: string[];
+  suggestion: string | null;
 }
 
 export interface AmbiguousEntity {
@@ -1359,6 +1514,7 @@ export interface AnswerabilityReport {
   terms: TermCoverage[];
   missing: string[];
   connected: boolean;
+  hops: number | null;
   hub_only: string[][];
   matched_values: MatchedValue[];
   missing_information: MissingInformation[];
@@ -1382,6 +1538,7 @@ export interface LintIssue {
     | "unresolved_placeholder"
     | "missing_trgm_index"
     | "similar_namespace";
+  severity: "error" | "warning" | "info";
   count: number;
   sample: string[];
 }
@@ -1394,6 +1551,7 @@ export interface Readiness {
   error: string | null;
   error_code: string | null;
   has_schema: boolean;
+  tiers: Record<string, string>;
   counts: ReadinessCounts | null;
   lint: LintIssue[];
 }
@@ -1412,6 +1570,12 @@ export interface NamespaceInfo {
   namespace: string;
   entities: number;
   relations: number;
+  relation_history: number;
+  preferences: number;
+  preference_history: number;
+  decisions: number;
+  sources: number;
+  passages: number;
 }
 
 export interface DropNamespaceResult {

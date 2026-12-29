@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import date
 from functools import partial
 from typing import TYPE_CHECKING, Any, cast
@@ -38,16 +39,17 @@ from .models import (
     as_input,
     check_options,
 )
-from .provenance import check_quotes, version_fields
+from .provenance import applied_fields, check_quotes, version_fields
 from .resolution import EntityResolver, ResolverMode
 from .schema import ContradictionMode, Schema, SchemaMode, as_schema, require_schema_for_mode
+from .tiers import ExtractionTier
 
 if TYPE_CHECKING:
     from .client import SelfGraph
 
 __all__ = ["Insert"]
 
-_log = logging.getLogger("selfgraph")
+_log = logging.getLogger(__name__)
 _STOPS_SYNC = frozenset({"llm_auth_failed", "llm_model_not_found", "missing_package"})
 
 
@@ -76,6 +78,7 @@ class Insert:
         schema_mode: SchemaMode | None = None,
         resolver: EntityResolver | ResolverMode | None = None,
         contradiction: ContradictionMode | None = None,
+        extraction: ExtractionTier | None = None,
         replace_source: bool = False,
         chunking: Chunking = "tokens",
         chunk_size: int | None = None,
@@ -86,7 +89,7 @@ class Insert:
         restate: bool = True,
         **options: Unpack[_NoOptions],
     ) -> InsertResult:
-        """Extract and upsert text facts; content.upsert_text is the noun path and insert.text its compatibility alias.
+        """Extract and upsert text facts; content.upsert_text and insert.upsert_text are aliases of insert.text.
 
         With replace_source, the text is the new content of source_id: every current relation that only older
         versions of the source stated, and that this text no longer yields, is retired (invalidated_at set, nothing
@@ -107,6 +110,7 @@ class Insert:
             schema_mode: How to handle facts outside the schema, defaulting to the graph's mode.
             resolver: Entity matching policy, defaulting to the graph's policy.
             contradiction: Conflict handling policy, defaulting to the graph's policy.
+            extraction: "off", "regex", "spacy", or "llm" for this call, defaulting to the graph's tier.
             replace_source: treat the text as a replacement of source_id's earlier versions.
             chunking: "tokens", or "markdown" to split on headings and keep each chunk's section.
             chunk_size: the maximum tokens per chunk, None for 512. A size other than the default makes the text a
@@ -140,6 +144,7 @@ class Insert:
                 "schema_mode",
                 "resolver",
                 "contradiction",
+                "extraction",
                 "replace_source",
                 "chunking",
                 "chunk_size",
@@ -163,6 +168,7 @@ class Insert:
                 schema_mode=schema_mode,
                 resolver=resolver,
                 contradiction=contradiction,
+                extraction=extraction,
                 replace_source=replace_source,
                 chunking=chunking,
                 facts=facts,
@@ -195,6 +201,7 @@ class Insert:
         schema_mode: SchemaMode | None = None,
         resolver: EntityResolver | ResolverMode | None = None,
         contradiction: ContradictionMode | None = None,
+        extraction: ExtractionTier | None = None,
         replace_source: bool = False,
         chunking: Chunking = "tokens",
         facts: Extraction | Mapping[str, Any] | None = None,
@@ -215,6 +222,8 @@ class Insert:
         """
         if resolver is not None:
             self._c._resolver_for(resolver)
+        if extraction is not None:
+            self._c._extraction_passes(extraction)
         if not isinstance(text, str):
             raise ValidationError(f"text must be a string, got {type_name(text)}")
         if _unstorable(text):
@@ -260,8 +269,14 @@ class Insert:
             given, missed = check_quotes(given, source_id, text, chunking, sizes)
             tier = fingerprint = None
             if given.extraction_fingerprint is not None:
-                extractor = self._c._build_extractor(
-                    None, None, schema=active_schema, source_id=source_id, chunking=chunking, sizes=sizes
+                extractor = await self._c._build_extractor(
+                    None,
+                    None,
+                    schema=active_schema,
+                    source_id=source_id,
+                    chunking=chunking,
+                    sizes=sizes,
+                    extraction=extraction,
                 )
                 tier = self._tier(extractor)
                 fingerprint = _fingerprint(extractor, tier, chunking, sizes)
@@ -287,8 +302,14 @@ class Insert:
                 fingerprint=fingerprint,
                 sizes=sizes,
             )
-        extractor = self._c._build_extractor(
-            instructions, prompts, schema=active_schema, source_id=source_id, chunking=chunking, sizes=sizes
+        extractor = await self._c._build_extractor(
+            instructions,
+            prompts,
+            schema=active_schema,
+            source_id=source_id,
+            chunking=chunking,
+            sizes=sizes,
+            extraction=extraction,
         )
         tier = self._tier(extractor)
         fingerprint = _fingerprint(extractor, tier, chunking, sizes)
@@ -296,7 +317,7 @@ class Insert:
             version = text_version_id(source_id, text, sizes)
             current, stored = await self._version(source_id, version)
             held = current == [version] if replace_source else version in current
-            same = all(stored.get(k) == v for k, v in version_fields(metadata, event_time).items())
+            same = version_fields(metadata, event_time) == applied_fields(stored)
             if held and same and _fresh(stored, fingerprint):
                 return _unchanged(source_id, version, await self._kept(source_id) if replace_source else None)
         document = ParsedDocument(text=text, media_type="text/plain", metadata=dict(metadata or {}))
@@ -350,7 +371,7 @@ class Insert:
         @return (tuple[Extraction, list[InsertWarning], list[HeldFact]] | None): the facts, the extraction warnings,
             and the facts held for their quote, or None when the graph has no LLM extraction.
         """
-        extractor = self._c._build_extractor(None, None, source_id=source_id)
+        extractor = await self._c._build_extractor(None, None, source_id=source_id)
         if not isinstance(extractor, LLMExtractor):
             return None
         facts = await self._extract(extractor, ParsedDocument(text=text, media_type="text/plain", metadata={}))
@@ -403,12 +424,15 @@ class Insert:
         schema_mode: SchemaMode | None = None,
         resolver: EntityResolver | ResolverMode | None = None,
         contradiction: ContradictionMode | None = None,
+        extraction: ExtractionTier | None = None,
         chunking: Chunking = "tokens",
         chunk_size: int | None = None,
         chunk_overlap: int | None = None,
         force: bool = False,
         redact: Redact | None = None,
         dry_run: bool = False,
+        event_time: Mapping[str, date | str] | None = None,
+        metadata: Mapping[str, dict[str, JsonValue]] | None = None,
         **options: Unpack[_NoOptions],
     ) -> SyncResult:
         """Sync a set of text sources into the graph, extracting only the sources whose text or extraction changed.
@@ -425,7 +449,8 @@ class Insert:
         would hit (llm_auth_failed, llm_model_not_found, missing_package) stops the sync and is raised once. With a
         path, remove_missing also retires nothing, with a folder_conflict warning, while a source it would retire was
         synced from another directory that still exists. Sources whose text is unchanged but whose extraction settings
-        changed add one extraction_settings_changed warning. The fact_retired_by_source warnings of a source are
+        changed add one extraction_settings_changed warning. A source given an event_time or metadata that differs from
+        the one it was last inserted with is not unchanged. The fact_retired_by_source warnings of a source are
         counted in one, and its source_diff lists the retired relations.
 
         Args:
@@ -439,12 +464,15 @@ class Insert:
             schema_mode: How to handle facts outside the schema, defaulting to the graph's mode.
             resolver: Entity matching policy, defaulting to the graph's policy.
             contradiction: Conflict handling policy, defaulting to the graph's policy.
+            extraction: "off", "regex", "spacy", or "llm" for this call, defaulting to the graph's tier.
             chunking: how a changed source is chunked, as insert.text takes it.
             chunk_size: the maximum tokens per chunk of a changed source, as insert.text takes it.
             chunk_overlap: the tokens consecutive chunks share, as insert.text takes it.
             force: extract every given source again, even when its text and extraction settings are unchanged.
             redact: how each text is masked before it is hashed, stored, or sent to the LLM, as insert.text takes it.
             dry_run: report the status each source would get, with no extraction and no write.
+            event_time: each source id with the default event time of its facts, as insert.text takes it.
+            metadata: each source id with the extra properties to store on its source, as insert.text takes it.
 
         Returns:
             each source's status with its insert result or source diff, and every warning.
@@ -462,16 +490,23 @@ class Insert:
                 "schema_mode",
                 "resolver",
                 "contradiction",
+                "extraction",
                 "chunking",
                 "chunk_size",
                 "chunk_overlap",
                 "force",
                 "redact",
                 "dry_run",
+                "event_time",
+                "metadata",
             ],
         )
         if not isinstance(sources, Mapping):
             raise ValidationError(f"sources must be a mapping of source id to text, got {type_name(sources)}")
+        times = {k: parse_time(v, f"event_time[{k!r}]") for k, v in _per_source("event_time", event_time, sources)}
+        extras = {
+            k: _require_json_mapping(f"metadata[{k!r}]", v) for k, v in _per_source("metadata", metadata, sources)
+        }
         _require_bool("remove_missing", remove_missing)
         if folder is not None:
             _require_str("folder", folder)
@@ -489,10 +524,14 @@ class Insert:
         instructions = as_input(ExtractionInstructions, instructions, "instructions")
         prompts = as_input(ExtractionPrompts, prompts, "prompts")
         active = as_schema(schema)
-        extractor = self._c._build_extractor(instructions, prompts, schema=active, chunking=chunking, sizes=sizes)
-        tier = self._tier(extractor)
-        fingerprint = _fingerprint(extractor, tier, chunking, sizes)
-        async with self._c._writing():
+        async with self._c._writing(checks=True):
+            extractor = await self._c._build_extractor(
+                instructions, prompts, schema=active, chunking=chunking, sizes=sizes, extraction=extraction
+            )
+            tier = self._tier(extractor)
+            fingerprint = _fingerprint(extractor, tier, chunking, sizes)
+            async with self._c._writing():
+                pass
             ns = self._c.namespace
             synced: list[SyncedSource] = []
             warnings: list[InsertWarning] = []
@@ -515,7 +554,12 @@ class Insert:
                 version = text_version_id(source_id, masked, sizes)
                 current, stored = await self._version(source_id, version)
                 same = current == [version]
-                if same and _fresh(stored, fingerprint) and not force:
+                fields, applied = version_fields(extras.get(source_id), times.get(source_id)), applied_fields(stored)
+                matches = all(
+                    source_id not in given_for or fields[key] == applied[key]
+                    for key, given_for in (("event_time", times), ("metadata_json", extras))
+                )
+                if same and _fresh(stored, fingerprint) and not force and matches:
                     synced.append(SyncedSource(source_id=source_id, status="unchanged", source_version=version))
                     continue
                 if dry_run:
@@ -527,12 +571,15 @@ class Insert:
                     result = await self._text(
                         text,
                         source_id=source_id,
+                        event_time=times.get(source_id),
+                        metadata=extras.get(source_id),
                         instructions=instructions,
                         prompts=prompts,
                         schema=schema,
                         schema_mode=schema_mode,
                         resolver=resolver,
                         contradiction=contradiction,
+                        extraction=extraction,
                         replace_source=True,
                         chunking=chunking,
                         restated=same,
@@ -561,10 +608,11 @@ class Insert:
                 )
                 retired = len(result.source_diff.retired) if result.source_diff else 0
                 warnings.extend(_retired(source_id, result.warnings, retired, "no longer states them"))
-                if same and not force and not stored.get("incomplete") and stored.get("extraction_fingerprint"):
-                    changed.append(stored["extraction_fingerprint"])
+                before = stored.get("extraction_fingerprint")
+                if same and not force and not stored.get("incomplete") and before and before != fingerprint:
+                    changed.append(before)
             if changed:
-                warnings.append(_settings_changed(changed, tier, chunking, sizes))
+                warnings.append(_settings_changed(changed, extractor, tier, chunking, sizes))
             key = folder or ""
             kept = [s.source_id for s in synced if s.status != "removed"]
             reader = await self._c._reader()
@@ -686,7 +734,7 @@ class Insert:
         if source_id is None:
             source_id = f"text:{content_hash(text.encode('utf-8'))}"
         await self._c._ensure_ready()
-        extractor = self._c._build_extractor(
+        extractor = await self._c._build_extractor(
             as_input(ExtractionInstructions, instructions, "instructions"),
             as_input(ExtractionPrompts, prompts, "prompts"),
             schema=as_schema(schema),
@@ -715,6 +763,8 @@ class Insert:
         contradiction: ContradictionMode | None = None,
         placeholders: bool = False,
         redact: Redact | None = None,
+        replace_source: bool = False,
+        progress: Callable[[int, int], object] | None = None,
         **options: Unpack[_NoOptions],
     ) -> InsertResult:
         """Merge ready facts into the graph as idempotent upserts.
@@ -728,6 +778,10 @@ class Insert:
         placeholder entity instead of failing the batch, and each one is reported as a "placeholder_created"
         warning. A later insert or entities.create of an entity with that id fills it in.
 
+        With replace_source, the facts are the new content of source_id: every current relation that only earlier
+        inserts of the source stated, and that these facts do not state, is retired as insert.text retires it, and the
+        result's source_diff lists what was kept, added, and retired.
+
         Args:
             facts: the facts to merge.
             source_id: optional source id to attach as provenance; evidence without a source_id cites it.
@@ -740,22 +794,46 @@ class Insert:
                 or None for the graph's mode.
             placeholders: store a placeholder for each entity reference the graph does not hold yet.
             redact: how relation evidence quotes are masked before they are stored, as insert.text takes it.
+            replace_source: treat the facts as a replacement of what source_id stated before; needs source_id.
+            progress: called as progress(done, total) after the entities, relations, preferences, and decisions are
+                each written, counting the facts written; on a transactional store a later failure rolls them back.
 
         Returns:
-            the inserted entities, relations, preferences, decisions, and merges.
+            the inserted entities, relations, preferences, decisions, and merges, with source_diff when replace_source
+            is set.
         """
         check_options(
             "insert.facts",
             options,
-            ["source_id", "event_time", "schema", "schema_mode", "resolver", "contradiction", "placeholders", "redact"],
+            [
+                "source_id",
+                "event_time",
+                "schema",
+                "schema_mode",
+                "resolver",
+                "contradiction",
+                "placeholders",
+                "redact",
+                "replace_source",
+                "progress",
+            ],
         )
         _require_optional_text("source_id", source_id)
         _require_bool("placeholders", placeholders)
+        _require_bool("replace_source", replace_source)
+        if replace_source and source_id is None:
+            raise ValidationError("replace_source needs a source_id: it replaces that source's earlier versions")
+        if progress is not None and not callable(progress):
+            raise ValidationError(f"progress must be a function, got {type_name(progress)}", field="progress")
         rules = self._rules(redact)
         if facts is None:
             raise ValidationError("invalid facts: expected object")
-        given, secrets, private = _masked(as_input(Extraction, _inherit_source(facts, source_id), "facts"), rules)
-        async with self._c._writing():
+        async with self._c._writing(checks=True):
+            given, secrets, private = _masked(
+                await asyncio.to_thread(as_input, Extraction, _inherit_source(facts, source_id), "facts"), rules
+            )
+            async with self._c._writing():
+                pass
             return await self._c._apply_facts(
                 given,
                 source_id=source_id,
@@ -769,10 +847,23 @@ class Insert:
                 resolver=resolver,
                 contradiction=contradiction,
                 placeholders=placeholders,
+                replace_source=replace_source,
+                restated=replace_source,
+                progress=progress,
             )
 
     upsert_text = text
     upsert_facts = facts
+
+
+def _other_model(extractor: object, tier: str) -> str | None:
+    """Name the spaCy model an insert runs when it is not the default one.
+
+    @param extractor (object): the extractor of the insert.
+    @param tier (str): the extraction tier it runs.
+    @return (str | None): the model name, or None for the default model and every other tier.
+    """
+    return getattr(extractor, "model", None) if tier == "spacy" else None
 
 
 def _fingerprint(extractor: object, tier: str, chunking: Chunking, sizes: tuple[int, int] | None = None) -> str:
@@ -789,6 +880,8 @@ def _fingerprint(extractor: object, tier: str, chunking: Chunking, sizes: tuple[
         settings["chunk_size"], settings["chunk_overlap"] = sizes
     if isinstance(extractor, LLMExtractor):
         settings["passes"] = extractor.settings()
+    if (model := _other_model(extractor, tier)) is not None:
+        settings["spacy_model"] = model
     return content_hash(json.dumps(settings, sort_keys=True).encode("utf-8"))
 
 
@@ -821,23 +914,26 @@ def _unchanged(source_id: str, version: str, diff: SourceDiff | None) -> InsertR
 
 
 def _settings_changed(
-    stored: list[str], tier: str, chunking: Chunking, sizes: tuple[int, int] | None = None
+    stored: list[str], extractor: object, tier: str, chunking: Chunking, sizes: tuple[int, int] | None = None
 ) -> InsertWarning:
     """Warn that sources with unchanged text were extracted again only because the extraction settings changed.
 
     @param stored (list[str]): the fingerprint each such source was last extracted with.
-    @param tier (str): the extraction tier this sync runs.
+    @param extractor (object): the extractor of this sync.
+    @param tier (str): the extraction tier it runs.
     @param chunking (Chunking): how this sync chunks the text.
     @param sizes (tuple[int, int] | None): the chunk size and overlap this sync uses, or None for the defaults.
     @return (InsertWarning): the extraction_settings_changed warning.
     """
     named = {t: _fingerprint(None, t, chunking, sizes) for t in ("custom", "off", "regex", "spacy")}
     known = sorted(t for t, digest in named.items() if digest in stored)
-    other = ["other chunking or LLM settings"] if set(stored) - set(named.values()) else []
+    other = ["other chunking, spaCy model, or LLM settings"] if set(stored) - set(named.values()) else []
     was = [f"tier {t!r}" for t in known] + other
+    model = _other_model(extractor, tier)
+    runs = f"tier {tier!r}" if model is None else f"tier {tier!r} with model {model!r}"
     message = (
         f"extracted {len(stored)} source(s) with unchanged text again because they were last extracted with "
-        f"{' or '.join(was)} and this sync runs tier {tier!r}; hosts that sync one graph with different extraction "
+        f"{' or '.join(was)} and this sync runs {runs}; hosts that sync one graph with different extraction "
         "settings extract it all again on every sync"
     )
     return InsertWarning(code="extraction_settings_changed", message=message)
@@ -863,6 +959,24 @@ def _masked(facts: Extraction, rules: Redactor | None) -> tuple[Extraction, int,
     @return (tuple[Extraction, int, int]): the facts, the secrets masked, and the private blocks masked.
     """
     return (facts, 0, 0) if rules is None else rules.mask_quotes(facts)
+
+
+def _per_source(name: str, values: Mapping[str, Any] | None, sources: Mapping[str, Any]) -> Iterable[tuple[str, Any]]:
+    """Check a per-source sync option is a mapping keyed by ids that sources names, and return its items.
+
+    @param name (str): the option name, for the error.
+    @param values (Mapping[str, Any] | None): the option, or None for none.
+    @param sources (Mapping[str, Any]): the sync's sources.
+    @return (Iterable[tuple[str, Any]]): the source ids with their values.
+    """
+    if values is None:
+        return ()
+    if not isinstance(values, Mapping):
+        raise ValidationError(f"{name} must be a mapping of source id to value, got {type_name(values)}", field=name)
+    unknown = sorted(str(k) for k in values if k not in sources)
+    if unknown:
+        raise ValidationError(f"{name} names sources that sources does not: {', '.join(unknown)}", field=name)
+    return values.items()
 
 
 def _inherit_source(facts: object, source_id: str | None) -> object:

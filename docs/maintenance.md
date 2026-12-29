@@ -30,7 +30,10 @@ groups = await graph.maintenance.duplicate_entities(type="Company")
 ## decay
 
 `decay(half_life_days=30, now=None, dry_run=True)` scores every entity and
-current relation. It returns a `DecayResult` with the score per id. With
+current relation. It returns a `DecayResult` with the score per id in
+`entities` and `relations`, and each item's name and type in `entity_details`
+(an `EntityLabel` each) and endpoints and type in `relation_details` (a
+`RelationLabel` each). With
 `dry_run=False` it stores each score as `relevance`, and the time as
 `relevance_at`, and counts what it wrote. Both fields are `None` until the first
 applied decay.
@@ -112,7 +115,7 @@ stays as history until an endpoint is pruned or `retired_before` passes it.
 Pruning a relation settles its `max_count` endpoints again as a delete does, and
 `deleted.restored_relations` counts the relations that came back. Each pruned
 entity and relation leaves a tombstone with cause `prune`, which
-[`diff`](retrieval.md#changes-between-known-times) lists. A relation version
+[`diff`](diffs.md) lists. A relation version
 that takes effect, or is retired, later than now is never pruned and keeps both
 its endpoints, so a [scheduled](retrieval.md#scheduled-facts) relation and the
 one it displaces stay. A preference version that takes effect, or is retired,
@@ -173,7 +176,13 @@ so the merge can no longer be undone. The plan lists those records in
 `merge_ids`; review them in the dry run.
 
 The `PruneResult` lists `entity_ids` and `relation_ids`, including relations
-removed with an endpoint, current or retired. Once applied, it adds `deleted` counts, and one line is
+removed with an endpoint, current or retired. `entity_details` gives each
+removed entity's `name`, `type`, and `matched`, the criteria it met
+(`min_relevance`, `older_than`, `orphaned`), and `relation_details` each
+removed relation's `from_entity`, `type`, `to_entity`, and `matched`:
+`retired_before` for a relation whose history goes, `endpoint` for one that goes
+with a removed entity, else the criteria it met. The entries are `PrunedEntity`
+and `PrunedRelation`, and TypeScript types a criterion as `PruneCriterion`. Once applied, it adds `deleted` counts, and one line is
 logged at INFO on the `selfgraph` logger.
 
 `max_delete` bounds an applied prune. When the plan's `entity_ids` and
@@ -234,7 +243,7 @@ The `DedupeResult` lists each group's `survivor`, `duplicates`, `conflicts`,
 and `versions_lost` (each duplicate's version count, all deleted). It also has a
 `note` stating the survivor rule. Once applied, it adds `deleted` counts and logs
 one INFO line. Each deleted duplicate leaves a tombstone with cause `dedupe`, which
-[`diff`](retrieval.md#changes-between-known-times) lists. Review `versions_lost` in the dry run before applying.
+[`diff`](diffs.md) lists. Review `versions_lost` in the dry run before applying.
 
 ## migrate_attributes
 
@@ -242,8 +251,10 @@ one INFO line. Each deleted duplicate leaves a tombstone with cause `dedupe`, wh
 changes entity properties only, within the graph namespace. Type matching ignores
 case: with a schema, the type or any of its aliases matches entities stored
 under either. Subtypes are left alone, unlike in `entities.list(type=...)`. A type absent
-from a configured schema raises `schema_violation`; without a schema an unmatched
-type returns an empty plan. The changed entities are checked against the schema
+from a configured schema raises `schema_violation`, naming the closest schema type
+when one is close. When no stored entity has the type, the result carries a
+[`type_not_stored`](errors.md#type_not_stored) warning that names the closest
+stored type. The changed entities are checked against the schema
 as `entities.update` checks them, in a dry run too: only violations the migration
 introduces count, such as dropping a required property or defaulting a `datetime`
 to a number. Strict mode raises `schema_violation` and writes nothing.
@@ -259,7 +270,7 @@ to a number. Strict mode raises `schema_violation` and writes nothing.
   Literals may be nested JSON values; no conversion or computation runs.
 
 The `MigrateAttributesResult` returns `dry_run`, `entities` (the number changed or
-that would change), and sorted `conflicts` entity ids. Dry runs never write.
+that would change), sorted `conflicts` entity ids, and `warnings`. Dry runs never write.
 An apply rechecks each entity under its lock in one transaction and uses the
 existing entity encoder and write guards. Relations and other types remain untouched. Only
 keys relevant to the action are accepted; unknown options and invalid literals
@@ -312,7 +323,7 @@ The rename rewrites history. Past versions of the moved relations,
 preferences, and decisions take the new ids too, so a `known_at` read from
 before the rename finds `organization:acme`, not `company:acme`, the old
 relation ids no longer resolve, and `diff` across the rename reports no change.
-Export a [snapshot](retrieval.md#snapshot-backup-and-restore) first to keep the
+Export a [snapshot](exports.md#snapshot-backup-and-restore) first to keep the
 old ids.
 
 To retype one entity, use [`entities.retype`](resources.md#changing-an-entitys-type).
@@ -327,7 +338,10 @@ conflict, as for entities.
 `new` follows the rules of an entity or relation type. With a schema, an alias
 becomes its type name, and a type the schema does not declare adds an
 `unknown_entity_type` or `unknown_relation_type` warning, or fails with
-`schema_violation` in strict mode. The `RenameTypeResult` counts the
+`schema_violation` in strict mode. When no stored entity, or relation with
+`kind="relation"`, has the type `old`, a
+[`type_not_stored`](errors.md#type_not_stored) warning names the closest stored
+type. The `RenameTypeResult` counts the
 `entities`, `relations`, `preferences`, and `decisions` that move, lists
 `conflicts` and `warnings`, and once applied logs one INFO line.
 
@@ -447,6 +461,11 @@ selfgraph maintenance duplicate-entities --type Company --threshold 0.95 --limit
 
 - The CLI writes only with `--apply`. `decay` also takes `--now`, and
   `rename-type` takes `--relation` for `kind="relation"`.
+- With `--output text`, `decay` prints the counts it scored and wrote, then the
+  ten lowest scored entities and relations with their names or endpoints, and
+  `prune` prints how many entities and relations it removes or would remove,
+  one line per item with the criteria it matched, then the counts it kept or
+  trims. `--quiet` prints the decay counts alone and the prune ids alone.
 - The MCP tools `maintenance_decay`, `maintenance_prune`,
   `maintenance_dedupe_relations`, `maintenance_rename_type`, and
   `maintenance_migrate_attributes` take the same

@@ -5,11 +5,12 @@ import { beforeAll, expect, it, vi } from "vitest";
 import {
   type Extraction,
   ids,
+  KuzuStore,
   type Reranker,
   type RetrievalResult,
   type Schema,
   type SearchResult,
-  type SelfGraph,
+  SelfGraph,
   type SelfGraphOptions,
 } from "../src/index.js";
 import { comparePy } from "../src/internal/py.js";
@@ -32,6 +33,29 @@ const descending = (values: number[]) => [...values].sort((a, b) => b - a);
 const pause = () => new Promise((r) => setTimeout(r, 10));
 
 beforeAll(buildCli);
+
+it("retrieve, search and runCypher take a signal and reject with its reason once it fires", async () => {
+  const g = new SelfGraph(new KuzuStore(join(tempDir("sg-signal-"), "g.kuzu")));
+  try {
+    await g.insert.facts({ entities: CODE });
+    const calls = [
+      (signal: AbortSignal) => g.retrieve("charge card", { signal }),
+      (signal: AbortSignal) => g.search("charge card", { signal }),
+      (signal: AbortSignal) => g.runCypher("MATCH (n) RETURN count(n) AS n", null, { signal }),
+    ];
+    for (const call of calls) {
+      await call(new AbortController().signal);
+      await expect(call(AbortSignal.abort(new Error("stopped before")))).rejects.toThrow("stopped before");
+      const abort = new AbortController();
+      const running = call(abort.signal);
+      abort.abort(new Error("stopped while running"));
+      await expect(running).rejects.toThrow("stopped while running");
+    }
+    await expect(g.search("charge", { signal: "stop" } as never)).rejects.toMatchObject({ field: "signal" });
+  } finally {
+    await g.close();
+  }
+});
 
 it("prints the search hits from the CLI", () => {
   const kuzu = ["--store", "kuzu", "--uri", join(tempDir("sg-search-"), "cli.kuzu")];
@@ -410,6 +434,72 @@ function suite(spec: StoreSpec): void {
     expect((await g.retrieve("Ann", { numbered: true })).context).toBe(found.context);
   });
 
+  it("finds an emoji name and Arabic words with or without the article", async () => {
+    const g = open();
+    await g.entities.create("🚀🔥", "Project");
+    const none = { entities: [], relations: [] };
+    await g.insert.text("مدرسة كبيرة", { source_id: "bare", facts: none });
+    await g.insert.text("زرت المدرسة", { source_id: "article", facts: none });
+    expect((await g.search("🚀🔥", { kinds: ["entity"] })).hits.map((h) => h.id)).toEqual([
+      ids.entityId("Project", "🚀🔥"),
+    ]);
+    for (const query of ["مدرسة", "المدرسة", "بالمدرسة"]) {
+      const found = (await g.search(query, { kinds: ["passage"] })).hits;
+      expect(found.map((h) => h.passage!.source_id).sort()).toEqual(["article", "bare"]);
+    }
+  });
+
+  it("says a query of stopwords has no terms in search and retrieve", async () => {
+    const g = open();
+    await g.entities.create("Ann Lee", "Person");
+    for (const query of ["where is it", "what is a", "I", "?!", "."]) {
+      const reasons = [(await g.search(query)).reason, (await g.retrieve(query)).reason];
+      expect(reasons, query).toEqual(["no_terms", "no_terms"]);
+    }
+    expect((await g.search("\u{1f680}")).reason).toBe("no_matches");
+    expect([(await g.search("zebra")).reason, (await g.retrieve("zebra")).reason]).toEqual([
+      "no_matches",
+      "no_seeds_matched",
+    ]);
+  });
+
+  it("numbers only the passages with number_passages_only", async () => {
+    const g = open();
+    const facts = {
+      entities: [
+        { type: "Person", name: "Ann Lee" },
+        { type: "Company", name: "Acme" },
+      ],
+      relations: [{ from_entity: "person:ann-lee", type: "WORKS_AT", to_entity: "company:acme" }],
+    };
+    await g.insert.text("Ann Lee works at Acme.", { source_id: "note", facts });
+    const found = await g.retrieve("Ann Lee", { numbered: 3, number_passages_only: true });
+    expect(found.evidence!.map((e) => [e.n, e.kind])).toEqual([[3, "passage"]]);
+    const graph = found.context_records.filter((r) => r.kind !== "passage");
+    expect(graph.length > 0 && graph.every((r) => r.n === null)).toBe(true);
+  });
+
+  it("says the query matches only entities stored later", async () => {
+    const g = open();
+    await g.entities.create("Ann Lee", "Person");
+    expect((await g.retrieve("Ann Lee", { as_of: "1999-01-01" })).reason).toBe("stored_later");
+    expect((await g.retrieve("zebra", { as_of: "1999-01-01" })).reason).toBe("no_seeds_matched");
+    await g.insert.facts({ decisions: [{ title: "Deploy on Fridays" }] });
+    await g.insert.text("Lunch is at noon.", { source_id: "note", facts: { entities: [], relations: [] } });
+    for (const query of ["deploy", "lunch"]) {
+      expect((await g.retrieve(query, { as_of: "1999-01-01" })).reason, query).toBe("stored_later");
+    }
+    const embed = async (texts: string[]) => texts.map((t) => (/Car|automobile/.test(t) ? [1, 0] : [0, 1]));
+    const cars = open({ embedder: { embed } });
+    await cars.entities.create("Car", "Thing");
+    for (const [query, reason] of [
+      ["automobile", "stored_later"],
+      ["zebra", "no_seeds_matched"],
+    ] as const) {
+      expect((await cars.retrieve(query, { seeds: "embeddings", as_of: "1999-01-01" })).reason).toBe(reason);
+    }
+  });
+
   it("search ranks entities and passages with code-aware words", async () => {
     const g = await codeGraph();
     const found = await g.search("charge card", { types: ["function", "File"] });
@@ -561,6 +651,19 @@ function suite(spec: StoreSpec): void {
     expect(chain.connected).toBe(false);
     expect(chain.hub_only).toEqual([]);
     expect(chain.verdict).toBe("uncertain");
+  });
+
+  it("search keeps only the passages and entities of the given sources", async () => {
+    const g = open();
+    await g.insert.text("Ann moved to Lisbon.", {
+      source_id: "turn-1",
+      facts: { entities: [{ type: "City", name: "Lisbon" }] },
+    });
+    await g.insert.text("Lisbon trams are yellow.", { source_id: "turn-2", facts: { entities: [] } });
+    const ids = (result: SearchResult) => result.hits.map((h) => h.passage?.source_id ?? h.id).sort(comparePy);
+    expect(ids(await g.search("Lisbon", { source_ids: ["turn-2"] }))).toEqual(["turn-2"]);
+    expect(ids(await g.search("Lisbon", { source_ids: ["turn-1"] }))).toEqual(["city:lisbon", "turn-1"]);
+    await expect(g.search("a", { source_ids: [] })).rejects.toThrow("source_ids must name at least one source id");
   });
 
   it("search validates its arguments", async () => {

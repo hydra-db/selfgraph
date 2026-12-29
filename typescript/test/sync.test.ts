@@ -500,7 +500,7 @@ function suite(spec: StoreSpec): void {
     await upgraded.insert.sync({ "a.md": "ann KNOWS bob" });
     const back = await custom.insert.sync(sources);
     expect(settingsChanged(back).map((w) => w.message)).toEqual([
-      "extracted 2 source(s) with unchanged text again because they were last extracted with tier 'regex' or other chunking or LLM settings and this sync runs tier 'custom'; hosts that sync one graph with different extraction settings extract it all again on every sync",
+      "extracted 2 source(s) with unchanged text again because they were last extracted with tier 'regex' or other chunking, spaCy model, or LLM settings and this sync runs tier 'custom'; hosts that sync one graph with different extraction settings extract it all again on every sync",
     ]);
   });
 
@@ -884,6 +884,48 @@ function suite(spec: StoreSpec): void {
     const edited = await g.insert.sync({ "notes.md": "Ann moved Billing to Postgres. Cheaper. Faster." });
     expect(edited.sources[0]!.status).toBe("updated");
     expect((await g.relations.list()).items.map((r) => r.id)).toEqual([uses]);
+  });
+
+  it("stores each source's event time and metadata", async () => {
+    const counter = countingExtractor();
+    const g = open({ extractor: counter });
+    const sources = { a: "x R y", b: "y R z" };
+    const times = { a: "2020-01-02" };
+    const meta = { a: { author: "ann" }, b: { author: "bob" } };
+    const res = await g.insert.sync(sources, { event_time: times, metadata: meta });
+    const stored = await g.store.getNode(g.namespace, "SourceVersion", res.sources[0]!.source_version!);
+    expect(String(stored?.event_time).startsWith("2020-01-02T00:00:00")).toBe(true);
+    expect(stored?.metadata_json).toBe('{"author": "ann"}');
+    expect(res.sources[0]!.result!.relations[0]!.event_time?.getUTCFullYear()).toBe(2020);
+    expect(statuses(await g.insert.sync(sources, { event_time: times, metadata: meta }))).toEqual({
+      a: "unchanged",
+      b: "unchanged",
+    });
+    const moved = await g.insert.sync(sources, { event_time: { a: "2021-01-01" }, metadata: meta });
+    expect(statuses(moved)).toEqual({ a: "updated", b: "unchanged" });
+    const [dated, cy] = [{ event_time: { a: "2021-01-01" } }, { metadata: { a: { author: "cy" } } }];
+    const first = { event_time: times, metadata: { a: meta.a } };
+    for (const [given, status] of [
+      [{ ...dated, metadata: { a: meta.a } }, "unchanged"],
+      [dated, "unchanged"],
+      [cy, "updated"],
+      [cy, "unchanged"],
+      [{}, "unchanged"],
+      [first, "updated"],
+      [first, "unchanged"],
+    ] as const) {
+      const again = await g.insert.sync({ a: "x R y" }, given);
+      expect([statuses(again), again.warnings.map((w) => w.code)]).toEqual([{ a: status }, []]);
+    }
+    const calls = counter.calls;
+    for (const _ of [1, 2]) {
+      await g.insert.text("x R y", { source_id: "a", metadata: { author: "dee" } });
+      expect(counter.calls).toBe(calls + 1);
+    }
+    await expect(g.insert.sync({ a: "x R y" }, { metadata: { c: {} } })).rejects.toMatchObject({
+      message: "metadata names sources that sources does not: c",
+      field: "metadata",
+    });
   });
 
   it("keeps one source version across line endings and a BOM", async () => {

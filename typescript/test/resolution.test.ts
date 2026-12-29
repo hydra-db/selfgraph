@@ -214,6 +214,13 @@ class Gullible implements LLMClient {
 }
 
 describe("DefaultResolver", () => {
+  it("scores the same words in another order below an exact match", () => {
+    expect(nameSimilarity("Wei Li", "Li Wei")).toBe(0.92);
+    const stored = [storedEntity({ id: "person:li-wei", type: "Person", name: "Li Wei" })];
+    const fuzzy = new DefaultResolver({ fuzzy: true }).decide(input({ type: "Person", name: "Wei Li" }), stored);
+    expect([fuzzy.target_id, fuzzy.confidence]).toEqual(["person:li-wei", 0.92]);
+  });
+
   it("type-gates similarity, matches a candidate alias against target aliases, and breaks the tie by id", () => {
     const stored = [
       storedEntity({ id: "company:jonathan-smith", type: "Company", name: "Jonathan Smith" }),
@@ -1714,11 +1721,33 @@ function suite(spec: StoreSpec) {
       ],
     });
     const [acme] = (await g.entities.list()).items;
-    expect([acme!.id, acme!.name, acme!.aliases]).toEqual(["company:acme", "Acme Inc", ["Acme Corp", "ACME", "Acme"]]);
+    expect([acme!.id, acme!.name, acme!.aliases]).toEqual(["company:acme", "Acme Inc", ["Acme Corp", "ACME"]]);
     const updated = await g.entities.update(acme!.id, { name: "Acme Corp", aliases: ["ACME INC"] });
-    expect(updated.aliases).toEqual(["ACME", "Acme", "ACME INC"]);
+    expect(updated.aliases).toEqual(["ACME", "ACME INC"]);
     expect((await g.entities.create("Globex", "Company", { aliases: ["globex", "Globex Ltd"] })).aliases).toEqual([
       "Globex Ltd",
+    ]);
+  });
+
+  it("says in the merge record which names or external id matched", async () => {
+    let g = open({ resolver: "default" });
+    await seed(g, { type: "Company", name: "International Business Machines", aliases: ["IBM", "Big Blue"] });
+    await seed(g, { type: "Company", name: "Globex", external_ids: { crm: "42" } });
+    const res = await g.insert.facts({ entities: [{ type: "Company", name: "Big Blue", aliases: ["IBM"] }] });
+    expect(res.merges.map((m) => [m.reason, m.confidence, m.matched])).toEqual([
+      ["alias", 0.95, ["Big Blue", "Big Blue"]],
+    ]);
+    const stored = (await g.entities.merges(res.merges[0]!.survivor_id)).items[0]!;
+    expect(stored.matched).toEqual(["Big Blue", "Big Blue"]);
+    const ext = await g.insert.facts({
+      entities: [{ type: "Company", name: "Initrode", external_ids: { crm: "42" } }],
+    });
+    expect(ext.merges.map((m) => [m.reason, m.matched])).toEqual([["external_id", ["crm=42"]]]);
+    g = open({ resolver: "fuzzy" });
+    await seed(g, { type: "Person", name: "Jonathan Smith" });
+    const fuzzy = await g.insert.facts({ entities: [{ type: "Person", name: "Jonathon Smith" }] });
+    expect(fuzzy.merges.map((m) => [m.reason, m.matched])).toEqual([
+      ["similarity", ["Jonathon Smith", "Jonathan Smith"]],
     ]);
   });
 
@@ -2968,6 +2997,7 @@ function suite(spec: StoreSpec) {
     const res = await g.insert.facts({ entities: [{ type: "Person", name: "Jon Smyth" }] });
     const [merge] = res.merges;
     expect([merge!.survivor_id, merge!.reason]).toEqual([entityId("Person", "John Smith"), "llm"]);
+    expect(merge!.matched).toEqual(["Jon Smyth", "John Smith"]);
     expect(merge!.confidence).toBe(nameSimilarity("Jon Smyth", "John Smith"));
     expect(yes.calls).toHaveLength(1);
     expect(yes.calls[0]!.user).toContain("Jon Smyth");

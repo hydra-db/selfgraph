@@ -20,13 +20,27 @@ await graph.insert.text(text, resolver="fuzzy")               # one call
 print(graph.tiers)
 ```
 
+```typescript
+import { type LLMConfig, SelfGraph, SQLiteStore } from "@hydradb/selfgraph";
+
+const store = new SQLiteStore("graph.sqlite");
+const llm: LLMConfig = { provider: "anthropic", model: "claude-sonnet-5-5" };
+const text = "Jane Doe works at Acme.";
+let graph = new SelfGraph(store); // level: "balanced"
+graph = new SelfGraph(store, { level: "light" });
+graph = new SelfGraph(store, { llm, level: "max" });
+graph = new SelfGraph(store, { llm, contradiction: "llm" }); // one capability
+await graph.insert.text(text, { resolver: "fuzzy" }); // one call
+console.log(graph.tiers);
+```
+
 ## Ladders
 
 Cheapest tier first.
 
 | Capability | Tiers | Set with |
 |------------|-------|----------|
-| Extraction | `off`, `regex`, `spacy`, `llm` | `extraction=` on the graph |
+| Extraction | `off`, `regex`, `spacy`, `llm` | `extraction=` on the graph or an insert |
 | [Resolution](resolution.md) | `exact`, `default`, `fuzzy`, `llm` | `resolver=` on the graph or an insert |
 | [Contradictions](schema.md#contradictions) | `off`, `warn`, `supersede`, `llm` | `contradiction=` on the graph or a write |
 | [Retrieval seeds](retrieval.md#seeding-tiers) | `bm25`, `synonyms`, `embeddings` | `seeds=` on the graph or a `retrieve` |
@@ -43,6 +57,9 @@ Cheapest tier first.
 | Retrieval seeds | `bm25` | `synonyms` | `embeddings` with an `embedder=`, else `synonyms` |
 | Traversal | `bfs` | `bfs` | `ppr` |
 | Reranking | `off` | `off` | `embeddings` with an `embedder=`, else `lexical` |
+
+With `llm=` set, extraction uses the LLM at every level, `light` and `balanced`
+included; pass `extraction="regex"` or `"spacy"` to keep it off (see [Rules](#rules)).
 
 `level="max"` needs an LLM and raises `ValidationError` without one. So do
 `resolver="llm"`, `contradiction="llm"`, and `extraction="llm"`.
@@ -79,6 +96,10 @@ rejected.
 
 ```python
 graph = SelfGraph(store=store, llm=llm, level="max", max_tier="balanced")
+```
+
+```typescript
+const capped = new SelfGraph(store, { llm, level: "max", max_tier: "balanced" });
 ```
 
 | `max_tier` | Extraction | Resolution | Contradictions | Seeds | Reranking |
@@ -164,6 +185,13 @@ result = await graph.insert.text("Ann works at Acme.")
 result.tiers   # {"extraction": "regex", "resolution": "default", "contradiction": "warn"}
 found = await graph.retrieve("Ann")
 found.tiers    # {"seeds": "bm25", "traversal": "bfs", "rerank": "off"}
+```
+
+```typescript
+const result = await graph.insert.text("Ann works at Acme.");
+result.tiers; // {"extraction": "regex", "resolution": "default", "contradiction": "warn"}
+const found = await graph.retrieve("Ann");
+found.tiers; // {"seeds": "bm25", "traversal": "bfs", "rerank": "off"}
 ```
 
 `extraction` reports the engine that ran, so it is `regex` when spaCy is not

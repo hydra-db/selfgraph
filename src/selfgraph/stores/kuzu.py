@@ -23,7 +23,7 @@ from decimal import InvalidOperation
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
-from .._cypher_guard import cypher_rows_error, cypher_timeout_error, timeout_ms
+from .._cypher_guard import cypher_rows_error, cypher_timeout_error, referenced_params, timeout_ms
 from .._execution import _ACTIVE
 from .._ops import _PAGE, _batches
 from .._serde import L_ENTITY, L_WRITE_GENERATION
@@ -62,7 +62,7 @@ if TYPE_CHECKING:
 
 __all__ = ["KuzuStore"]
 
-_log = logging.getLogger("selfgraph")
+_log = logging.getLogger(__name__)
 _T = TypeVar("_T")
 
 
@@ -617,6 +617,8 @@ class KuzuStore(AutoCommitStore):
             a second store on the path must not pass different values.
         @return (None): nothing.
         """
+        if "\x00" in path:
+            raise ValidationError("path cannot hold a NUL character", field="uri")
         name = type(self).__name__
         installed = self.package not in sys.modules and importlib.util.find_spec(self.package) is not None
         loaded = next((p for p, native in _NATIVE.items() if p != self.package and native in sys.modules), None)
@@ -1096,6 +1098,7 @@ class KuzuStore(AutoCommitStore):
         """
         if _non_empty_statements(query) > 1:
             raise StoreError(_MULTI_STATEMENT.format(self.engine))
+        referenced_params(query, params)
         _require_typed_params(params, self.engine)
         await self._flush_writes()
         return await self._execute(query, params, raw=True, timeout=timeout, max_rows=max_rows)
@@ -1503,30 +1506,30 @@ class KuzuStore(AutoCommitStore):
         )
         return {(r["fl"], r["tl"], r["active"] is True): r["n"] for r in res.rows}
 
-    async def catalog(self, ns: str) -> tuple[list[str], list[str]]:
-        """Read the distinct entity types and current relation types of a namespace, in the database.
+    async def catalog(self, ns: str) -> tuple[dict[str, int], dict[str, int]]:
+        """Count a namespace's entities by stored type and its current relations between entities by type.
 
         @param ns (str): namespace.
-        @return (tuple[list[str], list[str]]): the entity types, and the current relation types between entities.
+        @return (tuple[dict[str, int], dict[str, int]]): the count of each entity type, and of each relation type.
         """
         entities = await self._run(
             "MATCH (n:N) WHERE n.ns = $ns AND n.label = $label AND json_valid(n.doc) "
-            "RETURN DISTINCT json_extract(n.doc, 'type') AS t",
+            "RETURN json_extract(n.doc, 'type') AS t, count(*) AS n",
             {"ns": ns, "label": L_ENTITY},
         )
         relations = await self._run(
             "MATCH (a:N)-[r:R]->(b:N) WHERE a.ns = $ns AND b.ns = $ns AND a.label = $label AND b.label = $label "
-            "AND r.is_current = true RETURN DISTINCT r.etype AS t",
+            "AND r.is_current = true RETURN r.etype AS t, count(*) AS n",
             {"ns": ns, "label": L_ENTITY},
         )
-        types: list[str] = []
+        types: dict[str, int] = {}
         for row in entities.rows:
             value = row["t"]
             if isinstance(value, str) and value.startswith('"'):
                 value = json.loads(value)
                 if isinstance(value, str) and value:
-                    types.append(value)
-        return types, [r["t"] for r in relations.rows if r["t"] is not None]
+                    types[value] = types.get(value, 0) + int(row["n"])
+        return types, {r["t"]: int(r["n"]) for r in relations.rows if r["t"] is not None}
 
     async def count_nodes_by_ns(self, label: str) -> dict[str, int]:
         """Count the nodes of a label in each namespace.

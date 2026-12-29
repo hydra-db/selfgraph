@@ -183,7 +183,7 @@ function suite(spec: StoreSpec) {
     ];
     await g.insert.facts({ entities: teams });
     expect(await groups(g)).toEqual([
-      [["team:acme-corp", "team:acme-dot"], "similarity", 1],
+      [["team:acme-corp", "team:acme-dot"], "similarity", 0.98],
       [["team:widget", "team:widgets"], "similarity", 0.9714],
       [["team:team-b", "team:teamb"], "similarity", 0.9667],
       [["team:initech", "team:initech-caps"], "alias", 0.95],
