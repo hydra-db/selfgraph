@@ -3152,6 +3152,31 @@ describe("property values", () => {
     expect((await g.entities.update("person:zoe", { name: "Zoe Lee" })).aliases).toEqual([]);
   });
 
+  it("does not warn when two entities swap names, and keeps the caller's alias spelling (#1479)", async () => {
+    const g = open();
+    await g.insert.facts({
+      entities: [
+        { type: "Person", name: "Ann" },
+        { type: "Person", name: "Bob" },
+        { type: "Company", name: "Twitter" },
+      ],
+    });
+    const swapped = await g.entities.updateMany([
+      { id: "person:ann", name: "Bob" },
+      { id: "person:bob", name: "Ann" },
+    ]);
+    expect(swapped.map((e) => [e.name, e.aliases, e.warnings])).toEqual([
+      ["Bob", ["Ann"], []],
+      ["Ann", ["Bob"], []],
+    ]);
+    expect((await g.entities.update("company:twitter", { name: "X", aliases: ["twitter"] })).aliases).toEqual([
+      "twitter",
+    ]);
+    await expect(g.entities.update("person:ann", { name: "Zed", renamed: {} } as never)).rejects.toThrow(
+      "unknown option 'renamed'",
+    );
+  });
+
   it("warns on a name clash when alias holders sort first (#1479)", async () => {
     const g = open({ resolver: "exact" });
     await g.insert.facts({

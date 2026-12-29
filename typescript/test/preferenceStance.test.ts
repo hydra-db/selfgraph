@@ -395,6 +395,23 @@ function suite(spec: StoreSpec) {
     expect(context).not.toContain("avoids Neo4j");
   });
 
+  it("an insert that restates a corrected preference start keeps the correction", async () => {
+    const g = open();
+    await seed(g);
+    const state = async (start: string, fields = {}) => {
+      const row = { subject_entity: "person:soham", key: "database", value_entity: "company:neo4j", ...fields };
+      return (await g.insert.facts({ preferences: [{ ...row, event_time: start }] })).preferences[0]!;
+    };
+    const liked = await state("2022-01-01");
+    const fixed = (await g.preferences.correct(liked.id, { event_time: "2025-01-01" })).preference.event_time;
+    const again = await state("2022-01-01");
+    expect([again.revision, again.event_time, again.outcome]).toEqual([1, fixed, "unchanged"]);
+    const stronger = await state("2022-01-01", { strength: 0.9 });
+    expect([stronger.revision, stronger.event_time]).toEqual([2, fixed]);
+    expect((await state("2022-01-01")).revision).toBe(2);
+    expect((await state("2023-01-01")).event_time!.getUTCFullYear()).toBe(2023);
+  });
+
   it.runIf(!spec.transactional)(
     "correct again with the same time finishes a preference cut after retiring it before its rival",
     async () => {

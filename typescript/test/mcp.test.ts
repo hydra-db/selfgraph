@@ -888,6 +888,22 @@ describe("MCP tools over Kuzu", () => {
     expect(description).toContain("no hits does not mean the graph holds nothing on the topic: call retrieve for them");
   });
 
+  it("merges two stored entities with merge_entities and lists the manual record", async () => {
+    await configure({ namespace: "mcp_merge" });
+    const entities = [
+      { type: "Company", name: "Acme" },
+      { type: "Company", name: "Acme Widgets" },
+    ];
+    await mcpOk("insert_facts", { facts: { entities }, resolver: "exact" });
+    const res = await mcpOk<{ merges: Array<{ id: string; reason: string }> }>("merge_entities", {
+      survivor_id: "company:acme",
+      absorbed_id: "company:acme-widgets",
+    });
+    expect(res.merges.map((m) => m.reason)).toEqual(["manual"]);
+    const merges = await mcpOk<{ items: Array<{ id: string }> }>("entity_merges", { id: "company:acme" });
+    expect(merges.items.map((m) => m.id)).toEqual([res.merges[0]!.id]);
+  });
+
   it("previews merge_entities and retype_entity with dry_run and keeps a merge note and actor", async () => {
     await configure({ namespace: "mcp_merge_dry" });
     const entities = [

@@ -298,6 +298,19 @@ function suite(spec: StoreSpec): void {
     expect((await g.relations.list()).items.map((r) => r.to_entity)).toEqual(["company:initech"]);
   });
 
+  it("undated restatement keeps event_time and supersede order", async () => {
+    const g = await graph("supersede");
+    await g.insert.facts({ relations: [annAt("acme", 2020)] }, { source_id: "a" });
+    await g.insert.facts({ relations: [annAt("acme")] }, { source_id: "b" });
+    const current = (await g.relations.get(ACME))!;
+    expect([current.event_time, current.revision, current.source_count]).toEqual([at(2020), 1, 2]);
+    const res = await g.insert.facts({ relations: [annAt("globex", 2022)] }, { source_id: "c" });
+    expect(res.warnings.map((w) => w.code)).toEqual(["relation_superseded"]);
+    expect((await g.relations.list()).items.map((r) => r.id)).toEqual([GLOBEX]);
+    const asOf = new Set((await g.retrieve("Ann", { as_of: at(2023) })).subgraph.relations.map((r) => r.id));
+    expect(asOf).toEqual(new Set([GLOBEX]));
+  });
+
   it("known_at leaves out entities, decisions, certifications, revisions, and passages written later", async () => {
     const g = open();
     await g.insert.facts({ entities: PEOPLE });
@@ -370,6 +383,49 @@ function suite(spec: StoreSpec): void {
     ]);
   });
 
+  it("a retired fact is invalidated by the next newer one", async () => {
+    const rels = [annAt("acme", 2019), annAt("initech", 2020), annAt("globex", 2022)];
+    const initech = ids.relationId("person:ann", "WORKS_AT", "company:initech");
+    const warned = await graph();
+    await insert(warned, rels);
+    await insert(warned, rels, "supersede");
+    const late = await graph("supersede");
+    for (const rel of [rels[1]!, rels[2]!, rels[0]!]) await insert(late, [rel]);
+    for (const g of [warned, late]) {
+      const [acme] = await g.relations.versions(ACME);
+      const [mid] = await g.relations.versions(initech);
+      expect([acme!.invalidated_by, acme!.invalidated_at]).toEqual([initech, at(2020)]);
+      expect([mid!.invalidated_by, mid!.invalidated_at]).toEqual([GLOBEX, at(2022)]);
+      const valid = async (when: Date) =>
+        new Set((await g.retrieve("Ann", { as_of: when })).subgraph.relations.map((r) => r.id));
+      expect(await valid(new Date(Date.UTC(2019, 5, 1)))).toEqual(new Set([ACME]));
+      expect(await valid(new Date(Date.UTC(2020, 5, 1)))).toEqual(new Set([initech]));
+      expect(await valid(at(2023))).toEqual(new Set([GLOBEX]));
+    }
+  });
+
+  it("a late middle fact corrects the retired history it lands in", async () => {
+    const [acme, globex, initech] = [annAt("acme", 2020), annAt("globex", 2022), annAt("initech", 2024)];
+    const initechId = ids.relationId("person:ann", "WORKS_AT", "company:initech");
+    for (const order of [
+      [acme, globex, initech],
+      [acme, initech, globex],
+      [initech, acme, globex],
+    ]) {
+      const g = await graph("supersede");
+      for (const rel of order) await insert(g, [rel!]);
+      const [first] = await g.relations.versions(ACME);
+      const [mid] = await g.relations.versions(GLOBEX);
+      expect([first!.invalidated_by, first!.invalidated_at]).toEqual([GLOBEX, at(2022)]);
+      expect([mid!.invalidated_by, mid!.invalidated_at]).toEqual([initechId, at(2024)]);
+      const valid = async (when: Date) =>
+        new Set((await g.retrieve("Ann", { as_of: when })).subgraph.relations.map((r) => r.id));
+      expect(await valid(new Date(Date.UTC(2021, 5, 1)))).toEqual(new Set([ACME]));
+      expect(await valid(at(2023))).toEqual(new Set([GLOBEX]));
+      expect(await valid(at(2025))).toEqual(new Set([initechId]));
+    }
+  });
+
   const current = async (g: SelfGraph) =>
     (await g.relations.list({ from_entity: "person:ann" })).items.map((r) => r.id);
 
@@ -403,6 +459,39 @@ function suite(spec: StoreSpec): void {
     await g.relations.create("person:ann", "CEO_OF", "company:acme", { id: "relation:c1", contradiction: "warn" });
     await g.maintenance.dedupeRelations({ dry_run: false });
     expect((await g.relations.versions(bob.id))[0]!.invalidated_by).toBe("relation:c1");
+  });
+
+  it("a delete counts retired history at the other endpoint", async () => {
+    const spec: Schema = {
+      entities: [{ name: "Person" }, { name: "Company" }],
+      relations: [
+        { type: "WORKS_AT", from: { types: ["Person"], max_count: 1 }, to: { types: ["Company"], max_count: 1 } },
+      ],
+    };
+    const g = open({ schema: spec, contradiction: "supersede" });
+    await g.insert.facts({
+      entities: [
+        ...["Ann", "Bob"].map((name) => ({ type: "Person", name })),
+        ...["Acme", "Globex", "Initech"].map((name) => ({ type: "Company", name })),
+      ],
+    });
+    for (const [person, company, year] of [
+      ["ann", "acme", 2020],
+      ["ann", "globex", 2021],
+      ["bob", "acme", 2022],
+      ["bob", "initech", 2023],
+    ] as const) {
+      await insert(g, [
+        { from_entity: `person:${person}`, type: "WORKS_AT", to_entity: `company:${company}`, event_time: at(year) },
+      ]);
+    }
+    const bobAcme = ids.relationId("person:bob", "WORKS_AT", "company:acme");
+    expect((await g.relations.delete(GLOBEX)).restored_relations).toBe(0);
+    const [newest, first] = await g.relations.versions(ACME);
+    expect([newest!.is_current, newest!.invalidated_by, newest!.invalidated_at]).toEqual([false, bobAcme, at(2022)]);
+    expect([newest!.revision, first!.invalidated_by]).toEqual([first!.revision + 1, GLOBEX]);
+    const valid = await g.retrieve("Ann", { as_of: new Date(Date.UTC(2021, 5, 1)) });
+    expect(valid.subgraph.relations.map((r) => r.id)).toEqual([ACME]);
   });
 
   for (const how of ["insert", "update"] as const) {
