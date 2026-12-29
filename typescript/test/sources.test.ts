@@ -96,6 +96,11 @@ const hidden: Record<string, (g: SelfGraph) => Promise<unknown>> = {
     await g.insert.facts(again, { source_id: "crm" });
     await g.entities.delete("person:ann");
   },
+  rename: async (g) => {
+    await g.entities.update("person:ann", { remove_properties: ["ssn"] });
+    await g.insert.facts(person("Ann", { properties: { title: "none" } }), { source_id: "crm" });
+    await g.maintenance.migrateAttributes("Person", "rename", { from_key: "title", to_key: "ssn", dry_run: false });
+  },
   replace: (g) => g.insert.text("Ann knows Bob.", { source_id: "crm", facts: again, replace_source: true }),
   restate: (g) => g.insert.facts(again, { source_id: "crm" }),
   resolve: (g) =>
@@ -402,6 +407,15 @@ function suite(spec: StoreSpec): void {
     await g.sources.erase("crm");
     expect(JSON.stringify(await g.exportSnapshot())).not.toContain(SSN);
     expect((await g.relations.get(kept[0]!.id))!.properties).toEqual({ since: "2019" });
+  });
+
+  it("keeps a value changed by hand in the versions that held it (#2128)", async () => {
+    const g = open();
+    await g.insert.facts(stated({ desk: "1" }));
+    await g.insert.facts(stated({ desk: "1" }), { source_id: "crm" });
+    await g.relations.update(knowsId, { set_properties: { desk: "3" } });
+    await g.sources.erase("crm");
+    expect((await g.relations.versions(knowsId)).map((v) => v.properties.desk)).toEqual(["3", "1"]);
   });
 
   it("takes back a changed value from a deduped relation (#2128)", async () => {
