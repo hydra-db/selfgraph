@@ -2121,6 +2121,82 @@ def _preference_conflicts(preferences: Iterable[Preference]) -> list[RelationCon
     return found
 
 
+def _effective_date(version: Relation | Preference | DecisionTrace) -> str:
+    """Format a version's effective time as a UTC ISO date.
+
+    @param version (Relation | Preference | DecisionTrace): the version.
+    @return (str): the YYYY-MM-DD date string.
+    """
+    return _ops.effective_time(version).astimezone(timezone.utc).date().isoformat()
+
+
+def _dated_relations(relations: Iterable[Relation], conflicted: Collection[str]) -> set[str]:
+    """Find relations that should show their effective date: conflicted ones, or rivals from the same source.
+
+    @param relations (Iterable[Relation]): the collected relations.
+    @param conflicted (Collection[str]): relation ids marked conflict by a schema max_count.
+    @return (set[str]): relation ids whose prompt line includes their effective date.
+    """
+    groups: dict[tuple[str, str], list[Relation]] = {}
+    for r in relations:
+        groups.setdefault((r.from_entity, r.type), []).append(r)
+    dated = set(conflicted)
+    for held in groups.values():
+        if len({r.to_entity for r in held}) > 1 and len({_ops.effective_time(r) for r in held}) > 1:
+            dated.update(r.id for r in held)
+    return dated
+
+
+def _dated_decisions(decisions: Iterable[DecisionTrace]) -> set[str]:
+    """Find non-reversed decisions competing on an actor's outcome or naming another decision's outcome as alternative.
+
+    @param decisions (Iterable[DecisionTrace]): the collected decisions.
+    @return (set[str]): decision ids whose prompt line includes their effective date.
+    """
+    active = [d for d in decisions if d.status != "reversed"]
+    if len(active) < 2:
+        return set()
+    by_actor: dict[str, list[DecisionTrace]] = {}
+    by_outcome: dict[str, list[str]] = {}
+    for d in active:
+        if d.actor_entity is not None and d.outcome_entity is not None:
+            by_actor.setdefault(d.actor_entity, []).append(d)
+        if d.outcome_entity is not None:
+            by_outcome.setdefault(d.outcome_entity, []).append(d.id)
+    dated: set[str] = set()
+    for group in by_actor.values():
+        if len({d.outcome_entity for d in group}) > 1:
+            dated.update(d.id for d in group)
+    for d in active:
+        for alt in d.alternative_entities:
+            if alt != d.outcome_entity and alt in by_outcome:
+                dated.add(d.id)
+                dated.update(by_outcome[alt])
+    return dated
+
+
+def _decision_line(d: DecisionTrace, names: dict[str, str], dated: Collection[str]) -> str:
+    """Format a decision record's prompt text.
+
+    @param d (DecisionTrace): the decision.
+    @param names (dict[str, str]): display names by entity id.
+    @param dated (Collection[str]): decision ids that include their effective date.
+    @return (str): the formatted line body.
+    """
+    parts = [f"Decision: {d.title}"]
+    if d.summary:
+        parts.append(f"summary {d.summary}")
+    if d.outcome_entity:
+        parts.append(f"outcome {names.get(d.outcome_entity, d.outcome_entity)}")
+    if passed := [names.get(a, a) for a in d.alternative_entities if a != d.outcome_entity]:
+        parts.append("alternatives " + ", ".join(passed))
+    if d.rationale:
+        parts.append(f"rationale {d.rationale}")
+    if d.id in dated:
+        parts.append(f"since {_effective_date(d)}")
+    return "; ".join(parts)
+
+
 async def _load(graph: SelfGraph, ns: str, known: dict[str, Entity], ids: Iterable[str]) -> None:
     """Read the entities not loaded yet into known, a batch of ids per query; a deleted one stays absent.
 
@@ -2972,11 +3048,21 @@ async def _assemble(
     seed_rank = {eid: i for i, eid in enumerate(seed_ids)}
     unseeded = len(seed_rank)
 
+    dated_relations = _dated_relations(relations, conflicted)
+
     def rel_rank(r: Relation) -> tuple[int, int, int, bool, bool, bool, float]:
         a, b = dist.get(r.from_entity, far), dist.get(r.to_entity, far)
         seed = min(seed_rank.get(r.from_entity, unseeded), seed_rank.get(r.to_entity, unseeded))
         unnamed = not _named(r.type, terms)
-        return min(a, b), max(a, b), seed, r.certified_at is None, r.id in unsourced, unnamed, -r.created_at.timestamp()
+        return (
+            min(a, b),
+            max(a, b),
+            seed,
+            r.certified_at is None,
+            r.id in unsourced,
+            unnamed,
+            -_ops.effective_time(r).timestamp(),
+        )
 
     ordered = sorted(relations, key=rel_rank)
     for r in ordered:
@@ -2984,6 +3070,8 @@ async def _assemble(
         props = _format_props(r.properties)
         if props:
             line += f" {props}"
+        if r.id in dated_relations:
+            line += f" (since {_effective_date(r)})"
         labels: list[ContextLabel] = []
         if r.certified_at is not None:
             labels.append("certified")
@@ -3009,11 +3097,7 @@ async def _assemble(
         verb = preference_edge_type(p.stance).lower()
         subject = names.get(p.subject_entity, p.subject_entity)
         value = names.get(p.value_entity, p.value_entity)
-        since = (
-            f", since {_ops.effective_time(p).astimezone(timezone.utc).date().isoformat()}"
-            if p.id in conflicted
-            else ""
-        )
+        since = f", since {_effective_date(p)}" if p.id in conflicted else ""
         about = f", about {names[p.about_entity]}" if p.about_entity in names else ""
         line = f"{subject} {verb} {value} ({p.key}{about}{since})"
         if p.strength is not None:
@@ -3027,22 +3111,26 @@ async def _assemble(
             )
         )
 
-    for d in sorted(decisions, key=lambda d: (_nearest(d, dist), d.id in unsourced)):
-        parts = [f"Decision: {d.title}"]
-        if d.summary:
-            parts.append(f"summary {d.summary}")
-        if d.outcome_entity:
-            parts.append(f"outcome {names.get(d.outcome_entity, d.outcome_entity)}")
-        if passed := [names.get(a, a) for a in d.alternative_entities if a != d.outcome_entity]:
-            parts.append("alternatives " + ", ".join(passed))
-        if d.rationale:
-            parts.append(f"rationale {d.rationale}")
+    dated_decisions = _dated_decisions(decisions)
+
+    def decision_rank(d: DecisionTrace) -> tuple[int, bool, bool, float]:
+        marked = d.id in dated_decisions
+        return (
+            _nearest(d, dist),
+            d.id in unsourced,
+            not marked,
+            -_ops.effective_time(d).timestamp() if marked else 0.0,
+        )
+
+    for d in sorted(decisions, key=decision_rank):
         labels = ["reversed"] if d.status == "reversed" else []
         if d.id in unsourced:
             labels.append("unsourced")
         reached = [eid for eid in _decision_refs(d) if eid in dist]
         group = last if reached and all(eid in late for eid in reached) else records
-        group.append(ContextRecord(kind="decision", id=d.id, text="; ".join(parts), labels=labels))
+        group.append(
+            ContextRecord(kind="decision", id=d.id, text=_decision_line(d, names, dated_decisions), labels=labels)
+        )
 
     entities = sorted((e for e in entities if not e.placeholder), key=lambda e: dist.get(e.id, far))
     nodes = [ContextRecord(kind="entity", id=e.id, text=_entity_line(e)) for e in entities]
