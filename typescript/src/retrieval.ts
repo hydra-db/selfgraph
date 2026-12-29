@@ -251,6 +251,7 @@ const LINK_REPEAT = 0.5;
 const LINK_STEP = 0.8;
 const LINK_WEIGHT = 0.3;
 const PASSAGE_BUDGET_PERCENT = 60;
+const BARE_RELATION = "RELATED_TO";
 const MAX_DIVERSE = 200;
 const BM25_K1 = 0.5;
 const BM25_B = 0.65;
@@ -3794,6 +3795,31 @@ function repeatsLast(records: ContextRecord[]): ContextRecord[] {
 }
 
 /**
+ * Work out the tokens passages may take: their share, and what the facts do not need of the rest. Each fact is counted with a separator and the highest citation number, so it never needs more than is kept for it. With a rerank the entity lines are counted too, because it can move one ahead of a fact.
+ *
+ * @param facts (ContextRecord[]): the graph records to keep space for.
+ * @param number (number | null): the highest citation number a fact can get, or null when records are not numbered.
+ * @param budgetTokens (number): the context's token budget.
+ * @param countTokens ((text: string) => number): the token counter.
+ * @return (number): the most tokens for passages.
+ */
+function passageCap(
+  facts: ContextRecord[],
+  number: number | null,
+  budgetTokens: number,
+  countTokens: (text: string) => number,
+): number {
+  const share = budgetTokens - Math.floor((budgetTokens * PASSAGE_BUDGET_PERCENT) / 100);
+  let wanted = 0;
+  for (const fact of facts) {
+    if (wanted >= share) break;
+    const line = promptLine(fact, number);
+    wanted += Math.max(countTokens(line) + 1, countTokens(`${line}\n`));
+  }
+  return budgetTokens - Math.min(share, wanted);
+}
+
+/**
  * Select ordered context records under the prompt token budget.
  *
  * @param passages (Iterable<string>): the ranked source passages.
@@ -3812,6 +3838,7 @@ function repeatsLast(records: ContextRecord[]): ContextRecord[] {
  * @param late (ReadonlySet<string>): the entity ids only weak seeds reach; the relations that touch one, its preferences, and the decisions that name no other reached entity come after the others of all three kinds.
  * @param superseded (ReadonlySet<string>): the chunk ids of the passages to mark superseded.
  * @param passagesOnly (boolean): number only the passages, from start, and leave the graph records unnumbered.
+ * @param spare (Set<string>): filled with the ids of the graph records that leave their space to passages, for fitContext.
  * @return ([string, ContextRecord[]]): the budgeted prompt and its complete records.
  */
 async function assemble(
@@ -3830,7 +3857,8 @@ async function assemble(
   terms: ReadonlySet<string>,
   late: ReadonlySet<string>,
   superseded: ReadonlySet<string>,
-  passagesOnly = false,
+  passagesOnly: boolean,
+  spare: Set<string>,
 ): Promise<[string, ContextRecord[]]> {
   const { entities, relations, preferences, decisions } = subgraph;
   const nameOf = (id: string): string => names.get(id) ?? id;
@@ -3853,7 +3881,7 @@ async function assemble(
     const plain = countTokens(line);
     const cost = plain + boundary;
     if (used + cost > cap) {
-      full = cap >= budgetTokens;
+      full = record.kind !== "passage";
       return false;
     }
     lines.push(line);
@@ -3866,7 +3894,6 @@ async function assemble(
     return true;
   };
 
-  const passageCap = Math.floor((budgetTokens * PASSAGE_BUDGET_PERCENT) / 100);
   const record = (
     kind: ContextRecord["kind"],
     id: string,
@@ -3890,6 +3917,7 @@ async function assemble(
     record("passage", id, text, superseded.has(id) ? ["superseded"] : []),
   );
   const last: ContextRecord[] = [];
+  const bare: ContextRecord[] = [];
 
   const distOf = distanceIn(dist);
   const seedRank = new Map(seedIds.map((id, i) => [id, i]));
@@ -3917,7 +3945,8 @@ async function assemble(
     if (conflicted.has(r.id)) labels.push("conflict");
     if (unsourced.has(r.id)) labels.push("unsourced");
     if (hubs.has(r.from_entity) || hubs.has(r.to_entity)) labels.push("via_hub");
-    const group = late.has(r.from_entity) || late.has(r.to_entity) ? last : records;
+    let group = late.has(r.from_entity) || late.has(r.to_entity) ? last : records;
+    if (r.type === BARE_RELATION && !props && r.certified_at === null && !conflicted.has(r.id)) group = bare;
     group.push(record("relation", r.id, line, labels));
   }
 
@@ -3958,19 +3987,24 @@ async function assemble(
 
   const shown = entities.filter((e) => !e.placeholder).sort((a, b) => distOf(a.id) - distOf(b.id));
   const nodes = shown.map((e) => record("entity", e.id, entityLine(e)));
-  const lead = nodes.filter((r, i) => r.id === seedIds[0] && r.text !== `${shown[i].name} [${shown[i].type}]`);
-  records = [
-    ...records.slice(0, passages.size),
-    ...lead,
-    ...records.slice(passages.size),
-    ...last,
-    ...nodes.filter((r) => !lead.includes(r)),
-  ];
-  if (rerank !== null && records.length) records = await rerank(records);
+  const told = nodes.filter((r, i) => r.text !== `${shown[i]!.name} [${shown[i]!.type}]`);
+  const best = (r: ContextRecord): boolean => r.id === seedIds[0];
+  const facts = [...told.filter(best), ...records.slice(passages.size), ...last, ...told.filter((r) => !best(r))];
+  const rest = nodes.filter((r) => !told.includes(r));
+  const keep = rerank === null ? facts : [...facts, ...rest];
+  for (const r of rerank === null ? [...bare, ...rest] : bare) spare.add(r.id);
+  const number = start && !passagesOnly ? start + passages.size + keep.length - 1 : null;
+  const cap = passageCap(keep, number, budgetTokens, countTokens);
+  records = [...records.slice(0, passages.size), ...facts, ...bare, ...rest];
+  if (rerank !== null && records.length) {
+    const loose = new Set(bare);
+    const ranked = await rerank(records);
+    records = [...ranked.filter((r) => !loose.has(r)), ...ranked.filter((r) => loose.has(r))];
+  }
   records = holdLate(records, new Map(decisions.map((d) => [d.id, nearest(d, dist)])));
   let cut = false;
   for (const item of records) {
-    if (item.kind === "passage") cut = cut || !add(item, passageCap);
+    if (item.kind === "passage") cut = cut || !add(item, cap);
     else if (!add(item, budgetTokens)) break;
   }
 
@@ -4623,6 +4657,7 @@ async function run(
     evidenceSources(store, ns, facts, asOf, read),
   ]);
   const conflicts = [...stored, ...preferenceConflicts(preferences)].sort(byEndpoint);
+  const spare = new Set<string>();
   const [prompt, admitted] = await assemble(
     passages,
     subgraph,
@@ -4640,6 +4675,7 @@ async function run(
     late,
     superseded(),
     numberPassagesOnly,
+    spare,
   );
   const shownEntities = admitted.filter((r) => r.kind === "entity").map((r) => r.id);
   for (const [id, found] of await evidenceSources(store, ns, shownEntities, asOf, read)) sources.set(id, found);
@@ -4650,6 +4686,7 @@ async function run(
     prompt,
     budgetTokens,
     Math.floor((budgetTokens * PASSAGE_BUDGET_PERCENT) / 100),
+    spare,
     countTokens,
   );
   const evidence = records.flatMap(({ score: _, n, ...rest }) => (n === null ? [] : [{ n, ...rest }]));

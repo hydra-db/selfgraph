@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from itertools import count as count_from
 from typing import Literal, get_args
 
@@ -115,11 +115,16 @@ def _most(limit: int, fits: Callable[[int], bool]) -> int:
 
 
 def fit_context(
-    renderer: ContextFormat | ContextRenderer, data: ContextData, prompt: str, budget: int, passage_budget: int
+    renderer: ContextFormat | ContextRenderer,
+    data: ContextData,
+    prompt: str,
+    budget: int,
+    passage_budget: int,
+    spare: Collection[str],
 ) -> tuple[str, list[ContextRecord]]:
     """Render admitted context, cutting records until its built-in rendering fits the budget.
 
-    The last passages go first, until the rest fits or the passages are within their own share. Then the last
+    The last passages go first, until the facts fit or the passages are within their own share. Then the last
     records go. Numbered records are numbered again without a gap.
 
     @param renderer (ContextFormat | ContextRenderer): chosen renderer.
@@ -127,6 +132,7 @@ def fit_context(
     @param prompt (str): cached budgeted prompt text.
     @param budget (int): the token budget.
     @param passage_budget (int): the tokens passages may take when the graph records need the rest.
+    @param spare (Collection[str]): the ids of the graph records that leave their space to passages.
     @return (tuple[str, list[ContextRecord]]): the rendered context and the records it holds.
     """
 
@@ -142,11 +148,14 @@ def fit_context(
     passages = sum(record.kind == "passage" for record in data.records)
     start = next((r.n for r in data.records if r.n is not None), 1)
 
-    def keep(count: int) -> list[ContextRecord]:
-        records = [*data.records[:count], *data.records[passages:]]
+    facts = [record for record in data.records[passages:] if record.id not in spare]
+
+    def keep(count: int, graph: list[ContextRecord]) -> list[ContextRecord]:
         numbers = count_from(start)
+        records = [*data.records[:count], *graph]
         return [r if r.n is None else r.model_copy(update={"n": next(numbers)}) for r in records]
 
-    kept = keep(_most(passages, lambda n: fits(keep(n)) or fits(data.records[:n], passage_budget)))
+    count = _most(passages, lambda n: fits(keep(n, facts)) or fits(data.records[:n], passage_budget))
+    kept = keep(count, data.records[passages:])
     kept = kept[: _most(len(kept), lambda n: fits(kept[:n]))]
     return render(kept), kept

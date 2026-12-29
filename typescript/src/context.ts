@@ -83,13 +83,14 @@ function most(limit: number, fits: (count: number) => boolean): number {
   return lo;
 }
 
-/** Render admitted context, cutting records until its built-in rendering fits the budget. The last passages go first, until the rest fits or the passages are within their own share. Then the last records go. Numbered records are numbered again without a gap. @param format (ContextFormat | ContextRenderer): chosen renderer. @param data (ContextData): subgraph and admitted records, passages first. @param prompt (string): cached budgeted prompt text. @param budget (number): the token budget. @param passageBudget (number): the tokens passages may take when the graph records need the rest. @param countTokens ((text: string) => number): the token counter. @return ([string, ContextRecord[]]): the rendered context and the records it holds. */
+/** Render admitted context, cutting records until its built-in rendering fits the budget. The last passages go first, until the facts fit or the passages are within their own share. Then the last records go. Numbered records are numbered again without a gap. @param format (ContextFormat | ContextRenderer): chosen renderer. @param data (ContextData): subgraph and admitted records, passages first. @param prompt (string): cached budgeted prompt text. @param budget (number): the token budget. @param passageBudget (number): the tokens passages may take when the graph records need the rest. @param spare (ReadonlySet<string>): the ids of the graph records that leave their space to passages. @param countTokens ((text: string) => number): the token counter. @return ([string, ContextRecord[]]): the rendered context and the records it holds. */
 export function fitContext(
   format: ContextFormat | ContextRenderer,
   data: ContextData,
   prompt: string,
   budget: number,
   passageBudget: number,
+  spare: ReadonlySet<string>,
   countTokens: (text: string) => number,
 ): [string, ContextRecord[]] {
   const { subgraph, records } = data;
@@ -99,11 +100,13 @@ export function fitContext(
   if (format === "prompt" || typeof format === "function" || countTokens(text) <= budget) return [text, records];
   const passages = records.filter((record) => record.kind === "passage").length;
   const start = records[0]!.n;
-  const keep = (count: number): ContextRecord[] => {
-    const kept = [...records.slice(0, count), ...records.slice(passages)];
+  const facts = records.slice(passages).filter((record) => !spare.has(record.id));
+  const keep = (count: number, graph: ContextRecord[]): ContextRecord[] => {
+    const kept = [...records.slice(0, count), ...graph];
     return start === null ? kept : kept.map((record, i) => (record.n === null ? record : { ...record, n: start + i }));
   };
-  const kept = keep(most(passages, (n) => fits(keep(n)) || fits(records.slice(0, n), passageBudget)));
+  const count = most(passages, (n) => fits(keep(n, facts)) || fits(records.slice(0, n), passageBudget));
+  const kept = keep(count, records.slice(passages));
   const admitted = kept.slice(
     0,
     most(kept.length, (n) => fits(kept.slice(0, n))),

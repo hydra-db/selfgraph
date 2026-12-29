@@ -98,6 +98,63 @@ def test_two_of_the_three_best_passages_in_one_source_are_both_quoted():
     run(g.close())
 
 
+@pytest.mark.parametrize("rerank", ["off", "lexical"])
+def test_a_fact_is_kept_before_relations_that_only_name_two_things_together(rerank):
+    g = fresh_graph("bare")
+    others = [f"Ann Banks {i}" for i in range(20)]
+    facts = {
+        "entities": [{"type": "Person", "name": name} for name in ("Ann", "Bo", *others)],
+        "relations": [
+            {"from_entity": "person:ann", "type": "OWES_MONEY_TO", "to_entity": "person:bo"},
+            *(
+                {"from_entity": "person:ann", "type": "RELATED_TO", "to_entity": f"person:{name.lower()}"}
+                for name in others
+            ),
+        ],
+    }
+    run(g.insert.text("Ann met everyone at the bank.", source_id="met", facts=facts))
+    for i in range(12):
+        run(g.insert.text(f"Ann Banks note {i}. {FILLER * 2}", source_id=f"note-{i}"))
+    found = run(g.retrieve("Ann Banks", budget_tokens=600, rerank=rerank, k=30))
+    types = {r.id: r.type for r in found.subgraph.relations}
+    shown = [types[r.id] for r in found.context_records if r.kind == "relation"]
+    assert set(types.values()) == {"OWES_MONEY_TO", "RELATED_TO"}
+    assert shown[:1] == ["OWES_MONEY_TO"]
+    run(g.close())
+
+
+@pytest.mark.parametrize("rerank", ["off", "lexical"])
+def test_every_entity_line_with_properties_keeps_its_space(rerank):
+    g = fresh_graph("titles")
+    titles = {"Ann": "CTO", "Bo": "Head of Sales", "Cy": "Security Lead"}
+    people = [{"type": "Person", "name": n, "properties": {"title": t}} for n, t in titles.items()]
+    run(g.insert.facts({"entities": people}))
+    for i in range(30):
+        run(g.insert.text(f"Ann, Bo and Cy met {i}.", source_id=f"note-{i}"))
+    for budget in (150, 250, 300):
+        found = run(g.retrieve("titles of Ann, Bo and Cy", budget_tokens=budget, rerank=rerank))
+        assert [t for t in titles.values() if f"{{title={t}}}" not in found.context] == []
+    assert sum(r.kind == "passage" for r in found.context_records) == 20
+    run(g.close())
+
+
+def test_a_fact_keeps_its_space_when_the_format_is_longer_than_the_prompt():
+    g = fresh_graph("longer-format")
+    owes = {"id": "relation:owes", "from_entity": "person:ann", "type": "OWES_MONEY_TO", "to_entity": "person:bo"}
+    entities = [{"type": "Person", "name": name} for name in ("Ann", "Bo")]
+    run(g.insert.facts({"entities": entities, "relations": [owes]}))
+    for i in range(24):
+        run(g.insert.text(f"Ann wrote note {i}. {FILLER}", source_id=f"note-{i}"))
+    missing = []
+    for format in ("compact", "markdown", "json"):
+        for budget in range(300, 1001, 50):
+            found = run(g.retrieve("what did Ann write in a note", budget_tokens=budget, context_format=format))
+            missing += [(format, budget)] * ("relation:owes" not in [r.id for r in found.context_records])
+        assert sum(r.kind == "passage" for r in found.context_records) >= 9
+    assert missing == []
+    run(g.close())
+
+
 def test_a_name_at_the_end_of_a_sentence_links():
     g = fresh_graph("sentence")
     run(g.insert.text("The film Night Harbor was directed by Ilse Brandt. Production began in May.", source_id="film"))
@@ -142,3 +199,30 @@ def test_the_word_index_reads_a_common_name_only_up_to_the_limit(tmp_path):
     acme, ilse, nobody = run(g.store.passage_holders("here", [["acme"], ["brandt", "ilse"], ["acme", "ilse"]], 5))
     assert (len(acme), len(ilse), nobody) == (6, 1, set())
     run(g.close())
+
+
+def test_passages_take_the_space_of_relations_that_only_say_two_things_are_related():
+    people = [{"type": "Person", "name": f"Person Number {i}"} for i in range(60)]
+    ids = [f"person:person-number-{i}" for i in range(60)]
+    for relation, properties, says_more in [
+        ("RELATED_TO", {}, False),
+        ("KNOWS", {}, True),
+        ("RELATED_TO", {"since": 2020}, True),
+    ]:
+        g = fresh_graph("space")
+        links = [
+            {"from_entity": ids[0], "type": relation, "to_entity": other, "properties": properties} for other in ids[1:]
+        ]
+        run(g.insert.facts({"entities": people, "relations": links}))
+        for i in range(12):
+            run(g.insert.text(f"Person Number 0 wrote note {i}. {FILLER * 3}", source_id=f"note-{i}", facts={}))
+        records = run(g.retrieve("Person Number 0 note", budget_tokens=1000)).context_records
+        kinds = [r.kind for r in records]
+        passages = kinds.count("passage")
+        assert kinds[:passages] == ["passage"] * passages
+        if says_more:
+            assert kinds.count("relation") >= 10
+            assert passages <= 8
+        else:
+            assert passages >= 10
+        run(g.close())

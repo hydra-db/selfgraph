@@ -285,6 +285,7 @@ _LINK_REPEAT = 0.5
 _LINK_STEP = 0.8
 _LINK_WEIGHT = 0.3
 _PASSAGE_BUDGET_PERCENT = 60
+_BARE_RELATION = "RELATED_TO"
 _MAX_DIVERSE = 200
 _BM25_K1 = 0.5
 _BM25_B = 0.65
@@ -3342,6 +3343,46 @@ async def _rerank(
     return [records[i] for i in order]
 
 
+def _decision_line(d: DecisionTrace, names: Mapping[str, str]) -> str:
+    """Render a decision as its context line.
+
+    @param d (DecisionTrace): the decision.
+    @param names (Mapping[str, str]): the display name of each entity id.
+    @return (str): the line.
+    """
+    parts = [f"Decision: {d.title}"]
+    if d.summary:
+        parts.append(f"summary {d.summary}")
+    if d.outcome_entity:
+        parts.append(f"outcome {names.get(d.outcome_entity, d.outcome_entity)}")
+    if passed := [names.get(a, a) for a in d.alternative_entities if a != d.outcome_entity]:
+        parts.append("alternatives " + ", ".join(passed))
+    if d.rationale:
+        parts.append(f"rationale {d.rationale}")
+    return "; ".join(parts)
+
+
+def _passage_cap(facts: list[ContextRecord], number: int | None, budget_tokens: int) -> int:
+    """Work out the tokens passages may take: their share, and what the facts do not need of the rest.
+
+    Each fact is counted with a separator and the highest citation number, so it never needs more than is kept for it.
+    With a rerank the entity lines are counted too, because it can move one ahead of a fact.
+
+    @param facts (list[ContextRecord]): the graph records to keep space for.
+    @param number (int | None): the highest citation number a fact can get, or None when records are not numbered.
+    @param budget_tokens (int): the context's token budget.
+    @return (int): the most tokens for passages.
+    """
+    share = budget_tokens - budget_tokens * _PASSAGE_BUDGET_PERCENT // 100
+    wanted = 0
+    for fact in facts:
+        if wanted >= share:
+            break
+        line = prompt_line(fact, number)
+        wanted += max(context_tokens(line) + 1, context_tokens(line + "\n"))
+    return budget_tokens - min(share, wanted)
+
+
 async def _assemble(
     passages: dict[str, str],
     entities,
@@ -3361,6 +3402,7 @@ async def _assemble(
     late: Collection[str] = (),
     superseded: Collection[str] = (),
     passages_only: bool = False,
+    spare: set[str] | None = None,
 ) -> tuple[str, list[ContextRecord]]:
     """Select ordered context records under the prompt token budget.
 
@@ -3388,6 +3430,8 @@ async def _assemble(
         preferences, and the decisions that name no other reached entity come after the others of all three kinds.
     @param superseded (Collection[str]): the chunk ids of the passages to mark superseded.
     @param passages_only (bool): number only the passages, from start, and leave the graph records unnumbered.
+    @param spare (set[str] | None): filled with the ids of the graph records that leave their space to passages, for
+        fit_context.
     @return (tuple[str, list[ContextRecord]]): the budgeted prompt and its complete records.
     """
     lines: list[str] = []
@@ -3411,7 +3455,7 @@ async def _assemble(
         plain = context_tokens(line)
         cost = plain + boundary
         if used + cost > cap:
-            full = cap >= budget_tokens
+            full = record.kind != "passage"
             return False
         lines.append(line)
         record.n = n
@@ -3422,12 +3466,12 @@ async def _assemble(
         boundary = max(rounding, delta) if rounding else delta
         return True
 
-    passage_cap = budget_tokens * _PASSAGE_BUDGET_PERCENT // 100
     records = [
         ContextRecord(kind="passage", id=cid, text=text, labels=["superseded"] if cid in superseded else [])
         for text, cid in passages.items()
     ]
     last: list[ContextRecord] = []
+    bare: list[ContextRecord] = []
 
     far = len(dist) + 1
     seed_rank = {eid: i for i, eid in enumerate(seed_ids)}
@@ -3455,6 +3499,8 @@ async def _assemble(
         if r.from_entity in hubs or r.to_entity in hubs:
             labels.append("via_hub")
         group = last if r.from_entity in late or r.to_entity in late else records
+        if r.type == _BARE_RELATION and not props and not {"certified", "conflict"} & set(labels):
+            group = bare
         group.append(ContextRecord(kind="relation", id=r.id, text=line, labels=labels))
 
     def pref_rank(p: Preference) -> tuple[int, bool, float, bool]:
@@ -3489,29 +3535,29 @@ async def _assemble(
         )
 
     for d in sorted(decisions, key=lambda d: (_nearest(d, dist), d.id in unsourced)):
-        parts = [f"Decision: {d.title}"]
-        if d.summary:
-            parts.append(f"summary {d.summary}")
-        if d.outcome_entity:
-            parts.append(f"outcome {names.get(d.outcome_entity, d.outcome_entity)}")
-        if passed := [names.get(a, a) for a in d.alternative_entities if a != d.outcome_entity]:
-            parts.append("alternatives " + ", ".join(passed))
-        if d.rationale:
-            parts.append(f"rationale {d.rationale}")
         labels = ["reversed"] if d.status == "reversed" else []
         if d.id in unsourced:
             labels.append("unsourced")
         reached = [eid for eid in _decision_refs(d) if eid in dist]
         group = last if reached and all(eid in late for eid in reached) else records
-        group.append(ContextRecord(kind="decision", id=d.id, text="; ".join(parts), labels=labels))
+        group.append(ContextRecord(kind="decision", id=d.id, text=_decision_line(d, names), labels=labels))
 
     entities = sorted((e for e in entities if not e.placeholder), key=lambda e: dist.get(e.id, far))
     nodes = [ContextRecord(kind="entity", id=e.id, text=_entity_line(e)) for e in entities]
     best = seed_ids[0] if seed_ids else None
-    lead = [r for e, r in zip(entities, nodes, strict=True) if e.id == best and r.text != f"{e.name} [{e.type}]"]
-    records = [*records[: len(passages)], *lead, *records[len(passages) :], *last, *(r for r in nodes if r not in lead)]
+    told = {e.id for e, r in zip(entities, nodes, strict=True) if r.text != f"{e.name} [{e.type}]"}
+    lead = [r for r in nodes if r.id == best and r.id in told]
+    facts = [*lead, *records[len(passages) :], *last, *(r for r in nodes if r.id != best and r.id in told)]
+    rest = [r for r in nodes if r.id not in told]
+    keep = facts if rerank is None else [*facts, *rest]
+    if spare is not None:
+        spare.update(r.id for r in (bare if rerank is not None else [*bare, *rest]))
+    number = start + len(passages) + len(keep) - 1 if start and not passages_only else None
+    passage_cap = _passage_cap(keep, number, budget_tokens)
+    records = [*records[: len(passages)], *facts, *bare, *rest]
     if rerank is not None and records:
-        records = await rerank(records)
+        loose = {r.id for r in bare}
+        records = sorted(await rerank(records), key=lambda r: r.kind == "relation" and r.id in loose)
     records = _hold_late(records, {d.id: _nearest(d, dist) for d in decisions})
     cut = False
     for record in records:
@@ -4009,6 +4055,7 @@ async def retrieve(
     conflicts = await _conflicts(graph, ns, relations, as_of)
     conflicts = sorted([*conflicts, *_preference_conflicts(preferences)], key=lambda c: (c.endpoint, c.type, c.side))
     sources = await _evidence_sources(graph, ns, facts, as_of, read)
+    spare: set[str] = set()
     prompt, records = await _assemble(
         passages,
         entities,
@@ -4028,6 +4075,7 @@ async def retrieve(
         late,
         {cid for cid, late in judged.items() if late},
         number_passages_only,
+        spare,
     )
     shown_entities = [r.id for r in records if r.kind == "entity"]
     sources.update(await _evidence_sources(graph, ns, shown_entities, as_of, read))
@@ -4039,6 +4087,7 @@ async def retrieve(
         prompt,
         budget_tokens,
         budget_tokens * _PASSAGE_BUDGET_PERCENT // 100,
+        spare,
     )
     evidence = (
         [ContextEvidence.model_validate(r.model_dump()) for r in records if r.n is not None] if numbered else None

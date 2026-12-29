@@ -163,6 +163,72 @@ await forEachStore("linked passages", (spec) => {
     expect(found.length).toBeGreaterThan(6);
   });
 
+  it.each(["off", "lexical"] as const)("a fact is kept before bare relations, rerank %s", async (rerank) => {
+    const g = open();
+    const others = Array.from({ length: 20 }, (_, i) => `Ann Banks ${i}`);
+    const facts = {
+      entities: ["Ann", "Bo", ...others].map((name) => ({ type: "Person", name })),
+      relations: [
+        { from_entity: "person:ann", type: "OWES_MONEY_TO", to_entity: "person:bo" },
+        ...others.map((name) => ({
+          from_entity: "person:ann",
+          type: "RELATED_TO",
+          to_entity: `person:${name.toLowerCase()}`,
+        })),
+      ],
+    };
+    await g.insert.text("Ann met everyone at the bank.", { source_id: "met", facts });
+    for (let i = 0; i < 12; i++) {
+      await g.insert.text(`Ann Banks note ${i}. ${FILLER} ${FILLER}`, { source_id: `note-${i}` });
+    }
+    const found = await g.retrieve("Ann Banks", { budget_tokens: 600, rerank, k: 30 });
+    const types = new Map(found.subgraph.relations.map((r) => [r.id, r.type]));
+    const shown = found.context_records.filter((r) => r.kind === "relation").map((r) => types.get(r.id));
+    expect(new Set(types.values())).toEqual(new Set(["OWES_MONEY_TO", "RELATED_TO"]));
+    expect(shown[0]).toBe("OWES_MONEY_TO");
+  });
+
+  it.each(["off", "lexical"] as const)(
+    "every entity line with properties keeps its space, rerank %s",
+    async (rerank) => {
+      const g = open();
+      const titles = { Ann: "CTO", Bo: "Head of Sales", Cy: "Security Lead" };
+      await g.insert.facts({
+        entities: Object.entries(titles).map(([name, title]) => ({ type: "Person", name, properties: { title } })),
+      });
+      for (let i = 0; i < 30; i++) await g.insert.text(`Ann, Bo and Cy met ${i}.`, { source_id: `note-${i}` });
+      let quoted = 0;
+      for (const budget_tokens of [150, 250, 300]) {
+        const found = await g.retrieve("titles of Ann, Bo and Cy", { budget_tokens, rerank, max_passages: 20 });
+        expect(Object.values(titles).filter((title) => !found.context.includes(`{title=${title}}`))).toEqual([]);
+        quoted = found.context_records.filter((r) => r.kind === "passage").length;
+      }
+      expect(quoted).toBe(20);
+    },
+  );
+
+  it("a fact keeps its space when the format is longer than the prompt", async () => {
+    const g = open();
+    await g.insert.facts({
+      entities: ["Ann", "Bo"].map((name) => ({ type: "Person", name })),
+      relations: [{ id: "relation:owes", from_entity: "person:ann", type: "OWES_MONEY_TO", to_entity: "person:bo" }],
+    });
+    for (let i = 0; i < 24; i++) await g.insert.text(`Ann wrote note ${i}. ${FILLER}`, { source_id: `note-${i}` });
+    const missing: string[] = [];
+    let quoted = 0;
+    for (const context_format of ["compact", "markdown", "json"] as const) {
+      for (let budget_tokens = 300; budget_tokens <= 1000; budget_tokens += 50) {
+        const found = await g.retrieve("what did Ann write in a note", { budget_tokens, context_format });
+        if (!found.context_records.some((r) => r.id === "relation:owes")) {
+          missing.push(`${context_format} ${budget_tokens}`);
+        }
+        quoted = found.context_records.filter((r) => r.kind === "passage").length;
+      }
+      expect(quoted).toBeGreaterThanOrEqual(9);
+    }
+    expect(missing).toEqual([]);
+  });
+
   it("a name at the end of a sentence links", async () => {
     const g = open();
     const film = "The film Night Harbor was directed by Ilse Brandt. Production began in May.";
@@ -170,6 +236,30 @@ await forEachStore("linked passages", (spec) => {
     await g.insert.text("Ilse Brandt grew up near the coast.", { source_id: "director" });
     await g.insert.text(FILLER, { source_id: "other" });
     expect(await quotedSources(g, "Night Harbor")).toEqual(["film", "director"]);
+  });
+
+  it("passages take the space of relations that only say two things are related", async () => {
+    const ids = Array.from({ length: 60 }, (_, i) => `person:person-number-${i}`);
+    for (const [type, saysMore] of [
+      ["RELATED_TO", false],
+      ["KNOWS", true],
+    ] as const) {
+      const g = open();
+      await g.insert.facts({
+        entities: ids.map((_, i) => ({ type: "Person", name: `Person Number ${i}` })),
+        relations: ids.slice(1).map((other) => ({ from_entity: ids[0]!, type, to_entity: other })),
+      });
+      for (let i = 0; i < 12; i++) {
+        const text = `Person Number 0 wrote note ${i}. ${FILLER.repeat(3)}`;
+        await g.insert.text(text, { source_id: `note-${i}`, facts: {} });
+      }
+      const { context_records: records } = await g.retrieve("Person Number 0 note", { budget_tokens: 1000 });
+      const count = (kind: string): number => records.filter((r) => r.kind === kind).length;
+      if (saysMore) {
+        expect(count("relation")).toBeGreaterThanOrEqual(10);
+        expect(count("passage")).toBeLessThanOrEqual(8);
+      } else expect(count("passage")).toBeGreaterThanOrEqual(10);
+    }
   });
 
   it("a query that leads to no names looks none up", async () => {

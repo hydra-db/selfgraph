@@ -76,8 +76,13 @@ See the [retrieval reference](../retrieval.md#how-it-works) for API behavior.
    words links nothing, and text without capital letters has no links.
    The three best stay first even when they share a source. After them, a
    source's first passage goes before any source's second. At most `max_passages`
-   (20) are kept. They take at most 60% of the budget,
-   counted again in the rendered format when that is over the budget.
+   (20) are kept. They take 60% of the budget, and what the graph records leave of the other
+   40%, counted again in the rendered format when that is over the budget. A
+   `RELATED_TO` relation with no properties, certification, or conflict only
+   repeats that a text names two things together, so it leaves its space to the
+   passages and comes after the other relations, preferences, and decisions, and
+   with `rerank` after the entities too. An entity line with only a name and type
+   leaves its space as well, unless `rerank` orders the records.
    A superseded chunk, whose facts were all retired by the time read, is taken
    only when too few others are left; another copy of its text that is not
    superseded stands for it. After the
