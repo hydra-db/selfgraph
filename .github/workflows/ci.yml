@@ -5,6 +5,9 @@ on:
     branches: [main, master]
   pull_request:
   merge_group:
+  schedule:
+    - cron: "17 1 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -23,8 +26,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'merge_group' && '["ubuntu-latest", "macos-latest", "windows-latest"]' || '["ubuntu-latest"]') }}
-        node: ${{ fromJSON(github.event_name == 'merge_group' && '["20.19.0", "22"]' || '["20.19.0"]') }}
+        os: ${{ fromJSON(contains(fromJSON('["merge_group", "schedule", "workflow_dispatch"]'), github.event_name) && '["ubuntu-latest", "macos-latest", "windows-latest"]' || '["ubuntu-latest"]') }}
+        node: ${{ fromJSON(contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name) && '["20.19.0", "22"]' || '["20.19.0"]') }}
     env:
       SELFGRAPH_TEST_PREBUILT: "1"
     steps:
@@ -185,7 +188,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ${{ fromJSON(github.event_name == 'merge_group' && '["3.10", "3.11", "3.12", "3.13"]' || '["3.10"]') }}
+        python-version: ${{ fromJSON(contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name) && '["3.10", "3.11", "3.12", "3.13"]' || github.event_name == 'merge_group' && '["3.10", "3.13"]' || '["3.10"]') }}
         shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -223,7 +226,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node-version: ${{ fromJSON(github.event_name == 'merge_group' && '["20", "22", "24"]' || '["20"]') }}
+        node-version: ${{ fromJSON(contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name) && '["20", "22", "24"]' || github.event_name == 'merge_group' && '["20", "24"]' || '["20"]') }}
         shard: [1, 2, 3, 4]
     defaults:
       run:
@@ -291,7 +294,7 @@ jobs:
       fail-fast: false
       matrix:
         include: >-
-          ${{ fromJSON(github.event_name == 'merge_group' && '[
+          ${{ fromJSON(contains(fromJSON('["merge_group", "schedule", "workflow_dispatch"]'), github.event_name) && '[
           {"store": "neo4j", "shard": 1, "shards": 3, "workers": 2, "databases": 2},
           {"store": "neo4j", "shard": 2, "shards": 3, "workers": 2, "databases": 2},
           {"store": "neo4j", "shard": 3, "shards": 3, "workers": 2, "databases": 2},
@@ -354,7 +357,7 @@ jobs:
       fail-fast: false
       matrix:
         include: >-
-          ${{ fromJSON(github.event_name == 'merge_group' && '[
+          ${{ fromJSON(contains(fromJSON('["merge_group", "schedule", "workflow_dispatch"]'), github.event_name) && '[
           {"store": "neo4j", "shard": 1, "shards": 3},
           {"store": "neo4j", "shard": 2, "shards": 3},
           {"store": "neo4j", "shard": 3, "shards": 3},
@@ -397,7 +400,6 @@ jobs:
           python-version: "3.12"
       - run: uv pip install --system --refresh-package selfgraph ".[dev,tokenizer,falkordb,code]"
       - uses: ./.github/actions/node-deps
-        with:
       - run: npm run build
         working-directory: typescript
       - run: .github/scripts/db.sh wait "$STORE"
@@ -523,3 +525,18 @@ jobs:
         env:
           RESULT: ${{ needs.conformance-tests.result }}
           SYNC_RESULT: ${{ needs.sandboxed-sync.result }}
+
+  nightly-failed:
+    if: failure() && github.event_name == 'schedule'
+    needs: [lint, build, pytest, typescript, conformance, backends]
+    runs-on: ubuntu-slim
+    permissions:
+      issues: write
+    steps:
+      - run: |
+          number="$(gh issue list --state open --search 'in:title "Nightly CI failed"' --json number --jq '.[0].number // empty')"
+          if [ -n "$number" ]; then gh issue comment "$number" --body "$RUN"; else gh issue create --title "Nightly CI failed" --body "$RUN"; fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
