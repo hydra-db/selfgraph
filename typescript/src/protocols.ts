@@ -129,6 +129,8 @@ export interface PassageRow {
 /** The indexed chunks by number, with the measures retrieval takes of them once for each read of the rows. */
 export class PassageRows extends Map<number, PassageRow> {
   corpus?: PassageCorpus;
+  /** Whether most chunks the index held then are of other namespaces or replaced versions. */
+  others = false;
 }
 
 /** How many distinct passages there are and their total length, the chunks that repeat an earlier one, and for each chunk whose text another one has, all chunks with that text. */

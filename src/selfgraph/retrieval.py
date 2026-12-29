@@ -337,6 +337,7 @@ class PassageRow(NamedTuple):
 
 class PassageRows(dict[int, PassageRow]):
     corpus: _Corpus | None = None
+    others: bool = False
 
 
 class _Corpus(NamedTuple):

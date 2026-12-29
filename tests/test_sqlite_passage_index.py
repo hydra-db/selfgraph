@@ -10,6 +10,7 @@ import string
 import subprocess
 import sys
 from array import array
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from helpers import run
@@ -792,6 +793,179 @@ def test_an_erased_passage_leaves_no_word_number_behind(tmp_path):
     run(g.close())
 
 
+_OTHER_WRITER = """
+import asyncio, sys
+from selfgraph import SelfGraph, SQLiteStore
+
+
+async def main():
+    async with SelfGraph(store=SQLiteStore(sys.argv[1]), namespace="words") as g:
+        await g.insert.text(sys.argv[2], source_id=sys.argv[3], replace_source=True)
+        await g.search("quokka", kinds=["passage"])
+
+
+asyncio.run(main())
+"""
+
+
+def write_in_a_process(path, text, source):
+    subprocess.run([sys.executable, "-c", _OTHER_WRITER, str(path), text, source], check=True, capture_output=True)
+
+
+def write_in_a_store(path, text, source):
+    other = open_graph(path)
+    run(other.insert.text(text, source_id=source, replace_source=True))
+    run(other.search("quokka", kinds=["passage"]))
+    run(other.close())
+
+
+def write_in_a_thread(path, text, source):
+    with ThreadPoolExecutor(1) as pool:
+        pool.submit(write_in_a_store, path, text, source).result()
+
+
+def passage_reads(g):
+    execute, read = g.store._execute, []
+
+    def counted(sql, params=()):
+        if sql.startswith("SELECT no, id, version"):
+            read.append(params[0])
+        return execute(sql, params)
+
+    g.store._execute = counted
+    return read
+
+
+@pytest.mark.parametrize("write", [None, write_in_a_store, write_in_a_thread, write_in_a_process])
+def test_a_search_reads_the_passages_again_only_after_a_write_and_after_any(tmp_path, write):
+    path = tmp_path / "g.sqlite"
+    g = open_graph(path)
+    load(g)
+    read = passage_reads(g)
+
+    def put(text, source):
+        if write is None:
+            run(g.insert.text(text, source_id=source, replace_source=True))
+        else:
+            write(path, text, source)
+
+    def texts(query):
+        return {h.passage.text for h in run(g.search(query, kinds=["passage"], k=50)).hits}
+
+    assert texts("quokka") == set()
+    for step, text in enumerate(["quokka one", "quokka two", "wombat"]):
+        put(text, "changing")
+        assert texts("quokka") == ({text} if "quokka" in text else set())
+        assert texts("wombat") == ({text} if "wombat" in text else set())
+        run(g.retrieve("quokka"))
+        assert len(read) == step + 2
+    assert_same_as_scan(g)
+    run(g.close())
+
+
+def test_erased_and_retired_passages_are_not_answered_from_the_kept_rows(tmp_path):
+    path = tmp_path / "g.sqlite"
+    g, other = open_graph(path), open_graph(path)
+    load(g)
+    for change in (other.sources.retire, other.sources.erase, g.sources.retire, g.sources.erase):
+        for source in ("s1", "s2"):
+            run(g.insert.text("quokka", source_id=source, replace_source=True))
+        assert len(run(g.search("quokka", kinds=["passage"])).hits) == 1
+        assert g.store._passages is not None
+        for source in ("s1", "s2"):
+            run(change(source))
+        assert run(g.search("quokka", kinds=["passage"])).hits == []
+    assert_same_as_scan(g)
+    run(other.close())
+    run(g.close())
+
+
+def test_many_edits_that_leave_high_numbers_keep_the_short_way_to_the_words(tmp_path):
+    g = open_graph(tmp_path / "g.sqlite")
+    execute, asked = g.store._execute, []
+
+    def spied(sql, params=()):
+        assert not ("count(*)" in sql and "FROM passage_chunks_v2" in sql.replace("_v2_dirty", ""))
+        if "FROM passage_words_v2 WHERE word = ?" in sql:
+            asked.append(sql)
+        return execute(sql, params)
+
+    g.store._execute = spied
+    for i in range(12):
+        run(g.insert.text(f"the invoice, edition {i}", source_id="edited"))
+        rows, _ = run(g.store.passage_index("words", ["invoice"]))
+        if i < 11:
+            run(g.sources.erase("edited"))
+    assert min(rows) > 2 * len(rows)
+    assert len(asked) == 12 and not [sql for sql in asked if "AND +chunk IN" in sql]
+    for i in range(3):
+        run(SelfGraph(g.store, namespace="other").insert.text(f"an invoice {i}", source_id=f"other{i}"))
+    assert len(run(g.store.passage_index("other", ["invoice"]))[0]) == 3
+    assert len(run(g.store.passage_index("words", ["invoice"]))[0]) == 1
+    assert "AND +chunk IN" in asked[-1]
+    run(g.close())
+
+
+def test_passages_read_in_a_transaction_that_rolls_back_are_not_kept(tmp_path):
+    g = open_graph(tmp_path / "g.sqlite")
+    load(g)
+
+    async def main():
+        with pytest.raises(RuntimeError):
+            async with g.store.transaction():
+                await g.insert.text("quokka", source_id="undone")
+                assert len((await g.search("quokka", kinds=["passage"])).hits) == 1
+                raise RuntimeError
+        assert (await g.search("quokka", kinds=["passage"])).hits == []
+
+    before = snapshot(g)
+    assert g.store._passages is not None
+    run(main())
+    assert snapshot(g) == before
+    run(g.close())
+
+
+def test_the_kept_passages_belong_to_one_namespace_and_are_bounded(tmp_path, monkeypatch):
+    path = tmp_path / "g.sqlite"
+    g = open_graph(path)
+    load(g)
+    other = SelfGraph(store=g.store, namespace="other")
+    run(other.insert.text("the invoice of another namespace", source_id="o"))
+    for _ in range(2):
+        assert len(run(g.search("invoice", kinds=["passage"], k=50)).hits) > 1
+        assert len(run(other.search("invoice", kinds=["passage"], k=50)).hits) == 1
+        assert len(g.store._passages[1]) == 1
+    rows = len(snapshot(g))
+    for most in (rows, rows - 1):
+        monkeypatch.setattr(sqlite, "_PASSAGE_CACHE", most)
+        run(other.search("invoice", kinds=["passage"]))
+        assert_same_as_scan(g)
+        assert (g.store._passages is not None) == (most == rows)
+    run(g.close())
+
+
+def test_the_rows_and_the_words_of_one_read_come_from_the_same_state_of_the_file(tmp_path):
+    path = tmp_path / "g.sqlite"
+    g = open_graph(path)
+    run(g.insert.text("quokka", source_id="s1"))
+    snapshot(g)
+    numbers = g.store._word_numbers
+
+    def erased_meanwhile(words):
+        conn = sqlite3.connect(path)
+        with conn:
+            conn.execute("DELETE FROM nodes WHERE label = 'Chunk'")
+        conn.close()
+        return numbers(words)
+
+    g.store._word_numbers = erased_meanwhile
+    rows, held = run(g.store.passage_index("words", ["quokka"]))
+    assert len(rows) == len(held["quokka"]) == 1
+    del g.store._word_numbers
+    assert run(g.store.passage_index("words", ["quokka"])) == ({}, {})
+    run(g.close())
+
+
 class Passages:
     def __init__(self, texts):
         self.rows, self.held, self.orders = retrieval.PassageRows(), {}, {}
@@ -975,4 +1149,38 @@ def test_a_lone_character_ranks_as_in_full_scoring_and_never_reads_the_index(tmp
     assert sum(few for few, _ in scored) < sum(every for _, every in scored)
     run(g.search("invoice", kinds=["passage"]))
     assert asked == [["invoice"]]
+    run(g.close())
+
+
+def test_names_are_looked_up_alike_with_and_without_the_kept_rows(tmp_path):
+    path = tmp_path / "g.sqlite"
+    g = open_graph(path)
+    load(g)
+    run(SelfGraph(store=g.store, namespace="other").insert.text("Acme and Mara elsewhere", source_id="o"))
+    run(g.store.passage_index("other", []))
+    names = [["acme"], ["acme", "mara"], ["mara", "zurich", "invoice"], ["acme", "zzz"], ["zzz"]]
+
+    def holders(most=1000):
+        return run(g.store.passage_holders("words", names, most))
+
+    def both():
+        rows, _ = run(g.store.passage_index("words", []))
+        assert g.store._passages is not None
+        kept = holders()
+        g.store._passages = None
+        assert holders() == kept and set.union(*kept) <= rows.keys()
+        return kept
+
+    before = both()
+    assert [bool(found) for found in before] == [True, True, True, False, False]
+    run(g.store.passage_index("words", []))
+    other = open_graph(path)
+    for i in range(10):
+        run(other.sources.retire(f"s{i}"))
+    run(other.close())
+    after = holders()
+    assert after[0] < before[0]
+    assert both() == after
+    run(g.store.passage_index("words", []))
+    assert [len(found) for found in holders(2)] == [min(len(found), 3) for found in after]
     run(g.close())
