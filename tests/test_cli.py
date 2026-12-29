@@ -249,6 +249,31 @@ def test_a_flag_value_too_large_for_a_float_fails_instead_of_staying_text(capsys
     assert (out, err) == ("", cli_error("invalid_argument", message, f"selfgraph {command}"))
 
 
+def test_selfgraph_log_level_sets_what_the_cli_prints_and_refuses_an_unknown_level(capsys, monkeypatch, tmp_path):
+    monkeypatch.setenv("SELFGRAPH_STORE", "sqlite")
+    monkeypatch.setenv("SELFGRAPH_URI", str(tmp_path / "cli.sqlite"))
+    monkeypatch.delenv("SELFGRAPH_LLM_PROVIDER", raising=False)
+    assert main(["entity", "create", "--name", "Ann", "--type", "Person"]) == 0
+    monkeypatch.setenv("SELFGRAPH_LOG_LEVEL", "DEBUG")
+    capsys.readouterr()
+    assert main(["retrieve", "Ann"]) == 0
+    err = capsys.readouterr().err
+    assert "selfgraph: retrieve: 1 seeds" in err and "Ann" not in err
+    monkeypatch.setattr("sys.stdin", io.StringIO("Bob works at Beta."))
+    monkeypatch.delenv("SELFGRAPH_LOG_LEVEL")
+    assert main(["insert", "text", "-"]) == 0
+    assert "selfgraph: basic_extraction:" in capsys.readouterr().err
+    monkeypatch.setattr("sys.stdin", io.StringIO("Bob works at Beta."))
+    monkeypatch.setenv("SELFGRAPH_LOG_LEVEL", "error")
+    assert main(["insert", "text", "-"]) == 0
+    assert capsys.readouterr().err == ""
+    monkeypatch.setenv("SELFGRAPH_LOG_LEVEL", "loud")
+    assert main(["retrieve", "Ann"]) == 2
+    assert capsys.readouterr().err.splitlines()[0] == (
+        "error[invalid_setting]: log_level must be one of debug, info, warning, error, got 'loud' (from SELFGRAPH_LOG_LEVEL)"
+    )
+
+
 def test_decision_event_time_and_alternatives(capsys):
     g = new_graph()
     t_entities(g, "a", "b", "c")
@@ -943,7 +968,7 @@ def test_surface_hints_flag_errors_and_iso_times(capsys, tmp_path, monkeypatch):
     assert "ignored" not in capsys.readouterr().err
     assert kuzu_main(tmp_path, "retrieve", "--seeds", "embeddings", "Ada") == 2
     err = capsys.readouterr().err
-    assert "seeds 'embeddings' needs an embedder: which only the SDK can take; use --seeds bm25 or synonyms here" in err
+    assert "seeds 'embeddings' needs an embedder: only the SDK can take one; use --seeds bm25 or synonyms here" in err
     assert "pass embedder=" not in err
 
 
@@ -1453,3 +1478,88 @@ def test_mcp_started_on_a_terminal_says_on_stderr_that_it_serves_over_stdio(caps
         "selfgraph mcp: serving MCP over stdio, waiting for a client on stdin; run `selfgraph install` to set up an "
         "agent that starts it\n"
     )
+
+
+def test_every_help_page_says_what_the_command_and_each_argument_is():
+    pages = [build_parser()]
+    for parser in pages:
+        assert parser.description, parser.prog
+        for action in parser._actions:
+            if isinstance(action, argparse._SubParsersAction):
+                pages += dict.fromkeys(action.choices.values())
+            elif not isinstance(action, argparse._HelpAction | argparse._VersionAction):
+                assert action.help is not None, (parser.prog, action.dest)
+    shown = {parser.prog: parser.format_help() for parser in pages}
+    assert "see selfgraph --help" in shown["selfgraph relation create"]
+    assert "examples:" in shown["selfgraph"] and "examples:" in shown["selfgraph retrieve"]
+    assert "else the one stored in the namespace" in shown["selfgraph schema"]
+    assert "(default prompt)" in shown["selfgraph retrieve"] and "(default graph.html)" in shown["selfgraph view"]
+
+
+def test_cli_errors_name_the_command_typed_and_suggest_a_command(capsys, tmp_path):
+    store = ["--store", "sqlite", "--uri", str(tmp_path / "g.sqlite")]
+    assert main([*store, "insert", "text"]) == 2
+    assert "command: selfgraph insert text\n" in capsys.readouterr().err
+    assert main([*store, "--namespace", "upsert", "insert", "text"]) == 2
+    assert "command: selfgraph insert text\n" in capsys.readouterr().err
+    assert main([*store, "serch", "Ann"]) == 2
+    assert capsys.readouterr().err.splitlines()[0].endswith("; did you mean 'search'?")
+    assert main([*store, "retrieve", "Ann", "--context-format", "nope"]) == 2
+    message = "--context-format got 'nope'; choose from prompt, compact, markdown, json"
+    assert capsys.readouterr().err == cli_error("invalid_argument", message, "selfgraph retrieve", "context_format")
+
+
+def test_cli_flag_aliases_units_read_only_query_and_json_diff(capsys, tmp_path):
+    store = ["--store", "sqlite", "--uri", str(tmp_path / "g.sqlite"), "--output", "json"]
+    assert main([*store, "entity", "create", "--name", "Ann", "--type", "Person"]) == 0
+    assert main([*store, "entity", "create", "--name", "Bob", "--type", "Person"]) == 0
+    assert main([*store, "relation", "create", "person:ann", "KNOWS", "person:bob"]) == 0
+    capsys.readouterr()
+    assert main([*store, "relation", "list", "--relation-type", "KNOWS"]) == 0
+    assert len(json.loads(capsys.readouterr().out)["items"]) == 1
+    assert main([*store, "search", "Ann", "Bob", "--limit", "1"]) == 0
+    assert len(json.loads(capsys.readouterr().out)["hits"]) == 1
+    assert main([*store, "path", "person:ann", "person:bob", "--depth", "1"]) == 0
+    assert json.loads(capsys.readouterr().out)["found"] is True
+    assert main([*store, "diff", "--since", "1d"]) == 0
+    assert "entities_created" in json.loads(capsys.readouterr().out)
+    assert main([*store, "query", "MATCH (n) DETACH DELETE n", "--read-only"]) == 2
+    assert capsys.readouterr().err.startswith("error[read_only_query]: query is read-only: it runs a single read")
+    seconds = build_parser().parse_args(["sync", "d", "--watch", "--watch-interval", "1m"]).watch_interval
+    assert (seconds, build_parser().parse_args(["sync", "d", "--watch-interval", "5"]).watch_interval) == (60, 5)
+
+
+def test_cli_completion_scripts_complete_commands_and_flags(capsys, tmp_path):
+    assert main(["completion", "bash"]) == 0
+    script = tmp_path / "c.bash"
+    script.write_text(capsys.readouterr().out)
+    shell = (
+        f"source {script}; for line in 'selfgraph ent' 'selfgraph entity create --na' 'selfgraph --store sqlite rel'"
+        " 'selfgraph --namespace entity rel' 'selfgraph entity --namespace list cre' 'selfgraph install --remove --glo'"
+        " 'selfgraph --namespace ent';"
+        ' do read -ra COMP_WORDS <<<"$line"; COMP_CWORD=$((${#COMP_WORDS[@]}-1)); _selfgraph; echo "${COMPREPLY[*]}";'
+        " done"
+    )
+    if os.name != "nt":
+        done = subprocess.run(["bash", "-c", shell], capture_output=True, text=True, check=True)
+        assert done.stdout.splitlines() == ["entity", "--name", "relation", "relation", "create", "--global", ""]
+    assert main(["completion", "zsh"]) == 0
+    assert capsys.readouterr().out.startswith("autoload -U +X bashcompinit && bashcompinit\n_selfgraph_words()")
+    assert main(["completion", "fish"]) == 0
+    assert "        case 'entity create'\n" in capsys.readouterr().out
+    assert main(["completion", "tcsh"]) == 2
+    message = "shell got 'tcsh'; choose from bash, zsh, fish"
+    assert capsys.readouterr().err == cli_error("invalid_argument", message, "selfgraph completion", "shell")
+
+
+def test_cli_and_a_sqlite_graph_load_no_bolt_driver(tmp_path):
+    src = os.path.dirname(os.path.dirname(os.path.abspath(selfgraph.__file__)))
+    code = (
+        "import sys; from selfgraph.cli import main; "
+        f"main(['--store', 'sqlite', '--uri', {str(tmp_path / 'g.sqlite')!r}, 'namespaces']); "
+        "print('neo4j' in sys.modules)"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, env={**os.environ, "PYTHONPATH": src}
+    )
+    assert done.stdout.endswith("False\n"), done.stderr

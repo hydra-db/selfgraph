@@ -262,6 +262,19 @@ same ids and records as every other store.
   node table note each entity any writer adds, changes, or deletes, older
   releases included, and the next `check_answerable` updates their rows first.
   A read-only file with such notes pending reads every entity.
+- A word index (`passage_chunks_v1`, `passage_words_v1`, `passage_orders_v1`)
+  holds the word stems of each chunk, so `search` without `as_of` reads only the
+  words a question uses instead of every chunk. The ranking is the same as a
+  full read. Each stem is kept as a salted number, not as a readable word.
+  Triggers note each chunk any writer adds, changes, or deletes, and the next
+  `search` indexes those first, 500 chunks per transaction. Writes of the same
+  process run between the batches of the chunks that waited when the read began.
+  They then wait for one last turn, which adds the chunks written meanwhile.
+  Another process can write between any two batches. The first read after a
+  large load, or on a file made before the index existed, takes longer: about a
+  minute for 25,000 chunks. A read-only file without the index, or with such
+  notes pending, reads every chunk. The index adds about 18% to the file.
+  Deleting a chunk takes its words out in the same transaction.
 - The file does not shrink after `maintenance.prune`, `drop_namespace`, or
   `sources.erase`: SQLite keeps the freed pages and reuses them for later
   writes. To give the space back, close every graph and process that has the

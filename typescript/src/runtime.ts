@@ -217,6 +217,7 @@ const ENV_KEYS = [
   "maintenance_every",
   "maintenance_prune",
   "output",
+  "log_level",
 ];
 const KEY_SETTINGS: ReadonlyArray<ReadonlyArray<keyof GraphSettings>> = [
   ["auth", "auth_env"],

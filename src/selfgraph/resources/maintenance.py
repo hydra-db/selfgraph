@@ -13,6 +13,7 @@ from .. import ids as _ids
 from .._execution import _running, _store_call
 from .._serde import aware, json_iso, to_iso
 from .._serde import now as _now
+from .._tracing import trace_methods
 from ..errors import DECAY_HINT, ValidationError
 from ..ids import normalize_rel_type
 from ..models import (
@@ -719,3 +720,8 @@ class Maintenance(Resource):
             reader = await self._c._reader()
             result.warnings = await _unstored_type(reader, self._c.namespace, "entity", asked, type, key_of)
         return result
+
+
+trace_methods(
+    Maintenance, ("decay", "prune", "dedupe_relations", "duplicate_entities", "rename_type", "migrate_attributes")
+)

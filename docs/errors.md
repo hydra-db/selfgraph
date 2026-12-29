@@ -1015,10 +1015,47 @@ warnings in warn mode, maintenance summaries, and schema conversion notes.
   SDK leaves the settings of other loggers, such as `neo4j`, `mcp`, and
   `litellm`, as they are. A graph dropped without `close()` emits a
   `ResourceWarning` that names its store.
-- **TypeScript:** `setLogger(fn)` receives each `(message, level)`, with level
-  `"warning"` or `"info"`. `setLogger(null)` silences it. `setLogger(undefined)`
-  restores the default, which writes warnings to stderr as
-  `selfgraph: <message>` and drops info.
+  Every record has two fields: `code`, the warning code the message is about,
+  and `namespace`, the namespace of the graph call it was logged in. Either is
+  `None` when it does not apply, so a formatter can use `%(code)s` and
+  `%(namespace)s`.
+- **TypeScript:** `setLogger(fn)` receives each `(message, level, fields)`, with
+  level `"warning"`, `"info"`, or `"debug"`, and `fields` (`LogFields`) holding `code`
+  and `namespace`, each `null` when it does not apply. `setLogger(null)` silences it.
+  `setLogger(undefined)` restores the default, which writes warnings to stderr as
+  `selfgraph: <message>` and drops info and debug.
+
+The CLI prints debug messages only with `-vv` or `SELFGRAPH_LOG_LEVEL=debug`. In
+Python they reach only a handler of a logger set to debug. In TypeScript a function
+passed to `setLogger` receives them too.
+
+To silence one warning code, such as `basic_extraction`, and keep the others. In
+Python, put the filter on your handler, because a logger's filter skips the records
+of its child loggers:
+
+```python
+import logging
+
+
+class DropCode(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        return getattr(record, "code", None) != "basic_extraction"
+
+
+handler = logging.StreamHandler()
+handler.addFilter(DropCode())
+logging.basicConfig(handlers=[handler])
+```
+
+```ts
+import { setLogger } from "@hydradb/selfgraph";
+
+setLogger((message, level, { code }) => {
+  if (level === "warning" && code !== "basic_extraction") console.warn(`selfgraph: ${message}`);
+});
+```
+
+The warning stays in the result's `warnings`; only the log line goes.
 
 Inserting text without an LLM adds an insert warning and logs it:
 `basic_extraction` for the built-in regex extractor, and `ner_extraction` (Python

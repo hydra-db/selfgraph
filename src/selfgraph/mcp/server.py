@@ -32,7 +32,7 @@ from .._context import ContextFormat
 from .._cypher_guard import _BLANK, blank_lexical_tokens, check_cypher_limits, lexical_problem
 from .._diagram import neighbors_mermaid, subgraph_mermaid
 from .._diff import timeline_view
-from .._human import write_stderr
+from .._human import log_level, write_stderr
 from .._ops import parse_interval, similar_namespaces
 from .._telemetry import set_entrypoint
 from ..citations import check_citations as _check_citations
@@ -1636,10 +1636,23 @@ async def run_cypher(query: str, params: dict | None = None) -> dict[str, Any]:
     if not isinstance(query, str):
         raise ValidationError(f"query must be a string, got {type_name(query)}")
     check_cypher_limits(query)
+    require_read(query, "run_cypher")
+    bound = bind_params(query, params)
+    g = await _graph_handle()
+    return to_jsonable(await checked_cypher(g, query, bound))
+
+
+def require_read(query: str, surface: str) -> None:
+    """Reject a Cypher statement that is not a single read, as run_cypher and query --read-only do.
+
+    @param query (str): the raw Cypher statement.
+    @param surface (str): what refuses it, such as run_cypher, for the message.
+    @return (None): nothing; raises ValidationError with code read_only_query.
+    """
     if _is_blocked_query(query):
         raise ValidationError(
             lexical_problem(query)
-            or "run_cypher is read-only: it runs a single read that begins with MATCH, OPTIONAL MATCH, WITH, "
+            or f"{surface} is read-only: it runs a single read that begins with MATCH, OPTIONAL MATCH, WITH, "
             "UNWIND, RETURN, EXPLAIN, or PROFILE and contains no write, schema, transaction, or I/O "
             "clause (CREATE, INSERT, MERGE, SET, DELETE, DETACH, REMOVE, DROP, ALTER, RENAME, TRUNCATE, FOREACH, "
             "CALL, LOAD, COPY, IMPORT, EXPORT, INSTALL, UNINSTALL, ATTACH, USE, COMMENT, GRANT, REVOKE, DENY, and "
@@ -1648,9 +1661,6 @@ async def run_cypher(query: str, params: dict | None = None) -> dict[str, Any]:
             "resources or insert for writes.",
             code="read_only_query",
         )
-    bound = bind_params(query, params)
-    g = await _graph_handle()
-    return to_jsonable(await checked_cypher(g, query, bound))
 
 
 async def retrieve(
@@ -2515,29 +2525,38 @@ class _StderrHandler(logging.Handler):
 
 
 @contextlib.contextmanager
-def _diagnostics() -> Iterator[None]:
-    """Show the server's own log lines on stderr while the block runs.
+def _diagnostics(shown: int | None = None) -> Iterator[None]:
+    """Show the server's own log lines on stderr while the block runs, and the library's from a level on.
 
+    @param shown (int | None): the lowest level of the library's messages to show, or None to leave them as they are.
     @return (Iterator[None]): the context.
     """
-    handler, level = _StderrHandler(), _log.level
-    _log.addHandler(handler)
-    _log.setLevel(logging.INFO)
+    handler, library = _StderrHandler(), logging.getLogger("selfgraph")
+    levels = {_log: logging.INFO} if shown is None else {_log: logging.INFO, library: shown}
+    before = {logger: logger.level for logger in levels}
+    target = _log if shown is None else library
+    target.addHandler(handler)
+    for logger, level in levels.items():
+        logger.setLevel(level)
     try:
         yield
     finally:
-        _log.removeHandler(handler)
-        _log.setLevel(level)
+        target.removeHandler(handler)
+        for logger, level in before.items():
+            logger.setLevel(level)
 
 
-async def _maintained(serve: Callable[[], Awaitable[Any]], schedule: tuple[float, dict[str, Any]] | None) -> None:
+async def _maintained(
+    serve: Callable[[], Awaitable[Any]], schedule: tuple[float, dict[str, Any]] | None, shown: int | None = None
+) -> None:
     """Serve until the transport stops, running background maintenance meanwhile and cancelling it on shutdown.
 
     @param serve (Callable[[], Awaitable[Any]]): starts the transport and returns when it stops.
     @param schedule (tuple[float, dict[str, Any]] | None): the seconds between runs and the prune arguments, or None.
+    @param shown (int | None): the lowest level of the library's messages to show, as _diagnostics takes it.
     @return (None): nothing.
     """
-    with _diagnostics():
+    with _diagnostics(shown):
         task = None if schedule is None else asyncio.create_task(_maintain(*schedule))
         try:
             await serve()
@@ -2657,6 +2676,7 @@ def run_stdio(
     *,
     maintenance_every: str | None = None,
     maintenance_prune: str | None = None,
+    level: str | None = None,
 ) -> None:
     """Configure the backend and serve the tools over stdio (blocks).
 
@@ -2665,13 +2685,18 @@ def run_stdio(
         to read SELFGRAPH_MAINTENANCE_EVERY; unset means never.
     @param maintenance_prune (str | None): the maintenance_prune arguments of each run as a JSON object, or None to
         read SELFGRAPH_MAINTENANCE_PRUNE; with no criterion, orphans and history retired over 30d ago, planned only.
+    @param level (str | None): the library messages to print: debug, info, warning, or error, or None to read
+        SELFGRAPH_LOG_LEVEL; unset leaves logging as it is.
     """
+    level = level or os.environ.get("SELFGRAPH_LOG_LEVEL")
+    with naming_variable({"log_level": level}):
+        shown = log_level(level)
     checked = check_settings(settings or settings_from_env())
     schedule = _schedule(checked, maintenance_every, maintenance_prune)
     asyncio.run(configure(checked))
     set_entrypoint("mcp")
     serve = functools.partial(_serve_stdio, build_server())
-    asyncio.run(_until_interrupted(functools.partial(_maintained, serve, schedule)))
+    asyncio.run(_until_interrupted(functools.partial(_maintained, serve, schedule, shown)))
 
 
 def _header_host(value: str) -> str:
@@ -2926,6 +2951,7 @@ async def _serve_http(
     allowed: frozenset[str],
     schedule: tuple[float, dict[str, Any]] | None,
     access_log: bool = False,
+    shown: int | None = None,
 ) -> None:
     """Serve the tools over streamable HTTP at /mcp until interrupted, announcing the endpoint once on stderr.
 
@@ -2936,6 +2962,7 @@ async def _serve_http(
     @param allowed (frozenset[str]): the names from --allowed-host or SELFGRAPH_MCP_ALLOWED_HOSTS.
     @param schedule (tuple[float, dict[str, Any]] | None): the background maintenance, or None.
     @param access_log (bool): whether to log each served request.
+    @param shown (int | None): the lowest level of the library's messages to show, as _diagnostics takes it.
     @return (None): nothing.
     """
     import uvicorn
@@ -2952,7 +2979,7 @@ async def _serve_http(
         sockets = _listen(host, port)
         server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning"))
         write_stderr(line)
-        await _maintained(functools.partial(server.serve, sockets), schedule)
+        await _maintained(functools.partial(server.serve, sockets), schedule, shown)
     finally:
         for sock in sockets:
             sock.close()
@@ -2970,6 +2997,7 @@ def run_http(
     access_log: bool = False,
     maintenance_every: str | None = None,
     maintenance_prune: str | None = None,
+    level: str | None = None,
 ) -> None:
     """Configure the backend and serve the tools over streamable HTTP at /mcp (blocks).
 
@@ -2984,7 +3012,11 @@ def run_http(
     @param access_log (bool): log each served request's method, path, client, and status on stderr.
     @param maintenance_every (str | None): as for run_stdio.
     @param maintenance_prune (str | None): as for run_stdio.
+    @param level (str | None): as for run_stdio.
     """
+    level = level or os.environ.get("SELFGRAPH_LOG_LEVEL")
+    with naming_variable({"log_level": level}):
+        shown = log_level(level)
     checked = check_settings(settings or settings_from_env())
     hosts = os.environ.get("SELFGRAPH_MCP_ALLOWED_HOSTS") if allowed_hosts is None else None
     named = token if token is not None or token_file is not None else os.environ.get("SELFGRAPH_MCP_TOKEN")
@@ -2993,4 +3025,4 @@ def run_http(
         host, number, token = _http_options(host, port, token, token_file)
         allowed = _allowed_hosts(allowed_hosts)
     schedule = _schedule(checked, maintenance_every, maintenance_prune)
-    asyncio.run(_serve_http(checked, host, number, token, allowed, schedule, access_log))
+    asyncio.run(_serve_http(checked, host, number, token, allowed, schedule, access_log, shown))

@@ -107,7 +107,6 @@ from .protocols import GraphStore
 from .resolution import require_resolver
 from .retrieval import _fold
 from .schema import Schema, as_schema, require_contradiction_mode, require_schema_mode
-from .stores._cypher import parse_auth
 from .tiers import PRESETS, ExtractionTier, clamp, require_level, require_tier
 
 __all__ = [
@@ -233,7 +232,15 @@ class GraphSettings:
 
 
 SETTING_KEYS = tuple(f.name for f in fields(GraphSettings))
-_ENV_KEYS = (*SETTING_KEYS, "mcp_token", "mcp_allowed_hosts", "maintenance_every", "maintenance_prune", "output")
+_ENV_KEYS = (
+    *SETTING_KEYS,
+    "mcp_token",
+    "mcp_allowed_hosts",
+    "maintenance_every",
+    "maintenance_prune",
+    "output",
+    "log_level",
+)
 _KEY_SETTINGS = (("auth", "auth_env"), ("llm_api_key", "llm_api_key_env"))
 
 
@@ -791,6 +798,8 @@ def _falkor_credentials(uri: str, auth: object) -> tuple[str | None, str | None]
     """
     parsed, _, _ = _falkor_address(uri)
     if auth:
+        from .stores._cypher import parse_auth
+
         username, password = parse_auth(auth, None)
     else:
         username, password = _url_unquote(parsed.username or ""), _url_unquote(parsed.password or "")

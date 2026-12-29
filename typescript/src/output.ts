@@ -72,6 +72,21 @@ export function outputMode(flag: string | undefined, env: string | undefined, tt
   return mode === "auto" ? (tty ? "text" : "json") : (mode as "json" | "text");
 }
 
+const LOG_LEVELS = ["debug", "info", "warning", "error"] as const;
+
+/** Resolve SELFGRAPH_LOG_LEVEL (debug, info, warning, or error, in any case) to a level, null when unset. */
+export function logLevel(env: string | undefined): (typeof LOG_LEVELS)[number] | null {
+  if (!env) return null;
+  const level = LOG_LEVELS.find((l) => l === env.toLowerCase());
+  if (level === undefined) {
+    throw new ValidationError(`log_level must be one of ${LOG_LEVELS.join(", ")}, got ${pyRepr(env)}`, {
+      code: "invalid_setting",
+      field: "log_level",
+    });
+  }
+  return level;
+}
+
 /** Whether to color a stream: --color, else NO_COLOR, else FORCE_COLOR, else a terminal whose TERM is not dumb. */
 export function colorOn(flag: string | undefined, env: Record<string, string | undefined>, tty: boolean): boolean {
   if (flag === "always" || flag === "never") return flag === "always";
@@ -99,8 +114,12 @@ function tally(counts: Record<string, number>, order: string[], color: boolean):
     .join(", ");
 }
 
-/** One line for an entity or a relation, or null for anything else. */
+/** One line for an entity, a relation, or an evidence record, or null for anything else. */
 function recordLine(item: unknown, color: boolean): string | null {
+  if (isPlainObject(item) && "source_version" in item && "quote" in item && !("id" in item)) {
+    const quote = item.quote === null ? "" : `  "${item.quote}"`;
+    return `${paint(String(item.source_id ?? ""), "cyan", color)}  ${item.source_version ?? ""}${quote}`;
+  }
   if (!isPlainObject(item) || typeof item.id !== "string" || !("type" in item)) return null;
   const r = item as Json;
   if ("from_entity" in r && "to_entity" in r) {
@@ -185,6 +204,62 @@ function readinessLines(data: Json, quiet: boolean, color: boolean): string[] {
   else head = `${paint("not ready", "red", color)}: ${where} holds no entities`;
   if (quiet) return [head];
   return [head, ...((data.lint ?? []) as Json[]).map((issue) => `lint ${issue.code}: ${issue.count}`)];
+}
+
+/** The suffix that says a read was cut short, or "" for a complete one. */
+const cut = (data: Json): string => (data.truncated ? ", truncated" : "");
+
+/** Render a neighbors result: one line per entity with its distance, then the count and whether it was cut. */
+function neighborsLines(data: Json, quiet: boolean, color: boolean): string[] {
+  const found: Json[] = data.neighbors;
+  if (quiet) return found.map((n) => n.entity.id);
+  const lines = found.map((n) => `${n.distance}  ${recordLine(n.entity, color)}`);
+  return [...lines, count(found.length, "entity") + cut(data)];
+}
+
+/** Render a path result: the start, then one line per hop with the relation it follows, then the hop count. */
+function pathLines(data: Json, quiet: boolean, color: boolean): string[] {
+  const steps: Json[] = data.steps;
+  if (!data.found) return quiet ? [] : [`no path from ${data.start.id} to ${data.end.id}${cut(data)}`];
+  if (quiet) return [data.start.id, ...steps.map((step) => step.entity.id)];
+  const lines = [recordLine(data.start, color) ?? data.start.id];
+  for (const step of steps) {
+    const kind = step.relation.type;
+    const arrow = step.direction === "out" ? `-[${kind}]->` : `<-[${kind}]-`;
+    lines.push(`  ${arrow} ${recordLine(step.entity, color)}`);
+  }
+  return [...lines, count(steps.length, "hop") + cut(data)];
+}
+
+/** Render a retrieve result: its context text, then how many entities and relations it holds. */
+function retrievedLines(data: Json, quiet: boolean): string[] {
+  const held = data.subgraph;
+  const entities: Json[] = held.entities ?? [];
+  const relations: Json[] = held.relations ?? [];
+  if (quiet) return [...entities, ...relations].map((item) => item.id);
+  const counts = `${count(entities.length, "entity")}, ${count(relations.length, "relation")}${cut(data)}`;
+  return data.context ? [data.context, counts] : [counts];
+}
+
+/** Render a namespace listing: one line per namespace with its counts, marking the active one. */
+function namespaceLines(data: Json, quiet: boolean, color: boolean): string[] {
+  const listed: Json[] = data.namespaces;
+  if (quiet) return listed.map((n) => n.namespace);
+  const lines = listed.map((n) => {
+    const active = n.namespace === data.active ? `  ${paint("(active)", "green", color)}` : "";
+    const counts = `${count(n.entities, "entity")}, ${count(n.relations, "relation")}`;
+    return `${paint(n.namespace, "cyan", color)}  ${counts}${active}`;
+  });
+  return lines.length ? lines : [`no namespace holds data; active: ${data.active}`];
+}
+
+/** Render a neighbors, path, retrieve, or namespaces result, else undefined. */
+function readLines(d: Json, quiet: boolean, color: boolean): string[] | undefined {
+  if ("neighbors" in d && "truncated" in d) return neighborsLines(d, quiet, color);
+  if ("steps" in d && "found" in d) return pathLines(d, quiet, color);
+  if ("context" in d && "subgraph" in d) return retrievedLines(d, quiet);
+  if ("namespaces" in d && "active" in d) return namespaceLines(d, quiet, color);
+  return undefined;
 }
 
 /** Count the records created, updated, and left unchanged, from their timestamps when a merge set no outcome. */
@@ -301,6 +376,13 @@ function doctorLines(data: Json, quiet: boolean, color: boolean): string[] {
     ]);
 }
 
+/** Render a maintenance decay or prune result, else undefined. */
+function maintenanceLines(d: Json, quiet: boolean, color: boolean): string[] | undefined {
+  if ("half_life_days" in d && isPlainObject(d.entities)) return decayLines(d, quiet, color);
+  if ("entity_ids" in d && "retired_versions" in d) return pruneLines(d, quiet, color);
+  return undefined;
+}
+
 /** Render a command's JSON result as a short text summary, or null when the result has no summary. */
 export function summary(
   data: unknown,
@@ -309,18 +391,18 @@ export function summary(
   const d = (isPlainObject(data) ? data : {}) as Json;
   const has = (...keys: string[]) => isPlainObject(data) && keys.every((k) => k in d);
   let lines: string[] | null;
+  const logged =
+    Array.isArray(d.sources) || has("files", "totals") || (has("source_version") && Array.isArray(d.entities));
   if (has("hits", "query")) lines = searchLines(d, quiet, color);
   else if (Array.isArray(d.sources)) lines = syncLines(d, quiet, color);
   else if (has("files", "totals")) lines = codeLines(d, quiet, color);
   else if (has("ready", "reachable")) lines = readinessLines(d, quiet, color);
   else if (has("ok", "checks") && Object.keys(d).length === 2) lines = doctorLines(d, quiet, color);
   else if (has("source_version") && Array.isArray(d.entities)) lines = insertLines(d, quiet, color);
-  else if (has("half_life_days") && isPlainObject(d.entities)) lines = decayLines(d, quiet, color);
-  else if (has("entity_ids", "retired_versions")) lines = pruneLines(d, quiet, color);
-  else lines = recordLines(data, quiet, color);
+  else lines = maintenanceLines(d, quiet, color) ?? readLines(d, quiet, color) ?? recordLines(data, quiet, color);
   if (lines === null) return null;
   if (verbose && !quiet && isPlainObject(data)) {
-    for (const w of (d.warnings ?? []) as Json[])
+    for (const w of (logged ? [] : (d.warnings ?? [])) as Json[])
       lines.push(`${paint("warning", "yellow", color)}: ${w.code}: ${w.message}`);
     const tiers: Record<string, string> = d.tiers ?? {};
     const names = Object.keys(tiers).sort(comparePy);
