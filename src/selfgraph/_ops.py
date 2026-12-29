@@ -5527,7 +5527,8 @@ async def update_relations(
     async def plan() -> tuple[list[tuple[str, dict]], dict[str, int]]:
         cited = [(rid, ev) for rid, (*_, evidence) in zip(rids, changes, strict=True) for ev in evidence or []]
         values = [v for _, change in updates for v in change.get("values") or [{}] * len(change.get("evidence") or [])]
-        return await _plan_evidence(runner, ns, cited, new_targets=set(), values=values)
+        moving = any(change.get("values") for _, change in updates)
+        return await _plan_evidence(runner, ns, cited, new_targets=set(), values=values, moving=moving)
 
     stored, planned = await _lock_current_relations(runner, ns, rids, plan)
     currents = {rid: _relation_of(edge) for rid, edge in stored.items()}
