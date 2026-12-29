@@ -1101,11 +1101,12 @@ def stated_values(properties: Mapping[str, Any] | None = None, aliases: Iterable
 def _add_values(held: Mapping[str, Any], more: Mapping[str, Any]) -> dict[str, Any]:
     """Add one statement's values to those an evidence record holds, a later property value winning.
 
-    A value that lost to a later one is kept under earlier, since the target's history still holds it.
+    A value that lost to a later one is kept under earlier, since the target's history still holds it. again has the
+    time a source last stated a property's value anew over another one, and moved marks values from another target.
 
     @param held (Mapping[str, Any]): the values held.
     @param more (Mapping[str, Any]): the values added.
-    @return (dict[str, Any]): properties, aliases, and earlier property values, each left out when empty.
+    @return (dict[str, Any]): properties, aliases, earlier, again, and moved, each left out when empty.
     """
     properties = {**held.get("properties", {}), **more.get("properties", {})}
     aliases = _dedup_list([*held.get("aliases", []), *more.get("aliases", [])])
@@ -1116,7 +1117,10 @@ def _add_values(held: Mapping[str, Any], more: Mapping[str, Any]) -> dict[str, A
         del lost[_json_key(value)]
         if lost:
             earlier[key] = list(lost.values())
-    return {k: v for k, v in (("properties", properties), ("aliases", aliases), ("earlier", earlier)) if v}
+    out = {"properties": properties, "aliases": aliases, "earlier": earlier}
+    out["again"] = {**held.get("again", {}), **more.get("again", {})}
+    out["moved"] = held.get("moved") or more.get("moved")
+    return {k: v for k, v in out.items() if v}
 
 
 def _values_by_key(values: Mapping[str, Any]) -> dict[str, dict[Hashable, Any]]:
@@ -1255,6 +1259,8 @@ async def _plan_evidence(
     count: bool = True,
     values: Sequence[Mapping[str, Any]] | None = None,
     moving: bool = False,
+    known: datetime | None = None,
+    current: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> tuple[list[tuple[str, dict]], dict[str, int]]:
     """Find which evidence records are not stored yet and how many distinct sources each target then holds.
 
@@ -1281,6 +1287,8 @@ async def _plan_evidence(
         for none.
     @param moving (bool): the records already back another target, as in a merge, so one from a replaced source version
         does not count.
+    @param known (datetime | None): the write's timestamp, for a stored record that states a value anew.
+    @param current (Mapping[str, Mapping[str, Any]] | None): the properties the stored targets hold before the write.
     @return (tuple[list[tuple[str, dict]], dict[str, int]]): the records to write, and the source count of each target
         that gains a source.
     """
@@ -1292,10 +1300,11 @@ async def _plan_evidence(
         )
         pending.setdefault(evid, (target, ev, {}))[2].update(dict.fromkeys([DIRECT] if via is None else via[i]))
         if values is not None:
-            gave[evid] = _add_values(gave.get(evid, {}), values[i])
-    known = [evid for evid, (target, *_) in pending.items() if target not in new_targets]
-    stored = await _nodes_by_id(runner, ns, L_EVIDENCE, known)
-    unstored = [evid for evid in known if evid not in stored]
+            moved = {"moved": True} if moving and values[i].get("properties") else {}
+            gave[evid] = _add_values(gave.get(evid, {}), {**values[i], **moved})
+    found = [evid for evid, (target, *_) in pending.items() if target not in new_targets]
+    stored = await _nodes_by_id(runner, ns, L_EVIDENCE, found)
+    unstored = [evid for evid in found if evid not in stored]
     sources_of: dict[str, set[str]] = {}
     unread: dict[str, int] = {}
     if count and unstored:
@@ -1320,6 +1329,10 @@ async def _plan_evidence(
             new_via = [s for s in statements if s not in held_via]
             had = evidence_values(stored[evid])
             given = gave.get(evid, {})
+            if known is not None and not moving and target in (current or {}):
+                now_held = cast(Mapping[str, Mapping[str, Any]], current)[target]
+                anew = [k for k, v in given.get("properties", {}).items() if not _json_equal(now_held.get(k), v)]
+                given = _add_values(given, {"again": dict.fromkeys(anew, to_iso(known))})
             more = _add_values(given, had) if moving else _add_values(had, given)
             if new_via or not _json_equal(more, had):
                 grown = {"via": [*held_via, *new_via]} if new_via else {}
@@ -2142,6 +2155,8 @@ async def upsert_entities(
             for i in range(len(evidence))
         ],
         moving=moving,
+        known=created_at,
+        current={eid: e.properties for eid, e in stored.items()},
     )
 
     current: dict[str, Entity] = dict(stored)
@@ -3094,33 +3109,67 @@ async def _interrupted(runner: GraphPrimitives, ns: str, kind: str, written: Map
 Until = tuple[dict[Hashable, float], Any]
 
 
-def _stated_until(rows: Iterable[dict], sets: Iterable[Mapping[str, Any]]) -> dict[str, Until]:
+def _stated_in_turn(rows: Iterable[dict]) -> list[tuple[str, dict[Hashable, Any]]]:
+    """The values an erased source stated of one target, by property key, its records taken as one.
+
+    Records that a merge or a dedupe moved have no known order, so with one of those they stay apart.
+
+    @param rows (Iterable[dict]): the source's evidence rows of the target.
+    @return (list[tuple[str, dict[Hashable, Any]]]): property keys with some values, as _values_by_key gives them.
+    """
+    said: dict[str, list[tuple[str, dict[Hashable, Any]]]] = {}
+    apart = set()
+    for row in sorted(rows, key=_evidence_order):
+        values = evidence_values(row)
+        for key, stated in _values_by_key(values).items():
+            at = values.get("again", {}).get(key) or row.get("created_at") or ""
+            said.setdefault(key, []).append((at, stated))
+            if values.get("moved"):
+                apart.add(key)
+    out: list[tuple[str, dict[Hashable, Any]]] = []
+    for key, records in said.items():
+        if key in apart:
+            out += [(key, stated) for _, stated in records]
+            continue
+        turns: dict[Hashable, Any] = {}
+        for _, stated in sorted(records, key=lambda record: record[0]):
+            for index, value in stated.items():
+                turns.pop(index, None)
+                turns[index] = value
+        out.append((key, turns))
+    return out
+
+
+def _stated_until(rows: Iterable[dict], sets: Iterable[Mapping[str, Any]], erased: bool = False) -> dict[str, Until]:
     """How long the values some evidence rows state of one target count as theirs, over the property sets it held.
 
-    A row keeps no times for its values, but one that lost to its newest value was stated before the target last held
-    that newest one. A later set with the lost value got it from someone else.
+    A value a source changed was stated before the target last held the source's newest one, so a later set with the
+    changed value got it from someone else. Each record of a source that stays counts on its own.
 
     @param rows (Iterable[dict]): the target's evidence rows.
     @param sets (Iterable[Mapping[str, Any]]): the property sets the target held, oldest first.
+    @param erased (bool): the rows are those of the erased source.
     @return (dict[str, Until]): by property key, the last set each value counts in, under its _json_key, and the newest
-        value of the row whose newest value the target held last.
+        value of the record whose newest value the target held last.
     """
-    said = [_values_by_key(evidence_values(row)) for row in sorted(rows, key=_evidence_order)]
-    keys = {key for values in said for key in values}
+    apart = sorted(rows, key=_evidence_order)
+    said = (
+        _stated_in_turn(apart) if erased else [kv for r in apart for kv in _values_by_key(evidence_values(r)).items()]
+    )
+    keys = {key for key, _ in said}
     held = {(k, _json_key(v)): at for at, properties in enumerate(sets) for k, v in properties.items() if k in keys}
     out: dict[str, Until] = {}
     backs: dict[str, int] = {}
-    for values in said:
-        for key, stated in values.items():
-            newest, value = next(reversed(stated.items()))
-            last = held.get((key, newest))
-            until, back = out.get(key, ({}, None))
-            for index in stated:
-                until[index] = max(until.get(index, 0), math.inf if last is None or index == newest else last)
-            at = -1 if last is None else last
-            if at >= backs.get(key, -1):
-                backs[key], back = at, value
-            out[key] = until, back
+    for key, stated in said:
+        newest, value = next(reversed(stated.items()))
+        last = held.get((key, newest))
+        until, back = out.get(key, ({}, None))
+        for index in stated:
+            until[index] = max(until.get(index, 0), math.inf if last is None or index == newest else last)
+        at = -1 if last is None else last
+        if at >= backs.get(key, -1):
+            backs[key], back = at, value
+        out[key] = until, back
     return out
 
 
@@ -5158,6 +5207,8 @@ async def upsert_relations(
         held={rid: _relation_of(edge).source_count for rid, edge in stored.items()},
         values=[v for rid, *_ in keyed for v in gave[rid]],
         moving=moving,
+        known=created_at,
+        current={rid: _relation_of(edge).properties for rid, edge in stored.items()},
     )
     tracker, existing = await _contradiction_check(
         runner, ns, contradiction, caps, [(rtype, rel.from_entity, rel.to_entity) for _, rtype, rel, _ in keyed], drop
@@ -7967,7 +8018,7 @@ async def _unstate(
     for rid, edges in (await _relation_versions(runner, ns, rids)).items():
         edges = sorted(edges, key=_revision)
         sets = [_stored_json(edge["props"], "properties_json", {}, dict) for edge in edges]
-        values, also = _stated_until(gone[rid], sets), _stated_until(kept.get(rid, []), sets)
+        values, also = _stated_until(gone[rid], sets, True), _stated_until(kept.get(rid, []), sets)
         for at, (edge, old) in enumerate(zip(edges, sets, strict=True)):
             new = _unstated(old, at, values, also, True)
             if new != old:
@@ -7982,7 +8033,7 @@ async def _unstate(
         old = _stored_json(node, "properties_json", {}, dict)
         history = _stored_json(node, "history_json", [], list)
         sets = [*(h["properties"] for h in history), old]
-        values, also = _stated_until(gone[eid], sets), _stated_until(kept.get(eid, []), sets)
+        values, also = _stated_until(gone[eid], sets, True), _stated_until(kept.get(eid, []), sets)
         props = {
             **node,
             "aliases": [a for a in node.get("aliases") or [] if casefold(_clean_text(a)) not in dropped],
@@ -8016,7 +8067,7 @@ async def _unstate_deleted(runner: GraphPrimitives, ns: str, source_id: str) -> 
                 continue
             versions = _stored_json(row, "versions_json", [], list)
             sets = [_loads(v["properties_json"], {}) for v in versions]
-            gone = _stated_until((r for r in stated if r["source_id"] == source_id), sets)
+            gone = _stated_until((r for r in stated if r["source_id"] == source_id), sets, True)
             kept = _stated_until(others, sets)
             versions = [
                 {**v, "properties_json": _dumps(_unstated(old, i, gone, kept, True))}
