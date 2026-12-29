@@ -3489,6 +3489,46 @@ export function sqliteRows(path: string): Record<string, unknown[]> {
   return out;
 }
 
+/** One step of a file two SDKs take turns on: what to do, the source, its text, and the queries to answer after it. */
+export type Turn = [op: "write" | "retire" | "erase" | "read", source: string, text: string, queries: string[]];
+
+/**
+ * Apply one step to a graph as the Python side's sqlite_turns does, then answer.
+ *
+ * @param g (SelfGraph): the graph, kept open from the first step to the last.
+ * @param turn (Turn): the step.
+ * @return (Promise<unknown[]>): the hits and contexts of each query.
+ */
+export async function sqliteTurn(g: SelfGraph, [op, source, text, queries]: Turn): Promise<unknown[]> {
+  if (op === "write") await g.insert.text(text, { source_id: source, replace_source: true });
+  else if (op !== "read") await g.sources[op](source);
+  const out: unknown[] = [];
+  for (const query of queries) {
+    const { hits } = await g.search(query, { kinds: ["passage"], k: 20 });
+    const { context } = await g.retrieve(query, { budget_tokens: 600 });
+    out.push([hits.map((h) => [h.id, h.score, h.matched]), context]);
+  }
+  return out;
+}
+
+/**
+ * Dump the word index of a SQLite file, each chunk by its id.
+ *
+ * @param path (string): the database file.
+ * @return (unknown[]): the indexed chunks with their words and stem order, the words' rows, and the word numbers.
+ */
+export function sqliteIndex(path: string): unknown[] {
+  const sqlite = process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite");
+  const db = new sqlite.DatabaseSync(path);
+  const out = [
+    "SELECT c.*, o.words, o.stems FROM passage_chunks_v2 c JOIN passage_orders_v2 o ON o.chunk = c.no ORDER BY c.no",
+    "SELECT * FROM passage_words_v2 ORDER BY word, chunk",
+    "SELECT * FROM passage_vocabulary_v2 ORDER BY no",
+  ].map((sql) => db.prepare(sql).all());
+  db.close();
+  return out;
+}
+
 export const STATEMENT_QUERIES = [
   "RETURN 1 AS a; MATCH (n:N) DETACH DELETE n",
   "CREATE (:N {pk:'x'}); CREATE (:N {pk:'y'})",
@@ -4880,9 +4920,13 @@ async function sourcesErase(graph: SelfGraph): Promise<object> {
   await g.insert.text("Ann works at Acme and knows Bo.", { source_id: "crm", facts });
   const wiki = { entities: people.slice(1, 2), relations: [{ ...works, properties: { since: "2019" } }] };
   await g.insert.facts(wiki, { source_id: "wiki" });
-  const values = (await g.store.matchNodes(g.namespace, "Evidence"))
-    .map((row) => (row.values_json as string | undefined) ?? "")
-    .sort(comparePy);
+  await g.insert.facts({ entities: people.slice(1, 2), relations: [{ ...works, properties: { note: "x" } }] });
+  const stored = await g.store.matchNodes(g.namespace, "Evidence");
+  const values = stored.map((row) => (row.values_json as string | undefined) ?? "").sort(comparePy);
+  const byHand = stored
+    .filter((row) => !row.source_id)
+    .map((row) => [row.id as string, row.target_id] as const)
+    .sort((a, b) => comparePy(a[0], b[0]));
   const counts = (r: SourceEraseResult) => [
     r.dry_run,
     r.erased,
@@ -4948,6 +4992,7 @@ async function sourcesErase(graph: SelfGraph): Promise<object> {
     shared: (await g.relations.get(ids.relationId(works.from_entity, works.type, works.to_entity)))!.source_count,
     created: (await g.entities.get("company:bo"))!.source_count,
     values,
+    by_hand: byHand,
     kept: (({ aliases, properties }) => ({ aliases, properties }))((await g.entities.get("person:ann"))!),
     works: (await g.relations.get(ids.relationId(works.from_entity, works.type, works.to_entity)))!.properties,
     errors,
@@ -7639,6 +7684,40 @@ async function phraseRanking(
 }
 
 /**
+ * Rank more passages than a search scores in full, with repeated texts, equal scores, and phrases among them.
+ *
+ * @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+ * @return (Promise<Record<string, unknown[]>>): each query's best hits, whether they lead the full ranking, and its context.
+ */
+async function earlyDrop(graph: SelfGraph): Promise<Record<string, unknown[]>> {
+  const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_drop`, extraction: "off" });
+  const words = ["ledger", "quota", "budget audit", "refund", "Mara Acme", "note", "note", "plan"];
+  for (let i = 0; i < 70; i++) {
+    const n = i % 5 === 0 && i ? i - 5 : i;
+    const text = Array.from({ length: 3 + (n % 11) }, (_, j) => words[(n * 3 + j * (1 + (n % 7))) % words.length]);
+    const source = { source_id: `d${i}`, chunking: "markdown" } as const;
+    await g.insert.text(`# ${words[i % 3]}\n\n${text.join(" ")}.`, source);
+  }
+  for (let i = 0; i < 16; i++) {
+    const noted = `# ${words[i % 5]}\n\n${"x y z ".repeat(40)}\n\n## Notes\n\nQuinn Vale wrote the ${words[i % 2]} refund.`;
+    await g.insert.text(noted, { source_id: `n${i}`, chunking: "markdown", chunk_size: 130, chunk_overlap: 0 });
+    const taxes = ["税", "消費税を払う。", "税金の申告 ", "東京都税", "会議 "];
+    const text = Array.from({ length: 1 + (i % 6) }, (_, j) => taxes[(i + j * (1 + (i % 3))) % 5]);
+    await g.insert.text(`${text.join("")} refund ${i}`, { source_id: `t${i}` });
+  }
+  const out: Record<string, unknown[]> = {};
+  const plain = ["ledger quota", "budget audit refund", "audit budget", "Mara Acme ledger plan", "refund"];
+  for (const query of [...plain, "税", "税 refund"]) {
+    const best = async (k: number): Promise<unknown[]> =>
+      (await g.search(query, { kinds: ["passage"], k })).hits.map((h) => [h.id, h.score, h.matched]);
+    const [full, first] = [await best(200), await best(6)];
+    const leads = JSON.stringify(first) === JSON.stringify(full.slice(0, 6));
+    out[query] = [first, leads, (await g.retrieve(query, { budget_tokens: 900 })).context];
+  }
+  return out;
+}
+
+/**
  * Retrieve passages cut to extracts: with an emoji, CJK text, a title line, a section, and a continued table.
  *
  * @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
@@ -7792,6 +7871,7 @@ async function rerankTiers(graph: SelfGraph): Promise<unknown> {
   const chosen = await pool.retrieve("Ann note", { rerank: "embeddings" });
   out.chosen = chosen.context_records.map((r) => [r.text, r.score]);
   out.cut = await cutPassages(graph);
+  out.drop = await earlyDrop(graph);
   const embedder = (await errorOf(() => custom.retrieve("Ann", { rerank: "embeddings" }))) as { error: string };
   out.errors = [
     { ...embedder, error: surfaceHint(embedder.error) },
