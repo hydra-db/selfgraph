@@ -253,9 +253,12 @@ export function fileFacts(model: FileModel, edges: ResolvedEdge[]): FileFacts {
   };
   const entities: EntityFact[] = [fileEntity];
   const relations = new Map<string, RelationFact>();
+  const quoted = new Set<string>();
   const relate = (fromId: string, type: string, toId: string, span: Span, quote: string, many: boolean, how = "") => {
-    const ev = evidence(path, span, quote);
     const key = `${fromId}\u0000${type}\u0000${toId}`;
+    const place = `${key}\u0000${span.start}\u0000${quote}`;
+    if (quoted.has(place)) return relations.get(key)!.properties;
+    const ev = evidence(path, span, quote);
     let rel = relations.get(key);
     if (rel === undefined) {
       rel = {
@@ -266,10 +269,11 @@ export function fileFacts(model: FileModel, edges: ResolvedEdge[]): FileFacts {
         evidence: [ev],
       };
       relations.set(key, rel);
-    } else if (!rel.evidence.some((e) => e.start_offset === ev.start_offset && e.quote === ev.quote)) {
+    } else {
       rel.evidence.push(ev);
-      if (many && !rel.properties.lines!.includes(span.line)) rel.properties.lines!.push(span.line);
+      if (many && !quoted.has(`${key}\u0000${span.line}`)) rel.properties.lines!.push(span.line);
     }
+    quoted.add(place).add(`${key}\u0000${span.line}`);
     return rel.properties;
   };
   for (const decl of model.declarations) {

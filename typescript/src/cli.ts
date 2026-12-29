@@ -68,6 +68,8 @@ import {
   ENTRY_SETTINGS,
   HYDRADB_INSTALL_WARNING,
   hookCommand,
+  hooked,
+  hookStatus,
   installedSettings,
   installServer,
   llmServerPackages,
@@ -1682,6 +1684,12 @@ async function applyInstall(
   const remote = settings.uri && storeKind(settings) === "hydradb";
   if (changes.length && !o.remove && remote && !o.url && !settings.auth_env && !parseAuth(settings.auth)?.[1].trim())
     process.stderr.write(`warning: ${HYDRADB_INSTALL_WARNING}\n`);
+  const left = o.remove ? hooked() : [];
+  if (left.length)
+    process.stderr.write(
+      `warning: ${left.join(", ")} still run code index in the background; ` +
+        "remove them with selfgraph code hook install --remove\n",
+    );
 }
 
 /**
@@ -1812,6 +1820,7 @@ type CodeFlags = {
   language: string[];
   ignore: string[];
   keepMissing?: true;
+  scip?: string[];
   watch?: true;
   watchInterval?: number;
   fullResult?: true;
@@ -1835,6 +1844,7 @@ function codeOptions(o: CodeFlags) {
     limits: Object.keys(limits).length ? limits : null,
     remove_missing: o.keepMissing !== true,
     ref: o.ref,
+    scip: o.scip?.length ? o.scip : null,
   };
 }
 
@@ -3711,6 +3721,12 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option(
       "--keep-missing",
       "keep every file indexed before that this run did not index, not only the ones skipped for their language or grammar",
+    )
+    .option(
+      "--scip <FILE>",
+      "SCIP index file of the project; the calls it settles are linked as it says (repeatable)",
+      collect,
+      [],
     );
   for (const [key, value] of Object.entries(CODE_LIMITS)) {
     const flag = `--limit-${key.replaceAll("_", "-")}`;
@@ -3823,9 +3839,8 @@ export function buildParser(): Command<[], GlobalOptions> {
       }),
     );
 
-  codeGroup
-    .command("hook")
-    .description("keep the code graph fresh on commit, merge, and checkout")
+  const hookGroup = codeGroup.command("hook").description("keep the code graph fresh on commit, merge, and checkout");
+  hookGroup
     .command("install")
     .summary("add or remove the git hooks")
     .description(
@@ -3845,8 +3860,15 @@ export function buildParser(): Command<[], GlobalOptions> {
         command: hookCommand(process.argv[1] ?? ""),
         settings: { ...envStore(given, settings), ...given },
       });
-      const lines = applyHooks(changes);
+      const lines = applyHooks(changes, o.remove === true);
       if (lines.length) await writeOut(`${lines.join("\n")}\n`);
+    });
+  hookGroup
+    .command("status")
+    .summary("show what the git hooks run in this working tree and how the last run ended")
+    .description("show what each git hook runs in this working tree and how the last run ended")
+    .action(async () => {
+      await writeOut(`${hookStatus().join("\n")}\n`);
     });
 
   entityCommands(program);

@@ -71,6 +71,7 @@ import {
   SYNC_GLOBS,
   scanFolder,
   scheduledPrune,
+  scipFiles,
   settingsFromEnv,
   surfaced,
   switchSetting,
@@ -867,14 +868,24 @@ export const TOOLS: Tool[] = [
       "server allows it, remote git URLs, and ref selects the branch, tag or commit to fetch for a remote root; nothing outside the working " +
       "directory is read, and the project is never run or built. Unchanged files cost no write. languages limits " +
       "the run to these language ids. remove_missing retires the files indexed before that this run did not index, " +
-      "except the ones skipped for their language or grammar. " +
+      "except the ones skipped for their language or grammar. scip names SCIP index files a compiler-based indexer " +
+      "already wrote for the project; the calls they settle link with resolution scip. " +
       "Returns counts by status, the files that changed, and the skipped files and notices.",
-    input: { ref: z.string().nullish(), paths: optList, languages: optList, remove_missing: z.boolean().default(true) },
+    input: {
+      ref: z.string().nullish(),
+      paths: optList,
+      languages: optList,
+      remove_missing: z.boolean().default(true),
+      scip: optList,
+    },
     run: async (g, a) => {
       const allowed = switchSetting((settings ?? settingsFromEnv()).allow_remote_code, "allow_remote_code");
       const roots = codeRoots(a.paths, "index_code", allowed);
+      const scip = (await scipFiles(a.scip)) as never;
       return codeSummary(
-        surfaced(await g.code.index(roots, { languages: a.languages, remove_missing: a.remove_missing, ref: a.ref })),
+        surfaced(
+          await g.code.index(roots, { languages: a.languages, remove_missing: a.remove_missing, ref: a.ref, scip }),
+        ),
       );
     },
   }),

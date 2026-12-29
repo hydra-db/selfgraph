@@ -340,6 +340,12 @@ describe.skipIf(!available("python"))("incremental code index", () => {
     );
   });
 
+  it("counts a conflict marker only after a newline", async () => {
+    const marks = "x = 'a\u2028<<<<<<< HEAD'\ny = '\u2028=======\u2028'\nz = '\u2029>>>>>>> feat'\n";
+    const result = await open().code.index(tree(join(dir, "separators"), { "a.py": marks }));
+    expect([result.skipped, statuses(result)]).toEqual([[], { "a.py": "added" }]);
+  });
+
   it("warns once per file that retired relations and totals the run", async () => {
     const root = tree(join(dir, "retired"), {
       "a.py": "def f():\n    pass\n\n\ndef g():\n    f()\n\n\ndef h():\n    g()\n",

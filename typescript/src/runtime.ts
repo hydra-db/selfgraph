@@ -20,6 +20,7 @@ import { ignoreRules, outerRules } from "./code/files.js";
 import { gitBytes } from "./code/git.js";
 import { ignored, type Rule } from "./code/ignore.js";
 import { checkedSource, remoteName } from "./code/remote.js";
+import { ReadIndexes, readIndexes } from "./code/scip.js";
 import {
   ExtractionError,
   escapeControls,
@@ -44,7 +45,7 @@ import { foldName } from "./ids.js";
 import type { SyncOptions } from "./insert.js";
 import { casefold } from "./internal/casefold.js";
 import { referencedParams } from "./internal/cypherGuard.js";
-import { descriptorPath, realPath } from "./internal/filePath.js";
+import { descriptorPath, realPath, realTarget } from "./internal/filePath.js";
 import { ANY, DIRS, Glob, literal, NAME_STAR, PATH_STAR, type Token } from "./internal/glob.js";
 import { log } from "./internal/log.js";
 import { isMissing, packageRequire } from "./internal/optional.js";
@@ -310,6 +311,28 @@ export function codeRoots(
     }
     return real;
   });
+}
+
+/**
+ * Read the SCIP files an MCP index_code call names, only when they are inside the working directory.
+ *
+ * @param paths (readonly string[] | null | undefined): files relative to the working directory, or null for none.
+ * @return (Promise<ReadIndexes | null>): the indexes; throws ValidationError when a file is outside the working directory or is no longer the one checked when it is opened.
+ */
+export async function scipFiles(paths: readonly string[] | null | undefined): Promise<ReadIndexes | null> {
+  if (paths == null) return null;
+  const base = realPath(process.cwd());
+  const files = paths.map((path) => {
+    const real = realTarget(resolve(base, path));
+    if (!real.startsWith(base + sep)) {
+      throw new ValidationError(
+        `index_code reads only SCIP files inside the server's working directory; ${pyRepr(maskUri(path))} is outside it`,
+        { field: "scip" },
+      );
+    }
+    return real;
+  });
+  return new ReadIndexes(readIndexes(files, { base, pathOf: await descriptorPath.get() }));
 }
 
 /**

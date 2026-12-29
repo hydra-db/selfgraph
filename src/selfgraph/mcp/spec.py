@@ -128,6 +128,7 @@ OPTIONS: dict[str, str] = {
     "revision": "Version number to correct; default the current one.",
     "schema": "SelfGraph schema object to use for this call instead of the server's.",
     "schema_mode": "How strictly to check facts against the schema; default the server's mode.",
+    "scip": "SCIP index files inside the server's working directory, built for the project beforehand.",
     "seeds": "How to find the seed entities; default the server's level.",
     "set_properties": "Properties to add or change.",
     "since": f"Start of the window, not included, {_TIME}.",
@@ -172,7 +173,7 @@ TOOL_OPTIONS: dict[str, dict[str, str]] = {
         "limit": "Most entities to return.",
         "max_depth": "Most hops to follow; default until nothing new is reached.",
         "tests": "true lists only what is in test code.",
-        "types": "Relation types to follow; default CALLS, CONSTRUCTS, and REFERENCES.",
+        "types": "Relation types to follow; default CALLS, CONSTRUCTS, and REFERENCES. MAY_CALL holds possible calls.",
     },
     "code_unused": {
         "limit": "Most functions to return.",

@@ -109,6 +109,8 @@ const HOOK_START = "# >>> selfgraph code hook >>>";
 const HOOK_END = "# <<< selfgraph code hook <<<";
 const HOOK_LOG = "selfgraph-hook.log";
 const HOOK_TREE = 'if [ "$(git rev-parse --show-toplevel)" = ';
+const HOOK_DONE = ' && echo "exit 0" || echo "exit $?"';
+const HOOK_FRESH = `selfgraph_log="$(git rev-parse --git-dir)/${HOOK_LOG}"; rm -f "$selfgraph_log" || :; `;
 const SH_SHELLS = new Set(["sh", "bash", "dash", "ash", "ksh", "zsh"]);
 const HOOK_EXEC = /^[ \t]*exec[ \t]+(?![0-9]*[<>&])\S/m;
 const NOTES_START = "<!-- >>> selfgraph memory >>> -->";
@@ -2278,6 +2280,9 @@ const hookGuard = (top: string): string => `${HOOK_TREE}${shellQuote(top)} ]; th
 /**
  * The line a git hook runs to index one working tree again in the background, never failing the git command.
  *
+ * It opens a new log before the run starts, so a run that is still going writes on in the file it had and the log at the
+ * path is always the newest run's.
+ *
  * @param command (string[]): the command that runs the CLI.
  * @param settings (Record<string, string>): the settings given as flags, passed on as the same flags.
  * @param directories (string[]): the roots to index; none means the current folder.
@@ -2303,7 +2308,7 @@ export function hookLine(
   const steps = [["code", "index", ...roots], ...(commits ? [["code", "commits", ...roots]] : [])];
   let run = steps.map((step) => [...command, ...flags, ...step].map(shellQuote).join(" ")).join(" && ");
   if (prefix) run = `cd ${shellQuote(prefix)} && ${run}`;
-  return `${hookGuard(top)}(${run}) </dev/null >"$(git rev-parse --git-dir)/${HOOK_LOG}" 2>&1 & fi\n`;
+  return `${hookGuard(top)}${HOOK_FRESH}( (${run}${HOOK_DONE}) & ) </dev/null >"$selfgraph_log" 2>&1 || :; fi\n`;
 }
 
 /**
@@ -2430,22 +2435,94 @@ function mergeBlock(
 }
 
 /**
- * Find the git working tree holding the current folder and its hooks folder, honouring core.hooksPath.
+ * Find the git working tree holding the current folder, its hooks folder, honouring core.hooksPath, and hook log.
  *
- * @return ([string, string, string]): the working tree root, the current folder relative to it, and the hooks folder.
+ * @return ([string, string, string, string]): the working tree root, the current folder relative to it, the hooks
+ *   folder, and the log the hooks write.
  */
-function gitHooks(): [string, string, string] {
+function gitHooks(): [string, string, string, string] {
   let out: string;
   try {
-    out = execFileSync("git", ["rev-parse", "--show-toplevel", "--show-prefix", "--git-path", "hooks"], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    });
+    out = execFileSync(
+      "git",
+      ["rev-parse", "--show-toplevel", "--show-prefix", "--git-path", "hooks", "--git-path", HOOK_LOG],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
+    );
   } catch {
     throw new ValidationError("the current folder is not in a git working tree; run code hook install inside one");
   }
-  const [top = "", prefix = "", hooks = ""] = out.split(/\r?\n/);
-  return [top, prefix.replace(/\/+$/, ""), hooks];
+  const [top = "", prefix = "", hooks = "", log = ""] = out.split(/\r?\n/);
+  return [top, prefix.replace(/\/+$/, ""), hooks, log];
+}
+
+/**
+ * Read what each git hook runs for one working tree.
+ *
+ * @param top (string): the working tree root.
+ * @param hooks (string): the hooks folder.
+ * @return ([string, string, string | null, string][]): each hook's name, path as shown, command, or null without a
+ *   line, and what keeps it from being read, or "".
+ */
+function hookRuns(top: string, hooks: string): [string, string, string | null, string][] {
+  return HOOKS.map((name) => {
+    const shown = `${hooks}/${name}`;
+    let text: string;
+    let found: [number, number] | null;
+    try {
+      text = read(shown, shown) ?? "";
+      found = findBlock(text, [HOOK_START, HOOK_END], shown);
+    } catch (exc) {
+      return [name, shown, null, (exc as Error).message.split("\n")[0]!];
+    }
+    const guard = hookGuard(top);
+    const mine = (found ? text.slice(...found) : "").split("\n").find((line) => line.startsWith(guard));
+    const line = mine?.slice(guard.length).replace(HOOK_FRESH, "") ?? "";
+    const run = /^(?:\( )?\((.*?)\) (?:& \) )?<\/dev\/null >/.exec(line)?.[1] ?? null;
+    return [name, shown, run?.endsWith(HOOK_DONE) ? run.slice(0, -HOOK_DONE.length) : run, ""];
+  });
+}
+
+/**
+ * List the git hooks that index the working tree holding the current folder.
+ *
+ * @return (string[]): the hooks as shown to the user; none outside a git working tree.
+ */
+export function hooked(): string[] {
+  try {
+    const [top, , hooks] = gitHooks();
+    return hookRuns(top, hooks).flatMap(([, shown, run]) => (run === null ? [] : [shown]));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Describe what each git hook runs for this working tree and how the last run ended.
+ *
+ * @return (string[]): one line per hook, then one for the log.
+ */
+export function hookStatus(): string[] {
+  const [top, , hooks, log] = gitHooks();
+  const lines = hookRuns(top, hooks).map(
+    ([name, shown, run, problem]) =>
+      `${name}: ${problem || (run === null ? `not set in ${shown}` : `runs ${run} from ${shown}`)}`,
+  );
+  let last: string | null;
+  try {
+    last = new TextDecoder().decode(readFileSync(log)).replace(/\n+$/, "").split("\n").at(-1)!;
+  } catch {
+    last = null;
+  }
+  const done = /^exit (\d+)$/.exec(last ?? "");
+  const state =
+    last === null
+      ? "none"
+      : done === null
+        ? "still running or no exit status"
+        : done[1] === "0"
+          ? "ok"
+          : `failed with exit ${done[1]}`;
+  return [...lines, `last run: ${state}, log ${log}`];
 }
 
 /**
@@ -2535,12 +2612,20 @@ export function planHooks(
  * Write, make executable, or remove each changed hook, and describe every hook in one line.
  *
  * @param changes (Change[]): the planned changes.
+ * @param remove (boolean): the changes take the selfgraph lines out.
  * @return (string[]): the output lines.
  */
-export function applyHooks(changes: Change[]): string[] {
+export function applyHooks(changes: Change[], remove = false): string[] {
   const lines: string[] = [];
   for (const c of changes) {
-    lines.push(`${c.agent}: ${!c.changed ? "unchanged" : c.text === null ? "removed" : "wrote"} ${c.shown}`);
+    const verb = !c.changed
+      ? "unchanged"
+      : c.text === null
+        ? "removed"
+        : remove
+          ? "removed the selfgraph lines from"
+          : "wrote";
+    lines.push(`${c.agent}: ${verb} ${c.shown}`);
     if (!c.changed) continue;
     if (c.text === null) {
       unlinkSync(c.path);

@@ -2313,6 +2313,7 @@ TYPES_FIXTURE = CODE_FIXTURE + "-types"
 NARROW_FIXTURE = CODE_FIXTURE + "-narrow"
 CALLBACKS_FIXTURE = CODE_FIXTURE + "-callbacks"
 CPP_FIXTURE = CODE_FIXTURE + "-cpp"
+MAY_CALL_FIXTURE = CODE_FIXTURE + "-may-call"
 SCRIPTS_FIXTURE = CODE_FIXTURE + "-ruby-php"
 GO_FIXTURE = CODE_FIXTURE + "-go"
 GO_METHODS_FIXTURE = CODE_FIXTURE + "-go-methods"
@@ -2320,19 +2321,21 @@ RUST_FIXTURE = CODE_FIXTURE + "-rust"
 JVM_FIXTURE = CODE_FIXTURE + "-jvm"
 SCALA_CSHARP_FIXTURE = CODE_FIXTURE + "-scala-csharp"
 WORKSPACE_FIXTURE = CODE_FIXTURE + "-workspace"
+SCIP_FIXTURE = os.path.join(CODE_FIXTURE + "-scip", "go")
 SELF_FIXTURE = [os.path.join(CODE_FIXTURE + "-self", name) for name in ("pkg", "web")]
 
 
-async def code_graph(graph, fixture=CODE_FIXTURE):
+async def code_graph(graph, fixture=CODE_FIXTURE, scip=None):
     """Index a code fixture twice and read back both results, the languages, every entity, and every relation with
     evidence.
 
     @param graph (SelfGraph): the graph, in a fresh namespace.
     @param fixture (str | list[str]): the fixture folder, or several roots.
+    @param scip (list[str] | None): SCIP index files.
     @return (dict): the index result, the second run's result, the languages it parsed, and the stored graph.
     """
-    result = await graph.code.index(fixture)
-    second = await graph.code.index(fixture)
+    result = await graph.code.index(fixture, scip=scip)
+    second = await graph.code.index(fixture, scip=scip)
     entities = sorted([e async for e in graph.entities.iterate()], key=lambda e: e.id)
     rows = []
     for r in sorted([r async for r in graph.relations.iterate()], key=lambda r: r.id):
@@ -9686,12 +9689,16 @@ async def main():
             result = await code_graph(graph, CALLBACKS_FIXTURE)
         elif cmd == "code_cpp":
             result = await code_graph(graph, CPP_FIXTURE)
+        elif cmd == "code_may_call":
+            result = await code_graph(graph, MAY_CALL_FIXTURE)
         elif cmd == "code_ruby_php":
             result = await code_graph(graph, SCRIPTS_FIXTURE)
         elif cmd == "code_go":
             result = await code_graph(graph, GO_FIXTURE)
         elif cmd == "code_go_methods":
             result = await code_graph(graph, GO_METHODS_FIXTURE)
+        elif cmd == "code_scip":
+            result = await code_graph(graph, SCIP_FIXTURE, [os.path.join(SCIP_FIXTURE, "index.scip")])
         elif cmd == "code_rust":
             result = await code_graph(graph, RUST_FIXTURE)
         elif cmd == "code_jvm":

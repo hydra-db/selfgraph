@@ -15,6 +15,7 @@ from ..models import CodeNotice
 from ._go import read_types
 from ._languages import DATA, LANGUAGES, tables
 from ._model import Binding, CallSite, Declaration, FileModel, ModuleRef, Reference, Request, Route, SourceFile, Span
+from ._possible import read_emitters, read_pointers
 from ._resolve import clean_type, shape_type
 
 if TYPE_CHECKING:
@@ -79,17 +80,18 @@ def _grammar(language: str) -> tuple[Language, Query] | None:
 
 
 @cache
-def _queries(language: str) -> Query | None:
+def _queries(language: str, key: str = "queries") -> Query | None:
     """Load the queries call resolution reads for a language: the grammar packages' own query files it names, and the
     repository's.
 
     @param language (str): the language id.
+    @param key (str): the resolution table's entry that lists them, "queries" or "possible".
     @return (Query | None): the compiled query, or None when the language names none.
     """
     import tree_sitter
 
     sources: list[str] = []
-    for name in tables(language).get("resolve", {}).get("queries", []):
+    for name in tables(language).get("resolve", {}).get(key, []):
         if "/" in name:
             owner, file = name.split("/", 1)
             try:
@@ -1842,6 +1844,7 @@ def parse_file(source: SourceFile) -> FileModel:
                         stub=_stub(t, node, text),
                         exported=isinstance(spec, dict) and "patterns" in spec,
                         visible=_exported(t, node, text, (kind, name), owner, listed),
+                        bodyless=node.type.endswith("_signature"),
                     )
                 )
                 specs.append((node, len(model.declarations) - 1))
@@ -1888,4 +1891,9 @@ def parse_file(source: SourceFile) -> FileModel:
     _resolution(source.language, t, root, text, model, called)
     if source.language == "go":
         model.go = read_types(root, specs, source.path, text.node)
+    possible = _queries(source.language, "possible")
+    if possible is not None and "preprocessor" in t:
+        model.possible = read_pointers(possible, root, text, t["id"] == "cpp")
+    elif possible is not None:
+        model.possible = read_emitters(possible, root, text, _literal)
     return model

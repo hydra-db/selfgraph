@@ -59,6 +59,8 @@ import type { FileModel, ResolvedEdge } from "./model.js";
 import { available, parseFile } from "./parse.js";
 import { withRoots } from "./remote.js";
 import { resolve } from "./resolve.js";
+import { ReadIndexes, readIndexes, type ScipIndex } from "./scip.js";
+import { settle } from "./scipLinks.js";
 import { type CodeEndpointsOptions, type CodeUnusedOptions, codeEndpoints, codeUnused } from "./unused.js";
 
 /**
@@ -169,12 +171,23 @@ function grammarMissing(skipped: readonly CodeSkip[]): InsertWarning[] {
   ];
 }
 
+/**
+ * Take the SCIP indexes of a run: read from the files it names, or already read by the MCP server.
+ *
+ * @param given (unknown): the scip option.
+ * @return (ScipIndex[]): the indexes.
+ */
+function scipIndexes(given: unknown): ScipIndex[] {
+  return given instanceof ReadIndexes ? given.indexes : readIndexes(strings("scip", given));
+}
+
 export interface CodeIndexOptions {
   ref?: string | null | undefined;
   languages?: readonly string[] | null | undefined;
   ignore?: readonly string[] | null | undefined;
   limits?: Given<CodeLimits> | null | undefined;
   remove_missing?: boolean | undefined;
+  scip?: readonly string[] | null | undefined;
 }
 
 export interface CodeCommitsOptions {
@@ -202,6 +215,7 @@ const INDEX_KEYS = keysOf<CodeIndexOptions>({
   ignore: true,
   limits: true,
   remove_missing: true,
+  scip: true,
 });
 
 /**
@@ -542,7 +556,7 @@ export class Code {
    * Each file is a source whose id is its path relative to its root (prefixed with the root's directory name when there are several roots). A file whose facts and text are unchanged since the last run costs no write. A changed file replaces its source, so what it no longer states is retired. The project is never run, built, or installed.
    *
    * @param roots (string | readonly string[]): up to eight local directories or remote git URLs.
-   * @param options (CodeIndexOptions): ref selects a remote branch, tag or commit; the language ids to index (null for every language with an installed grammar), extra ignore patterns in .gitignore syntax applied at each root, bounds on files, bytes, entries, entities, and relations, and remove_missing to retire the files indexed before that this run did not index, except the ones skipped for their language, grammar, or being unreadable, and files under an unreadable directory (default true).
+   * @param options (CodeIndexOptions): ref selects a remote branch, tag or commit; the language ids to index (null for every language with an installed grammar), extra ignore patterns in .gitignore syntax applied at each root, bounds on files, bytes, entries, entities, and relations, and remove_missing to retire the files indexed before that this run did not index, except the ones skipped for their language, grammar, or being unreadable, and files under an unreadable directory (default true); and scip, SCIP index files built for the roots beforehand: a call one settles links to that declaration with resolution "scip", and the usual rules decide the others.
    * @return (CodeIndexResult): each file's status, the skipped files with reasons, the notices, and the warnings.
    */
   async index(roots: string | readonly string[], options: CodeIndexOptions = {}): Promise<CodeIndexResult> {
@@ -593,6 +607,7 @@ export class Code {
     for (const [i, path] of real.entries()) {
       if (remote.has(path)) prefixes[i] = `${remote.get(path)}/`;
     }
+    const indexes = scipIndexes(options.scip);
     const stored = await this.indexed();
     const indexed = new Set(stored.values());
     const found = await walk(real, prefixes, { languages: selected, patterns, limits: bounds, available, indexed });
@@ -633,7 +648,9 @@ export class Code {
       held.map(([id]) => id),
     );
     const edges = new Map<string, ResolvedEdge[]>();
-    for (const edge of await this.storedEdges(parsed, resolve(project))) {
+    const [resolved, unused] = settle(project, resolve(project), indexes);
+    notices.push(...unused);
+    for (const edge of await this.storedEdges(parsed, resolved)) {
       edges.set(edge.source_id, [...(edges.get(edge.source_id) ?? []), edge]);
     }
     const models = parsed.filter((model) => !model.source.context);
