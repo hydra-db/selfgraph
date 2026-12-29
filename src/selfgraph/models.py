@@ -160,7 +160,10 @@ _KEY_SYNONYMS = {
     "subject": "from_entity",
     "predicate": "type",
     "object": "to_entity",
+    "source": "from_entity",
+    "target": "to_entity",
 }
+_KEY_CHOICES = {"limit": ("max_nodes", "k")}
 
 
 _LISTED_KEYS = 8
@@ -242,7 +245,8 @@ def key_hint(key: str, valid: list[str], noun: str = "keys") -> str:
     @param noun (str): what the keys are called in the list, such as "keys" or "options".
     @return (str): the suffix, such as "; did you mean 'name'? (valid keys: id, type, name)", or "".
     """
-    hint = did_you_mean(suggest_key(key, valid))
+    choices = [name for name in _KEY_CHOICES.get(key, ()) if name in valid]
+    hint = f"; did you mean {' or '.join(map(repr, choices))}?" if choices else did_you_mean(suggest_key(key, valid))
     if 0 < len(valid) <= _LISTED_KEYS:
         hint += f" (valid {noun}: {', '.join(valid)})"
     return hint
@@ -305,26 +309,18 @@ def _input_fields(model: "type[InputModel]") -> "tuple[dict[str, Any], tuple[tup
     return fields, tuple((key, sub, many) for key, sub, many in nested if sub is not None)
 
 
-def _unknown_key(model: "type[InputModel]", value: object, label: str, path: str = "") -> ValidationError | None:
-    """Walk raw input against an input model and report the first unknown key, depth first in declared order.
+def _unknown_keys(model: "type[InputModel]", value: object, path: str = "") -> list[tuple[str, str, list[str]]]:
+    """Walk raw input against an input model and collect every unknown key, depth first in declared order.
 
     @param model (type[InputModel]): the model the value should match.
     @param value (object): the raw input.
-    @param label (str): what the input is, for the message.
     @param path (str): the location of the value inside the input, such as "entities[0]".
-    @return (ValidationError | None): the error, or None when every key is known.
+    @return (list[tuple[str, str, list[str]]]): the (path, key, accepted keys) of each unknown key.
     """
     if not isinstance(value, Mapping):
-        return None
+        return []
     fields, nested_fields = _input_fields(model)
-    unknown = sorted(str(k) for k in value if k not in fields)
-    if unknown:
-        where = f"{label}.{path}" if path else label
-        return ValidationError(
-            f"unknown key {unknown[0]!r} in {where}{key_hint(unknown[0], list(fields))}",
-            code="unknown_key",
-            field=f"{path}.{unknown[0]}" if path else unknown[0],
-        )
+    found = [(path, str(k), list(fields)) for k in sorted(str(k) for k in value if k not in fields)]
     for key, nested, many in nested_fields:
         if key not in value:
             continue
@@ -333,10 +329,29 @@ def _unknown_key(model: "type[InputModel]", value: object, label: str, path: str
             continue
         for i, item in enumerate(items):
             at = f"{path}.{key}" if path else key
-            found = _unknown_key(nested, item, label, f"{at}[{i}]" if many else at)
-            if found:
-                return found
-    return None
+            found += _unknown_keys(nested, item, f"{at}[{i}]" if many else at)
+    return found
+
+
+def _unknown_key(model: "type[InputModel]", value: object, label: str) -> ValidationError | None:
+    """Report the unknown keys of raw input in one error at the first of them, listing up to eight more by path.
+
+    @param model (type[InputModel]): the model the value should match.
+    @param value (object): the raw input.
+    @param label (str): what the input is, for the message.
+    @return (ValidationError | None): the error, or None when every key is known.
+    """
+    found = _unknown_keys(model, value)
+    if not found:
+        return None
+    path, key, valid = found[0]
+    where = f"{label}.{path}" if path else label
+    message = f"unknown key {key!r} in {where}{key_hint(key, valid)}"
+    more = [f"{at}.{name}" if at else name for at, name, _ in found[1:]]
+    if more:
+        rest = len(more) - _LISTED_KEYS
+        message += f"; also unknown: {', '.join(more[:_LISTED_KEYS])}" + (f" and {rest} more" if rest > 0 else "")
+    return ValidationError(message, code="unknown_key", field=f"{path}.{key}" if path else key)
 
 
 def _check(
@@ -462,6 +477,10 @@ def _issue_message(err: Mapping[str, Any]) -> str:
     @return (str): the message, such as "field required" or "expected string".
     """
     kind, ctx = err["type"], err.get("ctx") or {}
+    if kind == "invalid-json-value" and isinstance(err.get("input"), date):
+        return "cannot hold Date values; use an ISO 8601 string"
+    if not err["loc"] and kind in ("model_type", "dict_type") and isinstance(err.get("input"), str):
+        return "expected object, got a string; parse the JSON first"
     if kind == "int_from_float":
         return "expected integer"
     if kind == "missing":
@@ -505,6 +524,18 @@ def issue_line(err: Mapping[str, Any]) -> str:
     return f"{path}: {message}" if path else message
 
 
+def _input_loc(loc: tuple[Any, ...]) -> tuple[Any, ...]:
+    """Drop the dict and list tags pydantic puts before every key and index inside a JSON value.
+
+    @param loc (tuple[Any, ...]): the pydantic error location.
+    @return (tuple[Any, ...]): the location as keys and indexes of the input.
+    """
+    for start in range(len(loc) % 2, len(loc), 2):
+        if all(part in ("dict", "list") for part in loc[start::2]):
+            return (*loc[:start], *loc[start + 1 :: 2])
+    return loc
+
+
 def validation_error(head: str, exc: PydanticValidationError) -> ValidationError:
     """Turn a pydantic ValidationError into SelfGraph's, one "path: message" line per issue, at the first issue's field.
 
@@ -514,7 +545,7 @@ def validation_error(head: str, exc: PydanticValidationError) -> ValidationError
     @param exc (PydanticValidationError): the error.
     @return (ValidationError): the error.
     """
-    issues = exc.errors()
+    issues = [{**err, "loc": _input_loc(err["loc"])} for err in exc.errors()]
     lines = [issue_line(err) for err in issues]
     message = f"{head}: {lines[0]}" if len(lines) == 1 else head + ":" + "".join(f"\n  {line}" for line in lines)
     return ValidationError(message, field=_issue_path(issues[0]) or None)

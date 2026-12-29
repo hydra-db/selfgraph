@@ -1180,10 +1180,10 @@ def _require_unit(name: str, value: object, *, open_low: bool) -> None:
     @return (None): nothing; raises ValidationError when out of range.
     """
     if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
-        raise ValidationError(f"{name} must be a number, got {_ids.type_name(value)}")
+        raise ValidationError(f"{name} must be a number, got {_ids.type_name(value)}", field=name.split()[0])
     if value > 1 or value < 0 or (open_low and value == 0):
         bounds = "(0, 1]" if open_low else "[0, 1]"
-        raise ValidationError(f"{name} must be in {bounds}, got {value}")
+        raise ValidationError(f"{name} must be in {bounds}, got {value}", field=name.split()[0])
 
 
 def require_resolver(value: object) -> None:
@@ -3912,7 +3912,7 @@ async def unmerge(
     @param caps (Mapping[str, Any] | None): the schema's max_count limits, or None without a schema.
     @return (UnmergeResult): the reverted record, the recreated entity, the survivor, and what was moved back.
     """
-    _ids._require_str("merge id", merge_id)
+    _ids._require_str("merge id", merge_id, "merge_id")
     await runner.lock_node(ns, L_MERGE, merge_id)
     props = await runner.get_node(ns, L_MERGE, merge_id)
     if props is None:

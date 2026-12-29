@@ -206,7 +206,8 @@ def _validate_entity_identity(eid: str, type: str, name: str) -> None:
         raise ValidationError(f"entity id must be a string, got {eid.__class__.__name__}")
     if not isinstance(type, str) or not isinstance(name, str) or not type.strip() or not name.strip():
         raise ValidationError(
-            "entity type and name cannot be empty; an entity needs both, e.g. type='Person', name='Jane Doe'"
+            "entity type and name cannot be empty; an entity needs both, e.g. type='Person', name='Jane Doe'",
+            field="type" if not isinstance(type, str) or not type.strip() else "name",
         )
     if lower(type.strip()) in _RESERVED_LABELS:
         raise ValidationError(f"entity type {type!r} is reserved for internal use; choose another type")
@@ -399,17 +400,17 @@ def _validate_own_id(kind: str, oid: str | None) -> None:
     if oid is None:
         return
     if not isinstance(oid, str):
-        raise ValidationError(f"{kind} id must be a string, got {type_name(oid)}")
+        raise ValidationError(f"{kind} id must be a string, got {type_name(oid)}", field="id")
     if not oid:
-        raise ValidationError(f"{kind} id cannot be empty")
+        raise ValidationError(f"{kind} id cannot be empty", field="id")
     if _has_control(oid):
-        raise ValidationError(f"{kind} id cannot contain control or surrogate characters")
+        raise ValidationError(f"{kind} id cannot contain control or surrogate characters", field="id")
     _require_id_size(kind, oid)
     prefix = lower(oid.split(":", 1)[0]) if ":" in oid else ""
     if prefix != kind:
-        raise ValidationError(f"{kind} id must start with '{kind}:', got {oid!r}")
+        raise ValidationError(f"{kind} id must start with '{kind}:', got {oid!r}", field="id")
     if not oid.split(":", 1)[1].strip():
-        raise ValidationError(f"{kind} id must have a non-empty name after '{kind}:', got {oid!r}")
+        raise ValidationError(f"{kind} id must have a non-empty name after '{kind}:', got {oid!r}", field="id")
 
 
 _STANCES = frozenset(get_args(Stance))
@@ -451,12 +452,13 @@ def _require_choice(field: str, value: object, choices: frozenset[str], *, attac
     @param field (str): the field name for the error message.
     @param value (object): the value to check.
     @param choices (frozenset[str]): the allowed values.
-    @param attach (bool): name field as the argument at fault on the error.
+    @param attach (bool): name the last word of field as the argument at fault on the error.
     @return (None): nothing; raises ValidationError on any other value.
     """
     if not isinstance(value, str) or value not in choices:
         raise ValidationError(
-            f"{field} must be one of {sorted(choices)}, got {value!r}", field=field if attach else None
+            f"{field} must be one of {sorted(choices)}, got {value!r}",
+            field=field.rsplit(" ", 1)[-1] if attach else None,
         )
 
 
@@ -1368,7 +1370,7 @@ async def list_evidence(
     if kind == "entity":
         target_id = _ids.canonical_entity_id(target_id)
     else:
-        _ids._require_str(f"{kind} id", target_id)
+        _ids._require_str(f"{kind} id", target_id, "id")
     rows = await runner.match_nodes(ns, L_EVIDENCE, equals={"target_id": target_id}, skip=skip, limit=limit)
     if not rows:
         if kind == "entity":
@@ -1533,10 +1535,16 @@ async def _require_preference_refs(
     @param ns (str): namespace.
     @param value_entity (str): the preferred entity.
     @param about_entity (str | None): the entity the preference is about, if any.
-    @return (None): nothing; raises ValidationError on an unknown reference.
+    @return (None): nothing; raises ValidationError naming every unknown reference, at the first one's field.
     """
-    await _require_entity(runner, ns, value_entity, "preference")
-    await _require_entity(runner, ns, about_entity, "preference about_entity")
+    refs = (("value_entity", "preference", value_entity), ("about_entity", "preference about_entity", about_entity))
+    unknown = [
+        (field, f"{context} references unknown entity {eid!r}")
+        for field, context, eid in refs
+        if eid is not None and not await _entity_known(runner, ns, eid, frozenset())
+    ]
+    if unknown:
+        raise ValidationError("; ".join(text for _, text in unknown), code="unknown_reference", field=unknown[0][0])
 
 
 async def _require_trace_refs(
@@ -1699,7 +1707,7 @@ async def validate_facts(
     for at, pref in enumerate(facts.preferences):
         _validate_own_id("preference", pref.id)
         _require_datetime("preference event_time", pref.event_time)
-        _require_choice("preference stance", pref.stance, _STANCES)
+        _require_choice("preference stance", pref.stance, _STANCES, attach=True)
         _require_text("preference key", pref.key)
         _validate_strength(pref.strength)
         for field in ("subject_entity", "value_entity", "about_entity"):
@@ -1731,6 +1739,7 @@ async def validate_facts(
             "('type:name') or {type, name} objects naming an entity in these facts or already in the graph, and "
             "placeholders stores a placeholder for each missing entity instead",
             code="unknown_reference",
+            field=unknown[0].split("=", 1)[0],
         )
     return facts
 
@@ -3401,7 +3410,7 @@ async def get_relation_current(runner: GraphPrimitives, ns: str, rid: str, at: A
         source_count recounted for at.known.
     @return (Relation | None): the current version, or None.
     """
-    _ids._require_str("relation id", rid)
+    _ids._require_str("relation id", rid, "id")
     if at is not None and (at.scheduled is None or rid in at.scheduled):
         picked = version_as_of(map(_relation_of, await _typed_edge_versions(runner, ns, rid, _is_relation_type)), at)
         return None if picked is None else (await with_known_sources(runner, ns, [picked], at.known))[0]
@@ -3431,7 +3440,7 @@ async def list_relation_versions(runner: GraphPrimitives, ns: str, rid: str, *, 
     @param newest_first (bool): order newest first when True.
     @return (list[Relation]): the versions.
     """
-    _ids._require_str("relation id", rid)
+    _ids._require_str("relation id", rid, "id")
     rels = [_relation_of(e) for e in await _typed_edge_versions(runner, ns, rid, _is_relation_type)]
     return rels[::-1] if newest_first else rels
 
@@ -6642,7 +6651,7 @@ async def delete_relation(
     @param caps (Mapping[str, RelationCap] | None): the schema's max_count limits, or None without a schema.
     @return (dict[str, Any]): counts of what was removed and restored, and a warning per certified relation removed.
     """
-    _ids._require_str("relation id", rid)
+    _ids._require_str("relation id", rid, "id")
     counts = await delete_relations(runner, ns, [rid], caps)
     if not counts["deleted_relation_versions"]:
         raise NotFoundError("Relation", rid, namespace=ns)
@@ -6771,7 +6780,7 @@ async def certify_relation(
     @param note (str | None): the reason stored with the certification.
     @return (Relation): the stored version after certification and settlement, updated when the mark changed.
     """
-    _ids._require_str("relation id", rid)
+    _ids._require_str("relation id", rid, "id")
     if by is not None and (not isinstance(by, str) or not by.strip()):
         raise ValidationError("by must be a non-empty string", field="by")
     if by is not None and _ids._has_surrogate(by):
@@ -8691,7 +8700,11 @@ async def _ensure_profiles(
     present = await _existing(runner, ns, L_ENTITY, new)
     for subject in new:
         if subject not in present:
-            raise ValidationError(f"preference references unknown subject entity {subject!r}", code="unknown_reference")
+            raise ValidationError(
+                f"preference references unknown subject entity {subject!r}",
+                code="unknown_reference",
+                field="subject_entity",
+            )
     at = to_iso(created_at)
     rows = [(pid, {"id": pid, "ns": ns, "subject_entity": subject, "created_at": at}) for subject, pid in new.items()]
     links = [
@@ -8737,7 +8750,7 @@ async def get_preference(runner: GraphPrimitives, ns: str, pid: str, at: AsOf | 
     @param at (AsOf | None): fetch the version valid at this time (see read_at) instead of the current one.
     @return (Preference | None): the current version, or None.
     """
-    _ids._require_str("preference id", pid)
+    _ids._require_str("preference id", pid, "id")
     if at is not None and (at.scheduled is None or pid in at.scheduled):
         return version_as_of(map(_preference_of, await _typed_edge_versions(runner, ns, pid, _is_preference_type)), at)
     edge = await runner.get_current_edge(ns, pid)
@@ -9235,7 +9248,7 @@ async def create_preference(
     @param warnings (list[InsertWarning] | None): receives the stance and value warnings.
     @return (Preference): the created preference.
     """
-    _require_choice("preference stance", stance, _STANCES)
+    _require_choice("preference stance", stance, _STANCES, attach=True)
     _validate_strength(strength)
     _require_text("preference subject_entity", subject_entity)
     _require_text("preference key", key)
@@ -9395,7 +9408,7 @@ async def list_preference_versions(
     @param newest_first (bool): order newest first when True.
     @return (list[Preference]): the versions.
     """
-    _ids._require_str("preference id", pid)
+    _ids._require_str("preference id", pid, "id")
     prefs = [_preference_of(e) for e in await _typed_edge_versions(runner, ns, pid, _is_preference_type)]
     return prefs[::-1] if newest_first else prefs
 
@@ -9428,7 +9441,7 @@ async def list_preferences(
     _require_optional_text("subject_entity filter", subject_entity)
     _require_optional_text("key filter", key)
     if stance is not None:
-        _require_choice("preference stance", stance, _STANCES)
+        _require_choice("preference stance", stance, _STANCES, attach=True)
     equals: dict[str, Any] = {}
     if subject_entity is not None:
         equals["subject_entity"] = _ids._canonical_id(subject_entity)
@@ -9473,7 +9486,7 @@ async def delete_preference(runner: GraphPrimitives, ns: str, pid: str) -> dict[
     @param pid (str): preference id.
     @return (dict[str, int]): counts of what was removed.
     """
-    _ids._require_str("preference id", pid)
+    _ids._require_str("preference id", pid, "id")
     versions = await _typed_edge_versions(runner, ns, pid, _is_preference_type)
     if not versions:
         raise NotFoundError("Preference", pid, namespace=ns)
@@ -9517,7 +9530,7 @@ async def get_trace(runner: GraphPrimitives, ns: str, tid: str) -> DecisionTrace
     @param tid (str): trace id.
     @return (DecisionTrace | None): the trace, or None.
     """
-    _ids._require_str("decision id", tid)
+    _ids._require_str("decision id", tid, "id")
     props = await runner.get_node(ns, L_TRACE, tid)
     if props is None:
         return None
@@ -9952,7 +9965,7 @@ async def delete_trace(runner: GraphPrimitives, ns: str, tid: str) -> dict[str, 
     @param tid (str): trace id.
     @return (dict[str, int]): counts of what was removed.
     """
-    _ids._require_str("decision id", tid)
+    _ids._require_str("decision id", tid, "id")
     if not await _delete_traces_quietly(runner, ns, {tid: ()}):
         raise NotFoundError("DecisionTrace", tid, namespace=ns)
     await _delete_evidence(runner, ns, tid)

@@ -35,6 +35,7 @@ import {
   STORE_KUZU_HINT,
   STORE_SQLITE_HINT,
   StoreError,
+  selfgraphCommand,
   settingHint,
   splitScheme,
   surfaceHint,
@@ -1612,8 +1613,8 @@ function localStore(settings: GraphSettings, readOnly: boolean): GraphStore {
   if (legacy === "sqlite") {
     const sqlite = defaultStorePath("sqlite");
     log(
-      `this project's graph is in the SQLite file ${pyRepr(sqlite)}, so SelfGraph keeps using it; run selfgraph ` +
-        "migrate to copy it into HydraDB, the default store",
+      `this project's graph is in the SQLite file ${pyRepr(sqlite)}, so SelfGraph keeps using it; run ` +
+        `${selfgraphCommand()} migrate to copy it into HydraDB, the default store`,
     );
     return new SQLiteStore(sqlite, {
       read_only: readOnly,
@@ -1629,8 +1630,8 @@ function localStore(settings: GraphSettings, readOnly: boolean): GraphStore {
           `or ${STORE_HYDRADB_HINT} to start this project empty`;
     const steps = [
       ...(resolves("kuzu") ? [] : ["npm install kuzu"]),
-      "selfgraph migrate",
-      "selfgraph install again for the agents you set up, such as selfgraph install claude",
+      `${selfgraphCommand()} migrate`,
+      `${selfgraphCommand()} install again for the agents you set up, such as ${selfgraphCommand()} install claude`,
     ];
     throw new StoreError(
       `no store is set, so SelfGraph now uses HydraDB, but this project's graph is in the Kuzu file ` +
@@ -1999,6 +2000,28 @@ export function checkSettings(settings: GraphSettings): GraphSettings {
   return namingVariable(settings, () => checkEachSetting(settings));
 }
 
+/**
+ * Validate the settings that take one of a few values, with code invalid_setting.
+ *
+ * @param settings (GraphSettings): the resolved settings.
+ */
+function checkChoices(settings: GraphSettings): void {
+  try {
+    requireSchemaMode(settings.schema_mode || "warn");
+    requireLevel("level", settings.level || "balanced");
+    requireLevel("max_tier", settings.max_tier || "max");
+    if (settings.contradiction != null) requireContradictionMode(settings.contradiction);
+    if (settings.resolver != null) requireResolver(settings.resolver);
+    if (settings.extraction != null) requireTier("extraction", settings.extraction);
+  } catch (error) {
+    if (!(error instanceof ValidationError)) throw error;
+    throw new ValidationError(error.message, {
+      code: "invalid_setting",
+      ...(error.field ? { field: error.field } : {}),
+    });
+  }
+}
+
 function checkEachSetting(settings: GraphSettings): GraphSettings {
   requireNamespace(settings.namespace ?? DEFAULT_SETTINGS.namespace);
   if (settings.uri != null && !pyStrip(settings.uri)) {
@@ -2021,12 +2044,7 @@ function checkEachSetting(settings: GraphSettings): GraphSettings {
   else if (!FILE_STORES.includes(kind) && (settings.uri || kind !== "hydradb")) requireStoreUri(kind, settings.uri);
   if (kind === "postgres") requirePostgres(settings.uri!, settings.database);
   if (kind === "hydradb") tenantDatabase(settings.database, settings.tenant, settings.sub_tenant);
-  requireSchemaMode(settings.schema_mode || "warn");
-  requireLevel("level", settings.level || "balanced");
-  requireLevel("max_tier", settings.max_tier || "max");
-  if (settings.contradiction != null) requireContradictionMode(settings.contradiction);
-  if (settings.resolver != null) requireResolver(settings.resolver);
-  if (settings.extraction != null) requireTier("extraction", settings.extraction);
+  checkChoices(settings);
   llmTimeout(settings.llm_timeout);
   llmConcurrency(settings.llm_concurrency);
   llmMaxTokens(settings.llm_max_tokens);

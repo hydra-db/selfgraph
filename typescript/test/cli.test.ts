@@ -1837,9 +1837,12 @@ describe("CLI settings", () => {
     } catch (exc) {
       message = (exc as Error).message;
     }
-    expect(message).toBe("seeds 'embeddings' needs an embedder: pass embedder= to SelfGraph");
+    expect(message).toBe("seeds 'embeddings' needs an embedder: pass embedder in the SelfGraph options");
     expect(surfaceHint(message)).toBe(
-      "seeds 'embeddings' needs an embedder: only the SDK can take one; use --seeds bm25 or synonyms here",
+      "seeds 'embeddings' needs an embedder: the CLI cannot take one; use --seeds bm25 or synonyms",
+    );
+    expect(surfaceHint(message, true)).toBe(
+      "seeds 'embeddings' needs an embedder: the MCP server cannot take one; set seeds to bm25 or synonyms",
     );
   });
 

@@ -628,8 +628,8 @@ export class Maintenance extends Resource {
    */
   async renameType(old: string, type: string, options: RenameTypeOptions = {}): Promise<RenameTypeResult> {
     checkOptions("maintenance.renameType", options, RENAME_TYPE_KEYS);
-    requireStr("old type", old);
-    requireStr("new type", type);
+    requireStr("old type", old, "old");
+    requireStr("new type", type, "new");
     const kind = options.kind ?? "entity";
     ops.requireChoice("kind", kind, ["entity", "relation"]);
     const dryRun = options.dry_run ?? true;

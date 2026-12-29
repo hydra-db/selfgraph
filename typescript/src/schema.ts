@@ -1170,7 +1170,10 @@ function violations(facts: SchemaSubject, schema: ParsedSchema, options: SchemaC
     rawTypeOfId.set(ref, ent.type);
     if (matched === undefined) {
       if (entities.size) {
-        const message = `entity ${ref} has unknown type ${pyRepr(ent.type)}${typeHint("entity", ent.type)}`;
+        const hint = entities.has(canonicalEntityType(ent.name, schema))
+          ? `; its name ${pyRepr(ent.name)} is a schema type, so name and type look swapped`
+          : typeHint("entity", ent.type);
+        const message = `entity ${ref} has unknown type ${pyRepr(ent.type)}${hint}`;
         warnings.push({ code: "unknown_entity_type", message, item: ref, property: null, value: ent.type });
       }
     } else {

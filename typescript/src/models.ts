@@ -11,6 +11,7 @@ import {
   isBlank,
   isUnstorable,
   keyHint,
+  LISTED_KEYS,
   PROTO_KEY_ERROR,
   rejectProtoKeys,
   requireCleanJson,
@@ -87,8 +88,13 @@ const optNumber = nullable(z.number());
 const optUnit = nullable(z.custom<number>((value) => typeof value === "number", { error: "Expected number" }));
 export const optInt = nullable(z.number().int());
 const optDate = nullable(DateTimeInput);
-/** Any defined value, left to requireCleanJson, so a property takes what entities.update takes, a bigint included. */
-const PropertyValue = z.custom<JsonValue>((value) => value !== undefined);
+/** Any defined value without a Date, left to requireCleanJson, so a property takes what entities.update takes, a bigint included. */
+const PropertyValue = z
+  .custom<JsonValue>((value) => value !== undefined)
+  .superRefine((value, ctx) => {
+    for (const path of datePaths(value, []))
+      ctx.addIssue({ code: "custom", path, message: "cannot hold Date values; use an ISO 8601 string" });
+  });
 const props = <V extends z.ZodType<JsonValue, JsonValue> = z.ZodType<JsonValue, JsonValue>>(
   label: string,
   values?: V,
@@ -1646,28 +1652,21 @@ function shapeOf(schema: z.core.$ZodType): Record<string, z.core.$ZodType> | nul
 }
 
 /**
- * Walk raw input against an object schema and report the first unknown key, depth first in declared order.
+ * Walk raw input against an object schema and collect every unknown key, depth first in declared order.
  *
  * @param schema (z.core.$ZodType): the schema the value should match.
  * @param value (unknown): the raw input.
- * @param label (string): what the input is, for the message.
  * @param path (string): the location of the value inside the input, such as "entities[0]".
- * @return (ValidationError | null): the error, or null when every key is known.
+ * @return ([string, string, string[]][]): the [path, key, accepted keys] of each unknown key.
  */
-function unknownKey(schema: z.core.$ZodType, value: unknown, label: string, path = ""): ValidationError | null {
+function unknownKeys(schema: z.core.$ZodType, value: unknown, path = ""): [string, string, string[]][] {
   const shape = shapeOf(unwrapSchema(schema));
-  if (shape === null || !isPlainObject(value)) return null;
+  if (shape === null || !isPlainObject(value)) return [];
   const keys = Object.keys(shape);
-  const unknown = Object.keys(value)
+  const found = Object.keys(value)
     .filter((k) => !keys.includes(k))
-    .sort(comparePy);
-  if (unknown.length) {
-    const where = path ? `${label}.${path}` : label;
-    return new ValidationError(`unknown key ${pyRepr(unknown[0])} in ${where}${keyHint(unknown[0]!, keys)}`, {
-      code: "unknown_key",
-      field: path ? `${path}.${unknown[0]}` : unknown[0]!,
-    });
-  }
+    .sort(comparePy)
+    .map((k): [string, string, string[]] => [path, k, keys]);
   for (const key of keys) {
     if (!Object.hasOwn(value, key)) continue;
     const field = unwrapSchema(shape[key]!);
@@ -1676,16 +1675,35 @@ function unknownKey(schema: z.core.$ZodType, value: unknown, label: string, path
     if (def.type === "array" && def.element) {
       const items = value[key];
       if (!Array.isArray(items)) continue;
-      for (const [i, item] of items.entries()) {
-        const found = unknownKey(def.element, item, label, `${at}[${i}]`);
-        if (found !== null) return found;
-      }
+      for (const [i, item] of items.entries())
+        for (const unknown of unknownKeys(def.element, item, `${at}[${i}]`)) found.push(unknown);
     } else {
-      const found = unknownKey(field, value[key], label, at);
-      if (found !== null) return found;
+      for (const unknown of unknownKeys(field, value[key], at)) found.push(unknown);
     }
   }
-  return null;
+  return found;
+}
+
+/**
+ * Report the unknown keys of raw input in one error at the first of them, listing up to eight more by path.
+ *
+ * @param schema (z.core.$ZodType): the schema the value should match.
+ * @param value (unknown): the raw input.
+ * @param label (string): what the input is, for the message.
+ * @return (ValidationError | null): the error, or null when every key is known.
+ */
+function unknownKey(schema: z.core.$ZodType, value: unknown, label: string): ValidationError | null {
+  const found = unknownKeys(schema, value);
+  if (!found.length) return null;
+  const [path, key, valid] = found[0]!;
+  const where = path ? `${label}.${path}` : label;
+  let message = `unknown key ${pyRepr(key)} in ${where}${keyHint(key, valid)}`;
+  const more = found.slice(1).map(([at, name]) => (at ? `${at}.${name}` : name));
+  if (more.length) {
+    const rest = more.length - LISTED_KEYS;
+    message += `; also unknown: ${more.slice(0, LISTED_KEYS).join(", ")}${rest > 0 ? ` and ${rest} more` : ""}`;
+  }
+  return new ValidationError(message, { code: "unknown_key", field: path ? `${path}.${key}` : key });
 }
 
 /**
@@ -1794,6 +1812,9 @@ function issueMessage(issue: z.core.$ZodIssue, value: unknown): string {
   for (const part of issue.path)
     at = isPlainObject(at) || Array.isArray(at) ? (at as Record<PropertyKey, unknown>)[part as string] : undefined;
   if (at === undefined && issue.path.length && issue.code !== "custom") return "field required";
+  if (!issue.path.length && issue.code === "invalid_type" && issue.expected === "object" && typeof at === "string") {
+    return "expected object, got a string; parse the JSON first";
+  }
   if (issue.code === "invalid_type") return `expected ${JSON_TYPES[issue.expected] ?? issue.expected}`;
   if (issue.code === "invalid_value") return `expected ${choices(issue.values)}`;
   if (
@@ -1818,6 +1839,19 @@ export function issueLine(issue: z.core.$ZodIssue, value: unknown): string {
   const path = errorPath(issue.path);
   const message = issueMessage(issue, value);
   return path ? `${path}: ${message}` : message;
+}
+
+/**
+ * The path of every Date inside a value, which a JSON value cannot hold.
+ *
+ * @param value (unknown): the value.
+ * @param path (PropertyKey[]): the value's own path.
+ * @return (PropertyKey[][]): the paths, in input order.
+ */
+function datePaths(value: unknown, path: PropertyKey[]): PropertyKey[][] {
+  if (value instanceof Date) return [path];
+  const entries = Array.isArray(value) ? [...value.entries()] : isPlainObject(value) ? Object.entries(value) : [];
+  return entries.flatMap(([key, item]) => datePaths(item, [...path, key]));
 }
 
 /**

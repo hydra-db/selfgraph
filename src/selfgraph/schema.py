@@ -1275,6 +1275,8 @@ def _violations(
         if matched is None:
             if entities:
                 hint = type_hint("entity", ent.type)
+                if canonical_entity_type(ent.name, schema) in entities:
+                    hint = f"; its name {ent.name!r} is a schema type, so name and type look swapped"
                 message = f"entity {ref} has unknown type {ent.type!r}{hint}"
                 warnings.append(SchemaViolation(code="unknown_entity_type", message=message, item=ref, value=ent.type))
         else:

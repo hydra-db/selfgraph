@@ -620,8 +620,8 @@ class Maintenance(Resource):
             ids, and schema warnings.
         """
         check_options("maintenance.renameType", options, ["kind", "dry_run"])
-        _ops._require_text("old type", old)
-        _ops._require_text("new type", new)
+        _ops._require_text("old type", old, "old")
+        _ops._require_text("new type", new, "new")
         _ops._require_choice("kind", kind, frozenset({"entity", "relation"}))
         _ops._require_bool("dry_run", dry_run)
         await self._c._ensure_ready()

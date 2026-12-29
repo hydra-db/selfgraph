@@ -346,6 +346,10 @@ point it at one this release has written to
   `stored_kept`, so call `decisions.update` when the note is right.
 - A blank `by` in `relations.certify` says `by must be a non-empty string`, with `field` `by`.
   Before: `certified_by must be a non-empty string`, with no `field`.
+- A bad `level`, `max_tier`, `schema_mode`, `contradiction`, or `resolver` from a `SELFGRAPH_*`
+  variable, `from_env`, or `connect` fails with `invalid_setting`. Before: `invalid_argument`,
+  which the `SelfGraph` constructor still raises. After: catch both codes, or the class
+  `ValidationError`.
 - An empty `SELFGRAPH_START_LOCAL` counts as unset. Before: it turned the local HydraDB node off.
   After: the default applies, which is on, so set it to `0`.
 - `selfgraph code index` and `code impact` cut their JSON output. Before: every record in full. After: the

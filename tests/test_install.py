@@ -198,7 +198,7 @@ def test_query_credentials_stay_out_of_project_files(capsys, dirs):
         assert (code, err[0]) == (
             2,
             f"error[credential_in_project]: {flag} holds a credential and .mcp.json may be committed; pass --global "
-            "to write the user config, or keep the credential in the agent's environment",
+            "to write it to the user config",
         )
         assert f"field: {key}" in err
         assert "secret" not in "\n".join(out + err)
@@ -1854,7 +1854,12 @@ def test_credentials_stay_out_of_project_files(capsys, dirs, argv):
     assert code == 2
     assert err[0] == (
         f"error[credential_in_project]: {flag} holds a credential and .mcp.json may be committed; pass --global to write "
-        "the user config, or keep the credential in the agent's environment"
+        "it to the user config"
+        + (
+            f", or {flag}-env NAME to write only the name of the variable that holds it"
+            if key in ("auth", "llm_api_key")
+            else ""
+        )
     )
     assert f"field: {key}" in err
     assert "secret" not in "\n".join(err)
