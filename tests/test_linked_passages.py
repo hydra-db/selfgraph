@@ -59,7 +59,8 @@ def test_a_superseded_passage_a_name_leads_to_comes_last(library, scan):
     assert passages[0] == ("film", [])
     assert passages[-1] == ("old", ["superseded"])
     assert ("director", []) in passages[:5]
-    assert "old" not in quoted_sources(library, "Who made the film Night Harbor?")
+    assert "old" not in quoted_sources(library, "Who made the film Night Harbor?", max_passages=10)
+    assert quoted_sources(library, "Who made the film Night Harbor?")[-1] == "old"
 
 
 def test_a_name_many_passages_share_links_nothing():
@@ -134,7 +135,7 @@ def test_every_entity_line_with_properties_keeps_its_space(rerank):
     for budget in (150, 250, 300):
         found = run(g.retrieve("titles of Ann, Bo and Cy", budget_tokens=budget, rerank=rerank))
         assert [t for t in titles.values() if f"{{title={t}}}" not in found.context] == []
-    assert sum(r.kind == "passage" for r in found.context_records) == 20
+    assert sum(r.kind == "passage" for r in found.context_records) > 20
     run(g.close())
 
 

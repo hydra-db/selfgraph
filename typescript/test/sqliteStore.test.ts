@@ -258,7 +258,7 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
 
   it("reads each chunk behind a named entity once in retrieve", async () => {
     const g = new SelfGraph(new SQLiteStore(join(dir, "chunks.sqlite")), { namespace: "chunks" });
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 60; i++) {
       await g.insert.text(`Person ${i} Lee works at Acme. Person ${i} Lee likes topic ${i}.`, {
         source_id: `note-${i}`,
       });
@@ -273,9 +273,9 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     const result = await g.retrieve("Who works at Acme?");
     expect(result.context).toContain("works at Acme");
     const quoted = result.context_records.filter((r) => r.kind === "passage");
-    expect(quoted.length).toBeGreaterThan(6);
+    expect(quoted.length).toBeGreaterThan(20);
     expect(seen.length).toBeGreaterThanOrEqual(quoted.length);
-    expect(seen.length).toBeLessThanOrEqual(20);
+    expect(seen.length).toBeLessThanOrEqual(40);
     expect(seen.length).toBe(new Set(seen).size);
     await g.close();
   });

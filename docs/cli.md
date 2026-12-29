@@ -457,7 +457,7 @@ without credentials, such as
 | `--k` | 20 | Seed entities. |
 | `--max-nodes` | 200 | Entity cap. |
 | `--budget-tokens` | 3000 | Context budget. |
-| `--max-passages` | 20 | Most source passages, 0 for graph records only. |
+| `--max-passages` | 40 | Most source passages, 0 for graph records only. |
 | `--type` | | Keep only entities of this type and its subtypes, and the relations among them (repeatable). |
 | `--relation-type` | | Walk and keep only relations of this type (repeatable). |
 | `--source-id` | | Keep only the passages of this source and the facts it supports (repeatable). See [parameters](retrieval.md#parameters). |

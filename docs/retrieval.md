@@ -284,7 +284,7 @@ await graph.retrieve(
     rerank=None,         # "off", "lexical", or "embeddings"; default by level
     diversity=0.0,       # 0 to 1: move records that repeat a higher one down
     explain=False,       # give each seed the parts of its score
-    max_passages=20,     # source passages to quote, 0 for graph records only
+    max_passages=40,     # source passages to quote, 0 for graph records only
     types=None,          # keep only entities of these types
     relation_types=None, # walk and keep only these relation types
     source_ids=None,     # keep only what these sources support
@@ -401,6 +401,26 @@ await graph.retrieve(null, { entity_ids: ["service:auth"], depth: 2, budget_toke
 CLI: `selfgraph retrieve --entity ID` (repeatable). MCP: `retrieve` with
 `entity_ids`.
 
+## Extracts
+
+With a query, passages are quoted whole until they fill 30% of `budget_tokens`.
+Each later passage of more than about 100 tokens is cut to an extract, so more
+sources fit: the run of whole sentences, up to about 80 tokens, that holds the
+most weight of the query's words. A longer sentence is kept whole. A line break
+ends a sentence, unless a line of 40 characters or more goes on with a
+lowercase letter, a bracket, or inline code.
+
+- In `context`, `context_records`, and `evidence`, the `text` of an extract is
+  only what is quoted, and `start_offset` and `end_offset` point to it. The `id`
+  still names the whole chunk.
+- An extract keeps its `[section: ...]` line. When the passage has no section
+  and starts with a `# Title` line, the title is used as one.
+- In a table split over several chunks, the offsets leave out the header row
+  that each later chunk repeats.
+- A reranker and [`diversity`](#diversity) read the whole passages. The cut
+  comes after them.
+- With `entity_ids`, and in `search`, passages are always whole.
+
 ## Citing the context
 
 `numbered=True` gives each record in `context` a number in its header, from 1,
@@ -411,13 +431,13 @@ in context order, and lists them in `result.evidence` as
 |-------|-------|
 | `kind` | `passage`, `relation`, `preference`, `decision`, or `entity`. |
 | `id` | The chunk id of a passage, else the record's id. |
-| `text` | The record's content as stored, without its header or escaping. |
+| `text` | The record's content as stored, without its header or escaping. A later passage is an [extract](#extracts) of its chunk. |
 | `source_ids` | The sources behind the record, sorted: a passage's source; for a relation, preference, decision, or entity, the sources of its evidence that is current at the read time. Empty for a record with no evidence. |
 | `source_id` | The first of `source_ids`, or `None` (`null` in TypeScript) when there is none. |
 | `source_version` | The source version a passage was quoted from; `None` for other records. |
 | `labels` | The record's [trust labels](#context-format), as in `context_records`. |
 | `metadata` | The `metadata` of the source version a passage was quoted from; `None` for other records. |
-| `start_offset`, `end_offset` | Where the passage's chunk starts and ends in the source text, as stored; `None` for other records. They cover the stored chunk: `text` drops its surrounding whitespace and puts a `section` line above it when it has one. |
+| `start_offset`, `end_offset` | Where the passage starts and ends in the source text, as stored; `None` for other records. For a whole passage they cover the stored chunk: `text` drops its surrounding whitespace and puts a `section` line above it when it has one. For an [extract](#extracts) they cover only the sentences it quotes. |
 
 Only records that fit the budget are numbered. A whole number such as
 `numbered=7` starts the numbering there, to continue it across calls. Without
@@ -582,7 +602,7 @@ await graph.retrieve("where does Ann live", rerank="lexical")
   up to about 100.
 - With `embeddings` and a query, the three passages that match the words best
   stay first. Reciprocal rank fusion of the word order and the similarity
-  orders the others, before the cut to 20 passages. So a passage that says the
+  orders the others, before the cut to `max_passages`. So a passage that says the
   same in other words can take the place of a weaker one, and the `score` of
   passages does not fall down the list. [`diversity`](#diversity) can still move
   the first three.
@@ -921,6 +941,7 @@ cursor carries the range as given, so pass the same range on every page.
    first; after them, each source is quoted once before any is quoted again. A text
    that several sections repeat is quoted under the best of them, and the repeats
    come last.
+   Later passages are quoted as [extracts](#extracts).
    Among equally close relations, those of the best-ranked seed come
    first, then certified ones, then sourced ones, then those whose type a
    query word names, then the newest. The token

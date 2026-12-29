@@ -1123,7 +1123,7 @@ class SelfGraph:
         diversity: float = 0.0,
         context_format: ContextFormat | ContextRenderer = "prompt",
         explain: bool = False,
-        max_passages: int = 20,
+        max_passages: int = 40,
         types: list[str] | None = None,
         relation_types: list[str] | None = None,
         source_ids: list[str] | None = None,

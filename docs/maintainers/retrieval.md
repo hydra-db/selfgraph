@@ -53,8 +53,9 @@ See the [retrieval reference](../retrieval.md#how-it-works) for API behavior.
    to those not reversed, then to the lower id. With a query, every quotable
    chunk of the namespace is scored, as `search` scores passages: a chunk ranks
    by BM25 over its text and section, ignoring a plain plural ending and
-   splitting code words, then by the chunk id. With `entity_ids`, only the
-   sources behind the collected entities and facts are scored, by the entities'
+   splitting code words, then by the chunk id. The filler words of a question,
+   such as `i`, `my`, and `find`, count a quarter of their weight in a passage
+   score. With `entity_ids`, only the
    names, ties going to the source of the nearest one. Passages that share the same section and text count
    once in the corpus; the same text under a different section counts separately.
    A passage score also adds a phrase bonus: for each pair of query words next
@@ -72,13 +73,14 @@ See the [retrieval reference](../retrieval.md#how-it-works) for API behavior.
    The first three of these stay first. Then the names in the best eight (runs
    of capitalized words, as extraction without an LLM reads them, at most 30 per
    passage) are looked up in the other chunks. A name that 2 to 60 chunks hold
-   links them, a rarer one more strongly, and the linked chunks alternate with
+   links them, a rarer one more strongly, the score of the passage it starts
+   from counts half, and two linked chunks come for each one of
    the rest of the ranking. So an answer spread over two sources is found even
    when the second shares no word with the query. A name made only of query
    words links nothing, and text without capital letters has no links.
    The three best stay first even when they share a source. After them, a
    source's first passage goes before any source's second. At most `max_passages`
-   (20) are kept. They take 60% of the budget, and what the graph records leave of the other
+   (40) are kept. They take 60% of the budget, and what the graph records leave of the other
    40%, counted again in the rendered format when that is over the budget. A
    `RELATED_TO` relation with no properties, certification, or conflict only
    repeats that a text names two things together, so it leaves its space to the
@@ -91,6 +93,12 @@ See the [retrieval reference](../retrieval.md#how-it-works) for API behavior.
    rerank tier and diversity, superseded chunks move behind the other passages
    and reversed decisions behind the others at the same distance, and neither
    counts as a repeat that moves another record down.
+   With a query, a passage of more than 100 tokens that comes after the first
+   30% of the budget is cut to its best run of whole sentences: up to 80 tokens,
+   or one longer sentence, with the most weight of distinct query stems, the
+   first run on a tie. Its offsets are counted back from the end of the chunk,
+   as a chunk that continues a table starts with a header row its offsets leave
+   out.
    The context never exceeds `budget_tokens`.
    The first relation, preference, decision, or entity line that does not fit
    ends the context, so a farther line never takes the place of a nearer one.

@@ -175,7 +175,7 @@ def test_passages_give_way_to_facts_in_every_builtin_format():
             assert [r.n for r in records] == list(range(3, 3 + len(records)))
             assert count_tokens(result.context) <= budget
             counts.append(sum(r.kind == "passage" for r in records))
-    assert min(counts) >= 4 and max(counts) == 20
+    assert min(counts) >= 4 and max(counts) == 24
 
 
 def test_best_seed_record_survives_a_tight_budget():

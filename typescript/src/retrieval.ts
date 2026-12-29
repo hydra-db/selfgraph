@@ -240,7 +240,7 @@ const SEED_ENTRY_UNITS = 256;
 const SEED_INDEX_MAX = 200_000;
 export const SEED_LIMITS = { historyBytes: 16 << 20 };
 const NEIGHBOR_PARTS = 8;
-const MAX_PASSAGES = 20;
+const MAX_PASSAGES = 40;
 const PASSAGE_POOL = 40;
 const LINK_KEEP = 3;
 const MEANING_RRF = 10;
@@ -250,6 +250,11 @@ const LINK_SHARED = 60;
 const LINK_PATHS = 80;
 const LINK_REPEAT = 0.5;
 const LINK_STEP = 0.8;
+const LINK_START = 0.5;
+const LINK_TURNS = 2;
+const WHOLE_PERCENT = 30;
+const CUT_TOKENS = 80;
+const FILLER_WEIGHT = 0.25;
 const LINK_WEIGHT = 0.3;
 const PASSAGE_BUDGET_PERCENT = 60;
 const BARE_RELATION = "RELATED_TO";
@@ -289,6 +294,8 @@ export const passageDocs = new Map<string, PassageDoc>();
 const passageStems = new Map<string, Set<string>>();
 const RRF_K = 60;
 const PHRASE_BREAK = /[.!?;](?=[ \t\r\n]|$)|[\n\u3002\uff01\uff1f\uff1b]/;
+const SENTENCE_BREAK =
+  /[.!?;](?=[ \t\r\n]|$)|[\u3002\uff01\uff1f\uff1b]|(?<![^\n]{40})\n|\n(?![ \t]*(?:[a-z(]|`(?!``)))/gu;
 const CASE_BREAK = /(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=[0-9])|(?<=[0-9])(?=[a-z])/g;
 export const KINDS = ["entity", "passage"] as const;
 export const HUB_DEGREE = 50;
@@ -756,6 +763,18 @@ function weights(stats: CorpusStats): [Map<string, number>, number] {
   const { n, total, df } = stats;
   const idf = new Map([...df].map(([t, d]) => [t, naturalLog(1 + (n - d + 0.5) / (d + 0.5))]));
   return [idf, (n ? total / n : 0) || 1.0];
+}
+
+/**
+ * The weights of weights with a question's filler words, such as i, my, or find, counted for less.
+ *
+ * @param stats (CorpusStats): the corpus statistics, from corpusStats.
+ * @return ([Map<string, number>, number]): each query stem's weight, and the average length.
+ */
+function passageWeights(stats: CorpusStats): [Map<string, number>, number] {
+  const [idf, avgdl] = weights(stats);
+  const filler = stemSet(FILLER);
+  return [new Map([...idf].map(([t, w]) => [t, filler.has(t) ? w * FILLER_WEIGHT : w])), avgdl];
 }
 
 /**
@@ -2754,14 +2773,14 @@ function quotable(version: Props | undefined, asOf: ops.AsOf | null): boolean {
  * @param store (GraphPrimitives): the graph store.
  * @param ns (string): the namespace.
  * @param versions (string[]): the source version ids.
- * @param places (Map<string, ChunkPlace> | null): filled with the stored offsets of each chunk read, by id.
+ * @param read (Map<string, Props> | null): filled with each chunk read, by id.
  * @return (Map<string, Array<[string, string, string]>>): each source version's chunk sections, texts, and chunk ids, in chunk order.
  */
 async function chunkTexts(
   store: GraphPrimitives,
   ns: string,
   versions: string[],
-  places: Map<string, ChunkPlace> | null = null,
+  read: Map<string, Props> | null = null,
 ): Promise<Map<string, Array<[string, string, string]>>> {
   const edges = await ops.edgesAt(
     store,
@@ -2781,7 +2800,7 @@ async function chunkTexts(
     const chunk = chunks.get(edge.to_id)!;
     const text = typeof chunk.text === "string" ? pyStrip(chunk.text) : "";
     const section = typeof chunk.section === "string" ? chunk.section : "";
-    places?.set(edge.to_id, [chunk.start_offset, chunk.end_offset]);
+    read?.set(edge.to_id, chunk);
     if (text) ordered.get(edge.from_id)!.push([Math.trunc(Number(chunk.index)), section, text, edge.to_id]);
   }
   const triples = (found: Array<[number, string, string, string]>) =>
@@ -2957,7 +2976,7 @@ async function indexedScores(
   let total = 0;
   for (const length of lengths.values()) total += length;
   const df = new Map([...texts].map(([t, holding]) => [t, holding.size]));
-  const [idf, avgdl] = weights({ n: lengths.size, total, df });
+  const [idf, avgdl] = passageWeights({ n: lengths.size, total, df });
   const paired = [...counted].filter(([, [n]]) => pairs.some(([a, b]) => n.has(a) && n.has(b))).map(([no]) => no);
   const orders = paired.length ? await source.passageOrders(paired) : new Map<number, Uint32Array>();
   const scores = new Map<number, number>();
@@ -3077,7 +3096,7 @@ async function linkedRows(
       const row = rows.get(other)!;
       const counts = new Map([...(held.get(other) ?? [])].sort((a, b) => a[0] - b[0]).map(([, word, n]) => [word, n]));
       const own = bm25Counts(terms, rest, [row.length, counts], avgdl, PASSAGE_BM25) / best;
-      const score = (scores.get(start) ?? 0) / best + LINK_STEP * (own + LINK_WEIGHT * weight);
+      const score = (LINK_START * (scores.get(start) ?? 0)) / best + LINK_STEP * (own + LINK_WEIGHT * weight);
       links.push([roundScore(score), rows.get(start)!, row]);
     }
   }
@@ -3135,7 +3154,7 @@ async function spreadSources(
 /**
  * Choose the source passages to quote for a query: the best for it and those a name links to them.
  *
- * The best LINK_KEEP stay first. After them, passages that share a rare name with one of the best alternate with the next best, and a source already quoted gets another only after every other chosen source has one. With meaning, those after the best LINK_KEEP are ordered by that order and by their similarity to the query together. Superseded passages come after all of these.
+ * The best LINK_KEEP stay first. After them, LINK_TURNS passages that share a rare name with one of the best take turns with one of the next best, and a source already quoted gets another only after every other chosen source has one. With meaning, those after the best LINK_KEEP are ordered by that order and by their similarity to the query together. Superseded passages come after all of these.
  *
  * @param store (GraphPrimitives): the open graph store to read.
  * @param ns (string): the namespace to read.
@@ -3143,9 +3162,10 @@ async function spreadSources(
  * @param queryTokens (Set<string>): the content tokens from the query.
  * @param asOf (ops.AsOf | null): the point in time read, or null for now.
  * @param sources (ReadonlySet<string> | null): quote only the versions of these sources, or null for all.
- * @param read (EvidenceRead): filled with the source versions and the offsets of the chunks read, by id, so supersededPassages and attachSources read them once.
+ * @param read (EvidenceRead): filled with the source versions and the chunks read, by id, so supersededPassages and attachSources read them once.
  * @param pick ((found: Copies[], more: () => Copies[]) => Promise<Map<string, string>>): currentFirst, which keeps the best passages from the copies of each and reads on down the ranking when too few of them are current. A passage's copies come before those of the same text under another section, which stand in for a superseded one.
  * @param meaning (Meaning | null): set when embeddings help to choose, filled with the query's vector when there are passages to score and with the similarity of each, else null.
+ * @param idf (Map<string, number>): filled with each query stem's weight, so assemble can cut passages.
  * @return (Map<string, string>): passage texts and their chunk ids, in the order to quote them.
  */
 async function choosePassages(
@@ -3158,21 +3178,24 @@ async function choosePassages(
   read: EvidenceRead,
   pick: (found: Copies[], more: () => Copies[]) => Promise<Map<string, string>>,
   meaning: Meaning | null,
+  idf: Map<string, number>,
 ): Promise<Map<string, string>> {
   const terms = stemSet(queryTokens);
   if (!terms.size) return new Map();
   const [source, index] = await passageSource(store, ns, terms, asOf, sources);
   const [rows] = index;
   const idOf = (no: number): string => rows.get(no)!.id;
+  const { chunks } = read;
   const scored = await indexedScores(source, index, terms, queryPairs(query, terms), (row) => row.identity);
+  for (const [t, weight] of scored[1]) idf.set(t, weight);
   let order = bestSections(index, scored[0], PASSAGE_POOL, "body");
   const { capitalizedNames } = await import("./extraction/basic.js");
   const starts = order.slice(0, LINK_FROM);
-  const texts = await ops.nodesById(store, ns, L_CHUNK, starts.map(idOf));
+  for (const [cid, chunk] of await ops.nodesById(store, ns, L_CHUNK, starts.map(idOf))) chunks.set(cid, chunk);
   const names = new Map(
     starts
-      .filter((no) => texts.has(idOf(no)))
-      .map((no) => [no, nameStems(capitalizedNames((texts.get(idOf(no))!.text as string) ?? ""), terms)]),
+      .filter((no) => chunks.has(idOf(no)))
+      .map((no) => [no, nameStems(capitalizedNames((chunks.get(idOf(no))!.text as string) ?? ""), terms)]),
   );
   const linked = await linkedRows(source, ns, index, names, terms, scored);
   const kept = new Map<string, number>();
@@ -3181,7 +3204,7 @@ async function choosePassages(
   };
   keep(order.slice(0, LINK_KEEP));
   for (let i = 0; i < Math.max(linked.length, order.length); i++) {
-    keep(linked.slice(i, i + 1));
+    keep(linked.slice(LINK_TURNS * i, LINK_TURNS * (i + 1)));
     keep(order.slice(i, i + 1));
   }
   order = [...kept.values()];
@@ -3220,16 +3243,16 @@ async function choosePassages(
   };
   const copies = copiesOf([...kept.values()]);
   const readTexts = async (cids: string[]): Promise<void> => {
-    const unread = cids.filter((cid) => !texts.has(cid));
-    for (const [cid, chunk] of await ops.nodesById(store, ns, L_CHUNK, unread)) texts.set(cid, chunk);
+    const unread = cids.filter((cid) => !chunks.has(cid));
+    for (const [cid, chunk] of await ops.nodesById(store, ns, L_CHUNK, unread)) chunks.set(cid, chunk);
   };
   if (meaning !== null) {
     await readTexts(order.map(idOf));
-    order = order.filter((no) => texts.has(idOf(no)));
+    order = order.filter((no) => chunks.has(idOf(no)));
     if (order.length) meaning.target = (await embed(meaning.embedder, [query]))[0]!;
     const scores = await similarities(
       meaning,
-      order.map((no) => passageText(texts.get(idOf(no))!)),
+      order.map((no) => passageText(chunks.get(idOf(no))!)),
     );
     for (const [i, no] of order.entries()) meaning.near.set(idOf(no), scores[i]!);
     order = [...order.slice(0, LINK_KEEP), ...blend(order.slice(LINK_KEEP), scores.slice(LINK_KEEP))];
@@ -3239,8 +3262,8 @@ async function choosePassages(
   const chosen = [...(await pick(found, more)).keys()];
   await readTexts(chosen);
   if (meaning?.target.length) {
-    const same = new Map([...meaning.near].map(([cid, score]) => [passageText(texts.get(cid)!), score]));
-    const textOf = new Map(chosen.filter((cid) => texts.has(cid)).map((cid) => [cid, passageText(texts.get(cid)!)]));
+    const same = new Map([...meaning.near].map(([cid, score]) => [passageText(chunks.get(cid)!), score]));
+    const textOf = new Map(chosen.filter((cid) => chunks.has(cid)).map((cid) => [cid, passageText(chunks.get(cid)!)]));
     for (const [cid, text] of textOf) if (same.has(text)) meaning.near.set(cid, same.get(text)!);
     const unscored = [...textOf.keys()].filter((cid) => !meaning.near.has(cid));
     const scores = await similarities(
@@ -3249,10 +3272,9 @@ async function choosePassages(
     );
     for (const [i, cid] of unscored.entries()) meaning.near.set(cid, scores[i]!);
   }
-  for (const [cid, chunk] of texts) read.places.set(cid, [chunk.start_offset, chunk.end_offset]);
   const passages = new Map<string, string>();
   for (const cid of chosen) {
-    const chunk = texts.get(cid);
+    const chunk = chunks.get(cid);
     if (chunk) passages.set(passageText(chunk), cid);
   }
   return passages;
@@ -3284,6 +3306,62 @@ function blend(order: number[], scores: number[]): number[] {
     .map((_, i) => i)
     .sort((a, b) => rounded[b]! - rounded[a]!)
     .map((i) => order[i]!);
+}
+
+/**
+ * Cut a passage to the run of whole sentences that holds the most query weight in CUT_TOKENS, the first such run.
+ *
+ * A line break ends a sentence, unless a line of 40 characters or more goes on with a lowercase letter, a bracket, or inline code.
+ *
+ * @param chunk (Props): the stored chunk.
+ * @param idf (ReadonlyMap<string, number>): each query stem's weight, from choosePassages.
+ * @param countTokens ((text: string) => number): the token counter.
+ * @return ([string, number, number] | null): the cut passage under its section or its own title, and where the run starts and ends in the chunk's text, in characters, or null when the passage is short enough whole.
+ */
+function cutPassage(
+  chunk: Props,
+  idf: ReadonlyMap<string, number>,
+  countTokens: (text: string) => number,
+): [string, number, number] | null {
+  if (countTokens(passageText(chunk)) <= Math.floor((CUT_TOKENS * 5) / 4)) return null;
+  const body = pyStrip(chunk.text as string);
+  const title = !chunk.section && body.startsWith("# ") ? body.indexOf("\n") + 1 : 0;
+  const section = (chunk.section as string) || pyStrip(body.slice(2, title));
+  const spans: Array<{ start: number; end: number; size: number; stems: string[] }> = [];
+  const lone = loneTerms(idf.keys());
+  let start = title;
+  for (const m of [...body.slice(title).matchAll(SENTENCE_BREAK), null]) {
+    const end = m === null ? body.length : title + m.index + m[0].length;
+    const text = body.slice(start, end);
+    if (pyStrip(text)) {
+      const said = stemSet(tokens(codeWords(text)));
+      const stems = [...said].filter((t) => idf.has(t));
+      if (lone.length) stems.push(...loneCounts(lone, said, text, text).map(([t]) => t));
+      spans.push({ start, end, size: countTokens(text), stems });
+    }
+    start = end;
+  }
+  let best = -1;
+  let run = "";
+  let at = 0;
+  for (let i = 0; i < spans.length; i++) {
+    const held = new Set<string>();
+    let used = 0;
+    let j = i;
+    for (; j < spans.length && (j === i || used + spans[j]!.size <= CUT_TOKENS); j++) {
+      used += spans[j]!.size;
+      for (const t of spans[j]!.stems) held.add(t);
+    }
+    const score = roundScore([...held].sort(comparePy).reduce((sum, t) => sum + idf.get(t)!, 0));
+    if (score <= best) continue;
+    best = score;
+    at = spans[i]!.start;
+    run = body.slice(at, spans[j - 1]!.end);
+  }
+  const quote = pyStrip(run);
+  const raw = chunk.text as string;
+  const first = cpLen(raw.slice(0, raw.indexOf(body) + at + run.indexOf(quote)));
+  return [quoted(section, quote), first, first + cpLen(quote)];
 }
 
 /**
@@ -3350,12 +3428,9 @@ async function indexedHits(
   });
 }
 
-/** The start and end offset stored on a chunk. */
-type ChunkPlace = [start: unknown, end: unknown];
-
-/** The evidence records by target, the source versions by id (null for one not stored), and the chunk offsets by id that one retrieve read. */
+/** The evidence records by target, the source versions by id (null for one not stored), and the chunks by id that one retrieve read. */
 interface EvidenceRead {
-  places: Map<string, ChunkPlace>;
+  chunks: Map<string, Props>;
   rows: Map<string, Props[]>;
   versions: Map<string, Props | null>;
 }
@@ -3363,10 +3438,10 @@ interface EvidenceRead {
 /**
  * An empty record of what one retrieve read.
  *
- * @return (EvidenceRead): no rows, versions, or offsets.
+ * @return (EvidenceRead): no rows, versions, or chunks.
  */
 function newEvidenceRead(): EvidenceRead {
-  return { places: new Map(), rows: new Map(), versions: new Map() };
+  return { chunks: new Map(), rows: new Map(), versions: new Map() };
 }
 
 const versionOfChunk = (cid: string): string => cid.slice(0, cid.lastIndexOf(":chunk:"));
@@ -3417,7 +3492,7 @@ function factRanks(
  * @param dist (Map<string, number>): each entity's closeness rank to the query, lower first (hops, or PageRank rank).
  * @param queryTokens (Set<string>): the content tokens of the entities' names and aliases.
  * @param asOf (ops.AsOf | null): skip source versions that took effect after its valid time or were written after its known time.
- * @param read (EvidenceRead): filled with the evidence records read by target, the source versions read by id (null for one not stored), and the offsets of the chunks read, so evidenceSources and attachSources read them once.
+ * @param read (EvidenceRead): filled with the evidence records read by target, the source versions read by id (null for one not stored), and the chunks read, so evidenceSources and attachSources read them once.
  * @param textsRead (Map<string, Array<[string, string, string]>>): filled with the chunk texts read by source version, so supersededPassages reads them once.
  * @param sources (ReadonlySet<string> | null): quote only the versions of these sources, or null for all.
  * @param facts (ReadonlyMap<string, number>): the closeness rank of each collected fact: the passages behind those count too, and those that hold no query term are kept after the ones that do.
@@ -3477,7 +3552,7 @@ async function collectPassages(
   const seenTexts = new Set<string>();
   const retained: Array<Map<string, Array<[string, string, string]>>> = [];
   for (const batch of ops.batches([...svDist.keys()])) {
-    const textsByVersion = await chunkTexts(store, ns, batch, read.places);
+    const textsByVersion = await chunkTexts(store, ns, batch, read.chunks);
     retained.push(textsByVersion);
     for (const [sv, texts] of textsByVersion) textsRead.set(sv, texts);
     const docs: PassageDoc[] = [];
@@ -3916,6 +3991,38 @@ function passageCap(
 }
 
 /**
+ * Cut a passage record in place with cutPassage and move its chunk's offsets to the text it still quotes.
+ *
+ * A chunk that continues a split table repeats the header row before its own text, which its offsets leave out.
+ *
+ * @param record (ContextRecord): the passage.
+ * @param idf (ReadonlyMap<string, number>): each query stem's weight.
+ * @param chunks (Map<string, Props>): the chunks read, by id; the cut one is replaced by a copy with its new offsets.
+ * @param countTokens ((text: string) => number): the token counter.
+ */
+function shorten(
+  record: ContextRecord,
+  idf: ReadonlyMap<string, number>,
+  chunks: Map<string, Props>,
+  countTokens: (text: string) => number,
+): void {
+  const chunk = chunks.get(record.id)!;
+  const found = cutPassage(chunk, idf, countTokens);
+  if (found === null) return;
+  const [text, first, last] = found;
+  record.text = text;
+  const start = offset(chunk.start_offset);
+  const end = offset(chunk.end_offset);
+  if (start === null || end === null) return;
+  const base = end - cpLen(chunk.text as string);
+  chunks.set(record.id, {
+    ...chunk,
+    start_offset: Math.max(start, base + first),
+    end_offset: Math.max(start, base + last),
+  });
+}
+
+/**
  * Select ordered context records under the prompt token budget.
  *
  * @param passages (Iterable<string>): the ranked source passages.
@@ -3935,6 +4042,8 @@ function passageCap(
  * @param superseded (ReadonlySet<string>): the chunk ids of the passages to mark superseded.
  * @param passagesOnly (boolean): number only the passages, from start, and leave the graph records unnumbered.
  * @param spare (Set<string>): filled with the ids of the graph records that leave their space to passages, for fitContext.
+ * @param idf (ReadonlyMap<string, number>): each query stem's weight; unless empty, passages after the first WHOLE_PERCENT of the budget are cut by cutPassage, so more sources fit.
+ * @param chunks (Map<string, Props>): the chunks read, by id; a cut one gets the offsets of what is quoted.
  * @return ([string, ContextRecord[]]): the budgeted prompt and its complete records.
  */
 async function assemble(
@@ -3955,6 +4064,8 @@ async function assemble(
   superseded: ReadonlySet<string>,
   passagesOnly: boolean,
   spare: Set<string>,
+  idf: ReadonlyMap<string, number>,
+  chunks: Map<string, Props>,
 ): Promise<[string, ContextRecord[]]> {
   const { entities, relations, preferences, decisions } = subgraph;
   const nameOf = (id: string): string => names.get(id) ?? id;
@@ -4098,10 +4209,13 @@ async function assemble(
     records = [...ranked.filter((r) => !loose.has(r)), ...ranked.filter((r) => loose.has(r))];
   }
   records = holdLate(records, new Map(decisions.map((d) => [d.id, nearest(d, dist)])));
+  const whole = Math.floor((budgetTokens * WHOLE_PERCENT) / 100);
   let cut = false;
   for (const item of records) {
-    if (item.kind === "passage") cut = cut || !add(item, cap);
-    else if (!add(item, budgetTokens)) break;
+    if (item.kind === "passage") {
+      if (!cut && idf.size && used >= whole) shorten(item, idf, chunks, countTokens);
+      cut = cut || !add(item, cap);
+    } else if (!add(item, budgetTokens)) break;
   }
 
   const prompt = lines.length || first === null ? lines.join("\n") : truncate(first, budgetTokens, countTokens);
@@ -4251,7 +4365,7 @@ async function sourcedIds(
  * @param ns (string): the namespace to read.
  * @param records (ContextRecord[]): the admitted records, updated in place.
  * @param sources (ReadonlyMap<string, ReadonlySet<string>>): the source ids of each fact with evidence, from evidenceSources.
- * @param read (EvidenceRead): the source versions and chunk offsets this read already holds (see collectPassages and choosePassages); only the rest are read.
+ * @param read (EvidenceRead): the source versions and chunks this read already holds (see collectPassages and choosePassages); only the rest are read.
  * @return (Promise<void>): the records carry source_id, source_version, and source_ids, and passages metadata and offsets.
  */
 async function attachSources(
@@ -4266,15 +4380,17 @@ async function attachSources(
   const versions = heldVersions(read, chunked);
   const missing = chunked.filter((sv) => !read.versions.has(sv));
   for (const [sv, version] of await ops.nodesById(store, ns, L_SOURCE_VERSION, missing)) versions.set(sv, version);
-  const unread = passages.filter((id) => !read.places.has(id));
-  const placed = new Map(read.places);
-  for (const [id, c] of await ops.nodesById(store, ns, L_CHUNK, unread)) placed.set(id, [c.start_offset, c.end_offset]);
+  const unread = passages.filter((id) => !read.chunks.has(id));
+  const placed = new Map([...read.chunks, ...(await ops.nodesById(store, ns, L_CHUNK, unread))]);
   for (const record of records) {
     if (record.kind === "passage") {
       record.source_version = versionOfChunk(record.id);
       const version = versions.get(record.source_version);
       record.source_ids = version ? [version.source_id as string] : [];
-      [record.metadata, record.start_offset, record.end_offset] = passagePlace(version, placed.get(record.id));
+      const chunk = placed.get(record.id);
+      record.metadata = passageMetadata(version);
+      record.start_offset = offset(chunk?.start_offset);
+      record.end_offset = offset(chunk?.end_offset);
     } else {
       record.source_ids = [...(sources.get(record.id) ?? [])].sort(comparePy);
     }
@@ -4283,24 +4399,28 @@ async function attachSources(
 }
 
 /**
- * Read a passage's source version metadata and its chunk's offsets in the source text, null for any not stored.
+ * Read a passage's source version metadata, null when it is not stored.
  *
  * @param version (Props | undefined): the stored source version, or undefined when it is gone.
- * @param place (ChunkPlace | undefined): the chunk's stored start and end offset, or undefined when it is gone.
- * @return ([JsonObject | null, number | null, number | null]): the metadata, start offset, and end offset.
+ * @return (JsonObject | null): the metadata.
  */
-function passagePlace(
-  version: Props | undefined,
-  place: ChunkPlace | undefined,
-): [JsonObject | null, number | null, number | null] {
-  let metadata: JsonObject | null = null;
+function passageMetadata(version: Props | undefined): JsonObject | null {
   try {
-    metadata = version ? loadsStored<JsonObject>(version, "metadata_json", {}, "object") : null;
+    return version ? loadsStored<JsonObject>(version, "metadata_json", {}, "object") : null;
   } catch (exc) {
     if (!(exc instanceof StoreError)) throw exc;
+    return null;
   }
-  const offset = (value: unknown): number | null => (Number.isInteger(value) ? (value as number) : null);
-  return [metadata, offset(place?.[0]), offset(place?.[1])];
+}
+
+/**
+ * Read a stored offset, null when it is not a whole number.
+ *
+ * @param value (unknown): the stored value.
+ * @return (number | null): the offset.
+ */
+function offset(value: unknown): number | null {
+  return Number.isInteger(value) ? (value as number) : null;
 }
 
 /**
@@ -4708,6 +4828,7 @@ async function run(
   if (rerank === "embeddings" && query !== null) {
     meaning = { embedder: graph.tiers.rerank_embedder!, target: [], near: new Map() };
   }
+  const idf = new Map<string, number>();
   let passages = new Map<string, string>();
   const judged = new Map<string, boolean>();
   const superseded = (): Set<string> => new Set([...judged].filter(([, late]) => late).map(([cid]) => cid));
@@ -4723,7 +4844,7 @@ async function run(
       passages = await currentFirst(behind, judge, judged, maxPassages);
     } else {
       const pick = (found: Copies[], more: () => Copies[]) => currentFirst(found, judge, judged, maxPassages, more);
-      passages = await choosePassages(store, ns, query, queryTokens, asOf, quotedFrom, read, pick, meaning);
+      passages = await choosePassages(store, ns, query, queryTokens, asOf, quotedFrom, read, pick, meaning, idf);
     }
   }
   const names = new Map(entities.map((e) => [e.id, displayName(e)]));
@@ -4776,6 +4897,8 @@ async function run(
     superseded(),
     numberPassagesOnly,
     spare,
+    idf,
+    read.chunks,
   );
   const shownEntities = admitted.filter((r) => r.kind === "entity").map((r) => r.id);
   for (const [id, found] of await evidenceSources(store, ns, shownEntities, asOf, read)) sources.set(id, found);
@@ -4881,12 +5004,17 @@ function matched(found: Set<string>, folded: string, stems: Set<string> | Map<st
  * Count each lone unspaced-script character a chunk holds, inside longer runs too, in the form its tokens have.
  *
  * @param lone (string[]): the characters to count.
- * @param said (PassageDoc[1]): the chunk's stem counts.
+ * @param said (ReadonlySet<string> | ReadonlyMap<string, number>): the chunk's stems.
  * @param text (string): the chunk's text.
  * @param identity (string): the chunk's section and text.
  * @return (Array<[string, number]>): the count of each one held; a kanji in a chunk with kana counts only where it stands alone between non-kanji characters.
  */
-function loneCounts(lone: string[], said: PassageDoc[1], text: string, identity: string): Array<[string, number]> {
+function loneCounts(
+  lone: string[],
+  said: ReadonlySet<string> | ReadonlyMap<string, number>,
+  text: string,
+  identity: string,
+): Array<[string, number]> {
   const [folded, body] = [plain(identity), plain(text)];
   const kana = HIRAGANA.test(body);
   return lone
@@ -4979,7 +5107,7 @@ async function passageHits(
     stats = countStats(terms, docs, stats);
   }
   if (stats === null) return [];
-  const [idf, avgdl] = weights(stats);
+  const [idf, avgdl] = passageWeights(stats);
   const hits = [...found.values()].map(([id, passage, doc]): SearchHit => {
     const [score, words, phrase] = passageScore(terms, pairs, idf, doc, avgdl);
     const hit: SearchHit = {

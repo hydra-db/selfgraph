@@ -236,9 +236,14 @@ point it at one this release has written to
 - `retrieve` shows at most 200 characters of a property value in a context line. Before: one long
   value could fill the budget and leave no facts. After: the line ends in `...`, and `subgraph`
   keeps the whole value.
-- `retrieve` quotes up to 20 passages: the best three for the query, then the next best mixed with
+- `retrieve` quotes up to 40 passages: the best three for the query, then the next best mixed with
   passages that share a rare name with one of the best. Before: the best 6. After: `context` is longer
   within the same `budget_tokens`, and the passages differ. Pass `max_passages=6` to get as few as before.
+- `retrieve` cuts long passages after the first 30% of `budget_tokens` to an extract. Before: a
+  passage record held the whole chunk. After: `text`, `start_offset` and `end_offset` cover only the
+  extract, and `id` still names the chunk. Call `search` where you need whole passages.
+- A `reranker=` gets up to 40 passages for each `retrieve`. Before: 6. After: set `max_passages` lower
+  if the model is slow or billed per passage.
 - Without the `tokenizer` extra, `retrieve` counts tokens more strictly, so the same
   `budget_tokens` holds fewer records. Raise the budget, or install the extra for exact counts.
 - A decision's outcome cannot also be an alternative. Before: `decisions.create` stored both.

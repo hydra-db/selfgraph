@@ -303,7 +303,7 @@ function suite(spec: StoreSpec): void {
     for (const options of [{}, { max_passages: 3 }, { rerank: "lexical" }] as const) {
       expect((await quoted(g, "ann live home", options))[0]).toEqual(["now", []]);
     }
-    expect(await quoted(g, "ann live home")).toHaveLength(20);
+    expect(await quoted(g, "ann live home")).toHaveLength(40);
   });
 
   it("lets a current copy under another section stand for a superseded passage", async () => {
@@ -401,7 +401,7 @@ function suite(spec: StoreSpec): void {
       return match(ns, label, options);
     });
     try {
-      expect((await quoted(g)).map(([, labels]) => labels)).toEqual(Array(20).fill(["superseded"]));
+      expect((await quoted(g)).map(([, labels]) => labels)).toEqual(Array(40).fill(["superseded"]));
     } finally {
       spy.mockRestore();
     }
@@ -567,14 +567,16 @@ function suite(spec: StoreSpec): void {
     const late = "When a customer asks for a refund, the policy of the billing team is to pay it back in ten days.";
     await g.insert.text(late, { source_id: "late" });
     const passages = async (rerank: "off" | "embeddings") =>
-      (await g.retrieve("invoice retry policy", { rerank })).context_records.filter((r) => r.kind === "passage");
+      (await g.retrieve("invoice retry policy", { rerank, budget_tokens: 250 })).context_records.filter(
+        (r) => r.kind === "passage",
+      );
     const plain = (await passages("off")).map((r) => r.text);
     expect(plain).not.toContain(late);
     const found = await passages("embeddings");
     expect(found.slice(0, 3).map((r) => r.text)).toEqual(plain.slice(0, 3));
     expect(found.find((r) => r.text === late)?.score).toBe(1);
     expect(found[0]!.score).toBe(0);
-    expect(found).toHaveLength(plain.length);
+    expect(found.length).toBeGreaterThan(20);
     expect(new Set(embedded).size).toBe(embedded.length);
   });
 

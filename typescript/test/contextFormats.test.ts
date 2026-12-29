@@ -165,7 +165,7 @@ await forEachStore("context formats", (spec) => {
       }
     }
     expect(Math.min(...counts)).toBeGreaterThanOrEqual(4);
-    expect(Math.max(...counts)).toBe(20);
+    expect(Math.max(...counts)).toBe(24);
   });
 
   it("keeps the best seed record under a tight budget", async () => {

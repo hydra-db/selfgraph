@@ -801,7 +801,7 @@ def test_sqlite_search_and_retrieve_read_each_new_evidence_record_of_a_named_ent
 
 def test_sqlite_retrieve_reads_each_chunk_behind_a_named_entity_once(tmp_path):
     g = SelfGraph(store=SQLiteStore(str(tmp_path / "chunks.sqlite")), namespace="chunks")
-    for i in range(40):
+    for i in range(60):
         run(g.insert.text(f"Person {i} Lee works at Acme. Person {i} Lee likes topic {i}.", source_id=f"note-{i}"))
     real, seen = g.store.match_nodes, []
 
@@ -815,7 +815,7 @@ def test_sqlite_retrieve_reads_each_chunk_behind_a_named_entity_once(tmp_path):
     result = run(g.retrieve("Who works at Acme?"))
     assert "works at Acme" in result.context
     quoted = [r.id for r in result.context_records if r.kind == "passage"]
-    assert 6 < len(quoted) <= len(seen) == len(set(seen)) <= 20
+    assert 20 < len(quoted) <= len(seen) == len(set(seen)) <= 40
     run(g.close())
 
 

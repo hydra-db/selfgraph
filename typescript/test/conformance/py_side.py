@@ -7102,6 +7102,46 @@ async def superseded_context(graph):
     return out
 
 
+async def cut_passages(graph):
+    """Retrieve passages cut to extracts: with an emoji, CJK text, a title line, a section, and a continued table.
+
+    @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+    @return (dict): each record's source, text, and offsets, and whether the offsets give the quoted text.
+    """
+    g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_cut", extraction="off")
+    room = "The team met in the large room \U0001f3e2 and wrote down the plans. " * 16
+    hall = "会议室很大。" * 40
+    answer = "The billing service keeps invoices \U0001f680 for years."
+    docs = {
+        **{f"first-{i}": f"{answer} Note {i}. " * 40 for i in range(3)},
+        "emoji": f"\n {room}{answer} \U0001f600 {room}",
+        "cjk": f"{hall}{answer} 计费服务保存发票三年。{hall}",
+        "wrapped": f"{room}\nThe billing service \U0001f680\U0001f680\U0001f680 keeps invoice\nitems here and the billing service keeps \U0001f680\n`for` years\n```\ncode\n```\nMara\n{room}",
+        "title": f"# Dr. Fox? \U0001f98a No. 7\n\n{room}{answer} {room}",
+        "section": f"# Money\n\n## Bills\n\n{room}{answer} {room}",
+        "table": "| Name | Meaning |\n| --- | --- |\n"
+        + "".join(f"| invoice-{i} | The billing service \U0001f680 keeps number {i}. |\n" for i in range(60)),
+    }
+    for source, text in docs.items():
+        mode = "markdown" if source in ("section", "table") else "tokens"
+        size = 300 if source == "table" else 1200
+        await g.insert.text(text, source_id=source, chunking=mode, chunk_size=size, chunk_overlap=0)
+    out = {}
+    for query in ("how do i find how long the billing service keeps invoices", "计费服务 invoices", "invoice-59", "费"):
+        found = (await g.retrieve(query, budget_tokens=4000)).context_records
+        out[query] = [
+            [
+                r.source_id,
+                r.text,
+                r.start_offset,
+                r.end_offset,
+                docs[r.source_id][r.start_offset : r.end_offset] in r.text,
+            ]
+            for r in found
+        ]
+    return out
+
+
 async def rerank_tiers(graph):
     """Retrieve with each reranking tier and a custom reranker, in full and under a tight budget, and the tier errors.
 
@@ -7147,6 +7187,7 @@ async def rerank_tiers(graph):
         await pool.insert.text(f"Ann wrote note {i}. " + "Paris. " * (i % 7), source_id=f"note-{i}")
     chosen = await pool.retrieve("Ann note", rerank="embeddings")
     out["chosen"] = [[r.text, r.score] for r in chosen.context_records]
+    out["cut"] = await cut_passages(graph)
     embedder = await error_of(custom.retrieve("Ann", rerank="embeddings"))
     out["errors"] = [
         {**embedder, "error": surface_hint(embedder["error"])},

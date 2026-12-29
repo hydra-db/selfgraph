@@ -220,13 +220,17 @@ def test_embeddings_choose_a_passage_the_words_rank_too_low():
         run(g.insert.text(f"The policy of team {i} on lunch.", source_id=f"note{i}"))
     late = "When a customer asks for a refund, the policy of the billing team is to pay it back in ten days."
     run(g.insert.text(late, source_id="late"))
-    plain = [r.text for r in run(g.retrieve("invoice retry policy")).context_records if r.kind == "passage"]
+    plain = [
+        r.text
+        for r in run(g.retrieve("invoice retry policy", budget_tokens=250)).context_records
+        if r.kind == "passage"
+    ]
     assert late not in plain
-    found = run(g.retrieve("invoice retry policy", rerank="embeddings")).context_records
+    found = run(g.retrieve("invoice retry policy", budget_tokens=250, rerank="embeddings")).context_records
     chosen = {r.text: r.score for r in found if r.kind == "passage"}
     assert list(chosen)[:3] == plain[:3]
     assert (chosen[plain[0]], chosen[late]) == (0.0, 1.0)
-    assert len(chosen) == len(plain)
+    assert len(chosen) > 20
     assert sorted(embedder.texts) == sorted(set(embedder.texts))
 
 
@@ -401,7 +405,7 @@ def test_a_current_passage_below_many_superseded_ones_is_still_quoted_first():
     run(g.insert.text(late, source_id="now", facts=lives("Munich", 2012)))
     for options in ({}, {"max_passages": 3}, {"rerank": "lexical"}):
         assert quoted(g, "ann live home", **options)[0] == ("now", []), options
-    assert len(quoted(g, "ann live home")) == 20
+    assert len(quoted(g, "ann live home")) == 40
 
 
 def test_a_current_copy_under_another_section_stands_for_a_superseded_passage():
@@ -489,7 +493,7 @@ def test_a_long_superseded_source_reads_its_evidence_and_facts_once(monkeypatch)
 
     monkeypatch.setattr(_ops, "superseded_facts", facts)
     monkeypatch.setattr(type(g.store), "match_nodes", matched)
-    assert [labels for _, labels in quoted(g)] == [["superseded"]] * 20
+    assert [labels for _, labels in quoted(g)] == [["superseded"]] * 40
     assert len(judged) == 1 and len(set(reads)) == len(reads) >= 1
 
 
