@@ -7711,6 +7711,29 @@ export async function currentVersions(runner: Runner, ns: string, sourceId: stri
 }
 
 /**
+ * Read the linked version of each of many sources that has exactly one no other version replaced.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param sourceIds (readonly string[]): the source ids.
+ * @return (Map<string, Props>): the version node of each such source, by source id.
+ */
+export async function onlyCurrentVersions(
+  runner: Runner,
+  ns: string,
+  sourceIds: readonly string[],
+): Promise<Map<string, Props>> {
+  const parents = sourceIds.map(ids.sourceNodeId);
+  const found = await childrenOf(runner, ns, L_SOURCE, parents, R_HAS_VERSION, L_SOURCE_VERSION);
+  const only = new Map<string, Props>();
+  for (const [index, sourceId] of sourceIds.entries()) {
+    const current = (found.get(parents[index]!) ?? []).filter((row) => (row.replaced_by ?? null) === null);
+    if (current.length === 1) only.set(sourceId, current[0]!);
+  }
+  return only;
+}
+
+/**
  * The event time an undated write of a stored relation keeps from it.
  *
  * @param prev (Relation): the stored version.
@@ -7862,28 +7885,28 @@ export async function unsyncedSources(
 }
 
 /**
- * Store the folder key and directory of the sync that wrote a source, unless the source already holds them.
+ * Store the folder key and directory of the sync that wrote some sources, on those that do not hold them.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
- * @param sourceId (string): the source id.
+ * @param sourceIds (readonly string[]): the source ids.
  * @param folder (string): the folder key.
- * @param path (string | null): the directory the sync read the source from, or null to keep the stored one.
+ * @param path (string | null): the directory the sync read the sources from, or null to keep the stored one.
  */
 export async function markSynced(
   runner: Runner,
   ns: string,
-  sourceId: string,
+  sourceIds: readonly string[],
   folder: string,
   path: string | null,
 ): Promise<void> {
-  const nodeId = ids.sourceNodeId(sourceId);
-  const node = await runner.getNode(ns, L_SOURCE, nodeId);
+  const nodes = await nodesById(runner, ns, L_SOURCE, sourceIds.map(ids.sourceNodeId));
   const props: Record<string, string> =
     path === null ? { sync_folder: folder } : { sync_folder: folder, sync_path: path };
-  if (node !== null && Object.entries(props).some(([k, v]) => node[k] !== v)) {
-    await runner.upsertNode(ns, L_SOURCE, nodeId, { ...node, ...props });
-  }
+  const rows = [...nodes]
+    .filter(([, node]) => Object.entries(props).some(([k, v]) => node[k] !== v))
+    .map(([nodeId, node]): [string, Props] => [nodeId, { ...node, ...props }]);
+  if (rows.length) await runner.upsertNodes(ns, L_SOURCE, rows);
 }
 
 /**
@@ -10450,6 +10473,43 @@ export async function getTraces(runner: Runner, ns: string, tids: readonly strin
 }
 
 /**
+ * Read the nodes that edges of one type link to each of many nodes.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param parent (string): the parents' label.
+ * @param parentIds (string[]): the parents' node ids.
+ * @param etype (string): the edge type from parent to child.
+ * @param child (string): the children's label.
+ * @return (Map<string, Props[]>): the children of each parent that has any, by its id.
+ */
+async function childrenOf(
+  runner: Runner,
+  ns: string,
+  parent: string,
+  parentIds: string[],
+  etype: string,
+  child: string,
+): Promise<Map<string, Props[]>> {
+  if (runner.childrenOf) return runner.childrenOf(ns, parent, parentIds, etype, child);
+  const edges = await edgesAt(runner, ns, { from_label: parent, to_label: child, type: etype }, "from_in", parentIds);
+  const nodes = await nodesById(
+    runner,
+    ns,
+    child,
+    edges.map((edge) => edge.to_id),
+  );
+  const children = new Map<string, Props[]>();
+  for (const edge of edges) {
+    const node = nodes.get(edge.to_id);
+    if (!node) continue;
+    if (!children.has(edge.from_id)) children.set(edge.from_id, []);
+    children.get(edge.from_id)!.push(node);
+  }
+  return children;
+}
+
+/**
  * Rebuild stored decision traces with their steps, in the order given, reading every trace's steps at once.
  *
  * @param runner (Runner): the graph runner.
@@ -10459,31 +10519,7 @@ export async function getTraces(runner: Runner, ns: string, tids: readonly strin
  */
 export async function decodeTraces(runner: Runner, ns: string, rows: readonly Props[]): Promise<DecisionTrace[]> {
   const tids = rows.map(idOf);
-  let steps: Map<string, Props[]>;
-  if (runner.childrenOf) {
-    steps = await runner.childrenOf(ns, L_TRACE, tids, R_HAS_STEP, L_STEP);
-  } else {
-    const edges = await edgesAt(
-      runner,
-      ns,
-      { from_label: L_TRACE, to_label: L_STEP, type: R_HAS_STEP },
-      "from_in",
-      tids,
-    );
-    const nodes = await nodesById(
-      runner,
-      ns,
-      L_STEP,
-      edges.map((edge) => edge.to_id),
-    );
-    steps = new Map();
-    for (const edge of edges) {
-      const node = nodes.get(edge.to_id);
-      if (!node) continue;
-      if (!steps.has(edge.from_id)) steps.set(edge.from_id, []);
-      steps.get(edge.from_id)!.push(node);
-    }
-  }
+  const steps = await childrenOf(runner, ns, L_TRACE, tids, R_HAS_STEP, L_STEP);
   return rows.map((row) => decodeTrace(row, stepsOf(steps.get(idOf(row)) ?? [])));
 }
 

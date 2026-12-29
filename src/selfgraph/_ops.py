@@ -7237,6 +7237,20 @@ async def current_versions(runner: GraphPrimitives, ns: str, source_id: str) -> 
     return _unreplaced(await _versions(runner, ns, source_id))
 
 
+async def only_current_versions(runner: GraphPrimitives, ns: str, source_ids: list[str]) -> dict[str, dict]:
+    """Read the linked version of each of many sources that has exactly one no other version replaced.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param source_ids (list[str]): the source ids.
+    @return (dict[str, dict]): the version node of each such source, by source id.
+    """
+    parents = {_ids.source_node_id(source_id): source_id for source_id in source_ids}
+    found = await _children_of(runner, ns, L_SOURCE, list(parents), R_HAS_VERSION, L_SOURCE_VERSION)
+    current = {node_id: [row for row in rows if row.get("replaced_by") is None] for node_id, rows in found.items()}
+    return {parents[node_id]: rows[0] for node_id, rows in current.items() if len(rows) == 1}
+
+
 async def retired_entities(runner: GraphPrimitives, ns: str, ids: list[str]) -> set[str]:
     """List the entities with evidence only from replaced source versions and no current relation, as a removed file's.
 
@@ -7331,21 +7345,21 @@ async def unsynced_sources(
     return [s for s in source_ids if any(nodes.get(_ids.source_node_id(s), {}).get(k) != v for k, v in props.items())]
 
 
-async def mark_synced(runner: GraphPrimitives, ns: str, source_id: str, folder: str, path: str | None) -> None:
-    """Store the folder key and directory of the sync that wrote a source, unless the source already holds them.
+async def mark_synced(runner: GraphPrimitives, ns: str, source_ids: list[str], folder: str, path: str | None) -> None:
+    """Store the folder key and directory of the sync that wrote some sources, on those that do not hold them.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
-    @param source_id (str): the source id.
+    @param source_ids (list[str]): the source ids.
     @param folder (str): the folder key.
-    @param path (str | None): the directory the sync read the source from, or None to keep the stored one.
+    @param path (str | None): the directory the sync read the sources from, or None to keep the stored one.
     @return (None): nothing.
     """
-    node_id = _ids.source_node_id(source_id)
-    node = await runner.get_node(ns, L_SOURCE, node_id)
+    nodes = await _nodes_by_id(runner, ns, L_SOURCE, [_ids.source_node_id(source_id) for source_id in source_ids])
     props = {"sync_folder": folder} if path is None else {"sync_folder": folder, "sync_path": path}
-    if node is not None and any(node.get(k) != v for k, v in props.items()):
-        await runner.upsert_node(ns, L_SOURCE, node_id, {**node, **props})
+    rows = [(k, {**node, **props}) for k, node in nodes.items() if any(node.get(p) != v for p, v in props.items())]
+    if rows:
+        await runner.upsert_nodes(ns, L_SOURCE, rows)
 
 
 async def stored_schema(runner: GraphPrimitives, ns: str) -> dict | None:
@@ -9568,6 +9582,31 @@ async def get_traces(runner: GraphPrimitives, ns: str, tids: list[str]) -> list[
     return await decode_traces(runner, ns, [nodes[tid] for tid in tids if tid in nodes])
 
 
+async def _children_of(
+    runner: GraphPrimitives, ns: str, parent: str, parent_ids: list[str], etype: str, child: str
+) -> dict[str, list[dict]]:
+    """Read the nodes that edges of one type link to each of many nodes.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param parent (str): the parents' label.
+    @param parent_ids (list[str]): the parents' node ids.
+    @param etype (str): the edge type from parent to child.
+    @param child (str): the children's label.
+    @return (dict[str, list[dict]]): the children of each parent that has any, by its id.
+    """
+    many = getattr(runner, "children_of", None)
+    if many is not None:
+        return await many(ns, parent, parent_ids, etype, child)
+    edges = await _edges_into(runner, ns, parent, child, "from_in", parent_ids, type=etype)
+    nodes = await _nodes_by_id(runner, ns, child, [edge["to_id"] for edge in edges])
+    children: dict[str, list[dict]] = {}
+    for edge in edges:
+        if edge["to_id"] in nodes:
+            children.setdefault(edge["from_id"], []).append(nodes[edge["to_id"]])
+    return children
+
+
 async def decode_traces(runner: GraphPrimitives, ns: str, rows: list[dict[str, Any]]) -> list[DecisionTrace]:
     """Rebuild stored decision traces with their steps, in the order given, reading every trace's steps at once.
 
@@ -9577,16 +9616,7 @@ async def decode_traces(runner: GraphPrimitives, ns: str, rows: list[dict[str, A
     @return (list[DecisionTrace]): the traces.
     """
     tids = [row["id"] for row in rows]
-    many = getattr(runner, "children_of", None)
-    if many is not None:
-        steps = await many(ns, L_TRACE, tids, R_HAS_STEP, L_STEP)
-    else:
-        edges = await _edges_into(runner, ns, L_TRACE, L_STEP, "from_in", tids, type=R_HAS_STEP)
-        nodes = await _nodes_by_id(runner, ns, L_STEP, [edge["to_id"] for edge in edges])
-        steps = {}
-        for edge in edges:
-            if edge["to_id"] in nodes:
-                steps.setdefault(edge["from_id"], []).append(nodes[edge["to_id"]])
+    steps = await _children_of(runner, ns, L_TRACE, tids, R_HAS_STEP, L_STEP)
     return [decode_trace(row, _steps_of(steps.get(row["id"], []))) for row in rows]
 
 
