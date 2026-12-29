@@ -8021,7 +8021,7 @@ async def _unstate(
         values, also = _stated_until(gone[rid], sets, True), _stated_until(kept.get(rid, []), sets)
         for at, (edge, old) in enumerate(zip(edges, sets, strict=True)):
             new = _unstated(old, at, values, also, True)
-            if new != old:
+            if not _json_equal(new, old):
                 rows.append(
                     (edge["type"], edge["from_id"], edge["to_id"], {**edge["props"], "properties_json": _dumps(new)})
                 )
