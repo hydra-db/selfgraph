@@ -402,6 +402,7 @@ await forEachStore("context formats", (spec) => {
         { type: "Team", name: "Platform" },
         { type: "Database", name: "Postgres" },
         { type: "Database", name: "CockroachDB" },
+        { type: "Database", name: "MySQL" },
       ],
     });
     await graph.decisions.create("Use Postgres", {
@@ -422,6 +423,20 @@ await forEachStore("context formats", (spec) => {
       ["decision:new", ["unsourced"], "Decision: Move to CockroachDB; outcome CockroachDB"],
       ["decision:old", ["reversed", "unsourced"], "Decision: Use Postgres; outcome Postgres"],
     ]);
+    await graph.decisions.create("Keep MySQL", {
+      id: "decision:mid",
+      actor_entity: "team:platform",
+      outcome_entity: "database:mysql",
+      event_time: "2026-11-15T00:00:00Z",
+    });
+    const competing = await graph.retrieve("database decision Platform");
+    expect(competing.context_records.filter((r) => r.kind === "decision").map((r) => [r.id, r.labels, r.text])).toEqual(
+      [
+        ["decision:new", ["unsourced"], "Decision: Move to CockroachDB; outcome CockroachDB; since 2026-12-01"],
+        ["decision:mid", ["unsourced"], "Decision: Keep MySQL; outcome MySQL; since 2026-11-15"],
+        ["decision:old", ["reversed", "unsourced"], "Decision: Use Postgres; outcome Postgres"],
+      ],
+    );
   });
 
   it("sorts same-day competing decisions newest first by timestamp", async () => {

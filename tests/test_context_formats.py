@@ -364,6 +364,7 @@ def test_reversed_decision_does_not_date_a_sole_current_decision():
         {"type": "Team", "name": "Platform"},
         {"type": "Database", "name": "Postgres"},
         {"type": "Database", "name": "CockroachDB"},
+        {"type": "Database", "name": "MySQL"},
     ]
     run(graph.insert.facts({"entities": entities}))
     run(
@@ -388,6 +389,21 @@ def test_reversed_decision_does_not_date_a_sole_current_decision():
     res = run(graph.retrieve("database decision Platform"))
     assert [(r.id, r.labels, r.text) for r in res.context_records if r.kind == "decision"] == [
         ("decision:new", ["unsourced"], "Decision: Move to CockroachDB; outcome CockroachDB"),
+        ("decision:old", ["reversed", "unsourced"], "Decision: Use Postgres; outcome Postgres"),
+    ]
+    run(
+        graph.decisions.create(
+            "Keep MySQL",
+            id="decision:mid",
+            actor_entity="team:platform",
+            outcome_entity="database:mysql",
+            event_time="2026-11-15T00:00:00Z",
+        )
+    )
+    competing = run(graph.retrieve("database decision Platform"))
+    assert [(r.id, r.labels, r.text) for r in competing.context_records if r.kind == "decision"] == [
+        ("decision:new", ["unsourced"], "Decision: Move to CockroachDB; outcome CockroachDB; since 2026-12-01"),
+        ("decision:mid", ["unsourced"], "Decision: Keep MySQL; outcome MySQL; since 2026-11-15"),
         ("decision:old", ["reversed", "unsourced"], "Decision: Use Postgres; outcome Postgres"),
     ]
 
