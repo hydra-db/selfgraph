@@ -17,9 +17,9 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { devNull } from "node:os";
+import { devNull, homedir } from "node:os";
 import { join } from "node:path";
-
+import type { Command } from "commander";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { buildParser, jsonlBatches, main } from "../src/cli.js";
 import { buildGraph, SelfGraph } from "../src/client.js";
@@ -41,6 +41,7 @@ import {
   storeKind,
   version,
 } from "../src/runtime.js";
+import { databasePath, KuzuStore } from "../src/stores/kuzu.js";
 import {
   A_KNOWS_B,
   ANN_AT_ACME,
@@ -66,6 +67,21 @@ function cli(args: string[], options: { input?: string; env?: Record<string, str
 beforeAll(buildCli);
 
 describe("built CLI against Kuzu", () => {
+  it("warns that mcp --host and --port need the http transport", () => {
+    const done = cli(["--store", "kuzu", "--uri", join(dir, "mcp-warn.kuzu"), "mcp", "--port", "9999"], { input: "" });
+    expect(done.err).toContain("warning: --port is ignored without --transport http\n");
+  });
+
+  it.skipIf(!existsSync("/dev/full"))("ends with one error line when stdout cannot be written", () => {
+    const full = openSync("/dev/full", "w");
+    try {
+      const done = spawnSync(process.execPath, [CLI, "version"], { stdio: ["ignore", full, "pipe"], encoding: "utf8" });
+      expect([done.status, done.stderr]).toEqual([1, "error: cannot write the output to stdout (ENOSPC)\n"]);
+    } finally {
+      closeSync(full);
+    }
+  });
+
   it.each([
     ["--store", "bogus", "entity", "list"],
     ["--store", "kuzu", "--uri", ":memory:", "entity", "list", "--limit", "x"],
@@ -653,7 +669,8 @@ describe("built CLI against Kuzu", () => {
   it("prints init, the version, and help, warning only about flags kuzu ignores", () => {
     const ok = cli(["--store", "kuzu", "init"], { env: { HOME: join(dir, "home") } });
     expect(ok.code).toBe(0);
-    expect(ok.out).toEqual({ ok: true, store: "kuzu", namespace: "default" });
+    const path = expect.stringMatching(/\.selfgraph.+\.kuzu$/);
+    expect(ok.out).toEqual({ ok: true, store: "kuzu", namespace: "default", path });
     for (const flag of ["--version", "-V"]) {
       const res = cli([flag]);
       expect([res.code, String(res.out).trim()]).toEqual([0, String(version)]);
@@ -662,6 +679,7 @@ describe("built CLI against Kuzu", () => {
     expect(help.out).toContain("--store");
     expect(help.out).toContain("--schema");
     expect(help.out).toContain("--sqlite-busy-timeout");
+    expect(help.out).toContain("--kuzu-busy-timeout");
     expect(String(help.out).replaceAll(/\s+/g, " ")).toContain("default: server default");
     expect(cli(["schema", "--help"]).out).toContain("null\nschema import");
     const init = cli([...kuzu, "--database", "x", "--auth", "u:p", "--resolver", "fuzzy", "init"]);
@@ -721,6 +739,8 @@ describe("built CLI against Kuzu", () => {
   it("checks every setting and settings file before version and mcp, exiting 2", () => {
     const prompts = (user: string, version?: string) =>
       JSON.stringify({ entities: { system: "s", user, ...(version ? { version } : {}) } });
+    const yaml = join(dir, "schema.yaml");
+    writeFileSync(yaml, "entities: []\n");
     for (const [args, env, message] of [
       [["--namespace", ""], {}, "namespace cannot be empty"],
       [["--namespace", "  "], {}, "namespace cannot be empty"],
@@ -756,6 +776,7 @@ describe("built CLI against Kuzu", () => {
       [[], { SELFGRAPH_RESOLVER: "bogus" }, "resolver must be one of"],
       [[], { SELFGRAPH_SCHEMA_MODE: "bogus" }, "schema_mode must be one of"],
       [["--schema", '{"nodes": []}'], {}, "unknown key 'nodes' in schema"],
+      [["--schema", yaml], {}, `invalid JSON in ${pyRepr(yaml)} (the schema file must be JSON): `],
       [["--prompts", "/nonexistent/prompts.json"], {}, "cannot read '/nonexistent/prompts.json'"],
       [["--prompts", prompts("x", "1")], {}, "{text}"],
       [["--prompts", prompts("{text} {bogus}", "1")], {}, "unknown variable {bogus}"],
@@ -1514,6 +1535,75 @@ it("namespace_from keeps one graph per branch or worktree", () => {
   refused("error[invalid_setting]: namespace_from must be one of branch, worktree, off, got 'tag'", "version");
 });
 
+describe("CLI help, aliases, and completion", () => {
+  it("describes every command, argument, and flag, and wraps the help", () => {
+    const pages = [buildParser() as unknown as Command];
+    for (const page of pages) {
+      expect(page.description(), page.name()).not.toBe("");
+      for (const arg of page.registeredArguments) expect(arg.description, `${page.name()} ${arg.name()}`).not.toBe("");
+      for (const option of page.options) expect(option.description, `${page.name()} ${option.flags}`).not.toBe("");
+      pages.push(...page.commands);
+    }
+    const help = cli(["--help"]).out as string;
+    expect(help).toContain("examples:");
+    expect(Math.max(...help.split("\n").map((line) => line.length))).toBeLessThanOrEqual(80);
+    expect(cli(["sync", "--help"]).out).not.toContain("(default: [])");
+  });
+
+  it("suggests a command, takes the flag aliases, and refuses a write with query --read-only", () => {
+    const file = join(tempDir("sg-cli-alias-"), "graph.kuzu");
+    const kuzu = ["--store", "kuzu", "--uri", file, "--output", "json"];
+    expect(cli([...kuzu, "serch", "Ann"]).err.split("\n")[0]).toMatch(/; did you mean 'search'\?$/);
+    expect(cli([...kuzu, "upsert", "facts", "-"], { input: JSON.stringify(A_KNOWS_B) }).code).toBe(0);
+    expect(
+      (cli([...kuzu, "relation", "list", "--relation-type", "KNOWS"]).out as { items: unknown[] }).items,
+    ).toHaveLength(1);
+    expect((cli([...kuzu, "search", "a", "b", "--limit", "1"]).out as { hits: unknown[] }).hits).toHaveLength(1);
+    expect(cli([...kuzu, "diff", "--since", "1d"]).out).toHaveProperty("entities_created");
+    const write = cli([...kuzu, "query", "MATCH (n) DETACH DELETE n", "--read-only"]);
+    expect([write.code, write.err.split("\n")[0]]).toEqual([
+      2,
+      expect.stringMatching(/^error\[read_only_query\]: query is read-only: it runs a single read/),
+    ]);
+    expect(cli([...kuzu, "sync", dir, "--watch-interval", "1m"]).err).toContain("--watch-interval needs --watch");
+  });
+
+  it("prints completion scripts that complete commands and flags", () => {
+    const script = join(tempDir("sg-cli-completion-"), "c.bash");
+    writeFileSync(script, cli(["completion", "bash"]).out as string);
+    const lines = [
+      "selfgraph ent",
+      "selfgraph entity create --na",
+      "selfgraph --store sqlite rel",
+      "selfgraph --namespace entity rel",
+      "selfgraph entity --namespace list cre",
+      "selfgraph install --remove --glo",
+      "selfgraph --namespace ent",
+    ];
+    const shell = `source ${script}; for line in ${lines.map((l) => `'${l}'`).join(" ")}; do read -ra COMP_WORDS <<<"$line"; COMP_CWORD=$((\${#COMP_WORDS[@]}-1)); _selfgraph; echo "\${COMPREPLY[*]}"; done`;
+    if (process.platform !== "win32") {
+      expect(spawnSync("bash", ["-c", shell], { encoding: "utf8" }).stdout.split("\n")).toEqual([
+        "entity",
+        "--name",
+        "relation",
+        "relation",
+        "create",
+        "--global",
+        "",
+        "",
+      ]);
+    }
+    expect(cli(["completion", "zsh"]).out).toMatch(
+      /^autoload -U \+X bashcompinit && bashcompinit\n_selfgraph_words\(\)/,
+    );
+    expect(cli(["completion", "fish"]).out).toContain("        case 'entity create'\n");
+    const message = "shell got 'tcsh'; choose from bash, zsh, fish";
+    expect(cli(["completion", "tcsh"]).err).toBe(
+      cliError("invalid_argument", message, "selfgraph completion", "shell"),
+    );
+  });
+});
+
 describe("CLI settings", () => {
   it("rejects an empty or blank namespace and defaults an unset one", () => {
     const neo4j: GraphSettings = { ...DEFAULT_SETTINGS, store: "neo4j", uri: "bolt://localhost:7687" };
@@ -1601,6 +1691,51 @@ describe("CLI settings", () => {
     expect(logged).toContain(
       "SELFGRAPH_NAMESPCE is not a selfgraph setting and is ignored; did you mean 'SELFGRAPH_NAMESPACE'?",
     );
+  });
+
+  it("ignores letter case in choice settings from the environment", () => {
+    const env = { SELFGRAPH_LEVEL: "MAX", SELFGRAPH_SCHEMA_MODE: "Strict", SELFGRAPH_RESOLVER: "Fuzzy" };
+    const s = settingsFromEnv({}, { ...env, SELFGRAPH_MAX_TIER: "Balanced", SELFGRAPH_CONTRADICTION: "WARN" });
+    expect([s.level, s.max_tier, s.schema_mode, s.resolver, s.contradiction]).toEqual([
+      "max",
+      "balanced",
+      "strict",
+      "fuzzy",
+      "warn",
+    ]);
+    expect(settingsFromEnv({ level: "MAX" as never }, {}).level).toBe("MAX");
+    vi.stubEnv("SELFGRAPH_LEVEL", "HUGE");
+    try {
+      expect(() => checkSettings(settingsFromEnv({ store: "kuzu", uri: "x.kuzu" }))).toThrow(
+        /got 'huge' \(from SELFGRAPH_LEVEL\)$/,
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("refuses a ~user store path instead of making a folder named after it", () => {
+    expect(() => databasePath("~user/x.sqlite")).toThrow(
+      expect.objectContaining({ code: "invalid_setting", field: "uri", message: expect.stringContaining("~user") }),
+    );
+    expect(databasePath("~/x.sqlite")).toBe(join(homedir(), "x.sqlite"));
+  });
+
+  it("refuses new namespace names that hide or split text, and keeps existing ones usable", async () => {
+    const store = new KuzuStore(":memory:");
+    for (const [ns, reason] of [
+      ["te\u200bam", "holds an invisible character"],
+      ["cafe\u0301", "is not in Unicode NFC form"],
+      ["x".repeat(1100), "namespace is too long (1100 bytes)"],
+    ] as const) {
+      await expect(new SelfGraph(store, { namespace: ns }).entities.create("Ana", "Person")).rejects.toThrow(
+        expect.objectContaining({ field: "namespace", message: expect.stringContaining(reason) }),
+      );
+    }
+    await store.initialize();
+    await store.upsertNode("te\u200bam", "Tombstone", "tombstone:x", { id: "tombstone:x" });
+    await expect(new SelfGraph(store, { namespace: "te\u200bam" }).initialize()).resolves.toBeUndefined();
+    await store.close();
   });
 
   it("lets a given LLM key ignore both key variables", async () => {
@@ -1765,9 +1900,12 @@ describe("CLI settings", () => {
     } catch (exc) {
       message = (exc as Error).message;
     }
-    expect(message).toBe("seeds 'embeddings' needs an embedder: pass embedder= to SelfGraph");
+    expect(message).toBe("seeds 'embeddings' needs an embedder: pass embedder in the SelfGraph options");
     expect(surfaceHint(message)).toBe(
-      "seeds 'embeddings' needs an embedder: which only the SDK can take; use --seeds bm25 or synonyms here",
+      "seeds 'embeddings' needs an embedder: the CLI cannot take one; use --seeds bm25 or synonyms",
+    );
+    expect(surfaceHint(message, true)).toBe(
+      "seeds 'embeddings' needs an embedder: the MCP server cannot take one; set seeds to bm25 or synonyms",
     );
   });
 

@@ -430,8 +430,7 @@ def test_grammar_missing_names_each_skipped_language_when_another_was_parsed(tmp
         (
             "grammar_missing",
             "no grammar is installed for Ruby (2 files), so these files were not parsed; install them with "
-            f"{install_command('code')} in Python, or npm install web-tree-sitter and the grammar packages of your "
-            "languages in TypeScript",
+            f"{install_command('code')} in Python, or npm install web-tree-sitter tree-sitter-ruby in TypeScript",
         )
     ]
 
@@ -484,8 +483,7 @@ def test_only_a_language_or_grammar_skip_keeps_its_index_and_a_run_without_gramm
         (
             "grammar_missing",
             "no grammar is installed for Python (1 file), so these files were not parsed; install them with "
-            f"{install_command('code')} in Python, or npm install web-tree-sitter and the grammar packages of your "
-            "languages in TypeScript",
+            f"{install_command('code')} in Python, or npm install web-tree-sitter tree-sitter-python in TypeScript",
         )
     ]
     monkeypatch.undo()

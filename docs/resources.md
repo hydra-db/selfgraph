@@ -143,6 +143,9 @@ When setting an id by hand, `{"id": "person:jane", "name": "Jane"}` derives
 `type="person"` from its prefix. If you also supply `type`, the agreement check
 still applies. An id without a non-empty prefix and slug is rejected.
 
+Ids are scoped to the namespace: the same id in two namespaces names two
+separate objects, each with its own versions and history.
+
 A derived entity id slugs both the type and name:
 
 - format characters dropped from the name, such as zero-width spaces, the BOM,
@@ -784,7 +787,8 @@ await graph.sources.erase("crm-export-2024");
 - `retire` does what `insert.sync` does for a removed file (see
   [Replacing a source](inserting.md#replacing-a-source)): a relation or
   preference only this source states is retired, a decision is marked reversed,
-  and shared facts drop it from `source_count` and lose the property values only it stated. Nothing is deleted, so `as_of`
+  and shared facts drop it from `source_count` and lose the property values only it stated.
+  Entities lose the aliases only it added. No fact is deleted, so `as_of`
   before `at` still reads them. `at` defaults to now and may not be in the
   future. The result's `source_diff.retired` lists the retired relations and
   `warnings` carries one `fact_retired_by_source` per retired fact. Retiring a

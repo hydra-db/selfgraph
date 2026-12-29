@@ -17,7 +17,7 @@ import { BLANK, blankLexicalTokens, checkCypherLimits, lexicalProblem } from "./
 import { realPath } from "./internal/filePath.js";
 import { Lazy } from "./internal/lazy.js";
 import { loadOptional } from "./internal/optional.js";
-import { cpLen, PY_WORD_CLASS, PY_WS_CLASS, pyRepr, pyStrip } from "./internal/py.js";
+import { comparePy, cpLen, PY_WORD_CLASS, PY_WS_CLASS, pyRepr, pyStrip } from "./internal/py.js";
 import { SessionEvidence } from "./internal/sessionEvidence.js";
 import { setEntrypoint, telemetryOwners } from "./internal/telemetry.js";
 import { summarizeError } from "./llm/index.js";
@@ -71,6 +71,7 @@ import {
   SYNC_GLOBS,
   scanFolder,
   scheduledPrune,
+  scipFiles,
   settingsFromEnv,
   surfaced,
   switchSetting,
@@ -128,6 +129,18 @@ const LEADING_BLANK = new RegExp(`^[${PY_WS_CLASS}\\x00]+`, "u");
  */
 function maskCypherNames(query: string): string {
   return query.replace(MAP_KEY, "$1$2").replace(PROP_OR_LABEL, " ");
+}
+
+/**
+ * Reject a Cypher statement that is not a single read, as run_cypher and query --read-only do.
+ *
+ * @param query (string): the raw Cypher statement.
+ * @param surface (string): what refuses it, such as run_cypher, for the message.
+ */
+export function requireRead(query: string, surface: string): void {
+  if (isBlockedQuery(query)) {
+    throw new ValidationError(lexicalProblem(query) ?? `${surface} ${READ_ONLY_RULE}`, { code: "read_only_query" });
+  }
 }
 
 /**
@@ -411,6 +424,35 @@ export function boundedInsert(data: Record<string, unknown>, fullResult = false)
 }
 
 /**
+ * Keep the DEFAULT_PAGE_LIMIT lowest scores of each decay list, lowest first, and count both lists.
+ *
+ * @param data (Record<string, unknown>): the decay result as JSON.
+ * @return (Record<string, unknown>): the result with the cut entities and relations, counts, and truncated.
+ */
+function boundedDecay(data: Record<string, unknown>): Record<string, unknown> {
+  const counts: Record<string, number> = {};
+  for (const key of ["entities", "relations"]) {
+    const scores = Object.entries(data[key] as Record<string, number>);
+    counts[key] = scores.length;
+    scores.sort(([a, x], [b, y]) => x - y || comparePy(a, b));
+    data[key] = Object.fromEntries(scores.slice(0, DEFAULT_PAGE_LIMIT));
+  }
+  return { ...data, counts, truncated: Object.values(counts).some((n) => n > DEFAULT_PAGE_LIMIT) };
+}
+
+/**
+ * Draft a schema from the draft_schema_from_tables arguments, refusing an empty table list.
+ *
+ * @param args (Record<string, unknown>): the tool arguments.
+ * @return (Promise<unknown>): the drafted schema.
+ */
+async function draftFromTables(args: Record<string, unknown>): Promise<unknown> {
+  const tables = args.tables as object[];
+  if (tables.length === 0) throw new ValidationError("tables cannot be empty", { field: "tables" });
+  return fromTables(tables, { name: args.name as string | null });
+}
+
+/**
  * Bound a sync result: each insert result as boundedInsert does, each source diff, and the warnings.
  *
  * @param data (Record<string, unknown>): the sync result as JSON.
@@ -561,8 +603,8 @@ function present<A extends Record<string, unknown>, K extends keyof A & string>(
 }
 
 const MIN_TOKEN = 16;
-const READ_ONLY_MESSAGE =
-  "run_cypher is read-only: it runs a single read that begins with MATCH, OPTIONAL MATCH, WITH, " +
+const READ_ONLY_RULE =
+  "is read-only: it runs a single read that begins with MATCH, OPTIONAL MATCH, WITH, " +
   "UNWIND, RETURN, EXPLAIN, or PROFILE and contains no write, schema, transaction, or I/O " +
   "clause (CREATE, INSERT, MERGE, SET, DELETE, DETACH, REMOVE, DROP, ALTER, RENAME, TRUNCATE, FOREACH, " +
   "CALL, LOAD, COPY, IMPORT, EXPORT, INSTALL, UNINSTALL, ATTACH, USE, COMMENT, GRANT, REVOKE, DENY, and " +
@@ -661,8 +703,8 @@ export const TOOLS: Tool[] = [
     name: "draft_schema_from_tables",
     description: "Draft a schema from table metadata; read no rows and open no connection.",
     input: { tables: z.array(z.record(z.string(), z.any())), name: optStr },
-    standalone: async (args) => fromTables(args.tables as object[], { name: args.name as string | null }),
-    run: async (_graph, args) => fromTables(args.tables as object[], { name: args.name as string | null }),
+    standalone: async (args) => draftFromTables(args),
+    run: async (_graph, args) => draftFromTables(args),
   },
   tool({
     name: "suggest_schema",
@@ -736,10 +778,10 @@ export const TOOLS: Tool[] = [
       "is coarse. The text is always stored as a source for passages and citations; without source_id its id is " +
       "text:<digest of the text>, so the same text maps to one source. With facts, nothing is extracted, evidence " +
       "without a source_id cites this source, and instructions and prompts must be left out. event_time (ISO 8601 or relative such as 7d) is the default " +
-      "valid time for what is extracted; metadata is stored on the source. Idempotent: ids are derived " +
-      "deterministically from content, so re-inserting the same text converges on the same graph instead of " +
-      "duplicating it. Safe to retry: text a source already holds, with the same event_time and metadata and " +
-      "extracted with the same settings, is not extracted or written again unless force is set. resolver (exact, default, fuzzy, or llm) overrides the server's entity " +
+      "valid time for what is extracted; metadata is stored on the source. Ids are derived from content, so a fact " +
+      "extracted again is not stored twice, and text a source already holds, with the same event_time and metadata " +
+      "and extracted with the same settings, is not extracted or written again unless force is set. It is not " +
+      "idempotent: a new extraction, with force or changed settings, can return other facts. resolver (exact, default, fuzzy, or llm) overrides the server's entity " +
       "resolution for this call. contradiction (off, warn, supersede, llm) overrides how a relation that breaks " +
       "a schema max_count is handled." +
       SCHEMA_ARGS +
@@ -865,14 +907,24 @@ export const TOOLS: Tool[] = [
       "server allows it, remote git URLs, and ref selects the branch, tag or commit to fetch for a remote root; nothing outside the working " +
       "directory is read, and the project is never run or built. Unchanged files cost no write. languages limits " +
       "the run to these language ids. remove_missing retires the files indexed before that this run did not index, " +
-      "except the ones skipped for their language or grammar. " +
+      "except the ones skipped for their language or grammar. scip names SCIP index files a compiler-based indexer " +
+      "already wrote for the project; the calls they settle link with resolution scip. " +
       "Returns counts by status, the files that changed, and the skipped files and notices.",
-    input: { ref: z.string().nullish(), paths: optList, languages: optList, remove_missing: z.boolean().default(true) },
+    input: {
+      ref: z.string().nullish(),
+      paths: optList,
+      languages: optList,
+      remove_missing: z.boolean().default(true),
+      scip: optList,
+    },
     run: async (g, a) => {
       const allowed = switchSetting((settings ?? settingsFromEnv()).allow_remote_code, "allow_remote_code");
       const roots = codeRoots(a.paths, "index_code", allowed);
+      const scip = (await scipFiles(a.scip)) as never;
       return codeSummary(
-        surfaced(await g.code.index(roots, { languages: a.languages, remove_missing: a.remove_missing, ref: a.ref })),
+        surfaced(
+          await g.code.index(roots, { languages: a.languages, remove_missing: a.remove_missing, ref: a.ref, scip }),
+        ),
       );
     },
   }),
@@ -884,11 +936,12 @@ export const TOOLS: Tool[] = [
       "again. directory is inside the server's working directory; nothing outside it is read, and a linked file that " +
       "leads outside it is skipped. globs picks the files (default **/*.md and **/*.txt; ** spans directories, hidden " +
       "directories and what .gitignore and .selfgraphignore files exclude are skipped). remove_missing retires the sources an earlier sync of a folder with that name wrote for files now " +
-      "gone or ignored, whatever globs matches, so relations only they stated are invalidated; it retires nothing when a " +
-      "subdirectory cannot be read. resolver and contradiction override the server's for " +
+      "gone or ignored, whatever globs matches, so relations only they stated are invalidated, and a file moved or " +
+      "renamed with its text unchanged keeps its facts under its new path (status moved, with moved_from) without an " +
+      "extraction; it does neither when a subdirectory cannot be read. resolver and contradiction override the server's for " +
       "this call. chunking markdown splits each changed file on headings, as insert_text does. force extracts every " +
-      "file again. dry_run lists the sources that would be added, updated, and removed, with no LLM call and no " +
-      "write. Returns each source's status (added, updated, removed) with its insert result or " +
+      "file again. dry_run lists the sources that would be added, updated, moved, and removed, with no LLM call and no " +
+      "write. Returns each source's status (added, updated, moved, removed) with its insert result or " +
       "source diff, and every warning, with a " +
       "source_skipped warning per file that could not be read as text or is new and empty. The unchanged sources " +
       "are counted in counts, each insert result is cut as insert_text's is and leaves out the source diff, each " +
@@ -906,6 +959,11 @@ export const TOOLS: Tool[] = [
       full_result: z.boolean().default(false),
     },
     run: async (g, a) => {
+      if (a.globs?.length === 0) {
+        throw new ValidationError("globs cannot be empty; leave it out to use the default patterns", {
+          field: "globs",
+        });
+      }
       const inside = realPath(process.cwd());
       const folder = codeRoots([a.directory], "sync_folder")[0]!;
       let isDirectory = false;
@@ -913,7 +971,7 @@ export const TOOLS: Tool[] = [
         isDirectory = statSync(folder).isDirectory();
       } catch {}
       if (!isDirectory) throw new ValidationError(`${pyRepr(a.directory)} is not a directory`, { field: "directory" });
-      const scan = scanFolder(folder, (a.globs?.length ? a.globs : SYNC_GLOBS).map(globPattern));
+      const scan = scanFolder(folder, (a.globs ?? SYNC_GLOBS).map(globPattern));
       const options = {
         remove_missing: a.remove_missing,
         resolver: a.resolver,
@@ -1519,9 +1577,7 @@ export const TOOLS: Tool[] = [
     input: { query: str, params: optObj },
     run: async (g, a) => {
       checkCypherLimits(a.query);
-      if (isBlockedQuery(a.query)) {
-        throw new ValidationError(lexicalProblem(a.query) ?? READ_ONLY_MESSAGE, { code: "read_only_query" });
-      }
+      requireRead(a.query, "run_cypher");
       return checkedCypher(g, a.query, bindParams(a.query, a.params));
     },
   }),
@@ -1563,7 +1619,7 @@ export const TOOLS: Tool[] = [
       "records that repeat the words of a higher one down before the budget. hubs lists entities with 50 or more " +
       "relations the walk reached; context lines through one are marked (via hub), as weak links. skip_hubs stops the " +
       "walk at hubs. Pass entity_ids (from find_entities) instead of query to start from those entities as the seeds. " +
-      "max_passages (default 6, 0 for none) caps the quoted source passages. types keeps only entities of those types " +
+      "max_passages (default 40, 0 for none) caps the quoted source passages. types keeps only entities of those types " +
       "and the relations among them, relation_types walks and keeps only those relations, and source_ids keeps only " +
       "the passages of those sources and the facts and entities they support. " +
       "context_format can be prompt (default), compact, markdown, or json. " +
@@ -1784,10 +1840,22 @@ export const TOOLS: Tool[] = [
       "Score every entity and current relation by recency (half-life decay from its latest timestamp) and " +
       "frequency (sources, plus degree for entities) and store it as relevance, without a new version. Never " +
       "deletes. now (ISO 8601 or relative such as 7d) defaults to the current time. Dry run by default: returns the scores; pass " +
-      "dry_run false to write them.",
-    input: { half_life_days: z.number().positive().default(30), now: optStr, dry_run: z.boolean().default(true) },
-    run: (g, a) =>
-      g.maintenance.decay({ half_life_days: a.half_life_days, now: time(a.now, "now"), dry_run: a.dry_run }),
+      "dry_run false to write them. entities and relations hold the 50 lowest scores of each, counts their full " +
+      "lengths, and truncated is set when a list was cut; full_result returns every score.",
+    input: {
+      half_life_days: z.number().positive().default(30),
+      now: optStr,
+      dry_run: z.boolean().default(true),
+      full_result: z.boolean().default(false),
+    },
+    run: async (g, a) => {
+      const data = await g.maintenance.decay({
+        half_life_days: a.half_life_days,
+        now: time(a.now, "now"),
+        dry_run: a.dry_run,
+      });
+      return a.full_result ? data : boundedDecay(toJsonable(data) as Record<string, unknown>);
+    },
   }),
   tool({
     name: "maintenance_prune",
@@ -2273,7 +2341,10 @@ interface CallToolRequest {
 type RequestHandler = (request: CallToolRequest, extra: { signal: AbortSignal }) => unknown;
 
 interface McpServerLike {
-  server: { setRequestHandler(schema: unknown, handler: RequestHandler): void };
+  server: {
+    setRequestHandler(schema: unknown, handler: RequestHandler): void;
+    registerCapabilities(capabilities: { tools: { listChanged: boolean } }): void;
+  };
   registerTool(
     name: string,
     config: { description: string; inputSchema: z.ZodType; annotations: ToolAnnotations },
@@ -2421,6 +2492,7 @@ export async function buildServer(name = "selfgraph"): Promise<McpServerLike> {
   server.server.setRequestHandler(CallToolRequestSchema, (request: CallToolRequest, extra) =>
     respond(request.params.name, request.params.arguments ?? {}, hinted, tools, extra.signal, refuse, profile),
   );
+  server.server.registerCapabilities({ tools: { listChanged: false } });
   return server;
 }
 
@@ -2783,7 +2855,7 @@ export async function runHttp(
     }) => HttpTransport;
   }>(
     "@modelcontextprotocol/sdk/server/streamableHttp.js",
-    "the MCP server needs '@modelcontextprotocol/sdk'",
+    "the MCP server needs '@modelcontextprotocol/sdk'; npm install @modelcontextprotocol/sdk",
     SelfGraphError,
   );
   await configure(checked);

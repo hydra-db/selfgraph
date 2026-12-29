@@ -10,6 +10,19 @@ from selfgraph.mcp.server import bounded_sync
 from selfgraph.runtime import scan_folder, surfaced, sync_files, sync_glob, to_jsonable
 
 
+def test_mcp_sync_folder_refuses_an_empty_globs_list(tmp_path, monkeypatch):
+    (tmp_path / "notes").mkdir()
+    (tmp_path / "notes" / "a.md").write_text("Alice works at Acme.", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    with mcp_session(prefix="mcp-sync-globs") as srv:
+        with pytest.raises(
+            ValidationError, match="^globs cannot be empty; leave it out to use the default patterns$"
+        ) as caught:
+            run(srv.sync_folder("notes", globs=[]))
+        assert caught.value.field == "globs"
+        assert run(srv.list_sources())["items"] == []
+
+
 def test_mcp_sync_folder_syncs_a_folder_inside_the_working_directory(tmp_path, monkeypatch):
     root = tmp_path / "project"
     (root / "notes").mkdir(parents=True)
@@ -53,6 +66,19 @@ def test_mcp_sync_folder_syncs_a_folder_inside_the_working_directory(tmp_path, m
         monkeypatch.chdir(os.path.expanduser("~"))
         with pytest.raises(ValidationError, match="^sync_folder reads only .* the home or filesystem root here"):
             run(srv.sync_folder("."))
+
+
+def test_mcp_sync_folder_moves_a_renamed_file(tmp_path, monkeypatch):
+    (tmp_path / "notes").mkdir()
+    (tmp_path / "notes" / "b.md").write_text("Alice works at Acme.", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    with mcp_session(prefix="mcp-sync-move") as srv:
+        run(srv.sync_folder("notes"))
+        (tmp_path / "notes" / "b.md").rename(tmp_path / "notes" / "moved.md")
+        for dry_run in (True, False):
+            out = run(srv.sync_folder("notes", remove_missing=True, dry_run=dry_run))
+            moved = [(s["source_id"], s["status"], s["moved_from"]) for s in out["sources"]]
+            assert (moved, out["warnings"]) == ([("notes/moved.md", "moved", "notes/b.md")], [])
 
 
 def test_mcp_sync_folder_sends_insert_ids_and_counts_unless_full_result(tmp_path, monkeypatch):

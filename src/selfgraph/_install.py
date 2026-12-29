@@ -51,6 +51,7 @@ __all__ = [
     "plan_install",
     "install_llm",
     "installed_settings",
+    "memory_notes",
     "missing_server_packages",
     "missing_store_package",
     "server_command",
@@ -106,6 +107,7 @@ _PROJECT_ENV = frozenset(
         "LLM_MAX_RETRIES",
         "LLM_REQUESTS_PER_MINUTE",
         "SQLITE_BUSY_TIMEOUT",
+        "KUZU_BUSY_TIMEOUT",
         "OUTPUT",
         "MAINTENANCE_EVERY",
         "TELEMETRY",
@@ -124,6 +126,7 @@ _HOOK_RUN = re.compile(
     f"(?:{re.escape(_HOOK_FRESH)}\\( )?\\((.*?)(?:{re.escape(_HOOK_DONE)})?\\) (?:& \\) )?</dev/null >"
 )
 _SH_SHELLS = frozenset({"sh", "bash", "dash", "ash", "ksh", "zsh"})
+_OWN_NAMESPACE = re.compile(r" --namespace (?!default )")
 _HOOK_EXEC = re.compile(r"^[ \t]*exec[ \t]+(?![0-9]*[<>&])\S", re.M)
 _NOTES_START = "<!-- >>> selfgraph memory >>> -->"
 _NOTES_END = "<!-- <<< selfgraph memory <<< -->"
@@ -147,6 +150,7 @@ class _Agent:
     notes: Mapping[str, str] = field(default_factory=dict)
     remote: tuple[str, str, str | None] = ("url", "${env:" + _TOKEN_ENV + "}", None)
     skill: str | None = None
+    home_env: str | None = None
 
 
 _AGENTS = {
@@ -158,6 +162,7 @@ _AGENTS = {
         notes={"project": "CLAUDE.md", "user": ".claude/CLAUDE.md"},
         remote=("url", "${" + _TOKEN_ENV + "}", "http"),
         skill=".claude/skills/selfgraph/SKILL.md",
+        home_env="CLAUDE_CONFIG_DIR",
     ),
     "cursor": _Agent(
         ".cursor",
@@ -194,6 +199,7 @@ _AGENTS = {
         None,
         notes={"project": "AGENTS.md", "user": ".codex/AGENTS.md"},
         skill=".agents/skills/selfgraph/SKILL.md",
+        home_env="CODEX_HOME",
     ),
 }
 AGENTS = tuple(_AGENTS)
@@ -214,6 +220,8 @@ class Change:
     cwd: str | None = None
     kept: tuple[str, ...] = ()
     trust: tuple[str, str] | None = None
+    server: bool = False
+    user: bool = False
 
 
 HYDRADB_INSTALL_WARNING = "HydraDB needs a token. Set SELFGRAPH_AUTH in the environment that starts the MCP server."
@@ -467,6 +475,25 @@ def entry_settings(text: str, key: str | None) -> dict[str, str]:
     return found
 
 
+def _agent_file(name: str, scope: str, rel: str, roots: Mapping[str, Path]) -> tuple[Path, str]:
+    """Locate an agent's file, a user-level one in the folder the agent's config variable names when that is set.
+
+    @param name (str): the agent.
+    @param scope (str): project or user.
+    @param rel (str): the file relative to the scope's folder, such as .codex/config.toml.
+    @param roots (Mapping[str, Path]): the project and home folders.
+    @return (tuple[Path, str]): the file and how it is shown to the user.
+    """
+    if scope == "project":
+        return roots["project"] / rel, rel
+    agent = _AGENTS[name]
+    base = os.environ.get(agent.home_env) if agent.home_env else None
+    if not base or rel.startswith(".agents/"):
+        return roots["user"] / rel, f"~/{rel}"
+    path = Path(os.path.abspath(base)) / ("" if rel == agent.folder else rel.removeprefix(f"{agent.folder}/"))
+    return path, str(path)
+
+
 def agent_entries(project: Path, home: Path) -> dict[str, dict[str, str] | None]:
     """Find which agents start the selfgraph server in a project, from their project config, else their user config.
 
@@ -475,14 +502,15 @@ def agent_entries(project: Path, home: Path) -> dict[str, dict[str, str] | None]
     @return (dict[str, dict[str, str] | None]): each agent and its entry's settings, or None when it has no entry.
     """
     found: dict[str, dict[str, str] | None] = {}
+    roots = {"project": project, "user": home}
     for name, agent in _AGENTS.items():
         found[name] = None
-        for scope, root in (("project", project), ("user", home)):
+        for scope in roots:
             file = agent.files.get(scope)
             if file is None or found[name] is not None:
                 continue
             try:
-                text = _read(root / file, file)
+                text = _read(_agent_file(name, scope, file, roots)[0], file)
                 if text is not None and entry_value(text, agent.key, "command"):
                     found[name] = _absolute_uri(entry_settings(text, agent.key), project)
             except (ValueError, ValidationError):
@@ -666,7 +694,7 @@ def _check_url(url: str | None, session_hook: bool) -> None:
 
 
 def _server_entry(
-    agent: _Agent, url: str | None, command: str, args: Sequence[str], settings: Mapping[str, str]
+    agent: _Agent, url: str | None, command: str, args: Sequence[str], env: Mapping[str, str | None]
 ) -> dict[str, Any]:
     """The entry install writes: one that starts the server with the settings in its env, or one for a running server.
 
@@ -674,17 +702,19 @@ def _server_entry(
     @param url (str | None): the address of a running server, or None to start one.
     @param command (str): the command that starts the server.
     @param args (Sequence[str]): its arguments.
-    @param settings (Mapping[str, str]): the settings given as flags, written to the env as SELFGRAPH_*.
+    @param env (Mapping[str, str | None]): each SELFGRAPH_* variable the flags set, None for one --unset drops.
     @return (dict[str, Any]): the entry.
     """
     if url:
         return _remote_entry(agent, url)
     entry: dict[str, Any] = {"type": "stdio"} if agent.stdio else {}
     entry.update(command=command, args=list(args))
-    if settings:
-        replaced = {"auth": "auth_env", "auth_env": "auth"}
-        dropped = {other: None for key, other in replaced.items() if key in settings and other not in settings}
-        entry["env"] = {f"SELFGRAPH_{key.upper()}": value for key, value in {**settings, **dropped}.items()}
+    if env:
+        entry["env"] = dict(env)
+        login = ("SELFGRAPH_AUTH", "SELFGRAPH_AUTH_ENV")
+        for key, other in (login, login[::-1]):
+            if env.get(key) is not None:
+                entry["env"].setdefault(other, None)
     return entry
 
 
@@ -1666,7 +1696,11 @@ def _agents(names: Sequence[str], user: bool, roots: Mapping[str, Path]) -> list
         return list(dict.fromkeys(names))
 
     def found(scope: str) -> list[str]:
-        return [name for name, a in _AGENTS.items() if scope in a.files and (roots[scope] / a.folder).is_dir()]
+        return [
+            name
+            for name, a in _AGENTS.items()
+            if scope in a.files and _agent_file(name, scope, a.folder, roots)[0].is_dir()
+        ]
 
     if user:
         place, agents = "your home folder", found("user")
@@ -1699,12 +1733,18 @@ def _shared_graph(server: Mapping[str, str]) -> bool:
 
 
 def _session_change(
-    name: str, root: Path, scope: str, cli: Sequence[str], server: Mapping[str, str], remove: bool, session_hook: bool
+    name: str,
+    roots: Mapping[str, Path],
+    scope: str,
+    cli: Sequence[str],
+    server: Mapping[str, str],
+    remove: bool,
+    session_hook: bool,
 ) -> list[Change]:
     """Plan the Claude Code settings file that holds the SessionStart hook, when --session-hook or --remove asks.
 
     @param name (str): the agent.
-    @param root (Path): the folder of the scope install writes.
+    @param roots (Mapping[str, Path]): the project and home folders.
     @param scope (str): project or user.
     @param cli (Sequence[str]): the command that runs the CLI.
     @param server (Mapping[str, str]): the settings the server entry starts with.
@@ -1730,11 +1770,26 @@ def _session_change(
             "leave out --session-hook",
             field="session_hook",
         )
-    path = root / _SESSION
-    shown = _SESSION if scope == "project" else f"~/{_SESSION}"
+    path, shown = _agent_file(name, scope, _SESSION, roots)
     old = _read(path, shown)
     new = _merge_session(old, None if remove else _session_line(cli, server), shown, not path.is_symlink())
-    return [Change(name, path, shown, new, new != old)] if new != old or session_hook else []
+    change = Change(name, path, shown, new, new != old, user=scope == "user")
+    return [change] if new != old or session_hook else []
+
+
+def _settings_env(settings: Mapping[str, str], unset: Sequence[str]) -> dict[str, str | None]:
+    """Build an entry's env from the settings given as flags and the settings to drop, refusing a bad --unset.
+
+    @param settings (Mapping[str, str]): the settings given as flags.
+    @param unset (Sequence[str]): the settings to drop.
+    @return (dict[str, str | None]): each SELFGRAPH_* variable, None to drop it.
+    """
+    for key in unset:
+        if key not in SETTING_KEYS or key in ("tools", "read_only"):
+            raise ValidationError(f"--unset takes a setting such as namespace, got {key!r}", field="unset")
+        if key in settings:
+            raise ValidationError(f"--unset {key} and --{key.replace('_', '-')} cannot be used together", field="unset")
+    return {f"SELFGRAPH_{key.upper()}": settings.get(key) for key in [*settings, *unset]}
 
 
 def plan_install(
@@ -1754,6 +1809,7 @@ def plan_install(
     session_hook: bool = False,
     check: bool = False,
     url: str | None = None,
+    unset: Sequence[str] = (),
 ) -> list[Change]:
     """Work out every file install would write or remove, reading them all before anything is written.
 
@@ -1772,10 +1828,12 @@ def plan_install(
     @param session_hook (bool): also add a Claude Code SessionStart hook that indexes the project's code.
     @param check (bool): only compare: keep the tool profile, keys, and env of a project entry too, and warn of nothing.
     @param url (str | None): the address of a running HTTP server to connect to, instead of a command that starts one.
+    @param unset (Sequence[str]): the settings to drop from the entry's env.
     @return (list[Change]): one change per file, in output order.
     """
     settings = _absolute_uri(settings, cwd) if user else settings
     _check_url(url, session_hook)
+    env = _settings_env(settings, unset)
     secret = _secret({**settings, **({"url": url} if url else {})})
     roots = {"project": cwd, "user": home}
     changes: list[Change] = []
@@ -1789,7 +1847,7 @@ def plan_install(
         project = scope == "project"
         strict = project and not check
         if existing_only:
-            old = _read(roots[scope] / agent.files[scope], agent.files[scope])
+            old = _read(_agent_file(name, scope, agent.files[scope], roots)[0], agent.files[scope])
             if agent.key:
                 data = parse_json(old if old and old.strip() else "{}")
                 if not isinstance(data, dict) or not isinstance(data.get(agent.key, {}), dict):
@@ -1801,22 +1859,23 @@ def plan_install(
             if not present:
                 continue
         if secret and scope == "project" and not remove:
+            named = f", or --{secret.replace('_', '-')}-env NAME to write only the name of the variable that holds it"
             raise ValidationError(
                 f"--{secret.replace('_', '-')} holds a credential and {agent.files[scope]} may be committed; pass "
-                "--global to write the user config, or keep the credential in the agent's environment",
+                f"--global to write it to the user config{named if secret in ('auth', 'llm_api_key') else ''}",
                 code="credential_in_project",
                 field=secret,
             )
         address = url
-        if check and not (url or session_hook or remove or settings or tools or read_only):
-            address = _remote_address(roots[scope] / agent.files[scope], agent.files[scope], agent.key)
-        entry = None if remove else _server_entry(agent, address, command, args, settings)
+        if check and not (url or session_hook or remove or env or tools or read_only):
+            config = _agent_file(name, scope, agent.files[scope], roots)[0]
+            address = _remote_address(config, agent.files[scope], agent.key)
+        entry = None if remove else _server_entry(agent, address, command, args, env)
         notes = agent.notes.get(scope)
         memory = _MEMORY
         started: dict[str, str] = {}
         for rel in [agent.files[scope], *([agent.skill] if agent.skill else []), *([notes] if notes else [])]:
-            path = roots[scope] / rel
-            shown = rel if scope == "project" else f"~/{rel}"
+            path, shown = _agent_file(name, scope, rel, roots)
             old = _read(path, shown)
             old = "" if old and rel == agent.files[scope] and not old.strip() else old
             drop = not path.is_symlink()
@@ -1834,7 +1893,7 @@ def plan_install(
                     else f"{_NOTES_START}\n{_NOTES_KEEP}\n{_installed_skill(memory)[_MEMORY]}{_NOTES_END}\n"
                 )
                 head = _MDC_HEAD if rel.endswith(".mdc") else ""
-                new = _merge_block(old, block, (_NOTES_START, _NOTES_END), head, shown, drop, fenced=True)
+                new = _merge_block(old, block, (_NOTES_START, _NOTES_END), head, shown, drop, fenced=True, exact=True)
             elif rel != agent.skill and address and entry is not None:
                 new = _merge_entry(old, agent.key, entry, shown, drop, mode)
                 digest = _env_digest(new, agent.key) if project else None
@@ -1858,7 +1917,8 @@ def plan_install(
                         entry["env"] = {**entry.get("env", {}), "SELFGRAPH_STORE": "sqlite"}
                         sqlite = True
                     else:
-                        entry["env"] = {**entry.get("env", {}), "SELFGRAPH_START_LOCAL": "1"}
+                        start = None if "start_local" in unset else "1"
+                        entry["env"] = {**entry.get("env", {}), "SELFGRAPH_START_LOCAL": start}
                     new = _merge_entry(old, agent.key, entry, shown, drop, mode)
                 if entry is not None and new is not None and project and old:
                     dropped += _dropped(old, new, agent.key, shown, mode)
@@ -1890,15 +1950,46 @@ def plan_install(
                 holds_secret = private and not remove and new is not None and _holds_secret(new, agent.key)
                 changes.append(
                     Change(
-                        name, path, shown, new, changed, files, store, private, holds_secret, server, where, kept, trust
+                        name,
+                        path,
+                        shown,
+                        new,
+                        changed,
+                        files,
+                        store,
+                        private,
+                        holds_secret,
+                        server,
+                        where,
+                        kept,
+                        trust,
+                        rel == agent.files[scope],
+                        scope == "user",
                     )
                 )
-        changes += _session_change(name, roots[scope], scope, [command, *args[:-1]], started, remove, session_hook)
+        changes += _session_change(name, roots, scope, [command, *args[:-1]], started, remove, session_hook)
     for warning in () if check else dropped:
         write_stderr(f"warning: {warning}")
     if sqlite and not check:
         write_stderr(f"note: {NO_NODE_LAUNCHER}")
     return changes
+
+
+def memory_notes(changes: Sequence[Change]) -> list[str]:
+    """Say which agents got a server entry in a user config but no memory block, having no user-level rules file.
+
+    @param changes (Sequence[Change]): the planned changes.
+    @return (list[str]): one note per such agent.
+    """
+    return [
+        f"{c.agent} has no user-level rules file, so install wrote no memory block; run install {c.agent} without "
+        "--global in a project to add one"
+        for c in changes
+        if c.server
+        and c.private
+        and "user" not in _AGENTS[c.agent].notes
+        and (c.store or (c.text and _entry_url(c.text, _AGENTS[c.agent].key)))
+    ]
 
 
 def installed_settings(changes: Sequence[Change]) -> list[tuple[dict[str, str], str | None]]:
@@ -1923,13 +2014,12 @@ def change_states(changes: Sequence[Change]) -> list[tuple[Change, str, str | No
     """
     rows = []
     flags: list[str] = []
-    hooked = {c.agent for c in changes if c.shown.removeprefix("~/") == _SESSION}
+    hooked = {c.agent for c in changes if not c.server and c.path.name == "settings.json"}
     for c in changes:
         key = _AGENTS[c.agent].key
         old = _read(c.path, c.shown) or ""
         present = bool(old.strip())
-        server = c.shown.removeprefix("~/") in _AGENTS[c.agent].files.values()
-        if server:
+        if c.server:
             present = present and (entry_value(old, key, "command") is not None or _entry_url(old, key) is not None)
             address = None
             if c.text and entry_value(c.text, key, "command") is None:
@@ -1939,11 +2029,11 @@ def change_states(changes: Sequence[Change]) -> list[tuple[Change, str, str | No
             else:
                 flags = _profile_flags(_previous_args(old, key, c.shown), None, False) if present else []
         elif c.files is None:
-            present = (_SESSION_TAG if c.shown.removeprefix("~/") == _SESSION else _NOTES_START) in old
-        same = server and key is not None and present and json.loads(old) == json.loads(c.text or "{}")
+            present = (_SESSION_TAG if c.path.name == "settings.json" else _NOTES_START) in old
+        same = c.server and key is not None and present and json.loads(old) == json.loads(c.text or "{}")
         changed = c.changed and not same
         state = ("outdated" if present else "missing") if changed else "edited" if c.kept else "current"
-        scope = ["--global"] if c.shown.startswith("~/") else []
+        scope = ["--global"] if c.user else []
         hook = ["--session-hook"] if c.agent in hooked else []
         fix = " ".join(["selfgraph install", c.agent, *scope, *map(shlex.quote, flags), *hook, "--dry-run"])
         rows.append((c, state, fix if changed else None))
@@ -1961,14 +2051,15 @@ def entry_states(project: Path, home: Path, command: str, args: Sequence[str]) -
         the command that previews an update, or None when the files are current.
     """
     rows = []
+    roots = {"project": project, "user": home}
     for name, agent in _AGENTS.items():
-        for scope, root in (("project", project), ("user", home)):
-            file = agent.files.get(scope)
-            if file is None or (scope == "user" and home == project and file == agent.files.get("project")):
+        for scope, file in agent.files.items():
+            path, shown = _agent_file(name, scope, file, roots)
+            if scope == "user" and "project" in agent.files and path == project / agent.files["project"]:
                 continue
-            shown, text = file if scope == "project" else f"~/{file}", None
+            text = None
             try:
-                text = _read(root / file, shown)
+                text = _read(path, shown)
                 if not text or not text.strip() or _merge_entry(text, agent.key, None, shown, True, False) == text:
                     continue
                 plan = {"user": scope == "user", "remove": False, "command": command, "args": args, "settings": {}}
@@ -2028,13 +2119,38 @@ def _diff(change: Change) -> list[str]:
         pattern = r"(?i)((?:auth|password|token|api_key)[\"']?\s*[:=]\s*)(?!\*\*\*)(" + value + ")"
         return re.sub(pattern, r'\1"***"', line)
 
+    removed = [mask(line) for line in old[start:a]]
+
+    def held(line, lines):
+        """Tell whether one of the lines holds this one, whatever its comma, indent, or spacing."""
+
+        def spaced(text):
+            return re.sub(r'"\s*:\s*', '": ', text)
+
+        part = re.compile(r"(?<![\w.-])" + re.escape(spaced(line).strip().rstrip(",")))
+        return any(part.search(spaced(other)) for other in lines)
+
+    def pieces(line):
+        return re.findall(r"""(?:"(?:\\.|[^"\\])*"|'[^']*'|[^"',{}\[\]])+|.""", line)
+
+    def marked(line, shown):
+        if "***" in shown and held(shown, removed) and not held(line, old[start:a]):
+            head, _, tail = shown.rpartition("***")
+            return f"{head}*** (changed){tail}"
+        return shown
+
+    def added(line):
+        shown = mask(line)
+        raw, hidden = pieces(line), pieces(shown)
+        return "+" + ("".join(map(marked, raw, hidden)) if len(raw) == len(hidden) else marked(line, shown))
+
     return [
         f"--- a/{change.shown}",
         f"+++ b/{change.shown}",
         f"@@ -{start + (a > start)},{a - start} +{start + (b > start)},{b - start} @@",
-        *["-" + mask(line) for line in old[start:a]],
+        *["-" + line for line in removed],
         *(["\\ No newline at end of file"] if a == len(old) and old_text and not old_text.endswith("\n") else []),
-        *["+" + mask(line) for line in new[start:b]],
+        *map(added, new[start:b]),
         *(["\\ No newline at end of file"] if b == len(new) and new_text and not new_text.endswith("\n") else []),
     ]
 
@@ -2396,6 +2512,7 @@ def _merge_block(
     shown: str,
     drop: bool = True,
     fenced: bool = False,
+    exact: bool = False,
 ) -> str | None:
     """Put a marked block into a file, replacing an earlier one, or take it out.
 
@@ -2406,22 +2523,26 @@ def _merge_block(
     @param shown (str): the file as shown to the user.
     @param drop (bool): return None instead of the emptied text when nothing else is left.
     @param fenced (bool): skip markers inside markdown code fences.
+    @param exact (bool): end an appended block without a newline when the file had none, so removing it gives the
+        file back as it was.
     @return (str | None): the new text, or None when nothing but the head or a shebang would be left.
     """
     found = _find_block(text or "", markers, shown, fenced)
+    last = exact and text is not None and found is not None and found[1] == len(text) and not text.endswith("\n")
     if block is None:
         if found is None or text is None:
             return text
         rest = text[: found[0]] + text[found[1] :]
+        rest = re.sub(r"\r?\n\Z", "", rest) if last else rest
         left = rest.strip().replace("\r\n", "\n")
         return None if drop and (left in ("", head.strip()) or (left.startswith("#!") and "\n" not in left)) else rest
     if found is not None and text is not None:
         if "\r\n" in text[found[0] : found[1]]:
             block = re.sub(r"\r?\n", "\r\n", block)
-        return text[: found[0]] + block + text[found[1] :]
+        return text[: found[0]] + (block.rstrip("\r\n") if last else block) + text[found[1] :]
     if text is None or not text.strip():
         return head + block
-    return text + ("" if text.endswith("\n") else "\n") + block
+    return text + (block if text.endswith("\n") else "\n" + (block.removesuffix("\n") if exact else block))
 
 
 def _git_hooks() -> tuple[str, str, str, str]:
@@ -2590,6 +2711,25 @@ def plan_hooks(
         if old is not None or new is not None:
             changes.append(Change(name, Path(shown), shown, new, new != old))
     return changes
+
+
+SHARED_NAMESPACE = (
+    "the git hooks and the agents' MCP server both use the namespace 'default', so indexed code and saved notes share "
+    "one graph, and code can push a note out of retrieve; to keep them apart, run selfgraph --namespace code code hook "
+    "install"
+)
+
+
+def hook_shares_default() -> bool:
+    """Whether this working tree's git hook indexes code into the namespace default.
+
+    @return (bool): False outside a git working tree and without the hook.
+    """
+    try:
+        top, _, hooks, _ = _git_hooks()
+    except ValidationError:
+        return False
+    return any(run is not None and not _OWN_NAMESPACE.search(run) for *_, run, _ in _hook_runs(top, hooks))
 
 
 def apply_hooks(changes: Sequence[Change], remove: bool = False) -> list[str]:

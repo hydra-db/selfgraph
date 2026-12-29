@@ -189,6 +189,7 @@ def file_facts(model: FileModel, edges: list[ResolvedEdge]) -> dict[str, Any]:
     }
     entities: list[dict[str, Any]] = [file_entity]
     relations: dict[tuple[str, str, str], dict[str, Any]] = {}
+    quoted: set[tuple[str, str, str, int, str | None]] = set()
 
     def relate(
         from_id: str, rtype: str, to_id: str, span: Span, quote: str, many: bool, how: str = ""
@@ -204,23 +205,27 @@ def file_facts(model: FileModel, edges: list[ResolvedEdge]) -> dict[str, Any]:
         @param how (str): the resolution kind, or "" for none.
         @return (dict[str, Any]): the relation's properties.
         """
+        key = (from_id, rtype, to_id)
+        if (*key, span.start, quote) in quoted:
+            return relations[key]["properties"]
         evidence = _evidence(path, span, quote)
-        rel = relations.get((from_id, rtype, to_id))
+        rel = relations.get(key)
         if rel is None:
             props: dict[str, Any] = {"lines": [span.line]} if many else {"line": span.line}
             if how:
                 props["resolution"] = how
-            rel = relations[(from_id, rtype, to_id)] = {
+            rel = relations[key] = {
                 "from_entity": from_id,
                 "type": rtype,
                 "to_entity": to_id,
                 "properties": props,
                 "evidence": [evidence],
             }
-        elif evidence not in rel["evidence"]:
+        else:
             rel["evidence"].append(evidence)
-            if many and span.line not in rel["properties"]["lines"]:
+            if many and (*key, span.line, None) not in quoted:
                 rel["properties"]["lines"].append(span.line)
+        quoted.update(((*key, span.start, quote), (*key, span.line, None)))
         return rel["properties"]
 
     for decl in model.declarations:
