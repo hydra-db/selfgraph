@@ -18,7 +18,7 @@ import type {
 } from "../models.js";
 import { insertWarning } from "../models.js";
 import * as ops from "../ops.js";
-import { findEntities, listMerges, mergeEntities, unmerge } from "../resolution.js";
+import { findEntities, listMerges, type ManualMerge, mergeEntities, unmerge } from "../resolution.js";
 import { entityAt } from "../retrieval.js";
 import { aliasRefs, canonicalEntityRef, canonicalEntityType, entityTypeSpellings } from "../schema.js";
 import {
@@ -31,32 +31,41 @@ import {
   requireStr,
   requireStrMapping,
 } from "../validate.js";
-import { GET_KEYS, type GetOptions, PAGE_KEYS, type PageOptions, paginate, Resource } from "./common.js";
+import {
+  countOf,
+  GET_KEYS,
+  type GetOptions,
+  MAX_PAGE_LIMIT,
+  PAGE_KEYS,
+  type PageOptions,
+  paginate,
+  Resource,
+} from "./common.js";
 
 export interface EntityCreateOptions {
-  id?: string | null;
-  aliases?: readonly string[] | null;
-  external_ids?: Record<string, string> | null;
-  properties?: JsonObject | null;
+  id?: string | null | undefined;
+  aliases?: readonly string[] | null | undefined;
+  external_ids?: Record<string, string> | null | undefined;
+  properties?: JsonObject | null | undefined;
 }
 
 export interface EntityListOptions {
-  type?: string | null;
-  name?: string | null;
-  cursor?: string | null;
-  limit?: number;
-  placeholder?: boolean | null;
+  type?: string | null | undefined;
+  name?: string | null | undefined;
+  cursor?: string | null | undefined;
+  limit?: number | undefined;
+  placeholder?: boolean | null | undefined;
 }
 
 export interface EntityFindOptions {
   /** One external system and id pair. Use with a null name. */
-  external_id?: Record<string, string> | null;
+  external_id?: Record<string, string> | null | undefined;
   /** Restrict matches to this type or schema alias. */
-  type?: string | null;
+  type?: string | null | undefined;
   /** Include similar names as well as exact matches. */
-  fuzzy?: boolean;
+  fuzzy?: boolean | undefined;
   /** Maximum number of matches, ranked by score. */
-  limit?: number;
+  limit?: number | undefined;
 }
 
 export type EntityUpdateFields = ops.UpdateEntityFields;
@@ -67,7 +76,7 @@ const FIND_KEYS = keysOf<EntityFindOptions>({ external_id: true, type: true, fuz
 
 export class Entities extends Resource {
   /**
-   * Create one entity; fail if its id exists, except a placeholder is filled. Use content.upsert_facts for idempotent upserts.
+   * Create one entity; fail if its id exists, except a placeholder is filled. Use insert.facts for idempotent upserts.
    *
    * A placeholder with the same id becomes this entity, keeping its relations.
    *
@@ -105,12 +114,58 @@ export class Entities extends Resource {
   }
 
   /**
+   * Look up many entities by id or schema type alias in one read, as get does for one.
+   *
+   * @param ids (readonly string[]): the entity ids.
+   * @return (Array<Entity | null>): each entity in the order given, or null where it is absent.
+   */
+  async getMany(ids: readonly string[]): Promise<Array<Entity | null>> {
+    requireList("ids", ids);
+    return this.graph.read(async (store, ns) =>
+      ops.getEntities(store, ns, await aliasRefs(store, ns, ids, this.graph.schema)),
+    );
+  }
+
+  /**
+   * Count the entities list would return, optionally of one type, with one query where the store groups counts.
+   *
+   * @param options ({ type?: string | null }): the type filter as list takes it: ignoring letter case, with a schema an alias matches its type, and a type its subtypes.
+   * @return (number): how many entities match.
+   */
+  async count(options: { type?: string | null } = {}): Promise<number> {
+    checkOptions("entities.count", options, ["type"]);
+    const type = options.type ?? null;
+    requireOptionalText("type filter", type);
+    return this.graph.tracked(async () => {
+      const catalog = await this.catalog();
+      if (catalog === null) return countOf(this.iterate({ type, limit: MAX_PAGE_LIMIT }));
+      const [counts] = catalog;
+      const schema = this.graph.schema;
+      const key = (t: string): string => ops.entityTypeKey(t, (c) => canonicalEntityType(c, schema));
+      const wanted = type === null ? null : new Set(entityTypeSpellings(ops.cleanText(type), schema).map(key));
+      let n = 0;
+      for (const [t, c] of counts) if (wanted === null || wanted.has(key(t))) n += c;
+      return n;
+    }, true);
+  }
+
+  /**
    * List entities, optionally filtered by type, exact name, and placeholder mark.
    *
    * @param options (EntityListOptions): the type filter, which ignores letter case and, with a schema, matches an alias's type and a type's subtypes; the exact name filter; placeholder, true for placeholders still waiting for their entity and false for the rest; the cursor and page size.
    * @return (Page<Entity>): entities ordered by id.
    */
   async list(options: EntityListOptions = {}): Promise<Page<Entity>> {
+    return this.graph.tracked(() => this.readList(options), true);
+  }
+
+  /**
+   * The body of list, which close waits for as a whole.
+   *
+   * @param options (EntityListOptions): as for list.
+   * @return (Page<Entity>): as for list.
+   */
+  private async readList(options: EntityListOptions): Promise<Page<Entity>> {
     checkOptions("entities.list", options, LIST_KEYS);
     await this.graph.ensureReady();
     const schema = this.graph.schema;
@@ -142,9 +197,20 @@ export class Entities extends Resource {
    *
    * @param name (string | null): the name or alias, matched ignoring letter case, then accents, or by the id it derives; null to look up options.external_id.
    * @param options (EntityFindOptions): external_id, one {system: id} pair matched exactly in place of a name; the type to keep, which ignores letter case and, with a schema, matches an alias's type and a type's subtypes; fuzzy, to also return names whose similarity reaches the default resolver threshold; the most matches to return, default 10.
-   * @return (EntityMatch[]): each entity with its score and whether its name, an alias, a similar name, or the external id matched; highest score first, then by id. An entity only removed or replaced sources state, with no current relation, is left out.
+   * @return (EntityMatch[]): each entity with its score and whether its name, an alias, a similar name, or the external id matched; highest score first, then declarations before call sites, then by id. An entity only removed or replaced sources state, with no current relation, is left out.
    */
   async find(name: string | null = null, options: EntityFindOptions = {}): Promise<EntityMatch[]> {
+    return this.graph.tracked(() => this.readFind(name, options), true);
+  }
+
+  /**
+   * The body of find, which close waits for as a whole.
+   *
+   * @param name (string | null): as for find.
+   * @param options (EntityFindOptions): as for find.
+   * @return (EntityMatch[]): as for find.
+   */
+  private async readFind(name: string | null, options: EntityFindOptions): Promise<EntityMatch[]> {
     checkOptions("entities.find", options, FIND_KEYS);
     const externalId = options.external_id ?? null;
     if (name === null && externalId === null)
@@ -201,9 +267,9 @@ export class Entities extends Resource {
   }
 
   /**
-   * List the merge records of entities that entity resolution folded into this one.
+   * List the merge records of entities folded into this one, or of the merges that absorbed it when it is gone.
    *
-   * @param id (string): the surviving entity id.
+   * @param id (string): the surviving entity id, or the id of an absorbed entity.
    * @param options (PageOptions): the cursor and page size.
    * @return (Page<MergeRecord>): records ordered by merge id; throws NotFoundError for an unknown entity.
    */
@@ -217,15 +283,20 @@ export class Entities extends Resource {
    *
    * @param survivorId (string): the entity that keeps its id, name, type, and values.
    * @param absorbedId (string): the entity whose names, references, and evidence move to the survivor.
+   * @param options (ManualMerge): dry_run writes nothing and returns the survivor as it would be and the unstored merge record, whose rewrites list every relation, preference, and decision that would move; note and actor say why and by whom, kept on the merge record.
    * @return (InsertResult): the survivor, the moved relations, preferences, and decisions, the merge record, and the entity_merged, merge_self_loop, and contradiction warnings.
    */
-  async merge(survivorId: string, absorbedId: string): Promise<InsertResult> {
+  async merge(survivorId: string, absorbedId: string, options: ManualMerge = {}): Promise<InsertResult> {
+    checkOptions("entities.merge", options, ["dry_run", "note", "actor"]);
+    requireBool("dry_run", options.dry_run ?? false);
+    requireOptionalText("note", options.note, true);
+    requireOptionalText("actor", options.actor);
     const mode = this.graph.contradiction === "llm" ? "warn" : this.graph.contradiction;
-    return this.graph.write(async (tx, ns) => {
+    const merge = async (runner: Parameters<typeof mergeEntities>[0], ns: string): Promise<InsertResult> => {
       const since = upcoming();
       return ops.insertOutcomes(
         await mergeEntities(
-          tx,
+          runner,
           ns,
           survivorId,
           absorbedId,
@@ -234,11 +305,14 @@ export class Entities extends Resource {
           null,
           mode,
           this.graph.caps(),
+          options,
         ),
         [],
         since,
       );
-    });
+    };
+    if (!options.dry_run) return this.graph.write(merge);
+    return this.graph.read((store) => ops.withClaims(() => this.graph.noted(store, merge)));
   }
 
   /**
@@ -258,10 +332,14 @@ export class Entities extends Resource {
    *
    * @param id (string): the entity id.
    * @param type (string): the new type.
-   * @return (RetypeResult): the entity under its new id, its old id and type, the relations, preferences, and decisions that moved, and schema warnings.
+   * @param options (object): dry_run writes nothing and returns the entity as it would be and what would move, or throws the same error.
+   * @return (RetypeResult): the entity under its new id, its old id and type, the relations, preferences, and decisions that moved, each of their ids mapped to its new id, and schema warnings.
    */
-  async retype(id: string, type: string): Promise<RetypeResult> {
+  async retype(id: string, type: string, options: { dry_run?: boolean | undefined } = {}): Promise<RetypeResult> {
+    checkOptions("entities.retype", options, ["dry_run"]);
     requireStr("type", type);
+    const dryRun = options.dry_run ?? false;
+    requireBool("dry_run", dryRun);
     await this.graph.ensureReady();
     const { schema } = this.graph;
     const renamed = canonicalEntityType(ops.cleanText(type), schema);
@@ -269,7 +347,11 @@ export class Entities extends Resource {
     const declared = schema === null || schema.entities.some((t) => t.name === renamed);
     const warnings = this.typeWarnings("entity", renamed, declared, "type");
     const check = schema !== null && declared ? this.graph.schemaCheck : undefined;
-    const result = await this.graph.write((tx, ns) => retypeEntity(tx, ns, id, renamed, check));
+    const result = dryRun
+      ? await this.graph.read((store) =>
+          this.graph.noted(store, (runner, ns) => retypeEntity(runner, ns, id, renamed, check, false)),
+        )
+      : await this.graph.write((tx, ns) => retypeEntity(tx, ns, id, renamed, check));
     return { ...result, warnings: [...warnings, ...result.warnings] };
   }
 
@@ -314,8 +396,8 @@ export class Entities extends Resource {
    * Update many entities in one write, reading and writing them in batches, as update does for one.
    *
    * Every id is read and every field checked before anything is written, so a missing entity or an invalid field
-   * leaves the batch unwritten. Each id may appear once. On the auto-commit backends (HydraDB, Kuzu, FalkorDB) a
-   * store failure partway through the writes can leave earlier batches written.
+   * leaves the batch unwritten. Each id may appear once. On the auto-commit backends (HydraDB, Kuzu, LadybugDB,
+   * FalkorDB) a store failure partway through the writes can leave earlier batches written.
    *
    * @param updates (ReadonlyArray<EntityUpdateFields & { id: string }>): each entity's id with the fields update takes.
    * @return (Entity[]): the updated entities, in the order given.
