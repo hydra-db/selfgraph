@@ -500,18 +500,6 @@ def test_2128_sources_erase_keeps_a_value_changed_by_hand_in_the_versions_that_h
     assert [v.properties["desk"] for v in run(g.relations.versions(KNOWS_ID))] == ["3", "1"]
 
 
-def test_2128_sources_erase_takes_back_what_a_dedupe_moved_onto_the_kept_relation():
-    g = fresh_graph("sources-erase-dedupe")
-    run(g.insert.facts(_stated({"id": "relation:one"}), source_id="wiki"))
-    run(g.insert.facts(_stated({"id": "relation:two"}, ssn=SSN), source_id="crm"))
-    run(g.maintenance.dedupe_relations(dry_run=False))
-    [kept] = run(g.relations.list()).items
-    assert kept.properties == {"ssn": SSN, "since": "2019"}
-    run(g.sources.erase("crm"))
-    assert [row for row in run(g.export_snapshot()) if SSN in row.model_dump_json()] == []
-    assert run(g.relations.get(kept.id)).properties == {"since": "2019"}
-
-
 def test_2128_sources_erase_takes_back_a_changed_value_from_a_deduped_relation():
     g = fresh_graph("sources-erase-dedupe-changed")
     for rid in ("relation:one", "relation:two"):

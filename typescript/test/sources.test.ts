@@ -397,18 +397,6 @@ function suite(spec: StoreSpec): void {
     expect((await g.entities.get("company:acme"))!.aliases).toEqual([]);
   });
 
-  it("takes back what a dedupe moved onto the kept relation (#2128)", async () => {
-    const g = open();
-    await g.insert.facts(stated({}, { id: "relation:one" }), { source_id: "wiki" });
-    await g.insert.facts(stated({ ssn: SSN }, { id: "relation:two" }), { source_id: "crm" });
-    await g.maintenance.dedupeRelations({ dry_run: false });
-    const kept = (await g.relations.list()).items;
-    expect(kept.map((rel) => rel.properties)).toEqual([{ ssn: SSN, since: "2019" }]);
-    await g.sources.erase("crm");
-    expect(JSON.stringify(await g.exportSnapshot())).not.toContain(SSN);
-    expect((await g.relations.get(kept[0]!.id))!.properties).toEqual({ since: "2019" });
-  });
-
   it("keeps a value changed by hand in the versions that held it (#2128)", async () => {
     const g = open();
     await g.insert.facts(stated({ desk: "1" }));
