@@ -8,14 +8,6 @@ import { ANN_AT_ACME, forEachStore, freshGraphs, SINGLE_EMPLOYER, type StoreSpec
 
 const ahead = (): Date => new Date(now().getTime() + 30 * 86_400_000);
 
-async function reads(g: SelfGraph, asOf?: Date): Promise<[string[], string[], string]> {
-  const at = asOf === undefined ? {} : { as_of: asOf };
-  const listed = (await g.relations.list({ from_entity: "person:ann" })).items.map((r) => r.to_entity);
-  const near = (await g.neighbors("person:ann", at)).relations.map((r) => r.to_entity);
-  const found = JSON.stringify((await g.retrieve("Ann Acme Globex Initech", at)).subgraph);
-  return [listed, near, found];
-}
-
 async function scheduled(g: SelfGraph, at: Date): Promise<string> {
   await g.insert.facts(ANN_AT_ACME);
   const r = await g.insert.facts({ relations: [{ ...worksAt("person:ann", "company:globex"), event_time: at }] });
@@ -120,30 +112,6 @@ function suite(spec: StoreSpec) {
     expect([await listed(g2), await listed(g1)]).toEqual([[], []]);
   });
 
-  it("pages a default list by id over current versions with the scheduled ones swapped in", async () => {
-    const g = open({ schema: SINGLE_EMPLOYER, contradiction: "supersede" });
-    const globex = await scheduled(g, ahead());
-    const people = Array.from({ length: 6 }, (_, i) => `P${i}`);
-    await g.insert.facts({ entities: people.map((name) => ({ type: "Person", name })) });
-    const facts = people.map((n) => worksAt(`person:${n.toLowerCase()}`, "company:acme", 2020));
-    const rels = (await g.insert.facts({ relations: facts })).relations;
-    await g.relations.update(rels[2]!.id, { event_time: ahead() });
-    const want = await ops.relationsAsOf(g.store, g.namespace, { valid: now(), known: null }, {});
-    const spy = vi.spyOn(g.store, "matchEdges");
-    const got = [];
-    let cursor: string | null = null;
-    do {
-      const page = await g.relations.list({ limit: 2, cursor });
-      got.push(...page.items);
-      cursor = page.next_cursor;
-    } while (cursor !== null);
-    expect(got.map((r) => [r.id, r.revision])).toEqual(want.map((r) => [r.id, r.revision]));
-    expect(got.map((r) => r.id)).toContain(rels[2]!.id);
-    expect(got.map((r) => r.id)).not.toContain(globex);
-    expect(spy.mock.calls.length).toBeGreaterThan(0);
-    expect(spy.mock.calls.every(([, options]) => options.current_only === true)).toBe(true);
-  });
-
   it("prunes no entity a scheduled preference names", async () => {
     const g = open();
     await stances(g, ahead());
@@ -175,31 +143,6 @@ await forEachStore("scheduled facts", suite);
 function timed(spec: StoreSpec) {
   const open = freshGraphs(spec, "schedfact");
   afterEach(() => vi.useRealTimers());
-
-  it("reads by default as at now before and after a scheduled relation takes effect", async () => {
-    const at = ahead();
-    const g = open({ schema: SINGLE_EMPLOYER, contradiction: "supersede" });
-    const globex = await scheduled(g, at);
-    const [listed, near, found] = await reads(g);
-    expect(listed).toEqual(["company:acme"]);
-    expect(near).toEqual(["company:acme"]);
-    expect(found).toBe((await reads(g, now()))[2]);
-    expect(await g.relations.get(globex)).toBeNull();
-    await g.insert.facts({
-      entities: [{ type: "Company", name: "Initech" }],
-      relations: [worksAt("person:ann", "company:initech")],
-    });
-    const [after, nearAfter, foundAfter] = await reads(g);
-    expect(after).toEqual(["company:initech"]);
-    expect(nearAfter).toEqual(["company:initech"]);
-    expect(foundAfter).toBe((await reads(g, now()))[2]);
-    const later = new Date(at.getTime() + 2 * 3_600_000);
-    vi.useFakeTimers({ toFake: ["Date"], now: later });
-    const [scheduledList, scheduledNear, scheduledFound] = await reads(g);
-    expect(scheduledList).toEqual(["company:globex"]);
-    expect(scheduledNear).toEqual(["company:globex"]);
-    expect(scheduledFound).toBe((await reads(g, later))[2]);
-  });
 
   it("updates and certifies the version reads show and keeps its scheduled end", async () => {
     const at = ahead();

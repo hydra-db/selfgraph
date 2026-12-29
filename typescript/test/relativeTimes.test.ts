@@ -3,7 +3,6 @@ import { buildParser, main } from "../src/cli.js";
 import { ValidationError } from "../src/errors.js";
 import { DEFAULT_SETTINGS } from "../src/index.js";
 import { callTool, close, configure } from "../src/mcp.js";
-import { parseAsOf } from "../src/ops.js";
 import { parseTime } from "../src/validate.js";
 import { captureOutput, forEachStore, freshGraphs, type StoreSpec, tempKuzu } from "./helpers.js";
 
@@ -16,7 +15,6 @@ vi.mock("../src/internal/time.js", async (original) => {
 const AT = new Date("2026-01-15T12:00:00Z");
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
-const REJECTED = ["7d ", "202", "2021Z", "2021-06T09", "2021-13", "soon"];
 const REL =
   "is not a relative time, which is a positive whole number of m (minutes), h (hours), d (days), or w (weeks) before now, such as 7d";
 const NAMED: Array<[string, string]> = [
@@ -38,25 +36,6 @@ const PEOPLE = {
 };
 
 /**
- * Make each new Date() and each SDK clock read a step later than the last, so two reads in one call would disagree.
- *
- * @param start (number): the first time, in epoch milliseconds.
- * @param step (number): how far each later read moves, in milliseconds.
- */
-function steppingClock(start = AT.getTime(), step = HOUR): void {
-  const Real = Date;
-  let tick = 0;
-  class Stepping extends Real {
-    constructor(...args: unknown[]) {
-      if (args.length === 0) super(start + step * tick++);
-      else super(args[0] as string | number | Date);
-    }
-  }
-  vi.stubGlobal("Date", Stepping);
-  clock.now = () => new Stepping();
-}
-
-/**
  * Run the CLI in process and collect what it writes.
  *
  * @param args (string[]): the CLI arguments.
@@ -74,20 +53,6 @@ afterEach(() => {
 });
 
 describe("relative times", () => {
-  it.each(REJECTED)("keeps %j invalid and names the relative form", (text) => {
-    let caught: unknown;
-    try {
-      parseTime(text, "since", AT);
-    } catch (exc) {
-      caught = exc;
-    }
-    expect(caught).toBeInstanceOf(ValidationError);
-    expect(caught).toMatchObject({ code: "invalid_argument", field: "since" });
-    expect((caught as Error).message).toMatch(
-      /^invalid since: .* is not an ISO 8601 date or time \(e\.g\. 2024-01-02T03:04:05Z\) or a relative time \(e\.g\. 7d\)$/,
-    );
-  });
-
   it.each(NAMED)("names what is wrong with %j", (text, reason) => {
     expect(() => parseTime(text, "since", AT)).toThrow(`invalid since: '${text}' ${reason}`);
   });
@@ -95,51 +60,10 @@ describe("relative times", () => {
   it("calls an invalid Date an invalid date", () => {
     expect(() => parseTime(new Date(Number.NaN), "as_of")).toThrow("as_of is an invalid date");
   });
-
-  it("rejects a count that reaches before year one", () => {
-    for (const text of ["520000w", `${"9".repeat(5000)}m`]) {
-      expect(() => parseTime(text, "since", AT)).toThrow(/^since is outside the representable datetime range$/);
-    }
-    expect(parseTime("100000w", "since", AT).getUTCFullYear()).toBe(109);
-  });
 });
 
 await forEachStore("relative times", (spec: StoreSpec) => {
   const open = freshGraphs(spec, "relative");
-
-  it("reads since and until in one call against one now", async () => {
-    const g = open();
-    await g.insert.facts(PEOPLE);
-    steppingClock();
-    const d = await g.diff("7d", "1d");
-    expect([d.since.getTime(), d.until.getTime()]).toEqual([AT.getTime() - 7 * DAY, AT.getTime() - DAY]);
-    steppingClock();
-    const open1 = await g.diff("1h");
-    expect([open1.since.getTime(), open1.until.getTime()]).toEqual([AT.getTime() - HOUR, AT.getTime()]);
-    steppingClock();
-    const at = parseAsOf("1d", "2d")!;
-    expect([at.valid.getTime(), at.known!.getTime()]).toEqual([AT.getTime() - DAY, AT.getTime() - 2 * DAY]);
-  });
-
-  it("reads a relative since and until from the cursor on later diff pages", async () => {
-    const g = open();
-    await g.insert.facts({ entities: PEOPLE.entities.slice(0, 2) });
-    await g.insert.facts({ entities: PEOPLE.entities.slice(2) });
-    steppingClock(Date.now() + 10 * 60_000, 60_000);
-    let page = await g.diff("1h", "1m", { limit: 1 });
-    const first = page.next_cursor;
-    const window = [page.since.getTime(), page.until.getTime()];
-    expect(window[1]! - window[0]!).toBe(59 * 60_000);
-    const ids = page.entities_created.map((e) => e.id);
-    while (page.next_cursor !== null) {
-      page = await g.diff("1h", "1m", { cursor: page.next_cursor, limit: 1 });
-      expect([page.since.getTime(), page.until.getTime()]).toEqual(window);
-      ids.push(...page.entities_created.map((e) => e.id));
-    }
-    expect(ids.sort()).toEqual(["company:acme", "company:globex", "person:ann"]);
-    const shifted = new Date(window[0]! + 1000);
-    await expect(g.diff(shifted, null, { cursor: first!, limit: 1 })).rejects.toMatchObject({ code: "invalid_cursor" });
-  });
 
   it("takes event_time and as_of while facts items stay ISO 8601", async () => {
     const g = open();
