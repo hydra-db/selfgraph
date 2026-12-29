@@ -3,6 +3,7 @@ import { canonicalEntityId, entityId } from "../ids.js";
 import { pyRepr } from "../internal/py.js";
 import { countMethods } from "../internal/telemetry.js";
 import { upcoming } from "../internal/time.js";
+import { traceMethods } from "../internal/tracing.js";
 import { retypeEntity } from "../maintenance.js";
 import type {
   DeleteResult,
@@ -345,7 +346,7 @@ export class Entities extends Resource {
     const renamed = canonicalEntityType(ops.cleanText(type), schema);
     ops.validateEntityIdentity(entityId(renamed, renamed), renamed, renamed);
     const declared = schema === null || schema.entities.some((t) => t.name === renamed);
-    const warnings = this.typeWarnings("entity", renamed, declared, "type");
+    const warnings = this.typeWarnings("entity", renamed, declared, "type", id);
     const check = schema !== null && declared ? this.graph.schemaCheck : undefined;
     const result = dryRun
       ? await this.graph.read((store) =>
@@ -501,4 +502,5 @@ export class Entities extends Resource {
   }
 }
 
+traceMethods(Entities, "entities", ["create", "list", "update", "delete"]);
 countMethods(Entities, "entities");

@@ -8,6 +8,7 @@ import {
   preferenceId,
   profileId,
   relationId,
+  requireIdSize,
   slug,
 } from "./ids.js";
 import { dumps, loadsStored } from "./internal/json.js";
@@ -66,6 +67,7 @@ const LINT_SEVERITY: Record<LintIssue["code"], LintIssue["severity"]> = {
   missing_required_property: "error",
   property_type_mismatch: "error",
   property_rule_violation: "error",
+  undeclared_property: "error",
   endpoint_type_violation: "error",
   cardinality_violation: "error",
   unresolved_placeholder: "warning",
@@ -979,7 +981,7 @@ async function retype(
 ): Promise<[RenameTypeResult, Record<string, string>]> {
   await ops.lockNodes(runner, ns, L_ENTITY, apply ? entities.map((e) => e.id) : []);
   const renamed = entities.map((e) => [e.id, `${slug(type)}:${e.id.slice(e.id.indexOf(":") + 1)}`] as const);
-  for (const [, nid] of renamed) ops.requireIdSize("entity", nid);
+  for (const [, nid] of renamed) requireIdSize("entity", nid);
   const moved = new Map(renamed.filter(([eid, nid]) => eid !== nid));
   const eids = [...moved.keys()];
   const swap = <T extends string | null>(eid: T): T => (moved.get(eid as string) as T) ?? eid;
@@ -1357,7 +1359,7 @@ function referenced(
 /**
  * Find what makes a graph a weak source of answers, without changing it.
  *
- * orphan_entity: an entity no current relation, preference, decision, or live merge record references; a merge survivor is kept off it, since deleting it would delete the merge and lose its unmerge. unsupported_fact: a current relation with no evidence record. stale_decision_step: a decision with a step whose relation is no longer current. type_off_schema: with a schema, an entity other than a placeholder, or a relation, whose type it does not declare. missing_required_property, property_type_mismatch, property_rule_violation, endpoint_type_violation, and cardinality_violation: with a schema, a stored entity or current relation that the insert warning of that code would name, counting current relations against max_count only. unresolved_placeholder: a placeholder entity that no insert has filled in yet.
+ * orphan_entity: an entity no current relation, preference, decision, or live merge record references; a merge survivor is kept off it, since deleting it would delete the merge and lose its unmerge. unsupported_fact: a current relation with no evidence record. stale_decision_step: a decision with a step whose relation is no longer current. type_off_schema: with a schema, an entity other than a placeholder, or a relation, whose type it does not declare. missing_required_property, property_type_mismatch, property_rule_violation, undeclared_property, endpoint_type_violation, and cardinality_violation: with a schema, a stored entity or current relation that the insert warning of that code would name, counting current relations against max_count only. unresolved_placeholder: a placeholder entity that no insert has filled in yet.
  *
  * @param entities (Entity[]): every entity.
  * @param relations (Relation[]): every current relation.
