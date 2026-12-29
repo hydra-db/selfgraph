@@ -8,9 +8,15 @@ Neo4j, and Memgraph stores. Other stores need an extra. The default store runs a
 starts it with HydraDB's `graph-node` or Docker from `PATH`; with neither, run
 `selfgraph --store sqlite install` for embedded SQLite.
 
+In a virtual environment:
+
 ```bash
+python3 -m venv .venv
+. .venv/bin/activate        # on Windows: .venv\Scripts\activate
 pip install selfgraph
 ```
+
+With uv, use `uv venv` and `uv pip install selfgraph`.
 
 To install the command in its own environment, use `uv tool` or `pipx`. Neither
 installs extras unless you name them:
@@ -26,7 +32,7 @@ To add the MCP server to an agent such as Claude Code or Cursor, run
 
 Upgrading from 0.3 with a graph in `~/.selfgraph/default.kuzu`? Add the `kuzu`
 extra, run `selfgraph migrate` in each project, then run `selfgraph install`
-again for your agents ([upgrading from 0.3](../README.md#upgrading-from-03)).
+again for your agents ([upgrading from 0.3](upgrading.md#upgrade-steps)).
 
 ## Supported platforms
 

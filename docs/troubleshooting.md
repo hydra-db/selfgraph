@@ -13,7 +13,7 @@ selfgraph readiness
 ```
 
 To see more, add `-v` to a command for its warnings, or `-vv` for debug
-messages too (Python only).
+messages too.
 
 ## The graph looks empty
 

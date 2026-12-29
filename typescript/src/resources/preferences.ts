@@ -2,6 +2,7 @@ import { NotFoundError } from "../errors.js";
 import { canonicalId, preferenceKey } from "../ids.js";
 import { warnSchema } from "../internal/execution.js";
 import { countMethods } from "../internal/telemetry.js";
+import { traceMethods } from "../internal/tracing.js";
 import {
   type CorrectedPreference,
   type DateTimeInput,
@@ -212,6 +213,7 @@ export class Preferences extends Resource {
   async update(id: string, options: PreferenceUpdateOptions = {}): Promise<Preference> {
     checkOptions("preferences.update", options, UPDATE_KEYS);
     ops.validateOwnId("preference", id);
+    ops.requireNonNull(options, ["strength", "properties", "event_time"], ops.PREFERENCE_CLEARABLE);
     const eventTime = parseTime(options.event_time, "event_time");
     return this.graph.write((tx, ns) =>
       ops.updatePreference(tx, ns, id, {
@@ -255,4 +257,5 @@ export class Preferences extends Resource {
   }
 }
 
+traceMethods(Preferences, "preferences", ["create", "list", "update", "delete"]);
 countMethods(Preferences, "preferences");
