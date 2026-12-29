@@ -9212,6 +9212,9 @@ async def only_current_versions(runner: GraphPrimitives, ns: str, source_ids: li
     return {parents[node_id]: rows[0] for node_id, rows in current.items() if len(rows) == 1}
 
 
+NO_CLAIM = {"facts_claim": None, "facts_claimed_until": None}
+
+
 def waits(row: Mapping[str, Any]) -> bool:
     """Tell whether a stored source version still waits for its facts.
 
@@ -9256,7 +9259,7 @@ async def clear_marks(runner: GraphPrimitives, ns: str, rows: list[dict]) -> Non
     @param rows (list[dict]): the version rows.
     @return (None): nothing.
     """
-    keys = ("incomplete", "unfinished", "facts_state", "facts_since", "facts_json")
+    keys = ("incomplete", "unfinished", "facts_state", "facts_since", "facts_json", *NO_CLAIM)
     await runner.upsert_nodes(ns, L_SOURCE_VERSION, [(row["id"], {**row, **dict.fromkeys(keys)}) for row in rows])
     bare = [(row["id"], {key: value for key, value in row.items() if key not in keys}) for row in rows]
     await runner.upsert_nodes(ns, L_SOURCE_VERSION, bare)
@@ -9292,18 +9295,72 @@ async def clear_settled(runner: GraphPrimitives, ns: str) -> None:
     await clear_marks(runner, ns, [row for row in rows if _ids.source_node_id(row["source_id"]) in sources])
 
 
-async def still_waits(runner: GraphPrimitives, ns: str, row: dict) -> dict | None:
+async def still_waits(runner: GraphPrimitives, ns: str, row: dict, claimed: bool = True) -> dict | None:
     """Read a version again and tell whether the same save of it still waits for its facts.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
-    @param row (dict): the version row as the build read it.
+    @param row (dict): the version row as the build read or claimed it.
+    @param claimed (bool): also give None when another build claimed the version since.
     @return (dict | None): the row now, or None when it was built, replaced, retired, erased, or saved again since.
     """
     rows = {v["id"]: v for v in await _versions(runner, ns, row["source_id"])}
     stored = rows.get(row["id"], {})
     same = waits(stored) and stored.get("replaced_by") is None and stored["facts_since"] == row["facts_since"]
+    same = same and (not claimed or stored.get("facts_claim") == row.get("facts_claim"))
     return stored if same else None
+
+
+def claimed(row: Mapping[str, Any], at: datetime | None = None) -> bool:
+    """Tell whether a build holds a waiting version.
+
+    @param row (Mapping[str, Any]): the version row.
+    @param at (datetime | None): the time now, or None to read the clock.
+    @return (bool): False for a version no build claimed, or one whose claim ended.
+    """
+    until = from_iso(row.get("facts_claimed_until"))
+    return until is not None and until > (at or now())
+
+
+async def claim_facts(
+    runner: GraphPrimitives, ns: str, row: dict, token: str, at: datetime, until: datetime
+) -> dict | None:
+    """Claim a waiting version before its extraction, so that another build does not extract it too.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param row (dict): the version row as the build listed it.
+    @param token (str): the random token of this claim.
+    @param at (datetime): the time now, compared with the end the clock of another build gave its claim.
+    @param until (datetime): when another build may take the claim over.
+    @return (dict | None): the claimed row, the stored row with the token of another build that holds it, or None when
+        it no longer waits.
+    """
+    await lock_keys(runner, ns, [_ids.source_node_id(row["source_id"])])
+    stored = await still_waits(runner, ns, row, claimed=False)
+    if stored is None or stored["facts_state"] != row["facts_state"]:
+        return None
+    if claimed(stored, at):
+        return stored
+    props = {**stored, "facts_claim": token, "facts_claimed_until": to_iso(until)}
+    await runner.upsert_node(ns, L_SOURCE_VERSION, row["id"], props)
+    return props
+
+
+async def release_facts(runner: GraphPrimitives, ns: str, rows: list[dict]) -> None:
+    """Give up the claims a build stops with, so the next build need not wait for them to end.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param rows (list[dict]): the claimed rows.
+    @return (None): nothing; a claim another build took over stays.
+    """
+    await lock_keys(runner, ns, [_ids.source_node_id(row["source_id"]) for row in rows])
+    for row in rows:
+        stored = await still_waits(runner, ns, row)
+        if stored is not None:
+            props = {**stored, **NO_CLAIM}
+            await runner.upsert_node(ns, L_SOURCE_VERSION, row["id"], props)
 
 
 async def waiting_text(runner: GraphPrimitives, ns: str, row: dict) -> str:
@@ -9337,7 +9394,7 @@ async def fail_facts(runner: GraphPrimitives, ns: str, row: dict, error: str) ->
     stored = await still_waits(runner, ns, row)
     if stored is not None:
         settings = {**_stored_json(stored, "facts_json", {}, dict), "error": error}
-        props = {**stored, "facts_state": "failed", "facts_json": _dumps(settings)}
+        props = {**stored, "facts_state": "failed", "facts_json": _dumps(settings), **NO_CLAIM}
         await runner.upsert_node(ns, L_SOURCE_VERSION, row["id"], props)
     return stored is not None
 

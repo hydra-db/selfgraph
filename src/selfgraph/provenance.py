@@ -10,7 +10,7 @@ from typing import Any
 from . import _ops
 from . import ids as _ids
 from ._maintenance import evidence_at
-from ._ops import _require_clean_evidence, clear_marks, failed_in_part
+from ._ops import NO_CLAIM, _require_clean_evidence, clear_marks, failed_in_part
 from ._serde import (
     L_CHUNK,
     L_EVIDENCE,
@@ -174,7 +174,7 @@ async def record_source(
             },
         )
     elif waits:
-        stored = {**stored, **waiting, "extraction_fingerprint": None}
+        stored = {**stored, **waiting, **NO_CLAIM, "extraction_fingerprint": None}
         await runner.upsert_node(ns, L_SOURCE_VERSION, sv, stored)
     elif any(not stored.get(mark) for mark in marks):
         await runner.upsert_node(ns, L_SOURCE_VERSION, sv, stored := {**stored, **marks})
@@ -283,7 +283,7 @@ async def link_version(
     if stored.get("facts_state") is not None and not waits:
         if incomplete:
             settings = {**_stored_json(stored, "facts_json", {}, dict), "error": error}
-            changes |= {"facts_state": "failed", "facts_json": _dumps(settings)}
+            changes |= {"facts_state": "failed", "facts_json": _dumps(settings), **NO_CLAIM}
         else:
             await clear_marks(runner, ns, [{**stored, **changes}])
             changes = {}

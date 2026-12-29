@@ -176,8 +176,9 @@ def test_a_killed_process_loses_no_saved_text(tmp_path):
     async def main():
         async with SelfGraph(SQLiteStore(path)) as graph:
             assert (await graph.search("Goal 3")).hits and len(await graph.insert.waiting()) == 5
-            assert len((await graph.insert.build_facts()).sources) == 5
-            assert await graph.insert.waiting() == []
+            built = await graph.insert.build_facts()
+            assert built.sources == [] and [w.code for w in built.warnings] == ["facts_claimed"]
+            assert await states(graph) == {f"d{i}": "waiting" for i in range(5)}
 
     asyncio.run(main())
 

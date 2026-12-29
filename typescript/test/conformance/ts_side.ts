@@ -7519,6 +7519,23 @@ async function markdownChunking(graph: SelfGraph): Promise<unknown> {
  * @return (Promise<unknown>): each insert's version and warnings, the chunks a non-default size stores, and the errors.
  */
 /**
+ * Save five texts without their facts, or build what waits, two at once, in a graph the other SDK reads too.
+ *
+ * @param graph (SelfGraph): the graph.
+ * @param step (string): "later_save" or "later_build".
+ * @return (string[]): the source ids saved or built, in order.
+ */
+export async function saveOrBuild(graph: SelfGraph, step: string): Promise<string[]> {
+  if (step === "later_build") return (await graph.insert.buildFacts({ at_once: 2 })).sources.map((s) => s.source_id);
+  const ids = ["s0", "s1", "s2", "s3", "s4"];
+  for (const [i, source_id] of ids.entries()) {
+    const text = `# Caf\u00e9 ${i}\n\n# Owners\n\nMara Lind \u{1f600} owns Service ${i} in Zurich.`;
+    await graph.insert.text(text, { source_id, facts: "later", chunking: "markdown" });
+  }
+  return ids;
+}
+
+/**
  * Save texts without their facts, list them, refuse what a build would lose, then build them.
  *
  * @param graph (SelfGraph): the graph whose store holds the isolated case.
@@ -7545,7 +7562,7 @@ async function factsLater(graph: SelfGraph): Promise<unknown> {
     ];
   }
   const waiting = (await g.insert.waiting()).map((w) => [w.source_id, w.source_version, w.state, w.error]);
-  const built = await g.insert.buildFacts();
+  const built = await g.insert.buildFacts({ at_once: 2 });
   const after = await g.store.matchNodes(g.namespace, "SourceVersion", {});
   const relations = (await g.relations.list()).items.map((r) => [r.id, r.revision, r.source_count] as const);
   const off = new SelfGraph(g.store, { namespace: g.namespace, extraction: "off" });
@@ -7565,6 +7582,7 @@ async function factsLater(graph: SelfGraph): Promise<unknown> {
       await errorOf(() => g.insert.text("a", { source_id: "a", facts: "later", resolver: "exact" })),
       await errorOf(() => g.insert.text("a", { source_id: "a", facts: "later", extraction: "regex" })),
       await errorOf(() => g.insert.buildFacts({ limit: 0 })),
+      await errorOf(() => g.insert.buildFacts({ at_once: 0 })),
       await errorOf(() => g.insert.buildFacts({ retry_failed: 1 as never })),
       await errorOf(() => off.insert.buildFacts()),
     ],

@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { randomBytes } from "node:crypto";
 import { statSync } from "node:fs";
 
 import type { GraphAccess } from "./access.js";
@@ -13,7 +14,7 @@ import { loadsStored } from "./internal/json.js";
 import { log } from "./internal/log.js";
 import { comparePy, deepEqual, isPlainObject, pyJsonDumps, pyRepr, pyStr, pyStrip, utf8 } from "./internal/py.js";
 import { countMethods } from "./internal/telemetry.js";
-import { epochMicros, fromIso, now } from "./internal/time.js";
+import { epochMicros, fromIso, jsonIso, now } from "./internal/time.js";
 import { insertAttributes, syncAttributes, traced } from "./internal/tracing.js";
 import { L_ENTITY, L_EVIDENCE, L_SOURCE, L_SOURCE_VERSION, L_TRACE } from "./labels.js";
 import { summarizeError } from "./llm/index.js";
@@ -257,13 +258,17 @@ const SYNC_PAGE = 100;
 export interface BuildFactsOptions {
   /** The most sources to build, null for all that wait now. */
   limit?: number | null | undefined;
+  /** How many texts to extract at the same time, 1 by default. Each runs its own LLM calls, up to the LLM's concurrency, and a custom extractor must allow calls that overlap. */
+  at_once?: number | undefined;
   /** Build the failed sources again too. */
   retry_failed?: boolean | undefined;
 }
 
-const BUILD_KEYS = keysOf<BuildFactsOptions>({ limit: true, retry_failed: true });
+const BUILD_KEYS = keysOf<BuildFactsOptions>({ limit: true, at_once: true, retry_failed: true });
 
 const STOPS_SYNC = new Set(["llm_auth_failed", "llm_model_not_found", "missing_package"]);
+const STOP_AFTER = 3;
+const CLAIM_FOR_MS = 10 * 60_000;
 const SYNC_KEYS = keysOf<SyncOptions>({
   remove_missing: true,
   folder: true,
@@ -412,8 +417,28 @@ async function lockSource(
 
 class NotWaiting extends Error {}
 
-/** What a build of a saved text passes on: the check run in its transaction. */
+/** A promise with the functions that settle it. */
+function deferred(): { promise: Promise<void>; resolve: () => void; reject: (reason: unknown) => void } {
+  let resolve!: () => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<void>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return { promise, resolve, reject };
+}
+
+/** One text being extracted: its version, its insert, and how to let it write or give it up. */
+interface Running {
+  row: Props;
+  build: Promise<InsertResult>;
+  start: () => void;
+  stop: (reason: unknown) => void;
+}
+
+/** What a build of a saved text passes on: its turn to write, and the check run in its transaction. */
 interface LateBuild {
+  turn: Promise<void>;
   guard: (tx: GraphPrimitives) => Promise<void>;
 }
 
@@ -964,6 +989,7 @@ export class Insert {
    * @param chunking (Chunking): how the LLM extractor splits the text, the same way the source is stored.
    * @param sizes ([number, number] | null): the chunk size and overlap from chunkSizes, or null for the defaults.
    * @param callExtraction (string | null): the per-call extraction tier, or null for the graph's.
+   * @param turn (Promise<void> | null): settled when the texts before this one are written, which the extractor waits for before it asks which names are stored; null to ask at once.
    * @return (Extractor): the extractor.
    */
   private extractorFor(
@@ -974,7 +1000,9 @@ export class Insert {
     chunking: Chunking,
     sizes: [number, number] | null = null,
     callExtraction: string | null = null,
+    turn: Promise<void> | null = null,
   ): Extractor {
+    const { stored = null } = this.setup;
     const { extractor, llm, passes, prompts, instructions, extraction } = this.setup;
     if (extractor !== null) return extractor;
     const [tier, tasks] = callExtraction === null ? [extraction, passes] : this.extractionFor(callExtraction);
@@ -990,7 +1018,13 @@ export class Insert {
       source_id: sourceId,
       chunking,
       sizes,
-      stored: this.setup.stored ?? null,
+      stored:
+        stored === null || turn === null
+          ? stored
+          : async (names) => {
+              await turn;
+              return stored(names);
+            },
     });
   }
 
@@ -1675,6 +1709,7 @@ export class Insert {
       chunking,
       sizes,
       options.extraction ?? null,
+      build?.turn ?? null,
     );
     const tier = this.tierOf(extractor);
     const settings = fingerprint(extractor, tier, chunking, sizes);
@@ -1720,6 +1755,7 @@ export class Insert {
         ),
       );
     }
+    await build?.turn;
     return this.apply(
       facts,
       {
@@ -1777,33 +1813,139 @@ export class Insert {
    * Extract and write the facts of the sources saved with facts "later", in the order they were saved.
    *
    * Each source is one write, and the graph is complete when the call returns with no failed source and no limit. A
-   * source whose extraction fails is marked failed and left out of later calls unless retry_failed is set. An error
-   * every source would hit (llm_auth_failed, llm_model_not_found, missing_package) and any store error stop the call
-   * and leave the rest waiting. A source built, replaced, retired, or erased in the meantime is left out.
+   * source whose extraction fails is marked failed and left out of later calls unless retry_failed is set. With
+   * at_once, that many texts are extracted at the same time and still written one by one in the order saved, so the
+   * graph is the same. A source an LLM or a custom extractor reads is claimed first, and the call stops, with a
+   * facts_claimed warning, at one another build has claimed, until its claim ends after 10 minutes. Three failures in
+   * a row, not counting a source that had failed before, stop the call with a build_stopped warning. An error every source would hit (llm_auth_failed, llm_model_not_found, missing_package)
+   * and any store error stop the call too, and leave the rest waiting. A source built, replaced, retired, or erased
+   * in the meantime is left out.
    *
-   * @param options - The most sources to build, and whether to build failed ones again.
+   * @param options - The most sources to build, how many texts to extract at once, and whether to build failed ones again.
    * @returns Each built or failed source with its insert result, and every warning.
    */
   async buildFacts(options: BuildFactsOptions = {}): Promise<SyncResult> {
     checkOptions("insert.build_facts", options, BUILD_KEYS);
-    const { limit = null, retry_failed: retryFailed = false } = options;
+    const { limit = null, at_once: atOnce = 1, retry_failed: retryFailed = false } = options;
     requireBool("retry_failed", retryFailed);
     if (limit !== null) requireCount("limit", limit, 1, true);
+    requireCount("at_once", atOnce, 1, true);
     this.requireExtraction();
     return this.graph.tracked(async () => {
       await this.graph.ensureReady();
       const settled = await this.graph.read((store, ns) => ops.waitingVersions(store, ns, true));
       if (settled.length) await this.graph.write((tx, ns) => ops.clearSettled(tx, ns));
       const rows = await this.graph.read((store, ns) => ops.waitingVersions(store, ns));
-      const todo = rows.filter((row) => retryFailed || row.facts_state === "waiting").slice(0, limit ?? undefined);
-      const out: SyncResult = { sources: [], warnings: [] };
-      for (const row of todo) {
-        const [source, warnings] = await this.settle(row, this.build(row));
-        if (source !== null) out.sources.push(source);
-        out.warnings.push(...warnings);
-      }
-      return out;
+      const held = retryFailed ? undefined : rows.find((row) => ops.claimed(row) && row.facts_state === "failed");
+      const ahead = held === undefined ? rows : rows.slice(0, rows.indexOf(held));
+      const todo = ahead.filter((row) => retryFailed || row.facts_state === "waiting");
+      return this.buildAll(todo, held ?? null, atOnce, limit);
     });
+  }
+
+  /**
+   * Build the listed versions, extracting several at once and writing one by one in order.
+   *
+   * @param todo (Props[]): the version rows to build, in order.
+   * @param after (Props | null): the row behind them that another build holds, or null.
+   * @param atOnce (number): how many texts to extract at the same time.
+   * @param limit (number | null): the most versions to take, or null for all.
+   * @return (SyncResult): each built or failed source, and every warning.
+   */
+  private async buildAll(
+    todo: Props[],
+    after: Props | null,
+    atOnce: number,
+    limit: number | null,
+  ): Promise<SyncResult> {
+    const out: SyncResult = { sources: [], warnings: [] };
+    const running: Running[] = [];
+    let held = after;
+    let failures = 0;
+    let taken = 0;
+    try {
+      while (failures < STOP_AFTER) {
+        while (taken !== limit && running.length < atOnce && !(failures && running.length)) {
+          const [row, other] = await this.claim(todo);
+          held = other ?? held;
+          if (row === null) break;
+          taken++;
+          running.push(this.startBuild(row));
+        }
+        const next = running[0];
+        if (next === undefined) break;
+        next.start();
+        const [source, warnings] = await this.settle(next.row, next.build);
+        const built = source !== null && source.status !== "failed";
+        if (source !== null) {
+          failures = built ? 0 : failures + Number(next.row.facts_state === "waiting");
+          out.sources.push(source);
+          out.warnings.push(...warnings);
+        }
+        running.shift();
+        const lost = built ? null : await this.graph.read((store, ns) => ops.stillWaits(store, ns, next.row, false));
+        if (lost !== null && (ops.claimed(lost) || lost.facts_state === "waiting")) {
+          held = lost;
+          break;
+        }
+      }
+    } finally {
+      for (const { stop } of running) stop(new NotWaiting());
+      await Promise.allSettled(running.map(({ build }) => build));
+      const claims = running.map(({ row }) => row).filter((row) => row.facts_claim != null);
+      if (claims.length) {
+        await this.graph
+          .write((tx, ns) => ops.releaseFacts(tx, ns, claims))
+          .catch((exc) => {
+            if (!(exc instanceof StoreError)) throw exc;
+          });
+      }
+    }
+    if (failures >= STOP_AFTER && (todo.length || running.length)) {
+      const message = `the build stopped after ${STOP_AFTER} failed sources in a row; the rest keep waiting`;
+      out.warnings.push(insertWarning("build_stopped", message));
+    }
+    if (held !== null) {
+      const until = jsonIso(fromIso(held.facts_claimed_until as string | null | undefined) ?? now());
+      const message = `the build stopped at ${held.source_id}, which another build, running or stopped, holds until ${until}; build again after that`;
+      out.warnings.push({ ...insertWarning("facts_claimed", message), source_id: held.source_id as string });
+    }
+    return out;
+  }
+
+  /**
+   * Start the extraction of one waiting version, which writes its facts only once started.
+   *
+   * @param row (Props): the version row.
+   * @return (Running): the running build.
+   */
+  private startBuild(row: Props): Running {
+    const { promise: turn, resolve: start, reject: stop } = deferred();
+    const build = this.build(row, turn);
+    for (const promise of [turn, build]) promise.catch(() => null);
+    return { row, build, start, stop };
+  }
+
+  /**
+   * Take the next waiting version, claimed first when an LLM or a custom extractor will read it.
+   *
+   * @param todo (Props[]): the listed versions still to build, emptied at one another build holds, so that no later text is written before it.
+   * @return (Promise<[Props | null, Props | null]>): the version row, or null when none is left, and the row another build holds, or null.
+   */
+  private async claim(todo: Props[]): Promise<[Props | null, Props | null]> {
+    for (let row = todo.shift(); row !== undefined; row = todo.shift()) {
+      const [listed, at, token] = [row, now(), randomBytes(8).toString("hex")];
+      let claimed: Props | null = listed;
+      if (this.setup.extractor !== null || this.setup.extraction === "llm") {
+        const until = new Date(at.getTime() + CLAIM_FOR_MS);
+        claimed = await this.graph.write((tx, ns) => ops.claimFacts(tx, ns, listed, token, at, until));
+      }
+      if (claimed === null) continue;
+      if (claimed.facts_claim === token || !ops.claimed(claimed, at)) return [claimed, null];
+      todo.length = 0;
+      return [null, claimed];
+    }
+    return [null, null];
   }
 
   /**
@@ -1838,9 +1980,10 @@ export class Insert {
    * Extract one waiting version and write its facts, unless it stopped waiting before the write.
    *
    * @param row (Props): the version row.
+   * @param turn (Promise<void>): settled when the versions before this one are written, or rejected to give this one up.
    * @return (InsertResult): what was inserted; throws NotWaiting when there is nothing to build any more.
    */
-  private async build(row: Props): Promise<InsertResult> {
+  private async build(row: Props, turn: Promise<void>): Promise<InsertResult> {
     const guard = async (tx: GraphPrimitives) => {
       if ((await ops.stillWaits(tx, this.graph.namespace, row)) === null) throw new NotWaiting();
     };
@@ -1864,7 +2007,7 @@ export class Insert {
       chunk_overlap,
       force: true,
     };
-    return this.tracedText(text, options, false, null, { guard });
+    return this.tracedText(text, options, false, null, { turn, guard });
   }
 
   /**
