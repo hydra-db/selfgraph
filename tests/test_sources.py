@@ -587,16 +587,20 @@ def test_2128_sources_erase_goes_back_to_a_value_its_source_stated_again_last():
 CHANGED = {
     "hand": ([("crm", "1"), ("crm", "2"), (None, "1")], [None, None, None, "1"]),
     "restated": ([("wiki", "1"), ("wiki", "2"), ("crm", "1")], [None, "1", "2", "2"]),
+    "again": ([("wiki", "3"), ("crm", "1"), ("crm", "2"), ("crm", "1")], [None, "3", "3", "3", "3"]),
 }
 
 
+@pytest.mark.parametrize("texts", [False, True])
 @pytest.mark.parametrize("case", CHANGED)
-def test_2128_sources_erase_tells_an_earlier_value_from_the_same_one_written_later(case):
+def test_2128_sources_erase_tells_an_earlier_value_from_the_same_one_written_later(case, texts):
     writes, left = CHANGED[case]
     g = fresh_graph(f"sources-erase-later-{case}")
     run(g.insert.facts(_stated(), source_id="base"))
     for source, desk in writes:
-        if source:
+        if source == "crm" and texts:
+            run(g.insert.text(f"Ann has desk {desk}.", source_id=source, facts=_stated(desk=desk)))
+        elif source:
             run(g.insert.facts(_stated(desk=desk), source_id=source))
         else:
             run(g.entities.update("person:ann", properties={"desk": desk}))
@@ -611,7 +615,7 @@ def test_2128_sources_erase_tells_an_earlier_value_from_the_same_one_written_lat
     run(g.sources.erase("crm"))
     [tombstone] = [row.props for row in run(g.export_snapshot()) if "versions_json" in row.model_dump_json()]
     kept = [json.loads(v["properties_json"]).get("desk") for v in json.loads(tombstone["versions_json"])]
-    assert kept[:4] == left
+    assert kept[: len(left)] == left
 
 
 def test_2128_sources_erase_takes_back_a_changed_value_from_a_merged_entity():
