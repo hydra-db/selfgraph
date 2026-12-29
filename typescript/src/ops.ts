@@ -5804,7 +5804,10 @@ export async function updateRelations(
       ns,
       updates.flatMap(([rid, args]) => (args.evidence ?? []).map((ev) => [rid, ev] as const)),
       new Set(),
-      { values: updates.flatMap(([, args]) => args.values ?? (args.evidence ?? []).map(() => ({}))) },
+      {
+        values: updates.flatMap(([, args]) => args.values ?? (args.evidence ?? []).map(() => ({}))),
+        moving: updates.some(([, args]) => args.values?.length),
+      },
     );
   const [stored, planned] = await lockCurrentRelations(runner, ns, rids, plan);
   const currents = new Map([...stored].map(([rid, edge]) => [rid, relationOf(edge)]));

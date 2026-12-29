@@ -509,6 +509,19 @@ def test_2128_sources_erase_takes_back_what_a_dedupe_moved_onto_the_kept_relatio
     assert run(g.relations.get(kept.id)).properties == {"since": "2019"}
 
 
+def test_2128_sources_erase_takes_back_a_changed_value_from_a_deduped_relation():
+    g = fresh_graph("sources-erase-dedupe-changed")
+    for rid in ("relation:one", "relation:two"):
+        run(g.insert.facts(_stated({"id": rid}), source_id="wiki"))
+    for rid, desk in (("relation:one", "2"), ("relation:one", SSN), ("relation:two", "2")):
+        run(g.insert.facts(_stated({"id": rid}, desk=desk), source_id="crm"))
+    run(g.maintenance.dedupe_relations(dry_run=False))
+    [kept] = run(g.relations.list()).items
+    run(g.sources.erase("crm"))
+    assert run(g.relations.get(kept.id)).properties == {"since": "2019"}
+    assert [row for row in run(g.export_snapshot()) if SSN in row.model_dump_json()] == []
+
+
 def test_2128_sources_erase_goes_back_to_the_newest_value_left_in_a_tombstone():
     g = fresh_graph("sources-erase-newest")
     for source, desk in (("z-old", "1A"), ("a-new", "2B"), ("crm", SSN)):

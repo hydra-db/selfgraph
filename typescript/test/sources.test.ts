@@ -444,6 +444,25 @@ function suite(spec: StoreSpec): void {
     expect((await g.relations.get(kept[0]!.id))!.properties).toEqual({ since: "2019" });
   });
 
+  it("takes back a changed value from a deduped relation (#2128)", async () => {
+    const g = open();
+    for (const id of ["relation:one", "relation:two"]) {
+      await g.insert.facts(stated({}, { id }), { source_id: "wiki" });
+    }
+    for (const [id, desk] of [
+      ["relation:one", "2"],
+      ["relation:one", SSN],
+      ["relation:two", "2"],
+    ] as const) {
+      await g.insert.facts(stated({ desk }, { id }), { source_id: "crm" });
+    }
+    await g.maintenance.dedupeRelations({ dry_run: false });
+    const [kept] = (await g.relations.list()).items;
+    await g.sources.erase("crm");
+    expect((await g.relations.get(kept!.id))!.properties).toEqual({ since: "2019" });
+    expect(JSON.stringify(await g.exportSnapshot())).not.toContain(SSN);
+  });
+
   it("goes back to the newest value left in a tombstone (#2128)", async () => {
     const g = open();
     for (const [source_id, desk] of Object.entries({ "z-old": "1A", "a-new": "2B", crm: SSN })) {
